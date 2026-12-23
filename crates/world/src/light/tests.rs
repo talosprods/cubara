@@ -11,6 +11,7 @@ use cubara_voxel::{DropRule, Faces, Interact, Material, RenderPass, Shape};
 use super::*;
 use crate::coarse_light::CellTop;
 use crate::node::NodeKey;
+use crate::region::REGION_SIZE;
 use crate::worldgen::{places, Oak};
 use crate::World;
 

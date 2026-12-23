@@ -167,20 +167,24 @@ fn the_light_of_a_view() {
 #[test]
 #[ignore = "a measurement: release build"]
 fn the_light_of_an_edit() {
-    let (mut world, registry, blocks) = setup();
+    let (untouched, registry, blocks) = setup();
     let gen = WorldGen::new(DEFAULT_SEED);
     let land = FactsCache::new(blocks, &registry);
     let mut room = LightRoom::default();
     let (x0, z0) = places::pits(&gen, 1)[0];
     let torch = registry.id_of("cubara:torch").expect("in the fixture");
-    // What each does at the top of a column: the block, and how far over it.
-    for (name, block, over) in [
-        ("a block dug", BlockId::AIR, 0),
-        ("a torch put down", torch, 1),
-        ("a roof block 40 up", blocks.stone, 40),
+    // What each does at the top of a column: the block, how far over it, and
+    // whether it stays there for the next to find.
+    for (name, block, over, stays) in [
+        ("a block dug", BlockId::AIR, 0, false),
+        ("a roof block 40 up", blocks.stone, 40, false),
+        ("a torch put down", torch, 1, false),
+        ("a torch put down among the ones before", torch, 1, true),
     ] {
+        let mut built = untouched.clone();
         let (mut named, mut reach, mut relight) = (0, Times::default(), Times::default());
         for i in 0..200 {
+            let mut world = built.clone();
             let (x, z) = (x0 + i % 15 * 3, z0 + i / 15 * 3);
             // Every chunk it could reach is known: somebody stands there.
             let top = sky_top(&world, &land, x, z);
@@ -203,6 +207,9 @@ fn the_light_of_an_edit() {
             };
             all();
             relight.add(all);
+            if stays {
+                built = world;
+            }
         }
         println!("{name}: {:.1} chunks in the mean", named as f64 / 200.0);
         reach.say("  which chunks");
