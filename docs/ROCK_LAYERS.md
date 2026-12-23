@@ -166,7 +166,7 @@ The lever is to keep corners per node; they are asked along the surface only.
    Two levels of the same place are at the same distance and get the same share of the mean, so the step at a swap shrinks as quads grow.
    The mean, weighted by the cards in linear light, is (189, 148, 120) for the bright look [C].
 
-**In the data.** `FarFace` carries the kind in 4 bits: 0 ground, 1 water, 2 to 12 the eleven rocks. **`LIGHT.md` gives lava kind 10; it becomes 13**, and a volcano's basalt and ash take 14 and 15 (`VOLCANOES.md`), which fills the four bits.
+**In the data.** `FarFace` carries the kind in 4 bits: 0 ground, 1 water, 2 to 12 the eleven rocks. Lava takes 13 (`LIGHT.md`), and a volcano's basalt and ash take 14 and 15 (`VOLCANOES.md`), which fills the four bits.
 How much a face winds goes in the `trees` byte of walls, which is always 0 there, and for tops in the `border` bit, which tops never use. `rock_color` grows from 8 to 11 entries. No face gets larger.
 
 ## 4. Blocks
