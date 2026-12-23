@@ -91,7 +91,7 @@ pub fn coarse_sky(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
     use cubara_voxel::{BlockId, NodeChunk};
@@ -192,6 +192,11 @@ mod tests {
                 nodes: RefCell::default(),
                 tops: RefCell::default(),
             }
+        }
+
+        /// The cell so many along x and z in the node the ground is in.
+        fn cell(&self, [x, z]: [i32; 2]) -> [i32; 2] {
+            [16 * self.pos[0] + x, 16 * self.pos[2] + z]
         }
 
         /// The node the ground is in, and the one under it.
@@ -317,6 +322,13 @@ mod tests {
             places.push(places::coast(&world.worldgen, 32));
             for place in places {
                 let drawn = Drawn::at(&world, level, place);
+                for cell in (0..256).map(|i| drawn.cell([i % 16, i / 16])) {
+                    let ground = drawn.top(cell).ground;
+                    assert!(
+                        drawn.solid(cell, ground) && !drawn.solid(cell, ground + 1),
+                        "level {level}: {cell:?} does not draw its top at {ground}"
+                    );
+                }
                 for pos in drawn.both() {
                     drawn.flood(pos, |cell, y, flood| {
                         let found = drawn.sky(cell, y);
@@ -409,9 +421,19 @@ mod tests {
                             .into_iter()
                             .filter(|&b| inside(b) && solid(b))
                             .count();
+                        let own = CellTop {
+                            // What it says is the row of the face on the ground.
+                            ground: tops.top(x, z) - 1,
+                            water: None,
+                        };
+                        let asks = Cell::new(false);
+                        let top = |step: [i32; 2]| {
+                            asks.set(asks.get() || step != [0, 0]);
+                            own
+                        };
+                        coarse_sky(1 << level, y, top, |_| false);
                         faces += shown;
-                        // The row of the face on top of the ground.
-                        ask += if y < tops.top(x, z) { shown } else { 0 };
+                        ask += if asks.get() { shown } else { 0 };
                     }
                 }
                 eprintln!("{name}, level {level}: {ask} of {faces} faces ask");

@@ -157,10 +157,11 @@ while the block at y is Clear: y = y - 1        // only where an edit took the t
 
 - `land_top`: the highest of the ground the sky sees (`Column::top`, the pit's floor under an open pit), the water's top (under a generated fall the lip's row, `fall_top`: `WATER_FLOW.md` §6.8) and the leaves
   above it (`trees_near`). `pit_floor` gives up after 256 blocks (`worldgen/mod.rs:220` [R]); the last line goes on from there.
-- `land_top` is kept a chunk column at a time, beside the facts of §5.2. The edits are read from the highest down, a row of columns at once, and the first one under every top ends it: what is built or
-  dug below costs nothing.
-- The walk under a top that was dug away reads those edits, and between them the land's facts, a chunk at a time: one block asked of the land costs 36 us, a chunk about 50. It is as long as the shaft
-  somebody dug, off the main thread.
+- `land_top` is kept a chunk column at a time, beside the facts of §5.2, and where nobody dug or built it is the answer.
+- Elsewhere the 256 columns go down together, a chunk at a time: to the next one with an edit in it, or the one the land begins in under a column, whichever is higher. It is over when daylight has met
+  something in every column, so what is built or dug below costs nothing.
+- Under a top that was dug away that is every chunk down to the bottom of the shaft, from the land's facts (§5.2) with the edits laid on top: one block asked of the land costs 36 us, a chunk about 50. It
+  is as long as the shaft somebody dug, off the main thread.
 - A roof 500 blocks up shades the ground; light comes in from the sides. Deep down there is no source, so 0.
 - **`World::set_block` does not change.** It stays one map insert. Keeping tops up to date in it would ask the land for every block the server
   changes: 4,096 cold columns at 36 us are 148 ms in one fluid step, and a tick has 16.7 [C from `BENCHMARKS.md` ¹³⁹].
