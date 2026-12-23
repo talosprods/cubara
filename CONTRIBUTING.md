@@ -71,6 +71,9 @@ Every check of a PR is green before it merges (GitHub Actions,
   Which tests a job runs is cargo's package selection and a few names;
   `scripts/check-ci-test-parts.sh` holds the workflow's lists to each other.
 
+  After a merge the same jobs build `main` for the cache and run no test: its
+  tree is the one the pull request's round tested.
+
   GitHub often has no Mac to give. Then that job's tests may run on a Mac of our
   own, on exactly the tree that merges, and the PR says so.
 
