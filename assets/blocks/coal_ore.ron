@@ -6,9 +6,11 @@ Material(
     faces:  All("coal_ore"),
     shapes: [Full],
     drops:  Item((item: "cubara:coal", count: 1)),
-    // 0 hand, 1 wood, 2 stone, 3 iron: any pick gets it out. A lower
-    // one breaks the block and gets nothing.
+    // 0 hand, 1 wood, 2 stone, 3 copper, 4 steel (ORES_AND_TOOLS.md 4.1):
+    // any pick gets it out. A lower one breaks the block and gets nothing.
     requires_tier: 1,
     // Ticks of work at speed 1, as iron ore.
     hardness: Some(210),
+    // Rock: the pick (ORES_AND_TOOLS.md 4.2).
+    tool: Some(Pick),
 )

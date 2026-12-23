@@ -170,7 +170,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // #348. The assets gained nine blocks and twelve items, none of them in this
 // world. Taking those files away again gives the old value back, with every line
 // of code as it is now.
-const KNOWN_SURVIVAL_HASH: u64 = 0x3B8D_77C3_E5C9_924B;
+const KNOWN_SURVIVAL_HASH: u64 = 0x8DE0_0D80_4079_7444;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

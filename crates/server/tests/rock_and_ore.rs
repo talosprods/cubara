@@ -11,12 +11,13 @@ use cubara_voxel::{Angle, FixedVec3};
 /// High enough that nothing is there.
 const SKY: i32 = 400;
 
-/// The picks, by their tier.
-const PICKS: [&str; 4] = [
+/// The picks, by their tier. The third is iron's until copper has one.
+const PICKS: [&str; 5] = [
     "",
     "cubara:wooden_pick",
     "cubara:stone_pick",
     "cubara:iron_pick",
+    "cubara:steel_pick",
 ];
 
 /// A server with the shipped assets and one player in the empty sky.
@@ -73,8 +74,8 @@ fn every_ore_drops_what_the_table_says_with_its_tool() {
         ("cubara:iron_ore", 2, "cubara:raw_iron", 1),
         ("cubara:gold_ore", 3, "cubara:raw_gold", 1),
         ("cubara:power_ore", 3, "cubara:power_dust", 4),
-        ("cubara:diamond_ore", 3, "cubara:diamond", 1),
-        ("cubara:emerald_ore", 3, "cubara:emerald", 1),
+        ("cubara:diamond_ore", 4, "cubara:diamond", 1),
+        ("cubara:emerald_ore", 4, "cubara:emerald", 1),
     ];
     let ores: Vec<_> = ROCKS.iter().filter_map(|rock| rock.ore).collect();
     assert_eq!(ores.len(), table.len());

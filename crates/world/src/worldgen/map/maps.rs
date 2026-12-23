@@ -174,6 +174,10 @@ impl Maps {
     /// (`docs/ROCK_LAYERS.md`): the one switch the layers are turned on with. The
     /// ground is that of [`with_canyons`](Self::with_canyons) to the bit; a job
     /// over voxels prepares the land the ore in them reads besides its own.
+    ///
+    /// It passes no lakes, whatever the game's maps have. Before the game calls it
+    /// (`docs/ROCK_LAYERS.md` §7, PR 7) it must take the game's own switches, or the
+    /// lakes go out of the world with the layers coming in.
     pub fn with_layers(seed: u64) -> Arc<Self> {
         Self::build_with(seed, Steep::new(seed), KEEP, REACH, [false, true, true])
     }

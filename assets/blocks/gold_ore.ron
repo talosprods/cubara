@@ -6,9 +6,12 @@ Material(
     faces:  All("gold_ore"),
     shapes: [Full],
     drops:  Item((item: "cubara:raw_gold", count: 1)),
-    // 0 hand, 1 wood, 2 stone, 3 iron: an iron pick, until there is steel. A lower
-    // one breaks the block and gets nothing.
+    // 0 hand, 1 wood, 2 stone, 3 copper, 4 steel (ORES_AND_TOOLS.md 4.1):
+    // a copper pick, and the iron one until there is copper. A lower one breaks
+    // the block and gets nothing.
     requires_tier: 3,
     // Ticks of work at speed 1, as iron ore.
     hardness: Some(210),
+    // Rock: the pick (ORES_AND_TOOLS.md 4.2).
+    tool: Some(Pick),
 )
