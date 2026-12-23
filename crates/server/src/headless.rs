@@ -500,6 +500,7 @@ impl Session {
                 .as_ref()
                 .map(|r| r.fingerprint())
                 .unwrap_or(0),
+            tick: self.server.sim.tick,
         });
         // **The view's own backfill is the handshake.** `open_view` centres
         // the view, and a first centring makes everything in range newly

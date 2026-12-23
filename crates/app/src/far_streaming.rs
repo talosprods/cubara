@@ -5703,6 +5703,7 @@ mod tests {
         let flights = gate_flights(&WorldGen::new(seed));
         for (name, start, look, seconds) in flights {
             let flight = Flight {
+                hour: None,
                 start,
                 look,
                 speed: FLY_SPEED,
@@ -5971,6 +5972,7 @@ mod tests {
         for (name, start, look, seconds) in flights {
             for (model, workers) in models {
                 let flight = Flight {
+                    hour: None,
                     start,
                     look,
                     speed: FLY_SPEED,

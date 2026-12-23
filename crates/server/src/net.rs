@@ -499,6 +499,7 @@ mod tests {
             you: PlayerId(0),
             blocks: 1,
             items: 2,
+            tick: 3,
         });
         assert_eq!(
             client.poll(),
@@ -507,6 +508,7 @@ mod tests {
                 you: PlayerId(0),
                 blocks: 1,
                 items: 2,
+                tick: 3,
             }]
         );
     }

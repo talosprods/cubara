@@ -60,16 +60,33 @@ Every check of a PR is green before it merges (GitHub Actions,
 - what can differ on another system, in one job each:
   `clippy + build + test (windows-latest)` (DX12/Vulkan backend) and
   `clippy + build + test (macos-latest)` (Metal backend) — Clippy, the build,
-  the drawing, the network, the simulation's pinned results, and the game's
-  saves
+  the drawing, the network, the pinned results of the simulation and of the
+  generated world, and the game's saves
 
   The code is the same on all three. A test that draws nothing and touches no
   file and no socket proves nothing new on the second system, so it runs on
   Linux only; the workflow has the numbers behind this. A new test whose result
-  can differ per system belongs in a package those two jobs run.
+  can differ per system belongs in a package those two jobs run. A recorded
+  result of the generated world (`PINNED`, in `cubara-world`) goes in a test with
+  `every_system`, `pinned` or `bit_identical` in its name: those two jobs run
+  these, since every player's machine makes the land itself.
 
   Which tests a job runs is cargo's package selection and a few names;
   `scripts/check-ci-test-parts.sh` holds the workflow's lists to each other.
+
+  After a merge the same jobs build `main` for the cache and run no test: its
+  tree is the one the pull request's round tested.
+
+A branch that has no machine to build on can borrow one of GitHub's before there
+is a pull request: `.github/workflows/try.yml` runs the cargo commands you name on
+it, from `main`'s cache, in about three minutes:
+
+```bash
+gh workflow run try.yml --ref <branch> -f cargo='test -p cubara-sim ;; clippy --workspace'
+```
+
+It judges nothing. Nothing lands by it, and no speed measured there means anything:
+its graphics card is software.
 
   GitHub often has no Mac to give. Then that job's tests may run on a Mac of our
   own, on exactly the tree that merges, and the PR says so.
