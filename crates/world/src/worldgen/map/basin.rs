@@ -108,7 +108,8 @@ impl Basin {
     /// surface (`need` nodes of map level 1, the inflow over what a cell loses over
     /// the area of a node) evaporates what flows in; its level is the height of the
     /// `need`th lowest node, never over `rim - 2` blocks. Less than one node of lake,
-    /// or no node at all, is a dry basin. Integers all through (the prototype's
+    /// or no node at all, or a level that is not over the lowest node (the rim
+    /// stands under it), is a dry basin. Integers all through (the prototype's
     /// float quotient, floored).
     pub fn level(&self, heights: &mut [i64]) -> Option<i64> {
         if self.evap_ppm <= 0 || self.inflow <= 0 || heights.is_empty() {
@@ -121,7 +122,9 @@ impl Basin {
         }
         heights.sort_unstable();
         let at = (need.min(heights.len() as i128 - 1)) as usize;
-        Some(heights[at].min(self.rim - LEVEL_UNDER_RIM))
+        let level = heights[at].min(self.rim - LEVEL_UNDER_RIM);
+        // A level at or under the lowest node covers no node: no water, a salt flat.
+        (level > heights[0]).then_some(level)
     }
     /// The height the land of this basin has after deepening, in 1/256 block.
     ///

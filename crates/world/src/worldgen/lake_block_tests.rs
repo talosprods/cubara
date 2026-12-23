@@ -392,3 +392,42 @@ fn the_lakes_of_the_games_seed() {
         );
     }
 }
+
+/// **The bound over a square wider than 16 km** (the branch that lowers the low side
+/// by the deepest floor outright, `Maps::lakes_widen`): a square of 20,000 blocks
+/// round a wet lake of map level 2 has a floor and a top that hold that lake's
+/// water and its floor (the coordinator's review of #577).
+#[test]
+fn the_bound_of_a_wide_square_holds_a_level_2_lake() {
+    let gen = lake_gen(1000);
+    let mut seen = 0;
+    for rz in -1..=1 {
+        for rx in -1..=1 {
+            for l in gen.maps().made(RegionKey::new(2, rx, rz)).lakes.iter() {
+                if l.level != 2
+                    || l.dry
+                    || seen >= 3
+                    || gen.maps().ground(l.x as i32, l.z as i32) < 0
+                {
+                    continue;
+                }
+                seen += 1;
+                let (cx, cz) = (l.x as i32, l.z as i32);
+                let (min, max) = ([cx - 10_000, cz - 10_000], [cx + 10_000, cz + 10_000]);
+                let (lo, hi) = gen.maps().surface_bound(min, max);
+                let top = hydro::lake_top(l).unwrap();
+                assert!(hi >= top, "the bound's top {hi} is under the water {top}");
+                let floor = hydro::lake_ground(l, l.x, l.z).map(|g| (g * 256.0) as i32);
+                if let Some(f) = floor {
+                    assert!(lo <= f, "the bound's bottom {lo} is over the floor {f}");
+                }
+                let c = gen.column(cx, cz);
+                assert!(
+                    (c.surface - SEA_LEVEL + 1) * 256 > lo,
+                    "the column's surface is under the bound's bottom"
+                );
+            }
+        }
+    }
+    assert!(seen >= 1, "no wet lake of map level 2 round the origin");
+}

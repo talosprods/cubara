@@ -189,7 +189,42 @@ fn the_level_is_the_same_from_every_region_that_sees_the_basin() {
             assert!(seen > 0, "seed {seed}: map level 1 does not know the basin");
         }
     }
-    assert!(under_the_rim >= 20, "basins with water: {under_the_rim}");
+    assert!(under_the_rim >= 10, "basins with water: {under_the_rim}");
+}
+
+/// A level that is not over the lowest node covers no node: a salt flat, not a lake of
+/// no depth (the coordinator's review of #573).
+#[test]
+fn a_level_at_or_under_the_lowest_node_is_dry() {
+    let mut b = basin(1_000_000_000, 100_000);
+    b.rim = 100 * 256;
+    let mut nodes: Vec<i64> = (1..=100).map(|i| 10_000 + i * 100).collect();
+    assert!(b.level(&mut nodes.clone()).is_some());
+    // The rim under the lowest node: the level is the rim's and covers none.
+    b.rim = nodes[0] + 300;
+    assert_eq!(b.level(&mut nodes), None);
+}
+
+/// Every level-0 region that lists a basin lists the same record (the fields the pins
+/// hash, and the box and the water it feeds).
+#[test]
+fn a_basin_is_one_record_in_every_level_0_region() {
+    for seed in SEEDS {
+        let maps = Maps::new(seed);
+        let mut seen: std::collections::HashMap<u64, Basin> = Default::default();
+        let mut twice = 0;
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for b in &maps.region(0, rx, rz).grid.basins {
+                    if let Some(o) = seen.insert(b.id, *b) {
+                        assert_eq!(o, *b, "seed {seed}: two records of one basin");
+                        twice += 1;
+                    }
+                }
+            }
+        }
+        println!("seed {seed}: {} basins, {twice} listed twice", seen.len());
+    }
 }
 
 #[test]
