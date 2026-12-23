@@ -172,7 +172,7 @@ fn the_farthest_block_of_a_cluster_is_ore() {
     let squares = Squares::default();
     let mut open = Open::new(&squares, |_, _| 1000);
     let mut farthest = 0;
-    for i in 0..6000 {
+    for i in 0..12_000 {
         let cell = [i % 80, -(i / 80 % 20), i / 1600];
         let Some(cluster) = cluster(&l, &mut open, cell) else {
             continue;
@@ -197,18 +197,20 @@ fn the_farthest_block_of_a_cluster_is_ore() {
 /// program of its own.
 #[test]
 fn clusters_grow_with_the_distance_from_the_surface_and_level_off() {
-    // Blocks of a cluster, and ore in 10,000 blocks of its own rock and of all.
+    // Blocks of a cluster of a common ore, and such ore in 10,000 blocks of its own
+    // rock; and any ore in 10,000 blocks of all.
+    let common = |bed: Bed| ROCKS[usize::from(bed.rock)].size == 256;
     let mut before = 0.0;
     for (deep, mean, own, all) in [
-        (4, 6.0, 11.0, 8.0),
-        (30, 10.0, 24.0, 17.0),
-        (60, 16.0, 35.0, 25.0),
-        (128, 34.0, 71.0, 51.0),
-        (256, 82.0, 125.0, 90.0),
-        (500, 146.0, 222.0, 158.0),
-        (1000, 146.0, 215.0, 151.0),
+        (4, 6.0, 11.0, 5.9),
+        (30, 10.0, 24.0, 12.3),
+        (60, 16.0, 35.0, 18.0),
+        (128, 34.0, 71.0, 36.8),
+        (256, 82.0, 125.0, 65.0),
+        (500, 146.0, 222.0, 114.0),
+        (1000, 146.0, 215.0, 109.0),
     ] {
-        let (mut rock, mut ore) = (0, 0);
+        let (mut rock, mut ore, mut any) = (0, 0, 0);
         let mut sizes = Vec::new();
         for seed in SEEDS {
             let l = layers(seed);
@@ -219,15 +221,19 @@ fn clusters_grow_with_the_distance_from_the_surface_and_level_off() {
                 let (x, z) = columns(hash(seed, i, 81));
                 let origin = [x & !15, y, z & !15];
                 let filled = fill(&l, origin, &mut open);
-                rock += filled.0.iter().filter(|&&bed| has_ore(bed)).count();
-                ore += filled.1.iter().filter(|&&ore| ore).count();
+                rock += filled.0.iter().filter(|&&bed| common(bed)).count();
+                for (&bed, _) in filled.0.iter().zip(&*filled.1).filter(|(_, ore)| **ore) {
+                    ore += i32::from(common(bed));
+                    any += 1;
+                }
                 let cluster = cluster(&l, &mut open, origin.map(|v| v / 16));
+                let cluster = cluster.filter(|c| common(c.bed));
                 sizes.extend(cluster.map(|c| blocks(&l, &c).len()));
             }
         }
         let size = sizes.iter().sum::<usize>() as f64 / sizes.len() as f64;
-        let part = |of: usize| 10_000.0 * ore as f64 / of as f64;
-        let (in_own, in_all) = (part(rock), part(3 * 700 * Chunk::VOLUME));
+        let part = |ore: i32, of: usize| 10_000.0 * f64::from(ore) / of as f64;
+        let (in_own, in_all) = (part(ore, rock), part(any, 3 * 700 * Chunk::VOLUME));
         eprintln!("{deep}: {size:.1} blocks, {in_own:.1} and {in_all:.1} in 10,000");
         for (got, want) in [(size, mean), (in_own, own), (in_all, all)] {
             assert!((got / want - 1.0).abs() < 0.2, "{deep}: {got}, not {want}");
@@ -245,6 +251,40 @@ fn clusters_grow_with_the_distance_from_the_surface_and_level_off() {
     }
     assert!((0..700).all(|d| (0..=3).contains(&(radius(d + 1) - radius(d)))));
     assert_eq!([0, 512, 700, 5000].map(radius), [330, 1000, 1000, 1000]);
+}
+
+/// **A gem lies in small clusters**, gold and the power ore in middling ones: a
+/// player has no use for the 120 diamonds a full one would hold.
+#[test]
+fn a_gem_lies_in_small_clusters() {
+    for (ore, mean) in [("iron", 146.0), ("gold", 62.0), ("diamond", 18.0)] {
+        let rock = ROCKS
+            .iter()
+            .position(|rock| rock.ore == Some(&format!("cubara:{ore}_ore")))
+            .expect("an ore of the table");
+        let (mut clusters, mut held, mut i) = (0, 0, 0);
+        let layers = SEEDS.map(layers);
+        while clusters < 2000 {
+            i += 1;
+            let l = &layers[i as usize % SEEDS.len()];
+            let (x, z) = columns(hash(l.seed, i, 99));
+            let place = place(l.seed, [x >> 4, -((i % 300) as i32), z >> 4]);
+            let [x, y, z] = place.0;
+            if usize::from(l.bed_at(x, y, z).0.rock) != rock {
+                continue;
+            }
+            let squares = Squares::default();
+            let mut open = Open::new(&squares, |_, _| y + 500);
+            let mut corners = Corners::new(l, place.0, place.0);
+            if let Some(cluster) = Cluster::at(&mut corners, &mut open, place) {
+                held += blocks(l, &cluster).len();
+                clusters += 1;
+            }
+        }
+        let got = held as f64 / f64::from(clusters);
+        eprintln!("{ore}: {got:.1} blocks");
+        assert!((got / mean - 1.0).abs() < 0.2, "{ore}: {got}, not {mean}");
+    }
 }
 
 /// Of 20,000 places at each distance from the open the design's share has a
@@ -556,5 +596,5 @@ fn the_ore_of_100_chunks() {
             }
         }
     }
-    assert_eq!((blocks, sum), (4259, 0x6c5e_0507_2445_3f5a), "{sum:#x}");
+    assert_eq!((blocks, sum), (3076, 0x43db_8c00_09ac_7c9b), "{sum:#x}");
 }

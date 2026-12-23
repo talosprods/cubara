@@ -33,7 +33,7 @@ pub(super) fn kept(distance: i64) -> i64 {
     256 - (256 - FEWEST) * distance.min(FEWEST_AT) / FEWEST_AT
 }
 
-/// The mean radius of a cluster at `distance` blocks from the open, 1/256 block:
+/// The mean radius of a cluster of common ore at `distance` blocks from the open, 1/256 block:
 /// it grows fastest at the surface and is level at [`FAR`], without a corner.
 pub(super) fn radius(distance: i64) -> i64 {
     let d = distance.min(FAR);
@@ -61,7 +61,8 @@ impl Cluster {
         (middle, h): ([i32; 3], u64),
     ) -> Option<Self> {
         let (bed, height) = corners.bed_at(middle);
-        ROCKS[usize::from(bed.rock)].ore?;
+        let rock = &ROCKS[usize::from(bed.rock)];
+        rock.ore?;
         let [x, y, z] = middle;
         let ground = open.ground(x, z);
         if y >= ground {
@@ -71,13 +72,14 @@ impl Cluster {
         if (h & 255) as i64 >= kept(distance) {
             return None;
         }
-        // From 0.75 to 1.25 times the mean.
+        // As the ore has it, and from 0.75 to 1.25 times that.
+        let mean = (radius(distance) * rock.size) >> 8;
         let size = 192 + (h >> 44 & 127) as i64;
         Some(Self {
             middle,
             bed,
             height,
-            radius: radius(distance) * size / 256,
+            radius: mean * size / 256,
         })
     }
 

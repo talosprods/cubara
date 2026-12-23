@@ -221,7 +221,7 @@ How much a face winds goes in 5 bits of the `trees` byte of walls, which is alwa
 **The two looks.** Calmer is bright with 35% of a warm grey of nearly its own lightness. Drawn on the same cuts and walls: calmer looks more like stone, and white-blue loses its blue, so diamond rock and pale rock come within 16 [C].
 **We build bright**: the owner chose the bright palette for the canyons, and in this design a rock's colour is what tells a player where to dig. PR 6 shows both in the game. Going to calmer changes numbers in one table and runs the generator.
 
-**One table in Rust**, `cubara_voxel::rock::ROCKS`: block, texture, colour, ore, cards. Not files in `assets/rocks/`, as the issue proposed: a changed number there would change every world without `WORLDGEN_VERSION` noticing.
+**One table in Rust**, `cubara_voxel::rock::ROCKS`: block, texture, colour, ore, `size` of its clusters (§5), cards. Not files in `assets/rocks/`, as the issue proposed: a changed number there would change every world without `WORLDGEN_VERSION` noticing.
 The thicknesses of the bands become an array of their own, because they no longer belong to a colour.
 
 ### 4.2 Tools and drops
@@ -255,6 +255,17 @@ With `d` the distance to the open in blocks, at most 512:
 
 It grows fastest at the surface and slower with distance, and is level at 512 without a corner.
 
+**Not every ore's clusters are that large.** `size` in the table of rocks (§4.1), in 1/256, multiplies the radius before the 0.75 to 1.25: `r = r * size >> 8`.
+
+| Ore | `size` | Blocks a cluster, 500 in |
+|---|---|---|
+| Coal, copper, iron | 256 | 146 (iron [M]) |
+| Gold, the power ore | 192 | 62 [C], gold 64 [M] |
+| Diamond, emerald | 128 | 18 [C], diamond 18 [M] |
+
+With one size for all, a cluster 300 blocks in would hold about 120 diamonds, and a player has a use for 31. `a_gem_lies_in_small_clusters` holds the three averages within 20%, over 2,000 clusters each.
+The tables below are of the common ores, but for the last row, "any ore in all rock".
+
 **How many are kept falls with the distance**: `KEEP(d) = 256 - 96 * min(d, 256) / 256` of 256 candidates. All of them at the surface, 5 of 8 from 256 blocks in. The start so has more clusters, still small, and the deep is
 what it was at 5 of 8 everywhere. A candidate under 160 is always kept, so the others only add to those.
 
@@ -265,7 +276,7 @@ what it was at 5 of 8 everywhere. A candidate under 160 is always kept, so the o
 | Cluster, median / p90 [M] | 5 / 13 | 9 / 19 | 15 / 28 | 29 / 64 | 68 / 154 | 127 / 270 | 126 / 269 |
 | Kept of 256 [C] | 255 | 245 | 234 | 208 | 160 | 160 | 160 |
 | Ore in its own rock [M] | 0.11% | 0.24% | 0.35% | 0.71% | 1.25% | 2.22% | 2.15% |
-| Any ore in all rock [M] | 0.08% | 0.17% | 0.25% | 0.51% | 0.90% | 1.58% | 1.51% |
+| Any ore in all rock [M], with the three sizes | 0.06% | 0.12% | 0.19% | 0.37% | 0.67% | 1.20% | 1.13% |
 
 Today's iron is about 1% of all stone below y 40 [R].
 
@@ -280,6 +291,8 @@ Following is measured: 418 beds with ore, walked from the surface, always down a
 | 256 to 400 | 4.8 | 6 | 1.4 | 0.7 |
 | 400 to 600 | 6.0 | 8 | 1.9 | 0.9 |
 
+The table was made with one size for every ore. With the three of today gold is 0.42 of what stands in its column, and any ore in a shaft 0.72 to 0.76 [C]; iron stays.
+
 - **Following a layer is the way to one ore**: about 3 times as much iron as a shaft, 4 to 7 times as much gold.
 - **A shaft gives more ore of any kind.** It passes every rock and goes twice as fast. That is a fact of layers with an ore each, not of these numbers.
 - **A shaft is luck for one ore.** Of 120 shafts of 702 blocks, 69 met iron, 69 coal, 43 gold, 36 diamond, 17 emerald [M]. 75 met any ore within 250 blocks [M].
@@ -287,7 +300,7 @@ Following is measured: 418 beds with ore, walked from the surface, always down a
 - **The start is modest.** The first minutes down a bed give an ore block about every two minutes, and a cluster is 5 to 15 blocks. A canyon's wall, a cave or a bare slope is the better start. With 5 of 8 kept at every depth it was
   every three minutes, which was judged too thin. `the_start_holds_more_clusters_than_the_deep` holds the share: of 20,000 candidates at 4, 128 and 256 or more blocks in, the kept are within 2% of 255, 208 and 160 in 256.
 
-**As built (PR 2)**, at the same places and distances: 6.3, 10.1, 16.1, 34.9, 82.0, 146.5 and 145.9 blocks a cluster, and the shares of the table to its last digit [M]. The row "Kept" was 1 lower at the first three; the formula, rounding down, gives what stands there now.
+**As built (PR 2)**, at the same places and distances, with one size for every ore as in the prototype: 6.3, 10.1, 16.1, 34.9, 82.0, 146.5 and 145.9 blocks a cluster, and the shares of the table to its last digit [M]. The last row was then 0.08, 0.17, 0.25, 0.51, 0.90, 1.58 and 1.51%. The row "Kept" was 1 lower at the first three; the formula, rounding down, gives what stands there now.
 
 ## 6. Worlds that exist
 
