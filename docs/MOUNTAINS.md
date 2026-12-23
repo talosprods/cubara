@@ -2,8 +2,8 @@
 
 **Status: the design to build from**, for block 3.5 of the roadmap (#357, #358, #359), and for where a river falls anywhere in the
 world. It builds on `LAND.md`, which comes first. The gaps are filled logically and not asked (`PHASE3_ARCHITECTURE.md` §12.22.9): a
-value the owner did not give is marked **PROVISIONAL**, stands in one place in the code, and is in the table of §13. He sees the
-result, and his word replaces ours.
+value the owner did not give is **PROVISIONAL**, stands in one place in the code, and is in the table of §15. He sees the result, and
+his word replaces ours.
 
 **Labels on numbers.** [M] measured for this design on the real ground of a young range (the prototype's height files of seed 1000:
 squares of 4 and 19 km, with and without rock). [C] calculated: the rule of §5 run over that same ground, or a sum over the maps' own
@@ -141,8 +141,9 @@ fn cut(h, was, e, s: &Stairs) -> Cut {
 }
 ```
 
-With `FLOOR_RUN` 220, `NOTCH` 10, `OPEN` 40, `KEEP` 32, `WALL` 6. With more than one main river near, the lowest answer counts. It
-never returns more than `h`.
+With `FLOOR_RUN` 220, `NOTCH` 10, `OPEN` 40, `KEEP` 32, `WALL` 6. With more than one main river near, the lowest answer counts. Tried on
+600,000 cases [C]: it never raises land, land that was higher stays higher, a river's level never rises on its way down, and 512 blocks
+from the river it changes nothing.
 
 - **The floor.** Land that stood less than `rim` over the river is pressed flat. A thirty-second of its height is kept, so a meadow
   rises 2 or 3 blocks from the river to the wall, and the river falls 3 or 4 along the whole floor, a block at a time.
@@ -428,3 +429,84 @@ anything. Everything follows from the seed and the place.
 
 If the column goes over its budget: the nearest main river is found once for a square of 8 x 8, as the canyons' winners are, and only
 squares near a wall ask for each column.
+
+## 12. How it meets the other designs
+
+| Design | What passes between them |
+|---|---|
+| `LAND.md` | Comes first. Its ranges, passes, hills and deltas stay as they are. Its search `check::way_up` is our test. One line on its side: map level 2 chooses no lake within 512 of a stair (§5.6) |
+| `WATER_FLOW.md` | §6 is its step G0. Its L6 can start after our step 2, and steps and side falls come to it later through the same record |
+| `BIOMES.md` | Nothing changes. Walls are bare by its own rule (rock where the ground steps 3 or more), floors are wood, meadow or snow by their warmth. It reads the ground after the cut |
+| `SEASONS.md` | Its *"white ledges on dark rock"* gets its ledges. Falls do not freeze; a lake on a floor does, like any lake |
+| `ROCK_LAYERS.md` | §8. The switch of the rock in the climb is ours; which rock shows is its |
+| `CAVES.md` | Its storeys hang on the valley's level `V`: that is the lowered level. Mouths come where the ground steps 9 or more, so caves open in the walls |
+| `VOLCANOES.md` | One more place it refuses: where a stair lies under the cone, or the cone would dam a floor |
+| The canyons, §12.21 | A canyon's land has no stairs (§5.6). §6.2 replaces its step 3b |
+| #385 | §5.5. Its open test becomes a gate of step 4 |
+| `LIGHT.md` | Nothing. When mountains throw shadows, the walls make the evening come early on a floor |
+| Villages and buildings, to be designed | A floor is the flat ground of the mountains. `Near` says where one lies and how wide it is |
+
+## 13. The steps
+
+One pull request each. All after `LAND.md` is on in the game. Each of 1, 2, 4, 5 and 6 changes the land, so each takes the next world
+version when it goes on (§12.27.1); two that are ready together share one. Every picture comes from `--screenshot`, before the numbers
+are fixed, without text in it, at the same places for every variant. **The places**: seed 1000's best young range, and the nearest
+main valley, old range and hilly river to where the world starts, found by rule (`places.rs`).
+
+**Step 1. The rock goes on** (§8). `worldgen/mod.rs`, `map/maps.rs`; every pin of the land, and the goldens with a mountain in them, each
+named with what changed and why; `BENCHMARKS.md`. *He sees* cliffs and ledges where there were even slopes.
+*Pictures*, three variants: the hardest layers to 2.2 (`LAND.md`'s), to 1.8 (fewer walls), to 2.8 (as the prototype had it). From the
+foot of the young range, from half way up, from 3,000 in the air, and one of the old range.
+
+**Step 2. Rivers fall over ledges, and the record** (§6.1 to §6.3, the kind `Ledge`). `map/stairs.rs`, the regions of map levels 1 and 2,
+`hydro/mod.rs`, `river_ground.rs`, `places.rs`, the count of §6.4. *He sees* the first waterfalls, in hills, old ranges and
+mountain brooks: a wall of water until `WATER_FLOW.md` L6 makes them run. **From here that design can go on.**
+*Pictures*, three variants: 6 to 24 high (this design), 4 to 12 and twice as many, 12 to 40 and half as many. A brook 2 wide in the
+hills and a river of 3 to 5 in an old range, from 30 and from 200 blocks.
+
+**Step 3. The valleys, behind a switch** (`Maps::with_valleys`; §5 without lakes, kinds `Step` and `Wall`). `valley.rs`, the stairs of the
+main rivers, the brooks' levels, `river_ground.rs`' new order, the walls through `up_cliff`, the slot. Map level 3 only, so everything
+within 33 km. *He sees*, in the pictures: a valley from its floor, with the fall at its end.
+*Pictures*, four variants, the ones that matter most: **A** many low steps, narrow (`STEP_MOST` 96, `RIM` 48: floors 140 wide, walls to
+140); **B** this design (144 and 80: 280 wide, walls to 220); **C** high and wide (200 and 100: 340 wide, walls to 300; only with #385's
+second design); **D** as B, with walls of one slope and no ledges. From the floor looking up the valley, from the floor at a side
+fall, from the top of the wall, from the air over three floors.
+
+**Step 4. The valleys on, near and far** (§10). Map level 2, `surface_bound`, the voxels' box, the switch gone, `--bench worldgen`, `gate`
+and `flight` before and after. *He sees* them in his world.
+*Pictures*: one line of sight towards the range at 40, 32, 20, 8, 3 and 1 km, to judge that nothing jumps.
+
+**Step 5. Lakes on the floors** (§5.4). `valley.rs`, `map/stairs.rs`. *He sees* a lake between walls with a fall running into it, and a small
+one in a bowl under the ridge.
+*Pictures*, three variants: one floor in four with a dry strip (this design); one in two; one in eight, but from wall to wall.
+
+**Step 6. The falls of a canyon** (§6.2, kinds `Rim` and `Spring`). `canyon/lift.rs`, `hydro/mod.rs`, and §12.21.2 and §12.21.11 rewritten to
+match. After the canyons are on. *He sees* brooks drop from a canyon's rim and springs come out of its wall; no dry beds that stop.
+*Pictures*, three variants: one drop from the rim (this design); three leaps, one off each cliff; the chute of §12.21.2.
+
+Steps 5 and 6 are independent of each other. Step 6 needs step 2 but not step 3.
+
+## 14. The tests
+
+Every one is seen red once before its pull request, with the table "injected, caught by" in it (`scripts/check-tests-can-fail.sh`).
+
+| Step | Test | Turns red when |
+|---|---|---|
+| 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), now on the game's own maps | the hard layers get their top back; a wall closes a valley |
+| 2 | `a_piece_of_river_keeps_its_ends`: at both ends of every stair the level is the old height | the drop is gathered from the wrong end, or rounding eats a block |
+| 2 | `a_ledge_lies_where_the_rock_gets_softer` | the tilt is read at the wrong place |
+| 2 | `a_fall_is_between_two_columns`: at every lip water and ground stand at `top` on one side and at `foot` on the other | a segment is drawn between the two points of a lip, and the fall is a slope again |
+| 2 | `every_reader_finds_the_same_falls`: tile, coarse cell of 16, far quads of 64 and 512; same kinds and heights, places within 34 | a reader works one out for himself |
+| 2 | `water_never_climbs`: along every wet line of 12 regions of map levels 1 to 3, and across their borders | the pass down the tree is left out, or two regions disagree |
+| 2 | `falls_come_as_often_as_designed`, and `falls_census`, which prints | §6.4 |
+| 3 | `the_cut_never_raises_land`, `higher_land_stays_higher`, `the_cut_ends_at_512`, `a_floor_opens_at_its_lower_end`: the function alone, over every step and rim | a constant is changed without looking at the other end |
+| 3 | `every_floor_has_a_way_out` (§7) | the walls close a floor, or the old land under them got too steep |
+| 3 | `a_range_has_the_floors_and_walls_it_should`: floors 10 to 25% of a young range, walls 3 to 7%, the middle floor 200 to 400 wide | the height is taken from the wrong river |
+| 3 | `side_valleys_hang_with_a_waterfall`: of the brooks that drain 0.25 km² and reach a wall of 40 or more, nine in ten have a `Fall` of the wall's height | a brook runs down the wall instead |
+| 3 | `a_valley_is_the_same_from_two_windows`: columns through two regions, two tiles and alone | a margin is too small, or something remembered decides |
+| 3 | goldens `a_valley_from_its_floor`, `a_valley_from_its_wall`, `a_river_falls_into_its_valley` | the picture itself |
+| 4 | `a_far_valley_is_the_near_valley`: map levels 2 and 3 at the same points, within a 16th of the quad in nine cells of ten and an 8th in 99 of 100 | map level 2 answers without the cut |
+| 4 | `no_ridge_moves`: land above every wall equals the old land to the bit | the cut reaches too far |
+| 4 | `surface_bound_holds` with valleys; `no_ground_within_the_voxels_reach_is_out_of_their_box` | a floor is culled; a summit is drawn by nobody |
+| 5 | `a_lake_on_a_floor_is_level_and_held`: one height, and no lower dry column beside it but at the lip | the lake runs out at its side |
+| 6 | `a_brook_of_the_plateau_falls_from_the_rim`, `no_river_climbs_a_front`, and `a_canyon_is_an_obstacle` still green | a brook stops at the rim; an outside river is lifted; a fall became a way down |
