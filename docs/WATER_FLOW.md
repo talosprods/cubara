@@ -1024,8 +1024,9 @@ kilometre instead of nothing.
 
 The far face keeps these in bits that are free on it (`FarFace::pack`,
 `crates/render/src/far.rs:228-245`): on a water face, foam in 2 bits and `fill16` in 4
-bits of word 2 (not read for water today: `far.wgsl:344`); the rock riser's tint in the
-3 spare bits of word 0.
+bits of word 2 (not read for water today: `far.wgsl:344`); the rock riser's tint in 3
+bits of a wall's word 2, because the canyons' rocks took the spare bits of word 0. The
+one table of a far face's bits is `PHASE3_ARCHITECTURE.md` §12.23.2.
 
 ### 7.5 Shores and under water
 

@@ -404,7 +404,7 @@ let lit = tex.rgb * (light * in.ao_haze.x + LAMP_COLOUR * in.lamp);
 ```
 
 **A block that emits is drawn at least as bright as its own light, at every level** (`glow`). Lava in a volcano is land, not an edit: it is there at every distance, and a coarse node of it is in the lamp list. The slope round it
-gets no light from it beyond level 0; nobody will miss that at first. In the far terrain lava is **face kind 10** of `FarFace`; the rock colours use 2 to 9, and 10 to 15 are free. `far.wgsl` works out colours per vertex already, so there it costs nothing.
+gets no light from it beyond level 0; nobody will miss that at first. In the far terrain lava is **face kind 13** of `FarFace`; the rocks use 2 to 12 (`PHASE3_ARCHITECTURE.md` §12.23.2). `far.wgsl` works out colours per vertex already, so there it costs nothing.
 
 `LAMP_COLOUR` is `(1.0, 0.72, 0.42)`. Cost where lamps are: that one value, on those nodes. Reported at an extra eye, not a gate.
 
@@ -770,7 +770,7 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 
 **Step 14. Figures, items, the hand, and the haze under water, in local light** (§9.5, §9.2). Sees: a friend in a dark cave is dark. Files: `render/src/{figure,water}.rs`, `figure.wgsl`, `app/src/game.rs`. After 7; the lamp's value after 9.
 
-**Step 15. Lava.** With whichever brings the block, the volcano or the fluid: `emits: 15`, `glow` at every level, far kind 10. After 9.
+**Step 15. Lava.** With whichever brings the block, the volcano or the fluid: `emits: 15`, `glow` at every level, far kind 13. After 9.
 
 **Step 16. Points of light from afar** (§9.4). Files: `render/src/far_lamps.rs` (new), `app/src/game.rs`. After 10.
 
@@ -834,7 +834,7 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 | How much a night takes off the sky's light, for rules | 11 levels | The classic game | `NIGHT_LOSS`, when a rule asks |
 | Which shadows | In classic under things, mountains later; sharp ones in the other modes | *"op een gegeven moment"*; the M3's room | step 13, §1.1 |
 | Lamps from afar | Yes, as points of light, last | A base at night is something to walk home to | step 16 |
-| Lava from afar | Glows at every distance | His volcano is a dark mountain with lava | far kind 10 |
+| Lava from afar | Glows at every distance | His volcano is a dark mountain with lava | far kind 13 |
 | Other worlds | A world may have no sky | §12.22.6: the code may not assume one world | `source_sky` |
 
 ## 14. Where this design is weakest

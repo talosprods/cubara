@@ -10069,3 +10069,44 @@ change. He sees it in the result, and his word replaces ours.
 | How the breath's bubbles look | As in #568 |
 | Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
 
+### 12.23 The designs of 23 December 2026, and what they share
+
+#### 12.23.1 Where each design is
+
+Each of these is the design to build from. Where one of them and an older section here differ, the newer document holds.
+
+| Document | What it designs | Issues |
+|---|---|---|
+| [`LIGHT.md`](LIGHT.md) | Day and night, light a block, lamps: the classic mode | #366 to #368 |
+| [`LIGHT_MODERN.md`](LIGHT_MODERN.md) | The two modes above it. Its measurement comes after the torch | |
+| [`WATER_FLOW.md`](WATER_FLOW.md) | Rivers that visibly run, waterfalls, water a player lets loose, the bucket | #345 |
+| [`LAND.md`](LAND.md) | Winding seas, islands, passes, deltas | #569 |
+| [`BIOMES.md`](BIOMES.md) | The real temperature, ten biomes, their grounds and trees | #360 to #365 |
+| [`SEASONS.md`](SEASONS.md) | Snow, ice, the year of the trees, saplings and growth | #370 to #375 |
+| [`ROCK_LAYERS.md`](ROCK_LAYERS.md) | Winding layers with an ore in each | #570 |
+| [`VOLCANOES.md`](VOLCANOES.md) | A dark cone whose lava rises and falls | #351 |
+| [`CAVES.md`](CAVES.md) | A network of cracks, streams under the ground, halls | #535 |
+
+**World versions**, one step each: the canyons 7, the lakes 8, the land with its climate and the start that has a winter 9, the biomes 10. Whoever comes after that takes the next number when
+the pull request goes on, not when the work starts.
+
+#### 12.23.2 The three words of a far face
+
+Five of these designs wanted the same spare bits of `FarFace`. This table is the one place that hands them out. **Who needs a bit changes this table in the same pull request.**
+
+| Word | Bits | |
+|---|---|---|
+| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, where it means nothing today: this rock winds (`ROCK_LAYERS.md` §3) |
+| 1 | `top:18 rise:14` | From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
+| 2 | by what the face is, below | |
+
+| Word 2 | 0 to 7 | 8 to 15 | 16 to 23 | 24 to 31 |
+|---|---|---|---|---|
+| A top of ground or rock | `mix[0]` | `mix[1]` | `open` | `trees` |
+| A wall | `mix[0]` | `mix[1]` | `open` | `winds:5` (`ROCK_LAYERS.md`), `fall:3`, the streak of a narrow waterfall (`WATER_FLOW.md` §7.4) |
+| Water, kind 1 | `fill16:4 foam:2` (`WATER_FLOW.md` §7.4), `ice:2` (`SEASONS.md`): 0 the sea, 1 a lake or a slow river, 2 never freezes | free | `open` | free |
+| Lava, kind 13 | free | free | `open` | free |
+
+- **`kind`**: 0 ground whose stone is plain, 1 water, 2 to 12 the eleven rocks, 13 lava, 14 basalt, 15 ash. **The sixteen are used up.** The next kind of ground is a `surface`, not a kind.
+- **`kind` and `surface` are both read.** `kind` is the colour of the face's stone, `surface` the colour of its ground, and `mix` says how much of each shows. So `surface` needs no rock and no volcano of its own: 27 of the 32 are in use.
+- `top` in 14 bits is -8,192 to 8,191. The land spans -6,500 to 4,096, and a volcano adds 1,500 at most. A step taller than 8,191 is two faces.
