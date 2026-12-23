@@ -4143,6 +4143,160 @@ mod tests {
     /// own copy of the rising tops' corners comes and goes with its node:
     /// in the arena's usage while it is resident, given back whole when it
     /// leaves.
+    /// A renderer over one level-3 node with a late cover of one top, seen
+    /// from above, the node standing late.
+    fn late_cover_renderer(pose: CameraPose) -> Option<Renderer> {
+        let (mut r, _assets) = Renderer::offscreen(64, 64, pose, ArenaCapacity::FLOOR)?;
+        let top = |x: u32, z: u32, u_max, v_max| {
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+                .with_corner(u_max, v_max)
+        };
+        let mut mesh = cubara_voxel::Mesh {
+            vertices: vec![
+                top(0, 0, false, false),
+                top(0, 8, true, false),
+                top(8, 8, true, true),
+                top(8, 0, false, true),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        mesh.group_by_face();
+        let envelope = cubara_voxel::Envelope {
+            n: 16,
+            cell: 8,
+            rows: vec![40; 256],
+            tops: vec![10; 256],
+            floors: vec![10; 256],
+        };
+        let cover = cubara_voxel::LateCover::of(&mesh, &envelope, &Default::default());
+        let id = NodeId {
+            level: 3,
+            pos: [0, 0, 0],
+        };
+        let local = crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(128.0));
+        assert!(r
+            .arena
+            .insert_covered(&r.queue, id, [0, 0, 0], 1.0, &mesh, &cover, local));
+        r.set_morph(MorphParams {
+            bands: [None, None, Some((416.0, 480.0)), None],
+            squash: 2.0,
+            shift: 48.0,
+        });
+        Some(r)
+    }
+
+    /// One frame with nothing but the world in it, read back.
+    fn hour_frame(r: &mut Renderer, pose: CameraPose) -> crate::headless::Frame {
+        r.render(
+            pose,
+            None,
+            None,
+            &[],
+            crate::scene::Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                breath: None,
+                crosshair: false,
+                menu: None,
+            },
+            0.0,
+        );
+        r.read_frame().expect("an offscreen frame")
+    }
+
+    const OVER_THE_COVER: CameraPose = CameraPose {
+        eye: glam::DVec3::new(4.0, 70.0, 4.0),
+        look_dir: glam::Vec3::new(0.0, -1.0, 0.001),
+    };
+
+    /// **The late cover is lit by the hour**, as every other scene shader is
+    /// (`tests/golden.rs`, `every_scene_shader_shows_one_hour`): its top is
+    /// its daylight self times the hour's light on an up face.
+    #[test]
+    fn the_late_cover_shows_the_hour() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = OVER_THE_COVER;
+        let Some(mut r) = late_cover_renderer(pose) else {
+            crate::headless::skip_or_require_gpu("the_late_cover_shows_the_hour");
+            return;
+        };
+        let day = hour_frame(&mut r, pose);
+        assert_eq!(r.arena.late_covers(), 1, "no cover drawn");
+        let centre = ((32 * 64 + 32) * 4) as usize;
+        let linear = |c: u8| {
+            let v = f32::from(c) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let srgb = |v: f32| {
+            let v = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            v.clamp(0.0, 1.0) * 255.0
+        };
+        for t in [0.5, 0.8125, 0.0] {
+            r.set_hour(t);
+            let frame = hour_frame(&mut r, pose);
+            let over = crate::sky::Sky::over_daylight(&crate::sky::Sky::at(t));
+            for c in 0..3 {
+                let want = srgb(linear(day.pixels[centre + c]) * over[c]);
+                let got = f32::from(frame.pixels[centre + c]);
+                assert!(
+                    (got - want).abs() <= 3.0,
+                    "the cover at {t}, channel {c}: {got} against {want}"
+                );
+            }
+        }
+    }
+
+    /// **A new hour builds no pipeline** (design §7.2): a whole day in a
+    /// hundred frames, and nothing is compiled -- the hour is in the frame's
+    /// uniform, and no pipeline constant moves with it.
+    #[test]
+    fn a_new_hour_builds_no_pipeline() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = OVER_THE_COVER;
+        let Some(mut r) = late_cover_renderer(pose) else {
+            crate::headless::skip_or_require_gpu("a_new_hour_builds_no_pipeline");
+            return;
+        };
+        r.set_hour(0.0);
+        hour_frame(&mut r, pose);
+        let built = r.scene.pipeline_builds();
+        let constants = |t: f32| mesh_pipeline_constants(&crate::sky::Sky::at(t), 64, 64);
+        for i in 0..100 {
+            let t = i as f32 / 100.0;
+            r.set_hour(t);
+            hour_frame(&mut r, pose);
+            assert_eq!(
+                constants(t),
+                constants(0.0),
+                "a constant moves with the hour"
+            );
+        }
+        assert_eq!(
+            r.scene.pipeline_builds(),
+            built,
+            "a new hour built a pipeline"
+        );
+        // The count does see a pipeline being built: another AO floor is one.
+        r.scene.set_lighting(
+            &r.device,
+            Lighting {
+                ao_floor: 0.9,
+                ..Lighting::default()
+            },
+        );
+        assert!(r.scene.pipeline_builds() > built, "the count sees nothing");
+    }
+
     #[test]
     fn a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest() {
         // First, so it drops last -- after the device it protects.

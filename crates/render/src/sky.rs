@@ -286,12 +286,7 @@ mod tests {
             );
             // The sun's own path: above the horizon exactly while it is up.
             let a = std::f32::consts::PI * (t - RISE) / (1.0 - 2.0 * RISE);
-            let height = if (0.0..=1.0).contains(&t) {
-                a.sin()
-            } else {
-                0.0
-            };
-            assert_eq!(height > 0.0, sun_up, "t = {t}: the sun's path");
+            assert_eq!(a.sin() > 0.0, sun_up, "t = {t}: the sun's path");
             if sun_up {
                 assert!(
                     (light.sun_dir.x - a.cos()).abs() < 1e-5,
@@ -313,7 +308,7 @@ mod tests {
             assert!((am.fog_color - pm.fog_color).length() < 1e-5, "{t}");
             assert!((am.ambient_color - pm.ambient_color).length() < 1e-5);
             assert!((am.diffuse_weight - pm.diffuse_weight).abs() < 1e-5);
-            assert_eq!(Sky::at(t + 3.0).fog_color.x.round(), am.fog_color.x.round());
+            assert!((Sky::at(t + 3.0).fog_color - am.fog_color).length() < 1e-4);
         }
     }
 

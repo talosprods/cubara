@@ -902,9 +902,23 @@ pub(crate) fn build_water_pipeline_from_module(
     })
 }
 
+/// The blend constant of the tint's pass at an hour `over` the daylight:
+/// what its colour is multiplied by before it is laid over the frame, the
+/// tint's own share of it included.
+pub(crate) fn tint_blend_constant(over: glam::Vec3) -> wgpu::Color {
+    let share = f64::from(UNDER_WATER_TINT[3]);
+    wgpu::Color {
+        r: share * f64::from(over.x),
+        g: share * f64::from(over.y),
+        b: share * f64::from(over.z),
+        a: 1.0,
+    }
+}
+
 /// The pipeline of the tint laid over the frame while the eye is in water
 /// (`tint.wgsl`): one triangle over the whole screen, blended, with no depth
-/// test and nothing bound. Built once: nothing it reads changes.
+/// test and nothing bound. Built once: the hour reaches it as the pass's
+/// blend constant ([`tint_blend_constant`]).
 pub(crate) fn build_tint_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -934,7 +948,14 @@ pub(crate) fn build_tint_pipeline(
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Constant,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent::OVER,
+                }),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions {

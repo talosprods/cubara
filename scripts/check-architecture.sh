@@ -204,6 +204,30 @@ for shader in crates/render/src/shaders/mesh.wgsl crates/render/src/shaders/cove
         | report "Rule 5" "an indirectly drawn shader reads vertex_index/instance_index -- wrong on D3D12 without indirect validation (instance.rs)"
 done
 
+# One light for every scene shader: a face's brightness is `face.wgsl`'s
+# `face_light`, of the sun and the ambient in the one `struct Frame`
+# (`frame.wgsl`). A shader that reads them itself is lit by a formula of its
+# own and drifts at the first hour that differs from noon; a second `struct
+# Frame` is a second layout of the same buffer.
+for shader in crates/render/src/shaders/*.wgsl; do
+    [ -f "$shader" ] || continue
+    case "$shader" in
+        */face.wgsl | */frame.wgsl) continue ;;
+    esac
+    grep -n -E "^[^/]*frame\.(sun_dir|sun_color|ambient_color|ambient\.[xy])" "$shader" \
+        | sed "s|^|$shader:|" \
+        | report "Rule 5" "a scene shader works out a face's brightness without face_light"
+    grep -n -E "^[^/]*struct +Frame\b" "$shader" \
+        | sed "s|^|$shader:|" \
+        | report "Rule 5" "a second struct Frame -- frame.wgsl declares it once"
+done
+
+# The hour's light is the renderer's: a simulation crate that names it would
+# make the world depend on how it is drawn.
+for d in $SIM_CRATES; do [ -d "$d" ] || continue
+    grep -rnw --include='*.rs' -E "Sky|Lighting" "$d" | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//'
+done | report "Rule 3" "a simulation crate names the renderer's Sky or Lighting"
+
 # ── Rule 5 — one budget of threads ──────────────────────────────────────────
 # The game's background pools -- the mesh pool, the far terrain's, the
 # visibility search -- take their size from one budget of the machine's

@@ -1552,6 +1552,11 @@ impl SceneRenderer {
                 // in it (decision 5): one draw, and none on any other frame.
                 if in_water {
                     pass.set_pipeline(&self.tint_pipeline);
+                    // The tint takes the hour as the haze under it does, or
+                    // the sea glows at night. In the default light this is
+                    // `UNDER_WATER_TINT` to the bit.
+                    let over = crate::sky::Sky::over_daylight(&self.frame_lighting);
+                    pass.set_blend_constant(water::tint_blend_constant(over));
                     pass.draw(0..3, 0..1);
                     encoded.tint = true;
                 }
