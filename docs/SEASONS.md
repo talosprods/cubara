@@ -371,7 +371,7 @@ pub struct DueList { at: BTreeMap<[i32; 3], (u64, What)>, order: BTreeSet<(u64, 
 
 ### 8.2 Saplings
 
-- A leaf that is broken, or falls (§8.4), leaves a sapling 1 time in 20, rolled with the world's own dice (`Sim::roll`). An oak has some 60 leaves, so about three a tree [C].
+- A leaf that is broken, or falls (§8.4), leaves a sapling 1 time in 20, rolled with the world's own dice (`Sim::roll`). An oak has 65 leaves, so about three a tree [C].
 - One a species, a block and an item of one name: two crossed pictures, not solid. It is planted on the blocks its species grows on (`places_on`), with air above. When the
   ground under it goes, it drops as an item.
 - Drawn in the small pass of `LIGHT.md` step 10 for torches (`render/src/props.rs`): whichever comes first makes it. The cut-out stays out of the pass of the terrain.
@@ -387,7 +387,7 @@ the moment is where `need` is full; at most eight years ahead, else it never gro
 ```
 
 That is some 10 sums in summer, 512 at the very most. So: planted on the third day of spring, a tree by the end of spring or the first day of summer. Planted on
-the last day of autumn, a tree in the middle of the next spring. In polar land and high above the tree line, never.
+the last day of autumn, a tree in the second half of the next spring. In polar land and high above the tree line, never.
 
 At its moment:
 
@@ -417,4 +417,73 @@ At its moment:
 - **The game rule `seasons`**, on unless switched off. Off: for the temperature it is always the first day of summer. The calendar and the sun run on, trees grow all year where it is warm enough.
 - **`--season spring|summer|autumn|winter|<0..64>`** holds the date for the window, `--screenshot` and `--bench`, beside `LIGHT.md`'s `--time`. **Without it a screenshot, a bench and a test have no
   season at all**: the state "green" of §5.4, today's picture to the bit. That is why no golden image moves.
+
+## 10. Cost
+
+| What | Cost | First measured in |
+|---|---|---|
+| A vertex while something changes: one read of the map, some 20 operations | 0.01 to 0.03 ms a frame at the M3's gate eyes [E, from `LIGHT.md`'s two reads at 0.02 to 0.05]. **Budget: 0.02 ms** (#371) | step 1 |
+| A vertex at rest, a vertex in the green state | some 10 operations, under 0.01 ms [E]; one test | step 1 |
+| A pixel | one test of a flat number; a second sample only on faces that are changing. Inside the same budget | step 1 |
+| More quads, from `snow` and `tree` in the merge key | budget: 3% of the vertices at every eye (#371) | step 1, its first commit: `geometry_census`, no GPU |
+| A mesh job | one comparison a top face; the tops come from `LIGHT.md`'s walk. +1% [E] | step 1 |
+| The climate map | 50 ms of a worker at the start and once a year, 0.2 ms every 256 blocks walked, 262 KB [C] | step 1, a line `SEASON:` in `--bench worldgen` |
+| Pictures | some 60 layers more, 1.4 KB each. The array stays within 256 layers, a start-up check | step 2 |
+| The server: ice | a temperature for each cell of water a player touches, 50 ns with the four lattice points kept [E] | step 3 |
+| The server: the list | one comparison a tick. A tree some 100 edits, under 1 ms; a leaf at most 377 look-ups, 0.2 ms [E] | steps 5 and 6 |
+| Sent, saved | nothing for the seasons; some 30 bytes an entry of the list | |
+
+**Rules written before the numbers.** Three runs of each side in turns on the M3, as `LIGHT.md` §11.3 does it; "loses" is a mean more than 0.5% lower, or an eye that held 1,000 FPS and no
+longer does. One build against itself: no `--season`, `--season 47` (the last day of autumn, everything on the move) and `--season winter`.
+
+| It loses on | Then |
+|---|---|
+| the read of the map | the voxels take the climate from their node's own entry, which grows from 16 to 32 bytes and is read together with the origin; the slope over the box comes from the uniform. The map stays for the far land |
+| the second sample | whole faces turn, each at its own moment, chosen in the vertex stage (§12, 1C) |
+| more than 3% more vertices | the rim goes from planks first, then from leaves |
+
+## 11. The other designs
+
+### 11.1 What this needs from the climate and the biomes
+
+`BIOMES.md` is being written at the same time. This is all that is asked of it.
+
+| Name | Arguments | Range |
+|---|---|---|
+| `climate(maps, x, z) -> Climate`, and `ClimateView::at` | a column, in blocks; no date | `t_sl` -2,500 to 3,000 and `amp` 160 to 2,650 centi-degrees; `wet` 0 to 1,000 and `wet_amp` 0 to 300 per-mille |
+| `Climate::t_at(y)` | a height, in blocks | 65 centi-degrees colder every 100 blocks |
+| `LATTICE`, the points of it | | 256 blocks, bilinear between them, one map level |
+| a species' file | | `deciduous`, `places_on`; from here come `grow_ticks` and the leaves' reach |
+| a ground block's file | | the names of its straw and snowed pictures (§5.3), or nothing |
+
+If its numbers change, §2 and §6 move and no code here does. One remark for its designer: with 0.65 °C every 100 blocks a temperate mountain is green to the top in summer unless it stands above
+3,000 blocks. If a caricature wants white tops all year, that one number does it, and trees, snow and ice follow.
+
+### 11.2 The rest
+
+| Design | How they meet |
+|---|---|
+| Light (`LIGHT.md`) | Uses its calendar (step 2), its nine bits (4), its tops (5) and `coarse_sky` (6). The lamp's level in the vertex keeps snow away. Snow is a picture like any other, so night, shade and lamps fall on it by themselves. One scene path: a modern mode gets the seasons with it |
+| Flowing water (#344 to #347) | Water that flows or falls never freezes; a frozen source still feeds it. `water_open` is of the class of water. Its queue and the list of §8.1 stay two: the one is busy for a few ticks, the other waits for days |
+| Rivers and lakes (#352 to #355) | One question: is this water sea or not (`water_kind`) |
+| Canyons and rock layers (§12.21, #570) | Nothing to do. Ledges turn white, walls stay bare: white stripes on red rock |
+| Volcanoes (#351) | Lava's light keeps the snow off round it. Far lava (kind 10) never turns |
+| Structures and villages | Roofs turn white by the rule. A house keeps its floor clear |
+| Caves (#535) | No season under the ground, and no ice there: ice needs the open sky |
+
+## 12. Pictures, before anything is built
+
+To the owner and to the second opinion on looks (§12.22), without a word in the picture. Each question from the ground and from the air. Until there is an answer the **bold** one is built.
+
+| | Question | Variants |
+|---|---|---|
+| 1 | The edge of the snow, on a slope and on a whole range | **A: spot by spot, a narrow edge (1 °C, 150 blocks of height)**; B: a wide one (3 °C); C: whole blocks, one by one |
+| 2 | Snow in a wood | A: on the tops only; **B: tops and a white rim**; C: half of every side too |
+| 3 | A bare tree, alone against the sky and as a wood | **A: twigs painted on closed blocks**; B: twigs with holes, the sky through them; C: bare branches of wood |
+| 4 | Autumn | A: one colour a species; **B: four colours, mixed**; C: the same, louder than real |
+| 5 | Ice | A: clear, dark water under it; **B: pale blue with cracks**; C: white, with patches of snow |
+| 6 | Grass in winter without snow | **A: straw**; B: grey green |
+
+1, 2 and 5 before step 1, 3, 4 and 6 before step 2. If B wins at 3, the leaves of trees near him (to 48 blocks) go through the pass of the saplings, and the trunk keeps its faces inside the crown: 16 quads a
+tree [C]. The rest of this design does not change.
 
