@@ -398,6 +398,73 @@ fn over_the_divide(gen: &WorldGen, w: &Wet, cols: &[(i32, i32)], q: i32) -> (u32
     (wet, over)
 }
 
+/// The rim walk in the coordinator's form, counted: over the first full basins of seeds
+/// 2000 and 3000 (level within 2 blocks of the rim), the wet columns of a 512-block grid
+/// and their neighbours 24 blocks out; and far patches of 32 and 128 round a shore. Prints
+/// the columns walked per kind and the pairs in which water has lower dry ground beside it.
+#[test]
+#[ignore = "a measurement; minutes"]
+fn the_rim_walk_counted() {
+    for seed in [2000u64, 3000] {
+        let gen = gen_of(seed);
+        let full: Vec<Wet> = wet_basins(&gen, 2)
+            .into_iter()
+            .filter(|w| w.basin.rim - w.level <= 2 * 256 + 1)
+            .collect();
+        for w in full.iter().take(3) {
+            let top = SEA_LEVEL + w.level.div_euclid(256) as i32;
+            let (mut wet, mut pairs, mut spill) = (0, 0, 0);
+            let mut shores = Vec::new();
+            for z in (w.min[1]..=w.max[1]).step_by(512) {
+                for x in (w.min[0]..=w.max[0]).step_by(512) {
+                    if gen.column(x, z).water_top != Some(top) {
+                        continue;
+                    }
+                    wet += 1;
+                    for (dx, dz) in AROUND {
+                        let (nx, nz) = (x + dx * 24, z + dz * 24);
+                        let c = gen.column(nx, nz);
+                        if c.water_top.is_none() {
+                            pairs += 1;
+                            spill += (c.surface + 1 < top) as u32;
+                            shores.push((x, z));
+                        }
+                    }
+                }
+            }
+            print!("seed {seed} level {:.0}: single column {wet} wet, {pairs} shore pairs, {spill} spill;", w.level as f64 / 256.0);
+            if let Some(&(x0, z0)) = shores.get(shores.len() / 2) {
+                for q in [32, 128] {
+                    let (min, max) = ([x0 - 800, z0 - 800], [x0 + 800, z0 + 800]);
+                    let far = gen.lod(q, min, max);
+                    let (mut fw, mut fp, mut fb) = (0, 0, 0);
+                    for z in (min[1]..=max[1]).step_by(q as usize) {
+                        for x in (min[0]..=max[0]).step_by(q as usize) {
+                            if far.column(x, z).water_top != Some(top) {
+                                continue;
+                            }
+                            fw += 1;
+                            for (dx, dz) in AROUND {
+                                let (nx, nz) = (x + dx * q, z + dz * q);
+                                if nx < min[0] || nz < min[1] || nx > max[0] || nz > max[1] {
+                                    continue;
+                                }
+                                let c = far.column(nx, nz);
+                                if c.water_top.is_none() {
+                                    fp += 1;
+                                    fb += (c.surface + 1 < top) as u32;
+                                }
+                            }
+                        }
+                    }
+                    print!(" q {q}: {fw} wet, {fp} pairs, {fb} bad;");
+                }
+            }
+            println!();
+        }
+    }
+}
+
 /// **Where the basins' water is** (`--ignored --nocapture`): the wet basins round the
 /// origin of a few seeds, their levels, and how many columns of a 512 grid hold their
 /// water. What the tests below choose their basins from.
