@@ -55,8 +55,8 @@ Every check of a PR is green before it merges (GitHub Actions,
     workspace, and the tests of every package but the two below
   - `test, world (ubuntu-latest)` — the `cubara-world` package
   - `test, game (ubuntu-latest)` and `test, game-alone (ubuntu-latest)` — the
-    game's own tests; the second runs the few the workflow's `GAME_ALONE`
-    names, which need a runner to themselves
+    game's own tests, in two halves: the second runs what the workflow's
+    `GAME_ALONE` names
 - what can differ on another system, in one job each:
   `clippy + build + test (windows-latest)` (DX12/Vulkan backend) and
   `clippy + build + test (macos-latest)` (Metal backend) — Clippy, the build,
