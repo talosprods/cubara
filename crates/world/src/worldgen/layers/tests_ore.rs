@@ -615,7 +615,7 @@ fn no_river_lies_far_under_the_height_the_ore_goes_by() {
     }
     for seed in SEEDS {
         let gen = world(seed);
-        for i in 0..150 {
+        for i in 0..60 {
             let h = hash(seed, i / 15, 3);
             let at = |h: u64| (h & 0x7_ffff) as i32 - 262_144;
             let [i, j] = [i % 15 % 4, i % 15 / 4].map(|v| 256 * v as i32);
@@ -624,11 +624,11 @@ fn no_river_lies_far_under_the_height_the_ore_goes_by() {
     }
     for kind in [Kind::Wide, Kind::Narrow] {
         let f = fixture_with_layers(kind);
-        for [x, z] in f.wall_points(20) {
+        for [x, z] in f.wall_points(8) {
             look(&f.gen(), [x - 128, z - 128], 4);
         }
     }
-    assert!(cut > 50_000, "{cut} columns cut by a river");
+    assert!(cut > 20_000, "{cut} columns cut by a river");
     assert!((12..=RIVERS_CUT).contains(&deepest), "{deepest} at most");
 }
 

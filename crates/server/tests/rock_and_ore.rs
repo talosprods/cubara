@@ -116,7 +116,7 @@ fn coal_smelts_eight() {
     };
     for (fuel, smelts) in [("cubara:coal", 8), ("cubara:oak_log", 4)] {
         s.add_furnace(at);
-        let mut furnace = s.world.furnace_at(at).expect("just added").clone();
+        let mut furnace = *s.world.furnace_at(at).expect("just added");
         furnace.input = Some((id("cubara:raw_iron"), 12));
         furnace.fuel = Some((id(fuel), 1));
         furnace.output = None;
