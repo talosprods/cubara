@@ -693,13 +693,13 @@ fn loading_an_unsupported_format_version_is_a_named_error() {
     // the moment block 2.8 bumped the version, which is a test rotting rather
     // than a bug being caught.
     let needle = format!("format_version: {FORMAT_VERSION}");
-    let tampered = text.replacen(&needle, "format_version: 7", 1);
+    let tampered = text.replacen(&needle, "format_version: 99", 1);
     assert_ne!(text, tampered, "the replace must have found something");
     std::fs::write(&level_path, tampered).unwrap();
 
     let err = load_world(&dir, &registry, &test_items(), blocks).unwrap_err();
     assert!(
-        matches!(err, LoadError::UnsupportedFormatVersion(7)),
+        matches!(err, LoadError::UnsupportedFormatVersion(99)),
         "{err:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
