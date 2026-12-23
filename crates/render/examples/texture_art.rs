@@ -250,9 +250,31 @@ fn raw_iron() -> Vec<Rgba> {
     s.outlined()
 }
 
+/// A canyon's rock in one colour of the table (`cubara_voxel::rock`): stone
+/// in another colour, calm enough that a wall of it reads as one band. A fine
+/// grain, and beds: each row of texels a touch lighter or darker along its
+/// whole width, so a wall shows faint level lines and tiles without a seam.
+/// Both stay within a few percent, and the mean stays the table's colour,
+/// which is what the far terrain draws the rock with.
+fn rock(colour: usize) -> Vec<Rgba> {
+    let base = cubara_voxel::rock::PALETTE[colour].srgb;
+    let seed = 0xCA_0000 + colour as u32;
+    (0..N * N)
+        .map(|i| {
+            let (x, y) = ((i % N) as u32, (i / N) as u32);
+            let bed = 0.97 + 0.06 * unit(seed, N as u32, y);
+            let grain = 0.96 + 0.08 * unit(seed, x, y);
+            shade(base, bed * grain)
+        })
+        .collect()
+}
+
 fn main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
     save(&dir, "cobble", &cobble());
+    for (colour, rock_colour) in cubara_voxel::rock::PALETTE.iter().enumerate() {
+        save(&dir, rock_colour.texture, &rock(colour));
+    }
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
     // block can ever pick one up as a face texture by accident.

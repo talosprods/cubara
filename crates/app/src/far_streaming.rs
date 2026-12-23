@@ -302,6 +302,7 @@ pub fn far_faces_of(faces: &[far::Face]) -> Vec<FarFace> {
             open: f.open,
             trees: f.trees,
             water: f.water,
+            rock: f.rock,
         })
         .collect()
 }
@@ -3102,6 +3103,9 @@ mod tests {
     #[test]
     fn the_renderer_and_the_world_agree_on_the_patch_size() {
         assert_eq!(cubara_render::FAR_QUADS, far::PATCH_QUADS);
+        // A patch over a canyon has more faces than quads and lines (its walls
+        // are cut by layer): the renderer refuses one over its own limit.
+        assert_eq!(cubara_render::far::FAR_MAX_FACES, far::PATCH_MAX_FACES);
         // A face travels in three words (`FarFace::pack`): every height the
         // terrain can have, and the tallest step between two of them, must
         // fit their fields, or a mountain is drawn clamped.
@@ -3109,37 +3113,47 @@ mod tests {
         assert!(cubara_render::FAR_TOP_RANGE.contains(&(lo.floor() as i32 - 1)));
         assert!(cubara_render::FAR_TOP_RANGE.contains(&(hi.ceil() as i32 + 1)));
         assert!((hi - lo).ceil() as u32 <= cubara_render::FAR_MAX_RISE);
-        // And the renderer's face is the world's, field for field.
+        // And the renderer's face is the world's, field for field. The world's
+        // is taken apart whole: a field added to it does not compile here
+        // until it is compared.
         let patch = far::generate(&WorldGen::new(7), PatchKey::new(5, -27, 151));
-        let faces = to_far_faces(&patch);
-        assert_eq!(faces.len(), patch.faces.len());
-        for (ours, theirs) in faces.iter().zip(&patch.faces) {
-            assert_eq!(ours.dir as usize, theirs.dir as usize);
-            assert_eq!(
-                (
-                    ours.i0,
-                    ours.j0,
-                    ours.i1,
-                    ours.j1,
-                    ours.top,
-                    ours.rise,
-                    ours.border
-                ),
-                (
-                    theirs.i0,
-                    theirs.j0,
-                    theirs.i1,
-                    theirs.j1,
-                    theirs.top,
-                    theirs.rise,
-                    theirs.border
-                )
-            );
+        // The land has no canyon and may have no water or trees: faces that do.
+        let mut theirs = patch.faces.clone();
+        let odd = [(3, true, 0), (0, false, 8), (200, false, 1)];
+        for (face, (trees, water, rock)) in patch.faces.iter().zip(odd) {
+            theirs.push(far::Face {
+                trees,
+                water,
+                rock,
+                ..*face
+            });
         }
+        let faces = far_faces_of(&theirs);
+        assert_eq!(faces.len(), theirs.len());
+        for (ours, theirs) in faces.iter().zip(&theirs) {
+            let &far::Face {
+                dir,
+                i0,
+                j0,
+                i1,
+                j1,
+                top,
+                rise,
+                border,
+                mix,
+                open,
+                trees,
+                water,
+                rock,
+            } = theirs;
+            assert_eq!(ours.dir as usize, dir as usize);
+            assert_eq!((ours.i0, ours.j0, ours.i1, ours.j1), (i0, j0, i1, j1));
+            assert_eq!((ours.top, ours.rise, ours.border), (top, rise, border));
+            assert_eq!((ours.mix, ours.open, ours.trees), (mix, open, trees));
+            assert_eq!((ours.water, ours.rock), (water, rock));
+        }
+        assert_eq!(to_far_faces(&patch), faces[..patch.faces.len()]);
         assert!(faces.len() <= cubara_render::far::FAR_MAX_FACES);
-        for (ours, theirs) in faces.iter().zip(&patch.faces) {
-            assert_eq!((ours.mix, ours.open), (theirs.mix, theirs.open));
-        }
     }
 
     // --- The stand-in for the voxels' strip (§9.11) ----------------------

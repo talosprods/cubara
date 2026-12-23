@@ -731,7 +731,7 @@ impl Session {
         // Wait for the previous writer before starting another, so there is
         // never more than one process writing into this directory.
         self.finish_save();
-        let where_to = dir.to_path_buf();
+        let where_to = plan.dir().to_path_buf();
         self.writers_started += 1;
         self.writing = Some(std::thread::spawn(move || match plan.commit() {
             Ok(()) => log::info!("world saved to {}", where_to.display()),

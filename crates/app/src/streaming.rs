@@ -6116,6 +6116,7 @@ mod tests {
                         open: 255,
                         trees: 0,
                         water: false,
+                        rock: 0,
                     };
                     let moved = face.corners().iter().any(|v| {
                         place(v, placement, Some((min, max)), hidden)

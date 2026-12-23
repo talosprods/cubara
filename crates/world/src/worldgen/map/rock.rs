@@ -50,6 +50,12 @@ pub struct Stack {
     /// Whether each layer is of the hard third: in a canyon's wall its face is
     /// vertical ([`up_cliff`](Self::up_cliff), §12.21.2).
     hard: Vec<bool>,
+    /// The edges of the colour bands a giant canyon's rock wears (§12.21.9),
+    /// 1/256 block: every edge of a layer, and between them the edges that cut
+    /// a thick layer into bands ([`bands`]).
+    band: Vec<i64>,
+    /// The colour of each band, an index into `cubara_voxel::rock::PALETTE`.
+    colour: Vec<u8>,
     /// `R` at each boundary, 1/256 block times 2^16, with `R(0) = 0`.
     r: Vec<i64>,
     /// Where to start looking for the layer of a height ([`Layers`]): no
@@ -58,6 +64,8 @@ pub struct Stack {
     by_w: Layers,
     /// The same for a value of `R`.
     by_r: Layers,
+    /// Where to start looking for the band of a height.
+    by_band: Layers,
 }
 
 /// The layer holding a value, found without a search: per bucket of `2^shift`
@@ -106,6 +114,38 @@ impl Layers {
             k
         }
     }
+}
+
+/// **The colour bands of a stack whose layers' edges are `b`** (§12.21.9), as
+/// their edges and their colours. From the bottom up, each layer is laid with
+/// the palette's colours in the palette's order, going on where the layer under
+/// it stopped: as many as come nearest its thickness, at least one, stretched
+/// or squeezed together to fill it. So a layer's edge -- the edge of a cliff or
+/// a bench -- is always a band's edge, thick bands lie beside thin ones as they
+/// do in the palette, and two that touch never look alike.
+fn bands(b: &[i64]) -> (Vec<i64>, Vec<u8>) {
+    use cubara_voxel::rock::{COLOURS, PALETTE};
+    let (mut edges, mut colours) = (vec![b[0]], Vec::new());
+    let mut next = 0usize;
+    for layer in b.windows(2) {
+        let thick = layer[1] - layer[0];
+        let (mut n, mut sum) = (1, PALETTE[next].thick * 256);
+        loop {
+            let more = sum + PALETTE[(next + n) % COLOURS].thick * 256;
+            if (more - thick).abs() >= (sum - thick).abs() {
+                break;
+            }
+            (n, sum) = (n + 1, more);
+        }
+        let mut laid = 0;
+        for _ in 0..n {
+            laid += PALETTE[next].thick * 256;
+            edges.push(layer[0] + thick * laid / sum);
+            colours.push(next as u8);
+            next = (next + 1) % COLOURS;
+        }
+    }
+    (edges, colours)
 }
 
 impl Stack {
@@ -180,13 +220,18 @@ impl Stack {
             *v -= r0;
         }
         let (by_w, by_r) = (Layers::new(&b), Layers::new(&r));
+        let (band, colour) = bands(&b);
+        let by_band = Layers::new(&band);
         Self {
             b,
             inv,
             hard,
+            band,
+            colour,
             r,
             by_w,
             by_r,
+            by_band,
         }
     }
 
@@ -383,6 +428,31 @@ impl Stack {
         }
         let k = self.b.partition_point(|&x| x <= w) - 1;
         self.hard[k].then(|| (self.b[k], self.b[k + 1]))
+    }
+
+    /// **The colour of the rock at height `w` within the stack** (1/256
+    /// block; §12.21.9): its band's, an index into
+    /// `cubara_voxel::rock::PALETTE`. One lookup. Beyond the stack's ends, the
+    /// end band's.
+    #[inline]
+    pub fn colour_at(&self, w: i64) -> usize {
+        self.colour[self.band_of(w)] as usize
+    }
+
+    /// The colour band of the height `w` within the stack as `[from, to)`
+    /// (1/256 block) and the colour it wears: what a far wall is cut into
+    /// ([`colour_at`](Self::colour_at) for every height of it).
+    pub fn band_at(&self, w: i64) -> (i64, i64, usize) {
+        let k = self.band_of(w);
+        (self.band[k], self.band[k + 1], self.colour[k] as usize)
+    }
+
+    /// The band holding `w`, the end bands beyond the stack's ends.
+    #[inline]
+    fn band_of(&self, w: i64) -> usize {
+        let last = self.band.len() - 1;
+        self.by_band
+            .find(&self.band, w.clamp(self.band[0], self.band[last] - 1))
     }
 
     /// The most blocks a unit of cost buys in any layer: the hardest layer's `H`.
@@ -607,6 +677,65 @@ pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A canyon's rock wears the palette in bands inside its layers**
+    /// (§12.21.9): the bands tile the stack, every edge of a layer is an edge
+    /// of a band, two that touch never wear one colour, all colours come back,
+    /// thick lies beside thin, and there are about eight to 160 blocks, as in
+    /// the picture the owner chose from. Beyond the ends, the end bands'.
+    #[test]
+    fn a_layer_is_cut_into_bands_of_the_palette() {
+        use cubara_voxel::rock;
+        for seed in [1u64, 1000, 4000] {
+            let s = Stack::new(seed, false);
+            let (first, end) = (s.b[0], s.b[s.b.len() - 1]);
+            let (mut w, mut edges, mut worn) = (first, vec![first], Vec::new());
+            while w < end {
+                let (from, to, colour) = s.band_at(w);
+                assert!(
+                    from == w && w < to,
+                    "seed {seed}: the band of {w}: {from}..{to}"
+                );
+                for at in [from, from + 1, (from + to) / 2, to - 1] {
+                    assert_eq!(s.colour_at(at), colour, "seed {seed}, height {at}");
+                    assert_eq!(s.band_at(at), (from, to, colour));
+                }
+                assert_ne!(worn.last(), Some(&colour), "seed {seed}: two alike at {w}");
+                edges.push(to);
+                worn.push(colour);
+                w = to;
+            }
+            assert_eq!(w, end);
+            for edge in &s.b {
+                assert!(
+                    edges.binary_search(edge).is_ok(),
+                    "seed {seed}: no band ends at {edge}"
+                );
+            }
+            for k in 0..rock::COLOURS {
+                assert!(worn.contains(&k), "seed {seed}: no band wears {k}");
+            }
+            let mut thick: Vec<i64> = edges.windows(2).map(|e| e[1] - e[0]).collect();
+            thick.sort_unstable();
+            let n = thick.len();
+            assert!(
+                thick[0] >= 8 * 256 && thick[n - 1] <= 52 * 256,
+                "{:?}",
+                (thick[0], thick[n - 1])
+            );
+            assert!(
+                thick[9 * n / 10] >= 2 * thick[n / 10],
+                "seed {seed}: bands of one thickness"
+            );
+            let to_160 = n as f64 * 160.0 * 256.0 / (end - first) as f64;
+            assert!(
+                (7.0..=9.0).contains(&to_160),
+                "seed {seed}: {to_160} bands to 160 blocks"
+            );
+            assert_eq!(s.colour_at(i64::MIN / 2), worn[0]);
+            assert_eq!(s.colour_at(i64::MAX / 2), worn[n - 1]);
+        }
+    }
 
     #[test]
     fn the_layers_are_as_thick_and_as_hard_as_they_are_said_to_be() {
