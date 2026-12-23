@@ -35,7 +35,7 @@
 //! so a client is simulated at without being told — is asserted against by
 //! a `const` assertion below, which fails the build rather than a test.
 //!
-//! # Why membership is arithmetic, and backfill walks the edits
+//! # Why membership is arithmetic, and backfill fetches the edits
 //!
 //! At radius 64 the set of chunks in view is about 83,000 of them. Materialising
 //! that as a `BTreeSet`, and rebuilding it every time a player steps over a
@@ -43,10 +43,11 @@
 //! together.
 //!
 //! So nothing is materialised. Membership is four comparisons against the
-//! centre, and *backfill* — working out what has come into view — iterates the
-//! world's **edits**, which are sparse, instead of the chunks, which are not.
-//! That is the right way round: a world is mostly untouched, and the untouched
-//! part is exactly the part the client can generate for itself.
+//! centre, and *backfill* — working out what has come into view — is a few boxes
+//! of chunks ([`ClientView::newly_visible_boxes`]) and the world's **edits** in
+//! them, which are sparse where the chunks are not, and filed by place. That is
+//! the right way round: a world is mostly untouched, and the untouched part is
+//! exactly the part the client can generate for itself.
 //!
 //! # Why terrain is never in here
 //!
