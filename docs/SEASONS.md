@@ -173,3 +173,159 @@ its column, no hole was hacked in it (§7), and `T` at its height is under the n
 | Whether ice carries, whether a tree can grow now | A sapling: a block, and the moment it becomes a tree |
 | | A leaf without a trunk: the moment it goes |
 
+## 5. The change itself
+
+This was the largest risk: a season may not mesh the world again, may not pop, and may cost nothing on the days in between.
+
+### 5.1 The numbers that decide it
+
+| Fact | Number |
+|---|---|
+| Nodes resident at the ground eye | 17,156 with 1.87 million triangles, up to 6,480 of them level 0 [R `PHASE3` §9.6.2, `LIGHT.md` §10.2] |
+| One level-0 mesh job | 0.9 to 1.2 ms on the M3, 2.9 ms in a river valley [R §12.21.7] |
+| Far patches held | 127 to 181 [R `PHASE3:2175`], each 17 to 220 ms to make on the new land [R `BENCHMARKS.md`, worldgen] |
+| Making all of it: a cold start | 7.8 s on the fast laptop, 14.5 s on the M3 (old land), every worker busy [R `BENCHMARKS.md`] |
+| Free bits in a vertex | 9, after step 4 of `LIGHT.md`. Today 0 [R] |
+| Room on the M3 | 0 to 0.03 ms at its tightest eyes [R `LIGHT.md` §10.1] |
+
+So the season may not touch a mesh, a tile or a block. It has to come out of the shaders, from very little, with next to nothing in the pixel.
+
+### 5.2 One small map of the climate
+
+One texture of 128 x 128 texels and two layers, four half floats a texel: `t_sl`, `amp`, `wet`, `wet_amp` of §12.16, with this winter's
+number already mixed in (§6). 262 KB.
+
+| Layer | A texel every | Reaches | Read by |
+|---|---|---|---|
+| near | 256 blocks: exactly the lattice of §12.16 | 16 km | the voxels, their water and trees, the far land close by |
+| far | 4,096 blocks: exactly the steps of the rain shadow, so every height is read once | 262 km, the whole view | the far land and its trees |
+
+- **It agrees with the simulation.** The near layer holds the same points as `ClimateView` and mixes them the same way. What differs is rounding: at
+  most 0.04 °C [C]. A row of a vertex shader and a tick of the server can so never disagree about ice that looks closed (§4.5).
+- Between 14 and 16 km a vertex mixes the two layers, so no line shows where they meet.
+- **Who fills it:** `crates/app/src/season_map.rs`, on a worker. 32,768 points at 1.5 us [R §12.16] are 50 ms, at the start and once a year. Walking on moves
+  it a row at a time, wrapped round: 128 points, 0.2 ms of a worker, every 256 blocks [C].
+- Both layers need only the map regions of level 0, which are 1,049 km wide and are made before the first chunk [R §12.16]. So the map is there
+  before the first picture, and no picture is ever shown without its season.
+- The renderer gets plain numbers. It knows no climate and no world (`ARCHITECTURE.md` rule 3).
+
+### 5.3 What a face carries
+
+Four of the nine free bits, and both fields are in the mesher's merge key:
+
+| Bits | Set for | By |
+|---|---|---|
+| `snow:1` | the top face of §4.4, and that block's sides where its file names a snowed side | the mesher; at levels 1 to 3 where `coarse_sky` is 15 (`LIGHT.md` §5.4) |
+| `tree:3` | the faces of leaves: which of the 8 moments | the mesher, from the tree's foot (`trees_near`); a leaf that is an edit: from its place, `x >> 3, z >> 3` |
+
+A water vertex has room of its own: two bits say "never freezes", "sea" or "other water".
+
+**Which pictures a face goes through is not in the vertex.** It follows from the picture it has: a table of one row a texture layer, 4 KB, read in the
+vertex stage. It is built from the block files:
+
+```ron
+season: Some(Leaf(autumn: ["oak_autumn_1", "oak_autumn_2", "oak_autumn_3", "oak_autumn_4"], bare: "oak_twigs", snowed_side: "oak_twigs_snow")),
+season: Some(Ground(straw: "grass_straw", straw_side: "grass_straw_side", snowed_side: "grass_snow_side")),
+```
+
+A block that says nothing gets snow on its top and keeps its sides. All tops share one picture of snow.
+
+### 5.4 What the shaders do
+
+`season.wgsl` is put in front of every scene shader, the way `face.wgsl` is. In the vertex stage:
+
+```wgsl
+struct Look { now: u32, next: u32, cover: f32 }      // two pictures, and how far the one has turned into the other
+fn season_look(layer: u32, snow_here: bool, tree: u32, t: f32, w: f32) -> Look {
+    let row = seasons.rows[layer];
+    var l = Look(layer, layer, 0.0);
+    if row.kind == LEAF   { l = then(l, row.autumn + (tree & 3u), turned(t, tree));  l = then(l, row.bare, fallen(t, tree)); }
+    if row.kind == GROUND { l = then(l, row.straw, max(cold(t), dry(w))); }
+    if snow_here          { l = then(l, row.snowed, snow_cover(t, w)); }
+    return l;
+}
+// The last change that has begun counts; everything before it is complete, because the bands of §4.3 do not overlap.
+fn then(l: Look, picture: u32, cover: f32) -> Look {
+    if cover <= 0.0 { return l; }
+    return Look(select(l.now, l.next, l.cover > 0.0), picture, cover);
+}
+```
+
+The flat word the pixel gets today, `layers`, holds two layers of 16 bits. An array texture has at most 256 layers, so it becomes four fields of 8:
+the picture, the parent level's, the next one, and how far it is. **No input more than today.** In the pixel:
+
+```wgsl
+if cover > 0.0 {                                                        // most pixels, most of the year: no
+    let next = textureSampleGrad(blocks, samp, in.uv, next_layer, uv_dx, uv_dy);
+    tex = mix(tex, next, clamp((cover - next.a) * sharp + 0.5, 0.0, 1.0));
+}
+```
+
+- **The next picture is the whole face as it looks when the change is complete, and its alpha says when each texel turns.** Close by, texels go one by one,
+  each fading in for some 30 seconds. Far away the mean of the alpha is a half and `sharp` is 1, so the same line gives a plain mix. A field never flickers.
+- **At full cover the vertex stage hands over the next picture as the only one.** So deep winter costs what summer costs: one sample a pixel.
+- Both triangles of a quad begin at the same corner, so the flat value is one for the whole quad.
+- The bands are written once, in `SEASONS`, and handed to the shader in its uniform.
+
+**Three states for the voxels.** Twice a second the CPU looks at the climate over the voxels' box and its heights:
+
+| State | When | What a vertex does |
+|---|---|---|
+| Green | nothing has begun anywhere in the box | nothing at all: one test |
+| At rest | no band of §4.3 is crossed anywhere in the box | the season from one climate, in the uniform. No map is read |
+| Changing | something is on its way | one read of the map, then the same sum |
+
+Going from one state to the next shows nothing: at the moment it happens all three give the same picture.
+
+### 5.5 Far land, trees, water: the same function
+
+- **Far land** (`far.wgsl`) works its colours out per vertex. It calls the same function with the means of the pictures. A top is one height, so it has one
+  cover and the snow line stays a true line of height. A wall takes the snowed side for the share of it that is surface block, which it knows (`mix`).
+- **Trees not drawn one by one** colour the tops (`tree_tint`). That colour goes through the same leaf pictures, with the bands wider by the 1 °C the trees
+  differ, so a far wood has the mean colour of the near one.
+- **Tree models and silhouettes** (levels 1 to 3) and **far trees**: one season a tree, worked out at the middle of its crown. The model knows which
+  of its leaves are open to the sky. Its moment comes from the same hash of its foot as at level 0, so a tree keeps its colour as he walks to it.
+- **Water**: `water.wgsl` turns the water's picture into the ice's the same way, alpha to 1, and lifts the surface to the top of its cell. Far
+  water does it with the mean colours; lakes and rivers get a far kind of their own (11; the canyon and `LIGHT.md` use 2 to 10), since the sea freezes later.
+- **The covers and the dissolve** (`cover.wgsl`, the edited copy of `mesh.wgsl`) go through the same lines.
+
+### 5.6 Rejected
+
+| Way | Why not |
+|---|---|
+| Snow and ice as blocks, set by the tick | 80,000 columns round one player, some 1 MB of edits a winter for each place he visits [E], and none of it where he looks: the coarse levels never see edits. Mods for the classic game that do this are known to lag (#371) |
+| Mesh again at each 64th of a year | 8 to 15 s of the whole machine every 12.5 minutes, and nodes turning white one by one |
+| When-it-turns windows in the vertex (#370, #371) | 13 bits where 9 are free. All of it meshed again every year, because the winters differ. And a window has steps: 196 blocks of height turn in one frame |
+| One temperature a node, kept up by the CPU | squares show on a slope; it is the lever of §10 all the same, with the slope added |
+| Working it out per pixel | the pixel stage may not read a uniform: that cost the M3 a third of its frames before [R `BENCHMARKS.md` ⁶⁰] |
+| Leaves drawn as nothing in winter (#371) | the blocks are still there. He would bump into air, and the trunk has no faces inside the crown |
+
+## 6. Winters that differ
+
+```rust
+/// How strong this winter is here, -1000 (very mild) to 1000 (very strong). Integer value noise over the place, a new one every winter.
+pub fn winter(seed: u64, x: i32, z: i32, winter: i32) -> i32;     // points 131,072 blocks apart, smooth between them; shaped as v * |v|
+```
+
+A strong winter is **colder and wetter**, a mild one warmer and drier: at midwinter up to 8 °C colder and 300 per-mille wetter. Summer is always the same.
+
+- **The formula of §4.2 stays as it is.** With `d` the cold of this winter: `t - d/2` and `amp + d/2`. At midsummer that is `t + amp` whatever `d` is; at midwinter
+  it is `d` colder. The same for the humidity, the other way round.
+- **So the year changes at midsummer and nobody sees it**: there the number has no weight. A quarter of an hour early or late is 0.02 °C [C]. That is when
+  the map of §5.2 is filled again. No mesh knows about it.
+- Everybody computes it. Two players, a restart, a server and its clients: one winter. `winter(seed, x, z, 7)` can be asked in year 1.
+
+What it does [C, small sums over the climate's tables]:
+
+| | Ordinary winters | A strong one | A mild one |
+|---|---|---|---|
+| Snow in the valley of §2.1 | 3.7 days | 5.7 days, ice for 4.5 | 1.5 days, no ice |
+| Mild coast | none | 3.7 days | none |
+| A cool desert, not the driest | none | 5 days | none |
+
+- **Snow in the desert: 8% of the winters, once in some 12 years, over all desert.** The gate asks for 5 to 10%. It is not spread evenly: a cool
+  desert sees it every fourth to tenth winter, and 4 in 10 places never, most of them in the hot deserts.
+- The length of the snow in temperate places varies by 0.23 of its mean (#372 asks for 0.2).
+- #372's other rule holds with room: a hot place at sea level comes no lower than 5 °C in the strongest winter.
+- **The levers, in this order:** the wetness (300), the cold (8 °C), the shape. The test of the gate is #372's: 2,000 desert columns, 10 seeds, 1,000 years.
+
