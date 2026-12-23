@@ -9,7 +9,7 @@
 //! sample its own volume with no neighbours to ask (§6).
 
 use cubara_voxel::{
-    AnisoChunk, BlockId, BlockRegistry, Chunk, OreRegistry, StructureRegistry, NO_WATER,
+    AnisoChunk, BlockId, BlockRegistry, Chunk, FluidState, OreRegistry, StructureRegistry, NO_WATER,
 };
 
 use crate::noise::fbm3;
@@ -57,8 +57,12 @@ pub struct TerrainBlocks {
     pub stone: BlockId,
     /// Water (block 3.1, issue #340): what stands over every column whose
     /// ground is below [`SEA_LEVEL`], and in the caves under it. **The one
-    /// block that is not solid** ([`is_solid`](Self::is_solid)).
+    /// material that is not solid** ([`is_solid`](Self::is_solid)).
     pub water: BlockId,
+    /// The same water on the move (`docs/WATER_FLOW.md` §4.1): the blocks of
+    /// [`FluidState::ALL`] after its source, in that order.
+    /// [`STILL_WATER`](Self::STILL_WATER) for a world in which none moves.
+    pub moving_water: [BlockId; FluidState::ALL.len() - 1],
     /// The oak's trunk and canopy, and the shape it grows in. `None` when no
     /// structure data was supplied -- a world with no trees, which every test
     /// that predates block 2.3 still expects.
@@ -95,6 +99,13 @@ impl TerrainBlocks {
             soil: id("cubara:soil"),
             stone: id("cubara:stone"),
             water: id("cubara:water"),
+            // A registry whose water is one block (a test's) has none that
+            // moves.
+            moving_water: std::array::from_fn(|i| {
+                registry
+                    .fluid_block("cubara:water", FluidState::ALL[i + 1])
+                    .unwrap_or(BlockId::AIR)
+            }),
             // A registry without the rock's blocks (a test's, of a few
             // materials) has plain stone in their place: a canyon's wall is
             // stone there. The game's own has all eight
@@ -103,6 +114,11 @@ impl TerrainBlocks {
                 .map(|colour| registry.id_of(colour.block).unwrap_or(id("cubara:stone"))),
         }
     }
+
+    /// Water that never moves: for a set of blocks made without the registry
+    /// (a test's), which has no block for it.
+    pub const STILL_WATER: [BlockId; FluidState::ALL.len() - 1] =
+        [BlockId::AIR; FluidState::ALL.len() - 1];
 
     /// Rock that is `stone` in every colour: for a set of blocks made without
     /// the registry (a test's), in which a canyon's wall is plain stone.
@@ -114,20 +130,18 @@ impl TerrainBlocks {
     ///
     /// **Solidity without a registry** (issue #340 decision 6). `World` is
     /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and
-    /// water is the only block that is not solid, so the one id answers it;
-    /// 3.2a adds water's flow states to this same check. Every reader of a
-    /// block that asks "is something standing here" asks this, an edit and a
-    /// generated cell alike.
+    /// water is the only material that is not solid, so its ids answer it.
+    /// Every reader of a block that asks "is something standing here" asks
+    /// this, an edit and a generated cell alike.
     pub fn is_solid(self, block: BlockId) -> bool {
         block != BlockId::AIR && !self.is_water(block)
     }
 
-    /// Whether `block` is water (issue #343 decision 1): the one id today.
+    /// Whether `block` is water (issue #343 decision 1), standing or moving.
     /// What [`is_solid`](Self::is_solid) leaves out beside air, and what an
-    /// edit is asked by [`World::is_water_at`](crate::World::is_water_at) --
-    /// so 3.2a's flow states join both by joining this.
+    /// edit is asked by [`World::is_water_at`](crate::World::is_water_at).
     pub fn is_water(self, block: BlockId) -> bool {
-        block == self.water
+        block == self.water || (block != BlockId::AIR && self.moving_water.contains(&block))
     }
 }
 
@@ -3613,6 +3627,7 @@ pub(crate) mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
@@ -3871,6 +3886,7 @@ pub(crate) mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 

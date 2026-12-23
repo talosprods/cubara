@@ -559,7 +559,7 @@ impl WorldSnapshot {
     /// Whether the block at world coordinates `(x, y, z)` is water (issue
     /// #343 decision 1): a player edit if one exists there, otherwise the
     /// terrain -- the same two steps as [`is_solid_at`](Self::is_solid_at),
-    /// and the same answer as `block_at(..) == blocks.water` without working
+    /// and the same answer as `blocks.is_water(block_at(..))` without working
     /// out what a block that is not water is made of
     /// (`is_water_at_is_block_at_being_water`). **The one query** a player's
     /// "in water" (its box overlaps a water cell) and "under water" (its
@@ -1219,6 +1219,7 @@ mod tests {
             stone: BlockId::STONE,
             rock: TerrainBlocks::plain_rock(BlockId::STONE),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
@@ -1296,6 +1297,7 @@ mod tests {
             soil: stone,
             stone,
             water: BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         // The box: 5 x 5 columns of chunks round the origin, three layers
         // high with the surface at the origin in the middle one
@@ -1360,6 +1362,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         // Deliberately none of the three above: an edit is not drawn from the
         // terrain palette, so a value outside it must survive untouched.
@@ -1577,6 +1580,32 @@ mod tests {
         assert!(!world.is_water_at(sea[0], sea[1], sea[2], blocks));
         world.set_block(sea[0], sea[1], sea[2], BlockId::AIR);
         assert!(!world.is_water_at(sea[0], sea[1], sea[2], blocks));
+    }
+
+    /// All nine blocks of the game's water are water and nothing stands in
+    /// them (`docs/WATER_FLOW.md` step S1). A world has no registry to ask,
+    /// so what it answers of a block is held to the registry's own answer,
+    /// for every block the game has.
+    #[test]
+    fn the_world_and_the_registry_agree_on_what_is_water_and_what_is_solid() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let registry =
+            cubara_voxel::BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let mut world = World::with_seed(0x5EA5);
+        let mut of_water = 0;
+        for id in registry.ids() {
+            let name = registry.name_of(id).expect("a block has a name");
+            world.set_block(3, 5, 7, id);
+            let (water, solid) = (
+                world.is_water_at(3, 5, 7, blocks),
+                world.is_solid_at(3, 5, 7, blocks),
+            );
+            assert_eq!(water, registry.is_water(id), "{name}: water");
+            assert_eq!(solid, registry.is_solid(id), "{name}: solid");
+            of_water += u32::from(water);
+        }
+        assert_eq!(of_water, 9);
     }
 
     #[test]
@@ -1808,6 +1837,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
@@ -1992,6 +2022,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 

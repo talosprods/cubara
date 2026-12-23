@@ -6015,7 +6015,7 @@ const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
 fn in_water(world: &World, eye: (f64, f64, f64)) -> bool {
     let blocks = real_blocks();
     let cell = [eye.0, eye.1, eye.2].map(|c| c.floor() as i32);
-    world.block_at(cell[0], cell[1], cell[2], blocks) == blocks.water
+    world.is_water_at(cell[0], cell[1], cell[2], blocks)
 }
 
 /// The pixels `with` and `without` draw differently by more than the

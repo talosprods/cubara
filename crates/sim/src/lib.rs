@@ -356,6 +356,7 @@ mod tests {
             stone: cubara_voxel::BlockId::STONE,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 

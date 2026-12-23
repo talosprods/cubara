@@ -48,7 +48,8 @@ pub use ore::{OreDef, OreError, OreRegistry};
 pub use parent::{ParentFaces, ParentLook, ParentView};
 pub use recipe::{Recipe, RecipeBook, RecipeDef, RecipeError, RecipeOutputDef, MAX_GRID};
 pub use registry::{
-    BlockRegistry, DropRule, Faces, Interact, ItemDrop, Material, RegistryError, RenderPass, Shape,
+    BlockRegistry, DropRule, Faces, FluidState, Interact, ItemDrop, Material, RegistryError,
+    RenderPass, Shape, FLUID_REACH,
 };
 pub use smelt::{SmeltBook, SmeltError, SmeltRecipe, SmeltRecipeDef, Station};
 pub use storage::{ChunkPayloadError, ChunkStorage};

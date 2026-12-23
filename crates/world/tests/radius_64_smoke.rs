@@ -138,6 +138,7 @@ fn radius_64_world_load_settles_within_budget() {
                     // sea is in the chunks and draws nothing, as in the game
                     // until water is drawn (#341).
                     water: cubara_voxel::BlockId(u16::MAX),
+                    moving_water: TerrainBlocks::STILL_WATER,
                 };
                 let ctx = MeshContext {
                     registry: &registry,

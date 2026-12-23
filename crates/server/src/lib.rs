@@ -2056,6 +2056,7 @@ impl Server {
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             water: cubara_voxel::BlockId::AIR,
+            moving_water: TerrainBlocks::STILL_WATER,
         })
     }
     /// Break the block at `block`, applying §4's drop and durability rules.

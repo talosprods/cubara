@@ -3741,6 +3741,7 @@ mod block_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         let (step, v) = (8, 4);
         assert_eq!(1i64 << FINEST_LEVEL, step as i64, "level 3's cell");
@@ -5034,6 +5035,7 @@ mod join_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             water: BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         // The side of the voxels' box that crosses a coast, found by rule
         // (`worldgen::places::coast_line`): the box is 63 chunks to the low

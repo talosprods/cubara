@@ -20,6 +20,7 @@ fn blocks() -> TerrainBlocks {
         soil: BlockId(2),
         stone: BlockId(3),
         water: BlockId(4),
+        moving_water: TerrainBlocks::STILL_WATER,
         rock: std::array::from_fn(|k| BlockId(10 + k as u16)),
     }
 }
