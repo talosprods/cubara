@@ -496,7 +496,7 @@ pub struct Materials {
     /// of a slope's own colour.
     pub water: Vec3,
     /// **The rock of a giant canyon**, one colour for each of
-    /// `cubara_voxel::rock::PALETTE` (`docs/PHASE3_ARCHITECTURE.md`
+    /// `cubara_voxel::rock::ROCKS` (`docs/PHASE3_ARCHITECTURE.md`
     /// §12.21.9): what the far terrain draws a face's stone with where it is
     /// that rock (`crate::far::FarFace::rock`). No part of a slope's own
     /// colour.

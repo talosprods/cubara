@@ -102,9 +102,11 @@ A block is ore if it is **in the same bed** and
 `ds` is the difference in height in the stack. It makes a cluster flat along its bed, whichever way the bed runs, without asking for a direction. `r` is §5's.
 
 **The distance to the open** is asked once a cluster, at its middle: the least distance to the ground straight up and at 72 places round it (circles of 32, 64, 112, 192, 320 and 512 blocks), read from ground heights on a lattice of 32 blocks.
-Those heights are `surface_height` at the lattice's own places, canyon walls included, kept per square of 256 x 256. They never come from whatever tile is at hand, so every question gets the same answer.
+Those heights are the ground **without the rivers' cut**: the maps' ground with the canyons, walls and floor, at the lattice's own places, kept per square of 256 x 256. They never come from whatever tile is at hand, so every question gets the same answer.
+A canyon is open, so its walls show small clusters however far they lie under the land's top. A river's bed and banks are left out because of what they cost (§1.5). Beside a river the open is so taken to be up to 16 blocks farther than it is, and clusters there are that much larger.
 The 72 places are 8 directions on the circles of 32, 64 and 112 blocks and 16 on the wider ones, each taken at the nearest place of the lattice. A circle that lies wholly farther than what is found already is not asked.
-Only "straight up", the ground of the middle's own column, is read from the job's tile: a tile gives that column's ground to the bit. A far quad's ground is another, so there the column is asked alone.
+"Straight up", the ground of the middle's own column, goes by the same height. It is worked out from the job's tile, which gives the maps' ground to the bit; a far quad's ground is another, so there the column is asked alone.
+It is not read through the job's own patch of a canyon: that keeps the first ground each column is asked with, and would hand the uncut one to the terrain.
 
 **What a job prepares.** Its places lie up to 543 blocks away, but a square of heights is made whole, so `Maps::prepare` and `ready` ask for all of the squares: 543 to 798 blocks more on a side. Asking for 560 would leave the rest to be made in the middle of a job.
 
@@ -120,7 +122,7 @@ Then too only jobs that can show ore pay: a voxel node now prepares at the width
 | Today's iron noise on the same 4,096 blocks | 73 to 84 µs | |
 
 Parts [M]: a corner 0.37 to 0.45 µs, 37 corners a chunk (27 of its own); a single block with cold corners 3.3 to 4.4 µs; one distance to the open 0.32 to 0.53 µs.
-Not in it: the ground heights of a square, 64 columns at 1.2 to 36 µs each [R], once for its 256 columns of chunks: 0.3 to 9 µs a column of chunks [C].
+Not in it: the ground heights of a square, 64 columns, once for its 256 columns of chunks (below).
 
 **As built (PR 1, the beds without ore)**, by `layers_cost`, two runs in worlds 1000 and 2000 on the same laptop, machine shared [M]: a chunk of the layers 28 to 34 µs (median 27 to 33, p99 46 to 54, each chunk at its fastest of 7), its iron noise 73 to 93 µs, a lone block 2.7 to 3.4 µs, 27 corners a chunk.
 In a busier hour, with everything about twice as slow, the layers took 62 to 68 µs against 169 to 184 for the noise: 0.30 to 0.43 of the noise in every run.
@@ -136,9 +138,20 @@ In a busier hour, with everything about twice as slow, the layers took 62 to 68 
 
 A lone block takes 2.4 to 2.8 µs, and 3.8 to 4.1 with its ore.
 
-**The ground heights of a square cost more than was thought**: a median of 0.5 ms on plain land (679 squares, p99 7.8 ms, where a river is in reach but not in sight) and 6.2 ms by a river (345 squares, p99 14 ms) [M], not 0.08 to 2.3 ms.
-Places 32 blocks apart share nothing: each works a river's bank out for itself. Over a square's 256 columns of chunks that is 2 µs a column of chunks, 24 by a river. Seen from one job it is a wait: the first chunk in a new land reads up to 25 squares, 12 ms, and over 100 ms by rivers, once, on a worker.
-If PR 4 finds that too much, the lever is the height of the land without its rivers' beds (0.03 ms a square), which moves some clusters by the depth of a valley. That is another rule, so it is not taken here.
+**The ground heights are taken without the rivers' cut**, because with it they cost far too much. Places 32 blocks apart share nothing, so each works a river's banks out for itself, and the first chunk of rock in a new land waits for up to 25 squares. By `what_the_ground_of_a_square_costs` in world 1000, land whose maps are made and whose heights nobody has read, machine shared [M]:
+
+| | On plain land (679 squares) | By a river (345 squares) |
+|---|---|---|
+| A square with the rivers' cut: median / p99 | 0.58 / 10.6 ms | 7.0 / 24 ms |
+| **A square as built** | **0.03 / 0.07 ms** | **0.03 / 0.08 ms** |
+| What the first chunk waits with the rivers' cut: median / p99 | 40 / 197 ms | 103 / 297 ms |
+| **What the first chunk waits as built** | **0.6 / 1.4 ms** | **0.6 / 1.5 ms** |
+
+The 12 ms once calculated for plain land, 25 times the median square, was too low: the few dear squares count. The making of a canyon's walls is not in these numbers (§2).
+
+**The ground is nowhere found more than 16 blocks under the height used.** The deepest cut met was 14 blocks, among 68 million columns in five worlds and two canyons [M]; 0.06 to 0.2% of a world's columns are cut by 5 or more.
+It is more than a river's bed: rivers also lower the sides of their valleys. The bound is measured, not derived. `no_river_lies_far_under_the_height_the_ore_goes_by` holds it, in the deepest place found and in rivers over three worlds. The other way, banks are raised by up to 6 blocks.
+The pinned ore of 100 chunks did not move by this: it lies under hills made for the test, which have no rivers.
 
 - **Target: a chunk of rock costs no more than today**, at most 60 µs median on that laptop. Step 1 expected 45 to 95.
 - **How it is measured**: `--bench worldgen` times surface chunks only [R]. It gets one more line, a chunk wholly in rock at y -64, *before* the first PR changes anything.
@@ -352,8 +365,12 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | `an_ore_never_leaves_its_layer` | Compared by rock instead of by bed: two iron beds that touch through a gap share a cluster |
 | `a_cluster_is_whole_from_every_chunk` | A neighbour cell not asked, or the size taken per part |
 | `clusters_grow_with_the_distance_from_the_surface_and_level_off` (mean size within 20% of §5, no step between 4 and 700) | A corner at 512 |
+| `a_gem_lies_in_small_clusters` | The size of an ore's clusters read twice, or not at all |
 | `a_cliff_shows_only_small_clusters` | Distance measured straight up only (which is depth used for distance); a circle or a direction left out |
-| `the_open_is_the_same_from_every_question` | Heights read from the tile at hand |
+| `the_open_is_the_same_from_every_question` | Heights read from the tile at hand; the rivers' cut in them |
+| `no_river_lies_far_under_the_height_the_ore_goes_by` (at most 16 blocks) | Rivers that cut deeper than the ore's heights allow for |
+| `the_rock_beside_a_canyons_wall_is_near_the_open` | The canyons left out with the rivers |
+| `a_job_that_asked_for_its_ore_has_the_same_ground` | The uncut ground read through the job's patch of a canyon, which keeps it |
 | `the_start_holds_more_clusters_than_the_deep` | Another share kept |
 | `a_prepared_chunk_reads_its_ore_without_making_a_region` | `prepare` or `ready` not wider; or wider for the game of today, or for cells that show no ore |
 | `a_chunk_with_ore_makes_few_corners` | Every corner in reach made, or the ground asked per block |
@@ -425,5 +442,5 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 2. **A shaft beats a layer for "any ore".** The owner wants players to follow layers. The reward for that is choice, and coloured rock that shows the way. If play shows that everyone digs straight down, cluster size could count distance *along* the bed only. That is another rule, not another number.
 3. **Levels 1 to 3 and the far fade are estimates.** Nothing of §3 was drawn. Winding beds are thinner than far quads, and 300 and 1,200 blocks are guesses.
 4. **The cost was measured outside the game**, on flat land, without the ground heights, caves or storage. The comparison with the iron noise is of the same kind on both sides, but the noise was copied by hand.
-5. **Waiting for canyon walls 648 blocks away** makes more jobs wait than today, and reading land 560 blocks round needs more of the maps. The waiting was not counted; the heights of the land were (§1.5): 0.5 to 6 ms a square, once.
+5. **Waiting for canyon walls 648 blocks away** makes more jobs wait than today, and reading land 560 blocks round needs more of the maps. The waiting was not counted; the heights of the land were (§1.5): 0.6 ms for the first chunk in a new land.
 6. **Mountains.** Until #569 their layers and their ledges have nothing to do with each other. On a bare mountain that will be seen.

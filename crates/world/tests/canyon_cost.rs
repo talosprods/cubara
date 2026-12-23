@@ -51,7 +51,7 @@ fn registry() -> BlockRegistry {
         material("cubara:stone", true),
         material("cubara:water", false),
     ];
-    materials.extend(cubara_voxel::rock::PALETTE.map(|colour| material(colour.block, true)));
+    materials.extend(cubara_voxel::rock::ROCKS.map(|rock| material(rock.block, true)));
     BlockRegistry::from_materials(materials).expect("fixture registry is valid")
 }
 

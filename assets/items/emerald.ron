@@ -1,0 +1,9 @@
+// An emerald. Nothing uses it yet.
+ItemDef(
+    name:       "cubara:emerald",
+    max_stack:  64,
+    durability: None,
+    // Out of an ore: 30 minutes on the floor, not 5
+    // (PHASE2_ARCHITECTURE.md 10.5).
+    rarity:     Uncommon,
+)

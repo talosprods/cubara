@@ -220,14 +220,8 @@ fn iron_ingot() -> Vec<Rgba> {
     s.outlined()
 }
 
-fn raw_iron() -> Vec<Rgba> {
-    const SEED: u32 = 0x0012_0A1E;
-    const TONES: [[u8; 3]; 4] = [
-        [118, 74, 40],
-        [163, 110, 62],
-        [196, 142, 88],
-        [128, 118, 112],
-    ];
+/// A knobbly nugget in four tones: raw metal, or a lump of coal.
+fn nugget(seed: u32, tones: [[u8; 3]; 4]) -> Vec<Rgba> {
     // Three overlapping lumps make one knobbly nugget.
     const LUMPS: [(f32, f32, f32); 3] = [(6.5, 8.5, 3.6), (9.5, 7.0, 3.2), (8.5, 10.5, 3.0)];
     let mut s = Sprite::new();
@@ -240,24 +234,66 @@ fn raw_iron() -> Vec<Rgba> {
             if !inside {
                 continue;
             }
-            let pick = (hash(SEED, x as u32, y as u32) % TONES.len() as u32) as usize;
+            let pick = (hash(seed, x as u32, y as u32) % tones.len() as u32) as usize;
             // Lit from the top-left: the upper pixels lean to the light tones.
             let lit = if px + py < 15.0 { 1.08 } else { 0.9 };
-            let [r, g, b, _] = shade(TONES[pick], lit);
+            let [r, g, b, _] = shade(tones[pick], lit);
             s.set(x, y, [r, g, b]);
         }
     }
     s.outlined()
 }
 
-/// A canyon's rock in one colour of the table (`cubara_voxel::rock`): stone
+/// A little heap of dust, a few grains of it lying loose.
+fn dust(seed: u32, tones: [[u8; 3]; 3]) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    for y in 6..=12i32 {
+        // Wider towards the bottom.
+        let half = (y - 5).min(6);
+        for x in 8 - half..8 + half {
+            let tone = (hash(seed, x as u32, y as u32) % 3) as usize;
+            s.set(x, y, tones[tone]);
+        }
+    }
+    for (x, y) in [(4, 5), (11, 4), (13, 8)] {
+        s.set(x, y, tones[2]);
+    }
+    s.outlined()
+}
+
+/// A cut stone from the side: a flat crown over a point (`tall` false), or a long
+/// one with eight sides (`tall` true). Lit from the left, `light` to `dark`.
+fn gem(tall: bool, light: [u8; 3], face: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    // Half the width of each row, from the top.
+    let rows: &[i32] = if tall {
+        &[2, 3, 4, 4, 4, 4, 4, 4, 3, 2]
+    } else {
+        &[4, 5, 6, 6, 5, 4, 3, 2, 1]
+    };
+    for (row, &half) in rows.iter().enumerate() {
+        let y = 3 + row as i32;
+        for x in -half..half {
+            let colour = match (row, x) {
+                (0, _) => light,
+                (_, x) if x < -half / 3 => light,
+                (_, x) if x < half / 2 => face,
+                _ => dark,
+            };
+            s.set(8 + x, y, colour);
+        }
+    }
+    s.outlined()
+}
+
+/// The rock's own texture in one colour of the table (`cubara_voxel::rock`): stone
 /// in another colour, calm enough that a wall of it reads as one band. A fine
 /// grain, and beds: each row of texels a touch lighter or darker along its
 /// whole width, so a wall shows faint level lines and tiles without a seam.
 /// Both stay within a few percent, and the mean stays the table's colour,
 /// which is what the far terrain draws the rock with.
 fn rock(colour: usize) -> Vec<Rgba> {
-    let base = cubara_voxel::rock::PALETTE[colour].srgb;
+    let base = cubara_voxel::rock::ROCKS[colour].srgb;
     let seed = 0xCA_0000 + colour as u32;
     (0..N * N)
         .map(|i| {
@@ -269,11 +305,67 @@ fn rock(colour: usize) -> Vec<Rgba> {
         .collect()
 }
 
+/// The colour of each ore's lumps, by the ore's texture, and how far their lit edge
+/// goes to white: coal's farther, or that edge would be its rock's own colour. Iron ore is not among them:
+/// it keeps the texture it has until the world lays it in its rock.
+const LUMPS: [(&str, [u8; 3], f32); 6] = [
+    ("emerald_ore", [16, 150, 72], 0.25),
+    ("power_ore", [255, 24, 24], 0.25),
+    ("copper_ore", [176, 66, 8], 0.25),
+    ("coal_ore", [6, 6, 8], 0.45),
+    ("gold_ore", [255, 250, 190], 0.25),
+    ("diamond_ore", [24, 170, 214], 0.25),
+];
+
+/// An ore: its rock's own texture, with four lumps in it, one in each quarter of the
+/// tile. Lit from the top-left as the nuggets are: a light edge there, a dark one
+/// below right.
+fn ore(rock_index: usize, lump: [u8; 3], lit: f32) -> Vec<Rgba> {
+    let seed = 0xCB_0000 + rock_index as u32;
+    let mut out = rock(rock_index);
+    let light = lump.map(|v| (f32::from(v) + f32::from(255 - v) * lit) as u8);
+    let dark = lump.map(|v| (f32::from(v) * 0.6) as u8);
+    for quarter in 0..4u32 {
+        // Lumps of 4 texels across with their corners off, one of them moved in or
+        // out, so that no two lie alike.
+        let at = |axis: u32| 1 + (hash(seed, quarter, axis) % 4) as usize;
+        let (x0, y0) = (
+            at(0) + 8 * (quarter % 2) as usize,
+            at(1) + 8 * (quarter / 2) as usize,
+        );
+        let extra = hash(seed, quarter, 2) % 4;
+        let inside = |x: i32, y: i32| {
+            let corner = matches!((x, y), (0, 0) | (3, 0) | (0, 3) | (3, 3));
+            let kept = [(0, 0), (3, 0), (0, 3), (3, 3)][extra as usize] == (x, y);
+            (0..4).contains(&x) && (0..4).contains(&y) && (!corner || kept)
+        };
+        for (x, y) in (0..16)
+            .map(|i| (i % 4, i / 4))
+            .filter(|&(x, y)| inside(x, y))
+        {
+            let colour = if x + y < 2 {
+                light
+            } else if x + y > 3 && (x == 3 || y == 3) {
+                dark
+            } else {
+                lump
+            };
+            let (px, py) = (x0 + x as usize, y0 + y as usize);
+            out[py * N + px] = [colour[0], colour[1], colour[2], 255];
+        }
+    }
+    out
+}
+
 fn main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
     save(&dir, "cobble", &cobble());
-    for (colour, rock_colour) in cubara_voxel::rock::PALETTE.iter().enumerate() {
-        save(&dir, rock_colour.texture, &rock(colour));
+    for (k, table) in cubara_voxel::rock::ROCKS.iter().enumerate() {
+        save(&dir, table.texture, &rock(k));
+        let texture = table.ore.map(|ore| ore.trim_start_matches("cubara:"));
+        for (name, lump, lit) in LUMPS.iter().filter(|lumps| Some(lumps.0) == texture) {
+            save(&dir, name, &ore(k, *lump, *lit));
+        }
     }
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
@@ -295,5 +387,34 @@ fn main() {
         &pick([200, 200, 208], [238, 238, 244], [140, 140, 150]),
     );
     save(&dir, "item_iron_ingot", &iron_ingot());
-    save(&dir, "item_raw_iron", &raw_iron());
+    let raw_iron = [
+        [118, 74, 40],
+        [163, 110, 62],
+        [196, 142, 88],
+        [128, 118, 112],
+    ];
+    save(&dir, "item_raw_iron", &nugget(0x0012_0A1E, raw_iron));
+    let raw_copper = [[150, 62, 24], [196, 92, 44], [226, 128, 74], [92, 132, 108]];
+    save(&dir, "item_raw_copper", &nugget(0x0012_0A1F, raw_copper));
+    let raw_gold = [
+        [178, 126, 24],
+        [222, 176, 48],
+        [250, 218, 104],
+        [140, 122, 96],
+    ];
+    save(&dir, "item_raw_gold", &nugget(0x0012_0A20, raw_gold));
+    let coal = [[26, 26, 30], [42, 42, 48], [62, 62, 70], [34, 32, 36]];
+    save(&dir, "item_coal", &nugget(0x0012_0A21, coal));
+    let power = [[150, 10, 14], [214, 20, 24], [255, 74, 60]];
+    save(&dir, "item_power_dust", &dust(0x0012_0A22, power));
+    save(
+        &dir,
+        "item_diamond",
+        &gem(false, [190, 242, 252], [92, 206, 236], [36, 138, 190]),
+    );
+    save(
+        &dir,
+        "item_emerald",
+        &gem(true, [132, 236, 168], [36, 180, 92], [12, 112, 56]),
+    );
 }

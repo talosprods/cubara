@@ -54,7 +54,7 @@ pub struct Stack {
     /// 1/256 block: every edge of a layer, and between them the edges that cut
     /// a thick layer into bands ([`bands`]).
     band: Vec<i64>,
-    /// The colour of each band, an index into `cubara_voxel::rock::PALETTE`.
+    /// The colour of each band, an index into `cubara_voxel::rock::ROCKS`.
     colour: Vec<u8>,
     /// `R` at each boundary, 1/256 block times 2^16, with `R(0) = 0`.
     r: Vec<i64>,
@@ -118,20 +118,20 @@ impl Layers {
 
 /// **The colour bands of a stack whose layers' edges are `b`** (§12.21.9), as
 /// their edges and their colours. From the bottom up, each layer is laid with
-/// the palette's colours in the palette's order, going on where the layer under
+/// the canyons' colours in their order, going on where the layer under
 /// it stopped: as many as come nearest its thickness, at least one, stretched
 /// or squeezed together to fill it. So a layer's edge -- the edge of a cliff or
 /// a bench -- is always a band's edge, thick bands lie beside thin ones as they
-/// do in the palette, and two that touch never look alike.
+/// do in `BANDS`, and two that touch never look alike.
 fn bands(b: &[i64]) -> (Vec<i64>, Vec<u8>) {
-    use cubara_voxel::rock::{COLOURS, PALETTE};
+    use cubara_voxel::rock::{BANDS, COLOURS};
     let (mut edges, mut colours) = (vec![b[0]], Vec::new());
     let mut next = 0usize;
     for layer in b.windows(2) {
         let thick = layer[1] - layer[0];
-        let (mut n, mut sum) = (1, PALETTE[next].thick * 256);
+        let (mut n, mut sum) = (1, BANDS[next] * 256);
         loop {
-            let more = sum + PALETTE[(next + n) % COLOURS].thick * 256;
+            let more = sum + BANDS[(next + n) % COLOURS] * 256;
             if (more - thick).abs() >= (sum - thick).abs() {
                 break;
             }
@@ -139,7 +139,7 @@ fn bands(b: &[i64]) -> (Vec<i64>, Vec<u8>) {
         }
         let mut laid = 0;
         for _ in 0..n {
-            laid += PALETTE[next].thick * 256;
+            laid += BANDS[next] * 256;
             edges.push(layer[0] + thick * laid / sum);
             colours.push(next as u8);
             next = (next + 1) % COLOURS;
@@ -432,7 +432,7 @@ impl Stack {
 
     /// **The colour of the rock at height `w` within the stack** (1/256
     /// block; §12.21.9): its band's, an index into
-    /// `cubara_voxel::rock::PALETTE`. One lookup. Beyond the stack's ends, the
+    /// `cubara_voxel::rock::ROCKS`. One lookup. Beyond the stack's ends, the
     /// end band's.
     #[inline]
     pub fn colour_at(&self, w: i64) -> usize {
