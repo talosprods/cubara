@@ -12,13 +12,15 @@
 //! meshes, origins and a camera, nothing that knows what a `World` is (§1).
 //! [`streaming`] is the older, chunk-only equivalent of [`node`]/[`mesh`],
 //! kept only as the radius-64 baseline comparison (`BENCHMARKS.md`) -- no
-//! production code streams through it anymore.
+//! production code streams through it anymore. [`fluid`] is how water moves:
+//! the rule alone, over one byte a cell, with no world in it.
 
 pub mod block_entity;
 pub mod chunk_state;
 pub mod durable;
 pub mod far;
 pub mod far_trees;
+pub mod fluid;
 pub mod mesh;
 pub mod morph;
 pub mod node;
