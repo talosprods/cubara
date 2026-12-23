@@ -253,3 +253,47 @@ impl Layers {
         self.beds.down_from(highest + REACH + i64::from(THIN))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worldgen::map::hashing::hash;
+    use crate::worldgen::map::rock::Stack;
+
+    /// **A cell taken for one bed whole is one**, also where the bed is too thin at
+    /// a corner. In the world's rock that is too rare to meet in a test, so these
+    /// cells are made by hand: their rock hardly climbs, so that two boundaries
+    /// can lie close together and the whole cell between them.
+    #[test]
+    fn a_cell_of_one_bed_is_one_bed_at_every_corner() {
+        let layers = Layers::new(&Stack::new(1000, false), 1000);
+        let (mut whole, mut split) = (0, 0);
+        for i in 0..20_000 {
+            let mut cell = Corners::new(&layers, [0; 3], [CELL - 1; 3]);
+            // A height in the table, and shifts, that change little on the way
+            // from one corner to the next.
+            let near = |h: u64, by: u64, most: i64| (h >> by) as i64 % (2 * most + 1) - most;
+            let h = hash(1, i, 0) >> 1;
+            let height = near(h, 0, 1_000_000);
+            for q in 0..8usize {
+                let step = hash(2, i, q as i64) >> 1;
+                let drop = rock_height((q as i32 >> 1 & 1) * CELL) - height;
+                cell.kept[q] = Some(Corner {
+                    drop: (drop + near(step, 0, 200)) as i32,
+                    shifts: [20, 31, 42].map(|by| (near(h, by, 900) + near(step, by, 100)) as i32),
+                });
+            }
+            let mut beds = vec![Bed::default(); PARTS as usize];
+            let at = |x: usize, y: usize, z: usize| x + 8 * (y + 8 * z);
+            cell.fill([0; 3], |x, y, z, bed| beds[at(x, y, z)] = bed);
+            for q in 0..8usize {
+                let [x, y, z] = [q & 1, q >> 1 & 1, q >> 2].map(|far| 7 * far);
+                let alone = cell.bed_at([x, y, z].map(|v| v as i32)).0;
+                assert_eq!(beds[at(x, y, z)], alone, "cell {i}, corner {q}");
+            }
+            whole += cell.whole;
+            split += 1 - cell.whole;
+        }
+        assert!(whole > 5000 && split > 2000, "{whole} whole, {split} split");
+    }
+}

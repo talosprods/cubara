@@ -394,13 +394,10 @@ fn there_is_no_bottom() {
         };
         assert_eq!(at(0) - at(-78), PAGE, "a page's height");
         assert_eq!(at(-78) - at(-156), PAGE, "a page's height");
-        // Two pages are not one page twice.
-        let page = |n: i32| -> Vec<(u8, i64)> {
-            let first = laid.iter().position(|b| b.bed.boundary == NUMBERS * 78 * n);
-            laid[first.expect("a page")..][..79]
-                .windows(2)
-                .map(|two| (two[0].bed.rock, two[1].at - two[0].at))
-                .collect()
+        // Two pages are not one page twice: their beds lie in another order.
+        let page = |n: i32| -> Vec<i64> {
+            let beds = 78 * n..78 * (n + 1);
+            beds.map(|k| at(k + 1) - at(k)).collect()
         };
         assert_ne!(page(-1), page(-2));
 
