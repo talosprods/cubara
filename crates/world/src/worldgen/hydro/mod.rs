@@ -406,14 +406,8 @@ impl Hydro {
             .map(|n| (*n, (rx as f64 * rsz, rz as f64 * rsz)))
     }
 
-    fn collect(
-        &self,
-        min: [f64; 2],
-        max: [f64; 2],
-        around: Option<([f64; 2], f64)>,
-        (level, thin): (usize, f64),
-        out: &mut Near,
-    ) {
+    /// Clear `out` and make it the scratch of these maps.
+    fn begin(&self, out: &mut Near) {
         out.clear();
         out.jobs.clear();
         out.order.clear();
@@ -427,6 +421,50 @@ impl Hydro {
         if !mine {
             out.owner = Arc::downgrade(&self.maps);
         }
+    }
+
+    /// The lakes of map level `level` that reach `[min, max]`, with a diameter of at
+    /// least `thin`, into `out.lakes` by id (nothing without lakes in the maps).
+    fn lakes_of_level(
+        &self,
+        out: &mut Near,
+        level: usize,
+        thin: f64,
+        min: [f64; 2],
+        max: [f64; 2],
+    ) {
+        if self.maps.has_lakes() {
+            let mut found = std::mem::take(&mut out.scratch);
+            found.clear();
+            self.gather_lakes(out, level, min, max, &mut found);
+            for l in &found {
+                if 2.0 * l.r >= thin {
+                    out.lakes.push(*l);
+                }
+            }
+            out.lakes.sort_by_key(|l| l.id);
+            out.scratch = found;
+        }
+    }
+
+    /// **The lakes alone** that touch the rectangle `[min, max]` (blocks) for a
+    /// footprint of `q` blocks (a far quad's width), into `out` (cleared first): the
+    /// same lakes [`near_area`](Self::near_area) returns, with no river line drawn.
+    /// What a far patch of quads wider than a tile's lattice asks, once.
+    pub fn lakes_area(&self, min: [f64; 2], max: [f64; 2], q: i32, out: &mut Near) {
+        self.begin(out);
+        self.lakes_of_level(out, lod_level(q), f64::from(q) / 32.0, min, max);
+    }
+
+    fn collect(
+        &self,
+        min: [f64; 2],
+        max: [f64; 2],
+        around: Option<([f64; 2], f64)>,
+        (level, thin): (usize, f64),
+        out: &mut Near,
+    ) {
+        self.begin(out);
         let r = REGION_NODES as i64;
         // 1. The nodes whose boxes reach the area, in the fixed order. A node the
         //    scratch has not drawn gets its lines made as jobs.
@@ -526,18 +564,7 @@ impl Hydro {
             out.jobs.clear();
         }
         // 2b. The lakes of the same level, by the same footprint.
-        if self.maps.has_lakes() {
-            let mut found = std::mem::take(&mut out.scratch);
-            found.clear();
-            self.gather_lakes(out, level, min, max, &mut found);
-            for l in &found {
-                if 2.0 * l.r >= thin {
-                    out.lakes.push(*l);
-                }
-            }
-            out.lakes.sort_by_key(|l| l.id);
-            out.scratch = found;
-        }
+        self.lakes_of_level(out, level, thin, min, max);
         // 3. The pieces: every line of those nodes that the area and the footprint
         //    ask for.
         for k in 0..out.order.len() {

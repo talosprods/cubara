@@ -275,3 +275,120 @@ fn the_bound_holds_a_lakes_floor_and_water() {
     }
     println!("the closest a column came to the bound's low side: {worst_low}/256");
 }
+
+/// **A lake far away is a lake** (the lakes' half of #355): a far patch of quads
+/// wider than a tile's lattice reads the lakes of its map level once for the patch
+/// and its columns inside a lake are the lake's, water and floor, to the bit the
+/// columns the voxels have. A lake's water over its floor is what the far quad
+/// draws as water at the lake's top; without it the lake was bare ground at the
+/// water's height, no water and no pit.
+#[test]
+fn a_far_patch_has_the_lake_in_its_columns() {
+    let gen = lake_gen(1000);
+    let l = *level_0_lakes(&gen).iter().find(|l| !l.dry).unwrap();
+    let top_block = hydro::lake_top(&l).unwrap().div_euclid(256);
+    for q in [32, 64, 128, 512, 2048] {
+        let (cx, cz) = (
+            (l.x as i32).div_euclid(q) * q,
+            (l.z as i32).div_euclid(q) * q,
+        );
+        let side = (512.max(2 * q)).min(1024);
+        let (min, max) = (
+            [cx - side / 2, cz - side / 2],
+            [cx + side / 2, cz + side / 2],
+        );
+        let far = gen.lod(q, min, max);
+        let mut wet = 0;
+        for z in (min[1]..=max[1]).step_by(37) {
+            for x in (min[0]..=max[0]).step_by(37) {
+                if l.sdf(f64::from(x), f64::from(z)) >= -1.0 || gen.maps().ground(x, z) < 0 {
+                    continue;
+                }
+                let (a, b) = (far.column(x, z), gen.column(x, z));
+                assert_eq!(a.water_top, Some(SEA_LEVEL + top_block), "q {q} ({x}, {z})");
+                assert_eq!(
+                    (a.surface, a.water_top, a.fill16),
+                    (b.surface, b.water_top, b.fill16),
+                    "q {q} ({x}, {z})"
+                );
+                wet += 1;
+            }
+        }
+        assert!(wet >= 4, "q {q}: {wet} wet columns");
+    }
+    // Over land well away from every lake the patch holds none and asks for none.
+    let far = gen.lod(64, [60_000, 60_000], [60_500, 60_500]);
+    assert!(far.rivers.is_none() || far.column(60_100, 60_100).water_top.is_none());
+}
+
+/// **Where the lakes of the game's own seed are** (`--ignored --nocapture`): the
+/// wet lakes of map levels 0 to 2 in the nine regions of level 0 round the origin,
+/// widest first, each with a shore column on the side of its middle, the highest
+/// ground within 3 km of that column, and the river that runs into it with the most
+/// water. What the pictures of the lakes are taken from.
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_lakes_of_the_games_seed() {
+    let seed = crate::World::new().seed();
+    let gen = WorldGen::with_maps(seed, Maps::with_lakes(super::maps_seed(seed)));
+    let mut all: Vec<Lake> = Vec::new();
+    for level in 0..3 {
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in gen.maps().made(RegionKey::new(level, rx, rz)).lakes.iter() {
+                    if !l.dry && l.level as usize == level && !all.iter().any(|m| m.id == l.id) {
+                        all.push(*l);
+                    }
+                }
+            }
+        }
+    }
+    all.sort_by(|a, b| b.r.total_cmp(&a.r));
+    println!("seed {seed}: {} wet lakes", all.len());
+    let hydro = hydro::Hydro::new(gen.maps().clone());
+    for l in all.iter().take(24) {
+        // The shore on the +x side of the middle, along the lake's z.
+        let mut x = l.x;
+        while l.sdf(x, l.z) < 0.0 {
+            x += 4.0;
+        }
+        let (sx, sz) = (x as i32 + 6, l.z as i32);
+        let mut best = (i32::MIN, 0, 0);
+        for dz in (-3000..=3000).step_by(100) {
+            for dx in (-3000..=3000).step_by(100) {
+                let (px, pz) = (sx + dx, sz + dz);
+                let g = gen.maps().ground(px, pz).div_euclid(256);
+                if g > best.0 && l.sdf(f64::from(px), f64::from(pz)) > 0.0 {
+                    best = (g, px, pz);
+                }
+            }
+        }
+        // The widest river that ends on this lake's shore.
+        let mut near = hydro::Near::default();
+        let e = 1.5 * l.r;
+        hydro.near_area([l.x - e, l.z - e], [l.x + e, l.z + e], 0, &mut near);
+        let mut inflow = (0i64, 0.0, 0.0);
+        for (_, pts) in near.pieces() {
+            let b = pts[pts.len() - 1];
+            if l.sdf(b.x, b.z).abs() < 0.5 && b.q > inflow.0 {
+                inflow = (b.q, b.x, b.z);
+            }
+        }
+        println!(
+            "level {} r {:6.0} top {:3} centre ({:8.0}, {:8.0}) shore ({sx}, {sz}) \
+             ground there {} highest within 3 km {} at ({}, {}) inflow {} at ({:.0}, {:.0})",
+            l.level,
+            l.r,
+            hydro::bed_height(l.h).div_euclid(256),
+            l.x,
+            l.z,
+            gen.maps().ground(sx, sz).div_euclid(256),
+            best.0,
+            best.1,
+            best.2,
+            inflow.0,
+            inflow.1,
+            inflow.2
+        );
+    }
+}

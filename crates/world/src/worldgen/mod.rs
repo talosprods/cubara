@@ -1031,12 +1031,18 @@ impl WorldGen {
             return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
+        // The lakes of the patch's map level, asked once for the whole patch (a wide
+        // quad draws no river line until #355, but it draws a lake: water at the
+        // lake's top and the ground under it as far as its columns show it).
+        let lakes = self.maps.has_lakes().then(|| {
+            self.with_near(|near| river_ground::Rivers::over_lakes(&self.maps, near, min, max, q))
+        });
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
             lod: Some(std::sync::Arc::new(LodGround { q, view })),
             tile: None,
-            rivers: None,
+            rivers: lakes.filter(|l| !l.is_empty()).map(std::sync::Arc::new),
             scratch: self.scratch.clone(),
             // A far quad of map level 3 reads the canyons' walls at its
             // samples, a line's term only where its canyon is at least half a
@@ -1223,8 +1229,12 @@ impl WorldGen {
         let (plane, in_tile) = self.plane_at(x, z);
         let river = if self.lod.is_some() {
             // (The far quads wider than a tile's lattice: the river is theirs to
-            // draw, #355; the join at q <= 16 is the tile's.)
-            None
+            // draw, #355; the join at q <= 16 is the tile's. Their lakes are drawn:
+            // `rivers` holds the lakes alone, asked once for the patch.)
+            self.rivers
+                .as_ref()
+                .filter(|r| r.contains(x, z))
+                .and_then(|r| r.column(x, z, plane))
         } else if let Some(r) = self.rivers.as_ref().filter(|r| in_tile && r.contains(x, z)) {
             r.column(x, z, plane)
         } else if plane < 0 {

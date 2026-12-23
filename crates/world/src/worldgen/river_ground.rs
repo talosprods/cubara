@@ -613,7 +613,7 @@ impl Reach {
     /// The sea beats a lake: no lake is worked out for a plane under the sea (the
     /// caller). A lake's water top is [`bed_height`] of its level, so a lake less than
     /// a block over the sea is drawn at the sea (decision 12).
-    pub fn lakes_step(&self, sv: f64, x: f64, z: f64, r: &mut Raised) {
+    pub fn lakes_step(&self, sv: &mut dyn FnMut() -> f64, x: f64, z: f64, r: &mut Raised) {
         for l in &self.lakes {
             let reach = LAKE_REACH * l.r + LAKE_PAD;
             if (x - l.x).abs() >= reach || (z - l.z).abs() >= reach {
@@ -636,7 +636,7 @@ impl Reach {
                 if d < SHORE_LIFT_REACH {
                     g = g.max(top + BANK_LIFT);
                 }
-                let cap = top + 0.4 + 1.2 * sv * d * d / (d + 8.0);
+                let cap = top + 0.4 + 1.2 * sv() * d * d / (d + 8.0);
                 r.ground = g.min(cap).max(g.min(top + BANK_LIFT));
             }
         }
@@ -879,6 +879,35 @@ impl Rivers {
             0,
             near,
         );
+        Self::over_found(maps, near, min, max)
+    }
+
+    /// **The lakes alone** over the columns `[min, max]` for a far patch of quads of
+    /// `q` blocks, wider than a tile's lattice: the lakes of the map level that
+    /// answers `q` ([`Hydro::lakes_area`]), no river line (a wide quad draws none,
+    /// #355). A column is the same read from here as from [`over`](Self::over):
+    /// the lake record is one record on every level and pulls the columns within its
+    /// own reach only.
+    pub fn over_lakes(
+        maps: &Arc<Maps>,
+        near: &mut Near,
+        min: [i32; 2],
+        max: [i32; 2],
+        q: i32,
+    ) -> Self {
+        let hydro = Hydro::new(maps.clone());
+        let pad = LAKE_PAD + f64::from(SUB);
+        hydro.lakes_area(
+            [f64::from(min[0]) - pad, f64::from(min[1]) - pad],
+            [f64::from(max[0] + 1) + pad, f64::from(max[1] + 1) + pad],
+            q,
+            near,
+        );
+        Self::over_found(maps, near, min, max)
+    }
+
+    /// The rivers over `[min, max]` from what `near` found.
+    fn over_found(maps: &Arc<Maps>, near: &Near, min: [i32; 2], max: [i32; 2]) -> Self {
         let mut reach = Reach::default();
         reach.fill(near);
         let (w, h) = (
@@ -903,6 +932,44 @@ impl Rivers {
                 highest: 0,
                 area: (min, [w, h]),
                 memo: Vec::new(),
+                worked: std::sync::atomic::AtomicU64::new(0),
+            };
+        }
+        if reach.segs.is_empty() {
+            // Lakes alone: no climbs, winners or memo (a far patch is wide and asks
+            // each column once); the steepness of a column's 32-block cell is read
+            // when a column needs it for a shore.
+            let steep = maps.steepness().near(
+                [f64::from(min[0] - CELL), f64::from(min[1] - CELL)],
+                [f64::from(max[0] + CELL), f64::from(max[1] + CELL)],
+            );
+            let highest = reach
+                .lakes
+                .iter()
+                .filter(|l| !l.dry)
+                .map(|l| (f64::from(bed_height(l.h)) / 256.0).ceil() as i32)
+                .max()
+                .unwrap_or(0);
+            return Self {
+                maps: maps.clone(),
+                reach,
+                cell0: [0, 0],
+                cells: [0, 0],
+                climbs: Vec::new(),
+                lat0: [0, 0],
+                lat: [0, 0],
+                winners: Vec::new(),
+                middles: Vec::new(),
+                reads: Vec::new(),
+                grid: Grid::default(),
+                steep: Some(steep),
+                highest,
+                area: (min, [w, h]),
+                memo: if w <= MEMO_SIDE && h <= MEMO_SIDE {
+                    (0..w * h).map(|_| std::sync::OnceLock::new()).collect()
+                } else {
+                    Vec::new()
+                },
                 worked: std::sync::atomic::AtomicU64::new(0),
             };
         }
@@ -1262,6 +1329,9 @@ impl Rivers {
     }
 
     fn work_out_with(&self, x: i32, z: i32, plane: i32, how: How) -> Option<Blocks> {
+        if self.reach.segs.is_empty() {
+            return self.lakes_alone(x, z, plane);
+        }
         let (i, j) = (
             x.div_euclid(CELL) - self.cell0[0],
             z.div_euclid(CELL) - self.cell0[1],
@@ -1300,8 +1370,40 @@ impl Rivers {
         };
         // A plane under the sea is the sea floor: no lake is cut in it.
         if t >= 0.0 && !self.reach.lakes.is_empty() {
-            self.reach.lakes_step(climb.sv, fx, fz, &mut r);
+            self.reach.lakes_step(&mut || climb.sv, fx, fz, &mut r);
         }
+        if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
+            return None;
+        }
+        Some(blocks(&r))
+    }
+}
+
+impl Rivers {
+    /// A column where only lakes are in reach: the plane and the lakes' step, no
+    /// segment (the same step as [`work_out_with`](Self::work_out_with) ends in).
+    fn lakes_alone(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
+        let t = f64::from(plane) / 256.0;
+        if t < 0.0 {
+            return None;
+        }
+        let mut r = Raised {
+            ground: t,
+            water: None,
+            dir: 0,
+            dry_bed: false,
+            near: f64::MAX,
+            nearest_level: 0.0,
+        };
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let near = self.steep.as_ref().expect("lakes are in reach");
+        let steep = self.maps.steepness();
+        let (mx, mz) = (
+            f64::from(x.div_euclid(CELL) * CELL + CELL / 2),
+            f64::from(z.div_euclid(CELL) * CELL + CELL / 2),
+        );
+        self.reach
+            .lakes_step(&mut || steep.steep(near, 3, mx, mz, 1.0), fx, fz, &mut r);
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }
@@ -1516,14 +1618,14 @@ mod tests {
             .find(|&x| lake.sdf(x, 0.0) > -100.0)
             .unwrap();
         let mut r = plane(35.0);
-        l.lakes_step(0.1, x, 0.0, &mut r);
+        l.lakes_step(&mut || 0.1, x, 0.0, &mut r);
         let d = -lake.sdf(x, 0.0);
         assert_eq!(r.water, Some(30.0));
         assert!((r.ground - (30.0 - (0.12 * d).min(40.0) - 0.5)).abs() < 1e-12);
         // A dry lake: bare and flat at its height, no water.
         let dry = a_lake(true);
         let mut r = plane(35.0);
-        dry.lakes_step(0.1, x, 0.0, &mut r);
+        dry.lakes_step(&mut || 0.1, x, 0.0, &mut r);
         assert_eq!((r.water, r.ground), (None, 30.0));
         // Just outside: ground under the water is lifted to the water and 0.3, 5
         // blocks out; land far over the cap is cut down to it.
@@ -1533,20 +1635,20 @@ mod tests {
             .unwrap();
         let d = lake.sdf(out, 0.0);
         let mut r = plane(25.0);
-        l.lakes_step(0.1, out, 0.0, &mut r);
+        l.lakes_step(&mut || 0.1, out, 0.0, &mut r);
         assert!((r.ground - 30.3).abs() < 1e-12, "{}", r.ground);
         let mut r = plane(500.0);
-        l.lakes_step(0.1, out, 0.0, &mut r);
+        l.lakes_step(&mut || 0.1, out, 0.0, &mut r);
         let cap = 30.0 + 0.4 + 1.2 * 0.1 * d * d / (d + 8.0);
         assert!((r.ground - cap).abs() < 1e-12, "{} against {cap}", r.ground);
         // A column that holds a river's water is left alone outside the outline.
         let mut r = plane(25.0);
         r.water = Some(24.0);
-        l.lakes_step(0.1, out, 0.0, &mut r);
+        l.lakes_step(&mut || 0.1, out, 0.0, &mut r);
         assert_eq!((r.ground, r.water), (25.0, Some(24.0)));
         // Well out of the lake's reach nothing happens, to the bit.
         let mut r = plane(500.0);
-        l.lakes_step(0.1, 9000.0, 0.0, &mut r);
+        l.lakes_step(&mut || 0.1, 9000.0, 0.0, &mut r);
         assert_eq!(r.ground.to_bits(), 500.0f64.to_bits());
     }
 }

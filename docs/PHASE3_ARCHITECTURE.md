@@ -10144,3 +10144,39 @@ The empty place §12.20 leaves in the column function, filled. Still behind
    Seen red: no lakes step (3 tests of the 6), the bound not widened (the bound test); the
    bank's lift taken out survives the land tests, since on the maps' own land the plane
    stands at the water or over it at the shore, and is held by the unit test of the rule.
+
+### 12.25 Lakes in the far terrain (the lakes' half of #355; behind the switch)
+
+Without it a lake was bare ground at the water's height from the quads of 32 blocks up: the
+maps' plane inside a lake stands at the water level, a far quad draws the plane, so there was
+neither water nor a pit (`a_far_lake_is_water_at_its_top`, injected: 0 of 1,024 quads well inside the
+biggest lake of seed 1000 were water at the quads of 32). Quads of 16 and under took the
+tile and had lakes since §12.24.
+
+1. **One query per patch, never per column.** `WorldGen::lod` (the generator of a far patch)
+   asks `Hydro::lakes_area` once for the patch's area: the lakes of the map level that answers
+   the quad width (`lod_level(q)`, the thin rule `q / 32`), no river line (a wide quad draws
+   none until the rivers' half). `Rivers::over_lakes` keeps them in the generator's `rivers`
+   (lakes alone: no climbs, winners or memo for an area wider than the tile's; the steepness
+   of a column's 32-block cell is read only where a column needs it for a shore). `carved_at`
+   reads them for a lod generator.
+2. **The same column.** A column is the same from the single column, the tile and a far patch
+   inside a lake (`a_far_patch_has_the_lake_in_its_columns`: quads 32 to 2,048, water at the lake's
+   top and the floor to the bit); the far quad reads the column record, so a quad whose top is
+   under the lake's top is drawn as water at the top (`standing`), as the sea is drawn.
+3. **Seams.** At quad 16 (the tile) and every wider level the quads well inside the biggest lake of
+   seed 1000 are water at its top: 1024 of 1024 at 32, 892 of 892 at 64, 223 of 223 at 128, 26 of
+   26 at 256, 1 of 1 at 512 (`a_far_lake_is_water_at_its_top`), so two levels meet over a lake
+   with water at one height. The voxels against the far terrain, the sea's join test over the largest
+   lake of seed 1000 (`the_far_water_meets_the_voxels_water_along_the_join_at_a_lake`, quads of 16 there):
+   water on both sides at 498 columns, ground on both at 494, shore within a quad at 8 of 1,000 (the sea:
+   180, 796, 24); no column of the far side disagrees with the voxels by more than a quad.
+4. **Cost** (`tests/lake_far_cost.rs`, release, a loaded machine, median of 7, ms): the
+   generator of a patch over the lake, quads 32 to 512: 0.001 to 0.003 with the lakes against
+   0.000 to 0.002 without (the query is a lookup of the lists the regions keep). A patch built over
+   the biggest lake with the lakes on and with the lakes off (a different land beside it, since
+   the lakes move the maps, so only the wider levels compare): quad 64 117.6 against 116.9, 128
+   150.6 against 122.0, 256 152.4 against 129.6, 512 88.1 against 72.2; the same level far from
+   any lake, lakes on: 156.9, 155.7, 159.4, 40.9. The cost is the lake's outline per sampled column
+   inside its box: up to +23% on a patch that lies on a lake, none elsewhere.
+5. **The box**: a far patch's box reads `surface_bound`, which takes in a lake's top (§12.24 item 3).
