@@ -5,6 +5,7 @@
 //! cargo test --release -p cubara-world --test light_cost -- --ignored --nocapture --test-threads 1
 //! ```
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -15,6 +16,7 @@ use cubara_voxel::{
 };
 use cubara_world::coarse_light::{coarse_sky, CellTop};
 use cubara_world::light::{chunk_light, chunks_lit_by_edit, sky_top, FactsCache, LightRoom};
+use cubara_world::mesh::build_node;
 use cubara_world::node::NodeKey;
 use cubara_world::{places, TerrainBlocks, World, WorldGen, DEFAULT_SEED};
 
@@ -217,30 +219,87 @@ fn the_light_of_an_edit() {
     }
 }
 
-/// A coarse cell under a drawn top, which looks round itself for a way out.
+/// Daylight on the coarse levels beside the jobs it becomes a part of: the nodes
+/// round three places, all their open cells that show a face, and the tops that
+/// asks for beyond those a job works out anyway (its own and three rings round
+/// them, for the morph).
 #[test]
 #[ignore = "a measurement: release build"]
-fn the_light_of_a_coarse_cell() {
-    let tops: Vec<CellTop> = (0..32 * 32)
-        .map(|i| CellTop {
-            ground: i * 37 % 23,
-            water: (i % 5 == 0).then_some(12),
-        })
-        .collect();
-    for w in [2, 4, 8] {
-        let mut times = Times::default();
-        let mut sum = 0u32;
-        for _ in 0..200 {
-            sum += times.add(|| {
-                let cells = (0..1000).map(|i| (i % 16 + 8, i / 16 % 16 + 8, i % 11));
-                let light = cells.map(|(x, z, y)| {
-                    let top = |[dx, dz]: [i32; 2]| tops[((z + dz) * 32 + x + dx) as usize];
-                    u32::from(coarse_sky(w, y, top, |row| row < 18))
+fn the_light_of_a_coarse_node() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    for (name, (x, z)) in [
+        ("ground", places::dry_land(&gen)),
+        ("a pit", places::pits(&gen, 1)[0]),
+        ("a flank", places::steep_place(&gen, 128, 40).expect("one")),
+    ] {
+        for level in 1..=3 {
+            let w = 1 << level;
+            let own = [x, world.column(x, z).top, z].map(|c| c.div_euclid(16 * w));
+            let (mut jobs, mut lights) = (Times::default(), Times::default());
+            let (mut cells, mut more) = (0, 0);
+            for i in 0..27 {
+                let step = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
+                let node = NodeKey::new(level, std::array::from_fn(|k| own[k] + step[k]));
+                let job = jobs.add(|| build_node(&world, &registry, &|_| 0, node, blocks));
+                if job.geometry.is_none() {
+                    continue;
+                }
+                let world = world.tiled_for(node);
+                let chunk = world.node_at(node, blocks).expect("it has a mesh");
+                let dims = chunk.mesh_dims().map(|n| n as i32);
+                let solid = |at: [i32; 3]| {
+                    let inside = (0..3).all(|k| (0..dims[k]).contains(&at[k]));
+                    let [x, y, z] = at.map(|c| c as usize);
+                    inside && ![BlockId::AIR, blocks.water].contains(&chunk.drawn(x, y, z))
+                };
+                let shown: Vec<[i32; 3]> = (0..dims[0] * dims[1] * dims[2])
+                    .map(|i| [i % 16, i / 256, i / 16 % 16])
+                    .filter(|&[x, y, z]| {
+                        let beside =
+                            [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+                                .into_iter()
+                                .any(|[i, j, k]| {
+                                    solid([x + i, y + j, z + k]) || solid([x - i, y - j, z - k])
+                                });
+                        beside && !solid([x, y, z])
+                    })
+                    .collect();
+                cells += shown.len();
+
+                let corner = node.world_origin();
+                let ask = |[x, z]: [i32; 2]| {
+                    let cell = world.cell_ground(corner[0] + x * w, corner[2] + z * w, w);
+                    Some(CellTop::from(&cell))
+                };
+                // Light goes seven cells sideways where they are the smallest.
+                let at = |[x, z]: [i32; 2]| ((z + 7) * 30 + x + 7) as usize;
+                let mut tops = vec![None; 30 * 30];
+                for i in 0..22 * 22 {
+                    let cell = [i % 22 - 3, i / 22 - 3];
+                    tops[at(cell)] = ask(cell);
+                }
+                let (tops, asked) = (RefCell::new(tops), Cell::new(0));
+                lights.add(|| {
+                    for &[x, y, z] in &shown {
+                        let top = |[dx, dz]: [i32; 2]| {
+                            let cell = [x + dx, z + dz];
+                            let top = &mut tops.borrow_mut()[at(cell)];
+                            if top.is_none() {
+                                asked.set(asked.get() + 1);
+                                *top = ask(cell);
+                            }
+                            top.expect("just asked for")
+                        };
+                        let open = |row: i32| !solid([x, row - corner[1], z]);
+                        std::hint::black_box(coarse_sky(w, corner[1] + y, top, open));
+                    }
                 });
-                light.sum::<u32>()
-            });
+                more += asked.get();
+            }
+            println!("{name}, level {level}: {cells} cells show a face, {more} more tops asked");
+            jobs.say("  the job");
+            lights.say("  its light");
         }
-        assert!(sum > 0);
-        times.say(&format!("1000 cells {w} wide"));
     }
 }

@@ -1016,7 +1016,14 @@ fn the_bed_is_one_brightness_near_and_far() {
     let blocks = Blocks::new();
     let world = World::new();
     let (land, mut room) = (blocks.land(), LightRoom::default());
+    // Off the coast, over a bed too deep for daylight.
     let (x, z) = places::coast(&world.worldgen, 32);
+    let mut out = places::rings(16, 200).map(|(dx, dz)| (x + dx, z + dz));
+    let deep = out.find(|&(x, z)| {
+        let column = world.column(x, z);
+        column.water_top.is_some_and(|top| top - column.top > 15)
+    });
+    let (x, z) = deep.expect("deep water off the coast");
     let around = |w: i32| {
         let (x, z) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
         let side = 96 / w;
@@ -1044,7 +1051,11 @@ fn the_bed_is_one_brightness_near_and_far() {
             assert_eq!(found, known, "({x}, {y}, {z}), the water up to {water}");
         }
     }
-    assert!(near.len() > 10, "the water is only {} deep", near.len());
+    assert_eq!(
+        near.len(),
+        17,
+        "as deep as daylight goes, and the air over it"
+    );
     let mut beds = 0;
     for w in [2, 4, 8] {
         for (x, z) in around(w) {

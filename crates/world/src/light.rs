@@ -324,16 +324,16 @@ impl FactsCache {
             let mut ends = self.facts(world, chunk).not_clear();
             if let Some((_, edits)) = edited.next_if(|(chunk, _)| chunk.y == y) {
                 for &(cell, block) in edits.iter() {
-                    let [x, y, z] = place(cell).map(|c| c as usize);
-                    let row = &mut ends[y * Chunk::SIZE + z];
-                    *row &= !(1 << x);
+                    let [x, row, z] = place(cell).map(|c| c as usize);
+                    let ends = &mut ends[row * Chunk::SIZE + z];
+                    *ends &= !(1 << x);
                     if self.class(block).0 != LightPass::Clear {
-                        *row |= 1 << x;
+                        *ends |= 1 << x;
                     }
                 }
             }
-            for (row, ends) in ends.iter().enumerate().rev() {
-                let (row, z) = (row / Chunk::SIZE, row % Chunk::SIZE);
+            for (i, ends) in ends.iter().enumerate().rev() {
+                let (row, z) = (i / Chunk::SIZE, i % Chunk::SIZE);
                 let met = falling[z] & ends;
                 for x in (0..Chunk::SIZE).filter(|x| met >> x & 1 != 0) {
                     tops.0[z * Chunk::SIZE + x] = y * SIZE + row as i32;
@@ -345,7 +345,8 @@ impl FactsCache {
     }
 }
 
-/// What somebody built and dug, chunk by chunk, ascending.
+/// What somebody built and dug, by chunk: those of one column from the lowest
+/// up.
 type Edited = Vec<(ChunkCoord, Arc<ChunkEdits>)>;
 
 /// The edits in the chunk columns `lo..hi`, `[x, z]`, however high and deep.

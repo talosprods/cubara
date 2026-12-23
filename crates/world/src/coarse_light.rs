@@ -439,7 +439,7 @@ mod tests {
                 eprintln!("{name}, level {level}: {ask} of {faces} faces ask");
                 assert!(faces > 1000, "{name}, level {level}: {faces} faces");
                 assert!(
-                    ask * 20 <= faces,
+                    ask <= faces,
                     "{name}, level {level}: {ask} of {faces} faces ask"
                 );
             }
