@@ -39,8 +39,8 @@ A fluid that keeps volume was specified, prototyped and measured, and is rejecte
 
 ## 2. What the player gets
 
-- A bucket, made of three iron, takes a full block of water from the sea, a lake or a
-  river and places it as a source. Before the bucket is built (step B1), every flow
+- A bucket, made of three iron, takes a block of water from the sea, a lake or any
+  river cell, however shallow, and places it as a source. Before the bucket is built (step B1), every flow
   starts by digging next to water the generator made.
 - Dig a bank and the river runs into the trench, up to 7 blocks on the flat, without
   limit downhill. Dig a pit beside a stream and the stream turns to it.
@@ -1413,9 +1413,9 @@ pattern, a key, an output); ids come from the names. The recipe is three
 to 16; `cubara:water_bucket` does not stack.
 
 - **Taking.** The player uses an empty bucket on a water cell. It fills only from a
-  full block of standing water: a `Source`, a `Still` cell, or a `River` cell of reach 0
-  (under its column's top, or a top block at least 14 sixteenths full). Not from
-  flowing or falling water, and not from a river's top block that is less full. The
+  block of standing water: a `Source`, a `Still` cell, or any `River` cell, a river's
+  top block however shallow included (it then places more water than it took; the river
+  heals by its own rule). Not from flowing or falling water. The
   server calls `World::edit(pos, air)`: an ordinary edit from outside, so the rules run.
   A cell taken from the sea or a lake comes back by the two-neighbour rule, a river's
   by the river rule (D7), a lone source is gone and its flow drains.
@@ -1425,17 +1425,17 @@ to 16; `cubara:water_bucket` does not stack.
   and the cell is pinned again. The bucket in his hand is empty again.
 
 Tests: `the_bucket_is_three_iron` (the recipe, and no other arrangement);
-`a_bucket_takes_only_a_full_block_of_standing_water` (each of the nine states and a
-river top at every `fill16`: it fills from exactly those above, and the block and the
-inventory are untouched otherwise); `a_placed_source_is_run_by_the_rules` (on flat
+`a_bucket_takes_only_standing_water` (each of the nine states and a river top at every
+`fill16`: it fills from exactly those above, every `fill16` included, and the block and
+the inventory are untouched otherwise); `a_placed_source_is_run_by_the_rules` (on flat
 ground: 113 cells within the settle bound, and all gone after it is taken back);
 `a_rivers_top_taken_heals_by_the_river_rule` and `a_block_taken_from_the_sea_comes_back`
 (chunk contents equal the generator's again); `two_buckets_in_a_corner_make_still_water`
 (the two-source rule from placed sources); `a_full_bucket_does_not_stack`, and one
 scooped from a stack of empties leaves the rest; the edit-path test T20 gains both
 actions; two clients see the same pour. Each seen red by removing its line.
-*The player sees:* he makes a bucket from three iron, fills it at the sea, a lake or a
-deep enough river, and pours a spring wherever he likes; it spreads, falls and drains
+*The player sees:* he makes a bucket from three iron, fills it at the sea, a lake or any
+river, and pours a spring wherever he likes; it spreads, falls and drains
 by the same rules as all water.
 
 Not in these steps, and named so nobody thinks it forgotten: a player's water beyond
@@ -1525,7 +1525,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 
 | # | the question | what we build | alternatives | where it stands |
 |---|---|---|---|---|
-| 1 | How does a player make water? | With a bucket made of three iron. It takes a full block of water from the sea, a lake or a river, and places it as a source; the sea and lakes give without end. From a river it fills where the water is a full block: under the top, or where the top block is at least 14 sixteenths full (about one river column in six today, 7.6) | a player cannot place water: no bucket, every flow starts by digging next to generated water (what stands until step B1); the bucket fills from any river cell however shallow (it then places more water than it took); water in the creative inventory only | `assets/recipes/bucket.ron`, `scoops` and `pours` in the two item files |
+| 1 | How does a player make water? | With a bucket made of three iron. It takes a block of water from the sea, a lake or any river cell however shallow, and places it as a source; the sea, lakes and rivers give without end (a river heals by its own rule). A bucket that does nothing at most brooks would look broken, and the player cannot see how full a top block is | a player cannot place water: no bucket, every flow starts by digging next to generated water (what stands until step B1); the bucket fills from a river only where the top block is at least 14 sixteenths full (about one river column in six, 7.6); water in the creative inventory only | `assets/recipes/bucket.ron`, `scoops` and `pours` in the two item files |
 | 2 | Does water keep its volume? | No: sources and levels, as in the classic voxel game | one level per lake that a breach lowers, read by every level of detail (a project of its own, not blocked by this). Finite water per cell is not a real alternative: measured, it never rests on open land | the rule itself, `fluid.rs` |
 | 3 | Which classic rules? | All: 7 levels, falling, toward the nearest drop, two sources make a source | the core only (water spreads as a full diamond over every ledge) | `Rules { edge, create }` in `fluid.rs`, both tested on and off |
 | 4 | A dam across a river | It holds; the river stands against it and runs on below it. Nothing changes on either side; the streaks run into the dam with foam against it and out of it below. From beyond 160 blocks the dam is not drawn and the river looks whole | the river running dry below the dam down to the next tributary (kilometres; a record the river's own function would read) | D4; no constant |
