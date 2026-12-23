@@ -135,7 +135,8 @@ that a player can walk along a slant, with no step through a corner.
 
 ### 4.5 The rock's number
 
-Each kind of rock gets one field in its file (`assets/rocks/*.ron`, #570 decision 5): `cave: 0..=4`. It is the share, in quarters, that the rock
+Each kind of rock gets one field in its row of the rocks' table (`cubara_voxel::rock::ROCKS`, `ROCK_LAYERS.md` §4.1; in Rust and not in files, so that
+`WORLDGEN_VERSION` notices a changed number): `cave: 0..=4`. It is the share, in quarters, that the rock
 keeps of a piece's width and height. For a block in rock with number `n`:
 
 ```
@@ -481,7 +482,7 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
 
 **Step 7. The rock's number.** After #570's step 2; on in the game with #570's step 4.
 - Sees: one gallery, wide in one rock and a slot in the next, the layers as ledges (§11, set 5).
-- Files: `assets/rocks/*.ron` and its reader (`cave`), `cracks.rs` (`rock_number` in `shape`).
+- Files: `voxel/src/rock.rs` (`cave` in `ROCKS`), `cracks.rs` (`rock_number` in `shape`).
 - Tests: `a_gallery_goes_through_every_layer` (on foot, through real layers). `a_cave_is_as_wide_as_its_rock_lets_it`.
   `the_number_is_the_blocks_own` (a chunk and a lone block agree where a boundary cuts a gallery).
 
@@ -520,7 +521,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 | 8 | You walk upright everywhere: at least 2 high and 1 wide, mostly 3 to 5 high and 3 to 6 wide | The real sizes (most passages under 2.4 m [S]) with places to crawl. The game has no crawling | the sizes in `cracks.rs` |
 | 9 | Floors are level. Sloping passages join the levels on foot; shafts are drops | Galleries that climb and fall along their length | `RAMP_SHARE`, `SHAFT_CHANCE` |
 | 10 | Where three or more passages meet there is a room, and now and then a great hall, one per 500 by 500 blocks | No halls. Or halls as a place of their own, with their own rules | `ROOM_*`, `HALL_CHANCE` |
-| 11 | The rock decides how wide a cave is, and never closes it. A third of the rocks leaves it whole, a third halves it, a third leaves a slot | A rock that closes caves: he said a cave goes through every layer. Or no effect at all | `cave` in `assets/rocks/*.ron` |
+| 11 | The rock decides how wide a cave is, and never closes it. A third of the rocks leaves it whole, a third halves it, a third leaves a slot | A rock that closes caves: he said a cave goes through every layer. Or no effect at all | `cave` in `rock::ROCKS` |
 | 12 | The ground has no holes, but for a sloping one you can walk into, about two a square kilometre of low land | None: the only ways in are cliffs and digging. Or twice as many. Or open shafts you can fall into | `SINKHOLE_CHANCE`, `SINKHOLE_DEPTH` |
 | 13 | A canyon's rock wall shows cave mouths in rows | Roof 8 there too: mouths only in sheer cliffs | `BARE_ROOF` |
 | 14 | A cave under the sea is dry | Flooded, as today | `level0` |
