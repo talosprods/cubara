@@ -21,7 +21,7 @@
 //! **Heights out** are integers: the floor of 1/256 block above sea level, taken
 //! once, at the end.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
@@ -452,6 +452,7 @@ impl Maps {
             ),
             area: (min, max),
             land: OnceLock::new(),
+            kept: None,
             #[cfg(test)]
             exact_land: false,
         }
@@ -1026,6 +1027,8 @@ pub struct View<'a> {
     /// The corners of the land field's lattice over the area, made once, on
     /// the first read of a coarse level ([`View::land_at`]).
     land: OnceLock<LandCorners>,
+    /// The fits made so far, if the view keeps them ([`View::remembering`]).
+    kept: Option<KeptFits>,
     /// A test reads the land field exactly, to measure the lattice against.
     #[cfg(test)]
     exact_land: bool,
@@ -1038,6 +1041,26 @@ impl View<'_> {
     pub(crate) fn with_exact_land(mut self) -> Self {
         self.exact_land = true;
         self
+    }
+
+    /// This view of map level 3 with the fits it makes kept: for a job that asks
+    /// for columns apart from one another, over and over. A far patch's does: the
+    /// top of a quad, what it wears, its walls, its envelope and its gap to the
+    /// finer quads are all read off the same few lattice points. (A job that
+    /// reads every column makes a [`tile`](Self::tile) instead.)
+    ///
+    /// **An accelerator only** (`docs/PHASE3_ARCHITECTURE.md` §3): a fit is a
+    /// pure function of the seed and its place.
+    pub fn remembering(mut self) -> Self {
+        let (min, max) = self.area;
+        self.kept = (self.level == 3).then(|| KeptFits::over(min, max));
+        self
+    }
+
+    /// How many fits the view keeps, `None` if it keeps none: what a test counts
+    /// a far patch's ground by.
+    pub fn fits_kept(&self) -> Option<usize> {
+        self.kept.as_ref().map(KeptFits::made)
     }
 
     pub fn level(&self) -> usize {
@@ -1257,10 +1280,19 @@ impl View<'_> {
         }
         let (i, j) = (x.div_euclid(LATTICE), z.div_euclid(LATTICE));
         let (u, v) = (x.rem_euclid(LATTICE), z.rem_euclid(LATTICE));
-        let at = |di: i32, dj: i32| self.ground_fit((i + di) * LATTICE, (j + dj) * LATTICE);
-        if u == 0 && v == 0 {
-            return at(0, 0);
-        }
+        let at = |di: i32, dj: i32| {
+            // A corner the mix gives no weight is not worth a fit: a column on a
+            // line of the lattice is made of two, one on a point of it of one.
+            if (di != 0 && u == 0) || (dj != 0 && v == 0) {
+                return 0;
+            }
+            let (i, j) = (i + di, j + dj);
+            let fit = || self.ground_fit(i * LATTICE, j * LATTICE);
+            match &self.kept {
+                Some(kept) => kept.get(i, j, fit),
+                None => fit(),
+            }
+        };
         mix([at(0, 0), at(1, 0), at(0, 1), at(1, 1)], u, v)
     }
 
@@ -1382,6 +1414,62 @@ impl LandCorners {
         let (di, dj) = (i - self.i0, j - self.j0);
         ((0..self.w as i64).contains(&di) && (0..self.h as i64).contains(&dj))
             .then(|| &self.k[dj as usize * self.w + di as usize])
+    }
+}
+
+/// The fits of map level 3's lattice over an area, each made when it is first
+/// read ([`View::remembering`]). Row by row: a patch of wide quads reads one row
+/// in four or fewer, and a row nobody reads costs nothing.
+struct KeptFits {
+    i0: i32,
+    j0: i32,
+    w: usize,
+    rows: Vec<OnceLock<Box<[AtomicI32]>>>,
+}
+
+/// What a fit nobody has made yet reads as: no height (2^23 blocks down).
+const NOT_MADE: i32 = i32::MIN;
+
+impl KeptFits {
+    /// None yet, for the lattice the columns of `[min, max]` are mixed from.
+    fn over(min: [i32; 2], max: [i32; 2]) -> Self {
+        let ((i0, j0), (w, h)) = lattice_over(min, max);
+        Self {
+            i0,
+            j0,
+            w,
+            rows: (0..h).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// The fit at lattice point `(i, j)`, from `fit` the first time; every time,
+    /// for a point outside the area. Two threads that ask at once both make it,
+    /// and make the same.
+    #[inline]
+    fn get(&self, i: i32, j: i32, fit: impl FnOnce() -> i32) -> i32 {
+        // Before the area is past its end as well, unsigned.
+        let (di, dj) = (i.wrapping_sub(self.i0), j.wrapping_sub(self.j0));
+        let (di, dj) = (di as u32 as usize, dj as u32 as usize);
+        if di >= self.w || dj >= self.rows.len() {
+            return fit();
+        }
+        let row =
+            self.rows[dj].get_or_init(|| (0..self.w).map(|_| AtomicI32::new(NOT_MADE)).collect());
+        let kept = row[di].load(Ordering::Relaxed);
+        if kept != NOT_MADE {
+            return kept;
+        }
+        let made = fit();
+        row[di].store(made, Ordering::Relaxed);
+        made
+    }
+
+    /// How many were made.
+    fn made(&self) -> usize {
+        let rows = self.rows.iter().filter_map(OnceLock::get);
+        rows.flat_map(|row| row.iter())
+            .filter(|fit| fit.load(Ordering::Relaxed) != NOT_MADE)
+            .count()
     }
 }
 

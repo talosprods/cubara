@@ -1022,7 +1022,12 @@ impl WorldGen {
         if Self::far_quad_is_carved(q) {
             return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
-        let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
+        // Wider ones read a column here and there: the view keeps the fits it
+        // makes, and the next reader of a quad finds them.
+        let view = self
+            .maps
+            .view_shared(map::maps::lod_level(q), min, max)
+            .remembering();
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),

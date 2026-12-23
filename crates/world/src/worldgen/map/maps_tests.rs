@@ -1667,3 +1667,58 @@ fn the_lakes_sizes_measured() {
         );
     }
 }
+
+/// **A view that keeps its fits reads the ground of one that does not**, to the
+/// bit, the first time and the second, on plain land and on rock layers, over
+/// region borders and at negative coordinates: on the lattice's points, on its
+/// lines and between them, inside the area and past its edges.
+#[test]
+fn a_remembering_view_reads_the_same_ground() {
+    for maps in [Maps::new(1000), Maps::with_rock(1000)] {
+        for (x0, z0) in [(-2060, -2050), (2030, 4090), (-30_001, -61_003)] {
+            let (min, max) = ([x0, z0], [x0 + 130, z0 + 90]);
+            let plain = maps.view(3, min, max);
+            let keeping = maps.view(3, min, max).remembering();
+            assert_eq!(keeping.fits_kept(), Some(0), "nothing is made beforehand");
+            for read in 0..2 {
+                for z in (min[1] - 7..=max[1] + 7).step_by(3) {
+                    for x in (min[0] - 7..=max[0] + 7).step_by(3) {
+                        let want = plain.ground(x, z);
+                        assert_eq!(keeping.ground(x, z), want, "{x} {z} read {read}");
+                        assert_eq!(keeping.ground_lod(x, z), want, "{x} {z} read {read}");
+                    }
+                }
+            }
+            assert_eq!(plain.fits_kept(), None);
+        }
+    }
+    // The coarse levels have no lattice: there is nothing to keep.
+    let coarse = Maps::new(1000);
+    let view = coarse.view(2, [0, 0], [500, 500]).remembering();
+    assert_eq!(view.fits_kept(), None);
+}
+
+/// **A fit is made once for a view that keeps them, and only where a column needs
+/// it**: one for a column on a point of the lattice, two on a line of it, four
+/// between, and none again for a column of the same cell.
+#[test]
+fn a_remembering_view_makes_the_fits_its_columns_need_and_no_other() {
+    let maps = Maps::with_rock(1000);
+    let view = maps.view(3, [-64, -64], [63, 63]).remembering();
+    let mut made = 0;
+    for ((x, z), new) in [
+        ((0, 0), 1),     // a point
+        ((0, 0), 0),     // the same one
+        ((17, 8), 2),    // a line along x
+        ((19, 8), 0),    // and the same two
+        ((-12, -30), 2), // a line along z
+        ((-30, 21), 4),  // between
+        ((-29, 23), 0),  // the same cell
+        ((-28, 21), 0),  // the cell's far side: two of its four
+        ((-27, 21), 2),  // the next cell: two are there already
+    ] {
+        view.ground(x, z);
+        made += new;
+        assert_eq!(view.fits_kept(), Some(made), "after {x}, {z}");
+    }
+}

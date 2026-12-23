@@ -812,7 +812,12 @@ fn finer_reads_other_ground(q: i64) -> bool {
 /// patch's own, or the next finer level's, which the error is measured against.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
     let (min, max) = patch_area(key);
-    gen.lod(read as i32, min, max)
+    // Quads of 8 and 16 read a tile, and ask it for the same columns again
+    // and again (tops, cover, faces): each is worked out once
+    // ([`WorldGen::remembering`], the memory of columns; not the view's
+    // memory of fits, [`WorldGen::lod`]). Wider quads have no tile, and this
+    // returns them as they are.
+    gen.lod(read as i32, min, max).remembering()
 }
 
 /// The columns a patch's generator is made for: its own, a quad's rim and
@@ -2855,6 +2860,28 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod measure {
     use super::*;
+
+    /// **A patch of quads of 8 and 16 remembers the columns it worked out**, so
+    /// the next reader of a quad finds them; a wider one has no tile and keeps
+    /// its view's fits instead.
+    #[test]
+    fn a_patch_of_narrow_quads_works_each_column_out_once() {
+        for (_, gen) in crate::worldgen::tests::worlds() {
+            for level in [FINEST_LEVEL, FINEST_LEVEL + 1, FINEST_LEVEL + 3] {
+                let key = PatchKey::containing(level, -848, 4832);
+                let own = patch_gen(&gen, key);
+                let tiled = key.quad() <= 16;
+                assert_eq!(own.columns_worked_out(), tiled.then_some(0), "{key:?}");
+                for j in 0..3 {
+                    for i in 0..3 {
+                        quad_top(&own, key, i, j);
+                    }
+                }
+                let worked = own.columns_worked_out();
+                assert_eq!(worked > Some(0), tiled, "{key:?}: {worked:?}");
+            }
+        }
+    }
 
     /// Measurement, not a check: how often a quad's top stands above its
     /// parent quad's, and by how much, per level of the child. Up to
