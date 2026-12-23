@@ -42,6 +42,9 @@ const NONE: u32 = u32::MAX;
 /// A column of a patch not yet worked out.
 const UNSET: i64 = i64::MIN;
 
+/// A kept tilt of a column no canyon lifts.
+const NO_ROCK: i64 = i64::MAX;
+
 /// A column's ground and cover, as a patch keeps them: the ground above the
 /// cover's byte.
 fn pack((ground, cover): (i32, Cover)) -> i64 {
@@ -165,6 +168,10 @@ pub struct Patch {
     /// enough: a column's are a function of the column, so any thread may
     /// store them, and every one stores the same.
     done: Vec<std::sync::atomic::AtomicI64>,
+    /// The rock's tilt at the same columns ([`Patch::rock_tilt`]; [`UNSET`]
+    /// before, [`NO_ROCK`] for none), made when one is first asked: every
+    /// block of rock in a column asks for it.
+    tilts: OnceLock<Vec<std::sync::atomic::AtomicI64>>,
 }
 
 /// What a square of [`WIN`] of a part says of its columns.
@@ -273,6 +280,13 @@ impl Part {
     }
 }
 
+/// `n` columns with nothing worked out.
+fn unset(n: usize) -> Vec<std::sync::atomic::AtomicI64> {
+    (0..n)
+        .map(|_| std::sync::atomic::AtomicI64::new(UNSET))
+        .collect()
+}
+
 /// Adds piece `p` to a square's winners unless it is none or there already.
 fn push_winner(wins: &mut [u32; 5], p: u32) {
     if p == NONE || wins.contains(&p) {
@@ -355,18 +369,13 @@ impl Patch {
             .collect();
         let columns = (i64::from(max[0] - min[0]) + 1) * (i64::from(max[1] - min[1]) + 1);
         let keep = parts.iter().any(|p| p.walls.is_some()) && columns <= KEEP_COLUMNS as i64;
-        let done = if keep {
-            (0..columns)
-                .map(|_| std::sync::atomic::AtomicI64::new(UNSET))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let done = unset(if keep { columns as usize } else { 0 });
         Patch {
             min,
             max,
             parts,
             done,
+            tilts: OnceLock::new(),
         }
     }
 
@@ -389,11 +398,32 @@ impl Patch {
     /// wider, which reads the lift alone).
     #[inline]
     pub fn rock_tilt(&self, x: i32, z: i32) -> Option<i64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let slot = self
+            .slot(x, z)
+            .map(|i| &self.tilts.get_or_init(|| unset(self.done.len()))[i]);
+        match slot.map_or(UNSET, |s| s.load(Relaxed)) {
+            UNSET => {}
+            NO_ROCK => return None,
+            tilt => return Some(tilt),
+        }
         let part = self
             .parts
             .iter()
-            .find(|part| part.canyon().lift_at(x, z) != 0)?;
-        Some(part.walls.as_ref().map_or(0, |walls| walls.tilt(x, z)))
+            .find(|part| part.canyon().lift_at(x, z) != 0);
+        let tilt = part.map(|part| part.walls.as_ref().map_or(0, |walls| walls.tilt(x, z)));
+        if let Some(s) = slot {
+            s.store(tilt.unwrap_or(NO_ROCK), Relaxed);
+        }
+        tilt
+    }
+
+    /// Where a column's answers are kept, `None` in a patch that keeps none.
+    fn slot(&self, x: i32, z: i32) -> Option<usize> {
+        (!self.done.is_empty()).then(|| {
+            let w = (self.max[0] - self.min[0] + 1) as usize;
+            (z - self.min[1]) as usize * w + (x - self.min[0]) as usize
+        })
     }
 
     /// The ground at a column the patch covers, `g` without canyons.
@@ -405,10 +435,7 @@ impl Patch {
     /// it wears.
     pub fn column(&self, g: i32, x: i32, z: i32) -> (i32, Cover) {
         use std::sync::atomic::Ordering::Relaxed;
-        let slot = (!self.done.is_empty()).then(|| {
-            let w = (self.max[0] - self.min[0] + 1) as usize;
-            &self.done[(z - self.min[1]) as usize * w + (x - self.min[0]) as usize]
-        });
+        let slot = self.slot(x, z).map(|i| &self.done[i]);
         if let Some(v) = slot.map(|s| s.load(Relaxed)).filter(|v| *v != UNSET) {
             return unpack(v);
         }

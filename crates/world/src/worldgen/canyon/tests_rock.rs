@@ -236,3 +236,49 @@ fn outside_a_canyon_rock_is_stone() {
         );
     }
 }
+
+/// What the rock's colour costs a chunk of nothing but rock inside a wall:
+/// the tilt asked for every block against once a column. A measurement.
+#[test]
+#[ignore = "a measurement: cargo test --release -p cubara-world what_the_tilt_costs -- --ignored --nocapture"]
+fn what_the_tilt_costs_a_chunk_of_rock() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    const SIDE: i32 = Chunk::SIZE as i32;
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture(kind);
+        let gen = f.gen();
+        let stack = Stack::new(f.maps.seed(), false);
+        let (mut each, mut column, mut chunk) = (f64::MAX, f64::MAX, f64::MAX);
+        for [px, pz] in f.wall_points(6) {
+            let (cx, cz) = (px.div_euclid(SIDE), pz.div_euclid(SIDE));
+            let (x0, z0) = (cx * SIDE, cz * SIDE);
+            // A tile of its own for each run: a tile keeps what it worked out.
+            let tile = || gen.tiled([x0, z0], [x0 + SIDE - 1, z0 + SIDE - 1]);
+            let y0 = (gen.surface_height(px, pz) - 100).div_euclid(SIDE) * SIDE;
+            let columns = || (z0..z0 + SIDE).flat_map(|z| (x0..x0 + SIDE).map(move |x| (x, z)));
+            for _ in 0..200 {
+                let (one, two) = (tile(), tile());
+                let t = Instant::now();
+                for (x, z) in columns() {
+                    for y in y0..y0 + SIDE {
+                        black_box(one.rock_colour(x, y, z));
+                    }
+                }
+                each = each.min(t.elapsed().as_secs_f64() * 1e6);
+                let t = Instant::now();
+                for (x, z) in columns() {
+                    let tilt = two.rock_tilt(x, z);
+                    for y in y0..y0 + SIDE {
+                        black_box(tilt.map(|tilt| wears(&stack, tilt, y)));
+                    }
+                }
+                column = column.min(t.elapsed().as_secs_f64() * 1e6);
+                let t = Instant::now();
+                black_box(gen.generate([x0, y0, z0], 1, blocks()));
+                chunk = chunk.min(t.elapsed().as_secs_f64() * 1e6);
+            }
+        }
+        println!("{kind:?}: a chunk of rock, tilt for every block {each:.0} us, once a column {column:.0} us, the whole chunk {chunk:.0} us");
+    }
+}
