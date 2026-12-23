@@ -798,7 +798,10 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// **6** (block 3.4, issue #354): the ground climbs from the river lines, a
 /// channel is cut in it with the river's water in it, and no cave opens under
 /// or beside a river.
-pub const WORLDGEN_VERSION: u32 = 6;
+///
+/// **7** (block 3.3, issue #348): the giant canyons. The land round a chosen
+/// river is lifted and cut by walls of rock, in its layers' colours.
+pub const WORLDGEN_VERSION: u32 = 7;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -946,7 +949,7 @@ pub const fn maps_seed(seed: u64) -> u64 {
 
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
-        Self::with_maps(seed, map::maps::Maps::new(maps_seed(seed)))
+        Self::with_maps(seed, map::maps::Maps::with_canyons(maps_seed(seed)))
     }
 
     /// This seed's generator over `maps` made by someone else: **one set of
