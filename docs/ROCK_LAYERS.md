@@ -260,7 +260,7 @@ Following is measured: 418 beds with ore, walked from the surface, always down a
 - **A save holds only chunks that somebody changed**, with their blocks by name. All other chunks are made again. A world of the old version, loaded with new rock, would be a patchwork; so it is refused.
 - **What an old save shows**: nothing. The game moves the folder aside untouched and starts a fresh world, as it did at each version before. A build of the old version still opens it. We do not convert: the ground changes everywhere, and the owner has accepted this before.
 - **The switch.** `Maps::with_layers(seed)`: the canyons, and a flag `layers`. `WorldGen::new` reads it, as it reads `with_canyons`. The game's constructor does not call it until the last PR, so nothing before that changes one block or needs a version.
-- **At the switch** the version goes up by one: 8 if the canyons take 7. `assets/ores/iron.ron`, `OreSet` and `with_ores` are deleted in the same PR, because two rules for ore is one too many.
+- **At the switch** the version goes up by one, to the next free number on the day the pull request goes on (`PHASE3_ARCHITECTURE.md` §12.27.1: the canyons 7, the lakes 8, the land 9, the biomes 10). `assets/ores/iron.ron`, `OreSet` and `with_ores` are deleted in the same PR, because two rules for ore is one too many.
 
 ## 7. Build order
 
