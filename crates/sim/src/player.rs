@@ -62,7 +62,8 @@ impl PlayerId {
 /// replay lands somewhere the server never went and the next correction yanks
 /// them back -- a permanent twitch, which is worse than no prediction at all.
 /// `fall_distance` and `ticks_since_damage` are in for the same reason: without
-/// them a client mispredicts fall damage and regeneration.
+/// them a client mispredicts fall damage and regeneration. `breath` (issue
+/// #343) likewise: without it a client mispredicts when drowning starts.
 ///
 /// It lives in this crate rather than in `cubara-server` deliberately. Partly
 /// because `yaw`, `pitch` and `spectating` are `pub(crate)` and a pose cannot be
@@ -89,6 +90,7 @@ pub struct PlayerState {
     pub fall_distance: Fixed,
     pub health: u8,
     pub ticks_since_damage: u32,
+    pub breath: i16,
 }
 
 /// The Spectator camera: a position and a look direction of its own, flown
@@ -238,6 +240,19 @@ pub struct Player {
     /// Reset to zero by any damage, so sustained damage means no healing at all
     /// rather than slow healing.
     pub ticks_since_damage: u32,
+    /// Breath, in **ticks of it** (issue #343): [`MAX_BREATH`] when full,
+    /// one less for every tick the eye is under water, back up
+    /// [`BREATH_REFILL_PER_TICK`] for every tick it is not.
+    ///
+    /// **Below zero it counts the drowning**: the ticks spent under water
+    /// with no breath left since the last point of damage, as a negative
+    /// number. At `-DROWN_INTERVAL` a point of health goes and it is zero
+    /// again. One number for both because they are one clock -- the way the
+    /// classic voxel game keeps its air -- and one number is one thing to
+    /// save, hash and predict.
+    ///
+    /// World state like health: saved, hashed, and part of [`PlayerState`].
+    pub breath: i16,
     /// How far the player has fallen since last touching ground, in blocks
     /// (§13.3). Spent on landing.
     ///
@@ -276,6 +291,28 @@ pub const SAFE_FALL: Fixed = Fixed::from_raw(3 * cubara_voxel::fixed::ONE);
 /// Damage per block fallen beyond [`SAFE_FALL`]. Tuning.
 pub const FALL_DAMAGE_PER_BLOCK: u8 = 1;
 
+/// A full breath, in ticks: 15 seconds at 60 Hz (issue #343, the owner's
+/// answer: "15 s of breath with the eye under water").
+pub const MAX_BREATH: i16 = 900;
+
+/// Ticks of breath that come back per tick with the eye out of the water.
+///
+/// **The classic voxel game's refill**: its air comes back four times as
+/// fast as it runs out, so an empty breath is full again in 3.75 seconds.
+/// The owner was not asked about the refill; the question he said yes to
+/// was "as in the classic voxel game", and this is that game's. Recorded in
+/// issue #343 as his to change.
+pub const BREATH_REFILL_PER_TICK: i16 = 4;
+
+/// Ticks under water without breath per point of drowning damage: one
+/// second (the owner's answer: "then 1 health point per second"). The first
+/// point goes one interval after the breath runs out, as in the classic
+/// voxel game: 15 seconds of breath, the first damage at 16.
+pub const DROWN_INTERVAL: i16 = 60;
+
+/// Points of health one interval of drowning costs.
+pub const DROWN_DAMAGE: u8 = 1;
+
 impl Player {
     pub fn new(pos: FixedVec3, yaw: Angle, pitch: Angle) -> Self {
         Self {
@@ -290,6 +327,7 @@ impl Player {
             crafting: Crafting::default(),
             health: MAX_HEALTH,
             ticks_since_damage: 0,
+            breath: MAX_BREATH,
             fall_distance: Fixed::ZERO,
             spawn: pos,
             target: None,
@@ -330,6 +368,48 @@ impl Player {
         self.on_ground = false;
         self.health = MAX_HEALTH;
         self.ticks_since_damage = 0;
+        // A drowned player comes back with a full breath, or would come back
+        // drowning.
+        self.breath = MAX_BREATH;
+    }
+
+    /// One tick of breath (issue #343): `under_water` is whether the eye's
+    /// cell is water (`crate::physics::eye_under_water`).
+    ///
+    /// Under water the breath runs down a tick at a time; once it is gone,
+    /// every [`DROWN_INTERVAL`] ticks cost [`DROWN_DAMAGE`]. Out of the water
+    /// it comes back [`BREATH_REFILL_PER_TICK`] times as fast.
+    ///
+    /// **Creative does not drown**: it is invulnerable (owner's call,
+    /// `ROADMAP.md`'s phase 3 note; `crate::physics::step` says the same of
+    /// falls), so under water it breathes as in the air -- its breath is never
+    /// below full for longer than the refill takes, and its indicator stays
+    /// away.
+    ///
+    /// Returns whether this killed the player, as [`take_damage`](Self::take_damage)
+    /// does.
+    pub fn tick_breath(&mut self, under_water: bool) -> bool {
+        if !under_water || self.creative {
+            // From zero, not from the drowning count: a breath taken is a
+            // breath, however close the next point of damage was.
+            self.breath = (self.breath.max(0) + BREATH_REFILL_PER_TICK).min(MAX_BREATH);
+            return false;
+        }
+        self.breath -= 1;
+        if self.breath > -DROWN_INTERVAL {
+            return false;
+        }
+        // Zero first: dying respawns, and respawning fills the breath.
+        self.breath = 0;
+        self.take_damage(DROWN_DAMAGE)
+    }
+
+    /// Breath as the HUD shows it, `(left, full)` in ticks -- and `None`
+    /// while it is full: the indicator is on screen only while breath is
+    /// below full (issue #343). The decision is here, not in the app, so a
+    /// test can ask it without a window.
+    pub fn breath_shown(&self) -> Option<(u16, u16)> {
+        (self.breath < MAX_BREATH).then_some((self.breath.max(0) as u16, MAX_BREATH as u16))
     }
 
     /// One tick of regeneration (§13.2): a heart per [`REGEN_INTERVAL`] ticks
@@ -449,6 +529,7 @@ impl Player {
             fall_distance: self.fall_distance,
             health: self.health,
             ticks_since_damage: self.ticks_since_damage,
+            breath: self.breath,
         }
     }
 
@@ -469,6 +550,7 @@ impl Player {
         self.fall_distance = state.fall_distance;
         self.health = state.health;
         self.ticks_since_damage = state.ticks_since_damage;
+        self.breath = state.breath;
     }
 
     /// Where this player is looking, as the two angles themselves.
@@ -556,6 +638,8 @@ impl Player {
             // would invent half-points the sim never had.
             health: other.health,
             ticks_since_damage: other.ticks_since_damage,
+            // Discrete too: a bubble is there or it is not.
+            breath: other.breath,
             fall_distance: other.fall_distance,
             spawn: other.spawn,
             crafting: other.crafting,
@@ -873,6 +957,154 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- Breath (block 3.1e, issue #343) ----
+
+    fn swimmer() -> Player {
+        Player::new(cubara_voxel::FixedVec3::ZERO, Angle::ZERO, Angle::ZERO)
+    }
+
+    /// The owner's two numbers: 15 seconds of breath, then a point of health
+    /// a second. The first point goes a second after the breath does.
+    #[test]
+    fn breath_lasts_fifteen_seconds_then_drowning_takes_a_point_a_second() {
+        let mut p = swimmer();
+        assert_eq!(p.breath, MAX_BREATH);
+        assert_eq!(MAX_BREATH, 15 * 60, "15 seconds of ticks");
+        assert_eq!(DROWN_INTERVAL, 60, "a second of ticks");
+
+        for tick in 1..=MAX_BREATH {
+            assert!(!p.tick_breath(true));
+            assert_eq!(p.breath, MAX_BREATH - tick);
+        }
+        assert_eq!(p.breath, 0, "the breath is gone at 15 s");
+        assert_eq!(p.health, MAX_HEALTH, "and nothing has hurt yet");
+
+        // One point: the number is the owner's, so it is written out here
+        // and not read from `DROWN_DAMAGE`.
+        for second in 1..=5u8 {
+            for _ in 0..DROWN_INTERVAL - 1 {
+                p.tick_breath(true);
+                assert_eq!(p.health, MAX_HEALTH - (second - 1));
+            }
+            p.tick_breath(true);
+            assert_eq!(p.health, MAX_HEALTH - second, "one point, on the second");
+            assert_eq!(p.breath, 0);
+        }
+    }
+
+    /// The classic voxel game's refill: four ticks of breath a tick, so an
+    /// empty breath is full in 3.75 s, and never over full.
+    #[test]
+    fn breath_comes_back_four_times_as_fast_out_of_the_water() {
+        let mut p = swimmer();
+        for _ in 0..MAX_BREATH {
+            p.tick_breath(true);
+        }
+        assert_eq!(p.breath, 0);
+        p.tick_breath(false);
+        assert_eq!(p.breath, BREATH_REFILL_PER_TICK);
+        let full_in = MAX_BREATH / BREATH_REFILL_PER_TICK;
+        assert_eq!(full_in, 225, "3.75 s");
+        for _ in 1..full_in {
+            assert!(p.breath < MAX_BREATH);
+            p.tick_breath(false);
+        }
+        assert_eq!(p.breath, MAX_BREATH);
+        p.tick_breath(false);
+        assert_eq!(p.breath, MAX_BREATH, "full is full");
+    }
+
+    /// A breath taken in the middle of drowning starts from nothing, not
+    /// from the count toward the next point of damage: the first tick in the
+    /// air is already breath, and going back under starts the second anew.
+    #[test]
+    fn a_breath_taken_while_drowning_starts_from_empty() {
+        let mut p = swimmer();
+        for _ in 0..MAX_BREATH + DROWN_INTERVAL / 2 {
+            p.tick_breath(true);
+        }
+        assert_eq!(p.breath, -DROWN_INTERVAL / 2, "half a second from a point");
+        p.tick_breath(false);
+        assert_eq!(p.breath, BREATH_REFILL_PER_TICK);
+        assert_eq!(p.health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn drowning_kills_and_the_player_comes_back_with_a_full_breath() {
+        let spawn = FixedVec3::from_blocks(5, 70, 5);
+        let mut p = Player::new(spawn, Angle::ZERO, Angle::ZERO);
+        p.pos = FixedVec3::from_blocks(5, 2, 5);
+        p.health = DROWN_DAMAGE;
+        for _ in 0..MAX_BREATH + DROWN_INTERVAL - 1 {
+            assert!(!p.tick_breath(true));
+        }
+        assert!(p.tick_breath(true), "the last point");
+        assert_eq!(p.pos, spawn, "back at spawn");
+        assert_eq!(p.health, MAX_HEALTH);
+        assert_eq!(p.breath, MAX_BREATH, "and not still drowning");
+    }
+
+    /// Drowning is damage like any other: it restarts the regeneration
+    /// clock, so a player under water without breath does not heal.
+    #[test]
+    fn drowning_restarts_the_regeneration_clock() {
+        let mut p = swimmer();
+        p.take_damage(6);
+        p.breath = 0;
+        for _ in 0..REGEN_INTERVAL * 2 {
+            p.tick_breath(true);
+            p.tick_regeneration();
+        }
+        assert!(
+            p.health < MAX_HEALTH - 6,
+            "healed while drowning: {} points",
+            p.health
+        );
+    }
+
+    /// Creative is invulnerable: under water its breath is the air's.
+    #[test]
+    fn creative_does_not_drown() {
+        let mut p = swimmer();
+        p.set_creative(true);
+        for _ in 0..MAX_BREATH * 3 {
+            assert!(!p.tick_breath(true));
+        }
+        assert_eq!(p.breath, MAX_BREATH);
+        assert_eq!(p.health, MAX_HEALTH);
+        assert_eq!(p.breath_shown(), None, "and no bubbles");
+    }
+
+    /// The indicator is on screen only while breath is below full, and never
+    /// shows less than none.
+    #[test]
+    fn the_breath_is_shown_only_while_it_is_below_full() {
+        let mut p = swimmer();
+        assert_eq!(p.breath_shown(), None, "full: nothing on screen");
+        p.tick_breath(true);
+        assert_eq!(
+            p.breath_shown(),
+            Some((MAX_BREATH as u16 - 1, MAX_BREATH as u16))
+        );
+        p.breath = -DROWN_INTERVAL / 2;
+        assert_eq!(p.breath_shown(), Some((0, MAX_BREATH as u16)), "drowning");
+        p.breath = MAX_BREATH;
+        assert_eq!(p.breath_shown(), None);
+    }
+
+    /// Breath is physics state: a client that rewound without it would
+    /// predict a full breath where the server has half of one.
+    #[test]
+    fn the_state_a_replay_rewinds_to_carries_the_breath() {
+        let mut p = swimmer();
+        p.breath = 123;
+        let state = p.state();
+        assert_eq!(state.breath, 123);
+        let mut other = swimmer();
+        other.restore(state);
+        assert_eq!(other.breath, 123);
     }
 
     #[test]

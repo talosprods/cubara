@@ -142,7 +142,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // `every_station_of_the_loop_actually_ran` passes there. No block, item,
 // tick or damage rule changed: reverting the climate test in `world_spawn`
 // gives the old value back.
-const KNOWN_SURVIVAL_HASH: u64 = 0xB350_8255_9BA6_BB92;
+//
+// Updated for #343, swimming and drowning (`0xB350_8255_9BA6_BB92` before
+// it): the digest folds each player's breath now (`KNOWN_FIXTURE_HASH`'s
+// note in `crates/sim/tests/determinism.rs`). That is the only reason: with
+// the breath left out of the digest and the water rules in place the old
+// value still came out, so the script's player ends where it did, holding
+// what it held, as hurt as it was.
+const KNOWN_SURVIVAL_HASH: u64 = 0x10C6_9F2F_C6D0_6A71;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

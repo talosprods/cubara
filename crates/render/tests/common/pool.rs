@@ -60,6 +60,7 @@ pub fn sea_frame(
             hotbar: None,
             panel: None,
             health: None,
+            breath: None,
             crosshair: false,
             menu: None,
         },

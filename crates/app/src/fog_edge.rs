@@ -324,6 +324,7 @@ fn the_fog_moves_out_with_the_far_terrain_and_rests_where_it_was() {
                 hotbar: None,
                 panel: None,
                 health: None,
+                breath: None,
                 crosshair: false,
                 menu: None,
             },

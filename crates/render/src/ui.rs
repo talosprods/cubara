@@ -57,6 +57,13 @@ pub mod design {
 /// shows (the game's has nine).
 pub const HOTBAR_SLOTS: usize = 9;
 
+/// The hearts in a full row, the most the game shows: ten.
+pub const HEARTS: usize = 10;
+
+/// The bubbles a full breath shows (issue #343): ten, as there are hearts.
+/// A bubble is a heart's size and a heart's gap from the next.
+pub const BUBBLES: usize = 10;
+
 /// Physical pixels per font pixel: at least one -- below that a font pixel
 /// is not drawn whole, and eight-pixel glyphs (the font's own size) are the
 /// legibility floor.
@@ -113,6 +120,12 @@ pub struct HudLayout {
     pub heart_gap: f32,
     pub hearts_x: f32,
     pub hearts_y: f32,
+    /// The breath's bubbles (issue #343): the row's **right** edge, lined up
+    /// with the right edge of a hotbar of [`HOTBAR_SLOTS`] as the hearts are
+    /// with its left, and its top, which is the hearts'. Each bubble is a
+    /// `heart` square, `heart_gap` from the next, counted leftward.
+    pub bubbles_right: f32,
+    pub bubbles_y: f32,
     /// The crosshair: its centre, arm and line, on whole pixels.
     pub centre: (f32, f32),
     pub arm: f32,
@@ -144,6 +157,8 @@ impl HudLayout {
             heart_gap: scale.px(HEART_GAP),
             hearts_x: (w - row(HOTBAR_SLOTS, slot, gap)) * 0.5,
             hearts_y: h - slot - margin - heart - scale.px(HEART_LIFT),
+            bubbles_right: (w + row(HOTBAR_SLOTS, slot, gap)) * 0.5,
+            bubbles_y: h - slot - margin - heart - scale.px(HEART_LIFT),
             centre: ((w * 0.5).floor(), (h * 0.5).floor()),
             arm: scale.px(ARM),
             thick: scale.px(THICK).max(1.0),
@@ -167,7 +182,8 @@ impl HudLayout {
 
     /// Whether everything lies on the screen: the hotbar with its frames,
     /// the hearts' row (ten, the most the game shows, with their one-pixel
-    /// rim) and the crosshair -- and the hearts above the hotbar's frames.
+    /// rim), the bubbles' row beside it and the crosshair -- the hearts and
+    /// the bubbles above the hotbar's frames, and not on each other.
     pub fn fits(&self) -> bool {
         let inside_x = |lo: f32, hi: f32| lo >= 0.0 && hi <= self.width;
         let inside_y = |lo: f32, hi: f32| lo >= 0.0 && hi <= self.height;
@@ -181,14 +197,22 @@ impl HudLayout {
                 self.hotbar_y - self.border,
                 self.hotbar_y + self.slot + self.border,
             ));
-        let hearts_w = 10.0 * self.heart + 9.0 * self.heart_gap;
+        let hearts_w = HEARTS as f32 * self.heart + (HEARTS as f32 - 1.0) * self.heart_gap;
         let hearts = inside_x(self.hearts_x - 1.0, self.hearts_x + hearts_w + 1.0)
             && inside_y(self.hearts_y - 1.0, self.hearts_y + self.heart + 1.0)
             && (self.slots == 0 || self.hearts_y + self.heart + 1.0 <= self.hotbar_y - self.border);
+        let bubbles_w = BUBBLES as f32 * self.heart + (BUBBLES as f32 - 1.0) * self.heart_gap;
+        let bubbles_x = self.bubbles_right - bubbles_w;
+        let bubbles = inside_x(bubbles_x - 1.0, self.bubbles_right + 1.0)
+            && inside_y(self.bubbles_y - 1.0, self.bubbles_y + self.heart + 1.0)
+            && (self.slots == 0
+                || self.bubbles_y + self.heart + 1.0 <= self.hotbar_y - self.border)
+            // Clear of the hearts' rim, with their own.
+            && bubbles_x - 1.0 >= self.hearts_x + hearts_w + 1.0;
         let (cx, cy) = self.centre;
         let crosshair = inside_x(cx - self.arm - 1.0, cx + self.arm + 1.0)
             && inside_y(cy - self.arm - 1.0, cy + self.arm + 1.0);
-        hotbar && hearts && crosshair
+        hotbar && hearts && bubbles && crosshair
     }
 }
 
@@ -255,6 +279,8 @@ pub(crate) mod tests {
             assert_eq!((l.heart, l.heart_gap), (18.0, 3.0));
             assert_eq!(l.hearts_x, (w - (9.0 * 48.0 + 8.0 * 4.0)) * 0.5);
             assert_eq!(l.hearts_y, h - 48.0 - 16.0 - 18.0 - 10.0);
+            assert_eq!(l.bubbles_right, (w + (9.0 * 48.0 + 8.0 * 4.0)) * 0.5);
+            assert_eq!(l.bubbles_y, l.hearts_y);
             assert_eq!(l.centre, ((w * 0.5).floor(), (h * 0.5).floor()));
             assert_eq!((l.arm, l.thick), (9.0, 2.0));
             assert_eq!(l.scale.text(design::OVERLAY_TEXT), 2.0);
@@ -296,6 +322,25 @@ pub(crate) mod tests {
         for s in 1..=REFERENCE {
             let l = HudLayout::at(800, 600, HOTBAR_SLOTS, UiScale::new(s));
             assert_eq!(l.hearts_x, l.hotbar_x, "scale {s}");
+        }
+    }
+
+    /// The bubbles (issue #343) end at the hotbar's right edge at every
+    /// scale, level with the hearts and clear of them: ten of each fit side
+    /// by side over a hotbar of nine.
+    #[test]
+    fn the_bubbles_end_at_the_hotbars_right_edge_clear_of_the_hearts() {
+        for s in 1..=REFERENCE {
+            let l = HudLayout::at(800, 600, HOTBAR_SLOTS, UiScale::new(s));
+            let hotbar_right = l.slot_x(HOTBAR_SLOTS - 1) + l.slot;
+            assert_eq!(l.bubbles_right, hotbar_right, "scale {s}");
+            assert_eq!(l.bubbles_y, l.hearts_y, "scale {s}");
+            let row = |n: usize| n as f32 * l.heart + (n as f32 - 1.0) * l.heart_gap;
+            assert!(
+                l.bubbles_right - row(BUBBLES) - 1.0 >= l.hearts_x + row(HEARTS) + 1.0,
+                "scale {s}: the bubbles reach into the hearts"
+            );
+            assert!(l.fits(), "scale {s}");
         }
     }
 }
