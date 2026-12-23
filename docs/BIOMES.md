@@ -399,9 +399,10 @@ far terrain. The ground under it is not drawn at all.
   **So beyond a kilometre a forest costs what a hill costs**, and no list of millions of trees is ever made.
 - Trees outside a wood stay trees.
 
-A frame of 1.0 ms becomes 1.2 to 1.3 ms in the middle of a forest [E: some 140,000 triangles more that face the eye, at the 1.6 to 2.2 ns of
-`PHASE3` §9.11]. **This is the largest risk of this document, so it is built and measured first** (step 1), with today's oak. The levers, in this
-order: the squares stand up from 160 blocks; fewer triangles a crown; fewer trees.
+In the middle of a forest a frame of 1.0 ms becomes 1.3 to 1.4 ms on the M3 [E: 140,000 more triangles that face the eye at 1.6 to 2.2 ns and
+95,000 that do not at 1.0 ns, its costs of `PHASE3` §9.8]. **This is the largest risk of this document, so it is built and measured first**
+(step 1), with oaks alone. The levers, in this order: the squares stand up from 160 blocks (that alone gives 1.15 ms [E]); fewer triangles a crown;
+fewer trees.
 
 ## 9. Special places
 
@@ -431,4 +432,62 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 
 It takes the climate biome of its place (#365), so its foot can be jungle. Its rock is basalt (§7.2, rule 4), so the top is black. Snow lies on it
 by the ordinary rule. Its lava and the light of it are the light engine's.
+
+## 10. The far terrain wears the same
+
+- **One question.** A far quad reads columns for its top already: all of them up to quads of 8, 16 a quad beyond (`top_cover`). Each of these is
+  asked `surface_at`. There is no second rule for far away.
+- **Which one shows.** Up to quads of 16 the picked column's, as in the voxel cell beside it (`top_pick`). Wider: the biome most of them have (equal: the
+  lower id), and the bare rock among them goes into the share of stone a face carries already (`mix`). So a range turns greyer as it gets steeper,
+  and no quad of 100 blocks stands out as a speck.
+- **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
+  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. In use: 25, namely ten biomes, two patches, three
+  beds, two beaches, rock, volcano and the leaves of six trees. The registry refuses the 33rd.
+- **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). It becomes a table of 32 rows, 2 KB, read in the
+  vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a third of its frames once (`BENCHMARKS.md` ⁶⁰).
+- **The climate of a patch** is one `ClimateView`. Its points lie 256 blocks apart, or a quad apart where quads are wider: at most 33 x 33 points, 1.6 ms.
+- **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.4).
+
+## 11. Cost
+
+| What | Today, on the M3 | It may cost | First measured in |
+|---|---|---|---|
+| A chunk that holds the surface | 0.05 ms [M] | 5 µs more for its ground, 5 for its trees | steps 3 and 1, `--bench worldgen` |
+| The climate under a chunk | 17 µs if a lone chunk makes its own [M, §12.16] | nearly nothing: squares of 4,096 blocks are kept, 17 x 17 points, 0.43 ms once, 4.6 KB each, 64 at most. An accelerator, never a source (`PHASE3` §3) | step 2 |
+| A node of level 2 | 0.73 to 0.87 ms [M] | 2% more | step 3 |
+| A far patch | 17 to 220 ms on the Windows laptop [M] | 1.7 ms more | step 3 |
+| The far terrain on the GPU | | 0.03 ms at the flight eye (#363) | step 3 |
+| A forest all round | | 0.3 to 0.4 ms [E, §8.4] | step 1 |
+| Memory | | 0.3 MB of climate, 2 KB of colours. No column keeps its surface: it is asked | step 2 |
+| A tick of the server | | nothing. The seasons ask `t_at` where something grows or freezes | |
+
+**Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, on the M3, at a new eye: 40 blocks above a giant
+forest that fills the view. The gate's own eyes keep their bar. The wood eye has a floor of 750 FPS at Medium (chosen, not derived). Under it the levers of §8.4
+go in, in their order, before any other step. If all three are used up, the report says so with the numbers and nothing is hidden behind a lower quality.
+
+## 12. The other designs
+
+| Design | How they meet |
+|---|---|
+| Rivers, lakes, delta (#569, #353 to #355) | They read `ClimateView::at` and `t_at`. **The climate at half scale has to be in before #569 measures its table of water**, or in the same version step. They give back the water's edge, `Lake::dry` and `delta_at` |
+| Seasons and growth (`SEASONS.md`) | Read `t_sl`, `amp`, `wet`, `wet_amp` and `t_at`. `LAPSE` moves the numbers of its §2, no formula. A ground's file names its straw and snowed pictures: green grass turns to straw, and that straw is the top of `dry_grass`; sand, gravel, mud, podzol and dry grass get snow only. Its `places_on` is our `grows_on`, one list. A crown that stands as a square (§8.4) turns with the date as leaves do |
+| Light (`LIGHT.md`) | Every leaves file says `light: Some(Dim)`. Under a wood that stands up there is no floor, so nothing to light |
+| Rock layers and ores (#570) | Begin under `sub_depth`. Basalt is one more rock colour of the far face (kind 11) |
+| Canyons (§12.21) | Coloured bands are rock, no biome. A bench wears the biome's top |
+| Caves (`CAVES.md`) | Under the ground nothing asks a biome. Ground is at most 6 blocks thick, a cave's roof is 8 |
+| Volcanoes (#351) | Rule 4 of §7.2 needs to know whether a column lies on a cone, and how far up |
+| Flowing water (#345) | Changes no ground. A field a player waters stays what it was |
+| Where a world starts (§12.17) | Its rule stays: 8 to 20 °C at its own height, humidity from 350. It finds other places |
+
+## 13. What moves
+
+- **Worlds that exist.** `WORLDGEN_VERSION` goes up once, in the last step; the lead gives the number. A world of an older version is set aside untouched and a new
+  one starts, as at every change of the land. Blocks are saved by name, so the new ones move nothing.
+- **Until then a switch**: `WorldGen::with_biomes`, off in the game, with `--biomes on` for `--screenshot`, `--bench` and `--world <test dir>`. Off, not one pin moves.
+- **Golden pictures.** Those on the game's own land change: `maps_coast`, `maps_horizon`, `maps_mountains` in the renderer, `fresh_world_before_the_far_terrain` and
+  `fresh_world_with_the_far_terrain` in the app. Each is in the PR with both pictures and the reason. All others stand on the test land, which keeps one ground
+  and a frozen copy of today's small oak: the forest pictures read `oak.ron` now, and without that copy they would move for no reason.
+- **Pins.** The world hashes of `survival_replay`, `determinism` and `save_load`, in the last step. The climate's and the rivers' pins (`WATER_PINS`) with the scale, in step 2.
+- **Tests that ask something else.** `zones_are_large`: 30 km instead of 50 (chosen, not derived; 37 expected). `altitude_cools_at_the_lapse_rate`: the new number.
+  `the_lee_side_is_drier`: replaced (§4.4).
 
