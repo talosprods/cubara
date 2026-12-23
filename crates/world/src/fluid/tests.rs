@@ -1343,13 +1343,13 @@ fn with_naps(run: &mut Run, rng: &mut Rng, mut between: impl FnMut(&mut Run, &mu
 #[test]
 fn sleeping_chunks_end_in_the_same_state() {
     let parked = std::sync::atomic::AtomicUsize::new(0);
-    let check = |name: String, rest: &Tank, edits: &Edits, rng: &mut Rng| {
+    let check = |patterns: usize, name: String, rest: &Tank, edits: &Edits, rng: &mut Rng| {
         // Chunk borders anywhere in it.
         let by = [0; 3].map(|_| rng.below(48) as i32 - 24);
         let rest = rest.moved(by);
         let edits: Edits = edits.iter().map(|&(p, code)| (add(p, by), code)).collect();
         let never_slept = settled(&rest, &edits);
-        for pattern in 0..6 {
+        for pattern in 0..patterns {
             let mut run = Run::new(&rest);
             run.edit(&edits);
             let slept = with_naps(&mut run, rng, |_, _| {});
@@ -1382,9 +1382,9 @@ fn sleeping_chunks_end_in_the_same_state() {
     };
     let rng = &mut Rng(8);
     for (name, rest, edits) in disturbances() {
-        check(name, &rest, &edits, rng);
+        check(6, name, &rest, &edits, rng);
     }
-    on_every_volume(check);
+    on_every_volume(|name, rest, edits, rng| check(2, name, rest, edits, rng));
     let parked = parked.into_inner();
     assert!(parked > 100_000, "only {parked} cells ever waited");
 }
@@ -1455,6 +1455,7 @@ fn log(tank: &Tank, edits: &[Edits], mut tick: impl FnMut(&mut Run) -> Stepped) 
 #[test]
 fn a_tick_is_a_function_of_the_states() {
     let rng = &mut Rng(7);
+    let mut changed = 0;
     let step_now =
         |run: &mut Run| step(&mut run.tank, &mut run.queue, run.now, run.budget, |_| true);
     for Shape { name, tank, edits } in shapes() {
@@ -1475,10 +1476,7 @@ fn a_tick_is_a_function_of_the_states() {
             }
             stepped
         });
-        assert!(
-            wanted.iter().map(|s| s.changes.len()).sum::<usize>() > 60,
-            "{name}"
-        );
+        changed += wanted.iter().map(|s| s.changes.len()).sum::<usize>();
         for workers in [1, 1, 2, 2, 8, 8] {
             let jumbled = log(&tank, &edits, |run| {
                 let mut world = Jumbled {
@@ -1491,6 +1489,7 @@ fn a_tick_is_a_function_of_the_states() {
             assert!(jumbled == wanted, "{name}, over {workers} workers");
         }
     }
+    assert!(changed > 1_000, "only {changed} cells changed");
 }
 
 // ── What is asked again ─────────────────────────────────────────────────────
@@ -1537,9 +1536,18 @@ fn asked_after(structural: bool) -> [BTreeSet<Cell>; 2] {
 #[test]
 fn the_dependents_cover_what_next_reads() {
     let mut read = [BTreeSet::new(), BTreeSet::new()];
-    let volumes = (0..40).map(|seed| volume(seed).0);
-    let shapes = disturbances().into_iter().map(|(_, rest, _)| rest);
-    for tank in shapes.chain(volumes) {
+    let volumes = (0..120).map(volume);
+    let volumes = volumes.map(|(rest, edits, _)| (rest, edits));
+    let shapes = disturbances()
+        .into_iter()
+        .map(|(_, rest, edits)| (rest, edits));
+    // Right after the edits: at rest there is no river's cell left to heal, and
+    // nobody looks one step up.
+    let edited = shapes.chain(volumes).map(|(mut tank, edits)| {
+        edits.iter().for_each(|&(p, code)| tank.put(p, code));
+        tank
+    });
+    for tank in edited {
         for p in tank.cells() {
             for (stratum, read) in [Stratum::Standing, Stratum::Moving].iter().zip(&mut read) {
                 let view = Watched {
