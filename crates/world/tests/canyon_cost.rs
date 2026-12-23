@@ -301,3 +301,44 @@ fn reading_the_lift_at_a_column() {
         );
     }
 }
+
+/// **What a cell of the canyons' grid costs the first time it is asked for**
+/// (§12.21.7), in maps that hold nothing yet: deciding where its canyons go
+/// and `P` (parts 1 and 2), and the walls of each (part 3). The game's own
+/// seed, the nine cells round the start. The regions of land each part reads
+/// are made on the way, and counted: that is what a player's machine does. A
+/// measurement.
+#[test]
+#[ignore = "a measurement: release build"]
+fn a_cold_cell() {
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let (mut cells, mut walls) = (Vec::new(), Vec::new());
+    for (ci, cj) in (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))) {
+        let maps = Maps::with_canyons(cubara_world::DEFAULT_SEED);
+        let t = Instant::now();
+        let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
+        cells.push(ms(t));
+        for (k, canyon) in plan.canyons.iter().enumerate() {
+            let t = Instant::now();
+            let made = maps.canyon_walls(&plan, k);
+            walls.push(ms(t));
+            eprintln!(
+                "cell ({ci}, {cj}), {:?}: walls in {:.0} ms, {} KB",
+                canyon.kind,
+                walls[walls.len() - 1],
+                made.bytes() / 1024
+            );
+        }
+    }
+    let line = |name: &str, took: &[f64]| {
+        let mean = took.iter().sum::<f64>() / took.len().max(1) as f64;
+        let most = took.iter().copied().fold(0.0, f64::max);
+        eprintln!(
+            "{} {name}: {mean:.0} ms each, at most {most:.0}",
+            took.len()
+        );
+    };
+    line("cold cells", &cells);
+    line("canyons' walls", &walls);
+    assert!(!walls.is_empty(), "no canyon in nine cells");
+}

@@ -8768,8 +8768,8 @@ drawn nor carved at that width. Far quads wider than 16 still read the uncarved 
 frozen) has no river: its columns, its cells and its bounds are the old land's whole,
 so the pictures on it do not move with the rivers.
 
-**With the giant canyons** (§12.21; only maps made with `Maps::with_canyons` have them, and the
-game's have none until §12.21.11's 4). `ground_at` adds the canyons' lift after the rivers have
+**With the giant canyons** (§12.21; maps made with `Maps::with_canyons` have them, as the game's
+do since worldgen 7). `ground_at` adds the canyons' lift after the rivers have
 carved, as §12.21.1 asks: the rivers' ground is the canyons' `G`. What the surface wears
 (`Cover`) comes with it into the column record, beside the water's fill and flow (the packed
 column: fill in bits 49 to 53, flow 54 to 57, cover 58 and 59), and `layer_at` reads both, a
@@ -8980,10 +8980,10 @@ first version) and the unit tests of `river_ground.rs`.
 
 ### 12.21 Giant canyons: the land lifted round a river (designed, 2026-12-21)
 
-*Designed. Built so far, behind `Maps::with_canyons` and off in the game: where the canyons go
-and `P` (12.21.11, 1a), part 3 of the record with the ground rule (1b), the walls in rock and
-their cover (2), the side canyons' lift (3a), the far quads of map level 3 (4a), and the
-rock's colours in the blocks and the far faces (4b).
+*In the game since worldgen 7 (12.21.11, 4c): where the canyons go and `P` (1a), part 3 of the
+record with the ground rule (1b), the walls in rock and their cover (2), the side canyons' lift
+(3a), the far quads of map level 3 (4a), and the rock's colours in the blocks and the far faces
+(4b). Not built: the water's lift (3b), and the cut in quads of 512 and wider (12.21.11).
 It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
@@ -9804,16 +9804,24 @@ use provisionally, is gone from the table.
   else, and in a world without canyons, rock stays stone and none of the eight is ever placed.
   As built this is the lifted land, not the box's rectangle: the two differ by the rim of the
   box where `P` is 0.
+- **A canyon's rock holds the ores stone holds**: a block of deep ground is asked for its ore as
+  plain stone, and takes the band's colour only where it is none (`WorldGen::stone_or_ore`). 4b
+  asked with the coloured rock, which no ore replaces: no iron lay under a canyon's land.
 - **Which layer a block is in**: the stack's at the block's middle height under the column's
   tilt (`WorldGen::rock_colour`), the tilt the walls climb with (`Walls::tilt`, 12.21.4). That
   tilt is kept only where a piece's list reaches the column's cell; in the cells beyond, deep
   inside the plateau, it reads 0, so there the bands lie level and step by the tilt at the
   edge of the lists' cells. No wall is there to show it; a tunnel dug through that edge would.
 - **Every level shows it as level 0 does** (§9.3, §9.4). A coarse cell is the block level 0
-  has at its place (`material_at`, the one rule). A far quad keeps the tilt at its middle
-  column (`far::QuadGround::rock`); its top wears its top block's colour, and **its walls are
-  cut at the layers' edges**, one face a layer in that layer's colour (`far::mesh_rock`), so a
-  far cliff shows the bands the blocks show. A face carries the colour with the water flag, in
+  has at its place (`material_at`, the one rule). Where none of a cell's columns shows a riser in
+  its rows, the cell takes what another height of its riser shows, grass, soil or stone, but the
+  rock's colour of its own row: 4b took that height's colour too, one cell in a hundred at level
+  1 and one in ten at level 3 (reckoned). A far patch keeps the tilt at the middle column of
+  each quad and of the ring round them (`far::PatchHeights::tilts`); a quad's top wears its top
+  block's colour, and **its walls are cut at the bands' edges**, one face a band
+  (`far::mesh_rock`), so a far cliff shows the bands the blocks show. **A wall is cut at the
+  tilt of the lower of its two quads**, the land it stands on: the middle of the higher one can
+  lie behind the rim, in the cells whose tilt reads 0. A face carries the colour with the water flag, in
   four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 9 rock), and `far.wgsl` draws
   the stone's share of its mix in the mean of that colour's texture. A face that shows no
   stone, grass on the plateau, carries none and merges as it did.
@@ -9926,7 +9934,6 @@ canyon first, and 3b's water waits for §12.20 anyway.
   a test canyon.
 - Where the water of a smaller line from outside goes at the front, whose bed is lifted with the
   land (12.21.2); proposed: it sinks at the foot of the front.
-- Whether the canyons go on in the game before the colours are settled (the last PR).
 - When the land gets the rock layers (12.21.8); that it does is settled.
 - How bare a wall is (12.21.2): with C the rule gives the narrow kind 91% bare rock and the
   wide kind 85%, the rest green ledges, where the trial showed him about 80%. The pictures of
