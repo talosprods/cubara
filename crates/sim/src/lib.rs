@@ -24,8 +24,9 @@ pub use hash::{hash_region, WorldHash};
 pub use input::InputFrame;
 pub use inventory::{Inventory, HOTBAR_WIDTH, SLOT_COUNT};
 pub use player::{
-    Player, PlayerId, PlayerState, SpectatorState, FALL_DAMAGE_PER_BLOCK, HEART, MAX_HEALTH,
-    REGEN_INTERVAL, SAFE_FALL, SENSITIVITY_PER_PIXEL,
+    Player, PlayerId, PlayerState, SpectatorState, BREATH_REFILL_PER_TICK, DROWN_DAMAGE,
+    DROWN_INTERVAL, FALL_DAMAGE_PER_BLOCK, HEART, MAX_BREATH, MAX_HEALTH, REGEN_INTERVAL,
+    SAFE_FALL, SENSITIVITY_PER_PIXEL,
 };
 pub use rng::WorldRng;
 pub use save::{load_world, plan_save, save_world, LoadError, SaveError, SavePlan, FORMAT_VERSION};
@@ -296,7 +297,19 @@ impl Sim {
             player.target = None;
             return;
         }
-        physics::step(player, input, |x, y, z| world.is_solid_at(x, y, z, blocks));
+        // Water is asked of the world the same way solid ground is: one
+        // query for "in water" and "under water" both (issue #343 decision 1).
+        let is_water = |x, y, z| world.is_water_at(x, y, z, blocks);
+        physics::step(
+            player,
+            input,
+            |x, y, z| world.is_solid_at(x, y, z, blocks),
+            is_water,
+        );
+        // Breath after physics, on the eye the tick ends with: where a fall
+        // or a respawn left it. Before regeneration, for the reason below.
+        let under_water = physics::eye_under_water(player, is_water);
+        player.tick_breath(under_water);
         // After physics, so damage taken this tick resets the counter before it
         // is incremented -- a tick you were hurt on is not a damage-free tick.
         player.tick_regeneration();
@@ -421,6 +434,102 @@ mod tests {
         a.tick(&mut world, &no_input(), blocks());
         b.tick(&mut world, &no_input(), blocks());
         assert_eq!(a.roll(), b.roll(), "same seed, same tick, same roll");
+    }
+
+    // ---- In and under water (block 3.1e, issue #343) ----
+
+    /// A stone floor 5 x 5 at `y = 300`, far over any ground, with `depth`
+    /// blocks of water standing on it -- placed by edits, which is how water
+    /// that is not the generator's gets into a world. Returns a player
+    /// standing in the middle of it.
+    fn in_a_pool(world: &mut World, depth: i32) -> Player {
+        let water = blocks().water;
+        for z in -2..=2 {
+            for x in -2..=2 {
+                world.set_block(x, 300, z, cubara_voxel::BlockId::STONE);
+                for y in 301..=300 + depth {
+                    world.set_block(x, y, z, water);
+                }
+            }
+        }
+        let eye = cubara_voxel::Fixed::from_blocks(301) + physics::EYE_HEIGHT;
+        let half = cubara_voxel::Fixed::from_raw(cubara_voxel::fixed::ONE / 2);
+        Player::new(
+            cubara_voxel::FixedVec3::new(half, eye, half),
+            Angle::ZERO,
+            Angle::ZERO,
+        )
+    }
+
+    /// The tick asks the world where the water is: a player let go of in a
+    /// pool sinks at the water's 2 blocks/s, which no tick without the query
+    /// would hold it to.
+    #[test]
+    fn the_tick_moves_a_player_in_water_by_the_waters_rules() {
+        let mut world = World::new();
+        let mut player = in_a_pool(&mut world, 40);
+        player.pos.y += cubara_voxel::Fixed::from_blocks(30);
+        let mut sim = Sim::new(0, player);
+        for _ in 0..30 {
+            sim.tick(&mut world, &no_input(), blocks());
+        }
+        assert_eq!(
+            sim.player(P).velocity.y,
+            cubara_voxel::Fixed::from_blocks(-2),
+            "sinking at the cap"
+        );
+    }
+
+    /// Breath runs down on the eye's cell, asked of the world each tick: not
+    /// in water to the waist, and not while spectating in it.
+    #[test]
+    fn breath_runs_down_while_the_eye_is_under_water_and_only_then() {
+        let run = |depth: i32, spectate: bool| {
+            let mut world = World::new();
+            let mut sim = Sim::new(0, in_a_pool(&mut world, depth));
+            if spectate {
+                sim.player_mut(P).enter_spectator();
+            }
+            for _ in 0..50 {
+                sim.tick(&mut world, &no_input(), blocks());
+            }
+            sim.player(P).breath
+        };
+        assert_eq!(run(3, false), MAX_BREATH - 50, "the eye under water");
+        assert_eq!(run(1, false), MAX_BREATH, "water to the waist");
+        assert_eq!(run(3, true), MAX_BREATH, "a spectator's body is frozen");
+    }
+
+    /// The whole of drowning through the tick: 15 s, then a point a second,
+    /// then death and a full breath at spawn.
+    #[test]
+    fn a_player_held_under_water_drowns_and_comes_back_at_spawn() {
+        let mut world = World::new();
+        let mut player = in_a_pool(&mut world, 3);
+        let spawn = cubara_voxel::FixedVec3::from_f32([40.5, 500.0, 40.5]);
+        player.spawn = spawn;
+        let mut sim = Sim::new(0, player);
+        let ticks = |seconds: u64| seconds * 60;
+        for _ in 0..ticks(15) {
+            sim.tick(&mut world, &no_input(), blocks());
+        }
+        assert_eq!(sim.player(P).breath, 0);
+        assert_eq!(sim.player(P).health, MAX_HEALTH);
+        for _ in 0..ticks(19) {
+            sim.tick(&mut world, &no_input(), blocks());
+        }
+        assert_eq!(sim.player(P).health, MAX_HEALTH - 19, "a point a second");
+        for _ in 0..ticks(1) {
+            sim.tick(&mut world, &no_input(), blocks());
+        }
+        let p = sim.player(P);
+        assert_eq!(p.health, MAX_HEALTH, "died and came back whole");
+        assert_eq!(p.breath, MAX_BREATH);
+        assert!(
+            (p.pos.x, p.pos.z) == (spawn.x, spawn.z),
+            "at spawn, not in the pool: {:?}",
+            p.pos
+        );
     }
 
     /// Issue #53's own "Done when": walk real generated terrain -- hills,

@@ -948,6 +948,17 @@ impl Game {
         }
     }
 
+    /// The player's breath, reduced to what the renderer draws -- and `None`
+    /// while it is full: the bubbles are on screen only while breath is below
+    /// full (issue #343). `cubara_sim::Player::breath_shown` decides that;
+    /// this only names the numbers for the renderer.
+    pub fn breath_view(&self) -> Option<cubara_render::BreathView> {
+        self.me
+            .player()
+            .breath_shown()
+            .map(|(left, full)| cubara_render::BreathView { left, full })
+    }
+
     /// Whether the break button is held. Held state rather than an edge, since
     /// mining advances for as long as it is down (§4.3).
     ///
@@ -5002,6 +5013,34 @@ mod tests {
             server_edits, client_edits,
             "the replica saw every edit the server made, and no others"
         );
+    }
+
+    /// What the window's HUD is told of the breath (issue #343): nothing
+    /// while it is full, and what is left of it while it is not -- as the
+    /// client has it, which it learns from the host. Half a breath set on
+    /// the host is five bubbles on this client's screen; a few seconds of
+    /// ticks in the air and they are gone again.
+    #[test]
+    fn the_hud_is_told_the_breath_only_while_it_is_below_full() {
+        let mut game = Game::new();
+        game.settle();
+        assert_eq!(game.breath_view(), None, "a full breath shows nothing");
+
+        game.host_player_mut().breath = 450;
+        game.settle();
+        let view = game.breath_view().expect("half a breath is on screen");
+        assert_eq!(view.full, cubara_sim::MAX_BREATH as u16);
+        // 450, and a tick's refill more if the host ticked the player
+        // before it told the client.
+        assert!((450..=454).contains(&view.left), "{view:?}");
+        assert_eq!(view.bubbles(10), if view.left == 450 { 5 } else { 6 });
+
+        // The refill is 113 ticks from 450; 200 frames of a tick each.
+        for _ in 0..200 {
+            game.advance(TICK_DT);
+        }
+        assert_eq!(game.host_player().breath, cubara_sim::MAX_BREATH);
+        assert_eq!(game.breath_view(), None, "and they go when it is back");
     }
 
     /// Hold W, open the console, release W (the console swallows the release),

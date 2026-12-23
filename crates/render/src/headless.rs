@@ -123,6 +123,9 @@ pub struct Shot {
     pub panel: Option<PanelShot>,
     /// Hearts to draw, as `(points, max_points)`. `None` draws none.
     pub health: Option<(u8, u8)>,
+    /// The breath's bubbles to draw, as `(left, full)` (issue #343). `None`
+    /// draws none: a breath that is full is not on screen.
+    pub breath: Option<(u16, u16)>,
     /// Draw the centre crosshair.
     pub crosshair: bool,
     /// A tooltip beside the panel's cursor. Ignored without a `panel`.
@@ -170,6 +173,7 @@ impl Default for Shot {
             hotbar: None,
             panel: None,
             health: None,
+            breath: None,
             crosshair: false,
             tooltip: None,
             gauges: None,
@@ -590,6 +594,7 @@ fn render_arena(
         hotbar,
         panel,
         health,
+        breath,
         crosshair,
         tooltip,
         gauges,
@@ -782,6 +787,7 @@ fn render_arena(
             }),
             health: health
                 .map(|(points, max_points)| crate::scene::HealthView { points, max_points }),
+            breath: breath.map(|(left, full)| crate::scene::BreathView { left, full }),
             panel: panel_view
                 .as_ref()
                 .map(|(p, contents, held, cursor)| crate::scene::PanelView {

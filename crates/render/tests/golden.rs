@@ -722,6 +722,7 @@ fn distance_fog_fades_the_far_ring_into_the_sky() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -773,6 +774,7 @@ fn a_cave_mouth_is_visible() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -818,6 +820,7 @@ fn iron_ore_is_visible_in_a_cave_wall() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -1328,6 +1331,7 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
             hotbar: None,
             panel: None,
             health: None,
+            breath: None,
             crosshair: false,
             menu: None,
         };
@@ -1590,6 +1594,7 @@ fn the_selected_block_shows_an_outline() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -1668,6 +1673,7 @@ fn a_block_being_dug_shows_cracks() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -1749,6 +1755,7 @@ fn items_show_their_icons() {
         hotbar: Some(hotbar),
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -1829,6 +1836,7 @@ fn the_hotbar_shows_slots_counts_and_the_held_one() {
         hotbar: Some(hotbar),
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -1959,6 +1967,7 @@ fn the_inventory_screen_shows_slots_a_recipe_and_the_cursor() {
         cracking: None,
         hotbar: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -2057,6 +2066,7 @@ fn the_inventory_fits_a_small_window_and_is_drawn_where_it_is_hit() {
         cracking: None,
         hotbar: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -2125,6 +2135,7 @@ fn the_hud_fits_the_smallest_screen_and_is_drawn_where_it_is_laid_out() {
         region_radius: 2,
         hotbar: Some([None; 9]),
         health: Some((20, 20)),
+        breath: None,
         crosshair: true,
         ..Shot::default()
     };
@@ -2219,6 +2230,7 @@ fn an_item_name_shows_beside_the_cursor() {
         cracking: None,
         hotbar: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: Some("Wooden Pick".to_string()),
         gauges: None,
@@ -2279,6 +2291,7 @@ fn the_crosshair_marks_the_centre_of_the_screen() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: true,
         tooltip: None,
         gauges: None,
@@ -2329,6 +2342,7 @@ fn hearts_show_health_including_a_half() {
         hotbar: Some([None; 9]),
         panel: None,
         health: Some((13, 20)),
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -2356,6 +2370,85 @@ fn hearts_show_health_including_a_half() {
         assert_region_golden("hearts", &frame, (373, 447, 20, 20), 0, "the half heart");
     }
     assert_golden("hearts", &world, shot);
+}
+
+#[test]
+fn bubbles_show_the_breath_that_is_left() {
+    // Block 3.1e (issue #343): the breath indicator. 405 of 900 is four and
+    // a half bubbles' worth, and a part of a bubble is a bubble: five of the
+    // ten are drawn, counted from the hotbar's right edge inward, and the
+    // other five are their dark sockets. Over the hearts' own shot (13 of
+    // 20), so the picture also shows the two rows side by side.
+    let world = old_land();
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width: 960,
+        height: 540,
+        region_radius: 2,
+        orbit_t: 0.0,
+        camera: None,
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        hotbar: Some([None; 9]),
+        panel: None,
+        health: Some((13, 20)),
+        breath: Some((405, 900)),
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons: Vec::new(),
+        anchor: None,
+        menu: None,
+        lighting: Lighting::default(),
+    };
+    // The row from the HUD's own layout: at 960 x 540 it ends at x = 712 (the
+    // hotbar's right edge), its top at y = 448, each bubble 18 wide and 21
+    // from the next. Bubble `i` is `i` places in from the right.
+    let hud = cubara_render::ui::HudLayout::of(960, 540, cubara_render::ui::HOTBAR_SLOTS);
+    assert_eq!((hud.bubbles_right, hud.bubbles_y), (712.0, 448.0));
+    let cell = |i: u32| (712 - 18 - i * 21 - 1, 447, 20, 20);
+    if let Some(frame) = render_world(&world, shot.clone()) {
+        let at = |x: u32, y: u32| {
+            let i = ((y * frame.width + x) * 4) as usize;
+            [frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]]
+        };
+        // A bubble is far inside the whole image's 0.5% tolerance (324 of
+        // 518,400 pixels), so one too many or too few passes `assert_golden`
+        // alone. Looked at directly: the middle of each of the ten is the
+        // bubble's light blue for the first five ([174, 223, 250] on screen)
+        // and the socket's dark blue for the rest ([75, 101, 129]).
+        for i in 0..10u32 {
+            let (x, y, _, _) = cell(i);
+            let p = at(x + 10, y + 10);
+            let full = p[2] > 200 && p[2] > p[0].saturating_add(60);
+            let socket = p.iter().all(|&c| c < 160);
+            assert!(
+                if i < 5 { full } else { socket },
+                "bubble {i} of 405/900 at ({}, {}): {p:?}",
+                x + 10,
+                y + 10
+            );
+        }
+        // And against the picture, the two the count turns on: the last
+        // bubble left and the first socket. Flat quads through the text
+        // renderer's `Nearest` sampler, like the hearts: no pixel may
+        // differ.
+        assert_region_golden("bubbles", &frame, cell(4), 0, "the last bubble left");
+        assert_region_golden("bubbles", &frame, cell(5), 0, "the first socket");
+        // The hearts are where they were, to the pixel: the bubbles' row
+        // took nothing from them. Against `hearts`' own picture, which this
+        // shot shares everything with but the bubbles.
+        assert_region_golden(
+            "hearts",
+            &frame,
+            (373, 447, 20, 20),
+            0,
+            "the half heart beside the bubbles",
+        );
+    }
+    assert_golden("bubbles", &world, shot);
 }
 
 #[test]
@@ -2403,6 +2496,7 @@ fn the_furnace_screen_shows_input_fuel_and_output() {
         cracking: None,
         hotbar: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -2518,6 +2612,7 @@ fn a_furnace_shows_its_flame_and_progress() {
         cracking: None,
         hotbar: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: Some((0.25, 0.75)),
@@ -2611,6 +2706,7 @@ fn distinct_materials_render_with_distinct_textures() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -2762,6 +2858,7 @@ fn three_players_stand_in_front_of_the_camera() {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,
@@ -4216,6 +4313,7 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
         hotbar: None,
         panel: None,
         health: None,
+        breath: None,
         crosshair: false,
         tooltip: None,
         gauges: None,

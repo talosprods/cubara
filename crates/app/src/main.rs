@@ -1,7 +1,8 @@
 //! Cubara — entry point.
 //!
 //! Owns the window and event loop; all GPU work lives in `cubara_render`. Forwards
-//! keyboard + mouse input to [`Game`] (WASD to move, Space to jump, mouse to look,
+//! keyboard + mouse input to [`Game`] (WASD to move, Space to jump and, held in
+//! water, to swim up (#343), mouse to look,
 //! F4 toggles Spectator (a camera that flies through everything while the body
 //! waits, #305), 1-9 or the wheel pick a hotbar slot,
 //! Esc opens the pause menu (or closes whatever screen is open -- inventory,
@@ -1195,6 +1196,7 @@ impl ApplicationHandler for App {
                         hotbar,
                         panel,
                         health: playing.then(|| self.game.health_view()),
+                        breath: playing.then(|| self.game.breath_view()).flatten(),
                         // Only while looking through the camera: over a
                         // screen it would mark nothing.
                         crosshair: playing && self.cursor_captured && !self.game.inventory_open(),

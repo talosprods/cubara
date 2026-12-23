@@ -556,6 +556,21 @@ impl WorldSnapshot {
         }
     }
 
+    /// Whether the block at world coordinates `(x, y, z)` is water (issue
+    /// #343 decision 1): a player edit if one exists there, otherwise the
+    /// terrain -- the same two steps as [`is_solid_at`](Self::is_solid_at),
+    /// and the same answer as `block_at(..) == blocks.water` without working
+    /// out what a block that is not water is made of
+    /// (`is_water_at_is_block_at_being_water`). **The one query** a player's
+    /// "in water" (its box overlaps a water cell) and "under water" (its
+    /// eye's cell is water) are both asked through.
+    pub fn is_water_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
+        match self.edits.get(&[x, y, z]) {
+            Some(&block) => blocks.is_water(block),
+            None => self.worldgen.is_water_with_trees(x, y, z, blocks),
+        }
+    }
+
     /// [`WorldGen::cell_ground`]: the level-0 columns a coarse cell covers and
     /// the top it draws -- what [`certainly_solid_at_v`](Self::certainly_solid_at_v)
     /// judges a cell of a coarse neighbour by.
@@ -1457,6 +1472,107 @@ mod tests {
         world.set_block(deep[0], deep[1], deep[2], blocks.stone);
         assert!(world.is_solid_at(deep[0], deep[1], deep[2], blocks));
         assert!(world.certainly_solid_at(deep[0], deep[1], deep[2], surface, blocks));
+    }
+
+    /// Issue #343 decision 1: `is_water_at` is `block_at` being water, cell
+    /// for cell, along a coast -- the sea, its bed, the land beside it and
+    /// the flooded and sealed caves under both -- without trees, with an oak
+    /// on the grass, and with an oak that grows on the seabed.
+    /// (It is asked ~13 times a tick for every player, so it does not build
+    /// the block; this is what keeps it the same answer.)
+    ///
+    /// The third case is for the rule that a tree wins over the water it
+    /// stands in. The game's oak grows on grass and none stands in the sea,
+    /// so with only that one the rule could be taken out of
+    /// `is_water_with_trees` and nothing here noticed (it was, and nothing
+    /// did). An oak that grows on soil stands on the seabed, its trunk and
+    /// leaves in cells that are water without it. Both oaks are as dense as
+    /// an oak can be, one in every chunk column that lets it grow: at the
+    /// game's one in twelve these nine columns would mostly hold none.
+    #[test]
+    fn is_water_at_is_block_at_being_water() {
+        const LOG: BlockId = BlockId(10);
+        const LEAVES: BlockId = BlockId(11);
+        let dry = layered_blocks();
+        let oak = |grows_on: BlockId| TerrainBlocks {
+            oak: Some(crate::worldgen::Oak {
+                log: LOG,
+                leaves: LEAVES,
+                grows_on,
+                height: (4, 6),
+                canopy_radius: 2,
+                density: 1,
+            }),
+            ..dry
+        };
+        let world = World::with_seed(0x5EA5);
+        let (cx, cz) = world.worldgen.shore_chunk();
+        // Per case: cells of water, of anything else, of a tree, and of a
+        // tree where there is water without it.
+        let mut counted = [[0u32; 4]; 3];
+        for (case, blocks) in [dry, oak(dry.grass), oak(dry.soil)].into_iter().enumerate() {
+            for z in cz * 16 - 24..cz * 16 + 24 {
+                for x in cx * 16 - 24..cx * 16 + 24 {
+                    for y in crate::SEA_LEVEL - 28..crate::SEA_LEVEL + 12 {
+                        let block = world.block_at(x, y, z, blocks);
+                        let is = block == blocks.water;
+                        assert_eq!(
+                            world.is_water_at(x, y, z, blocks),
+                            is,
+                            "({x}, {y}, {z}), case {case}"
+                        );
+                        let of_a_tree = block == LOG || block == LEAVES;
+                        let drowned = of_a_tree && world.block_at(x, y, z, dry) == dry.water;
+                        for (n, yes) in [is, !is, of_a_tree, drowned].into_iter().enumerate() {
+                            counted[case][n] += yes as u32;
+                        }
+                    }
+                }
+            }
+        }
+        // Counted on the branch, 2026-12-23: 1,483 of the 92,160 cells are
+        // water with no oak (a shallow shore); the oak on the seabed has 211
+        // blocks here, 4 of them where the sea is without it. Four cells are
+        // few, and they are what the tree's rule is judged on: each is one
+        // `is_water_at` says "water" of once that rule is gone.
+        let [bare, on_grass, on_the_bed] = counted;
+        assert!(
+            bare[0] > 1000 && bare[1] > 1000,
+            "{bare:?}: too little water, or too little of anything else"
+        );
+        assert_eq!(bare[2], 0, "no oak, no tree");
+        assert!(on_grass[2] > 100, "{on_grass:?}: hardly a tree on the land");
+        assert_eq!(on_grass[3], 0, "{on_grass:?}: an oak on grass in the sea");
+        assert!(
+            on_the_bed[3] >= 4,
+            "{on_the_bed:?}: no block of a tree stands in the sea, so nothing here \
+             tells that a tree wins over the water"
+        );
+    }
+
+    /// And an edit is asked first, as `is_solid_at` asks it: water placed in
+    /// rock is water, and a cell of the sea that was built in or emptied is
+    /// not.
+    #[test]
+    fn an_edit_decides_whether_a_cell_is_water() {
+        let blocks = layered_blocks();
+        let mut world = World::with_seed(0x5EA5);
+        let (cx, cz) = world.worldgen.shore_chunk();
+        let (x, z) = (0..4000)
+            .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
+            .find(|&(x, z)| world.column(x, z).surface < crate::SEA_LEVEL - 2)
+            .expect("the sea within 256 blocks of the shore");
+        let sea = [x, crate::SEA_LEVEL - 1, z];
+        let rock = [x, world.column(x, z).surface - 30, z];
+        assert!(world.is_water_at(sea[0], sea[1], sea[2], blocks));
+        assert!(!world.is_water_at(rock[0], rock[1], rock[2], blocks));
+
+        world.set_block(rock[0], rock[1], rock[2], blocks.water);
+        assert!(world.is_water_at(rock[0], rock[1], rock[2], blocks));
+        world.set_block(sea[0], sea[1], sea[2], blocks.stone);
+        assert!(!world.is_water_at(sea[0], sea[1], sea[2], blocks));
+        world.set_block(sea[0], sea[1], sea[2], BlockId::AIR);
+        assert!(!world.is_water_at(sea[0], sea[1], sea[2], blocks));
     }
 
     #[test]

@@ -421,7 +421,13 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // Issue #354, `WORLDGEN_VERSION` 6 (rivers in blocks): the same hand edit,
 // `worldgen_version: 5 -> 6`, for the same reason. The hash does not move:
 // the rivers change none of the blocks the fixture's region regenerates to.
-const FIXTURE_HASH: u64 = 0x38af_bf85_1f2c_56a2;
+// Issue #343 (swimming and drowning): the fixture's files are untouched, and
+// it is still `format_version: 4`. Its player has no `breath`, so it loads
+// with a full one (the field's default), and the digest folds that breath
+// now (see `KNOWN_FIXTURE_HASH`'s note). Nothing else moved it: with the
+// breath left out of the digest the old value 0x38af_bf85_1f2c_56a2 still
+// came out. Updated by hand, not re-blessed.
+const FIXTURE_HASH: u64 = 0xd64a_4681_38f8_02d7;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")
@@ -882,6 +888,10 @@ fn a_world_of_three_players_round_trips() {
         .inventory
         .set_slot(3, Some(items.new_stack(pick, 1).unwrap()));
     sim.player_mut(c).health = 11;
+    // Breath is saved too (issue #343): half of one, and one that has run
+    // out and is counting toward the next point of damage.
+    sim.player_mut(b).breath = 450;
+    sim.player_mut(c).breath = -25;
 
     let dir = scratch_dir("three-players");
     save_world(&dir, &sim, &world, &registry, &items, blocks).expect("save");
@@ -899,6 +909,11 @@ fn a_world_of_three_players_round_trips() {
         "player 1's pick"
     );
     assert_eq!(loaded.player(c).health, 11, "player 2's health");
+    assert_eq!(
+        [P, b, c].map(|id| loaded.player(id).breath),
+        [cubara_sim::MAX_BREATH, 450, -25],
+        "everyone's breath"
+    );
     assert_eq!(
         loaded.next_player_id(),
         sim.next_player_id(),

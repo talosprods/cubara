@@ -140,6 +140,10 @@ impl<'a> Cursor<'a> {
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
+    pub fn i16(&mut self) -> Result<i16, WireError> {
+        Ok(self.u16()? as i16)
+    }
+
     pub fn u32(&mut self) -> Result<u32, WireError> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -329,6 +333,7 @@ fn put_player_state(out: &mut Vec<u8>, s: &PlayerState) {
     out.extend_from_slice(&s.fall_distance.raw().to_le_bytes());
     out.push(s.health);
     out.extend_from_slice(&s.ticks_since_damage.to_le_bytes());
+    out.extend_from_slice(&s.breath.to_le_bytes());
 }
 
 fn get_player_state(c: &mut Cursor<'_>) -> Result<PlayerState, WireError> {
@@ -351,6 +356,7 @@ fn get_player_state(c: &mut Cursor<'_>) -> Result<PlayerState, WireError> {
         fall_distance: Fixed::from_raw(c.i64()?),
         health: c.u8()?,
         ticks_since_damage: c.u32()?,
+        breath: c.i16()?,
     })
 }
 
@@ -984,6 +990,8 @@ mod tests {
             state.ticks_since_damage, s.ticks_since_damage,
             "ticks_since_damage"
         );
+        assert_eq!(state.creative, s.creative, "creative");
+        assert_eq!(state.breath, s.breath, "breath");
     }
 
     /// Distinct, non-default values throughout, so a field the encoder forgot
@@ -1004,6 +1012,8 @@ mod tests {
             fall_distance: Fixed::from_f32(12.5),
             health: 13,
             ticks_since_damage: 4_242,
+            // Below zero, as a drowning player's is: the sign has to survive.
+            breath: -37,
         }
     }
 
