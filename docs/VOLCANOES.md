@@ -26,7 +26,7 @@ rock steps of #570 give them; nothing here. *Islands:* §12.22.1 and #569. The o
 |---|---|---|
 | How is the mountain made? | A written-down cone laid over the finished land: `max(land, cone)` (§3) | The maps stay the same to the bit, as with the canyons (§12.21) |
 | Where? | At most one in a cell of 64 km, mostly at the foot of young ranges; the seed and the maps decide (§4) | 0.45 to 0.69 ms a cell [M] |
-| Of what? | Two new rocks, basalt and ash, in bands along the slope (§5.1) | Dark from every distance; far kinds 11 and 12 |
+| Of what? | Two new rocks, basalt and ash, in bands along the slope (§5.1) | Dark from every distance; far kinds 14 and 15 |
 | The way down? | One winding pipe with a broken ledge, a chamber now and then, no end (§5.2) | A pure function of the place; no fall longer than 256 blocks |
 | The lava's level? | **A number worked out from the seed and the tick.** Not blocks, not saved, not sent (§6) | 0 bytes, 0 edits; the other ways cost caches or a million edits |
 | What does lava do? | Swims like water, burns 4 points each half second, destroys dropped items (§7) | Uses the health and the swimming that exist |
@@ -326,7 +326,7 @@ One switch, `Maps::with_volcanoes`, off in the game until PR 7, as the canyons a
 
 Goldens: none. Measured: a cell's plan, a lattice, a level-0 column on and off a cone, and a node's job against §12.21's budget of 1.25 times.
 
-**PR 2. Rock and cover.** `assets/blocks/{basalt,ash}.ron` with items and textures, `TerrainBlocks`, the question before `stone_at`, `Cover`, far kinds 11 and 12 in `far.rs` and `far.wgsl`.
+**PR 2. Rock and cover.** `assets/blocks/{basalt,ash}.ron` with items and textures, `TerrainBlocks`, the question before `stone_at`, `Cover`, far kinds 14 and 15 in `far.rs` and `far.wgsl`.
 After #570's block colours are in. Tests: `the_cone_is_dark_near_and_far` (one colour at every level; catches a far cone in the land's green), `old_layers_go_on_under_a_cone` (block for
 block equal below the old land; catches bands that run too deep), `no_ore_in_the_cone`. Goldens: one new, a cone from 6 km. Measured: faces a node on a flank.
 
@@ -349,7 +349,7 @@ tick into the prediction (`game.rs`, `predict.rs`).
 
 Measured: `Sim::tick` with a player in the pipe and one far away.
 
-**PR 5. The lava you see.** `render/src/lava.rs`, `shaders/lava.wgsl`, the mask and the faces of §6.5, `cubara:lava` and the streams, far kind 10. Until this is in, PR 4 would be invisible death, so
+**PR 5. The lava you see.** `render/src/lava.rs`, `shaders/lava.wgsl`, the mask and the faces of §6.5, `cubara:lava` and the streams, far kind 13. Until this is in, PR 4 would be invisible death, so
 both stay behind the switch. Tests: `the_sheet_is_drawn_where_the_sim_burns` (mask against `holds`, 500 layers), `lava_stands_as_a_wall_at_a_tunnel`, `no_pipeline_is_made_after_start`.
 Goldens: three new (the crater high, the pipe low, a stream). Measured: frame time beside the crater.
 
