@@ -38,6 +38,10 @@ fn beds(boundaries: &[Boundary]) -> Vec<Boundary> {
     boundaries.iter().filter(bed).copied().collect()
 }
 
+/// A chunk 30 million blocks out: there a place times 256 does not fit in an `i32`,
+/// and an `f32` does not know one block from the next.
+pub(super) const EDGE_OF_THE_WORLD: [i32; 3] = [30_000_000, -64, -30_000_000];
+
 /// Two places within 32,768 blocks of the middle of the world.
 pub(super) fn columns(h: u64) -> (i32, i32) {
     let at = |h: u64| (h & 0xffff) as i32 - 32_768;
@@ -53,15 +57,15 @@ fn table(seed: u64) -> (i64, i64) {
 const PAGE: i64 = 383_901;
 
 #[test]
-fn the_places_the_design_names_are_where_it_says() {
+fn the_places_the_design_names_are_the_same_on_every_system() {
     let l = layers(1000);
     let corner = Corner::at(1000, [96, 64, -200]);
-    assert_eq!((corner.drop, corner.shifts), (17_117, [-476, 950, -577]));
+    assert_eq!((corner.drop, corner.shifts), (17_117, [-34, -551, 517]));
     for (block, rock) in [
-        ([100, 64, -200], "cubara:rock_8"),
-        ([-4096, -500, 12_345], "cubara:rock_3"),
-        ([77_777, -3000, -1234], "cubara:rock_9"),
-        ([5, -20_000, 5], "cubara:rock_8"),
+        ([100, 64, -200], "cubara:rock_1"),
+        ([-4096, -500, 12_345], "cubara:rock_4"),
+        ([77_777, -3000, -1234], "cubara:rock_2"),
+        ([5, -20_000, 5], "cubara:rock_6"),
     ] {
         let [x, y, z] = block;
         assert_eq!(ROCKS[l.rock_at(x, y, z)].block, rock, "{block:?}");
@@ -72,7 +76,7 @@ fn the_places_the_design_names_are_where_it_says() {
 /// in the table, in the pages and across their edges.
 #[test]
 fn a_block_is_in_the_same_layer_from_every_question() {
-    let (mut whole, mut chunks, mut looked_at) = (0, 0, 0);
+    let (mut whole, mut chunks) = (0, 0);
     for seed in [1000u64, 2000] {
         let l = layers(seed);
         let mut origins: Vec<[i32; 3]> = (0..40)
@@ -94,13 +98,13 @@ fn a_block_is_in_the_same_layer_from_every_question() {
             assert!(near(y) < 32 * 256, "seed {seed}: no block near {edge}");
             origins.extend([y - 16, y, y + 16].map(|y| [x & !15, y & !15, z & !15]));
         }
+        origins.push(EDGE_OF_THE_WORLD);
         let mut beds = [Bed::default(); Chunk::VOLUME];
         for origin in origins {
             let highest = origin.map(|v| v + 15);
             let mut chunk = Corners::new(&l, origin, highest);
             chunk.fill_chunk(origin, &mut beds);
             whole += chunk.whole;
-            looked_at += chunk.looked_at;
             chunks += 1;
             let mut asked = [Bed::default(); Chunk::VOLUME];
             l.fill(origin, &mut asked);
@@ -116,19 +120,40 @@ fn a_block_is_in_the_same_layer_from_every_question() {
         }
     }
     // Both ways through a cell were taken: whole, and block by block.
-    let share = whole as f64 / (8 * chunks) as f64;
-    assert!((0.25..0.45).contains(&share), "{share} of the cells whole");
-    // A row goes by the few boundaries near its cell, not by all that could be.
-    let rows = 64 * (8 * chunks - whole);
-    let each = looked_at as f64 / rows as f64;
-    assert!((1.0..3.0).contains(&each), "{each} boundaries a row");
+    let rows = 8 * chunks - whole;
+    assert!(whole > 100 && rows > 100, "{whole} whole, {rows} by rows");
+}
+
+/// Three cells in ten are one bed and taken whole, and a row of the others goes by
+/// the few boundaries near its cell, not by all that could be: what a chunk costs.
+#[test]
+fn a_chunk_goes_by_few_boundaries() {
+    const CHUNKS: usize = 600;
+    for seed in SEEDS {
+        let l = layers(seed);
+        let (mut whole, mut looked_at) = (0, 0);
+        let mut beds = [Bed::default(); Chunk::VOLUME];
+        for i in 0..CHUNKS as i64 {
+            let h = hash(seed, i, 77);
+            let (x, z) = columns(h);
+            let origin = [x & !15, -((h >> 16 & 0x7ff) as i32) & !15, z & !15];
+            let mut chunk = Corners::new(&l, origin, origin.map(|v| v + 15));
+            chunk.fill_chunk(origin, &mut beds);
+            whole += chunk.whole;
+            looked_at += chunk.looked_at;
+        }
+        let share = whole as f64 / (8 * CHUNKS) as f64;
+        assert!((0.25..0.45).contains(&share), "{seed}: {share} whole");
+        let each = looked_at as f64 / (64 * (8 * CHUNKS - whole)) as f64;
+        assert!((1.0..3.0).contains(&each), "{seed}: {each} a row");
+    }
 }
 
 /// The table is the stack it was given, to the bit: the edges of a canyon's
 /// bands are the edges of its beds. The stack is of another seed than the rest,
 /// so a table made again from the seed would differ.
 #[test]
-fn the_beds_keep_the_canyons_band_edges() {
+fn the_beds_keep_the_canyons_band_edges_on_every_system() {
     for (seed, count, pinned) in [
         (1000u64, 723, 0x1ef6_6c03_6b09_3720u64),
         (2000, 716, 0x4e57_665b_5236_35f1),
@@ -210,24 +235,11 @@ fn three_beds_in_a_row_differ() {
 
 /// **A bed goes on where a lens in it ends.** There the part above the lens lies
 /// straight on the part under it: another boundary, and no edge. The lens is
-/// another bed, and so are the beds above and below, whatever their rock.
+/// another bed, and so are the beds above and below, whatever their rock. (That
+/// lenses do end in the world, and ore goes on past them, is
+/// `an_ore_never_leaves_its_layer`'s.)
 #[test]
 fn a_bed_is_one_bed_above_and_below_a_lens_that_ends() {
-    let l = layers(1000);
-    let mut closed = 0;
-    for i in 0..400 {
-        let (x, z) = columns(hash(1000, i, 79));
-        let mut column = Corners::new(&l, [x, -900, z], [x, 59, z]);
-        let beds: Vec<Bed> = (-900..60).map(|y| column.bed_at([x, y, z]).0).collect();
-        for two in beds.windows(2) {
-            let [under, over] = [two[0], two[1]];
-            let bed = |b: Bed| b.boundary.div_euclid(NUMBERS);
-            let one = bed(under) == bed(over) && under.rock == over.rock;
-            assert_eq!(under.is_same_bed(over), one, "{under:?} {over:?}");
-            closed += usize::from(one && under.boundary != over.boundary);
-        }
-    }
-    assert!(closed > 50, "{closed} lenses that end");
     let bed = |boundary: i32, rock: u8| Bed { boundary, rock };
     assert!(bed(-16, 3).is_same_bed(bed(-14, 3)), "round a lens");
     assert!(!bed(-16, 3).is_same_bed(bed(-15, 4)), "a lens");
@@ -285,9 +297,9 @@ fn layers_run_every_way() {
 #[test]
 fn layers_thin_out_and_end() {
     for (seed, per_100, median, p90, gone) in [
-        (1000u64, 5.1, 11, 38, 33.0),
-        (2000, 5.6, 10, 35, 35.0),
-        (3000, 5.4, 11, 37, 31.0),
+        (1000u64, 5.0, 11, 39, 35.0),
+        (2000, 5.4, 11, 36, 37.0),
+        (3000, 5.3, 11, 37, 32.0),
     ] {
         let l = layers(seed);
         let all = boundaries(&l, -8000 * 256, 8000 * 256);
@@ -327,11 +339,11 @@ fn layers_thin_out_and_end() {
     }
 }
 
-/// **No bed is under 2 blocks where the lattice says how thick it is**, and none
+/// **No bed is under 3 blocks where the lattice says how thick it is**, and none
 /// that has the room is left out: at a cell's corner the rule is asked again of
 /// every boundary far above and below, without the shortcuts.
 #[test]
-fn a_bed_has_two_blocks_of_room_under_every_boundary_above_it() {
+fn a_bed_has_three_blocks_of_room_under_every_boundary_above_it() {
     let far = 120 * 256;
     let (mut thin, mut crossed) = (0, 0);
     for seed in SEEDS {
@@ -354,7 +366,7 @@ fn a_bed_has_two_blocks_of_room_under_every_boundary_above_it() {
                 .collect();
             let mut first = None;
             for (k, &(boundary, own)) in over.iter().enumerate() {
-                let room = |above: &&(i32, i64)| own - above.1 >= 512;
+                let room = |above: &&(i32, i64)| own - above.1 >= 3 * 256;
                 let above = || over[..k].iter().filter(|a| a.1 < 0);
                 if own >= 0 && above().all(|a| room(&a)) {
                     first = Some(boundary);
@@ -461,7 +473,7 @@ fn there_is_no_bottom() {
 
 /// Pinned: a change here moves the rock of every world.
 #[test]
-fn a_table_of_1000_places() {
+fn a_table_of_1000_places_is_pinned() {
     let place = |seed: u64, i: i64| {
         let h = hash(seed, i, 85);
         let at = |h: u64| (h & 0x1f_ffff) as i32 - 1_048_576;
@@ -484,13 +496,13 @@ fn a_table_of_1000_places() {
             (1113, 4, -593_083),
             (-1991, 10, -2_507_788),
             (904, 5, -733_518),
-            (-1176, 1, -2_004_561),
+            (-1168, 8, -2_004_561),
         ]
     );
     let all = table.iter().fold(0, |sum, &(boundary, rock, height)| {
         hash(sum, i64::from(boundary) << 8 | i64::from(rock), height)
     });
-    assert_eq!(all, 0x8e06_f0f5_3316_b875, "{all:#x}");
+    assert_eq!(all, 0x44b2_e38f_7ffe_c80f, "{all:#x}");
 }
 
 /// A chunk reads 27 corners and makes each once: never one a block, nor eight a

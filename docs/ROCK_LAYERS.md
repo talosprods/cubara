@@ -29,6 +29,7 @@ ore_at(...)            -> ROCKS[k].ore, if a cluster of that same bed reaches th
 
 Units: heights in 1/256 block, `i64`, or `i32` inside a cell. `h(salt, a, b)` is `map::hashing::hash(seed + salt, a, b)`.
 `h3(salt, x, y, z)` is the same mix with `y * 0xE703_7ED1_A0B4_28DB` turned left by 17 xored in; it is new and gets its own pinned values.
+The salts are named constants in one file, `worldgen/salts.rs`, with the ranges the older streams hold; `no_two_salts_are_equal` keeps them apart. The prototype's 700, 720 and 721 became 680, 730 and 731: rivers bend by 700 to 727.
 
 ### 1.1 The beds: one list of boundaries
 
@@ -49,11 +50,12 @@ times as many beds. The density was set by measuring straight down through 3 x 4
 | | Rocks met per 100 blocks | Thickness p10 / median / p90 | Beds that are gone at a place |
 |---|---|---|---|
 | The settled look (layers whole, 1 per 24) | 5.0 to 5.7 | 3 / 10 to 11 / 34 to 40 | 33 to 35% |
-| **Bands, 1 per 60 (this design)** | 5.1 to 5.6 | 3 / 10 to 11 / 35 to 38 | 31 to 35% |
+| **Bands, 1 per 60 (this design)** | 5.0 to 5.4 | 3 / 11 / 36 to 39 | 32 to 37% |
+| The same, beds from 2 blocks (§1.3) | 5.1 to 5.6 | 3 / 10 to 11 / 35 to 38 | 30 to 35% |
 | Bands, 1 per 40 | 5.7 to 6.1 | 2 to 3 / 9 to 10 / 32 to 34 | 36 to 39% |
 | Bands, no lenses | 4.4 to 4.6 | 4 / 13 to 14 / 41 to 43 | 14% |
 
-Side by side in pictures the first two rows look like the same rock. The thickest rock met was 505 blocks [M].
+The last two rows were measured with beds from 2 blocks too. Side by side in pictures the first and the third row look like the same rock. The thickest rock met was 505 blocks [M].
 
 ### 1.2 The winding: values at the corners of a lattice of 8
 
@@ -65,7 +67,7 @@ for (wave, move, salt) in [(800, 520, 670), (800, 520, 671), (300, 110, 672)]:
     n = noise3x3(salt, a/wave, b/wave, c/wave);  a += move*n[0];  b += move*n[1];  c += move*n[2]
 fold = floor((y - b)*256 + 0.5)
 roll = floor(4200 * noise3x3(690, a/12000, b/24000, c/12000)[0] * 256 + 0.5)
-F[j] = clamp(floor(noise3x3(700, a/420, b/1680, c/420)[j] * 1.6 * 1024 + 0.5), -1024, 1024) * f >> 8
+F[j] = clamp(floor(noise3x3(680, a/420, b/1680, c/420)[j] * 1.6 * 1024 + 0.5), -1024, 1024) * f >> 8
 D    = (fold*f >> 8) + (roll*g >> 8) + (tilt*(256 - f) >> 8)
 ```
 
@@ -82,20 +84,31 @@ Over 500 blocks of height a rock has 0.64 to 1.62 times its mean share, down to 
 Boundary `k` lies at a corner at `edge = b + (o*f >> 8) + ((w · F >> 10) * 40*256 >> 10)`: at most 40 blocks from its place, a lens's opening `o` closing with `f`.
 At a corner `e = s - edge`, with `s = rock_height(y) - D`. Inside the cell `e` is the trilinear mix of its eight corner values **as an integer times 512**. No rounding, so no order of work can change it.
 
-> Go down from the highest boundary. The block belongs to the first boundary that lies at or below it, and that has at least 2 blocks of room up to the lowest of the boundaries above it.
+> Go down from the highest boundary. The block belongs to the first boundary that lies at or below it, and that has at least 3 blocks of room up to the lowest of the boundaries above it.
 
-A bed under 2 blocks is so left out whole, and layers that cross end cleanly.
+A bed under 3 blocks is so left out whole, and layers that cross end cleanly.
 
-**A chunk.** For each of its 8 cells: the candidates' eight corner values, highest first. If one boundary is under all eight corners, all others are above all eight, and the room is 2 blocks at every corner, the
-whole cell is one bed: 31 to 36% of cells [M]. Otherwise 64 rows of 8 blocks, where every `e` changes by a constant step. A boundary more than 2 blocks above all eight corners neither holds a block nor takes room from one, so the rows skip it: they go by 2.5 boundaries instead of 7.3 [M]. **A single block** makes its 8 corners and takes the same sums for one place.
+**Why 3 and not 2.** The room is measured across the stack. Where the rock is steep and squeezed, a bed of 2 is thinner than a block of the world, and shows as loose blocks: blocks with none of their own rock at any of their six sides.
+Counted in 1,200 cubes of 30 x 30 x 30, 400 in each world, and going down through the columns of §1.1 [M]:
+
+| Least room | Cubes with a loose block | Loose blocks | The three worst cubes | Rocks met per 100 blocks |
+|---|---|---|---|---|
+| 2 blocks | 126 | 1,632 | 167, 134, 127 | 5.38 |
+| **3 blocks** | 116 | 897 | 163, 65, 57 | 5.22 |
+| 4 blocks | 107 | 896 | 101, 83, 69 | 5.05 |
+
+So 3 takes away nearly half of them for 3% of the rocks met, and 4 takes away no more. The worst place hardly changes: one cube keeps 163.
+
+**A chunk.** For each of its 8 cells: the candidates' eight corner values, highest first. If one boundary is under all eight corners, all others are above all eight, and the room is 3 blocks at every corner, the
+whole cell is one bed: 28 to 32% of cells [M]. Otherwise 64 rows of 8 blocks, where every `e` changes by a constant step. A boundary more than 3 blocks above all eight corners neither holds a block nor takes room from one, so the rows skip it: they go by 2.5 boundaries instead of 7.3 [M]. **A single block** makes its 8 corners and takes the same sums for one place.
 The two agreed on 491,520 blocks in 120 chunks [M]. **A calm cell** (all eight `f` and `g` zero) takes `tilt` of each column, not of the corners: the canyons' rule of today, to the bit.
 
 ### 1.4 The clusters
 
-One candidate per cell of 16 x 16 x 16, from `h3(720, cell)`: kept by the share of §5, a place in the cell, a size factor of 0.75 to 1.25. It takes the bed at its place. If that rock has no ore, or the place is not under the ground, there is none.
+One candidate per cell of 16 x 16 x 16, from `h3(730, cell)`: kept by the share of §5, a place in the cell, a size factor of 0.75 to 1.25. It takes the bed at its place. If that rock has no ore, or the place is not under the ground, there is none.
 A block is ore if it is **in the same bed** and
 
-`(dx² + dy² + dz² + ds²) * (224 + h3(721, x, y, z) mod 64)/256 <= r²`
+`(dx² + dy² + dz² + ds²) * (224 + h3(731, x, y, z) mod 64)/256 <= r²`
 
 **The same bed** is one number of a bed (`n` of §1.1 divided by 8, rounding down) and one rock: `Bed::is_same_bed`. Not one boundary: where a lens is gone, the bed's upper part (`8*bed + 2`) lies straight on its lower part (`8*bed`), and a cluster compared by boundary would be cut off flat inside one rock.
 
@@ -103,7 +116,9 @@ A block is ore if it is **in the same bed** and
 
 **The distance to the open** is asked once a cluster, at its middle: the least distance to the ground straight up and at 72 places round it (circles of 32, 64, 112, 192, 320 and 512 blocks), read from ground heights on a lattice of 32 blocks.
 Those heights are the ground **without the rivers' cut**: the maps' ground with the canyons, walls and floor, at the lattice's own places, kept per square of 256 x 256. They never come from whatever tile is at hand, so every question gets the same answer.
-A canyon is open, so its walls show small clusters however far they lie under the land's top. A river's bed and banks are left out because of what they cost (§1.5). Beside a river the open is so taken to be up to 16 blocks farther than it is, and clusters there are that much larger.
+A canyon is open, so its walls show small clusters however far they lie under the land's top. A river's bed and banks are left out because of what they cost (§1.5). Beside a river the open is so taken to be farther than it is, by 14 blocks at most as found and 16 as the bound (§1.5), and clusters there are that much larger.
+**A lake counts as its water's height.** The maps' ground runs with the water across a lake, within 1 block at 80% of the places and 15 at most in 1,052 lakes of three worlds [M]; its floor, up to 40.5 blocks under the water (`hydro::lake_ground`, `PHASE3_ARCHITECTURE.md` §12.18), is not in it. So rock under a lake's floor, and beside it, is taken to be farther from the open than the floor is, by up to the lake's depth.
+Today no world shows this: the maps with layers have no lakes yet (`Maps::with_layers`).
 The 72 places are 8 directions on the circles of 32, 64 and 112 blocks and 16 on the wider ones, each taken at the nearest place of the lattice. A circle that lies wholly farther than what is found already is not asked.
 "Straight up", the ground of the middle's own column, goes by the same height. It is worked out from the job's tile, which gives the maps' ground to the bit; a far quad's ground is another, so there the column is asked alone.
 It is not read through the job's own patch of a canyon: that keeps the first ground each column is asked with, and would hand the uncut one to the terrain.
@@ -149,8 +164,8 @@ A lone block takes 2.4 to 2.8 µs, and 3.8 to 4.1 with its ore.
 
 The 12 ms once calculated for plain land, 25 times the median square, was too low: the few dear squares count. The making of a canyon's walls is not in these numbers (§2).
 
-**The ground is nowhere found more than 16 blocks under the height used.** The deepest cut met was 14 blocks, among 68 million columns in five worlds and two canyons [M]; 0.06 to 0.2% of a world's columns are cut by 5 or more.
-It is more than a river's bed: rivers also lower the sides of their valleys. The bound is measured, not derived. `no_river_lies_far_under_the_height_the_ore_goes_by` holds it, in the deepest place found and in rivers over three worlds. The other way, banks are raised by up to 6 blocks.
+**Rivers cut the ground at most 14 blocks under the height used, as found; the bound is 16.** The deepest cut was looked for among 68 million columns in five worlds and two canyons [M]; 0.06 to 0.2% of a world's columns are cut by 5 or more.
+It is more than a river's bed: rivers also lower the sides of their valleys. The bound is measured, not derived, and holds for land without lakes: that is all the test looks at. `no_river_lies_far_under_the_height_the_ore_goes_by` holds it, in the deepest place found and in rivers over three worlds. The other way, banks are raised by up to 6 blocks.
 The pinned ore of 100 chunks did not move by this: it lies under hills made for the test, which have no rivers.
 
 - **Target: a chunk of rock costs no more than today**, at most 60 µs median on that laptop. Step 1 expected 45 to 95.
@@ -204,7 +219,7 @@ The lever is to keep corners per node; they are asked along the surface only.
 
 1. Levels 0 to 3 show the same rule at the same places. A swap makes bed edges coarser, never another rock.
 2. Straight beds at a canyon are long and level. Far walls keep them at every distance, as they do now.
-3. Winding beds are 10 or 11 blocks thick in the middle [M], thinner than a far quad (16 blocks and more). There a quad's one colour is a lottery, and each swap draws again.
+3. Winding beds are 11 blocks thick in the middle [M], thinner than a far quad (16 blocks and more). There a quad's one colour is a lottery, and each swap draws again.
    So winding rock **fades to the mean colour of all rock** by its distance to the camera, whole at 300 blocks and gone at 1,200 [E, set by eye].
    Two levels of the same place are at the same distance and get the same share of the mean, so the step at a swap shrinks as quads grow.
    The mean, weighted by the cards in linear light, is (189, 148, 120) for the bright look [C].
@@ -332,6 +347,7 @@ The table was made with one size for every ore. With the three of today gold is 
 ## 7. Build order
 
 Every PR: the tests are seen red with the mistake named here, and the PR says so. "None" under goldens is a claim the PR must keep.
+A test that holds a recorded value of the world has `every_system`, `pinned` or `bit_identical` in its name: of `cubara-world`, Windows and the Mac run only those.
 
 **PR 1. The beds, as pure functions.** §1.1 to §1.3 with `f = g = 256` and `tilt = 0`. Nothing in the game calls it.
 
@@ -340,25 +356,27 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 - *`f`, `g` and `tilt` are not in the code yet*: a corner holds `D` and `F` alone, and the edge of a boundary is `b + o` and its shift. PR 4 brings them in with the canyons, the only place they are not 256, 256 and 0.
 - *`ROCKS` takes the first eight colours from `PALETTE`* until PR 3 turns that round, so `rock_3` is not redder before it. Its three new blocks and the ores are names only until then.
 - *What `bed_at` gives*: a `Bed` (the boundary the block lies on, `n` of §1.1, which is not yet the bed: §1.4; and its rock) and the block's height in the stack. `fill` gives the same `Bed` for all blocks of a chunk.
-- *Values to meet*: world 1000 has 723 beds in the table, world 2000 has 716; a page is 383,901 units; the table of §1.1. In world 1000 the corner (96, 64, -200) has `D` 17117 and `F` (-476, 950, -577); the block (100, 64, -200) is `rock_8`, (-4096, -500, 12345) `rock_3`, (77777, -3000, -1234) `rock_9`, (5, -20000, 5) `rock_8` [M]. If one differs, the rule was read differently.
+- *Values to meet*: world 1000 has 723 beds in the table, world 2000 has 716; a page is 383,901 units; the table of §1.1. In world 1000 the corner (96, 64, -200) has `D` 17117 and `F` (-34, -551, 517); the block (100, 64, -200) is `rock_1`, (-4096, -500, 12345) `rock_4`, (77777, -3000, -1234) `rock_2`, (5, -20000, 5) `rock_6` [M]. If one differs, the rule was read differently.
+  The code met the prototype's own values first (`F` (-476, 950, -577) and `rock_8`, `rock_3`, `rock_9`, `rock_8`). These were recorded after the salt of `F` went from 700 to 680 and the least room from 2 to 3 blocks.
 
 | Test | The mistake it catches |
 |---|---|
 | `a_block_is_in_the_same_layer_from_every_question` | A chunk's rows round, or skip a boundary, that the single block does not |
-| `the_beds_keep_the_canyons_band_edges` | The table is rebuilt instead of read |
+| `the_beds_keep_the_canyons_band_edges_on_every_system` | The table is rebuilt instead of read |
 | `three_beds_in_a_row_differ` (also across decks and pages) | A deck mended against itself only |
 | `layers_run_every_way` (each third at least 20%, overturned 3 to 12%) | A step of the winding left out |
-| `layers_thin_out_and_end` (25 to 42% gone, and the row of §1.1) | The rule of 2 blocks tested against the nearest instead of the lowest boundary above |
+| `layers_thin_out_and_end` (25 to 42% gone, and the row of §1.1) | The rule of 3 blocks tested against the nearest instead of the lowest boundary above |
 | `no_rock_prefers_a_height` (0.5 to 1.8 per 500 blocks) | No roll |
 | `there_is_no_bottom` (y -20,000, and a page's edge) | The table's end bed used beyond it |
-| `a_table_of_1000_places` (pinned) | Another system, or a later change, moves one block |
+| `a_table_of_1000_places_is_pinned` | Another system, or a later change, moves one block |
+| `a_chunk_goes_by_few_boundaries` (28 to 32% of the cells whole; 2.4 to 2.5 boundaries a row) | The whole-cell test gone, or a row that goes by every boundary that could be near |
 | `a_chunk_makes_few_corners` (27 without ore) | The lattice asked per block, or per cell |
-| `the_places_the_design_names_are_where_it_says` | One of the values above read differently |
-| `a_bed_has_two_blocks_of_room_under_every_boundary_above_it` (the rule asked again at 60,000 corners of every boundary within 120 blocks) | The nearest boundary above instead of the lowest; a list of boundaries cut too short |
+| `the_places_the_design_names_are_the_same_on_every_system` | One of the values above read differently |
+| `a_bed_has_three_blocks_of_room_under_every_boundary_above_it` (the rule asked again at 60,000 corners of every boundary within 120 blocks) | The nearest boundary above instead of the lowest; a list of boundaries cut too short |
 | `a_bed_is_one_bed_above_and_below_a_lens_that_ends` | Beds compared by boundary |
 | `mending_goes_on_for_as_long_as_it_helps` (a deck that begins with iron and coal in turn, four times over) | A fixed number of rounds |
-| `a_boundary_reaches_as_far_as_the_list_is_read` (14,356 of 14,367 units) | A list of near boundaries read less far than a boundary moves |
-| `a_cell_of_one_bed_is_one_bed_at_every_corner` (cells made by hand: too rare in the world to meet) | A whole cell taken without asking for the 2 blocks |
+| `the_farthest_a_boundary_reaches_is_pinned` (14,356 of 14,367 units) | A list of near boundaries read less far than a boundary moves |
+| `a_cell_of_one_bed_is_one_bed_at_every_corner` (cells made by hand: too rare in the world to meet) | A whole cell taken without asking for the 3 blocks |
 
 - *Goldens*: none. *Measured*: `layers_cost`, against §1.5.
 
@@ -374,13 +392,13 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | `a_gem_lies_in_small_clusters` | The size of an ore's clusters read twice, or not at all |
 | `a_cliff_shows_only_small_clusters` | Distance measured straight up only (which is depth used for distance); a circle or a direction left out |
 | `the_open_is_the_same_from_every_question` | Heights read from the tile at hand; the rivers' cut in them |
-| `no_river_lies_far_under_the_height_the_ore_goes_by` (at most 16 blocks) | Rivers that cut deeper than the ore's heights allow for |
+| `no_river_lies_far_under_the_height_the_ore_goes_by` (14 blocks at most, 16 as the bound; land without lakes) | Rivers that cut deeper than the ore's heights allow for |
 | `the_rock_beside_a_canyons_wall_is_near_the_open` | The canyons left out with the rivers |
 | `a_job_that_asked_for_its_ore_has_the_same_ground` | The uncut ground read through the job's patch of a canyon, which keeps it |
 | `the_start_holds_more_clusters_than_the_deep` | Another share kept |
 | `a_prepared_chunk_reads_its_ore_without_making_a_region` | `prepare` or `ready` not wider; or wider for the game of today, or for cells that show no ore |
 | `a_chunk_with_ore_makes_few_corners` | Every corner in reach made, or the ground asked per block |
-| `the_ore_of_100_chunks` (pinned) | Another system, or a later change, moves one block of ore |
+| `the_ore_of_100_chunks_is_pinned` | Another system, or a later change, moves one block of ore |
 
 - *Goldens*: none. *Measured*: `layers_cost` with ore; the ground heights of a square, on plain land and by a river.
 

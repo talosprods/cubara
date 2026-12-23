@@ -68,6 +68,9 @@ pub struct Layers {
 impl Layers {
     /// The layers round `stack`, whose bands are the beds in the middle; `seed`
     /// says the rest.
+    ///
+    /// In a world, `seed` is the maps' own (`maps_seed`), which `stack` is made
+    /// from too; the tests, the example and `layers_cost` give a plain seed to both.
     pub fn new(stack: &Stack, seed: u64) -> Self {
         Self {
             seed,

@@ -17,14 +17,7 @@ use super::{Bed, NUMBERS};
 use crate::worldgen::canyon::keep::Keep;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::rock::{Stack, THICKNESS};
-
-/// What each random choice of a bed is hashed with, added to the seed.
-const PAGE_ORDER: u64 = 660;
-const WEIGHTS: u64 = 661;
-const BED_ROCK: u64 = 662;
-const LENS_ROCK: u64 = 663;
-const LENS_COUNT: u64 = 664;
-const LENS_PLACE: u64 = 665;
+use crate::worldgen::salts::{BED_ROCK, LENS_COUNT, LENS_PLACE, LENS_ROCK, PAGE_ORDER, WEIGHTS};
 
 /// One lens per this much of a bed's thickness, 1/256 block. Set by measuring
 /// straight down, not derived: at 40 blocks the rock is visibly busier, with
@@ -405,7 +398,7 @@ mod tests {
     /// **No boundary is ever farther from its place than the list is read
     /// ahead**: with the noises at their most, and hardly farther than that.
     #[test]
-    fn a_boundary_reaches_as_far_as_the_list_is_read() {
+    fn the_farthest_a_boundary_reaches_is_pinned() {
         let beds = Beds::new(&Stack::new(1000, false), 1000);
         let far = |b: &Boundary| {
             let shifts = |sign: i32| b.weights.map(|w| sign * 1024 * w.signum());
