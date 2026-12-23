@@ -109,9 +109,19 @@ pub struct Rock {
     pub srgb: [u8; 3],
     /// The one ore found in it, if any.
     pub ore: Option<&'static str>,
+    /// How large the clusters of its ore are, 1/256 of a full one's radius: gems
+    /// lie in small ones, or one cluster in the deep would hold more of them than a
+    /// player has a use for. Nothing where there is no ore.
+    pub size: i64,
     /// How many of a deck of [`DECK`] beds are of this rock.
     pub cards: usize,
 }
+
+/// The radius of a cluster ([`Rock::size`]) of common ore, of gold and the power
+/// ore, and of gems.
+const FULL: i64 = 256;
+const SMALLER: i64 = 192;
+const GEM: i64 = 128;
 
 /// The rocks. **The canyons' colours are eight of them**: a band of a canyon's
 /// wall is a bed. The blocks of the last three, and the ores, are not in the
@@ -119,19 +129,20 @@ pub struct Rock {
 ///
 /// The name of the power ore is provisional.
 pub const ROCKS: [Rock; 11] = [
-    of_palette(0, Some("cubara:emerald_ore"), 1),
-    of_palette(1, Some("cubara:iron_ore"), 4),
-    of_palette(2, Some("cubara:power_ore"), 2),
-    of_palette(3, Some("cubara:copper_ore"), 3),
-    of_palette(4, None, 2),
-    of_palette(5, None, 2),
-    of_palette(6, None, 2),
-    of_palette(7, None, 2),
+    of_palette(0, Some("cubara:emerald_ore"), GEM, 1),
+    of_palette(1, Some("cubara:iron_ore"), FULL, 4),
+    of_palette(2, Some("cubara:power_ore"), SMALLER, 2),
+    of_palette(3, Some("cubara:copper_ore"), FULL, 3),
+    of_palette(4, None, 0, 2),
+    of_palette(5, None, 0, 2),
+    of_palette(6, None, 0, 2),
+    of_palette(7, None, 0, 2),
     Rock {
         block: "cubara:rock_9",
         texture: "rock_9",
         srgb: [72, 70, 76],
         ore: Some("cubara:coal_ore"),
+        size: FULL,
         cards: 4,
     },
     Rock {
@@ -139,6 +150,7 @@ pub const ROCKS: [Rock; 11] = [
         texture: "rock_10",
         srgb: [226, 178, 62],
         ore: Some("cubara:gold_ore"),
+        size: SMALLER,
         cards: 2,
     },
     Rock {
@@ -146,6 +158,7 @@ pub const ROCKS: [Rock; 11] = [
         texture: "rock_11",
         srgb: [206, 222, 230],
         ore: Some("cubara:diamond_ore"),
+        size: GEM,
         cards: 2,
     },
 ];
@@ -154,7 +167,7 @@ pub const ROCKS: [Rock; 11] = [
 pub const DECK: usize = 26;
 
 /// The rock that wears colour `k` of the [`PALETTE`].
-const fn of_palette(k: usize, ore: Option<&'static str>, cards: usize) -> Rock {
+const fn of_palette(k: usize, ore: Option<&'static str>, size: i64, cards: usize) -> Rock {
     let RockColour {
         block,
         texture,
@@ -166,6 +179,7 @@ const fn of_palette(k: usize, ore: Option<&'static str>, cards: usize) -> Rock {
         texture,
         srgb,
         ore,
+        size,
         cards,
     }
 }

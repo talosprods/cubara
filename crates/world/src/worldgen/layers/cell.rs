@@ -52,6 +52,12 @@ impl<const ONE: i32> Above<ONE> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many corners this thread made.
+    pub(super) static MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// How far each corner of a cell lies above a boundary, 1/256 block. The corners
 /// are in the order x, then y, then z.
 type Over = [i32; 8];
@@ -66,10 +72,8 @@ pub(super) struct Corners<'a> {
     /// The boundaries a cell can lie on, the highest first: kept here to be
     /// filled again for each cell.
     near: Vec<(Bed, Over)>,
-    /// How many corners were made, how many cells were one bed whole, and how
-    /// many boundaries the rows of the others had to go by.
-    #[cfg(test)]
-    pub(super) made: usize,
+    /// How many cells were one bed whole, and how many boundaries the rows of the
+    /// others had to go by.
     #[cfg(test)]
     pub(super) whole: usize,
     #[cfg(test)]
@@ -88,12 +92,19 @@ impl<'a> Corners<'a> {
             kept: vec![None; n[0] * n[1] * n[2]],
             near: Vec::new(),
             #[cfg(test)]
-            made: 0,
-            #[cfg(test)]
             whole: 0,
             #[cfg(test)]
             looked_at: 0,
         }
+    }
+
+    /// For the blocks `lo` to `hi` and the blocks `reach` round them.
+    pub(super) fn round(layers: &'a Layers, lo: [i32; 3], hi: [i32; 3], reach: i32) -> Self {
+        Self::new(layers, lo.map(|v| v - reach), hi.map(|v| v + reach))
+    }
+
+    pub(super) fn seed(&self) -> u64 {
+        self.layers.seed
     }
 
     /// The corner at the low end of `cell`.
@@ -103,7 +114,7 @@ impl<'a> Corners<'a> {
         *kept.get_or_insert_with(|| {
             #[cfg(test)]
             {
-                self.made += 1;
+                MADE.with(|made| made.set(made.get() + 1));
             }
             let place = cell.map(|v| i64::from(v) * i64::from(CELL));
             Corner::at(self.layers.seed, place)
@@ -223,6 +234,46 @@ impl<'a> Corners<'a> {
             }
         }
         None
+    }
+
+    /// The height in the stack of each block of `lo` to `hi`, 1/256 block, handed
+    /// to `put` with the block: what [`bed_at`](Self::bed_at) gives of each.
+    pub(super) fn heights(
+        &mut self,
+        lo: [i32; 3],
+        hi: [i32; 3],
+        mut put: impl FnMut([i32; 3], i64),
+    ) {
+        let cells = |a: usize| lo[a].div_euclid(CELL)..=hi[a].div_euclid(CELL);
+        for k in cells(2) {
+            for j in cells(1) {
+                for i in cells(0) {
+                    let (_, heights) = self.corners_of([i, j, k]);
+                    let low = [i, j, k].map(|v| v * CELL);
+                    let part = |a: usize| {
+                        let first = (lo[a] - low[a]).max(0);
+                        first..=(hi[a] - low[a]).min(CELL - 1)
+                    };
+                    for z in part(2) {
+                        for y in part(1) {
+                            // Along a row the height changes by a fixed step.
+                            let end = |x: usize| {
+                                let [y, z] = [y, z].map(i64::from);
+                                let far = i64::from(CELL);
+                                (heights[x] * (far - y) + heights[x + 2] * y) * (far - z)
+                                    + (heights[x + 4] * (far - y) + heights[x + 6] * y) * z
+                            };
+                            let (from, to) = (end(0), end(1));
+                            for x in part(0) {
+                                let mixed = from * i64::from(CELL) + (to - from) * i64::from(x);
+                                let height = mixed.div_euclid(i64::from(PARTS));
+                                put([low[0] + x, low[1] + y, low[2] + z], height);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The bed of one block, and its height in the stack (1/256 block).

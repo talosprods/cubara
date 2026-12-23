@@ -19,7 +19,7 @@ use crate::worldgen::rock_height;
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
 
-fn layers(seed: u64) -> Layers {
+pub(super) fn layers(seed: u64) -> Layers {
     Layers::new(&Stack::new(seed, false), seed)
 }
 
@@ -39,7 +39,7 @@ fn beds(boundaries: &[Boundary]) -> Vec<Boundary> {
 }
 
 /// Two places within 32,768 blocks of the middle of the world.
-fn columns(h: u64) -> (i32, i32) {
+pub(super) fn columns(h: u64) -> (i32, i32) {
     let at = |h: u64| (h & 0xffff) as i32 - 32_768;
     (at(h), at(h >> 32))
 }

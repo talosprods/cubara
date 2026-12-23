@@ -1087,6 +1087,38 @@ impl WorldGen {
         }
     }
 
+    /// **The way to the open** for the ore of a job (`docs/ROCK_LAYERS.md` §1.4):
+    /// `None` in a world whose rock does not lie in layers. Every generator of the
+    /// world gives the same ore.
+    pub fn open(&self) -> Option<layers::Open<'_, impl Fn(i32, i32) -> i32 + '_>> {
+        let squares = self.maps.layers()?;
+        let ground = |x, z| self.height_without_rivers(x, z);
+        Some(layers::Open::new(squares, ground))
+    }
+
+    /// The height of the highest block of a column's ground **as if no river had
+    /// cut it**: the maps' plane and the giant canyons, walls and floor. What the
+    /// ore measures its distance to the open from. Beside a river the ground lies
+    /// lower than this, by as much as rivers cut; working their banks out for land
+    /// far round a job took a hundred times as long as the rest of it.
+    ///
+    /// The job's tile gives a column to the bit; the ground of a far quad is
+    /// another, and never read here.
+    pub(crate) fn height_without_rivers(&self, x: i32, z: i32) -> i32 {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return test_land::surface_height(self.seed, x, z);
+        }
+        let plane = match self.lod {
+            Some(_) => self.maps.ground(x, z),
+            None => self.plane_at(x, z).0,
+        };
+        // Not from the job's patch of the canyons: that keeps the first ground a
+        // column is asked with, which must be the one the rivers have cut.
+        let ground = self.maps.canyon_ground(plane, x, z);
+        SEA_LEVEL + ground.div_euclid(256)
+    }
+
     /// How many fits this generator's tile holds, `None` without a tile: what
     /// the tests count a chunk's or a node's ground by.
     pub fn tile_fits(&self) -> Option<usize> {

@@ -3,6 +3,8 @@
 //! The world's stack of rock is the canyons' [`Stack`], going on above and below
 //! it without end ([`beds`]). It winds ([`winding`]): a block's height in the
 //! stack is its own height, moved. [`cell`] says which bed a block then lies in.
+//! In the beds lie the ores, in [`clusters`] that grow with the distance to the
+//! [`open`].
 //!
 //! **Here the rock winds in full everywhere.** Level rock at a canyon, and the
 //! tilt of the canyon's own stack, are not in it yet, and nothing in the game
@@ -12,14 +14,19 @@
 
 mod beds;
 mod cell;
+mod clusters;
+mod open;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ore;
 mod winding;
 
 use cubara_voxel::Chunk;
 
 use self::beds::Beds;
 use self::cell::Corners;
+pub use self::open::{Open, Squares};
 use crate::worldgen::map::rock::Stack;
 
 /// How many boundaries' numbers one bed has room for: its own, and two for each
