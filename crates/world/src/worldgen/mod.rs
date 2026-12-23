@@ -70,7 +70,7 @@ pub struct TerrainBlocks {
     /// **The rock of a giant canyon** (`docs/PHASE3_ARCHITECTURE.md`
     /// §12.21.9): stone in other colours, one block for each colour of
     /// `cubara_voxel::rock::PALETTE`. Where a canyon lifts the land, stone is
-    /// the block of its layer's colour ([`WorldGen::stone_at`]); everywhere
+    /// the block of its band's colour ([`WorldGen::stone_at`]); everywhere
     /// else, and in a world without canyons, none of these is ever placed.
     /// [`plain_rock`](Self::plain_rock) for a world whose rock is all stone.
     pub rock: [BlockId; cubara_voxel::rock::COLOURS],
@@ -2931,8 +2931,8 @@ impl WorldGen {
     }
 
     /// **The stone of the block `(x, y, z)`** (§12.21.9): where a giant
-    /// canyon lifts the land, the rock of its layer's colour -- stone in
-    /// another colour, the layer read at the block's middle height under the
+    /// canyon lifts the land, the rock of its band's colour -- stone in
+    /// another colour, the band read at the block's middle height under the
     /// column's tilt, so a colour band is a cliff or a slope of the wall --
     /// and plain stone everywhere else, and in a world without canyons. The
     /// one place that says which block the rock is: every level of detail

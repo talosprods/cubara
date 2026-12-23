@@ -1,5 +1,5 @@
 //! The colours of a canyon's rock (§12.21.9): stone in other colours, the
-//! block of its layer's colour wherever a canyon lifts the land.
+//! block of its band's colour wherever a canyon lifts the land.
 
 use super::tests_walls::fixture;
 use super::*;
@@ -29,19 +29,20 @@ fn wears(stack: &Stack, tilt: i64, y: i32) -> usize {
     stack.colour_at(i64::from(y - SEA_LEVEL) * 256 + 128 - tilt)
 }
 
-/// **Where a canyon lifts the land, stone is the rock of its layer's colour**,
+/// **Where a canyon lifts the land, stone is the rock of its band's colour**,
 /// at every block of the wall and under it: the colour of the stack at the
 /// block's middle height under the column's tilt, the same from a job's patch
 /// and for the block alone, and never plain stone. Each wall shows several
 /// colours, and across a range the tilt moves them.
 #[test]
-fn a_canyons_stone_is_the_rock_of_its_layers_colour() {
+fn a_canyons_stone_is_the_rock_of_its_bands_colour() {
     let blocks = blocks();
     for kind in [Kind::Wide, Kind::Narrow] {
         let f = fixture(kind);
         let (gen, walls, c) = (f.gen(), f.walls(), f.canyon());
         let stack = Stack::new(f.maps.seed(), false);
         let (mut rock_blocks, mut tilted, mut moved) = (0, 0, 0);
+        let (mut columns, mut bands) = (0u32, 0u32);
         let mut seen = [0u32; rock::COLOURS];
         for [px, pz] in f.wall_points(24) {
             let tile = gen.tiled([px - 4, pz - 4], [px + 4, pz + 4]);
@@ -50,6 +51,11 @@ fn a_canyons_stone_is_the_rock_of_its_layers_colour() {
                 let tilt = walls.tilt(x, z);
                 tilted += u32::from(tilt != 0);
                 let top = gen.surface_height(x, z);
+                columns += 1;
+                bands += 1
+                    + (top - 89..=top)
+                        .filter(|&y| wears(&stack, tilt, y) != wears(&stack, tilt, y - 1))
+                        .count() as u32;
                 for y in top - 90..=top {
                     let alone = gen.block_at(x, y, z, blocks);
                     assert_eq!(
@@ -77,6 +83,11 @@ fn a_canyons_stone_is_the_rock_of_its_layers_colour() {
             "{kind:?}: {rock_blocks} blocks of rock"
         );
         assert!(colours >= 3, "{kind:?}: {colours} colours on the walls");
+        // The owner's word on the picture with one colour a layer was that it
+        // is too flat: 90 blocks of wall wear five bands or so, not three.
+        let shown = f64::from(bands) / f64::from(columns);
+        eprintln!("{kind:?}: {shown:.2} bands in 90 blocks of wall");
+        assert!(shown >= 4.5, "{kind:?}: {shown} bands in 90 blocks of wall");
         // The wide canyon lies on plain land, where the rock is level; the
         // narrow one crosses a range, whose folds tilt it.
         if kind == Kind::Narrow {
