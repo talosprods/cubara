@@ -106,8 +106,8 @@ pub(crate) mod class {
 /// The ground at column `(x, z)`, whose ground without canyons is `g` and
 /// which a canyon lifts by `lift` (`U * P`; both 1/256 block): `g` where the
 /// lift is 0, else the lower of the lifted land and the winners' terms.
-/// `walls` is `None` where only the lift is read (the far quads wider than a
-/// tile, until §12.21.11's last pull request).
+/// `walls` is `None` where only the lift is read (the far quads of map levels 1
+/// and 2, until parts 1 and 2 hold their lines, §12.21.11).
 pub(crate) fn ground_in(
     lift: i32,
     walls: Option<&Walls>,
@@ -191,6 +191,11 @@ struct Part {
     i0: i32,
     j0: i32,
     w: usize,
+    /// The least a line's canyon is across, rim to rim, where the part keeps
+    /// its term (§12.21.5): 0 for a tile's, which keeps every line; above 0
+    /// for a far quad's, whose columns lie a lattice cell or more apart and
+    /// find their winners alone.
+    min_w: f64,
     /// Per lattice point, its winner and the distance to it, and per square,
     /// what it says of its columns: each found the first time a column of the
     /// job needs it, once, by whichever thread asks first (all find the same).
@@ -245,6 +250,11 @@ impl Part {
         let Some(walls) = self.walls.as_deref() else {
             return (plateau, Cover::Land);
         };
+        if self.min_w > 0.0 {
+            let min_w = self.min_w;
+            let mut winner = |px, pz| walls.winner_wide(px, pz, min_w);
+            return ground_in(lift, Some(walls), &mut winner, g, x, z);
+        }
         let (i, j) = (
             (x.div_euclid(WIN) - self.i0) as usize,
             (z.div_euclid(WIN) - self.j0) as usize,
@@ -311,11 +321,13 @@ pub(crate) fn square_class(
 
 impl Patch {
     /// The patch over `[min, max]` (blocks, inclusive) of `canyons`, each with
-    /// its walls or without (the lift alone).
+    /// its walls or without (the lift alone), a line's term kept only where its
+    /// canyon is at least `min_w` across (0: every line).
     pub(crate) fn new(
         min: [i32; 2],
         max: [i32; 2],
         canyons: Vec<(Arc<CellPlan>, usize, Option<Arc<Walls>>)>,
+        min_w: f64,
     ) -> Patch {
         let parts: Vec<Part> = canyons
             .into_iter()
@@ -323,13 +335,11 @@ impl Patch {
                 let (i0, j0) = (min[0].div_euclid(WIN), min[1].div_euclid(WIN));
                 let (i1, j1) = (max[0].div_euclid(WIN) + 1, max[1].div_euclid(WIN) + 1);
                 let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
-                // Found when first asked (`Part::square`).
-                let lattice = if walls.is_some() { w * h } else { 0 };
-                let squares = if walls.is_some() {
-                    (w - 1) * (h - 1)
-                } else {
-                    0
-                };
+                // Found when first asked (`Part::square`); none for a far
+                // quad's part.
+                let on_lattice = walls.is_some() && min_w == 0.0;
+                let lattice = if on_lattice { w * h } else { 0 };
+                let squares = if on_lattice { (w - 1) * (h - 1) } else { 0 };
                 Part {
                     plan,
                     k,
@@ -337,6 +347,7 @@ impl Patch {
                     i0,
                     j0,
                     w: w - 1,
+                    min_w,
                     corners: (0..lattice).map(|_| OnceLock::new()).collect(),
                     squares: (0..squares).map(|_| OnceLock::new()).collect(),
                 }

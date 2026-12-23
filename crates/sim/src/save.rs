@@ -125,6 +125,11 @@ struct SavedPlayer {
     health: u8,
     #[serde(default)]
     ticks_since_damage: u32,
+    /// Breath in ticks (issue #343). `#[serde(default)]`, like every field
+    /// added after the format existed: a save from before breath loads with
+    /// a full one.
+    #[serde(default = "full_breath")]
+    breath: i16,
     /// Where death returns the player to.
     #[serde(default)]
     spawn: (i64, i64, i64),
@@ -134,6 +139,12 @@ struct SavedPlayer {
 /// alive and well rather than dead on arrival.
 fn full_health() -> u8 {
     crate::player::MAX_HEALTH
+}
+
+/// A save written before block 3.1e has no breath; a loaded player has a full
+/// one rather than none.
+fn full_breath() -> i16 {
+    crate::player::MAX_BREATH
 }
 
 /// A save written before block 2.8 has no grid width; 2 is the inventory's own.
@@ -422,6 +433,7 @@ fn saved_player(p: &Player, items: &ItemRegistry) -> SavedPlayer {
         held: to_saved(p.crafting.held(), items),
         health: p.health,
         ticks_since_damage: p.ticks_since_damage,
+        breath: p.breath,
         spawn: to_xyz(p.spawn),
     }
 }
@@ -704,6 +716,11 @@ fn restore_player(
         },
         health: s.health,
         ticks_since_damage: s.ticks_since_damage,
+        // Inside the range the tick keeps it in, whatever the file says: a
+        // save is a file somebody can edit.
+        breath: s
+            .breath
+            .clamp(1 - crate::player::DROWN_INTERVAL, crate::player::MAX_BREATH),
         // Transient and derived (§13.3): a loaded world starts the player on
         // the ground, and carrying a half-completed fall across a reload would
         // be a fall the player never made.

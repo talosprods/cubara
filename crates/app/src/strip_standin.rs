@@ -263,6 +263,7 @@ impl View {
                     hotbar: None,
                     panel: None,
                     health: None,
+                    breath: None,
                     crosshair: false,
                     menu: None,
                 },

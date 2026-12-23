@@ -120,6 +120,11 @@ pub struct SceneFrame<'a> {
     /// the app passes both numbers (`ARCHITECTURE.md` Rule 3, the same
     /// boundary [`HotbarView`] draws).
     pub health: Option<HealthView>,
+    /// The breath left, or `None` to draw no bubbles (issue #343). The
+    /// caller decides when: the game shows them only while breath is below
+    /// full. Numbers, like [`HealthView`]: this crate does not know what a
+    /// breath is or how long one lasts.
+    pub breath: Option<BreathView>,
     /// The voxel water (issue #341), or `None` to draw none: one
     /// translucent draw after everything opaque, and the view from within.
     pub water: Option<WaterFrame<'a>>,
@@ -205,6 +210,8 @@ pub struct Hud<'a> {
     pub hotbar: Option<HotbarView<'a>>,
     pub panel: Option<PanelView<'a>>,
     pub health: Option<HealthView>,
+    /// See [`SceneFrame::breath`].
+    pub breath: Option<BreathView>,
     /// See [`SceneFrame::crosshair`].
     pub crosshair: bool,
     /// The pause menu or command console's text, drawn the same top-left
@@ -221,6 +228,26 @@ pub struct Hud<'a> {
 pub struct HealthView {
     pub points: u8,
     pub max_points: u8,
+}
+
+/// What the renderer needs to draw the breath's bubbles: how much is left,
+/// of how much. In any unit (the game's is ticks); only the ratio is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BreathView {
+    pub left: u16,
+    pub full: u16,
+}
+
+impl BreathView {
+    /// How many of `of` bubbles this much breath shows: a part of a bubble
+    /// is a bubble, so the last one goes when the breath does, and a breath
+    /// one tick short of full still shows them all.
+    pub fn bubbles(self, of: u32) -> u32 {
+        if self.full == 0 {
+            return 0;
+        }
+        (u32::from(self.left.min(self.full)) * of).div_ceil(u32::from(self.full))
+    }
 }
 
 /// What the renderer needs to draw the inventory screen.
@@ -1056,6 +1083,7 @@ impl SceneRenderer {
             hotbar,
             panel,
             health,
+            breath,
             water,
             crosshair,
             gpu_timestamps,
@@ -1506,6 +1534,7 @@ impl SceneRenderer {
             && hotbar.is_none()
             && panel.is_none()
             && health.is_none()
+            && breath.is_none()
             && !crosshair
         {
             return encoded;
@@ -1529,6 +1558,9 @@ impl SceneRenderer {
         }
         if let Some(health) = health {
             self.queue_hearts(health);
+        }
+        if let Some(breath) = breath {
+            self.queue_bubbles(breath);
         }
         if let Some(hotbar) = hotbar {
             self.queue_hotbar(hotbar);
@@ -1782,6 +1814,63 @@ impl SceneRenderer {
         }
     }
 
+    /// The breath's bubbles (issue #343), in a row over the hotbar's right
+    /// end, level with the hearts over its left: the side the classic voxel
+    /// game has them on.
+    ///
+    /// **Ten bubbles for a full breath**, counted from the hotbar's edge
+    /// inward, so the row empties toward that edge as the breath goes. A
+    /// bubble that is gone leaves its dark socket, as an empty heart does,
+    /// so the row reads the same way the hearts do and a player out of
+    /// breath still sees what is hurting them.
+    ///
+    /// Drawn from quads, like the hearts -- the overlay has no sprites: a
+    /// bubble is a square with its corners cut and a highlight in it.
+    ///
+    /// The colours, and where the row sits, are chosen, not derived, and not
+    /// the owner's yet (issue #343 says "a breath indicator", no more).
+    fn queue_bubbles(&mut self, view: BreathView) {
+        const EMPTY: [f32; 3] = [0.07, 0.13, 0.22];
+        const FULL: [f32; 3] = [0.42, 0.74, 0.96];
+        const SHINE: [f32; 3] = [0.93, 0.98, 1.0];
+        const BORDER: [f32; 3] = [0.02, 0.05, 0.10];
+
+        let hud = self.hud(crate::ui::HOTBAR_SLOTS);
+        let (right, y, side, gap) = (hud.bubbles_right, hud.bubbles_y, hud.heart, hud.heart_gap);
+        // How much of each corner is cut, and the highlight's side: a sixth
+        // of the bubble, whole pixels, at least one.
+        let cut = (side / 6.0).floor().max(1.0);
+        let left = view.bubbles(crate::ui::BUBBLES as u32) as usize;
+
+        for i in 0..crate::ui::BUBBLES {
+            let x = right - side - i as f32 * (side + gap);
+            // A square with its corners cut: a tall quad and a wide one.
+            let mut blob = |grow: f32, colour: [f32; 3]| {
+                self.text.queue_rect(
+                    x + cut - grow,
+                    y - grow,
+                    side - 2.0 * cut + 2.0 * grow,
+                    side + 2.0 * grow,
+                    colour,
+                );
+                self.text.queue_rect(
+                    x - grow,
+                    y + cut - grow,
+                    side + 2.0 * grow,
+                    side - 2.0 * cut + 2.0 * grow,
+                    colour,
+                );
+            };
+            blob(1.0, BORDER);
+            if i < left {
+                blob(0.0, FULL);
+                self.text.queue_rect(x + cut, y + cut, cut, cut, SHINE);
+            } else {
+                blob(0.0, EMPTY);
+            }
+        }
+    }
+
     /// Lay the hotbar out along the bottom centre and queue its quads.
     ///
     /// Pixel sizes rather than fractions of the window
@@ -1816,6 +1905,29 @@ impl SceneRenderer {
             let Some(item) = slot else { continue };
             self.queue_item(x, y, slot_side, pad, *item, hud.scale);
         }
+    }
+}
+
+#[cfg(test)]
+mod breath_tests {
+    use super::BreathView;
+
+    /// A part of a bubble is a bubble: all ten until a tenth of the breath
+    /// is gone, the last one until the breath is, and never more than ten.
+    #[test]
+    fn a_breath_shows_as_many_bubbles_as_it_has_begun() {
+        let bubbles = |left: u16| BreathView { left, full: 900 }.bubbles(10);
+        assert_eq!(bubbles(900), 10);
+        assert_eq!(bubbles(899), 10);
+        assert_eq!(bubbles(811), 10);
+        assert_eq!(bubbles(810), 9);
+        assert_eq!(bubbles(450), 5);
+        assert_eq!(bubbles(91), 2);
+        assert_eq!(bubbles(90), 1);
+        assert_eq!(bubbles(1), 1);
+        assert_eq!(bubbles(0), 0);
+        assert_eq!(bubbles(60_000), 10, "more than full is full");
+        assert_eq!(BreathView { left: 5, full: 0 }.bubbles(10), 0);
     }
 }
 
