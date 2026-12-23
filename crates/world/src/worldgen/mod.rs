@@ -4915,6 +4915,19 @@ pub(crate) mod tests {
             let half = if name == "game" { 220 } else { 90 };
             let (rivers, [cx, cz]) = rivers_round_a_river(&gen, half);
             let (mut wet, mut pulled, mut plain) = (0u32, 0u32, 0u32);
+            // The same with every line a dry bed.
+            let (mut dried, _) = rivers_round_a_river(&gen, 90);
+            dried.dry_up();
+            let mut dry = 0u32;
+            for (x, z) in (cz - 90..=cz + 90).flat_map(|z| (cx - 90..=cx + 90).map(move |x| (x, z)))
+            {
+                let plane = gen.maps().ground(x, z);
+                let a = dried.column_by(x, z, plane, How::Square);
+                let b = dried.column_by(x, z, plane, How::Winners);
+                assert_eq!(a, b, "{name}: ({x}, {z}), all dry");
+                dry += u32::from(a.is_some_and(|c| c.dry_bed));
+            }
+            assert!(dry > 100, "{name}: only {dry} columns in a dry bed");
             for z in cz - half..=cz + half {
                 for x in cx - half..=cx + half {
                     let own = gen.maps().ground(x, z);
@@ -4939,6 +4952,35 @@ pub(crate) mod tests {
             }
             eprintln!("{name}: {wet} wet, {pulled} pulled, {plain} plain");
             assert!(wet > 100 && pulled > 1000 && plain > 1000, "{name}");
+        }
+    }
+
+    /// **The grid names every segment in reach of a point**, each once and in
+    /// ascending order: against asking every segment, over a river's area. Both
+    /// ways to a column read this list, so neither can miss what it leaves out.
+    #[test]
+    fn the_grid_names_every_segment_in_reach() {
+        for (name, gen) in worlds() {
+            let (rivers, [cx, cz]) = rivers_round_a_river(&gen, 220);
+            let (mut named, mut first) = (0, u32::MAX);
+            for z in (cz - 220..=cz + 220).step_by(20) {
+                for x in (cx - 220..=cx + 220).step_by(20) {
+                    let (near, listed) = rivers.segments_near(f64::from(x), f64::from(z));
+                    assert!(listed.is_sorted_by(|a, b| a < b), "{name}: ({x}, {z})");
+                    for i in &near {
+                        assert!(
+                            listed.binary_search(i).is_ok(),
+                            "{name}: ({x}, {z}) without {i}"
+                        );
+                    }
+                    named += near.len();
+                    first = first.min(near.first().copied().unwrap_or(u32::MAX));
+                }
+            }
+            assert!(
+                named > 1000 && first < 64,
+                "{name}: {named} named, the first {first}"
+            );
         }
     }
 

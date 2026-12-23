@@ -1201,6 +1201,32 @@ impl Rivers {
         self.work_out_with(x, z, plane, how)
     }
 
+    /// Every segment made a dry bed: the test lands have none where the
+    /// tests look. Only before anything is asked of `self`, which keeps what
+    /// it worked out.
+    #[cfg(test)]
+    pub(crate) fn dry_up(&mut self) {
+        for s in &mut self.reach.segs {
+            (s.wet, s.bed) = (false, true);
+        }
+    }
+
+    /// The segments within [`PAD`] of the point, by asking every one of them,
+    /// and those the grid names for it.
+    #[cfg(test)]
+    pub(crate) fn segments_near(&self, x: f64, z: f64) -> (Vec<u32>, Vec<u32>) {
+        let within = |s: &Seg| {
+            let (px, pz) = (x - s.x, z - s.z);
+            let an = (px * s.dx + pz * s.dz).clamp(0.0, s.len);
+            (px - an * s.dx).hypot(pz - an * s.dz) <= PAD
+        };
+        let all = (0u32..).zip(&self.reach.segs);
+        (
+            all.filter(|(_, s)| within(s)).map(|(i, _)| i).collect(),
+            self.grid.near([x, z], [x, z]),
+        )
+    }
+
     /// The ground (blocks above the sea, continuous) the column has one way or another.
     #[cfg(test)]
     pub(crate) fn ground_by(&self, x: i32, z: i32, plane: i32, how: How) -> f64 {
