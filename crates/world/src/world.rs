@@ -157,7 +157,7 @@ impl EditMap {
     /// The edits at `x` in the regions that hold the column `(x, z)`, the
     /// highest first. Those of the columns beside it along z are among them:
     /// whoever asks knows which it wants, and how far down.
-    pub(crate) fn from_above(
+    pub(crate) fn highest_first(
         &self,
         x: i32,
         z: i32,

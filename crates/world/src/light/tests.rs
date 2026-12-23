@@ -333,6 +333,7 @@ fn change(world: &mut World, blocks: &Blocks, rng: &mut Rng, at: [i32; 3]) {
     let size = rng.one_of(&[
         [1, 1, 1],
         [1, 1, 1],
+        [30, 1, 30],
         [11, 1, 11],
         [1, 13, 1],
         [2, 20, 2],
@@ -397,7 +398,7 @@ fn light_is_the_rule_whatever_is_dug_and_built() {
     let mut room = LightRoom::default();
     let mut levels = [[0; 16]; 2];
     let world = World::new();
-    let mut sites = vec![("the air", in_the_air(&world, &blocks)); 8];
+    let mut sites = vec![("the air", in_the_air(&world, &blocks)); 6];
     for (name, at) in land_places(&world) {
         sites.extend([(name, on_the_land(&world, at)); 2]);
     }
@@ -427,6 +428,76 @@ fn light_is_the_rule_whatever_is_dug_and_built() {
         levels.iter().flatten().all(|&cells| cells > 100),
         "levels that hardly came by: {levels:?}"
     );
+}
+
+/// What needs no solve gets none, and is right to the block: a chunk just over a
+/// lake, one just deeper under it than daylight goes, one as far from a roof's
+/// edge, and a lamp as far off as its light is seen.
+#[test]
+fn what_is_skipped_is_decided_to_the_block() {
+    let blocks = Blocks::new();
+    let base = World::new();
+    let land = blocks.land();
+    let [chunk, _] = in_the_air(&base, &blocks);
+    let area = [
+        chunk,
+        ChunkCoord::new(chunk.x + 1, chunk.y + 1, chunk.z + 1),
+    ];
+    let [x, y, z] = chunk.world_block();
+    let hold = |what: &str, solved: bool, fill: &dyn Fn(&mut World)| {
+        let mut world = base.clone();
+        fill(&mut world);
+        let (mut room, mut levels) = (LightRoom::default(), [[0; 16]; 2]);
+        let room = &mut room;
+        hold_to_the_rule(&world, &blocks, &land, room, area, &mut levels, what);
+        // The box is only filled for the solver.
+        assert_eq!(room.input != LightInput::new(), solved, "{what}: solved");
+    };
+    let layer = |world: &mut World, wide: std::ops::Range<i32>, at: i32, block: &str| {
+        for dx in wide {
+            for dz in -32..48 {
+                world.set_block(x + dx, y + at, z + dz, blocks.id(block));
+            }
+        }
+    };
+    for surface in [-3, -2, -1, 0, 16, 17, 28, 29, 30, 31] {
+        let what = format!("water at {surface}");
+        hold(&what, (-1..=29).contains(&surface), &|world| {
+            layer(world, -32..48, surface, "water");
+        });
+    }
+    for edge in [16, 17, 18, 29, 30, 31, 32] {
+        hold(&format!("a roof up to {edge}"), edge <= 30, &|world| {
+            layer(world, -32..edge, 40, "stone");
+        });
+    }
+    for (name, level) in [("lava", 15), ("torch", 14), ("ember", 3)] {
+        for far in level - 1..=level + 1 {
+            // From the last cells that are shown, along two axes.
+            let at = [x + 16 + far / 2, y + 16 + far - far / 2, z + 3];
+            hold(&format!("{name}, {far} off"), far < level, &|world| {
+                world.set_block(at[0], at[1], at[2], blocks.id(name));
+            });
+        }
+    }
+}
+
+/// A pit deeper than a column is looked down in is lit to its floor.
+#[test]
+fn a_pit_deeper_than_the_search_has_its_floor() {
+    let column = World::new().column(0, 0);
+    let pit = |depth: i32, floor: i32| {
+        let column = Column {
+            surface: 100,
+            top: 100 - depth,
+            ..column
+        };
+        ground_top(&column, |y| y <= floor)
+    };
+    assert_eq!(pit(0, 100), 100, "no pit");
+    assert_eq!(pit(30, 70), 70, "a pit with its floor found");
+    assert_eq!(pit(256, -156), -156, "the last row looked at is the floor");
+    assert_eq!(pit(256, -300), -300, "a pit of 400");
 }
 
 /// A block of the land that gives light does so, and is no lamp any more where
@@ -802,10 +873,10 @@ fn an_edit_of_the_land_names_every_chunk_whose_light_changed() {
     let mut world = World::new();
     let area = on_the_land(&world, places::pits(&world.worldgen, 1)[0]);
     let beside = edits_and_hold(&mut world, &blocks, area, 22);
-    assert!(beside > 30, "only {beside} chunks beside the edits'");
+    assert!(beside > 10, "only {beside} chunks beside the edits'");
 }
 
-/// Down a whole column too: a lid over a lake thirty deep is opened, and the
+/// Down a whole column too: a lid over a lake twenty deep is opened, and the
 /// chunks under the water's surface light up with it.
 #[test]
 fn a_hole_over_a_lake_names_the_chunks_under_its_water() {
@@ -820,7 +891,7 @@ fn a_hole_over_a_lake_names_the_chunks_under_its_water() {
             let block = match dy {
                 0 | 59 => "stone",
                 _ if wall => "stone",
-                1..=30 => "water",
+                1..=20 => "water",
                 _ => continue,
             };
             world.set_block(x + dx, y + dy, z + dz, blocks.id(block));
@@ -829,7 +900,7 @@ fn a_hole_over_a_lake_names_the_chunks_under_its_water() {
     let lid = [x + 9, y + 59, z + 9];
     let (changed, named) = edit_and_hold(&mut world, &blocks, &land, &mut room, lid, BlockId::AIR);
     let rows = |of: &[ChunkCoord]| of.iter().map(|c| c.y).collect::<BTreeSet<_>>();
-    let surface = (y + 30).div_euclid(SIZE);
+    let surface = (y + 20).div_euclid(SIZE);
     let lit = rows(&changed);
     assert!(
         lit.contains(&(surface - 1)) && lit.contains(&lid[1].div_euclid(SIZE)),

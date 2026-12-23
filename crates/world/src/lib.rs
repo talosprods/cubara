@@ -16,6 +16,7 @@
 
 pub mod block_entity;
 pub mod chunk_state;
+pub mod coarse_light;
 pub mod durable;
 pub mod far;
 pub mod far_trees;

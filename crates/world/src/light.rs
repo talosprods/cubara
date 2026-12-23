@@ -23,12 +23,22 @@ use cubara_voxel::{
 use crate::region::REGION_SIZE;
 use crate::world::WorldSnapshot;
 use crate::worldgen::canyon::keep::Keep;
-use crate::worldgen::{TerrainBlocks, PIT_FLOOR_SEARCH};
+use crate::worldgen::{Column, TerrainBlocks, PIT_FLOOR_SEARCH};
 
 const SIZE: i32 = Chunk::SIZE as i32;
 
 /// Every cell of a chunk.
 const ALL: ChunkRows = [u16::MAX; Chunk::SIZE * Chunk::SIZE];
+
+/// How many steps from its source light is still seen.
+const REACH: i32 = MAX_LIGHT as i32 - 1;
+
+/// How many steps the rows `from..=to` of an axis, counted from a chunk's
+/// corner, are from the nearest cell that chunk shows: its own, and one more on
+/// either side.
+fn steps(from: i32, to: i32) -> i32 {
+    (-1 - to).max(from - SIZE).max(0)
+}
 
 /// The light in one cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +181,17 @@ pub struct FactsCache {
     tops: Keep<[i32; 2], LandTops>,
 }
 
+/// The top of a column's ground. That is [`Column::top`], but for a pit deeper
+/// than a column is looked down in: there it is the row the search stopped at,
+/// and daylight goes on down to the first `solid` one.
+fn ground_top(column: &Column, solid: impl Fn(i32) -> bool) -> i32 {
+    let mut ground = column.top;
+    while column.surface - ground >= PIT_FLOOR_SEARCH && !solid(ground) {
+        ground -= 1;
+    }
+    ground
+}
+
 /// The tops of the land in one chunk column, and the highest of them.
 struct LandTops {
     tops: SkyTops,
@@ -227,14 +248,7 @@ impl FactsCache {
             let tops: [i32; Chunk::SIZE * Chunk::SIZE] = std::array::from_fn(|i| {
                 let (x, z) = (x0 + i as i32 % SIZE, z0 + i as i32 / SIZE);
                 let column = land.column(x, z);
-                let mut ground = column.top;
-                // A pit deeper than a column is looked down in shows the row
-                // the search stopped at.
-                while column.surface - ground >= PIT_FLOOR_SEARCH
-                    && !land.solid_on(x, ground, z, column.surface)
-                {
-                    ground -= 1;
-                }
+                let ground = ground_top(&column, |y| land.solid_on(x, y, z, column.surface));
                 let tree = self.blocks.oak.and_then(|oak| trees.top_at(x, z, oak));
                 let over = column.water_top.max(tree);
                 over.map_or(ground, |over| over.max(ground))
@@ -334,7 +348,7 @@ impl FactsCache {
         // The columns whose top was dug away, and nothing seen yet of what is
         // under it.
         let mut uncovered: Vec<i32> = Vec::new();
-        for ([_, y, z], block) in world.edit_map().from_above(x, zs.start) {
+        for ([_, y, z], block) in world.edit_map().highest_first(x, zs.start) {
             if floor == i32::MIN {
                 floor = lowest(tops).expect("a row of columns");
             }
@@ -407,8 +421,8 @@ impl Default for LightRoom {
 /// everybody's edits in it.
 ///
 /// Most chunks are decided by the tops of their columns alone, and none of the
-/// chunks round them is made: all of it under the open sky, or no sky anywhere
-/// that light could come from; and no lamp in the land or put there.
+/// chunks round them is made: all of it under the open sky, or every place the
+/// sky lights too far off; and no lamp in the land or put in reach.
 pub fn chunk_light(
     world: &WorldSnapshot,
     land: &FactsCache,
@@ -423,9 +437,15 @@ pub fn chunk_light(
     let top = |x: i32, z: i32| tops[((z + SIZE) * side + x + SIZE) as usize];
 
     let shown = || -1..CELLS as i32 - 1;
+    let all = || -SIZE..2 * SIZE;
+    // How far the nearest cell is that the sky itself lights in a column.
+    let daylight = |x: i32, z: i32| {
+        let lowest = top(x, z) + 1 - corner[1];
+        steps(x, x) + steps(z, z) + steps(lowest, i32::MAX)
+    };
     let sky = if shown().all(|z| shown().all(|x| top(x, z) < corner[1] - 1)) {
         Some(Channel::Uniform(MAX_LIGHT))
-    } else if tops.iter().all(|&top| top >= hi[1] - 1) {
+    } else if all().all(|z| all().all(|x| daylight(x, z) > REACH)) {
         Some(Channel::Uniform(0))
     } else {
         None
@@ -438,7 +458,10 @@ pub fn chunk_light(
             (cell, land.class(block))
         })
         .collect();
-    let dark = !land.land_has_lamps && edits.iter().all(|&(_, (_, emits))| emits == 0);
+    let out_of_reach = |&(cell, (_, emits)): &([i32; 3], (LightPass, u8))| {
+        cell.map(|c| steps(c, c)).iter().sum::<i32>() >= i32::from(emits)
+    };
+    let dark = !land.land_has_lamps && edits.iter().all(out_of_reach);
     let block = dark.then_some(Channel::Uniform(0));
     if let (Some(sky), Some(block)) = (&sky, &block) {
         return ChunkLight {
@@ -543,19 +566,17 @@ fn chunks_in_reach(
     rows: RangeInclusive<i32>,
     into: &mut BTreeSet<ChunkCoord>,
 ) {
-    let reach = i32::from(MAX_LIGHT) - 1;
     let (low, high) = (*rows.start(), *rows.end());
-    // Along one axis: the steps from `from..=to` to the cells the chunk `c`
-    // shows, and the chunks that can be near enough.
-    let steps = |c: i32, from: i32, to: i32| (c * SIZE - 1 - to).max(from - (c + 1) * SIZE).max(0);
+    // Along one axis: how far the chunk `c` is, and which can be near enough.
+    let steps = |c: i32, from: i32, to: i32| steps(from - c * SIZE, to - c * SIZE);
     let near = |from: i32, to: i32| {
-        (from - reach - 1).div_euclid(SIZE)..=(to + reach + 1).div_euclid(SIZE)
+        (from - REACH - 1).div_euclid(SIZE)..=(to + REACH + 1).div_euclid(SIZE)
     };
     for cx in near(x, x) {
         for cz in near(z, z) {
             let sideways = steps(cx, x, x) + steps(cz, z, z);
             for cy in near(low, high) {
-                if sideways + steps(cy, low, high) <= reach {
+                if sideways + steps(cy, low, high) <= REACH {
                     into.insert(ChunkCoord::new(cx, cy, cz));
                 }
             }
