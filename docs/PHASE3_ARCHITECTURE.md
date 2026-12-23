@@ -10069,9 +10069,9 @@ change. He sees it in the result, and his word replaces ours.
 | How the breath's bubbles look | As in #568 |
 | Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
 
-### 12.23 The designs of 23 December 2026, and what they share
+### 12.27 The designs of 23 December 2026, and what they share
 
-#### 12.23.1 Where each design is
+#### 12.27.1 Where each design is
 
 Each of these is the design to build from. Where one of them and an older section here differ, the newer document holds.
 
@@ -10090,7 +10090,7 @@ Each of these is the design to build from. Where one of them and an older sectio
 **World versions**, one step each: the canyons 7, the lakes 8, the land with its climate and the start that has a winter 9, the biomes 10. Whoever comes after that takes the next number when
 the pull request goes on, not when the work starts.
 
-#### 12.23.2 The three words of a far face
+#### 12.27.2 The three words of a far face
 
 Five of these designs wanted the same spare bits of `FarFace`. This table is the one place that hands them out. **Who needs a bit changes this table in the same pull request.**
 
