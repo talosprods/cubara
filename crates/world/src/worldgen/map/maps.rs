@@ -767,7 +767,7 @@ impl Maps {
     }
 
     fn hydro(&self) -> Hydro {
-        Hydro::new(self.me.upgrade().expect("the maps are alive while asked"))
+        Hydro::unguarded(self.me.upgrade().expect("the maps are alive while asked"))
     }
 
     /// The canyons of cell `(ci, cj)` (§12.21.3), decided if they are not yet
@@ -819,6 +819,12 @@ impl Maps {
             }
         }
         out
+    }
+
+    /// Whether land a canyon lifts meets `[min, max]` (blocks, inclusive); never for
+    /// maps without canyons.
+    pub(crate) fn canyon_meets(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        self.canyons.is_some() && !self.canyons_meeting(min, max, false).is_empty()
     }
 
     /// The ground at one column with the canyons, its ground without them `g`

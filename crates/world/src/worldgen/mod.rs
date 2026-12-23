@@ -3457,6 +3457,8 @@ mod basin_water_tests;
 mod lake_block_tests;
 #[cfg(test)]
 mod lake_edges_tests;
+#[cfg(test)]
+mod lake_lift_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

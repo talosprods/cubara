@@ -325,11 +325,20 @@ struct Job {
 #[derive(Clone)]
 pub struct Hydro {
     maps: Arc<Maps>,
+    /// Whether a lake that meets the land a canyon lifts is left out of what is asked
+    /// (LAND.md 5.5: the whole lake or none of it). The canyons themselves are decided
+    /// by an unguarded one ([`Maps::canyon_hydro`]): the maps do not hear of the guard.
+    guard: bool,
 }
 
 impl Hydro {
     pub fn new(maps: Arc<Maps>) -> Self {
-        Self { maps }
+        Self { maps, guard: true }
+    }
+
+    /// A query that leaves no lake out: what the canyons are decided and cut from.
+    pub fn unguarded(maps: Arc<Maps>) -> Self {
+        Self { maps, guard: false }
     }
 
     pub fn maps(&self) -> &Arc<Maps> {
@@ -869,6 +878,23 @@ impl Hydro {
         });
     }
 
+    /// **A lake under a canyon's lift is not there** (LAND.md 5.5, the rule for now):
+    /// whether the square of the lake's extent (`LAKE_REACH` radii, the bank included)
+    /// meets land a canyon lifts. Where lakes are read for columns this is the one place
+    /// that drops it, so the single column, the tile, the far quads and the spawn agree;
+    /// the lake's record, the river's route and its water in the maps stay as they were
+    /// (a canyon is chosen by a river's water and never reads what it changed itself).
+    fn lifted(&self, l: &Lake) -> bool {
+        if !self.guard {
+            return false;
+        }
+        let e = LAKE_REACH * l.r;
+        self.maps.canyon_meets(
+            [(l.x - e).floor() as i32, (l.z - e).floor() as i32],
+            [(l.x + e).ceil() as i32, (l.z + e).ceil() as i32],
+        )
+    }
+
     /// The lakes of map level `level` (those it chose and those handed down to it)
     /// that cover some of the rectangle `[min, max]`, each once, added to `into`.
     /// A level lists its own lakes by their centre, so the regions a little beyond
@@ -907,7 +933,7 @@ impl Hydro {
                         && l.x - e <= max[0]
                         && l.z + e >= min[1]
                         && l.z - e <= max[1];
-                    if touches && !into.iter().any(|m| m.id == l.id) {
+                    if touches && !into.iter().any(|m| m.id == l.id) && !self.lifted(l) {
                         into.push(*l);
                     }
                 }

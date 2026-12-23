@@ -597,3 +597,87 @@ fn the_places_for_the_lake_pictures() {
         );
     }
 }
+
+/// The lakes of the game's seed that are whole in the game (a finder for the pictures,
+/// ignored): the wet lakes of the nine regions of level 0 round the origin whose middle and
+/// eight points half a radius out are all water in `WorldGen::new` (a canyon's lift that
+/// erased part of one is not whole), with the highest ground within 3 km of the east
+/// shore and whether a column of the outline holds an island. Prints them by level and size.
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_whole_lakes_of_the_games_seed() {
+    use super::map::lakes::Lake;
+    let seed = crate::World::new().seed();
+    let gen = WorldGen::new(seed);
+    let mut all: Vec<Lake> = Vec::new();
+    for level in 0..3 {
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in gen.maps().made(RegionKey::new(level, rx, rz)).lakes.iter() {
+                    if !l.dry && l.level as usize == level && !all.iter().any(|m| m.id == l.id) {
+                        all.push(*l);
+                    }
+                }
+            }
+        }
+    }
+    all.sort_by(|a, b| b.r.total_cmp(&a.r));
+    let mut shown = [0; 3];
+    for l in &all {
+        if shown[l.level as usize] >= 8 {
+            continue;
+        }
+        let (cx, cz) = (l.x as i32, l.z as i32);
+        let Some(top) = gen.column(cx, cz).water_top else {
+            continue;
+        };
+        let mut whole = true;
+        let mut island: Option<(i32, i32, i32)> = None;
+        for k in 0..8 {
+            let a = [
+                (1, 0),
+                (1, 1),
+                (0, 1),
+                (-1, 1),
+                (-1, 0),
+                (-1, -1),
+                (0, -1),
+                (1, -1),
+            ][k];
+            let (x, z) = (cx + a.0 * (l.r * 0.4) as i32, cz + a.1 * (l.r * 0.4) as i32);
+            if l.sdf(f64::from(x), f64::from(z)) >= 0.0 {
+                continue;
+            }
+            let c = gen.column(x, z);
+            if c.water_top != Some(top) {
+                whole = false;
+                if c.water_top.is_none() && c.surface > top + 1 && gen.rock_tilt(x, z).is_none() {
+                    island = Some((x, z, c.surface));
+                }
+            }
+        }
+        if gen.rock_tilt(cx, cz).is_some() {
+            continue;
+        }
+        // The east shore and the highest ground within 3 km of it.
+        let mut x = l.x;
+        while l.sdf(x, l.z) < 0.0 {
+            x += 4.0;
+        }
+        let (sx, sz) = (x as i32 + 6, cz);
+        let mut best = (i32::MIN, 0, 0);
+        for dz in (-3000..=3000).step_by(150) {
+            for dx in (-3000..=3000).step_by(150) {
+                let h = gen.surface_height(sx + dx, sz + dz);
+                if h > best.0 {
+                    best = (h, sx + dx, sz + dz);
+                }
+            }
+        }
+        shown[l.level as usize] += 1;
+        println!(
+            "level {} r {:.0} centre ({cx}, {cz}) water {top} shore ({sx}, {sz}) ground there {} highest within 3 km {} at ({}, {}) whole {whole} island {island:?}",
+            l.level, l.r, gen.surface_height(sx, sz), best.0, best.1, best.2
+        );
+    }
+}
