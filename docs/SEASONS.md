@@ -434,7 +434,7 @@ At its moment:
 | Sent, saved | nothing for the seasons; some 30 bytes an entry of the list | |
 
 **Rules written before the numbers.** Three runs of each side in turns on the M3, as `LIGHT.md` §11.3 does it; "loses" is a mean more than 0.5% lower, or an eye that held 1,000 FPS and no
-longer does. One build against itself: no `--season`, `--season 47` (the last day of autumn, everything on the move) and `--season winter`.
+longer does. One build against itself: no `--season`, `--season winter`, and the date on which most faces at that eye are changing (the census names it).
 
 | It loses on | Then |
 |---|---|
@@ -487,3 +487,136 @@ To the owner and to the second opinion on looks (§12.22), without a word in the
 1, 2 and 5 before step 1, 3, 4 and 6 before step 2. If B wins at 3, the leaves of trees near him (to 48 blocks) go through the pass of the saplings, and the trunk keeps its faces inside the crown: 16 quads a
 tree [C]. The rest of this design does not change.
 
+## 13. Tests, and the mistake each one catches
+
+Each is seen red once, with the defect beside it put in, in the PR that brings it.
+
+| Test | Goes red when |
+|---|---|
+| `a_year_is_smooth` (1,000 places, every ten seconds of two years: no cover moves more than 3%) | a jump at midsummer, at midwinter, at the change of the year or between two bands |
+| `the_snow_line_follows_the_lapse_rate` (gate item 5: 1,000 slopes, 8 seeds; the height of half cover within 2 blocks of `(t_sl + amp * cos - 300) * 100 / 65 + SEA_LEVEL`) | height or the swing is applied wrongly |
+| `seasons_are_bit_identical` (a hash over a grid and a year, on three systems) | a float got into the rule |
+| `the_shader_is_the_rule` (4,096 places and dates drawn off screen, within 0.04 °C of `season.rs`) | the map lies half a texel off, or a layer is taken for the other |
+| `walking_keeps_the_map_right` (5,000 blocks each way; the map is the one made there) | a row goes to the wrong place |
+| `near_and_far_show_one_season` (goldens of the join: winter, and a day of change) | the far land has a formula of its own |
+| `a_season_makes_nothing_again` (a year in 200 frames: 0 mesh jobs, 0 far patches, 2 maps) | the date got into a mesh or a tile |
+| `no_season_is_todays_picture` (every golden there is) | the green state changes a pixel |
+| `the_three_states_show_one_picture` (the same frame in two states where they meet) | the season jumps when he walks |
+| `floors_pits_and_caves_stay_bare`, `roofs_and_the_ground_under_trees_turn_white` | the mask reads the wrong top |
+| `every_tree_that_turns_is_bare_at_midwinter` (all climates, all eight moments) | leaves jump from orange to green in spring |
+| `a_tree_keeps_its_moment_at_every_distance` (blocks, model, silhouette, far) | one of them hashes another foot |
+| `ice_that_looks_closed_carries` (100,000 places and dates, both kinds of water) | the two margins are swapped or too small |
+| `a_frozen_lake_is_walkable_in_winter_and_not_in_summer` (server and prediction) | one of them asks another date |
+| `water_that_flows_or_has_a_roof_does_not_freeze`, `a_swimmer_gets_out_of_closing_ice` | ice where no sky is; a player shut in |
+| `a_hole_closes_after_a_day`, `what_stands_on_ice_stays_in_spring` | the list forgets it; a season removes a block |
+| `midsummer_knows_no_winter` | the winter's number is mixed in wrongly, and the change of the year shows |
+| `desert_snow_comes_once_in_ten_to_twenty_years` (gate item 5) | the wetness is halved |
+| `leaves_drop_a_sapling_one_time_in_twenty` (10,000 leaves; a replay drops the same) | the dice are not the world's |
+| `a_felled_tree_loses_its_crown_and_its_neighbour_keeps_his`, `every_shipped_tree_holds_its_own_leaves`, `placed_leaves_stay` | the reach is short or long; old worlds lose their hedges |
+| `growth_does_not_care_who_is_near`, `a_save_in_between_grows_the_same_tree` | the list hangs on what is loaded |
+| `a_sapling_grows_only_in_season`, `no_room_means_the_next_season`, `time_ages_a_sapling` | the walk over the year counts winter; a tree cuts through a house |
+
+New in `check-architecture.sh`, with a fixture each: a number of §4.3 written in a shader; a scene shader that shows a face without `season_look`.
+
+## 14. Building it
+
+```
+pictures:    1 snow, near and far --> 2 the year of the trees --> 7 the sixteen pictures
+                    |------------> 3 ice
+                    '------------> 4 winters that differ
+play:        5 saplings and falling leaves --> 6 growth
+```
+
+One PR each, with its rows for `BENCHMARKS.md`. Two machines: one takes 1, 2, 4, the other 5, 6, 3.
+
+### 14.1 The steps
+
+**Step 1. Snow, near and far.** *The largest risk, so the first.*
+- **Sees:** `/time set winter`: snow from his feet to the horizon. In spring the edge climbs the mountains. Near and far in one PR, or a green circle lies in a white land.
+- **First commit: count.** The bit `snow`, its rule, `geometry_census` on the game's land. Then the rule, the map, the shaders.
+- **Files:** `world/src/worldgen/season.rs`, `app/src/season_map.rs`, `render/src/season.rs`, `shaders/season.wgsl` (new); `voxel/src/{voxel,mesh,registry}.rs`, `render/src/{materials,scene,far,trees}.rs`, all scene
+  shaders; `app/src/day.rs`; `server/src/lib.rs` for `/time`; `PHASE3` §5 gets a line that points here.
+- **After** `LIGHT.md` 1, 2 and 4. Its step 5 gives the roofs; if that is not there yet, a top counts from the land as it was made, and floors inside a house turn white until it is.
+- **Red when wrong:** the first ten rows of §13. Then the M3's rule of §10.
+
+**Step 2. The year of the trees.** Sees: woods that turn, each tree its own colour, stand bare and get their leaves back, at every distance; grass that turns to straw. The bits `tree`, the pictures (four for autumn, twigs, straw), the block
+files, `trees.wgsl` (3 of the 4 free bits of an instance), `far_trees.wgsl`, `tree_tint`. After 1. The oak first; #364's species bring their own files. Red: rows 11 and 12, and `a_year_is_smooth` once more.
+
+**Step 3. Ice.** Sees: he walks over the lake, hacks a hole, builds a hut on it, and falls in when he ignores the gaps. `World::ice_at`, physics, the aim ray, mining, `water_open`, `water.wgsl`, two bits of `WaterCell`, far kind 11. Being slippery is its last commit,
+which can go out alone. After 1; the list of 5, or it brings the list. Red: rows 13 to 16.
+
+**Step 4. Winters that differ** (#372). Sees: `/time add 16` a few times: the same valley with hardly any snow, and deep in it; one year the desert is white. `winter()` in `season.rs`, mixed in by `season_map.rs`, the gate's line. After 1. Red: rows 17 and 18.
+
+**Step 5. Saplings and falling leaves** (#374). ***Needs nothing of the above and can start today.*** Sees: leaves drop saplings, he plants them, a felled tree loses its crown. `world/src/due.rs`, `render/src/props.rs` (new), `DropRule` with a chance, a
+crossed `Shape`, `places` on an item, the ground's rule, save and hash. Red: rows 19 and 20, and a golden of a sapling.
+
+**Step 6. Growth** (#375). Sees: `/time add 3`, and his row of saplings is a wood. `grow_ticks`, the walk over the year, the room, the next season. After 5, `LIGHT.md` 2 and the first file of 1. If step 4 comes later, it works the moments of the list out again. Red: rows 21 and 22.
+
+**Step 7. The sixteen pictures** (#371, gate item 6). Valley, pass, peak and lake, in the middle of each season, in the light of late morning. After 1 to 3 and the biomes' blocks (#365), so that he judges the final look. Gate items 5 and 6 get their
+lines in `check-phase-gate.sh`; 6 passes on his word alone.
+
+**Where one can stop:** after 1 there is a winter. After 5 wood no longer runs out. Each is whole.
+
+### 14.2 What moves
+
+- **Goldens**: none in step 1 to 6 but the new ones; without `--season` nothing changes. **Hashes**: the survival replay moves in step 5 (it fells a tree) and is pinned again, said in the PR.
+- **Worlds that exist** load, have seasons at once and keep every block. Their trees drop saplings and lose their leaves by the new rule.
+
+### 14.3 What this changes in the issues
+
+| Issue | It said | Now | Why |
+|---|---|---|---|
+| #367 | a new world starts on the first morning of spring | on the third | On the first a third of the starts lie in snow and half have bare trees, on the third none [C]. The issue's own reason was that nobody should start in winter |
+| #370 | snow under 0 °C from a humidity of 200, ice under -2 °C | 3 °C, 250, and 0 °C | Under 0 °C half of the starts never turn white; from 200 on, 13% of the desert does every year [C] |
+| #370 | windows of 64ths of a year; nothing to aim at in ice | a temperature, every tick; the ray stops on ice | §5.6; else his block lands on the bed of the lake |
+| #371 | windows in the vertex, everything meshed once a year, bare leaves drawn as nothing | §5 | §5.6 |
+| #372 | two linked anomalies, new at the new year | one number, new at midsummer | Simpler, and the change cannot be seen |
+| #375 | one timer in ticks for saplings | one list for saplings, leaves and holes, in calendar time | One thing to save, hash and test; `/time` ages a wood |
+
+## 15. Choices filled in
+
+He left these open and asked for them to be filled in logically. All PROVISIONAL. Without another word: `SEASONS` in `worldgen/season.rs`.
+
+| What we build | The other way | Where |
+|---|---|---|
+| Winter is white in most of the temperate land: snow lies under 3 °C | only under freezing: then half of all worlds start where it never snows | `SEASONS` |
+| Snow comes and goes in a quarter of an hour, spot by spot | in one moment | `SEASONS`, the width of a band |
+| Snow is there to look at: it does not slow you down and you cannot dig it up | snow as a block, with snowballs | §4.4 |
+| What you build turns white too, but a floor you dug stays bare | only nature turns white | `snow` in the mesher |
+| A torch keeps the snow away round it | snow lies up to the torch | `SEASONS` |
+| A wood turns yellow, orange, red and brown, each tree at its own moment, and stands bare for five days | one colour, or always green | the block files |
+| In mild land trees stay green all winter | everywhere bare | `SEASONS` |
+| Grass turns to straw in the cold, and on the savanna in the dry time | always green | the block files |
+| Lakes and rivers carry you from 0 °C, the sea from -6 °C | the sea never freezes | `SEASONS` |
+| You can hack a hole in the ice, and after a day it has closed again | it stays open, or ice cannot be broken | `HOLE_TICKS`, `ICE_HARDNESS` |
+| Ice is slippery | it walks like ground | `ICE_GRIP` in `physics.rs` |
+| What you built on the ice hangs above the water in spring | it falls or breaks | §7 |
+| One winter in twenty is strong and one in twenty mild, region by region | every winter the same | `SEASONS` |
+| A desert is white once in some fourteen years, the cool ones more often, the hot ones never | every desert equally | `SEASONS` |
+| A sapling is a tree after two to three days, and waits in winter | one day, or a whole season | `grow_ticks` in the species file |
+| It needs room, not light; without room it tries again next season | it pushes through, or gives up | `server/src/lib.rs` |
+| A felled tree loses its leaves in some forty seconds; leaves you placed stay | leaves stay for ever | `world/src/due.rs` |
+| Your first morning is the third of spring: green, with white mountains | the first, often still in the snow | `START_TICKS` (#367) |
+| Seasons can be switched off for a world | always on | game rule `seasons` |
+
+## 16. Left out on purpose
+
+| Left out | Why |
+|---|---|
+| Cold, warmth, clothes | The owner: *"geen kou en warmte effecten"* |
+| Falling snow, rain, wind | Weather is not in phase 3 (`ROADMAP.md`). Snow comes without a cloud until then |
+| Snow with a thickness, footprints, snowballs | They need blocks; §5.6 |
+| Longer nights in winter | He fixed a quarter of the day as dark |
+| Leaves that whirl down, leaves on the ground | A nicety for later; nothing here is in its way |
+| Crops | Until he shapes them. They can use the list of §8.1 and the 6 °C as they are |
+| Woods that spread by themselves | A world that changes where nobody is would have to be stored |
+| Lamps that melt ice | The simulation does not know light (`LIGHT.md` §4.2) |
+
+## 17. Where this design is weakest
+
+1. **The read in the vertex stage on the M3 is an estimate**, and that machine has 0 to 0.03 ms. There is a rule for it, and step 1 is about nothing else.
+2. **"Nothing on the days in between" holds for 40% of the year** round the middle start. The other days something changes on some slope within reach, and every vertex pays its read.
+3. **A bare tree of closed blocks may look like a bush on a pole.** Only a picture can tell (§12, 3).
+4. **The shares are from a sum**: the real temperature and humidity, but land and heights drawn at random. Step 4's test asks the real land.
+5. **A grown or felled tree is an edit, and the coarse levels do not see edits**: from more than 160 blocks away a planted wood is not there and a felled one still is. That was so before; planting makes it show.
+6. **One cover a triangle.** On wide flat quads at levels 2 and 3 a neighbour can be some percent whiter for some minutes. Expected to be too little to see; the golden of a day of change looks for it.
