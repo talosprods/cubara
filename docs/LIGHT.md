@@ -729,7 +729,7 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - **Before it:** the three sentences of §7.1 in #368 and #366. **Beside it:** 2, 3, 5, 6.
 - **Costs:** §10.1. Measure on a laptop: the gate before and after, and a walk with `--day-seconds 60`, p99 against a still hour. Pictures at 04:30, 10:04, 19:30 and midnight for the owner; they do not hold the PR (#368).
 
-**Step 2. The calendar** (#367, unchanged). Sees: `/time set night`, a date that survives a restart. Files: `sim/src/{calendar,save,hash,lib}.rs`, `server/src/{lib,wire}.rs`, `day.rs` becomes a call. After: nothing; if 1 is not there, `/time` only tells the hour. Costs: 8 bytes a client on change.
+**Step 2. The calendar** (#367, unchanged). Sees: `/time set night`, a date that survives a restart. Files: `sim/src/{calendar,save,hash,lib}.rs`, `server/src/{lib,wire}.rs`, `day.rs` becomes a call. After: nothing; if 1 is not there, `/time` only tells the hour. Costs: 8 bytes a client on change. If the saved date raises `FORMAT_VERSION`, it takes the next free number on the day the pull request goes on (`PHASE3_ARCHITECTURE.md` §12.27.4: flowing water and the seasons raise it too).
 
 **Step 3. The solver and the two block fields.** Sees: nothing. Files: `voxel/src/light.rs` (new), `voxel/src/registry.rs`, `assets/blocks/{water,oak_leaves}.ron`, the line in `ROADMAP.md`. Costs: nothing calls it.
 
