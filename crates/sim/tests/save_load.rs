@@ -35,6 +35,7 @@ fn test_items() -> cubara_voxel::ItemRegistry {
                 tool: None,
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
+                places: None,
             },
         )
     };
@@ -66,6 +67,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -81,6 +84,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -96,6 +101,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -111,6 +118,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
     ])
@@ -541,6 +550,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -556,6 +567,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -571,6 +584,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
     ])

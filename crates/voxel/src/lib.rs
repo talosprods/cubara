@@ -49,10 +49,11 @@ pub use parent::{ParentFaces, ParentLook, ParentView};
 pub use recipe::{Recipe, RecipeBook, RecipeDef, RecipeError, RecipeOutputDef, MAX_GRID};
 pub use registry::{
     BlockRegistry, DropRule, Faces, Interact, ItemDrop, Material, RegistryError, RenderPass, Shape,
+    Wood,
 };
 pub use smelt::{SmeltBook, SmeltError, SmeltRecipe, SmeltRecipeDef, Station};
 pub use storage::{ChunkPayloadError, ChunkStorage};
-pub use structure::{StructureDef, StructureError, StructureRegistry};
+pub use structure::{StructureDef, DEFAULT_LEAF_REACH, StructureError, StructureRegistry};
 pub use tree_shape::{tree_bounds, tree_part_at, TreePart};
 pub use voxel::{
     face_ao_of, riser_map, Beside, Chunk, MeshContext, MorphColumns, WATER_SURFACE_DROP_16THS,

@@ -1,0 +1,13 @@
+// A sapling (docs/SEASONS.md 8.2): two crossed pictures, not solid. Planted on
+// the ground its species grows on (assets/structures/oak.ron `grows_on`) with
+// air above; when that ground goes it drops as an item. One sapling is enough
+// for every tree of its species.
+Material(
+    name:   "cubara:oak_sapling",
+    solid:  false,
+    faces:  All("oak_sapling"),
+    shapes: [Cross],
+    sapling_of: Some("cubara:oak"),
+    // Instant: a plant is dug with a hand and a blink.
+    hardness: Some(0),
+)

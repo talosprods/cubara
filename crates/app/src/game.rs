@@ -466,6 +466,7 @@ impl Game {
                 soil: cubara_voxel::BlockId::AIR,
                 stone: cubara_voxel::BlockId::AIR,
                 rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+                plant: cubara_voxel::BlockId::AIR,
                 water: cubara_voxel::BlockId::AIR,
             })
     }
@@ -2593,6 +2594,7 @@ mod tests {
                     DropRule::Nothing => return None,
                     DropRule::SameName => name.to_string(),
                     DropRule::Item(d) => d.item,
+                    DropRule::Chance { item, .. } => item.item,
                 };
                 items.id_of(&item).is_none().then_some((name, item))
             })
@@ -5569,6 +5571,7 @@ mod connect_tests {
                 tool: None,
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
+                places: None,
             },
         )])
         .expect("valid");

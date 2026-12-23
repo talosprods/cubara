@@ -6,4 +6,6 @@ ItemDef(
     name:       "cubara:oak_leaves",
     max_stack:  64,
     durability: None,
+    // The leaf a player places never falls (SEASONS.md 8.4).
+    places:     Some("cubara:oak_leaves_placed"),
 )
