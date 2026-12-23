@@ -317,8 +317,10 @@ soil (104, 68, 44), stone (126, 129, 136) [M].
 | `podzol` | (104, 78, 38). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Sides: soil with a thin fringe of it | soil | soil |
 | `basalt` | (54, 52, 58). Nearly black, small round pores, some grey crystals. No glow: the lava's light is the light engine's | stone: 135 ticks, needs a pick | itself |
 
-Each has an item of the same name (`PHASE2_ARCHITECTURE.md` §4.2). The five new trees add a log and leaves each. Every log makes the same four
-planks and burns like oak: five recipes, no new plank. No other recipe changes.
+Each has an item of the same name (`PHASE2_ARCHITECTURE.md` §4.2). The five new trees add a log, leaves and planks each. A log makes four planks
+in the colour of its own cut face and burns like oak: five recipes, five plank blocks that dig like the oak's. A recipe that asks for planks takes
+every kind, mixed too: an item file may name a `group` ("cubara:planks"), and a recipe's key may name a group where it names an item now. So the bench,
+the sticks and the wooden pick need no recipe of their own for each tree.
 
 ### 7.5 The six trees
 
@@ -455,9 +457,11 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 | A frame in a forest | | 0.35 to 0.5 ms more [E, §8.3] | step 1 |
 | Memory; a tick of the server | | 0.3 MB of climate, 2 KB of colours, no surface is kept; nothing a tick | step 2 |
 
-**Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, on the M3, at an eye of its own: 40 blocks above a
-giant forest that fills the view. The gate's eyes keep their bar of 1,000. The wood eye is reported beside them with a floor of 750 FPS at Medium (chosen, not derived).
-Under it the levers of §8.3 go in, in their order, before any other step. If all three are used up, the report says so with the numbers.
+**Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
+giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
+the owner's own, and is measured when it is free. **Step 8, on in the game, does wait for the M3's number.** The gate's eyes keep their bar of 1,000. The
+wood eye is reported beside them with a floor of 750 FPS at Medium on the M3 (chosen, not derived). Under it, or where a laptop's frame grows by more than
+half, the levers of §8.3 go in, in their order. If all three are used up, the report says so with the numbers.
 
 ## 12. The other designs
 
@@ -521,7 +525,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | **2. The climate and the map** (#361, #362). Moves the rivers (§13) | the ten lands of any seed as a map, the lines on a mountain (`examples/climate_map.rs`) | `worldgen/climate.rs` (four constants, `LAPSE`, `inland`, the kept squares), `voxel/src/biome.rs` (the registry), `assets/biomes/*.ron`, `worldgen/biome.rs` (nearest point, bend) |
 | **3. One ground, near and far** (#362, #363) | beaches, beds of sand and gravel, bare steep rock, the same from near and from 100 km | `surfaces.ron`, sand and gravel (block, item, picture), `worldgen/biome.rs` (`surface_at`), `worldgen/mod.rs` (`layer_at`, `material_at`, `top_cover`, `ground_faces`), `render/src/far.rs`, `far.wgsl` |
 | **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, the `ground` and `patch` of the ten files |
-| **5. The other five trees** (#364, #365) | every land with its own trees, spruces that make way for oaks, bare heights | five structures, ten blocks and items, five recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line) |
+| **5. The other five trees** (#364, #365) | every land with its own trees, spruces that make way for oaks, bare heights | five structures, fifteen blocks and items, five recipes, the group in items and recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line) |
 | **6. Wet ground.** After the lakes are in the blocks and #569 has set the water | the green strip in the desert, an oasis, a swamp, a delta's meadows | `worldgen/biome.rs` (`soak_at`), `river_ground.rs` (which water wins a square), `map/lakes.rs` (the spring) |
 | **7. The dark volcano.** After #351 | a black cone over green land, near and far | basalt, rule 4 of §7.2, the far face's rock colours |
 | **8. On in the game.** First commit: the switch on and a list of every test that goes red, before one is touched | the world | the pictures, pins and version of §13; the switch goes; `--bench gate` and `--bench worldgen` before and after in the PR |
@@ -544,6 +548,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 4 | `a_border_is_bent_and_clean` (no column alone in another ground, no straight run over 64 blocks) | noise per column, or a border like a ruler's |
 | 4 | `a_chunk_that_asks_once_is_right` (4,000 chunks at borders, against every column asked) | the bend is left out of the bounds |
 | 5 | `species_change_gradually_across_a_border` (from a tenth to nine tenths over 2,000 blocks or more) | the belt shrinks to a line |
+| 5 | `a_recipe_takes_any_plank` (each kind, and two kinds mixed) | a bench can be made of oak only |
 | 5 | `no_tree_above_the_tree_line`, `a_giant_tree_stays_in_reach` (8 blocks out of its square) | a tree on a white top; a crown cut off |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
@@ -568,7 +573,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
 | Trees are big: an oak 7 to 9 blocks, a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
-| Every kind of wood gives the same planks | a colour of plank for each tree | the recipes |
+| Every kind of wood gives planks of its own colour, and a recipe takes any of them | the same planks from every tree | the item files, `group:` in the recipes |
 | From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `trees.rs` |
 | In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
 | A desert river has 55 to 160 blocks of green on both sides | a narrow line, or nothing | `soak` |
