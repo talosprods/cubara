@@ -742,6 +742,9 @@ pub enum ServerMessage {
         /// a different trade.
         blocks: u64,
         items: u64,
+        /// The server's tick at the join: the hour the first picture is
+        /// drawn at, before a [`Tick`](Self::Tick) has come.
+        tick: u64,
     },
     /// Everything owed since the last message.
     Effects(Vec<Effect>),
@@ -792,12 +795,14 @@ impl ServerMessage {
                 you,
                 blocks,
                 items,
+                tick,
             } => {
                 out.push(0);
                 out.extend_from_slice(&seed.to_le_bytes());
                 out.extend_from_slice(&you.0.to_le_bytes());
                 out.extend_from_slice(&blocks.to_le_bytes());
                 out.extend_from_slice(&items.to_le_bytes());
+                out.extend_from_slice(&tick.to_le_bytes());
             }
             ServerMessage::Effects(effects) => {
                 out.push(1);
@@ -823,6 +828,7 @@ impl ServerMessage {
                 you: PlayerId(c.u64()?),
                 blocks: c.u64()?,
                 items: c.u64()?,
+                tick: c.u64()?,
             },
             1 => {
                 let n = c.u32()?;
@@ -1066,6 +1072,7 @@ mod tests {
                 you: PlayerId(2),
                 blocks: 0xABCD,
                 items: 0x1234,
+                tick: 0x5678_9ABC_DEF0,
             },
             ServerMessage::Tick(1_234_567),
             ServerMessage::Effects(vec![

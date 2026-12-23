@@ -2695,7 +2695,7 @@ mod tests {
             "var y = top + select(0.0, WATER_SURFACE, water);",
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
-            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);",
+            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);",
             "out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);",
             "water_color: vec4<f32>,",
         ] {

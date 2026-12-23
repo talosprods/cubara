@@ -462,6 +462,9 @@ pub struct SceneRenderer {
     water_layer: u32,
     /// The under-water tint's pipeline (`tint.wgsl`): built once.
     tint_pipeline: wgpu::RenderPipeline,
+    /// The mean colour of the water's texture, linear: what its share of the
+    /// light is worked out for ([`crate::sky::water_share`]).
+    water_mean: glam::Vec3,
     /// The sun, the moon and the stars (`sky_pass.rs`).
     sky: crate::sky_pass::SkyPass,
     format: wgpu::TextureFormat,
@@ -689,6 +692,8 @@ impl SceneRenderer {
             water_layout,
             water_layer,
             tint_pipeline,
+            water_mean: crate::materials::mean_color("water")
+                .map_or(glam::Vec3::ZERO, glam::Vec3::from),
             sky: crate::sky_pass::SkyPass::new(device, format, &camera_bgl),
             format,
             lighting_rebuild: None,
@@ -1049,7 +1054,8 @@ impl SceneRenderer {
         lighting: Lighting,
         morph: Option<(crate::render::MorphParams, [glam::Vec3; 4])>,
     ) {
-        let mut uniform = FrameUniform::new(view_proj, eye, anchor, lighting);
+        let mut uniform = FrameUniform::new(view_proj, eye, anchor, lighting)
+            .with_water_share(crate::sky::water_share(&lighting, self.water_mean));
         if let Some((params, eyes)) = morph {
             uniform = uniform.with_morph(&params, eyes);
         }
@@ -1181,7 +1187,11 @@ impl SceneRenderer {
             queue.write_buffer(
                 &self.outline_uniform_buffer,
                 0,
-                bytemuck::bytes_of(&OutlineUniform::new(block, anchor)),
+                bytemuck::bytes_of(&OutlineUniform::new(
+                    block,
+                    anchor,
+                    crate::sky::outline_colour(&self.frame_lighting),
+                )),
             );
         }
         // What the frame's water asks of the uniform (issue #341), over what

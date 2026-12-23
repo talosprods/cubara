@@ -21,6 +21,7 @@ pub(crate) const FACE_WGSL: &str = include_str!("shaders/face.wgsl");
 pub(crate) const MESH_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
@@ -32,6 +33,7 @@ pub(crate) const MESH_WGSL: &str = concat!(
 pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/water.wgsl")
@@ -76,6 +78,7 @@ const DISSOLVE_EDITS: [(&str, &str); 5] = [
 pub(crate) const FAR_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/fade.wgsl"),
     include_str!("shaders/far.wgsl")
@@ -85,6 +88,7 @@ pub(crate) const FAR_WGSL: &str = concat!(
 pub(crate) const FAR_TREES_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/fade.wgsl"),
     include_str!("shaders/far_trees.wgsl")
@@ -93,6 +97,7 @@ pub(crate) const FAR_TREES_WGSL: &str = concat!(
 pub(crate) const FIGURE_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/figure.wgsl")
 );
@@ -101,6 +106,7 @@ pub(crate) const FIGURE_WGSL: &str = concat!(
 pub(crate) const TREES_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/trees.wgsl")
@@ -112,6 +118,7 @@ pub(crate) const TREES_WGSL: &str = concat!(
 pub(crate) const COVER_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/cover.wgsl")

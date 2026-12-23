@@ -137,7 +137,7 @@ fn vs_main(in: VsIn) -> VsOut {
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));
-    out.color = mix(lit, frame.fog_color.rgb, fog_amount);
+    out.color = mix(lit, haze_colour(frame.eye.xyz, p), fog_amount);
     return out;
 }
 

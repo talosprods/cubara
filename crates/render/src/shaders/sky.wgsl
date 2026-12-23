@@ -11,10 +11,6 @@ struct SkyThings {
     sun: vec4<f32>,
     moon: vec4<f32>,
     sun_color: vec4<f32>,
-    // The colour straight up.
-    zenith: vec4<f32>,
-    // .rgb the glow round a low sun, .w its strength.
-    glow: vec4<f32>,
     // The stars' turn about the path's axis, as three columns; [0].w how
     // bright they are, 0 by day.
     turn: array<vec4<f32>, 3>,
@@ -133,15 +129,8 @@ fn vs_gradient(@builtin(vertex_index) v: u32) -> GradientOut {
     return out;
 }
 
-// At the horizon exactly the haze's colour, which is what far land fades to:
-// with another one the end of the land would show.
+// What far land fades to (`sky_colour.wgsl`), so its end does not show.
 @fragment
 fn fs_gradient(in: GradientOut) -> @location(0) vec4<f32> {
-    let dir = normalize(in.dir);
-    let up = max(dir.y, 0.0);
-    let left = 1.0 - up;
-    let base = mix(sky.zenith.rgb, frame.fog_color.rgb, left * left);
-    let toward = max(dot(dir, sky.sun.xyz), 0.0);
-    let glow = sky.glow.w * toward * toward * toward * smoothstep(0.0, 0.10, up) * (1.0 - smoothstep(0.10, 0.70, up));
-    return vec4(mix(base, sky.glow.rgb, glow), 1.0);
+    return vec4(sky_colour(normalize(in.dir)), 1.0);
 }

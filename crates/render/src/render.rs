@@ -509,8 +509,16 @@ pub struct FrameUniform {
     /// `water.wgsl` reads it; all zero, "no join", until a frame with water
     /// writes it ([`crate::scene::WaterFrame`]).
     water: [f32; 4],
-    /// [`Lighting::ambient_color`]. Last, so no offset before it moves.
+    /// [`Lighting::ambient_color`].
     ambient_color: [f32; 4],
+    /// The sky straight up; `.w` what water keeps of its light
+    /// ([`with_water_share`](Self::with_water_share)). This and the two after
+    /// it are what `sky_colour.wgsl` reads, last, so no offset before them
+    /// moves.
+    zenith: [f32; 4],
+    /// Toward the sun; `.w` the glow's strength.
+    sky_sun: [f32; 4],
+    glow: [f32; 4],
 }
 
 /// A morph band no metric reaches: the level does not morph.
@@ -558,6 +566,7 @@ impl MorphParams {
 impl FrameUniform {
     /// `eye` is already relative to `anchor` ([`crate::anchor::relative_eye`]).
     pub fn new(view_proj: glam::Mat4, eye: glam::Vec3, anchor: Anchor, lighting: Lighting) -> Self {
+        let sky = lighting.heavens;
         Self {
             view_proj: view_proj.to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, 0.0],
@@ -583,7 +592,7 @@ impl FrameUniform {
                 lighting.fog_color.x,
                 lighting.fog_color.y,
                 lighting.fog_color.z,
-                0.0,
+                f32::from(sky.is_some_and(|h| h.gradient)),
             ],
             fog: [lighting.fog_start, lighting.fog_end, 0.0, 0.0],
             haze: lighting.haze.uniform(),
@@ -597,7 +606,21 @@ impl FrameUniform {
                 lighting.ambient_color.z,
                 0.0,
             ],
+            zenith: sky
+                .map_or(lighting.fog_color, |h| h.zenith)
+                .extend(1.0)
+                .to_array(),
+            sky_sun: sky
+                .map_or(glam::Vec4::ZERO, |h| h.sun.extend(h.glow))
+                .to_array(),
+            glow: crate::sky::GLOW.extend(0.0).to_array(),
         }
+    }
+
+    /// Water keeps `share` of its light ([`crate::sky::water_share`]).
+    pub(crate) fn with_water_share(mut self, share: f32) -> Self {
+        self.zenith[3] = share;
+        self
     }
 
     /// Where `haze` lies in the buffer, for a write of it alone: a frame
@@ -674,15 +697,18 @@ impl CameraPose {
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct OutlineUniform {
     origin: [f32; 4],
+    /// [`crate::sky::outline_colour`].
+    color: [f32; 4],
 }
 
 impl OutlineUniform {
     /// For the block at `block`, against `anchor`: an exact integer
     /// subtraction ([`crate::anchor::offset`]).
-    pub fn new(block: [i32; 3], anchor: Anchor) -> Self {
+    pub fn new(block: [i32; 3], anchor: Anchor, color: glam::Vec3) -> Self {
         let o = anchor::offset(block, anchor);
         Self {
             origin: [o.x, o.y, o.z, 0.0],
+            color: color.extend(1.0).to_array(),
         }
     }
 }
@@ -2655,7 +2681,7 @@ pub fn outline_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout
         label: Some("outline-bgl"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -5465,19 +5491,18 @@ mod tests {
         assert_eq!(f.haze, Lighting::default().haze.uniform());
         assert_eq!(f.anchor, [4096.0, -8192.0, 1_048_576.0, 0.0]);
         // Eight vec4-sized fields after the matrix, then the morph's six, the
-        // water's one (issue #341) and the shade's colour: what `frame.wgsl`
-        // declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 16 * 16);
+        // water's one (issue #341), the shade's colour and the sky's three:
+        // what `frame.wgsl` declares, in this order.
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 19 * 16);
         assert_eq!(f.ambient_color, [1.0, 1.0, 1.0, 0.0]);
         assert_eq!(
             std::mem::offset_of!(FrameUniform, ambient_color),
-            64 + 15 * 16,
-            "last, so no offset before it moved"
+            64 + 15 * 16
         );
         assert_eq!(f.water, [0.0; 4], "no join until a frame with water says");
         // The two fields a frame with water writes alone are where
         // `water.wgsl`'s `Frame` reads them: the seventh vec4 after the
-        // matrix, and the last.
+        // matrix, and the fifteenth.
         assert_eq!(FrameUniform::HAZE_OFFSET, 64 + 6 * 16);
         assert_eq!(FrameUniform::WATER_OFFSET, 64 + 14 * 16);
     }

@@ -12,7 +12,8 @@ struct Frame {
     sun_color: vec4<f32>,
     // .x ambient_low, .y ambient_high, .z ao_floor.
     ambient: vec4<f32>,
-    // The haze's colour, and the sky's; under water, the water's.
+    // .rgb the haze's colour at the horizon, and the sky's; under water, the
+    // water's. .w 1 while the sky has a gradient (`sky_colour.wgsl`).
     fog_color: vec4<f32>,
     // .x fog_start, .y fog_end; .w 1 while the edge fog moves.
     fog: vec4<f32>,
@@ -37,6 +38,14 @@ struct Frame {
     water: vec4<f32>,
     // .rgb the colour of the ambient term: the shade's own.
     ambient_color: vec4<f32>,
+    // .rgb the sky straight up. .w the share of its light that water keeps
+    // (`sky.rs`'s `water_share`): below 1 only in the dark.
+    zenith: vec4<f32>,
+    // .xyz toward the sun, also while the moon lights the land; .w how strong
+    // the glow round it is.
+    sky_sun: vec4<f32>,
+    // .rgb the glow's colour.
+    glow: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

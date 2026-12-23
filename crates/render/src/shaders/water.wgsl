@@ -7,9 +7,9 @@
 //
 // The fragment stage reads no uniform, as `mesh.wgsl`'s does not (the
 // occupancy cliff on Apple's tile-based GPU, BENCHMARKS.md's package-4
-// footnote): the lighting is the same `override` constants, and what changes
-// every frame -- the haze, the edge fog while it moves, how far the far
-// terrain's join is -- is read in the vertex stage and handed on.
+// footnote): what changes every frame -- the light, the haze, the edge fog
+// while it moves, how far the far terrain's join is -- is read in the vertex
+// stage and handed on.
 
 // `mesh.wgsl`'s fog and viewport constants, by the same names and from the
 // same list (`render.rs`'s `mesh_pipeline_constants`), less the one water has
@@ -52,12 +52,13 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 struct WaterOut {
     @builtin(position) clip_pos: vec4<f32>,
-    // The face's light and the haze's colour, six half floats, as
-    // `mesh.wgsl` packs them.
-    @location(0) @interpolate(flat) light_haze: vec3<u32>,
+    // The face's light, three half floats, as `mesh.wgsl` packs it.
+    @location(0) @interpolate(flat) light: vec2<u32>,
     // x: the haze over this vertex (0..1), y: its alpha.
     @location(1) haze_alpha: vec2<f32>,
     @location(2) uv: vec2<f32>,
+    // The haze's colour here, as `mesh.wgsl`'s.
+    @location(3) haze_color: vec3<f32>,
 };
 
 @vertex
@@ -96,13 +97,10 @@ fn vs_main(in: VsIn) -> WaterOut {
 
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    let light = face_light(FACE_NORMALS[face]);
-    let hz = frame.fog_color.rgb;
-    out.light_haze = vec3<u32>(
-        pack2x16float(light.rg),
-        pack2x16float(vec2<f32>(light.b, hz.r)),
-        pack2x16float(hz.gb),
-    );
+    // In the dark water keeps less of it: no lake outshines the sky over it.
+    let light = face_light(FACE_NORMALS[face]) * frame.zenith.w;
+    out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
+    out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
     out.haze_alpha = vec2<f32>(haze_or_depth, mix(water_alpha, 1.0, toward_join));
     out.uv = vertex_tile(in);
@@ -112,11 +110,9 @@ fn vs_main(in: VsIn) -> WaterOut {
 @fragment
 fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     // Lit as a block's face is (`face.wgsl`), in `vs_main`.
-    let light_rg = unpack2x16float(in.light_haze.x);
-    let light_b_hz_r = unpack2x16float(in.light_haze.y);
-    let hz_gb = unpack2x16float(in.light_haze.z);
+    let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
     let tex = textureSample(block_textures, block_sampler, in.uv, water_layer);
-    let lit = tex.rgb * vec3<f32>(light_rg, light_b_hz_r.x);
+    let lit = tex.rgb * light;
 
     // The radial edge fog, as `mesh.wgsl` works it out (the derivation is
     // there): from the depth and the pixel, never `clip_pos.w`.
@@ -129,8 +125,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
     let uw = 1.0 - exp(-uw_haze * radial);
     let fog_amount = select(max(edge, in.haze_alpha.x), max(edge, uw), uw_haze > 0.0);
-    let haze_color = vec3<f32>(light_b_hz_r.y, hz_gb);
-    let color = mix(lit, haze_color, fog_amount);
+    let color = mix(lit, in.haze_color, fog_amount);
 
     // The way the view runs through the water: from this fragment to what
     // the scene's depth holds behind it, along the ray. Nothing behind (the

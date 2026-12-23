@@ -333,7 +333,7 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);
+    let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);
     out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
     return out;
 }
@@ -478,7 +478,7 @@ fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>, tint: vec4<f32>) -> vec3
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));
-    return mix(lit, frame.fog_color.rgb, fog_amount);
+    return mix(lit, haze_colour(frame.eye.xyz, p), fog_amount);
 }
 
 @fragment

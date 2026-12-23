@@ -12,6 +12,7 @@ use crate::sky::Heavens;
 
 const SKY_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/sky.wgsl")
 );
 
@@ -30,8 +31,6 @@ struct SkyUniform {
     sun: [f32; 4],
     moon: [f32; 4],
     sun_color: [f32; 4],
-    zenith: [f32; 4],
-    glow: [f32; 4],
     turn: [[f32; 4]; 3],
 }
 
@@ -57,8 +56,6 @@ impl SkyUniform {
             sun: vec4(h.sun, crate::sky::SUN_HALF),
             moon: vec4(h.moon, crate::sky::MOON_HALF),
             sun_color: vec4(h.sun_color, 1.0),
-            zenith: vec4(h.zenith, 0.0),
-            glow: vec4(crate::sky::GLOW, h.glow),
             turn: [
                 vec4(turn.x_axis, h.stars),
                 vec4(turn.y_axis, 0.0),

@@ -150,10 +150,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = base * face_light(n) * in.shade;
 
     // Same fog as the terrain and the figures: radial distance from the eye,
-    // fading into `fog_color`, plus the height haze.
+    // fading into the sky's colour behind it, plus the height haze.
     let dist = distance(in.world_pos, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, in.world_pos, frame.haze, frame.anchor.y));
-    let color = mix(lit, frame.fog_color.rgb, fog_amount);
+    let color = mix(lit, haze_colour(frame.eye.xyz, in.world_pos), fog_amount);
     return vec4<f32>(color, 1.0);
 }

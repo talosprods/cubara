@@ -7,7 +7,7 @@
 
 // What moves with the hour -- the sun, the ambient and the haze's colour -- is
 // read from the frame in the vertex stage and handed on in flat words
-// (`light_haze`), so the fragment stage reads no uniform: one merely
+// (`light`, `haze_color`), so the fragment stage reads no uniform: one merely
 // configured to be seen there cost Apple's tile-based GPU an occupancy cliff
 // (BENCHMARKS.md's package-4 footnote), and a pipeline rebuilt for each hour
 // would stutter. What stays a constant changes rarely, not every frame:
@@ -67,12 +67,12 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    // The face's light (`face.wgsl`'s `face_light`, rgb) and the haze's
-    // colour (rgb), six half floats, resolved once per *vertex* rather than
-    // once per *fragment*: greedy-meshed faces never bend across a triangle,
-    // so there is nothing to interpolate, and the fragment stage reads no
-    // uniform for it. `unpack_light_haze` below is the other half.
-    @location(0) @interpolate(flat) light_haze: vec3<u32>,
+    // The face's light (`face.wgsl`'s `face_light`), three half floats,
+    // resolved once per *vertex* rather than once per *fragment*:
+    // greedy-meshed faces never bend across a triangle, so there is nothing
+    // to interpolate, and the fragment stage reads no uniform for it.
+    // `fs_main` unpacks it.
+    @location(0) @interpolate(flat) light: vec2<u32>,
     // x: baked AO (0..1), y: height haze (0..1), z: how far the colour
     // has blended to the parent layer's (the colour morph, 0 where the two
     // layers are one), all per vertex.
@@ -82,6 +82,9 @@ struct VsOut {
     // (high 16; the colour morph, the layer itself where there is none),
     // in one flat varying: the fragment stage reads one input fewer.
     @location(3) @interpolate(flat) layers: u32,
+    // The haze's colour here (`sky_colour.wgsl`): it differs with the
+    // direction, so it is interpolated.
+    @location(5) haze_color: vec3<f32>,
 };
 
 // `CRACK_SEAL`, how far a corner moves out of its quad, is `face.wgsl`'s:
@@ -243,12 +246,8 @@ fn vs_main(in: VsIn) -> VsOut {
         clip.w,
     );
     let light = face_light(FACE_NORMALS[face]);
-    let hz = frame.fog_color.rgb;
-    out.light_haze = vec3<u32>(
-        pack2x16float(light.rg),
-        pack2x16float(vec2<f32>(light.b, hz.r)),
-        pack2x16float(hz.gb),
-    );
+    out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
+    out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     out.ao_haze = vec3<f32>(lit_ao, haze_or_depth, blend);
     out.uv = vertex_tile(in);
     out.layers = tex_layer | (parent_layer << 16u);
@@ -257,12 +256,8 @@ fn vs_main(in: VsIn) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // The face's light and the haze's colour, as `vs_main` packed them.
-    let light_rg = unpack2x16float(in.light_haze.x);
-    let light_b_hz_r = unpack2x16float(in.light_haze.y);
-    let hz_gb = unpack2x16float(in.light_haze.z);
-    let light = vec3<f32>(light_rg, light_b_hz_r.x);
-    let haze_color = vec3<f32>(light_b_hz_r.y, hz_gb);
+    // The face's light, as `vs_main` packed it.
+    let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
 
     // Baked ambient occlusion darkens crevices; already resolved in vs_main
     // (R1c scales its floor by the corner's own cell width before this stage
@@ -325,6 +320,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
     let uw = 1.0 - exp(-uw_haze * radial);
     let fog_amount = select(max(edge, in.ao_haze.y), max(edge, uw), uw_haze > 0.0);
-    let color = mix(lit, haze_color, fog_amount);
+    let color = mix(lit, in.haze_color, fog_amount);
     return vec4<f32>(color, 1.0);
 }

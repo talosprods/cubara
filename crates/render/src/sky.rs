@@ -53,7 +53,7 @@ pub const MOON_HALF: f32 = 0.052;
 pub const GLOW: Vec3 = Vec3::new(1.00, 0.42, 0.14);
 
 /// Whether the sky has a colour gradient when nobody says so.
-pub const GRADIENT: bool = false;
+pub const GRADIENT: bool = true;
 
 /// What stands in the sky at an hour (`sky_pass.rs` draws it).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,7 +139,7 @@ const DAY: [SkyRow; 6] = [
         ambient_color: Vec3::new(0.48, 0.68, 1.25),
         haze: Vec3::new(0.099, 0.156, 0.391),
         zenith: Vec3::new(0.028, 0.045, 0.170),
-        glow: 0.75,
+        glow: 0.52,
         stars: 0.45,
     },
     // 04:30
@@ -220,9 +220,18 @@ impl Sky {
             heavens: Some(Heavens {
                 sun: on_the_path(sun_angle(t)),
                 moon: on_the_path(moon_angle(t)),
-                sun_color: a.light_out.lerp(b.light_in, k).lerp(SUN_DISC, 0.5),
+                // The sun's own light, also while the moon has taken over the
+                // land's: its upper half is still up then.
+                sun_color: if mirrored < RISE {
+                    DUSK
+                } else {
+                    a.light_out.lerp(b.light_in, k)
+                }
+                .lerp(SUN_DISC, 0.5),
                 zenith: on_screen_lerp(a.zenith, b.zenith, k),
-                glow: mix(a.glow, b.glow),
+                // On screen brightness, as the colours it comes up over: in
+                // linear light it jumped out of the dark.
+                glow: decode(mix(encode(a.glow), encode(b.glow))),
                 stars: mix(a.stars, b.stars),
                 turned: std::f32::consts::TAU * t,
                 gradient: GRADIENT,
@@ -237,6 +246,67 @@ impl Sky {
     pub fn over_daylight(now: &Lighting) -> Vec3 {
         face_light(Vec3::Y, now) / face_light(Vec3::Y, &Lighting::default())
     }
+}
+
+impl Lighting {
+    /// The sky's colour in the unit direction `dir`, linear, and so the
+    /// haze's over what stands there: `sky_colour.wgsl`'s `sky_colour`, for
+    /// the CPU.
+    pub fn sky_in(&self, dir: Vec3) -> Vec3 {
+        let level = self.fog_color;
+        let Some(sky) = self.heavens.filter(|sky| sky.gradient) else {
+            return level;
+        };
+        let up = dir.y.max(0.0);
+        let left = 1.0 - up;
+        let base = level + (sky.zenith - level) * (1.0 - left * left);
+        let toward = dir.dot(sky.sun).max(0.0);
+        let k = ((up - 0.10) / 0.60).clamp(0.0, 1.0);
+        let glow = sky.glow * toward.powi(3) * (1.0 - k * k * (3.0 - 2.0 * k));
+        base + (GLOW - base) * glow
+    }
+}
+
+/// How bright a linear colour is to the eye.
+fn luminance(c: Vec3) -> f32 {
+    c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// The share of its light that water of the mean colour `water` keeps: all of
+/// it, but in the dark no more than leaves it as bright as the sky straight
+/// up. What a lake shows is mostly the sky; lit as the land is, it stood out
+/// at night as if lit from below.
+pub fn water_share(now: &Lighting, water: Vec3) -> f32 {
+    let lit = luminance(water * face_light(Vec3::Y, now));
+    match now.heavens {
+        Some(_) if lit > 0.0 => (luminance(now.sky_in(Vec3::Y)) / lit).min(1.0),
+        _ => 1.0,
+    }
+}
+
+/// The colour of the line round the aimed-at block: black by day, and paler
+/// than the ground once that is too dark for black to show on it.
+pub fn outline_colour(now: &Lighting) -> Vec3 {
+    let light = luminance(face_light(Vec3::Y, now));
+    if contrast(SOIL * light, 0.0) >= OUTLINE_CONTRAST {
+        Vec3::ZERO
+    } else {
+        // Three times the grass's, a half more than asked: a texture has
+        // darker and paler spots than its mean.
+        Vec3::splat(3.0 * (GRASS * light + 0.05) - 0.05)
+    }
+}
+
+/// The least contrast the outline has on the top of grass and of soil.
+const OUTLINE_CONTRAST: f32 = 2.0;
+/// The luminance of the two textures, a little under the soil's mean and over
+/// the grass's (0.073 and 0.227).
+const SOIL: f32 = 0.07;
+const GRASS: f32 = 0.23;
+
+/// The contrast of two luminances, 1 to 21 (WCAG 2's formula).
+fn contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// The unit direction toward the sun while it is up, and toward the moon the
@@ -335,28 +405,42 @@ mod tests {
         let seen = |second: u32| -> Vec<f32> {
             let light = Sky::at(second as f32 / 3000.0);
             let faces = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+            let sky = light.heavens.expect("an hour has a sky");
+            // Some of the sun's face is over the horizon.
+            let disc = (sky.sun.y > -SUN_HALF).then_some(sky.sun_color);
+            assert!(disc.is_none_or(|c| c.x > c.z), "a blue sun: {disc:?}");
+            let water = Vec3::new(0.029, 0.142, 0.409);
             std::iter::once(light.fog_color)
+                .chain([disc.unwrap_or(Vec3::ZERO)])
+                .chain(faces.map(|n| light.sky_in(n)))
+                .chain([light.sky_in(Vec3::new(-0.96, 0.28, 0.0))])
+                .chain([water * face_light(Vec3::Y, &light) * water_share(&light, water)])
                 .chain(faces.map(|n| 0.5 * face_light(n, &light)))
                 .flat_map(|c| c.to_array())
                 .map(screen)
                 .collect()
         };
-        let mut largest = (0.0f32, 0);
+        let mut largest = (0.0f32, 0, 0);
         let mut last = seen(0);
         for second in 1..=3000 {
             let now = seen(second % 3000);
-            for (a, b) in last.iter().zip(&now) {
+            for (i, (a, b)) in last.iter().zip(&now).enumerate() {
+                // The sun's face itself comes up at once, behind the horizon.
+                if (3..6).contains(&i) && (*a == 0.0 || *b == 0.0) {
+                    continue;
+                }
                 if (a - b).abs() > largest.0 {
-                    largest = ((a - b).abs(), second);
+                    largest = ((a - b).abs(), second, i);
                 }
             }
             last = now;
         }
         assert!(
             largest.0 <= 2.0,
-            "{} of 255 in one second, at second {}",
+            "{} of 255 in one second, at second {}, value {}",
             largest.0,
-            largest.1
+            largest.1,
+            largest.2
         );
     }
 
@@ -395,6 +479,38 @@ mod tests {
         assert!(Sky::at(1.0 - RISE - 1e-3).sun_dir.x < -0.99);
         let noon = Sky::at(0.5).sun_dir.y.asin().to_degrees();
         assert!((noon - 73.3).abs() < 0.05, "{noon}");
+    }
+
+    /// Water, as the outline of a block, is judged against the textures' own
+    /// means, at every minute of the day.
+    #[test]
+    fn no_water_outshines_the_sky_and_the_outline_shows_at_every_hour() {
+        let mean = |name| Vec3::from(crate::materials::mean_color(name).expect("a texture"));
+        let (water, grass, soil) = (mean("water"), mean("grass_top"), mean("soil"));
+        let mut kept: Vec<f32> = Vec::new();
+        for minute in 0..1440 {
+            let now = Sky::at(minute as f32 / 1440.0);
+            let light = face_light(Vec3::Y, &now);
+            let share = water_share(&now, water);
+            kept.push(share);
+            let sky = [0.0, 0.3, 0.7, 1.0]
+                .map(|up: f32| luminance(now.sky_in(Vec3::new(0.0, up, (1.0 - up * up).sqrt()))));
+            for s in sky {
+                let lake = luminance(water * light) * share;
+                assert!(lake <= s * 1.0001, "minute {minute}: water {lake}, sky {s}");
+            }
+            let line = luminance(outline_colour(&now));
+            for (name, ground) in [("grass", grass), ("soil", soil)] {
+                let seen = contrast(line, luminance(ground * light));
+                assert!(seen >= 2.0, "minute {minute}: {seen} on {name}");
+            }
+        }
+        assert!(kept[0] < 0.7, "the night's water keeps {}", kept[0]);
+        // By day it is as it always was, and so is the line.
+        assert!(kept[4 * 60..20 * 60].iter().all(|&s| s == 1.0));
+        assert_eq!(outline_colour(&Sky::at(0.5)), Vec3::ZERO);
+        assert_eq!(outline_colour(&Lighting::default()), Vec3::ZERO);
+        assert_eq!(water_share(&Lighting::default(), water), 1.0);
     }
 
     /// Never both in the sky, and never neither but while the one goes down and

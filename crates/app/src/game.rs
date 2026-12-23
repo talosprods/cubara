@@ -537,13 +537,12 @@ impl Game {
         // that did not block at all would not know its own id, and every action
         // it sent before the answer arrived would be sent as nobody.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let welcome = loop {
-            if let Some(m) = link
-                .poll()
-                .into_iter()
-                .find(|m| matches!(m, ServerMessage::Welcome { .. }))
-            {
-                break m;
+        let (welcome, with_it) = loop {
+            let mut got = link.poll().into_iter();
+            if let Some(m) = got.find(|m| matches!(m, ServerMessage::Welcome { .. })) {
+                // The server sends what has changed in the world right behind
+                // the welcome, and does not send it twice.
+                break (m, got.collect());
             }
             if link.is_closed() {
                 return Err("the server closed the connection".to_string());
@@ -573,6 +572,8 @@ impl Game {
         self.me_id = joined.you;
         self.link = Some(link);
         self.host = None;
+        self.hear_tick(joined.tick);
+        self.receive(with_it);
         log::info!("joined as {:?} (seed {})", joined.you, joined.seed);
         Ok(())
     }
@@ -1194,22 +1195,28 @@ impl Game {
         // Everything the server has said since last time. In-process the host
         // put it there a moment ago; over a socket it arrived on a thread. This
         // side cannot tell, and that is the point.
+        let said = self.link.as_mut().map(Link::poll).unwrap_or_default();
+        self.receive(said)
+    }
+
+    fn receive(&mut self, said: Vec<ServerMessage>) -> Vec<ChunkCoord> {
         let mut effects = Vec::new();
-        if let Some(link) = self.link.as_mut() {
-            for msg in link.poll() {
-                match msg {
-                    ServerMessage::Effects(v) => effects.extend(v),
-                    // The id is read once, at the join. A second welcome would
-                    // mean a reconnection, which nothing does yet.
-                    ServerMessage::Welcome { .. } => {}
-                    ServerMessage::Tick(tick) => {
-                        self.server_tick = tick;
-                        self.since_tick = 0.0;
-                    }
-                }
+        for msg in said {
+            match msg {
+                ServerMessage::Effects(v) => effects.extend(v),
+                // The id is read once, at the join. A second welcome would
+                // mean a reconnection, which nothing does yet.
+                ServerMessage::Welcome { .. } => {}
+                ServerMessage::Tick(tick) => self.hear_tick(tick),
             }
         }
         self.apply_effects(effects)
+    }
+
+    /// The server's clock stands at `tick`.
+    fn hear_tick(&mut self, tick: u64) {
+        self.server_tick = tick;
+        self.since_tick = 0.0;
     }
 
     /// Rebuild the replica from the server's full state (§8.3's join
@@ -1220,6 +1227,8 @@ impl Game {
         // none -- the whole point of the id coming from `Welcome`.
         let who = self.me_id;
         let snapshot = self.server().snapshot_for(who);
+        // The hour too: a frame may be drawn before the next tick.
+        self.hear_tick(self.server().sim.tick);
         self.apply_effects(snapshot);
     }
 
@@ -1736,7 +1745,6 @@ impl Game {
         }
     }
 
-    /// Whether the local player is in creative mode.
     /// The server's tick as this client knows it, run on by the time since it
     /// arrived, in ticks: what the hour is read from. The server is the one
     /// whose clock counts, hosted here or joined.
@@ -1749,6 +1757,7 @@ impl Game {
         self.server().sim.tick
     }
 
+    /// Whether the local player is in creative mode.
     pub fn is_creative(&self) -> bool {
         self.me.player().is_creative()
     }
@@ -5448,6 +5457,8 @@ mod connect_tests {
         remote.server.sim.tick = 100_000;
         let mut game = a_client();
         game.join_over(remote.attach()).expect("joined");
+        // Before anything else has come: the first frame has the right hour.
+        assert_eq!(game.clock_ticks(), 100_000.0, "the welcome's hour");
 
         remote.advance(1, &cfg);
         game.advance(TICK_DT);
@@ -5465,6 +5476,37 @@ mod connect_tests {
         remote.advance(1, &cfg);
         game.advance(TICK_DT);
         assert_eq!(game.clock_ticks(), 100_002.0);
+    }
+
+    /// A loaded world's first frame is of its own hour, not of a new world's:
+    /// no tick has run yet when it is drawn.
+    #[test]
+    fn a_loaded_world_starts_at_the_hour_it_was_saved_at() {
+        let dir = std::env::temp_dir().join(format!("cubara-hour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut game = a_client();
+        game.server_mut().sim.tick = 70_000;
+        game.server_mut().save_to(&dir).expect("saved");
+        let mut fresh = a_client();
+        assert!(fresh.load_from(&dir));
+        assert_eq!(fresh.clock_ticks(), 70_000.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What was dug and built before a client came reaches it, though the
+    /// server sends that right behind its welcome and only once.
+    #[test]
+    fn a_joining_client_keeps_what_came_with_the_welcome() {
+        let (mut remote, _cfg) = hosted_elsewhere();
+        let mut game = a_client();
+        let terrain = game.server().terrain.expect("assets are set");
+        // Over the spawn, which is the same place in both worlds.
+        let [x, y, z] = game.me.player().pos.to_f32().map(|v| v.floor() as i32);
+        let at = [x, y + 6, z];
+        Arc::make_mut(&mut remote.server.world).set_block(at[0], at[1], at[2], terrain.stone);
+        game.join_over(remote.attach()).expect("joined");
+        let seen = game.world().block_at(at[0], at[1], at[2], terrain);
+        assert_eq!(seen, terrain.stone);
     }
 
     /// A server whose assets are not ours is refused, and the refusal says which.

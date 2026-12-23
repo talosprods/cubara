@@ -6438,6 +6438,32 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
     }
 }
 
+/// A wall at the plane z = 0 that faces +z, 48 blocks wide and high.
+fn hour_wall() -> MeshedNode {
+    use cubara_voxel::{Face, Mesh, Vertex};
+    let at = |x: u32, y: u32, u_max, v_max| {
+        Vertex::new(x, y, 0, 3, Face::PosZ, 0, x, y).with_corner(u_max, v_max)
+    };
+    let mut mesh = Mesh {
+        vertices: vec![
+            at(0, 0, false, false),
+            at(16, 0, true, false),
+            at(16, 16, true, true),
+            at(0, 16, false, true),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    mesh.group_by_face();
+    MeshedNode {
+        mesh,
+        origin: [-16, -8, 0],
+        scale: 3.0,
+        local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(48.0)),
+        ..hour_node(false, false, false)
+    }
+}
+
 /// One of [`every_scene_shader_shows_one_hour`]'s pictures: `element` drawn
 /// (or left out, `with` false) looking straight down, in `lighting`.
 fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> {
@@ -6485,7 +6511,8 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
     let nodes = |node: MeshedNode, shot: Shot| headless::render([node], shot);
     match element {
         "voxel" => nodes(hour_node(with, false, false), shot),
-        "water" => nodes(hour_node(true, with, false), shot),
+        // With nothing behind it, so that it is whole and nothing shows through.
+        "water" => nodes(hour_node(false, with, false), shot),
         "tree" => nodes(hour_node(true, false, with), shot),
         "far face" => {
             let patches: &[_] = if with { &patches } else { &[] };
@@ -6540,10 +6567,14 @@ fn srgb_of(c: f32) -> f32 {
     v.clamp(0.0, 1.0) * 255.0
 }
 
+/// How far, of 255, a face in full fog may be from the sky's colour in the
+/// direction it is seen in.
+const HAZE_OFF: u8 = 2;
+
 /// **Every scene shader shows one hour** (design §10.3): a voxel, water, a
 /// voxel tree, a far face, a far tree and a figure, seen from above, are each
 /// what they are in the default light times the hour's light on an up face --
-/// and in full fog each is the hour's haze colour. A shader that keeps a
+/// and in full fog each is the sky's colour behind it. A shader that keeps a
 /// formula or a colour of its own fails one of the two. The late cover is
 /// `render.rs`'s `the_late_cover_shows_the_hour`.
 #[test]
@@ -6564,7 +6595,11 @@ fn every_scene_shader_shows_one_hour() {
         assert!(mask.len() > 60, "{element}: only {} pixels", mask.len());
         for (name, t) in HOURS {
             let lighting = clear_hour(Some(t));
-            let over = cubara_render::Sky::over_daylight(&lighting);
+            let mut over = cubara_render::Sky::over_daylight(&lighting);
+            if element == "water" {
+                let mean = cubara_render::materials::mean_color("water").expect("a texture");
+                over *= cubara_render::sky::water_share(&lighting, mean.into());
+            }
             let frame = hour_picture(element, true, lighting).expect("a GPU");
             for c in 0..3 {
                 let mut off: Vec<f32> = mask
@@ -6587,18 +6622,20 @@ fn every_scene_shader_shows_one_hour() {
                 fog_end: 1.0,
                 ..lighting
             };
-            let haze = fogged
-                .fog_color
-                .to_array()
-                .map(|c| srgb_of(c).round() as u8);
             let frame = hour_picture(element, true, fogged).expect("a GPU");
+            let mut worst = 0;
             for &i in &mask {
                 let px = &frame.pixels[i * 4..i * 4 + 3];
+                let at = (i as u32 % 128, i as u32 / 128);
+                let ray = pixel_ray(glam::Vec3::new(0.0, -1.0, 0.001), (128, 128), at);
+                let haze = screen_colour(fogged.sky_in(ray));
+                worst = worst.max((0..3).map(|c| px[c].abs_diff(haze[c])).max().unwrap());
                 assert!(
-                    (0..3).all(|c| px[c].abs_diff(haze[c]) <= 2),
+                    (0..3).all(|c| px[c].abs_diff(haze[c]) <= HAZE_OFF),
                     "{element} at {name} in full fog is {px:?}, the haze is {haze:?}"
                 );
             }
+            eprintln!("{element} at {name}: in full fog at most {worst} of 255 off");
         }
     }
 }
@@ -6735,9 +6772,17 @@ const NIGHT_SEA: f64 = 0.35;
 const SKY_EYE: glam::DVec3 = glam::DVec3::new(8.0, 40.0, 8.0);
 
 fn sky_picture(look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
+    sky_picture_of((192, 128), look, lighting)
+}
+
+fn sky_picture_of(
+    (width, height): (u32, u32),
+    look: glam::Vec3,
+    lighting: Lighting,
+) -> Option<Frame> {
     let shot = Shot {
-        width: 192,
-        height: 128,
+        width,
+        height,
         camera: Some((SKY_EYE, look)),
         lighting,
         ..Shot::default()
@@ -6746,10 +6791,15 @@ fn sky_picture(look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
     headless::render(Vec::<MeshedNode>::new(), shot)
 }
 
-/// The hour `t` without its stars, so what else differs from the haze is the
+/// The hour `t` with one colour for the whole sky.
+fn flat_sky(t: f32) -> Lighting {
+    cubara_render::Sky::at(t).with_sky_gradient(false)
+}
+
+/// [`flat_sky`] without its stars, so what else differs from the haze is the
 /// sun or the moon.
 fn starless(t: f32) -> Lighting {
-    let mut light = cubara_render::Sky::at(t);
+    let mut light = flat_sky(t);
     light.heavens.as_mut().expect("an hour has a sky").stars = 0.0;
     light
 }
@@ -6798,14 +6848,48 @@ fn the_sun_and_the_moon_stand_where_the_light_comes_from() {
     }
 }
 
+/// The direction through the middle of pixel `(x, y)` of a `w` x `h` picture
+/// with the eye at the origin, looking along `look`.
+fn pixel_ray(look: glam::Vec3, (w, h): (u32, u32), (x, y): (u32, u32)) -> glam::Vec3 {
+    let vp = sky_projection(look, (w, h));
+    let row = |i| vp.row(i).truncate();
+    let clip_of = glam::Mat3::from_cols(row(0), row(1), row(3)).transpose();
+    let at = glam::vec2(
+        (x as f32 + 0.5) / w as f32 * 2.0 - 1.0,
+        1.0 - (y as f32 + 0.5) / h as f32 * 2.0,
+    );
+    (clip_of.inverse() * at.extend(1.0)).normalize()
+}
+
+fn sky_projection(look: glam::Vec3, (w, h): (u32, u32)) -> glam::Mat4 {
+    cubara_render::CameraPose {
+        eye: glam::DVec3::ZERO,
+        look_dir: look.normalize(),
+    }
+    .view_proj(
+        w as f32 / h as f32,
+        cubara_render::anchor::Anchor::default(),
+    )
+}
+
+/// The pixel `dir` shows at, if it is in the picture.
+fn pixel_of(look: glam::Vec3, (w, h): (u32, u32), dir: glam::Vec3) -> Option<glam::Vec2> {
+    let clip = sky_projection(look, (w, h)) * dir.extend(0.0);
+    let at = clip.truncate().truncate() / clip.w;
+    (clip.w > 0.0 && at.abs().max_element() < 1.0)
+        .then(|| (at * glam::vec2(0.5, -0.5) + 0.5) * glam::vec2(w as f32, h as f32))
+}
+
 /// **Stars show in the dark and at no other hour**, and go round with the
-/// night.
+/// night: from where the sun rises, over, to where it sets.
 #[test]
 fn stars_show_only_in_the_dark() {
     let look = glam::Vec3::new(0.0, 0.6, -0.8);
+    // Big enough that no star falls between two pixels.
+    let size = (960, 640);
     let stars = |t: f32| {
-        let light = cubara_render::Sky::at(t);
-        let frame = sky_picture(look, light)?;
+        let light = flat_sky(t);
+        let frame = sky_picture_of(size, look, light)?;
         Some(unlike(&frame, screen_colour(light.fog_color)))
     };
     let Some(midnight) = stars(0.0) else {
@@ -6814,7 +6898,33 @@ fn stars_show_only_in_the_dark() {
     };
     assert!(midnight.len() > 40, "{} pixels of stars", midnight.len());
     assert_eq!(stars(0.0).unwrap(), midnight, "the stars are not the same");
-    assert_ne!(stars(0.05).unwrap(), midnight, "the stars stand still");
+    // A twentieth of a day on, each star is a twentieth of a turn further the
+    // way the sun goes: worked out from two places of the sun, not from the
+    // stars' own turn.
+    let sun = |t| cubara_render::Sky::at(t).heavens.unwrap().sun;
+    let axis = sun(0.4).cross(sun(0.5)).normalize();
+    let later = stars(0.05).unwrap();
+    let found = |way: f32| {
+        let turn = glam::Quat::from_axis_angle(axis, way * 0.05 * std::f32::consts::TAU);
+        let places: Vec<_> = midnight
+            .iter()
+            .filter_map(|&at| pixel_of(look, size, turn * pixel_ray(look, size, at)))
+            .filter(|at| at.x > 3.0 && at.x < 957.0 && at.y > 3.0 && at.y < 637.0)
+            .collect();
+        let hit = places.iter().filter(|at| {
+            later
+                .iter()
+                .any(|&(x, y)| at.distance(glam::vec2(x as f32 + 0.5, y as f32 + 0.5)) < 2.0)
+        });
+        (hit.count(), places.len())
+    };
+    let ((on, of), (back, of_back)) = (found(1.0), found(-1.0));
+    eprintln!("stars: {on} of {of} where they should be, {back} of {of_back} the other way round");
+    assert!(
+        of > 100 && on * 10 >= of * 8,
+        "{on} of {of} stars went along"
+    );
+    assert!(back * 2 < of_back, "{back} of {of_back} went the other way");
     for t in [0.1875, 0.25, 0.5, 0.8125] {
         assert_eq!(stars(t).unwrap(), [], "stars at {t}");
     }
@@ -6838,7 +6948,42 @@ fn nothing_in_the_sky_shows_below_the_horizon_or_through_the_land() {
         "the sun shows under the horizon"
     );
 
-    // Looking through a floor at the sun over it: from under the floor.
+    // A wall before the eye covers the sun, the moon and the stars behind it.
+    let look = glam::Vec3::new(0.0, 0.5, -1.0).normalize();
+    let mut behind = flat_sky(0.0);
+    let heavens = behind.heavens.as_mut().unwrap();
+    heavens.sun = look;
+    heavens.moon = (look + glam::Vec3::X * 0.2).normalize();
+    let walled = |walls: Vec<MeshedNode>, light| {
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((glam::DVec3::new(8.0, 1.0, 12.0), look)),
+            lighting: light,
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render(walls, shot).expect("a GPU")
+    };
+    let open = walled(Vec::new(), behind);
+    assert!(
+        unlike(&open, screen_colour(behind.fog_color)).len() > 150,
+        "nothing stands behind the wall"
+    );
+    let empty = Lighting {
+        heavens: None,
+        ..behind
+    };
+    let (covered, bare) = (
+        walled(vec![hour_wall()], behind),
+        walled(vec![hour_wall()], empty),
+    );
+    assert!(
+        covered.pixels == bare.pixels,
+        "something in the sky shows through a wall"
+    );
+
+    // And the gradient: a floor under the eye.
     let light = cubara_render::Sky::at(0.0);
     let below = |light| {
         let shot = Shot {

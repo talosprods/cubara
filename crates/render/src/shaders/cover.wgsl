@@ -213,5 +213,5 @@ fn fs_cover(in: VsOut) -> @location(0) vec4<f32> {
     let dist = distance(in.world_pos, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, in.world_pos, frame.haze, frame.anchor.y));
-    return vec4<f32>(mix(lit, frame.fog_color.rgb, fog_amount), 1.0);
+    return vec4<f32>(mix(lit, haze_colour(frame.eye.xyz, in.world_pos), fog_amount), 1.0);
 }
