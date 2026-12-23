@@ -99,7 +99,7 @@ mod tests {
     use super::*;
     use crate::node::NodeKey;
     use crate::worldgen::tests::{ground_corners, tree_blocks};
-    use crate::worldgen::TerrainBlocks;
+    use crate::worldgen::{places, TerrainBlocks};
     use crate::{World, WorldSnapshot};
 
     /// A deterministic stream of numbers (splitmix64).
@@ -304,82 +304,123 @@ mod tests {
         }
     }
 
-    /// Held to a flood through what is drawn, in nodes with caves.
+    /// Held to a flood through what is drawn, in nodes with caves and at a
+    /// coast. Over the ground, in the open and in the water, it is the flood.
+    /// Under it a guess: of 3,335 such cells none was four levels too dark when
+    /// this was written, and 55 were as much too bright.
     #[test]
     fn coarse_light_is_near_a_solve() {
         let world = World::new();
         for level in 1..=3 {
-            let (mut asked, mut dark, mut bright, mut off) = (0usize, 0usize, 0usize, 0i64);
-            let mut over = [0usize; 3];
-            for place in ground_corners(&world.worldgen) {
+            let (mut cells, mut dark, mut bright, mut off) = (0, 0, 0, 0);
+            let mut places = ground_corners(&world.worldgen);
+            places.push(places::coast(&world.worldgen, 32));
+            for place in places {
                 let drawn = Drawn::at(&world, level, place);
                 for pos in drawn.both() {
                     drawn.flood(pos, |cell, y, flood| {
                         let found = drawn.sky(cell, y);
-                        let error = i64::from(found) - i64::from(flood);
                         if y > drawn.top(cell).ground {
-                            over[0] += 1;
-                            over[1] += usize::from(error != 0);
-                            over[2] = over[2].max(error.unsigned_abs() as usize);
+                            assert_eq!(found, flood, "level {level}: {cell:?}, row {y}");
                             return;
                         }
-                        asked += 1;
-                        dark += usize::from(error <= -4);
-                        bright += usize::from(error >= 4);
+                        let error = i32::from(found) - i32::from(flood);
+                        cells += 1;
+                        dark += i32::from(error <= -4);
+                        bright += i32::from(error >= 4);
                         off += error.abs();
                     });
                 }
             }
-            eprintln!(
-                "level {level}: {asked} cells under a top, {dark} darker and {bright} brighter by 4 or more, \
-                 off by {:.2} in the mean; over the tops {over:?}",
-                off as f64 / asked.max(1) as f64
+            let found = format!(
+                "level {level}: of {cells} cells {dark} are four levels too dark, {bright} as much \
+                 too bright, and all together are {off} off"
             );
+            eprintln!("{found}");
+            assert!(cells > 100, "{found}");
+            assert!(dark * 100 <= cells, "{found}");
+            assert!(bright * 20 <= cells, "{found}");
+            assert!(off * 2 <= cells, "{found}");
         }
     }
 
-    /// How many of a node's faces look out on a cell under a drawn top.
+    /// Forty-eight blocks up a wall of a giant canyon near the start.
+    fn canyon_wall(world: &World) -> (i32, i32) {
+        let maps = world.worldgen.maps();
+        let river = (0..9).find_map(|i| {
+            let plan = maps.canyon_cell(i % 3 - 1, i / 3 - 1)?;
+            let line = &plan.canyons.first()?.stretch;
+            Some(line[line.len() / 2].map(|c| c.floor() as i32))
+        });
+        let [x, z] = river.expect("a canyon near the start");
+        let floor = world.surface_height(x, z);
+        let wall = (0..4000)
+            .flat_map(|d| [(x + d, z), (x - d, z), (x, z + d), (x, z - d)])
+            .find(|&(x, z)| world.surface_height(x, z) > floor + 48);
+        wall.expect("a wall beside the river")
+    }
+
+    /// Of all the faces of the nodes round a place, one in twenty at most looks
+    /// out on a cell that has to look round itself: also on a canyon's wall. (In
+    /// a node with a cave in it that is far more: most of its faces.)
     #[test]
     fn few_coarse_faces_ask_sideways() {
-        let world = World::new();
-        for level in 1..=3 {
-            let (mut faces, mut ask) = (0usize, 0usize);
-            let mut worst = (0.0f64, [0; 3], 0);
-            for place in ground_corners(&world.worldgen) {
-                let drawn = Drawn::at(&world, level, place);
-                for pos in drawn.both() {
-                    let (mut here, mut sideways) = (0usize, 0usize);
-                    let w = 1 << level;
-                    for at in 0..16 * 16 * 16 * w {
-                        let cell = [16 * pos[0] + at % 16, 16 * pos[2] + at / 16 % 16];
-                        let y = 16 * w * pos[1] + at / 256;
-                        if !drawn.solid(cell, y) {
+        let (blocks, world) = (tree_blocks(), World::new());
+        let gen = &world.worldgen;
+        let flank = places::steep_place(gen, 128, 40);
+        for (name, (x, z)) in [
+            ("dry land", places::dry_land(gen)),
+            ("a flank", flank.expect("a flank")),
+            ("a pit", places::pits(gen, 1)[0]),
+            ("a canyon", canyon_wall(&world)),
+        ] {
+            for level in 1..=3 {
+                let own = [x, world.column(x, z).top, z].map(|c| c.div_euclid(16 << level));
+                let (mut faces, mut ask) = (0, 0);
+                for i in 0..27 {
+                    let step = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
+                    let pos = std::array::from_fn(|k| own[k] + step[k]);
+                    let Some(node) = world.node_at(NodeKey::new(level, pos), blocks) else {
+                        continue;
+                    };
+                    let tops = node.envelope().expect("a coarse node has its tops");
+                    let [wide, high, deep] = node.mesh_dims().map(|n| n as i32);
+                    let inside = |[x, y, z]: [i32; 3]| {
+                        (0..wide).contains(&x) && (0..high).contains(&y) && (0..deep).contains(&z)
+                    };
+                    let solid = |[x, y, z]: [i32; 3]| {
+                        let block = node.drawn(x as usize, y as usize, z as usize);
+                        block != BlockId::AIR && block != blocks.water
+                    };
+                    for at in 0..wide * high * deep {
+                        let [x, y, z] = [at % wide, at / wide / deep, at / wide % deep];
+                        if solid([x, y, z]) {
                             continue;
                         }
-                        let [x, z] = cell;
-                        for (front, row) in [
-                            (cell, y + 1),
-                            (cell, y - 1),
-                            ([x + 1, z], y),
-                            ([x - 1, z], y),
-                            ([x, z + 1], y),
-                            ([x, z - 1], y),
-                        ] {
-                            if !drawn.solid(front, row) {
-                                here += 1;
-                                sideways += usize::from(row <= drawn.top(front).ground);
-                            }
-                        }
+                        let beside = [
+                            [x + 1, y, z],
+                            [x - 1, y, z],
+                            [x, y + 1, z],
+                            [x, y - 1, z],
+                            [x, y, z + 1],
+                            [x, y, z - 1],
+                        ];
+                        let shown = beside
+                            .into_iter()
+                            .filter(|&b| inside(b) && solid(b))
+                            .count();
+                        faces += shown;
+                        // The row of the face on top of the ground.
+                        ask += if y < tops.top(x, z) { shown } else { 0 };
                     }
-                    let share = sideways as f64 / here.max(1) as f64;
-                    if share > worst.0 {
-                        worst = (share, pos, here);
-                    }
-                    faces += here;
-                    ask += sideways;
                 }
+                eprintln!("{name}, level {level}: {ask} of {faces} faces ask");
+                assert!(faces > 1000, "{name}, level {level}: {faces} faces");
+                assert!(
+                    ask * 20 <= faces,
+                    "{name}, level {level}: {ask} of {faces} faces ask"
+                );
             }
-            eprintln!("level {level}: {ask} of {faces} faces ask, the most {worst:?}");
         }
     }
 }
