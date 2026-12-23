@@ -11,9 +11,8 @@ pub const START_TICKS: u64 = 33_750;
 /// How long a day takes, in seconds, unless `--day-seconds` says otherwise.
 pub const DAY_SECONDS: f64 = DAY_TICKS as f64 / TICKS_PER_SECOND;
 
-/// Divided in `f32`, where it is 60: the tick's length itself is a little off a
-/// sixtieth, and in `f64` that would show.
-const TICKS_PER_SECOND: f64 = (1.0 / cubara_sim::TICK_DT) as f64;
+/// A whole number: the tick's length, an `f32`, is a little off a sixtieth.
+const TICKS_PER_SECOND: f64 = (1.0 / cubara_sim::TICK_DT).round() as f64;
 
 /// The share of the day (0..1, 0 = midnight) at `tick`, a day taking
 /// `seconds`.
