@@ -123,6 +123,23 @@ mod tests {
         assert!(share_of_day(almost, DAY_SECONDS) < 1.0);
     }
 
+    /// `--sky-gradient` says the same to a picture without a clock and to the
+    /// window's renderer, and nothing but `on` and `off` is read.
+    #[test]
+    fn a_moment_carries_the_gradients_switch() {
+        for (text, on) in [("on", true), ("off", false)] {
+            let gradient = parse_on_off(text).expect("on or off");
+            assert_eq!(gradient, on);
+            let light = Moment {
+                share: 0.25,
+                gradient,
+            }
+            .light();
+            assert_eq!(light.heavens.expect("an hour has a sky").gradient, on);
+        }
+        assert_eq!(["", "On", "1", "true"].map(parse_on_off), [None; 4]);
+    }
+
     #[test]
     fn the_flags_are_read_strictly() {
         assert_eq!(parse_time("0.5"), Some(0.5));

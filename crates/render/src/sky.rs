@@ -397,6 +397,21 @@ mod tests {
         assert!((noon - 73.3).abs() < 0.05, "{noon}");
     }
 
+    /// Never both in the sky, and never neither but while the one goes down and
+    /// the other comes up. The moon is quicker than the sun, so left alone it
+    /// would be up again at noon.
+    #[test]
+    fn the_sun_and_the_moon_are_never_up_together() {
+        for i in 0..2880 {
+            let t = i as f32 / 2880.0;
+            let sky = Sky::at(t).heavens.expect("an hour has a sky");
+            let (sun, moon) = (sky.sun.y > 1e-3, sky.moon.y > 1e-3);
+            assert!(!(sun && moon), "both are up at {t}");
+            let handover = (t - RISE).abs().min((t - 1.0 + RISE).abs()) < 0.002;
+            assert!(sun || moon || handover, "neither is up at {t}");
+        }
+    }
+
     #[test]
     fn the_afternoon_mirrors_the_morning_and_the_day_wraps() {
         for t in [0.0, 0.07, 0.14, 0.17, 0.2, 0.23, 0.4] {
