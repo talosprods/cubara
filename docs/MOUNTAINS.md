@@ -262,8 +262,8 @@ river runs level until its old line comes down to it, and the land beside it fol
 2 to 3 km on map level 1.
 
 **The slot.** At a wall and at a rim the water must hang free. The line goes on at `foot` from the lip, and its segments from the lip
-to the foot of the wall take a side slope of 6 (`Seg::g`) in place of the river's own. So the wall has a cleft there, a tenth to a
-sixth as wide on each side as the fall is high, with the fall at its back.
+to the foot of the wall take a side slope of 6 (`Seg::g`) in place of the river's own. So the wall has a cleft there, about a sixth
+as wide on each side as the fall is high, with the fall at its back.
 
 **On land a canyon lifted** (step 3b of §12.21.11, which this replaces):
 
@@ -329,3 +329,102 @@ range and young range, found by rule. For each: km of wet river by width; falls 
 the share of river columns with `rapid` 0, 1, 2 and 3. Beside it a test that does run, `falls_come_as_often_as_designed`: a plain has
 none, hills at least one in 25 km of river, an old range one in 5, a young range one in 2, and none anywhere is higher than its kind
 allows. If hills have fewer, the lever is `LEDGE_LEAST` (6, down to 4), never a die.
+
+## 7. The way up
+
+**What a player can climb** is what `LAND.md` §6.1 says: a step to one of the four neighbours is free up to one block, and a higher one
+costs the blocks he takes away, `rise - 1`. The old slopes are walked. A valley wall is not: 3 up for 1 along costs two blocks for
+every block of the way, some 80 for a wall of 120. He can dig that stair if he wants to; he never has to.
+
+**Why there is always a way.** Every floor has a lower end, because every step ends where the old river comes down to its level. The
+cut lowers no column by more than `deep * (1 + rim / OPEN)`: at most three times what the river itself is lowered there. At the lower end
+that is nothing. So there the old slope, which the climb never makes steeper than a block a block but for one place in 200 [M], comes
+down to the water on both sides. You leave the floor there, walk along the top of the wall, and stand above the fall on the next
+floor, or go on to the ridge.
+
+**Checked on the real range** [C], four squares of 4 km, every floor in them, the least number of blocks to take away from the floor to
+the highest land of its square (the top 0.5%):
+
+| | Floors | Free | The others |
+|---|---|---|---|
+| Without rock | 20 | 14 | 1.0 to 2.3 blocks |
+| With rock | 21 | 17 | 0.8 to 6.1 blocks |
+
+From one floor to the next is never more than that. The upper blocks round a summit may cost more, and nothing is done about it: *"een
+top is in het echt ook niet makkelijk bereikbaar"*.
+
+**How a test holds it for every range**, in two halves:
+
+1. **For every range there can be**: `a_floor_opens_at_its_lower_end`, on the function alone. Over every `was` within a stair, every `h`
+   and every distance (in steps of a block), with every rim and step the types allow: `h - cut(h) <= 3 * deep + 1`. No world is made.
+   With it, what is left to go wrong is the old land.
+2. **For the ranges there are**: `every_floor_has_a_way_out`. The nodes with a stair within 250 km of the middle of the map, three
+   seeds, in the order of a hash; round each a square of 4 km; `check::way_up` (from `LAND.md` step 0) from its floor to the next one and to
+   the highest land: at most 16 blocks. CI runs 12 squares; an ignored test runs 300, once, in the pull request of step 3.
+
+## 8. The rock goes on, and first
+
+`LAND.md` says the rock layers in the climb are #570's to switch on, `ROCK_LAYERS.md` that they are the mountains'. **They are the
+mountains', and it is step 1.** It is built and proved (`Maps::with_rock`, §12.15) and off in the game.
+
+- **What it changes.** The heights stay. A young range goes from one even slope to cliffs with ledges between them and gentler land
+  behind. Plain land hardly changes: 0.04% of it is over 45 degrees [M]. An old range gets low steps.
+- **How much wall.** `LAND.md` step 5 takes the hardest layers down to 2.2 and holds a young range to 12% over 45 degrees and 2.5% over
+  60 (`a_range_has_few_walls`). That holds for the land before §5. The valleys' own walls, 4 to 5% of a young range, are meant and are
+  counted apart (`a_range_has_the_floors_and_walls_it_should`).
+- **The same layers everywhere.** The cliffs of the climb, the walls of §5, the canyons and the ledges of §6 read one `Stack` and one
+  tilt. So a ledge a river falls over runs on into the cliff beside it.
+- **Which rock shows** is `ROCK_LAYERS.md`'s. Its layers wind; within 24 blocks of a valley's wall they lie calm, as at a canyon's
+  (its §3 foresees it), so that a ledge is the top of a layer.
+
+## 9. The data, and who makes it
+
+| What | Where it lives | Who makes it | Size |
+|---|---|---|---|
+| `Stairs` | on the river nodes of map level 1, and of 2 and 3 where they follow a coarser line | the region of map level 1 (valleys and ledges), that of map level 2 (ledges of its own lines) | 8 bytes a node |
+| A brook's new level: `low_in`, `low_out` at the ends of its line, `at`, where along it it falls over a wall | on the other river nodes of map levels 2 and 3 | their region, after the water, in one pass from the highest node down | the same 8 bytes, and 1 |
+| `Fall` | in `Near`, for one question | `Hydro::near_area` | not kept |
+| The falls of a canyon | in its record | `canyon/lift.rs` | 40 bytes each, some 50 at most |
+
+A river node goes from 80 to 96 bytes. The old height of a main line is kept: the cut needs it.
+
+Files. New: `map/stairs.rs` (`Stairs`, how it is made, `level`) and `worldgen/valley.rs` (`cut` and its constants), both pure functions that
+know no map. Changed: `map/region.rs` and `map/rivers.rs` (fill the fields), `hydro/mod.rs` (`Fall`, the two points at a lip, the old
+height and the stair on `PiecePoint`), `river_ground.rs` (the order below), `map/maps.rs` (the bounds), `canyon/lift.rs`, `places.rs`.
+
+**The order in which a column's ground is made** (`WorldGen::ground_at` stays the one place):
+
+1. the maps' ground with the rivers at their old heights: today's code, not touched;
+2. the cut, for every main river within 512;
+3. the rivers at their new heights: channel, banks, slot. Today's code again, only for lines whose height changed;
+4. the canyons, as now.
+
+Integers in 1/256 block, `sqrt` for a distance as `river_ground.rs` has it, ordered iteration, nothing remembered that decides
+anything. Everything follows from the seed and the place.
+
+## 10. Seen from far
+
+- **Every quad under 2,048 has the valleys**: map levels 3 and 2 answer with the cut, at the corner's own point, with the same function
+  as a block. Map levels 1 and 0 answer without it, and a quad of 2,048 starts some 90 km away.
+- **Why there it may be left out.** On average the cut lowers a young range by 17 to 22 blocks [C]. At that switch two levels may differ
+  by 128 in nine cells of ten (§12.7). At 512 they may differ by 32, and one quad in ten is lowered by 64 or more [C]. So map level 2
+  must have it.
+- **No ridge moves.** Above a wall the land is, to the bit, what it was. What stands against the sky is not touched by this design at
+  any distance; step 1 changes it once, for all distances together.
+- **The bounds.** `surface_bound` puts its low side 224 deeper where a stair lies within 512 (80 of rim, 144 of step). Without that a
+  valley's floor is culled as if it were under the ground.
+
+## 11. Cost
+
+| What | Budget | How estimated | Measured first in |
+|---|---|---|---|
+| The rock: a column of a tile | 14.6 to 29 ns | measured [R §12.15] | step 1, `--bench worldgen` |
+| The rock: a region of map levels 2 and 3 | 6 to 10 ms | 40 to 75% more in the prototype [R §12.21.8] | step 1 |
+| The cut: a column within 512 of a main river | 25 ns; 16 over a young range, 0 elsewhere | a canyon's wall, which looks up the same things, adds under 29 [R]; two columns in three of a young range lie that near | step 3 |
+| So a tile of 32 x 32 in a young range | 46 µs, with rock and valleys | 1,024 x 45 ns | step 3 |
+| A region of map level 1 / 2 / 3 | + 0.1 / 0.4 / 0.3 ms on 14.5 / 5.8 / 6.0 | one stair a node; two table lookups a point; one distance a brook node [E] | steps 2 and 3 |
+| Memory of a view | + 3 MB on 90 | 16 bytes a river node, some 200,000 nodes [E] | step 3 |
+| Triangles at the valley eye | within 10% of today | floors are flat and merge, walls do not [E] | step 3, `--bench gate` |
+
+If the column goes over its budget: the nearest main river is found once for a square of 8 x 8, as the canyons' winners are, and only
+squares near a wall ask for each column.
