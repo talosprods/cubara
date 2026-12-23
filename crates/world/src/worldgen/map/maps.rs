@@ -1661,6 +1661,46 @@ impl Maps {
                 }
             }
         }
+        // The water of a closed basin (§12.26) stands at its level, never over its rim
+        // less `LEVEL_UNDER_RIM`, and the basin's nodes lie in the box of its level-0
+        // nodes (a node's reach is a node more all round): the bound's top takes in
+        // that cap. The cap, not the level: the level reads regions that a bound
+        // never makes, and a bound is one rule made or not (`surface_bound_known`).
+        let sp0 = SPACING[0];
+        let size0 = REGION_NODES as f64 * sp0;
+        let pad = sp0;
+        for rz in ((f64::from(min[1]) - pad) / size0).floor() as i64
+            ..=((f64::from(max[1]) + pad) / size0).floor() as i64
+        {
+            for rx in ((f64::from(min[0]) - pad) / size0).floor() as i64
+                ..=((f64::from(max[0]) + pad) / size0).floor() as i64
+            {
+                let made = get(RegionKey::new(0, rx, rz))?;
+                for b in made.ground.basins() {
+                    if b.bounds[0] > b.bounds[2] || b.inflow <= 0 || b.rim > i64::from(i32::MAX) / 2
+                    {
+                        continue;
+                    }
+                    let (x0, z0) = (
+                        (b.bounds[0] - 1) as f64 * sp0 - pad,
+                        (b.bounds[1] - 1) as f64 * sp0 - pad,
+                    );
+                    let (x1, z1) = (
+                        (b.bounds[2] + 2) as f64 * sp0 + pad,
+                        (b.bounds[3] + 2) as f64 * sp0 + pad,
+                    );
+                    if x1 < f64::from(min[0])
+                        || x0 > f64::from(max[0])
+                        || z1 < f64::from(min[1])
+                        || z0 > f64::from(max[1])
+                    {
+                        continue;
+                    }
+                    let cap = b.rim - super::basin::LEVEL_UNDER_RIM;
+                    hi = hi.max(i32::try_from(cap).unwrap_or(i32::MAX));
+                }
+            }
+        }
         Some((lo, hi))
     }
 

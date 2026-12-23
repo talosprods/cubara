@@ -174,6 +174,8 @@ pub struct Near {
     pieces: Vec<Piece>,
     /// The lakes the query found (see [`Near::lakes`]).
     lakes: Vec<Lake>,
+    /// The nodes of closed basins with water that touch the area (see [`Near::pools`]).
+    pools: Vec<Pool>,
     /// Room for the lakes a line is cut by.
     scratch: Vec<Lake>,
     jobs: Vec<Job>,
@@ -186,6 +188,19 @@ pub struct Near {
     /// address of other maps made later can never be the same one (a bare address
     /// could come back after the maps were dropped).
     owner: std::sync::Weak<Maps>,
+}
+
+/// One node of a closed basin that holds water: the place of the node and the level of
+/// the basin's water (§12.26), as the plane of the ground sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pool {
+    pub x: f64,
+    pub z: f64,
+    /// The water's level, blocks above the sea.
+    pub level: f64,
+    /// The square of the reach of the node in the plane's fit: `2.7` spacings
+    /// squared (a column farther than that weighs nothing).
+    pub reach2: f64,
 }
 
 /// How many nodes' lines a [`Near`] remembers. Chosen, not derived: a walk along
@@ -214,7 +229,10 @@ struct MemoNode {
 
 impl PartialEq for Near {
     fn eq(&self, o: &Self) -> bool {
-        self.points == o.points && self.pieces == o.pieces && self.lakes == o.lakes
+        self.points == o.points
+            && self.pieces == o.pieces
+            && self.lakes == o.lakes
+            && self.pools == o.pools
     }
 }
 
@@ -234,6 +252,7 @@ impl Near {
         self.points.clear();
         self.pieces.clear();
         self.lakes.clear();
+        self.pools.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -253,6 +272,14 @@ impl Near {
     /// is [`lake_top`] and the ground inside it [`lake_ground`].
     pub fn lakes(&self) -> &[Lake] {
         &self.lakes
+    }
+
+    /// **The nodes of closed basins that hold water**, of the map level that answers the
+    /// question, whose reach in the plane's fit touches the area (the lakes' sibling,
+    /// §12.26): a column takes the nearest of them and is under water where its ground
+    /// is under that node's basin level.
+    pub fn pools(&self) -> &[Pool] {
+        &self.pools
     }
 
     /// The pieces with their points, in the fixed order.
@@ -447,6 +474,71 @@ impl Hydro {
         }
     }
 
+    /// The nodes of map level `level` that drain to a closed basin with a level above
+    /// the sea and lie within the plane's reach of `[min, max]`, into `out.pools`
+    /// in the fixed order of the nodes (nothing without lakes in the maps).
+    fn pools_of_level(&self, out: &mut Near, level: usize, min: [f64; 2], max: [f64; 2]) {
+        if !self.maps.has_lakes() {
+            return;
+        }
+        let sp = SPACING[level];
+        let reach = 1.64 * sp + 1.0;
+        let rsz = REGION_NODES as f64 * sp;
+        let r = REGION_NODES as i64;
+        let reach2 = 2.7 * sp * sp;
+        let (rx0, rx1) = (
+            ((min[0] - reach - sp) / rsz).floor() as i64,
+            ((max[0] + reach + sp) / rsz).floor() as i64,
+        );
+        let (rz0, rz1) = (
+            ((min[1] - reach - sp) / rsz).floor() as i64,
+            ((max[1] + reach + sp) / rsz).floor() as i64,
+        );
+        for rz in rz0..=rz1 {
+            for rx in rx0..=rx1 {
+                let made = self.held(out, RegionKey::new(level, rx, rz));
+                let (gx0, gx1) = (
+                    (((min[0] - reach) / sp).floor() as i64 - 1).max(rx * r) - rx * r,
+                    (((max[0] + reach) / sp).ceil() as i64 + 1).min(rx * r + r - 1) - rx * r,
+                );
+                let (gz0, gz1) = (
+                    (((min[1] - reach) / sp).floor() as i64 - 1).max(rz * r) - rz * r,
+                    (((max[1] + reach) / sp).ceil() as i64 + 1).min(rz * r + r - 1) - rz * r,
+                );
+                for j in gz0..=gz1 {
+                    for i in gx0..=gx1 {
+                        let Some(basin) = made.ground.basin_at(i as usize, j as usize) else {
+                            continue;
+                        };
+                        let n = made.ground.node(i as usize, j as usize);
+                        if n.bad
+                            || n.x < min[0] - reach
+                            || n.x > max[0] + reach
+                            || n.z < min[1] - reach
+                            || n.z > max[1] + reach
+                        {
+                            continue;
+                        }
+                        let Some(l) = self.maps.basin_level(basin) else {
+                            continue;
+                        };
+                        // A basin whose water stands less than a block over the sea is
+                        // the sea's (§12.26, decision 12): the sea's rule draws it.
+                        if l < SEA_SNAP {
+                            continue;
+                        }
+                        out.pools.push(Pool {
+                            x: n.x,
+                            z: n.z,
+                            level: l as f64 / 256.0,
+                            reach2,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     /// **The lakes alone** that touch the rectangle `[min, max]` (blocks) for a
     /// footprint of `q` blocks (a far quad's width), into `out` (cleared first): the
     /// same lakes [`near_area`](Self::near_area) returns, with no river line drawn.
@@ -454,6 +546,7 @@ impl Hydro {
     pub fn lakes_area(&self, min: [f64; 2], max: [f64; 2], q: i32, out: &mut Near) {
         self.begin(out);
         self.lakes_of_level(out, lod_level(q), f64::from(q) / 32.0, min, max);
+        self.pools_of_level(out, lod_level(q), min, max);
     }
 
     fn collect(
@@ -565,6 +658,7 @@ impl Hydro {
         }
         // 2b. The lakes of the same level, by the same footprint.
         self.lakes_of_level(out, level, thin, min, max);
+        self.pools_of_level(out, level, min, max);
         // 3. The pieces: every line of those nodes that the area and the footprint
         //    ask for.
         for k in 0..out.order.len() {

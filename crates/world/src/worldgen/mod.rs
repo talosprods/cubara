@@ -1237,7 +1237,11 @@ impl WorldGen {
                 .and_then(|r| r.column(x, z, plane))
         } else if let Some(r) = self.rivers.as_ref().filter(|r| in_tile && r.contains(x, z)) {
             r.column(x, z, plane)
-        } else if plane < 0 {
+        } else if plane < 0
+            && !(self.maps.has_lakes() && self.maps.land_field(f64::from(x), f64::from(z)).0 >= 0.0)
+        {
+            // Under the sea no river is worked out; inland under the sea level (a
+            // closed basin's floor, §12.26) the lakes' and basins' water is.
             None
         } else {
             self.lone_rivers(x, z).column(x, z, plane)
@@ -3330,6 +3334,8 @@ impl WorldGen {
 #[cfg(test)]
 mod climate_tests;
 
+#[cfg(test)]
+mod basin_water_tests;
 #[cfg(test)]
 mod lake_block_tests;
 

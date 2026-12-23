@@ -28,6 +28,7 @@
 
 use std::sync::Arc;
 
+use super::hydro::Pool;
 use super::hydro::{bed_height, lake_floor_depth, Hydro, Near, KM2};
 use super::map::lakes::{Lake, LAKE_REACH};
 use super::map::maps::{Maps, Steep};
@@ -114,6 +115,8 @@ pub struct Reach {
     /// The lakes the query found (`Near::lakes`): each pulls the columns within
     /// [`LAKE_REACH`] of its radii and [`LAKE_PAD`] more, and no others.
     lakes: Vec<Lake>,
+    /// The nodes of closed basins with water that the query found (`Near::pools`).
+    pools: Vec<Pool>,
 }
 
 impl Reach {
@@ -121,6 +124,8 @@ impl Reach {
     pub fn fill(&mut self, near: &Near) {
         self.lakes.clear();
         self.lakes.extend_from_slice(near.lakes());
+        self.pools.clear();
+        self.pools.extend_from_slice(near.pools());
         self.segs.clear();
         for (_, pts) in near.pieces() {
             for w in pts.windows(2) {
@@ -159,7 +164,7 @@ impl Reach {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.segs.is_empty() && self.lakes.is_empty()
+        self.segs.is_empty() && self.lakes.is_empty() && self.pools.is_empty()
     }
 
     pub fn len(&self) -> usize {
@@ -598,6 +603,13 @@ impl Reach {
 }
 
 impl Reach {
+    /// **The closed basins' water** (§12.26, the prototype's `kind 4`): a column whose
+    /// ground is under the water level of the basin of the nearest node (within the
+    /// plane's reach) has water at that level. No floor is shaped: the ground is the
+    /// maps' deepened one. Nearest among the nodes that drain to a basin only (the
+    /// prototype's heaviest of all nodes: at a basin's edge, where the ground is
+    /// over the level, the two agree).
+    ///
     /// **The lakes' step of the column** (issue #353 part 3, #354 decision 6, the
     /// prototype's): after the rivers have carved, a column inside a lake's
     /// outline is the lake's floor ([`hydro::lake_ground`](super::hydro::lake_ground)
@@ -613,6 +625,23 @@ impl Reach {
     /// The sea beats a lake: no lake is worked out for a plane under the sea (the
     /// caller). A lake's water top is [`bed_height`] of its level, so a lake less than
     /// a block over the sea is drawn at the sea (decision 12).
+    pub fn pools_step(&self, x: f64, z: f64, r: &mut Raised) {
+        let mut best: Option<(f64, f64)> = None;
+        for p in &self.pools {
+            let d2 = (x - p.x) * (x - p.x) + (z - p.z) * (z - p.z);
+            if d2 < p.reach2 && best.is_none_or(|(b, _)| d2 < b) {
+                best = Some((d2, p.level));
+            }
+        }
+        if let Some((_, level)) = best {
+            if r.water.is_none() && r.ground < level {
+                r.water = Some(level);
+                r.dir = 0;
+                r.dry_bed = false;
+            }
+        }
+    }
+
     pub fn lakes_step(&self, sv: &mut dyn FnMut() -> f64, x: f64, z: f64, r: &mut Raised) {
         for l in &self.lakes {
             let reach = LAKE_REACH * l.r + LAKE_PAD;
@@ -948,6 +977,7 @@ impl Rivers {
                 .iter()
                 .filter(|l| !l.dry)
                 .map(|l| (f64::from(bed_height(l.h)) / 256.0).ceil() as i32)
+                .chain(reach.pools.iter().map(|p| p.level.ceil() as i32))
                 .max()
                 .unwrap_or(0);
             return Self {
@@ -1012,6 +1042,7 @@ impl Rivers {
                     .filter(|l| !l.dry)
                     .map(|l| (f64::from(bed_height(l.h)) / 256.0).ceil() as i32),
             )
+            .chain(reach.pools.iter().map(|p| p.level.ceil() as i32))
             .max()
             .unwrap_or(0);
         Self {
@@ -1372,6 +1403,9 @@ impl Rivers {
         if t >= 0.0 && !self.reach.lakes.is_empty() {
             self.reach.lakes_step(&mut || climb.sv, fx, fz, &mut r);
         }
+        if !self.reach.pools.is_empty() {
+            self.reach.pools_step(fx, fz, &mut r);
+        }
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }
@@ -1384,9 +1418,6 @@ impl Rivers {
     /// segment (the same step as [`work_out_with`](Self::work_out_with) ends in).
     fn lakes_alone(&self, x: i32, z: i32, plane: i32) -> Option<Blocks> {
         let t = f64::from(plane) / 256.0;
-        if t < 0.0 {
-            return None;
-        }
         let mut r = Raised {
             ground: t,
             water: None,
@@ -1396,14 +1427,17 @@ impl Rivers {
             nearest_level: 0.0,
         };
         let (fx, fz) = (f64::from(x), f64::from(z));
-        let near = self.steep.as_ref().expect("lakes are in reach");
-        let steep = self.maps.steepness();
-        let (mx, mz) = (
-            f64::from(x.div_euclid(CELL) * CELL + CELL / 2),
-            f64::from(z.div_euclid(CELL) * CELL + CELL / 2),
-        );
-        self.reach
-            .lakes_step(&mut || steep.steep(near, 3, mx, mz, 1.0), fx, fz, &mut r);
+        if t >= 0.0 && !self.reach.lakes.is_empty() {
+            let near = self.steep.as_ref().expect("lakes are in reach");
+            let steep = self.maps.steepness();
+            let (mx, mz) = (
+                f64::from(x.div_euclid(CELL) * CELL + CELL / 2),
+                f64::from(z.div_euclid(CELL) * CELL + CELL / 2),
+            );
+            self.reach
+                .lakes_step(&mut || steep.steep(near, 3, mx, mz, 1.0), fx, fz, &mut r);
+        }
+        self.reach.pools_step(fx, fz, &mut r);
         if r.water.is_none() && r.ground.to_bits() == t.to_bits() {
             return None;
         }
@@ -1451,6 +1485,7 @@ mod tests {
         Reach {
             segs,
             lakes: Vec::new(),
+            pools: Vec::new(),
         }
     }
 
@@ -1579,6 +1614,7 @@ mod tests {
     fn a_lake(dry: bool) -> Reach {
         Reach {
             segs: Vec::new(),
+            pools: Vec::new(),
             lakes: vec![Lake {
                 x: 0.0,
                 z: 0.0,

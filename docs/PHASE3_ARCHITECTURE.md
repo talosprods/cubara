@@ -10180,3 +10180,36 @@ tile and had lakes since §12.24.
    any lake, lakes on: 156.9, 155.7, 159.4, 40.9. The cost is the lake's outline per sampled column
    inside its box: up to +23% on a patch that lies on a lake, none elsewhere.
 5. **The box**: a far patch's box reads `surface_bound`, which takes in a lake's top (§12.24 item 3).
+
+### 12.26 The water of closed basins in the blocks (#353 part 3; behind the switch)
+
+The prototype's rule (`column`, `kind 4`): the basin level of the node that weighs most in the
+column's fit is the column's `lev`; where the fitted ground is under it, the column is water at
+`lev`. Built as the lakes' sibling, in the same step of the column function (after the rivers and
+the lakes), so the single column, the tile and the far patch are one function.
+
+1. **Data.** `Ground` keeps, per node, the basin it drains to (`basin_at`, 2 bytes a node, nothing
+   for a region with no basin node) and the region's basins. `Hydro` lists, for the area of a query
+   and the map level that answers it, the nodes of basins with water as `Pool {x, z, level,
+   reach2}` (`Near::pools`, next to `Near::lakes`; `Maps::basin_level` is the level). A level under
+   one block over the sea is dropped: decision 12 draws it at the sea, and the sea's rule
+   draws a basin whose water would stand under the sea (§12.23 item 4: 3 basins of seeds 2000 and
+   3000). So `lowest_water` of a far box (`SEA_LEVEL - 1`) holds.
+2. **The step** (`Reach::pools_step`): the nearest pool node within `2.7` spacings squared; if the
+   column holds no river water and its ground is under the node's level, the water is the level.
+   The ground is the maps' deepened one: no floor is shaped and no bank lifted (the prototype
+   draws none). PROVISIONAL, as the prototype's: the nearest node of a basin stands for the
+   heaviest node of all; the two differ only where a basin node and a non-basin node are both
+   in reach, at a rim, where the ground is over the level anyway.
+3. **The bound.** The top takes in `rim - 2 blocks` of every basin whose box of level-0 nodes
+   (one node more all round) touches the area (`Maps::lakes_widen`). The cap, not the level: the
+   level reads regions that a bound never makes, and the bound is one rule made or not
+   (`surface_bound_known`). It is looser than needed over a half-full basin, tight over the
+   full ones (nearly all: the measured basins stand at `rim - 2`). The low side needs nothing: no
+   water is drawn under the ground. `highest_water` takes in the levels too (the water bound of a
+   tile).
+4. **Measured** (`the_basin_water_measured`): wet basins over 2 blocks in the nine regions round
+   the origin: 272 (seed 1000), 227 (2000), 259 (3000); the largest of seed 2000 stands at 392.9
+   blocks (rim 394.9), 837 of the 512-block grid's columns are water, about 220 square km.
+   Proofs: `a_wet_basin_is_water_at_its_level_and_never_over_its_rim`, the tile and the far patch
+   agree, `the_bound_holds_a_basins_water`, `the_pools_of_a_query_stand_over_the_sea_and_under_the_rim`.
