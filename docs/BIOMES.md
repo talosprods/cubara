@@ -577,3 +577,49 @@ goes. *Numbers in the PR:* `--bench gate` and `--bench worldgen` before and afte
 
 New golden pictures: `wood_from_inside` and `wood_from_a_hill` (1), `beach` and `two_biomes_reach_the_horizon` (3), `ten_grounds` (4), `six_trees` (5), `desert_river` and `oasis` (6).
 
+## 16. Choices filled in
+
+What the owner did not say and the player will notice. All PROVISIONAL: one value or one file each.
+
+| What the player gets | It could also be | Where it stands |
+|---|---|---|
+| One land is over an hour's walk wide, and most kinds lie within two hours of the start | twice as wide, as built | four constants in `climate.rs` |
+| Every 100 blocks up it gets one and a half degrees colder | 0.65, as in reality: mountains green to the top | `LAPSE` |
+| In a mild land the tops are white all year from 2,000 blocks, near the sea from 1,150 | only the very highest tops are white | follows from `LAPSE` |
+| Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
+| The driest grassland is yellow all year and has no trees | green everywhere, yellow in winter only | `steppe.ron` |
+| The cold plain is yellow grass with patches of gravel | snow all year | `tundra.ron` |
+| Between two lands runs one clean edge, with bays | both grounds mixed over a strip | the bend in `biome.rs` |
+| The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
+| A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
+| Trees are big: an oak 7 to 9 blocks, a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
+| Every kind of wood gives the same planks | a colour of plank for each tree | the recipes |
+| From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `trees.rs` |
+| In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
+| A desert river has 55 to 160 blocks of green on both sides | a narrow line, or nothing | `soak` |
+| A swamp lies only beside the water of the wettest forests, and is rare | a land as large as the others | `swamp.ron` |
+| A delta is wet meadow with few trees, without a block of its own | reeds, a ground of its own | `delta_at` |
+| A beach is a narrow strip just above the sea; in the cold it is gravel | wide beaches of dunes | `surfaces.ron` |
+| The wind always blows from the same side, so all ranges are dry on the same side | it turns from region to region | the shadow in `climate.rs`, as built |
+| Sand, gravel and mud are dug by hand, volcanic rock needs a pick | | the block files |
+| Sand and gravel stay where they are when he digs under them | they fall, as in the classic game: see §17 | |
+
+## 17. Left out on purpose
+
+- **Flowers, high grass, reeds, cactus, bushes.** No issue names them. Their place is a `plants` list in the biome's file, and the small pass that saplings bring.
+- **Falling sand and gravel.** They should fall in the end, as in the classic game. It is a change to the simulation, not to the land; the list of things that will
+  happen (`SEASONS.md` §8.1) is its home.
+- **Snow, ice, autumn, rain.** The seasons'. **Animals and villages** by biome: later blocks, that read the biome from `surface_at`.
+- **A colour of grass that slides from place to place.** #365 chose a block for each climate instead.
+- **Cold and heat for the player**: *"geen kou en warmte effecten"*.
+
+**Where this differs from the issues**, for whoever builds from them:
+
+| Issue | It says | Here, and why |
+|---|---|---|
+| #361 | 0.65 °C, a swing that grows with height, 80% of the crossings drier | 1.5, one swing, the test asks the rule itself (§4.2, §4.4) |
+| #362 | ±40 centi-°C of noise per column; the ground's depth is 3 | a slow bend (§6.3); 1 to 5 by the biome |
+| #363 | the ground's kinds in every vertex | 5 bits a face: the far terrain is made of faces since #422 |
+| #364 | one tree a chunk column at most; kinds mix over the whole way between two climates; `places_on` | squares of 8 x 8, or no wood can be (§8.1); 3 km on either side, since that whole way is 28 km in the middle and all grassland would be half wooded [C]; `grows_on`, one list |
+| #365 | patches of 20 km or more; nine files | stretches of 18 km, the measure of somebody who walks; ten files, the steppe is one |
+| `PHASE3` §12.6 | the larger of the humidity and the nearness of water | the sum (§5) |
