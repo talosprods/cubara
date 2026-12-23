@@ -83,9 +83,12 @@ jobs:
   # Before this every test ran on all three. What that found in the five weeks up
   # to it: three tests went red on the Mac alone (one a timing flake, mended in
   # #551; one a flight that failed on Linux the same day; one a drawing test,
-  # which the Mac still runs), while about 120 times GitHub had no Mac to give,
-  # each of them a red check on a pull request with nothing wrong in it. The
-  # Mac's one job took 105 minutes, and every pull request waited for it.
+  # which the Mac still runs). On Windows alone one fault was its own: its shader
+  # compiler refused the far trees' shader. The scene builds every pipeline there
+  # is when it is made, so the goldens saw that too, and Windows still runs them.
+  # Against that, about 120 times GitHub had no Mac to give, each of them a red
+  # check on a pull request with nothing wrong in it. The Mac's one job took 105
+  # minutes, and every pull request waited for it.
   #
   # The parts:
   #
