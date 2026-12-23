@@ -1,0 +1,227 @@
+//! The colours of a canyon's rock (§12.21.9): stone in other colours, the
+//! block of its layer's colour wherever a canyon lifts the land.
+
+use super::tests_walls::fixture;
+use super::*;
+use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::rock::Stack;
+use crate::worldgen::{OreSet, TerrainBlocks, WorldGen, CONTINENT_SEED_MIX, SEA_LEVEL};
+use cubara_voxel::{rock, BlockId, Chunk};
+
+const SEED: u64 = 4000;
+
+/// Blocks in which every colour of the rock is a block of its own.
+fn blocks() -> TerrainBlocks {
+    TerrainBlocks {
+        oak: None,
+        ores: OreSet::EMPTY,
+        grass: BlockId(1),
+        soil: BlockId(2),
+        stone: BlockId(3),
+        water: BlockId(4),
+        rock: std::array::from_fn(|k| BlockId(10 + k as u16)),
+    }
+}
+
+/// The colour the rule gives the block `(x, y, z)` of a column of tilt
+/// `tilt`, said here again: the stack's at the block's middle height.
+fn wears(stack: &Stack, tilt: i64, y: i32) -> usize {
+    stack.colour_at(i64::from(y - SEA_LEVEL) * 256 + 128 - tilt)
+}
+
+/// **Where a canyon lifts the land, stone is the rock of its layer's colour**,
+/// at every block of the wall and under it: the colour of the stack at the
+/// block's middle height under the column's tilt, the same from a job's patch
+/// and for the block alone, and never plain stone. Each wall shows several
+/// colours, and across a range the tilt moves them.
+#[test]
+fn a_canyons_stone_is_the_rock_of_its_layers_colour() {
+    let blocks = blocks();
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture(kind);
+        let (gen, walls, c) = (f.gen(), f.walls(), f.canyon());
+        let stack = Stack::new(f.maps.seed(), false);
+        let (mut rock_blocks, mut tilted, mut moved) = (0, 0, 0);
+        let mut seen = [0u32; rock::COLOURS];
+        for [px, pz] in f.wall_points(24) {
+            let tile = gen.tiled([px - 4, pz - 4], [px + 4, pz + 4]);
+            for (x, z) in [(px, pz), (px + 3, pz - 2), (px - 4, pz + 4)] {
+                assert_ne!(c.lift_at(x, z), 0, "{kind:?}: a wall point on lifted land");
+                let tilt = walls.tilt(x, z);
+                tilted += u32::from(tilt != 0);
+                let top = gen.surface_height(x, z);
+                for y in top - 90..=top {
+                    let alone = gen.block_at(x, y, z, blocks);
+                    assert_eq!(
+                        tile.block_at(x, y, z, blocks),
+                        alone,
+                        "{kind:?} ({x}, {y}, {z})"
+                    );
+                    let Some(block) = alone else { continue };
+                    if [blocks.grass, blocks.soil, blocks.water].contains(&block) {
+                        continue;
+                    }
+                    let colour = wears(&stack, tilt, y);
+                    assert_eq!(block, blocks.rock[colour], "{kind:?} ({x}, {y}, {z})");
+                    assert_eq!(gen.rock_colour(x, y, z), Some(colour));
+                    rock_blocks += 1;
+                    seen[colour] += 1;
+                    moved += u32::from(colour != wears(&stack, 0, y));
+                }
+            }
+        }
+        let colours = seen.iter().filter(|n| **n > 0).count();
+        eprintln!("{kind:?}: {rock_blocks} blocks of rock, by colour {seen:?}, {tilted} of 72 columns tilted, {moved} blocks the tilt recoloured");
+        assert!(
+            rock_blocks > 4_000,
+            "{kind:?}: {rock_blocks} blocks of rock"
+        );
+        assert!(colours >= 3, "{kind:?}: {colours} colours on the walls");
+        // The wide canyon lies on plain land, where the rock is level; the
+        // narrow one crosses a range, whose folds tilt it.
+        if kind == Kind::Narrow {
+            assert!(tilted > 0 && moved > 0, "no column's tilt moved a band");
+        }
+    }
+}
+
+/// **A chunk holds the same rock** as the blocks asked one by one: level 0's
+/// `generate` does not go through `block_at`. And a coarse chunk over a wall
+/// holds rock in more than one colour, and no plain stone where every column
+/// under it is the canyon's.
+#[test]
+fn a_chunk_over_a_wall_holds_the_rock() {
+    let blocks = blocks();
+    let f = fixture(Kind::Narrow);
+    let gen = f.gen();
+    let n = Chunk::SIZE as i32;
+    let mut rock_blocks = 0;
+    for [px, pz] in f.wall_points(4) {
+        let top = gen.surface_height(px, pz);
+        let origin = [
+            px.div_euclid(n) * n,
+            (top - 8).div_euclid(n) * n,
+            pz.div_euclid(n) * n,
+        ];
+        let chunk = gen.generate(origin, 1, blocks);
+        for ly in 0..n {
+            for lz in 0..n {
+                for lx in 0..n {
+                    let (x, y, z) = (origin[0] + lx, origin[1] + ly, origin[2] + lz);
+                    let block = chunk.get(lx as usize, ly as usize, lz as usize);
+                    let alone = gen.block_at(x, y, z, blocks).unwrap_or(BlockId::AIR);
+                    assert_eq!(block, alone, "({x}, {y}, {z})");
+                    rock_blocks += u32::from(blocks.rock.contains(&block));
+                }
+            }
+        }
+        // A coarse chunk of cells 4 wide round the same point.
+        let step = 4;
+        let wide = n * step;
+        let origin = [
+            px.div_euclid(wide) * wide,
+            (top - 16).div_euclid(wide) * wide,
+            pz.div_euclid(wide) * wide,
+        ];
+        let lifted = (0..=1).all(|i| {
+            (0..=1).all(|j| {
+                f.canyon()
+                    .lift_at(origin[0] + i * (wide - 1), origin[2] + j * (wide - 1))
+                    != 0
+            })
+        });
+        let coarse = gen.generate(origin, step, blocks);
+        let mut colours = std::collections::BTreeSet::new();
+        for ly in 0..n as usize {
+            for lz in 0..n as usize {
+                for lx in 0..n as usize {
+                    let block = coarse.get(lx, ly, lz);
+                    if blocks.rock.contains(&block) {
+                        colours.insert(block.0);
+                    }
+                    assert!(
+                        !(lifted && block == blocks.stone),
+                        "plain stone in a canyon's coarse chunk"
+                    );
+                }
+            }
+        }
+        assert!(lifted, "a coarse chunk on lifted land at ({px}, {pz})");
+        assert!(
+            colours.len() >= 2,
+            "a coarse chunk over a wall in {} colours",
+            colours.len()
+        );
+    }
+    assert!(
+        rock_blocks > 1_000,
+        "{rock_blocks} blocks of rock in the chunks"
+    );
+}
+
+/// **Outside a canyon's lifted land rock is stone**, right up to its edge, and
+/// in a world without canyons everywhere: no block of rock is ever placed
+/// there, and the same columns hold the same stone as before.
+#[test]
+fn outside_a_canyon_rock_is_stone() {
+    let blocks = blocks();
+    // The column's blocks from its top down 40: none of rock, from a job's
+    // patch and for the block alone; how many are stone.
+    let stone_under = |gen: &WorldGen, x: i32, z: i32| {
+        let top = gen.surface_height(x, z);
+        let tile = gen.tiled([x - 2, z - 2], [x + 2, z + 2]);
+        let mut stone = 0;
+        for y in top - 40..=top {
+            assert_eq!(gen.rock_colour(x, y, z), None, "({x}, {y}, {z})");
+            assert_eq!(tile.rock_colour(x, y, z), None, "({x}, {y}, {z}) of a tile");
+            let block = gen.block_at(x, y, z, blocks);
+            assert_eq!(tile.block_at(x, y, z, blocks), block, "({x}, {y}, {z})");
+            assert!(
+                !block.is_some_and(|b| blocks.rock.contains(&b)),
+                "rock at ({x}, {y}, {z})"
+            );
+            stone += u32::from(block == Some(blocks.stone));
+        }
+        stone
+    };
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let f = fixture(kind);
+        let (gen, c) = (f.gen(), f.canyon());
+        let plain = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, Maps::new(SEED));
+        // Without canyons, the walls' own columns are stone.
+        let mut stone = 0;
+        for [x, z] in f.wall_points(12) {
+            stone += stone_under(&plain, x, z);
+        }
+        assert!(
+            stone > 100,
+            "{kind:?}: {stone} blocks of stone under the plain land"
+        );
+        // With them, the columns round the lifted land's rectangle, and the
+        // unlifted ones inside it.
+        let (min, max) = c.lifted_area();
+        let (mut outside, mut stone) = (0, 0);
+        for k in 0..40 {
+            let x = min[0] - 2 + (max[0] - min[0] + 4) * k / 39;
+            let z = min[1] - 2 + (max[1] - min[1] + 4) * k / 39;
+            for (x, z) in [
+                (x, min[1] - 2),
+                (x, max[1] + 2),
+                (min[0] - 2, z),
+                (max[0] + 2, z),
+                (x, min[1] + 3),
+                (min[0] + 3, z),
+            ] {
+                if c.lift_at(x, z) != 0 || f.plan.canyons.iter().any(|o| o.lift_at(x, z) != 0) {
+                    continue;
+                }
+                outside += 1;
+                stone += stone_under(&gen, x, z);
+            }
+        }
+        assert!(
+            outside > 100 && stone > 500,
+            "{kind:?}: {outside} columns outside, {stone} blocks of stone"
+        );
+    }
+}

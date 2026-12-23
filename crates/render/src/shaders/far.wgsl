@@ -55,6 +55,10 @@ struct Params {
     // What a face of water shows (issue #342): the mean of the texture the
     // voxels' water wears.
     water_color: vec4<f32>,
+    // What the stone of a face of a giant canyon's rock shows, by colour
+    // (`cubara_voxel::rock::PALETTE`): the means of the textures the voxels'
+    // rock wears.
+    rock_color: array<vec4<f32>, 8>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
     // `far_trees.rs`'s `TintGpu`): `.x` the trunk heights in use, `.yzw` the
     // fade (`fade.wgsl`); per height its density where every column may grow
@@ -115,6 +119,9 @@ const DIR_TOP: u32 = 0u;
 const DIR_POS_X: u32 = 1u;
 const DIR_NEG_X: u32 = 2u;
 const DIR_POS_Z: u32 = 3u;
+// A face's kind (`FarFace::pack`).
+const KIND_WATER: u32 = 1u;
+const KIND_ROCK: u32 = 2u;
 const FACE_NORMALS = array<vec3<f32>, 5>(
     vec3<f32>(0.0, 1.0, 0.0),
     vec3<f32>(1.0, 0.0, 0.0),
@@ -154,7 +161,11 @@ fn vs_main(
     // A face of water (issue #342): the top of a quad of water, or a side
     // of one. It stands at its water top, is drawn `WATER_SURFACE` above
     // that, and shows the water's colour.
-    let water = ((word0 >> 28u) & 1u) != 0u;
+    // What the face is made of (`FarFace::pack`): 0 ground whose stone is
+    // plain stone, 1 water, 2 to 9 ground whose stone is a canyon's rock of
+    // colour `kind - 2`.
+    let kind = word0 >> 28u;
+    let water = kind == KIND_WATER;
     let wall = dir != DIR_TOP;
     // Which of the face's four corners (`FarFace::shader_corner` is these
     // lines, and a test holds it against `FarFace::corners`): bit 0 of the
@@ -341,7 +352,7 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let colour = select(face_colour(dir, word2) * face_open(word2), params.water_color.rgb, water);
+    let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);
     out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
     return out;
 }
@@ -471,12 +482,17 @@ fn tree_tint(p: vec3<f32>, wooded: f32, quad: f32) -> vec4<f32> {
 // what level 0's risers facing its way are made of (issue #423 decision 2);
 // a top's is the surface block, or the floor of a pit level 0 shows from
 // above there (`WorldGen::top_layer`).
-fn face_colour(dir: u32, word2: u32) -> vec3<f32> {
+fn face_colour(dir: u32, word2: u32, kind: u32) -> vec3<f32> {
     let surface = f32(word2 & 0xFFu) / 255.0;
     let soil = f32((word2 >> 8u) & 0xFFu) / 255.0;
     let shown = select(params.side_color.rgb, params.top_color.rgb, dir == DIR_TOP);
-    return shown * surface + params.soil_color.rgb * soil
-        + params.stone_color.rgb * (1.0 - surface - soil);
+    // The stone under it: plain, or a giant canyon's rock in its layer's
+    // colour (`FarFace::rock`).
+    var stone = params.stone_color.rgb;
+    if kind >= KIND_ROCK {
+        stone = params.rock_color[min(kind - KIND_ROCK, 7u)].rgb;
+    }
+    return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);
 }
 
 // How much of its light a face keeps: `mesh.wgsl`'s ambient occlusion,

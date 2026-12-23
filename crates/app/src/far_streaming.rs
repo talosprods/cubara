@@ -302,6 +302,7 @@ pub fn far_faces_of(faces: &[far::Face]) -> Vec<FarFace> {
             open: f.open,
             trees: f.trees,
             water: f.water,
+            rock: f.rock,
         })
         .collect()
 }
@@ -3102,6 +3103,9 @@ mod tests {
     #[test]
     fn the_renderer_and_the_world_agree_on_the_patch_size() {
         assert_eq!(cubara_render::FAR_QUADS, far::PATCH_QUADS);
+        // A patch over a canyon has more faces than quads and lines (its walls
+        // are cut by layer): the renderer refuses one over its own limit.
+        assert_eq!(cubara_render::far::FAR_MAX_FACES, far::PATCH_MAX_FACES);
         // A face travels in three words (`FarFace::pack`): every height the
         // terrain can have, and the tallest step between two of them, must
         // fit their fields, or a mountain is drawn clamped.
