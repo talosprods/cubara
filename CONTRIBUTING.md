@@ -77,6 +77,17 @@ Every check of a PR is green before it merges (GitHub Actions,
   After a merge the same jobs build `main` for the cache and run no test: its
   tree is the one the pull request's round tested.
 
+A branch that has no machine to build on can borrow one of GitHub's before there
+is a pull request: `.github/workflows/try.yml` runs the cargo commands you name on
+it, from `main`'s cache, in about three minutes:
+
+```bash
+gh workflow run try.yml --ref <branch> -f cargo='test -p cubara-sim ;; clippy --workspace'
+```
+
+It judges nothing. Nothing lands by it, and no speed measured there means anything:
+its graphics card is software.
+
   GitHub often has no Mac to give. Then that job's tests may run on a Mac of our
   own, on exactly the tree that merges, and the PR says so.
 
