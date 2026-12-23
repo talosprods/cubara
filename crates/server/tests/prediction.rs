@@ -163,7 +163,7 @@ impl Harness {
 
     /// The same, with **a pool in the lane** (issue #343): four blocks of
     /// water, three wide and nine long, its top level with the lane's floor,
-    /// starting five blocks ahead of the client. Walled and floored in stone
+    /// its near end six blocks ahead of the client. Walled and floored in stone
     /// on both sides, so nothing about it depends on what the terrain under
     /// the lane happens to be.
     ///
@@ -190,8 +190,8 @@ impl Harness {
         h
     }
 
-    /// The client's feet, in blocks above the lane's floor (negative in the
-    /// pool), as the client believes them.
+    /// How far the client's feet are under the lane's floor, in blocks, as
+    /// the client believes them: zero on the lane, four on the pool's bed.
     fn depth_below_the_lane(&self) -> f32 {
         // The eye is 1.62 over the feet.
         self.lane[1] as f32 - (self.believed().pos.y.to_f32() - 1.62)
