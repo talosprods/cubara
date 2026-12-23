@@ -1406,7 +1406,8 @@ water, under water, by 7.1; `WADE_DEPTH_16THS`), P3 §9.32. Test T35. It touches
 *The player sees:* the view and the breath go under water exactly at the surface when
 wading in a river.
 
-**L6. Generated falls are cells, and the coarse wall.** After G0.
+**L6. Generated falls are cells, and the coarse wall.** After G0, on the falls
+`MOUNTAINS.md` ("Where a river falls") puts in the rivers' lines.
 `crates/world/src/worldgen/mod.rs` (`level0` and `block_of` give the curtain from
 `beside(x, z)`, which already holds the four neighbours' grounds;
 `WorldGen::generated_water`, whose class is a cell's code, D4), `river_ground.rs`, `crates/world/src/morph.rs` (fall
