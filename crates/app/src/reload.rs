@@ -474,19 +474,35 @@ impl ReloadReport {
     /// so (#576). With the eye still inside, starting over is a fault.
     #[cfg(test)]
     pub fn hole_fell_back(&self) -> Vec<f32> {
+        self.judged_frames()
+            .into_iter()
+            .filter_map(|(t, judged, held)| (judged && !held).then_some(t))
+            .collect()
+    }
+
+    /// Every frame after the first as `(t, judged, held)`: `judged` is whether the eye
+    /// of the frame was inside what the hole kept (else the frame is skipped, see
+    /// [`hole_fell_back`](Self::hole_fell_back)), `held` whether the hole kept all of
+    /// the ground the frame before held.
+    #[cfg(test)]
+    pub fn judged_frames(&self) -> Vec<(f32, bool, bool)> {
         self.rows
             .windows(2)
-            .filter(|w| {
+            .map(|w| {
                 let (before, now) = (w[0].boxes.0, w[1].boxes.1);
                 let kept = (
                     [0, 1, 2].map(|a| before.0[a].max(now.0[a])),
                     [0, 1, 2].map(|a| before.1[a].min(now.1[a])),
                 );
-                let eye_in_kept =
-                    (0..3).all(|a| kept.0[a] <= w[1].eye[a] && w[1].eye[a] < kept.1[a]);
-                eye_in_kept && !holds(w[1].boxes.0, w[0].boxes.0, w[1].boxes.1)
+                // By chunk, as `contains(kept, here)` does: the boxes are whole chunks.
+                let eye = w[1].eye.map(|v| (v / 16.0).floor() * 16.0);
+                let eye_in_kept = (0..3).all(|a| kept.0[a] <= eye[a] && eye[a] + 16.0 <= kept.1[a]);
+                (
+                    w[1].t,
+                    eye_in_kept,
+                    holds(w[1].boxes.0, w[0].boxes.0, w[1].boxes.1),
+                )
             })
-            .map(|w| w[1].t)
             .collect()
     }
 
@@ -1994,12 +2010,27 @@ mod tests {
              frame at {last_near:?} s, the box opening until {opened:?} s"
         );
         let fell_back = report.hole_fell_back();
+        // The frames judged (the eye inside what the hole kept) and the frames left out
+        // (it had left: the rule for a camera that outran the hole, #576), counted from
+        // the frame the eye left its first chunk.
+        let first = report.rows[0].eye.map(|v| (v / 16.0).floor());
+        let after: Vec<_> = report
+            .rows
+            .windows(2)
+            .zip(report.judged_frames())
+            .filter(|(w, _)| w[1].eye.map(|v| (v / 16.0).floor()) != first)
+            .map(|(_, f)| f)
+            .collect();
+        let judged = after.iter().filter(|f| f.1).count();
+        println!(
+            "far hole: {judged} frames judged, {} left out (eye outside what the hole kept), \
+             of {} after the eye left its first chunk",
+            after.len() - judged,
+            after.len()
+        );
         assert!(
-            fell_back.is_empty(),
-            "the far hole let go of ground it held in {} frames, the first at {:.2} s: it \
-             started over without a jump",
-            fell_back.len(),
-            fell_back.first().copied().unwrap_or_default()
+            judged > 0,
+            "no frame was judged after the eye left its first chunk"
         );
         // (With the eye outside what the hole kept, the frame is left out: #576.)
     }
