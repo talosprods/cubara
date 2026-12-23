@@ -10055,7 +10055,7 @@ change. He sees it in the result, and his word replaces ours.
 | How long a day and a season last | A day of 50 minutes, four days a season. A new world starts on a spring morning (#367) |
 | How a sapling grows | All at once after two to three days of growing season, if there is room; if not, it tries again in the next one (#375) |
 | The steel ratio | One steel from one iron block. He leans to it: *"ijzer makkelijk te krijgen is, maar dan wel de 9 ratio"* |
-| Which recipes take copper, iron or steel | Tools: copper, then steel, then diamond. Rails: copper with the power ore. The rest keeps iron until the recipes are gone through |
+| Which recipes take copper, iron or steel | Gone through one by one in [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) §9. Copper: the first tools, and what touches water, ticks or carries a signal (bucket, rails). Iron: what is heavy, shuts or points. Steel: what cuts or stops a blow |
 | How fast clusters grow along a layer | *"niet al te snel"*: fast at first and slower with the distance, no step a player would notice |
 | A bottom to the world | None |
 | What else changes with depth | Nothing but the size of the clusters |
@@ -10084,6 +10084,7 @@ Each of these is the design to build from. Where one of them and an older sectio
 | [`BIOMES.md`](BIOMES.md) | The real temperature, ten biomes, their grounds and trees | #360 to #365 |
 | [`SEASONS.md`](SEASONS.md) | Snow, ice, the year of the trees, saplings and growth | #370 to #375 |
 | [`ROCK_LAYERS.md`](ROCK_LAYERS.md) | Winding layers with an ore in each | #570 |
+| [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) | What each ore is for: the tools, the blast furnace, the suit, the recipes. Its steps 1, 2, 5 and 6 come before the ores go on | #570 |
 | [`VOLCANOES.md`](VOLCANOES.md) | A dark cone whose lava rises and falls | #351 |
 | [`CAVES.md`](CAVES.md) | A network of cracks, streams under the ground, halls | #535 |
 

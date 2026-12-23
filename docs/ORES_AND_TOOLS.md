@@ -35,6 +35,8 @@ ground. *Later* (§10): automation, magic, trade and the nether, each with a des
 6. **Things for the house:** a chest, blocks of every metal and gem, smooth stone, a lantern, a compass that points home, a clock that tells the hour under the ground, a bucket.
 7. **No step asks more than half an hour of digging.** §5 has the sums, and the one number that had to move to make it so.
 
+**By the phase's own rule** (`ROADMAP.md`: what does it deepen, make possible, replace): it deepens digging, the crafting grid, the furnace and the fall. What one finds now decides what one can do next. It replaces the iron pick, the one pick for everything and the one fire for everything.
+
 ## 3. The first ten hours
 
 Told for one player who also builds and looks around. The minutes of digging are §5's [C]; the hours are an estimate that half of an hour is digging [E]. A day lasts 50 minutes and a season four days
@@ -57,8 +59,8 @@ minutes of digging, near the surface it is over twenty. What you hold then digs 
 that burns while you dig on. You make it piece by piece, the chestplate first. In a full suit a fall of thirty blocks costs about half your hearts, where it used to kill. Your bag is full all the time, so there is a chest, and then a row of
 them; there are blocks of iron in the wall because you can, a lantern over the door, and a compass, because by now you have walked a long way.
 
-**The sixth hour: diamond.** Only a steel pick wins it. Going straight down you pass a bed of white-blue rock about every 230 blocks. You follow it down, and five to eight minutes later there are eight to sixteen blue stones in the wall.
-Three are a pick that lasts longer than everything you had together. Seven are all three tools, twenty-four the best suit of this world: another seven to twenty-five minutes.
+**The sixth hour: diamond.** Only a steel pick wins it. Going straight down you pass a bed of white-blue rock about every 240 blocks. You follow it down, and five to eight minutes later there are eight to sixteen blue stones in the wall.
+Three are a pick that lasts longer than everything you had together. Seven are all three tools, twenty-four the best suit of this world: another five to twenty minutes.
 
 **The tenth hour.** Leaves have fallen, and at the end of the day the first snow reaches the valley. You have the best tools there are. In a chest lies what waits: gold, for magic; the power ore, for
 machines; a few emeralds, for the first village; and diamonds you did not spend, for the gate.
@@ -130,7 +132,7 @@ useless until there are enemies, and this is a land of canyons. Drowning and lav
 | steel | 15 | 3 | 7 | 11 | 51 |
 | diamond | 20 | 2 | 4 | 6 | 99 |
 
-From the rim of a canyon, 200 to 450 blocks up [R: §12.21], every suit is too little. A blow costs every piece one use for each four points of damage, at least one [S: its wiki, page Durability].
+From the rim of a canyon, 200 to 450 blocks up [R: `PHASE3_ARCHITECTURE.md` §12.21], every suit is too little. A blow costs every piece one use for each four points of damage, at least one [S: its wiki, page Durability].
 
 **One suit is enough.** This is a rule for every design that comes after this one: a better suit is better at everything, and whatever magic adds goes on the suit that is worn. No suit may have something the
 others lack, because that is the day somebody carries two. The test of step 4 holds it.
@@ -261,8 +263,7 @@ are built with the first thing that can: a field nobody reads is not added. The 
 | Steel: points / uses | 2 / 1,485 | 6 / 2,160 | 5 / 2,025 | 2 / 1,755 | 15 | 216 iron |
 | Diamond: points / uses | 3 / 2,970 | 8 / 4,320 | 6 / 4,050 | 3 / 3,510 | 20 | 24 diamonds |
 
-Points: copper's, iron's (for steel) and diamond's in the classic game [S: its wiki, page Armor]. Uses: its base of 11, 16, 15 and 13, times 22 for copper (twice there, as the tools), 135 for steel (nine times its iron), 270 for diamond.
-There is no suit of leather or iron.
+Points: copper's, iron's (for steel) and diamond's in the classic game [S: its wiki, page Armor]. Uses: its base of 11, 16, 15 and 13, times 22 for copper (twice there, as the tools), 135 for steel (nine times its iron), 270 for diamond. There is no suit of leather or iron.
 
 ### 7.4 Blocks and things
 
@@ -436,7 +437,7 @@ pub enum Station { #[default] Furnace, BlastFurnace }        // SmeltRecipeDef {
 
 | Step | Save | World hash | Wire |
 |---|---|---|---|
-| 1, 2, 5, 6, 8 | same form | same form; the pinned numbers move, because ids go by sorted name | names differ, so an older build is refused at the door, as built [R: `fingerprint.rs`] |
+| 1, 2, 5 to 8 | same form | same form; a new name moves the pinned number, because ids go by sorted name | names differ, so an older build is refused at the door, as built [R: `fingerprint.rs`] |
 | 3 chest | `FORMAT_VERSION` + 1: a list of chests in the header | every chest's places, in the order of the positions | `Effect::BlockEntity` carries a furnace or a chest; a chest is at most 170 bytes [C] |
 | 4 suit | `FORMAT_VERSION` + 1: four places a player | the four places | what others wear, sent as the shirt's colour is: on a change and when somebody comes into view |
 
@@ -471,9 +472,9 @@ rock layers (RL):         RL 3 ------> 5 copper ---> 6 gems --+--> RL 7: the ore
 after RL 7:               7 compass and clock (the clock after LIGHT 2)    8 lantern (after LIGHT 10)    bucket: WATER_FLOW B1
 ```
 
-**1 to 4 wait for nothing and can start now.** 5 and 6 are built beside RL 4 to 6. **RL 7 waits for 1, 2, 5 and 6 and for `size`.** So copper, its tools and the steel furnace are there before the first new ore is, no
+**1 to 4 wait for no other design and can start now.** 5 and 6 are built beside RL 4 to 6. **RL 7 waits for 1, 2, 5 and 6 and for `size`.** So copper, its tools and the steel furnace are there before the first new ore is, no
 tool of iron can be made from step 2 on, and there is no day on which a metal lies in the ground without a use. Every pull request shows its tests red with the mistake named here. Every step that adds names moves the pinned
-hash of `crates/server/tests/survival_replay.rs`, since ids go by sorted name; the PR says so.
+hash of `crates/server/tests/survival_replay.rs`; steps 3 and 4 also move `crates/sim/tests/determinism.rs`, because the digest grows. The PR says which.
 
 **Step 1. Every tool its own work.** *Sees: an axe that fells a tree and a shovel that opens the ground, of wood and of stone. A pick is for rock now.*
 - §4.2 and §12.1: `ToolKind`, `tool` in every block file and tool file, `ItemRegistry::work`, read in `tick_mining_for` and `break_at_as`. Four items (axe and shovel, wood and stone), six recipes, four pictures in `texture_art.rs`.
@@ -490,9 +491,8 @@ hash of `crates/server/tests/survival_replay.rs`, since ids go by sorted name; t
 
 **Step 2. Steel.** *Sees: a new furnace beside the old one, a block of iron going in, a bar of steel coming out, and a pick that goes through rock like nothing before. No iron pick can be made any more.*
 - §6: `Station`, `at`, `Interact::BlastFurnace`; `advance_furnace` asks the block at the position; `place_held_as` and `interact_as` treat both furnaces alike. The line in the bag that says what fire makes of a thing.
-- Items: stone from cobble, block of iron and back, blast furnace, steel, its pick, axe and shovel (tier 4). `assets/recipes/iron_pick.ron` goes; its item stays (§12.3). In today's world a stone pick wins iron, so the way is open: 32 iron, about eight minutes [C: 1% of
-  all stone below y 40].
-- Waits for: 1. If `LIGHT.md` 9 is there, `cubara:blast_furnace_lit` comes with it; otherwise that step makes both. Files: `crates/voxel/src/{smelt,registry}.rs`, `crates/server/src/lib.rs`, `crates/app/src/main.rs` (the tooltip), `assets/`. Goldens: `item_icons`, a new `two_furnaces`.
+- Items: stone from cobble, block of iron and back, blast furnace, steel, its pick, axe and shovel (tier 4). `assets/recipes/iron_pick.ron` goes; its item stays (§12.3). In today's world a stone pick wins iron, so the way is open: 32 iron, about eight minutes [C: 1% of all stone below y 40].
+- Waits for: 1. If `LIGHT.md` 9 is there, `cubara:blast_furnace_lit` comes with it; otherwise that step makes both. Files: `crates/voxel/src/{smelt,registry}.rs`, `crates/server/src/lib.rs`, `crates/app/src/main.rs` (the tooltip), `assets/`. New goldens: `metal_icons`, `two_furnaces`.
 
 | Test | The mistake it catches |
 |---|---|
@@ -501,7 +501,7 @@ hash of `crates/server/tests/survival_replay.rs`, since ids go by sorted name; t
 | `a_blast_furnace_catches_up_as_it_ticks` (`advance(n)` against n times `advance(1)`, over 40,000 ticks and through a sleep) | the station asked once and kept, or asked of the wrong place |
 | `a_placed_blast_furnace_burns` (placed, filled, never opened) | `place_held_as` knows one furnace only |
 | `nothing_makes_an_iron_tool`; `an_iron_pick_of_before_still_digs` (a save with one at 217 uses) | the recipe left; the item deleted too early, so the save drops it |
-| `from_a_bare_hand_to_a_steel_pick` (the script of `survival_replay` goes on: 32 ore, 6 coal or its worth in logs, through real actions) | a step that cannot be made in the game, however right the files are |
+| `from_a_bare_hand_to_a_steel_pick` (a second script in the manner of `survival_replay.rs`, whose own stays as it is: 32 ore, 3 stone, the fuel, all through real actions) | a step that cannot be made in the game, however right the files are |
 
 **Step 3. A chest.** *Sees: the bag can be emptied at home.*
 - `BlockEntity { Furnace, Chest }` in `crates/world/src/block_entity.rs`, 27 places that keep a tool's wear; `Action::ClickChest { pos, slot, right }` with the click rules of `Crafting::exchange` and the reach check of `click_furnace_as`; a panel of three rows; broken, it spills what is in it, as a furnace does.
@@ -516,8 +516,8 @@ hash of `crates/server/tests/survival_replay.rs`, since ids go by sorted name; t
 
 **Step 4. The suit.** *Sees: himself and the others in steel, four places beside the bag, and a fall he walks away from.*
 - §4.4: `armour` in the item files; `Player::worn`, four places; `Player::take_blow` for falls, which calls `take_damage`; drowning keeps calling that directly. `points` stands on the player as a number, since `physics::step` has no item list, and is in `PlayerState`, so the client foretells the same fall.
-- Put on by a click in its place, or by using it from the hand (it changes places with what is worn). Ten small shields above the hearts, only when something is worn. On the figure at most 1/16 block outside the body; `a_figure_fits_the_body` gets exactly that allowance.
-- Waits for: 2. Files: `crates/sim/src/{player,physics,save,hash}.rs`, `crates/server/src/{lib,wire,others}.rs`, `crates/render/src/{figure,panel,scene}.rs`, `assets/`. Goldens: `three_players` in three suits, the bag's.
+- Put on by a click in its place, or by using it from the hand (it changes places with what is worn). Ten small shields above the hearts, only when something is worn. On the figure at most 1/16 block outside the body; `a_figure_fits_the_body_the_simulation_collides_with` gets exactly that allowance.
+- Waits for: 2. Files: `crates/sim/src/{player,physics,save,hash}.rs`, `crates/server/src/{lib,wire,others}.rs`, `crates/render/src/{figure,panel,scene}.rs`, `assets/`. Goldens: a new `three_suits`; the bag's changes; `three_players` must not.
 
 | Test | The mistake it catches |
 |---|---|
@@ -549,3 +549,51 @@ hash of `crates/server/tests/survival_replay.rs`, since ids go by sorted name; t
 - Two pure functions in `crates/app/src/dials.rs` (new): `needle(from, yaw, home) -> 0..16` and `hour(share_of_day) -> 0..16`; 16 pictures each. Test: `the_needle_points_home` (16 places round home, 16 looks: the sign of the yaw); `the_clock_reads_the_servers_hour`.
 
 **Step 8. The lantern.** *Sees: a light worth hanging over a door.* Waits for: 2, `LIGHT.md` 10 (torch, `props.rs`). `emits: 15`, two ids: it stands or hangs. Nugget and lantern, three recipes. Test: `a_lantern_needs_a_floor_or_a_ceiling`; golden: a room with one.
+
+## 14. Pictures before building
+
+Made by the step named, two to four variants each, no text in them; they are judged side by side. Every set from the ground at 5 and 60 blocks and, for blocks, from the air.
+
+| Before | What | Variants |
+|---|---|---|
+| 2 | **Steel beside iron**, as bar, block and pick, in the bag and in the hand. Nobody may take one for the other | colour alone (iron warm and pale, steel cool and dark); colour and a head of its own for every metal; colour and a bright edge |
+| 2 | The blast furnace beside the furnace, cold and burning, by day and at night | dark stone with iron bands; all iron; a taller opening with a chimney's mouth |
+| 3 | A chest in a room and three in a yard | plain planks; planks with a copper band; darker wood than the wall behind it |
+| 4 | The suit on a figure, copper, steel and diamond, from all sides, in snow and in a cave | a thin shell; heavy plates; plates with the shirt showing between |
+| 5, 6 | Blocks of the metals and gems as a wall, a floor and a tower | one smooth plate; plates with rivets; stacked bars |
+
+## 15. Choices filled in
+
+Ours, not his. His word replaces them.
+
+| What he left open | What we build | The other choice | Where |
+|---|---|---|---|
+| What a pick opens | Stone wins copper and iron; copper wins gold and the power ore; steel wins diamond and emerald | Iron only with a copper pick: nobody could skip copper, but iron would not be easy to get any more | `requires_tier` in `assets/blocks` |
+| How fast tools are and how long they last | Every step is two faster; 50, 150, 400, 2,250 and 4,500 blocks. Copper is what the iron pick was | Copper as in the classic game, 5 and 190: hardly better than stone | `speed`, `durability` in `assets/items` |
+| Whether one tool does everything | A pick for rock, an axe for wood, a shovel for soil; the wrong one works like a hand | One pick for all, as today: axe and shovel would be for show | `tool` in both folders; `ItemRegistry::work` |
+| How rare the rare ores are | Diamond and emerald lie in clusters of half the size, gold and the power ore of three quarters; 16 diamonds at a time, deep in | All alike: 120 diamonds at a time, and the ladder ends at the first find | `size` in `ROCKS` |
+| What the special furnace does | Steel, with one coal in half a minute a piece, and raw metal in half the time | Steel only | `at` and `ticks` in `assets/smelting` |
+| What armour is made of | Steel, as the tools; copper before it, diamond after it | Iron: a suit for 24 ore, and steel only for tools | `assets/items`, `assets/recipes` |
+| What armour does before there are enemies | It takes its share of a fall: steel 60% | Nothing in a fall, as in the classic game | `Player::take_blow` |
+| Whether one needs several suits | No. A better one is better at everything, and magic comes on the one that is worn | Suits with gifts of their own | a rule (§4.4) and its test |
+| What a bucket is made of | Three copper | Three iron | `bucket.ron` |
+| Compass and clock | Iron and copper, each with one power dust | The clock of gold; both later | their recipes |
+| When iron tools go | With steel: none can be made any more. Who has one uses it up; the worlds of before the new rock are set aside with it | When copper is in the ground: some weeks of a tool he does not want | `iron_pick.ron` |
+| Whether a chest waits for the villages | No, the clusters fill the bag first | With the villages | step 3 |
+| What happens to a block one made and broke | It comes back, whatever broke it | Nothing without the right pick, as in the classic game: nine diamonds gone by one mistake | `requires_tier` 0 |
+| How the game tells of steel | Under a thing's name stands what fire makes of it | Nothing: one has to know it | the tooltip |
+| What a blow will do | The tier plus three with a sword | Decided with the enemies | §7.2, not in the code |
+
+## 16. Left out, and where this design is weakest
+
+**Left out on purpose:** repair and the anvil (with magic); old tools melted down; copper that turns green; suits of leather or iron; a block of steel; a bucket of lava; doors, bars, chains and ladders (a block is a cube today); a larger chest; a list of
+recipes, allowed since `PHASE2_ARCHITECTURE.md` §3.1 and useful from 50 recipes on; amethyst, which he never named. And every rule of §10.
+
+**Weakest**, the worst first:
+
+1. **The minutes are sums, not play.** They come from flat beds and a player who knows where to go. The first who can check them is RL 6: put steps 1, 2, 5 and 6 in its world, play from a bare hand, and write down the minute of the first copper pick, the first steel and the first diamond. More than
+   twice §5.2's: move `KEEP` or `size`, not the recipes.
+2. **A suit may make mountains tame.** In diamond one falls 99 blocks. The lever is one line: points count half in a fall.
+3. **Three quarters for gold and the power ore is a guess** until magic and automation know their prices. After RL 7 another number costs a world version.
+4. **Gold, emerald and most of the power ore wait in a chest.** That is honest and a little dull. If those designs stay away long, the ores will feel unfinished.
+5. **Creative gives one stack of every block into 36 places** [R: `grant_creative_loadout`]. With the rocks, the ores and these there are more. It needs a list to pick from; that is not designed here.

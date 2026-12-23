@@ -39,7 +39,7 @@ A fluid that keeps volume was specified, prototyped and measured, and is rejecte
 
 ## 2. What the player gets
 
-- A bucket, made of three iron, takes a block of water from the sea, a lake or any
+- A bucket, made of three copper, takes a block of water from the sea, a lake or any
   river cell, however shallow, and places it as a source. Before the bucket is built (step B1), every flow
   starts by digging next to water the generator made.
 - Dig a bank and the river runs into the trench, up to 7 blocks on the flat, without
@@ -1206,7 +1206,7 @@ be built at the same time on another machine.
 | L6 | generated falls are cells (R3); the coarse wall | **G0**, L1, L4, S1, S2 | S3 to S5 |
 | L7 | the far terrain's rivers and falls; the bench's water eyes | L3, L6 | S4 to S7 |
 | L8 | simulated water drawn | L4, S1 | S4 to S7 |
-| B1 | the bucket | S5, L8 | S6, S7, L5, L7 |
+| B1 | the bucket | S5, L8, copper (`ORES_AND_TOOLS.md`) | S6, S7, L5, L7 |
 
 ### 10.1 The order: what shows first is built first
 
@@ -1393,7 +1393,8 @@ can land before S5.
 edges as streaked columns with foam where it lands, and moves the way it flows.
 
 **B1. The bucket** (new issue, under #344). After S5 and L8, when a player's water
-runs and is drawn.
+runs and is drawn, and after step 5 of [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md), which
+makes the copper ingot. Copper lies in the ground from PR 7 of `ROCK_LAYERS.md` on.
 Files: `assets/items/bucket.ron` and `water_bucket.ron`, `assets/recipes/bucket.ron`,
 their two item textures; `crates/voxel/src/item.rs` (`ItemDef` gains two optional
 fields, defaulted like `tier` and `burn_ticks` so no other item changes:
@@ -1408,9 +1409,9 @@ feet when there is none); `crates/server/src/predict.rs` (the client predicts th
 and the swap, not the flow).
 
 How it works, with what is in the repository: an item is a RON file under
-`assets/items/` and a recipe one under `assets/recipes/` (as `iron_pick.ron`: a
+`assets/items/` and a recipe one under `assets/recipes/` (as `stone_pick.ron`: a
 pattern, a key, an output); ids come from the names. The recipe is three
-`cubara:iron_ingot` in a V (`"I I"`, `" I "`), giving one `cubara:bucket`, which stacks
+`cubara:copper_ingot` in a V (`"C C"`, `" C "`), giving one `cubara:bucket`, which stacks
 to 16; `cubara:water_bucket` does not stack.
 
 - **Taking.** The player uses an empty bucket on a water cell. It fills only from a
@@ -1425,7 +1426,7 @@ to 16; `cubara:water_bucket` does not stack.
   any source. Where the generator has water in that cell, the block is the generator's
   and the cell is pinned again. The bucket in his hand is empty again.
 
-Tests: `the_bucket_is_three_iron` (the recipe, and no other arrangement);
+Tests: `the_bucket_is_three_copper` (the recipe, and no other arrangement);
 `a_bucket_takes_only_standing_water` (each of the nine states and a river top at every
 `fill16`: it fills from exactly those above, every `fill16` included, and the block and
 the inventory are untouched otherwise); `a_placed_source_is_run_by_the_rules` (on flat
@@ -1435,7 +1436,7 @@ ground: 113 cells within the settle bound, and all gone after it is taken back);
 (the two-source rule from placed sources); `a_full_bucket_does_not_stack`, and one
 scooped from a stack of empties leaves the rest; the edit-path test T20 gains both
 actions; two clients see the same pour. Each seen red by removing its line.
-*The player sees:* he makes a bucket from three iron, fills it at the sea, a lake or any
+*The player sees:* he makes a bucket from three copper, fills it at the sea, a lake or any
 river, and pours a spring wherever he likes; it spreads, falls and drains
 by the same rules as all water.
 
@@ -1526,7 +1527,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 
 | # | the question | what we build | alternatives | where it stands |
 |---|---|---|---|---|
-| 1 | How does a player make water? | With a bucket made of three iron. It takes a block of water from the sea, a lake or any river cell however shallow, and places it as a source; the sea, lakes and rivers give without end (a river heals by its own rule). A bucket that does nothing at most brooks would look broken, and the player cannot see how full a top block is | a player cannot place water: no bucket, every flow starts by digging next to generated water (what stands until step B1); the bucket fills from a river only where the top block is at least 14 sixteenths full (about one river column in six, 7.6); water in the creative inventory only | `assets/recipes/bucket.ron`, `scoops` and `pours` in the two item files |
+| 1 | How does a player make water? | With a bucket made of three copper (`ORES_AND_TOOLS.md` §4.3: what touches water is copper). It takes a block of water from the sea, a lake or any river cell however shallow, and places it as a source; the sea, lakes and rivers give without end (a river heals by its own rule). A bucket that does nothing at most brooks would look broken, and the player cannot see how full a top block is | a player cannot place water: no bucket, every flow starts by digging next to generated water (what stands until step B1); the bucket fills from a river only where the top block is at least 14 sixteenths full (about one river column in six, 7.6); water in the creative inventory only | `assets/recipes/bucket.ron`, `scoops` and `pours` in the two item files |
 | 2 | Does water keep its volume? | No: sources and levels, as in the classic voxel game | one level per lake that a breach lowers, read by every level of detail (a project of its own, not blocked by this). Finite water per cell is not a real alternative: measured, it never rests on open land | the rule itself, `fluid.rs` |
 | 3 | Which classic rules? | All: 7 levels, falling, toward the nearest drop, two sources make a source | the core only (water spreads as a full diamond over every ledge) | `Rules { edge, create }` in `fluid.rs`, both tested on and off |
 | 4 | A dam across a river | It holds; the river stands against it and runs on below it. Nothing changes on either side; the streaks run into the dam with foam against it and out of it below. From beyond 160 blocks the dam is not drawn and the river looks whole | the river running dry below the dam down to the next tributary (kilometres; a record the river's own function would read) | D4; no constant |

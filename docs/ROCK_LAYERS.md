@@ -199,17 +199,22 @@ The thicknesses of the bands become an array of their own, because they no longe
 
 All rocks are `stone` in another colour, as `rock_1` to `rock_8` are: hardness 135, tier 1, they drop `cobble`. All ores have hardness 210, today's iron ore. A tool of too low a tier breaks the block and gets nothing [R].
 
-| Ore | Tier | Tool today | Drops |
+| Ore | Tier | Its tool | Drops |
 |---|---|---|---|
 | `coal_ore` | 1 | wooden pick | 1 `coal`, `burn_ticks: 1600`: 8 smelts, twice an oak log |
 | `copper_ore` | 2 | stone pick | 1 `raw_copper` |
 | `iron_ore` | 2 | stone pick, as now | 1 `raw_iron`, as now |
-| `gold_ore` | 3 | iron pick, until steel takes its place | 1 `raw_gold` |
+| `gold_ore` | 3 | copper pick | 1 `raw_gold` |
 | `power_ore` | 3 | the same | 4 `power_dust` |
-| `diamond_ore` | 3 | the same | 1 `diamond` |
-| `emerald_ore` | 3 | the same | 1 `emerald` |
+| `diamond_ore` | 4 | steel pick | 1 `diamond` |
+| `emerald_ore` | 4 | the same | 1 `emerald` |
 
 The names `power_ore` and `power_dust` are **PROVISIONAL**: the owner has given it no name. Drops are a fixed count, because `ItemDrop` knows no other.
+
+**There is no iron pick when these ores go on.** The owner wants no iron tools, and a copper pick must have work from the first day. So copper's tools, the blast furnace and steel are built before PR 7: steps 1, 2, 5 and 6 of [`ORES_AND_TOOLS.md`](ORES_AND_TOOLS.md) §13. Its step 2 takes
+the iron pick's recipe away; a pick somebody has keeps digging until it is used up. PR 7 deletes the item, and by its new `WORLDGEN_VERSION` no world it can open holds one.
+
+**A rare ore lies in smaller clusters.** `ROCKS` gets a `size` beside `cards`, by which §5's radius is multiplied: 256 of 256 for coal, copper and iron, 192 for gold and the power ore, 128 for diamond and emerald (`ORES_AND_TOOLS.md` §5.4 has the reason). It is in before PR 7. §5's numbers are for 256.
 
 ### 4.3 Textures
 
@@ -328,7 +333,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 
 **PR 6. Looking.** The game with the switch on, in a world of its own: a canyon, a bare mountain, a tunnel along a bed, a shaft. Bright beside calmer. What is wrong becomes a test first. Numbers of §8 may change here.
 
-**PR 7. On.** The game calls `with_layers`; `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; `iron_ore.png` is drawn anew.
+**PR 7. On.** Waits for steps 1, 2, 5 and 6 of `ORES_AND_TOOLS.md` (§4.2). The game calls `with_layers`; `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
 
 - *Tests*: `a_save_of_the_version_before_is_set_aside_untouched` (the number was not raised); the simulation's pinned hash moves, and the PR says why.
 - *Goldens*: every picture with bare stone: `iron_ore`, `cave_mouth`, `terrain`, `materials`, the `mountain_*`, `maps_mountains`, `far_mountain_range`, `far_terrain_to_the_horizon`, `lod_boundary`, `morph_level_1`, `ring_edge_288m`. Each is looked at, and the PR explains what changed.
@@ -347,7 +352,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | Bright or calmer | Bright | Calmer by 35%: more like stone, rocks harder to tell apart | `srgb` in `ROCKS` |
 | The colour of the power ore's rock | Redder than the canyons have it now | As it is: too like the brown rock without ore | `srgb` of `rock_3` |
 | How near a canyon the winding starts | 24 blocks behind the wall, whole at 624 | At once: beds break off at the wall. 1,200: straight rock for longer | `SHUT`, `FADE` |
-| What each ore needs | Wood for coal, stone for copper and iron, today's iron pick for the rest, until there is steel | Stone for gold too | `requires_tier` in `assets/blocks` |
+| What each ore needs | Wood for coal, stone for copper and iron, copper for gold and the power ore, steel for diamond and emerald | Stone for gold too | `requires_tier` in `assets/blocks` |
 | What the rocks give | Cobble, all of them | Cobble in the rock's colour: building in colour, and 11 more items | `drops` in `assets/blocks` |
 | How long coal burns | 8 smelts, as in the classic game | 4, one log's worth: hardly worth a detour | `burn_ticks` in `coal.ron` |
 | What the power ore gives | 4 dust | 1; a random count, which the drops cannot do yet | `power_ore.ron` |
