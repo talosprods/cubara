@@ -173,7 +173,7 @@ fn a_worn_tool_in_a_furnace_survives_a_save_and_load() {
 
     let dir = std::env::temp_dir().join(format!("cubara-furnace-wear-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(s.save_to(&dir), "the world did not save");
+    assert!(s.save_to(&dir).is_some(), "the world did not save");
 
     let mut loaded = Server::new();
     assert!(loaded.open(&dir), "the saved world did not load");
