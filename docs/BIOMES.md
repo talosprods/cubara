@@ -175,8 +175,8 @@ soak    = the most any water near gives:  600 - 600 * d / reach - 60 * up      (
 
 | Land | Beside the water | Further off |
 |---|---|---|
-| Desert (22 °C, 60) | jungle trees in the first steps, then dry grass with acacias | sand, from 70 to 110 blocks off along a wide river |
-| Steppe and grassland (12 °C, 380) | woods along the river | grass |
+| Desert (22 °C, 60) | jungle trees in the first steps, then dry grass with acacias | sand, from 80 to 160 blocks off along a wide river, 55 to 65 along one of 20 wide |
+| Grassland (12 °C, 380), steppe (9 °C, 200) | woods along the river | grass, dry grass |
 | Giant forest (13 °C, 700) | mud and grass, where the ground is within three blocks of the water | forest |
 | Mountain brook | nothing: the ground rises faster than the water reaches | |
 
@@ -238,4 +238,202 @@ that one asks per column.
 | Tundra | 10% | 6% | Swamp | 1% | 1% |
 
 4% of the land is white all summer. The swamp's share hangs on the rivers and is a guess until step 6.
+
+## 7. The data
+
+### 7.1 Ten files for nine biomes
+
+`BiomeRegistry` in `cubara-voxel` loads `assets/biomes/*.ron` as the other registries do. The grassland has two files: the green one and the dry
+one, the steppe #365 names.
+
+```ron
+// assets/biomes/savanna.ron
+Biome(
+    name:   "cubara:savanna",
+    at:     Climate(t: 2600, wet: 420),          // or AboveTheTrees, or TooColdForTrees (§6.2)
+    ground: (top: "cubara:dry_grass", sub: "cubara:soil", sub_depth: 3),
+    patch:  None,                                // or Some((block: "cubara:mud", share: 500))
+    bed:    "cubara:sand",                       // the ground under water
+    trees:  (share: 30, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
+)
+```
+
+| Biome | Point: °C, wetness | Top | Under it | Bed | Squares with a tree | Trees, by weight |
+|---|---|---|---|---|--:|---|
+| Tundra | too cold for trees | dry grass, a quarter gravel | soil 2 | gravel | 0 | |
+| Taiga | 0, 550 | **podzol** | soil 3 | gravel | 600 | spruce 9, birch 1 |
+| Giant forest | 13, 700 | grass | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
+| Grassland | 12, 380 | grass | soil 4 | gravel | 12 | oak 3, birch 1 |
+| Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 0 | |
+| Savanna | 26, 420 | dry grass | soil 3 | sand | 30 | acacia |
+| Desert | 22, 60 | **sand** | sand 4 | sand | 0 | |
+| Rainforest | 26, 850 | grass | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
+| Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
+| Alpine meadow | above the trees | grass | soil 1 | gravel | 0 | |
+
+All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at` and the ores (#570).
+`patch` has no noise of its own: it stands where the 64-block octave of the bend (§6.3) is over the value that gives its share. So patches are
+20 to 50 blocks, with an edge like a border's. Two biomes use it, no more: clean fields are what the owner likes.
+
+### 7.2 Rules that go before the biome
+
+`assets/worldgen/surfaces.ron`, the first that holds:
+
+1. **Bed**: the column holds water. The biome's `bed`; but sand where the sea is at most 4 deep, so a beach goes on into the water.
+2. **Beach**: the ground stands at the sea's level or one block above it, `inland < 1,500`, no step of 3 beside it, and it is no swamp.
+   Sand, 3 deep; gravel where the year is colder than 2 °C.
+3. **Rock**: the ground steps 3 blocks or more to one of its four neighbours (#359). Bare `stone_at`.
+4. **Volcano**: on the cone of #351. The rock is `basalt`, and bare where no tree could grow or the ground steps 2 or more; lower down the biome's
+   ground lies on it.
+5. The biome. A canyon's bench (`Cover::Bench`) wears the biome's top on bare rock, as §12.21.2 has it with grass.
+
+### 7.3 What a column wears
+
+```rust
+// crates/world/src/worldgen/biome.rs
+/// Which of the world's grounds a column wears. Worked out from the files at load, never saved. Under 32 (§10).
+pub struct SurfaceId(pub u8);
+
+pub struct Surface { pub top: BlockId, pub sub: BlockId, pub sub_depth: u8 }
+
+impl WorldGen {
+    /// The one answer for a block, a coarse cell, a far quad and a tree. Once per column, never per voxel.
+    pub fn surface_at(&self, x: i32, z: i32) -> SurfaceId;
+}
+```
+
+- The table hangs in `WorldGen` as an `Arc<Surfaces>`, beside `maps`: built once from the registries, no global, no table in the `Copy`
+  `TerrainBlocks` (#362 decision 5 says the same another way). The maps' climate comes with the job's tile (`WorldGen::over_tile`), as its rivers do.
+- `layer_at` takes the depth from the surface (`sub_depth`) where it has `SOIL_DEPTH` today, and `material_at` the three blocks.
+  `top_block`, `top_cover` and `ground_faces` get a `SurfaceId` where they have a `GroundLayer`. The rule which column a wide cell shows stays: `top_pick`.
+- `World::over_test_land` keeps its one surface and its one oak, so the pictures that guard the drawing do not move (§13).
+
+### 7.4 The six blocks
+
+16 x 16, drawn by `crates/render/examples/texture_art.rs` like the others. Colours are the mean, 0 to 255; today's grass is (74, 145, 96),
+soil (104, 68, 44), stone (126, 129, 136) [M].
+
+| Block | Looks like | Digs like | Gives |
+|---|---|---|---|
+| `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
+| `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
+| `dry_grass` | (186, 163, 88). Straw: short upright strokes, light and dark yellow. Sides: soil with a ragged straw fringe of 4 pixels, like the grass | as grass | soil, as grass does |
+| `mud` | (74, 62, 52). Smooth and dark, greyer than soil, with two or three flat wet spots that are lighter and cooler | soil | itself |
+| `podzol` | (104, 78, 38). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Sides: soil with a thin fringe of it | soil | soil |
+| `basalt` | (54, 52, 58). Nearly black, small round pores, some grey crystals. No glow: the lava's light is the light engine's | stone: 135 ticks, needs a pick | itself |
+
+Each has an item of the same name (`PHASE2_ARCHITECTURE.md` §4.2). The five new trees add a log and leaves each. Every log makes the same four
+planks and burns like oak: five recipes, no new plank. No other recipe changes.
+
+### 7.5 The six trees
+
+```ron
+Structure(
+    name:      "cubara:spruce",
+    trunk:     (block: "cubara:spruce_log", heights: (10, 13, 16), width: 1),
+    canopy:    (block: "cubara:spruce_leaves", radius: 3, from: 15, shape: Cone),   // from: per cent of the trunk that is bare
+    grows_on:  ["cubara:podzol", "cubara:grass", "cubara:dry_grass"],
+    deciduous: false,
+)
+```
+
+| Tree | Trunk | Crown | Colours (trunk; leaves) | In winter |
+|---|---|---|---|---|
+| **Oak** | 5, 6 or 7 high | radius 3 from halfway up: round, wide, low (`Blob`, today's rule) | as today; (54, 102, 44) | bare |
+| **Birch** | 8, 9 or 10, slim | radius 2 from halfway: a tall narrow column, rounded on top (`Tall`) | white (214, 210, 198) with short dark dashes; light yellow green (118, 156, 70) | bare |
+| **Spruce** | 10, 13 or 16 | radius 3 from low on: a cone of tiers, each narrower than the one below, a tip of one block (`Cone`) | dark brown (72, 52, 38); blue green (40, 76, 62) | green |
+| **Acacia** | 5, 6 or 7 | radius 4, only at the top: a flat plate two blocks thick (`Flat`) | grey brown (112, 98, 84), cut face orange; olive (128, 138, 60) | green |
+| **Jungle tree** | 12, 15 or 18, bare | radius 4 in the upper third (`Blob`) | green brown (98, 84, 54); deep full green (36, 118, 40) | green |
+| **Giant tree** | 22, 26 or 30, **2 x 2** | radius 5 in the upper two fifths (`Blob`) | red brown (124, 70, 48) with deep upright grooves; dark warm green (62, 94, 44) | green |
+
+- `TreeShape` gets `Tall`, `Cone` and `Flat` in `tree_shape.rs`, the one shape rule for blocks and models. The shape is integer and symmetric.
+  A trunk of 2 x 2 counts distances from its middle, in half blocks.
+- **Three heights a kind**, not a range: every height is a model, and a model is a draw.
+- `density` goes out of the structure: how many there are is the biome's.
+- The registry refuses a crown radius over 5, a trunk wider than 2, and a tree that reaches more than 8 blocks out of its own square.
+- Crooked trunks and hanging branches are left out: the shape rule is one function of two distances and a height.
+
+## 8. Trees
+
+### 8.1 Where they stand
+
+**The ground is divided in squares of 8 x 8, and a square holds one tree or none.** So at most four trees a chunk column. A chunk asks the 4 x 4
+squares that can reach it (it asks 3 x 3 chunk columns now).
+
+1. One hash of the seed and the square gives everything: the place of the trunk in the middle 6 x 6 of the square, the draw, the kind, the height.
+   Trunks are at least 3 apart.
+2. The square follows the biome of its trunk's column, or the one across the border (§6.3).
+3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
+   clearings, and the grassland has small woods.
+4. The kind goes by the weights, the height is one of its three.
+5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359).
+
+Seen from above the crowns cover about 45% of the giant forest, 55% of the jungle, 30% of the taiga, 3% of the savanna [C]. From inside a trunk
+stands every ten steps. Today's oak wood is one tree in 48 squares.
+
+### 8.2 One kind makes way for another
+
+That is the second line of the list above and nothing more: near a border some squares follow the other biome, fewer the further you go. A walk
+from a taiga into a giant forest shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
+
+### 8.3 Near, and open land: as now
+
+Blocks to 160 blocks, models to 1,024, three boxes beyond, a tint after that (`PHASE3` §9.7, §9.16). What changes: a model for each kind and
+height, a tint for each surface (§10) instead of a loop over at most eight trunk heights, and the coarsest quad that carries trees one by one
+stays 16, since a tree of 30 blocks would otherwise be drawn alone out to 9 km.
+
+### 8.4 A wood: from 288 blocks the square stands up
+
+Drawn that way a wood cannot be paid for:
+
+| In view, a giant forest all round, 1920 x 1080 [C] | Trees | Triangles, as trees are drawn now | **with this rule** |
+|---|--:|--:|--:|
+| to 160 blocks (blocks) | 230 | 69,000 | 69,000 |
+| 160 to 288 (level 1) | 520 | 156,000 | 156,000 |
+| 288 to 1,024 (levels 2 and 3) | 8,700 | 1,770,000 | **44,000** |
+| Today, one tree in 48 squares, all of them together | 300 | 39,000 | |
+
+**From level 2 outward, a square that holds a tree in a wood is drawn as ground that reaches to the top of its crown, made of its leaves.** A wood
+is a place whose share, grove counted in, is at least 200 in 1,000. That is one change in one function, the top of a column for coarse cells
+(`column_top` at level 2 and up), and everything that is made for hills works for a wood: the merging of faces, the morph, the late cover, the
+far terrain. The ground under it is not drawn at all.
+
+- It is the same tree: the square's own, at its own height, in its own colour. A cell of level 3 is one square.
+- A side shows leaves as deep as the crown and bark below, so the edge of a wood is dark at its foot.
+- A far quad of 16 or more stands as high as the mean of its crowns where at least half of its sampled squares hold one, else as high as its ground.
+  **So beyond a kilometre a forest costs what a hill costs**, and no list of millions of trees is ever made.
+- Trees outside a wood stay trees.
+
+A frame of 1.0 ms becomes 1.25 to 1.35 ms in the middle of a forest [E: 156,000 triangles more that face the eye, at the 1.6 to 2.2 ns of
+`PHASE3` §9.11]. **This is the largest risk of this document, so it is built and measured first** (step 1), with today's oak. The levers, in this
+order: the squares stand up from 160 blocks; fewer triangles a crown; fewer trees.
+
+## 9. Special places
+
+### 9.1 The oasis
+
+A desert has dry lakes: the lakes of #353 are chosen without the climate, and where nothing flows in they are flat bare ground with a place, an
+outline and an id (`Lake { dry: true, .. }`). **An oasis is a dry lake with a spring**: in dry land (`wet < 250`), of map level 2 (a pond of 40 to
+150 blocks), and `id % SPRING == 0`. It keeps its water at the lake's own level. The water beside it does the rest (§5): jungle trees at the edge,
+a ring of dry grass with acacias, sand. In a cold dry land it is a pond with a few woods round it.
+
+How many: *"10 kms zonder goed water soms"* is read as nine desert places in ten with an oasis or a river within 10 km. That is one oasis for
+136 km², the nearest at 5 to 6 km in the middle [C]. `SPRING` starts at 20 and is set once, by the test that measures it. PROVISIONAL.
+Nothing else is new: near and far draw a lake already.
+
+### 9.2 The river through dry land
+
+Whether a river lives through a desert is #569's: it loses water by the kilometre, and a large one arrives. Its strip is §5. With the climate at
+half scale (§4.1) a river of 200 km meets a dry land more often than before.
+
+### 9.3 The flat delta
+
+#569 makes the plain flat within some kilometres of a large mouth in wet land. It gives that as one number of the place, 0 to 1,000 (`delta_at`).
+Here it does one thing: the share of trees is lowered by nine tenths of it. The ground follows by itself: low, wet, so grass with mud at the
+water. That gives the wide wet meadow. A delta is no biome (#365), it has no block of its own.
+
+### 9.4 The volcano
+
+It takes the climate biome of its place (#365), so its foot can be jungle. Its rock is basalt (§7.2, rule 4), so the top is black. Snow lies on it
+by the ordinary rule. Its lava and the light of it are the light engine's.
 
