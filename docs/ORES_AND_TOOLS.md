@@ -130,7 +130,167 @@ useless until there are enemies, and this is a land of canyons. Drowning and lav
 | steel | 15 | 3 | 7 | 11 | 51 |
 | diamond | 20 | 2 | 4 | 6 | 99 |
 
-A canyon's rim still kills [C: walls of 100 to 300 blocks]. A blow costs every piece one use for each four points of damage, at least one [S: its wiki, page Durability].
+From the rim of a canyon, 200 to 450 blocks up [R: §12.21], every suit is too little. A blow costs every piece one use for each four points of damage, at least one [S: its wiki, page Durability].
 
 **One suit is enough.** This is a rule for every design that comes after this one: a better suit is better at everything, and whatever magic adds goes on the suit that is worn. No suit may have something the
 others lack, because that is the day somebody carries two. The test of step 4 holds it.
+
+## 5. Does the price work?
+
+### 5.1 What a dig brings
+
+`ROCK_LAYERS.md` §5 measured what a player *sees* in the wall of a tunnel. Nobody leaves the rest of a cluster in the rock, so the sum has to be made with whole clusters. The same cluster rule was laid out in
+flat beds of the measured thicknesses, with a tunnel of 1 x 2 through the middle; then scaled so that the ore seen a minute and the mean cluster are the measured ones [C]. With a stone pick, following one bed:
+
+| Blocks in | 0 to 60 | 60 to 128 | 128 to 256 | 256 to 400 | 400 to 600 |
+|---|---|---|---|---|---|
+| Ore seen a minute [M] | 0.5 | 1.1 | 2.3 | 4.8 | 6.0 |
+| Minutes from one cluster to the next | 11 | 8 | 6 | 4 | 5 |
+| Ore in the cluster he meets | 11 | 28 | 65 | 120 | 155 |
+| **Ore a minute** | 1 | 3.4 | 11 | 28 | 34 |
+
+With copper all of it goes 1.5 times as fast, with steel twice, with diamond 2.4 times. **Going down is quick**: a shaft of 1 x 1 goes 106 blocks a minute with a stone pick and 212 with steel, and meets a bed of iron or coal
+about every 120 blocks, of copper every 160, of gold, the power ore or diamond every 240, of emerald every 490 [C]. On the way it passes a cluster of *some* ore every two to four minutes; which one is luck.
+
+### 5.2 The ladder in minutes of digging
+
+The mean, following the right bed; one time in three it takes longer, one time in seven more than twice as long. Gems with the smaller clusters of §5.4. All [C]:
+
+| Step | Takes | With | 0 to 60 in | 60 to 128 | 128 to 256 | 256 to 400 | Fire, one furnace of a kind | Coal |
+|---|---|---|---|---|---|---|---|---|
+| Copper pick, axe, shovel | 7 copper | stone pick | 11 | 8 | 6 | 4 | 0.4 | 1 |
+| **Blast furnace and steel pick** | 32 iron, 3 stone | copper pick | 22 | 7 | 5 | 3 | 2.5 | 6 |
+| the same, without copper first | | stone pick | 32 | 10 | 7 | 5 | 2.5 | 6 |
+| Steel axe and shovel | 36 iron | steel pick | 18 | 6 | 4 | 3 | 2.8 | 7 |
+| Steel suit | 216 iron | steel pick | 109 | 34 | **12** | 6 | 17 | 38 |
+| Diamond pick, axe, shovel | 7 diamonds | steel pick | 82 | 19 | **8** | 5 | | |
+| Diamond suit | 24 diamonds | diamond pick | 232 | 53 | **19** | 6 | | |
+
+- **No step asks more than half an hour** for who follows the layer in, and no big step works at the surface. That is what he asked for: *"wat je dan op het oppervlakte ziet, kan je snel minen maar geeft ook niet zo veel. als je
+  echt meer wilt, kan je die steenlaag volgen"*. The long numbers under "0 to 60" are the reason to go deeper, not a wall.
+- **The step to steel is the largest of the first hours, and it is work, not luck**: more than four times the metal of the step before it, two furnaces and a stock of coal. Without copper it takes half as long again and seven
+  stone picks. So nobody has to go through copper, and everybody wants to.
+
+### 5.3 What a pick brings back
+
+A price is right when the tool pays for itself several times, and not a hundred times. Each pick used up while it follows its own ore, 128 to 256 blocks in [C]:
+
+| Pick | Costs | Digs, tunnel of 1 x 2 | Brings back | Times its price |
+|---|---|---|---|---|
+| copper | 3 copper | 200 m | 40 copper | 13 |
+| steel | 27 iron | 1,125 m | 224 iron | 8 |
+| diamond, clusters as large as iron's | 3 diamonds | 2,250 m | 449 diamonds | **150** |
+| diamond, clusters of half that size | 3 diamonds | 2,250 m | 22 diamonds | 7 |
+
+### 5.4 The number that has to move
+
+**The ladder works, and one number does not: how large a cluster of a rare ore is.** `ROCK_LAYERS.md` gives every ore the same clusters and makes diamond rare only by how much of its rock there is. But 300 blocks in one cluster then
+holds 120 diamonds, four times what a player can ever spend here (31: three tools and a suit), and one of emerald holds five to fifteen times what a village's stall owns
+(`docs/STRUCTURES.md` on its own branch: 8 to 24). After the first find the best tool of the world is worth nothing.
+
+So every ore gets one more number: **`size`, by which the radius of its clusters is multiplied**, in 1/256.
+
+| Ore | `size` | Cluster 256 to 400 blocks in | At the surface | Why |
+|---|---|---|---|---|
+| coal, copper, iron | 256 | 120 | 11 | what one builds and burns |
+| gold, the power ore | 192 | 51 (most of a stack of gold; 200 dust) | 5 | rarer, and still enough to work with |
+| diamond, emerald | 128 | 16 | 1 | a find |
+
+- *Where*: a field in `ROCKS` (`crates/voxel/src/rock.rs`), beside `cards`; read once a cluster in `layers/clusters.rs`: `r = r(d) * size >> 8`, before the 0.75 to 1.25.
+- *When*: **before RL 7.** After it, the number changes every world and costs a world version.
+- *Rejected*: dearer diamond tools (the classic price is known, and one cluster would pay nine blocks of it too); fewer clusters instead of smaller ones (then the search grows and the find stays as large);
+  fewer cards of white-blue rock (diamond would still come by the hundred, only later).
+
+### 5.5 Checked, and left as it is
+
+- **The stone pick is used up in 85 seconds** of digging, so the first copper costs four to eight of them [C]. That is the classic game's measure (131 uses there, 150 here), and it is why the first copper pick is welcome. If play
+  shows the first quarter of an hour to be dull, this is the number: `durability` in `stone_pick.ron`.
+- **The bag.** Ten minutes of digging are sixteen stacks of cobble, and there are 36 places. Hence the chest, early (step 3).
+- **The fire of a suit** is seventeen minutes in one blast furnace and eight in two. It burns while he digs, also when he is far away [R: `PHASE2_ARCHITECTURE.md` §12].
+- **Nine to one holds.** At three to one a steel pick would be nine iron, one small cluster near the surface, and nobody would stop for copper. That is what the owner wanted to prevent.
+
+## 6. The blast furnace
+
+The special furnace. The name is PROVISIONAL, the thing is the classic game's (5 iron, a furnace, 3 smooth stones [S: its wiki, page Blast Furnace]).
+
+- **It makes steel: one block of iron and one coal, 27 seconds, one steel.** 1,600 ticks is what one coal burns [R: `ROCK_LAYERS.md` §4.2], so the sum in the player's head is always right.
+- **It melts the three raw metals in half the time**, and so on half the coal: 100 ticks instead of 200. As the classic game's does. Nothing else goes in: no cobble, no wood.
+- Three places (above, below, out) and the screen of the furnace that is there. A furnace does nothing with a block of iron.
+- **The game says so itself.** Under the name of a thing the bag shows what fire makes of it and where, read from the same smelting files: *furnace: iron ingot*; *blast furnace: steel*. One line, no list to learn (PROVISIONAL).
+- It stands next to the furnace and is plainly another block: darker, with iron bands and an opening that glows. It is lit when it burns, by step 9 of `LIGHT.md`: `cubara:blast_furnace_lit`, level 13, like the furnace.
+
+## 7. The tables
+
+### 7.1 The ores
+
+| Ore | Its rock | The pick it needs | Gives | For, now | For, later |
+|---|---|---|---|---|---|
+| `coal_ore` | black | wood | 1 coal | Fire: 8 things melted a piece, one for each steel; torches (`LIGHT.md`) | stays that |
+| `copper_ore` | orange | stone | 1 raw copper | The first tools and the first suit; bucket, clock, blocks | Automation, rails |
+| `iron_ore` | terracotta | stone | 1 raw iron | Steel, nine for one; blast furnace, compass, lantern, blocks | What is heavy or shuts: anvil, minecart, bars, doors |
+| `power_ore` | dark red | copper | 4 dust | One dust in a compass, one in a clock | Automation, with copper |
+| `gold_ore` | yellow | copper | 1 raw gold | Blocks to build with | Magic: potions, enchanting |
+| `diamond_ore` | white-blue | steel | 1 diamond | The best tools and the best suit; blocks | The nether's gate, enchanting |
+| `emerald_ore` | sage | steel | 1 emerald | Blocks | Money |
+
+- **None too many**: take one away and something above has no material. **Quartz is not in it**: a building block, not an ore; where it comes from is settled with the nether or with a rock of its own.
+- Gold, the power ore and emerald have little to do in this phase, and that is on purpose (§16). They are found from the first day, so the later designs begin with players who have some.
+
+### 7.2 Tools
+
+Uses and speed are §4.1's. A pick and an axe take 3 pieces, a shovel 1, each with 2 sticks.
+
+| | Wood | Stone | Copper | Steel | Diamond |
+|---|---|---|---|---|---|
+| Pick, axe, shovel: uses | 50 | 150 | 400 | 2,250 | 4,500 |
+| Speed on their own blocks | 2 | 4 | 6 | 8 | 10 |
+| Price in ore: pick and axe / shovel | | | 3 / 1 | 27 / 9 | 3 / 1 |
+| *For later: a blow with a sword (2 pieces, 1 stick)* | 4 | 5 | 6 | 7 | 8 |
+| *with an axe* | 3 | 4 | 5 | 6 | 7 |
+| *with a pick or a shovel* | 2 | 3 | 4 | 5 | 6 |
+
+A blow is the tier plus three with a sword, plus two with an axe, plus one with a pick or a shovel, and 1 with the hand, of the 20 points of a player (PROVISIONAL). **Nothing can be struck today** [R], so swords, spears and the number itself
+are built with the first thing that can: a field nobody reads is not added. The hoe waits for crops.
+
+### 7.3 The suit
+
+| | Helmet | Chestplate | Leggings | Boots | Together | Ore |
+|---|---|---|---|---|---|---|
+| Pieces of metal or gem | 5 | 8 | 7 | 4 | 24 | |
+| Copper: points / uses | 2 / 242 | 4 / 352 | 3 / 330 | 1 / 286 | 10 | 24 copper |
+| Steel: points / uses | 2 / 1,485 | 6 / 2,160 | 5 / 2,025 | 2 / 1,755 | 15 | 216 iron |
+| Diamond: points / uses | 3 / 2,970 | 8 / 4,320 | 6 / 4,050 | 3 / 3,510 | 20 | 24 diamonds |
+
+Points: copper's, iron's (for steel) and diamond's in the classic game [S: its wiki, page Armor]. Uses: its base of 11, 16, 15 and 13, times 22 for copper (twice there, as the tools), 135 for steel (nine times its iron), 270 for diamond.
+There is no suit of leather or iron.
+
+### 7.4 Blocks and things
+
+| Thing | Made of | What it does | Ticks to break (its tool), tier |
+|---|---|---|---|
+| Stone | cobble, melted | Smooth grey stone to build with; three in a blast furnace | as today |
+| Blast furnace | 5 iron, 1 furnace, 3 stone | §6 | 135, pick, 1 |
+| Chest | 8 planks | Keeps 27 stacks | 90, axe, 0 |
+| Block of coal | 9 coal | Burns as nine | 210, pick, 1 |
+| Block of copper, of iron | 9 ingots | Building; the iron one becomes steel | 300, pick, 2 |
+| Block of gold | 9 ingots | Building | 300, pick, 3 |
+| Block of diamond, of emerald | 9 stones | Building | 300, pick, 4 |
+| Compass | 4 iron, 1 dust | Its needle points to where the player wakes up | |
+| Clock | 4 copper, 1 dust | Shows the hour, under the ground too | |
+| Lantern | 8 iron nuggets, 1 torch | Level 15, stands or hangs; does not fall with the block beside it | 90, pick, 0 |
+| Bucket | 3 copper | Takes and pours water: `WATER_FLOW.md`, B1 | |
+
+- Nine to a block and back again without loss; nine nuggets to an iron ingot and back. No block of steel: 81 iron for one block of wall, and nobody misses it.
+- The dials are 16 small pictures each and the bag shows the right one: no new way of drawing. A compass without a day is useful in a world this wide, and both give the power ore something to do now.
+- Everything new lies 30 minutes on the floor, as ingots and tools do [R: `Rarity::Uncommon`]; cobble, stone and the chest five.
+
+### 7.5 What fire does
+
+| In | Out | Furnace | Blast furnace |
+|---|---|---|---|
+| raw copper, raw iron, raw gold | an ingot | 200 ticks | 100 ticks |
+| cobble | stone | 200 | |
+| a log | charcoal | 200 (`LIGHT.md`, step 10) | |
+| a block of iron | steel | | 1,600 |
+
+What burns, in ticks: coal and charcoal 1,600, a block of coal 14,400, a log 800, a plank 200, a stick 100. The last three are today's [R].
