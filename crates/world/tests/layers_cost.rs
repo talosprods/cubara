@@ -97,16 +97,19 @@ fn the_layers_of_a_chunk_cost_no_more_than_its_iron_noise() {
             let [x, z] = column(i);
             [x, y, z]
         };
-        let mut ore = 0;
+        let (mut rock, mut ore) = (0, 0);
         for i in 0..CHUNKS {
             let chunk = gen.generate(under(i), 1, iron);
             for b in 0..Chunk::VOLUME {
                 let block = chunk.get(b % 16, b / 16 % 16, b / 256);
-                assert!(![plain.grass, plain.soil, plain.water].contains(&block));
+                assert!(![plain.grass, plain.soil].contains(&block), "soil");
+                rock += usize::from(iron.is_solid(block));
                 ore += usize::from(iron.is_solid(block) && block != plain.stone);
             }
         }
-        assert!(ore > 1000, "{ore} blocks of ore: is this under the ground?");
+        // Rock but for its caves, and iron in it.
+        assert!(rock > CHUNKS * Chunk::VOLUME * 8 / 10, "{rock} of rock");
+        assert!(ore > 1000, "{ore} of ore");
 
         let mut beds = [Bed::default(); Chunk::VOLUME];
         let [new, with, without] = cost([
