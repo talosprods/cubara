@@ -11,44 +11,9 @@
 // every frame -- the haze, the edge fog while it moves, how far the far
 // terrain's join is -- is read in the vertex stage and handed on.
 
-// `FrameUniform`, whole: the vertex stage reads `eye`, `haze`, `fog`,
-// `anchor` as `mesh.wgsl`'s does, and `water`, which only this shader reads.
-struct Frame {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,
-    ambient: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog: vec4<f32>,
-    haze: vec4<f32>,
-    anchor: vec4<f32>,
-    morph_band: array<vec4<f32>, 2>,
-    morph_eye: array<vec4<f32>, 4>,
-    // x, y: the distances from the eye, in blocks, between which the water
-    // goes from `water_alpha` to opaque -- half the far terrain's join
-    // distance, and the join distance (decision 4). y <= x: there is no join
-    // to meet, and the water is `water_alpha` at any distance.
-    water: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> frame: Frame;
-
-// `mesh.wgsl`'s lighting, fog and viewport constants, by the same names and
-// from the same list (`render.rs`'s `mesh_pipeline_constants`), less the one
-// water has no use for: it has no ambient occlusion, so no `ao_floor`.
-override ambient_low: f32 = 0.28;
-override ambient_high: f32 = 0.42;
-override diffuse_weight: f32 = 0.75;
-override sun_dir_x: f32 = 0.37115407;
-override sun_dir_y: f32 = 0.92788516;
-override sun_dir_z: f32 = 0.27836555;
-override sun_color_r: f32 = 1.0;
-override sun_color_g: f32 = 1.0;
-override sun_color_b: f32 = 1.0;
-override fog_color_r: f32 = 0.45;
-override fog_color_g: f32 = 0.62;
-override fog_color_b: f32 = 0.80;
+// `mesh.wgsl`'s fog and viewport constants, by the same names and from the
+// same list (`render.rs`'s `mesh_pipeline_constants`), less the one water has
+// no use for: it has no ambient occlusion, so no `ao_floor`.
 override fog_start: f32 = 0.0;
 override fog_end: f32 = 0.0;
 override depth_a: f32 = 0.1000050002500125;
@@ -87,7 +52,9 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 struct WaterOut {
     @builtin(position) clip_pos: vec4<f32>,
-    @location(0) @interpolate(flat) normal: vec3<f32>,
+    // The face's light and the haze's colour, six half floats, as
+    // `mesh.wgsl` packs them.
+    @location(0) @interpolate(flat) light_haze: vec3<u32>,
     // x: the haze over this vertex (0..1), y: its alpha.
     @location(1) haze_alpha: vec2<f32>,
     @location(2) uv: vec2<f32>,
@@ -129,7 +96,13 @@ fn vs_main(in: VsIn) -> WaterOut {
 
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    out.normal = FACE_NORMALS[face];
+    let light = face_light(FACE_NORMALS[face]);
+    let hz = frame.fog_color.rgb;
+    out.light_haze = vec3<u32>(
+        pack2x16float(light.rg),
+        pack2x16float(vec2<f32>(light.b, hz.r)),
+        pack2x16float(hz.gb),
+    );
     let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
     out.haze_alpha = vec2<f32>(haze_or_depth, mix(water_alpha, 1.0, toward_join));
     out.uv = vertex_tile(in);
@@ -138,12 +111,12 @@ fn vs_main(in: VsIn) -> WaterOut {
 
 @fragment
 fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
-    // Lit as a block's face is (`face.wgsl`), by the same constants.
-    let sun_dir = vec3<f32>(sun_dir_x, sun_dir_y, sun_dir_z);
-    let brightness = face_brightness(in.normal, sun_dir, ambient_low, ambient_high, diffuse_weight);
+    // Lit as a block's face is (`face.wgsl`), in `vs_main`.
+    let light_rg = unpack2x16float(in.light_haze.x);
+    let light_b_hz_r = unpack2x16float(in.light_haze.y);
+    let hz_gb = unpack2x16float(in.light_haze.z);
     let tex = textureSample(block_textures, block_sampler, in.uv, water_layer);
-    let sun_color = vec3<f32>(sun_color_r, sun_color_g, sun_color_b);
-    let lit = tex.rgb * sun_color * brightness;
+    let lit = tex.rgb * vec3<f32>(light_rg, light_b_hz_r.x);
 
     // The radial edge fog, as `mesh.wgsl` works it out (the derivation is
     // there): from the depth and the pixel, never `clip_pos.w`.
@@ -154,10 +127,9 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let off_axis_y = ndc_y * TAN_HALF_FOV;
     let radial = view_depth * sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
-    let fog_color = vec3<f32>(fog_color_r, fog_color_g, fog_color_b);
     let uw = 1.0 - exp(-uw_haze * radial);
     let fog_amount = select(max(edge, in.haze_alpha.x), max(edge, uw), uw_haze > 0.0);
-    let haze_color = select(fog_color, mix(UW_SURFACE_COLOUR, UW_DEEP_COLOUR, in.haze_alpha.x), uw_haze > 0.0);
+    let haze_color = vec3<f32>(light_b_hz_r.y, hz_gb);
     let color = mix(lit, haze_color, fog_amount);
 
     // The way the view runs through the water: from this fragment to what

@@ -1,26 +1,19 @@
-// What a block face is, whichever pipeline draws it: how brightly it is lit,
-// and how far its corners are pushed out to seal a greedy mesh's T-junctions.
-// Prepended to `mesh.wgsl` (the voxels) and to `far.wgsl` (the far terrain's
-// blocks, issue #422), so a far wall and a near wall in the same light are
-// the same brightness because they run the same lines, not two copies of
-// them (`haze.rs` builds both sources).
+// What a face is, whichever pipeline draws it: how it is lit, and how far a
+// block's corners are pushed out to seal a greedy mesh's T-junctions.
+// Prepended to every scene shader after `frame.wgsl` (`haze.rs` builds the
+// sources), so a far wall, a near wall, a tree and a player under one sky are
+// lit alike because they run the same lines, not copies of them.
 
-// How brightly a face of unit normal `n` is lit, before its colour, the
-// sun's colour and any ambient occlusion: hemispheric ambient -- a touch
-// brighter facing up (sky) than down (ground) -- plus the sun's diffuse term,
-// a clear sun-side / shadow-side split. `sun_dir` is normalized on the CPU
-// (`Lighting`'s doc comment); not renormalized here. The CPU's form of this
-// is `aggregate::face_light`.
-fn face_brightness(
-    n: vec3<f32>,
-    sun_dir: vec3<f32>,
-    ambient_low: f32,
-    ambient_high: f32,
-    diffuse_weight: f32,
-) -> f32 {
-    let diffuse = max(dot(n, sun_dir), 0.0) * diffuse_weight;
-    let ambient = mix(ambient_low, ambient_high, n.y * 0.5 + 0.5);
-    return ambient + diffuse;
+// The light on a face of unit normal `n`, before its colour and any ambient
+// occlusion: hemispheric ambient -- a touch brighter facing up (sky) than
+// down (ground) -- in the shade's colour, plus the sun's (or the moon's)
+// diffuse term in its own. `sun_dir` is normalized on the CPU (`Lighting`'s
+// doc comment); not renormalized here. The CPU's form of this is
+// `aggregate::face_light`.
+fn face_light(n: vec3<f32>) -> vec3<f32> {
+    let ambient = mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5);
+    return frame.ambient_color.rgb * ambient
+        + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
 }
 
 // How far a corner moves out of its quad, per block of distance from the eye:

@@ -75,20 +75,28 @@ pub fn parse_column(text: &str) -> Option<(i32, i32)> {
 /// A screenshot is meant to show what the game looks like, fog included --
 /// without this, `--screenshot` was the one entry point the review found
 /// where it never did.
-fn shot_with_fog(shot: Shot) -> Shot {
+fn shot_with_fog(shot: Shot, at_hour: Lighting) -> Shot {
     let radius_blocks = (shot.region_radius * 16) as f32;
     let (fog_start, fog_end) = Lighting::fog_range(radius_blocks);
     Shot {
         lighting: Lighting {
             fog_start,
             fog_end,
-            ..Lighting::default()
+            ..at_hour
         },
         ..shot
     }
 }
 
-pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::paths::SavePaths) {
+pub fn run(
+    path: &str,
+    view: Option<View>,
+    menu: Option<String>,
+    paths: &crate::paths::SavePaths,
+    hour: Option<f32>,
+) {
+    // `--time`, or the light every screenshot had.
+    let at_hour = hour.map_or_else(Lighting::default, cubara_render::Sky::at);
     let world = World::new();
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
@@ -116,7 +124,7 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 &schedule,
                 blocks,
             );
-            (shot_with_fog(shot), built)
+            (shot_with_fog(shot, at_hour), built)
         }
         // The nodes the game streams around a player standing at `eye`.
         Some(v) => {
@@ -184,7 +192,7 @@ pub fn run(path: &str, view: Option<View>, menu: Option<String>, paths: &crate::
                 lighting: Lighting {
                     fog_start,
                     fog_end,
-                    ..Lighting::default()
+                    ..at_hour
                 },
                 // The view of the water, as the game's frame asks for it
                 // (#341): under it by the world's own blocks, and opaque by
@@ -333,10 +341,13 @@ mod tests {
         // reused across shots of different sizes lands outside a smaller
         // one's meshed geometry, same as `FAR_PLANE` did for the window.
         for region_radius in [3, 6, 32, 64] {
-            let shot = shot_with_fog(Shot {
-                region_radius,
-                ..Shot::default()
-            });
+            let shot = shot_with_fog(
+                Shot {
+                    region_radius,
+                    ..Shot::default()
+                },
+                Lighting::default(),
+            );
             let radius_blocks = (region_radius * 16) as f32;
             assert!(
                 shot.lighting.fog_end < radius_blocks,

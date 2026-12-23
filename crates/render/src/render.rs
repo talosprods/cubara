@@ -335,6 +335,8 @@ pub struct Lighting {
     /// Hemispheric ambient floor/ceiling: ground-facing / sky-facing.
     pub ambient_low: f32,
     pub ambient_high: f32,
+    /// The colour of the ambient term, the shade's own: white by default.
+    pub ambient_color: glam::Vec3,
     /// Baked ambient occlusion never darkens a surface past this.
     pub ao_floor: f32,
     pub fog_color: glam::Vec3,
@@ -343,10 +345,6 @@ pub struct Lighting {
     /// starting behind the camera" -- see the type's doc comment.
     pub fog_start: f32,
     pub fog_end: f32,
-    /// `0.0..1.0` around a day; unused (fixed at `0.0`) until a later
-    /// package turns on the day/night cycle this only carries the plumbing
-    /// for.
-    pub time_of_day: f32,
     /// The height haze (`haze.rs`); the edge fog above stays as its floor.
     pub haze: crate::haze::Haze,
 }
@@ -359,14 +357,14 @@ impl Default for Lighting {
             diffuse_weight: 0.75,
             ambient_low: 0.28,
             ambient_high: 0.42,
+            ambient_color: glam::Vec3::ONE,
             ao_floor: 0.4,
-            // Matches `scene::CLEAR_COLOR` -- fog fading into anything else
-            // would draw a visible ring where geometry gives way to sky
-            // instead of the two disappearing into each other.
+            // The sky: a frame clears to it (`scene.rs`) -- fog fading into
+            // anything else would draw a visible ring where geometry gives
+            // way to sky instead of the two disappearing into each other.
             fog_color: glam::vec3(0.45, 0.62, 0.80),
             fog_start: 0.0,
             fog_end: 0.0,
-            time_of_day: 0.0,
             haze: crate::haze::Haze::default(),
         }
     }
@@ -448,14 +446,15 @@ impl From<f32> for FogReach {
 
 /// The uniform actually bound at `@group(0) @binding(0)`: the camera plus
 /// [`Lighting`], std140-safe (every field a full `vec4`, so nothing needs
-/// manual padding to hit 16-byte alignment). `figure.wgsl`, `far.wgsl`,
-/// `trees.wgsl` and `mesh.wgsl` declare the matching `Frame` struct;
+/// manual padding to hit 16-byte alignment). `frame.wgsl` declares the
+/// matching `Frame` struct, once, in front of every scene shader;
 /// `outline.wgsl` declares only the leading `view_proj` it actually uses --
 /// WGSL doesn't require a shader to describe a whole bound buffer, only the
 /// prefix it reads, so a smaller struct there stays correct as long as
-/// `view_proj` stays first. `mesh.wgsl` gets its lighting and fog from
-/// pipeline `override` constants instead ([`mesh_pipeline_constants`]), not
-/// this uniform -- see that function's doc comment for why.
+/// `view_proj` stays first. The hour reaches every shader through this
+/// buffer, read in the vertex stage (`mesh.wgsl` and `water.wgsl` read it
+/// there only, and hand the light on in flat words); what stays a pipeline
+/// constant does not move with time ([`mesh_pipeline_constants`]).
 ///
 /// Every position in here is relative to the render anchor (issue #379,
 /// [`crate::anchor`]): `view_proj` is built from `eye - anchor`, `eye` *is*
@@ -473,7 +472,7 @@ pub struct FrameUniform {
     /// `.x` [`Lighting::ambient_low`], `.y` `ambient_high`, `.z` `ao_floor`.
     ambient: [f32; 4],
     fog_color: [f32; 4],
-    /// `.x` [`Lighting::fog_start`], `.y` `fog_end`, `.z` `time_of_day`.
+    /// `.x` [`Lighting::fog_start`], `.y` `fog_end`.
     /// `.w` is `1.0` while the edge fog is moving ([`FogReach`]): `.xy` are
     /// then not the range `mesh.wgsl`'s pipeline was built for, and its
     /// vertex stage carries this one ([`moving_fog`](Self::moving_fog)).
@@ -498,6 +497,8 @@ pub struct FrameUniform {
     /// `water.wgsl` reads it; all zero, "no join", until a frame with water
     /// writes it ([`crate::scene::WaterFrame`]).
     water: [f32; 4],
+    /// [`Lighting::ambient_color`]. Last, so no offset before it moves.
+    ambient_color: [f32; 4],
 }
 
 /// A morph band no metric reaches: the level does not morph.
@@ -572,17 +573,18 @@ impl FrameUniform {
                 lighting.fog_color.z,
                 0.0,
             ],
-            fog: [
-                lighting.fog_start,
-                lighting.fog_end,
-                lighting.time_of_day,
-                0.0,
-            ],
+            fog: [lighting.fog_start, lighting.fog_end, 0.0, 0.0],
             haze: lighting.haze.uniform(),
             anchor: anchor::anchor_f32(anchor),
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
             water: [0.0; 4],
+            ambient_color: [
+                lighting.ambient_color.x,
+                lighting.ambient_color.y,
+                lighting.ambient_color.z,
+                0.0,
+            ],
         }
     }
 
@@ -602,8 +604,8 @@ impl FrameUniform {
 
     /// The `fog` field of a frame whose edge fog is moving ([`FogReach`]):
     /// the range it is at now, flagged for `mesh.wgsl`'s vertex stage.
-    pub(crate) fn moving_fog(lighting: &Lighting, (start, end): (f32, f32)) -> [f32; 4] {
-        [start, end, lighting.time_of_day, 1.0]
+    pub(crate) fn moving_fog((start, end): (f32, f32)) -> [f32; 4] {
+        [start, end, 0.0, 1.0]
     }
 
     /// This frame with the distance morph `params` on, each level's metric
@@ -961,6 +963,9 @@ pub struct Renderer {
     /// visible as before this existed. Two radii while it moves
     /// ([`FogReach`], issue #491).
     fog_reach: FogReach,
+    /// The light of the hour ([`Self::set_hour`]); `None` is
+    /// [`Lighting::default`].
+    hour: Option<Lighting>,
     /// The distance morph's bands (issue #380's study), the caller's
     /// ([`set_morph`](Self::set_morph)); off until it says otherwise.
     morph: MorphParams,
@@ -1275,6 +1280,7 @@ impl Renderer {
             // the first `render()` call tells this how far streaming
             // actually reaches.
             fog_reach: FogReach::at_rest(0.0),
+            hour: None,
             morph: MorphParams::OFF,
             late_bands: MorphParams::OFF,
             morph_eyes: None,
@@ -1660,6 +1666,14 @@ impl Renderer {
         self.water.usage()
     }
 
+    /// Draw from now on with the light of the hour `t`, the share of a day
+    /// (0 = midnight, [`crate::sky::Sky::at`]). It goes into the frame's
+    /// uniform: no pipeline is built. Never called, the light is
+    /// [`Lighting::default`].
+    pub fn set_hour(&mut self, t: f32) {
+        self.hour = Some(crate::sky::Sky::at(t));
+    }
+
     /// What the frames from now on are told of their view of the water
     /// (issue #341): whether the eye is in water -- the world's to say, and
     /// the caller asks it -- and how far from the eye the far terrain takes
@@ -1973,8 +1987,7 @@ impl Renderer {
         // offscreen frame has waited for its pipeline, so a measurement's
         // frame at rest is never flagged.
         if let Some(range) = self.fog_reach.vertex_range(self.scene.lighting_landed()) {
-            self.scene
-                .set_moving_fog(&self.queue, &Lighting::default(), range);
+            self.scene.set_moving_fog(&self.queue, range);
         }
         let culling = Instant::now();
         let draw_count = self
@@ -2256,7 +2269,7 @@ impl Renderer {
             Lighting {
                 fog_start,
                 fog_end,
-                ..Default::default()
+                ..self.hour.unwrap_or_default()
             },
             Some((self.morph, eyes)),
         );
@@ -2686,11 +2699,13 @@ pub fn view_depth(ndc_z: f32) -> f32 {
 
 /// [`mesh.wgsl`]'s `override` pipeline constants, derived from a [`Lighting`]
 /// and the current viewport size. mesh.wgsl's fragment stage reads *none* of
-/// `FrameUniform` -- every lighting/fog value, plus the (A, B) depth-recovery
-/// pair and the viewport/FOV terms radial fog needs, are pipeline-compile-time
-/// constants instead of per-frame uniform reads. That trade only makes sense
-/// because it is exactly this: something that changes rarely (a lighting
-/// update, a window resize), not something read every frame -- see the
+/// `FrameUniform`: the fog's range, the AO floor, the (A, B) depth-recovery
+/// pair and the viewport/FOV terms radial fog needs are pipeline-compile-time
+/// constants instead of per-frame uniform reads. **The sun, the ambient and
+/// the haze colour are not here**: they move with the hour, so the vertex
+/// stage reads them from the frame and hands them on in flat words. That
+/// trade only makes sense because what is left changes rarely (a fog range,
+/// a window resize), not every frame -- see the
 /// occupancy-cliff research in `BENCHMARKS.md`'s package-4 footnote for the
 /// measurements this is built on (touching this uniform buffer at all cost
 /// the M3 ~400 FPS; going through overrides instead recovered nearly all of
@@ -2704,19 +2719,7 @@ pub fn mesh_pipeline_constants(
 ) -> Vec<(&'static str, f64)> {
     let (depth_a, depth_b) = reverse_z_depth_constants();
     vec![
-        ("ambient_low", lighting.ambient_low as f64),
-        ("ambient_high", lighting.ambient_high as f64),
         ("ao_floor", lighting.ao_floor as f64),
-        ("diffuse_weight", lighting.diffuse_weight as f64),
-        ("sun_dir_x", lighting.sun_dir.x as f64),
-        ("sun_dir_y", lighting.sun_dir.y as f64),
-        ("sun_dir_z", lighting.sun_dir.z as f64),
-        ("sun_color_r", lighting.sun_color.x as f64),
-        ("sun_color_g", lighting.sun_color.y as f64),
-        ("sun_color_b", lighting.sun_color.z as f64),
-        ("fog_color_r", lighting.fog_color.x as f64),
-        ("fog_color_g", lighting.fog_color.y as f64),
-        ("fog_color_b", lighting.fog_color.z as f64),
         ("fog_start", lighting.fog_start as f64),
         ("fog_end", lighting.fog_end as f64),
         ("depth_a", depth_a as f64),
@@ -5263,8 +5266,8 @@ mod tests {
         assert_eq!(l.ambient_low, 0.28);
         assert_eq!(l.ambient_high, 0.42);
         assert_eq!(l.ao_floor, 0.4);
-        // `scene::CLEAR_COLOR` -- kept in step by this assertion rather than
-        // by hoping two literals in two files never drift apart.
+        assert_eq!(l.ambient_color, glam::Vec3::ONE);
+        // The colour a frame clears to: the sky.
         assert_eq!(l.fog_color, glam::vec3(0.45, 0.62, 0.80));
         assert!(
             l.fog_end <= l.fog_start,
@@ -5287,10 +5290,16 @@ mod tests {
         assert_eq!(f.fog[1], 0.0, "fog_end");
         assert_eq!(f.haze, Lighting::default().haze.uniform());
         assert_eq!(f.anchor, [4096.0, -8192.0, 1_048_576.0, 0.0]);
-        // Eight vec4-sized fields after the matrix: what every shader's
-        // `Frame` struct declares, in this order -- then the morph's six,
-        // and the water's one (issue #341), which only `water.wgsl` declares.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 15 * 16);
+        // Eight vec4-sized fields after the matrix, then the morph's six, the
+        // water's one (issue #341) and the shade's colour: what `frame.wgsl`
+        // declares, in this order.
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 16 * 16);
+        assert_eq!(f.ambient_color, [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            std::mem::offset_of!(FrameUniform, ambient_color),
+            64 + 15 * 16,
+            "last, so no offset before it moved"
+        );
         assert_eq!(f.water, [0.0; 4], "no join until a frame with water says");
         // The two fields a frame with water writes alone are where
         // `water.wgsl`'s `Frame` reads them: the seventh vec4 after the
@@ -5347,15 +5356,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("no constant named {key}"))
                 .1
         };
-        assert_eq!(get("ambient_low"), lighting.ambient_low as f64);
-        assert_eq!(get("ambient_high"), lighting.ambient_high as f64);
         assert_eq!(get("ao_floor"), lighting.ao_floor as f64);
-        assert_eq!(get("diffuse_weight"), lighting.diffuse_weight as f64);
-        assert_eq!(get("sun_dir_x"), lighting.sun_dir.x as f64);
-        assert_eq!(get("sun_dir_y"), lighting.sun_dir.y as f64);
-        assert_eq!(get("sun_dir_z"), lighting.sun_dir.z as f64);
-        assert_eq!(get("sun_color_r"), lighting.sun_color.x as f64);
-        assert_eq!(get("fog_color_b"), lighting.fog_color.z as f64);
+        for gone in ["sun_dir_x", "sun_color_r", "ambient_low", "fog_color_b"] {
+            assert!(
+                c.iter().all(|(k, _)| *k != gone),
+                "{gone} moves with the hour"
+            );
+        }
         assert_eq!(get("fog_start"), 100.0);
         assert_eq!(get("fog_end"), 200.0);
         assert_eq!(get("viewport_width"), 1920.0);
@@ -5443,7 +5450,6 @@ mod tests {
         let lighting = Lighting {
             fog_start: far.0,
             fog_end: far.1,
-            time_of_day: 0.25,
             ..Lighting::default()
         };
         let at_rest = FrameUniform::new(
@@ -5452,11 +5458,8 @@ mod tests {
             Anchor::default(),
             lighting,
         );
-        assert_eq!(at_rest.fog, [far.0, far.1, 0.25, 0.0], "unflagged at rest");
-        assert_eq!(
-            FrameUniform::moving_fog(&lighting, near),
-            [near.0, near.1, 0.25, 1.0]
-        );
+        assert_eq!(at_rest.fog, [far.0, far.1, 0.0, 0.0], "unflagged at rest");
+        assert_eq!(FrameUniform::moving_fog(near), [near.0, near.1, 0.0, 1.0]);
         // Where the one field is written, in the buffer every shader binds.
         let bytes = bytemuck::bytes_of(&at_rest);
         let at = FrameUniform::FOG_OFFSET as usize;

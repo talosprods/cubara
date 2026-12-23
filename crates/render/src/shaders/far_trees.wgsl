@@ -13,24 +13,6 @@
 // those it is gone at (`fade.wgsl`); the far terrain's tops take over what
 // it no longer covers (`far.wgsl`'s `tree_tint`).
 
-struct Frame {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    sun_dir: vec4<f32>,
-    // .w is diffuse_weight.
-    sun_color: vec4<f32>,
-    // .x ambient_low, .y ambient_high, .z ao_floor.
-    ambient: vec4<f32>,
-    fog_color: vec4<f32>,
-    // .x fog_start, .y fog_end.
-    fog: vec4<f32>,
-    haze: vec4<f32>,
-    // The render anchor (issue #379): every position here is relative to it.
-    anchor: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> frame: Frame;
-
 const MAX_BOXES: u32 = 3u;
 
 // One box of a stand-in, in blocks from the trunk's base block, and per face
@@ -151,14 +133,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip_pos = frame.view_proj * vec4<f32>(p, 1.0);
 
     let n = FACE_NORMALS[d];
-    let brightness = face_brightness(
-        n,
-        frame.sun_dir.xyz,
-        frame.ambient.x,
-        frame.ambient.y,
-        frame.sun_color.w,
-    );
-    let lit = face.rgb * frame.sun_color.rgb * brightness * mix(frame.ambient.z, 1.0, face.w);
+    let lit = face.rgb * face_light(n) * mix(frame.ambient.z, 1.0, face.w);
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));

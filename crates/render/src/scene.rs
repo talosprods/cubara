@@ -29,14 +29,6 @@ use crate::text::TextRenderer;
 use crate::trees::{TreeModel, TreeModels};
 use crate::water::{self, WaterArena};
 
-/// The sky colour a frame clears to.
-const CLEAR_COLOR: wgpu::Color = wgpu::Color {
-    r: 0.45,
-    g: 0.62,
-    b: 0.80,
-    a: 1.0,
-};
-
 /// What [`SceneRenderer::encode_scene`] put in the frame's main pass: whether
 /// the voxel nodes' block bound its pipeline, and how many far trees it drew.
 /// What a test of a block's gate reads (#477); a frame decides nothing by it.
@@ -313,12 +305,20 @@ pub struct HotbarView<'a> {
     pub selected: u8,
 }
 
+/// What of a [`Lighting`] is a pipeline constant: the fog's range and the AO
+/// floor. Everything else reaches the shaders in the frame's uniform, so an
+/// hour that passes changes none of this.
+fn pipeline_part(l: &Lighting) -> [f32; 3] {
+    [l.fog_start, l.fog_end, l.ao_floor]
+}
+
 /// Whether `set_lighting(wanted)` must start a background rebuild: not when
-/// the landed pipeline already has `wanted`, and not when a rebuild for
-/// exactly `wanted` is already in flight. A different value supersedes
-/// whatever is in flight.
+/// the landed pipeline already has `wanted`'s constants ([`pipeline_part`]),
+/// and not when a rebuild for them is already in flight. A different value
+/// supersedes whatever is in flight.
 fn rebuild_needed(landed: &Lighting, in_flight: Option<&Lighting>, wanted: &Lighting) -> bool {
-    wanted != landed && in_flight != Some(wanted)
+    pipeline_part(wanted) != pipeline_part(landed)
+        && in_flight.map(pipeline_part) != Some(pipeline_part(wanted))
 }
 
 /// What draws the nodes of a swap while it dissolves (issue #492).
@@ -475,6 +475,12 @@ pub struct SceneRenderer {
     /// "already on its way" from "needs a (new) rebuild" -- see
     /// [`rebuild_needed`].
     lighting_rebuild: Option<(Lighting, std::sync::mpsc::Receiver<Rebuilt>)>,
+    /// The light the last [`set_camera`](Self::set_camera) wrote into the
+    /// uniform: what the hour does to the water's haze is worked out from it.
+    frame_lighting: Lighting,
+    /// How many sets of lit pipelines have been built since `new`: a test's
+    /// way to see that an hour passing builds none.
+    pipeline_builds: u32,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     /// `@group(2)` in `mesh.wgsl`: the block texture array + sampler.
@@ -524,10 +530,10 @@ pub struct SceneRenderer {
     text: TextRenderer,
     width: u32,
     height: u32,
-    /// What a frame clears to: [`CLEAR_COLOR`], the sky, unless a
-    /// measurement asked for a colour nothing else draws
-    /// ([`set_clear_color`](Self::set_clear_color)).
-    clear: wgpu::Color,
+    /// What a frame clears to where a measurement asked for a colour nothing
+    /// else draws ([`set_clear_color`](Self::set_clear_color)); `None` is the
+    /// frame's haze colour, which is the sky.
+    clear: Option<wgpu::Color>,
 }
 
 impl SceneRenderer {
@@ -681,6 +687,8 @@ impl SceneRenderer {
             tint_pipeline,
             format,
             lighting_rebuild: None,
+            frame_lighting: pipeline_lighting,
+            pipeline_builds: 0,
             camera_buffer,
             camera_bind_group,
             texture_bind_group,
@@ -703,7 +711,7 @@ impl SceneRenderer {
             text: TextRenderer::new(device, queue, format),
             width,
             height,
-            clear: CLEAR_COLOR,
+            clear: None,
         }
     }
 
@@ -748,11 +756,11 @@ impl SceneRenderer {
     }
 
     /// Clear frames to `color` instead of the sky. For measurement only: the
-    /// fog fades the land into [`CLEAR_COLOR`], so a frame cleared to a colour
+    /// fog fades the land into the frame's haze colour, so a frame cleared to a colour
     /// the land never takes shows exactly where nothing was drawn
     /// (`--bench flight`'s holes).
     pub fn set_clear_color(&mut self, color: wgpu::Color) {
-        self.clear = color;
+        self.clear = Some(color);
     }
 
     /// Draw into a depth buffer that can be read back from now on
@@ -834,6 +842,7 @@ impl SceneRenderer {
             );
             self.rebuild_uw_pipelines(device, &constants);
             self.lighting_rebuild = None;
+            self.pipeline_builds += 1;
         }
     }
 
@@ -891,6 +900,7 @@ impl SceneRenderer {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.lighting_rebuild = Some((lighting, rx));
+        self.pipeline_builds += 1;
         let device = device.clone();
         let format = self.format;
         let shader = self.mesh_shader.clone();
@@ -970,6 +980,12 @@ impl SceneRenderer {
         self.lighting_rebuild.is_none()
     }
 
+    /// How many sets of lit pipelines this renderer has built, or started to
+    /// build, since it was made.
+    pub fn pipeline_builds(&self) -> u32 {
+        self.pipeline_builds
+    }
+
     /// Block until an in-flight [`set_lighting`](Self::set_lighting) rebuild
     /// lands, for a caller that draws exactly one measured/captured frame
     /// and cannot tolerate the window's usual "stale lighting for a frame or
@@ -1033,6 +1049,7 @@ impl SceneRenderer {
             uniform = uniform.with_morph(&params, eyes);
         }
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        self.frame_lighting = lighting;
         self.set_lighting(device, lighting);
     }
 
@@ -1043,12 +1060,19 @@ impl SceneRenderer {
     /// no pipeline is rebuilt, so the range can change every frame -- and it
     /// is flagged, so `mesh.wgsl`'s vertex stage carries this fog where its
     /// fragment stage has the pipeline's.
-    pub fn set_moving_fog(&mut self, queue: &wgpu::Queue, lighting: &Lighting, range: (f32, f32)) {
+    pub fn set_moving_fog(&mut self, queue: &wgpu::Queue, range: (f32, f32)) {
         queue.write_buffer(
             &self.camera_buffer,
             FrameUniform::FOG_OFFSET,
-            bytemuck::bytes_of(&FrameUniform::moving_fog(lighting, range)),
+            bytemuck::bytes_of(&FrameUniform::moving_fog(range)),
         );
+    }
+
+    /// The colour of the water's haze for an eye `depth` blocks under the
+    /// surface, at this frame's hour: the daylight colour, taken down as the
+    /// hour takes down a face that looks up, or the sea would glow at night.
+    fn water_colour(&self, depth: f32) -> glam::Vec3 {
+        water::haze_colour(depth) * crate::sky::Sky::over_daylight(&self.frame_lighting)
     }
 
     /// Encode one frame: the world, then an optional screen-space text overlay.
@@ -1176,10 +1200,9 @@ impl SceneRenderer {
                     FrameUniform::HAZE_OFFSET,
                     bytemuck::bytes_of(&water::under_water_uniform(w.view.depth)),
                 );
-                // The colour everything fades into, for the passes that
-                // read it from the uniform (far terrain, trees, cover,
-                // figures; the sky is the clear colour, below).
-                let [r, g, b] = water::haze_colour(w.view.depth).to_array();
+                // The colour everything fades into, read from the uniform by
+                // every pass (the sky is the clear colour, below).
+                let [r, g, b] = self.water_colour(w.view.depth).to_array();
                 queue.write_buffer(
                     &self.camera_buffer,
                     FrameUniform::FOG_COLOR_OFFSET,
@@ -1195,7 +1218,7 @@ impl SceneRenderer {
         let in_water = water.is_some_and(|w| w.view.under_water);
         let clear = match &water {
             Some(w) if in_water => {
-                let [r, g, b] = water::haze_colour(w.view.depth).to_array();
+                let [r, g, b] = self.water_colour(w.view.depth).to_array();
                 wgpu::Color {
                     r: r as f64,
                     g: g as f64,
@@ -1203,7 +1226,15 @@ impl SceneRenderer {
                     a: 1.0,
                 }
             }
-            _ => self.clear,
+            _ => self.clear.unwrap_or_else(|| {
+                let [r, g, b] = self.frame_lighting.fog_color.to_array();
+                wgpu::Color {
+                    r: r as f64,
+                    g: g as f64,
+                    b: b as f64,
+                    a: 1.0,
+                }
+            }),
         };
         encoded.under_water_pipelines = in_water;
         {

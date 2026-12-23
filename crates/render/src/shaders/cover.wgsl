@@ -47,29 +47,9 @@
 // neither builtin (`scripts/check-architecture.sh`, Rule 5).
 //
 // Lit as the trees are (`trees.wgsl`): from the frame uniform -- the sun, the
-// hemisphere ambient (`face.wgsl`'s `face_brightness`), fog and haze as
+// hemisphere ambient (`face.wgsl`'s `face_light`), fog and haze as
 // `mesh.wgsl` -- the raised face with its own baked shade, the walls open.
 
-struct Frame {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,
-    sun_dir: vec4<f32>,
-    // .w is diffuse_weight.
-    sun_color: vec4<f32>,
-    // .x ambient_low, .y ambient_high, .z ao_floor.
-    ambient: vec4<f32>,
-    fog_color: vec4<f32>,
-    // .x fog_start, .y fog_end.
-    fog: vec4<f32>,
-    haze: vec4<f32>,
-    anchor: vec4<f32>,
-    // The distance morph's bands and eyes (`morph.wgsl`), so the face's foot
-    // is where `mesh.wgsl` draws the face.
-    morph_band: array<vec4<f32>, 2>,
-    morph_eye: array<vec4<f32>, 4>,
-};
-
-@group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<storage, read> node_origins: array<vec4<f32>>;
 // How late each node stands, by slot (`ChunkArena`'s `late`): 0 at rest.
 @group(1) @binding(1) var<storage, read> node_late: array<f32>;
@@ -228,15 +208,8 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
 
 @fragment
 fn fs_cover(in: VsOut) -> @location(0) vec4<f32> {
-    let brightness = face_brightness(
-        in.normal,
-        frame.sun_dir.xyz,
-        frame.ambient.x,
-        frame.ambient.y,
-        frame.sun_color.w,
-    );
     let tex = textureSample(block_textures, block_sampler, in.uv, in.layer).rgb;
-    let lit = tex * frame.sun_color.rgb * brightness * in.shade;
+    let lit = tex * face_light(in.normal) * in.shade;
     let dist = distance(in.world_pos, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, in.world_pos, frame.haze, frame.anchor.y));

@@ -77,8 +77,9 @@ pub fn under_water_haze() -> Haze {
 
 /// The colour of the haze under water at the surface and far below it
 /// (linear RGB), and the depth scale, in blocks, over which it goes from the
-/// one to the other: `haze.wgsl`'s `UW_SURFACE_COLOUR`, `UW_DEEP_COLOUR` and
-/// `UW_DEPTH_SCALE`, which `the_water_haze_is_one_text_on_both_sides` pins.
+/// one to the other: `haze.wgsl`'s `UW_DEPTH_SCALE`, which
+/// `the_water_haze_is_one_text_on_both_sides` pins. The colours are written
+/// here only: every pass reads the frame's haze colour, at the hour.
 /// Chosen, not derived: the owner's, from images (issue #341, decision 7).
 pub const UNDER_WATER_SURFACE_COLOUR: [f32; 3] = [0.25, 0.50, 0.80];
 pub const UNDER_WATER_DEEP_COLOUR: [f32; 3] = [0.01, 0.10, 0.35];
@@ -1278,33 +1279,11 @@ mod tests {
         assert_eq!(layer, Some(3.0));
     }
 
-    /// The water's haze colour and depth scale are one text on both sides
-    /// (`haze.wgsl` and this file): the passes that fade into the colour from
-    /// the uniform and the clear colour use the CPU's, the two pipelines that
-    /// work it out per fragment use the shader's, and they must agree.
+    /// The water's depth scale is one text on both sides (`haze.wgsl` and
+    /// this file), and the colour goes from the surface's to the deep one.
     #[test]
     fn the_water_haze_is_one_text_on_both_sides() {
         let wgsl = crate::haze::MESH_WGSL;
-        let vec3 = |name: &str| -> [f32; 3] {
-            let line = wgsl
-                .lines()
-                .find(|l| l.starts_with(&format!("const {name}:")))
-                .unwrap_or_else(|| panic!("no {name}"));
-            let inner = line
-                .split("vec3<f32>(")
-                .nth(1)
-                .unwrap()
-                .split(')')
-                .next()
-                .unwrap();
-            let v: Vec<f32> = inner
-                .split(',')
-                .map(|n| n.trim().parse().unwrap())
-                .collect();
-            [v[0], v[1], v[2]]
-        };
-        assert_eq!(vec3("UW_SURFACE_COLOUR"), UNDER_WATER_SURFACE_COLOUR);
-        assert_eq!(vec3("UW_DEEP_COLOUR"), UNDER_WATER_DEEP_COLOUR);
         let line = wgsl
             .lines()
             .find(|l| l.starts_with("const UW_DEPTH_SCALE"))

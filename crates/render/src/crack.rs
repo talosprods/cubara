@@ -34,8 +34,9 @@ const CELLS: usize = 16;
 const LIFT: f32 = 0.004;
 
 /// Near-black, and a little warm, so it reads as a shadow in the stone rather
-/// than as paint.
-const COLOR: [f32; 3] = [0.07, 0.06, 0.05];
+/// than as paint. An albedo: the cracks are lit by the hour with the face they
+/// are on (`face.wgsl`), and a top face in the default light has 1.09 of it.
+const COLOR: [f32; 3] = [0.035, 0.030, 0.025];
 
 /// Stages a dig passes through. Stage 0 draws nothing.
 pub const STAGES: u8 = 10;

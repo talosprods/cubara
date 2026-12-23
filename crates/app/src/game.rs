@@ -195,6 +195,10 @@ pub struct Game {
     /// caught: two runs summing to the same total elapsed time, chopped into
     /// frames differently, landed one tick apart with an `f32` accumulator).
     accumulator: f64,
+    /// The server's last [`ServerMessage::Tick`], and the frame time since
+    /// it arrived, in seconds: [`clock_ticks`](Self::clock_ticks).
+    server_tick: u64,
+    since_tick: f64,
     // Held movement keys, translated into `InputFrame::move_axes` once per
     // `advance` call.
     forward: bool,
@@ -416,6 +420,8 @@ impl Game {
             breaking: false,
             screen_was_open: false,
             accumulator: 0.0,
+            server_tick: 0,
+            since_tick: 0.0,
             forward: false,
             back: false,
             left: false,
@@ -786,6 +792,8 @@ impl Game {
         self.screen_was_open = open;
 
         self.accumulator += dt as f64;
+        // The clock runs on by the frame's time until the server's next tick.
+        self.since_tick += dt as f64;
 
         // Not a tick's worth of time yet: leave the accumulated one-shot inputs
         // alone so a later frame's tick can consume them, rather than sampling
@@ -1192,7 +1200,11 @@ impl Game {
                     ServerMessage::Effects(v) => effects.extend(v),
                     // The id is read once, at the join. A second welcome would
                     // mean a reconnection, which nothing does yet.
-                    ServerMessage::Welcome { .. } | ServerMessage::Tick(_) => {}
+                    ServerMessage::Welcome { .. } => {}
+                    ServerMessage::Tick(tick) => {
+                        self.server_tick = tick;
+                        self.since_tick = 0.0;
+                    }
                 }
             }
         }
@@ -1724,6 +1736,13 @@ impl Game {
     }
 
     /// Whether the local player is in creative mode.
+    /// The server's tick as this client knows it, run on by the time since it
+    /// arrived, in ticks: what the hour is read from. The server is the one
+    /// whose clock counts, hosted here or joined.
+    pub fn clock_ticks(&self) -> f64 {
+        self.server_tick as f64 + self.since_tick / TICK_DT as f64
+    }
+
     /// The hosted world's tick, for measurement (`--bench walk`).
     pub fn sim_tick(&self) -> u64 {
         self.server().sim.tick
@@ -5386,6 +5405,33 @@ mod connect_tests {
             remote.server.sim.get(game.me_id).is_some(),
             "the id the client believes is its own is not a player on the server"
         );
+    }
+
+    /// The hour is the server's: a client that joins a world a while old
+    /// reads its tick, and runs on by the frame's time while nothing arrives.
+    #[test]
+    fn the_client_follows_the_servers_clock() {
+        let (mut remote, cfg) = hosted_elsewhere();
+        remote.server.sim.tick = 100_000;
+        let mut game = a_client();
+        game.join_over(remote.attach()).expect("joined");
+
+        remote.advance(1, &cfg);
+        game.advance(TICK_DT);
+        let joined_at = game.clock_ticks();
+        assert_eq!(joined_at, 100_001.0, "the server's tick was not kept");
+
+        // A second in frames, with the server silent.
+        for _ in 0..60 {
+            game.advance(TICK_DT);
+        }
+        let ran = game.clock_ticks() - joined_at;
+        assert!((ran - 60.0).abs() < 1e-3, "the clock ran {ran} ticks");
+
+        // The server's word wins over the client's own count.
+        remote.advance(1, &cfg);
+        game.advance(TICK_DT);
+        assert_eq!(game.clock_ticks(), 100_002.0);
     }
 
     /// A server whose assets are not ours is refused, and the refusal says which.

@@ -47,6 +47,7 @@ fn fresh_world(quality: FarQuality) -> Flight {
     let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
     let [x, ground, z] = crate::screenshot::standing_eye(&gen, 8, 8);
     Flight {
+        hour: None,
         start: [x, ground + 24.0, z],
         look: [1.0, -0.06, 0.3],
         speed: 0.0,

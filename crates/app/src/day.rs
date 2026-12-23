@@ -1,0 +1,126 @@
+//! What time of day it is, from the server's tick. The calendar of step 2
+//! (issue #367) replaces the arithmetic here with a saved date; the flags
+//! (`--time`, `--day-seconds`) stay.
+
+/// The length of a day in ticks: 50 minutes, the calendar's default.
+pub const DAY_TICKS: u64 = 180_000;
+
+/// Tick 0 is the end of the first morning's twilight, 04:30, not midnight.
+pub const START_TICKS: u64 = 33_750;
+
+/// How long a day takes, in seconds, unless `--day-seconds` says otherwise.
+pub const DAY_SECONDS: f64 = DAY_TICKS as f64 / TICKS_PER_SECOND;
+
+const TICKS_PER_SECOND: f64 = 60.0;
+
+/// The share of the day (0..1, 0 = midnight) at `tick`, a day taking
+/// `seconds`.
+pub fn share_of_day(tick: f64, seconds: f64) -> f32 {
+    let start = START_TICKS as f64 / DAY_TICKS as f64;
+    let share = (start + tick / TICKS_PER_SECOND / seconds).rem_euclid(1.0) as f32;
+    // Rounding to `f32` may land on 1, which is the next day's 0.
+    if share < 1.0 {
+        share
+    } else {
+        0.0
+    }
+}
+
+/// `--time`: a share of the day (`0` to under `1`) or a clock time (`HH:MM`).
+pub fn parse_time(text: &str) -> Option<f32> {
+    if let Some((h, m)) = text.split_once(':') {
+        let h: u32 = h.parse().ok()?;
+        let m: u32 = m.parse().ok()?;
+        return (h < 24 && m < 60).then(|| (h * 60 + m) as f32 / (24 * 60) as f32);
+    }
+    let t: f32 = text.parse().ok()?;
+    (0.0..1.0).contains(&t).then_some(t)
+}
+
+/// `--day-seconds`: how long a day takes, a number above 0.
+pub fn parse_day_seconds(text: &str) -> Option<f64> {
+    let s: f64 = text.parse().ok()?;
+    (s.is_finite() && s > 0.0).then_some(s)
+}
+
+/// What the window draws the hour from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hour {
+    /// Stopped where `--time` put it.
+    Still(f32),
+    /// Running with the server's tick, a day taking this many seconds.
+    Running(f64),
+}
+
+impl Hour {
+    /// The window's hour from the flags: `--time` stops the clock;
+    /// otherwise it runs. A measuring window (`bench`) has no hour unless a
+    /// flag asked for one, so that it draws `Lighting::default()` like every
+    /// other benchmark.
+    pub fn of_flags(time: Option<f32>, day_seconds: Option<f64>, bench: bool) -> Option<Self> {
+        match (time, day_seconds) {
+            (Some(t), _) => Some(Self::Still(t)),
+            (None, Some(s)) => Some(Self::Running(s)),
+            (None, None) => (!bench).then_some(Self::Running(DAY_SECONDS)),
+        }
+    }
+
+    /// The share of the day to draw at the server's `tick`.
+    pub fn share(self, tick: f64) -> f32 {
+        match self {
+            Self::Still(t) => t,
+            Self::Running(seconds) => share_of_day(tick, seconds),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_world_starts_at_half_past_four() {
+        assert_eq!(share_of_day(0.0, DAY_SECONDS), 4.5 / 24.0);
+        // A day later it is half past four again, whatever a day takes.
+        assert_eq!(share_of_day(DAY_TICKS as f64, 3000.0), 4.5 / 24.0);
+        assert_eq!(share_of_day(120.0 * 60.0, 120.0), 4.5 / 24.0);
+        assert!((share_of_day(60.0 * 60.0, 120.0) - 16.5 / 24.0).abs() < 1e-6);
+        assert_eq!(DAY_SECONDS, 3000.0);
+    }
+
+    #[test]
+    fn the_share_stays_under_one() {
+        let almost = (DAY_TICKS - START_TICKS) as f64 - 1e-9;
+        assert!(share_of_day(almost, DAY_SECONDS) < 1.0);
+    }
+
+    #[test]
+    fn the_flags_are_read_strictly() {
+        assert_eq!(parse_time("0.5"), Some(0.5));
+        assert_eq!(parse_time("19:30"), Some(0.8125));
+        assert_eq!(parse_time("00:00"), Some(0.0));
+        for bad in ["1", "-0.1", "24:00", "12:60", "noon", "", "NaN"] {
+            assert_eq!(parse_time(bad), None, "{bad}");
+        }
+        assert_eq!(parse_day_seconds("120"), Some(120.0));
+        for bad in ["0", "-1", "inf", "x"] {
+            assert_eq!(parse_day_seconds(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_clock_ignores_the_tick_and_a_measurement_has_no_hour() {
+        let still = Hour::of_flags(Some(0.25), Some(60.0), false).unwrap();
+        assert_eq!(still.share(0.0), 0.25);
+        assert_eq!(still.share(1.0e6), 0.25);
+        assert_eq!(Hour::of_flags(None, None, true), None);
+        assert_eq!(
+            Hour::of_flags(None, Some(60.0), true),
+            Some(Hour::Running(60.0))
+        );
+        assert_eq!(
+            Hour::of_flags(None, None, false),
+            Some(Hour::Running(DAY_SECONDS))
+        );
+    }
+}

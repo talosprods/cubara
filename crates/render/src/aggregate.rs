@@ -452,15 +452,16 @@ pub fn visible_weights(
     })
 }
 
-/// How brightly `mesh.wgsl` lights a face of normal `n`, before its texture
-/// and its baked ambient occlusion: the sun's colour times hemispheric
-/// ambient plus the sun's diffuse term. `fs_main` there is the definition;
-/// this is the same expression, for the CPU.
+/// How a face of normal `n` is lit, before its texture and its baked ambient
+/// occlusion: hemispheric ambient in the shade's colour plus the sun's (or the
+/// moon's) diffuse term in the light's. `face.wgsl`'s `face_light` is the
+/// definition, read by every scene shader; this is the same expression, for
+/// the CPU.
 pub fn face_light(n: Vec3, lighting: &Lighting) -> Vec3 {
     let diffuse = n.dot(lighting.sun_dir).max(0.0) * lighting.diffuse_weight;
     let ambient =
         lighting.ambient_low + (lighting.ambient_high - lighting.ambient_low) * (n.y * 0.5 + 0.5);
-    lighting.sun_color * (ambient + diffuse)
+    lighting.ambient_color * ambient + lighting.sun_color * diffuse
 }
 
 /// How much of a face's light `mesh.wgsl` keeps at a corner whose baked
@@ -1019,7 +1020,7 @@ mod tests {
         );
     }
 
-    /// `face_light` is `mesh.wgsl`'s `fs_main`, worked by hand for the
+    /// `face_light` is `face.wgsl`'s, worked by hand for the
     /// default sun: ambient mixed by `n.y`, plus the diffuse term.
     #[test]
     fn face_light_is_the_mesh_shaders_lighting() {
