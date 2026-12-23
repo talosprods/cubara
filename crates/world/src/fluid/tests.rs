@@ -1122,7 +1122,12 @@ fn a_leak_into_an_underwater_room_goes_when_plugged() {
 /// T14. By river cells that count for the two-source rule.
 #[test]
 fn a_river_never_makes_a_source() {
-    let river = river_tank(true);
+    let mut river = river_tank(true);
+    // A rock in midstream: dug, its cells have the river on all four sides, where
+    // a cell of the bank has it on one.
+    for y in 17..=19 {
+        river.make([3, y, 5], SOLID);
+    }
     let mut touched = 0;
     for p in river.cells() {
         let round = DIRECTIONS.map(|[dx, dz]| add(p, [dx, 0, dz]));
