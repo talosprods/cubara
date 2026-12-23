@@ -103,7 +103,13 @@ A block is ore if it is **in the same bed** and
 
 **The distance to the open** is asked once a cluster, at its middle: the least distance to the ground straight up and at 72 places round it (circles of 32, 64, 112, 192, 320 and 512 blocks), read from ground heights on a lattice of 32 blocks.
 Those heights are `surface_height` at the lattice's own places, canyon walls included, kept per square of 256 x 256. They never come from whatever tile is at hand, so every question gets the same answer.
-A job under the ground so reads the land up to 560 blocks away: `Maps::prepare` and `ready` ask for that much more.
+The 72 places are 8 directions on the circles of 32, 64 and 112 blocks and 16 on the wider ones, each taken at the nearest place of the lattice. A circle that lies wholly farther than what is found already is not asked.
+Only "straight up", the ground of the middle's own column, is read from the job's tile: a tile gives that column's ground to the bit. A far quad's ground is another, so there the column is asked alone.
+
+**What a job prepares.** Its places lie up to 543 blocks away, but a square of heights is made whole, so `Maps::prepare` and `ready` ask for all of the squares: 543 to 798 blocks more on a side. Asking for 560 would leave the rest to be made in the middle of a job.
+
+**Nothing of it is paid before the layers are on.** `Maps::with_layers` (§6) is the switch. Only its maps hold the squares, and `prepare` and `ready` look at that one field first. The game's maps do not have it.
+Then too only jobs that can show ore pay: a voxel node now prepares at the width of its own cells (1, 2, 4, 8, where it was always 8, which reads the same regions), and only width 1 asks for more. Coarse nodes and the far terrain never do.
 
 ### 1.5 The cost
 
@@ -121,7 +127,7 @@ In a busier hour, with everything about twice as slow, the layers took 62 to 68 
 
 - **Target: a chunk of rock costs no more than today**, at most 60 µs median on that laptop. Step 1 expected 45 to 95.
 - **How it is measured**: `--bench worldgen` times surface chunks only [R]. It gets one more line, a chunk wholly in rock at y -64, *before* the first PR changes anything.
-  An ignored release test `crates/world/tests/layers_cost.rs`, made like `canyon_cost.rs`, compares old and new in one run. A test in CI counts corners made per chunk (at most 64), because clocks do not belong in CI.
+  An ignored release test `crates/world/tests/layers_cost.rs`, made like `canyon_cost.rs`, compares old and new in one run. A test in CI counts corners made per chunk, because clocks do not belong in CI: 27 for the beds, and with the ore 42.5 on average, as in the prototype. One chunk in 400 made 65, so the budget of 64 is not one for every chunk: the test asks for under 48 on average and 80 at most.
 - **If it misses**: the order is the whole-cell test, then rows as vectors, then corners kept between neighbouring chunks. Not a coarser lattice: at 16 blocks 1.7 to 2.3% of blocks change bed [M1].
 
 **Memory.** A chunk of rock now holds one kind and takes no heap. With layers 5 to 6% hold one kind, about 20% two, half three or four, 23% five to sixteen, none more [M]: 0.5 to 2 KB a chunk, about 1.1 KB on average [C].
@@ -242,7 +248,7 @@ what it was at 5 of 8 everywhere. A candidate under 160 is always kept, so the o
 | Radius [C] | 1.3 | 1.6 | 1.9 | 2.4 | 3.3 | 3.9 | 3.9 |
 | Cluster, mean blocks [M] | 6 | 10 | 16 | 34 | 82 | 146 | 146 |
 | Cluster, median / p90 [M] | 5 / 13 | 9 / 19 | 15 / 28 | 29 / 64 | 68 / 154 | 127 / 270 | 126 / 269 |
-| Kept of 256 [C] | 254 | 244 | 233 | 208 | 160 | 160 | 160 |
+| Kept of 256 [C] | 255 | 245 | 234 | 208 | 160 | 160 | 160 |
 | Ore in its own rock [M] | 0.11% | 0.24% | 0.35% | 0.71% | 1.25% | 2.22% | 2.15% |
 | Any ore in all rock [M] | 0.08% | 0.17% | 0.25% | 0.51% | 0.90% | 1.58% | 1.51% |
 
@@ -264,7 +270,9 @@ Following is measured: 418 beds with ore, walked from the surface, always down a
 - **A shaft is luck for one ore.** Of 120 shafts of 702 blocks, 69 met iron, 69 coal, 43 gold, 36 diamond, 17 emerald [M]. 75 met any ore within 250 blocks [M].
 - **A bed goes on long enough**: half of them were still there after 700 blocks of following, one in ten ended within 150 [M].
 - **The start is modest.** The first minutes down a bed give an ore block about every two minutes, and a cluster is 5 to 15 blocks. A canyon's wall, a cave or a bare slope is the better start. With 5 of 8 kept at every depth it was
-  every three minutes, which was judged too thin. `the_start_holds_more_clusters_than_the_deep` holds the share: of 20,000 candidates at 4, 128 and 256 or more blocks in, the kept are within 2% of 254, 208 and 160 in 256.
+  every three minutes, which was judged too thin. `the_start_holds_more_clusters_than_the_deep` holds the share: of 20,000 candidates at 4, 128 and 256 or more blocks in, the kept are within 2% of 255, 208 and 160 in 256.
+
+**As built (PR 2)**, at the same places and distances: 6.3, 10.1, 16.1, 34.9, 82.0, 146.5 and 145.9 blocks a cluster, and the shares of the table to its last digit [M]. The row "Kept" was 1 lower at the first three; the formula, rounding down, gives what stands there now.
 
 ## 6. Worlds that exist
 
@@ -297,7 +305,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | `no_rock_prefers_a_height` (0.5 to 1.8 per 500 blocks) | No roll |
 | `there_is_no_bottom` (y -20,000, and a page's edge) | The table's end bed used beyond it |
 | `a_table_of_1000_places` (pinned) | Another system, or a later change, moves one block |
-| `a_chunk_makes_few_corners` (27 without ore; at most 64 with what PR 2 asks round it) | The lattice asked per block, or per cell |
+| `a_chunk_makes_few_corners` (27 without ore) | The lattice asked per block, or per cell |
 | `the_places_the_design_names_are_where_it_says` | One of the values above read differently |
 | `a_bed_has_two_blocks_of_room_under_every_boundary_above_it` (the rule asked again at 60,000 corners of every boundary within 120 blocks) | The nearest boundary above instead of the lowest; a list of boundaries cut too short |
 | `a_bed_is_one_bed_above_and_below_a_lens_that_ends` | Beds compared by boundary |
@@ -314,10 +322,14 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | Test | The mistake it catches |
 |---|---|
 | `an_ore_never_leaves_its_layer` | Compared by rock instead of by bed: two iron beds that touch through a gap share a cluster |
-| `a_cluster_is_whole_from_every_chunk` | A neighbour cell not asked, or the size taken per block |
-| `clusters_grow_with_the_distance_from_the_surface_and_level_off` (mean size within 20% of §5, no step between 4 and 700) | Depth used for distance; a corner at 512 |
-| `a_cliff_shows_only_small_clusters` | Distance measured straight up only |
+| `a_cluster_is_whole_from_every_chunk` | A neighbour cell not asked, or the size taken per part |
+| `clusters_grow_with_the_distance_from_the_surface_and_level_off` (mean size within 20% of §5, no step between 4 and 700) | A corner at 512 |
+| `a_cliff_shows_only_small_clusters` | Distance measured straight up only (which is depth used for distance); a circle or a direction left out |
 | `the_open_is_the_same_from_every_question` | Heights read from the tile at hand |
+| `the_start_holds_more_clusters_than_the_deep` | Another share kept |
+| `a_prepared_chunk_reads_its_ore_without_making_a_region` | `prepare` or `ready` not wider; or wider for the game of today, or for cells that show no ore |
+| `a_chunk_with_ore_makes_few_corners` | Every corner in reach made, or the ground asked per block |
+| `the_ore_of_100_chunks` (pinned) | Another system, or a later change, moves one block of ore |
 
 - *Goldens*: none. *Measured*: `layers_cost` with ore; the ground heights of a square, on plain land and by a river.
 

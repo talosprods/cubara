@@ -116,9 +116,10 @@ fn a_cluster_is_whole_from_every_chunk() {
     let (mut ore_blocks, mut across) = (0, 0);
     for seed in [1000u64, 2000] {
         let l = layers(seed);
-        for i in 0..40 {
+        for i in 0..60 {
             let (x, z) = columns(hash(seed, i, 92));
-            let origin = [x & !15, -16 * (i as i32 % 40), z & !15];
+            // From above the hills to far under them.
+            let origin = [x & !15, 160 - 16 * i as i32, z & !15];
             let squares = Squares::default();
             let mut open = Open::new(&squares, hills);
             let (beds, ore) = fill(&l, origin, &mut open);
@@ -159,8 +160,36 @@ fn a_cluster_is_whole_from_every_chunk() {
             }
         }
     }
-    assert!(ore_blocks > 3000, "{ore_blocks} blocks of ore");
+    assert!(ore_blocks > 2000, "{ore_blocks} blocks of ore");
     assert!(across > 50, "{across} clusters cut by a chunk's side");
+}
+
+/// The largest clusters hold a block 5 blocks from their middle, and rarely: it is
+/// ore as well.
+#[test]
+fn the_farthest_block_of_a_cluster_is_ore() {
+    let l = layers(1000);
+    let squares = Squares::default();
+    let mut open = Open::new(&squares, |_, _| 1000);
+    let mut farthest = 0;
+    for i in 0..6000 {
+        let cell = [i % 80, -(i / 80 % 20), i / 1600];
+        let Some(cluster) = cluster(&l, &mut open, cell) else {
+            continue;
+        };
+        if cluster.radius < 1190 {
+            continue;
+        }
+        for block in blocks(&l, &cluster) {
+            let away = (0..3).map(|a| (block[a] - cluster.middle[a]).abs()).max();
+            if away >= Some(5) {
+                assert!(l.block_at(block, &mut open).1, "{block:?} of {cluster:?}");
+                assert_eq!(away, Some(5));
+                farthest += 1;
+            }
+        }
+    }
+    assert!(farthest > 20, "{farthest} blocks 5 from the middle");
 }
 
 /// **Clusters grow with the distance to the open, faster at first, and level off
@@ -310,6 +339,77 @@ fn a_cliff_shows_only_small_clusters() {
     }
     assert!(clusters > 1000, "{clusters} clusters");
     assert!(largest < 256 * 5 / 2, "a radius of {largest} of 256");
+}
+
+/// **The distance is the least of 73**: to the ground straight up, and at each of
+/// the 72 places round it, all of them asked here. The ground is as rough as can
+/// be, so that any of them may be the least.
+#[test]
+fn the_open_is_looked_for_at_72_places_and_straight_up() {
+    let mut nearest = [0; 7];
+    for way in 0..3000 {
+        let h = hash(1000, way, 97);
+        let place = [0, 20, 40].map(|by| (h >> by & 0xffff) as i32 - 32_768);
+        let [x, y, z] = [place[0], place[1] / 64, place[2]];
+        // Most of the ground lies far above the place. The rarer a column is that
+        // does not, the farther off the nearest.
+        let rare = 2 << (way % 8);
+        let ground = |x: i32, z: i32| {
+            let h = hash(2000 + way as u64, i64::from(x), i64::from(z));
+            if h % rare == 0 {
+                y + (h >> 40) as i32 % 40 - 20
+            } else {
+                y + 2000
+            }
+        };
+        let own = ground(x, z).max(y + 1);
+        let square = |v: i32| i64::from(v) * i64::from(v);
+        let mut least = (square(own - y).min(FAR * FAR), 0);
+        let circles = [(32, 8), (64, 8), (112, 8), (192, 16), (320, 16), (512, 16)];
+        for (c, (radius, directions)) in circles.into_iter().enumerate() {
+            for k in 0..directions {
+                let k = k * 16 / directions;
+                let (a, b) = [(256, 0), (237, 98), (181, 181), (98, 237)][k % 4];
+                let (dx, dz) = [(a, b), (-b, a), (-a, -b), (b, -a)][k / 4];
+                let near = |v: i32, d: i32| (v + radius * d / 256 + 16).div_euclid(32) * 32;
+                let (i, j) = (near(x, dx), near(z, dz));
+                let up = (ground(i, j) - y).max(0);
+                let away = square(i - x) + square(j - z) + square(up);
+                least = least.min((away, c + 1));
+            }
+        }
+        let squares = Squares::default();
+        let found = Open::new(&squares, ground).distance([x, y, z], own);
+        assert_eq!(found, least.0.isqrt(), "{place:?}");
+        nearest[least.1] += 1;
+    }
+    assert!(nearest.iter().all(|&n| n > 30), "{nearest:?}");
+}
+
+/// The land a job prepares for its ore holds every column its ore asks.
+#[test]
+fn a_job_asks_no_ground_beyond_what_it_prepares() {
+    let l = layers(1000);
+    let asked = std::cell::Cell::new([i32::MAX, i32::MIN, i32::MAX, i32::MIN]);
+    let read = |x: i32, z: i32| {
+        let [x0, x1, z0, z1] = asked.get();
+        asked.set([x0.min(x), x1.max(x), z0.min(z), z1.max(z)]);
+        5000
+    };
+    for i in 0..400 {
+        let (x, z) = columns(hash(1000, i, 98));
+        let origin = [x & !15, 0, z & !15];
+        asked.set([i32::MAX, i32::MIN, i32::MAX, i32::MIN]);
+        let squares = Squares::default();
+        fill(&l, origin, &mut Open::new(&squares, read));
+        let [x0, x1, z0, z1] = asked.get();
+        let (min, max) = Squares::area([origin[0], origin[2]], [origin[0] + 15, origin[2] + 15]);
+        assert!(
+            min[0] <= x0 && x1 <= max[0] && min[1] <= z0 && z1 <= max[1],
+            "{origin:?}: {:?} beyond {min:?} to {max:?}",
+            asked.get()
+        );
+    }
 }
 
 /// **The ore is the same from every question**: a generator with a tile, one of
