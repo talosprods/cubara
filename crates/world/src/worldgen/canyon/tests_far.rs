@@ -291,7 +291,6 @@ fn a_far_patch_wears_the_rocks_colours() {
     use crate::worldgen::map::maps::Maps;
     use crate::worldgen::map::rock::Stack;
     use crate::worldgen::{rock_height, WorldGen, CONTINENT_SEED_MIX};
-    const N: usize = PATCH_QUADS;
     for kind in [Kind::Wide, Kind::Narrow] {
         let f = fixture(kind);
         let gen = f.gen();
