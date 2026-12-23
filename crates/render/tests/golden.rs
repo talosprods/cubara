@@ -6633,8 +6633,10 @@ fn srgb_of(c: f32) -> f32 {
 }
 
 /// How far, of 255, a face in full fog may be from the sky's colour in the
-/// direction it is seen in.
-const HAZE_OFF: u8 = 2;
+/// direction it is seen in. Chosen, not derived: a voxel's corners know that
+/// colour and its middle has their mean (10 measured, on a face 30 degrees
+/// wide); hazed with the horizon's colour it is far more.
+const HAZE_OFF: u8 = 12;
 
 /// **Every scene shader shows one hour** (design §10.3): a voxel, water, a
 /// voxel tree, a far face, a far tree and a figure, seen from above, are each
@@ -6682,11 +6684,17 @@ fn every_scene_shader_shows_one_hour() {
                 );
             }
             // In full fog there is nothing but the haze's colour.
-            let fogged = Lighting {
+            let mut fogged = Lighting {
                 fog_start: 0.0,
                 fog_end: 1.0,
                 ..lighting
             };
+            // A glow half way down the picture's side: straight down the sky's
+            // colour is the horizon's all over, and a shader that hazes with
+            // that would pass.
+            let sky = fogged.heavens.as_mut().expect("an hour has a sky");
+            sky.sun = glam::Vec3::new(1.0, -1.0, 0.0).normalize();
+            sky.glow = 1.0;
             let frame = hour_picture(element, true, fogged).expect("a GPU");
             let mut worst = 0;
             for &i in &mask {
@@ -6951,6 +6959,55 @@ fn pixel_of(look: glam::Vec3, (w, h): (u32, u32), dir: glam::Vec3) -> Option<gla
     let at = clip.truncate().truncate() / clip.w;
     (clip.w > 0.0 && at.abs().max_element() < 1.0)
         .then(|| (at * glam::vec2(0.5, -0.5) + 0.5) * glam::vec2(w as f32, h as f32))
+}
+
+/// **The line round the aimed-at block** is darker than the ground by day and
+/// paler at night, on the screen.
+#[test]
+fn the_outline_shows_at_night() {
+    let picture = |t: f32, highlighted_block| {
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((
+                glam::DVec3::new(8.0, 16.0, 8.0),
+                glam::Vec3::new(0.0, -1.0, 0.001),
+            )),
+            lighting: cubara_render::Sky::at(t),
+            highlighted_block,
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        headless::render([hour_node(true, false, false)], shot)
+    };
+    for (t, paler) in [(0.5, false), (0.0, true)] {
+        let Some(line) = picture(t, Some([8, 10, 8])) else {
+            headless::skip_or_require_gpu("the_outline_shows_at_night");
+            return;
+        };
+        let bare = picture(t, None).expect("a GPU");
+        let mut steps: Vec<i32> = line
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(bare.pixels.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| luma(a) as i32 - luma(b) as i32)
+            .collect();
+        steps.sort_unstable();
+        assert!(steps.len() > 20, "{t}: {} pixels of a line", steps.len());
+        let middle = steps[steps.len() / 2];
+        assert_eq!(
+            middle > 0,
+            paler,
+            "{t}: the line is {middle} off the ground"
+        );
+        assert!(
+            middle.abs() > 25,
+            "{t}: the line is {middle} off the ground"
+        );
+    }
 }
 
 /// **Stars show in the dark and at no other hour**, and go round with the
