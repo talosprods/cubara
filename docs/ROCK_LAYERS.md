@@ -116,7 +116,9 @@ A block is ore if it is **in the same bed** and
 
 **The distance to the open** is asked once a cluster, at its middle: the least distance to the ground straight up and at 72 places round it (circles of 32, 64, 112, 192, 320 and 512 blocks), read from ground heights on a lattice of 32 blocks.
 Those heights are the ground **without the rivers' cut**: the maps' ground with the canyons, walls and floor, at the lattice's own places, kept per square of 256 x 256. They never come from whatever tile is at hand, so every question gets the same answer.
-A canyon is open, so its walls show small clusters however far they lie under the land's top. A river's bed and banks are left out because of what they cost (§1.5). Beside a river the open is so taken to be up to 16 blocks farther than it is, and clusters there are that much larger.
+A canyon is open, so its walls show small clusters however far they lie under the land's top. A river's bed and banks are left out because of what they cost (§1.5). Beside a river the open is so taken to be farther than it is, by 14 blocks at most as found and 16 as the bound (§1.5), and clusters there are that much larger.
+**A lake counts as its water's height.** The maps' ground runs with the water across a lake, within 1 block at 80% of the places and 15 at most in 1,052 lakes of three worlds [M]; its floor, up to 40.5 blocks under the water (`hydro::lake_ground`, `PHASE3_ARCHITECTURE.md` §12.18), is not in it. So rock under a lake's floor, and beside it, is taken to be farther from the open than the floor is, by up to the lake's depth.
+Today no world shows this: the maps with layers have no lakes yet (`Maps::with_layers`).
 The 72 places are 8 directions on the circles of 32, 64 and 112 blocks and 16 on the wider ones, each taken at the nearest place of the lattice. A circle that lies wholly farther than what is found already is not asked.
 "Straight up", the ground of the middle's own column, goes by the same height. It is worked out from the job's tile, which gives the maps' ground to the bit; a far quad's ground is another, so there the column is asked alone.
 It is not read through the job's own patch of a canyon: that keeps the first ground each column is asked with, and would hand the uncut one to the terrain.
@@ -162,8 +164,8 @@ A lone block takes 2.4 to 2.8 µs, and 3.8 to 4.1 with its ore.
 
 The 12 ms once calculated for plain land, 25 times the median square, was too low: the few dear squares count. The making of a canyon's walls is not in these numbers (§2).
 
-**The ground is nowhere found more than 16 blocks under the height used.** The deepest cut met was 14 blocks, among 68 million columns in five worlds and two canyons [M]; 0.06 to 0.2% of a world's columns are cut by 5 or more.
-It is more than a river's bed: rivers also lower the sides of their valleys. The bound is measured, not derived. `no_river_lies_far_under_the_height_the_ore_goes_by` holds it, in the deepest place found and in rivers over three worlds. The other way, banks are raised by up to 6 blocks.
+**Rivers cut the ground at most 14 blocks under the height used, as found; the bound is 16.** The deepest cut was looked for among 68 million columns in five worlds and two canyons [M]; 0.06 to 0.2% of a world's columns are cut by 5 or more.
+It is more than a river's bed: rivers also lower the sides of their valleys. The bound is measured, not derived, and holds for land without lakes: that is all the test looks at. `no_river_lies_far_under_the_height_the_ore_goes_by` holds it, in the deepest place found and in rivers over three worlds. The other way, banks are raised by up to 6 blocks.
 The pinned ore of 100 chunks did not move by this: it lies under hills made for the test, which have no rivers.
 
 - **Target: a chunk of rock costs no more than today**, at most 60 µs median on that laptop. Step 1 expected 45 to 95.
@@ -384,7 +386,7 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 | `a_gem_lies_in_small_clusters` | The size of an ore's clusters read twice, or not at all |
 | `a_cliff_shows_only_small_clusters` | Distance measured straight up only (which is depth used for distance); a circle or a direction left out |
 | `the_open_is_the_same_from_every_question` | Heights read from the tile at hand; the rivers' cut in them |
-| `no_river_lies_far_under_the_height_the_ore_goes_by` (at most 16 blocks) | Rivers that cut deeper than the ore's heights allow for |
+| `no_river_lies_far_under_the_height_the_ore_goes_by` (14 blocks at most, 16 as the bound; land without lakes) | Rivers that cut deeper than the ore's heights allow for |
 | `the_rock_beside_a_canyons_wall_is_near_the_open` | The canyons left out with the rivers |
 | `a_job_that_asked_for_its_ore_has_the_same_ground` | The uncut ground read through the job's patch of a canyon, which keeps it |
 | `the_start_holds_more_clusters_than_the_deep` | Another share kept |

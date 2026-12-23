@@ -595,12 +595,13 @@ fn a_chunk_with_ore_makes_few_corners() {
 }
 
 /// The most a river's bed or its banks lie under the ground without the rivers,
-/// which the ore measures from (`docs/ROCK_LAYERS.md` §1.5), blocks.
+/// which the ore measures from (`docs/ROCK_LAYERS.md` §1.5), blocks: 14 is the most
+/// that was found. For land without lakes, whose floors lie far deeper under it.
 const RIVERS_CUT: i32 = 16;
 
 /// **The ground lies nowhere more than [`RIVERS_CUT`] below the height the ore goes
 /// by**: beside the deepest cut that was found, in rivers all over three worlds,
-/// and in two canyons.
+/// and in two canyons. None of these worlds has lakes.
 #[test]
 fn no_river_lies_far_under_the_height_the_ore_goes_by() {
     let (mut deepest, mut cut) = (0, 0);
@@ -637,7 +638,7 @@ fn no_river_lies_far_under_the_height_the_ore_goes_by() {
         }
     }
     assert!(cut > 20_000, "{cut} columns cut by a river");
-    assert!((12..=RIVERS_CUT).contains(&deepest), "{deepest} at most");
+    assert!((14..=RIVERS_CUT).contains(&deepest), "{deepest} at most");
 }
 
 /// **A canyon is open**: rock beside its walls is as near the open as the wall
