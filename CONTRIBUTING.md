@@ -50,9 +50,9 @@ Every check of a PR is green before it merges (GitHub Actions,
 `.github/workflows/ci.yml`):
 
 - `rustfmt` and `architecture rules`
-- the suite, on each of `macos-latest` (Metal backend), `windows-latest`
-  (DX12/Vulkan backend) and `ubuntu-latest` (lavapipe). One runner took two to
-  three hours over it, so it runs as four jobs on each:
+- the suite, on `macos-latest` (Metal backend), `windows-latest` (DX12/Vulkan
+  backend) and `ubuntu-latest` (lavapipe). One runner took two to three hours
+  over it, so on Windows and Ubuntu it runs as four jobs:
   - `clippy + build + test (<runner>)` — Clippy, the build of the whole
     workspace, and the tests of every package but the two below
   - `test, world (<runner>)` — the `cubara-world` package
@@ -63,6 +63,10 @@ Every check of a PR is green before it merges (GitHub Actions,
   Which tests a job runs is cargo's package selection and that one name, so the
   four are the suite; `scripts/check-ci-test-parts.sh` holds the workflow's
   lists to each other.
+
+  On macOS it is still the one job, `clippy + build + test (macos-latest)`:
+  hosted macOS runners are scarce, and a job that waits fifteen minutes for
+  one is cancelled. That job is the one a PR waits for.
 
 Run them locally before pushing:
 
