@@ -154,7 +154,7 @@ y = max(land_top(x, z), the highest edit in the column that is not Clear)
 while the block at y is Clear: y = y - 1        // only where an edit took the top away
 ```
 
-- `land_top`: the highest of the ground the sky sees (`Column::top`, the pit's floor under an open pit), the water's top and the leaves
+- `land_top`: the highest of the ground the sky sees (`Column::top`, the pit's floor under an open pit), the water's top (under a generated fall the lip's row, `fall_top`: `WATER_FLOW.md` §6.8) and the leaves
   above it (`trees_near`). `pit_floor` gives up after 256 blocks (`worldgen/mod.rs:220` [R]); the last line goes on from there.
 - The walk is as long as the shaft somebody dug: 3,000 look-ups for a shaft of 3,000, under 1 ms [E], off the main thread.
 - A roof 500 blocks up shades the ground; light comes in from the sides. Deep down there is no source, so 0.
@@ -567,12 +567,12 @@ Effect::SkyTop { x: i32, z: i32, y: i32 }        // 12 bytes and the tag
 
 ### 9.3 Running water
 
-The fluid design wants flow every 15 ticks and up to 4,096 cells a tick (#345, #346). The fear: each step relights everything round it. It does not:
+The fluid design wants flow every 15 ticks and at most 256 moving cells a tick (`WATER_FLOW.md` §6.8 and §8; #345 and #346 had 4,096). The fear: each step relights everything round it. It does not:
 
 - **`Clear` and `Dim` cost the same step.** So water in place of air changes light only through `sky_top`. If the column's top does not move, nothing changes, and
   `chunks_lit_by_edit` returns nothing. All water under a roof, in a cave or under the sea's surface is in this case. This is exact, not a guess.
 - In the open the top moves by a block or a few. The chunk itself is remeshed by the flow anyway. Its neighbours are solved and nearly all answer "unchanged".
-- Edits of one fluid step are gathered: a chunk is lit at most once a step, 4 times a second.
+- Edits are gathered by the light's own clock, since a fluid step's cells are spread over its 15 ticks (`WATER_FLOW.md` §6.8): a chunk is lit at most once per `FLUID_TICK`, 4 times a second.
 - A flow over 40 chunks with 80 round them: 80 x 0.25 ms four times a second, 80 ms a second, 8% of one worker [E].
 - **For the fluid design:** all flowing ids carry the same `light` class. A flow that dries up again and again at a column's top is the bad case; the fluid's own budget bounds it.
 - The server's tick does not get a look-up more (§5.1, §9.1).
@@ -729,7 +729,7 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - **Before it:** the three sentences of §7.1 in #368 and #366. **Beside it:** 2, 3, 5, 6.
 - **Costs:** §10.1. Measure on a laptop: the gate before and after, and a walk with `--day-seconds 60`, p99 against a still hour. Pictures at 04:30, 10:04, 19:30 and midnight for the owner; they do not hold the PR (#368).
 
-**Step 2. The calendar** (#367, unchanged). Sees: `/time set night`, a date that survives a restart. Files: `sim/src/{calendar,save,hash,lib}.rs`, `server/src/{lib,wire}.rs`, `day.rs` becomes a call. After: nothing; if 1 is not there, `/time` only tells the hour. Costs: 8 bytes a client on change.
+**Step 2. The calendar** (#367, unchanged). Sees: `/time set night`, a date that survives a restart. Files: `sim/src/{calendar,save,hash,lib}.rs`, `server/src/{lib,wire}.rs`, `day.rs` becomes a call. After: nothing; if 1 is not there, `/time` only tells the hour. Costs: 8 bytes a client on change. If the saved date raises `FORMAT_VERSION`, it takes the next free number on the day the pull request goes on (`PHASE3_ARCHITECTURE.md` §12.27.4: flowing water and the seasons raise it too).
 
 **Step 3. The solver and the two block fields.** Sees: nothing. Files: `voxel/src/light.rs` (new), `voxel/src/registry.rs`, `assets/blocks/{water,oak_leaves}.ron`, the line in `ROADMAP.md`. Costs: nothing calls it.
 

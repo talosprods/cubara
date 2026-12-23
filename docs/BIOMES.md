@@ -278,8 +278,10 @@ All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `
 2. **Beach**: the ground stands at the sea's level or one block above it, `inland < 1,500`, no step of 3 beside it, and it is no swamp.
    Sand, 3 deep; gravel where the year is colder than 2 °C.
 3. **Rock**: the ground steps 3 blocks or more to one of its four neighbours (#359). Bare `stone_at`.
-4. **Volcano**: on the cone of #351. The rock is `basalt`, and bare where no tree could grow or the ground steps 2 or more; lower down the ground of its
-   climate's biome lies on it (#365), so a black top can stand on a foot of jungle. Snow lies on it as anywhere. Its lava's light is `LIGHT.md`'s.
+4. **Volcano**: on a cone of `VOLCANOES.md`, where the column record says `Cover::Bare` (its §5.1: the inner 0.55 of the radius, and patches out to 0.70).
+   Bare `basalt` or `ash`, in every climate: a cone's slope never steps 2 and a hot land's tree line lies above its rim, so the cone itself has to say where it is
+   bare, or a volcano in a jungle would be green. Where the cone's cover is the land's, the ground of the climate's biome lies on the basalt (#365), so a
+   black top can stand on a foot of jungle. Snow lies on it as anywhere. Its lava's light is `LIGHT.md`'s.
 5. The biome. A canyon's bench (`Cover::Bench`) wears the biome's top on bare rock, as §12.21.2 has it with grass.
 
 ### 7.3 What a column wears
@@ -303,7 +305,7 @@ impl WorldGen {
   `top_block`, `top_cover` and `ground_faces` get a `SurfaceId` where they have a `GroundLayer`. The rule which column a wide cell shows stays: `top_pick`.
 - `World::over_test_land` keeps its one surface and its one oak, so the pictures that guard the drawing do not move (§13).
 
-### 7.4 The six blocks
+### 7.4 The five blocks
 
 16 x 16, drawn by `crates/render/examples/texture_art.rs` like the others. Colours are the mean, 0 to 255; today's grass is (74, 145, 96),
 soil (104, 68, 44), stone (126, 129, 136) [M].
@@ -315,7 +317,8 @@ soil (104, 68, 44), stone (126, 129, 136) [M].
 | `dry_grass` | (186, 163, 88). Straw: short upright strokes, light and dark yellow. Sides: soil with a ragged straw fringe of 4 pixels, like the grass | as grass | soil, as grass does |
 | `mud` | (74, 62, 52). Smooth and dark, greyer than soil, with two or three flat wet spots that are lighter and cooler | soil | itself |
 | `podzol` | (104, 78, 38). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Sides: soil with a thin fringe of it | soil | soil |
-| `basalt` | (54, 52, 58). Nearly black, small round pores, some grey crystals. No glow: the lava's light is the light engine's | stone: 135 ticks, needs a pick | itself |
+
+`basalt` and `ash` are not among them: the blocks, their pictures and their colours are `VOLCANOES.md`'s (its §5.1), and rule 4 reads them.
 
 Each has an item of the same name (`PHASE2_ARCHITECTURE.md` §4.2). The five new trees add a log, leaves and planks each. A log makes four planks
 in the colour of its own cut face and burns like oak: five recipes, five plank blocks that dig like the oak's. A recipe that asks for planks takes
@@ -473,9 +476,9 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 | Rock layers and ores (#570) | Begin under `sub_depth`. Basalt is one more rock colour of the far face (kind 14; 2 to 12 are the rocks, 13 lava, 15 ash) |
 | Canyons (§12.21) | Coloured bands are rock, no biome. A bench wears the biome's top |
 | Caves (`CAVES.md`) | Under the ground nothing asks a biome. Ground is at most 6 blocks thick, a cave's roof is 8 |
-| Volcanoes (#351) | Rule 4 of §7.2 needs to know whether a column lies on a cone, and how far up |
+| Volcanoes (`VOLCANOES.md`) | Rule 4 of §7.2 reads `Cover::Bare` from the column record: the cone says where it is bare. Basalt, ash and their colours are that design's |
 | Flowing water (#345) | Changes no ground. A field a player waters stays what it was |
-| Where a world starts (§12.16, item 7) | 8 to 20 °C at its own height and humidity from 350, as now, with one bound more: at midwinter 1 °C or colder (`SEASONS.md` §11.1), so that every start has a winter. It goes in with step 2, which moves every start already. The distances of §4.1 were worked out without that bound; step 2 measures them again |
+| Where a world starts (§12.16, item 7) | 8 to 20 °C at its own height and humidity from 350, as now, with one bound more: at midwinter 1 °C or colder (`SEASONS.md` §11.1), so that every start has a winter. It goes in with step 2, which moves every start already. The same search refuses a column within 1.3 R of a volcano's middle, from the day the volcanoes are in the game. The distances of §4.1 were worked out without that bound; step 2 measures them again |
 
 ## 13. What moves
 
@@ -527,7 +530,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | **4. The ten grounds** (#365) | yellow steppe, needle floor, desert, mud, borders with bays | dry grass, podzol, mud, the `ground` and `patch` of the ten files |
 | **5. The other five trees** (#364, #365) | every land with its own trees, spruces that make way for oaks, bare heights | five structures, fifteen blocks and items, five recipes, the group in items and recipes, `tree_shape.rs` (`Tall`, `Cone`, `Flat`, 2 x 2), `worldgen/trees.rs` (kinds, belt, tree line) |
 | **6. Wet ground.** After the lakes are in the blocks and #569 has set the water | the green strip in the desert, an oasis, a swamp, a delta's meadows | `worldgen/biome.rs` (`soak_at`), `river_ground.rs` (which water wins a square), `map/lakes.rs` (the spring) |
-| **7. The dark volcano.** After #351 | a black cone over green land, near and far | basalt, rule 4 of §7.2, the far face's rock colours |
+| **7. The dark volcano.** After `VOLCANOES.md`'s rock and cover (its PR 2) | a black cone over green land, near and far | rule 4 of §7.2 on that design's `Cover::Bare`, basalt and ash; the far face's rock colours |
 | **8. On in the game.** First commit: the switch on and a list of every test that goes red, before one is touched | the world | the pictures, pins and version of §13; the switch goes; `--bench gate` and `--bench worldgen` before and after in the PR |
 
 | Step | Test | Goes red when |
@@ -553,7 +556,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
-| 7 | `a_volcano_is_dark_from_afar` (near and far the same share of basalt) | the far cone is grey or green |
+| 7 | `a_volcano_is_dark_from_afar` (near and far the same share of basalt, on a cone in a jungle and on one in the cold) | the far cone is grey or green; the tree line decides where a cone is bare |
 
 New golden pictures: `wood_from_inside` and `wood_from_a_hill` (1), `beach` and `two_biomes_reach_the_horizon` (3), `ten_grounds` (4), `six_trees` (5), `desert_river` and `oasis` (6).
 

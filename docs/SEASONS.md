@@ -272,7 +272,8 @@ state to the next shows nothing: at the moment it happens all three give the sam
   single tree, the bands are wider by the 1 °C the trees differ.
 - **Water**: `water.wgsl` turns the water's picture into the ice's the same way, alpha to 1, and lifts each corner to the top of its block
   (`drop_16ths` to 0). A river's streaks stand still from the moment its ice begins, so the ice does not slide. Far water does it with the mean colours;
-  water that is not the sea gets a far kind of its own (12: the canyons use 2 to 9, lava 10, basalt 11), since the sea freezes later.
+  a far water face says which water it is in the two `ice` bits of its word 2 (0 the sea, 1 a lake or a slow river, 2 never freezes:
+  `PHASE3_ARCHITECTURE.md` §12.27.2), since the sea freezes later. Its kind stays 1: the sixteen kinds are used up.
 - **The covers and the dissolve** (`cover.wgsl`, the edited copy of `mesh.wgsl`) go through the same lines.
 
 ### 5.6 Rejected
@@ -395,7 +396,7 @@ At its moment:
   tree and a fallen leaf are edits like any other. The list of §8.1 is the server's alone.
 - **Whether ice carries is the server's to say.** The client predicts with the same function; a few ticks apart in the second a lake closes, and the usual correction does the rest.
 - **Shards**: an entry belongs to whoever has its chunk, and goes along when that is handed over.
-- **Saved** in `level.ron`: the list, with names and not ids. `FORMAT_VERSION` goes up by one (flowing water takes one too: the second takes the next); an old world loads with an
+- **Saved** in `level.ron`: the list, with names and not ids. `FORMAT_VERSION` goes up by one, to the next free number on the day the pull request goes on (`PHASE3_ARCHITECTURE.md` §12.27.4: flowing water takes one too); an old world loads with an
   empty list. **`WORLDGEN_VERSION` stays**: nothing the land is made of changes, so every world that exists has seasons from the first start.
 - **`/time set spring|summer|autumn|winter`**: on to the first morning of the next such season. **`/time add <days>`**. Never back (#367). `/time` alone also says where the snow lies:
   `Day 2 of winter, year 3, 14:32. Snow here from 40 blocks up.`
@@ -448,6 +449,11 @@ its row follows when it is free, and nothing waits for it.
 In the default world, the one a first start gives, midwinter is some 10 °C there: no snow and no bare tree [C]. With the bound every start is white in winter, the lake carries and the trees go bare. It costs
 distance: half of the starts within 8 km of the origin instead of 2, one in ten beyond 35, the farthest at 84 of the 128 the search walks [C]. The start is worked out and not saved, so it moves together with the next
 step that raises `WORLDGEN_VERSION`, at the latest `BIOMES.md`'s step 2, which moves every start already. Until then he goes to a winter with `/tp`.
+
+**One search finds the start, and every bound on it lives there.** `Server::world_spawn` walks out from the origin over the temperate land (`gentlest_land`), takes the gentlest of
+the nearest, and looks for open ground beside it (`open_surface_near`). A design that keeps the start away from something adds its bound to that search and to no other place:
+this one the winter; the caves their pits (`pit_near`, as today); `VOLCANOES.md` every column within 1.3 R of a cone's middle, bare basalt and lava being no place to wake
+(`no_start_lies_on_a_cone`, beside `every_spawn_is_temperate_on_1000_seeds`). The origin itself is no start, so nothing may lean on where the origin lies.
 
 If the numbers of that design move, the tables of §2 and §6 move and no code here does. Its lines of height (its §4.3) are drawn where the snow is complete, 2.5 °C; the edge named here is the middle of the change, 3 °C,
 33 blocks lower. With that one difference both come out the same [C]. Growth does not read its `soak_at`: a sapling wants warmth, ground and room, not water.
