@@ -33,8 +33,8 @@ const POOL_TOP: i32 = 13 * 16 - 2;
 /// The pictures' eyes: over the whole valley, on the river's bank, and by the
 /// pool. Each its place and where it looks to.
 pub const EYES: [(&str, [f64; 3], [f64; 3]); 3] = [
-    ("valley", [76.0, 35.0, 36.0], [40.0, 17.0, 6.0]),
-    ("river", [11.0, 30.6, 13.0], [27.0, 24.5, 6.0]),
+    ("valley", [76.0, 33.0, 34.0], [42.0, 17.0, 6.0]),
+    ("river", [9.5, 31.2, 9.5], [20.0, 24.5, 6.5]),
     ("fall", [60.5, 17.0, 17.0], [41.0, 17.0, 7.5]),
 ];
 
@@ -116,8 +116,10 @@ fn ground(x: i32, z: i32) -> i32 {
         // The bed: a block of water at the edge, three in the middle.
         return level.div_euclid(16) - (1.0 - out * 0.8).min(3.0) as i32;
     }
-    // The bank, no lower than the water beside it, and the land up from it.
-    (level + 15).div_euclid(16) + (out * 0.45 + uneven(x, z) * 0.9) as i32
+    // The bank, no lower than the water beside it, and the land up from it,
+    // steep at first.
+    let rise = (out * 0.4).min(3.0 + out * 0.1);
+    (level + 15).div_euclid(16) + (rise + uneven(x, z) * 0.7) as i32
 }
 
 /// The valley's block at (x, y, z), of `[grass, soil, stone]`.

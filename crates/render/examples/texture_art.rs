@@ -558,10 +558,10 @@ fn streaks(seed: u32) -> Vec<f32> {
     let mut out = Vec::with_capacity(N * N);
     for y in 0..N {
         let row: [f32; N] = std::array::from_fn(|x| {
-            along(seed, x, y, 8) * 0.7
-                + along(seed ^ 0x71, x, y, 4) * 0.3
+            along(seed, x, y, 8) * 0.85
+                + along(seed ^ 0x71, x, y, 4) * 0.15
                 + along(seed ^ 0x55, x, y / 2, 8) * 0.35
-                + unit(seed ^ 0xAA, x as u32, y as u32) * 0.06
+                + unit(seed ^ 0xAA, x as u32, y as u32) * 0.05
         });
         let mean = row.iter().sum::<f32>() / N as f32;
         out.extend(row.map(|v| v - mean * 0.75));
@@ -580,43 +580,52 @@ fn ranks(values: &[f32]) -> Vec<usize> {
     rank
 }
 
-/// The tile of water that runs (`docs/WATER_FLOW.md` 7.3): streaks along x,
-/// which the shader turns downstream, and in its alpha where foam lies, more
-/// of it on the light streaks than beside them.
+/// The tile of water that runs (`docs/WATER_FLOW.md` 7.3), once for each foam
+/// it can have: streaks along x, which the shader turns downstream, and in
+/// the alpha where foam lies -- on a few of the streaks where a river grows
+/// wild, on nearly all of the tile at a fall's foot, and always where it lay
+/// with less.
 ///
 /// `tones` are its colours from dark to light, each with how many of the 256
 /// texels it has: a count and not a threshold, so that the tile's mean is
 /// known beforehand. It is the still water's, because a river is the colour
 /// of the lake it runs into (`the_flow_tile_is_the_water_tiles_colour`).
-fn water_flow(tones: [([u8; 3], usize); 4]) -> Vec<Rgba> {
-    // Of the first 600 seeds the one with long streaks that shows the least
-    // of the tile coming round again.
+fn water_flow(tones: [([u8; 3], usize); 4]) -> [Vec<Rgba>; 3] {
+    // Of the first 600 seeds one with long streaks that shows little of the
+    // tile coming round again.
     const SEED: u32 = 128;
+    /// How many texels foam covers whole, and how many beside those half.
+    const COVER: [(usize, usize); 3] = [(30, 14), (88, 24), (178, 30)];
     let light = streaks(SEED);
     let other = streaks(SEED ^ 0xF0A);
     let foam: Vec<f32> = light
         .iter()
         .zip(&other)
-        .map(|(l, o)| l * 0.6 + o * 0.4)
+        .map(|(l, o)| l * 0.7 + o * 0.3)
         .collect();
     let tones: Vec<[u8; 3]> = tones
         .into_iter()
         .flat_map(|(tone, texels)| std::iter::repeat_n(tone, texels))
         .collect();
-    ranks(&light)
-        .into_iter()
-        .zip(ranks(&foam))
-        .map(|(tone, foam)| {
-            let [r, g, b] = tones[tone];
-            let foam = match foam {
-                0..132 => 0,
-                132..160 => 90,
-                160..196 => 180,
-                _ => 255,
-            };
-            [r, g, b, foam]
-        })
-        .collect()
+    let (light, foam) = (ranks(&light), ranks(&foam));
+    COVER.map(|(whole, half)| {
+        let texels = light.iter().zip(&foam);
+        texels
+            .map(|(&tone, &foam)| {
+                let [r, g, b] = tones[tone];
+                // How many texels are likelier to have foam than this one.
+                let before = N * N - 1 - foam;
+                let foam = if before < whole {
+                    255
+                } else if before < whole + half {
+                    128
+                } else {
+                    0
+                };
+                [r, g, b, foam]
+            })
+            .collect()
+    })
 }
 
 fn main() {
@@ -667,24 +676,28 @@ fn main() {
 
     // Water that runs, and the same with more contrast (`--water-look
     // tile=strong`).
-    save(
-        &dir,
-        "water_flow",
-        &water_flow([
-            ([35, 91, 155], 66),
-            ([43, 101, 168], 104),
-            ([53, 112, 179], 62),
-            ([72, 134, 200], 24),
-        ]),
-    );
-    save(
-        &dir,
-        "water_flow_strong",
-        &water_flow([
-            ([24, 77, 143], 72),
-            ([36, 95, 164], 100),
-            ([54, 119, 188], 58),
-            ([92, 157, 218], 26),
-        ]),
-    );
+    for (name, tones) in [
+        (
+            "water_flow",
+            [
+                ([35, 91, 155], 66),
+                ([43, 101, 168], 104),
+                ([53, 112, 179], 62),
+                ([72, 134, 200], 24),
+            ],
+        ),
+        (
+            "water_flow_strong",
+            [
+                ([24, 77, 143], 72),
+                ([36, 95, 164], 100),
+                ([54, 119, 188], 58),
+                ([92, 157, 218], 26),
+            ],
+        ),
+    ] {
+        for (foam, tile) in (1..).zip(water_flow(tones)) {
+            save(&dir, &format!("{name}_{foam}"), &tile);
+        }
+    }
 }

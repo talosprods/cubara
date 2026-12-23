@@ -14,10 +14,10 @@
 //
 // **Water that runs** (`docs/WATER_FLOW.md` 7.3) wears a tile of its own,
 // placed by where the water is in the world and moved downstream by the
-// clock, so that cells that run one way show one unbroken pattern. The tile's
-// alpha is where foam lies. How a face runs is the same on its four corners:
-// it rides in the bits the light leaves free, and nothing more crosses to the
-// fragment stage than for a sea.
+// clock, so that cells that run one way show one unbroken pattern. There is
+// one such tile for each foam, and its alpha is where the foam lies. How a
+// face runs is the same on its four corners: it rides in the bits the light
+// leaves free, and nothing more crosses to the fragment stage than for a sea.
 
 // `mesh.wgsl`'s fog and viewport constants, by the same names and from the
 // same list (`render.rs`'s `mesh_pipeline_constants`), less the one water has
@@ -42,10 +42,10 @@ override water_sight: f32 = 48.0;
 // The haze of the eye in water per fragment, as `mesh.wgsl`'s.
 override uw_haze: f32 = 0.0;
 // How moving water looks (`cubara_voxel::WaterLook`): the layer of its tile,
-// and of the one foam is drawn with; how many blocks a second each of the
-// four speeds runs, four bits each from the lowest; how white and how opaque
-// foam is; and how opaque one face of a fall is, or 0 for the sea's rule
-// there too.
+// and of the first of the three foam is drawn with; how many blocks a second
+// each of the four speeds runs, four bits each from the lowest; how white and
+// how opaque foam is; and how opaque one face of a fall is, or 0 for the
+// sea's rule there too.
 override flow_layer: u32 = 0u;
 override foam_layer: u32 = 0u;
 override flow_speeds: u32 = 0x4321u;
@@ -92,7 +92,8 @@ struct WaterOut {
     @builtin(position) clip_pos: vec4<f32>,
     // The face's light, three half floats, as `mesh.wgsl` packs it; and in
     // the upper half of y, which that leaves free, the layer of the face's
-    // tile (12 bits), its foam (2) and whether it takes a fall's opacity (1).
+    // tile (12 bits), whether there is foam on it (1) and whether it takes a
+    // fall's opacity (1).
     @location(0) @interpolate(flat) light: vec2<u32>,
     // x: the haze over this vertex (0..1), y: its alpha.
     @location(1) haze_alpha: vec2<f32>,
@@ -169,8 +170,8 @@ fn vs_main(in: VsIn) -> WaterOut {
     // sides take their own opacity and not the way through to the bed.
     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;
     let moving = select(water_layer, flow_layer, flow_dir != 0u);
-    let layer = select(moving, foam_layer, foam != 0u);
-    let runs = layer | (foam << 12u) | (u32(sheet) << 14u);
+    let layer = select(moving, foam_layer + foam - 1u, foam != 0u);
+    let runs = layer | (u32(foam != 0u) << 12u) | (u32(sheet) << 13u);
     out.light = vec2<u32>(
         pack2x16float(light.rg),
         pack2x16float(vec2<f32>(light.b, 0.0)) | (runs << 16u),
@@ -194,7 +195,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let tex = textureSample(block_textures, block_sampler, in.uv, runs & 0xFFFu);
     // Foam where the tile's alpha says, linear in it: a mip is a mean, so the
     // share of white is the same from any distance.
-    let foam = f32((runs >> 12u) & 0x3u) / 3.0 * tex.a;
+    let foam = f32((runs >> 12u) & 0x1u) * tex.a;
     let lit = mix(tex.rgb, FOAM_COLOUR, foam * foam_mix) * light;
 
     // The radial edge fog, as `mesh.wgsl` works it out (the derivation is
@@ -221,7 +222,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let ray_scale = sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let path = max(behind_depth - view_depth, 0.0) * ray_scale;
     let deep = mix(water_alpha, 1.0, clamp(path / water_sight, 0.0, 1.0));
-    let own = uw_haze > 0.0 || (runs >> 14u) != 0u;
+    let own = uw_haze > 0.0 || (runs >> 13u) != 0u;
     let alpha = select(max(in.haze_alpha.y, deep), in.haze_alpha.y, own);
     return vec4<f32>(color, max(alpha, foam * foam_alpha));
 }

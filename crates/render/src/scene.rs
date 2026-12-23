@@ -550,7 +550,7 @@ impl SceneRenderer {
     /// is the same story (issue #332, R2): built by the caller
     /// ([`crate::render::load_tree_models`]), bound here. `water_paint` is
     /// the layers of that array the water is drawn with
-    /// ([`crate::MeshAssets::water_layers`]) and how it looks where it runs.
+    /// and how it looks where it runs ([`crate::MeshAssets::water_paint`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
@@ -870,15 +870,16 @@ impl SceneRenderer {
     }
 
     /// Draw moving water with `look` from now on. The two water pipelines are
-    /// built anew here and now, a few milliseconds: for `--water-look` before
+    /// built anew here and now, for milliseconds: for `--water-look` before
     /// the first frame, not for a frame in play.
     pub fn set_water_look(&mut self, device: &wgpu::Device, look: cubara_voxel::WaterLook) {
         if self.water_paint.look == look {
             return;
         }
+        // Waited for: what is being built in the background has the old look
+        // in it, and would land over the new.
+        self.wait_for_lighting_rebuild();
         self.water_paint.look = look;
-        // What is being built in the background has the old look in it.
-        self.lighting_rebuild = None;
         let constants = mesh_pipeline_constants(&self.pipeline_lighting, self.width, self.height);
         let water = water::pipeline_constants(&constants, self.water_paint);
         let build = |constants: &[(&'static str, f64)]| {

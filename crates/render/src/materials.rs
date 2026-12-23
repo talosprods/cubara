@@ -63,7 +63,7 @@ impl TextureLayers {
 /// [`build`] and [`TextureLayers::from_registry`] take it from here.
 fn layer_names(registry: &BlockRegistry) -> Vec<&str> {
     let mut names = registry.texture_names();
-    for tile in FlowTile::textures() {
+    for tile in FlowTile::all_textures() {
         names.push(tile);
     }
     names
@@ -502,8 +502,8 @@ impl MeshAssets {
     /// What the voxel water is drawn with: its layers of the block texture
     /// array, and `look` where it runs.
     pub fn water_paint(&self, look: WaterLook) -> WaterPaint {
-        let layer = |tile: FlowTile| match tile.texture() {
-            Some(name) => self.layers.layer_of(name),
+        let layer = |tile: FlowTile| match tile.textures() {
+            Some([first, ..]) => self.layers.layer_of(first),
             None => water_layer(&self.registry, &self.layers),
         };
         let layers = WaterLayers {
@@ -597,8 +597,9 @@ mod tests {
         assert_ne!(layer, layers.layer_of("stone"));
     }
 
-    /// The tiles water runs in are in the array, each in a layer of its own,
-    /// after every block's: a block's layer is what it was without them.
+    /// The tiles water runs in are in the array after every block's, whose
+    /// layers are what they were without them, and a tile's three one after
+    /// the other: the shader counts on from the first by the foam.
     #[test]
     fn the_tiles_water_runs_in_come_after_every_blocks() {
         let registry = crate::render::load_registry();
@@ -615,7 +616,12 @@ mod tests {
         } = assets.water_paint(WaterLook::GAME).layers;
         assert_eq!(still, water_layer(&assets.registry, &assets.layers));
         let after = assets.registry.texture_names().len() as u32;
-        assert_eq!([streaks, strong], [after, after + 1]);
+        for (tile, first) in [(FlowTile::Streaks, streaks), (FlowTile::Strong, strong)] {
+            for (layer, name) in (first..).zip(tile.textures().expect("its own")) {
+                assert_eq!(assets.layers.layer_of(name), layer, "{name}");
+                assert!(layer >= after, "{name} has a block's layer");
+            }
+        }
     }
 
     /// `docs/WATER_FLOW.md` T33: a river is the colour of the lake it runs
@@ -626,7 +632,7 @@ mod tests {
     #[test]
     fn the_flow_tile_is_the_water_tiles_colour() {
         let still = encoded(mean_color("water").expect("water.png ships"));
-        for name in FlowTile::textures() {
+        for name in FlowTile::all_textures() {
             let mean = encoded(mean_color(name).unwrap_or_else(|| panic!("no texture {name}")));
             for c in 0..3 {
                 assert!(
@@ -634,17 +640,40 @@ mod tests {
                     "{name} averages {mean:?}, still water {still:?}"
                 );
             }
-            // Its alpha is where foam lies: some of it, not all, and a mip
-            // keeps the share.
-            let chain = mip_chain(load_icon(name).expect("a tile"));
-            let share = |tile: &[u8]| {
-                let texels = tile.as_chunks::<4>().0;
-                texels.iter().map(|t| f32::from(t[3])).sum::<f32>() / 255.0 / texels.len() as f32
-            };
-            let foam = share(&chain[0]);
-            assert!((0.2..0.8).contains(&foam), "{name}: foam covers {foam}");
-            for mip in &chain {
-                assert!((share(mip) - foam).abs() < 0.01, "{name}: a mip's foam");
+        }
+    }
+
+    /// The three textures of a tile water runs in are one picture with more
+    /// and more foam on it: the colours are the same, foam lies wherever it
+    /// lay with less, and each step covers at least a fifth of the tile more.
+    /// So where a river grows wilder its foam grows and does not jump. A mip
+    /// keeps the share, which is what a river far away is drawn with.
+    #[test]
+    fn more_foam_covers_what_less_does_and_more() {
+        for tile in [FlowTile::Streaks, FlowTile::Strong] {
+            let mut before = vec![[0u8; 4]; 256];
+            let mut covered = 0.0;
+            for (foam, name) in (1..).zip(tile.textures().expect("its own")) {
+                let chain = mip_chain(load_icon(name).expect("a tile"));
+                let texels = chain[0].as_chunks::<4>().0;
+                for (now, less) in texels.iter().zip(&before) {
+                    assert!(foam == 1 || now[..3] == less[..3], "{name}: its colours");
+                    assert!(now[3] >= less[3], "{name}: foam that went with more");
+                }
+                let share = |mip: &[u8]| {
+                    let texels = mip.as_chunks::<4>().0;
+                    let sum: f32 = texels.iter().map(|t| f32::from(t[3])).sum();
+                    sum / 255.0 / texels.len() as f32
+                };
+                let covers = share(&chain[0]);
+                assert!(
+                    covers > covered + if foam == 1 { 0.05 } else { 0.2 } && covers < 0.9,
+                    "{name}: foam on {covers} of it, after {covered}"
+                );
+                for mip in &chain {
+                    assert!((share(mip) - covers).abs() < 0.01, "{name}: a mip's foam");
+                }
+                (before, covered) = (texels.to_vec(), covers);
             }
         }
     }

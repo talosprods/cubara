@@ -57,25 +57,33 @@ pub enum FlowTile {
     /// The same, with more contrast.
     Strong,
     /// The still water's own tile, moving. It is so even that almost nothing
-    /// is seen of it.
+    /// is seen of it. Foam is on the first's.
     Still,
 }
 
 impl FlowTile {
-    /// The texture, or `None` for the water block's own.
-    pub fn texture(self) -> Option<&'static str> {
+    /// The tile's textures, one for each foam a face can have, or `None` for
+    /// the water block's own. All three are the same streaks; their alpha is
+    /// where foam lies, from a few of the streaks to nearly all of the tile.
+    /// A face without foam wears the first and does not ask.
+    pub fn textures(self) -> Option<[&'static str; MAX_FOAM as usize]> {
         match self {
-            Self::Streaks => Some("water_flow"),
-            Self::Strong => Some("water_flow_strong"),
+            Self::Streaks => Some(["water_flow_1", "water_flow_2", "water_flow_3"]),
+            Self::Strong => Some([
+                "water_flow_strong_1",
+                "water_flow_strong_2",
+                "water_flow_strong_3",
+            ]),
             Self::Still => None,
         }
     }
 
-    /// Every texture of a tile that is not a block's.
-    pub fn textures() -> impl Iterator<Item = &'static str> {
+    /// Every texture that is a tile's and no block's.
+    pub fn all_textures() -> impl Iterator<Item = &'static str> {
         [Self::Streaks, Self::Strong, Self::Still]
             .into_iter()
-            .filter_map(Self::texture)
+            .filter_map(Self::textures)
+            .flatten()
     }
 }
 
@@ -92,11 +100,10 @@ pub struct WaterLook {
     /// [`CLOCK_SECONDS`].
     pub speeds: [u8; 4],
     pub tile: FlowTile,
-    /// How white foam is where its tile is whole: the share of the foam's
-    /// colour in the water's, 0 to 1.
+    /// How white foam is: the share of its own colour in the water's, 0 to 1.
     pub foam_mix: f32,
-    /// How opaque foam is there, 0 to 1: it lifts the water's own opacity and
-    /// never lowers it.
+    /// How opaque foam is, 0 to 1: it lifts the water's own opacity and never
+    /// lowers it.
     pub foam_alpha: f32,
     /// How opaque one face of falling water is, whatever stands behind it.
     /// `None` is the sea's rule, by the way the view runs through to what is

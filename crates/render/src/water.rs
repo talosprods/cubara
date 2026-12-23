@@ -195,8 +195,9 @@ pub fn alpha_through(distance: f32, join: Option<f32>, path: Option<f32>) -> f32
 }
 
 /// The layers of water's textures in the block texture array
-/// ([`crate::MeshAssets::water_layers`]): the water block's own, and one for
-/// each tile water can run in.
+/// ([`crate::MeshAssets::water_paint`]): the water block's own, and of each
+/// tile water can run in the first of its three, which are in the array one
+/// after the other ([`FlowTile::textures`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WaterLayers {
     pub still: u32,
@@ -222,8 +223,8 @@ pub fn pipeline_constants(
     mesh: &[(&'static str, f64)],
     WaterPaint { layers, look }: WaterPaint,
 ) -> Vec<(&'static str, f64)> {
-    // The still tile says nowhere where foam lies: beside it foam keeps the
-    // streaks'.
+    // The still tile does not say where foam lies: beside it foam is on the
+    // streaks.
     let (flow_layer, foam_layer) = match look.tile {
         FlowTile::Streaks => (layers.streaks, layers.streaks),
         FlowTile::Strong => (layers.strong, layers.strong),
@@ -1653,7 +1654,7 @@ mod tests {
         layers: WaterLayers {
             still: 3,
             streaks: 5,
-            strong: 6,
+            strong: 8,
         },
         look: WaterLook::GAME,
     };
@@ -1676,7 +1677,7 @@ mod tests {
         assert_eq!(constant(game, "water_layer"), 3.0);
         for (tile, flow, foam) in [
             (FlowTile::Streaks, 5.0, 5.0),
-            (FlowTile::Strong, 6.0, 6.0),
+            (FlowTile::Strong, 8.0, 8.0),
             (FlowTile::Still, 3.0, 5.0),
         ] {
             let look = WaterLook { tile, ..game };

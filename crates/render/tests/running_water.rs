@@ -292,9 +292,9 @@ fn a_fall_is_as_clear_whatever_stands_behind_it() {
     );
 }
 
-/// Foam whitens the water by the level it has, a third each, and from afar as
-/// much as from close by: the tile's small copies are means of it, and the
-/// colour is linear in it.
+/// Foam whitens the water by as much of its tile as it covers, from afar as
+/// from close by: the tile's small copies are means of it, and the colour is
+/// linear in it.
 #[test]
 fn foam_is_as_white_from_afar_as_from_near() {
     let _gpu = gpu_lifecycle::lock();
@@ -308,21 +308,28 @@ fn foam_is_as_white_from_afar_as_from_near() {
         let eye = (DVec3::new(0.3, height, 0.2), Vec3::new(0.05, -1.0, 0.02));
         mean_light(&frame(&mut renderer, vec![node], eye, view))[0]
     };
-    let mut whole = [0.0; 2];
+    // How much of each foam's tile it covers.
+    let tile = WaterLook::GAME.tile.textures().expect("its own");
+    let covers = tile.map(|name| {
+        let texels = cubara_render::load_icon(name).expect("a tile");
+        let alpha = texels.as_chunks::<4>().0.iter().map(|t| f64::from(t[3]));
+        alpha.sum::<f64>() / 255.0 / 256.0
+    });
+    let mut whitest = [0.0; 2];
     for (at, height) in [6.0, 60.0].into_iter().enumerate() {
         let bare = whitened(height, 0);
         let foams = [1, 2, 3].map(|foam| whitened(height, foam) - bare);
-        whole[at] = foams[2];
-        for (thirds, foam) in (1..).zip(foams) {
-            let expected = foams[2] * f64::from(thirds) / 3.0;
+        whitest[at] = foams[2];
+        for (foam, covers) in foams.into_iter().zip(covers.map(|c| c / covers[2])) {
+            let expected = foams[2] * covers;
             assert!(
-                (foam - expected).abs() < 0.02 * foams[2],
-                "{height} up: foam {thirds} whitens by {foam} and not {expected}"
+                (foam - expected).abs() < 0.03 * foams[2],
+                "{height} up: {covers} of the most foam whitens by {foam} and not {expected}"
             );
         }
     }
-    let [near, far] = whole;
-    assert!(near > 0.1, "foam whitens the water by {near}");
+    let [near, far] = whitest;
+    assert!(near > 0.2, "foam whitens the water by {near}");
     assert!((far / near - 1.0).abs() < 0.05, "{far} from afar, {near}");
 }
 
