@@ -1,5 +1,6 @@
-//! What a node job over a giant canyon costs (`docs/PHASE3_ARCHITECTURE.md`
-//! §12.21.7): a measurement, so ignored in CI and run in a release build.
+//! What a node job and a far patch over a giant canyon cost
+//! (`docs/PHASE3_ARCHITECTURE.md` §12.21.7): measurements, so ignored in CI and
+//! run in a release build.
 //!
 //! ```text
 //! cargo test --release -p cubara-world --test canyon_cost -- --ignored --nocapture
@@ -9,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use cubara_voxel::{BlockRegistry, DropRule, Faces, Interact, Material, Shape};
 use cubara_world::canyon::{CellPlan, Kind};
+use cubara_world::far::{self, PatchKey};
 use cubara_world::map::maps::Maps;
 use cubara_world::mesh::build_node;
 use cubara_world::node::NodeKey;
-use cubara_world::{TerrainBlocks, World, CONTINENT_SEED_MIX};
+use cubara_world::{TerrainBlocks, World, WorldGen, CONTINENT_SEED_MIX};
 
 /// The maps' seed of the test canyons: cell (0, -2) holds a narrow canyon
 /// across a range and a wide one on plain land (`canyon/tests_walls.rs`).
@@ -191,4 +193,109 @@ fn a_node_job_in_a_canyon_costs_at_most_a_quarter_more() {
         }
     }
     assert!(worst <= 1.25, "a node job in a canyon costs {worst:.3}x");
+}
+
+/// What a far patch of map level 3 over a canyon costs against the same patch
+/// with the canyons off (§12.21.5): its quads read the walls at their samples,
+/// a line's term only where its canyon is half a quad across. A measurement:
+/// §12.21.7's budget is the node job's, and a far patch has none of its own.
+#[test]
+#[ignore = "a measurement: release build"]
+fn a_far_patch_over_a_canyon() {
+    for (kind, ground) in [(Kind::Wide, "plain land"), (Kind::Narrow, "across a range")] {
+        let maps = Maps::with_canyons(SEED);
+        let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+        let k = plan
+            .canyons
+            .iter()
+            .position(|c| c.kind == kind)
+            .expect("a test canyon of each kind");
+        let points = wall_points(&maps, &plan, k, 12);
+        let gens = [
+            WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps.clone()),
+            WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, Maps::new(SEED)),
+        ];
+        // Quads of 32 to 256.
+        for level in 5..=8u32 {
+            let keys: std::collections::BTreeSet<PatchKey> = points
+                .iter()
+                .map(|[x, z]| PatchKey::containing(level, i64::from(*x), i64::from(*z)))
+                .collect();
+            for gen in &gens {
+                for &key in &keys {
+                    far::prepare(gen, key);
+                }
+            }
+            // Warm, then three rounds, the worlds in turn; each world's
+            // fastest round.
+            let mut took = [Duration::MAX; 2];
+            let mut heights: [Vec<Vec<f32>>; 2] = [vec![], vec![]];
+            for round in 0..4 {
+                for (w, gen) in gens.iter().enumerate() {
+                    let t = Instant::now();
+                    let made: Vec<_> = keys.iter().map(|&key| far::generate(gen, key)).collect();
+                    if round > 0 {
+                        took[w] = took[w].min(t.elapsed());
+                    }
+                    heights[w] = made.into_iter().map(|p| p.heights).collect();
+                }
+            }
+            // What is measured is a canyon: the patches differ.
+            let differ = heights[0]
+                .iter()
+                .zip(&heights[1])
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(
+                differ,
+                keys.len(),
+                "{kind:?}: a patch of quads of {}",
+                1 << level
+            );
+            eprintln!(
+                "{kind:?} ({ground}), quads of {}: {} patches at {:.1} ms against {:.1} ms: {:.2}x a patch",
+                1 << level,
+                keys.len(),
+                took[0].as_secs_f64() * 1e3 / keys.len() as f64,
+                took[1].as_secs_f64() * 1e3 / keys.len() as f64,
+                took[0].as_secs_f64() / took[1].as_secs_f64(),
+            );
+        }
+    }
+}
+
+/// **What reading the lift costs a column**, for §12.21.7's lever "read the
+/// lift once per row of a cell": every column a job reads mixes `P` from its
+/// four lattice points, and a row of a cell could step that mix instead. What
+/// this prints, times the columns a job reads, is the most the lever can
+/// save. A measurement.
+#[test]
+#[ignore = "a measurement: release build"]
+fn reading_the_lift_at_a_column() {
+    let maps = Maps::with_canyons(SEED);
+    let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+    for (k, canyon) in plan.canyons.iter().enumerate() {
+        let points = wall_points(&maps, &plan, k, 12);
+        let mut best = Duration::MAX;
+        let (mut sum, mut read) = (0i64, 0u64);
+        for _ in 0..4 {
+            let t = Instant::now();
+            (sum, read) = (0, 0);
+            for [x, z] in &points {
+                for dz in 0..128 {
+                    for dx in 0..128 {
+                        sum += i64::from(canyon.lift_at(x + dx, z + dz));
+                        read += 1;
+                    }
+                }
+            }
+            best = best.min(t.elapsed());
+        }
+        assert!(sum > 0, "{:?}: lifted land round the walls", canyon.kind);
+        eprintln!(
+            "{:?}: the lift at a column in {:.1} ns ({read} columns)",
+            canyon.kind,
+            best.as_secs_f64() * 1e9 / read as f64,
+        );
+    }
 }

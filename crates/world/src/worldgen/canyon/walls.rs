@@ -59,7 +59,7 @@ pub const LIST: i32 = 64;
 pub(crate) const THIN: usize = 12;
 
 /// The squares the ground's highest is taken over for the reaches, blocks.
-const SQUARE: i32 = 256;
+pub(crate) const SQUARE: i32 = 256;
 
 /// What every reach is widened by, blocks: what a column's square of 8 can lie
 /// beyond the lattice point its winner was found at. Chosen, not derived.
@@ -223,6 +223,9 @@ pub struct WallPiece {
     pub fmin: f64,
     /// The highest `u` of its points: 0 for a line that keeps its level.
     pub umax: f64,
+    /// The widest its canyon is at any of its points, rim to rim, blocks
+    /// ([`Walls::width_at`]); unbounded in a record without widths.
+    pub wmax: f64,
     /// How far from the piece its term can lie under the lifted land, blocks:
     /// beyond it the wall stands above every column the canyon lifts.
     pub reach: f64,
@@ -244,6 +247,10 @@ pub struct Walls {
     /// Per point, the segment to the next point of its piece (the last
     /// point's is unused): what the distance reads without a division.
     segs: Vec<Seg>,
+    /// Per point, how wide its canyon is there, rim to rim, blocks: what a far
+    /// quad keeps a line's term by (§12.21.5). Empty: unbounded, as in the
+    /// record the search reads.
+    widths: Vec<f64>,
     /// The cells of [`LIST`] blocks from `(x0, z0)`, `w` across and `h` down,
     /// over the lifted land: for each, the pieces whose reach meets it.
     x0: i32,
@@ -297,6 +304,7 @@ impl Walls {
     pub fn bytes(&self) -> usize {
         self.pieces.len() * std::mem::size_of::<WallPiece>()
             + self.points.len() * (std::mem::size_of::<WallPoint>() + std::mem::size_of::<Seg>())
+            + self.widths.len() * 8
             + (self.start.len() + self.index.len() + self.tilt_at.len()) * 4
             + self.corners.len() * 8
     }
@@ -417,6 +425,31 @@ impl Walls {
             u: a.u + (b.u - a.u) * tt,
         };
         (n, at, tt)
+    }
+
+    /// How wide piece `i`'s canyon is `t` of the way from its point `k` to the
+    /// next ([`near_at`](Self::near_at)), rim to rim, blocks: unbounded in a
+    /// record without widths.
+    pub fn width_at(&self, i: u32, k: usize, t: f64) -> f64 {
+        if self.widths.is_empty() {
+            return f64::INFINITY;
+        }
+        let p = &self.pieces[i as usize];
+        let a = p.first as usize + k;
+        if k + 1 >= p.len as usize {
+            return self.widths[a];
+        }
+        self.widths[a] + (self.widths[a + 1] - self.widths[a]) * t
+    }
+
+    /// Sets each point's width rim to rim, blocks, to `width` of it, and each
+    /// piece's widest.
+    fn set_widths(&mut self, width: impl Fn(&WallPoint) -> f64) {
+        self.widths = self.points.iter().map(width).collect();
+        for p in &mut self.pieces {
+            let (a, b) = (p.first as usize, (p.first + p.len) as usize);
+            p.wmax = self.widths[a..b].iter().copied().fold(0.0, f64::max);
+        }
     }
 
     /// The least piece `i`'s wall can stand at column `(x, z)` whatever its
@@ -541,6 +574,19 @@ impl Walls {
 
     /// [`winner`](Self::winner), with what the piece gives at `(x, z)`.
     pub fn winner_near(&self, x: i32, z: i32) -> Option<(u32, Near3)> {
+        self.winner_near_wide(x, z, 0.0)
+    }
+
+    /// The piece whose wall is lowest at `(x, z)` among those that can reach
+    /// it and whose canyon is at least `min_w` blocks across there, rim to rim,
+    /// at the piece's point nearest the column: what a far quad `2 min_w` wide
+    /// reads (§12.21.5). Ties go to the lower index; `min_w` 0 is
+    /// [`winner`](Self::winner).
+    pub fn winner_wide(&self, x: i32, z: i32, min_w: f64) -> Option<u32> {
+        self.winner_near_wide(x, z, min_w).map(|(i, _)| i)
+    }
+
+    fn winner_near_wide(&self, x: i32, z: i32, min_w: f64) -> Option<(u32, Near3)> {
         let (fx, fz) = (f64::from(x), f64::from(z));
         let list = self.listed(x, z);
         if list.is_empty() {
@@ -564,6 +610,9 @@ impl Walls {
                     break;
                 }
             }
+            if p.wmax < min_w {
+                continue;
+            }
             let gx = (p.bbox[0] - fx).max(fx - p.bbox[2]).max(0.0);
             let gz = (p.bbox[1] - fz).max(fz - p.bbox[3]).max(0.0);
             let gap = (gx * gx + gz * gz).sqrt();
@@ -582,8 +631,8 @@ impl Walls {
             if best.is_some_and(|(b, j, _)| floor_key > b || (floor_key == b && i > j)) {
                 continue;
             }
-            let n = self.near(i, fx, fz);
-            if n.d >= p.reach {
+            let (n, at, along) = self.near_at(i, fx, fz);
+            if n.d >= p.reach || (min_w > 0.0 && self.width_at(i, at, along) < min_w) {
                 continue;
             }
             let k = self.key(&n, t);
@@ -864,6 +913,8 @@ pub(crate) fn made(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Made {
         canyon.lifted_area(),
     );
     walls.tilt_from(&every);
+    // How wide its canyon is at each point, rim to rim (§12.21.5).
+    walls.set_widths(|p| squares.width(p, canyon.steep));
     Made {
         walls,
         every,
@@ -1026,6 +1077,7 @@ fn assemble(
             fmax,
             fmin,
             umax,
+            wmax: f64::INFINITY,
             reach,
             trunk,
             node: (gx, gz),
@@ -1128,6 +1180,7 @@ fn assemble(
         pieces,
         points,
         segs,
+        widths: Vec::new(),
         x0,
         z0,
         w,
@@ -1234,6 +1287,29 @@ impl Squares {
             }
         }
         Squares { x0, z0, w, h, top }
+    }
+
+    /// How wide a canyon is at point `p`, rim to rim, blocks: its floor either
+    /// side, and on each a wall at the canyon's mean steepness `steep` up to
+    /// the highest the lifted land stands over the point's square. The floor
+    /// alone where nothing is lifted.
+    fn width(&self, p: &WallPoint, steep: f64) -> f64 {
+        let (i, j) = (
+            (p.x.floor() as i32 - self.x0).div_euclid(SQUARE),
+            (p.z.floor() as i32 - self.z0).div_euclid(SQUARE),
+        );
+        let inside = (0..self.w as i32).contains(&i) && (0..self.h as i32).contains(&j);
+        let top = if inside {
+            self.top[j as usize * self.w + i as usize]
+        } else {
+            i32::MIN
+        };
+        let depth = if top == i32::MIN {
+            0.0
+        } else {
+            (f64::from(top) - p.l).max(0.0)
+        };
+        2.0 * (p.f + depth / (steep * 256.0))
     }
 
     /// How far from a piece (its box, its lowest `L` and widest floor) its wall
