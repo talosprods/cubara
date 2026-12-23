@@ -26,6 +26,28 @@ pub fn sea_quad_at(y: u32, coarser: Vec<cubara_render::NodeId>) -> cubara_render
     }
 }
 
+/// A wall of water toward -z on the node's own z = 0: sixteen blocks wide
+/// and `height` high, its upper edge lowered by `drop` sixteenths.
+pub fn water_wall(height: u32, drop: u32) -> cubara_render::WaterMesh {
+    let corner = |x: u32, y: u32| {
+        let v = cubara_voxel::Vertex::new(x, y, 0, 3, cubara_voxel::Face::NegZ, 0, x, y);
+        if y == height {
+            v.with_drop(drop)
+        } else {
+            v
+        }
+    };
+    let (w, h) = (16, height);
+    cubara_render::WaterMesh {
+        mesh: cubara_voxel::Mesh {
+            vertices: vec![corner(0, 0), corner(w, 0), corner(w, h), corner(0, h)],
+            indices: vec![0, 1, 2, 2, 3, 0],
+            ..Default::default()
+        },
+        coarser: Vec::new(),
+    }
+}
+
 /// A node of nothing but water: no block of it is drawn, only `water`.
 pub fn sea_node(
     id: cubara_render::NodeId,

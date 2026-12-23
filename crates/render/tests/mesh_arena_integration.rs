@@ -448,6 +448,122 @@ fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
     );
 }
 
+/// `docs/WATER_FLOW.md` T32: water writes no depth, so of two water faces
+/// over one pixel the later draw is on top, and deep water is opaque. A wall
+/// of water in front of the sea is drawn over it whichever of their nodes
+/// came first: with one index range the sea erased the wall when it came
+/// later.
+#[test]
+fn a_water_wall_is_drawn_over_the_sea_behind_it_whichever_came_first() {
+    let _gpu = gpu_lifecycle::lock();
+    // Level with the wall's upper edge and down on the sea behind it.
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, 20.0, -12.0),
+        look_dir: glam::Vec3::new(0.0, -0.4, 1.0),
+    };
+    let Some((mut renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "a_water_wall_is_drawn_over_the_sea_behind_it_whichever_came_first",
+        );
+        return;
+    };
+    let id = |x: i32| cubara_render::NodeId {
+        level: 0,
+        pos: [x, 0, 0],
+    };
+    let wall = || sea_node(id(0), [0, 0, 0], water_wall(16, 0));
+    let sea = || sea_node(id(1), [0, 0, 0], sea_quad(Vec::new()));
+    // The nodes in the arena in this order: each is there before the next.
+    let mut frame = |nodes: Vec<cubara_render::MeshedNode>| {
+        renderer.clear_nodes();
+        let mut pixels = sea_frame(&mut renderer, camera);
+        for node in nodes {
+            renderer.apply_node_updates([], [node]);
+            pixels = sea_frame(&mut renderer, camera);
+        }
+        pixels
+    };
+    let sky = frame(vec![]);
+    let (wall_alone, sea_alone) = (frame(vec![wall()]), frame(vec![sea()]));
+    let wall_first = frame(vec![wall(), sea()]);
+    let sea_first = frame(vec![sea(), wall()]);
+
+    let pixels = |frame: &[u8]| frame.as_chunks::<4>().0.to_vec();
+    let [sky, wall_alone, sea_alone, wall_first, sea_first] =
+        [&sky, &wall_alone, &sea_alone, &wall_first, &sea_first].map(|f| pixels(f));
+    let mut shared = 0;
+    for i in 0..sky.len() {
+        if wall_alone[i] == sky[i] {
+            continue;
+        }
+        // Nothing stands behind either, so both are whole: the pixel is the
+        // colour of the one drawn last.
+        assert_eq!(
+            sea_first[i], wall_alone[i],
+            "pixel {i}: the wall is not seen"
+        );
+        assert_eq!(
+            wall_first[i], wall_alone[i],
+            "pixel {i}: the sea is over it"
+        );
+        shared += usize::from(sea_alone[i] != sky[i] && sea_alone[i] != wall_alone[i]);
+    }
+    assert!(
+        shared > 300,
+        "the wall stands in front of the sea in {shared} pixels of 3,072: this \
+         would not be testing which is on top"
+    );
+}
+
+/// `docs/WATER_FLOW.md` T45, of the arena itself: water that does not fit
+/// leaves the node with the water it had, in the arena and drawn, and is
+/// counted; water that is empty takes it away.
+#[test]
+fn a_refused_insert_leaves_the_node_the_water_it_had() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some((renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, SEA_CAMERA, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "a_refused_insert_leaves_the_node_the_water_it_had",
+        );
+        return;
+    };
+    let (device, queue) = (renderer.device(), renderer.queue());
+    let anchor = cubara_render::anchor::anchor_for(SEA_CAMERA.eye);
+    let mut arena = cubara_render::WaterArena::with_capacity(device, anchor, 4, 6);
+    let id = cubara_render::NodeId {
+        level: 0,
+        pos: [0, 0, 0],
+    };
+    assert!(arena.insert(queue, id, [0; 3], &sea_quad(Vec::new())));
+    let one = arena.usage();
+    let mut flooded = sea_quad(Vec::new());
+    let more = sea_quad_at(9, Vec::new()).mesh;
+    flooded.mesh.vertices.extend(more.vertices);
+    flooded
+        .mesh
+        .indices
+        .extend(more.indices.iter().map(|i| i + 4));
+    for refused in 1..=2 {
+        assert!(!arena.insert(queue, id, [0; 3], &flooded));
+        assert!(
+            arena.is_drawn(id),
+            "the sea went when its new mesh did not fit"
+        );
+        assert_eq!(arena.usage(), cubara_render::WaterUsage { refused, ..one });
+    }
+    // The same size again fits: in the place of the one it replaces.
+    assert!(arena.insert(queue, id, [0; 3], &sea_quad(Vec::new())));
+    assert!(!arena.insert(queue, id, [0; 3], &cubara_render::WaterMesh::default()));
+    assert!(
+        !arena.contains(id),
+        "a node drained is a node without water"
+    );
+}
+
 /// A node's water is placed with its blocks and replaced with them: a node
 /// that has both shows both, and when it is meshed again with no water (an
 /// edit drained it) the water it had is gone and its blocks are as they
@@ -633,24 +749,7 @@ fn the_water_is_drawn_lower_by_its_drop() {
         pos: [0, 0, 0],
     };
     // The water's side toward -z: sixteen blocks wide, eight high.
-    let wall = |drop: u32| {
-        let corner = |x: u32, y: u32| {
-            let v = cubara_voxel::Vertex::new(x, y, 0, 3, cubara_voxel::Face::NegZ, 0, x, y);
-            if y == 8 {
-                v.with_drop(drop)
-            } else {
-                v
-            }
-        };
-        cubara_render::WaterMesh {
-            mesh: cubara_voxel::Mesh {
-                vertices: vec![corner(0, 0), corner(16, 0), corner(16, 8), corner(0, 8)],
-                indices: vec![0, 1, 2, 2, 3, 0],
-                ..Default::default()
-            },
-            coarser: Vec::new(),
-        }
-    };
+    let wall = |drop: u32| water_wall(8, drop);
 
     let sky = sea_frame(&mut renderer, camera);
     renderer.apply_node_updates([], [sea_node(id, [0, 0, 0], wall(0))]);

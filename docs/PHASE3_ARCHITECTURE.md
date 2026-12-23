@@ -6317,6 +6317,18 @@ zeros -- three times vertex 0, a triangle with no area. `PHASE1_ARCHITECTURE.md`
 §11 said "sorted back-to-front"; it is amended there, with the reason. No
 frustum cull: the GPU clips.
 
+*Amended by `WATER_FLOW.md` step L1 (D18): two draws, the tops and then the
+sides.* The pass writes no depth, so of two water faces over one pixel the
+later draw is on top, and since the opacity grows with the way through the
+water (below) a deep sea is opaque: a water wall in front of it was gone
+wherever the sea's node came later in the buffer, and which of the two came
+later is the order the nodes streamed in. The index buffer is therefore two
+regions, every node's top faces growing from its front and every other face
+from its back (`IndexRegions`), each drawn by one direct `draw_indexed` in
+that order, whatever order the nodes came in. A world whose water has no
+walls, as the generated one has none yet, has one draw as before. Two tops
+over one pixel are still unsorted (W1 there).
+
 The arena has its own origins buffer, not the chunk arena's: a node of
 nothing but water (the sea's surface over a bed that is another node's) has
 no slot there, and a node sliding into place (§9.17) lowers its blocks'
@@ -6445,9 +6457,12 @@ depth instead.
 - Water takes no part in the distance morph (§9.6): where the ground under a
   shore moves with the morph, the water's edge does not move with it.
 - `WaterArena::VERTICES` and `INDICES` are chosen, not derived from the
-  selection as the chunk arena's are (§10); an insert past them is refused,
-  counted (`WaterUsage::refused`) and warned about. Not yet measured
-  against a sea-wide view.
+  selection as the chunk arena's are (§10): 1,048,576 and half as many again,
+  16 MiB and 6 MiB, twice what the largest flood measured on a prototype
+  needs (`WATER_FLOW.md` §8). An insert past them is refused, counted
+  (`WaterUsage::refused`) and warned about, and **the node keeps the water it
+  had** (since step L1; before it, a sea re-meshed in a full arena was gone).
+  Not yet measured against a sea-wide view.
 - The neighbour across a node's border is taken at the node's own level
   (above).
 - The mesher's faces between water and a solid block are the block's, with

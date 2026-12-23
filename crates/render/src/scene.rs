@@ -44,7 +44,7 @@ pub struct Encoded {
     /// Far trees drawn (handed to the GPU, which drops those off screen or
     /// faded out): none when their block was skipped.
     pub far_trees: u32,
-    /// The voxel water's one draw was encoded (issue #341): only for a
+    /// The voxel water's draws were encoded (issue #341): only for a
     /// frame that holds water.
     pub water: bool,
     /// Draws of the sky (`sky_pass.rs`): none for a frame without an hour.
@@ -1525,9 +1525,10 @@ impl SceneRenderer {
             // depth, in a pass of its own: it reads the scene's depth to
             // know how far the view runs through the water (`water.wgsl`),
             // so the depth is attached read-only and bound as a texture.
-            // One direct draw of every node's water, blended over what is
-            // behind it and hidden by what is in front. It writes no depth
-            // itself and is not sorted (decision 3). A frame with no water
+            // Every node's tops in one direct draw and its other faces in
+            // another (`water.rs`), blended over what is behind them and
+            // hidden by what is in front. They write no depth themselves and
+            // are not sorted by distance (decision 3). A frame with no water
             // in view has no such pass: nothing is bound, loaded or stored
             // for it.
             if water_pass {
