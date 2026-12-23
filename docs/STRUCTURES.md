@@ -291,7 +291,7 @@ wears and only keep trees off (`no_tree`), so a village green is the biome's own
 values, 27 in use (`PHASE3_ARCHITECTURE.md` §12.27.2). These two make **29 of 32**, and
 that table is changed in the pull request that adds them. Word 2 of a far top is full,
 and this design asks nothing of it. **There is one path and one field for the whole
-world**: a surface per rock kind would take eleven of the three ids left. A gravel road
+world**: a path per rock kind would need eleven ids where three are left. A gravel road
 is gravel everywhere; the village's colour is in its walls.
 
 The first draft added `Cover::{Road, Yard, Field}`. The critic showed that a column
@@ -649,8 +649,9 @@ The realm of a region is computed on a view of level 2 widened by **30 nodes** (
 link's other end and its third settlements, 12 for a bench's contest and the water
 contest it yields to, 2 for the node rules), inside the eight regions round it.
 
-**Run as written** (§12.5; `proto/src/bin/check.rs` with `FIXED=1`; 64 x 64 nodes round
-the start, two seeds, and the default seed with the rock on):
+**Run as written** (§12.5; `proto/src/bin/check.rs` with `FIXED=1`; 256 x 256 nodes
+round the start on three seeds; without the canyon, oasis and dryness rules, whose
+inputs are not in the maps yet):
 
 | Seed | Land | Settlements | Land per settlement | Nearest other, p10 / p50 / p90 (blocks) | On a bench | Town settings | With no link |
 |---|---|---|---|---|---|---|---|
