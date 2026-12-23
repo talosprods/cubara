@@ -35,7 +35,7 @@ use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
 pub mod ground;
-mod keep;
+pub(crate) mod keep;
 pub mod lift;
 pub mod walls;
 

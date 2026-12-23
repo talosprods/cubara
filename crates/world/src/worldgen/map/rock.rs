@@ -32,7 +32,7 @@ const MAX_INV: i64 = ONE * 100 / 45;
 
 /// Layer thicknesses, 12 to 150 blocks log-spread over 64 steps, in 1/256 block:
 /// `12 * (150 / 12)^(k / 63)`, rounded (a constant table, so no `powf` runs).
-const THICKNESS: [i64; 64] = [
+pub(crate) const THICKNESS: [i64; 64] = [
     3072, 3198, 3328, 3465, 3606, 3754, 3907, 4067, 4234, 4407, 4587, 4775, 4970, 5173, 5385, 5605,
     5834, 6073, 6322, 6580, 6849, 7129, 7421, 7725, 8041, 8370, 8712, 9068, 9439, 9825, 10227,
     10646, 11081, 11534, 12006, 12497, 13008, 13541, 14094, 14671, 15271, 15896, 16546, 17223,
@@ -453,6 +453,12 @@ impl Stack {
         let last = self.band.len() - 1;
         self.by_band
             .find(&self.band, w.clamp(self.band[0], self.band[last] - 1))
+    }
+
+    /// The edges of the bands, 1/256 block, strictly rising: what the world's
+    /// beds are laid between (`worldgen::layers`).
+    pub(crate) fn band_edges(&self) -> &[i64] {
+        &self.band
     }
 
     /// The most blocks a unit of cost buys in any layer: the hardest layer's `H`.
