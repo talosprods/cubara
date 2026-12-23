@@ -77,16 +77,14 @@ pub fn under_water_haze() -> Haze {
 
 /// The colour of the haze under water at the surface and far below it
 /// (linear RGB), and the depth scale, in blocks, over which it goes from the
-/// one to the other: `haze.wgsl`'s `UW_DEPTH_SCALE`, which
-/// `the_water_haze_is_one_text_on_both_sides` pins. The colours are written
-/// here only: every pass reads the frame's haze colour, at the hour.
+/// one to the other. They are written here only: every pass reads the frame's haze colour, at the hour.
 /// Chosen, not derived: the owner's, from images (issue #341, decision 7).
 pub const UNDER_WATER_SURFACE_COLOUR: [f32; 3] = [0.25, 0.50, 0.80];
 pub const UNDER_WATER_DEEP_COLOUR: [f32; 3] = [0.01, 0.10, 0.35];
 pub const UNDER_WATER_DEPTH_SCALE: f32 = 6.0;
 
 /// How far toward the deep colour the haze is for an eye `depth` blocks
-/// under the surface: `haze.wgsl`'s `uw_depth_amount`, on the CPU.
+/// under the surface.
 pub fn depth_amount(depth: f32) -> f32 {
     1.0 - (-depth.max(0.0) / UNDER_WATER_DEPTH_SCALE).exp()
 }
@@ -103,11 +101,10 @@ pub fn haze_colour(depth: f32) -> glam::Vec3 {
     )
 }
 
-/// `FrameUniform::haze` under water for an eye `depth` blocks deep:
-/// `[density, 0, depth, 0]`. `y` is 0 -- as thick at any height -- and `z`
-/// is what the per-fragment pipelines take their colour's depth from.
-pub fn under_water_uniform(depth: f32) -> [f32; 4] {
-    [under_water_haze().density, 0.0, depth.max(0.0), 0.0]
+/// `FrameUniform::haze` under water: `[density, 0, 0, 0]`, as thick at any
+/// height.
+pub fn under_water_uniform() -> [f32; 4] {
+    [under_water_haze().density, 0.0, 0.0, 0.0]
 }
 
 /// `constants` with `uw_haze` -- the per-fragment haze under water, whose
@@ -1300,24 +1297,10 @@ mod tests {
         assert_eq!(layer, Some(3.0));
     }
 
-    /// The water's depth scale is one text on both sides (`haze.wgsl` and
-    /// this file), and the colour goes from the surface's to the deep one.
+    /// The water's haze goes from the surface's colour to the deep one, as
+    /// thick for every pipeline.
     #[test]
-    fn the_water_haze_is_one_text_on_both_sides() {
-        let wgsl = crate::haze::MESH_WGSL;
-        let line = wgsl
-            .lines()
-            .find(|l| l.starts_with("const UW_DEPTH_SCALE"))
-            .unwrap();
-        let scale: f32 = line
-            .split('=')
-            .nth(1)
-            .unwrap()
-            .trim()
-            .trim_end_matches(';')
-            .parse()
-            .unwrap();
-        assert_eq!(scale, UNDER_WATER_DEPTH_SCALE);
+    fn the_water_haze_goes_from_the_surfaces_colour_to_the_deep_one() {
         // The colour starts at the surface's, ends at the deep one, and goes
         // monotonically between.
         assert_eq!(haze_colour(0.0).to_array(), UNDER_WATER_SURFACE_COLOUR);
@@ -1334,8 +1317,8 @@ mod tests {
         let density = under_water_haze().density as f64;
         assert!(with_haze(&[("a", 1.0)]).contains(&("uw_haze", density)));
         assert_eq!(
-            under_water_uniform(2.5),
-            [under_water_haze().density, 0.0, 2.5, 0.0]
+            under_water_uniform(),
+            [under_water_haze().density, 0.0, 0.0, 0.0]
         );
     }
 

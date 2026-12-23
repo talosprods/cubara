@@ -225,7 +225,6 @@ fn vs_main(in: VsIn) -> VsOut {
     );
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
     // Under water per fragment: the slot carries the eye's depth instead.
-    let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
 
     var out: VsOut;
     // A node drawn below its place loses every depth tie (issue #380
@@ -248,7 +247,7 @@ fn vs_main(in: VsIn) -> VsOut {
     let light = face_light(FACE_NORMALS[face]);
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
-    out.ao_haze = vec3<f32>(lit_ao, haze_or_depth, blend);
+    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
     out.uv = vertex_tile(in);
     out.layers = tex_layer | (parent_layer << 16u);
     return out;

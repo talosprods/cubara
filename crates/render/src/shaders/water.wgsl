@@ -2,8 +2,9 @@
 // draw after everything opaque. The packed vertex is the opaque mesh's
 // (`vertex_decode.wgsl`, prepended with `haze.wgsl` and `face.wgsl` by
 // `haze.rs`), so is the light of a face and the haze over it; what differs is
-// what a water vertex carries in word 2 -- its drop -- and what leaves the
-// fragment stage: a colour with an alpha.
+// what a water vertex carries in word 2 -- its drop --, the share of its
+// light water keeps in the dark, and what leaves the fragment stage: a colour
+// with an alpha.
 //
 // The fragment stage reads no uniform, as `mesh.wgsl`'s does not (the
 // occupancy cliff on Apple's tile-based GPU, BENCHMARKS.md's package-4
@@ -101,8 +102,7 @@ fn vs_main(in: VsIn) -> WaterOut {
     let light = face_light(FACE_NORMALS[face]) * frame.zenith.w;
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
-    let haze_or_depth = select(max(haze, moving_fog), uw_depth_amount(frame.haze.z), uw_haze > 0.0);
-    out.haze_alpha = vec2<f32>(haze_or_depth, mix(water_alpha, 1.0, toward_join));
+    out.haze_alpha = vec2<f32>(max(haze, moving_fog), mix(water_alpha, 1.0, toward_join));
     out.uv = vertex_tile(in);
     return out;
 }

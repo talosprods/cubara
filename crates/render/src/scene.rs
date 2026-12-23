@@ -1214,7 +1214,7 @@ impl SceneRenderer {
                 queue.write_buffer(
                     &self.camera_buffer,
                     FrameUniform::HAZE_OFFSET,
-                    bytemuck::bytes_of(&water::under_water_uniform(w.view.depth)),
+                    bytemuck::bytes_of(&water::under_water_uniform()),
                 );
                 // The colour everything fades into, read from the uniform by
                 // every pass (the sky is the clear colour, below).

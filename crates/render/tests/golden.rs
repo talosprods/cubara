@@ -6190,6 +6190,40 @@ const HILL_EYE_REACH: f32 = 640.0;
 // land changes (rivers, cracks), and each such change is a reason to look at
 // them again, which is what they are for.
 
+/// The far terrain over `gen`'s land around `eye`, out to `radius` blocks, for
+/// a picture `height` pixels high, and what it is drawn with. `hole` is left to
+/// the voxels.
+fn far_around(
+    gen: &cubara_world::WorldGen,
+    eye: glam::DVec3,
+    height: u32,
+    radius: f64,
+    hole: Option<([i32; 3], [i32; 3])>,
+) -> (
+    Vec<cubara_world::far::PatchHeights>,
+    cubara_render::far::FarParams,
+) {
+    use cubara_world::far::{build, split_ratio_for, FarView, Hole};
+    let fov = std::f64::consts::FRAC_PI_3;
+    let pixel = fov / f64::from(height);
+    let view = FarView {
+        eye: eye.to_array(),
+        split_ratio: split_ratio_for(16.0, f64::from(height), fov),
+        max_error: 2.0 * pixel,
+        min_quad: 4.0 * pixel,
+        radius,
+        hole: hole.map(|(min, max)| Hole {
+            min: min.map(f64::from),
+            max: max.map(f64::from),
+        }),
+    };
+    let params = cubara_render::far::FarParams {
+        hole,
+        materials: far_materials(),
+    };
+    (build(gen, &view), params)
+}
+
 /// The far terrain alone from `eye` along `look`, out to `radius` blocks, over
 /// the game's land: no voxel anywhere, so every pixel of land is the far
 /// terrain's.
@@ -6200,27 +6234,11 @@ fn maps_far_picture(
     look: glam::Vec3,
     radius: f64,
 ) {
-    use cubara_render::far::FarParams;
-    use cubara_world::far::{build, split_ratio_for, FarView};
     const SIZE: (u32, u32) = (1280, 720);
-    let fov = std::f64::consts::FRAC_PI_3;
-    let pixel = fov / f64::from(SIZE.1);
-    let view = FarView {
-        eye: eye.to_array(),
-        split_ratio: split_ratio_for(16.0, f64::from(SIZE.1), fov),
-        max_error: 2.0 * pixel,
-        min_quad: 4.0 * pixel,
-        radius,
-        hole: None,
-    };
-    let far = build(gen, &view);
+    let (far, params) = far_around(gen, eye, SIZE.1, radius, None);
     assert!(far.len() > 100, "{name}: only {} patches", far.len());
     let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
     let patches = far_patches(&far, &faces);
-    let params = FarParams {
-        hole: None,
-        materials: far_materials(),
-    };
     let shot = Shot {
         width: SIZE.0,
         height: SIZE.1,
@@ -6325,6 +6343,53 @@ fn maps_mountains() {
         (f64::from(pz) - eye.z) as f32,
     );
     maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
+}
+
+/// **`canyon_from_the_rim`**: a wide canyon by day, from just off its wall
+/// (light step 1's pull request, the canyons' from near): the wall with its
+/// coloured bands, a ledge with grass and a tree on it, the grass of the floor
+/// and the far wall. The eye is a fixed place of the old land's seed; that a
+/// canyon lies there is asserted.
+#[test]
+fn canyon_from_the_rim() {
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
+    let eye = glam::DVec3::new(109_006.5, 300.0, 29_699.5);
+    let rim = gen.surface_height(109_054, 29_685);
+    let floor = gen.surface_height(108_900, 29_760);
+    assert!(rim - floor > 100, "no canyon: {rim} beside {floor}");
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, glam::Vec3::new(-0.52, -0.27, 0.6))),
+        lighting: cubara_render::Sky::at(cubara_render::Sky::REFERENCE),
+        ..Shot::default()
+    };
+    // Voxels in a square around the eye, the far terrain from there on: the
+    // far wall stands farther than a test has time to mesh.
+    let side = |at: f64, by: i32| (at as i32).div_euclid(256) * 256 + by;
+    let low = [side(eye.x, -256), side(eye.z, -256)];
+    let inside = |n: &NodeKey| {
+        let (o, wide) = (n.world_origin(), 16 * n.extent_chunks());
+        // Nothing under the floor shows.
+        let shows = o[1] + wide > floor - 64;
+        shows && (0..2).all(|a| o[2 * a] >= low[a] && o[2 * a] + wide <= low[a] + 768)
+    };
+    let nodes = selection_within(
+        eye.as_vec3(),
+        cubara_world::node::DEFAULT_RING_SCHEDULE,
+        800.0,
+    );
+    let nodes = nodes.into_iter().filter(inside).collect();
+    let hole = ([low[0], -1024, low[1]], [low[0] + 768, 2048, low[1] + 768]);
+    let (far, params) = far_around(&gen, eye, shot.height, 6_000.0, Some(hole));
+    let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
+    let patches = far_patches(&far, &faces);
+    let nodes = meshed(&world, nodes);
+    let _gpu = gpu_lifecycle::lock();
+    let frame = headless::render_with_far(nodes, &patches, Some(params), shot);
+    drop(_gpu);
+    assert_frame_golden("canyon_from_the_rim", frame);
 }
 
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
@@ -6644,7 +6709,13 @@ fn every_scene_shader_shows_one_hour() {
 /// under them: the lines a ridge draws against what is behind it.
 fn ridge_edges(frame: &Frame) -> u32 {
     let w = frame.width as usize;
-    let lumas: Vec<u32> = frame.pixels.chunks_exact(4).map(luma).collect();
+    let lumas: Vec<u32> = frame
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| luma(p))
+        .collect();
     (0..lumas.len() - w)
         .filter(|&i| lumas[i].abs_diff(lumas[i + w]) > RIDGE_STEP)
         .count() as u32
@@ -6656,7 +6727,9 @@ const RIDGE_STEP: u32 = 20;
 fn mean_luma(frame: &Frame) -> f64 {
     let sum: u64 = frame
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| u64::from(luma(p)))
         .sum();
     sum as f64 / f64::from(frame.width * frame.height)

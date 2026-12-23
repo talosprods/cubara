@@ -34,7 +34,3 @@ fn haze_amount(eye: vec3<f32>, p: vec3<f32>, haze: vec4<f32>, anchor_y: f32) -> 
 // the radial distance it has already. Its colour is the frame's haze colour
 // like every other: `scene.rs` puts the water's there
 // (`water.rs`'s `haze_colour`, at the hour).
-const UW_DEPTH_SCALE: f32 = 6.0;
-fn uw_depth_amount(depth: f32) -> f32 {
-    return 1.0 - exp(-depth / UW_DEPTH_SCALE);
-}

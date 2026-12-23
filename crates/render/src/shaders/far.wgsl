@@ -467,9 +467,8 @@ fn face_open(word2: u32) -> f32 {
 }
 
 // A face of colour `colour` and normal `n` at `p`: lit as `mesh.wgsl` lights
-// a block face (`face.wgsl`'s `face_light`, the terms of
-// gets as pipeline constants read from the frame here -- both are
-// `Lighting`'s), without texture or ambient occlusion; then `tint` over it
+// a block face (`face.wgsl`'s `face_light`), without texture or ambient
+// occlusion; then `tint` over it
 // (`tree_tint`: the trees on a top not drawn one by one, lit colour and
 // share); then the fog.
 fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>, tint: vec4<f32>) -> vec3<f32> {

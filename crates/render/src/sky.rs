@@ -435,6 +435,7 @@ mod tests {
             }
             last = now;
         }
+        eprintln!("the largest step: {largest:?} (of 255, second, value)");
         assert!(
             largest.0 <= 2.0,
             "{} of 255 in one second, at second {}, value {}",

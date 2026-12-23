@@ -214,9 +214,22 @@ for shader in crates/render/src/shaders/*.wgsl; do
     case "$shader" in
         */face.wgsl | */frame.wgsl) continue ;;
     esac
-    grep -n -E "^[^/]*frame\.(sun_dir|sun_color|ambient_color|ambient\.[xy])" "$shader" \
+    # A comment starts at `//`: a single slash is a division, and may stand
+    # before the read.
+    sed 's|//.*||' "$shader" \
+        | grep -n -E "frame\.(sun_dir|sun_color|ambient_color|ambient\.([xyrg]|\[))" \
         | sed "s|^|$shader:|" \
         | report "Rule 5" "a scene shader works out a face's brightness without face_light"
+    # The haze is the sky's colour behind what it covers: one function for both.
+    case "$shader" in
+        */sky_colour.wgsl) ;;
+        *)
+            sed 's|//.*||' "$shader" \
+                | grep -n -E "frame\.(fog_color|zenith\.[xyrg]|sky_sun|glow)" \
+                | sed "s|^|$shader:|" \
+                | report "Rule 5" "a scene shader works out the sky's or the haze's colour without sky_colour"
+            ;;
+    esac
     grep -n -E "^[^/]*struct +Frame\b" "$shader" \
         | sed "s|^|$shader:|" \
         | report "Rule 5" "a second struct Frame -- frame.wgsl declares it once"
