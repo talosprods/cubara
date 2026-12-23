@@ -404,7 +404,7 @@ let lit = tex.rgb * (light * in.ao_haze.x + LAMP_COLOUR * in.lamp);
 ```
 
 **A block that emits is drawn at least as bright as its own light, at every level** (`glow`). Lava in a volcano is land, not an edit: it is there at every distance, and a coarse node of it is in the lamp list. The slope round it
-gets no light from it beyond level 0; nobody will miss that at first. In the far terrain lava is **face kind 13** of `FarFace`: 2 to 12 are the rocks (`ROCK_LAYERS.md`), 14 and 15 a volcano's basalt and ash (`VOLCANOES.md`). `far.wgsl` works out colours per vertex already, so there it costs nothing.
+gets no light from it beyond level 0; nobody will miss that at first. In the far terrain lava is **face kind 13** of `FarFace`; the rocks use 2 to 12 (`PHASE3_ARCHITECTURE.md` §12.23.2). `far.wgsl` works out colours per vertex already, so there it costs nothing.
 
 `LAMP_COLOUR` is `(1.0, 0.72, 0.42)`. Cost where lamps are: that one value, on those nodes. Reported at an extra eye, not a gate.
 

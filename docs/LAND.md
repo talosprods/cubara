@@ -1,0 +1,514 @@
+# The land as the owner decided it (#569): the design before building
+
+Written 2026-12-23 against `main` at `09861ae` (`WORLDGEN_VERSION` 6), the branch
+`feat/353-lakes-on` (basin levels, `lake_chance`) and `docs/BIOMES.md` on `design/biomes`.
+It follows the issue's nine design decisions and `docs/PHASE3_ARCHITECTURE.md` §12.22. Where a
+measurement of this design says something else than the issue expected, it says so in place.
+Marks: **[M]** measured for this design (probes outside the repository, §11), **[R]** read in
+the repository, **[E]** estimated, not measured.
+
+## 1. In one page
+
+1. **The sea is one constant and one new term.** `SEA_BIAS` goes from 0.045 to about 0.39 and
+   the field loses *arms*: broad gulfs of sea, 220 km long in their bends, that reach up to
+   about 100 km into a continent and end bluntly. Sea share 27.5%, measured over 8 seeds of
+   2,048 km, not over the 512 km squares of today's test, which hold 3.6 points more sea than the
+   world does [M].
+2. **Land in sight is judged by height, not by distance alone**, and islands fill what the
+   coasts leave: one candidate in every cell of 8 km of open sea, steep enough to show.
+3. **The climb makes pans, the climate fills them.** Lakes and basins keep their place, shape
+   and id whatever the climate; one rule of water against evaporation says full lake, small
+   lake or dry pan, from the humidity the rivers already read (`ClimateView`, §12.16). There are
+   many more pans than today's lakes. No second humidity, and a test that proves the heights
+   do not move with the climate.
+4. **A range already has a way up everywhere; what has to be held down is the walls** when the
+   rock layers come on. The tables `OLD` and `YOUNG` stay, the hard layers lose their top, a
+   pass field lowers a young range to an old one's slopes at intervals, and plain land gets
+   hillier. A large river's mouth gets a flat delta, given to the biomes as `delta_at`.
+5. **One `WORLDGEN_VERSION` step, shared with the climate of `BIOMES.md` step 2.** Everything
+   lands behind one switch of rules (`LandRules`), so that today's pins stay untouched until
+   the last pull request and prove that nothing else moved.
+
+## 2. What stands today [M]
+
+| | Today | Wanted |
+|---|---|---|
+| Sea, 8 seeds x 4,096 km | 45.1% (44.4 to 46.0) | 25 to 30% |
+| Sea, the test's 8 squares of 512 km | 48.7% (37 to 55) | the squares are not the world |
+| Sea to the nearest land, median / p99 / worst | 31 / 114 / 200 km | land in sight in three minutes |
+| Sea with land within 3,488 blocks | 5 to 6% | |
+| Sea with land *in sight* (rule of §4) | 42 to 51% | 100% |
+| Lakes of map level 0 that hold water | 0.02 to 0.04% of the land; 16 to 28 in 1,049 x 1,049 km | follows the humidity |
+| Lakes by humidity class | no relation; 1 dry of 16 to 28 | dry land dry, wet land wet |
+| Land that rises under 24 blocks within 2 km | 38 to 44% | "most of it hills or mountains" |
+| Land in a range | 11 to 20% | |
+| Young range, no rock (the game): over 45 / 60 degrees | 0.3 to 1.1% / 0.0% | |
+| Young range, with rock: over 45 / 60 degrees | 7.7 to 18.5% / 2.7 to 4.7% | fewer walls |
+| Blocks to take away on the best way to a range's top | 0, young and old, with and without rock | a few now and then |
+| A region of map level 0 / 1 / 2 / 3 (water in, CPU time) | 311 / 37 / 17 / 21 ms | inside §6's budgets |
+
+Two readings matter for what follows. **The game has no walls today**: its maps are made
+without rock, and a young range is slopes of 40 degrees. The owner's "fewer vertical walls"
+answers the rock's pictures (§12.15), so it binds the day the rock goes on (#570). And **lakes
+are far rarer than the constant suggests**: `LAKE_CHANCE` 0.10 on map level 0 ends as one node
+in a hundred, because a lake also needs four cells of catchment, gentle land and 24 km to the
+coast.
+
+## 3. The sea: share and arms
+
+### 3.1 What changes in the field
+
+`LandField` (`map/land.rs`) keeps its eleven octaves. Two things change, both in
+`sample_with`:
+
+```
+c = base(q) + SEA_BIAS - ARM_DEPTH * arm(q)        then inland seas, then islands (§4)
+
+arm(q)  = mask(q) * ease(clamp01((1 - |n(q')| / w(q)) / 0.55))
+q'      = q bent by 77 km at a wavelength of 198 km             (two noise reads)
+n       = noise(q' / 220 km) + 0.35 * noise(q' / 81 km)         (two)
+w       = ARM_WIDTH * (0.25 + 2 u^2), u from a noise of 176 km  (one)
+mask    = clamp01(1.5 * noise(q / 484 km) + 0.55)               (one)
+```
+
+`ARM_DEPTH` 0.9, `ARM_KM` 220, `ARM_WIDTH` 0.24, all in `provisional.rs`. Only `+ - * /`,
+`floor`, `abs`, min and max, as §12.3 item 5 asks.
+
+- An arm lies along the zero line of `n`: a long curve that winds. `w` makes it a strait in
+  one place and a basin of 80 km in another. `mask` leaves a third of the world without arms.
+- The field rises by about 1 in 130 km inland [R], so a depth of 0.9 lets an arm reach about
+  100 km into a continent and no further: the middle of a continent is untouched, as decision 3
+  asks.
+- **The head is blunt.** `ease` is flat over the inner 45% of the arm's width, so where the
+  land gets too high the arm stops at a width, like a gulf, and not as a hair. The first shape
+  tried (depth falling off to the edge) ended every arm in a thread of sea some hundred metres
+  wide: that is what a parent's river would cross.
+
+The issue's decision 3 proposed a term of 30 to 120 km that is strong near the coast. **Tried,
+and it does not wind [M]**: at amplitudes of 0.18 to 1.1 it makes bays and loose seas, because
+the base field already holds those wavelengths (octaves of 130, 65 and 32 km); the coast's
+length stays 14 to 17 km per 1,000 km² of land. A stronger bend of the field (50 to 80 km)
+curls the coast and leaves the continents as closed as before. The arms are the one variant
+that brings sea *into* the land:
+
+| 8 seeds x 512 km, sea 27.5% | Coast, km per 1,000 km² land | Land to sea, median | Sea to land, median / p99 | Sea within 10 km of land |
+|---|--:|--:|--:|--:|
+| As built (48.7% sea here) | 24.0 | 32 km | 31 / 114 km | 20% |
+| Only the constant moved | 13.6 | 49 km | 19 / 62 km | 29% |
+| Decision 3's term, 0.5 at 100 km | 15.3 | 43 km | 17 / 55 km | 34% |
+| **Arms (built)** | **19.3** | **41 km** | **13 / 52 km** | **42%** |
+| Arms of 160 km | 21.0 | 36 km | 13 / 51 km | 43% |
+
+Moving the constant alone gives him the opposite of what he asked: half the land then lies
+more than 49 km from any sea.
+
+### 3.2 The share, and how it is measured
+
+`SEA_BIAS` is found once, by bisection in the probe, and written down; the test then holds it.
+
+| Field | Constant for 25% / 27.5% / 30% sea (8 seeds x 4,096 km) | By seed at 27.5% |
+|---|---|---|
+| As built, no arms | 0.245 / 0.217 / 0.191 | 26.4 to 28.4% |
+| **With the arms** | 0.426 / **0.390** / 0.356 | 26.4 to 28.5% |
+
+- **Built: 0.39, for 27.5%**, the middle of his range. Islands add about 0.2 points of land
+  and inland seas take about 0.2 [E], so the constant is found again at the end of step 2
+  with everything in.
+- **The test measures 2,048 km a seed, every 4 km**: the same 2.1 million samples as today.
+  There the seeds stand at 25.4 to 30.2% and their mean within 0.2 points of the wide one [M].
+  The test's own squares of 512 km round the origin cannot say what the share is: at the
+  constant that gives the world 27.5% they hold 30% and single seeds 21 to 38% [M].
+- `a_world_of_continents_and_seas` asserts: the mean of 8 seeds in 0.26 to 0.29, every seed
+  in 0.23 to 0.32, and nothing about a sea 150 km across (with the arms the median sea of a
+  512 km square is 239 km across, 142 at the least: a number to print, not to hold).
+- **Inland seas stay as rare as they are**: 57 to 70 in 2,304 cells today. With the new
+  constant and the disc as it is they are 173 to 199 [M]: more land, so the rule (a disc of
+  100 km on land) fires three times as often. `INLAND_DISC_STEPS` goes up from 6 (8 gave a
+  seventh as many on today's land [R]) until the count is back in 50 to 80. The disc asks the
+  field with the arms in.
+
+### 3.3 Which map level says land or sea, and how narrow an arm may be [R]
+
+Every map level decides for its own nodes: `compute_window` asks the field at each node's
+place. Map levels 0 and 1 also ask it **along every edge** (`edge_costs`: 16 places on level 0,
+8 on level 1 within 13 km of a coast), and an edge with sea on it is cut in two shores. So a
+river of map level 0 cannot cross water wider than about 1.4 km, one of level 1 water wider
+than about 360 blocks. Levels 2 and 3 see their nodes only, 256 and 32 blocks apart.
+
+Where a finer level finds a parent's line at sea, the river ends there. The rest of that line
+still starts the climb beyond the water, at the parent's height and with the parent's water: a
+whole river born on a beach. That, and not "a river must end", is the defect a thin arm makes.
+So: **no arm narrower than 2 km.** The flat core of the narrowest arm is about 5 km wide where
+`n` has its usual slope and about 1.6 km where it is steepest [E]; `no_river_crosses_an_arm`
+(§8) counts what is left, and the floor of `w` (0.25) goes up until it counts none.
+
+### 3.4 Cost
+
+A sample of the field costs 274 ns today; the arm adds six noise reads, 110 to 135 ns where it
+is asked [M]. It is asked only where the base field, after its early exit, lies between -0.15
+and `ARM_DEPTH` + 0.6: deep sea and deep inland skip it. Where an arm takes the field within
+0.25 of zero the base is summed again without the early exit, so the coast of an arm is as
+exact as any other.
+
+**A region costs what it did [M].** The copy of `main` with the arms and the constant in, the
+same example and seed, CPU time, best of five, twice: map level 0 to 3 with water 298 / 36 /
+16 / 20 ms against 311 / 37 / 17 / 21 as built; without water 221 / 32 / 13 / 17 against 228 /
+33 / 14 / 18. No difference outside the noise of two runs: with less sea, more samples leave
+the base field early, and that pays for the arm. `--bench worldgen` before and after is still
+owed (steps 0 and 6).
+
+### 3.5 What the map tests say about it [M]
+
+The 108 tests of `worldgen::map` were run on the copy with the arms and the constant in, and
+nothing else changed: 81 pass, 27 fail. Twenty of the 27 are what a new field must move: the
+pins, the bounds written from today's land (the share, 173 inland seas, `MEAN_LAND`) and
+searches that find other places. **Seven are real, and step 1 starts with them:**
+
+- **One site in the tests' set is not the same from two windows** (seed 2000, map level 1,
+  region 0 -1: ten nodes are land from one window and sea from the other; four tests see it),
+  one node of map level 1 lies 1.7 blocks under its parent's river, and one step in 3,763
+  goes uphill. The cause is not proved. The likeliest is §3.3's: a line of map level 0 is drawn
+  as a curve between two nodes, the *straight* edge was sampled dry, and the curve swings over
+  the steep side of an arm. Remedies, in this order: a point of a parent's line that lies at
+  sea is pulled back to the straight edge; a wider side for the arm; more margin on map level
+  1 (24 used, 20 needed on today's land).
+- **The far terrain's coarse land lattice misplaces an arm's shore** by up to 4 pixels at quads
+  of 2,048 blocks and wider (`the_land_lattice_stays_under_a_quarter_pixel`; a quarter pixel
+  today). An arm's side is about six times as steep in the field as an open coast. The
+  lattice gets finer where the arm term is not zero, or the bound is met by the wider side.
+- **An arm's shore rises faster than an open coast's**: the steepness eases in from the shore
+  by the field's value (`coast * 130` km), and beside an arm the field climbs fast. Of the
+  places 1 km in from a coast 70% stand under 40 blocks where the test asks 80%
+  (`coasts_descend_gently`). Built: the ramp reads the base field's distance or the arm's own,
+  whichever is nearer, so an arm has the shore of any other sea. Left as it fell out, arms
+  would be fjords.
+
+## 4. Land in sight, and the islands
+
+### 4.1 The rule
+
+A point at sea has land in sight when, within three minutes of sailing, some land stands high
+enough over the water to show:
+
+```
+height of the land >= SIGHT_SLOPE * (distance - BOAT_BLOCKS)
+BOAT_BLOCKS = 180 s * 8 blocks/s = 1,440        SIGHT_SLOPE = 6 blocks in 1,000
+```
+
+- **Why height.** The world is flat and the far terrain draws 262 km, so a coast with hills
+  behind it shows from 20 km and a mud flat does not show from 3. Six in a thousand is five
+  pixels of a 1,080-row picture at 70 degrees [E]. A rule by distance alone (the issue's
+  decision 4 read literally) would call a range on the horizon "no land" and ask for islands
+  in front of it.
+- Both constants are PROVISIONAL. The boat's speed is the classic voxel game's. `SIGHT_SLOPE`
+  is checked in step 0 by pictures at the lowest far quality: an island of 40 blocks from 2, 4
+  and 7 km. If it shows from less, the slope goes up and the islands get higher or closer.
+- Measured with the heights of map level 1, 82 km round each sea node, 3 seeds: **today 42 to
+  51% of the sea has land in sight**, where 5 to 6% has land within 3,488 blocks [M].
+  **With the arms and 27.5% sea: 50, 73 and 88%** on the same three seeds, and land within
+  3,488 blocks for 9 to 12% [M]. The islands are for the rest.
+
+### 4.2 The islands
+
+One candidate in every cell of 8,192 blocks, a pure function of `(seed, cell)`:
+
+- a centre in the middle 60% of the cell and a radius of 200 to 700 blocks (weighted to the
+  small), with a wobbled outline, so an island never leaves its cell and a sample looks at one;
+- **it exists where the field at its centre is under -0.03**, about 4 km off the coast. That
+  is "only where it is needed" as far as the field can know, and it keeps every island clear
+  of a river's mouth, which lies at 0. It holds for inland seas too. The sight rule cannot
+  decide it: sight needs heights, the heights come from the climb, and the climb needs to know
+  where the islands are;
+- the field there is `max(c, 0.25 * (1 - d / r))`, and inside the disc the steepness of map
+  levels 2 and 3 is at least `ISLAND_STEEP` (0.12 and 0.25), so an island of 200 blocks stands
+  about 40 high and one of 700 well over 100 [E]. Without that floor a plain island of 300
+  blocks would be 10 high and show from 1.5 km.
+
+From any point of open sea an island's centre is at most 6 km away; one of 40 blocks shows
+from 8 km by the rule. Of the sea 73% lies more than 6 km from land [M], so islands stand over
+most of it: about one in 67 km² of open sea, some 800 in a square of 512 km [E].
+
+Who sees them: map level 3 (32 blocks between nodes) and the far quads up to 14 km at the
+lowest quality, which read level 3 [R]. Map levels 0 to 2 do not, and need not: an island has
+no river of theirs. It climbs from its own shore, as any coast does.
+
+**An island in a lake** (*"in elk stuk water"*): a lake with a radius over 600 blocks has one
+by its id, one time in three, off the line from its inflow to its outlet (`Lake::sdf`). Smaller
+water has none.
+
+## 5. Water by humidity
+
+### 5.1 The order, and the one humidity
+
+```
+field -> climb (heights, pans, basins) -> climate (reads map level 0's ground) -> water -> biome
+```
+
+The water of the maps reads the humidity and the warmth of `ClimateView` today, mixed on the
+lattice of §12.17, after each climb. That stays the only source: nothing in this design makes
+a humidity. `BIOMES.md` §4.1 names the same functions (`Climate::wet`, `Climate::t_sl`), and
+its two changes are taken in here:
+
+- the climate at half its scale (four constants) is in **before the table of §5.4 is
+  measured**, and in the same version step (§7);
+- `map/water.rs` writes the fall of the warmth with height twice as `0.0065` (`runoff` and, on
+  the lakes' branch, `evaporation_ppm`). Both become the shared `climate::LAPSE` (150
+  centi-degrees in 100 blocks). Rivers in high land get less evaporation and more water.
+
+### 5.2 The climb makes pans
+
+A lake of #353 is already land first: a node where climbing is free, chosen by a hash, the
+catchment, the steepness and the coast. `lake_chance` keeps reading only those. What changes
+is **how many**, since a pan that the climate leaves dry costs nothing but a flat:
+
+| | Today | Built (PROVISIONAL) |
+|---|---|---|
+| `LAKE_CHANCE`, map levels 0 / 1 / 2 | 0.10 / 0.05 / 0.03 | 0.5 / 0.4 / 0.3 |
+| `LAKE_MIN_CELLS` | 4 | 2 |
+| `LAKE_MIN_COAST`, node spacings | 1.5 | 0.75 |
+| `LAKE_RADIUS` | 0.09 to 0.22 spacings | unchanged: no giant lakes |
+
+That is a pan of 3 to 7 km about every 50 km on gentle land, one of 400 to 900 blocks every
+6 km, and a pond every kilometre [E]. In a desert they are the same flats, dry.
+
+Closed basins (`Basin`, map level 0) stay as they are: `BASIN_CHANCE` 0.039, a floor from a
+hash.
+
+### 5.3 The climate fills them
+
+One rule, where the lake's `dry` is set today (`level::compute_window`, after `make_water`),
+from the values the node's water already has:
+
+```
+loss  = pan * (evap - 300) / 1000      pan = 3 r^2 / 1024 cells; evap = NodeWater::evap
+                                       (what open water loses there, thousandths a cell)
+no wet river flows in                  -> dry pan
+loss <= 0, or q >= loss                -> full lake; q - max(loss, 0) flows out
+q >= loss / 16                         -> small lake: radius r * sqrt(q / loss), nothing flows out
+else                                   -> dry pan (a river ended here: the salt flat)
+```
+
+- It is today's rule (§12.19 item 4) with the middle case added. `Lake` gains `wet: u8`, the
+  share of the pan under water; `dry` stays and means `wet == 0`. **`id`, place, radius and
+  height do not change with the climate**: `BIOMES.md` §9.1 makes an oasis of a dry lake of map
+  level 2 by its id, and counts on that. Its `SPRING` is set by its own test after this lands,
+  since there are about ten times as many dry pans as it counted on.
+- A small lake is the same outline at the smaller radius, round the same middle and at the
+  same height; the pan round it is flat bare ground, which the river crosses in its bed.
+  `hydro::lake_ground` and `lake_top` take the radius from `wet`.
+- **The humidity enters three times and nowhere new**: the runoff that makes `q`, the loss on
+  dry land along the way (`KAPPA`), and `evap`. In wet and temperate land `evap` is at its
+  floor and every pan with a river is full. What then differs between a wet and a middling
+  land is where the brooks begin (`QSTART`): in wetter land smaller catchments carry water, so
+  more of the small pans are lakes.
+- **A closed basin**: `Basin::level` of the lakes' branch already is this rule for a basin (the
+  lake just large enough to evaporate what flows in, a salt flat under one node). It is taken
+  as it is. Its `inflow` and `evap_ppm` come from `make_water`, so from the same humidity.
+- **How wide a river is** is not the climb's either. The climb reads the area a river drains
+  (`area^-0.4`); the width is read where the bed is cut, from the water: `1 + 0.55 *
+  sqrt(q / 488)` blocks (§12.17 item 5), unchanged. A river out of wet hills through a desert
+  loses water every kilometre and gets narrower downstream; one of the same catchment in wet
+  land is several times as wide.
+
+### 5.4 The table that replaces "95% within 1,500 blocks"
+
+`water_follows_the_humidity`: 8 seeds, land columns by ten classes of `Climate::wet`. Per
+class: the share of columns under water (lakes that hold water, basin lakes, wet channels), and
+the median and the 90th percentile of the distance to water.
+
+| Bound | Starts at (PROVISIONAL) | From |
+|---|---|---|
+| Wettest class, share of water | 2% to 30% | his "max about 30%"; 2% is what §5.2 should give [E] |
+| Any square of 4 km anywhere | at most 30% | the same sentence, read as a cap |
+| Driest class, share of water | at most 0.3% | |
+| Driest class, distance to water, p90 | at most 10 km | *"10 kms zonder goed water"* |
+| Driest class, distance to water, median | at least 1.5 km | so that dry is dry |
+| Wettest three classes, distance, p90 | at most 800 blocks | |
+| Class to class | share never falls by more than a fifth, median distance never rises by more than a fifth | "no class out of order" |
+
+**Thirty percent is a cap, not an aim.** Lakes alone cannot bring a whole class near it
+without giant lakes, which he does not want, and with that much water *"kan je ook niet de
+hoogte in"*. Today wet land is about 0.5% water, nearly all of it rivers [E]. What makes wet
+land read as wet beyond 2% is the ground: the swamp and the mud of `BIOMES.md` §5.
+
+Step 0 prints this table for today's land; step 4 tunes §5.2 against it, on the climate at
+half scale.
+
+## 6. Ranges, hills and the delta
+
+### 6.1 What a way up is
+
+On the columns of the game, a step to a neighbour (four ways) is **free when it rises one block
+or less**, and costs `rise - 1` blocks otherwise: the blocks a player takes away to make the
+step. A way up is a path from the foot of a range (its lowest twentieth of columns) to its
+ridge (the highest 0.5%), and its cost is the sum. `check::way_up` is one shortest-path search
+over a square.
+
+**Measured [M]**: 3 seeds, a young and an old range each, squares of 4 km at a block, with and
+without rock. Every one of the twelve: **cost 0**, in both fronts of 2 km, and every column of
+the highest tenth can be reached for nothing. A range is valleys, and the climb gives every
+node a way down that rises less than a block in a block.
+
+So decision 7's second number is met before anything is built, and the test that holds it is
+cheap. What his words ask beyond it is the first number, the walls.
+
+### 6.2 What is built
+
+- **`OLD` and `YOUNG` stay.** The heights stay (he keeps them), old ranges are the gentle ones
+  already (0.30 on map level 3, 17 degrees) and young ones steep (0.88, 41 degrees).
+- **The rock's hard layers lose their top**: hardness 1.6 to 2.8 becomes 1.6 to 2.2
+  (`rock.rs`, one constant; the mean over 600 blocks stays 1 by the scaling that is there).
+  Target, held by the test on `Maps::with_rock`: a young range at most 2.5% over 60 degrees
+  and 12% over 45, an old one none over 60. Measured today with rock: 2.7 to 4.7% and 7.7 to
+  18.5% [M]. The rock is not in the game; this binds #570 the day it switches it on, and
+  costs today's game nothing.
+- **Passes.** A noise of 34 km, `pass`, 0 over most of the land and 1 in about a sixth of it.
+  Where it is 1 a range's age counts as 0.15 of itself: the young range has an old one's slopes
+  there, and stands lower, because the climb gains less height across it. One more noise read
+  where the range weight is over 0. Bound, `a_range_has_a_pass`: from any place on a young
+  range's crest, within 40 km along it, a crossing whose highest point is under 60% of the
+  crest's median height. **Step 0 measures today's ranges first**; if they meet it, the pass
+  field is not built.
+- **Hills.** The plain's roughness goes from `0.45 + 1.5 h^2` to `0.7 + 2.0 h^2` (`steepness.rs`,
+  `roughness`). Today 38 to 44% of the land rises under 24 blocks within 2 km; the aim is
+  under 20%, with `most_land_is_hills` to hold it. Plains get about half as high again
+  inland; the ranges' own heights do not change.
+- **The delta.** A river's mouth on map level 0 whose first climb drains at least
+  `DELTA_CELLS` (40 nodes, about 10,000 km²) makes a record `Delta { x, z, r, id }`, `r` 4 to
+  10 km by a hash. It is handed down like a lake: every finer level takes it from its parent
+  regions, so it is one delta from every window. Inside it the steepness is times 0.15, easing
+  back to 1 at 1.5 `r`. The river stays one line.
+  `Maps::delta_at(x, z) -> 0..=1000` gives `BIOMES.md` §9.3 its number: 1,000 inside `r`, 0
+  from 1.5 `r`. **It is a shape and reads no climate.** "In wet land" is the reader's: a delta
+  in a desert is a flat dry fan, and the biome sees that it is dry.
+
+## 7. The switch, the pins, the goldens, the version
+
+**One value says which land.** `LandRules { field, islands, climate, pans, ranges }` with two
+named values, `AS_BUILT` and `DECIDED`. `Maps::new` takes `AS_BUILT` until the last step; each
+step fills in a part of `DECIDED` and is tried through `Maps::with_rules`. The comparison with
+the prototype keeps `AS_BUILT` for good, as it keeps `ranges_only` today.
+
+| Pin or golden | Moves in | Why |
+|---|---|---|
+| Region pins (`a_region_of_each_map_level_is_the_same_on_every_system`, `a_region_of_ranges...`, `the_plateaus_are_the_same...`, `rock_regions_are_the_same...`, `the_ground_is_the_same...`) | **never**: they stay on `AS_BUILT` | they prove steps 1 to 5 changed nothing but the rules |
+| The same five, a second set on `DECIDED` | added in steps 1, 2 and 5, each re-blessed once more in step 5 (hills move every region) | the new land's own guard |
+| `WATER_PINS` (the prototype's climate, lakes off) | never | neither the climate's scale nor the pans reach it |
+| `MEAN_LAND` and the bounds of `a_world_of_continents_and_seas` | step 1 | §3.2 |
+| The climate's own pins and `zones_are_large` | step 3 | `BIOMES.md` §13 |
+| `KNOWN_SURVIVAL_HASH`, the hashes of `determinism` and `save_load`, the fixture's `worldgen_version` | step 6 | the world's start moves |
+| Goldens on the game's land: `maps_coast`, `maps_horizon`, `maps_mountains`, `fresh_world_before_the_far_terrain`, `fresh_world_with_the_far_terrain` | step 6 | listed in the pull request, old and new picture and the reason for each |
+| Goldens on the test land (all others) | never | `test-land` is a frozen formula |
+| The gate's four eyes (`worldgen/eyes.rs`) | step 6: found by rule, so they move by themselves; looked at again | the issue's scope |
+
+**`WORLDGEN_VERSION`**: one step, in step 6, with the number the lead gives. `main` stands at
+6; the lakes going on (#353) and the canyons going on (#348) take one each before or after.
+The climate of `BIOMES.md` step 2 goes on in the same step and takes no number of its own.
+Floats: `+ - * /`, `sqrt`, `floor`, `abs`, min and max, nothing else.
+
+## 8. Tests, and the defect each catches
+
+Each is seen red once, with the injected defect in the pull request's table.
+
+| Step | Test | Goes red when |
+|---|---|---|
+| 1 | `a_world_of_continents_and_seas` (8 seeds x 2,048 km; mean 0.26 to 0.29, a seed 0.23 to 0.32) | the constant, the arms or the islands move the share; or somebody measures 512 km again |
+| 1 | `the_sea_winds_inland` (coast at least 17 km per 1,000 km² of land; median land within 44 km of sea; at least 38% of the sea within 10 km of land) | the arms are lost, or replaced by a term that only makes bays |
+| 1 | `an_arm_ends_bluntly` (no sea 1 km wide with land 3 km either side over 8 squares of 512 km at 500 blocks) | the flat core is taken out of `arm` |
+| 1 | `no_river_crosses_an_arm` (on map levels 1 to 3, no parent's line has a point at sea and a point on land after it; 8 coasts with arms) | an arm narrower than the edge samples; a river born on a beach |
+| 1 | `inland_seas_are_as_rare_as_before` (50 to 80 in 2,304 cells) | the disc is not raised with the land |
+| 1 | `the_land_sampler_is_the_field`, the two-window tests, `every_river_ends_in_the_sea_or_a_basin` on `DECIDED` | the arm is left out of one of the two paths; a window sees another coast |
+| 2 | `land_is_in_sight_from_every_sea` (8 seeds, sea points every 2 km of 512 km, the rule of §4.1 on the ground of map level 3 near and level 1 far; none without) | no islands, islands too low, a cell too wide |
+| 2 | `no_island_blocks_a_river` (no island within 2 km of a mouth of any map level; every mouth's sea node is still sea) | the -0.03 is dropped |
+| 2 | `an_island_is_a_function_of_its_cell` (the same from two areas and from the shared path) | a memory that decides |
+| 2 | `an_island_shows` (the ground over the middle of every sampled island is at least 0.1 of its radius high) | the steepness floor is lost |
+| 4 | `the_heights_do_not_read_the_climate` (the same seed under the lattice climate and the prototype's: every node's key, every lake's place, radius, height and id equal; only `wet` and the water differ) | the humidity leaks into `lake_chance`, a pan or a cost |
+| 4 | `a_pan_is_full_small_or_dry` (the rule's three cases and its two borders, on made values) | the middle case rounds to full or to dry |
+| 4 | `a_small_lake_passes_nothing_on`, `a_full_lake_passes_on_what_it_does_not_lose` | water made or lost at a lake |
+| 4 | `water_follows_the_humidity` (§5.4) | lakes in the desert, a dry wet land, a class out of order |
+| 4 | `the_lapse_is_written_once` (a grep in `check-architecture.sh`, with its fixture: no `0.0065` and no `0.015` under `map/`) | a second copy of the number |
+| 4 | `a_dry_lake_keeps_its_id` (ids of 3 seeds under two climates) | the id takes the water in |
+| 5 | `a_range_has_a_way_up` (4 km squares, 8 young and 8 old ranges, with and without rock: cost 0 old; at most 16 blocks young, in every front of 2 km) | a wall closes a valley |
+| 5 | `a_range_has_few_walls` (§6.2's shares, with rock) | the hard layers get their top back |
+| 5 | `a_range_has_a_pass` (§6.2) | the pass field is lost |
+| 5 | `most_land_is_hills` (under 20% of the land rises under 24 blocks in 2 km; at least 12% over 120) | the roughness goes back |
+| 5 | `a_delta_is_flat_and_one` (inside `r` the ground rises under 8 blocks in 2 km; the same record from two windows and on four levels) | the factor is not handed down |
+| 5 | `delta_at_is_zero_away_from_a_mouth` (and 1,000 at one) | the number is read from the wrong place |
+| 6 | the existing proofs on `DECIDED`: a region from two windows, every river runs down and ends, a cold and a warm cache agree, `surface_bound_holds`, `reach_covers_the_climb_of_the_finer_levels` | the new land needs more margin or reach than the old |
+
+## 9. Build steps
+
+```
+0 before --> 1 share and arms --> 2 islands and sight ----------------.
+             3 climate at half scale (BIOMES step 2) --> 4 pans -------+--> 6 on in the game
+                                    5 ranges, hills, delta ------------'
+```
+
+Each step is one pull request. Steps 1 to 5 change nothing in the game.
+
+| Step | What | Files | Needs | He sees |
+|---|---|---|---|---|
+| **0. Before** | The pictures of decision 1 (3 seeds: 512 km, a cut-out of 64 km, a young range from its foot), the table of §5.4, the sight rule's pictures, the passes of today's ranges, two runs of `--bench worldgen` | `examples/land_map.rs` (new), `map/check.rs` (`way_up`, `sight`, `water_table`), ignored tests that print | nothing | pictures of today's land |
+| **1. Share and arms** | First the seven failures of §3.5, reproduced from `copy/`. Then `LandRules`, `arm`, the constant, the disc, the far lattice | `map/land.rs`, `map/provisional.rs`, `map/maps.rs` (`with_rules`), `map/maps_tests.rs`, `map/check.rs` | 0 | the same three maps, after |
+| **2. Islands and sight** | the island cell, its steepness floor, the lake's island | `map/land.rs`, `map/steepness.rs`, `map/lakes.rs` (`sdf`), `map/check.rs` | 1 | a sea with islands, on the map and from a boat's height (`--screenshot` on `DECIDED`) |
+| **3. Climate at half scale** | `BIOMES.md` step 2's four constants and `LAPSE`, behind the same switch | `worldgen/climate.rs` | nothing here; it is the biomes' pull request | the climate map |
+| **4. Pans** | the chances, the rule of §5.3, `wet`, the lapse in `water.rs`, the table | `map/lakes.rs`, `map/level.rs`, `map/water.rs`, `map/basin.rs`, `hydro/mod.rs`, `scripts/check-architecture.sh` | 3; the lakes on (#353) with `Basin::level` merged | the table of §5.4 and the 64 km cut-outs with water, a wet and a dry one |
+| **5. Ranges, hills, delta** | the hardness top, `pass`, `roughness`, `Delta`, `delta_at` | `map/steepness.rs`, `map/rock.rs`, `map/level.rs`, `map/edges.rs`, `map/region.rs`, `map/maps.rs` | 1 (a delta lies on the new coast) | a young range from its foot, before and after; a delta |
+| **6. On in the game** | First commit: `Maps::new` on `DECIDED`, and the list of every test that goes red, before one is touched. Then the version, the pins and goldens of §7, the start of the world (it moves; `every_spawn_is_temperate_on_1000_seeds` again), `--bench worldgen` and `--bench gate` before and after, §12.22 "as built" | `worldgen/mod.rs`, the pins, the goldens, `BENCHMARKS.md`, the design document | 2, 3, 4, 5 | the world |
+
+Steps 1 and 2 may be one pull request if step 1 stays small; the issue counts them as one.
+Step 5 does not wait for step 4.
+
+## 10. Choices filled in
+
+Only what a player would notice. Every value is one constant.
+
+| Question | What we build | Alternatives | Where it stands |
+|---|---|---|---|
+| How much sea? | 27.5%, the middle of his 25 to 30 | 25%: half the land over 45 km from a sea. 30%: wider open water, more islands | `provisional.rs`, `SEA_BIAS` |
+| How does the sea wind in? | Broad arms with bends of 220 km, up to 100 km into the land, a strait here and a basin there, in two thirds of the world, with shores as gentle as any coast | Arms of 160 km: more and shorter. A rougher coast only (the issue's first idea): bays, no arms. Arms with steep shores: fjords | `provisional.rs`, `ARM_KM`, `ARM_DEPTH`, `ARM_WIDTH` |
+| How fast is a boat, for "three minutes"? | 8 blocks a second: 1,440 blocks | Whatever boats get later; the islands' cell follows it | `provisional.rs`, `BOAT_BLOCKS` |
+| When is land "in sight"? | When it stands 6 blocks high for every 1,000 away | By distance alone: twice the islands, also in front of mountains | `provisional.rs`, `SIGHT_SLOPE` |
+| How many islands, how large? | One in about every 8 km of open sea, 400 to 1,400 blocks across, 40 to 150 high | Every 4 km and lower: never lost at sea. Every 16 km and larger (2 to 3 km): fewer, each a place to live | `provisional.rs`, `ISLAND_CELL`, `ISLAND_RADIUS`, `ISLAND_STEEP` |
+| How much water in the wettest land? | About 2% open water: a lake of 3 to 7 km every 50 km, a small one every 6 km, ponds every kilometre; never over 30% in a square of 4 km | Half as many pans: 1%. Lakes twice as wide: 5%, and lakes of 14 km | `lakes.rs`, `LAKE_CHANCE`, `LAKE_MIN_CELLS` |
+| What stands in a pan when the land is half dry? | A smaller lake in the middle of a flat bare pan; under a sixteenth of the pan, nothing | Full or dry and nothing between; a lake that keeps its shore and gets shallow | `level.rs`, `SMALL_LAKE_FLOOR` |
+| What is a dry pan made of? | The land's own ground, flat. A pale crust comes with the grounds of the biomes | Salt as a block of its own | the biomes' surface rules |
+| How far without water in a desert? | Nine places in ten within 10 km of a river, a lake or an oasis | 5 km: a desert you cross in a morning | the table of §5.4; `SPRING` in the biomes |
+| How steep is a young range? | As now: slopes of 40 degrees, and with rock at most 2.5% walls. Every valley is a way up without taking a block away | Gentler (30 degrees): tops a tenth lower. Rock as the prototype had it: up to 4.7% walls | `steepness.rs`, `YOUNG`; `rock.rs`, the hard class |
+| How often a pass? | A low crossing within 40 km along any young range | Every 20 km: ranges read as chains of mountains. None: a range is a wall 300 km long | `steepness.rs`, `PASS_SHARE` |
+| How hilly is plain land? | At most a fifth of it flat (today two fifths) | As now. Hillier still: a tenth flat, and rivers in deeper valleys everywhere | `steepness.rs`, `roughness` |
+| Where is a delta, and how large? | At the mouth of every river that drains 10,000 km² or more, 8 to 20 km across, flat within 8 blocks | Only the largest rivers (40,000 km²): one a continent. In wet land only: not the climb's to know | `provisional.rs`, `DELTA_CELLS`, `DELTA_RADIUS` |
+| An island in a lake? | In one large lake in three | None; in every one | `lakes.rs`, `LAKE_ISLAND` |
+
+## 11. What was measured, and what was not
+
+Probes: `probe/` (the real `LandField` with candidate terms on top, 8 seeds), `probe2/` (the
+real maps: ways up, sight, lakes by humidity, relief) and `copy/` (a copy of `main` with the
+arms and the constant patched in, for the cost of a region). All beside this file; the
+repository was not touched. Their output is in `out/`.
+
+| Measured [M] | Number |
+|---|---|
+| Sea share as built | 45.1% over 8 x 4,096 km; 48.7% in the test's 512 km squares |
+| The constant for 27.5% | 0.217 without arms, 0.390 with |
+| Spread between seeds at 2,048 km / 4,096 km | 25.4 to 30.2% / 26.4 to 28.5% |
+| Coast, distance to sea, distance to land, for 14 variants of the field | §3.1 |
+| Sea farther than 2 / 3.5 / 6 / 10 / 20 km from land, with arms | 91 / 85 / 73 / 58 / 31% |
+| A sample of the field; the arm's six reads | 274 ns; 110 to 135 ns |
+| A region of map level 0 to 3 as built, twice | 311 / 37 / 17 / 21 ms with water; 228 / 33 / 14 / 18 without |
+| The map tests on the patched copy | 81 pass, 27 fail: 20 pins and bounds, 7 real (§3.5) |
+| The same with the arms and the constant 0.39 (a patched copy) | 298 / 36 / 16 / 20 ms with water; 221 / 32 / 13 / 17 without |
+| Inland seas with the arms and the constant 0.39, disc unchanged | 173, 193, 199 in 2,304 cells |
+| Land in sight with the arms, at 4 / 6 / 10 in 1,000 | 72 to 91% / 50 to 88% / 34 to 74% |
+| Inland seas as built | 62, 70, 57 in 2,304 cells |
+| Land in sight today, at 4 / 6 / 10 in 1,000 | 49 to 61% / 42 to 51% / 33 to 39% |
+| Lakes of map level 0 by humidity class, 3 seeds | 16, 21, 28 lakes on 1,959 to 2,275 land nodes; 1 dry each; no class stands out |
+| Rise within 2 km, 60 regions of map level 2 a seed | median 26 to 28 blocks; 38 to 44% under 24; 17 to 21% over 120 |
+| Ways up, 12 squares of 4 km | cost 0 in every one |
+| Over 45 / 60 degrees, young range | 0.3 to 1.1% / 0.0% without rock; 7.7 to 18.5% / 2.7 to 4.7% with |
+
+**Not measured**, and the step that does it: the share of water by humidity class, before and
+after (0, 4); how far land shows at the lowest far quality (0); the passes of today's ranges
+(0); the cause of the two-window failure, and the narrowest arm against the edge samples (1); islands and inland seas in the share (2);
+the walls with the hard class at 2.2 (5); the roughness against the fifth (5); the delta (5);
+`--bench worldgen` before and after (0, 6). Every number marked [E] is one of these.
