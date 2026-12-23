@@ -171,7 +171,7 @@ fn a_felled_tree_loses_its_crown_and_its_neighbour_keeps_his() {
             rig.s.set_block(*p, BlockId::AIR);
         }
     }
-    assert!(rig.s.world.due().len() > 0, "the crown was not marked");
+    assert!(!rig.s.world.due().is_empty(), "the crown was not marked");
     let leaf = rig.block("cubara:oak_leaves");
     for p in leaves_of(&his) {
         assert!(

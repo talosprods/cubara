@@ -25,6 +25,19 @@ fn blocks() -> TerrainBlocks {
     }
 }
 
+/// **The game's blocks are the table's, colour by colour**: colour `k` of a canyon
+/// is the block of rock `k`, with the assets the game ships.
+#[test]
+fn every_colour_of_a_canyon_is_the_block_of_its_rock() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+    let registry = cubara_voxel::BlockRegistry::load(&dir).expect("assets/blocks");
+    let names = TerrainBlocks::from_registry(&registry)
+        .rock
+        .map(|block| registry.name_of(block).expect("a block").to_string());
+    let table: Vec<_> = (1..=8).map(|n| format!("cubara:rock_{n}")).collect();
+    assert_eq!(names.to_vec(), table);
+}
+
 /// The colour the rule gives the block `(x, y, z)` of a column of tilt
 /// `tilt`, said here again: the stack's at the block's middle height.
 fn wears(stack: &Stack, tilt: i64, y: i32) -> usize {

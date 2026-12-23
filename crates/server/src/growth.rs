@@ -38,6 +38,12 @@ fn step(p: [i32; 3], d: [i32; 3]) -> [i32; 3] {
     [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
 }
 
+/// The moment a leaf that lost its trunk at `now` goes.
+fn fall_moment(seed: u64, pos: [i32; 3], now: u64) -> u64 {
+    let span = FALL_AFTER_MAX - FALL_AFTER_MIN + 1;
+    now + FALL_AFTER_MIN + scatter(seed, pos, now) % span
+}
+
 /// A number from the seed, the place and the moment alone: the same in a
 /// replay, and unlike the world's dice, it does not move when something else
 /// rolls first.
@@ -57,12 +63,6 @@ fn scatter(seed: u64, pos: [i32; 3], now: u64) -> u64 {
 }
 
 impl Server {
-    /// The moment a leaf that lost its trunk at `now` goes.
-    fn fall_moment(&self, pos: [i32; 3], now: u64) -> u64 {
-        let span = FALL_AFTER_MAX - FALL_AFTER_MIN + 1;
-        now + FALL_AFTER_MIN + scatter(self.world.seed(), pos, now) % span
-    }
-
     /// What a block change at `pos` (`old` to `new`) sets going. Called by
     /// [`Server::set_block`], so a break, a placement and a fall all pass here.
     pub(crate) fn after_edit(&mut self, pos: [i32; 3], old: BlockId, new: BlockId) {
@@ -187,10 +187,7 @@ impl Server {
             }
         }
         for p in falling {
-            let moment = {
-                let span = FALL_AFTER_MAX - FALL_AFTER_MIN + 1;
-                now + FALL_AFTER_MIN + scatter(world.seed(), p, now) % span
-            };
+            let moment = fall_moment(world.seed(), p, now);
             world.due_mut().insert(p, moment, What::Fall);
         }
     }

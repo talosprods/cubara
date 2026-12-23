@@ -318,7 +318,8 @@ pub struct Chunk {
 
 impl Chunk {
     pub const SIZE: usize = 16;
-    const VOLUME: usize = Self::SIZE * Self::SIZE * Self::SIZE;
+    /// Blocks in a chunk.
+    pub const VOLUME: usize = Self::SIZE * Self::SIZE * Self::SIZE;
 
     #[inline]
     fn index(x: usize, y: usize, z: usize) -> usize {

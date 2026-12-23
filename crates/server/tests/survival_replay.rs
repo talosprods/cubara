@@ -164,7 +164,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // them. The script still passes every station
 // (`every_station_of_the_loop_actually_ran`); one thing in it did change in
 // play, and not in what it holds at the end: a pick is a hand on a log now.
-// Updated for step 5 of `docs/SEASONS.md` (#374; `0xCB77_4ECA_F5E6_7630` before
+//
+// Updated for #570 (the rocks and ores of the layers, `0xCB77_4ECA_F5E6_7630`
+// before it): **the world is the same, its block and item ids moved**, as for
+// #348. The assets gained nine blocks and twelve items, none of them in this
+// world. Taking those files away again gives the old value back, with every line
+// of code as it is now.
+//
+// Updated for step 5 of `docs/SEASONS.md` (#374; `0x8DE0_0D80_4079_7444` before
 // it): **new names, and a tree that now loses its crown.** The saplings add the
 // block and the item `cubara:oak_sapling`, the leaf a player places
 // (`cubara:oak_leaves_placed`) and the world's list of what is
@@ -172,7 +179,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // fells a tree: the leaves it leaves without a trunk go on the world's list,
 // which the hash folds when it is not empty, and whatever has fallen by the end
 // has rolled the world's dice for a sapling.
-const KNOWN_SURVIVAL_HASH: u64 = 0x4D7C_66A5_E009_F007;
+const KNOWN_SURVIVAL_HASH: u64 = 0xA607_1D9F_FD2E_BF07;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

@@ -529,7 +529,7 @@ mod tests {
     fn every_rock_texture_averages_to_its_colour_of_the_table() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
         let mut means = Vec::new();
-        for colour in cubara_voxel::rock::PALETTE {
+        for colour in cubara_voxel::rock::ROCKS {
             let tile = load_tile(&dir, colour.texture, &Palette::default())
                 .unwrap_or_else(|| panic!("no texture {}", colour.texture));
             let texels = tile.len() as f64 / 4.0;
@@ -569,6 +569,46 @@ mod tests {
                 assert!(apart > 0.02, "two colours of rock look alike: {a:?} {b:?}");
             }
         }
+    }
+
+    /// **An ore is its rock with lumps in it** (`docs/ROCK_LAYERS.md` §4.3): 18 to
+    /// 25% of its texels differ from the rock's own texture, in one colour far from
+    /// it, so an ore is seen on a wall of its rock. Iron ore keeps the texture it
+    /// has until the world lays it in its rock.
+    #[test]
+    fn every_ores_texture_is_its_rock_with_lumps() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
+        let load = |name: &str| {
+            load_tile(&dir, name, &Palette::default()).unwrap_or_else(|| panic!("no {name}"))
+        };
+        let mut ores = 0;
+        for rock in cubara_voxel::rock::ROCKS {
+            let Some(ore) = rock.ore.filter(|ore| *ore != "cubara:iron_ore") else {
+                continue;
+            };
+            let (plain, tile) = (load(rock.texture), load(ore.trim_start_matches("cubara:")));
+            let lumps: Vec<[u8; 4]> = tile
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(plain.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .map(|(a, _)| *a)
+                .collect();
+            let share = lumps.len() as f64 * 4.0 / tile.len() as f64;
+            assert!((0.18..=0.25).contains(&share), "{ore}: {share:.3} lumps");
+            assert!(lumps.iter().all(|texel| texel[3] == 255), "{ore}: opaque");
+            // The colour most of a lump has, between its lit and its dark edge.
+            let count = |a: &[u8; 4]| lumps.iter().filter(|b| *b == a).count();
+            let colour = lumps.iter().copied().max_by_key(count).expect("lumps");
+            let apart = (0..3)
+                .map(|c| colour[c].abs_diff(rock.srgb[c]))
+                .max()
+                .expect("three channels");
+            assert!(apart >= 40, "{ore}: {apart} from its rock");
+            ores += 1;
+        }
+        assert_eq!(ores, 6);
     }
 
     /// The water pipeline samples the water block's own texture, whichever

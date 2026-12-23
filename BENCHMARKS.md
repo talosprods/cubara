@@ -1469,6 +1469,17 @@ draws reads the climate yet, so the frame benches and the `WORLDGEN:` line do no
 |---|---|---|---|---|---|---|
 | 2026-12-21 | macOS, Apple M3 | #361, the first row: **pending (lead)**, not measured, because other agents were running on the Mac | pending | pending | pending | *(this PR)* |
 
+#### The rock (`--bench worldgen`, its `ROCK:` line)
+
+A chunk wholly in rock, bottom at y -64: `WorldGen::generate` of 100 chunks round each of the four gate eyes, those nearest
+the eye that hold only rock and its ore. The chunks of the `WORLDGEN:` line hold the surface and say little about deep
+rock, whose cost is mostly its ore noise. The rock layers (`docs/ROCK_LAYERS.md`) are to replace that noise; the row
+before they do is what they are held against.
+
+| Date | Machine | Change | chunk of rock (µs) | Commit |
+|---|---|---|---|---|
+| 2026-12-23 | Windows, i7-12650H | #570 PR 1, the first row: the layers exist and nothing in the game asks them. Two runs, **machine shared** with other builds and tests: to be taken again on a quiet machine before the layers go on | 166.6 (586.1) / 261.3 (1136.2) | *(this PR)* |
+
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
 Not a frame rate. The game's own streaming and renderer fly a straight line at

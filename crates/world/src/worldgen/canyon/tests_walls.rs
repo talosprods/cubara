@@ -21,8 +21,8 @@ use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
 const SEED: u64 = 4000;
 
 /// One test canyon, in maps that have the canyons.
-pub(super) struct Fixture {
-    pub(super) maps: Arc<Maps>,
+pub(crate) struct Fixture {
+    pub(crate) maps: Arc<Maps>,
     pub(super) plan: Arc<CellPlan>,
     k: usize,
 }
@@ -37,7 +37,7 @@ impl Fixture {
     }
 
     /// A generator over these maps.
-    pub(super) fn gen(&self) -> WorldGen {
+    pub(crate) fn gen(&self) -> WorldGen {
         WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, self.maps.clone())
     }
 
@@ -59,7 +59,7 @@ impl Fixture {
     /// `n` columns half way up the trunk's walls where the land is lifted by
     /// at least half the lift: from points of the trunk spread along it, out
     /// across it, on either side in turn.
-    pub(super) fn wall_points(&self, n: usize) -> Vec<[i32; 2]> {
+    pub(crate) fn wall_points(&self, n: usize) -> Vec<[i32; 2]> {
         let walls = self.walls();
         let c = self.canyon();
         let trunk: Vec<_> = walls
@@ -105,7 +105,7 @@ impl Fixture {
 impl Fixture {
     /// `n` points of the trunk where the land is lifted by at least half the
     /// lift, spread along it: on the floor.
-    pub(super) fn floor_points(&self, n: usize) -> Vec<[i32; 2]> {
+    pub(crate) fn floor_points(&self, n: usize) -> Vec<[i32; 2]> {
         let walls = self.walls();
         let c = self.canyon();
         let on: Vec<[i32; 2]> = walls
@@ -124,7 +124,15 @@ impl Fixture {
 /// The test canyon of `kind`: the narrow one lies across a range, the wide
 /// one on plain land.
 pub(super) fn fixture(kind: Kind) -> Fixture {
-    let maps = Maps::with_canyons(SEED);
+    fixture_in(Maps::with_canyons(SEED), kind)
+}
+
+/// The same with the rock in layers.
+pub(crate) fn fixture_with_layers(kind: Kind) -> Fixture {
+    fixture_in(Maps::with_layers(SEED), kind)
+}
+
+fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
     let (ci, cj) = cells_of(&maps)[0];
     assert_eq!((ci, cj), (0, -2), "the test cell moved");
     let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
