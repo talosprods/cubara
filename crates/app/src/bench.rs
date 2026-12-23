@@ -718,6 +718,7 @@ pub fn run(
                 }),
                 overlay: overlay_text.as_deref(),
                 health: None,
+                breath: None,
                 hotbar: None,
                 panel: None,
                 water: Some(cubara_render::WaterFrame {

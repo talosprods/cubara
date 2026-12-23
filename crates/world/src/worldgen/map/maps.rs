@@ -722,9 +722,15 @@ impl Maps {
 // ------------------------------------------------------------------ canyons
 
 /// The widest far quad whose ground is read column by column from a tile
-/// (`WorldGen::lod`): the quads that read a canyon's walls (§12.21.5; the wider
-/// ones read its lift alone until §12.21.11's last pull request).
+/// (`WorldGen::lod`).
 pub const TILED_QUAD: i32 = 16;
+
+/// Whether far quads `q` wide read the canyons' walls (§12.21.5): those of map
+/// level 3, up to 511 wide, at their samples; the wider ones read the lift
+/// alone until parts 1 and 2 hold their lines (§12.21.11).
+pub fn reads_walls(q: i32) -> bool {
+    lod_level(q) == 3
+}
 
 impl Maps {
     /// Whether these maps have the giant canyons ([`with_canyons`](Self::with_canyons)).
@@ -831,13 +837,16 @@ impl Maps {
     }
 
     /// What a job over `[min, max]` (blocks, inclusive) reads of the canyons:
-    /// with the walls for the columns a tile answers, the lift alone for the
-    /// wider far quads. `None` for maps without canyons.
+    /// with the walls for a tile's columns and the far quads of map level 3,
+    /// these a line's term only where its canyon is at least `min_w` across
+    /// (0: every line, §12.21.5); the lift alone for the wider far quads.
+    /// `None` for maps without canyons.
     pub fn canyon_patch(
         &self,
         min: [i32; 2],
         max: [i32; 2],
         with_walls: bool,
+        min_w: f64,
     ) -> Option<Arc<Patch>> {
         self.canyons.as_ref()?;
         let parts = self
@@ -848,19 +857,19 @@ impl Maps {
                 (plan, k, walls)
             })
             .collect();
-        Some(Arc::new(Patch::new(min, max, parts)))
+        Some(Arc::new(Patch::new(min, max, parts, min_w)))
     }
 
     /// Make the canyons' parts a job over `[min, max]` at width `q` reads, the
     /// regions they are made from first: part 1 of every cell it meets, and
-    /// part 3 of every canyon that lifts it when the job reads a tile.
+    /// part 3 of every canyon that lifts it when the job reads the walls.
     fn prepare_canyons(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         for (ci, cj) in cells_meeting(min, max) {
             for k in part1_regions(ci, cj) {
                 self.make_with_parents(k);
             }
             let plan = self.canyon_cell_by(ci, cj, true);
-            if q > TILED_QUAD {
+            if !reads_walls(q) {
                 continue;
             }
             for k in 0..plan.canyons.len() {
@@ -890,7 +899,7 @@ impl Maps {
             let Some(plan) = store.peek_cell(ci, cj) else {
                 return false;
             };
-            q > TILED_QUAD
+            !reads_walls(q)
                 || (0..plan.canyons.len()).all(|k| {
                     !lifts(&plan.canyons[k], min, max) || store.peek_walls(ci, cj, k).is_some()
                 })

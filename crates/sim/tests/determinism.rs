@@ -266,7 +266,14 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // 4.9 blocks along x and 19.3 along z, which is where the note above has it
 // to its rounding, so it is the region's blocks that moved this number. Old
 // value 0x6b0e_9a3f_ee8b_64a0.
-const KNOWN_FIXTURE_HASH: u64 = 0x395f_8492_472b_8c3d;
+//
+// Updated for #343 (swimming and drowning): `WorldHash::write_player` folds
+// `Player::breath`, two more bytes a player. The same shape as `creative`
+// joining the digest, and the only reason the value moved: with that one
+// line taken out, the water rules and the breath in place, the old value
+// 0x395f_8492_472b_8c3d still came out (run on the branch, 2026-12-22). So
+// the script's player ends where and as it did before the water had rules.
+const KNOWN_FIXTURE_HASH: u64 = 0x36b2_b94f_fc89_d668;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {

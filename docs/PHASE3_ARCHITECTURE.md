@@ -5268,7 +5268,8 @@ test that took "not air" for "solid" asks it too.
 
 **What is not decided here**, and is left as it was: a tree still grows
 on a seabed column (the placement rule is untouched), and a player in
-water falls as through air (#343). Both are the owner's.
+water falls as through air (#343). Both are the owner's. (He decided the
+second on 2026-12-22: §9.32.)
 
 **Pinned by** `water_fills_every_column_below_sea_level` (10,092 columns,
 3 seeds), `no_generated_water_faces_air_below_its_top` (300 coast chunks:
@@ -6994,6 +6995,121 @@ and their trees read the same ground. The fits are kept in patches of 64 x 64
 blocks, the least recently used dropped, and made once, by whoever asks
 first.
 
+### 9.32 A player in water: swimming, drowning and the breath (block 3.1e, [#343](../../issues/343))
+
+**What the owner decided** (2026-12-22). Asked whether a player swims as in
+the classic voxel game, with drowning as there (15 s of breath, then damage,
+with bubbles on screen), he answered *"Ja, met verdrinken"*: option (c) of the
+issue. Until this block water was air to the physics (§9.23): a player walked
+the seabed at full speed and a fall into a lake hurt in full.
+
+**Two questions, one query.** A player is *in water* when its box overlaps a
+water cell, and *under water* when the cell its eye is in is water (decision
+1). Both ask `World::is_water_at(x, y, z, blocks)`: an edit decides if there
+is one, else the generator's cell rule (`level0`, §9.23), with a tree winning
+over the water it stands in, as in `block_at`. It is `block_at` being water,
+cell for cell (`is_water_at_is_block_at_being_water`: a shore's 92,160
+cells, 1,483 of them water, with no oak, with an oak on the grass, and with
+one that grows on the seabed, four of whose blocks stand in the sea), and it
+never makes a chunk.
+
+**In water** (`crates/sim/src/physics.rs`, judged once a tick on the box as
+the tick finds it):
+
+| Rule | Constant | Per tick, in `Fixed` |
+|---|---|---|
+| gravity is a quarter | `WATER_GRAVITY_PER_TICK` = `GRAVITY_PER_TICK / 4` | exact: gravity's raw value divides by four |
+| sinking is capped at 2 blocks a second | `SINK_SPEED` | the cap is on the speed, so a fall is slowed to it in the tick it meets the water |
+| holding jump rises at 2 blocks a second | `SWIM_UP_SPEED` | the speed is set, not added to |
+| horizontal speed is halved | `WADE_SPEED` = `WALK_SPEED / 2` | 2.5 blocks a second |
+
+*Holding jump* is the vertical axis held up (`InputFrame::move_axes[1] > 0`),
+not `InputFrame::jump`: that one is a rising edge, true for one tick, and
+cannot say "held". The axis is the held half of the same key, was already in
+every input frame and on the wire (it flies the Spectator camera), and is
+compared with zero, never calculated with. So no input field and no wire
+field was added for it. In water the key swims: there is no jump off the bed.
+A swimmer who keeps it held at the surface bobs with the feet at the water's
+top, since a box that has left the water falls as in air.
+
+**A fall into deep water does no damage.** Deep is `DEEP_WATER = 2` blocks:
+in the column under the middle of the feet, a water cell the box stands in
+with water over or under it. The fall banked so far is dropped at the end of
+the tick, on where the tick left the box, before landing spends it: so a fall
+fast enough to cross two blocks of water in one tick is cancelled too, and
+sinking on to the bed is no new fall. In water one block deep nothing is
+dropped and the landing hurts as on dry ground
+(`a_fall_into_shallow_water_still_hurts`). The question is asked only while a
+fall is banked.
+
+**The breath** (`crates/sim/src/player.rs`) is one signed number of ticks on
+the player, `Player::breath`:
+
+- full at `MAX_BREATH` = 900, fifteen seconds; a tick under water takes one;
+- below zero it counts the ticks under water since the breath ran out or
+  since the last point of damage, and every `DROWN_INTERVAL` = 60 of them
+  costs `DROWN_DAMAGE` = 1 health point, through `take_damage`: so drowning
+  kills and respawns as any other damage does, and holds off regeneration as
+  any other does. The first point falls one second after the breath is out,
+  sixteen seconds after going under;
+- out of the water it comes back at `BREATH_REFILL_PER_TICK` = 4, from empty
+  to full in 225 ticks (3.75 s), starting from empty for a player who was
+  drowning. **The owner was not asked this**; it is the classic voxel game's
+  rate, taken because the question he said yes to was "as in the classic
+  voxel game", and it is his to change;
+- a creative player does not lose breath, a Spectator runs no physics and so
+  none of this (decision 3), and a respawn starts with a full breath.
+
+One number rather than a breath and a separate drowning timer: there is one
+thing to save, hash, send and rewind, and no pair of them that can disagree.
+
+**Where the breath travels.** It is world state, so it is everywhere a
+player's state is: `WorldHash::write_player` folds it (two bytes), a save
+keeps it (`players/<id>.ron`, a defaulted field, so `FORMAT_VERSION` stays 6
+and an older save loads with a full breath), `PlayerState` carries it, and so
+does the correction a server sends (`wire.rs`). The last two are what make
+prediction right: a client rewinds to the server's state and replays its
+inputs through `Sim::tick`, the same code the server ran, and a breath that
+was not rewound would drown the predicted player at another tick than the
+real one. `swimming_is_deterministic` drives a client through a pool made
+of edits against a server: off the bank, down to the bed four blocks under
+it, standing there with the eye under water, up and across with jump held,
+and out at the far bank. No prediction over the script disagrees with the
+server, and the world it leaves hashes the same at 1 and 6 workers.
+
+**The three pinned hashes moved**, each by the breath joining the digest and
+by nothing else: with that one line taken out, and every water rule in, all
+three old values still came out (`KNOWN_FIXTURE_HASH`, the save fixture's
+`FIXTURE_HASH`, `KNOWN_SURVIVAL_HASH`; the notes beside each say so).
+
+**The indicator** (`Scene::queue_bubbles`, `ui::HudLayout`). Ten bubbles in a
+row over the hotbar's right end, at the hearts' height, drawn only while the
+breath is below full (`Player::breath_shown`): a bubble for every tenth of
+the breath that has begun, a dark socket for one that is gone. They are quads
+in the overlay's one pass, like the hearts; nothing new is drawn while the
+breath is full, which is every frame of every benchmark. The layout holds
+them clear of the hearts at every UI scale
+(`the_bubbles_end_at_the_hotbars_right_edge_clear_of_the_hearts`), the
+golden `bubbles` pins the picture, and
+`the_hud_is_told_the_breath_only_while_it_is_below_full` pins that the
+window is told a breath the host changed. **Where the row sits and its colours are
+chosen, not derived, and not the owner's yet.**
+
+**What a tick pays.** A walking player's box covers at most twelve cells, so
+at most twelve water queries a tick on dry land (none after the first that
+is water), and one for the eye. Each is a look-up in the edits and, where
+there is none, the column's ground (`WorldGen::ground_at`); a cave is asked
+only for a cell under the ground's surface. Not measured on this branch: the
+benchmark rows are the lead's, taken with no agent running.
+
+**Not built, and the owner's.** With the four rules as written a swimmer
+walks out onto a bank that is level with the water, and cannot climb one
+that stands a block over it: the feet come hardly higher than the water's
+top, and there is no jump in water. The classic voxel game lifts a swimmer who
+pushes against such a bank. The issue does not ask for it, so it is not
+here. Currents, boats, diving equipment and floating items are out of scope
+(the issue's list).
+
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
 The arena had two constants, 8 million vertices and 12 million indices,
@@ -7186,6 +7302,7 @@ down, how much land drains through it. Three things follow:
 - Maps are made in the background and never forced into one frame.
 - Rock lies in layers that may run diagonally, with ores per layer: following
   one layer gives one or two ores, digging straight gives a bit of everything.
+  *(2026-12-22: each ore has a layer of its own, §12.22.5.)*
 
 ### 12.3 Four maps, each made from the one above it
 
@@ -7606,19 +7723,18 @@ game uses them), #385, #351, #519, #361, #353, #354, then #355 and #356.
 
 ### 12.10 Open, and the owner's
 
-- How much of the world is sea (proposed: 45%), and how dense the rivers are.
+*Answered on 2026-12-21 and 22 (§12.22): the share of the sea and how dense the water is, which
+ores there are and in which rock, whether the rock may make this many cliffs, what a volcano
+is, and how common an inland sea is. Water that flows when somebody digs (block 3.2) he asked
+for on 2026-12-23.*
+
 - Where a world starts (proposed: on flat land, with the sea within a few km).
   On the default seed the origin is a mountain flank and the nearest sea is
   22.8 km away.
-- Which ores there are, and in which rock. Whether the rock layers (#519) may
-  make this many cliffs.
-- What a volcano is (#351: how large, how many, and whether its flanks are cut
-  by gullies, §12.4). How high the highest peaks may be.
-- How common an inland sea is (as built: about one per 1,100 km).
+- How large and how many volcanoes there are, and whether their flanks are cut by gullies
+  (#351, §12.4). How high the highest peaks may be.
 - How much of the land is cold or hot (as built: about 15% polar and 20%
   tropical, §12.16), and how strong the rain shadow is.
-- Whether water that flows when somebody digs (block 3.2) comes before or after
-  this (proposed: after).
 
 ### 12.11 Pinned by tests when it is built
 
@@ -8865,7 +8981,8 @@ first version) and the unit tests of `river_ground.rs`.
 ### 12.21 Giant canyons: the land lifted round a river (designed, 2026-12-21)
 
 *Designed. Built so far, behind `Maps::with_canyons` and off in the game: where the canyons go
-and `P` (12.21.11, 1a), and part 3 of the record with the ground rule and a plain wall (1b).
+and `P` (12.21.11, 1a), part 3 of the record with the ground rule (1b), the walls in rock and
+their cover (2), the side canyons' lift (3a), and the far quads of map level 3 (4a).
 It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
@@ -9142,7 +9259,9 @@ kind's wall columns are 91% bare rock, the wide kind's 85%. With C (2026-12-22) 
 that is not hard rises more than a block a block, so the green on a wall is its ledges. With
 B the wide kind's were 49% bare: its soft layers climbed at `s * H` under 1, and were benches.
 The rule is not tuned to a share; 12.21.12 has the question. A
-far quad wider than 16 reads the lift alone until PR 4, and so wears the land's cover.
+far quad of 32 to 511 reads the walls at its samples, cover included (4a, 12.21.5); one of 512
+or wider reads the lift alone until parts 1 and 2 hold their lines, and so wears the land's
+cover.
 
 **Caves** are carved under the lifted surface as under any other, so a wall may show one in its
 side (as #535 allows a cliff to).
@@ -9366,6 +9485,36 @@ At the two switches a line moves by what its two levels' lines differ: at most 3
 cells and an 8th for 99%, is the test (12.21.10). A brook's gully, which only map level 3 has,
 falls away by the width rule before 512.
 
+**As built (PR 4a, quads of 32 to 511).** `WorldGen::lod` hands a far patch of map level 3 the
+canyons' patch with the walls and the least width `q / 2` (`Maps::canyon_patch`;
+`maps::reads_walls` is the one place that says which widths read them). `prepare` makes part 3
+for such a patch and `ready` waits for it, as for a tile.
+
+- **How wide a canyon is at a point of the record** (`Walls::width_at`): its floor either
+  side, and on each a wall at the canyon's `s` from the line's level up to the highest the
+  lifted land can stand over the point's square of 256 blocks (the maps' upper bound of the
+  ground there and the most `U * P` lifts it): `2 * (f + depth / s)`. Kept per point with the
+  record, linear between two points, and per piece its widest. It is the upper bound's width,
+  so a line is never dropped where its real canyon is wide enough.
+- **A far quad's sample finds its winners alone** (`Walls::winner_wide`): the lowest key among
+  the pieces that reach the lattice point and whose canyon is at least `q / 2` across at their
+  point nearest it, ties to the lower index. A far patch's samples lie a lattice cell or more
+  apart, so nothing is kept on the lattice for it. The rule after that is the column's
+  (`ground_in`), over the far patch's own ground.
+- **What falls away, on the two test canyons**: a quad of 32 drops no line (a floor alone,
+  channel and banks, is 20 across); one of 64 only a brook's floor at the front, where the land
+  is hardly lifted; one of 128 lines whose canyon is up to 80 blocks deep; one of 256 up to 198
+  (narrow) and 82 (wide). The trunk is at least 254 (narrow) and 767 (wide) across where the
+  land is lifted in full, and every quad of map level 3 keeps it there.
+- **No hole where one patch keeps a line and its neighbour drops it.** A dropped line is under
+  `q / 2` across, so its canyon is under `s * q / 4` deep, at most `q` at `s` 4; a far patch's
+  skirt hangs `4 q` and its error below its edge (`far::PatchHeights::skirt`). The patch that
+  drops the line stands higher there, never lower (but for the winners' rare steps, 12.21.4:
+  11 and 12 of 143,650 columns round the test canyons' walls at quads of 128 and 256), so its
+  envelope still covers what the finer patch draws.
+- Quads of 512 and wider read the lift alone until parts 1 and 2 hold their lines (12.21.11):
+  from some 33 km at the game's 16 pixels a quad, a canyon is lifted land without its cut.
+
 #### 12.21.6 The bounds
 
 - **Lower: the maps' own**, always right, because lifting never lowers.
@@ -9540,6 +9689,48 @@ machine, two runs, both shown):
 The test fails at 1.30x, at the narrow canyon: the lift adds 0.01x to C and the cover, as it
 did to B. Part 3 takes 82 ms (narrow) and 99 to 100 ms (wide).
 
+**Measured with PR 4a, after `main`'s #548** (rivers in the blocks; the same test and machine,
+with other sessions' work on it; two runs, the first on `main` before 4a, the second with it;
+4a changes no node job):
+
+| Test canyon | Level 0 | Level 1 | Level 2 | Level 3 |
+|---|---|---|---|---|
+| wide, on plain land | 0.97x, 0.96x (3.0x the vertices a job) | 0.89x, 0.89x (2.0x) | 0.93x, 0.93x (0.9x) | 0.97x, 0.98x (0.8x) |
+| narrow, across a range | 0.95x, 0.95x (3.6x) | 0.86x, 0.86x (1.9x) | 0.91x, 0.90x (1.3x) | 0.84x, 0.84x (0.9x) |
+
+**The test passes in both runs: the budget is met, and by a margin.** Nothing of the canyon was
+made faster for it. The rivers in the blocks made the work both sides share dearer: a level-0
+job on plain land costs 2.9 ms (wide) where it cost 1.3 before #548, and one in the canyon 2.8
+where it cost 1.6. One likely part of why plain land lost more, not profiled: the same squares
+with the canyons off lie along the trunk river at its own level and carry its channel and its
+water, and the walls above it carry neither. So the comparison may now flatter the canyon;
+nothing of the canyon's own rule changed between the table above and this one.
+
+The two levers left untried above, measured now that nothing needs them:
+
+- **The patch's own copy of each column, dropped**: worse at level 0, 1.08x (wide) and 1.05x
+  (narrow) against 0.96 and 0.95x, and the same within 0.03x at levels 1 to 3. A level-0 job
+  still reads a column through the patch more than once; the copy stays.
+- **The lift read once a lattice cell for a row of columns**: reading it costs 2.3 ns a column
+  (`reading_the_lift_at_a_column`), so over the 257 x 257 columns of the widest node job that
+  is 0.15 ms of 10 to 25, under 1.5%, and under 0.1% of a level-0 job. Not built.
+
+**A far patch over the walls** (`a_far_patch_over_a_canyon`: `far::generate` for the patches of
+quads 32 to 256 that hold wall points, against the same patches with the canyons off; no budget
+of its own, §12.21.7's is the node job's):
+
+| Test canyon | Quads of 32 | 64 | 128 | 256 |
+|---|---|---|---|---|
+| wide, on plain land | 202 ms against 142: 1.42x | 93 against 47: 1.97x | 77 against 51: 1.49x | 72 against 61: 1.18x |
+| narrow, across a range | 138 against 95: 1.46x | 77 against 46: 1.67x | 94 against 70: 1.34x | 89 against 72: 1.23x |
+
+A far patch's samples lie a lattice cell or more apart, so each finds the winners at its own
+four lattice points with nothing shared between them: some 45 to 60 ms a patch over a wall.
+Only the patches that hold a canyon's walls pay it; a lever, not built, is to keep the winners
+of the lattice points two samples share (quads of 32, whose samples lie one cell apart). The
+widths add 8 bytes a point to part 3: 3,267 KB (wide) and 2,592 KB (narrow), from 3,194 and
+2,501.
+
 #### 12.21.8 The rock layers in the game: yes, and when is open
 
 **The owner, 2026-12-21: the land gets the rock layers**, *"steenlagen met verschillende
@@ -9632,6 +9823,9 @@ so a colour band and a cliff or a bench always coincide.
 | How many, which kind, where | `canyons_are_rare_and_large` (eight seeds: 1 to 2 per 64 x 64 km of land on average; both kinds; none near a coast, on a lake or a basin; some across a range, so nothing keeps ranges out) |
 | Where one goes: inside its cell, down a large wet river, on land, over no basin; `P` is 1 on the stretch, a smoothstep across the front and 0 beyond | `everything_of_a_canyon_lies_inside_its_cell`, `a_stretch_runs_down_a_large_wet_river`, `the_conditions_hold_between_the_samples_too` (the land four times finer than the planner looks; every level-1 node under the lifted land), `p_is_one_on_the_stretch_and_nothing_beyond_the_front` |
 | An obstacle: few ways down | `a_canyon_is_an_obstacle` (release; from the trunk's floor where the land is lifted in full, a walk with no step up of more than one block: the squares of 512 blocks in which it comes to the rim, at most 2 per 10 km of wall, chosen and PROVISIONAL. With PR 2 none in 68 km of the narrow canyon's wall and 54 of the wide one's; red at 18.9 with sloping hard faces at `s` 1.5 to 2; with C at `s` 3 to 4, none in either) |
+| How wide a canyon is at a point: its floor either side and a wall at `s` to the highest the lifted land can stand; linear between points; a piece's widest | `a_points_width_is_its_canyon_rim_to_rim` (every point of both records, 9,675 and 7,745; the trunk at least 128 across at the full lift; a line a quad drops is shallower than the patch's skirt of four quads) |
+| A far quad's winner is the lowest key among the lines wide enough | `a_wide_winner_is_the_lowest_key_of_the_lines_wide_enough` (lattice points round the walls and round the narrowest lines, against a look at every listed piece; a quad of 32 changes no winner, the wider ones 227, 1,076 and 6,389) |
+| A far quad of map level 3 reads the walls where its canyon is half a quad across | `a_far_quad_reads_the_walls_where_its_canyon_is_half_a_quad_across` (`WorldGen::lod` at 32 to 256 against the rule with the wide-enough winners, column by column, ground and cover; against the rule with every line the same, or higher where a line fell away, lower at under 1 in 500); `a_far_patch_stands_on_a_canyons_floor` (`far::generate`: the quad over the trunk stands well under the lifted land); a job waits for part 3, `a_job_over_a_canyon_waits_for_its_record` |
 | The far terrain at the switches | the definition test (§9.2) at 512 and 2,048 over a canyon: §12.7's allowance |
 | Nothing see-through at any speed | the slow-machine flight of §9.13 along a canyon's wall |
 | No noise per column | `a_canyon_asks_no_noise` (a tile over a canyon asks the noise as often as the same tile with the canyons off; a count, in CI) |
@@ -9659,9 +9853,12 @@ Behind a switch (`Maps::with_canyons`), off in the game, until the last one:
    and the obstacle test green with it; (b) the brooks, lines under `A_SIDE` that rise on the
    lifted land (`g = s`: chutes, no way down), and the water lifted with the lines, which comes
    with §12.20.
-4. **The far terrain and the near blocks**: part 2, the lines' terms in the far quads, the colours
-   as blocks, and the canyons on in the game: `WORLDGEN_VERSION` up by one, and every golden that
-   shows a canyon listed with what changed and why.
+4. **The far terrain and the near blocks**, in three: (a) the lines' terms in the far quads of
+   map level 3, 32 to 511 wide (12.21.5); (b) the colours as blocks (12.21.9); (c) the canyons on
+   in the game: `WORLDGEN_VERSION` up by one, and every golden that shows a canyon listed with
+   what changed and why. Parts 1 and 2 of the record, the lines of map levels 1 and 2 for the
+   quads of 512 and wider, come after (c): until then such a quad, from some 33 km, draws the
+   lifted land without its cut.
 
 §12.20 (the rivers in the blocks) is `G`. Until it is in `main`, the rule is added to the maps'
 ground and pinned there, and the water's test comes with §12.20.
@@ -9698,6 +9895,167 @@ the land gets the rock layers (yes). Settled on 2026-12-22: the walls are C, cli
 ledges at `s` 3 to 4 in both kinds, a ledge on every hard layer, `T / (s * H)` blocks wide. He
 asked for a combination of A and B, then approved C from the rim and the floor of the wide test
 canyon, beside A and B (12.21.2).
+
+### 12.22 What the owner decided on 21 and 22 December 2026
+
+His answers on the world, in his own words, with what follows for the land. Where an older
+line of this document says otherwise, this section holds. Where he named the classic voxel
+game, its name is left out of the quote. What he left open is filled in by us in 12.22.9.
+The sea, the water and the mountains are built in #569, the rock layers and
+their ores in #570.
+
+#### 12.22.1 Sea and water
+
+- **Open sea covers 25 to 30% of the world** (*"zou zeggen zon 25-30 procent echt open zee"*).
+  Built: 45%.
+- **Within three minutes of sailing you always see land**, a coast or an island: *"binnen 3
+  minuten varen, zie je altijd land. zo kan je wel het idee hebben van echt lost op zee zijn,
+  maar ben je nooit echt lang op zoek naar iets zonder een mogelijk doel te hebben."* Large
+  bare seas with nothing to do are what he wants to avoid.
+- **An island may lie in any water, and never blocks a river** (*"in elk stuk water kan weer
+  een eiland liggen, maar het kan geen rivier blokeren"*).
+- **The sea winds into the land**: *"zou het wel mooi vinden als de zee een beetje het land in
+  kronkelt, zoals bijvoorbeeld de middelandse zee en de noordzee. dat geeft juist variatie. dan
+  heb je die grote meren enzo ook niet per se nodig denk ik."* So gulfs, arms and shallow seas
+  deep inside the land, joined to the ocean. Inland seas stay as rare as they are, and giant
+  lakes are not needed.
+- **Inland water follows the humidity.** The dry end: *"af en toe een oase in de woestijn. of
+  een rivier zoals de nijl door een anders droog landschap. het mag best wel 10 kms zijn zonder
+  goed water soms."* The wet end: *"de max zon 30% water. anders wordt het wel te veel. met te
+  veel water kan je ook niet de hoogte in."*
+- **Waterfalls** matter: *"denk vooral ook aan watervallen."*
+
+Two things already built do not fit this yet. Where a lake lies does not read the humidity
+(§12.19). And the target of #353 that 95% of the land has water within 1,500 blocks is older
+than *"10 kms zonder goed water"*: the target has to follow the humidity too.
+
+#### 12.22.2 Climate
+
+*"een soort koud/hydratatie population map [...] met randomheid. dan kunnen we dat combineren
+met de hoogte en daar de biomes en echte temperatuur uit afleiden. bvb een gebied dat warm en
+vochtig gegeneereerd wordt, maar wel hoog, wordt dan opeens koud en daardoor een andere biome.
+dan heb je ook een wisselende ijshoogte denk ik."*
+
+That is what §12.16 builds: a temperature and a humidity with their own randomness, the real
+temperature from the height, the biome from the result, and a snow line that differs from
+place to place. Which biomes there are comes later.
+
+#### 12.22.3 Mountains and plains
+
+- **Most of the land is hills and mountains**, and now and then a flat delta: *"een soort
+  deltalandschap dat vlak is als nederland lijkt me wel mooi om er ook bij te hebben, maar denk
+  het merendeel best flinke bergen of heuvels."*
+- **The same heights, with fewer vertical walls, and with passes and slopes between them.** A
+  player can always find a way up, or make one by taking away a few blocks: *"dat lijkt me het
+  leukst voor speelbaarheid. dat je wel [...] een route omhoog kan vinden/maken door af en toe
+  wat blokken weg te halen."* This is the answer to whether the rock may make as many cliffs as
+  the prototype showed (§12.10, §12.15).
+- **Young and old ranges**: *"de nieuwe mogen lekker stijl zijn en de oude veel gematigder.
+  lekekr afwisseling."*
+- **Canyons**: §12.21.
+
+#### 12.22.4 Volcanoes
+
+What people recognise as one: *"gewoon vooral een donkere berg met lava denk ik. het hoeft niet
+opeens te onstaan."* It is part of the world from the start.
+
+Liked, and not planned: an eruption, or a level of lava that changes, *"zodat je hem soms kan
+gebruiken om diep de aarde in te reizen, maar soms ook niet."*
+
+#### 12.22.5 Rock layers you can follow, with an ore in each
+
+This replaces §12.2's *"following one layer gives one or two ores"*.
+
+1. **The ground is built of rock layers, and each ore has a layer of its own.** *"dan zou ik
+   graag een ore per laag zien, zodat je weet waar je moet gaan graven. Ores moeten ook diep in
+   de grond liggen, dus die steenlagen kunnen horizontaal, verticaal en diagonaal door de grond
+   slingeren."*
+2. **The layers wind, in both directions; they swell, thin out and end.** *"Steenlagen hoeven
+   niet consitent dik te zijn en mogen ook gewoon ophouden. [...] zowel horizontaal als
+   verticaal kan het zo golven."* The picture he sent with it is a polished section through
+   folded rock: wavy bands of black, white, orange, yellow and red, thick beside thin, some
+   ending against others.
+3. **No height bands.** *"ik wil niet dat ores echt wisselen per hoogte niveau. zou liever
+   hebben dat de grote van de clusters wisselt. [...] ik hoef niet te hebben dat bepaalde
+   steenlagen op bepaalde hoogtes niet voorkomen."* Any layer can lie at any height.
+4. **What shows at the surface is little; following the layer gives more.** *"wat je dan op het
+   oppervlakte ziet, kan je snel minen maar geeft ook niet zo veel. als je echt meer wilt, kan
+   je die steenlaag volgen en kom je steeds grotere clusters tegen."* How fast they grow:
+   *"denk niet al te snel."*
+5. **Diamond has a layer like the others**: *"diamenten zitten wel in een laag. vulkanen komen
+   niet vaak genoeg voor om diamanten alleen daar te plaatsen."*
+6. **The rock's colour matches its ore**: *"zou zeggen dat de kleur matcht aan de ore."*
+7. **Nothing is guaranteed.** *"je hebt steenlagen die random in de grond zitten. [...] je
+   graaft gewoon en komt het tegen. prima als dat een half uur graven duurt voordat je iets
+   specifieks hebt."* The game is under the ground, not walking about in search of the right
+   country: *"het idee is dat de speler de grond in verdwijnt en daar de steenlagen kan volgen
+   naar het specifieke erts."*
+8. **No tool that points at ore.** He turned down a prospecting hammer.
+9. **How rare each ore is comes later**: *"de zeldzaamheid komt later wel. even kijken wat
+   werkt."*
+
+#### 12.22.6 What each ore is for
+
+| Ore | Its role |
+|---|---|
+| Coal | Fuel |
+| Copper | The tools between stone and steel; automation, together with the power ore. Rails become copper and power ore |
+| Iron | Steel, and the other things iron is used for. **No iron tools** |
+| Steel (not an ore) | The tools after copper. An iron block, nine iron, melted in a special furnace: *"Daardoor is de stap naar staal tools groter, waardoor koperen tools echt een functie hebben."* The ratio leans to nine with iron easy to find, and is not final |
+| The power ore | Automation, together with copper |
+| Gold | Magic: potions and enchanting |
+| Diamond | The best tools of this world; the gate to the nether and to enchanting |
+| Emerald | A kind of currency, rare |
+| Quartz | A building block, not an ore |
+
+Not in the game: lapis and bronze. Later: the nether, and once, after the end, a further
+dimension with a higher tier of tools of its own. So the list of tiers keeps room above
+diamond, and neither the world code nor the save format may assume there is one world.
+
+What is made of copper, of iron or of steel is decided recipe by recipe, starting from what
+the classic voxel game has: *"Eigenlijk willen we de meeste van die features ook hebben."*
+
+#### 12.22.7 Caves
+
+Later (*"hier komen we later op terug"*), with a direction: *"een soort scheuren in het
+landschap te genereren en de grotten enzo op basis daarvan te maken. [...] Je wilt namelijk wel
+dat grotten ook door het gesteente heen gaan en juist door lagen gesteente heen werken."* So
+caves grow from a network of cracks that cuts through the layers, and do not depend on the kind
+of rock. Underground rivers are welcome (*"opzich ben ik niet tegen ondergrondse rivieren"*).
+
+#### 12.22.8 Asked for on 23 December 2026
+
+*"een light engine en goede fluid simulation voor het water zouden nice zijn. daar kan je denk
+veel agent kracht voor gebruiken om dat lekker door te werken"*, and *"Je kan ook alvast
+bedenken hoe structures zouden werken en in de wereld zouden zitten. hoe zouden dorpen
+werken?"* The designs are written now, each in a document of its own.
+
+#### 12.22.9 The gaps, filled in
+
+*"heb genoeg dingen omschreven om helemaal uit te werken. alle gaten die nog open zijn lijken me
+logisch te vullen"* (23 December). So nobody asks him about these: they are filled in here, by
+us, from what he did decide. Each value stands in one place in the code, so that it is easy to
+change. He sees it in the result, and his word replaces ours.
+
+| What he left open | What we build |
+|---|---|
+| Which biomes there are | The two maps, the height and the real temperature of §12.22.2 come first. Biomes only as the open issues of their block name them |
+| The steel ratio | One steel from one iron block. He leans to it: *"ijzer makkelijk te krijgen is, maar dan wel de 9 ratio"* |
+| Which recipes take copper, iron or steel | Tools: copper, then steel, then diamond. Rails: copper with the power ore. The rest keeps iron until the recipes are gone through |
+| How fast clusters grow along a layer | *"niet al te snel"*: fast at first and slower with the distance, no step a player would notice |
+| A bottom to the world | None |
+| What else changes with depth | Nothing but the size of the clusters |
+| How wide a crack becomes in each rock layer | A number of its own per layer: how well it dissolves |
+| How many caves | A middle amount, one constant |
+| At what height caves have their levels | At the height of the river nearby, if the cost allows; else fixed heights above the sea |
+| Where caves open to the air | In walls, and a few open sinkholes as a deliberate exception to the roof rule (#535) |
+| Special caves (lava tubes, sea caves, ice caves) | Not yet |
+| How deep caves go | A few hundred blocks under the lowest level |
+| Volcanoes: how large and how many | A steep dark cone, as on earth. Rare, one constant |
+| How the breath's bubbles look | As in #568 |
+| Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
+| What a salt flat (a dry closed basin) is made of | The land's own surface, flat at the pan's height, no water (`Basin::level` is `None`). A pale cover comes with the rock layers' surface (#365); until then it is the land's own, one place in the code (12.23) |
+| How many lakes there are | The prototype's chance (`lakes::lake_chance`), until #569 makes inland water follow the humidity. PROVISIONAL only for that reason |
 
 ### 12.23 The water level of a closed basin (#353, part 3)
 

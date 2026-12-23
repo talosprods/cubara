@@ -164,6 +164,7 @@ fn gpu_timestamps_through_encode_scene_produce_a_real_reading() {
             hotbar: None,
             panel: None,
             health: None,
+            breath: None,
             water: None,
             crosshair: false,
             gpu_timestamps: Some(GpuTimestamps {

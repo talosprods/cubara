@@ -59,6 +59,10 @@ impl WorldHash {
         self.write_bytes(&v.to_le_bytes());
     }
 
+    fn write_i16(&mut self, v: i16) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+
     fn write_u16(&mut self, v: u16) {
         self.write_bytes(&v.to_le_bytes());
     }
@@ -143,6 +147,11 @@ impl WorldHash {
         // transient and derived, and is not saved either.
         self.write_u8(p.health);
         self.write_u32(p.ticks_since_damage);
+        // Breath (issue #343) is world state as health is: two worlds that
+        // differ only in how long a player has left under water are
+        // different worlds. Always written, full or not, so the digest's
+        // shape does not depend on where anybody is.
+        self.write_i16(p.breath);
         self.write_inventory(&p.inventory);
         self.write_crafting(&p.crafting);
     }
