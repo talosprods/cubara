@@ -176,6 +176,12 @@ impl Maps {
         Self::build_with(seed, Steep::new(seed), KEEP, REACH, false, true)
     }
 
+    /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
+    /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8).
+    pub fn for_the_game(seed: u64) -> Arc<Self> {
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, true, true)
+    }
+
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
         Self::build_with(seed, steep, keep, reach, lakes, false)

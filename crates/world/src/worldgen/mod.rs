@@ -801,7 +801,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 ///
 /// **7** (block 3.3, issue #348): the giant canyons. The land round a chosen
 /// river is lifted and cut by walls of rock, in its layers' colours.
-pub const WORLDGEN_VERSION: u32 = 7;
+///
+/// **8** (issue #353): the lakes. A node of map levels 0 to 2 may have a lake (the climb
+/// across it is cheaper, a river's line falls only outside it), its water and floor
+/// are in the columns, and a closed basin holds water at its own level. Every map
+/// level's heights near a lake move, so every column near one changes.
+pub const WORLDGEN_VERSION: u32 = 8;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -949,7 +954,7 @@ pub const fn maps_seed(seed: u64) -> u64 {
 
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
-        Self::with_maps(seed, map::maps::Maps::with_canyons(maps_seed(seed)))
+        Self::with_maps(seed, map::maps::Maps::for_the_game(maps_seed(seed)))
     }
 
     /// This seed's generator over `maps` made by someone else: **one set of
