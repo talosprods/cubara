@@ -702,7 +702,7 @@ fn a_job_that_asked_for_its_ore_has_the_same_ground() {
 
 /// Pinned: a change here moves the ore of every world with layers.
 #[test]
-fn the_ore_of_100_chunks() {
+fn the_ore_of_100_chunks_is_pinned() {
     let hills = |x: i32, z: i32| 40 + (x.rem_euclid(600) - 300).abs() / 2 + z.rem_euclid(97) / 8;
     let (mut sum, mut blocks) = (0, 0);
     for seed in [1000u64, 2000] {

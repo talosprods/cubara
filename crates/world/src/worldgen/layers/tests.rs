@@ -53,7 +53,7 @@ fn table(seed: u64) -> (i64, i64) {
 const PAGE: i64 = 383_901;
 
 #[test]
-fn the_places_the_design_names_are_where_it_says() {
+fn the_places_the_design_names_are_the_same_on_every_system() {
     let l = layers(1000);
     let corner = Corner::at(1000, [96, 64, -200]);
     assert_eq!((corner.drop, corner.shifts), (17_117, [-34, -551, 517]));
@@ -148,7 +148,7 @@ fn a_chunk_goes_by_few_boundaries() {
 /// bands are the edges of its beds. The stack is of another seed than the rest,
 /// so a table made again from the seed would differ.
 #[test]
-fn the_beds_keep_the_canyons_band_edges() {
+fn the_beds_keep_the_canyons_band_edges_on_every_system() {
     for (seed, count, pinned) in [
         (1000u64, 723, 0x1ef6_6c03_6b09_3720u64),
         (2000, 716, 0x4e57_665b_5236_35f1),
@@ -481,7 +481,7 @@ fn there_is_no_bottom() {
 
 /// Pinned: a change here moves the rock of every world.
 #[test]
-fn a_table_of_1000_places() {
+fn a_table_of_1000_places_is_pinned() {
     let place = |seed: u64, i: i64| {
         let h = hash(seed, i, 85);
         let at = |h: u64| (h & 0x1f_ffff) as i32 - 1_048_576;

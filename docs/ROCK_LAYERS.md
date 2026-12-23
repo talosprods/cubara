@@ -339,6 +339,7 @@ The table was made with one size for every ore. With the three of today gold is 
 ## 7. Build order
 
 Every PR: the tests are seen red with the mistake named here, and the PR says so. "None" under goldens is a claim the PR must keep.
+A test that holds a recorded value of the world has `every_system`, `pinned` or `bit_identical` in its name: of `cubara-world`, Windows and the Mac run only those.
 
 **PR 1. The beds, as pure functions.** §1.1 to §1.3 with `f = g = 256` and `tilt = 0`. Nothing in the game calls it.
 
@@ -353,20 +354,20 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | Test | The mistake it catches |
 |---|---|
 | `a_block_is_in_the_same_layer_from_every_question` | A chunk's rows round, or skip a boundary, that the single block does not |
-| `the_beds_keep_the_canyons_band_edges` | The table is rebuilt instead of read |
+| `the_beds_keep_the_canyons_band_edges_on_every_system` | The table is rebuilt instead of read |
 | `three_beds_in_a_row_differ` (also across decks and pages) | A deck mended against itself only |
 | `layers_run_every_way` (each third at least 20%, overturned 3 to 12%) | A step of the winding left out |
 | `layers_thin_out_and_end` (25 to 42% gone, and the row of §1.1) | The rule of 3 blocks tested against the nearest instead of the lowest boundary above |
 | `no_rock_prefers_a_height` (0.5 to 1.8 per 500 blocks) | No roll |
 | `there_is_no_bottom` (y -20,000, and a page's edge) | The table's end bed used beyond it |
-| `a_table_of_1000_places` (pinned) | Another system, or a later change, moves one block |
+| `a_table_of_1000_places_is_pinned` | Another system, or a later change, moves one block |
 | `a_chunk_goes_by_few_boundaries` (28 to 32% of the cells whole; 2.4 to 2.5 boundaries a row) | The whole-cell test gone, or a row that goes by every boundary that could be near |
 | `a_chunk_makes_few_corners` (27 without ore) | The lattice asked per block, or per cell |
-| `the_places_the_design_names_are_where_it_says` | One of the values above read differently |
+| `the_places_the_design_names_are_the_same_on_every_system` | One of the values above read differently |
 | `a_bed_has_three_blocks_of_room_under_every_boundary_above_it` (the rule asked again at 60,000 corners of every boundary within 120 blocks) | The nearest boundary above instead of the lowest; a list of boundaries cut too short |
 | `a_bed_is_one_bed_above_and_below_a_lens_that_ends` | Beds compared by boundary |
 | `mending_goes_on_for_as_long_as_it_helps` (a deck that begins with iron and coal in turn, four times over) | A fixed number of rounds |
-| `a_boundary_reaches_as_far_as_the_list_is_read` (14,356 of 14,367 units) | A list of near boundaries read less far than a boundary moves |
+| `the_farthest_a_boundary_reaches_is_pinned` (14,356 of 14,367 units) | A list of near boundaries read less far than a boundary moves |
 | `a_cell_of_one_bed_is_one_bed_at_every_corner` (cells made by hand: too rare in the world to meet) | A whole cell taken without asking for the 3 blocks |
 
 - *Goldens*: none. *Measured*: `layers_cost`, against §1.5.
@@ -389,7 +390,7 @@ Every PR: the tests are seen red with the mistake named here, and the PR says so
 | `the_start_holds_more_clusters_than_the_deep` | Another share kept |
 | `a_prepared_chunk_reads_its_ore_without_making_a_region` | `prepare` or `ready` not wider; or wider for the game of today, or for cells that show no ore |
 | `a_chunk_with_ore_makes_few_corners` | Every corner in reach made, or the ground asked per block |
-| `the_ore_of_100_chunks` (pinned) | Another system, or a later change, moves one block of ore |
+| `the_ore_of_100_chunks_is_pinned` | Another system, or a later change, moves one block of ore |
 
 - *Goldens*: none. *Measured*: `layers_cost` with ore; the ground heights of a square, on plain land and by a river.
 

@@ -398,7 +398,7 @@ mod tests {
     /// **No boundary is ever farther from its place than the list is read
     /// ahead**: with the noises at their most, and hardly farther than that.
     #[test]
-    fn a_boundary_reaches_as_far_as_the_list_is_read() {
+    fn the_farthest_a_boundary_reaches_is_pinned() {
         let beds = Beds::new(&Stack::new(1000, false), 1000);
         let far = |b: &Boundary| {
             let shifts = |sign: i32| b.weights.map(|w| sign * 1024 * w.signum());
