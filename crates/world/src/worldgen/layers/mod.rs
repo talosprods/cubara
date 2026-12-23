@@ -26,7 +26,7 @@ use cubara_voxel::Chunk;
 
 use self::beds::Beds;
 use self::cell::Corners;
-pub use self::open::{Open, Squares};
+pub use self::open::{Ground, Open, Squares};
 use crate::worldgen::map::rock::Stack;
 
 /// How many boundaries' numbers one bed has room for: its own, and two for each

@@ -11,9 +11,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use cubara_voxel::{BlockRegistry, Chunk, OreRegistry};
-use cubara_world::layers::{Bed, Layers};
+use cubara_world::layers::{Bed, Layers, Open, Squares};
+use cubara_world::map::maps::Maps;
 use cubara_world::map::rock::Stack;
-use cubara_world::{TerrainBlocks, WorldGen};
+use cubara_world::{maps_seed, TerrainBlocks, WorldGen};
 
 /// Chunks measured, and how many times over.
 const CHUNKS: usize = 400;
@@ -66,25 +67,23 @@ fn blocks() -> (TerrainBlocks, TerrainBlocks) {
     (plain, plain.with_ores(&ores, &registry))
 }
 
-/// **The layers of a chunk of rock cost no more than its iron noise does today**:
-/// what `generate` takes with the iron less what it takes without.
+/// **The layers of a chunk of rock and the ore in them cost no more than its iron
+/// noise does today**: what `generate` takes with the iron less what it takes
+/// without.
 #[test]
 #[ignore = "a measurement: release build"]
-fn the_layers_of_a_chunk_cost_no_more_than_its_iron_noise() {
+fn the_layers_of_a_chunk_and_their_ore_cost_no_more_than_its_iron_noise() {
     let (plain, iron) = blocks();
     for seed in [1000u64, 2000] {
         let gen = WorldGen::new(seed);
         let layers = Layers::new(&Stack::new(seed, false), seed);
         // The layers anywhere, to 1,000 blocks deep: how they wind is what a
         // chunk of them costs. The noise costs the same everywhere, so its chunks
-        // lie under one stretch of land, whose maps are made once.
+        // lie under one stretch of land, whose maps are made once. 4,096 blocks
+        // are five of the longer folds, and as far as the kept heights go.
         let anywhere = |i: usize| {
-            let step = |by: i32| (i as i32 * by).rem_euclid(4096) * 16;
-            [
-                step(1789) - 32_768,
-                -16 - step(37) % 1024,
-                step(2741) - 32_768,
-            ]
+            let step = |by: i32| (i as i32 * by).rem_euclid(256) * 16;
+            [step(1789), -16 - step(37) % 1024, step(2741)]
         };
         let column = |i: usize| [i as i32 % 20 * 16, i as i32 / 20 * 16];
         let lowest = (0..CHUNKS).map(column).map(|[x, z]| {
@@ -111,11 +110,41 @@ fn the_layers_of_a_chunk_cost_no_more_than_its_iron_noise() {
         assert!(rock > CHUNKS * Chunk::VOLUME * 8 / 10, "{rock} of rock");
         assert!(ore > 1000, "{ore} of ore");
 
+        // The ore as the game will ask it, by a chunk's job that has its tile: under
+        // the same land, to 1,000 blocks deep. The heights round it are kept from
+        // one round to the next.
+        let world = WorldGen::with_maps(seed, Maps::with_layers(maps_seed(seed)));
+        let deep = |i: usize| {
+            let [x, z] = column(i);
+            [x, (y + 128 - 16 * (i as i32 * 37 % 64)) & !15, z]
+        };
+        let jobs: Vec<WorldGen> = (0..CHUNKS)
+            .map(deep)
+            .map(|[x, _, z]| {
+                world
+                    .tiled([x - 16, z - 16], [x + 31, z + 31])
+                    .remembering()
+            })
+            .collect();
+        let squares = Squares::default();
         let mut beds = [Bed::default(); Chunk::VOLUME];
-        let [new, with, without] = cost([
+        let (mut beds_1, mut beds_2) = (beds, beds);
+        let mut ore = [false; Chunk::VOLUME];
+        let mut ore_1 = ore;
+        let [new, flat, land, with, without] = cost([
             &mut |i| {
                 layers.fill(anywhere(i), &mut beds);
                 black_box(&beds);
+            },
+            &mut |i| {
+                let mut open = Open::new(&squares, |_, _| 100);
+                layers.fill_with_ore(anywhere(i), &mut open, &mut beds_1, &mut ore);
+                black_box((&beds_1, &ore));
+            },
+            &mut |i| {
+                let mut open = jobs[i].open().expect("a world with layers");
+                layers.fill_with_ore(deep(i), &mut open, &mut beds_2, &mut ore_1);
+                black_box((&beds_2, &ore_1));
             },
             &mut |i| {
                 black_box(gen.generate(under(i), 1, iron));
@@ -129,13 +158,72 @@ fn the_layers_of_a_chunk_cost_no_more_than_its_iron_noise() {
             "seed {seed}: the layers of a chunk {:.1} µs (median {:.1}, p99 {:.1}); its iron noise {old:.1} µs (generate: {:.1} with the iron, {:.1} without)",
             new.fastest, new.median, new.p99, with.fastest, without.fastest,
         );
+        for (name, cost) in [("under level ground", &flat), ("under the land", &land)] {
+            eprintln!(
+                "seed {seed}: with their ore, {name}, {:.1} µs (median {:.1}, p99 {:.1})",
+                cost.fastest, cost.median, cost.p99,
+            );
+        }
         // A block alone, its eight corners made for it.
         let started = Instant::now();
         for i in 0..4000 {
             black_box(layers.bed_at(i * 37, -(i % 900), i * 11));
         }
         let alone = started.elapsed().as_secs_f64() * 1e6 / 4000.0;
-        eprintln!("seed {seed}: a block alone {alone:.2} µs");
-        assert!(new.fastest <= old, "{:.1} against {old:.1} µs", new.fastest);
+        let started = Instant::now();
+        for i in 0..4000 {
+            let mut open = Open::new(&squares, |_, _| 100);
+            black_box(layers.block_at([i * 37, -(i % 900), i * 11], &mut open));
+        }
+        let with_ore = started.elapsed().as_secs_f64() * 1e6 / 4000.0;
+        eprintln!("seed {seed}: a block alone {alone:.2} µs, {with_ore:.2} with its ore");
+        for cost in [&new, &flat, &land] {
+            let took = cost.fastest;
+            assert!(took <= old, "{took:.1} against {old:.1} µs");
+        }
+    }
+}
+
+/// What it costs to read the ground's heights of a square of 256 blocks, once for
+/// all the ore round it: 64 columns, each asked alone. On plain land, and where a
+/// river's water stands in the square.
+#[test]
+#[ignore = "a measurement: release build"]
+fn what_the_ground_of_a_square_costs() {
+    let (blocks, _) = blocks();
+    let seed = 1000;
+    let gen = WorldGen::new(seed);
+    let (mut plain, mut river) = (Vec::new(), Vec::new());
+    gen.prepare([-4400; 2], [4400; 2], 1);
+    for k in 0..32 * 32 {
+        let [x0, z0] = [k % 32 - 16, k / 32 - 16].map(|v| v * 256);
+        let (mut wet, mut land) = (false, true);
+        for i in 0..32 * 32 {
+            let (x, z) = (x0 + i % 32 * 8, z0 + i / 32 * 8);
+            let above = gen.surface_height(x, z) + 1;
+            land &= above > 21;
+            wet |= above > 21 && gen.block_at(x, above, z, blocks) == Some(blocks.water);
+        }
+        if !wet && !land {
+            continue;
+        }
+        // A generator of its own: nothing it kept of the search.
+        let lone = WorldGen::with_maps(seed, gen.maps().clone());
+        let started = Instant::now();
+        for i in 0..64 {
+            black_box(lone.surface_height(x0 + i % 8 * 32, z0 + i / 8 * 32));
+        }
+        let took = started.elapsed().as_secs_f64() * 1e6;
+        if wet { &mut river } else { &mut plain }.push(took);
+    }
+    for (name, mut all) in [("on plain land", plain), ("by a river", river)] {
+        all.sort_by(f64::total_cmp);
+        assert!(all.len() > 10, "{} squares {name}", all.len());
+        eprintln!(
+            "the heights of a square {name}: median {:.0} µs, p99 {:.0} ({} squares)",
+            all[all.len() / 2],
+            all[all.len() * 99 / 100],
+            all.len(),
+        );
     }
 }

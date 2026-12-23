@@ -5,7 +5,7 @@ use cubara_voxel::Chunk;
 
 use super::cell::{Corners, MADE};
 use super::clusters::{kept, place, radius, Cluster, REACH};
-use super::open::{Open, Squares, FAR};
+use super::open::{Ground, Open, Squares, FAR};
 use super::tests::{columns, layers};
 use super::{Bed, Layers};
 use crate::worldgen::map::hashing::hash;
@@ -17,7 +17,7 @@ const SEEDS: [u64; 3] = [1000, 2000, 3000];
 /// A chunk's beds and its ore.
 type Filled = (Box<[Bed; Chunk::VOLUME]>, Box<[bool; Chunk::VOLUME]>);
 
-fn fill<G: Fn(i32, i32) -> i32>(l: &Layers, origin: [i32; 3], open: &mut Open<G>) -> Filled {
+fn fill<G: Ground>(l: &Layers, origin: [i32; 3], open: &mut Open<G>) -> Filled {
     let mut beds = Box::new([Bed::default(); Chunk::VOLUME]);
     let mut ore = Box::new([false; Chunk::VOLUME]);
     l.fill_with_ore(origin, open, &mut beds, &mut ore);
@@ -55,11 +55,7 @@ fn blocks(l: &Layers, cluster: &Cluster) -> Vec<[i32; 3]> {
 }
 
 /// The cluster of `cell`, if it has one.
-fn cluster<G: Fn(i32, i32) -> i32>(
-    l: &Layers,
-    open: &mut Open<G>,
-    cell: [i32; 3],
-) -> Option<Cluster> {
+fn cluster<G: Ground>(l: &Layers, open: &mut Open<G>, cell: [i32; 3]) -> Option<Cluster> {
     let place = place(l.seed, cell);
     Cluster::at(&mut Corners::new(l, place.0, place.0), open, place)
 }
@@ -270,7 +266,7 @@ fn a_cliff_shows_only_small_clusters() {
         for i in 0..400 {
             let h = hash(1000, i, 94);
             let [x, y, z] = [0, 20, 40]
-                .map(|by| (h >> by) as i32 % 2048 & 0x7ff)
+                .map(|by| (h >> by & 0x7ff) as i32)
                 .map(|v| v - 1024);
             let y = y.clamp(-300, 300);
             let deep = into(x, z);
