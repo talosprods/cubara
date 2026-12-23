@@ -17,14 +17,7 @@ use super::{Bed, NUMBERS};
 use crate::worldgen::canyon::keep::Keep;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::rock::{Stack, THICKNESS};
-
-/// What each random choice of a bed is hashed with, added to the seed.
-const PAGE_ORDER: u64 = 660;
-const WEIGHTS: u64 = 661;
-const BED_ROCK: u64 = 662;
-const LENS_ROCK: u64 = 663;
-const LENS_COUNT: u64 = 664;
-const LENS_PLACE: u64 = 665;
+use crate::worldgen::salts::{BED_ROCK, LENS_COUNT, LENS_PLACE, LENS_ROCK, PAGE_ORDER, WEIGHTS};
 
 /// One lens per this much of a bed's thickness, 1/256 block. Set by measuring
 /// straight down, not derived: at 40 blocks the rock is visibly busier, with

@@ -7,24 +7,23 @@
 
 use crate::worldgen::map::gradient::fade;
 use crate::worldgen::map::hashing::hash3;
+use crate::worldgen::salts;
 
 /// The three steps that carry a place to where its rock once lay: the length of
 /// the waves in blocks, how far a step moves, and its salt. Each step starts
 /// from where the one before it ended, which is what folds layers over.
 const FOLDS: [(f64, f64, u64); 3] = [
-    (800.0, 520.0, 670),
-    (800.0, 520.0, 671),
-    (300.0, 110.0, 672),
+    (800.0, 520.0, salts::FOLD_1),
+    (800.0, 520.0, salts::FOLD_2),
+    (300.0, 110.0, salts::FOLD_3),
 ];
 /// The slow rise and fall of whole regions: so no rock has a height of its own.
 const ROLL_MOVE: f64 = 4200.0;
 const ROLL_WAVE: [f64; 3] = [12_000.0, 24_000.0, 12_000.0];
-const ROLL_SALT: u64 = 690;
 /// The three noises that move the boundaries against each other: so beds thin
 /// out and end.
 const SHIFT_WAVE: [f64; 3] = [420.0, 1680.0, 420.0];
 const SHIFT_SCALE: f64 = 1.6;
-const SHIFT_SALT: u64 = 700;
 
 /// The twelve directions to the edges of a cube, four of them twice, so that
 /// four bits pick one.
@@ -103,8 +102,8 @@ impl Corner {
         }
         let over = |waves: [f64; 3]| std::array::from_fn(|a| lay[a] / waves[a]);
         let fold = round((place[1] - lay[1]) * 256.0);
-        let [roll, ..] = noise3x3(seed.wrapping_add(ROLL_SALT), over(ROLL_WAVE));
-        let shifts = noise3x3(seed.wrapping_add(SHIFT_SALT), over(SHIFT_WAVE));
+        let [roll, ..] = noise3x3(seed.wrapping_add(salts::ROLL), over(ROLL_WAVE));
+        let shifts = noise3x3(seed.wrapping_add(salts::SHIFT), over(SHIFT_WAVE));
         Self {
             drop: fold + round(ROLL_MOVE * roll * 256.0),
             shifts: shifts.map(|n| round(n * SHIFT_SCALE * 1024.0).clamp(-1024, 1024)),

@@ -29,6 +29,7 @@ mod ores;
 #[cfg(any(test, feature = "test-land"))]
 pub mod places;
 pub(crate) mod river_ground;
+mod salts;
 #[cfg(feature = "test-land")]
 mod test_land;
 mod trees;

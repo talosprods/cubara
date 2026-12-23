@@ -11,10 +11,7 @@ use super::cell::Corners;
 use super::open::{Open, FAR};
 use super::{Bed, Layers};
 use crate::worldgen::map::hashing::hash3;
-
-/// What the random choices are hashed with, added to the seed.
-const PLACE: u64 = 720;
-const EDGE: u64 = 721;
+use crate::worldgen::salts::{ORE_EDGE, ORE_PLACE};
 
 /// Blocks along a cell.
 const CELL: i32 = 16;
@@ -101,7 +98,7 @@ impl Cluster {
             return false;
         }
         let [x, y, z] = block.map(i64::from);
-        let rough = 224 + (hash3(seed.wrapping_add(EDGE), x, y, z) & 63) as i64;
+        let rough = 224 + (hash3(seed.wrapping_add(ORE_EDGE), x, y, z) & 63) as i64;
         let deeper = height - self.height;
         (far + deeper * deeper) / 256 * rough <= within
     }
@@ -125,7 +122,7 @@ fn from_middle(middle: [i32; 3], block: [i32; 3]) -> [i64; 3] {
 /// it.
 pub(super) fn place(seed: u64, cell: [i32; 3]) -> ([i32; 3], u64) {
     let [x, y, z] = cell.map(i64::from);
-    let h = hash3(seed.wrapping_add(PLACE), x, y, z);
+    let h = hash3(seed.wrapping_add(ORE_PLACE), x, y, z);
     let in_cell = [8, 20, 32].map(|bit| (h >> bit & 15) as i32);
     (std::array::from_fn(|a| cell[a] * CELL + in_cell[a]), h)
 }

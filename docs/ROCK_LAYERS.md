@@ -29,6 +29,7 @@ ore_at(...)            -> ROCKS[k].ore, if a cluster of that same bed reaches th
 
 Units: heights in 1/256 block, `i64`, or `i32` inside a cell. `h(salt, a, b)` is `map::hashing::hash(seed + salt, a, b)`.
 `h3(salt, x, y, z)` is the same mix with `y * 0xE703_7ED1_A0B4_28DB` turned left by 17 xored in; it is new and gets its own pinned values.
+The salts are named constants in one file, `worldgen/salts.rs`, with the ranges the older streams hold; `no_two_salts_are_equal` keeps them apart. The prototype's 700, 720 and 721 became 680, 730 and 731: rivers bend by 700 to 727.
 
 ### 1.1 The beds: one list of boundaries
 
@@ -65,7 +66,7 @@ for (wave, move, salt) in [(800, 520, 670), (800, 520, 671), (300, 110, 672)]:
     n = noise3x3(salt, a/wave, b/wave, c/wave);  a += move*n[0];  b += move*n[1];  c += move*n[2]
 fold = floor((y - b)*256 + 0.5)
 roll = floor(4200 * noise3x3(690, a/12000, b/24000, c/12000)[0] * 256 + 0.5)
-F[j] = clamp(floor(noise3x3(700, a/420, b/1680, c/420)[j] * 1.6 * 1024 + 0.5), -1024, 1024) * f >> 8
+F[j] = clamp(floor(noise3x3(680, a/420, b/1680, c/420)[j] * 1.6 * 1024 + 0.5), -1024, 1024) * f >> 8
 D    = (fold*f >> 8) + (roll*g >> 8) + (tilt*(256 - f) >> 8)
 ```
 
@@ -92,10 +93,10 @@ The two agreed on 491,520 blocks in 120 chunks [M]. **A calm cell** (all eight `
 
 ### 1.4 The clusters
 
-One candidate per cell of 16 x 16 x 16, from `h3(720, cell)`: kept by the share of §5, a place in the cell, a size factor of 0.75 to 1.25. It takes the bed at its place. If that rock has no ore, or the place is not under the ground, there is none.
+One candidate per cell of 16 x 16 x 16, from `h3(730, cell)`: kept by the share of §5, a place in the cell, a size factor of 0.75 to 1.25. It takes the bed at its place. If that rock has no ore, or the place is not under the ground, there is none.
 A block is ore if it is **in the same bed** and
 
-`(dx² + dy² + dz² + ds²) * (224 + h3(721, x, y, z) mod 64)/256 <= r²`
+`(dx² + dy² + dz² + ds²) * (224 + h3(731, x, y, z) mod 64)/256 <= r²`
 
 **The same bed** is one number of a bed (`n` of §1.1 divided by 8, rounding down) and one rock: `Bed::is_same_bed`. Not one boundary: where a lens is gone, the bed's upper part (`8*bed + 2`) lies straight on its lower part (`8*bed`), and a cluster compared by boundary would be cut off flat inside one rock.
 
