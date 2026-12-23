@@ -31,7 +31,7 @@ noise. [R] from this repository, with the place. [E] estimated: nobody has measu
    sides stands a wall of rock, 100 to 200 high at its best, and over its edge you see the mountain go on.
 3. **Brooks come over the edge.** Side valleys end high in the wall, and their brooks drop from there to the floor. You pass one
    about every 300 blocks.
-4. **After a good kilometre the valley ends in a wall**, bent like a horseshoe, and the river itself comes over it: a fall of 80 to
+4. **After 400 to 1,500 blocks the valley ends in a wall**, bent like a horseshoe, and the river itself comes over it: a fall of 80 to
    140. Above it lies the next floor. A main valley is a stair of two to eight such floors, up to a bowl under the ridge.
 5. **Some floors are lakes**, from wall to wall, with the fall at the far end dropping into the water.
 6. **There is always a way.** Where a floor ends, just above a fall, the walls run out and the old slope comes down to the river. There
@@ -84,7 +84,7 @@ nothing that tells one valley from the next. That is what this design adds. It a
 | The basis: `P`, `B = P - D - Δ`, `S_MAX`, the mask `G` | formulas on a river network | **Dropped.** None of them exist since §12.1. The idea stays: big rivers are laid deeper than small ones |
 | Valleys with a flat floor and steep walls | floors 200 to 600 wide, walls 500 to 1,500 | **Kept.** Floors 200 to 400; walls up to 220, because the voxels reach no further (§5.5) |
 | Side valleys that end high, with a waterfall | at 70% of the joins, 60 or higher | **Kept**, at nearly every brook that reaches a wall (§6) |
-| Long lakes | one valley in seven, several km long, 80 deep | **Changed**: one floor in four, about a kilometre long, 40 deep (§5.4). Lakes of several km are `LAND.md`'s |
+| Long lakes | one valley in seven, several km long, 80 deep | **Changed**: one floor in four, 400 to 1,500 long, 30 deep (§5.4). Lakes of several km are `LAND.md`'s |
 | Bowls with a small lake at the head of a valley | an extra bowl of 400 to 700 radius, back wall 300, 4 in 10 with a lake | **Kept without an extra feature**: the rule of §5 goes round the end of the line. Radius 300 to 400, back wall up to 220, a lake in one of two |
 | Horns and sharp ridges | not a feature, what remains between bowls | **Kept as that.** A ridge is where two climbs meet, so it is a crease already. The test that a crest is under 60 wide 50 under its top is dropped: it asks for walls on both sides, and he wants a way up |
 | Bare rock where it is steep, meadow where it is gentle, a tree line | rules of its own | **Dropped here**: `BIOMES.md` has all three (rock where the ground steps 3 or more, the tree line by warmth, the alpine meadow) |
@@ -170,9 +170,10 @@ The rule run over the real ground of a young range, with as many main rivers as 
 |---|---|---|
 | Flat valley floor, share of the range | 0 | 13 to 21% |
 | Wall, share of the range | 0 | 4 to 5% |
-| Width of a floor in its upper half: narrow / middle / wide (1 in 10, half, 9 in 10) | - | 210 / 250 / 320 to 400 |
-| How deep the land is cut: middle, most | - | 110, 200 |
-| Slopes over 45 / 60 degrees, with the rock in | 16 to 20% / 5 to 6% | 18 to 22% / 8 to 9% |
+| Width of a floor in its upper half: the narrowest tenth, the middle, the widest tenth | - | 190 to 230, 270 to 360, 330 to 470 |
+| Length of a floor, the same three | - | 260 to 450, 410 to 670, 1,300 to 1,500 |
+| How deep the land is cut on floor and wall: middle, most | - | 100, 200 |
+| Slopes over 45 / 60 degrees, with the rock in | 16 to 20% / 5 to 6% | 18 to 22% / 9% |
 | The skyline from a floor: the quarter of the bearings where it is highest | 31 to 35 degrees | 36 to 41 degrees |
 | The highest land within 1,152 blocks, over the place itself: most in a square of 19 km | 687 to 765 | 787 to 866 |
 
@@ -184,7 +185,7 @@ main valley starts, one in two. Only where `LAND.md`'s rule lets a pan hold wate
 In such a floor the ground under `0.75 * r` is dug below the level `t`: `min(40, (0.75 * r - over) / 2)` deep, so 30 in the middle of
 a full floor. The water stands at `t`. The outer quarter stays dry: a strip of 10 to 30 between water and wall to walk on. The floor
 narrows to nothing at its lower end, so the lake ends in a point at the lip, where the river leaves it and falls. The river comes in
-over the head wall. About a kilometre long, 150 to 300 wide.
+over the head wall. 400 to 1,500 long, 150 to 300 wide.
 
 **It is not a `Lake` record.** It is ground lower than the water of its floor, so who asks for the ground gets the water with it
 (`Raised::water`), as at a river; the river's line inside it draws no channel.
@@ -213,6 +214,118 @@ Walls of 500, as #358 had them, wait for the box that follows the land (#385's s
 - **One table of floor levels for a whole range** instead of a stair per piece. A big river that leaves the range between two levels has
   to climb back to its own.
 - **A depth that fades out with the range.** The same: where the depth shrinks faster than the river falls, water climbs.
-- **A record per valley, as a canyon has.** A canyon's record searches the lift of every line round it. There are some 100,000 times as
-  many valleys as canyons.
+- **A record per valley, as a canyon has.** A canyon's record searches the lift of every line round it. There are some
+  hundred times as many valleys as canyons.
 - **A rim of 96** (floors a fifth wider): the worst way up grows from 6 blocks to 17 [C].
+
+## 6. Where a river falls
+
+This holds for the whole world, not for mountains alone. `WATER_FLOW.md` §10.2 calls it step G0 and leaves the answer to the land; its
+step L6, the field `fall_top` and the `fall` bits of a far face (`PHASE3_ARCHITECTURE.md` §12.27.2) read what is made here.
+
+### 6.1 The record
+
+```rust
+/// A drop of a river's water at one point of its line, of 2 rows or more.
+pub struct Fall {
+    pub x: f64,            // the lip: a point of the line
+    pub z: f64,
+    pub dx: f32,           // the way the water runs there, a unit vector
+    pub dz: f32,
+    pub top: i32,          // the row of the water's surface above the lip, whole blocks
+    pub foot: i32,         // the row of the water's surface below it
+    pub half_width: f32,   // of the wet channel at the lip, blocks
+    pub kind: FallKind,    // Step, Wall, Ledge, Rim, Spring
+}
+```
+
+`Hydro::near_area` makes it together with the line it lies on, and `Near::falls()` hands it out beside `Near::lakes()`. **The line
+itself carries the drop**: at the lip it has two points on the same place, one at `top`, the next at `foot`. A dry river has no falls.
+Nothing of it is saved or sent; it is worked out from the seed and the place, like the river.
+
+### 6.2 The five kinds
+
+| Kind | Where | Height | Decided on |
+|---|---|---|---|
+| **Step** | A main valley's river, where its old height comes down to the next floor of the stair (§5.1) | 24 to 144 | Map level 1, in the node's `Stairs` |
+| **Wall** | A side valley's brook, at the first point of its line where the cut answers `Wall`. `top` is the brook's own level there, `foot` the cut's | up to 220, 110 to 140 in the middle | Nowhere: found on the line of the map level that is asked, since the wall is a function |
+| **Ledge** | Any other river, where it passes from a harder layer of rock onto a softer one | 6 to 24 | Map level 1 for its own lines, map level 2 for the lines that start there; in the node's `Stairs`, `n` 1, `rim` 0 |
+| **Rim** | A brook that rises on land a canyon has lifted, at the rim | 200 to 450 | The canyon's record |
+| **Spring** | A small river from outside such land, out of the canyon's wall | 20 to 150 [E] | The canyon's record |
+
+**The ledge.** For a piece of a wet line without a stair of §5: walk down its points and read the layer the river lies in
+(`Stack::inverse_hardness` at its height less the rock's tilt, the tilt linear between the two nodes). At the first point where the
+layer is softer than at the point before, the river falls. `E` is its height there and `h_out` its height where the piece ends:
+`step = min(24, E - h_out)` whole blocks, and under 6 nothing is made. The stair is `base = E - step`, `n = 1`. Below the fall the
+river runs level until its old line comes down to it, and the land beside it follows as it follows every river
+(`river_ground.rs` never leaves ground near a line higher than so much over it). At most one a piece: 300 blocks on map level 2,
+2 to 3 km on map level 1.
+
+**The slot.** At a wall and at a rim the water must hang free. The line goes on at `foot` from the lip, and its segments from the lip
+to the foot of the wall take a side slope of 6 (`Seg::g`) in place of the river's own. So the wall has a cleft there, a tenth to a
+sixth as wide on each side as the fall is high, with the fall at its back.
+
+**On land a canyon lifted** (step 3b of §12.21.11, which this replaces):
+
+- **A brook that rises on the lifted land** is lifted with it, in full, up to the rim, and falls to the canyon's floor in one drop.
+  §12.21.2 had it come down in a chute as steep as the wall. One fall needs no search for its lift, looks better, and is as little a way
+  down.
+- **A small river from outside** (under `A_SIDE`) is not lifted at all. It runs up to the foot of the front and ends there in a pool,
+  where the land over its line first stands 2 blocks higher than it did. It goes on under the ground, unseen; no cave is made for it.
+  It comes out of the canyon's wall at the height where it sank, less one block for every 64 of the way, where the wall along its line
+  has that height, and falls to the floor. *"opzich ben ik niet tegen ondergrondse rivieren"*.
+- **Its old bed on the plateau**, the dry bed of today, carries only what the plateau itself gives it: the water of the line less what
+  sank. Where that is under `QEND` there is no bed at all, and the land lies whole.
+- The canyon's own river changes nothing: all this water is in its sum already. Both kinds are found when the canyon's record is made;
+  6 to 52 lines enter one [R §12.21.2].
+
+### 6.3 Who reads it
+
+| Reader | What it does with the record |
+|---|---|
+| **The near blocks**, `river_ground.rs` | No segment is made between the two points of the lip. So every column belongs to the river above it or below it, and ground and water drop between two neighbouring columns |
+| **The water's cells** (`WATER_FLOW.md` D8, L6) | `fall_top` and `fall_lip` where two neighbouring river columns stand 2 rows or more apart, within `half_width + 2` of a lip |
+| **The running surface** (R4) | `rapid` 3 on the columns along the lip, foam 1 there and 3 at the foot. Classes 1 and 2 stay the line's slope |
+| **Coarse cells**, 160 to 1,024 blocks away | The same query at their own width. The riser between the two cells the lip lies between gets `push` and foam 2 |
+| **Far quads** of 32 to 2,047 | The same query: map level 3 answers up to 511, map level 2 from 512. A river at least half the quad wide: foam 2. A narrower one: the wall's three `fall` bits, from the share of the quad's width |
+| **Far quads** from 2,048 | Nothing. They stand some 90 km away |
+| **Tests and pictures** | `places::nearest_fall(gen, kind, least_height, least_width)`, with an entry for a river 1, 2, 3 and 5 wide |
+
+Nobody works out a fall for himself. A drop without a record is drawn as a cliff.
+
+**It does not jump when you come closer.** A step and a ledge are one value of a coarse node, handed down, so every map level has the same
+ones at the same heights; the lip lies where that level's own line passes the height. Lines of map levels 2 and 3 lie 3 blocks apart
+in the middle case and 34 at most [R §12.17]. A wall fall is found on each level's own line, with the same difference. Brooks that
+exist on map level 3 alone (under 0.13 km², a block wide) appear where that level starts, some 33 km away.
+
+### 6.4 How often
+
+| Land | Falls | On a day's walk of 11 km, in daylight |
+|---|---|---|
+| Young range, along a main valley | a step every 1.2 km and 3 side falls a km [C] | some 45 |
+| Young range, anywhere | 2.5 a km² from steps and walls [C], and ledges in the brooks above | 15 to 20, 250 blocks to each side [E] |
+| Old range | a ledge every 1.5 to 3 km of river [E] | 5 to 9 |
+| Hills | a ledge every 10 to 15 km of river [E] | one |
+| Plains and deltas | none: a river there falls 1 to 8 a km [M] | none |
+
+A river meets a softer layer about once in every 110 blocks it comes down: a layer is 55 thick on average and the next one down is the
+softer in half of the cases [C, `map/rock.rs`]. In a range the layers lean, and it meets one sooner.
+
+Steps and walls in a young range, falls for every km of river, by the width of the river and the height [C]. 67 km², 147 km of river:
+
+| Height | 1.2 to 1.3 wide | 1.3 to 1.7 | 1.7 to 2.3 | 2.3 to 5 |
+|---|---|---|---|---|
+| 6 to 24 | 0.03 | 0.04 | 0 | 0 |
+| 24 to 64 | 0.15 | 0.26 | 0 | 0 |
+| 64 to 128 | 0.35 | 0.49 | 0.63 | 0.14 |
+| 128 to 192 | 0.51 | 0.48 | 0.44 | 0.14 |
+| over 192 | 0.06 | 0.07 | 0 | 0 |
+
+So nine falls in ten are 1 to 2 wide: a white thread on a high wall. The wide ones are the steps of the bigger rivers.
+
+**The count `WATER_FLOW.md` asks for before it builds.** `falls_census`, an ignored test in `hydro/tests.rs` that prints; its table goes
+in the pull request of step 2 below, and again in those of steps 3 and 4. Three seeds; in each a square of 8 km of plain, hills, old
+range and young range, found by rule. For each: km of wet river by width; falls a km by height, width and kind (the classes above);
+the share of river columns with `rapid` 0, 1, 2 and 3. Beside it a test that does run, `falls_come_as_often_as_designed`: a plain has
+none, hills at least one in 25 km of river, an old range one in 5, a young range one in 2, and none anywhere is higher than its kind
+allows. If hills have fewer, the lever is `LEDGE_LEAST` (6, down to 4), never a die.
