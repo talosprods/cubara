@@ -9801,7 +9801,8 @@ not a jumble; and no grass scattered over the walls, grass on the ledges only, w
 of 12.21.2 already gives (bare cliffs, grass on the benches). B, the calm palette that was in
 use provisionally, is gone from the table.
 
-- **One table** (`cubara_voxel::rock`), read by the world (which colours a layer wears), by the
+- **One table** (`cubara_voxel::rock`: the first eight of `ROCKS`, and `BANDS`; `ROCK_LAYERS.md`
+  §4.1), read by the world (which colours a layer wears), by the
   textures (`texture_art` draws each colour's texture from it) and, through the textures'
   means, by the far terrain: eight colours repeating every 160 blocks of height.
 - **A layer is cut into bands of the palette** (`Stack::colour_at`, built by `rock::bands`).
@@ -10483,5 +10484,7 @@ Three things more than one design touches, each with one owner.
   The first pull request of these designs that adds a stream makes the file and moves the constants that exist into it, bit for bit: every pin of the land stays as it is, and that is
   the proof. With it come `no_two_salts_are_equal` (two places that must draw the same stream name the same constant, which is one entry; a salt that takes a range, as the maps' level
   does, holds the whole range) and a rule in `scripts/check-architecture.sh`, with its fixture, against a number added to a seed anywhere else in the generator.
+  **So far** (#570): the file and its test are there with the rock's thirteen salts. The older streams still have theirs where they are used; the file lists their ranges and the test keeps the
+  rock's out of them. Moving them in, and the rule, are a pull request of their own: it touches every stream of the land and nothing of the rock.
 - **`cubara:water_open`**, the hole a player hacks in the ice, is `SEASONS.md`'s block (its §7). What the flow rule makes of it is one line in `WATER_FLOW.md` §4.1: the code of
   the water it stands for. Nothing else knows the block by name: what asks "is this water" asks the block's class.

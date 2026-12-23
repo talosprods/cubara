@@ -41,6 +41,7 @@ use crate::worldgen::canyon::ground::{ground_alone, Patch};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
 use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
 use crate::worldgen::hydro::{bed_height, Hydro};
+use crate::worldgen::layers::Squares;
 
 /// The steepness of the land the maps are made with. #351 changes this one line
 /// (and `steepness.rs`) when ranges land.
@@ -104,6 +105,10 @@ pub struct Maps {
     /// ([`Maps::basin_level`]): an accelerator, the level is a pure function of the
     /// basin and the maps.
     basin_levels: std::sync::Mutex<std::collections::HashMap<u64, Option<i64>>>,
+    /// Whether the rock lies in layers with ore ([`with_layers`](Maps::with_layers)):
+    /// then the ground's heights that say how far rock is from the open. Off in
+    /// the game, and then no job reads or prepares more than without.
+    layers: Option<Squares>,
     /// These maps themselves, for what makes a canyon's record: the river query
     /// takes a share of the maps. Weak, so the maps do not keep themselves.
     me: Weak<Maps>,
@@ -173,18 +178,31 @@ impl Maps {
     /// (`WorldGen::surface_height`), and the bounds, `prepare` and `ready` know
     /// them. Off in the game until §12.21.11's last pull request.
     pub fn with_canyons(seed: u64) -> Arc<Self> {
-        Self::build_with(seed, Steep::new(seed), KEEP, REACH, false, true)
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [false, true, false])
+    }
+
+    /// The maps of a land with the giant canyons whose rock lies in layers
+    /// (`docs/ROCK_LAYERS.md`): the one switch the layers are turned on with. The
+    /// ground is that of [`with_canyons`](Self::with_canyons) to the bit; a job
+    /// over voxels prepares the land the ore in them reads besides its own.
+    ///
+    /// It takes the game's own switches (the lakes with the basins' water, and the
+    /// canyons) with the layers on top, or the lakes would go out of the world with the
+    /// layers coming in: `the_layers_come_with_all_that_the_game_has` goes red when the
+    /// two differ.
+    pub fn with_layers(seed: u64) -> Arc<Self> {
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [true, true, true])
     }
 
     /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
     /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8).
     pub fn for_the_game(seed: u64) -> Arc<Self> {
-        Self::build_with(seed, Steep::new(seed), KEEP, REACH, true, true)
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [true, true, false])
     }
 
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
-        Self::build_with(seed, steep, keep, reach, lakes, false)
+        Self::build_with(seed, steep, keep, reach, [lakes, false, false])
     }
 
     fn build_with(
@@ -192,8 +210,7 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        lakes: bool,
-        canyons: bool,
+        [lakes, canyons, layers]: [bool; 3],
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             seed,
@@ -209,6 +226,7 @@ impl Maps {
             lakes,
             canyons: canyons.then(Store::default),
             basin_levels: Default::default(),
+            layers: layers.then(Squares::default),
             me: me.clone(),
         })
     }
@@ -677,9 +695,16 @@ impl Maps {
     /// the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         self.prepare_ground(min, max, q);
+        let ore = self.ore_area(min, max, q);
+        if let Some((min, max)) = ore {
+            for k in regions_for_area(lod_level(q), min, max) {
+                self.make_with_parents(k);
+            }
+        }
         // The canyons' parts the job reads (§12.21.4), before the bound, which
         // reads part 1.
         if self.canyons.is_some() {
+            let (min, max) = ore.unwrap_or((min, max));
             self.prepare_canyons(min, max, q);
         }
         // And what the bound of the area reads (`surface_bound`: the sky test
@@ -730,10 +755,29 @@ impl Maps {
     /// made yet.
     pub fn ready(&self, min: [i32; 2], max: [i32; 2], q: i32) -> bool {
         let level = lod_level(q);
+        let (min, max) = self.ore_area(min, max, q).unwrap_or((min, max));
         regions_for_area(level, min, max)
             .into_iter()
             .all(|k| self.cache.state(k) == Some(true))
             && self.canyons_ready(min, max, q)
+    }
+}
+
+// ------------------------------------------------------------- rock layers
+
+impl Maps {
+    /// The ground's heights the ore reads, for maps whose rock lies in layers
+    /// ([`with_layers`](Self::with_layers)).
+    pub(crate) fn layers(&self) -> Option<&Squares> {
+        self.layers.as_ref()
+    }
+
+    /// The land that the ore in a job over `[min, max]` at width `q` reads: how
+    /// far the rock is from the open. `None` where there is no ore: in a world
+    /// without the layers, and in every job over cells of more than one block,
+    /// which show none.
+    fn ore_area(&self, min: [i32; 2], max: [i32; 2], q: i32) -> Option<([i32; 2], [i32; 2])> {
+        (self.layers.is_some() && q == 1).then(|| Squares::area(min, max))
     }
 }
 

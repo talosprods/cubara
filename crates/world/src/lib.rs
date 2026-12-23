@@ -40,6 +40,7 @@ pub use worldgen::canyon;
 pub use worldgen::climate;
 pub use worldgen::eyes;
 pub use worldgen::hydro;
+pub use worldgen::layers;
 pub use worldgen::map;
 /// Places to stand on, by rule, for the picture tests (`test-land` only).
 #[cfg(feature = "test-land")]
