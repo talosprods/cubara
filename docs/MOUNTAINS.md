@@ -484,7 +484,7 @@ one in a bowl under the ridge.
 match. After the canyons are on. *He sees* brooks drop from a canyon's rim and springs come out of its wall; no dry beds that stop.
 *Pictures*, three variants: one drop from the rim (this design); three leaps, one off each cliff; the chute of §12.21.2.
 
-Steps 5 and 6 are independent of each other. Step 6 needs step 2 but not step 3.
+Steps 5 and 6 are independent of each other. Step 6 needs step 2 but not step 3; the slot of §6.2 comes with whichever is first.
 
 ## 14. The tests
 
@@ -510,3 +510,46 @@ Every one is seen red once before its pull request, with the table "injected, ca
 | 4 | `surface_bound_holds` with valleys; `no_ground_within_the_voxels_reach_is_out_of_their_box` | a floor is culled; a summit is drawn by nobody |
 | 5 | `a_lake_on_a_floor_is_level_and_held`: one height, and no lower dry column beside it but at the lip | the lake runs out at its side |
 | 6 | `a_brook_of_the_plateau_falls_from_the_rim`, `no_river_climbs_a_front`, and `a_canyon_is_an_obstacle` still green | a brook stops at the rim; an outside river is lifted; a fall became a way down |
+
+## 15. Choices filled in
+
+What a player would notice. All PROVISIONAL.
+
+| What he notices | The other way | Where the value lives |
+|---|---|---|
+| In young mountains the valleys have a flat floor, 200 to 400 blocks wide, between rock walls of up to 220 | Narrower and lower: 140 wide, walls to 140. Or wider with walls to 300, once the voxels reach further | `valley.rs`: `RIM`; `stairs.rs`: `STEP_MOST` |
+| Such a valley climbs like a stair, and at every step the river falls 80 to 140 blocks, about once a kilometre | An even climb without big falls, and only brooks falling in from the sides | `stairs.rs`: `STEP_MOST` |
+| Every brook that reaches a valley's wall falls over it: one about every 300 blocks | The small ones run down a gully, and only one in three falls | `valley.rs` |
+| You can always walk out of a valley where its floor ends, at most a few blocks to dig. Straight up a wall costs some 80 blocks | Walls closed all round: a valley you dig or climb out of | `valley.rs`: `OPEN` |
+| The big valleys are in young ranges alone. Old ranges stay round and open | Low walls in old ranges too: more alike | `stairs.rs`: `YOUTH_LEAST` |
+| In hills and old ranges a river falls 6 to 24 blocks here and there: about one in a day's walk in the hills, six in an old range | Lower and more often | `stairs.rs`: `LEDGE_LEAST`, `LEDGE_MOST` |
+| One valley floor in four is a lake, with a strip of land to walk round it; the bowl at the top of a valley one in two | More, or fewer that fill the floor from wall to wall | `stairs.rs`: `LAKE_FLOOR`, `LAKE_BOWL` |
+| All mountains show cliffs and ledges, as many as `LAND.md` allows | Even slopes, as today | `rock.rs`: the hard class |
+| Summits stay as high as they are, up to 3,270 | Higher: that needs voxels that reach further up first | `steepness.rs`: `YOUNG` |
+| A waterfall is as wide as its river, so most are 1 to 2 blocks: white threads on a high wall | Drawn twice as wide as the brook above it | `hydro/mod.rs`: `Fall::half_width` |
+| At a canyon a brook drops from the rim to the floor in one fall | In leaps, from ledge to ledge | `canyon/lift.rs` |
+| A small river that meets the raised land of a canyon sinks into the ground and comes out of the canyon's wall | It ends in a pond at the foot, for good | `canyon/lift.rs`: `SINK_RUN` |
+
+## 16. Left out on purpose
+
+- **Glaciers** as ice that lies in a valley. The high floors are white by their cold (`SEASONS.md`).
+- **Horns and knife-sharp ridges** made by a rule of their own. A ridge stays what the climb and the rock give.
+- **Walls over 220**, and higher summits: they wait for a box of voxels that follows the land.
+- **Overhangs, arches, needles, a cave behind a waterfall, heaps of stones under a wall, a pool worn out by a fall.** Each is a look of
+  its own, and can be laid over this land later.
+- **Paths, stairs, ropes, bridges.** Climbing aids come later, as he said.
+- **Sound and mist**: `WATER_FLOW.md`.
+- **An ice fall in winter**: falls do not freeze.
+
+## 17. What is least sure
+
+1. **How it looks.** Nobody has seen it. The sums say how wide, high and often, not whether it takes a breath away. So step 3 makes its
+   four variants before a number is fixed, and the pictures decide.
+2. **The wall hides the mountain.** From a floor beside a wall you see the wall. The summits stand at the end of the valley and across
+   it. If that reads as a gorge and not as mountains, `RIM` goes down first.
+3. **The head wall is one straight cliff across the valley**, bent back 70 blocks at the river. It may look cut with a knife. The levers
+   are `NOTCH` and the ledges of the rock.
+4. **One range of one seed.** All [C] numbers of §5 to §7 come from two squares of it. The tests of step 3 ask 300 floors in three worlds.
+5. **Hills and old ranges.** How often a river falls there is worked out, not measured. The count of step 2 says it.
+6. **The room above.** 1,005 of 1,024 blocks is close. If the land of `LAND.md` stands higher, steps go to 112 at most, and floors come
+   closer together.
