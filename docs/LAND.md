@@ -21,8 +21,9 @@ the repository, **[E]** estimated, not measured.
    lake or dry pan, from the humidity the rivers already read (`ClimateView`, §12.16). There are
    many more pans than today's lakes. No second humidity, and a test that proves the heights
    do not move with the climate.
-4. **A range already has a way up everywhere; what has to be held down is the walls** when the
-   rock layers come on. The tables `OLD` and `YOUNG` stay, the hard layers lose their top, a
+4. **A range already has a way up everywhere; what has to be held down is the walls**, because
+   this design puts the rock into the climb. The tables `OLD` and `YOUNG` stay, the stack the
+   maps climb with gets a lower top for its hard layers than a canyon's walls keep, a
    pass field lowers a young range to an old one's slopes at intervals, and plain land gets
    hillier. A large river's mouth gets a flat delta, given to the biomes as `delta_at`.
 5. **One `WORLDGEN_VERSION` step, shared with the climate of `BIOMES.md` step 2.** Everything
@@ -49,7 +50,8 @@ the repository, **[E]** estimated, not measured.
 
 Two readings matter for what follows. **The game has no walls today**: its maps are made
 without rock, and a young range is slopes of 40 degrees. The owner's "fewer vertical walls"
-answers the rock's pictures (§12.15), so it binds the day the rock goes on (#570). And **lakes
+answers the rock's pictures (§12.15), so it binds the step that puts the rock into the climb:
+step 5 of this design (§6.2). And **lakes
 are far rarer than the constant suggests**: `LAKE_CHANCE` 0.10 on map level 0 ends as one node
 in a hundred, because a lake also needs four cells of catchment, gentle land and 24 km to the
 coast.
@@ -309,6 +311,10 @@ else                                   -> dry pan (a river ended here: the salt 
   sqrt(q / 488)` blocks (§12.17 item 5), unchanged. A river out of wet hills through a desert
   loses water every kilometre and gets narrower downstream; one of the same catchment in wet
   land is several times as wide.
+- **Where a river falls** is not this design's. The climb gives a river's line its slope and
+  nothing more. `MOUNTAINS.md`, in its section "Where a river falls", says which record holds
+  a fall, on which map level, and how often; `WATER_FLOW.md` builds the fall from that record
+  (its step G0).
 
 ### 5.4 The table that replaces "95% within 1,500 blocks"
 
@@ -334,6 +340,33 @@ land read as wet beyond 2% is the ground: the swamp and the mud of `BIOMES.md` �
 Step 0 prints this table for today's land; step 4 tunes §5.2 against it, on the climate at
 half scale.
 
+### 5.5 Under a canyon's lift and under a cone
+
+A giant canyon's lift (§12.21) and a volcano's cone (`VOLCANOES.md`) win over a lake.
+
+- **What refuses them is a closed basin or the sea, never a lake.** A canyon's candidate asks
+  `canyon::basin_free`: no node of map level 1 under the land it lifts is part of a closed
+  basin, a basin's floor, or sea. A lake of §5.2 is none of those, on any map level, so the
+  many pans of this design take no canyon and no volcano away. `VOLCANOES.md` §4.1 asks the
+  same test for basins.
+- **Where the land is lifted or a cone stands there is no lake water.** A lake whose pan (its
+  middle and radius, whatever `wet` says) meets the rectangle a canyon lifts, or comes within
+  1.3 `R` of a cone's middle, holds no water: `hydro::lake_ground` and `lake_top` take its
+  radius as 0. What is left is the flat bare pan of §5.3, which a river crosses in its bed.
+  It is the whole lake or none of it: half a lake kept at the lift's edge would stand with
+  its water against lower dry ground.
+- **The maps do not hear of it.** The lake's record, its `wet` and the water it passes on stay
+  what `make_water` gave them. So the river below such a pan is as wide as it was, and a
+  canyon, which is chosen by a river's water (§12.21.3), never reads a water it changed
+  itself: no circle. A pan asks the canyons and the volcano of its own cell of 64 km, and of
+  at most three more where it lies on a corner.
+- **Counted, not assumed.** Step 6 counts the canyons and the cones a cell of 64 km on 8
+  seeds, under `AS_BUILT` and under `DECIDED` (27.5% sea, the arms, the pans), and the lakes
+  they left dry, and writes what it found in the pull request and in §11. The canyons aim at
+  one to two a cell of land and had 1.3 on today's (§12.21.3); a cone stands in 0.57 of the
+  cells of land and 0.25 of those that are mostly sea (`VOLCANOES.md` §4.2). No rule changes
+  by that count alone: fewer than the aim is reported with the numbers.
+
 ## 6. Ranges, hills and the delta
 
 ### 6.1 What a way up is
@@ -356,12 +389,21 @@ cheap. What his words ask beyond it is the first number, the walls.
 
 - **`OLD` and `YOUNG` stay.** The heights stay (he keeps them), old ranges are the gentle ones
   already (0.30 on map level 3, 17 degrees) and young ones steep (0.88, 41 degrees).
-- **The rock's hard layers lose their top**: hardness 1.6 to 2.8 becomes 1.6 to 2.2
-  (`rock.rs`, one constant; the mean over 600 blocks stays 1 by the scaling that is there).
+- **The rock goes into the climb, with a lower top for its hard layers.** `LandRules::ranges`
+  says whether the maps climb with the rock's stack (`Steep::with_rock`): off in `AS_BUILT`,
+  on in `DECIDED`. This design owns that switch, and `ROCK_LAYERS.md` §9 points here.
+  The stack takes the top of its hard class as a parameter (`Stack::new` in `rock.rs`):
+  **1.6 to 2.2 for the stack the maps climb with, 1.6 to 2.8 for the stack a giant canyon's
+  walls climb** (`walls::Climb`, made in `canyon/mod.rs`). The walls' stack stays what it is:
+  that wall is approved (§12.21.2) and no ledge may move, and `a_canyon_is_pinned_at_1000_places`
+  (§8) holds it. Layers, thicknesses, classes and edges come from the same hashes in both, and
+  the scaling that keeps the mean over 600 blocks at 1 touches the hardness alone. So a bed's
+  edge on a mountain is the edge the same bed has on a canyon's wall (`ROCK_LAYERS.md` §2);
+  what differs is how far a hard bed stands out of a slope.
   Target, held by the test on `Maps::with_rock`: a young range at most 2.5% over 60 degrees
-  and 12% over 45, an old one none over 60. Measured today with rock: 2.7 to 4.7% and 7.7 to
-  18.5% [M]. The rock is not in the game; this binds #570 the day it switches it on, and
-  costs today's game nothing.
+  and 12% over 45, an old one none over 60. Measured with the top at 2.8: 2.7 to 4.7% and 7.7
+  to 18.5% [M]. What a region of each map level costs with the rock in the climb is measured
+  in this step, before step 6 turns it on (§11).
 - **Passes.** A noise of 34 km, `pass`, 0 over most of the land and 1 in about a sixth of it.
   Where it is 1 a range's age counts as 0.15 of itself: the young range has an old one's slopes
   there, and stands lower, because the climb gains less height across it. One more noise read
@@ -428,8 +470,10 @@ Each is seen red once, with the injected defect in the pull request's table.
 | 4 | `water_follows_the_humidity` (§5.4) | lakes in the desert, a dry wet land, a class out of order |
 | 4 | `the_lapse_is_written_once` (a grep in `check-architecture.sh`, with its fixture: no `0.0065` and no `0.015` under `map/`) | a second copy of the number |
 | 4 | `a_dry_lake_keeps_its_id` (ids of 3 seeds under two climates) | the id takes the water in |
+| 4 | `a_lake_under_a_lift_is_a_dry_pan` (§5.5: every lake whose pan meets the land a test canyon lifts holds no water in a column, a coarse cell or a far quad; a lake beside it is whole; the river below keeps the maps' water) | the lake is kept and the lift tips it; half of it is kept and its water faces dry ground; the maps' water is changed and the canyon reads it |
 | 5 | `a_range_has_a_way_up` (4 km squares, 8 young and 8 old ranges, with and without rock: cost 0 old; at most 16 blocks young, in every front of 2 km) | a wall closes a valley |
-| 5 | `a_range_has_few_walls` (§6.2's shares, with rock) | the hard layers get their top back |
+| 5 | `a_range_has_few_walls` (§6.2's shares, with rock) | the maps climb with the walls' top of 2.8 |
+| 5 | `a_canyon_is_pinned_at_1000_places` (the ground, its cover and its top at 1,000 columns on the walls and benches of the test canyons; recorded before the parameter comes in, the same numbers after it) | the lower top reaches the stack the walls climb, and a ledge moves |
 | 5 | `a_range_has_a_pass` (§6.2) | the pass field is lost |
 | 5 | `most_land_is_hills` (under 20% of the land rises under 24 blocks in 2 km; at least 12% over 120) | the roughness goes back |
 | 5 | `a_delta_is_flat_and_one` (inside `r` the ground rises under 8 blocks in 2 km; the same record from two windows and on four levels) | the factor is not handed down |
@@ -452,9 +496,9 @@ Each step is one pull request. Steps 1 to 5 change nothing in the game.
 | **1. Share and arms** | First the seven failures of §3.5, reproduced from `copy/`. Then `LandRules`, `arm`, the constant, the disc, the far lattice | `map/land.rs`, `map/provisional.rs`, `map/maps.rs` (`with_rules`), `map/maps_tests.rs`, `map/check.rs` | 0 | the same three maps, after |
 | **2. Islands and sight** | the island cell, its steepness floor, the lake's island | `map/land.rs`, `map/steepness.rs`, `map/lakes.rs` (`sdf`), `map/check.rs` | 1 | a sea with islands, on the map and from a boat's height (`--screenshot` on `DECIDED`) |
 | **3. Climate at half scale** | `BIOMES.md` step 2's four constants and `LAPSE`, behind the same switch | `worldgen/climate.rs` | nothing here; it is the biomes' pull request | the climate map |
-| **4. Pans** | the chances, the rule of §5.3, `wet`, the lapse in `water.rs`, the table | `map/lakes.rs`, `map/level.rs`, `map/water.rs`, `map/basin.rs`, `hydro/mod.rs`, `scripts/check-architecture.sh` | 3; the lakes on (#353) with `Basin::level` merged | the table of §5.4 and the 64 km cut-outs with water, a wet and a dry one |
-| **5. Ranges, hills, delta** | the hardness top, `pass`, `roughness`, `Delta`, `delta_at` | `map/steepness.rs`, `map/rock.rs`, `map/level.rs`, `map/edges.rs`, `map/region.rs`, `map/maps.rs` | 1 (a delta lies on the new coast) | a young range from its foot, before and after; a delta |
-| **6. On in the game** | First commit: `Maps::new` on `DECIDED`, and the list of every test that goes red, before one is touched. Then the version, the pins and goldens of §7, the start of the world (it moves; `every_spawn_is_temperate_on_1000_seeds` again), `--bench worldgen` and `--bench gate` before and after, §12.22 "as built" | `worldgen/mod.rs`, the pins, the goldens, `BENCHMARKS.md`, the design document | 2, 3, 4, 5 | the world |
+| **4. Pans** | the chances, the rule of §5.3, `wet`, the dry pan under a lift (§5.5), the lapse in `water.rs`, the table | `map/lakes.rs`, `map/level.rs`, `map/water.rs`, `map/basin.rs`, `hydro/mod.rs`, `scripts/check-architecture.sh` | 3; the lakes on (#353) with `Basin::level` merged | the table of §5.4 and the 64 km cut-outs with water, a wet and a dry one |
+| **5. Ranges, hills, delta** | First commit: `a_canyon_is_pinned_at_1000_places`. Then the rock in the climb and the top of its stack, `pass`, `roughness`, `Delta`, `delta_at` | `map/steepness.rs`, `map/rock.rs`, `canyon/mod.rs` (the stack it asks for), `map/level.rs`, `map/edges.rs`, `map/region.rs`, `map/maps.rs` | 1 (a delta lies on the new coast) | a young range from its foot, before and after; a delta |
+| **6. On in the game** | First commit: `Maps::new` on `DECIDED`, and the list of every test that goes red, before one is touched. Then the version, the pins and goldens of §7, the start of the world (it moves; `every_spawn_is_temperate_on_1000_seeds` again), the count of canyons and cones a cell (§5.5), `--bench worldgen` and `--bench gate` before and after, §12.22 "as built" | `worldgen/mod.rs`, the pins, the goldens, `BENCHMARKS.md`, the design document | 2, 3, 4, 5 | the world |
 
 Steps 1 and 2 may be one pull request if step 1 stays small; the issue counts them as one.
 Step 5 does not wait for step 4.
@@ -472,9 +516,10 @@ Only what a player would notice. Every value is one constant.
 | How many islands, how large? | One in about every 8 km of open sea, 400 to 1,400 blocks across, 40 to 150 high | Every 4 km and lower: never lost at sea. Every 16 km and larger (2 to 3 km): fewer, each a place to live | `provisional.rs`, `ISLAND_CELL`, `ISLAND_RADIUS`, `ISLAND_STEEP` |
 | How much water in the wettest land? | About 2% open water: a lake of 3 to 7 km every 50 km, a small one every 6 km, ponds every kilometre; never over 30% in a square of 4 km | Half as many pans: 1%. Lakes twice as wide: 5%, and lakes of 14 km | `lakes.rs`, `LAKE_CHANCE`, `LAKE_MIN_CELLS` |
 | What stands in a pan when the land is half dry? | A smaller lake in the middle of a flat bare pan; under a sixteenth of the pan, nothing | Full or dry and nothing between; a lake that keeps its shore and gets shallow | `level.rs`, `SMALL_LAKE_FLOOR` |
+| A lake where a giant canyon is lifted, or where a volcano stands? | None: a flat dry pan, with the river running on through it. Canyons and volcanoes are the rare ones, so they win | The lake wins: with a pan every 6 km hardly a canyon or a volcano is left | `hydro/mod.rs`, `lake_ground` |
 | What is a dry pan made of? | The land's own ground, flat. A pale crust comes with the grounds of the biomes | Salt as a block of its own | the biomes' surface rules |
 | How far without water in a desert? | Nine places in ten within 10 km of a river, a lake or an oasis | 5 km: a desert you cross in a morning | the table of §5.4; `SPRING` in the biomes |
-| How steep is a young range? | As now: slopes of 40 degrees, and with rock at most 2.5% walls. Every valley is a way up without taking a block away | Gentler (30 degrees): tops a tenth lower. Rock as the prototype had it: up to 4.7% walls | `steepness.rs`, `YOUNG`; `rock.rs`, the hard class |
+| How steep is a young range? | As now: slopes of 40 degrees, and with rock at most 2.5% walls. Every valley is a way up without taking a block away | Gentler (30 degrees): tops a tenth lower. Rock as the prototype had it: up to 4.7% walls | `steepness.rs`, `YOUNG`; `rock.rs`, the top of the stack the maps climb with |
 | How often a pass? | A low crossing within 40 km along any young range | Every 20 km: ranges read as chains of mountains. None: a range is a wall 300 km long | `steepness.rs`, `PASS_SHARE` |
 | How hilly is plain land? | At most a fifth of it flat (today two fifths) | As now. Hillier still: a tenth flat, and rivers in deeper valleys everywhere | `steepness.rs`, `roughness` |
 | Where is a delta, and how large? | At the mouth of every river that drains 10,000 km² or more, 8 to 20 km across, flat within 8 blocks | Only the largest rivers (40,000 km²): one a continent. In wet land only: not the climb's to know | `provisional.rs`, `DELTA_CELLS`, `DELTA_RADIUS` |
@@ -510,5 +555,7 @@ repository was not touched. Their output is in `out/`.
 **Not measured**, and the step that does it: the share of water by humidity class, before and
 after (0, 4); how far land shows at the lowest far quality (0); the passes of today's ranges
 (0); the cause of the two-window failure, and the narrowest arm against the edge samples (1); islands and inland seas in the share (2);
-the walls with the hard class at 2.2 (5); the roughness against the fifth (5); the delta (5);
+the walls with the climb's top at 2.2, and a region's cost with the rock in the climb (5); the
+roughness against the fifth (5); the delta (5); the canyons and the cones a cell under the new
+sea and the new pans, and the lakes they leave dry (6);
 `--bench worldgen` before and after (0, 6). Every number marked [E] is one of these.
