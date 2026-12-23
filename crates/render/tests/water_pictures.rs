@@ -1,9 +1,8 @@
-//! Pictures of deep water (issue #341), for looking at: with
-//! `CUBARA_WATER_FRAMES=<dir>` set, each test writes the frame it renders
-//! as a PNG there; without it they render and write nothing. They assert
-//! nothing (`mesh_arena_integration.rs` asserts the pixels) and use only
-//! what the renderer offered before the water pass read the depth, so the
-//! same file draws a "before" from an older tree.
+//! Pictures of deep water (issue #341) and of water that runs
+//! (`docs/WATER_FLOW.md`), for looking at: with `CUBARA_WATER_FRAMES=<dir>`
+//! set, each test writes the frames it renders as PNGs there. They assert
+//! nothing (`mesh_arena_integration.rs` and `running_water.rs` assert the
+//! pixels).
 
 #[path = "common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
@@ -150,58 +149,79 @@ fn deep_water_pictures() {
     }
 }
 
-/// The hand-built river (`common/river.rs`) from each of its eyes, in the
-/// game's look and in the variants of `docs/WATER_FLOW.md` section 12.1 a
-/// river shows: `<eye>-<variant>`, all at one clock. And the game's look a
-/// quarter second at a time, `<eye>-at-<clock>`, to see it run.
+/// The hand-built river (`common/river.rs`) from the eye called `eye`, by day,
+/// `clock` seconds after its water began to run, saved as `<eye>-<name>`.
+fn river_picture(
+    eye: &str,
+    name: &str,
+    look: cubara_voxel::WaterLook,
+    clock: f64,
+    [width, height]: [u32; 2],
+) {
+    let shot = cubara_render::Shot {
+        width,
+        height,
+        camera: river::camera(eye),
+        lighting: cubara_render::Sky::at(0.42).with_sky_gradient(true),
+        water: cubara_render::WaterView { clock, ..NO_JOIN },
+        ..Default::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    let frame = cubara_render::headless::render_with_far_trees_in(
+        river::valley(&cubara_render::load_registry()),
+        &[],
+        None,
+        cubara_render::headless::FarTreesShot::NONE,
+        shot,
+        &Default::default(),
+        look,
+    );
+    let pixels = frame.expect("pictures asked for, so a GPU").pixels;
+    save_sized(&format!("{eye}-{name}"), &pixels, [width, height]);
+}
+
+fn look(text: &str) -> cubara_voxel::WaterLook {
+    cubara_voxel::WaterLook::parse(text).expect("a look")
+}
+
+/// The river in the game's look and in the variants of `docs/WATER_FLOW.md`
+/// section 12.1 that show on it, from each eye at one clock.
 #[test]
 fn river_pictures() {
     if std::env::var_os("CUBARA_WATER_FRAMES").is_none() {
         return;
     }
-    let look = |text: &str| cubara_voxel::WaterLook::parse(text).expect("a look");
-    let game = cubara_voxel::WaterLook::GAME;
-    let registry = cubara_render::load_registry();
-    let draw = |eye: &str, name: &str, water_look, clock: f64| {
-        let shot = cubara_render::Shot {
-            camera: river::camera(eye),
-            lighting: cubara_render::Sky::at(0.42).with_sky_gradient(true),
-            water: cubara_render::WaterView { clock, ..NO_JOIN },
-            ..Default::default()
-        };
-        let size = [shot.width, shot.height];
-        let _gpu = gpu_lifecycle::lock();
-        let frame = cubara_render::headless::render_with_far_trees_in(
-            river::valley(&registry),
-            &[],
-            None,
-            cubara_render::headless::FarTreesShot::NONE,
-            shot,
-            &Default::default(),
-            water_look,
-        );
-        let pixels = frame.expect("pictures asked for, so a GPU").pixels;
-        save_sized(&format!("{eye}-{name}"), &pixels, size);
-    };
     for (eye, ..) in river::EYES {
         for (name, look) in [
-            ("game", game),
+            ("game", cubara_voxel::WaterLook::GAME),
             ("streaks-strong", look("tile=strong")),
             ("streaks-none", look("tile=still")),
             ("foam-bluer", look("foam_mix=0.6")),
             ("foam-solid", look("foam_mix=1,foam_alpha=1")),
-            ("fall-thicker", look("fall_alpha=0.65")),
+            ("fall-clearer", look("fall_alpha=0.41")),
             ("fall-as-the-sea", look("fall_alpha=sea")),
         ] {
-            draw(eye, name, look, 0.5);
+            river_picture(eye, name, look, 0.5, [1280, 720]);
         }
-        for quarter in 0..4 {
-            draw(
-                eye,
-                &format!("at-{}", quarter * 25),
-                game,
-                f64::from(quarter) * 0.25,
-            );
+    }
+}
+
+/// A second of the river in sixteen pictures, for a clip that goes round
+/// without a step, since every speed is whole blocks a second: at the game's
+/// speeds, at one block a second everywhere, and with the calm water faster.
+#[test]
+fn river_clips() {
+    if std::env::var_os("CUBARA_WATER_FRAMES").is_none() {
+        return;
+    }
+    for eye in ["river", "fall"] {
+        for speeds in ["1/2/3/4", "1/1/1/1", "2/2/3/4"] {
+            let look = look(&format!("speeds={speeds}"));
+            for sixteenth in 0..16 {
+                let name = format!("{}-{sixteenth:02}", speeds.replace('/', ""));
+                let clock = f64::from(sixteenth) / 16.0;
+                river_picture(eye, &name, look, clock, [960, 540]);
+            }
         }
     }
 }

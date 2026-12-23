@@ -1552,12 +1552,12 @@ impl SceneRenderer {
             // depth, in a pass of its own: it reads the scene's depth to
             // know how far the view runs through the water (`water.wgsl`),
             // so the depth is attached read-only and bound as a texture.
-            // Every node's tops in one direct draw and its other faces in
-            // another (`water.rs`), blended over what is behind them and
-            // hidden by what is in front. They write no depth themselves and
-            // are not sorted by distance (decision 3). A frame with no water
-            // in view has no such pass: nothing is bound, loaded or stored
-            // for it.
+            // Every node's water in one direct draw, and the sides of what
+            // runs in another after it (`water.rs`), blended over what is
+            // behind them and hidden by what is in front. They write no
+            // depth themselves and are not sorted by distance (decision 3).
+            // A frame with no water in view has no such pass: nothing is
+            // bound, loaded or stored for it.
             if water_pass {
                 let timestamp_writes =
                     gpu_timestamps

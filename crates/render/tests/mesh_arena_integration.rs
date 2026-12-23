@@ -449,12 +449,12 @@ fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
 }
 
 /// `docs/WATER_FLOW.md` T32: water writes no depth, so of two water faces
-/// over one pixel the later draw is on top, and deep water is opaque. A wall
-/// of water in front of the sea is drawn over it whichever of their nodes
-/// came first: with one index range the sea erased the wall when it came
+/// over one pixel the later draw is on top, and deep water is opaque. A side
+/// of water that runs is drawn over the sea behind it whichever of their
+/// nodes came first: with one index range the sea erased it when it came
 /// later.
 #[test]
-fn a_water_wall_is_drawn_over_the_sea_behind_it_whichever_came_first() {
+fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
     let _gpu = gpu_lifecycle::lock();
     // Level with the wall's upper edge and down on the sea behind it.
     let camera = cubara_render::CameraPose {
@@ -465,7 +465,7 @@ fn a_water_wall_is_drawn_over_the_sea_behind_it_whichever_came_first() {
         cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
     else {
         cubara_render::headless::skip_or_require_gpu(
-            "a_water_wall_is_drawn_over_the_sea_behind_it_whichever_came_first",
+            "running_water_is_drawn_over_the_sea_behind_it_whichever_came_first",
         );
         return;
     };
@@ -473,7 +473,15 @@ fn a_water_wall_is_drawn_over_the_sea_behind_it_whichever_came_first() {
         level: 0,
         pos: [x, 0, 0],
     };
-    let wall = || sea_node(id(0), [0, 0, 0], water_wall(16, 0));
+    // It runs the way it faces, as a step in a river does: a fall has an
+    // opacity of its own and would show the sea.
+    let wall = || {
+        let mut water = water_wall(16, 0);
+        for v in &mut water.mesh.vertices {
+            *v = v.with_flow(7, 0);
+        }
+        sea_node(id(0), [0, 0, 0], water)
+    };
     let sea = || sea_node(id(1), [0, 0, 0], sea_quad(Vec::new()));
     // The nodes in the arena in this order: each is there before the next.
     let mut frame = |nodes: Vec<cubara_render::MeshedNode>| {

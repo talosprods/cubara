@@ -162,10 +162,11 @@ fn water_faces() -> Vec<WaterFace> {
             foam,
         };
         if x == FALL && foot.contains(&z) {
-            // The water comes over the lip and down, a block out from the
-            // cliff, onto the pool.
+            // The water comes over the lip as white as the river is there,
+            // and down, a block out from the cliff, onto the pool.
             let over = [LIP, LIP - 10];
-            faces.push(top(over, (1, 2), 1));
+            let rapid = slope(x - 1).1;
+            faces.push(top(over, (1, rapid), rapid));
             let mut side = |face, [a, b]: [[i32; 2]; 2], tops: [i32; 2]| {
                 faces.push(WaterFace {
                     corners: [
@@ -188,10 +189,7 @@ fn water_faces() -> Vec<WaterFace> {
             }
             continue;
         }
-        let (flow, foam) = if x == FALL - 1 {
-            // The lip.
-            ((1, 2), 1)
-        } else if (FALL..OUTLET).contains(&x) {
+        let (flow, foam) = if (FALL..OUTLET).contains(&x) {
             // The pool: foam that drifts out from the fall's foot.
             let from = [x - FALL, z - z.clamp(foot.start, foot.end - 1)];
             match from[0].max(from[1].abs()) {

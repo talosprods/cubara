@@ -6323,28 +6323,31 @@ zeros -- three times vertex 0, a triangle with no area. `PHASE1_ARCHITECTURE.md`
 §11 said "sorted back-to-front"; it is amended there, with the reason. No
 frustum cull: the GPU clips.
 
-*Amended by `WATER_FLOW.md` step L1 (D18): two draws, the tops and then the
-sides.* The pass writes no depth, so of two water faces over one pixel the
-later draw is on top, and since the opacity grows with the way through the
-water (below) a deep sea is opaque: a water wall in front of it was gone
-wherever the sea's node came later in the buffer, and which of the two came
-later is the order the nodes streamed in. The index buffer is therefore two
-regions, every node's top faces growing from its front and every other face
-from its back (`IndexRegions`), each drawn by one direct `draw_indexed` in
-that order, whatever order the nodes came in. A world whose water has no
-walls, as the generated one has none yet, has one draw as before. Two tops
-over one pixel are still unsorted (W1 there).
+*Amended by `WATER_FLOW.md` step L1 (D18): two draws, the sides of water
+that runs in the last.* The pass writes no depth, so of two water faces over
+one pixel the later draw is on top, and since the opacity grows with the way
+through the water (below) a deep sea is opaque: a fall in front of it would
+be gone wherever the sea's node came later in the buffer, and which of the
+two comes later is the order the nodes streamed in. The index buffer is
+therefore two regions, the sides of water that runs growing from its back and
+every other face from its front (`IndexRegions`), each drawn by one direct
+`draw_indexed`, the front's first, whatever order the nodes came in. Of water
+that runs the vertex stage draws a side from its outside only: seen from
+inside it is behind the top one looks through. Water that stands keeps the
+order it had, walls and all, so a world where nothing runs is drawn as it
+was, in one draw. Two tops over one pixel are still unsorted (W1 there).
 
 *Amended by `WATER_FLOW.md` step L2 (D15): water that runs.* A water vertex
 also carries how its face runs -- the way, one of eight over the ground or
 down; one of four speeds; one of four foams (§5's table) -- and
 `FrameUniform::water.z` a clock, the caller's own seconds on screen
 (`WaterView::clock`), started again every 256, where no tile is halfway at
-any speed. A face that runs or foams wears a second tile, `water_flow.png`,
-placed by where the face is in the world and moved downstream by the clock,
-so cells that run one way show one pattern; its colour is the still tile's on
-average (`the_flow_tile_is_the_water_tiles_colour`) and its alpha is where
-foam lies. A side of falling water takes an opacity of its own in place of
+any speed. A face that runs or foams wears a second tile, `water_flow_1.png`
+to `_3` by its foam, placed by where the face is in the world and moved
+downstream by the clock, so cells that run one way show one pattern; its
+colour is the still tile's on average
+(`the_flow_tile_is_the_water_tiles_colour`) and its alpha is where foam lies.
+A side of falling water takes an opacity of its own in place of
 the way through to the bed. All of it is worked out in the vertex stage and
 rides to the fragment stage in the sixteen bits the face's light leaves free:
 no varying more, no texture sample more, no uniform there. Water that stands

@@ -121,7 +121,7 @@ impl WaterLook {
         foam_alpha: 0.9,
         // Nothing is culled, so the front and the back of a sheet together
         // are 1 - 0.59 x 0.59 = 0.65, the opacity of the sea's shore.
-        fall_alpha: Some(0.41),
+        fall_alpha: Some(0.65),
     };
 
     /// `--water-look`'s `FIELD=VALUE[,FIELD=VALUE...]`: the game's look with
@@ -234,11 +234,11 @@ mod tests {
         assert_eq!(set("tile=streaks"), game);
         assert_eq!(set("fall_alpha=sea").fall_alpha, None);
         assert_eq!(
-            set("foam_mix=0.6,foam_alpha=1,fall_alpha=0.65"),
+            set("foam_mix=0.6,foam_alpha=1,fall_alpha=0.41"),
             WaterLook {
                 foam_mix: 0.6,
                 foam_alpha: 1.0,
-                fall_alpha: Some(0.65),
+                fall_alpha: Some(0.41),
                 ..game
             }
         );

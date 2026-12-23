@@ -292,6 +292,44 @@ fn a_fall_is_as_clear_whatever_stands_behind_it() {
     );
 }
 
+/// Of water that runs a side shows from outside only. A fall seen from behind
+/// is seen through the river it comes from, whose top is nearer, and drawn
+/// last it would lie over that top. An eye in the water sees every side from
+/// inside; and a wall of water that stands is seen from both, as it was.
+#[test]
+fn a_fall_is_drawn_from_its_outside_only() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("a_fall_is_drawn_from_its_outside_only") else {
+        return;
+    };
+    let before = (DVec3::new(0.3, 0.2, 3.0), Vec3::new(0.3, -0.2, -1.0));
+    let behind = (DVec3::new(0.3, 0.2, -3.0), Vec3::new(0.3, -0.2, 1.0));
+    for (way, eye, under_water, shows) in [
+        (FALLING, before, false, true),
+        (FALLING, behind, false, false),
+        (FALLING, behind, true, true),
+        // A step in a river, toward it and along it.
+        (3, behind, false, false),
+        (1, behind, false, false),
+        (STILL, behind, false, true),
+    ] {
+        let view = WaterView {
+            under_water,
+            ..NO_JOIN
+        };
+        let mut seen = |wall: bool| {
+            let wall = wall.then(|| sheet(Face::PosZ, [0; 3], (way, 0), MAX_FOAM, false));
+            frame(&mut renderer, wall.into_iter().collect(), eye, view)
+        };
+        let drawn = changed(&seen(false), &seen(true));
+        assert!(
+            if shows { drawn > 0.5 } else { drawn == 0.0 },
+            "way {way} from {}, under water {under_water}: {drawn} of it is drawn",
+            eye.0
+        );
+    }
+}
+
 /// Foam whitens the water by as much of its tile as it covers, from afar as
 /// from close by: the tile's small copies are means of it, and the colour is
 /// linear in it.

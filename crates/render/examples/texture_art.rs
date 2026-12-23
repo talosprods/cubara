@@ -595,7 +595,7 @@ fn water_flow(tones: [([u8; 3], usize); 4]) -> [Vec<Rgba>; 3] {
     // tile coming round again.
     const SEED: u32 = 128;
     /// How many texels foam covers whole, and how many beside those half.
-    const COVER: [(usize, usize); 3] = [(30, 14), (88, 24), (178, 30)];
+    const COVER: [(usize, usize); 3] = [(12, 40), (64, 56), (170, 40)];
     let light = streaks(SEED);
     let other = streaks(SEED ^ 0xF0A);
     let foam: Vec<f32> = light
