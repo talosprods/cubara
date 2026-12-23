@@ -10030,6 +10030,18 @@ veel agent kracht voor gebruiken om dat lekker door te werken"*, and *"Je kan oo
 bedenken hoe structures zouden werken en in de wereld zouden zitten. hoe zouden dorpen
 werken?"* The designs are written now, each in a document of its own.
 
+**The light has two modes, and performance comes first**: *"kijk vooral wat goed werkt qua
+performance ook. we hoeven niet ray tracing opnieuw uit te vinden. [...] de klassieke [...]
+modus, met een lichtniveau per blok die relatief makkelijk te berekenen is. en de shaders/ray
+tracing optie die meer performance kost, maar er wel uitziet als een moderne game. afhankelijk
+van de gpu kan je dan een modus kiezen (of wellicht een halve modus ertussen)."* Classic is
+built first (`docs/LIGHT.md`), then the one in between, then modern (`docs/LIGHT_MODERN.md`).
+Filled in by us: that there is a mode in between, that the game picks a mode by the GPU and the
+player can change it, and that the rules of the game are the same in every mode.
+
+**Every choice about looks gets a second opinion** (*"Vraag bij elke design keuze qua looks ook
+gemini wat ie mooier vind en waarom"*). `CLAUDE.md` says how.
+
 #### 12.22.9 The gaps, filled in
 
 *"heb genoeg dingen omschreven om helemaal uit te werken. alle gaten die nog open zijn lijken me
@@ -10039,7 +10051,9 @@ change. He sees it in the result, and his word replaces ours.
 
 | What he left open | What we build |
 |---|---|
-| Which biomes there are | The two maps, the height and the real temperature of §12.22.2 come first. Biomes only as the open issues of their block name them |
+| Which biomes there are | The two maps, the height and the real temperature of §12.22.2 come first. Then the nine climate biomes of #365 with six new blocks, grass as a block of its own per climate, and six tree species; oak and birch are bare in winter |
+| How long a day and a season last | A day of 50 minutes, four days a season. A new world starts on a spring morning (#367) |
+| How a sapling grows | All at once after two to three days of growing season, if there is room; if not, it tries again in the next one (#375) |
 | The steel ratio | One steel from one iron block. He leans to it: *"ijzer makkelijk te krijgen is, maar dan wel de 9 ratio"* |
 | Which recipes take copper, iron or steel | Tools: copper, then steel, then diamond. Rails: copper with the power ore. The rest keeps iron until the recipes are gone through |
 | How fast clusters grow along a layer | *"niet al te snel"*: fast at first and slower with the distance, no step a player would notice |
