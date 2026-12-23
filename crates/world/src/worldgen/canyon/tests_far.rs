@@ -279,9 +279,11 @@ fn a_far_patch_stands_on_a_canyons_floor() {
 
 /// **A far patch over a canyon wears the rock's colours** (§12.21.9): every
 /// face that shows stone on land a canyon lifts wears the colour level 0's
-/// blocks wear there, at the tilt of its own quad -- a top its top block's,
-/// a wall one layer's from its foot to its top -- and the walls show several
-/// colours. The cut loses none of a wall, and the same patch of a world
+/// blocks wear there -- a top its top block's at the tilt of its quad, a wall
+/// one layer's from its foot to its top at the tilt of the land it stands on,
+/// the lower quad's -- and the walls show several colours. Where the higher
+/// quad's middle lies behind the rim, beyond the canyon's pieces, its own tilt
+/// would give other colours: that happens in these patches. The cut loses none of a wall, and the same patch of a world
 /// without canyons has no rock at all.
 #[test]
 fn a_far_patch_wears_the_rocks_colours() {
@@ -296,42 +298,46 @@ fn a_far_patch_wears_the_rocks_colours() {
         let plain = WorldGen::with_maps(4000 ^ CONTINENT_SEED_MIX, Maps::new(4000));
         let stack = Stack::new(f.maps.seed(), false);
         let (mut rock_faces, mut blocks) = (0, 0u64);
+        let mut other_at_own_tilt = 0;
         let mut seen = [false; cubara_voxel::rock::COLOURS];
         for [x, z] in f.wall_points(2) {
             for q in [32i32, 128] {
                 let key = PatchKey::containing(q.trailing_zeros(), i64::from(x), i64::from(z));
                 far::prepare(&gen, key);
                 let patch = far::generate(&gen, key);
-                // A quad's rock is the rock at its middle column.
+                // A quad's rock is tilted as at its middle column.
                 let [ox, oz] = key.origin();
-                for (at, ground) in patch.ground.iter().enumerate() {
-                    let middle = |o: i64, k: usize| (o + k as i64 * i64::from(q)) as i32 + q / 2;
-                    let (mx, mz) = (middle(ox, at % N), middle(oz, at / N));
-                    assert_eq!(
-                        ground.rock,
-                        gen.rock_tilt(mx, mz).map(|tilt| tilt as i32),
-                        "{kind:?}: the quad at {mx} {mz}"
-                    );
-                }
+                let tilt_at = |i: i32, j: i32| {
+                    let middle = |o: i64, k: i32| (o + i64::from(k * q)) as i32 + q / 2;
+                    gen.rock_tilt(middle(ox, i), middle(oz, j))
+                };
                 for face in &patch.faces {
-                    // The quad a face is of: a wall's is the higher one.
-                    let (i, j) = match face.dir {
-                        FaceDir::PosX => (face.i0 - 1, face.j0),
-                        FaceDir::PosZ => (face.i0, face.j0 - 1),
-                        _ => (face.i0, face.j0),
+                    // The quad a face is of -- a wall's is the higher one --
+                    // and the quad on a wall's other side.
+                    let (i, j) = (i32::from(face.i0), i32::from(face.j0));
+                    let ((i, j), other) = match face.dir {
+                        FaceDir::Top => ((i, j), None),
+                        FaceDir::PosX => ((i - 1, j), Some((i, j))),
+                        FaceDir::NegX => ((i, j), Some((i - 1, j))),
+                        FaceDir::PosZ => ((i, j - 1), Some((i, j))),
+                        FaceDir::NegZ => ((i, j), Some((i, j - 1))),
                     };
-                    let ground = patch.ground[j as usize * N + i as usize];
                     let stone = u32::from(face.mix[0]) + u32::from(face.mix[1]) < 255;
-                    let Some(tilt) = ground.rock.filter(|_| stone && !face.water) else {
+                    let Some(own) = tilt_at(i, j).filter(|_| stone && !face.water) else {
                         assert_eq!(face.rock, 0, "{kind:?}: {face:?}");
                         continue;
                     };
-                    let wears =
-                        |y: i32| stack.colour_at(rock_height(y) - i64::from(tilt)) as u8 + 1;
+                    let tilt = other
+                        .filter(|&(oi, oj)| patch.stands(oi, oj).0 < patch.stands(i, j).0)
+                        .and_then(|(oi, oj)| tilt_at(oi, oj))
+                        .unwrap_or(own);
+                    let colour = |tilt, y| stack.colour_at(rock_height(y) - tilt) as u8 + 1;
+                    let wears = |y: i32| colour(tilt, y);
                     let foot = face.top - face.rise as i32;
                     for y in foot.min(face.top - 1)..face.top {
                         assert_eq!(face.rock, wears(y), "{kind:?}: block {y} of {face:?}");
                         blocks += 1;
+                        other_at_own_tilt += u32::from(colour(own, y) != wears(y));
                     }
                     rock_faces += 1;
                     seen[face.rock as usize - 1] = true;
@@ -349,13 +355,21 @@ fn a_far_patch_wears_the_rocks_colours() {
                 // Without canyons: no rock.
                 far::prepare(&plain, key);
                 let flat = far::generate(&plain, key);
-                assert!(flat.ground.iter().all(|g| g.rock.is_none()));
+                assert!(flat.tilts.is_empty());
                 assert!(flat.faces.iter().all(|f| f.rock == 0));
             }
         }
         let colours = seen.iter().filter(|s| **s).count();
         eprintln!("{kind:?}: {rock_faces} faces of rock over {blocks} blocks, {colours} colours");
+        eprintln!(
+            "{kind:?}: {other_at_own_tilt} blocks of another colour at the higher quad's tilt"
+        );
         assert!(rock_faces > 500, "{kind:?}: {rock_faces} faces of rock");
+        // On plain land the rock is level; across a range the folds tilt it.
+        assert!(
+            kind == Kind::Wide || other_at_own_tilt > 100,
+            "a test of nothing"
+        );
         assert!(colours >= 4, "{kind:?}: {colours} colours in the far walls");
     }
 }

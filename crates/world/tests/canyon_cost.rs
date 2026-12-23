@@ -21,8 +21,9 @@ use cubara_world::{TerrainBlocks, World, WorldGen, CONTINENT_SEED_MIX};
 const SEED: u64 = 4000;
 const CELL: (i64, i64) = (0, -2);
 
-/// A registry with the blocks the terrain is made of. Their faces are not what
-/// is measured.
+/// A registry with the blocks the terrain is made of, the canyons' rock among
+/// them: a wall in bands of colour has a face a band, which is part of what a
+/// node over it costs.
 fn registry() -> BlockRegistry {
     let material = |name: &str, solid: bool| {
         (
@@ -44,13 +45,14 @@ fn registry() -> BlockRegistry {
             },
         )
     };
-    BlockRegistry::from_materials(vec![
+    let mut materials = vec![
         material("cubara:grass", true),
         material("cubara:soil", true),
         material("cubara:stone", true),
         material("cubara:water", false),
-    ])
-    .expect("fixture registry is valid")
+    ];
+    materials.extend(cubara_voxel::rock::PALETTE.map(|colour| material(colour.block, true)));
+    BlockRegistry::from_materials(materials).expect("fixture registry is valid")
 }
 
 /// `n` columns half way up the trunk's walls of canyon `k`, where the land is
