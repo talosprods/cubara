@@ -8437,7 +8437,7 @@ everywhere else: switched off the maps are not one bit different (the region pin
 the water pins (`WATER_PINS`) and the rest of `worldgen::map` run unchanged with it off:
 46 tests with the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
 water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
-0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.22 of a spacing, the outline's wobble.
+0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.13 of a spacing (least and greatest; the prototype's formula reads 0.09 to 0.22, see 12.18.1 below), the outline's wobble.
 
 1. **Where a lake is.** A node of map levels 0 to 2 has one by a hash, the area its first
    climb found (at least 4 cells), the steepness and the distance to the coast

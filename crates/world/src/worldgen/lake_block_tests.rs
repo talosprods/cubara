@@ -181,8 +181,14 @@ fn the_bank_at_a_shore_is_over_the_water_and_climbs_from_it() {
             }
             let c = gen.column(px, pz);
             if let Some(w) = c.water_top {
-                // Water beside the shore is a river's or another lake's, never a hole.
-                assert!(w >= SEA_LEVEL);
+                // Water beside the shore is a river's (it ends at the lake's level) or
+                // the lake's own: never a hole under the lake's top (was `w >= SEA_LEVEL`,
+                // which no column fails).
+                assert!(
+                    w + 1 >= SEA_LEVEL + top_block,
+                    "({px}, {pz}) water {w} under the lake's {}",
+                    SEA_LEVEL + top_block
+                );
             } else {
                 near += 1;
                 // Dry ground in reach of the shore stands at the water or over it.
@@ -227,9 +233,10 @@ fn a_cell_in_a_lake_is_a_lakes_cell_whole() {
     }
     // Well outside it, none.
     let far = (l.x + 4.0 * l.r) as i32;
-    assert_eq!(
+    assert_ne!(
         gen.river_cell(far, l.z as i32, 8),
-        gen.river_cell(far, l.z as i32, 8)
+        Some(SEA_LEVEL + top),
+        "a cell 4 radii out is not the lake's water"
     );
 }
 
@@ -318,7 +325,7 @@ fn a_far_patch_has_the_lake_in_its_columns() {
     }
     // Over land well away from every lake the patch holds none and asks for none.
     let far = gen.lod(64, [60_000, 60_000], [60_500, 60_500]);
-    assert!(far.rivers.is_none() || far.column(60_100, 60_100).water_top.is_none());
+    assert!(far.column(60_100, 60_100).water_top.is_none());
 }
 
 /// **Where the lakes of the game's own seed are** (`--ignored --nocapture`): the
@@ -330,7 +337,7 @@ fn a_far_patch_has_the_lake_in_its_columns() {
 #[ignore = "a finder; prints places"]
 fn the_lakes_of_the_games_seed() {
     let seed = crate::World::new().seed();
-    let gen = WorldGen::with_maps(seed, Maps::with_lakes(super::maps_seed(seed)));
+    let gen = WorldGen::new(seed);
     let mut all: Vec<Lake> = Vec::new();
     for level in 0..3 {
         for rz in -1..=1 {

@@ -406,6 +406,10 @@ pub struct Row {
     /// holds from frame to frame.
     #[cfg(test)]
     pub boxes: (BlockBox, BlockBox),
+    /// The eye of the frame, in blocks: a hole that starts over is a fault only while
+    /// the eye is inside what the hole kept (`ReloadReport::hole_fell_back`).
+    #[cfg(test)]
+    pub eye: [f32; 3],
 }
 
 /// What to measure: [`Flight`]'s eye, look, size, pace and quality, and how
@@ -461,11 +465,27 @@ impl ReloadReport {
     /// each row's hole against the one before it, cut to the row's own box.
     /// A run's rows begin after its jump, so in none may it. Their times, in
     /// seconds after the jump.
+    ///
+    /// **A frame is left out when the eye was outside what the hole kept**
+    /// (the frame before's hole cut to this frame's box): a camera that has left
+    /// the hole is no jump, and the streaming opens the hole round it again on
+    /// purpose (`NodeStreaming::voxel_box_after`, `far_outrun`). A slow machine
+    /// moves the eye by the clock, 27 blocks a frame at 0.28 s, and outruns the hole
+    /// so (#576). With the eye still inside, starting over is a fault.
     #[cfg(test)]
     pub fn hole_fell_back(&self) -> Vec<f32> {
         self.rows
             .windows(2)
-            .filter(|w| !holds(w[1].boxes.0, w[0].boxes.0, w[1].boxes.1))
+            .filter(|w| {
+                let (before, now) = (w[0].boxes.0, w[1].boxes.1);
+                let kept = (
+                    [0, 1, 2].map(|a| before.0[a].max(now.0[a])),
+                    [0, 1, 2].map(|a| before.1[a].min(now.1[a])),
+                );
+                let eye_in_kept =
+                    (0..3).all(|a| kept.0[a] <= w[1].eye[a] && w[1].eye[a] < kept.1[a]);
+                eye_in_kept && !holds(w[1].boxes.0, w[0].boxes.0, w[1].boxes.1)
+            })
             .map(|w| w[1].t)
             .collect()
     }
@@ -909,6 +929,8 @@ fn row_of(t: f32, shares: [BandShare; BANDS], left: BandShare, s: &Streamed, eye
         changed: None,
         #[cfg(test)]
         boxes: s.nodes.far_boxes(),
+        #[cfg(test)]
+        eye,
     }
 }
 
@@ -1417,6 +1439,7 @@ mod tests {
             overlap: None,
             changed: None,
             boxes: (([0.0; 3], [0.0; 3]), ([0.0; 3], [0.0; 3])),
+            eye: [0.0; 3],
         }
     }
 
@@ -1524,6 +1547,26 @@ mod tests {
             frame(0.3, over, want),
         ]);
         assert_eq!(restarted.hole_fell_back(), vec![0.2]);
+        // The same start over, but the camera had walked out of what the hole kept
+        // (200 blocks on along x, the hole ends at 96): the rule for a camera that
+        // has left the hole, no fault. With the eye still inside it stays one.
+        let outrun = |eye: [f32; 3]| {
+            let at = |t: f32, hole: BlockBox| Row {
+                eye,
+                ..frame(t, hole, want)
+            };
+            report(vec![
+                at(0.0, first),
+                at(0.1, grown),
+                at(0.2, over),
+                at(0.3, over),
+            ])
+        };
+        assert_eq!(
+            outrun([200.0, 0.0, 0.0]).hole_fell_back(),
+            Vec::<f32>::new()
+        );
+        assert_eq!(outrun([50.0, 0.0, 0.0]).hole_fell_back(), vec![0.2]);
     }
 
     /// **The report's overlap and last step** ([`ReloadReport::overlap_frames`],
@@ -1958,6 +2001,7 @@ mod tests {
             fell_back.len(),
             fell_back.first().copied().unwrap_or_default()
         );
+        // (With the eye outside what the hole kept, the frame is left out: #576.)
     }
 
     /// [`a_short_jump_back_leaves_no_hole_in_the_far_band`] **on a slow

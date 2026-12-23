@@ -22,8 +22,12 @@ use super::SPACING;
 /// The chance that a node of a map level has a lake, before the steepness takes
 /// its share (map level 3 has none). PROVISIONAL: the prototype's.
 pub const LAKE_CHANCE: [f64; 4] = [0.10, 0.05, 0.03, 0.0];
-/// A lake's radius is this much plus up to this much more of the node spacing.
-/// PROVISIONAL: the prototype's.
+/// A lake's radius, in node spacings: `.0` is the least and `.1` the greatest, so 0.09 to
+/// 0.13 of a spacing (`sp * (.0 + (.1 - .0) * hash)`). The prototype's `0.09 + 0.13 x hash`
+/// gives 0.09 to 0.22; the port took the pair as the two ends, and the owner does not need
+/// the big lakes: #569 chooses the size (tried at 0.22: 136 of 1,051 lakes had a line over
+/// their water within 60 blocks of the outline, two stood behind a dam, one on all 16 rays).
+/// PROVISIONAL: #569.
 pub const LAKE_RADIUS: (f64, f64) = (0.09, 0.13);
 /// A lake needs a catchment of at least this many cells...
 pub const LAKE_MIN_CELLS: i64 = 4;

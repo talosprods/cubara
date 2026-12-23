@@ -488,3 +488,112 @@ fn the_basin_water_measured() {
         }
     }
 }
+
+/// A finder for the pictures of the lakes (ignored; prints places over the game's land with
+/// the default seed): the smallest wet lakes of level 2 near the origin, a lake with an
+/// island (a dry column over the water inside the outline of a big lake), and the basins
+/// that are about half full (the water's level between the floor and the rim).
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_places_for_the_lake_pictures() {
+    use super::map::lakes::Lake;
+    let seed = crate::World::new().seed();
+    let gen = WorldGen::new(seed);
+    let mut all: Vec<Lake> = Vec::new();
+    for level in 0..3 {
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in gen.maps().made(RegionKey::new(level, rx, rz)).lakes.iter() {
+                    if !l.dry && l.level as usize == level && !all.iter().any(|m| m.id == l.id) {
+                        all.push(*l);
+                    }
+                }
+            }
+        }
+    }
+    // The shore on the +x side of the middle.
+    let shore = |l: &Lake| {
+        let mut x = l.x;
+        while l.sdf(x, l.z) < 0.0 {
+            x += 2.0;
+        }
+        (x as i32 + 4, l.z as i32)
+    };
+    all.sort_by(|a, b| a.r.total_cmp(&b.r));
+    println!("small lakes (level 2, within 40 km of the origin):");
+    for l in all
+        .iter()
+        .filter(|l| l.level >= 1 && l.x.abs() < 60_000.0 && l.z.abs() < 60_000.0 && l.r > 15.0)
+        .take(6)
+    {
+        let (sx, sz) = shore(l);
+        println!(
+            "  r {:.0} centre ({:.0}, {:.0}) shore ({sx}, {sz}) top {}",
+            l.r,
+            l.x,
+            l.z,
+            gen.column(l.x as i32, l.z as i32).water_top.unwrap_or(-999)
+        );
+    }
+    println!("islands:");
+    let mut found = 0;
+    for l in all.iter().rev().filter(|l| l.r > 300.0) {
+        let top = gen.column(l.x as i32, l.z as i32).water_top;
+        let Some(top) = top else { continue };
+        let step = (l.r / 20.0).max(8.0) as usize;
+        let mut best: Option<(i32, i32, i32)> = None;
+        let (cx, cz) = (l.x as i32, l.z as i32);
+        for dz in (-(l.r as i32)..=l.r as i32).step_by(step) {
+            for dx in (-(l.r as i32)..=l.r as i32).step_by(step) {
+                let (x, z) = (cx + dx, cz + dz);
+                if l.sdf(f64::from(x), f64::from(z)) > -0.3 * l.r {
+                    continue;
+                }
+                let c = gen.column(x, z);
+                if c.water_top.is_none() && c.surface > top + 1 {
+                    let h = c.surface;
+                    if best.is_none_or(|b| h > b.2) {
+                        best = Some((x, z, h));
+                    }
+                }
+            }
+        }
+        if let Some((x, z, h)) = best {
+            println!("  lake r {:.0} level {} centre ({cx}, {cz}) top {top}: island at ({x}, {z}) height {h}", l.r, l.level);
+            found += 1;
+            if found >= 6 {
+                break;
+            }
+        }
+    }
+    println!("half full basins:");
+    let mut hist = [0u32; 10];
+    for w in wet_basins(&gen, -1000).iter() {
+        let f = (w.level - w.basin.floor) as f64 / (w.basin.rim - w.basin.floor).max(1) as f64;
+        hist[((f * 10.0) as usize).min(9)] += 1;
+    }
+    println!("  fill fraction histogram (tenths): {hist:?}");
+    for w in wet_basins(&gen, 0)
+        .iter()
+        .filter(|w| {
+            let f = (w.level - w.basin.floor) as f64 / (w.basin.rim - w.basin.floor).max(1) as f64;
+            (0.2..0.7).contains(&f)
+        })
+        .take(8)
+    {
+        let cols = pool_columns(&gen, w, 64);
+        let n = cols.len().max(1) as i32;
+        let (mx, mz) = (
+            cols.iter().map(|c| c.0).sum::<i32>() / n,
+            cols.iter().map(|c| c.1).sum::<i32>() / n,
+        );
+        println!(
+            "  level {} floor {} rim {} wet cols(64) {} mean ({mx}, {mz}) first {:?}",
+            w.level / 256,
+            w.basin.floor / 256,
+            w.basin.rim / 256,
+            cols.len(),
+            cols.first()
+        );
+    }
+}

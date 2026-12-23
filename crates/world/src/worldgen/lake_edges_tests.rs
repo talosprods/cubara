@@ -61,11 +61,16 @@ const DIRS: [(i32, i32); 16] = [
 /// sixteen rays have land more than 1 block under the water 40 blocks out from the
 /// shore (a dam). `strict` asserts what the review asked for; else it prints.
 fn look(strict: bool) {
+    look_at(strict, &[1000u64, 2000, 3000]);
+}
+
+fn look_at(strict: bool, seeds: &[u64]) {
     let (mut lakes, mut rises, mut dammed_lakes, mut dammed_rays, mut rays) = (0, 0, 0, 0, 0);
     let mut worst_rise = 0i64;
     let mut shown = 0;
     let mut leaving = 0i64;
-    for seed in [1000u64, 2000, 3000] {
+    let (mut high_lakes, mut worst_high) = (0, (0i64, 0u64, 0.0f64, 0.0f64, 0i64));
+    for &seed in seeds {
         let gen = lake_gen(seed);
         let hy = Hydro::new(gen.maps().clone());
         let mut near = Near::default();
@@ -83,9 +88,14 @@ fn look(strict: bool) {
                 &mut near,
             );
             let mut rise = 0i64;
+            let mut high = 0i64;
             for (_, pts) in near.pieces() {
                 for w in pts.windows(2) {
                     let (a, b) = (&w[0], &w[1]);
+                    // A line over the water within 60 blocks of the outline: how far.
+                    if (0.0..60.0).contains(&l.sdf(b.x, b.z)) && l.sdf(b.x, b.z) > l.sdf(a.x, a.z) {
+                        high = high.max(i64::from(b.bed) - top);
+                    }
                     let near_shore = l.sdf(a.x, a.z) < 400.0 && l.sdf(b.x, b.z) < 400.0;
                     if near_shore {
                         let up = i64::from(b.bed) - i64::from(a.bed);
@@ -109,6 +119,12 @@ fn look(strict: bool) {
                 }
             }
             worst_rise = worst_rise.max(rise);
+            if high > 256 {
+                high_lakes += 1;
+                if high > worst_high.0 {
+                    worst_high = (high, l.id, l.x, l.z, top);
+                }
+            }
             if rise > 64 {
                 rises += 1;
                 if !strict {
@@ -147,6 +163,10 @@ fn look(strict: bool) {
         }
     }
     println!(
+        "{high_lakes} of {lakes} wet lakes have a line within 60 blocks of the outline more than 1 block over the water; worst {}/256 over (lake {:x} at ({:.0}, {:.0}), top {}/256)",
+        worst_high.0, worst_high.1, worst_high.2, worst_high.3, worst_high.4
+    );
+    println!(
         "worst rise on the way out of a lake {leaving}/256 (a river over a lobe at its own level)"
     );
     println!(
@@ -183,4 +203,15 @@ fn the_lakes_edges_measured() {
 #[test]
 fn no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam() {
     look(true);
+}
+
+/// The same measurement over the game's own seed (the pictures of the lakes are taken
+/// there): the worst line over a lake's water and the dammed lakes, with their places.
+#[test]
+#[ignore = "a measurement; prints places"]
+fn the_edges_of_the_games_seed() {
+    look_at(
+        false,
+        &[crate::worldgen::maps_seed(crate::World::new().seed())],
+    );
 }

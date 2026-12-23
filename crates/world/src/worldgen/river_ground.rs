@@ -29,7 +29,7 @@
 use std::sync::Arc;
 
 use super::hydro::Pool;
-use super::hydro::{bed_height, lake_floor_depth, Hydro, Near, KM2};
+use super::hydro::{bed_height, Hydro, Near, KM2};
 use super::map::lakes::{Lake, LAKE_REACH};
 use super::map::maps::{Maps, Steep};
 use super::map::node::wet_state;
@@ -620,8 +620,7 @@ impl Reach {
     ///
     /// **The lakes' step of the column** (issue #353 part 3, #354 decision 6, the
     /// prototype's): after the rivers have carved, a column inside a lake's
-    /// outline is the lake's floor ([`hydro::lake_ground`](super::hydro::lake_ground)
-    /// through [`lake_floor_depth`]) with the lake's water over it, or, in a dry
+    /// outline is the lake's floor ([`hydro::lake_ground`](super::hydro::lake_ground)) with the lake's water over it, or, in a dry
     /// lake, a bare flat at its height; a column outside it that holds no river's
     /// water is lifted to the water and 0.3 within [`SHORE_LIFT_REACH`] of the shore
     /// and never higher than the bank that climbs from the shore at the steepness
@@ -660,13 +659,14 @@ impl Reach {
             let d = l.sdf(x, z);
             let top = f64::from(bed_height(l.h)) / 256.0;
             if d < 0.0 {
-                if l.dry {
-                    r.ground = top;
-                    r.water = None;
-                } else {
-                    r.ground = top - lake_floor_depth(-d);
-                    r.water = Some(top);
+                // Overlapping lakes: the one with the highest water holds the point
+                // (`hydro::lake_over`), the same answer as the cell's and the line's.
+                if super::hydro::lake_over(&self.lakes, x, z).is_some_and(|w| w.id != l.id) {
+                    continue;
                 }
+                // The lake's ground is `hydro::lake_ground`, written there once.
+                r.ground = super::hydro::lake_ground(l, x, z).unwrap_or(top);
+                r.water = (!l.dry).then_some(top);
                 r.dir = 0;
                 r.dry_bed = false;
             } else if r.water.is_none() {
@@ -1142,12 +1142,9 @@ impl Rivers {
             f64::from(x0) + f64::from(w - 1) / 2.0,
             f64::from(z0) + f64::from(w - 1) / 2.0,
         );
-        self.reach
-            .lakes
-            .iter()
-            .filter(|l| !l.dry && l.sdf(mx, mz) < 0.0)
+        super::hydro::lake_over(self.reach.lakes.iter(), mx, mz)
+            .filter(|l| !l.dry)
             .map(|l| (f64::from(bed_height(l.h)) / 256.0).floor() as i32)
-            .max()
     }
 
     fn wet_cell_of_a_river(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
@@ -1412,25 +1409,15 @@ impl Rivers {
             .rock()
             .map(|stack| (stack, i64::from(steep.tilt(near, 3, fx, fz))));
         let (si, sj) = (x.div_euclid(SUB), z.div_euclid(SUB));
-        let mut r = if self.reach.segs.is_empty() {
-            // Lakes alone in reach: no segment pulls or channels anything.
-            Raised {
-                ground: t,
-                water: None,
-                dir: 0,
-                dry_bed: false,
-                near: f64::MAX,
-                nearest_level: 0.0,
-            }
-        } else {
-            let winners = self.winners_for(si, sj, matches!(how, How::FullWinners));
-            let from = match how {
-                How::AllSegments => Pulls::All,
-                _ => Pulls::Only(&winners),
-            };
-            self.reach
-                .column_with(climb, fx, fz, t, rock, from, self.reads_of(climb, si, sj))
+        // (Lakes alone in reach, no segment, were answered above by `lakes_alone`.)
+        let winners = self.winners_for(si, sj, matches!(how, How::FullWinners));
+        let from = match how {
+            How::AllSegments => Pulls::All,
+            _ => Pulls::Only(&winners),
         };
+        let mut r =
+            self.reach
+                .column_with(climb, fx, fz, t, rock, from, self.reads_of(climb, si, sj));
         // A plane under the sea is the sea floor: no lake is cut in it.
         if t >= 0.0 && !self.reach.lakes.is_empty() {
             self.reach.lakes_step(&mut || climb.sv, fx, fz, &mut r);

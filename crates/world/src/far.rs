@@ -677,12 +677,6 @@ pub struct QuadGround {
     /// far terrain tints a top by where its trees are no longer drawn one by
     /// one (issue #433 item 1). 0 in a world without trees.
     pub trees: u8,
-    /// **The tilt of a giant canyon's rock under the quad**, 1/256 block
-    /// (`docs/PHASE3_ARCHITECTURE.md` §12.21.9; `WorldGen::rock_tilt` at the
-    /// quad's middle column): where a canyon lifts the land the quad's stone
-    /// is the rock of its layers' colours, and [`mesh_rock`] cuts its walls
-    /// at the bands' edges. `None` where no canyon lifts it: stone.
-    pub rock: Option<i32>,
 }
 
 impl QuadGround {
@@ -694,7 +688,6 @@ impl QuadGround {
         sides: [[255, 0]; 4],
         side_open: [255; 4],
         trees: 0,
-        rock: None,
     };
 
     /// What a wet quad shows ([`standing`]): none of its ground is drawn.
@@ -706,7 +699,6 @@ impl QuadGround {
         sides: [[0, 0]; 4],
         side_open: [255; 4],
         trees: 0,
-        rock: None,
     };
 
     /// **The one place a face's material and occlusion are decided**, on
@@ -774,16 +766,12 @@ impl QuadGround {
                 _ => fallback,
             }
         });
-        let half = (q / 2) as i32;
         QuadGround {
             top: wears,
             top_open: unit(faces.top_open),
             sides,
             side_open: faces.side_open.map(unit),
             trees: unit(trees),
-            rock: gen
-                .rock_tilt(x0 as i32 + half, z0 as i32 + half)
-                .map(|tilt| tilt as i32),
         }
     }
 }
@@ -4862,7 +4850,6 @@ mod water_tests {
             sides: [[150, 40]; 4],
             side_open: [120; 4],
             trees: 77,
-            rock: None,
         };
         // Wooded ground west of quad line 16, bare ground east of it; a lake
         // at 20 over both, with one island at (20, 20).

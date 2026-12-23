@@ -98,6 +98,21 @@ pub fn lake_ground(l: &Lake, x: f64, z: f64) -> Option<f64> {
     })
 }
 
+/// **The lake that holds `(x, z)`** among `lakes`: where lakes overlap the one with the
+/// highest water wins, a tie the lower id. One rule for the column, the coarse cell
+/// and the end of a river's line (review of #575, point 8): each used to take another
+/// (the last, the highest, the first found).
+pub fn lake_over<'a>(
+    lakes: impl IntoIterator<Item = &'a Lake>,
+    x: f64,
+    z: f64,
+) -> Option<&'a Lake> {
+    lakes
+        .into_iter()
+        .filter(|l| l.sdf(x, z) < 0.0)
+        .max_by(|a, b| bed_height(a.h).cmp(&bed_height(b.h)).then(b.id.cmp(&a.id)))
+}
+
 /// How far below its water a lake's ground lies `d` blocks inside the shore.
 pub fn lake_floor_depth(d: f64) -> f64 {
     (0.12 * d).min(40.0) + 0.5
@@ -760,7 +775,7 @@ impl Hydro {
             self.gather_lakes(out, j.level, [bb[0], bb[1]], [bb[2], bb[3]], &mut lakes);
         }
         let m = &mut out.memo[j.entry];
-        let covered = |x: f64, z: f64| lakes.iter().find(|l| l.sdf(x, z) < 0.0);
+        let covered = |x: f64, z: f64| lake_over(lakes.iter(), x, z);
         if lakes.is_empty() || all.iter().all(|p| covered(p.x, p.z).is_none()) {
             Self::keep_run(m, j.arm, &all, &hws);
         } else {
@@ -789,6 +804,10 @@ impl Hydro {
                 run.clear();
                 hws.clear();
             };
+            // The lake the line has just left: until its own bed is at or under the
+            // lake's water, the line is held at that level (a river never leaves a
+            // lake higher than the lake's water; 136 of 1,051 lakes had such a line).
+            let mut hold: Option<i32> = None;
             for (p, &hw) in all.iter().zip(&hws) {
                 let here = covered(p.x, p.z);
                 match (prev, here) {
@@ -796,15 +815,25 @@ impl Hydro {
                         run.push(shore(&q, l, p));
                         run_hw.push(qhw);
                         keep(m, &mut run, &mut run_hw, Some(bed_height(l.h)));
+                        hold = None;
                     }
                     (Some((q, _, Some(l))), None) => {
                         run.push(shore(p, l, &q));
                         run_hw.push(hw);
+                        hold = Some(bed_height(l.h));
                     }
                     _ => {}
                 }
                 if here.is_none() {
-                    run.push(*p);
+                    let mut p = *p;
+                    if let Some(top) = hold {
+                        if p.bed > top {
+                            p.bed = top;
+                        } else {
+                            hold = None;
+                        }
+                    }
+                    run.push(p);
                     run_hw.push(hw);
                 }
                 prev = Some((*p, hw, here));
