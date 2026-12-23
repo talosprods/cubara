@@ -204,7 +204,7 @@ fn an_iron_pick_of_before_still_digs() {
 
     let dir = std::env::temp_dir().join(format!("cubara-iron-pick-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(rig.s.save_to(&dir), "the world did not save");
+    assert!(rig.s.save_to(&dir).is_some(), "the world did not save");
     let mut loaded = Server::new();
     assert!(loaded.open(&dir), "the saved world did not load");
     let _ = std::fs::remove_dir_all(&dir);
