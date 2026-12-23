@@ -157,7 +157,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // ids. None of the eight is in this world: it has no canyons. Taking the
 // eight block files away again gives the old value back, with every line of
 // code as it is now.
-const KNOWN_SURVIVAL_HASH: u64 = 0xECC4_4FA3_3ED5_E56A;
+const KNOWN_SURVIVAL_HASH: u64 = 0xAD94_2D58_9D39_44AD;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
