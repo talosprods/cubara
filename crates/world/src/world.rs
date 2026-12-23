@@ -19,8 +19,8 @@ use std::sync::Arc;
 use cubara_voxel::{BlockId, Chunk, ChunkCoord, NodeChunk};
 
 use crate::block_entity::{BlockEntities, Furnace};
-use crate::due::DueList;
 use crate::chunk_state::{ChunkStates, Woken};
+use crate::due::DueList;
 use crate::node::NodeKey;
 use crate::region::region_of;
 use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
@@ -111,6 +111,29 @@ impl EditMap {
     /// which ones an edit copied (`Arc::ptr_eq`) and which it left shared.
     pub fn regions(&self) -> impl Iterator<Item = (RegionKey, &Arc<RegionEdits>)> {
         self.regions.iter().map(|(k, r)| (*k, r))
+    }
+
+    /// Every edit in the box `lo..hi` (exclusive on every axis), ascending.
+    /// Same scan as [`any_in_box`](Self::any_in_box).
+    pub fn in_box(&self, lo: [i32; 3], hi: [i32; 3]) -> Vec<([i32; 3], BlockId)> {
+        if lo.iter().zip(&hi).any(|(l, h)| l >= h) {
+            return Vec::new();
+        }
+        let first = Self::region_key(lo);
+        let last = Self::region_key([hi[0] - 1, hi[1] - 1, hi[2] - 1]);
+        let mut out = Vec::new();
+        for (_, region) in self
+            .regions
+            .range((first.0, i32::MIN, i32::MIN)..=(last.0, i32::MAX, i32::MAX))
+            .filter(|(k, _)| (first.1..=last.1).contains(&k.1) && (first.2..=last.2).contains(&k.2))
+        {
+            for (p, b) in region.range([lo[0], i32::MIN, i32::MIN]..[hi[0], i32::MIN, i32::MIN]) {
+                if (lo[1]..hi[1]).contains(&p[1]) && (lo[2]..hi[2]).contains(&p[2]) {
+                    out.push((*p, *b));
+                }
+            }
+        }
+        out
     }
 
     /// Whether any edit lies in the box `lo..hi` (exclusive on every axis).
@@ -585,6 +608,27 @@ impl WorldSnapshot {
             Some(&block) => blocks.is_solid(block),
             None => self.worldgen.is_solid_with_trees(x, y, z, blocks),
         }
+    }
+
+    /// The plants within `radius` blocks of `centre` (a cube), by position:
+    /// what the props pass is handed (`SEASONS.md` §8.2).
+    pub fn plants_near(
+        &self,
+        centre: [i32; 3],
+        radius: i32,
+        blocks: TerrainBlocks,
+    ) -> Vec<[i32; 3]> {
+        if blocks.plant == BlockId::AIR {
+            return Vec::new();
+        }
+        let lo = centre.map(|c| c - radius);
+        let hi = centre.map(|c| c + radius + 1);
+        self.edits
+            .in_box(lo, hi)
+            .into_iter()
+            .filter(|&(_, b)| blocks.is_plant(b))
+            .map(|(p, _)| p)
+            .collect()
     }
 
     /// Whether the block at `(x, y, z)` is a plant ([`TerrainBlocks::is_plant`]):

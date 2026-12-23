@@ -38,7 +38,13 @@ impl Rig {
 
     /// Every item on the ground that is a sapling.
     fn saplings_on_the_ground(&self) -> usize {
-        let id = self.s.items.as_ref().unwrap().id_of("cubara:oak_sapling").unwrap();
+        let id = self
+            .s
+            .items
+            .as_ref()
+            .unwrap()
+            .id_of("cubara:oak_sapling")
+            .unwrap();
         self.s
             .sim
             .entities
@@ -71,7 +77,10 @@ impl Rig {
 
     /// Stand a tree up through the server, so the list sees it grow.
     fn plant_oak(&mut self, base: [i32; 3], height: i32, radius: i32) {
-        let (log, leaves) = (self.block("cubara:oak_log"), self.block("cubara:oak_leaves"));
+        let (log, leaves) = (
+            self.block("cubara:oak_log"),
+            self.block("cubara:oak_leaves"),
+        );
         for (p, is_log) in Rig::oak(base, height, radius) {
             self.s.set_block(p, if is_log { log } else { leaves });
         }
@@ -80,7 +89,10 @@ impl Rig {
     /// Stand a tree up beneath the server's notice (no list entries): a whole
     /// forest of them cheaply.
     fn plant_oak_quietly(&mut self, base: [i32; 3], height: i32, radius: i32) {
-        let (log, leaves) = (self.block("cubara:oak_log"), self.block("cubara:oak_leaves"));
+        let (log, leaves) = (
+            self.block("cubara:oak_log"),
+            self.block("cubara:oak_leaves"),
+        );
         let world = Arc::make_mut(&mut self.s.world);
         for (p, is_log) in Rig::oak(base, height, radius) {
             world.set_block(p[0], p[1], p[2], if is_log { log } else { leaves });
@@ -106,7 +118,10 @@ fn shipped_oak() -> cubara_voxel::StructureDef {
 
 /// Every position of the tree that is leaf.
 fn leaves_of(tree: &[([i32; 3], bool)]) -> Vec<[i32; 3]> {
-    tree.iter().filter(|(_, log)| !log).map(|(p, _)| *p).collect()
+    tree.iter()
+        .filter(|(_, log)| !log)
+        .map(|(p, _)| *p)
+        .collect()
 }
 
 #[test]
@@ -167,7 +182,10 @@ fn a_felled_tree_loses_its_crown_and_its_neighbour_keeps_his() {
     // The far side of the felled crown is more than the reach from his trunk.
     let far = [a[0] - r, a[1] + h - 2, a[2]];
     assert_eq!(rig.at(far), leaf);
-    assert!(rig.s.world.due().get(far).is_some(), "the far leaf was not marked");
+    assert!(
+        rig.s.world.due().get(far).is_some(),
+        "the far leaf was not marked"
+    );
 
     // 45 seconds later: his tree is whole, and the far side of mine is gone.
     rig.run(45 * 60 + 10);
@@ -185,17 +203,37 @@ fn a_felled_tree_loses_its_crown_and_its_neighbour_keeps_his() {
 #[test]
 fn placed_leaves_stay() {
     let mut rig = Rig::new();
-    let leaf_item = rig.s.items.as_ref().unwrap().id_of("cubara:oak_leaves").unwrap();
+    let leaf_item = rig
+        .s
+        .items
+        .as_ref()
+        .unwrap()
+        .id_of("cubara:oak_leaves")
+        .unwrap();
     // The leaf item places a block that is not the tree's leaf.
     let slot = rig.s.sim.player_mut(rig.who).inventory.selected_slot() as usize;
-    let stack = rig.s.items.as_ref().unwrap().new_stack(leaf_item, 4).unwrap();
-    rig.s.sim.player_mut(rig.who).inventory.set_slot(slot, Some(stack));
+    let stack = rig
+        .s
+        .items
+        .as_ref()
+        .unwrap()
+        .new_stack(leaf_item, 4)
+        .unwrap();
+    rig.s
+        .sim
+        .player_mut(rig.who)
+        .inventory
+        .set_slot(slot, Some(stack));
     // A block to place against, in front of the player.
     let stone = rig.block("cubara:stone");
     rig.s.set_block([0, SKY, -3], stone);
     rig.s.apply_as(rig.who, Action::Place);
     let placed = rig.block("cubara:oak_leaves_placed");
-    assert_eq!(rig.at([0, SKY, -2]), placed, "the leaf item places the placed leaf");
+    assert_eq!(
+        rig.at([0, SKY, -2]),
+        placed,
+        "the leaf item places the placed leaf"
+    );
     assert_eq!(rig.s.world.due().len(), 0);
     rig.run(50 * 60);
     assert_eq!(rig.at([0, SKY, -2]), placed, "a placed leaf fell");
@@ -222,7 +260,8 @@ fn a_whole_tree_gives_about_three_saplings() {
             let _ = log;
             // Fell the rest of the trunk too.
             for dy in 1..h {
-                rig.s.set_block([base[0], base[1] + dy, base[2]], BlockId::AIR);
+                rig.s
+                    .set_block([base[0], base[1] + dy, base[2]], BlockId::AIR);
             }
             // The whole span of moments at once, then the few ticks it takes
             // to let eight go at a time.
@@ -245,7 +284,13 @@ fn a_sapling_is_planted_on_grass_and_nowhere_else() {
     let mut rig = Rig::new();
     let (grass, stone) = (rig.block("cubara:grass"), rig.block("cubara:stone"));
     let sapling_block = rig.block("cubara:oak_sapling");
-    let item = rig.s.items.as_ref().unwrap().id_of("cubara:oak_sapling").unwrap();
+    let item = rig
+        .s
+        .items
+        .as_ref()
+        .unwrap()
+        .id_of("cubara:oak_sapling")
+        .unwrap();
     let half = Fixed::from_raw(cubara_voxel::fixed::ONE / 2);
     // Straight down over the middle of a block three below.
     *rig.s.sim.player_mut(rig.who) = Player::new(
@@ -255,7 +300,11 @@ fn a_sapling_is_planted_on_grass_and_nowhere_else() {
     );
     let stack = rig.s.items.as_ref().unwrap().new_stack(item, 3).unwrap();
     let slot = rig.s.sim.player_mut(rig.who).inventory.selected_slot() as usize;
-    rig.s.sim.player_mut(rig.who).inventory.set_slot(slot, Some(stack));
+    rig.s
+        .sim
+        .player_mut(rig.who)
+        .inventory
+        .set_slot(slot, Some(stack));
     let ground = [0, SKY - 3, -3];
     let above = [0, SKY - 2, -3];
     let held = |r: &Rig| {
@@ -278,7 +327,9 @@ fn a_sapling_is_planted_on_grass_and_nowhere_else() {
     assert_eq!(rig.at(above), sapling_block);
     assert_eq!(held(&rig), 2);
     assert!(
-        !rig.s.world.is_solid_at(above[0], above[1], above[2], rig.s.terrain()),
+        !rig.s
+            .world
+            .is_solid_at(above[0], above[1], above[2], rig.s.terrain()),
         "a sapling is not solid"
     );
 
@@ -300,7 +351,13 @@ fn a_leaf_broken_by_hand_rolls_the_same_dice() {
         rig.s.set_block(p, leaf);
         rig.s.break_at_as(rig.who, p);
         total = {
-            let id = rig.s.items.as_ref().unwrap().id_of("cubara:oak_sapling").unwrap();
+            let id = rig
+                .s
+                .items
+                .as_ref()
+                .unwrap()
+                .id_of("cubara:oak_sapling")
+                .unwrap();
             let inv = &rig.s.sim.player(rig.who).inventory;
             (0..cubara_sim::SLOT_COUNT)
                 .filter_map(|s| inv.slot(s))
@@ -310,5 +367,60 @@ fn a_leaf_broken_by_hand_rolls_the_same_dice() {
         };
     }
     // One in twenty: 100 of 2000, give or take.
-    assert!((60..=140).contains(&total), "{total} saplings from 2000 leaves");
+    assert!(
+        (60..=140).contains(&total),
+        "{total} saplings from 2000 leaves"
+    );
+}
+
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("cubara-saplings-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn the_list_survives_a_save_and_the_leaves_of_an_old_world_are_placed_ones() {
+    let dir = scratch_dir("save");
+    let mut rig = Rig::new();
+    let leaf = rig.block("cubara:oak_leaves");
+    // A leaf with no trunk: due. And one on the list's far side of the world.
+    rig.s.set_block([30, SKY, 30], leaf);
+    rig.s.set_block([-500, SKY, 700], leaf);
+    let due: Vec<_> = rig.s.world.due().iter().collect();
+    assert_eq!(due.len(), 2);
+    assert!(rig.s.save_to(&dir).is_some());
+
+    // The list comes back exactly, and moves the hash with it.
+    let mut back = Server::new();
+    assert!(back.open(&dir), "the saved world loads");
+    assert_eq!(back.world.due().iter().collect::<Vec<_>>(), due);
+    assert_eq!(back.hash(), rig.s.hash());
+    let mut without = Server::new();
+    without.open(std::path::Path::new("cubara-nonexistent-saplings-fixture"));
+    assert_ne!(
+        back.world.due().len(),
+        without.world.due().len(),
+        "the list is part of the world"
+    );
+
+    // The same save as a world of before: format 6, no list. Every leaf that
+    // is an edit was a player's, so it loads as the leaf that never falls.
+    let level = dir.join("level.ron");
+    let text = std::fs::read_to_string(&level).unwrap();
+    assert!(text.contains("format_version: 7"));
+    let text = text.replace("format_version: 7", "format_version: 6");
+    std::fs::write(&level, text).unwrap();
+    let mut old = Server::new();
+    assert!(old.open(&dir));
+    let placed = old
+        .blocks_registry
+        .as_deref()
+        .unwrap()
+        .id_of("cubara:oak_leaves_placed")
+        .unwrap();
+    for p in [[30, SKY, 30], [-500, SKY, 700]] {
+        assert_eq!(old.world.block_at(p[0], p[1], p[2], old.terrain()), placed);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

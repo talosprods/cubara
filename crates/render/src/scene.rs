@@ -509,6 +509,11 @@ pub struct SceneRenderer {
     /// one buffer beats managing per-player ones.
     figure_vertex_buffer: wgpu::Buffer,
     figure_capacity: usize,
+    /// The plants in sight (`SEASONS.md` §8.2): block positions, and the tile
+    /// they are drawn from. Set by the caller before a frame, drawn with the
+    /// figures ([`crate::props`]).
+    props: Vec<[i32; 3]>,
+    prop_tile: Option<Vec<u8>>,
     outline_pipeline: wgpu::RenderPipeline,
     outline_vertex_buffer: wgpu::Buffer,
     outline_uniform_buffer: wgpu::Buffer,
@@ -692,6 +697,8 @@ impl SceneRenderer {
             tree_models,
             figure_vertex_buffer,
             figure_capacity,
+            props: Vec::new(),
+            prop_tile: None,
             outline_pipeline,
             outline_vertex_buffer,
             outline_uniform_buffer,
@@ -778,6 +785,11 @@ impl SceneRenderer {
 
     /// Replace the item icons [`HotbarSlot::icon`] indexes into: one 16x16
     /// RGBA tile per entry, `None` where an item has no art.
+    /// The plants to draw from now on: the blocks of every sapling in sight.
+    pub fn set_props(&mut self, props: Vec<[i32; 3]>) {
+        self.props = props;
+    }
+
     pub fn set_icons(
         &mut self,
         device: &wgpu::Device,
@@ -1124,6 +1136,21 @@ impl SceneRenderer {
                 progress,
                 &mut figure_vertices,
             );
+        }
+        // Plants stand in the same buffer.
+        if !self.props.is_empty() {
+            let tile = self.prop_tile.get_or_insert_with(|| {
+                crate::materials::load_icon("oak_sapling").unwrap_or_default()
+            });
+            if tile.len() == 16 * 16 * 4 {
+                for &block in &self.props {
+                    crate::props::prop_vertices(
+                        tile,
+                        anchor::block_offset(block, anchor),
+                        &mut figure_vertices,
+                    );
+                }
+            }
         }
         if figure_vertices.len() > self.figure_capacity {
             // More people came into view than the buffer holds. Grown rather

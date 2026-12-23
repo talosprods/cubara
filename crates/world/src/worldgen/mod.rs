@@ -105,9 +105,7 @@ impl TerrainBlocks {
             // (`the_real_assets_define_every_colour_of_the_rock`).
             rock: cubara_voxel::rock::PALETTE
                 .map(|colour| registry.id_of(colour.block).unwrap_or(id("cubara:stone"))),
-            plant: registry
-                .id_of("cubara:oak_sapling")
-                .unwrap_or(BlockId::AIR),
+            plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
         }
     }
 

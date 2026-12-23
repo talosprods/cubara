@@ -91,7 +91,9 @@ impl DueList {
 
     /// Every entry, in the order of their places: what a save and a hash fold.
     pub fn iter(&self) -> impl Iterator<Item = ([i32; 3], u64, What)> + '_ {
-        self.at.iter().map(|(&pos, &(moment, what))| (pos, moment, what))
+        self.at
+            .iter()
+            .map(|(&pos, &(moment, what))| (pos, moment, what))
     }
 }
 

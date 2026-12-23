@@ -43,7 +43,12 @@ fn step(p: [i32; 3], d: [i32; 3]) -> [i32; 3] {
 /// rolls first.
 fn scatter(seed: u64, pos: [i32; 3], now: u64) -> u64 {
     let mut h = seed ^ 0x9E37_79B9_7F4A_7C15;
-    for v in [pos[0] as i64 as u64, pos[1] as i64 as u64, pos[2] as i64 as u64, now] {
+    for v in [
+        pos[0] as i64 as u64,
+        pos[1] as i64 as u64,
+        pos[2] as i64 as u64,
+        now,
+    ] {
         h = (h ^ v).wrapping_mul(0x0100_0000_01B3);
         h ^= h >> 29;
         h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -69,11 +74,14 @@ impl Server {
         };
         // Whatever was due here is about a block that is no longer there.
         if self.world.due().get(pos).is_some() {
-            std::sync::Arc::make_mut(&mut self.world).due_mut().remove(pos);
+            std::sync::Arc::make_mut(&mut self.world)
+                .due_mut()
+                .remove(pos);
         }
         // A sapling stands on ground. Take the ground away and it comes off.
         let above = [pos[0], pos[1] + 1, pos[2]];
-        if new != old && terrain.is_plant(self.world.block_at(above[0], above[1], above[2], terrain))
+        if new != old
+            && terrain.is_plant(self.world.block_at(above[0], above[1], above[2], terrain))
             && !terrain.is_solid(new)
         {
             self.drop_sapling(above, &registry);
@@ -113,11 +121,12 @@ impl Server {
         let Some(terrain) = self.terrain else {
             return;
         };
-        let reach = terrain.oak.map_or(cubara_voxel::DEFAULT_LEAF_REACH, |o| o.leaf_reach);
+        let reach = terrain
+            .oak
+            .map_or(cubara_voxel::DEFAULT_LEAF_REACH, |o| o.leaf_reach);
         let now = self.sim.tick;
-        let wood_at = |s: &Server, p: [i32; 3]| {
-            registry.wood(s.world.block_at(p[0], p[1], p[2], terrain))
-        };
+        let wood_at =
+            |s: &Server, p: [i32; 3]| registry.wood(s.world.block_at(p[0], p[1], p[2], terrain));
 
         // The crown that touches the change: every leaf joined to it by leaves,
         // at most twice the reach away. Logs are found on its edge.
@@ -196,7 +205,9 @@ impl Server {
             let Some((pos, what)) = self.world.due().first_due(now) else {
                 break;
             };
-            std::sync::Arc::make_mut(&mut self.world).due_mut().remove(pos);
+            std::sync::Arc::make_mut(&mut self.world)
+                .due_mut()
+                .remove(pos);
             match what {
                 What::Fall => {
                     let block = self.world.block_at(pos[0], pos[1], pos[2], terrain);
