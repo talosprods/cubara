@@ -1,6 +1,6 @@
 # Flowing water
 
-Status: design, 2026-12-23, on main `09861ae`. Steps S1 to S3, L1 and L2 of section 10
+Status: design, 2026-12-23, on main `09861ae`. Steps S1 to S5, L1 and L2 of section 10
 are built (2026-12-24); where the code came out differently, the text below says what is
 built.
 The rest is not. It is the design of block 3.2 (#344 to #347) and of what the generated
@@ -615,7 +615,9 @@ drops name theirs. A test holds it to the four searches as 4.3 writes them.
 the server writes through `Arc::make_mut`). It is world state: saved, hashed, carried
 by shards. There is no other fluid state; everything else is derived. Only the server
 puts cells in it: a client's replica applies batches through `set_block`, which never
-schedules, and its queue stays empty (test T41).
+schedules, and its queue stays empty (test T41). For the save and the hash the three sets
+read as one list in a fixed order (`FluidQueue::waiting`, each `Waiting` its stratum, its
+place and the tick it is due, or none where it is parked).
 
 ### 6.2 The fluid region and parking
 
@@ -656,11 +658,11 @@ follows bodies, the view follows the camera.
    slower.
 4. Resolve the window (6.4) for the collected cells, and work out `moving_next` for
    each from the same states, on the calling thread.
-5. Apply in ascending position order. For each cell whose code changed:
-   `World::edit_fluid(pos, block)`, which writes the block as any edit and returns
-   whether the change was structural; the server then updates its cache's cell, forgets
-   kept `spreads` answers when structural, schedules the dependents (4.5) at
-   `now + FLUID_TICK` into the two queues, and adds the cell to its chunk's batch.
+5. Apply in ascending position order. For each cell whose code changed: write the block
+   (`World::set_block`, which schedules nothing), put it in the cache, which forgets the
+   kept `spread` answers that read it when the change is structural, and schedule the
+   dependents (4.5) at `now + FLUID_TICK` into the two queues. The cell goes into its
+   chunk's batch.
 6. Publish one `Effect::Edits { chunk, cells: Vec<(u16 /* local index */, BlockId)> }`
    per chunk touched, through `publish_at`.
 
@@ -669,44 +671,61 @@ closure adds one ring of cells a step), and the bench row of step S5 records the
 ever due on one tick; if play ever reaches the cap, the latch depends on the budget
 again and the cap is raised.
 
-Edits from outside (break, place, command) go through one path, `World::edit(pos,
-block, tick)`. It writes the block and returns the change. The server first asks a
-cheap question, from the column records of the columns within 6 blocks (their
-`water_top`) and `EditMap::any_in_box` over the same box: can anything here be wet? In
-a desert the answer is no and nothing is built or scheduled. Otherwise it schedules the
-dependents of 4.5. Load and shard install use `set_block` and schedule nothing; they
-bring their queue entries with them, and the server drops its cached codes for the
-chunks they write and their 26 neighbours.
+Edits from outside (break, place, a leaf that falls, a sapling that grows or comes off)
+go through one path, `Server::set_block`, and it through `World::edit(pos, block, now)`,
+which writes the block and schedules the dependents of 4.5 -- unless the block it
+replaces and the new one are no water and nothing the rule reads there can be wet
+(`water_may_be_near`): no water among the edits within 6 blocks in the three rows the rule
+reads (`EditMap::in_box`, which looks for *water*: a house is edits too), and no
+generated column there with water that reaches those rows. In a desert nothing is built or
+scheduled. The water's own writes, a load and a shard's install go through `set_block`
+and schedule nothing; the last two bring their queue entries with them (a shard from S6
+on), and the server drops its cached codes for the chunks they write and their 26
+neighbours.
 
 **Clients do not simulate water** (#346 decision 8 stands). A client applies a batch
 through `set_block` and marks for re-meshing every chunk whose cells, or whose border
 of one cell beyond (diagonals included, 7.1), hold a changed cell: up to 8 chunks for a
-cell on a chunk's corner, each once a batch. It skips chunks whose level-0 node is not
-selected.
+cell on a chunk's corner, each once a batch. The streamer (`NodeStreaming::invalidate`)
+takes a frame's chunks together, with one snapshot, and skips those whose level-0 node is
+neither selected nor drawn. A drawn chunk's new mesh is never given up: a search that does
+not see the chunk (the water runs behind the player too) cancelled the job, and the old
+mesh stood there until the next change.
 
 ### 6.4 The cache and the window
 
 ```rust
-// crates/server/src/fluid.rs  (not world state: not saved, hashed, cloned or compared)
-pub struct FluidCache { chunks: BTreeMap<ChunkCoord, Box<FluidChunk>>, cap: usize }
-pub struct FluidChunk { cell: [u8; 4096], gen: [u8; 4096], mask: [AtomicU8; 4096], last_used: u64 }
+// crates/world/src/fluid/cells.rs: the world as the rule reads it
+pub struct FluidCells { cell: [u8; 4096], gen: [u8; 4096], spread: [AtomicU8; 4096] }
 /// The chunks round a run of cells, resolved once: a read is an index, not a lookup.
-pub struct Window<'a> { origin: ChunkCoord, chunks: [Option<&'a FluidChunk>; 27] }
+pub struct Window<'a> { lowest: ChunkCoord, chunks: [Option<&'a FluidCells>; 27] }
+
+// crates/server/src/fluid.rs  (not world state: not saved, hashed, cloned or compared)
+struct Cache { chunks: BTreeMap<ChunkCoord, Kept>, cap: usize, .. }
+struct Kept { cells: Box<FluidCells>, used: u64 }
 ```
 
-- A chunk's codes are built once from `World::chunk_at` (the overlay applied),
-  `World::unedited_chunk` and, for the class of its generated water,
-  `WorldGen::generated_water`: the 256 column records above the beds (`flow`,
-  `fill16`), the cave's pieces below them.
+What a block is to the rule (`code_of`, `block_of`), a chunk's codes and the window are
+the world's, so its own tests read the generated world through the game's window (T1).
+The server has the cache alone. There is no slow road beside it: a `FluidView` straight on
+`World` had no reader.
+
+- A chunk's codes are built once (`World::fluid_cells`): one walk over its cells, by the
+  one function that says what the generator has in a cell
+  (`crates/world/src/worldgen/mod.rs`, `level0`) with the class of its water
+  (`generated_water`: the 256 column records above the beds, a drowned cave below them),
+  and the chunk's edits over it.
 - The byte is the code without the lava. A window over a chunk within reach of a
   volcano's pipe asks `holds` first, once the tick's level is known
   (`World::lava_near`); a chunk more than 500 blocks from every pipe's axis asks
   nothing. So the cache needs no entry dropped when the level moves.
-- **One owner.** The cache is the server's, and the server alone keeps it right, in one
-  place: from what `World::edit` and `World::edit_fluid` return. `crates/world` cannot
-  see it (Rule 3) and does not try. Every other writer (`set_block`, `load_chunk_edits`,
-  a shard's install) makes the server drop the chunk and its 26 neighbours.
-- `mask` (the `spreads` answer) is filled when first read.
+- **One owner.** The cache is the server's, and the server alone keeps it right: a single
+  block, the water's or anybody's, is written into it with the world; a chunk written
+  whole (a shard's install) is dropped with its 26 neighbours; a load begins with an empty
+  one. `crates/world` cannot see it (Rule 3) and does not try. A block written into a
+  chunk that is not kept counts as a structural change: nothing says what was there, and a
+  neighbour that is kept may have read it.
+- `spread` (the answer of `spread_mask`) is filled when first read.
 - Collected cells are grouped by chunk; each group gets a `Window` of its 3 x 3 x 3
   chunks (a cell reads at most 6 blocks away), and a read is two shifts and an index.
 - The cap is the awake region's own size for one player's front, not a guess: chunks
@@ -743,11 +762,11 @@ pub struct Window<'a> { origin: ChunkCoord, chunks: [Option<&'a FluidChunk>; 27]
 
 - **Saved.** Moving cells are blocks in the overlay, written with their chunks.
   `level.ron` gains `fluid_ready`, `fluid_standing: Vec<(u64, [i32; 3])>` and
-  `fluid_parked: Vec<(bool, [i32; 3])>`, sorted. `FORMAT_VERSION` goes up by one, to the
-  next free number on the day the pull request goes on (`PHASE3_ARCHITECTURE.md`
-  §12.27.4; repository: `crates/sim/src/save.rs:52`); older saves load with all three
-  empty.
-- **Hashed.** `WorldHash` folds the three sets, whole, in order. Not "the entries
+  `fluid_parked: Vec<(bool, [i32; 3])>` (true: it stands), sorted, each left out while it
+  is empty. `FORMAT_VERSION` is 8 with them (`PHASE3_ARCHITECTURE.md` §12.27.4); older
+  saves load with all three empty.
+- **Hashed.** `WorldHash` folds the three sets, whole, in order, and nothing at all while
+  no water waits: a world at rest hashes as it did. Not "the entries
   inside the hash region" (#346 decision 6): that region is the furnaces' radius and
   the fluid region is larger. The gate's replay also compares chunk contents over the
   fluid region, or water outside the furnaces' radius is not checked at all.
@@ -879,7 +898,7 @@ there, and `crates/world` depends on it, not the other way round):
 ```rust
 // crates/voxel/src/water.rs
 pub struct WaterCell { pub level16: u8 /* 1..=16 */, pub flow: u8 /* 0..=9 */, pub speed: u8 /* 0..=3 */ }
-pub struct GenWater { pub top: i32, pub fill16: u8, pub flow: u8 /* 0..=8 */, pub rapid: u8 /* 0..=3 */ }
+pub struct GenWater { pub top: i32, pub fill16: u8, pub flow: u8 /* 0..=8 */ }   // and `rapid`, 0..=3, from R4 on
 pub trait WaterView {
     fn block(&self, p: [i32; 3]) -> BlockId;
     /// What the generator has in the cell, where it is untouched generated water:
@@ -1385,22 +1404,21 @@ batches round-trip and reach the replica whole; a flood of 100,000 entries in an
 region costs a walking player nothing; a write copies its own chunk's edits only.
 *The player sees:* nothing.
 
-**S4. The world** (#346). `crates/world/src/world.rs`, `crates/sim/src/save.rs`,
-`hash.rs`, `crates/server/src/lib.rs` (every edit path moved onto `World::edit`):
-`World` holds the `FluidQueue` behind an `Arc`; `impl FluidView for World` (the slow
-path, for tests); `World::edit` and `edit_fluid`, each returning the change; the three
-saved vectors and the next free `FORMAT_VERSION` (6.6); the whole queue in the hash. Tests T19, T20, and
-T41's first.
+**S4. The world** (#346), *built*. `crates/world/src/fluid/cells.rs`,
+`worldgen/waters.rs` (`generated_water`), `world.rs`, `crates/sim/src/save.rs`, `hash.rs`:
+the rule reads the game's own blocks through codes and window (6.4); `World` holds the
+`FluidQueue` behind an `Arc`; `World::edit` with the pre-test (6.3); the three saved
+vectors, format 8; the whole queue in the hash. Tests T1, T19, T20, T41.
 *The player sees:* nothing yet (nothing steps the queue).
 
-**S5. The server** (#346). `crates/server/src/fluid.rs` (new), `lib.rs`, `view.rs`
-(the compile-time assertion of 6.6), the client's batch path in `crates/app`
-(`streaming.rs`: what a batch marks for re-meshing): `FluidCache` and `Window`;
-`tick_fluids` as 6.3 with the region of 6.2 and the pre-test; the client marks every
-chunk that reads a changed cell. Tests T12, T13, T18, T21, T22, T39, T41, T43, T44, and
-two clients seeing the same flood. Bench T25 in `BENCHMARKS.md`: the fluid tick's p99
-under 0.5 ms in the flood scenario or the budget is lowered in this pull request; the
-rule's price through the window; cache builds; `--bench gate` within noise.
+**S5. The server** (#346), *built*. `crates/server/src/fluid.rs`, `lib.rs`, `view.rs`
+(`VIEW_VERTICAL` 10 and the compile-time assertion of 6.6), the client's batch path in
+`crates/app` (`streaming.rs`: what a batch marks for re-meshing): the cache; `tick_fluids`
+as 6.3 with the region of 6.2. Tests T18, T21, T22, T39, T41, T43, T44, two clients seeing
+the same flood, and T12 and T13 on the game's own rivers and coasts
+(`crates/server/tests/fluids`): a trench in a river's bank and from the sea, a shaft under
+both, a dam, and holes anywhere, each put back to leave the land as it was. Bench T25: the
+other lines of `--bench edits`.
 *The player sees:* water flows, in single player and multiplayer. Until L8 it is drawn
 as flat full-height blocks.
 
@@ -1753,7 +1771,7 @@ Found by the two critics, not blocking, each with what would be done.
 | W1 | Nothing orders the sides of two falls over one pixel, nor a low top of one node against a higher one of a node whose highest is lower. (Of two tops the lower was drawn over the higher: seen in L2's pictures, and in D18 since) | an order by distance; when it is seen |
 | W2 | A diagonal river's streaks jump 0.15 of a tile when the render anchor moves (4,096 x 0.7071 is not a whole tile; `crates/render/src/anchor.rs:45`) | done in L2: a diagonal of `FLOW` is 181/256 along each axis (7.3), T33's wrap test asks a rebase, and `the_water_does_not_jump_when_the_anchor_moves` asks it of a frame |
 | W3 | A trench from a brook runs 1 to 7 blocks by a number the player cannot see: 17.7% of river columns give 7, 25% give 1 (7.6) | the variant of choice 9: reach always 0 and the fed cell's *drawn* height capped at its feeder's surface, a rule in `water::cell` only; drawn beside the default once L8 exists |
-| W4 | A fluid batch for a chunk whose level-0 node is not selected asks for a mesh nobody draws, and each batch cancels the chunk's mesh job in flight (`crates/app/src/streaming.rs:2187-2213`): a chunk touched four times a second whose job waits longer than 0.25 s shows no new mesh until the flood stops | 6.3 skips unselected chunks; S5 also takes one snapshot a batch, not a chunk, and does not cancel a job whose snapshot is at most one batch old; L8's bench row records the longest wait |
+| W4 | A fluid batch for a chunk whose level-0 node is not selected asks for a mesh nobody draws, and each batch cancels the chunk's mesh job in flight (`crates/app/src/streaming.rs:2187-2213`): a chunk touched four times a second whose job waits longer than 0.25 s shows no new mesh until the flood stops | 6.3 skips unselected chunks, and S5 takes one snapshot a frame, not a chunk. Cancelling costs a chunk no place: jobs are worked nearest first since 2026-12-16 (`job_order`), not in the order asked, so only a job that a worker has in hand is lost. L8's bench row records the longest wait |
 | W5 | Every client whose view holds a chunk is sent its water, 64 chunks across, though it is drawn to 10 | an interest radius for water. It would be a second rule for who is told what, so it waits until the ceiling of 62 kB/s is seen to matter |
 | W6 | A drained flood's cells stay in the overlay as air until the next load (D13) | the autosave drops entries equal to the generator in chunks no client has in view; when a long session's overlay is measured to grow |
 | W7 | The settle bound the prototype asserts (`8 * (h + 1) + made`) is not the one stated, and neither was checked with the budget on | done in S2: T11 asserts the stated bound in ticks, at budgets of 256 and 16 |
