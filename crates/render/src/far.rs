@@ -46,8 +46,8 @@ pub const SEGMENTS: usize = GROUP_ORDER.len() * TILES;
 
 const _: () = assert!(FAR_QUADS.is_multiple_of(TILE_QUADS) && TILE_QUADS * TILE_QUADS <= 64);
 
-/// Which way a [`FarFace`] looks. `far.wgsl`'s `DIR_*` and `FACE_NORMALS`
-/// are in this order.
+/// Which way a [`FarFace`] looks. `far.wgsl`'s `DIR_*` and `BLOCK_FACE` are in
+/// this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FarDir {
     Top = 0,
@@ -2493,32 +2493,30 @@ mod tests {
             let line = format!("const {name}: u32 = {}u;", dir as u32);
             assert!(wgsl.contains(&line), "far.wgsl no longer has: {line}");
         }
-        let normals: String = FarDir::ALL
-            .iter()
-            .map(|d| {
-                let n = d.normal();
-                format!("    vec3<f32>({:.1}, {:.1}, {:.1}),\n", n.x, n.y, n.z)
-            })
-            .collect();
-        // Five lines in a row, so the line endings count: a checkout on
-        // Windows has `\r\n` in the shader, and this was red there alone.
-        assert!(
-            wgsl.replace("\r\n", "\n").contains(&normals),
-            "FACE_NORMALS is not FarDir's order"
-        );
+        let faces = FarDir::ALL.map(|dir| {
+            let looks = |f: &cubara_voxel::Face| Vec3::from(f.normal()) == dir.normal();
+            let face = crate::render::BLOCK_FACES.iter().position(looks);
+            format!(
+                "{}u",
+                face.expect("a block has every face the far land has")
+            )
+        });
+        let line = format!("const BLOCK_FACE = array<u32, 5>({});", faces.join(", "));
+        assert!(wgsl.contains(&line), "far.wgsl no longer has: {line}");
     }
 
     /// **Every scene shader is lit by the one function** (issue #422
     /// decision 2, and the hour): each is built with `frame.wgsl` and
-    /// `face.wgsl` in front, calls `face_light`, and has no sun or ambient
-    /// term of its own left to drift.
+    /// `face.wgsl` in front, calls `face_light` (water: `water_light`), and has
+    /// no sun or ambient term of its own left to drift.
     #[test]
     fn the_far_terrain_and_the_voxels_are_lit_by_one_function() {
         let face = crate::haze::FACE_WGSL;
         assert!(face.contains("fn face_light(n: vec3<f32>) -> vec3<f32> {"));
+        assert!(face.contains("select(frame.shade[1].rgb, frame.shade[0].rgb, n.y > 0.0)"));
         assert!(face.contains("max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w"));
-        assert!(face.contains("mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5)"));
-        assert!(face.contains("return frame.ambient_color.rgb * ambient"));
+        assert!(face.contains("mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun)"));
+        assert!(face.contains("return mix(wall, level, abs(n.y))"));
         for (name, wgsl) in [
             ("mesh.wgsl", crate::haze::MESH_WGSL),
             ("water.wgsl", crate::haze::WATER_WGSL),
@@ -2531,14 +2529,22 @@ mod tests {
             assert!(wgsl.contains(face), "{name} is not built with face.wgsl");
             assert_eq!(wgsl.matches("struct Frame").count(), 1, "{name}");
             let own = wgsl.replacen(face, "", 1);
-            assert!(own.contains("face_light("), "{name} does not call it");
+            let calls = match name {
+                "water.wgsl" => ["water_light("].as_slice(),
+                "far.wgsl" => &["block_light(", "water_light("],
+                "mesh.wgsl" | "far_trees.wgsl" | "cover.wgsl" => &["block_light("],
+                _ => &["face_light("],
+            };
+            for call in calls {
+                assert!(own.contains(call), "{name} does not call {call}");
+            }
             for term in [
                 "max(dot(n",
-                "n.y * 0.5 + 0.5",
                 "frame.sun_dir",
                 "frame.sun_color",
                 "frame.ambient.x",
-                "frame.ambient.y",
+                "frame.shade",
+                "frame.faces",
                 "CRACK_SEAL: f32",
             ] {
                 assert!(!own.contains(term), "{name} has its own `{term}`");
@@ -2753,8 +2759,8 @@ mod tests {
             "var y = top + select(0.0, WATER_SURFACE, water);",
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
-            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);",
-            "out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);",
+            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);",
+            "out.color = shade(sealed, colour, select(block_light(looks), water_light(looks), water), tint);",
             "water_color: vec4<f32>,",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
