@@ -167,6 +167,55 @@ pub fn line_box(from: Option<&MapNode>, n: &MapNode) -> [f64; 4] {
 /// most 2.2 and the two noises add to 0.125).
 pub const WARP: f64 = 0.28;
 
+/// **Where a line is** at fraction `t` of its way (0 the start, 1 the end): the Hermite
+/// curve between its `ends` ([`line_ends`] of the same two nodes), warped on map levels 0
+/// to 2. The place alone, which reads no land and no height: [`river_line`] draws its
+/// points with it, and the query walks a river's lines down with it to find the lake they
+/// run into (`Hydro::lake_ahead`), so both stand on the same points.
+pub fn line_place(
+    seed: u64,
+    level: usize,
+    from: Option<&MapNode>,
+    n: &MapNode,
+    ends: &LineEnds,
+    t: f64,
+) -> (f64, f64) {
+    let ([ax, az], t0, t1, [ex, ez]) = *ends;
+    let (t2, t3) = (t * t, t * t * t);
+    // The Hermite basis.
+    let (a, b, c, d) = (
+        2.0 * t3 - 3.0 * t2 + 1.0,
+        t3 - 2.0 * t2 + t,
+        3.0 * t2 - 2.0 * t3,
+        t3 - t2,
+    );
+    let (mut x, mut z) = (
+        a * ax + b * t0.0 + c * ex + d * t1.0,
+        a * az + b * t0.1 + c * ez + d * t1.1,
+    );
+    if level < 3 {
+        // One smooth warp for all lines of a level: they bend together and
+        // cannot cross.
+        let amp = from.map_or(n.amp, |u| u.amp) as f64 * (1.0 - t) + n.amp as f64 * t;
+        let (l, k) = (
+            SPACING[level],
+            amp * if n.flags & super::node::flag::END != 0 {
+                1.0 - t
+            } else {
+                1.0
+            },
+        );
+        let (s, u, v) = (seed + 400 + level as u64 * 4, x / l, z / l);
+        let wx = 0.085 * gradient_noise(s, u * 2.0, v * 2.0)
+            + 0.04 * gradient_noise(s + 1, u * 4.7, v * 4.7);
+        let wz = 0.085 * gradient_noise(s + 2, u * 2.0, v * 2.0)
+            + 0.04 * gradient_noise(s + 3, u * 4.7, v * 4.7);
+        x += k * l * wx;
+        z += k * l * wz;
+    }
+    (x, z)
+}
+
 /// The line of the river from `from` through `node` towards the node it runs to,
 /// on map level `level`, as `steps + 1` points in `out`.
 ///
@@ -186,50 +235,19 @@ pub fn river_line<S: Steepness>(
 ) {
     out.clear();
     let n = node;
-    let ([ax, az], t0, t1, [ex, ez]) = line_ends(from, node);
     let (ka, aa, half) = match from {
         Some(u) => (u.mid, u.area, steps / 2),
         None => (n.key, n.area * 3 / 20, 0),
     };
+    let ends = line_ends(from, node);
     for i in 0..=steps {
         let t = i as f64 / steps as f64;
-        let (t2, t3) = (t * t, t * t * t);
-        // The Hermite basis.
-        let (a, b, c, d) = (
-            2.0 * t3 - 3.0 * t2 + 1.0,
-            t3 - 2.0 * t2 + t,
-            3.0 * t2 - 2.0 * t3,
-            t3 - t2,
-        );
         let area = if from.is_none() || main {
             aa + ((n.area - aa) as f64 * t) as i64
         } else {
             aa
         };
-        let (mut x, mut z) = (
-            a * ax + b * t0.0 + c * ex + d * t1.0,
-            a * az + b * t0.1 + c * ez + d * t1.1,
-        );
-        if level < 3 {
-            // One smooth warp for all lines of a level: they bend together and
-            // cannot cross.
-            let amp = from.map_or(n.amp, |u| u.amp) as f64 * (1.0 - t) + n.amp as f64 * t;
-            let (l, k) = (
-                SPACING[level],
-                amp * if n.flags & super::node::flag::END != 0 {
-                    1.0 - t
-                } else {
-                    1.0
-                },
-            );
-            let (s, u, v) = (env.seed + 400 + level as u64 * 4, x / l, z / l);
-            let wx = 0.085 * gradient_noise(s, u * 2.0, v * 2.0)
-                + 0.04 * gradient_noise(s + 1, u * 4.7, v * 4.7);
-            let wz = 0.085 * gradient_noise(s + 2, u * 2.0, v * 2.0)
-                + 0.04 * gradient_noise(s + 3, u * 4.7, v * 4.7);
-            x += k * l * wx;
-            z += k * l * wz;
-        }
+        let (x, z) = line_place(env.seed, level, from, node, &ends, t);
         let (q, w) = water.map_or((0, 0), |lw| lw.at(t));
         out.push(LinePoint {
             x,

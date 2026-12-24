@@ -435,3 +435,95 @@ fn no_river_rises_downstream_across_a_joint_near_a_lake() {
         "a river's bed steps up downstream across a joint near a lake"
     );
 }
+
+/// **A river in a valley beside a perched lake is not raised** (issue #599): a line takes a
+/// lake's level only when its river runs into that lake. Against the same lines drawn
+/// without the rule (`Hydro::walking(0)`), on every map level the game asks its rivers at:
+/// every line within four spacings of a lake's outline has, at every point, the higher of
+/// its own bed and the level of the lake its river enters within the walk, found here by
+/// following the lines' joints to a shore; a line whose river enters none is the line it
+/// was. Not vacuous: lines that end within four spacings of a lake that stands over their
+/// bed, head for it and do not run into it are counted (the lines a rule by distance and
+/// heading raised, the worst 52 blocks), and so are the lines the rule does raise.
+#[test]
+fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
+    use crate::worldgen::map::SPACING;
+    let (mut judged, mut raised, mut valley) = (0usize, 0usize, 0usize);
+    for seed in [1000u64, 2000, 3000, 4000, 5000] {
+        let gen = WorldGen::new(seed);
+        let hy = hydro::Hydro::new(gen.maps().clone());
+        let old = hy.clone().walking(0);
+        let (mut near, mut was) = (hydro::Near::default(), hydro::Near::default());
+        for l in wet_lakes(&gen) {
+            for level in GAME_LEVELS {
+                if !looked_at(&l, level) {
+                    continue;
+                }
+                let sp = SPACING[level];
+                let e = LAKE_REACH * l.r + (4.0 + 2.5 * (hydro::LAKE_WALK + 1) as f64) * sp;
+                let (min, max) = ([l.x - e, l.z - e], [l.x + e, l.z + e]);
+                hy.near_area_of_level(min, max, level, &mut near);
+                old.near_area_of_level(min, max, level, &mut was);
+                let lines: Vec<_> = near.pieces().map(|(_, p)| p).collect();
+                let before: Vec<_> = was.pieces().map(|(_, p)| p).collect();
+                assert_eq!(lines.len(), before.len(), "the rule moves beds, not lines");
+                // The lake a line ends on the shore of, by its level.
+                let shore = |p: &hydro::PiecePoint| {
+                    near.lakes()
+                        .iter()
+                        .find(|m| m.sdf(p.x, p.z).abs() < 1.5 && p.bed == hydro::bed_height(m.h))
+                };
+                let top = hydro::bed_height(l.h);
+                for (i, (pts, old_pts)) in lines.iter().zip(&before).enumerate() {
+                    let end = pts[pts.len() - 1];
+                    let d = l.sdf(end.x, end.z);
+                    if pts.len() < 2 || !(0.0..=4.0 * sp).contains(&d) {
+                        continue;
+                    }
+                    // Down the river, line by line, to the first shore.
+                    let (mut at, mut into) = (i, None);
+                    for _ in 0..=hydro::LAKE_WALK {
+                        let last = lines[at][lines[at].len() - 1];
+                        if let Some(m) = shore(&last) {
+                            into = Some(*m);
+                            break;
+                        }
+                        let Some(next) = (0..lines.len()).find(|&k| {
+                            k != at && lines[k].len() >= 2 && joined(&last, &lines[k][0])
+                        }) else {
+                            break;
+                        };
+                        at = next;
+                    }
+                    judged += 1;
+                    let level_of = into.map_or(i32::MIN, |m| hydro::bed_height(m.h));
+                    for (p, o) in pts.iter().zip(old_pts.iter()) {
+                        assert!(
+                            (p.x, p.z) == (o.x, o.z) && p.bed == o.bed.max(level_of),
+                            "seed {seed} level {level}: lake {:x}: the line that ends at ({:.0}, {:.0}) has a bed of {} at ({:.0}, {:.0}), its own is {} and the lake its river enters stands at {:?}",
+                            l.id, end.x, end.z, p.bed, p.x, p.z, o.bed, into.map(|m| hydro::bed_height(m.h))
+                        );
+                    }
+                    raised += usize::from(pts != old_pts);
+                    // Beside a perched lake: it ends near the lake, under its water,
+                    // heading for it, and its river does not run into it.
+                    let start = pts[0];
+                    let heads =
+                        (end.x - start.x) * (l.x - end.x) + (end.z - start.z) * (l.z - end.z) > 0.0;
+                    let old_end = old_pts[old_pts.len() - 1];
+                    if heads && top > old_end.bed + 256 && into.is_none() {
+                        valley += 1;
+                        assert_eq!(
+                            end.bed, old_end.bed,
+                            "seed {seed} level {level}: a river beside lake {:x} is raised at ({:.0}, {:.0})",
+                            l.id, end.x, end.z
+                        );
+                    }
+                }
+            }
+        }
+        println!("seed {seed}: {judged} lines judged so far, {raised} raised, {valley} beside a perched lake");
+    }
+    assert!(raised > 0, "no line takes the level of the lake ahead");
+    assert!(valley >= 10, "only {valley} lines beside a perched lake");
+}
