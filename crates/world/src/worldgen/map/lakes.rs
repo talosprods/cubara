@@ -22,8 +22,12 @@ use super::SPACING;
 /// The chance that a node of a map level has a lake, before the steepness takes
 /// its share (map level 3 has none). PROVISIONAL: the prototype's.
 pub const LAKE_CHANCE: [f64; 4] = [0.10, 0.05, 0.03, 0.0];
-/// A lake's radius is this much plus up to this much more of the node spacing.
-/// PROVISIONAL: the prototype's.
+/// A lake's radius, in node spacings: `.0` is the least and `.1` the greatest, so 0.09 to
+/// 0.13 of a spacing (`sp * (.0 + (.1 - .0) * hash)`). The prototype's `0.09 + 0.13 x hash`
+/// gives 0.09 to 0.22; the port took the pair as the two ends, and the owner does not need
+/// the big lakes: #569 chooses the size (tried at 0.22: 136 of 1,051 lakes had a line over
+/// their water within 60 blocks of the outline, two stood behind a dam, one on all 16 rays).
+/// PROVISIONAL: #569.
 pub const LAKE_RADIUS: (f64, f64) = (0.09, 0.13);
 /// A lake needs a catchment of at least this many cells...
 pub const LAKE_MIN_CELLS: i64 = 4;
@@ -36,6 +40,14 @@ const LAKE_EDGE: f64 = 2.6;
 /// How far past its radius a lake's outline can reach: its record is listed by
 /// every region this near (`2.2 r`).
 pub const LAKE_REACH: f64 = 2.2;
+
+/// How far from its middle a lake needs land that is not lifted by a canyon, in radii
+/// (chosen, `Hydro::lifted`): what can be drawn of it. The outline reaches 1.52 radii
+/// along its long side (and 0.77 across), and the bank is a few blocks more. It is
+/// smaller than [`LAKE_REACH`], which is only how far a region must look for the record
+/// and is wider than any outline. At 2.2 the rule took about 26% of the lakes of five
+/// seeds (24.8% to 32.0%); the share at this value is in the pull request.
+pub const LAKE_LIFT_REACH: f64 = 1.6;
 
 /// One lake: where it is, how large, which way its river comes from, the height of
 /// its water and who it is (§12.18). Made by the map level that chose it and
@@ -108,6 +120,21 @@ pub struct LakeFacts<'a> {
     pub coast: &'a [f64],
 }
 
+/// **The chance that a node has a lake: the one place that says how many lakes there
+/// are.** `lv` is the map level, `steep` the node's steepness scaled by the area it
+/// drains (blocks per block): a lake needs gentle land, so the steeper the node the
+/// smaller the chance.
+///
+/// PROVISIONAL: the prototype's chance, which does not read the climate. The owner
+/// decided (21 and 22 December) that inland water follows humidity, from one river
+/// through dry land to about a third water in the wettest regions; that is the
+/// coming issue #569 (section 12.22) and it changes only this function (and where it is
+/// called from, if the climb has to learn the humidity first: the heights never
+/// read the climate today, section 12.4). Do not tune the numbers here.
+pub fn lake_chance(lv: usize, steep: f64) -> f64 {
+    LAKE_CHANCE[lv] * (1.0 - steep / (0.35 * YOUNG[lv])).max(0.0)
+}
+
 /// See [`LakeFacts`].
 pub fn lake_radii(f: &LakeFacts) -> Vec<f64> {
     let nn = f.n * f.n;
@@ -123,8 +150,7 @@ pub fn lake_radii(f: &LakeFacts) -> Vec<f64> {
         if f.flags[v] & (flag::SEED | flag::SEA | flag::LAKE | flag::SINK) != 0
             || f.first_down[v] >= 8
             || f.first_area[v] < LAKE_MIN_CELLS * f.cell_area
-            || lo01(h)
-                >= LAKE_CHANCE[lv] * (1.0 - f.steep[v] * f.factor[v] / (0.35 * YOUNG[lv])).max(0.0)
+            || lo01(h) >= lake_chance(lv, f.steep[v] * f.factor[v])
             || f.coast[v] * 130.0 * 1000.0 < LAKE_MIN_COAST * sp
         {
             continue;

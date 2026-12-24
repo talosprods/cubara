@@ -5,7 +5,7 @@
 //! is what makes a committed reference image *evidence*: if this rendered anything
 //! other than what the game renders, a passing golden test would prove nothing.
 
-use cubara_voxel::{Chunk, ChunkCoord, MeshContext};
+use cubara_voxel::{Chunk, ChunkCoord, MeshContext, WaterLook};
 
 use crate::anchor::{self, Anchor};
 use crate::arena::{ChunkArena, MeshedNode, NodeId};
@@ -63,6 +63,15 @@ pub type PanelShot = (
     (f32, f32),
 );
 
+/// What lies on the floor in a headless frame.
+#[derive(Clone, Debug, Default)]
+pub struct Floor {
+    pub looks: crate::floor::FloorLooks,
+    pub items: Vec<crate::floor::FloorItem>,
+    /// Seconds, for how far round and how high each thing is.
+    pub time: f64,
+}
+
 /// Not `Copy`: `panel` holds the screen's slot contents, whose length depends
 /// on the grid width. `Clone` is enough -- a `Shot` is built once per test.
 #[derive(Clone, Debug)]
@@ -109,6 +118,8 @@ pub struct Shot {
     pub cracking: Option<([i32; 3], f32)>,
     /// Saplings to draw, by block (`SEASONS.md` §8.2).
     pub props: Vec<[i32; 3]>,
+    /// What lies on the floor, or nothing.
+    pub floor: Floor,
     /// Hotbar slots to draw along the bottom, or `None` for no HUD. Plain data
     /// -- a golden test builds it directly, with no sim and no inventory,
     /// which is the point of `HotbarView` carrying colours and counts rather
@@ -176,6 +187,7 @@ impl Default for Shot {
             highlighted_block: None,
             cracking: None,
             props: Vec::new(),
+            floor: Floor::default(),
             hotbar: None,
             panel: None,
             health: None,
@@ -361,6 +373,7 @@ pub fn render_with_far_trees(
         far_trees,
         shot,
         &crate::materials::Palette::default(),
+        WaterLook::GAME,
     )
 }
 
@@ -374,6 +387,9 @@ pub fn render_with_far_trees(
 /// ([`crate::far::ground_materials_in`]) -- taken from the palette and not
 /// from `far_params.materials`, of which only the soil's depth is read, so
 /// a caller cannot recolour the one and forget the other (#423).
+///
+/// And with the water that runs drawn as `water_look` says: `--water-look`,
+/// for the same kind of choice ([`WaterLook::GAME`] is the game's).
 pub fn render_with_far_trees_in(
     meshed: impl IntoIterator<Item = MeshedNode>,
     far: &[crate::far::FarPatch<'_>],
@@ -381,6 +397,7 @@ pub fn render_with_far_trees_in(
     far_trees: FarTreesShot<'_>,
     shot: Shot,
     palette: &crate::materials::Palette,
+    water_look: WaterLook,
 ) -> Option<Frame> {
     let far_params = far_params.map(|p| crate::far::FarParams {
         materials: crate::far::ground_materials_in(p.materials.soil_depth, palette),
@@ -390,7 +407,7 @@ pub fn render_with_far_trees_in(
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
     render_arena(
         shot,
-        palette,
+        (palette, water_look),
         (far, far_params, crate::far::FarCulling::default()),
         far_trees,
         tree_data,
@@ -423,7 +440,7 @@ pub fn render_with_far_culled(
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
     render_arena(
         shot,
-        &crate::materials::Palette::default(),
+        (&crate::materials::Palette::default(), WaterLook::GAME),
         (far, far_params, culling),
         FarTreesShot::NONE,
         tree_data,
@@ -446,7 +463,7 @@ pub fn render_with_far_culled(
 pub fn render_chunks(chunks: &[(ChunkCoord, Chunk)], shot: Shot) -> Option<Frame> {
     render_arena(
         shot,
-        &crate::materials::Palette::default(),
+        (&crate::materials::Palette::default(), WaterLook::GAME),
         (&[], None, crate::far::FarCulling::default()),
         FarTreesShot::NONE,
         Vec::new(),
@@ -547,11 +564,11 @@ impl NodeTrees {
 /// them. `tree_data` is each node's already-resolved tree positions +
 /// model (issue #332, R2) -- empty for [`render_chunks`], which has no
 /// `cubara_world::mesh::BuiltNode`s to have carried any. `palette` is what
-/// the block textures are loaded under: the default everywhere but
-/// [`render_with_far_trees_in`].
+/// the block textures are loaded under and `water_look` how water that runs
+/// is drawn: the game's everywhere but [`render_with_far_trees_in`].
 fn render_arena(
     shot: Shot,
-    palette: &crate::materials::Palette,
+    (palette, water_look): (&crate::materials::Palette, WaterLook),
     (far, far_params, culling): (
         &[crate::far::FarPatch<'_>],
         Option<crate::far::FarParams>,
@@ -598,6 +615,7 @@ fn render_arena(
         highlighted_block,
         cracking,
         props,
+        floor,
         hotbar,
         panel,
         health,
@@ -719,7 +737,7 @@ fn render_arena(
         &tex_view,
         &tex_sampler,
         tree_models,
-        mesh_assets.water_layer(),
+        mesh_assets.water_paint(water_look),
     );
     // Fog off: a golden test wants the same pixels every run, and this
     // crate's headless callers have no render-radius concept of their own
@@ -727,6 +745,10 @@ fn render_arena(
     // `cubara-app`'s job, which is why `--screenshot`/the golden tests never
     // see it either).
     scene.set_props(props);
+    if !floor.items.is_empty() {
+        scene.set_floor_looks(&device, &queue, &floor.looks);
+        scene.set_floor(floor.items, floor.time);
+    }
     scene.set_camera(
         &device,
         &queue,

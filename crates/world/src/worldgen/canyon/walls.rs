@@ -347,39 +347,22 @@ impl Walls {
             return 0;
         }
         let k = (at & !FAULTED) as usize;
-        let (lx, lz) = (
-            (x - self.x0).rem_euclid(LIST),
-            (z - self.z0).rem_euclid(LIST),
-        );
-        let (i, j) = ((lx / FOLD_LATTICE) as usize, (lz / FOLD_LATTICE) as usize);
-        let l = f64::from(FOLD_LATTICE);
-        let (u, v) = (
-            f64::from(lx % FOLD_LATTICE) / l,
-            f64::from(lz % FOLD_LATTICE) / l,
-        );
-        let mix = |c: &[f64]| {
-            let a = j * TILT_ROW + i;
-            fold_mix([c[a], c[a + 1], c[a + TILT_ROW], c[a + TILT_ROW + 1]], u, v)
-        };
-        let fold = mix(&self.corners[k..k + TILT_CORNERS]);
-        let mut throw = 0.0f64;
-        if at & FAULTED != 0 {
-            let bend = mix(&self.corners[k + TILT_CORNERS..k + 2 * TILT_CORNERS]);
-            let (fx, fz) = (f64::from(x), f64::from(z));
-            let (ci, cj) = (
-                (fx / FAULT_CELL).floor() as i64,
-                (fz / FAULT_CELL).floor() as i64,
-            );
-            for (line, amp) in &self.faults {
-                if (line.cell.0 - ci).abs() > 1 || (line.cell.1 - cj).abs() > 1 {
-                    continue;
-                }
-                if let Some(t) = line.along(fx, fz) {
-                    throw += FaultLine::throw(*amp, t, line.across(fx, fz, bend));
-                }
-            }
-        }
-        ((fold + throw) * 256.0).floor() as i64
+        let end = k + if at & FAULTED != 0 { 2 } else { 1 } * TILT_CORNERS;
+        tilt_of(&self.corners[k..end], &self.faults, x, z)
+    }
+
+    /// The least corner of the lists' cells, and how many there are across and
+    /// down.
+    pub(super) fn lists(&self) -> ([i32; 2], [usize; 2]) {
+        ([self.x0, self.z0], [self.w, self.h])
+    }
+
+    /// The lowest any of its lines lies, 1/256 block above the sea.
+    pub(super) fn lowest_line(&self) -> i64 {
+        let lines = self.pieces.iter().map(|p| p.lmin);
+        lines
+            .reduce(f64::min)
+            .map_or(i64::MAX, |l| l.floor() as i64)
     }
 
     /// The distance from `(x, z)` to piece `i`, with `L`, `f` and `u` at its
@@ -711,8 +694,10 @@ pub(crate) fn regions(canyon: &Canyon, m: f64) -> Vec<RegionKey> {
     let (lo, hi) = canyon.lifted_area();
     let sp = SPACING[3];
     // The lines of a node lie within `REACH` spacings of it; two more for the
-    // arms' nodes and the bound's fit.
-    let pad = m + (crate::worldgen::hydro::REACH + 2.0) * sp;
+    // arms' nodes and the bound's fit; and a line looks `LAKE_WALK` nodes down its
+    // river for the lake it runs into (§12.30).
+    let pad =
+        m + (crate::worldgen::hydro::REACH + 2.0 + crate::worldgen::hydro::LAKE_WALK as f64) * sp;
     let rsz = REGION_NODES as f64 * sp;
     let r = |v: f64| (v / rsz).floor() as i64;
     let (rx0, rx1) = (r(f64::from(lo[0]) - pad), r(f64::from(hi[0]) + pad));
@@ -923,6 +908,85 @@ pub(crate) fn made(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Made {
     }
 }
 
+/// The tilt at `(x, z)`, 1/256 block, from what its cell of [`LIST`] blocks keeps:
+/// [`TILT_CORNERS`] folds, and as many bends where one of `faults` can reach it.
+/// The cells of folds lie on the lattice of the world, whoever asks.
+pub(super) fn tilt_of(corners: &[f64], faults: &[(FaultLine, f64)], x: i32, z: i32) -> i64 {
+    let (lx, lz) = (x.rem_euclid(LIST), z.rem_euclid(LIST));
+    let (i, j) = ((lx / FOLD_LATTICE) as usize, (lz / FOLD_LATTICE) as usize);
+    let l = f64::from(FOLD_LATTICE);
+    let (u, v) = (
+        f64::from(lx % FOLD_LATTICE) / l,
+        f64::from(lz % FOLD_LATTICE) / l,
+    );
+    let mix = |c: &[f64]| {
+        let a = j * TILT_ROW + i;
+        fold_mix([c[a], c[a + 1], c[a + TILT_ROW], c[a + TILT_ROW + 1]], u, v)
+    };
+    let (folds, bends) = corners.split_at(TILT_CORNERS);
+    let fold = mix(folds);
+    let mut throw = 0.0f64;
+    if !bends.is_empty() {
+        let bend = mix(bends);
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let (ci, cj) = (
+            (fx / FAULT_CELL).floor() as i64,
+            (fz / FAULT_CELL).floor() as i64,
+        );
+        for (line, amp) in faults {
+            if (line.cell.0 - ci).abs() > 1 || (line.cell.1 - cj).abs() > 1 {
+                continue;
+            }
+            if let Some(t) = line.along(fx, fz) {
+                throw += FaultLine::throw(*amp, t, line.across(fx, fz, bend));
+            }
+        }
+    }
+    ((fold + throw) * 256.0).floor() as i64
+}
+
+/// The faults that can throw the rock somewhere in `[lo, hi]`, blocks, in the order
+/// a place reads them, each with its throw.
+pub(super) fn faults_over(seed: u64, lo: [i32; 2], hi: [i32; 2]) -> Vec<(FaultLine, f64)> {
+    let fc = |v: i32| (f64::from(v) / FAULT_CELL).floor() as i64;
+    let mut faults = Vec::new();
+    // A column reads the lines of its own cell of faults and the eight round it,
+    // these in the order the rock's `fault` reads them.
+    for j in fc(lo[1]) - 1..=fc(hi[1]) + 1 {
+        for i in fc(lo[0]) - 1..=fc(hi[0]) + 1 {
+            if let Some(line) = FaultLine::of_cell(seed, i, j) {
+                if line.may_reach(lo.map(f64::from), hi.map(f64::from)) {
+                    faults.push((line, line.amp()));
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// What a cell of [`LIST`] blocks from the corner `low` keeps for [`tilt_of`], for a
+/// cell of its own: `fold` gives the folds at a place. (A record's cells share their
+/// edges, [`Walls::make_tilt`].)
+pub(super) fn cell_corners(
+    seed: u64,
+    low: [i32; 2],
+    faults: &[(FaultLine, f64)],
+    fold: impl Fn(f64, f64) -> f64,
+) -> Vec<f64> {
+    let at = |k: usize| {
+        let [i, j] = [k % TILT_ROW, k / TILT_ROW].map(|v| v as i32 * FOLD_LATTICE);
+        [f64::from(low[0] + i), f64::from(low[1] + j)]
+    };
+    let hi = low.map(|v| f64::from(v + LIST - 1));
+    let reached = faults
+        .iter()
+        .any(|(line, _)| line.may_reach(low.map(f64::from), hi));
+    let folds = (0..TILT_CORNERS).map(at).map(|[x, z]| fold(x, z));
+    let bends = (0..TILT_CORNERS).map(at);
+    let bends = bends.map(|[x, z]| fault_bend(seed, x, z));
+    folds.chain(bends.filter(|_| reached)).collect()
+}
+
 impl Walls {
     /// The rock's tilt over this record's lists taken from `other`'s, made
     /// ([`make_tilt`](Self::make_tilt)) over the same lists' area for pieces
@@ -967,21 +1031,7 @@ impl Walls {
                 self.z0 + self.h as i32 * LIST,
             ],
         );
-        let fc = |v: i32| (f64::from(v) / FAULT_CELL).floor() as i64;
-        // A column reads the lines of its own cell of faults and the eight round
-        // it, these in the order the rock's `fault` reads them.
-        for j in fc(lo[1]) - 1..=fc(hi[1]) + 1 {
-            for i in fc(lo[0]) - 1..=fc(hi[0]) + 1 {
-                if let Some(line) = FaultLine::of_cell(seed, i, j) {
-                    if line.may_reach(
-                        [f64::from(lo[0]), f64::from(lo[1])],
-                        [f64::from(hi[0]), f64::from(hi[1])],
-                    ) {
-                        self.faults.push((line, line.amp()));
-                    }
-                }
-            }
-        }
+        self.faults = faults_over(seed, lo, hi);
         let steep = maps.steep();
         let near = steep.near(
             [f64::from(lo[0]), f64::from(lo[1])],

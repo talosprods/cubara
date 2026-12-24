@@ -45,7 +45,7 @@
 //! module say "no floats" without a footnote. It changes `physics::step` and
 //! every pinned hash with it, so it is not this block's business.
 
-use cubara_voxel::{Angle, BlockId, Fixed, FixedVec3, ItemId, ItemStack, ItemState};
+use cubara_voxel::{Angle, BlockId, ChunkCoord, Fixed, FixedVec3, ItemId, ItemStack, ItemState};
 use cubara_world::{BlockEntity, Chest, ChestStack, Furnace, CHEST_PLACES};
 
 use cubara_sim::{InputFrame, PlayerId, PlayerState, SlotRef};
@@ -536,6 +536,32 @@ impl Effect {
                 out.push(9);
                 put_str(out, text);
             }
+            Effect::FloorItem {
+                key,
+                item,
+                count,
+                pos,
+            } => {
+                out.push(11);
+                out.extend_from_slice(&key.to_le_bytes());
+                out.extend_from_slice(&item.0.to_le_bytes());
+                out.push(*count);
+                put_fixed_vec3(out, *pos);
+            }
+            Effect::FloorGone { key } => {
+                out.push(12);
+                out.extend_from_slice(&key.to_le_bytes());
+            }
+            Effect::Edits { chunk, cells } => {
+                out.push(10);
+                put_pos(out, [chunk.x, chunk.y, chunk.z]);
+                // A chunk's 4,096 cells at most.
+                out.extend_from_slice(&(cells.len() as u16).to_le_bytes());
+                for (cell, block) in cells {
+                    out.extend_from_slice(&cell.to_le_bytes());
+                    out.extend_from_slice(&block.0.to_le_bytes());
+                }
+            }
         }
     }
 
@@ -580,6 +606,22 @@ impl Effect {
                 held: get_stack(c)?,
             })),
             9 => Effect::CommandReply(c.str()?),
+            10 => {
+                let [x, y, z] = c.pos()?;
+                let cells = c.u16()?;
+                let cell = |_| Ok((c.u16()?, BlockId(c.u16()?)));
+                Effect::Edits {
+                    chunk: ChunkCoord::new(x, y, z),
+                    cells: (0..cells).map(cell).collect::<Result<_, WireError>>()?,
+                }
+            }
+            11 => Effect::FloorItem {
+                key: c.u64()?,
+                item: ItemId(c.u16()?),
+                count: c.u8()?,
+                pos: c.fixed_vec3()?,
+            },
+            12 => Effect::FloorGone { key: c.u64()? },
             t => return Err(WireError::BadTag(t)),
         })
     }
@@ -714,6 +756,7 @@ fn put_input(out: &mut Vec<u8>, i: &InputFrame) {
     out.push(i.jump as u8);
     out.push(i.toggle_spectate as u8);
     out.push(i.breaking as u8);
+    out.push(i.fly_notch);
 }
 
 fn get_input(c: &mut Cursor<'_>) -> Result<InputFrame, WireError> {
@@ -723,6 +766,7 @@ fn get_input(c: &mut Cursor<'_>) -> Result<InputFrame, WireError> {
         jump: c.bool()?,
         toggle_spectate: c.bool()?,
         breaking: c.bool()?,
+        fly_notch: c.u8()?,
     })
 }
 
@@ -816,6 +860,9 @@ pub enum ServerMessage {
         /// a different trade.
         blocks: u64,
         items: u64,
+        /// How the server's build makes the land and its recipes
+        /// ([`rules_fingerprint`](crate::join::rules_fingerprint)).
+        rules: u64,
         /// The server's tick at the join: the hour the first picture is
         /// drawn at, before a [`Tick`](Self::Tick) has come.
         tick: u64,
@@ -869,6 +916,7 @@ impl ServerMessage {
                 you,
                 blocks,
                 items,
+                rules,
                 tick,
             } => {
                 out.push(0);
@@ -876,6 +924,7 @@ impl ServerMessage {
                 out.extend_from_slice(&you.0.to_le_bytes());
                 out.extend_from_slice(&blocks.to_le_bytes());
                 out.extend_from_slice(&items.to_le_bytes());
+                out.extend_from_slice(&rules.to_le_bytes());
                 out.extend_from_slice(&tick.to_le_bytes());
             }
             ServerMessage::Effects(effects) => {
@@ -902,6 +951,7 @@ impl ServerMessage {
                 you: PlayerId(c.u64()?),
                 blocks: c.u64()?,
                 items: c.u64()?,
+                rules: c.u64()?,
                 tick: c.u64()?,
             },
             1 => {
@@ -987,9 +1037,6 @@ mod tests {
         }
     }
 
-    /// Every variant, because a codec is exactly as correct as its least-tested
-    /// arm and the untested one is always the one that ships.
-    #[test]
     fn a_full_chest() -> Chest {
         let mut c = Chest::default();
         for (i, p) in c.places.iter_mut().enumerate() {
@@ -1022,8 +1069,25 @@ mod tests {
         assert!(get_chest(&mut Cursor::new(&bad)).is_err());
     }
 
+    /// Every variant, because a codec is exactly as correct as its least-tested
+    /// arm and the untested one is always the one that ships.
     #[test]
     fn every_effect_survives_a_round_trip() {
+        let chunk = ChunkCoord::new(-3, 7, i32::MAX / 16);
+        for cells in [
+            vec![],
+            vec![
+                (0, BlockId(0)),
+                (17, BlockId(513)),
+                (4095, BlockId(u16::MAX)),
+            ],
+            (0..4096).map(|cell| (cell, BlockId(cell / 9))).collect(),
+        ] {
+            let bytes = 15 + 4 * cells.len();
+            let batch = Effect::Edits { chunk, cells };
+            assert_eq!(batch.wire_size(), bytes, "a header and four bytes a block");
+            round_trip_effect(batch);
+        }
         round_trip_effect(Effect::Edit {
             pos: [-1, 2_000, 3],
             block: BlockId(9),
@@ -1055,6 +1119,13 @@ mod tests {
             pitch: Angle::from_raw(-7_654),
         });
         round_trip_effect(Effect::PlayerGone(PlayerId(u64::MAX)));
+        round_trip_effect(Effect::FloorItem {
+            key: 7,
+            item: ItemId(300),
+            count: 64,
+            pos: FixedVec3::from_f32([1.5, -20.25, 3.75]),
+        });
+        round_trip_effect(Effect::FloorGone { key: u64::MAX });
         round_trip_effect(Effect::PlayerShirt {
             who: PlayerId(3),
             shirt: [204, 41, 41],
@@ -1151,6 +1222,7 @@ mod tests {
                     jump: true,
                     toggle_spectate: true,
                     breaking: true,
+                    fly_notch: 17,
                 },
             },
             ClientMessage::Act(Action::Interact),
@@ -1193,6 +1265,7 @@ mod tests {
                 you: PlayerId(2),
                 blocks: 0xABCD,
                 items: 0x1234,
+                rules: 0x4242,
                 tick: 0x5678_9ABC_DEF0,
             },
             ServerMessage::Tick(1_234_567),

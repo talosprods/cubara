@@ -4,14 +4,14 @@
 //! keyboard + mouse input to [`Game`] (WASD to move, Space to jump and, held in
 //! water, to swim up (#343), mouse to look,
 //! F4 toggles Spectator (a camera that flies through everything while the body
-//! waits, #305), 1-9 or the wheel pick a hotbar slot,
+//! waits, #305; the wheel sets how fast), 1-9 or the wheel pick a hotbar slot,
 //! Esc opens the pause menu (or closes whatever screen is open -- inventory,
 //! pause, console), a click takes the cursor
 //! back, F11 or Alt+Enter toggles fullscreen). Survival and Creative both walk
 //! under gravity; Spectator flies (Space/Shift up/down, no collision) inside
 //! the same sim (`docs/PHASE1_ARCHITECTURE.md` §10).
 //!
-//! `/` opens the command console (`/tp`, `/give`, `/gamemode`, `/seed` --
+//! T or `/` opens the command console, where Ctrl+V pastes (`/tp`, `/give`, `/gamemode`, `/seed` --
 //! `ROADMAP.md`'s phase 3 note); `C` in the pause menu switches survival/creative -- creative walks too,
 //! takes no damage, and has unlimited blocks (owner's calls, 2026-09-18 and
 //! 2026-11-09).
@@ -20,6 +20,7 @@ mod arena_capacity;
 mod bench;
 mod caps;
 mod capture;
+mod clipboard;
 mod day;
 #[cfg(test)]
 mod far_census;
@@ -83,7 +84,7 @@ use winit::event::{
 /// Touchpad scroll distance, in pixels, that counts as one wheel notch.
 const PIXELS_PER_NOTCH: f32 = 40.0;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 /// What a mouse button does while playing.
@@ -156,6 +157,11 @@ struct App {
     screen_was_open: bool,
     /// Whether an Alt key is down, for Alt+Enter.
     alt_held: bool,
+    /// Whether the key that goes with C and V is: Cmd on a Mac, Ctrl elsewhere.
+    ctrl_held: bool,
+    /// The key that opened the console, for as long as it is held: what it repeats
+    /// is not typed.
+    console_opener: Option<KeyCode>,
     /// Last known cursor position in window pixels. Only meaningful while the
     /// inventory screen is open -- a captured cursor does not move.
     cursor: (f32, f32),
@@ -197,6 +203,12 @@ struct App {
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
+    /// How water that runs looks: the game's, or `--water-look`'s.
+    water_look: cubara_voxel::WaterLook,
+    /// How long this window has drawn, in seconds, frame by frame: what moves
+    /// the water that runs (`WaterView::clock`). Time on screen and nobody
+    /// else's: no part of the world, never saved or sent.
+    water_clock: f64,
     /// `--present fifo|fiforelaxed|mailbox|immediate`: asked for when the
     /// surface offers it.
     present: Option<wgpu::PresentMode>,
@@ -295,6 +307,12 @@ fn any_screen_open(game: &Game) -> bool {
     game.screen_open()
 }
 
+/// Whether a key opens the command console: T, the key beside the right Shift, or
+/// whichever one types a `/` on this keyboard.
+fn opens_console(code: KeyCode, text: Option<&str>) -> bool {
+    matches!(code, KeyCode::KeyT | KeyCode::Slash) || text == Some("/")
+}
+
 /// What pressing Escape does, decided from `Game`'s screen state alone -- no
 /// window, so it's a plain function of state and testable without one, the
 /// same shape as `capture::apply`.
@@ -362,7 +380,7 @@ fn menu_text(game: &Game) -> Option<String> {
              [C] play mode: {mode}\n\
              [O] Options\n\
              {new_world}\n\
-             Commands: press / -- /tp x y z, /give item [count], /gamemode, /seed"
+             Commands: press T or / -- /tp x y z, /give item [count], /gamemode, /seed"
         ));
     }
     game.console_reply().map(str::to_string)
@@ -623,7 +641,20 @@ impl App {
     /// layout and modifiers (Shift for `/`, an AZERTY `q` where QWERTY has
     /// `a`, ...); `code` alone cannot spell a command.
     fn console_key(&mut self, code: KeyCode, pressed: bool, event: &KeyEvent) {
+        if self.console_opener == Some(code) {
+            if pressed && event.repeat {
+                return;
+            }
+            self.console_opener = None;
+        }
         if !pressed {
+            return;
+        }
+        // AltGr is Ctrl and Alt at once on some layouts, and types.
+        let v = matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v"));
+        if v && self.ctrl_held && !self.alt_held {
+            let text = clipboard::text().unwrap_or_default();
+            text.chars().for_each(|c| self.game.console_push(c));
             return;
         }
         match code {
@@ -716,6 +747,7 @@ impl ApplicationHandler for App {
         }
         renderer.set_transition(self.transition);
         renderer.set_swap_fade(self.swap_fade);
+        renderer.set_water_look(self.water_look);
         log::info!(
             "frame cap {cap:?}: the window presents {:?}",
             renderer.present_mode()
@@ -772,6 +804,7 @@ impl ApplicationHandler for App {
         self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
+        renderer.set_floor_looks(&self.game.floor_looks());
         self.renderer = Some(renderer);
         // Capture the mouse for first-person look (Esc releases it). A window
         // concern, so the app owns it rather than the renderer.
@@ -800,6 +833,16 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// Every way out saves: the red button, and also Cmd+Q, Quit in the menu
+    /// bar, logging out and shutting down, which tell no window anything.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if self.bench.is_none() {
+            self.game.save();
+        }
+        // The benchmark child is ours: it must not outlive the window.
+        self.stop_tuning();
+    }
+
     /// The wait after a skipped frame is over: ask for the next one.
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if let (StartCause::ResumeTimeReached { .. }, Some(renderer)) = (cause, &self.renderer) {
@@ -821,9 +864,6 @@ impl ApplicationHandler for App {
                 // phase 1 delivers a world that "is still there after you close
                 // it", and until now closing it was exactly when it stopped
                 // being there.
-                self.game.save();
-                // The benchmark child is ours: it must not outlive the window.
-                self.stop_tuning();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
@@ -876,9 +916,15 @@ impl ApplicationHandler for App {
                 // too: a release while unfocused may never reach us.
                 self.game.release_held_input();
                 self.alt_held = false;
+                self.ctrl_held = false;
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.alt_held = mods.state().alt_key();
+                self.ctrl_held = if cfg!(target_os = "macos") {
+                    mods.state().super_key()
+                } else {
+                    mods.state().control_key()
+                };
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -925,8 +971,12 @@ impl ApplicationHandler for App {
                         // An explicit save as well as the one on exit: a crash
                         // or a lost window should not have to cost the session.
                         self.game.save();
-                    } else if code == KeyCode::Slash && pressed && !any_screen_open(&self.game) {
+                    } else if pressed
+                        && opens_console(code, event.text.as_deref())
+                        && !self.game.inventory_open()
+                    {
                         self.game.open_console();
+                        self.console_opener = Some(code);
                         self.follow_screen();
                     } else if code == KeyCode::KeyO
                         && pressed
@@ -980,8 +1030,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                // Only while playing: with a screen open the wheel is not
-                // aimed at the hotbar.
+                // Only while playing: with a screen open the wheel is aimed at
+                // neither the hotbar nor the flight speed.
                 if self.cursor_captured && !self.game.inventory_open() {
                     let lines = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
@@ -989,7 +1039,7 @@ impl ApplicationHandler for App {
                         // finger travel per slot.
                         MouseScrollDelta::PixelDelta(p) => p.y as f32 / PIXELS_PER_NOTCH,
                     };
-                    self.game.scroll_hotbar(lines);
+                    self.game.scroll(lines);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -1141,13 +1191,18 @@ impl ApplicationHandler for App {
                     renderer.set_hour(hour.share(self.game.clock_ticks()));
                 }
                 // Whether the eye is under water, and where the water has to
-                // be opaque by (issue #341): the world's and the rings' to say.
-                renderer.set_water_view(streaming.water_view(
-                    self.game.world(),
-                    self.game.terrain(),
-                    camera.eye,
-                    self.far.is_some(),
-                ));
+                // be opaque by (issue #341): the world's and the rings' to
+                // say. How far the water that runs has run: this window's.
+                self.water_clock += f64::from(dt.max(0.0));
+                renderer.set_water_view(cubara_render::WaterView {
+                    clock: self.water_clock,
+                    ..streaming.water_view(
+                        self.game.world(),
+                        self.game.terrain(),
+                        camera.eye,
+                        self.far.is_some(),
+                    )
+                });
                 // Spectating hides the play HUD (#305): no hotbar, hearts or
                 // crosshair. The outline and cracks go too, because the sim
                 // gives a spectator no target and the server no swing.
@@ -1200,6 +1255,7 @@ impl ApplicationHandler for App {
                     menu_text(&self.game)
                 };
                 renderer.set_props(self.game.plants_in_sight());
+                renderer.set_floor(self.game.things_on_the_floor(), self.game.floor_time());
                 let presented = renderer.render(
                     camera,
                     self.game.selected_block(),
@@ -1460,6 +1516,16 @@ fn main() {
             }
         },
     };
+    // `--water-look FIELD=VALUE[,...]`: how water that runs looks, in place
+    // of the game's own (`cubara_voxel::WaterLook`), in the window, a
+    // screenshot from an eye or `--bench RADIUS` -- to compare looks, and to
+    // measure what one costs. Refused rather than defaulted, like `--size`.
+    let water_look = time_flag("--water-look").map_or(cubara_voxel::WaterLook::GAME, |text| {
+        cubara_voxel::WaterLook::parse(text).unwrap_or_else(|e| {
+            eprintln!("--water-look: {e}, e.g. --water-look tile=strong,foam_mix=0.6");
+            std::process::exit(2);
+        })
+    });
     let present = args.iter().position(|a| a == "--present").map(|i| {
         args.get(i + 1)
             .and_then(|m| present::parse_present(m))
@@ -1655,8 +1721,8 @@ fn main() {
             // window for 60 s from process start, timed present to present.
             // `--bench worldgen`: what generating the world costs -- a column,
             // a chunk, a level-2 node, a far patch at four levels -- around
-            // the gate's four eyes; then the maps, the climate (#361) and a
-            // chunk wholly in rock (#570). No
+            // the gate's four eyes; then the maps, the climate (#361), a
+            // chunk wholly in rock and what the rock layers would cost (#570). No
             // GPU (issue #349).
             bench::Target::Worldgen => {
                 let (eyes, landscape) = bench::landscape_eyes();
@@ -1672,6 +1738,8 @@ fn main() {
                 log::info!("{}", worldgen_cost::maps_run(&gen).line());
                 log::info!("{}", worldgen_cost::climate_run(&gen, &points).line());
                 log::info!("{}", worldgen_cost::rock_run(&gen, blocks, &points).line());
+                let layers = worldgen_cost::layers_run(bench::GATE_SEED, blocks, &points);
+                log::info!("{}", layers.line());
                 return;
             }
             // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
@@ -1913,6 +1981,7 @@ fn main() {
             radius,
             size,
             bench::View {
+                floor: flag("--floor").and_then(|n| n.parse().ok()).unwrap_or(0),
                 eye,
                 squash,
                 far: args
@@ -1923,6 +1992,7 @@ fn main() {
                 far_trees,
                 rings,
                 hour,
+                water_look,
             },
             overlay,
             gpu_timing,
@@ -2008,6 +2078,7 @@ fn main() {
             far_quad_scale,
             far_trees,
             palette,
+            water_look,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png
@@ -2047,6 +2118,7 @@ fn main() {
         swap_fade,
         rings,
         no_far_trees: !far_trees,
+        water_look,
         present,
         frame_latency,
         pace: args.iter().any(|a| a == "--pace").then(Pace::new),
@@ -2054,6 +2126,10 @@ fn main() {
         hour: day::Hour::of_flags(hour.map(|m| m.share), day_seconds, window_walk),
         ..App::default()
     };
+    // A benchmark is not somebody's game: it keeps nothing.
+    if app.bench.is_some() {
+        app.game.no_autosave();
+    }
     event_loop.run_app(&mut app).expect("run app");
 }
 
@@ -2232,6 +2308,16 @@ mod tests {
             menu_text(&game).is_some_and(|t| t.contains("Creative")),
             "the pause menu must reflect the switch, not just the game's own state"
         );
+    }
+
+    #[test]
+    fn t_and_every_way_to_type_a_slash_open_the_console() {
+        assert!(opens_console(KeyCode::KeyT, Some("t")));
+        assert!(opens_console(KeyCode::Slash, Some("-")));
+        assert!(opens_console(KeyCode::Digit7, Some("/")));
+        assert!(opens_console(KeyCode::NumpadDivide, Some("/")));
+        assert!(!opens_console(KeyCode::Digit7, Some("7")));
+        assert!(!opens_console(KeyCode::KeyC, None));
     }
 
     #[test]

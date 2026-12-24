@@ -24,6 +24,19 @@
 //! ([`eye_under_water`], `Player::tick_breath`). All of it runs inside
 //! [`step`], so the server's tick and a client's prediction -- both
 //! `Sim::tick` -- cannot disagree about any of it.
+//!
+//! **Climbing out.** A swimmer who pushes against a solid block is lifted onto
+//! the bank, when the bank is at most [`CLIMB_BANK`] = 1 block over the water's
+//! surface and the space over it is free. In this engine's terms: the water's
+//! surface is the top of the swimmer's feet's block when that is the top block
+//! of its water column (so the feet are less than a block under it). If the
+//! horizontal move is blocked, the box is lifted to stand exactly one block
+//! over that surface and the same move is made again; the lift stands only if
+//! it, and the move after it, are blocked by nothing. So a bank whose top is a
+//! block over the surface is climbed, a bank two blocks over is a wall, and
+//! so is a one-block bank with a block on top of it (the box needs the room).
+//! A swimmer more than a block under the surface has to rise first. Walking on
+//! land never steps up: only water lifts.
 
 use glam::Vec3;
 
@@ -82,6 +95,9 @@ const WADE_SPEED: Fixed = Fixed::from_raw(WALK_SPEED.raw() / 2);
 /// How many blocks of water, one on the other, a fall must end in to do no
 /// damage.
 const DEEP_WATER: i32 = 2;
+/// How far over the water's surface a bank's top may be for a swimmer to
+/// climb out onto it, blocks. The swimmer is lifted to exactly this height.
+const CLIMB_BANK: i32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Aabb {
@@ -193,6 +209,53 @@ fn holding_jump(input: &InputFrame) -> bool {
     input.move_axes[1] > 0.0
 }
 
+/// The block the swimmer's feet are in, if it is the top block of its water
+/// column: the water's surface is then the top of that block, `y + 1`. `None`
+/// when the feet are not in water or more than a block under the surface.
+fn surface_at_feet(aabb: &Aabb, is_water: &impl Fn(i32, i32, i32) -> bool) -> Option<i32> {
+    let feet = aabb.feet();
+    let (x, y, z) = (
+        feet.x.floor_block(),
+        feet.y.floor_block(),
+        feet.z.floor_block(),
+    );
+    (is_water(x, y, z) && !is_water(x, y + 1, z)).then_some(y + 1)
+}
+
+/// Where a swimmer pushed against a wall ends up, if the wall is a bank it
+/// climbs out onto: `flat` (the box after the vertical move, before the
+/// horizontal ones) lifted, no higher than it needs to be (to the surface's height, else
+/// [`CLIMB_BANK`] block over it), then moved horizontally again. `None` when it does not
+/// apply, or when the lifted box is blocked: by a ceiling, by a bank higher
+/// than that, or by a block over the bank.
+fn climb_out(
+    flat: Aabb,
+    swimming: bool,
+    pushed_against_a_wall: bool,
+    player: &Player,
+    is_solid: &impl Fn(i32, i32, i32) -> bool,
+    is_water: &impl Fn(i32, i32, i32) -> bool,
+) -> Option<Aabb> {
+    if !swimming || !pushed_against_a_wall {
+        return None;
+    }
+    let surface = surface_at_feet(&flat, is_water)?;
+    let per_tick = |v: Fixed| v.div_floor(TICKS_PER_SECOND);
+    // The lowest lift that works: first onto the surface's own height (a bank
+    // level with the water, which is then walked onto and not hopped), and
+    // only if that is still blocked one block over it.
+    (0..=CLIMB_BANK).find_map(|over| {
+        let lift = Fixed::from_blocks(surface + over) - flat.feet().y;
+        let (lifted, blocked, _) = move_axis(flat, 1, lift, is_solid);
+        if blocked {
+            return None;
+        }
+        let (lifted, x_blocked, _) = move_axis(lifted, 0, per_tick(player.velocity.x), is_solid);
+        let (lifted, z_blocked, _) = move_axis(lifted, 2, per_tick(player.velocity.z), is_solid);
+        (!x_blocked && !z_blocked).then_some(lifted)
+    })
+}
+
 /// Advance one fixed tick of walking physics. Turns by `input.look_delta`
 /// like every mode does, applies gravity and a jump impulse, then resolves
 /// movement against `is_solid` in the fixed Y, X, Z order.
@@ -276,14 +339,36 @@ pub(crate) fn step(
     // judge before jumping, speed is a number they cannot see. Accumulate
     // while descending and airborne; spend it on landing.
     let dropped = before_y - aabb.feet().y;
-    if !player.on_ground && dropped > Fixed::ZERO {
-        player.fall_distance += dropped;
+    // A rise takes it back: bobbing in water one block deep is no fall.
+    if !player.on_ground {
+        player.fall_distance = (player.fall_distance + dropped).max(Fixed::ZERO);
     }
     // **No step-up.** Walking into a one-block rise stops you, and you jump
     // onto it. It used to lift the player automatically; the owner asked for
     // that off, because it reads as the game jumping for you.
-    let (aabb, _, _) = move_axis(aabb, 0, per_tick(player.velocity.x), &is_solid);
-    let (aabb, _, _) = move_axis(aabb, 2, per_tick(player.velocity.z), &is_solid);
+    let flat = aabb;
+    let (aabb, x_blocked, _) = move_axis(aabb, 0, per_tick(player.velocity.x), &is_solid);
+    let (aabb, z_blocked, _) = move_axis(aabb, 2, per_tick(player.velocity.z), &is_solid);
+
+    // Climbing out of the water onto a bank (see the module's doc): a swimmer
+    // pushed against a wall is lifted, and the same horizontal move is tried
+    // again from there. It holds only if the lifted move is blocked on no
+    // axis, which is the block above the bank being free and the bank being
+    // no higher than one block over the surface.
+    let aabb = match climb_out(
+        flat,
+        swimming,
+        x_blocked || z_blocked,
+        player,
+        &is_solid,
+        &is_water,
+    ) {
+        Some(climbed) => {
+            player.velocity.y = Fixed::ZERO;
+            climbed
+        }
+        None => aabb,
+    };
 
     let feet = aabb.feet();
     player.pos = FixedVec3::new(feet.x, feet.y + EYE_HEIGHT, feet.z);
@@ -776,6 +861,86 @@ mod water_tests {
     /// sub-unit `div_floor` rounds by.
     fn is_per_tick(distance: Fixed, speed: Fixed) -> bool {
         (distance.raw() - speed.raw() / TICKS_PER_SECOND).abs() <= 1
+    }
+
+    /// A pool 3 deep (cells `1..=3`, surface at `y = 4`) for `z >= 0`, and
+    /// for `z < 0` a bank of solid cells up to and including `y = top`.
+    fn bank(top: i32) -> impl Fn(i32, i32, i32) -> bool {
+        move |_x, y, z| y <= 0 || (z < 0 && y <= top)
+    }
+
+    fn pool_by_the_bank(_x: i32, y: i32, z: i32) -> bool {
+        z >= 0 && (1..=3).contains(&y)
+    }
+
+    /// Ten ticks of pushing forward (towards the bank) from the top of the
+    /// water, the feet half a block under its surface.
+    fn push_against(top: i32, input: InputFrame) -> Player {
+        let mut player = player_with_feet_at(Fixed::from_raw(7 * ONE / 2));
+        let solid = bank(top);
+        for _ in 0..10 {
+            step(&mut player, &input, &solid, pool_by_the_bank);
+        }
+        player
+    }
+
+    /// **A bank one block over the surface is climbed**: the swimmer ends
+    /// standing on it, its top at `y = 5`, in the bank's column.
+    #[test]
+    fn a_swimmer_climbs_out_onto_a_bank_one_block_over_the_water() {
+        let player = push_against(4, forward());
+        assert_eq!(feet_of(&player), Fixed::from_blocks(5), "not on the bank");
+        assert!(player.pos.z < Fixed::ZERO, "still in the water's column");
+        assert!(player.on_ground);
+    }
+
+    /// **A bank level with the water is walked onto, not hopped**: on no tick
+    /// do the feet come more than a hair above its top (`y = 4`).
+    #[test]
+    fn a_swimmer_pushed_against_a_level_bank_is_not_lifted_over_it() {
+        let mut player = player_with_feet_at(Fixed::from_raw(7 * ONE / 2));
+        let solid = bank(3);
+        let hair = Fixed::from_raw(ONE / 100);
+        for tick in 0..40 {
+            step(&mut player, &forward(), &solid, pool_by_the_bank);
+            assert!(
+                feet_of(&player) <= Fixed::from_blocks(4) + hair,
+                "tick {tick}: feet at {:?}, over a bank topped at 4",
+                feet_of(&player)
+            );
+        }
+        assert!(player.pos.z < Fixed::ZERO, "never got onto the bank");
+    }
+
+    /// **A bank two blocks over it stays a wall**.
+    #[test]
+    fn a_bank_two_blocks_over_the_water_is_a_wall() {
+        let player = push_against(5, forward());
+        assert!(player.pos.z >= Fixed::ZERO, "went through the wall");
+        assert!(feet_of(&player) < Fixed::from_blocks(5), "was lifted");
+    }
+
+    /// The room above the bank is needed: a block on it makes it a wall.
+    #[test]
+    fn a_block_over_the_bank_stops_the_climb() {
+        let mut player = player_with_feet_at(Fixed::from_raw(7 * ONE / 2));
+        let solid = |x: i32, y: i32, z: i32| bank(4)(x, y, z) || (z < 0 && y == 6);
+        for _ in 0..10 {
+            step(&mut player, &forward(), solid, pool_by_the_bank);
+        }
+        assert!(player.pos.z >= Fixed::ZERO);
+    }
+
+    /// Only water lifts: on dry land the same bank is a wall (there is no
+    /// step-up there; the owner switched it off).
+    #[test]
+    fn on_land_a_one_block_rise_is_still_a_wall() {
+        let mut player = player_with_feet_at(Fixed::from_blocks(4));
+        let solid = bank(4);
+        for _ in 0..30 {
+            step(&mut player, &forward(), &solid, dry);
+        }
+        assert!(player.pos.z >= Fixed::ZERO);
     }
 
     /// The owner's number, written out here and not read from the constant

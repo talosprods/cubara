@@ -469,6 +469,7 @@ fn facing_runs(
 /// First-fit free-list suballocator over a fixed capacity of fixed-size units
 /// (vertices or indices). Free ranges are kept sorted and coalesced so repeated
 /// load/unload churn doesn't permanently fragment the arena.
+#[derive(Clone)]
 pub(crate) struct SlabAllocator {
     capacity: u32,
     /// Sorted, non-overlapping, non-adjacent `(offset, len)` free ranges.

@@ -49,27 +49,32 @@ const SIM_VERTICAL_CHUNK_RADIUS: i32 = 2;
 /// rather than a second notion of "nearby" (issue #387 decision 3).
 pub type RegionKey = (i32, i32, i32);
 
-/// One region's edits: world block coord → the block placed there.
+/// One chunk's edits: the block placed at each edited cell, by the cell's number
+/// in its chunk ([`ChunkCoord::local_index`]), ascending.
 ///
-/// `BTreeMap`, not `HashMap`: iteration order is part of the world's
-/// observable state once this is saved or hashed, and `ARCHITECTURE.md` Rule 1
-/// forbids results that depend on unordered iteration.
-pub type RegionEdits = BTreeMap<[i32; 3], BlockId>;
+/// A sorted list and not a map: a chunk has 4,096 cells at most, and this is what
+/// an edit copies while a snapshot is held.
+pub type ChunkEdits = Vec<(u16, BlockId)>;
 
-/// Every edit in the world, filed by region, each region's map behind its own
-/// `Arc` -- **structural sharing** (issue #387 decision 3).
+/// One region's edits, by chunk, each chunk's behind its own `Arc`.
+pub type RegionEdits = BTreeMap<ChunkCoord, Arc<ChunkEdits>>;
+
+/// Every edit in the world, filed by region and by chunk, each region's and each
+/// chunk's behind an `Arc` -- **structural sharing** (issue #387 decision 3).
 ///
 /// A [`WorldSnapshot`] holds the same `Arc`s the [`World`] does. Editing while
-/// one is held copies the outer map (one entry per edited region) and the one
-/// region's map the edit lands in, never the whole set; the untouched
-/// regions stay shared. Before this, a mesh job's snapshot was a whole
-/// `Arc<World>`, and the next tick's `Arc::make_mut` copied every edit ever
-/// made -- linear in the world's history, sixty times a second while meshing
-/// was in flight (critical review F4).
+/// one is held copies the outer map (one entry per edited region), the one
+/// region's list of chunks, and the edits of the one chunk the edit lands in;
+/// everything else stays shared. A region's edits used to be one map, and a
+/// flood fills a region with a hundred thousand of them: every step of the water
+/// copied them all, in the frame, for as long as a mesh job held a snapshot
+/// (`docs/WATER_FLOW.md` §6.5).
 ///
-/// Both levels are `BTreeMap`s, so iteration is a total order fixed by the
-/// positions alone (Rule 1): regions ascending, positions ascending within
-/// each.
+/// Both maps are `BTreeMap`s and a chunk's list is sorted, so iteration is a
+/// total order fixed by the positions alone (Rule 1): regions ascending, chunks
+/// ascending within each, cells ascending within each. No region and no chunk is
+/// filed empty, so two maps with the same edits are equal however they came by
+/// them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditMap {
     regions: BTreeMap<RegionKey, Arc<RegionEdits>>,
@@ -81,30 +86,90 @@ impl EditMap {
         region_of(ChunkCoord::from_block(pos[0], pos[1], pos[2]))
     }
 
-    /// The edit at `pos`, if any.
-    pub fn get(&self, pos: &[i32; 3]) -> Option<&BlockId> {
-        self.regions.get(&Self::region_key(*pos))?.get(pos)
+    /// The edits of `chunk`, or none.
+    pub fn chunk(&self, chunk: ChunkCoord) -> &[(u16, BlockId)] {
+        self.regions
+            .get(&region_of(chunk))
+            .and_then(|region| region.get(&chunk))
+            .map_or(&[], |edits| edits.as_slice())
     }
 
-    /// Record `block` at `pos`, copying that region's map first if a snapshot
-    /// still shares it. Returns what was there.
+    /// The edit at `pos`, if any.
+    pub fn get(&self, pos: &[i32; 3]) -> Option<&BlockId> {
+        let edits = self.chunk(ChunkCoord::from_block(pos[0], pos[1], pos[2]));
+        let at = edits.binary_search_by_key(&ChunkCoord::local_index(*pos), |&(cell, _)| cell);
+        at.ok().map(|at| &edits[at].1)
+    }
+
+    /// Record `block` at `pos`, copying what a snapshot still shares of its
+    /// region and its chunk first. Returns what was there.
     pub fn insert(&mut self, pos: [i32; 3], block: BlockId) -> Option<BlockId> {
-        let region = self.regions.entry(Self::region_key(pos)).or_default();
-        Arc::make_mut(region).insert(pos, block)
+        let chunk = ChunkCoord::from_block(pos[0], pos[1], pos[2]);
+        let region = self.regions.entry(region_of(chunk)).or_default();
+        let edits = Arc::make_mut(region).entry(chunk).or_default();
+        let edits = Arc::make_mut(edits);
+        let cell = ChunkCoord::local_index(pos);
+        match edits.binary_search_by_key(&cell, |&(cell, _)| cell) {
+            Ok(at) => Some(std::mem::replace(&mut edits[at].1, block)),
+            Err(at) => {
+                edits.insert(at, (cell, block));
+                None
+            }
+        }
+    }
+
+    /// Take the edit at `pos` away: what is there is the generator's again.
+    /// Returns what was there.
+    pub fn remove(&mut self, pos: &[i32; 3]) -> Option<BlockId> {
+        let was = *self.get(pos)?;
+        let chunk = ChunkCoord::from_block(pos[0], pos[1], pos[2]);
+        if self.chunk(chunk).len() == 1 {
+            self.clear_chunk(chunk);
+            return Some(was);
+        }
+        let region = self.regions.get_mut(&region_of(chunk))?;
+        let edits = Arc::make_mut(Arc::make_mut(region).get_mut(&chunk)?);
+        let cell = ChunkCoord::local_index(*pos);
+        edits.retain(|&(edited, _)| edited != cell);
+        Some(was)
+    }
+
+    /// Take every edit of `chunk` away. Returns how many there were.
+    pub fn clear_chunk(&mut self, chunk: ChunkCoord) -> usize {
+        let edits = self.chunk(chunk).len();
+        if edits > 0 {
+            let key = region_of(chunk);
+            let region = self.regions.get_mut(&key).map(Arc::make_mut);
+            if let Some(region) = region {
+                region.remove(&chunk);
+                if region.is_empty() {
+                    self.regions.remove(&key);
+                }
+            }
+        }
+        edits
     }
 
     /// How many edits there are, over every region.
     pub fn len(&self) -> usize {
-        self.regions.values().map(|r| r.len()).sum()
+        self.chunks().map(|(_, edits)| edits.len()).sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.regions.values().all(|r| r.is_empty())
+        self.regions.is_empty()
     }
 
-    /// Every edit: regions ascending, positions ascending within each.
-    pub fn iter(&self) -> impl Iterator<Item = (&[i32; 3], &BlockId)> {
-        self.regions.values().flat_map(|r| r.iter())
+    /// Every edit: regions ascending, then chunks, then cells.
+    pub fn iter(&self) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
+        self.chunks()
+            .flat_map(|(chunk, edits)| placed_edits(chunk, edits))
+    }
+
+    /// Every edited chunk with its edits: regions ascending, chunks ascending
+    /// within each.
+    pub fn chunks(&self) -> impl Iterator<Item = (ChunkCoord, &Arc<ChunkEdits>)> {
+        let regions = self.regions.values();
+        regions.flat_map(|region| region.iter().map(|(chunk, edits)| (*chunk, edits)))
     }
 
     /// Each region's map, with its key, ascending -- so a test can check
@@ -113,47 +178,69 @@ impl EditMap {
         self.regions.iter().map(|(k, r)| (*k, r))
     }
 
-    /// Every edit in the box `lo..hi` (exclusive on every axis), ascending.
-    /// Same scan as [`any_in_box`](Self::any_in_box).
-    pub fn in_box(&self, lo: [i32; 3], hi: [i32; 3]) -> Vec<([i32; 3], BlockId)> {
-        if lo.iter().zip(&hi).any(|(l, h)| l >= h) {
-            return Vec::new();
-        }
-        let first = Self::region_key(lo);
-        let last = Self::region_key([hi[0] - 1, hi[1] - 1, hi[2] - 1]);
-        let mut out = Vec::new();
-        for (_, region) in self
-            .regions
-            .range((first.0, i32::MIN, i32::MIN)..=(last.0, i32::MAX, i32::MAX))
-            .filter(|(k, _)| (first.1..=last.1).contains(&k.1) && (first.2..=last.2).contains(&k.2))
-        {
-            for (p, b) in region.range([lo[0], i32::MIN, i32::MIN]..[hi[0], i32::MIN, i32::MIN]) {
-                if (lo[1]..hi[1]).contains(&p[1]) && (lo[2]..hi[2]).contains(&p[2]) {
-                    out.push((*p, *b));
-                }
-            }
-        }
-        out
+    /// Every edited chunk in the box of chunks `lo..hi` (exclusive on every
+    /// axis), in the order of [`chunks`](Self::chunks): those of one column from
+    /// the lowest up, which is what daylight falls through. Only the regions the
+    /// box overlaps are looked at, however many edits lie in others.
+    pub fn chunks_in(
+        &self,
+        lo: ChunkCoord,
+        hi: ChunkCoord,
+    ) -> impl Iterator<Item = (ChunkCoord, &Arc<ChunkEdits>)> {
+        let empty = lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z;
+        let first = region_of(lo);
+        let last = region_of(ChunkCoord::new(hi.x - 1, hi.y - 1, hi.z - 1));
+        let regions = &self.regions;
+        let regions = (!empty)
+            .then_some((first.0, i32::MIN, i32::MIN)..=(last.0, i32::MAX, i32::MAX))
+            .into_iter()
+            .flat_map(move |range| regions.range(range))
+            .filter(move |(k, _)| {
+                (first.1..=last.1).contains(&k.1) && (first.2..=last.2).contains(&k.2)
+            });
+        // Chunks are ordered by x first, so a region's are one range and a look at
+        // the other two.
+        let [from, to] = [lo.x, hi.x].map(|x| ChunkCoord::new(x, i32::MIN, i32::MIN));
+        regions
+            .flat_map(move |(_, region)| region.range(from..to))
+            .filter(move |(c, _)| (lo.y..hi.y).contains(&c.y) && (lo.z..hi.z).contains(&c.z))
+            .map(|(chunk, edits)| (*chunk, edits))
     }
 
-    /// Whether any edit lies in the box `lo..hi` (exclusive on every axis).
-    /// Only the regions the box overlaps are looked at, and within each, only
-    /// the x span -- edits are ordered by x first, so that is one range scan.
+    /// Whether any edit lies in the box of blocks `lo..hi` (exclusive on every
+    /// axis).
     pub fn any_in_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
-        if lo.iter().zip(&hi).any(|(l, h)| l >= h) {
-            return false;
-        }
-        let first = Self::region_key(lo);
-        let last = Self::region_key([hi[0] - 1, hi[1] - 1, hi[2] - 1]);
-        self.regions
-            .range((first.0, i32::MIN, i32::MIN)..=(last.0, i32::MAX, i32::MAX))
-            .filter(|(k, _)| (first.1..=last.1).contains(&k.1) && (first.2..=last.2).contains(&k.2))
-            .any(|(_, region)| {
-                region
-                    .range([lo[0], i32::MIN, i32::MIN]..[hi[0], i32::MIN, i32::MIN])
-                    .any(|(p, _)| (lo[1]..hi[1]).contains(&p[1]) && (lo[2]..hi[2]).contains(&p[2]))
-            })
+        self.in_box(lo, hi, |_| true).next().is_some()
     }
+
+    /// The edits in that box whose block is `wanted`, chunk by chunk. The block is
+    /// asked before the place: somebody looks for a few plants every frame, and a
+    /// flood may fill the box.
+    pub fn in_box<'a>(
+        &'a self,
+        lo: [i32; 3],
+        hi: [i32; 3],
+        wanted: impl Fn(BlockId) -> bool + Copy + 'a,
+    ) -> impl Iterator<Item = ([i32; 3], BlockId)> + 'a {
+        let first = ChunkCoord::from_block(lo[0], lo[1], lo[2]);
+        let last = ChunkCoord::from_block(hi[0] - 1, hi[1] - 1, hi[2] - 1);
+        let past = ChunkCoord::new(last.x + 1, last.y + 1, last.z + 1);
+        self.chunks_in(first, past)
+            .flat_map(move |(chunk, edits)| {
+                let wanted = edits.iter().filter(move |&&(_, block)| wanted(block));
+                wanted.map(move |&(cell, block)| (chunk.block_at_index(cell), block))
+            })
+            .filter(move |(p, _)| (0..3).all(|i| (lo[i]..hi[i]).contains(&p[i])))
+    }
+}
+
+/// `chunk`'s `edits`, each at its place in the world.
+pub fn placed_edits(
+    chunk: ChunkCoord,
+    edits: &[(u16, BlockId)],
+) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
+    let at = move |&(cell, block): &(u16, BlockId)| (chunk.block_at_index(cell), block);
+    edits.iter().map(at)
 }
 
 /// What a reader of the world needs and nothing more: the terrain generator
@@ -323,10 +410,10 @@ impl World {
     /// caller can re-mesh it.
     ///
     /// **What this copies while a [`WorldSnapshot`] is held:** the outer map
-    /// (one entry per edited region) and the map of the one region the edit
-    /// lands in -- `Arc::make_mut` on each, so nothing is copied when no
-    /// snapshot shares them (issue #387 decision 3). The snapshot keeps the
-    /// old maps and does not see the edit.
+    /// (one entry per edited region), the list of chunks of the one region the
+    /// edit lands in, and the edits of its one chunk -- `Arc::make_mut` on each,
+    /// so nothing is copied when no snapshot shares them (issue #387 decision
+    /// 3). The snapshot keeps the old ones and does not see the edit.
     ///
     /// This took a `bool` until block 2.1c (#141). "Solid or not" was enough
     /// while breaking and placing were a debug affordance, but it cannot say
@@ -639,6 +726,20 @@ impl WorldSnapshot {
         self.edits.len()
     }
 
+    /// Every edited chunk with its edits (see [`EditMap::chunks`]).
+    pub fn edited_chunks(&self) -> impl Iterator<Item = (ChunkCoord, &Arc<ChunkEdits>)> {
+        self.edits.chunks()
+    }
+
+    /// Those of them in the box of chunks `lo..hi` (see [`EditMap::chunks_in`]).
+    pub fn edited_chunks_in(
+        &self,
+        lo: ChunkCoord,
+        hi: ChunkCoord,
+    ) -> impl Iterator<Item = (ChunkCoord, &Arc<ChunkEdits>)> {
+        self.edits.chunks_in(lo, hi)
+    }
+
     /// Each region's edits, with its key, ascending (see [`EditMap::regions`]).
     pub fn edit_regions(&self) -> impl Iterator<Item = (RegionKey, &Arc<RegionEdits>)> {
         self.edits.regions()
@@ -677,12 +778,10 @@ impl WorldSnapshot {
         }
         let lo = centre.map(|c| c - radius);
         let hi = centre.map(|c| c + radius + 1);
-        self.edits
-            .in_box(lo, hi)
-            .into_iter()
-            .filter(|&(_, b)| blocks.is_plant(b))
-            .map(|(p, _)| p)
-            .collect()
+        let plants = self.edits.in_box(lo, hi, move |b| blocks.is_plant(b));
+        let mut plants: Vec<[i32; 3]> = plants.map(|(p, _)| p).collect();
+        plants.sort_unstable();
+        plants
     }
 
     /// Whether the block at `(x, y, z)` is a plant ([`TerrainBlocks::is_plant`]):
@@ -696,7 +795,7 @@ impl WorldSnapshot {
     /// Whether the block at world coordinates `(x, y, z)` is water (issue
     /// #343 decision 1): a player edit if one exists there, otherwise the
     /// terrain -- the same two steps as [`is_solid_at`](Self::is_solid_at),
-    /// and the same answer as `block_at(..) == blocks.water` without working
+    /// and the same answer as `blocks.is_water(block_at(..))` without working
     /// out what a block that is not water is made of
     /// (`is_water_at_is_block_at_being_water`). **The one query** a player's
     /// "in water" (its box overlaps a water cell) and "under water" (its
@@ -970,13 +1069,19 @@ impl WorldSnapshot {
         let terrain =
             self.worldgen
                 .generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
+        let edits = if overlay_edits {
+            self.edits.chunk(coord)
+        } else {
+            &[]
+        };
         Chunk::from_fn(|lx, ly, lz| {
             let wx = coord.x * size + lx as i32;
             let wy = coord.y * size + ly as i32;
             let wz = coord.z * size + lz as i32;
-            if overlay_edits {
-                if let Some(&block) = self.edits.get(&[wx, wy, wz]) {
-                    return block;
+            if !edits.is_empty() {
+                let cell = ChunkCoord::local_index([wx, wy, wz]);
+                if let Ok(at) = edits.binary_search_by_key(&cell, |&(cell, _)| cell) {
+                    return edits[at].1;
                 }
             }
             if let (Some(trees), Some(oak)) = (trees.as_ref(), blocks.oak) {
@@ -989,7 +1094,7 @@ impl WorldSnapshot {
     }
 
     /// Every block edited away from what the terrain generates, in a fixed
-    /// order: regions ascending, then position within each ([`EditMap`]).
+    /// order: regions ascending, then chunks, then cells ([`EditMap`]).
     /// Fixed by the contents alone, never by insertion (Rule 1) -- but not
     /// plain position order any more, since #387 filed the edits by region.
     /// Nothing depends on that: [`dirty_chunks`](Self::dirty_chunks) sorts,
@@ -1002,7 +1107,7 @@ impl WorldSnapshot {
     /// and does not travel, so the whole difference between a freshly generated
     /// world and this one is right here.
     pub fn edits(&self) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
-        self.edits.iter().map(|(pos, block)| (*pos, *block))
+        self.edits.iter()
     }
 
     /// Every chunk touched by at least one edit, in ascending order -- what
@@ -1012,13 +1117,8 @@ impl WorldSnapshot {
     /// in sync: a chunk is dirty exactly when
     /// [`set_block`](World::set_block) has ever touched a voxel inside it.
     pub fn dirty_chunks(&self) -> Vec<ChunkCoord> {
-        let mut coords: Vec<ChunkCoord> = self
-            .edits
-            .iter()
-            .map(|(&[x, y, z], _)| ChunkCoord::from_block(x, y, z))
-            .collect();
+        let mut coords: Vec<ChunkCoord> = self.edits.chunks().map(|(chunk, _)| chunk).collect();
         coords.sort();
-        coords.dedup();
         coords
     }
 
@@ -1040,6 +1140,18 @@ impl WorldSnapshot {
                 .unwrap_or(BlockId::AIR),
         }
     }
+
+    /// [`block_at`](Self::block_at) for who only asks what kind of thing stands
+    /// there: rock that lies in layers is plain stone in the answer.
+    pub(crate) fn unnamed_block_at(&self, p: [i32; 3], blocks: TerrainBlocks) -> BlockId {
+        match self.edits.get(&p) {
+            Some(&block) => block,
+            None => self
+                .worldgen
+                .unnamed_block_at(p, blocks)
+                .unwrap_or(BlockId::AIR),
+        }
+    }
 }
 
 impl World {
@@ -1058,10 +1170,16 @@ impl World {
     /// which one. The loaded voxel is written straight through rather than
     /// being flattened to a solid/air bool on the way in, which is what made
     /// the old version lossy for anything but stone.
+    ///
+    /// **It replaces what the world had for this chunk.** A chunk handed over
+    /// whole (a shard's) is the answer: an edit left from before, in a cell that
+    /// is the generator's again, would stand for ever.
     pub fn load_chunk_edits(&mut self, coord: ChunkCoord, chunk: &Chunk, blocks: TerrainBlocks) {
         let size = Chunk::SIZE as i32;
         let origin = [coord.x * size, coord.y * size, coord.z * size];
         let generated = self.unedited_chunk(coord, blocks);
+        let edits = Arc::make_mut(&mut self.terrain.edits);
+        edits.clear_chunk(coord);
         for lz in 0..Chunk::SIZE {
             for ly in 0..Chunk::SIZE {
                 for lx in 0..Chunk::SIZE {
@@ -1071,7 +1189,7 @@ impl World {
                         let wx = origin[0] + lx as i32;
                         let wy = origin[1] + ly as i32;
                         let wz = origin[2] + lz as i32;
-                        self.set_block(wx, wy, wz, loaded);
+                        edits.insert([wx, wy, wz], loaded);
                     }
                 }
             }
@@ -1332,6 +1450,8 @@ mod tests {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )])
         .expect("fixture registry is valid")
@@ -1359,8 +1479,10 @@ mod tests {
             soil: BlockId::STONE,
             stone: BlockId::STONE,
             rock: TerrainBlocks::plain_rock(BlockId::STONE),
+            ore: TerrainBlocks::plain_rock(BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
@@ -1435,10 +1557,12 @@ mod tests {
             ores: OreSet::EMPTY,
             grass: stone,
             rock: TerrainBlocks::plain_rock(stone),
+            ore: TerrainBlocks::plain_rock(stone),
             plant: cubara_voxel::BlockId::AIR,
             soil: stone,
             stone,
             water: BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         // The box: 5 x 5 columns of chunks round the origin, three layers
         // high with the surface at the origin in the middle one
@@ -1502,8 +1626,10 @@ mod tests {
             soil: BlockId(4),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         // Deliberately none of the three above: an edit is not drawn from the
         // terrain palette, so a value outside it must survive untouched.
@@ -1722,6 +1848,32 @@ mod tests {
         assert!(!world.is_water_at(sea[0], sea[1], sea[2], blocks));
         world.set_block(sea[0], sea[1], sea[2], BlockId::AIR);
         assert!(!world.is_water_at(sea[0], sea[1], sea[2], blocks));
+    }
+
+    /// All nine blocks of the game's water are water and nothing stands in
+    /// them (`docs/WATER_FLOW.md` step S1). A world has no registry to ask,
+    /// so what it answers of a block is held to the registry's own answer,
+    /// for every block the game has.
+    #[test]
+    fn a_world_and_the_registry_agree_on_what_is_water_and_what_is_solid() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let registry =
+            cubara_voxel::BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let mut world = World::with_seed(0x5EA5);
+        let mut of_water = 0;
+        for id in registry.ids() {
+            let name = registry.name_of(id).expect("a block has a name");
+            world.set_block(3, 5, 7, id);
+            let (water, solid) = (
+                world.is_water_at(3, 5, 7, blocks),
+                world.is_solid_at(3, 5, 7, blocks),
+            );
+            assert_eq!(water, registry.is_water(id), "{name}: water");
+            assert_eq!(solid, registry.is_solid(id), "{name}: solid");
+            of_water += u32::from(water);
+        }
+        assert_eq!(of_water, 9);
     }
 
     #[test]
@@ -1953,8 +2105,10 @@ mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
@@ -2138,8 +2292,10 @@ mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
@@ -2407,10 +2563,195 @@ mod tests {
             .map(|((k, _), _)| *k)
             .collect();
         assert_eq!(changed, vec![(3, -1, 0)], "exactly one region was copied");
-        assert_eq!(after[3].1.len(), 2, "the copy has the new edit");
-        assert_eq!(before[3].1.len(), 1, "the snapshot's region does not");
+        let edits = |region: &RegionEdits| region.values().map(|e| e.len()).sum::<usize>();
+        assert_eq!(edits(&after[3].1), 2, "the copy has the new edit");
+        assert_eq!(edits(&before[3].1), 1, "the snapshot's region does not");
         assert_eq!(snapshot.edit_count(), 10);
         assert_eq!(world.edit_count(), 11);
+    }
+
+    /// `docs/WATER_FLOW.md` §6.5: in a region a flood has filled, a write copies
+    /// the edits of its own chunk and no other's, or every step of the water costs
+    /// the client all of them in the frame.
+    #[test]
+    fn an_edit_while_a_snapshot_is_held_copies_only_its_chunk() {
+        let mut world = World::new();
+        for x in 0..200 {
+            for z in 0..200 {
+                world.set_block(x, -40, z, BlockId::STONE);
+            }
+        }
+        let chunks = |w: &WorldSnapshot| -> Vec<(ChunkCoord, Arc<ChunkEdits>)> {
+            w.edited_chunks().map(|(c, e)| (c, Arc::clone(e))).collect()
+        };
+        let snapshot = world.snapshot();
+        let before = chunks(&snapshot);
+        assert_eq!(before.len(), 13 * 13);
+        world.set_block(100, -40, 50, BlockId::AIR);
+        world.set_block(101, -41, 50, BlockId::AIR);
+        let after = chunks(&world);
+        assert_eq!(after.len(), before.len());
+        for ((chunk, old), (_, new)) in before.iter().zip(&after) {
+            let own = *chunk == ChunkCoord::new(6, -3, 3);
+            assert_eq!(Arc::ptr_eq(old, new), !own, "{chunk:?}");
+        }
+        assert_eq!(snapshot.edit_count(), 40_000);
+        assert_eq!(world.edit_count(), 40_001);
+        assert_eq!(
+            snapshot.block_at(100, -40, 50, stone_blocks()),
+            BlockId::STONE
+        );
+        assert_eq!(world.block_at(100, -40, 50, stone_blocks()), BlockId::AIR);
+    }
+
+    /// An edit taken away leaves nothing behind: the map is the one that never had
+    /// it, and a snapshot from before still has it.
+    #[test]
+    fn an_edit_that_is_removed_was_never_there() {
+        let mut edits = EditMap::default();
+        for x in [-1, 0, 5, 511, 512] {
+            edits.insert([x, 3, -9], BlockId(2));
+        }
+        let without = edits.clone();
+        assert_eq!(edits.insert([5, 4, -9], BlockId(3)), None);
+        assert_eq!(edits.insert([5, 4, -9], BlockId(4)), Some(BlockId(3)));
+        edits.insert([900, 0, 0], BlockId(5));
+        let with = edits.clone();
+        assert_eq!(edits.remove(&[5, 5, -9]), None, "no edit is there");
+        assert_eq!(edits.remove(&[5, 4, -9]), Some(BlockId(4)));
+        assert_eq!(edits.remove(&[900, 0, 0]), Some(BlockId(5)));
+        assert_eq!(edits, without);
+        assert_eq!((with.len(), edits.len()), (7, 5));
+        assert_eq!(with.get(&[5, 4, -9]), Some(&BlockId(4)));
+
+        // And a chunk's all at once: 0 and 5 are in one.
+        assert_eq!(edits.clear_chunk(ChunkCoord::new(0, 0, -1)), 2);
+        assert_eq!(edits.clear_chunk(ChunkCoord::new(0, 0, -1)), 0);
+        let left: Vec<i32> = edits.iter().map(|(p, _)| p[0]).collect();
+        assert_eq!(left, [-1, 511, 512]);
+        for x in left {
+            edits.clear_chunk(ChunkCoord::from_block(x, 3, -9));
+        }
+        assert!(edits.is_empty());
+        assert_eq!(edits, EditMap::default());
+    }
+
+    /// A box of chunks finds what a walk over every edit finds in it, over the
+    /// borders of regions too, and in the same order.
+    #[test]
+    fn a_box_of_chunks_finds_every_edit_in_it_and_no_other() {
+        let mut rng = Lcg(0x346);
+        let mut edits = EditMap::default();
+        for n in 0..3000 {
+            let p = [0; 3].map(|_| rng.range(-1100, 1100));
+            edits.insert(p, BlockId(n % 7));
+        }
+        let mut found = 0;
+        for _ in 0..200 {
+            let lo = [0; 3].map(|_| rng.range(-70, 60));
+            let hi = lo.map(|l| l + rng.range(0, 40));
+            let [from, to] = [lo, hi].map(|[x, y, z]| ChunkCoord::new(x, y, z));
+            let inside = |c: ChunkCoord| {
+                let c = [c.x, c.y, c.z];
+                (0..3).all(|i| (lo[i]..hi[i]).contains(&c[i]))
+            };
+            let wanted: Vec<_> = edits.chunks().filter(|&(c, _)| inside(c)).collect();
+            assert_eq!(edits.chunks_in(from, to).collect::<Vec<_>>(), wanted);
+            let [a, b] = [from, to].map(|c| c.world_block());
+            assert_eq!(edits.any_in_box(a, b), !wanted.is_empty(), "{lo:?} {hi:?}");
+            // And a box whose sides are no chunk's.
+            let [a, b] = [a.map(|c| c + 3), b.map(|c| c - 5)];
+            let inside = |p: [i32; 3]| (0..3).all(|i| (a[i]..b[i]).contains(&p[i]));
+            let cells: Vec<_> = edits.iter().filter(|&(p, _)| inside(p)).collect();
+            assert_eq!(edits.any_in_box(a, b), !cells.is_empty(), "{lo:?} {hi:?}");
+            let threes = cells.into_iter().filter(|&(_, block)| block == BlockId(3));
+            let threes: Vec<_> = threes.collect();
+            let of_threes = edits.in_box(a, b, |block| block == BlockId(3));
+            assert_eq!(of_threes.collect::<Vec<_>>(), threes);
+            found += wanted.len();
+        }
+        assert!(found > 1000, "only {found}: the boxes are empty");
+        assert_eq!(edits.iter().count(), edits.len());
+    }
+
+    /// A box may be as high as the world, and then a column's chunks come from the
+    /// lowest up, over the borders of regions too: daylight is followed down along
+    /// them (`docs/LIGHT.md` §5.1).
+    #[test]
+    fn the_chunks_of_a_column_come_from_the_lowest_up() {
+        let mut edits = EditMap::default();
+        for n in 0..60 {
+            let y = n * 37 % 60 * 30 - 900;
+            edits.insert([498 + n % 3 * 16, y, 5], BlockId::AIR);
+        }
+        let lo = ChunkCoord::new(31, i32::MIN, 0);
+        let hi = ChunkCoord::new(34, i32::MAX, 1);
+        let chunks: Vec<_> = edits.chunks_in(lo, hi).map(|(c, _)| c).collect();
+        assert_eq!(chunks.len(), 60);
+        for x in 31..34 {
+            let column: Vec<_> = chunks.iter().filter(|c| c.x == x).map(|c| c.y).collect();
+            assert_eq!(column.len(), 20);
+            assert!(column.is_sorted_by(|a, b| a < b), "{x}: {column:?}");
+        }
+    }
+
+    /// The plants round a place are those in its cube, by position, on both sides of
+    /// a region's border and with a flood between them (`docs/SEASONS.md` §8.2).
+    #[test]
+    fn the_plants_near_are_those_in_the_cube() {
+        let plant = BlockId(77);
+        let blocks = TerrainBlocks {
+            plant,
+            ..stone_blocks()
+        };
+        let mut world = World::new();
+        let near = [
+            [496, 3, -19],
+            [497, 3, -20],
+            [508, 19, 12],
+            [512, -13, -4],
+            [528, 9, 0],
+        ];
+        let outside = [
+            [495, 3, -4],
+            [529, 3, -4],
+            [510, -14, -4],
+            [510, 20, -4],
+            [510, 3, -21],
+            [510, 3, 13],
+        ];
+        for [x, y, z] in near.into_iter().rev().chain(outside) {
+            world.set_block(x, y, z, plant);
+        }
+        for n in 0..900 {
+            world.set_block(495 + n % 30, 5, n / 30 - 20, blocks.water);
+        }
+        assert_eq!(world.plants_near([512, 3, -4], 16, blocks), near);
+        assert_eq!(
+            world.plants_near([512, 3, -4], 16, stone_blocks()),
+            [] as [[i32; 3]; 0]
+        );
+    }
+
+    /// `docs/WATER_FLOW.md` D13: a chunk that is handed over whole replaces what
+    /// was there. Merged, a cell that went back to the generator's while the chunk
+    /// was away would keep its old edit for ever.
+    #[test]
+    fn a_chunk_that_is_loaded_replaces_the_one_that_was_there() {
+        let blocks = stone_blocks();
+        let coord = ChunkCoord::new(2, -4, -1);
+        let [x, y, z] = coord.world_block();
+        let mut away = World::new();
+        away.set_block(x + 1, y + 2, z + 3, BlockId::AIR);
+        let mut home = away.clone();
+        home.set_block(x + 7, y + 7, z + 7, BlockId::AIR);
+        home.set_block(x + 16, y, z, BlockId::AIR);
+        home.load_chunk_edits(coord, &away.edited_chunk_at(coord, blocks), blocks);
+        assert_eq!(home.block_at(x + 1, y + 2, z + 3, blocks), BlockId::AIR);
+        assert_eq!(home.block_at(x + 7, y + 7, z + 7, blocks), BlockId::STONE);
+        let next = home.block_at(x + 16, y, z, blocks);
+        assert_eq!(next, BlockId::AIR, "the chunk beside it is left alone");
+        assert_eq!(home.edit_count(), 2);
     }
 
     /// Without a snapshot held, an edit copies nothing at all: the maps are

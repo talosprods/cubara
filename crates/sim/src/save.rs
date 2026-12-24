@@ -56,13 +56,17 @@ use std::collections::BTreeMap;
 /// edits until they are broken), so loading renames those to
 /// `cubara:oak_leaves_placed`, which never fall.
 ///
-/// **8:** the header holds a list of chests (`docs/ORES_AND_TOOLS.md` §12.2),
+/// **8** is taken by running water (`feat/water-sim-4`, not landed when this
+/// was written), so the chest takes **9**; a build of this branch alone reads 7
+/// and 9 and refuses 8, which it does not know.
+///
+/// **9:** the header holds a list of chests (`docs/ORES_AND_TOOLS.md` §12.2),
 /// each with its 27 places in the order of the panel, and the chests in the
 /// order of their positions. A version-7 save loads with no chests. The number
 /// goes up so that a build from before the chest **refuses** a world that has
 /// one (`header.format_version > FORMAT_VERSION`) instead of opening it and
 /// losing what is in it.
-pub const FORMAT_VERSION: u16 = 8;
+pub const FORMAT_VERSION: u16 = 9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedRng {

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use cubara_voxel::{BlockRegistry, Chunk, OreRegistry};
+use cubara_world::canyon::calm::Calms;
 use cubara_world::layers::{Bed, Layers, Open, Squares};
 use cubara_world::map::maps::Maps;
 use cubara_world::map::rock::Stack;
@@ -138,12 +139,24 @@ fn the_layers_of_a_chunk_and_their_ore_cost_no_more_than_its_iron_noise() {
             },
             &mut |i| {
                 let mut open = Open::new(&squares, |_, _| 100);
-                layers.fill_with_ore(anywhere(i), &mut open, &mut beds_1, &mut ore);
+                layers.fill_with_ore(
+                    Calms::default(),
+                    anywhere(i),
+                    &mut open,
+                    &mut beds_1,
+                    &mut ore,
+                );
                 black_box((&beds_1, &ore));
             },
             &mut |i| {
                 let mut open = jobs[i].open().expect("a world with layers");
-                layers.fill_with_ore(deep(i), &mut open, &mut beds_2, &mut ore_1);
+                layers.fill_with_ore(
+                    Calms::default(),
+                    deep(i),
+                    &mut open,
+                    &mut beds_2,
+                    &mut ore_1,
+                );
                 black_box((&beds_2, &ore_1));
             },
             &mut |i| {
@@ -173,7 +186,7 @@ fn the_layers_of_a_chunk_and_their_ore_cost_no_more_than_its_iron_noise() {
         let started = Instant::now();
         for i in 0..4000 {
             let mut open = Open::new(&squares, |_, _| 100);
-            black_box(layers.block_at([i * 37, -(i % 900), i * 11], &mut open));
+            black_box(layers.block_at(Calms::default(), [i * 37, -(i % 900), i * 11], &mut open));
         }
         let with_ore = started.elapsed().as_secs_f64() * 1e6 / 4000.0;
         eprintln!("seed {seed}: a block alone {alone:.2} µs, {with_ore:.2} with its ore");
@@ -264,7 +277,7 @@ fn first_chunk(world: &WorldGen, layers: &Layers, [x, z]: [i32; 2]) -> [f64; 2] 
         let [first, again] = [(); 2].map(|()| {
             let mut open = Open::new(squares, ground);
             let started = Instant::now();
-            layers.fill_with_ore(origin, &mut open, &mut beds, &mut ore);
+            layers.fill_with_ore(Calms::default(), origin, &mut open, &mut beds, &mut ore);
             black_box((&beds, &ore));
             started.elapsed().as_secs_f64() * 1e6
         });
