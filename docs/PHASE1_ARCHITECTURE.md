@@ -874,7 +874,9 @@ the binding constraint (§2) and the gate's headroom is 0.08 ms; and water is th
 only translucent material, whose surfaces rarely overlap on screen, so the order
 would buy almost nothing. A later translucent material that does overlap water
 (glass, leaves) reopens the question for itself; it is not settled here for
-them.
+them. (Since `WATER_FLOW.md` step L1 the one draw is two, every node's top
+faces and then every other face, because a fall in front of a deep sea does
+overlap it; still no draw per node.)
 
 ---
 
