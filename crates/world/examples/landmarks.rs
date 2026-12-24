@@ -1,21 +1,26 @@
-//! How often a summit stands clear against the sky, how far off, and how long a
-//! walk it is to the next one.
+//! What a player sees of the mountains, counted on the game's own land (#357,
+//! `docs/MOUNTAINS.md` §8.1).
 //!
 //! ```bash
-//! cargo run --release -p cubara-world --example landmarks -- [seed] [places] [walks]
+//! run="cargo run --release -p cubara-world --example landmarks --"
+//! $run [seed] [places] [walks]  # how often a summit stands clear, how far to the next one
+//! $run summits [seed]           # each lone summit: how high, over what land, how steep
+//! $run hills [seed]             # the patches of steep hills: how much of the land, how steep
+//! $run views [seed]             # where to stand for a picture of either
 //! ```
 //!
 //! From each place, at eye height, the skyline is taken every half degree out to 40
 //! km. **A summit stands clear** when the skyline falls 2 degrees or more on both
 //! sides of it, within 15 degrees, before anything higher; and it is a landmark when
-//! it is 2 km off or more. Trees are left out, and so is the haze (about half at 20
-//! km).
+//! it is 2 km off or more. Trees are left out, and so is the haze (at 20 km half of
+//! what lies along the ground, a third of a high summit).
 
+use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use cubara_world::map::maps::Maps;
-use cubara_world::map::summits;
+use cubara_world::map::summits::{hills_weight, summit, summit_weight, Summit};
 use cubara_world::WorldGen;
 
 const BEARINGS: usize = 720;
@@ -39,11 +44,35 @@ struct Clear {
 
 struct Seen {
     ground: f64,
+    /// How far the ground within 1 km goes up and down, blocks.
+    relief: f64,
     /// The mean height of the skyline, degrees.
     skyline: f64,
     /// How much the skyline goes up and down, degrees (its standard deviation).
     uneven: f64,
     summits: Vec<Clear>,
+}
+
+impl Seen {
+    /// Hills or mountains, not plain land.
+    fn hilly(&self) -> bool {
+        self.relief >= 60.0
+    }
+
+    /// One sees out: not at the bottom of a valley or under a cliff.
+    fn open(&self) -> bool {
+        self.skyline <= 5.0
+    }
+}
+
+/// The unit vector at the share `part` of a turn.
+fn turn(part: f64) -> (f64, f64) {
+    let (s, c) = (part * TAU).sin_cos();
+    (c, s)
+}
+
+fn blocks(ground: i32) -> f64 {
+    f64::from(ground) / 256.0
 }
 
 /// What an eye at `(x, z)` sees; `None` in the sea.
@@ -54,7 +83,7 @@ fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
             [(x + r) as i32, (z + r) as i32],
         )
     };
-    let ground = maps.ground(x as i32, z as i32) as f64 / 256.0;
+    let ground = blocks(maps.ground(x as i32, z as i32));
     if ground < 2.0 {
         return None;
     }
@@ -62,10 +91,16 @@ fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
     let near = maps.view_lod(8, min, max);
     let (min, max) = around(REACH);
     let far = maps.view_lod(512, min, max);
+    let (mut low, mut high) = (ground, ground);
+    for k in 0..128 {
+        let ((c, s), d) = (turn(k as f64 / 32.0), 250.0 * f64::from(k / 32 + 1));
+        let g = blocks(near.ground_lod((x + d * c) as i32, (z + d * s) as i32));
+        (low, high) = (low.min(g), high.max(g));
+    }
     let eye = ground + 2.6;
     let line: Vec<(f64, f64, f64)> = (0..BEARINGS)
         .map(|b| {
-            let (s, c) = (b as f64 * std::f64::consts::TAU / BEARINGS as f64).sin_cos();
+            let (c, s) = turn(b as f64 / BEARINGS as f64);
             let (mut best, mut d) = ((-90.0f64, 0.0, 0.0), 24.0);
             while d < REACH - 8.0 {
                 let (px, pz) = ((x + d * c) as i32, (z + d * s) as i32);
@@ -74,7 +109,7 @@ fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
                 } else {
                     far.ground_lod(px, pz)
                 };
-                let over = (g as f64 / 256.0).max(0.0) - eye;
+                let over = blocks(g).max(0.0) - eye;
                 let up = over.atan2(d).to_degrees();
                 if up > best.0 {
                     best = (up, d, over);
@@ -104,7 +139,7 @@ fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
         });
         let by = fall[0].min(fall[1]);
         if by >= CLEAR * 0.5 {
-            let (s, c) = (b as f64 * std::f64::consts::TAU / BEARINGS as f64).sin_cos();
+            let (c, s) = turn(b as f64 / BEARINGS as f64);
             summits.push(Clear {
                 at: [x + top.1 * c, z + top.1 * s],
                 away: top.1,
@@ -115,16 +150,17 @@ fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
     }
     Some(Seen {
         ground,
+        relief: high - low,
         skyline: mean,
         uneven: var.sqrt(),
         summits,
     })
 }
 
-/// `f` of every one of `n`, on all cores but two.
+/// `f` of every one of `n`, on three quarters of the cores.
 fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let (next, out) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
-    let cores = std::thread::available_parallelism().map_or(4, |c| c.get().saturating_sub(4));
+    let cores = std::thread::available_parallelism().map_or(3, |c| c.get() * 3 / 4);
     std::thread::scope(|scope| {
         for _ in 0..cores.max(1) {
             scope.spawn(|| loop {
@@ -161,113 +197,72 @@ fn draw(seed: u64, i: u64) -> f64 {
 }
 
 fn main() {
-    let a: Vec<u64> = std::env::args()
-        .skip(1)
-        .filter_map(|s| s.parse().ok())
-        .collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let word = args.iter().find(|a| a.parse::<u64>().is_err());
+    let a: Vec<u64> = args.iter().filter_map(|s| s.parse().ok()).collect();
     let seed = a.first().copied().unwrap_or(0x005E_ED00_00C0_FFEE);
-    if let Ok(at) = std::env::var("AT") {
-        let v: Vec<i32> = at.split(',').map(|s| s.parse().unwrap()).collect();
-        return println!("{}", WorldGen::new(seed).surface_height(v[0], v[1]).max(0));
-    }
-    if std::env::var("CRAGS").is_ok() {
-        use cubara_world::map::summits::hills_weight as crag_weight;
-        let (maps, mut n) = (WorldGen::new(seed).maps().clone(), [0; 3]);
-        let mut spots: Vec<(i64, i64, i64)> = Vec::new();
-        for i in -200i64..200 {
-            for j in -200i64..200 {
-                let (x, z) = (i * 400, j * 400);
-                let w = crag_weight(seed, x as f64, z as f64);
-                n[0] += 1;
-                n[1] += (w > 0.1) as i32;
-                n[2] += (w > 0.9) as i32;
-                if w > 0.95 {
-                    spots.push((x * x + z * z, x, z));
-                }
-            }
+    let gen = WorldGen::new(seed);
+    match word.map(String::as_str) {
+        Some("summits") => summits(gen.maps()),
+        Some("hills") => hills(gen.maps()),
+        Some("views") => views(&gen),
+        Some(other) => panic!("nothing here is called {other}"),
+        None => {
+            let at = |i: usize, other: u64| a.get(i).copied().unwrap_or(other) as usize;
+            sight(gen.maps(), seed, at(1, 200), at(2, 6));
         }
-        spots.sort();
-        println!(
-            "share of the land over 0.1 / 0.9: {:.3} / {:.3}",
-            n[1] as f64 / n[0] as f64,
-            n[2] as f64 / n[0] as f64
-        );
-        let mut kept: Vec<(i64, i64)> = Vec::new();
-        for (_, x, z) in spots {
-            if kept
-                .iter()
-                .any(|k| (k.0 - x).abs() + (k.1 - z).abs() < 8000)
-                || kept.len() > 11
-            {
-                continue;
-            }
-            kept.push((x, z));
-            let h = |x: i64, z: i64| maps.ground(x as i32, z as i32) as f64 / 256.0;
-            let (mut hs, mut sl) = (Vec::new(), Vec::new());
-            for a in -20..20 {
-                for b in -20..20 {
-                    let (x, z) = (x + a * 60, z + b * 60);
-                    hs.push(h(x, z));
-                    sl.push(
-                        (h(x + 16, z) - h(x, z))
-                            .hypot(h(x, z + 16) - h(x, z))
-                            .atan2(16.0)
-                            .to_degrees(),
-                    );
-                }
-            }
-            hs.sort_by(f64::total_cmp);
-            sl.sort_by(f64::total_cmp);
-            println!(
-                "at {x},{z}: ground {:.0} / {:.0} / {:.0}, slope {:.0} / {:.0} / {:.0} deg",
-                hs[80], hs[800], hs[1520], sl[160], sl[800], sl[1440]
-            );
-        }
-        return;
     }
-    if std::env::var("HORNS").is_ok() {
-        return horns(seed);
-    }
-    let places = a.get(1).copied().unwrap_or(200) as usize;
-    let walks = a.get(2).copied().unwrap_or(6) as usize;
-    let maps = WorldGen::new(seed).maps().clone();
+}
 
+/// From how many places a summit stands clear, and how long a walk it is to a new one.
+fn sight(maps: &Maps, seed: u64, places: usize, walks: usize) {
     // Places anywhere on the land within 100 km of the middle of the map.
     let seen: Vec<Seen> = each(places * 2, |i| {
         let at = |k: u64| (draw(seed, 2 * i as u64 + k) - 0.5) * 200_000.0;
-        look(&maps, at(0), at(1))
+        look(maps, at(0), at(1))
     })
     .into_iter()
     .flatten()
     .take(places)
     .collect();
-    let n = seen.len() as f64;
-    let share = |f: &dyn Fn(&Seen) -> bool| 100.0 * seen.iter().filter(|s| f(s)).count() as f64 / n;
-    let within = |lo: f64, hi: f64, by: f64| {
-        share(&move |s: &Seen| {
-            s.summits
-                .iter()
-                .any(|c| c.away >= lo && c.away < hi && c.by >= by)
-        })
-    };
-    println!("seed {seed}: {n} places on the land within 100 km of the middle");
     println!(
-        "ground {} (p10 / p50 / p90), skyline {} degrees, uneven by {} degrees",
+        "seed {seed}: {} places on the land within 100 km of the middle",
+        seen.len()
+    );
+    println!(
+        "ground {} (p10 / p50 / p90), relief within 1 km {}, skyline {} degrees, uneven by {} degrees",
         middle(seen.iter().map(|s| s.ground).collect()),
+        middle(seen.iter().map(|s| s.relief).collect()),
         middle(seen.iter().map(|s| s.skyline).collect()),
         middle(seen.iter().map(|s| s.uneven).collect()),
     );
-    println!("share of the places that see a summit standing clear, by degrees and how far off:");
-    println!("  by      2-5 km  5-10 km  10-20 km  20-40 km  any from 2 km");
-    for by in [1.0, 2.0, 3.0, 5.0] {
-        println!(
-            "  {by} deg  {:5.1}%  {:6.1}%  {:7.1}%  {:7.1}%  {:6.1}%",
-            within(2e3, 5e3, by),
-            within(5e3, 1e4, by),
-            within(1e4, 2e4, by),
-            within(2e4, 4e4, by),
-            within(2e3, 4e4, by),
-        );
+    println!("share that sees a summit standing clear, by degrees and how far off (km):");
+    let kinds: [(&str, fn(&Seen) -> bool); 3] = [
+        ("all of them", |_| true),
+        ("on hilly land", Seen::hilly),
+        ("on hilly land, with a view", |s| s.hilly() && s.open()),
+    ];
+    for (name, kind) in kinds {
+        let some: Vec<&Seen> = seen.iter().filter(|s| kind(s)).collect();
+        println!("  {name}: {}", some.len());
+        println!("    by       2-5    5-10   10-20   20-40    2-20    2-40");
+        for by in [1.0, 2.0, 3.0, 5.0] {
+            let share = |lo: f64, hi: f64| {
+                let sees = |s: &&&Seen| {
+                    (s.summits.iter()).any(|c| c.away >= lo && c.away < hi && c.by >= by)
+                };
+                100.0 * some.iter().filter(sees).count() as f64 / some.len().max(1) as f64
+            };
+            println!(
+                "    {by} deg {:5.1}%  {:5.1}%  {:5.1}%  {:5.1}%  {:5.1}%  {:5.1}%",
+                share(2e3, 5e3),
+                share(5e3, 1e4),
+                share(1e4, 2e4),
+                share(2e4, 4e4),
+                share(2e3, 2e4),
+                share(2e3, 4e4),
+            );
+        }
     }
     let all = || {
         seen.iter()
@@ -285,8 +280,8 @@ fn main() {
     let legs = each(walks * eyes, |i| {
         let (w, k) = ((i / eyes) as u64, (i % eyes) as f64);
         let at = |k: u64| (draw(seed + 1, 3 * w + k) - 0.5) * 140_000.0;
-        let (s, c) = (draw(seed + 1, 3 * w + 2) * std::f64::consts::TAU).sin_cos();
-        look(&maps, at(0) + k * 500.0 * c, at(1) + k * 500.0 * s)
+        let (c, s) = turn(draw(seed + 1, 3 * w + 2));
+        look(maps, at(0) + k * 500.0 * c, at(1) + k * 500.0 * s)
     });
     let (mut gaps, mut without, mut on_land) = (Vec::new(), 0, 0);
     for walk in legs.chunks(eyes) {
@@ -320,33 +315,39 @@ fn main() {
     );
 }
 
+/// The lone summits whose cells lie within `cells` of the middle of the map and that
+/// stand on land.
+fn lone(maps: &Maps, cells: i64) -> Vec<Summit> {
+    (-cells..cells)
+        .flat_map(|j| (-cells..cells).map(move |i| (i, j)))
+        .filter_map(|(i, j)| summit(maps.seed(), i, j))
+        .filter(|s| maps.land().sample(s.x, s.z).0 > 0.0)
+        .collect()
+}
+
 /// Each lone summit within 100 km: how high, over what, how steep.
-fn horns(seed: u64) {
-    let maps = WorldGen::new(seed).maps().clone();
-    let mut found = Vec::new();
-    for j in -4..4 {
-        for i in -4..4 {
-            if let Some(s) = summits::summit(maps.seed(), i, j) {
-                found.push([s.x, s.z, s.radius]);
-            }
-        }
-    }
+fn summits(maps: &Maps) {
+    let found = lone(maps, 4);
     let rows = each(found.len(), |k| {
-        let [cx, cz, r] = found[k];
+        let Summit {
+            x: cx,
+            z: cz,
+            radius: r,
+        } = found[k];
         let m = 1.6 * r;
         let v = maps.view_lod(
             8,
             [(cx - m) as i32 - 2600, (cz - m) as i32 - 2600],
             [(cx + m) as i32 + 2600, (cz + m) as i32 + 2600],
         );
-        let g = |x: f64, z: f64| v.ground_lod(x as i32, z as i32) as f64 / 256.0;
+        let g = |x: f64, z: f64| blocks(v.ground_lod(x as i32, z as i32));
         let (mut top, mut rim, mut slopes) = ((-1.0, cx, cz), Vec::new(), Vec::new());
         let n = 160;
         for a in 0..n {
             for b in 0..n {
                 let (x, z) = (
-                    cx - m + 2.0 * m * a as f64 / n as f64,
-                    cz - m + 2.0 * m * b as f64 / n as f64,
+                    cx - m + 2.0 * m * f64::from(a) / f64::from(n),
+                    cz - m + 2.0 * m * f64::from(b) / f64::from(n),
                 );
                 let (h, d) = (g(x, z), (x - cx).hypot(z - cz));
                 if d < r && h > top.0 {
@@ -365,7 +366,7 @@ fn horns(seed: u64) {
         let ring = |d: f64| {
             (0..32)
                 .map(|k| {
-                    let (s, c) = (k as f64 * std::f64::consts::TAU / 32.0).sin_cos();
+                    let (c, s) = turn(f64::from(k) / 32.0);
                     g(top.1 + d * c, top.2 + d * s)
                 })
                 .sum::<f64>()
@@ -375,10 +376,10 @@ fn horns(seed: u64) {
         let mut most = 0.0f64;
         for a in -12..=12 {
             for b in -12..=12 {
-                let (x, z) = (top.1 + a as f64 * 200.0, top.2 + b as f64 * 200.0);
+                let (x, z) = (top.1 + f64::from(a) * 200.0, top.2 + f64::from(b) * 200.0);
                 let h = g(x, z);
                 for k in 0..32 {
-                    let (s, c) = (k as f64 * std::f64::consts::TAU / 32.0).sin_cos();
+                    let (c, s) = turn(f64::from(k) / 32.0);
                     most = most.max(h - g(x + 1152.0 * c, z + 1152.0 * s));
                 }
             }
@@ -388,11 +389,217 @@ fn horns(seed: u64) {
             .map(|d| format!("{:.0}", top.0 - ring(*d)))
             .collect();
         format!(
-            "horn at {:.0},{:.0} r {:.0}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, most in 1152: {most:.0}, falls {}",
-            cx, cz, r, top.0, top.1, top.2, middle(rim), middle(slopes), falls.join(" ")
+            "summit at {cx:.0},{cz:.0} r {r:.0}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, most in 1152: {most:.0}, falls {}",
+            top.0, top.1, top.2, middle(rim), middle(slopes), falls.join(" ")
         )
     });
     for r in rows {
         println!("{r}");
+    }
+}
+
+/// The mean slope of the ground within `half` blocks of a place, degrees over 16 blocks.
+fn slope(maps: &Maps, x: f64, z: f64, half: i32) -> f64 {
+    let (x0, z0) = (x as i32 - half, z as i32 - half);
+    let side = 2 * half;
+    let view = maps.view_lod(8, [x0, z0], [x0 + side + 16, z0 + side + 16]);
+    let g = |x: i32, z: i32| blocks(view.ground_lod(x, z));
+    let (mut sum, mut n) = (0.0, 0.0);
+    for z in (z0..z0 + side).step_by(40) {
+        for x in (x0..x0 + side).step_by(40) {
+            let here = g(x, z);
+            let rise = (g(x + 16, z) - here).hypot(g(x, z + 16) - here);
+            sum += (rise / 16.0).atan().to_degrees();
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+/// The middles of the patches of steep hills on land within `half` blocks, the nearest
+/// first and 3 km apart.
+fn patches(maps: &Maps, half: i64, count: usize) -> Vec<[f64; 2]> {
+    let steps = half / 400;
+    let mut spots: Vec<[i64; 2]> = (-steps..=steps)
+        .flat_map(|j| (-steps..=steps).map(move |i| [i * 400, j * 400]))
+        .filter(|&[x, z]| {
+            let (x, z) = (x as f64, z as f64);
+            hills_weight(maps.seed(), x, z) > 0.95
+                && summit_weight(maps.seed(), x, z) == 0.0
+                && maps.land().sample(x, z).0 > 0.05
+        })
+        .collect();
+    spots.sort_by_key(|&[x, z]| (x * x + z * z, x, z));
+    let mut kept: Vec<[i64; 2]> = Vec::new();
+    for s in spots {
+        let far = |k: &[i64; 2]| (k[0] - s[0]).abs().max((k[1] - s[1]).abs()) > 3_000;
+        if kept.len() < count && kept.iter().all(far) {
+            kept.push(s);
+        }
+    }
+    (kept.iter()).map(|k| k.map(|v| v as f64)).collect()
+}
+
+/// How much of the land has steep hills, and how steep they are beside the other land.
+fn hills(maps: &Maps) {
+    let seed = maps.seed();
+    let (mut land, mut some, mut half) = (0u32, 0, 0);
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    for i in 0..40_000u64 {
+        let at = |k: u64| (draw(seed, 2 * i + k) - 0.5) * 200_000.0;
+        let (x, z) = (at(0), at(1));
+        if maps.land().sample(x, z).0 <= 0.0 {
+            continue;
+        }
+        let weight = hills_weight(seed, x, z);
+        land += 1;
+        some += usize::from(weight > 0.0);
+        half += usize::from(weight > 0.5);
+        if summit_weight(seed, x, z) == 0.0 {
+            if weight > 0.95 && inside.len() < 300 {
+                inside.push([x, z]);
+            } else if weight == 0.0 && outside.len() < 300 {
+                outside.push([x, z]);
+            }
+        }
+    }
+    let share = |n: usize| 100.0 * n as f64 / f64::from(land.max(1));
+    println!(
+        "steep hills on {:.1}% of the land, whole or half on {:.1}%",
+        share(some),
+        share(half)
+    );
+    for (name, at) in [("in them", inside), ("beside them", outside)] {
+        let slopes = each(at.len(), |i| slope(maps, at[i][0], at[i][1], 200));
+        println!(
+            "mean slope within 200 blocks, {name}: {} deg",
+            middle(slopes)
+        );
+    }
+}
+
+/// Where to stand for a picture: hilly land with a lone summit clear against the sky,
+/// gentle land under a patch of steep hills, and the top of a summit.
+fn views(gen: &WorldGen) {
+    let maps = gen.maps();
+    let dry = |x: f64, z: f64| {
+        let c = gen.column(x.floor() as i32, z.floor() as i32);
+        c.water_top.is_none() && c.top == c.surface
+    };
+    let say = |x: f64, z: f64, [dx, dy, dz]: [f64; 3]| {
+        format!(
+            "--stand {:.0},{:.0} --look {dx:.3},{dy:.3},{dz:.3}",
+            x.floor(),
+            z.floor()
+        )
+    };
+    let lone = lone(maps, 3);
+    println!("A lone summit from hilly land with a view, the clearest first:");
+    let mut best: Vec<(f64, String)> = each(lone.len() * 48, |k| {
+        let s = lone[k / 48];
+        let (c, r) = (turn((k % 16) as f64 / 16.0), k % 48 / 16);
+        let away = [1.7, 2.3, 3.2][r] * s.radius;
+        let (x, z) = (s.x + away * c.0, s.z + away * c.1);
+        let seen = look(maps, x, z).filter(|seen| seen.hilly() && seen.open() && dry(x, z))?;
+        let on_it = |c: &&Clear| (c.at[0] - s.x).hypot(c.at[1] - s.z) < s.radius;
+        let by = |a: &&Clear, b: &&Clear| a.by.total_cmp(&b.by);
+        let c = (seen.summits.iter()).filter(on_it).max_by(by)?;
+        let to = [
+            (c.at[0] - x) / c.away,
+            0.4 * c.over / c.away,
+            (c.at[1] - z) / c.away,
+        ];
+        Some((
+            c.by,
+            format!(
+                "{} # by {:.1} deg, {:.1} km off, {:.0} over the eye, relief {:.0}, skyline {:.1}",
+                say(x, z, to),
+                c.by,
+                c.away / 1e3,
+                c.over,
+                seen.relief,
+                seen.skyline
+            ),
+        ))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    best.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, line) in best.iter().take(12) {
+        println!("  {line}");
+    }
+
+    println!("Steep hills from gentle land beside them, the sharpest change first:");
+    let seed = maps.seed();
+    let middles = patches(maps, 40_000, 24);
+    let mut best: Vec<(f64, String)> = each(middles.len() * 16, |k| {
+        let ([mx, mz], (c, s)) = (middles[k / 16], turn((k % 16) as f64 / 16.0));
+        let mut d = 0.0;
+        while hills_weight(seed, mx + d * c, mz + d * s) > 0.0 {
+            d += 50.0;
+        }
+        let (x, z) = (mx + (d + 100.0) * c, mz + (d + 100.0) * s);
+        if !dry(x, z) || summit_weight(seed, x, z) > 0.0 {
+            return None;
+        }
+        let eye = blocks(maps.ground(x as i32, z as i32)) + 2.6;
+        // The highest the patch stands against the sky, and how far off that is.
+        let up = |d: f64| {
+            let g = blocks(maps.ground((x - d * c) as i32, (z - d * s) as i32));
+            (g - eye).atan2(d).to_degrees()
+        };
+        let steps = ((d + 100.0) / 50.0) as i32;
+        let tops = (1..=steps).map(|k| (up(f64::from(k) * 50.0), f64::from(k) * 50.0));
+        let (up, away) = tops.max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let here = slope(maps, x, z, 150);
+        let there = slope(maps, x - away * c, z - away * s, 200);
+        if up < 5.0 || eye < 6.0 || away < 200.0 {
+            return None;
+        }
+        let to = [-c, (up * 0.4).to_radians().tan(), -s];
+        Some((
+            there - here,
+            format!(
+                "{} # slope {here:.0} deg here, {there:.0} there, {up:.1} deg up, {away:.0} off",
+                say(x, z, to)
+            ),
+        ))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    best.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, line) in best.iter().take(12) {
+        println!("  {line}");
+    }
+
+    println!("From a summit, towards another one or the lowest skyline:");
+    for s in lone.iter().take(6) {
+        let half = s.radius as i32 / 2;
+        let (x0, z0) = (s.x as i32 - half, s.z as i32 - half);
+        let view = maps.view_lod(1, [x0, z0], [x0 + 2 * half, z0 + 2 * half]);
+        let place = |k: i32| (x0 + k % 100 * half / 50, z0 + k / 100 * half / 50);
+        let height = |k: &i32| view.ground_lod(place(*k).0, place(*k).1);
+        let Some(k) = (0..10_000).max_by_key(height) else {
+            continue;
+        };
+        let (x, z) = (f64::from(place(k).0), f64::from(place(k).1));
+        let Some(seen) = look(maps, x, z) else {
+            continue;
+        };
+        let next = (seen.summits.iter())
+            .filter(|c| c.away > 3e3)
+            .min_by(|a, b| a.away.total_cmp(&b.away));
+        let to = next.map_or([1.0, -0.12, 0.0], |c| {
+            [(c.at[0] - x) / c.away, -0.12, (c.at[1] - z) / c.away]
+        });
+        println!(
+            "  {} # {:.0} high, {} other summits stand clear, the nearest {:.1} km off",
+            say(x, z, to),
+            seen.ground,
+            seen.summits.iter().filter(|c| c.away > 3e3).count(),
+            next.map_or(0.0, |c| c.away / 1e3),
+        );
     }
 }
