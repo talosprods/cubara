@@ -486,7 +486,7 @@ jumps at dusk. All numbers PROVISIONAL.
 
 **The land answers the sky.** The shade was one colour with a floor and a ceiling, so under a golden evening every wall was the same blue grey and the grass stayed dull green. Now a face has the light of that part of the sky it looks at:
 
-- **A wall** that looks to the sun's side is warm, one that looks away is blue violet, and one between them leans to the warm side: with the plain middle the green strip on the side of a grass block was teal beside its golden top. Their hue is what the sky's colours (§7.3) give over all that such a wall sees, against the same at noon; made stronger toward a low sun, as those are.
+- **A wall** that looks to the sun's side is warm, one that looks away is blue violet, and one between them is between them. (*Rejected: one between that leans to the warm side.* The green strip on the side of a grass block is 12 to 16 degrees of hue less teal beside its golden top then, but the narrow sides of a stepped cliff become bright lines: 3.6 times the light of the broad ones where it is 2.7.) Their hue is what the sky's colours (§7.3) give over all that such a wall sees, against the same at noon; made stronger toward a low sun, as those are.
 - **The top of the land** gets more of a low sun than its angle would give a flat board: grass and soil are rough and stand up into it. That is what turns the grass golden at 19:15 and brown at 20:15.
 - **Water is smooth**, and gets the mean of all sides instead (`Shade::on_water`). Gilded as the grass it was mud.
 - By day nothing has a side: from 08:00 to 16:00 the four numbers are the old two and their middle, and the sum is the old one.
@@ -532,8 +532,7 @@ return vec4(mix(lit, in.haze_color, fog_amount), 1.0);
 
 ```wgsl
 fn light_on(n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
-    let side = 0.5 + 0.5 * dot(n.xz, frame.ambient.xy);                 // the level direction toward the sun
-    let to_the_sun = side * (2.0 - side);
+    let to_the_sun = 0.5 + 0.5 * dot(n.xz, frame.ambient.xy);           // the level direction toward the sun
     let wall = mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun);
     let level = select(frame.shade[1].rgb, up, n.y > 0.0);
     return mix(wall, level, abs(n.y)) + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
