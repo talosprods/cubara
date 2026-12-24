@@ -70,10 +70,12 @@ pub const LAKE_DIP: i32 = 16 * 256;
 /// **How many nodes down its river a line looks at most** for the lake it runs into: the
 /// bound of what a line can cost on flat land, where the river does not fall
 /// ([`LAKE_DIP`] ends the walk everywhere else). It is not the rule, which has no distance
-/// in it. Chosen, not derived; the same test measures what it leaves (flat land where a
-/// river lies a fraction of a block under its lake for more than 64 nodes: a step of under
-/// a block where the walk ends).
-pub const LAKE_WALK: usize = 64;
+/// in it. Chosen, not derived: with 8 nodes 11 of 557 small lakes kept a joint that steps
+/// by more than a block, with 16 nodes 4, with 32 and with 64 none; `Maps::prepare` makes
+/// the regions this far round a job, so it is no longer than it needs to be. The same test
+/// measures what it leaves (flat land where a river lies a fraction of a block under its
+/// lake for more than 32 nodes: a step of under a block where the walk ends).
+pub const LAKE_WALK: usize = 32;
 
 /// How many steps down a river a [`Near`] remembers ([`Step`]). Chosen, not derived.
 const MEMO_STEPS: usize = 8192;
