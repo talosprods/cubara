@@ -251,5 +251,8 @@ impl Server {
         for (key, item) in &shard.entities {
             self.sim.entities.restore_item(*key, *item);
         }
+        for (coord, _) in &shard.blocks {
+            self.fluids_were_replaced(*coord);
+        }
     }
 }

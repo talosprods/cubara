@@ -30,6 +30,7 @@
 pub mod assets;
 pub mod clock;
 pub mod coordinator;
+mod fluid;
 mod growth;
 pub mod headless;
 mod homes;
@@ -41,6 +42,7 @@ pub mod shard;
 pub mod view;
 pub mod wire;
 
+pub use fluid::FluidTick;
 pub use homes::set_aside_as;
 
 use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs, PlayerState, Sim, SlotRef};
@@ -240,6 +242,9 @@ pub struct Server {
     /// chunks were last recomputed. The memo that skips the recompute keys off
     /// the player's chunk, which does not move when an assignment does.
     assigned_changed: bool,
+    /// What the water is run with (`docs/WATER_FLOW.md` §6.4). Of the world's state
+    /// nothing is here.
+    fluids: fluid::Fluids,
     /// Which folders this server's world may be saved in.
     homes: homes::Homes,
 }
@@ -542,6 +547,7 @@ impl Server {
             recipes: None,
             smelting: None,
             sim_centre: None,
+            fluids: fluid::Fluids::default(),
             homes: homes::Homes::default(),
             views: BTreeMap::new(),
             mining: BTreeMap::new(),
@@ -1133,6 +1139,7 @@ impl Server {
         self.refresh_views();
         self.publish_player_states();
         self.tick_furnaces();
+        self.tick_fluids();
         // Leaves that lost their trunk go, when their moment comes (SEASONS.md
         // §8.1): one look at the first entry when nothing is due.
         self.tick_due();
@@ -1303,6 +1310,7 @@ impl Server {
                 }
                 self.sim = sim;
                 self.world = Arc::new(world);
+                self.fluids = fluid::Fluids::default();
                 // The simulation radius is recomputed from scratch: the saved
                 // world has no chunk lifecycle (§11), by design.
                 self.sim_centre = None;
@@ -1371,6 +1379,7 @@ impl Server {
         }
         self.sim = sim;
         self.world = Arc::new(World::with_seed(seed));
+        self.fluids = fluid::Fluids::default();
         self.sim_centre = None;
         self.mining.clear();
         for &(who, creative) in &watching {
@@ -1980,7 +1989,16 @@ impl Server {
         let old = self
             .terrain
             .map(|t| self.world.block_at(pos[0], pos[1], pos[2], t));
-        let cc = Arc::make_mut(&mut self.world).set_block(pos[0], pos[1], pos[2], block);
+        let world = Arc::make_mut(&mut self.world);
+        let cc = match self.terrain {
+            Some(blocks) => {
+                let chunk = world.edit(pos, block, self.sim.tick, blocks);
+                self.fluids_were_edited(pos, block, &blocks);
+                chunk
+            }
+            // Before there are blocks there is no water among them.
+            None => world.set_block(pos[0], pos[1], pos[2], block),
+        };
         self.publish_at(pos, Effect::Edit { pos, block });
         if let Some(old) = old {
             self.after_edit(pos, old, block);

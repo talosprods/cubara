@@ -23,6 +23,7 @@ use cubara_voxel::{
     Angle, BlockId, BlockRegistry, ChunkCoord, ItemId, ItemRegistry, ItemStack, ItemState,
 };
 use cubara_world::durable;
+use cubara_world::fluid::{Stratum, Waiting};
 use cubara_world::{region, TerrainBlocks, World, WORLDGEN_VERSION};
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +56,10 @@ use std::collections::BTreeMap;
 /// it that is an edit was placed by a player (a tree's own leaves are never
 /// edits until they are broken), so loading renames those to
 /// `cubara:oak_leaves_placed`, which never fall.
-pub const FORMAT_VERSION: u16 = 7;
+///
+/// **8:** the cells of water that still wait to be asked are saved
+/// (`docs/WATER_FLOW.md` §6.6). An older save loads with none: its water stood still.
+pub const FORMAT_VERSION: u16 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedRng {
@@ -230,6 +234,15 @@ struct SavedHeader {
     /// §8.1). An older save has none.
     #[serde(default)]
     due: Vec<SavedDue>,
+    /// The cells the water's rule still has to ask, and on which tick: of the water that
+    /// moves, and of what stands. An older save has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fluid_ready: Vec<(u64, [i32; 3])>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fluid_standing: Vec<(u64, [i32; 3])>,
+    /// Those that wait until somebody is near; whether they are of what stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fluid_parked: Vec<(bool, [i32; 3])>,
     /// Items on the ground, and the counter that names them.
     #[serde(default)]
     entities: Vec<SavedEntity>,
@@ -484,6 +497,14 @@ fn build_header(
         .ids()
         .filter_map(|id| registry.name_of(id).map(|name| (id.0, name.to_string())))
         .collect();
+    let (mut fluid_ready, mut fluid_standing, mut fluid_parked) = (vec![], vec![], vec![]);
+    for Waiting { stratum, due, at } in world.fluids().waiting() {
+        match (due, stratum) {
+            (Some(due), Stratum::Moving) => fluid_ready.push((due, at)),
+            (Some(due), Stratum::Standing) => fluid_standing.push((due, at)),
+            (None, _) => fluid_parked.push((stratum == Stratum::Standing, at)),
+        }
+    }
 
     SavedHeader {
         format_version: FORMAT_VERSION,
@@ -527,6 +548,9 @@ fn build_header(
                 what: what.name().to_string(),
             })
             .collect(),
+        fluid_ready,
+        fluid_standing,
+        fluid_parked,
         entities: sim
             .entities
             .sorted()
@@ -857,6 +881,21 @@ pub fn load_world(
                 .due_mut()
                 .insert([d.pos.0, d.pos.1, d.pos.2], d.moment, what);
         }
+    }
+
+    let due = |stratum| move |&(due, at): &(u64, _)| (stratum, Some(due), at);
+    let ready = header.fluid_ready.iter().map(due(Stratum::Moving));
+    let standing = header.fluid_standing.iter().map(due(Stratum::Standing));
+    let parked = header.fluid_parked.iter().map(|&(stands, at)| {
+        let stratum = if stands {
+            Stratum::Standing
+        } else {
+            Stratum::Moving
+        };
+        (stratum, None, at)
+    });
+    for (stratum, due, at) in ready.chain(standing).chain(parked) {
+        world.fluids_mut().wait(Waiting { stratum, due, at });
     }
 
     // Version 4 wrote one player and no list; version 5 wrote the list in the

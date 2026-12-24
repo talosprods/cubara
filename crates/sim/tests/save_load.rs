@@ -11,6 +11,7 @@ use cubara_sim::{
 use cubara_voxel::{
     Angle, BlockId, BlockRegistry, ChunkCoord, DropRule, Faces, Interact, Material, Shape,
 };
+use cubara_world::fluid::{Stratum, Waiting};
 use cubara_world::{TerrainBlocks, World, WORLDGEN_VERSION};
 
 /// The single player these fixtures drive.
@@ -326,6 +327,46 @@ fn a_save_from_before_flowing_water_reads_its_water_as_before() {
         Some(cubara_voxel::FluidState::Source)
     );
     assert_eq!(block, blocks.water, "what the generator's own water is");
+}
+
+/// The cells of water that wait to be asked are the world's: they come back from a
+/// save as they were, each with its tick, and a save from before there were any loads
+/// with none.
+#[test]
+fn the_water_that_waits_comes_back_from_a_save() {
+    let registry = test_registry();
+    let items = test_items();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let mut world = World::with_seed(3);
+    let all = [
+        (Stratum::Moving, Some(41), [1, 2, 3]),
+        (Stratum::Moving, Some(40), [-70, 900, 5]),
+        (Stratum::Standing, Some(43), [1, 2, 3]),
+        (Stratum::Moving, None, [4, -200, 6]),
+        (Stratum::Standing, None, [4, -200, 7]),
+    ];
+    for (stratum, due, at) in all {
+        world.fluids_mut().wait(Waiting { stratum, due, at });
+    }
+    let nobody = Player::new(cubara_voxel::FixedVec3::ZERO, Angle::ZERO, Angle::ZERO);
+    let sim = Sim::new(3, nobody);
+    let dir = scratch_dir("water-that-waits");
+    save_world(&dir, &sim, &world, &registry, &items, blocks).expect("save");
+    let (_, loaded) = load_world(&dir, &registry, &items, blocks).expect("load");
+    assert_eq!(loaded.fluids(), world.fluids());
+    assert_eq!(loaded.fluids().waiting().count(), all.len());
+
+    // Water at rest writes nothing of it, so with the number of before this is a save of
+    // before.
+    save_world(&dir, &sim, &World::with_seed(3), &registry, &items, blocks).expect("save");
+    let level = dir.join("level.ron");
+    let text = std::fs::read_to_string(&level).expect("read level.ron");
+    let now = format!("format_version: {FORMAT_VERSION},");
+    assert!(text.contains(&now) && !text.contains("fluid"), "{text}");
+    std::fs::write(&level, text.replace(&now, "format_version: 7,")).expect("write level.ron");
+    let (_, older) = load_world(&dir, &registry, &items, blocks).expect("load version 7");
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(older.fluids().is_empty());
 }
 
 #[test]
@@ -1163,8 +1204,10 @@ fn a_version_five_save_still_loads() {
         .collect();
     let level = dir.join("level.ron");
     let text = std::fs::read_to_string(&level).expect("read level.ron");
+    let now = format!("format_version: {FORMAT_VERSION},");
+    assert!(text.contains(&now), "the header names its version");
     let demoted = text
-        .replace("format_version: 6,", "format_version: 5,")
+        .replace(&now, "format_version: 5,")
         .replace("players: [],", &format!("players: [{list}],"));
     assert_ne!(
         demoted, text,

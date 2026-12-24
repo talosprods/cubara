@@ -442,6 +442,15 @@ pub struct Change {
     pub to: u8,
 }
 
+/// A cell that waits to be asked: by which half of the rule, and on which tick, or
+/// `None` where nobody is near enough for water to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub stratum: Stratum,
+    pub due: Option<u64>,
+    pub at: [i32; 3],
+}
+
 /// The cells that wait to be asked. Part of the world's state: it is saved,
 /// hashed and carried with it. Ordered throughout, so no machine's hashing
 /// decides who is asked first.
@@ -479,6 +488,45 @@ impl FluidQueue {
             .into_iter()
             .chain(first(&self.standing))
             .min()
+    }
+
+    /// Every cell that waits, in one fixed order: what a save and a hash hold.
+    pub fn waiting(&self) -> impl Iterator<Item = Waiting> + '_ {
+        let due = |stratum| {
+            move |&(due, at): &(u64, [i32; 3])| Waiting {
+                stratum,
+                due: Some(due),
+                at,
+            }
+        };
+        let parked = |&(_, stratum, at): &(ChunkCoord, Stratum, [i32; 3])| Waiting {
+            stratum,
+            due: None,
+            at,
+        };
+        self.ready
+            .iter()
+            .map(due(Stratum::Moving))
+            .chain(self.standing.iter().map(due(Stratum::Standing)))
+            .chain(self.parked.iter().map(parked))
+    }
+
+    /// Puts back a cell that waited.
+    pub fn wait(&mut self, Waiting { stratum, due, at }: Waiting) {
+        let Some(due) = due else {
+            let chunk = ChunkCoord::from_block(at[0], at[1], at[2]);
+            self.parked.insert((chunk, stratum, at));
+            return;
+        };
+        self.of(stratum).insert((due, at));
+    }
+
+    /// The cells of one stratum that are due some tick.
+    fn of(&mut self, stratum: Stratum) -> &mut BTreeSet<(u64, [i32; 3])> {
+        match stratum {
+            Stratum::Standing => &mut self.standing,
+            Stratum::Moving => &mut self.ready,
+        }
     }
 
     /// Whether nothing waits at all: the water has settled.
@@ -539,11 +587,7 @@ impl FluidQueue {
             let woken: Vec<_> = here.take(left + 1).copied().collect();
             for &(chunk, stratum, p) in woken.iter().take(left) {
                 self.parked.remove(&(chunk, stratum, p));
-                let waiting = match stratum {
-                    Stratum::Standing => &mut self.standing,
-                    Stratum::Moving => &mut self.ready,
-                };
-                waiting.insert((now + FLUID_TICK, p));
+                self.of(stratum).insert((now + FLUID_TICK, p));
             }
             if woken.len() > left {
                 return false;

@@ -408,8 +408,9 @@ fn the_list_survives_a_save_and_the_leaves_of_an_old_world_are_placed_ones() {
     // is an edit was a player's, so it loads as the leaf that never falls.
     let level = dir.join("level.ron");
     let text = std::fs::read_to_string(&level).unwrap();
-    assert!(text.contains("format_version: 7"));
-    let text = text.replace("format_version: 7", "format_version: 6");
+    let now = format!("format_version: {}", cubara_sim::FORMAT_VERSION);
+    assert!(text.contains(&now));
+    let text = text.replace(&now, "format_version: 6");
     std::fs::write(&level, text).unwrap();
     let mut old = Server::new();
     assert!(old.open(&dir));

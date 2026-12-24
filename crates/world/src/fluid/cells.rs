@@ -79,10 +79,11 @@ impl FluidCells {
         self.gen[usize::from(ChunkCoord::local_index(p))]
     }
 
-    /// Writes `code` at `p`, a block of this chunk. Whether that was a
+    /// `block` was written at `p`, a block of this chunk. Whether that was a
     /// [`structural`] change: then the answers kept for the cells
     /// [`that_read`] `p` have to be [forgotten](Self::forget).
-    pub fn set(&mut self, p: [i32; 3], code: u8) -> bool {
+    pub fn put(&mut self, p: [i32; 3], block: BlockId, blocks: &TerrainBlocks) -> bool {
+        let code = code_of(block, self.gen(p), blocks);
         let was = &mut self.cell[usize::from(ChunkCoord::local_index(p))];
         structural(std::mem::replace(was, code), code)
     }
