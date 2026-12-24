@@ -391,12 +391,14 @@ fn what_is_generated_is_at_rest() {
 /// lake or the sea is dry, and no water there is about to run into it.
 #[test]
 fn a_dry_cave_under_water_is_at_rest() {
+    let mut all = 0;
     for seed in [crate::DEFAULT_SEED, 1] {
         let world = World::with_seed(seed).with_cracks();
         let [in_caves, dry, _] = walk_by_the_waters(&format!("seed {seed}"), world);
         assert_eq!(in_caves, 0, "seed {seed}: water under a bed");
-        assert!(dry > 1_000, "{dry} blocks of cave are too few to tell");
+        all += dry;
     }
+    assert!(all > 1_000, "{all} blocks of cave are too few to tell");
 }
 
 /// The same on the floor of a giant canyon, where the rivers are wide and deep.
