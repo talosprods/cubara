@@ -773,8 +773,9 @@ mod tests {
             assert_eq!(v.flow().0, [4, 3, 2][side], "at {at:?}");
             asked[side] += 1;
         }
-        // The middle column has six blocks, either side of it nine.
-        assert_eq!(asked, [27, 42, 27]);
+        // Six blocks in the middle column, five beside it and then four: each
+        // of the five has a side in the middle.
+        assert_eq!(asked, [26, 24 + 2 * 10, 26]);
     }
 
     /// A slope whose steps kink from row to row, the water five wide on it.
