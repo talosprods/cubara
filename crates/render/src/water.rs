@@ -1895,9 +1895,10 @@ mod tests {
     fn the_shader_runs_the_ways_the_mesher_names() {
         let source = include_str!("shaders/water.wgsl");
         let table = source.split("const FLOW = ").nth(1).expect("the table");
-        let table = table.split(");\n").next().expect("its end");
+        // A checkout on Windows ends its lines with \\r\\n.
+        let table = table.split(");").next().expect("its end");
         let numbers: Vec<f32> = table
-            .split(['(', ')', ',', '<', '>', ' ', '\n'])
+            .split(['(', ')', ',', '<', '>', ' ', '\r', '\n'])
             .filter_map(|word| word.parse().ok())
             .collect();
         // The first number is the array's length.
