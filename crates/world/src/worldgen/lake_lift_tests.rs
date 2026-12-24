@@ -670,7 +670,7 @@ fn the_lakes_near_three_canyons() {
     ] {
         let mut near: Vec<_> = all
             .iter()
-            .map(|l| ((l.x - x).hypot(l.z - z), l))
+            .map(|l| (((l.x - x) * (l.x - x) + (l.z - z) * (l.z - z)).sqrt(), l))
             .filter(|(d, _)| *d < 12_000.0)
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
