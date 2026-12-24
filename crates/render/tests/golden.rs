@@ -7329,3 +7329,98 @@ fn the_low_sun_with_the_gradient() {
     let light = cubara_render::Sky::at(0.8125).with_sky_gradient(true);
     assert_frame_golden("dusk_sky", range_picture(eye, look, light));
 }
+
+// ---------------------------------------------------------------------
+// The clouds (design §7.4)
+// ---------------------------------------------------------------------
+
+/// The hour `days` is at, with the clouds a world of this seed has then.
+fn clouded(seed: u64, days: f64) -> Lighting {
+    cubara_render::Sky::at(days.rem_euclid(1.0) as f32)
+        .with_clouds(Some(cubara_render::Clouds { seed, days }))
+}
+
+/// Toward where the sun sets, and up.
+const WEST: glam::Vec3 = glam::Vec3::new(-0.93, 0.36, 0.25);
+
+/// **Low heaps, flat under and round above, thin veils over them, all gone in
+/// the haze at the horizon**: white with a dark underside by day, red from
+/// below at sunset, with a pale edge by the moon.
+#[test]
+fn the_clouds_by_day_at_sunset_and_by_the_moon() {
+    for (name, days, look) in [
+        ("clouds_by_day", 4.5, WEST),
+        ("clouds_at_sunset", 4.0 + 20.0 / 24.0, WEST),
+        // The moon stands in the east then.
+        (
+            "clouds_by_the_moon",
+            4.0 + 22.5 / 24.0,
+            glam::Vec3::new(0.80, 0.55, 0.30),
+        ),
+    ] {
+        assert_frame_golden(name, sky_picture_of((480, 270), look, clouded(7, days)));
+    }
+}
+
+/// **Every player sees the same clouds**: a picture of them follows from the
+/// world's seed and its clock, to the bit, on another device too. Another
+/// world's are others, and so are the next day's.
+#[test]
+fn the_same_world_and_clock_show_the_same_clouds() {
+    let picture = |seed, days| sky_picture(WEST, clouded(seed, days));
+    let Some(one) = picture(7, 4.5) else {
+        headless::skip_or_require_gpu("the_same_world_and_clock_show_the_same_clouds");
+        return;
+    };
+    let differ = |other: Option<Frame>| {
+        let other = other.expect("a GPU");
+        one.pixels
+            .chunks(4)
+            .zip(other.pixels.chunks(4))
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+            .count()
+    };
+    assert!(one.pixels == picture(7, 4.5).expect("a GPU").pixels);
+    let all = one.pixels.len() / 4;
+    assert!(differ(picture(8, 4.5)) > all / 5, "another world's");
+    assert!(differ(picture(7, 5.5)) > all / 5, "another day's");
+}
+
+/// **What the clouds cover does not shine through them**, and they cover the
+/// sky alone: fewer stars show on a night of many clouds, and the ground under
+/// the horizon stays as it was.
+#[test]
+fn the_clouds_stand_before_the_stars_and_behind_the_land() {
+    let up = glam::Vec3::new(0.3, 1.0, -0.4);
+    // The nights are chosen for their weather; the hour is the same.
+    let bright = |light: Lighting| {
+        let mut dark = light;
+        dark.heavens.as_mut().unwrap().stars = 0.0;
+        let (with, without) = (sky_picture(up, light)?, sky_picture(up, dark)?);
+        let lit = with
+            .pixels
+            .chunks(4)
+            .zip(without.pixels.chunks(4))
+            .filter(|(a, b)| a[1] > b[1] + 8)
+            .count();
+        Some(lit)
+    };
+    let Some(open) = bright(cubara_render::Sky::at(0.0)) else {
+        headless::skip_or_require_gpu("the_clouds_stand_before_the_stars_and_behind_the_land");
+        return;
+    };
+    let shut = bright(clouded(7, HEAVY_NIGHT)).expect("a GPU");
+    eprintln!("stars' pixels: {open} on a clear night, {shut} on a heavy one");
+    assert!(open > 60, "{open} pixels of stars on a clear night");
+    assert!(shut * 2 < open, "{shut} of {open} shine through the clouds");
+
+    let level = |light| {
+        let picture = sky_picture(glam::Vec3::X, light).expect("a GPU");
+        picture.pixels[(64 * 192 * 4)..].to_vec()
+    };
+    let noon = cubara_render::Sky::at(0.5);
+    assert!(level(clouded(7, 4.5)) == level(noon), "under the horizon");
+}
+
+/// A midnight at which the world of seed 7 has heavy clouds.
+const HEAVY_NIGHT: f64 = 3.0;

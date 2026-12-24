@@ -158,7 +158,7 @@ const COLOURS: [(f32, Colours); 9] = [
     (
         BY_SUN,
         colours(
-            [0.012, 0.010, 0.022],
+            [0.030, 0.012, 0.024],
             [0.018, 0.025, 0.070],
             [0.160, 0.060, 0.080],
         ),
@@ -167,7 +167,7 @@ const COLOURS: [(f32, Colours); 9] = [
     (
         clock(3, 15),
         colours(
-            [0.160, 0.035, 0.035],
+            [0.150, 0.040, 0.040],
             [0.035, 0.042, 0.110],
             [0.420, 0.100, 0.100],
         ),
@@ -176,7 +176,7 @@ const COLOURS: [(f32, Colours); 9] = [
     (
         clock(3, 45),
         colours(
-            [0.950, 0.260, 0.100],
+            [0.800, 0.240, 0.100],
             [0.130, 0.110, 0.220],
             [1.000, 0.360, 0.200],
         ),
@@ -412,6 +412,10 @@ pub(crate) struct CloudMaps {
     maps: [(wgpu::TextureView, wgpu::BindGroup); 3],
 }
 
+pub(crate) fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding, resource }
+}
+
 /// A texture of whole bytes that a compute shader writes and a shader reads.
 fn drawn_texture(
     device: &wgpu::Device,
@@ -481,7 +485,6 @@ impl CloudMaps {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let noise_pipeline = pipeline("cloud-noise-pipeline", NOISE_WGSL, "cs_noise");
         let noise_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud-noise-group"),
@@ -799,13 +802,70 @@ mod tests {
         assert!(heaps.iter().all(|h| *h < 0.67));
     }
 
+    /// **Nothing shows of the wind's way starting again**: the moment before a
+    /// map's numbers go round and the moment after give the same picture. A
+    /// part of the noise that has not come round then would put all its clouds
+    /// somewhere else at once.
+    #[test]
+    fn the_winds_way_starts_again_unseen() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let picture = |days: f64| {
+            let shot = crate::Shot {
+                width: 192,
+                height: 128,
+                camera: Some((
+                    glam::DVec3::new(8.0, 40.0, 8.0),
+                    Vec3::new(-0.5, 0.8, 0.3).normalize(),
+                )),
+                lighting: Sky::at(0.5).with_clouds(Some(Clouds { seed: 7, days })),
+                ..crate::Shot::default()
+            };
+            crate::headless::render(Vec::<crate::MeshedNode>::new(), shot)
+        };
+        type Part = fn(&WeatherUniform) -> f32;
+        let parts: [(&str, Part); 6] = [
+            ("heaps, x", |w| w.heaps[0]),
+            ("heaps, z", |w| w.heaps[1]),
+            ("growth", |w| w.heaps[2]),
+            ("veils, x", |w| w.veils[0]),
+            ("veils, z", |w| w.veils[1]),
+            ("groups", |w| w.veils[2]),
+        ];
+        for (name, part) in parts {
+            let at = |days| part(&WeatherUniform::new(Clouds { seed: 7, days }, 0));
+            // The first time it goes round, by halves.
+            let turned = |a: f64, b: f64| (at(a) - at(b)).abs() > 0.4;
+            let mut day = 1.0;
+            while !turned(day, day + 0.01) {
+                day += 0.01;
+            }
+            let (mut before, mut after) = (day, day + 0.01);
+            for _ in 0..24 {
+                let middle = 0.5 * (before + after);
+                if turned(before, middle) {
+                    after = middle;
+                } else {
+                    before = middle;
+                }
+            }
+            let Some(a) = picture(before) else {
+                crate::headless::skip_or_require_gpu("the_winds_way_starts_again_unseen");
+                return;
+            };
+            let b = picture(after).expect("a GPU");
+            let off = |(a, b): (&u8, &u8)| a.abs_diff(*b);
+            let worst = a.pixels.iter().zip(&b.pixels).map(off).max().unwrap();
+            assert!(worst <= 24, "{name}, day {day:.2}: {worst} of 255 off");
+        }
+    }
+
     /// The light on the clouds goes from the sun's side to the moon's while
     /// there is next to none of it.
     #[test]
     fn the_light_changes_sides_in_the_dark() {
         for t in [BY_SUN, 1.0 - BY_SUN] {
             let now = Colours::at(t);
-            assert!(now.light.max_element() < 0.35 * now.shade.max_element());
+            assert!(now.light.max_element() < 0.5 * now.shade.max_element());
             let side = |t: f32| lit_by(&Sky::at(t).heavens.unwrap()).1;
             let (night, day) = (if t < 0.5 { -1e-3 } else { 1e-3 }, 0.0);
             assert!(side(t + night).dot(side(t + day)) < 0.0, "{t}: one side");

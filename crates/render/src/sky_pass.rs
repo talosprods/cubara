@@ -7,7 +7,7 @@
 
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::clouds::{lit_by, CloudMaps, Colours};
+use crate::clouds::{entry, lit_by, CloudMaps, Colours};
 use crate::sky::Heavens;
 
 const SKY_WGSL: &str = concat!(
@@ -304,7 +304,6 @@ fn bind(
     maps: [&wgpu::TextureView; 2],
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
-    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("sky-bind-group"),
         layout: bgl,
