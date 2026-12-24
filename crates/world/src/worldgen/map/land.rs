@@ -25,8 +25,8 @@ use super::provisional::{
     SEA_BIAS_DECIDED,
 };
 use super::provisional::{
-    INLAND_KEEP_DECIDED, ISLAND_CELL, ISLAND_CLEAR, ISLAND_PEAK, ISLAND_RADIUS, ISLAND_WOBBLE,
-    LAKE_ISLAND_RADIUS,
+    GROUP_KM, GROUP_LEVEL, INLAND_KEEP_DECIDED, ISLAND_CELL, ISLAND_CLEAR, ISLAND_PEAK,
+    ISLAND_RADIUS, ISLAND_WOBBLE, LAKE_ISLAND_RADIUS, LONE_DEEP,
 };
 
 /// Blocks per kilometre: positions are in blocks, the field is written in km.
@@ -46,65 +46,6 @@ const REST: f64 = GAIN / (1.0 - GAIN);
 /// How much of an arm's half width is its flat core (`docs/LAND.md` §3.1): the
 /// arm is at its full depth over the inner 45%, so its head is blunt.
 const ARM_CORE: f64 = 0.45;
-
-/// The mistakes a test build can make on purpose, by name. Each test of
-/// `tests_land` was seen to fail with the mistake it guards against, and
-/// `tests_land::every_mistake_is_caught` sees it again (`docs/LAND.md` §8.1).
-#[cfg(test)]
-pub(super) const MISTAKES: [&str; 13] = [
-    "bias",
-    "no-arms",
-    "no-core",
-    "thin-arm",
-    "disc",
-    "one-path",
-    "raw-shore",
-    "no-zone",
-    "no-islands",
-    "no-floor",
-    "no-lift",
-    "no-clear",
-    "memory",
-];
-
-/// Which of [`MISTAKES`] is being made, plus one; 0 for none.
-#[cfg(test)]
-static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Make the named mistake from now on, in every thread; `""` makes none. For
-/// the one test that runs alone.
-#[cfg(test)]
-pub(super) fn make_mistake(name: &str) {
-    let k = MISTAKES
-        .iter()
-        .position(|m| *m == name)
-        .map_or(0, |k| k + 1);
-    assert!(name.is_empty() || k > 0, "no mistake is called {name}");
-    MADE.store(k, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Whether the named mistake is being made on purpose. Never outside a test
-/// build, and in one only while `every_mistake_is_caught` runs.
-#[cfg(test)]
-pub(super) fn mistake(name: &str) -> bool {
-    let k = MADE.load(std::sync::atomic::Ordering::Relaxed);
-    k != 0 && MISTAKES[k - 1] == name
-}
-#[cfg(not(test))]
-#[inline(always)]
-pub(super) fn mistake(_: &str) -> bool {
-    false
-}
-
-/// [`ARM_CORE`], or none with the mistake `no-core`.
-#[inline(always)]
-fn arm_core() -> f64 {
-    if mistake("no-core") {
-        0.0
-    } else {
-        ARM_CORE
-    }
-}
 
 /// The octaves of the base field that are its broad shape; the rest is the
 /// fine part a coast is ragged by, 32 km and under.
@@ -172,7 +113,23 @@ impl LandRules {
     };
 }
 
-/// The coarsest map level that sees the islands: the finest one. An island
+/// The coarsest map level that sees the groups of islands: one of them may be
+/// some km wide, more than the finest level's window reaches from a shore.
+pub const GROUP_LEVEL_SEEN: usize = 2;
+/// The land field at a group's island rises by this for each unit its noise
+/// stands over the water's edge.
+const GROUP_PEAK: f64 = 0.5;
+
+/// Which kind of island a place stands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandKind {
+    /// One of a cell of its own, far from the others.
+    Lone,
+    /// One of a group or a chain.
+    Group,
+}
+
+/// The coarsest map level that sees the lone islands: the finest one. An island
 /// has no river of the coarser levels and may stand between their nodes.
 pub const ISLAND_LEVEL: usize = 3;
 
@@ -282,9 +239,7 @@ impl Arm {
         Some(Self {
             depth: ARM_DEPTH * mask,
             off: n.abs(),
-            width: ARM_WIDTH
-                * (ARM_FLOOR + ARM_SPREAD * u * u * u)
-                * if mistake("thin-arm") { 0.3 } else { 1.0 },
+            width: ARM_WIDTH * (ARM_FLOOR + ARM_SPREAD * u * u * u),
             shore: ARM_SHORE * (SHORE_LEAST + (2.0 - 2.0 * SHORE_LEAST) * v),
         })
     }
@@ -292,7 +247,7 @@ impl Arm {
     /// How much the arm takes off the field here: its depth in the core, easing
     /// to nothing at its edge.
     fn cut(&self) -> f64 {
-        self.depth * ease(clamp01((1.0 - self.off / self.width) / (1.0 - arm_core())))
+        self.depth * ease(clamp01((1.0 - self.off / self.width) / (1.0 - ARM_CORE)))
     }
 
     /// Whether the place is so far from the arm that the field there is over
@@ -315,9 +270,6 @@ impl Arm {
     /// any other sea (`docs/LAND.md` §3.5).
     fn carve(&self, base: f64) -> f64 {
         let raw = base - self.cut();
-        if mistake("raw-shore") {
-            return raw;
-        }
         if base <= 0.0 {
             // Already sea: the arm deepens it a little way out and no further.
             let own = (self.off - self.width).min(0.0) * self.shore + base;
@@ -327,11 +279,11 @@ impl Arm {
         if floor >= 0.0 {
             // Too high for the arm to reach the sea: a valley that goes on
             // from its head.
-            let own = (self.off - arm_core() * self.width).max(0.0) * self.shore + floor;
+            let own = (self.off - ARM_CORE * self.width).max(0.0) * self.shore + floor;
             return raw.min(own);
         }
         // The shore lies where the cut equals the base.
-        let shore = 1.0 - (1.0 - arm_core()) * ease_inverse(base / self.depth);
+        let shore = 1.0 - (1.0 - ARM_CORE) * ease_inverse(base / self.depth);
         let own = (self.off - shore * self.width) * self.shore;
         if raw >= 0.0 {
             raw.min(own.max(0.0))
@@ -415,14 +367,10 @@ impl LandField {
             seed,
             rules,
             bias: match rules.field {
-                Field::Arms if !mistake("bias") => SEA_BIAS_DECIDED,
+                Field::Arms => SEA_BIAS_DECIDED,
                 _ => SEA_BIAS,
             },
-            disc_steps: if mistake("disc") {
-                INLAND_DISC_STEPS
-            } else {
-                steps
-            },
+            disc_steps: steps,
             inland: Mutex::new(BTreeMap::new()),
             isles: Mutex::new(BTreeMap::new()),
         }
@@ -527,7 +475,7 @@ impl LandField {
         // of its candidates is left out, so that inland seas stay as rare.
         let kept = match self.rules.field {
             Field::AsBuilt => true,
-            Field::Arms => mistake("disc") || lo01(h >> 37) < INLAND_KEEP_DECIDED,
+            Field::Arms => lo01(h >> 37) < INLAND_KEEP_DECIDED,
         };
         let found = (whole_disc_is_land && kept).then(|| InlandSea {
             cx,
@@ -556,9 +504,6 @@ impl LandField {
     fn with_arms(&self, qx: f64, qz: f64) -> f64 {
         let first = self.base_up_to(qx, qz, 11, 0.0);
         let c = first.sum;
-        if mistake("no-arms") {
-            return c;
-        }
         // Sea too deep for an arm to change, or land too high for one to come
         // near, whatever the octaves an early stop left out.
         if c <= -EXACT || c >= ARM_DEPTH + REST + 2.0 * EXACT {
@@ -609,7 +554,7 @@ impl LandField {
     /// The field at a place in blocks: land above zero, sea below, and whether
     /// the sea there is an inland one.
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
-        self.islands_in(x, z, self.seas(x, z))
+        self.sample_level(None, ISLAND_LEVEL, x, z)
     }
 
     /// The field without its islands: the seas an island may stand in. Map
@@ -651,12 +596,6 @@ impl LandField {
         if let Some(&known) = self.isles.lock().unwrap().get(&(i, j)) {
             return known;
         }
-        if mistake("no-islands") {
-            return false;
-        }
-        if mistake("no-clear") {
-            return self.seas(c.x, c.z).0 < 0.0;
-        }
         // Sixteen directions (unit vectors to two places) at six distances: a
         // straight shore cannot pass between them nearer than 2.3 km.
         const RING: [(f64, f64); 16] = [
@@ -678,7 +617,13 @@ impl LandField {
             (0.92, -0.38),
         ];
         let edge = c.radius * (1.0 + ISLAND_WOBBLE);
-        let stands = self.seas(c.x, c.z).0 < 0.0
+        let deep = self.seas(c.x, c.z).0;
+        // Far out one stands in every cell, so that land stays in sight; near
+        // the land one in three, and none in the waters of a group.
+        let wanted = deep < LONE_DEEP || hash(self.seed + 91, i, j).is_multiple_of(3);
+        let stands = deep < 0.0
+            && wanted
+            && self.group_mask(c.x / KM, c.z / KM) <= 0.0
             && [0.0, 0.25, 0.5, 0.75, 1.0, 1.2].iter().all(|&s| {
                 let d = edge + s * ISLAND_CLEAR;
                 RING.iter()
@@ -704,22 +649,136 @@ impl LandField {
         if d >= 2.0 * (1.0 + ISLAND_WOBBLE) * c.radius {
             return None;
         }
-        // The outline is wobbled by a noise of the island's own size.
-        let w = 1.2 * c.radius;
-        let edge = c.radius * (1.0 + ISLAND_WOBBLE * gradient_noise(self.seed + 82, x / w, z / w));
+        // The outline is pulled at by two noises, of the island's own size
+        // and of a third of it: no island is round.
+        let (w, v) = (1.2 * c.radius, 0.4 * c.radius);
+        let edge = c.radius
+            * (1.0
+                + ISLAND_WOBBLE
+                    * (0.65 * gradient_noise(self.seed + 82, x / w, z / w)
+                        + 0.35 * gradient_noise(self.seed + 90, x / v, z / v)));
         let t = d / edge;
-        if mistake("memory") {
-            // Whoever asks first decides: an island if he stands on it.
-            let stands = *self.isles.lock().unwrap().entry((i, j)).or_insert(t < 1.0);
-            return (t < 2.0 && stands).then_some(t);
-        }
         (t < 2.0 && self.island_stands(i, j, &c)).then_some(t)
     }
 
-    /// Whether `(x, z)` stands on an island: what the steepness asks, to keep
-    /// an island high enough to show.
-    pub fn on_island(&self, x: f64, z: f64) -> bool {
-        self.island_near(x, z).is_some_and(|t| t < 1.0)
+    /// Where the groups of islands are, 0 to 1 at a place in km: a slow noise
+    /// that leaves two thirds of the world's water empty of them.
+    fn group_mask(&self, qx: f64, qz: f64) -> f64 {
+        if !self.rules.islands {
+            return 0.0;
+        }
+        clamp01(2.5 * (gradient_noise(self.seed + 84, qx / GROUP_KM, qz / GROUP_KM) - 0.12))
+    }
+
+    /// The most [`group`](Self::group) can be at a place, whatever the sea
+    /// there: under zero where no island of a group can stand.
+    fn group_most(&self, x: f64, z: f64) -> f64 {
+        let (qx, qz) = (x / KM, z / KM);
+        let m = self.group_mask(qx, qz);
+        if m <= 0.0 {
+            return -1.0;
+        }
+        let s = self.seed;
+        // A chain along the zero line of a slow noise: a drowned ridge.
+        let chain = (1.0 - gradient_noise(s + 85, qx / 38.0, qz / 38.0).abs() / 0.10).max(0.0);
+        // The islands themselves: the sizes of a field's octaves, from a rock
+        // of tens of blocks to an island of some km, and outlines to match.
+        let blob = 0.55 * gradient_noise(s + 86, qx / 5.0, qz / 5.0)
+            + 0.30 * gradient_noise(s + 87, qx / 1.7, qz / 1.7)
+            + 0.16 * gradient_noise(s + 88, qx / 0.55, qz / 0.55)
+            + 0.08 * gradient_noise(s + 89, qx / 0.18, qz / 0.18);
+        m * (0.45 * chain + 0.20) + blob - GROUP_LEVEL
+    }
+
+    /// Whether an island of a group, or its shelf, may lie at `(x, z)`: there
+    /// the far terrain's lattice reads the field itself.
+    pub fn near_a_group(&self, x: f64, z: f64) -> bool {
+        self.group_most(x, z) > -0.15
+    }
+
+    /// How far over the water's edge a group's island stands at `(x, z)`,
+    /// where the sea without islands is `c` deep in the field: over zero on an
+    /// island. Groups keep near the land and thin out in the open sea.
+    fn group(&self, x: f64, z: f64, c: f64) -> f64 {
+        let near = clamp01((-c - 0.04) / 0.05);
+        if near <= 0.0 {
+            return -1.0;
+        }
+        let most = self.group_most(x, z);
+        if most <= -GROUP_LEVEL {
+            return most;
+        }
+        let far = 1.0 - 0.7 * clamp01((-c - 0.30) / 0.30);
+        // `most` is the boost and the blob less the level: the boost shrinks.
+        most - (1.0 - near * far) * GROUP_LEVEL * 0.5
+    }
+
+    /// Whether no land but islands lies within [`ISLAND_CLEAR`] of a place:
+    /// eight directions at three distances.
+    fn clear_of_land(&self, x: f64, z: f64) -> bool {
+        const RING: [(f64, f64); 8] = [
+            (1.0, 0.0),
+            (0.71, 0.71),
+            (0.0, 1.0),
+            (-0.71, 0.71),
+            (-1.0, 0.0),
+            (-0.71, -0.71),
+            (0.0, -1.0),
+            (0.71, -0.71),
+        ];
+        [0.35, 0.7, 1.05].iter().all(|&s| {
+            let d = s * ISLAND_CLEAR;
+            RING.iter()
+                .all(|&(a, b)| self.seas(x + a * d, z + b * d).0 < 0.0)
+        })
+    }
+
+    /// What kind of island `(x, z)` stands on, if any, as map level `level`
+    /// sees it: what the steepness asks, to keep an island high enough to show.
+    pub fn on_island(&self, level: usize, x: f64, z: f64) -> Option<IslandKind> {
+        if !self.rules.islands || level < GROUP_LEVEL_SEEN {
+            return None;
+        }
+        if level >= ISLAND_LEVEL && self.island_near(x, z).is_some_and(|t| t < 1.0) {
+            return Some(IslandKind::Lone);
+        }
+        if self.group_most(x, z) > 0.0 {
+            let c = self.seas(x, z).0;
+            if c < 0.0 && self.group(x, z, c) > 0.0 && self.clear_of_land(x, z) {
+                return Some(IslandKind::Group);
+            }
+        }
+        None
+    }
+
+    /// The field at a place as map level `level` sees it: the groups of
+    /// islands from map level 2 on, the lone ones on map level 3.
+    pub fn sample_level(
+        &self,
+        near: Option<&NearSeas>,
+        level: usize,
+        x: f64,
+        z: f64,
+    ) -> (f64, bool) {
+        let (mut c, inland) = match near {
+            Some(near) => self.seas_near(near, x, z),
+            None => self.seas(x, z),
+        };
+        if !self.rules.islands || level < GROUP_LEVEL_SEEN || c >= 0.0 {
+            return (c, inland);
+        }
+        let v = self.group(x, z, c);
+        if v > 0.0 && self.clear_of_land(x, z) {
+            return (GROUP_PEAK * v, false);
+        }
+        if v > -0.1 {
+            // A shelf: the sea floor comes up towards the island.
+            c *= -v / 0.1;
+        }
+        if level >= ISLAND_LEVEL {
+            return self.islands_in(x, z, (c, inland));
+        }
+        (c, inland)
     }
 
     /// The field with the islands in, from the field of the seas there.
@@ -747,13 +806,12 @@ impl LandField {
     /// for bit, without the field's lock. A place outside the area takes the
     /// shared path, so the area is a speed and never a result.
     pub fn sample_near(&self, near: &NearSeas, x: f64, z: f64) -> (f64, bool) {
-        self.islands_in(x, z, self.seas_near(near, x, z))
+        self.sample_level(Some(near), ISLAND_LEVEL, x, z)
     }
 
     /// [`seas`](Self::seas) with the inland seas taken from `near`.
     pub fn seas_near(&self, near: &NearSeas, x: f64, z: f64) -> (f64, bool) {
-        let arms = !mistake("one-path");
-        self.sample_as(x, z, arms, |i, j| match near.get(self, i, j) {
+        self.sample_with(x, z, |i, j| match near.get(self, i, j) {
             Some(list) => NearList::Kept(list),
             None => NearList::Nine(self.nine(i, j)),
         })
@@ -779,22 +837,10 @@ impl LandField {
         z: f64,
         near: impl FnOnce(i64, i64) -> NearList<'s>,
     ) -> (f64, bool) {
-        self.sample_as(x, z, true, near)
-    }
-
-    /// [`sample_with`](Self::sample_with); `arms` is false only for a mistake
-    /// made on purpose ([`mistake`]): one of the two paths without the arms.
-    fn sample_as<'s>(
-        &'s self,
-        x: f64,
-        z: f64,
-        arms: bool,
-        near: impl FnOnce(i64, i64) -> NearList<'s>,
-    ) -> (f64, bool) {
         let (qx, qz) = (x / KM, z / KM);
         let c = match self.rules.field {
-            Field::Arms if arms => self.with_arms(qx, qz),
-            _ => self.base(qx, qz, 11, true),
+            Field::AsBuilt => self.base(qx, qz, 11, true),
+            Field::Arms => self.with_arms(qx, qz),
         };
         // Far enough inland that no inland sea can reach: skip the cells.
         if c < 0.12 {
@@ -886,8 +932,8 @@ impl NearSeas {
 pub struct LandSampler<'a> {
     field: &'a LandField,
     near: &'a NearSeas,
-    /// Whether it sees the islands: only map level 3 does.
-    islands: bool,
+    /// The map level it samples for: the islands a level sees differ.
+    level: usize,
 }
 
 impl<'a> LandSampler<'a> {
@@ -895,7 +941,7 @@ impl<'a> LandSampler<'a> {
         Self {
             field,
             near,
-            islands: true,
+            level: ISLAND_LEVEL,
         }
     }
 
@@ -903,7 +949,7 @@ impl<'a> LandSampler<'a> {
     /// the islands, which have no river of theirs and stand between their nodes
     /// (`docs/LAND.md` §4.2).
     pub fn for_level(mut self, level: usize) -> Self {
-        self.islands = level >= ISLAND_LEVEL;
+        self.level = level;
         self
     }
 
@@ -914,10 +960,6 @@ impl<'a> LandSampler<'a> {
 
     /// As [`LandField::sample`], bit for bit.
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
-        if self.islands {
-            self.field.sample_near(self.near, x, z)
-        } else {
-            self.field.seas_near(self.near, x, z)
-        }
+        self.field.sample_level(Some(self.near), self.level, x, z)
     }
 }

@@ -144,9 +144,9 @@ pub const ISLAND_CELL: f64 = 8192.0;
 /// stays inside the 24 nodes a window of map level 3 needs round a region.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_RADIUS: (f64, f64) = (200.0, 600.0);
+pub const ISLAND_RADIUS: (f64, f64) = (250.0, 550.0);
 /// How far an island's outline moves in and out, as a share of its radius.
-pub const ISLAND_WOBBLE: f64 = 0.15;
+pub const ISLAND_WOBBLE: f64 = 0.45;
 /// How much open water an island has all round it, in blocks: no shore, and
 /// so no river's mouth, lies nearer to its edge.
 ///
@@ -160,6 +160,8 @@ pub const ISLAND_PEAK: f64 = 0.25;
 ///
 /// PROVISIONAL: filled in by us (#569).
 pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.32];
+/// The same for an island of a group, which may be some km wide.
+pub const GROUP_STEEP: [f64; 4] = [0.0, 0.0, 0.10, 0.16];
 /// The share of the inland seas' candidates the decided land keeps: with fewer
 /// arms than land, more discs are whole land, and without this there are 71 to
 /// 104 inland seas where the land the game has holds 57 to 79.
@@ -174,3 +176,17 @@ pub const LAKE_ISLAND_RADIUS: f64 = 600.0;
 /// radius: what `an_island_shows` proves and the rule of sight is asked with.
 /// The design asks a tenth; the lowest of 48 measured stands at 0.163.
 pub const ISLAND_SHOWS: f64 = 0.2;
+/// The width of the waters with groups of islands and of the empty water
+/// between them, in km.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const GROUP_KM: f64 = 90.0;
+/// How high a group's noise must stand for an island: lower is more islands.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const GROUP_LEVEL: f64 = 0.62;
+/// The land field under which the sea is far out: there a lone island stands
+/// in every cell, nearer the land in one cell of three.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const LONE_DEEP: f64 = -0.25;

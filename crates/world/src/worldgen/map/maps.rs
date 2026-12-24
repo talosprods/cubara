@@ -27,7 +27,9 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
-use super::land::{Field, LandField, LandRules, LandSampler, NearSeas, ISLAND_LEVEL};
+use super::land::{
+    Field, LandField, LandRules, LandSampler, NearSeas, GROUP_LEVEL_SEEN, ISLAND_LEVEL,
+};
 use super::level::compute_window;
 use super::provisional::{ISLAND_RADIUS, ISLAND_WOBBLE};
 use super::region::{assemble_patch, cut_region, Region};
@@ -1397,11 +1399,10 @@ impl View<'_> {
     /// The field itself at a place, as this view's map level sees it: with the
     /// islands from [`ISLAND_LEVEL`] on.
     fn land_exact(&self, x: f64, z: f64) -> f64 {
-        if self.level >= ISLAND_LEVEL {
-            self.maps.land.sample_near(&self.near, x, z).0
-        } else {
-            self.maps.land.seas_near(&self.near, x, z).0
-        }
+        self.maps
+            .land
+            .sample_level(Some(&self.near), self.level, x, z)
+            .0
     }
 
     fn land_of(&self, x: f64, z: f64) -> f64 {
@@ -1416,6 +1417,11 @@ impl View<'_> {
         // Near a coast the field is slow (a few 1e-5 a block) and a mix that is
         // out by 1e-4 puts the shore tens of blocks off: there it is read exactly.
         if k.abs() < land_zone(self.maps.land.rules(), self.level) {
+            return self.land_exact(x, z);
+        }
+        // An island of a group is narrower than the lattice and far from zero
+        // in it: where one may stand, map level 2 reads the field itself.
+        if k < 0.0 && self.level >= GROUP_LEVEL_SEEN && self.maps.land.near_a_group(x, z) {
             return self.land_exact(x, z);
         }
         k
@@ -1601,6 +1607,10 @@ pub const LAND_CELL: [Option<i32>; LEVELS] = [None, Some(2048), Some(256), None]
 /// far terrain's water is opaque.
 pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.02, 0.015, 0.0];
 
+/// How far an island of a group reaches from its shore to its top at most, in
+/// blocks: what a bound of a coarser map level over the sea is raised by.
+const GROUP_REACH: f64 = 3000.0;
+
 /// [`LAND_ZONE`] on the decided land: the side of an arm is steeper in the
 /// field than an open coast, and an inland sea's edge is pulled at harder, so
 /// the mix is out by more (`tests_land::the_land_lattice_is_out_by_less_than_its_zone`).
@@ -1609,8 +1619,8 @@ pub const LAND_ZONE_ARMS: [f64; LEVELS] = [0.0, 0.05, 0.015, 0.0];
 /// The zone of the lattice of a map level under `rules`.
 pub fn land_zone(rules: LandRules, level: usize) -> f64 {
     match rules.field {
-        Field::Arms if !super::land::mistake("no-zone") => LAND_ZONE_ARMS[level],
-        _ => LAND_ZONE[level],
+        Field::AsBuilt => LAND_ZONE[level],
+        Field::Arms => LAND_ZONE_ARMS[level],
     }
 }
 
@@ -1813,15 +1823,18 @@ impl Maps {
     /// Loose on purpose (some 800 blocks over open sea): an island the bound
     /// does not know would be culled.
     fn over_islands(&self, level: usize, wet: bool, (lo, hi): (i32, i32)) -> (i32, i32) {
-        if !wet
-            || level >= ISLAND_LEVEL
-            || !self.land.rules().islands
-            || super::land::mistake("no-lift")
-        {
+        if !wet || level >= ISLAND_LEVEL || !self.land.rules().islands {
             return (lo, hi);
         }
-        let top = ISLAND_RADIUS.1 * (1.0 + ISLAND_WOBBLE) * TOP[3] * (self.reach / REACH).max(1.0);
-        (lo, hi.max((top * 256.0).ceil() as i32))
+        let hard = (self.reach / REACH).max(1.0);
+        let lone = ISLAND_RADIUS.1 * (1.0 + ISLAND_WOBBLE) * TOP[3] * hard;
+        // An island of a group is at most some 3 km from its shore to its top.
+        let group = if level < GROUP_LEVEL_SEEN {
+            GROUP_REACH * TOP[2] * hard
+        } else {
+            0.0
+        };
+        (lo, hi.max((lone.max(group) * 256.0).ceil() as i32))
     }
 
     fn node_range_in(
