@@ -41,6 +41,14 @@ const LAKE_EDGE: f64 = 2.6;
 /// every region this near (`2.2 r`).
 pub const LAKE_REACH: f64 = 2.2;
 
+/// How far from its middle a lake needs land that is not lifted by a canyon, in radii
+/// (chosen, `Hydro::lifted`): what can be drawn of it. The outline reaches 1.52 radii
+/// along its long side (and 0.77 across), and the bank is a few blocks more. It is
+/// smaller than [`LAKE_REACH`], which is only how far a region must look for the record
+/// and is wider than any outline. At 2.2 the rule took about 26% of the lakes of five
+/// seeds (24.8% to 32.0%); the share at this value is in the pull request.
+pub const LAKE_LIFT_REACH: f64 = 1.6;
+
 /// One lake: where it is, how large, which way its river comes from, the height of
 /// its water and who it is (§12.18). Made by the map level that chose it and
 /// handed down unchanged to every finer one, so a lake is one lake on all levels.

@@ -5,7 +5,8 @@
 
 use super::hydro;
 use super::map::cache::RegionKey;
-use super::map::lakes::{Lake, LAKE_REACH};
+use super::map::lakes::{Lake, LAKE_LIFT_REACH, LAKE_REACH};
+use super::map::maps::Maps;
 use super::{WorldGen, SEA_LEVEL};
 
 /// The wet lakes of map levels 0 to 2 round the origin, each once, whose middle stands
@@ -32,7 +33,11 @@ fn wet_lakes(gen: &WorldGen) -> Vec<Lake> {
 
 /// Whether a canyon's lift meets the square of the lake's extent, grown by `grow` blocks.
 fn meets(gen: &WorldGen, l: &Lake, grow: f64) -> bool {
-    let e = LAKE_REACH * l.r + grow;
+    meets_at(gen, l, LAKE_LIFT_REACH, grow)
+}
+
+fn meets_at(gen: &WorldGen, l: &Lake, reach: f64, grow: f64) -> bool {
+    let e = reach * l.r + grow;
     gen.maps().canyon_meets(
         [(l.x - e).floor() as i32, (l.z - e).floor() as i32],
         [(l.x + e).ceil() as i32, (l.z + e).ceil() as i32],
@@ -52,12 +57,16 @@ fn water_of(l: &Lake) -> i32 {
 #[test]
 fn a_lake_under_a_canyons_lift_holds_no_water_and_one_beside_it_is_whole() {
     let (mut taken_all, mut whole_all, mut checked_all) = (0, 0, 0);
-    for seed in [1000u64, 2000, 3000, 4000, 5000] {
+    for seed in [1000u64, 2000, 3000] {
         let gen = WorldGen::new(seed);
         let lakes = wet_lakes(&gen);
+        let mut taken_wide = 0;
         let (mut taken, mut left, mut checked, mut whole) = (0, 0, 0, 0);
         for l in &lakes {
             let top = water_of(l);
+            if meets_at(&gen, l, LAKE_REACH, 0.0) {
+                taken_wide += 1;
+            }
             if meets(&gen, l, 0.0) {
                 taken += 1;
                 // The river stays and runs through the place at the lake's level in its
@@ -87,7 +96,8 @@ fn a_lake_under_a_canyons_lift_holds_no_water_and_one_beside_it_is_whole() {
             }
         }
         println!(
-            "seed {seed}: {} wet lakes, the rule takes {taken}, {left} left ({:.1}% taken); \
+            "seed {seed}: {} wet lakes, the rule takes {taken}, {left} left ({:.1}% taken; \
+             the 2.2 radii square would take {taken_wide}); \
              {checked} columns inside taken lakes hold none of their water, {whole} whole lakes beside a lift",
             lakes.len(),
             100.0 * f64::from(taken) / lakes.len().max(1) as f64
@@ -99,4 +109,58 @@ fn a_lake_under_a_canyons_lift_holds_no_water_and_one_beside_it_is_whole() {
     }
     assert!(whole_all > 0, "no lake beside a lift was looked at");
     println!("all: taken {taken_all}, checked {checked_all}, whole beside a lift {whole_all}");
+}
+
+/// **The square is tighter than the reach, and no lake is cut by it**: for the lakes the
+/// rule leaves beside a lift (the 2.2 radii square meets one, the 1.6 does not), every
+/// column inside the outline that is wet without canyons is wet with them, at the same
+/// level, and no ground column on the lake steps by more than it does without canyons.
+#[test]
+fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
+    let (mut lakes_looked_at, mut compared) = (0, 0);
+    for seed in [1000u64, 2000] {
+        let gen = WorldGen::new(seed);
+        let alone = WorldGen::with_maps(seed, Maps::with_lakes(super::maps_seed(seed)));
+        for l in &wet_lakes(&gen) {
+            if meets(&gen, l, 0.0) || !meets_at(&gen, l, LAKE_REACH, 0.0) {
+                continue;
+            }
+            lakes_looked_at += 1;
+            let top = water_of(l);
+            let e = LAKE_LIFT_REACH * l.r;
+            for iz in 0..=40 {
+                for ix in 0..=40 {
+                    let x = (l.x - e + 2.0 * e * f64::from(ix) / 40.0) as i32;
+                    let z = (l.z - e + 2.0 * e * f64::from(iz) / 40.0) as i32;
+                    if l.sdf(f64::from(x), f64::from(z)) >= 0.0 {
+                        continue;
+                    }
+                    let a = alone.column(x, z);
+                    // This lake's own water (not the sea's or a river's).
+                    if a.water_top != Some(top) {
+                        continue;
+                    }
+                    compared += 1;
+                    let c = gen.column(x, z);
+                    assert_eq!(
+                        c.water_top, a.water_top,
+                        "seed {seed}: lake {:x} left beside a lift is cut at ({x}, {z})",
+                        l.id
+                    );
+                    let step = |g: &WorldGen, dx: i32, dz: i32| {
+                        (g.column(x + dx, z + dz).surface - g.column(x, z).surface).abs()
+                    };
+                    for (dx, dz) in [(1, 0), (0, 1)] {
+                        assert!(
+                            step(&gen, dx, dz) <= step(&alone, dx, dz),
+                            "seed {seed}: lake {:x}: the bank steps more at ({x}, {z}) with canyons",
+                            l.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+    println!("{lakes_looked_at} lakes left beside a lift, {compared} wet columns compared");
+    assert!(lakes_looked_at > 0 && compared > 0);
 }

@@ -36,7 +36,7 @@ use std::sync::Arc;
 use crate::worldgen::map::basin::Basin;
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
-use crate::worldgen::map::lakes::{Lake, LAKE_REACH};
+use crate::worldgen::map::lakes::{Lake, LAKE_LIFT_REACH, LAKE_REACH};
 use crate::worldgen::map::land::{LandSampler, NearSeas};
 use crate::worldgen::map::maps::{lod_level, Maps};
 use crate::worldgen::map::node::{flag, wet_state, MapNode, NodeWater, DX, DZ};
@@ -879,7 +879,7 @@ impl Hydro {
     }
 
     /// **A lake under a canyon's lift is not there** (LAND.md 5.5, the rule for now):
-    /// whether the square of the lake's extent (`LAKE_REACH` radii, the bank included)
+    /// whether the square of the lake's extent (`LAKE_LIFT_REACH` radii, the bank included)
     /// meets land a canyon lifts. Where lakes are read for columns this is the one place
     /// that drops it, so the single column, the tile, the far quads and the spawn agree;
     /// the lake's record, the river's route and its water in the maps stay as they were
@@ -888,7 +888,7 @@ impl Hydro {
         if !self.guard {
             return false;
         }
-        let e = LAKE_REACH * l.r;
+        let e = LAKE_LIFT_REACH * l.r;
         self.maps.canyon_meets(
             [(l.x - e).floor() as i32, (l.z - e).floor() as i32],
             [(l.x + e).ceil() as i32, (l.z + e).ceil() as i32],
