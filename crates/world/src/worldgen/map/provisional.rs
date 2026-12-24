@@ -129,7 +129,7 @@ pub const ARM_ROUGH: f64 = 1.2;
 /// rare as they were, 50 to 80 in 2,304 cells (`docs/LAND.md` §3.2).
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const INLAND_DISC_STEPS_DECIDED: i64 = 8;
+pub const INLAND_DISC_STEPS_DECIDED: i64 = 7;
 
 /// The side of the cell that holds one island candidate, in blocks: from any
 /// place at open sea an island's middle is at most 6 km away, and an island of
@@ -167,7 +167,7 @@ pub const GROUP_STEEP: [f64; 4] = [0.0, 0.0, 0.10, 0.16];
 /// 104 inland seas where the land the game has holds 57 to 79.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const INLAND_KEEP_DECIDED: f64 = 0.9;
+pub const INLAND_KEEP_DECIDED: f64 = 0.62;
 /// A lake wider than this radius, in blocks, may have an island.
 ///
 /// PROVISIONAL: filled in by us (#569).

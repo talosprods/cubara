@@ -484,10 +484,20 @@ fn basins(rules: &str) {
         }
         let under = seen.values().filter(|b| b.0 < 0).count();
         let deepest = seen.values().map(|b| b.0).min().unwrap_or(0) as f64 / 256.0;
-        let plateaus = (-5..5)
+        let found: Vec<_> = (-5..5)
             .flat_map(|j| (-5..5).map(move |i| (i, j)))
-            .filter(|&(i, j)| maps.steepness().plateau(i, j).is_some())
-            .count();
+            .filter_map(|(i, j)| maps.steepness().plateau(i, j))
+            .collect();
+        let plateaus = found.len();
+        for p in found
+            .iter()
+            .filter(|p| p.cx.abs() < 300.0 && p.cz.abs() < 300.0)
+        {
+            println!(
+                "  a plateau at ({:.0}, {:.0}) km, radius {:.0} km",
+                p.cx, p.cz, p.radius
+            );
+        }
         println!(
             "{rules} seed {seed}: {} closed basins, {under} with the floor under the sea (deepest {deepest:.0}); {plateaus} plateaus in 100 cells of 230 km",
             seen.len()
