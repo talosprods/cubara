@@ -652,7 +652,9 @@ fn sapling() -> Vec<Rgba> {
 /// The colour of each ore's lumps, by the ore's texture, and how far their lit edge
 /// goes to white: coal's farther, or that edge would be its rock's own colour. Iron ore is not among them:
 /// it keeps the texture it has until the world lays it in its rock.
-const LUMPS: [(&str, [u8; 3], f32); 6] = [
+const LUMPS: [(&str, [u8; 3], f32); 7] = [
+    // Pictures only: iron in its own rock, as PR 7 will draw it.
+    ("iron_ore", [226, 208, 196], 0.25),
     ("emerald_ore", [16, 150, 72], 0.25),
     ("power_ore", [255, 24, 24], 0.25),
     ("copper_ore", [176, 66, 8], 0.25),
