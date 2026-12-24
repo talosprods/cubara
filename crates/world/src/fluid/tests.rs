@@ -1437,6 +1437,7 @@ fn log(tank: &Tank, edits: &[Edits], mut tick: impl FnMut(&mut Run) -> Stepped) 
     let mut run = Run::with_budget(tank, 64);
     let mut log = Vec::new();
     for n in 0.. {
+        assert!(n < 200, "it does not settle");
         match edits.get(n) {
             Some(edits) => {
                 run.edit(edits);
