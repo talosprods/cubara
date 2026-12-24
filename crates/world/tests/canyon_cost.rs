@@ -275,9 +275,10 @@ fn a_far_patch_over_a_canyon() {
     }
 }
 
-/// What the rock layers cost a far patch (`docs/ROCK_LAYERS.md` §3): over the walls of a
-/// canyon, where their beds lie straight, and some way from them, where they wind,
-/// against the same patch as the game makes it. A measurement.
+/// What the rock layers cost a far patch (`docs/ROCK_LAYERS.md` §3) against the same
+/// patch as the game makes it: over the walls of a canyon, where their beds lie straight,
+/// some way from them, where they wind, and on the slopes under the highest summits, which
+/// show rock where steep land is bare. A measurement.
 #[test]
 #[ignore = "a measurement: release build"]
 fn a_far_patch_of_layers() {
@@ -285,13 +286,22 @@ fn a_far_patch_of_layers() {
     let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
     let gens = [Maps::with_layers(SEED), maps.clone()]
         .map(|maps| WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps));
-    for k in 0..plan.canyons.len() {
-        let points = wall_points(&maps, &plan, k, 12);
-        // Quads of 8 to 256.
-        for (level, aside) in (3..=8u32).flat_map(|level| [(level, 0), (level, 400)]) {
+    let mut places = Vec::new();
+    for (k, canyon) in plan.canyons.iter().enumerate() {
+        let walls = wall_points(&maps, &plan, k, 12);
+        let aside = walls.iter().map(|&[x, z]| [x + 400, z]).collect();
+        places.push((format!("{:?}, its walls", canyon.kind), walls));
+        places.push((format!("{:?}, 400 blocks aside", canyon.kind), aside));
+    }
+    let slopes = cubara_world::places::peaks(&gens[1], 12);
+    let slopes = slopes.iter().map(|&(x, z)| [x + 400, z]).collect();
+    places.push(("mountains".to_string(), slopes));
+    for (place, points) in &places {
+        // Quads of 16 to 256.
+        for level in 4..=8u32 {
             let keys: BTreeSet<PatchKey> = points
                 .iter()
-                .map(|&[x, z]| PatchKey::containing(level, i64::from(x + aside), i64::from(z)))
+                .map(|&[x, z]| PatchKey::containing(level, i64::from(x), i64::from(z)))
                 .collect();
             let made = patches(&gens, &keys);
             let n = keys.len() as f64;
@@ -300,8 +310,7 @@ fn a_far_patch_of_layers() {
             let rock = made[0].1.iter().flat_map(|p| &p.faces);
             let rock = rock.filter(|f| f.rock != 0).count();
             eprintln!(
-                "{:?}, {aside} blocks aside, quads of {}: {:.2} ms a patch against {:.2} ms, {:.0} faces against {:.0}, {:.0} of them of rock",
-                plan.canyons[k].kind,
+                "{place}, quads of {}: {:.2} ms a patch against {:.2} ms, {:.0} faces against {:.0}, {:.0} of them of rock",
                 1 << level,
                 ms[0],
                 ms[1],
