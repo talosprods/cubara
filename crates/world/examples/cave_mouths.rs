@@ -26,6 +26,10 @@ const CANYON: [i32; 2] = [108_950, 29_730];
 const EYE: f64 = 1.62;
 /// What a tile of land asks at once.
 const TILE: i32 = 64;
+/// How far off a mouth is drawn, in blocks: only the finest level has them.
+const DRAWN: f64 = 130.0;
+/// The cosine of half the angle that a picture shows.
+const VIEW: f64 = 0.82;
 
 struct Mouth {
     /// Its blocks, and under each how high its own column stands over it.
@@ -260,6 +264,69 @@ fn views(gen: &WorldGen, name: &str, mouths: &[Mouth], far: i32) {
     }
 }
 
+/// The eye that has the most mouths in view, of those two blocks high or more: what it
+/// looks at, and how many they are.
+fn best_eye(
+    gen: &WorldGen,
+    mouths: &[Mouth],
+    eyes: impl Iterator<Item = [f64; 3]>,
+) -> Option<([f64; 3], [f64; 3], usize)> {
+    let tall = mouths.iter().filter(|m| m.high() >= 2);
+    let tall: Vec<[f64; 3]> = tall.map(Mouth::middle).collect();
+    let mut best = None;
+    let mut most = 0;
+    for eye in eyes {
+        let near = tall.iter().filter(|at| distance(eye, **at) < DRAWN);
+        let near: Vec<[f64; 3]> = near.copied().collect();
+        if near.len() <= most {
+            continue;
+        }
+        let seen = near.into_iter().filter(|&at| sees(gen, eye, at));
+        let seen: Vec<[f64; 3]> = seen.collect();
+        let toward = |at: [f64; 3]| [0, 1, 2].map(|a| (at[a] - eye[a]) / distance(eye, at));
+        for &at in &seen {
+            let way = toward(at);
+            let is_in_view = |other: &&[f64; 3]| {
+                let to = toward(**other);
+                (0..3).map(|a| way[a] * to[a]).sum::<f64>() > VIEW
+            };
+            let count = seen.iter().filter(is_in_view).count();
+            if count > most {
+                most = count;
+                best = Some((eye, at, count));
+            }
+        }
+    }
+    best
+}
+
+/// The best places to look at the walls of a canyon: on its floor or its slopes, and in
+/// the air before them.
+fn before_the_walls(gen: &WorldGen, land: &Land, mouths: &[Mouth]) {
+    let places = move |step: i32| {
+        let along = move |k: i32| (0..land.side / step).map(move |i| [k * step, i * step]);
+        let all = (0..land.side / step).flat_map(along);
+        all.map(move |[i, j]| [land.min[0] + i, land.min[1] + j])
+    };
+    let over = move |x: i32, z: i32, up: f64| {
+        let top = f64::from(land.top(x, z).expect("in the land") + 1);
+        [f64::from(x) + 0.5, top + up, f64::from(z) + 0.5]
+    };
+    let dry = places(16).filter(|&[x, z]| gen.column(x, z).water_top.is_none());
+    let stands = dry.map(|[x, z]| over(x, z, EYE));
+    let flights = places(32).flat_map(|[x, z]| (1..8).map(move |k| over(x, z, f64::from(k * 40))));
+    let from_ground = best_eye(gen, mouths, stands);
+    let from_air = best_eye(gen, mouths, flights);
+    for (from, best) in [("ground", from_ground), ("air", from_air)] {
+        if let Some((eye, at, count)) = best {
+            println!(
+                "  {count} mouths in view from the {from}: {}",
+                view(eye, at)
+            );
+        }
+    }
+}
+
 /// Eyes in the caves under a place: in a gallery, at the door of a room, in a hall, on
 /// a ramp and over a shaft.
 fn inside(gen: &WorldGen, [x, z]: [i32; 2]) {
@@ -275,12 +342,9 @@ fn inside(gen: &WorldGen, [x, z]: [i32; 2]) {
     let eye = |[x, z]: [f64; 2], floor: i32| [x, f64::from(floor) + EYE, z];
     let mut seen = [0; 6];
     let mut show = |kind: usize, name: String, eye: [f64; 3], at: [f64; 3]| {
-        let is_open = !gen.is_solid(
-            eye[0].floor() as i32,
-            eye[1].floor() as i32,
-            eye[2].floor() as i32,
-        );
-        if seen[kind] < 6 && is_open && sees(gen, eye, at) {
+        let [x, y, z] = eye.map(|v| v.floor() as i32);
+        let is_in_a_cave = y < gen.surface_height(x, z) && !gen.is_solid(x, y, z);
+        if seen[kind] < 6 && is_in_a_cave && sees(gen, eye, at) {
             seen[kind] += 1;
             println!("  {name}: {}", view(eye, at));
         }
@@ -382,5 +446,6 @@ fn main() {
         all.len() as f64 / wall
     );
     views(&gen, "canyon", &all, 100);
+    before_the_walls(&gen, &land, &all);
     inside(&gen, gate[0].1);
 }
