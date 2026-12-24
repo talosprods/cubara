@@ -407,8 +407,9 @@ What reads it:
 
 `valley_level(square)` is a function of `Maps` (`map/maps.rs`), cheap enough to be worked out anew each time it is asked. A job makes ready what
 it reads before it starts: the levels of the squares that come within `READS` blocks of it, or of the box round a block it asks alone
-(`Maps::prepare_valleys`, from `WorldGen::prepare`), and nothing more of the land there. So nothing is made in the middle of one. A job of level 0 or 1
-always reads them; a coarser one, up to the far quads that have the ground of the blocks, where a canyon lifts its land.
+(`Maps::prepare_valleys`, from `WorldGen::prepare`), and nothing more of the land there. So nothing is made in the middle of one. That is a job of level 0 or 1.
+A coarser one reads caves only in a canyon's bare wall, and what that wall is made from has the valleys round it (until step 4: a sinkhole is
+read at every level, far from any canyon).
 
 **Whether a world has the cracks stands in its maps** (`Maps::with_cracks`), which every reader of one world shares: the server, the client, the
 far land and each worker make their generators over them, and all of these have the same caves. A server's loaded world and its new one get
@@ -600,8 +601,9 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   `the_roof_holds` (8; in a bare wall 2 or none). `no_cave_under_a_bed`, `no_water_stands_beside_a_cave` and `the_seal_holds_water_from_a_cave`, on the game's
   land and the rock world. `a_cave_under_the_sea_is_air`. `the_ground_is_whole` (no column's top is under its surface but in a bare wall, and there it is a
   passage's floor). `every_level_stands_in_an_open_wall`. `no_coarse_node_draws_a_cave`.
-  `every_valley_a_job_reads_is_made_ready` and `a_prepared_job_finds_its_valleys_made`. `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens
-  `cave_gallery`, on the test land, and `cave_mouth_in_a_wall`, in a canyon: the test land has no wall steep enough.
+  `every_valley_a_job_reads_is_made_ready`, `a_prepared_job_finds_its_valleys_made` and `a_canyons_wall_brings_the_valleys_round_it`.
+  `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens `cave_gallery`, on the test land, and
+  `cave_mouth_in_a_wall`, in a canyon: the test land has no wall steep enough.
 - Counts, by `examples/cave_mouths`: 22 mouths a kilometre of canyon wall, 99 of them in 4 km² of one canyon. 93 are two blocks high or more, and
   66 of those can be walked into from the ground beside. Two of the 66 lead on foot to a great hall, the nearer one after 223 blocks. (With
   a roof there of 2: 169, 49 and 22. Of 1: 103, 82 and 55. Of 8: 40 and 38.) None in a square kilometre round each of the four gate eyes, where no
@@ -615,7 +617,8 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
 
 **Step 4. Sinkholes, and every level of detail.**
 - Sees: a sinkhole from the ground and from the air, near and far (§11, set 4).
-- Files: `cracks.rs` (the open ramp), `caves.rs` (`row_is_cave` asks `open`), `mod.rs` (`pit_floor_over`), `places.rs` (`sinkhole`).
+- Files: `cracks.rs` (the open ramp), `caves.rs` (`row_is_cave` asks `open`), `mod.rs` (`pit_floor_over`; `prepare` makes the valleys ready for the
+  coarse jobs too), `places.rs` (`sinkhole`).
 - Tests: `sinkholes_are_few` (per km², between bounds set from the count). `a_sinkhole_can_be_walked_in_and_out`. `a_sinkhole_is_dry`.
   `the_ground_is_whole_but_for_sinkholes`. On a land with sinkholes: `coarse_caves_nest`, `every_level_draws_level_0s_pits`,
   `no_level_opens_a_cave_through_level_0s_ground`, and the far tops' share test.

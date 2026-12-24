@@ -9,7 +9,7 @@ use crate::worldgen::canyon::Kind;
 use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::tests::{worlds, DEFAULT_TEST_SEED};
-use crate::{far, World};
+use crate::World;
 
 fn blocks() -> TerrainBlocks {
     TerrainBlocks {
@@ -638,38 +638,26 @@ fn a_prepared_job_finds_its_valleys_made() {
 }
 
 /// **Nor where a passage opens a canyon's wall**, which every level reads the valleys
-/// for: at such a place whose box of pieces comes nearer to the edge of a region than
-/// the land of a node does.
+/// for: what that wall is made from has all of those round it, in the next regions too.
 #[test]
-fn an_open_wall_finds_its_valleys_made() {
-    let blocks = blocks();
+fn a_canyons_wall_brings_the_valleys_round_it() {
     let canyon = fixture_with_layers(Kind::Wide);
-    let gen = canyon.gen().with_cracks();
-    let near_an_edge = |&[x, z]: &[i32; 2]| {
-        let to_edge = |v: i32| v.rem_euclid(2_048).min(2_047 - v.rem_euclid(2_048));
-        (130..READS).contains(&to_edge(x)) || (130..READS).contains(&to_edge(z))
-    };
-    let mut points = canyon.wall_points(24);
-    points.retain(near_an_edge);
-    let place = open_walls(&gen, points).find(near_an_edge);
-    let [x, z] = place.expect("an open wall near an edge");
-    let cold = || Maps::with_layers(gen.maps().seed()).with_cracks();
-    let maps = cold();
-    let world = World::with_maps(gen.seed(), maps.clone());
-    let chunk = cubara_voxel::ChunkCoord::from_block(x, gen.surface_height(x, z), z);
-    for level in [2, 3] {
-        let node = NodeKey::containing(chunk, level);
-        world.prepare_node(node);
-        world.snapshot().tiled_for(node).node_at(node, blocks);
-        assert_eq!(maps.made_by_others(), 0, "{node:?}");
+    let maps = Maps::with_layers(canyon.gen().maps().seed()).with_cracks();
+    let region = |at: [i32; 2]| at.map(|v| v.div_euclid(2_048));
+    let mut beyond = 0;
+    for at in canyon.wall_points(24) {
+        maps.prepare(at, at, 8);
+        let [first, last] = valleys_round(at, at);
+        for x in first[0]..=last[0] {
+            for z in first[1]..=last[1] {
+                maps.valley_level([x, z]);
+                assert_eq!(maps.made_by_others(), 0, "{at:?}: the valley {:?}", [x, z]);
+                beyond += i32::from(region([x, z].map(|v| v * VALLEY_SQUARE)) != region(at));
+            }
+        }
     }
-    let wide = |v: i32| v.div_euclid(16 * far::PATCH_QUADS as i32);
-    let patch = far::PatchKey::new(4, wide(x), wide(z));
-    let maps = cold();
-    let far = WorldGen::with_maps(gen.seed(), maps.clone());
-    far::prepare(&far, patch);
-    far::generate(&far, patch);
-    assert_eq!(maps.made_by_others(), 0, "{patch:?}");
+    println!("{beyond} valleys in another region than the wall");
+    assert!(beyond > 20, "{beyond}");
 }
 
 /// **The maps of a world with the cracks are those of the land without them**, with
