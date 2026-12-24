@@ -750,10 +750,10 @@ The server has the cache alone. There is no slow road beside it: a `FluidView` s
   dropped by age over the cap, oldest `last_used` first, ties by coordinate. Step S5
   sizes it from the measured "chunks touched a step" of the flood scenario, and the
   bench row holds "cache builds a tick, worst" with a limit.
-- **One ahead.** On a tick that worked out no chunk, the server works out one that the
-  first 256 waiting cells will read and that is not kept. A hole dug beside water is asked
-  about 15 ticks later and may need eight chunks; so those are spread over the quarter
-  second before anything moves, one a tick, and no frame pays for all of them.
+- **One ahead.** Every tick the server works out one chunk that the first 256 waiting cells
+  will read and that is not kept. A hole dug beside water is asked about 15 ticks later and
+  may need eight chunks; so those are spread over the quarter second before anything moves,
+  one a tick, and no frame pays for all of them.
 - **It can never change a result.** Step 4 builds what is missing; nothing is put off
   because a chunk is not cached. A run after a load and an uninterrupted run are the
   same tick for tick (test T18, which installs a shard and loads mid-flow).

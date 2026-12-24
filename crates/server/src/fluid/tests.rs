@@ -116,13 +116,9 @@ fn the_cache_never_changes_a_tick() {
     }
 }
 
-/// Water poured where eight chunks meet needs all eight a step later. Each is worked out
-/// once, and no two of them on one tick.
-#[test]
-fn a_pour_works_out_its_chunks_one_a_tick() {
-    let mut s = with_a_floor();
-    let water = s.terrain().water;
-    s.set_block([0, TOP, 0], water);
+/// Lets the water run until none waits. How many chunks were worked out in all, and at most
+/// on one tick.
+fn run_out(s: &mut Server) -> (usize, usize) {
     let (mut built, mut most) = (0, 0);
     while s.world.fluids().next_due().is_some() {
         s.sim.tick += 1;
@@ -130,6 +126,68 @@ fn a_pour_works_out_its_chunks_one_a_tick() {
         built += s.fluid_tick().built;
         most = most.max(s.fluid_tick().built);
     }
+    (built, most)
+}
+
+/// What is kept of a chunk has read the chunks beside it. So water turns to a hole in the next
+/// chunk, dug while that chunk was not kept, or in the copy of it that another machine sent.
+#[test]
+fn water_turns_to_a_hole_in_the_chunk_beside_it() {
+    let hole = [1, TOP - 1, 0];
+    let next_chunk = chunk_of(hole);
+    // It falls from high over the floor, so that nobody writes near the floor but the water.
+    let spring = [-3, TOP + 8, 0];
+    let floor = || {
+        let mut s = with_a_floor();
+        let stone = s.terrain().stone;
+        s.set_block([hole[0], hole[1] - 1, hole[2]], stone);
+        s
+    };
+    let pour = |s: &mut Server| {
+        let water = s.terrain().water;
+        s.set_block(spring, water);
+        run_out(s);
+    };
+    let on_the_floor = |s: &Server| -> Vec<BlockId> {
+        let cells = (0..25 * 25).map(|k| [k % 25 - 12, TOP, k / 25 - 12]);
+        let block = |[x, y, z]: [i32; 3]| s.world.block_at(x, y, z, s.terrain());
+        cells.map(block).collect()
+    };
+    let mut holed = floor();
+    holed.set_block(hole, BlockId::AIR);
+    let sent = holed.extract_shard(&[next_chunk]);
+    pour(&mut holed);
+
+    let mut dug = floor();
+    pour(&mut dug);
+    assert_ne!(
+        on_the_floor(&dug),
+        on_the_floor(&holed),
+        "it turns to no hole"
+    );
+    let was_kept = dug.fluids.cache.chunks.remove(&next_chunk);
+    assert!(was_kept.is_some(), "nobody read the chunk");
+    dug.set_block(hole, BlockId::AIR);
+    run_out(&mut dug);
+    assert_eq!(on_the_floor(&dug), on_the_floor(&holed), "dug");
+
+    let mut given = floor();
+    pour(&mut given);
+    given.set_block(spring, BlockId::AIR);
+    run_out(&mut given);
+    given.install_shard(&sent);
+    pour(&mut given);
+    assert_eq!(on_the_floor(&given), on_the_floor(&holed), "sent");
+}
+
+/// Water poured where eight chunks meet needs all eight a step later. Each is worked out
+/// once, and no two of them on one tick.
+#[test]
+fn a_pour_works_out_its_chunks_one_a_tick() {
+    let mut s = with_a_floor();
+    let water = s.terrain().water;
+    s.set_block([0, TOP, 0], water);
+    let (built, most) = run_out(&mut s);
     let kept = s.fluids.cache.chunks.len();
     assert_eq!((built, most), (kept, 1), "{kept} chunks are kept");
     assert!(kept >= 8, "{kept} chunks");

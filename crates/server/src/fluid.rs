@@ -159,16 +159,12 @@ struct Running<'a> {
 }
 
 impl Running<'_> {
-    /// On a tick that worked out no chunk, works out one that the cells next in line will
-    /// read and that is not kept.
+    /// Works out one chunk that the cells next in line will read and that is not kept.
     ///
     /// A hole dug beside water is asked about a step later, and may need the codes of eight
     /// chunks at once. This spreads them over the ticks before, so that no frame pays for
-    /// more than one.
+    /// all of them.
     fn look_ahead(&mut self, waiting: &FluidQueue, runs: impl Fn(ChunkCoord) -> bool) {
-        if self.cache.built > 0 {
-            return;
-        }
         let mut next: Vec<(ChunkCoord, [i32; 3])> = waiting
             .waiting()
             .take_while(|cell| cell.due.is_some())
