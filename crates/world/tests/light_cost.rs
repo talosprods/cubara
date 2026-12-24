@@ -5,6 +5,7 @@
 //! cargo test --release -p cubara-world --test light_cost -- --ignored --nocapture --test-threads 1
 //! ```
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -13,7 +14,9 @@ use cubara_voxel::{
     BlockId, BlockRegistry, Channel, ChunkCoord, DropRule, Faces, Interact, LightInput, LightPass,
     Material, Shape, StructureRegistry,
 };
+use cubara_world::coarse_light::{coarse_sky, CellTop};
 use cubara_world::light::{chunk_light, chunks_lit_by_edit, sky_top, FactsCache, LightRoom};
+use cubara_world::mesh::build_node;
 use cubara_world::node::NodeKey;
 use cubara_world::{places, TerrainBlocks, World, WorldGen, DEFAULT_SEED};
 
@@ -213,5 +216,127 @@ fn the_light_of_an_edit() {
         println!("{name}: {:.1} chunks in the mean", named as f64 / 200.0);
         reach.say("  which chunks");
         relight.say("  the light of all of them");
+    }
+}
+
+/// Daylight on the coarse levels beside the jobs it becomes a part of: the nodes
+/// round three places, all their open cells that show a face, and the tops that
+/// asks for beyond those a job works out anyway (its own and three rings round
+/// them, for the morph).
+#[test]
+#[ignore = "a measurement: release build"]
+fn the_light_of_a_coarse_node() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    for (name, (x, z)) in [
+        ("ground", places::dry_land(&gen)),
+        ("a pit", places::pits(&gen, 1)[0]),
+        ("a flank", places::steep_place(&gen, 128, 40).expect("one")),
+    ] {
+        for level in 1..=3 {
+            let w = 1 << level;
+            let own = [x, world.column(x, z).top, z].map(|c| c.div_euclid(16 * w));
+            let (mut jobs, mut lights) = (Times::default(), Times::default());
+            let (mut cells, mut under, mut more) = (0, 0, 0);
+            for i in 0..27 {
+                let step = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
+                let node = NodeKey::new(level, std::array::from_fn(|k| own[k] + step[k]));
+                let job = jobs.add(|| build_node(&world, &registry, &|_| 0, node, blocks));
+                if job.geometry.is_none() {
+                    continue;
+                }
+                let world = world.tiled_for(node);
+                let chunk = world.node_at(node, blocks).expect("it has a mesh");
+                let dims = chunk.mesh_dims().map(|n| n as i32);
+                let solid = |at: [i32; 3]| {
+                    let inside = (0..3).all(|k| (0..dims[k]).contains(&at[k]));
+                    let [x, y, z] = at.map(|c| c as usize);
+                    inside && ![BlockId::AIR, blocks.water].contains(&chunk.drawn(x, y, z))
+                };
+                let shown: Vec<[i32; 3]> = (0..dims[0] * dims[1] * dims[2])
+                    .map(|i| [i % 16, i / 256, i / 16 % 16])
+                    .filter(|&[x, y, z]| {
+                        let beside =
+                            [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+                                .into_iter()
+                                .any(|[i, j, k]| {
+                                    solid([x + i, y + j, z + k]) || solid([x - i, y - j, z - k])
+                                });
+                        beside && !solid([x, y, z])
+                    })
+                    .collect();
+                cells += shown.len();
+
+                let corner = node.world_origin();
+                let ask = |[x, z]: [i32; 2]| {
+                    let cell = world.cell_ground(corner[0] + x * w, corner[2] + z * w, w);
+                    Some(CellTop::from(&cell))
+                };
+                // Light goes seven cells sideways where they are the smallest.
+                let at = |[x, z]: [i32; 2]| ((z + 7) * 30 + x + 7) as usize;
+                let mut tops = vec![None; 30 * 30];
+                for i in 0..22 * 22 {
+                    let cell = [i % 22 - 3, i / 22 - 3];
+                    tops[at(cell)] = ask(cell);
+                }
+                let (tops, asked) = (RefCell::new(tops), Cell::new(0));
+                lights.add(|| {
+                    for &[x, y, z] in &shown {
+                        let top = |[dx, dz]: [i32; 2]| {
+                            let cell = [x + dx, z + dz];
+                            let top = &mut tops.borrow_mut()[at(cell)];
+                            if top.is_none() {
+                                asked.set(asked.get() + 1);
+                                *top = ask(cell);
+                            }
+                            top.expect("just asked for")
+                        };
+                        let open = |row: i32| !solid([x, row - corner[1], z]);
+                        std::hint::black_box(coarse_sky(w, corner[1] + y, top, open));
+                    }
+                });
+                more += asked.get();
+                let tops = tops.borrow();
+                let ground = |x, z| tops[at([x, z])].map(|top| top.ground);
+                let is_under = |&&[x, y, z]: &&[i32; 3]| ground(x, z) >= Some(corner[1] + y);
+                under += shown.iter().filter(is_under).count();
+            }
+            println!(
+                "{name}, level {level}: {cells} cells show a face, {under} of them under a top, \
+                 {more} more tops asked"
+            );
+            jobs.say("  the job");
+            lights.say("  its light");
+        }
+    }
+}
+
+/// The tops of the cells two blocks wide in reach of one chunk. A vertex of
+/// level 0 is to know what level 1 shows there (`parent_sky`, §6.2), so step 7
+/// needs them for every chunk with a cave in it: what that is when nobody keeps
+/// them.
+#[test]
+#[ignore = "a measurement: release build"]
+fn the_coarse_tops_round_a_chunk() {
+    let (world, _, _) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    for (name, (x, z)) in [
+        ("ground", places::dry_land(&gen)),
+        ("a pit", places::pits(&gen, 1)[0]),
+        ("a flank", places::steep_place(&gen, 128, 40).expect("one")),
+    ] {
+        let mut times = Times::default();
+        for i in 0..100 {
+            let node = NodeKey::new(0, [x / 16 + i % 10, 0, z / 16 + i / 10]);
+            let [x0, _, z0] = node.world_origin();
+            let world = world.tiled_for(node);
+            times.add(|| {
+                for i in 0..22 * 22 {
+                    let (x, z) = (x0 - 14 + i % 22 * 2, z0 - 14 + i / 22 * 2);
+                    std::hint::black_box(CellTop::from(&world.cell_ground(x, z, 2)));
+                }
+            });
+        }
+        times.say(&format!("{name}, 484 tops"));
     }
 }

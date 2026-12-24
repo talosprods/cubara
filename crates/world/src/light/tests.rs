@@ -3,11 +3,13 @@
 //! changes ([`Plain`]). It takes its blocks and its tops from the finished
 //! chunks, so it shares nothing with what it checks.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use cubara_voxel::{DropRule, Faces, Interact, Material, RenderPass, Shape};
 
 use super::*;
+use crate::coarse_light::CellTop;
 use crate::node::NodeKey;
 use crate::region::REGION_SIZE;
 use crate::worldgen::{places, Oak};
@@ -1004,4 +1006,70 @@ fn a_rule_reads_the_light_of_one_cell() {
     assert_eq!(light(15, 12).level(11), 12);
     assert_eq!(light(15, 3).level(11), 4, "the open sky at midnight");
     assert_eq!(light(4, 0).level(11), 0);
+}
+
+/// Water takes as much light from afar as from near: what a coarse cell says of
+/// a row of its water, and of its bed, is what the solver made of as deep a cell
+/// at level 0.
+#[test]
+fn the_bed_is_one_brightness_near_and_far() {
+    let blocks = Blocks::new();
+    let world = World::new();
+    let (land, mut room) = (blocks.land(), LightRoom::default());
+    // Off the coast, over a bed too deep for daylight.
+    let (x, z) = places::coast(&world.worldgen, 32);
+    let mut out = places::rings(16, 200).map(|(dx, dz)| (x + dx, z + dz));
+    let deep = out.find(|&(x, z)| {
+        let column = world.column(x, z);
+        column.water_top.is_some_and(|top| top - column.top > 15)
+    });
+    let (x, z) = deep.expect("deep water off the coast");
+    let around = |w: i32| {
+        let (x, z) = (x.div_euclid(w) * w, z.div_euclid(w) * w);
+        let side = 96 / w;
+        (0..side * side).map(move |i| (x - 48 + i % side * w, z - 48 + i / side * w))
+    };
+    // How bright a cell is by how many blocks it lies under the air.
+    let mut near = BTreeMap::new();
+    let mut lights = BTreeMap::new();
+    for (x, z) in around(1) {
+        let column = world.column(x, z);
+        let Some(water) = column.water_top else {
+            continue;
+        };
+        if sky_top(&world, &land, x, z) != water {
+            // Under a tree, or a bank over the water's row.
+            continue;
+        }
+        for y in (column.top + 1).max(water - 15)..=water + 1 {
+            let coord = ChunkCoord::from_block(x, y, z);
+            let light = lights
+                .entry(coord)
+                .or_insert_with(|| chunk_light(&world, &land, coord, &mut room));
+            let found = light.sky.at([x, y, z].map(|c| c.rem_euclid(SIZE)));
+            let known = *near.entry(water + 1 - y).or_insert(found);
+            assert_eq!(found, known, "({x}, {y}, {z}), the water up to {water}");
+        }
+    }
+    assert_eq!(
+        near.len(),
+        17,
+        "as deep as daylight goes, and the air over it"
+    );
+    let mut beds = 0;
+    for w in [2, 4, 8] {
+        for (x, z) in around(w) {
+            let cell = CellTop::from(&world.cell_ground(x, z, w));
+            let Some(water) = cell.water.filter(|&water| water > cell.ground) else {
+                continue;
+            };
+            for y in cell.ground + 1..=water + 1 {
+                if let Some(&near) = near.get(&(water + 1 - y)) {
+                    assert_eq!(cell.fall(y), near, "a cell {w} wide at ({x}, {z}), row {y}");
+                    beds += usize::from(y == cell.ground + 1);
+                }
+            }
+        }
+    }
+    assert!(beds > 100, "only {beds} beds");
 }

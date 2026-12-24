@@ -255,13 +255,28 @@ coarse_block      = 0; a face of a block that emits keeps its own light (§6.4)
 ```
 
 `steps` counts cells sideways, along x plus along z. For a cell above its own drawn top `fall` is the answer and no neighbour is read.
-The rest is asked only under a drawn top: cave mouths and overhangs. *Tested bound:* at most 5% of a coarse node's faces ask, on a canyon too [E]; and
-a coarse job may take 10% longer, no more. Asking for a whole level-1 node would read 2.8 times today's cells [C].
+
+```rust
+// crates/world/src/coarse_light.rs
+pub struct CellTop { pub ground: i32, pub water: Option<i32> }      // T, and W where there is any; made from a `CellGround`
+impl CellTop { pub fn fall(self, y: i32) -> u8 }
+/// `top` is that of the cell so many cells along x and z, `open` whether this cell is open at a row over `y`.
+pub fn coarse_sky(w: i32, y: i32, top: impl Fn([i32; 2]) -> CellTop, open: impl Fn(i32) -> bool) -> u8;
+```
+
+It tries no `k` one by one. For a cell `n` the climb that counts is the one to just over its ground, `T(n) + 1 - y`: higher up it makes no difference whether light climbs in `n`'s water or in this cell, a
+level a block either way. So `n` gives `15 - max(0, max(T(n), W(n)) + 1 - y) - w * steps`, if this cell is open that far up. That is 113 cells to look at where they are 2 wide, 25 at 4 and 5 at 8.
+
+**Who asks.** Only what is open under a drawn top: cave mouths, overhangs, and the caves a coarse node draws under the ground. Of the faces of the 27 nodes round dry land, a flank, a pit and a canyon's wall
+that is 1 to 25% [M], and in a node with a cave in it up to two thirds. This page first reckoned with 5%, and nothing hangs on it: a job works out the tops of three rings of cells round its node for the
+morph, which is as far as light goes at levels 2 and 3, and at level 1 about 20 more are asked for in a node with a cave. **All of it together is under 1% of the jobs' time** [M, GitHub's machine: 87 us in the
+mean on the flank at level 1, where a job takes 12.7 ms; 0.7 ms in the worst node]. The budget is 10%.
 
 **It is a guess at a real solve, wrong in both directions.** Too bright behind a rock in a cave mouth. Too dark where a way in bends down more than once.
-Of 2,251 cells in made-up tunnels, 204 are darker than a flood, 75 of them by four levels or more [M]; without the `k` it is 609 and 393. The test of step 6
-runs on coarse nodes with caves and holds the error to a bound, set once from what it measures. *If the picture shows it:* solve inside the node only, with the tops of
-the ring round it as sources; no neighbour is generated for that.
+Held to a flood through what coarse nodes draw, at a coast and at places with caves [M]: over the ground it *is* the flood, in the water too. Under it, of 3,428 cells none is four levels too dark or more, 55
+are as much too bright, and the mean is 0.2 of a level off. In made-up tunnels it does worse: of 2,251 cells 75 are four levels too dark, and 393 without the `k` [M]. The test of step 6 holds the error to a
+bound: one cell in a hundred four levels too dark, one in twenty as much too bright, half a level in the mean. *If the picture shows it:* solve inside the node only, with the tops of the ring round it as
+sources; no neighbour is generated for that.
 
 **Trees are left out of the ground's light:** ground in the shade of a wood brightens over level 0's band, 96 to 128 blocks. The lever is a loss per tree in `fall`.
 
@@ -680,10 +695,14 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `the_solver_is_the_flood_fill` (a queue flood kept in the test) | the line and the solver share one mistake |
 | `light_forgets_history` (1,000 random edits; equal to a world given the end state) | a removed torch leaves light behind |
 | `neighbours_agree_on_shared_cells` (open cells) | the box is one cell too small |
+| `light_is_the_rule_whatever_is_dug_and_built` (the rule of §4.1 applied cell by cell until nothing changes; in the air and on the land) | an edit, a cave, a tree, a lamp or the water is left out of a chunk's light |
+| `what_is_skipped_is_decided_to_the_block` | a chunk is told dark or wholly lit a block too early, or solved for nothing |
 | `a_cold_and_a_warm_cache_give_one_light`, `one_thread_and_eight_give_one_mesh` | an edited chunk got into `FactsCache`; anything depends on order |
-| `a_roof_far_above_shades`, `a_hole_in_it_lights`, `tops_after_loading_are_the_tops_before` | `sky_tops` misses an edit, or never comes down |
-| `an_edit_names_every_chunk_whose_light_changed` (all chunks, before and after; a hole over a lake too) | the reach is short, above all along a column |
-| `water_under_a_roof_relights_nothing`, `stone_for_cobble_relights_nothing` | every flow relights 27 chunks |
+| `tops_are_the_highest_blocks_that_are_not_clear` (shafts through caves, what stands in them) | the walk down stops early, or misses an edit or the land between two |
+| `a_roof_far_above_shades_and_a_hole_in_it_lights`, `tops_after_loading_are_the_tops_before` | `sky_tops` misses an edit, or never comes down |
+| `an_edit_names_every_chunk_whose_light_changed`, `an_edit_of_the_land_...`, `a_hole_over_a_lake_names_the_chunks_under_its_water` (all chunks, before and after) | the reach is short, above all along a column |
+| `an_edit_names_no_more_than_its_light_can_reach` (every place in a chunk) | the reach is long: jobs for nothing |
+| `water_under_a_roof_and_stone_for_cobble_relight_nothing` | every flow relights 27 chunks |
 | `a_relight_that_changes_nothing_uploads_nothing` | the hash misses or is never compared |
 | `an_edit_survives_the_relight_that_replaces_its_job` | the block stays on the screen after it is broken |
 | `the_tile_is_the_tile_it_was` (derived against the old stored one, every vertex of nodes of four levels, latent risers and inserted vertices too) | a sign is wrong; a texture lies on its side |
@@ -692,7 +711,7 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `a_cave_is_dark_and_its_mouth_is_not` (golden) | light leaks through rock, or the haze lights the wall |
 | `the_darkest_cave_is_one_at_noon_and_midnight` | the floor is multiplied by the hour |
 | `coarse_light_is_near_a_solve` (coarse nodes **with caves**; a bound for too dark and one for too bright) | a term or a step width is wrong |
-| `few_coarse_faces_ask_sideways` (a canyon) | a coarse job reads three times its cells |
+| `the_formula_is_its_three_lines` (random tops, water and roofs; and how many cells it asks for) | a term or the climb is off by one; a cell over its own ground asks round for nothing |
 | `the_bed_is_one_brightness_near_and_far` | near and far count depth from another block |
 | `a_level_swap_changes_no_light` (in `lod_consistency`; day, night, a wood, a cave mouth, a lake, **a house of placed blocks with a torch**) | the parent's light is missing where nothing morphs |
 | `a_tree_is_the_same_tree_at_every_distance` (exists; now reads light) | a model's shade differs from its blocks' |
