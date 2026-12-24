@@ -505,7 +505,7 @@ fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
         ("a top", top, false),
         ("a top, of a river below it", top, true),
     ] {
-        let river = || sea_node(id(0), [0, 0, 0], running(water(), 2));
+        let river = || sea_node(id(0), [0, 0, 0], running(water(), 10));
         let sea = || {
             let water = if sea_runs {
                 running(still(), 0)
