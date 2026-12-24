@@ -533,18 +533,18 @@ impl Vertex {
         })
     }
 
-    /// Returns a copy of this **water** vertex `thirds` of a block, `[x, z]`,
-    /// from the foot of a fall, on a face whose water spreads from there
-    /// ([`SPREADING`](crate::water::SPREADING)). Its foam runs straight away
-    /// from the foot, round the foot's ends too. Counted from a line a third
-    /// of a block inside the columns that fall, so never nothing: the way out
-    /// is then known at the foot itself.
+    /// Returns a copy of this **water** vertex `halves` of a block, `[x, z]`,
+    /// from where the water comes that spreads over its face from the foot of
+    /// a fall ([`SPREADING`](crate::water::SPREADING)): its foam runs away
+    /// from there, round the foot's ends too. That is a line a block and a
+    /// half behind the foot, and as much shorter at its ends, so that the ways
+    /// out turn evenly and there is one at the foot itself.
     ///
     /// In the bits of [`with_shift`](Self::with_shift): a pool lies on its
     /// lattice.
-    pub fn with_from_foot(self, thirds: [i32; 2]) -> Self {
-        debug_assert!(thirds != [0; 2], "on the line itself");
-        self.with_shift(thirds)
+    pub fn with_from_foot(self, halves: [i32; 2]) -> Self {
+        debug_assert!(halves != [0; 2], "on the line itself");
+        self.with_shift(halves)
     }
 
     /// Returns a copy of this **water** vertex on a face that is a sheet of

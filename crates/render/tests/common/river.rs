@@ -168,22 +168,20 @@ fn on_line(points: &[[i32; 2]], at: i32) -> i32 {
     from + ((to - from) * (at - a) * 2 + (b - a)).div_euclid((b - a) * 2)
 }
 
-/// The way from the foot of the fall to the corner (x, z) of the pool, in
-/// thirds of a block, as [`Vertex::with_from_foot`] has it.
+/// The way to the corner (x, z) of the pool from where the fall's water
+/// spreads, in halves of a block, as [`Vertex::with_from_foot`] has it.
 fn from_foot(x: i32, z: i32) -> [i32; 2] {
-    let [x, z] = [x * 3, z * 3];
-    let line = [FALL * 3 + 1, FALL * 3 + 2];
-    let along = [FOOT.start * 3 + 1, FOOT.end * 3 - 1];
-    [
-        x - x.clamp(line[0], line[1]),
-        z - z.clamp(along[0], along[1]),
-    ]
+    let along = [FOOT.start * 2 + 3, FOOT.end * 2 - 3];
+    let z = z * 2;
+    [x * 2 - (FALL * 2 - 1), z - z.clamp(along[0], along[1])]
 }
 
-/// How far that is from the columns the fall comes down in, in thirds.
+/// How far that corner is from the columns the fall comes down in, in
+/// quarters of a block.
 fn off_foot(x: i32, z: i32) -> i32 {
-    let [dx, dz] = from_foot(x, z);
-    ((dx * dx + dz * dz) as f32).sqrt().round() as i32 - 1
+    let dx = x - x.clamp(FALL, FALL + 1);
+    let dz = z - z.clamp(FOOT.start, FOOT.end);
+    (((dx * dx + dz * dz) as f32).sqrt() * 4.0).round() as i32
 }
 
 /// What `of` has for how rapid the river is, evened out over the four columns
@@ -301,11 +299,11 @@ fn water_faces() -> Vec<WaterFace> {
             Corner {
                 at: [
                     cx * 16,
-                    high + on_line(&[[0, 3], [3, 1], [6, 0]], off),
+                    high + on_line(&[[0, 3], [4, 1], [8, 0]], off),
                     cz * 16,
                 ],
-                foam: on_line(&[[0, 15], [3, 12], [6, 8], [9, 4], [12, 0]], off) as u32,
-                run: on_line(&[[0, 14], [3, 9], [6, 5], [9, 2], [12, 0]], off) as u32,
+                foam: on_line(&[[0, 15], [4, 12], [8, 8], [12, 4], [16, 0]], off) as u32,
+                run: on_line(&[[0, 14], [4, 9], [8, 5], [12, 2], [16, 0]], off) as u32,
                 from_foot: from_foot(cx, cz),
             }
         });

@@ -200,8 +200,8 @@ override white_from: f32 = 0.5;
 override edge_foam: f32 = 0.6;
 override edge_wide: f32 = 5.0;
 override streaks: f32 = 0.24;
-override fall_shade: f32 = 0.6;
-override fall_alpha: f32 = 0.93;
+override fall_shade: f32 = 0.5;
+override fall_alpha: f32 = 1.0;
 override strands_alpha: f32 = 0.85;
 override mist_alpha: f32 = 0.5;
 // The mean colour of the still water's tile, linear: a river is the colour of
@@ -291,8 +291,9 @@ fn along_and_across(p: vec3<f32>, n: vec3<f32>, flow_dir: u32) -> vec2<f32> {
 const FAN: f32 = 2.0;
 
 // The same of a point of water that spreads from a fall's foot, `from_foot`
-// away from it: x is how far it has come, y is along the foot and round its
-// ends. Its streaks are the rays the water goes out by.
+// away from where it comes from (`Vertex::with_from_foot`): x is how far it
+// has come, y is along the foot and round its ends. Its streaks are the rays
+// the water goes out by.
 fn along_and_across_the_foot(p: vec3<f32>, from_foot: vec2<f32>, looks: vec2<f32>) -> vec2<f32> {
     let aside = vec2<f32>(-looks.y, looks.x);
     let turn = atan2(dot(from_foot, aside), dot(from_foot, looks));
@@ -340,7 +341,7 @@ fn vs_runs(in: VsIn) -> RunsOut {
     let way = FLOW[flow_dir];
     var place: vec2<f32>;
     if spreads {
-        place = along_and_across_the_foot(world_pos, shift / 3.0, way);
+        place = along_and_across_the_foot(world_pos, shift / 2.0, way);
     } else {
         place = along_and_across(world_pos, normal, flow_dir);
     }

@@ -134,8 +134,8 @@ impl WaterLook {
         edge: 0.6,
         edge_wide: 5.0,
         streaks: 0.24,
-        fall: 0.6,
-        fall_alpha: 0.93,
+        fall: 0.5,
+        fall_alpha: 1.0,
         strands: 0.85,
         mist: 0.5,
     };

@@ -228,7 +228,8 @@ fn river_pictures() {
 /// The same running, six seconds in 120 frames each, with
 /// `CUBARA_WATER_CLIPS` set. Each frame but the first is saved as its
 /// difference from the one before it, byte for byte and round at 256, since
-/// all but the water stands still.
+/// all but the water stands still, and to a quarter of a colour's steps,
+/// which no video keeps: a tenth of what whole frames would be.
 #[test]
 fn river_clips() {
     if std::env::var_os("CUBARA_WATER_CLIPS").is_none() {
@@ -239,7 +240,8 @@ fn river_clips() {
         for (name, eye, hour) in SEEN {
             let mut before = vec![0; (size[0] * size[1] * 4) as usize];
             for i in 0..120 {
-                let frame = river_frame(eye, hour, look, f64::from(i) / 20.0, size);
+                let mut frame = river_frame(eye, hour, look, f64::from(i) / 20.0, size);
+                frame.iter_mut().for_each(|b| *b &= 0xFC);
                 let mut step: Vec<u8> = std::iter::zip(&frame, &before)
                     .map(|(now, then)| now.wrapping_sub(*then))
                     .collect();
