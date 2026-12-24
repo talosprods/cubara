@@ -719,8 +719,9 @@ fn the_full_thousand_pairs_have_identical_borders() {
     borders_of(1000);
 }
 
-/// A column inside a lake's outline where the column record says water stands at the
-/// lake's top: the deepest on a grid of a sixteenth of its radius.
+/// A column inside a lake's outline where the column record says still water stands at the
+/// lake's top: the deepest on a grid of a sixteenth of its radius. Still, because a river
+/// runs on at that level, a block deep, through a lake that a canyon's lift took.
 fn lake_water_column(gen: &WorldGen, l: &Lake) -> Option<(i32, i32, i32)> {
     let top = SEA_LEVEL + super::hydro::lake_top(l)?.div_euclid(256);
     let step = ((l.r / 16.0) as i32).max(1);
@@ -733,7 +734,8 @@ fn lake_water_column(gen: &WorldGen, l: &Lake) -> Option<(i32, i32, i32)> {
             }
             let c = gen.column(x, z);
             let deep = top - c.surface;
-            if c.water_top == Some(top) && best.is_none_or(|(deepest, _, _)| deep > deepest) {
+            let still = c.water_top == Some(top) && c.flow == 0;
+            if still && best.is_none_or(|(deepest, _, _)| deep > deepest) {
                 best = Some((deep, x, z));
             }
         }
@@ -761,13 +763,12 @@ fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
     }
     all.sort_by_key(|&(top, seed, l)| (std::cmp::Reverse(top), seed, l.id));
     let blocks = blocks();
-    // From the highest lake down, until their shores held enough to tell: a tarn has few
-    // cells of water, and seldom a cave beside it.
+    // From the highest lake down, until their shores held enough to tell.
     let mut seen = Seen::default();
     let mut lakes = 0;
     for (over_sea, seed, lake) in all.into_iter().take(12) {
         let gen = &gens.iter().find(|(s, _)| *s == seed).expect("its seed").1;
-        // (A lake under a canyon's lift holds none.)
+        // (A lake under a canyon's lift holds none: the highest of these seeds is one.)
         let Some((x, z, top)) = lake_water_column(gen, &lake) else {
             continue;
         };
