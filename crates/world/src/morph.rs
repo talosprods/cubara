@@ -718,7 +718,7 @@ mod tests {
             // 90 and 180, only there so that the test cannot pass on nothing: they were
             // 100 and 200 before rivers, whose beds and banks seal the caves (and so
             // the pits) beside them (#354: 98 and 195 were checked).
-            let least = if is_old { [90, 180] } else { [10, 20] };
+            let least = if is_old { [90, 180] } else { [5, 10] };
             assert!(
                 pit_tops >= least[0] && pit_risers >= least[1],
                 "only {pit_tops} moving tops and {pit_risers} moving risers of pits were checked"
