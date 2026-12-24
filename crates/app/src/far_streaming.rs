@@ -90,6 +90,13 @@ impl FarQuality {
             Self::High => "High",
         }
     }
+
+    /// The quality of that name, in capitals or not (`--far-quality`).
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::BEST_FIRST
+            .into_iter()
+            .find(|q| q.name().eq_ignore_ascii_case(name))
+    }
 }
 
 /// The camera's vertical field of view (`render.rs`'s projection).
@@ -2891,6 +2898,10 @@ mod tests {
         }
         assert_eq!(FarQuality::Off.lower(), FarQuality::Off);
         assert_eq!(FarQuality::BEST_FIRST[0], FarQuality::default());
+        for q in FarQuality::BEST_FIRST {
+            assert_eq!(FarQuality::parse(&q.name().to_lowercase()), Some(q));
+        }
+        assert_eq!(FarQuality::parse("best"), None);
     }
 
     /// Found by check-tests-can-fail.sh: skipping every insert survived, since

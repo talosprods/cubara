@@ -780,7 +780,7 @@ impl Server {
         // under the old start height, as this always did.
         let hit = self
             .world
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, terrain)?;
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, terrain)?;
         Some(FixedVec3::new(
             cubara_voxel::Fixed::from_f32(0.5),
             cubara_voxel::Fixed::from_blocks(hit.block[1] + 2),
@@ -3095,21 +3095,23 @@ mod tests {
         let mut lakes: Vec<_> = (-1..=1)
             .flat_map(|rz| (-1..=1).map(move |rx| (rx, rz)))
             .flat_map(|(rx, rz)| maps.made(RegionKey::new(0, rx, rz)).lakes.to_vec())
-            .filter(|l| !l.dry && maps.ground(l.x as i32, l.z as i32) >= 256)
+            .filter(|l| !l.dry)
             .collect();
         lakes.sort_by(|a, b| b.r.total_cmp(&a.r).then(a.id.cmp(&b.id)));
         lakes.dedup_by_key(|l| l.id);
         // A lake under a canyon's lift is dropped by the guard and holds no water: take the
-        // biggest ones whose middle is water in the game.
-        lakes.retain(|l| {
-            server
-                .world
-                .column(l.x as i32, l.z as i32)
-                .water_top
-                .is_some()
-        });
-        assert!(lakes.len() >= 3, "{} wet lakes", lakes.len());
-        for l in lakes.iter().take(3) {
+        // biggest ones whose middle is water in the game. (Asked of no more lakes than it
+        // takes to find three: they lie hundreds of kilometres apart, and each is land
+        // to make.)
+        let middle_is_water = |x: i32, z: i32| {
+            maps.ground(x, z) >= 256 && server.world.column(x, z).water_top.is_some()
+        };
+        let wet = lakes
+            .iter()
+            .filter(|l| middle_is_water(l.x as i32, l.z as i32));
+        let lakes: Vec<_> = wet.take(3).collect();
+        assert_eq!(lakes.len(), 3, "too few wet lakes");
+        for l in lakes {
             let (cx, cz) = (l.x as i32, l.z as i32);
             // The search reaches `SPAWN_SEARCH_RADIUS`, a big lake is wider: start
             // 20 blocks inside its edge, going east from the middle.

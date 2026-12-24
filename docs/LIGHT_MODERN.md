@@ -292,7 +292,7 @@ of a cliff, between a player's feet and the ground. The vertex's own corner shad
 - **Smooth edges:** an edge filter on the finished picture (FXAA). The game has none today, and sharp shadows add edges. SMAA is the finer alternative at some three times the passes. Four samples a pixel would leave the textures sharper, but every pipeline, the water's depth and the corner shade would have to know of it.
 - **A colour curve.** Ambient 0.42 and sun 0.72 make 1.14: a white top at noon is cut off today. The curve is chosen so that a mid grey at 10:04 stays where it is.
 - **Glow** round the sun, lava and lamps: the bright part, five times halved and added back.
-- **The sky's gradient** of `LIGHT.md` step 12 waits there for the M3. In modern it is on, and the water has something to mirror.
+- **The sky's colours and its clouds** (`LIGHT.md` §7.3 and §7.4) are on in modern, whatever they cost classic on the M3, and the water has something to mirror.
 
 ## 7. Budgets
 
