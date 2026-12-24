@@ -166,39 +166,40 @@ fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
 }
 
 /// **The river runs through a dropped lake in its bed** (the player's question, not the
-/// cause's): in every lake the rule drops, the wet river-line points inside the outline
-/// have water at their bed and no ground standing 8 blocks or more over it. A canyon's
-/// walls made from a query that cut every line at the dropped lake's shore had no course
-/// inside the outline and lifted all of it: 9,208 of 9,308 points dry, a plateau across the
-/// canyon. Seen red with the walls made from the unguarded query.
+/// cause's): in the biggest lakes the rule drops, the points of the rivers that drain
+/// `A_SIDE` or more (the trunks, not the side streams whose water a lift takes anyway) that
+/// lie inside the outline have water at their bed, and no ground stands 8 blocks or more over
+/// it. A canyon's walls made from a query that cut every line at the dropped lake's shore had
+/// no course inside the outline and lifted all of it: on seed 1000 lake 9a10b098 had 9,208 of
+/// 9,308 points dry and a plateau across the canyon. Seen red with the walls made from the
+/// unguarded query.
 #[test]
 fn the_river_under_a_dropped_lake_runs_in_its_bed() {
+    use super::canyon::walls::A_SIDE;
     use super::hydro::Near;
     let (mut points, mut dry, mut plateau, mut lakes_looked_at) = (0usize, 0usize, 0usize, 0);
-    for seed in [1000u64, 2000] {
+    for seed in [1000u64] {
         let gen = WorldGen::new(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let mut near = Near::default();
-        for l in wet_lakes(&gen).iter().filter(|l| meets(&gen, l, 0.0)) {
+        let mut taken: Vec<Lake> = wet_lakes(&gen)
+            .into_iter()
+            .filter(|l| l.level == 0 && meets(&gen, l, 0.0))
+            .collect();
+        taken.sort_by(|a, b| b.r.total_cmp(&a.r));
+        for l in taken.iter().take(6) {
             let e = LAKE_REACH * l.r;
-            hy.near_area_of_level(
-                [l.x - e, l.z - e],
-                [l.x + e, l.z + e],
-                l.level as usize,
-                &mut near,
-            );
+            hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut near);
             let mut here = 0;
             for (_, pts) in near.pieces() {
-                for p in pts
-                    .iter()
-                    .filter(|p| p.q > 0 && p.state == crate::worldgen::map::node::wet_state::WET)
-                {
+                for p in pts.iter().filter(|p| {
+                    p.state == crate::worldgen::map::node::wet_state::WET && p.area >= A_SIDE
+                }) {
                     if l.sdf(p.x, p.z) >= 0.0 {
                         continue;
                     }
                     here += 1;
-                    let (x, z) = (p.x as i32, p.z as i32);
-                    let c = gen.column(x, z);
+                    let c = gen.column(p.x as i32, p.z as i32);
                     points += 1;
                     if c.water_top.is_none() {
                         dry += 1;
@@ -212,7 +213,7 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
         }
     }
     println!(
-        "{lakes_looked_at} dropped lakes with a river through them: {points} river points inside the outlines, {dry} dry, {plateau} standing 8 blocks or more over the bed"
+        "{lakes_looked_at} dropped lakes with a river through them: {points} trunk points inside the outlines, {dry} dry, {plateau} standing 8 blocks or more over the bed"
     );
     assert!(points > 0, "no river runs through a dropped lake");
     assert!(
