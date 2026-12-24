@@ -3,14 +3,15 @@
 //!
 //! No GPU and no window, as in [`tick_cost`](crate::tick_cost): a [`Server`] is
 //! ticked, and a second world is written from what one client is told, a mesh job's
-//! snapshot held, as the game's own client writes it. On the game's land:
+//! snapshot held, as the game's own client writes it. On the game's land, at the gate's
+//! places ([`eyes`]):
 //!
-//! - **a flood**: a hundred springs on steep ground, beside which somebody walks. It
-//!   keeps the budget full, so its ticks are the dearest there are;
-//! - **a river's bank**: a block of it dug every quarter second, each of which lets
-//!   water in: what a player at play does;
-//! - **dry ground**: the same digging where no water is, for what it costs to find that
-//!   out.
+//! - **a flood**: a hundred springs on the pass, beside which somebody walks. It keeps
+//!   the budget full, so its ticks are the dearest there are;
+//! - **a river's bank**, the one nearest the valley's floor: a block of it dug every
+//!   quarter second, each of which lets water in: what a player at play does;
+//! - **dry ground**, from the peak on: the same digging where no water is, for what it
+//!   costs to find that out.
 //!
 //! And what the codes of a chunk cost to work out, which is what a tick pays for each one
 //! that is not kept.
@@ -21,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use cubara_server::{FluidTick, Server};
 use cubara_voxel::{BlockId, ChunkCoord, FixedVec3};
+use cubara_world::eyes::{self, Spot};
 use cubara_world::fluid::FLUID_TICK;
-use cubara_world::places::{dry_land, mountain, rings};
 use cubara_world::{World, WorldGen, SEA_LEVEL};
 
 /// Rounds a run is measured; the one that took least is reported, as in
@@ -150,6 +151,21 @@ fn run(script: &Script, ticks: usize) -> FluidCost {
     cost
 }
 
+/// A column of the river nearest to `from`, on a lattice of sixteen blocks outward.
+fn river_near(gen: &WorldGen, from: Spot) -> (i32, i32) {
+    let ring = |r: i32| (-r..=r).flat_map(move |k| [[k, -r], [k, r], [-r, k], [r, k]]);
+    let lattice = (0..500).flat_map(ring);
+    lattice
+        .map(|[i, j]| (from.x + 16 * i, from.z + 16 * j))
+        .find(|&(x, z)| of_a_river(gen, x, z).is_some())
+        .expect("a river")
+}
+
+/// The top of the water in the column, where that stands over the sea.
+fn of_a_river(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
+    gen.column(x, z).water_top.filter(|&top| top > SEA_LEVEL)
+}
+
 /// The three runs over the land of the game's own seed.
 fn scripts() -> Vec<Script> {
     let mut server = Server::new();
@@ -160,7 +176,9 @@ fn scripts() -> Vec<Script> {
     let gen = WorldGen::with_maps(server.world.seed(), Arc::clone(server.world.maps()));
     let top = |x: i32, z: i32| gen.column(x, z).surface;
 
-    let (x, z) = mountain(&gen);
+    let land = eyes::resolve(&gen);
+
+    let Spot { x, z, .. } = land.pass;
     let springs = (0..100).map(|k| [x + k % 10 * 4 - 20, z + k / 10 * 4 - 20]);
     let flood = Script {
         name: "a flood",
@@ -171,14 +189,13 @@ fn scripts() -> Vec<Script> {
         walks_from: [x - 30, top(x - 30, z) + 1, z],
     };
 
-    // The blocks of ground level with a river's top beside it, round the first there is.
-    let of_a_river = |x: i32, z: i32| gen.column(x, z).water_top.filter(|&t| t > SEA_LEVEL);
-    let (rx, rz) = rings(8, 500)
-        .find(|&(x, z)| of_a_river(x, z).is_some())
-        .expect("a river");
+    // The blocks of ground beside a river and level with its top.
+    let (rx, rz) = river_near(&gen, land.valley);
     let mut bank = BTreeSet::new();
     for (x, z) in (0..128 * 128).map(|k| (rx + k % 128 - 64, rz + k / 128 - 64)) {
-        let Some(t) = of_a_river(x, z) else { continue };
+        let Some(t) = of_a_river(&gen, x, z) else {
+            continue;
+        };
         for [bx, bz] in [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]] {
             let beside = gen.column(bx, bz);
             if beside.water_top.is_none() && beside.surface >= t {
@@ -195,7 +212,7 @@ fn scripts() -> Vec<Script> {
         walks_from: [rx - 30, top(rx, rz) + 3, rz],
     };
 
-    let (x, z) = dry_land(&gen);
+    let Spot { x, z, .. } = land.peak;
     let dry = Script {
         name: "dry ground",
         first: Vec::new(),
