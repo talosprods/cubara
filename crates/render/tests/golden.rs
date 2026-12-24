@@ -7310,17 +7310,19 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
     );
 }
 
-/// A wall of one hand-made face at the plane x = 0, 16 blocks square, that
-/// looks to `face` (`PosX` or `NegX`), with the daylight `sky` on every corner,
-/// seen from straight before it.
+/// One hand-made face, 16 blocks square, that looks to `face` (a wall at the
+/// plane x = 0 for `PosX` and `NegX`, a ceiling at y = 0 for `NegY`), with the
+/// daylight `sky` on every corner, seen from straight before it.
 fn side_picture(face: cubara_voxel::Face, sky: u32, lighting: Lighting) -> Option<Frame> {
     use cubara_voxel::{Face, Mesh, Vertex};
-    let at = |y: u32, z: u32, u_max, v_max| {
-        Vertex::new(0, y, z, 3, face, 0)
+    let ceiling = face == Face::NegY;
+    // `a` runs along x for a ceiling and up for a wall, z is z for both.
+    let at = |a: u32, z: u32, u_max, v_max| {
+        let (x, y) = if ceiling { (a, 0) } else { (0, a) };
+        Vertex::new(x, y, z, 3, face, 0)
             .with_corner(u_max, v_max)
             .with_sky(sky, sky)
     };
-    let east = face == Face::PosX;
     let mut mesh = Mesh {
         vertices: vec![
             at(0, 0, false, false),
@@ -7328,22 +7330,24 @@ fn side_picture(face: cubara_voxel::Face, sky: u32, lighting: Lighting) -> Optio
             at(16, 16, true, true),
             at(0, 16, false, true),
         ],
-        indices: if east {
-            vec![0, 1, 2, 0, 2, 3]
-        } else {
+        indices: if face == Face::NegX {
             vec![0, 2, 1, 0, 3, 2]
+        } else {
+            vec![0, 1, 2, 0, 2, 3]
         },
         ..Default::default()
     };
     mesh.group_by_face();
-    let before = if east { 1.0 } else { -1.0 };
+    let (eye, look) = match face {
+        Face::PosX => ([20.0, 8.0, 8.0], glam::Vec3::NEG_X),
+        Face::NegX => ([-20.0, 8.0, 8.0], glam::Vec3::X),
+        Face::NegY => ([8.0, -20.0, 8.0], glam::Vec3::new(0.0, 1.0, 0.001)),
+        _ => panic!("no picture of a face that looks to {face:?}"),
+    };
     let shot = Shot {
         width: 128,
         height: 128,
-        camera: Some((
-            glam::DVec3::new(f64::from(before) * 20.0, 8.0, 8.0),
-            glam::Vec3::new(-before, 0.0, 0.0),
-        )),
+        camera: Some((eye.into(), look)),
         lighting,
         ..Shot::default()
     };
@@ -7355,14 +7359,17 @@ fn side_picture(face: cubara_voxel::Face, sky: u32, lighting: Lighting) -> Optio
     headless::render([node], shot)
 }
 
-/// **No hour shines into the dark** (design §6.3): where no daylight reaches,
-/// the ground, a wall that looks to the sunset, one that looks away from it and
-/// water are each their own colour in one and the same dark (`sky::dark`), at
-/// noon, at dusk and at midnight. Drawn as a share of the hour's light on them,
-/// a cave is gold on one side and blue on the other while the sun sets over the
-/// mountain. And the other way round: under the open sky each is in the hour's
-/// light and in nothing else, also at midnight, when a wall has less light than
-/// the dark.
+/// **No hour shines into the dark, and the dark does not shine in the night**
+/// (design §6.3). The ground, a wall that looks to the sunset, one that looks
+/// away from it, a ceiling and water, at noon, at dusk and at midnight, from the
+/// open sky down to no daylight at all.
+///
+/// Where none reaches, each is its own colour in one and the same dark
+/// (`sky::dark`): drawn as a share of the hour's light on them, a cave is gold
+/// on one side and blue on the other while the sun sets over the mountain.
+/// Under the open sky each is in the hour's light and in nothing else, also the
+/// ceiling at midnight, which has less light than the dark. And no level is
+/// lighter than the one above it, so nothing glows out of a cave's depth.
 #[test]
 fn no_hour_shines_into_the_dark() {
     use cubara_render::aggregate::{face_light, water_light};
@@ -7371,22 +7378,23 @@ fn no_hour_shines_into_the_dark() {
     let surfaces = [
         "the ground",
         "a wall to the west",
-        "one to the east",
+        "a wall to the east",
+        "a ceiling",
         "water",
     ];
     let picture = |what: &str, sky: u32, lighting: Lighting| match what {
         "the ground" => daylight_picture(false, sky, lighting),
-        "water" => daylight_picture(true, sky, lighting),
         "a wall to the west" => side_picture(Face::NegX, sky, lighting),
-        _ => side_picture(Face::PosX, sky, lighting),
+        "a wall to the east" => side_picture(Face::PosX, sky, lighting),
+        "a ceiling" => side_picture(Face::NegY, sky, lighting),
+        _ => daylight_picture(true, sky, lighting),
     };
     let hours_light = |what: &str, now: &Lighting| match what {
         "the ground" => face_light(glam::Vec3::Y, now),
-        "water" => {
-            water_light(glam::Vec3::Y, now) * cubara_render::sky::water_share(now, water.into())
-        }
         "a wall to the west" => face_light(glam::Vec3::NEG_X, now),
-        _ => face_light(glam::Vec3::X, now),
+        "a wall to the east" => face_light(glam::Vec3::X, now),
+        "a ceiling" => face_light(glam::Vec3::NEG_Y, now),
+        _ => water_light(glam::Vec3::Y, now) * cubara_render::sky::water_share(now, water.into()),
     };
     let noon = clear_hour(Some(0.5));
     let mut red_at_dusk = Vec::new();
@@ -7399,25 +7407,32 @@ fn no_hour_shines_into_the_dark() {
         let own = glam::Vec3::from(middle_light(&open, 32)) / hours_light(what, &noon);
         for (name, t) in HOURS {
             let now = clear_hour(Some(t));
-            for (sky, light) in [
-                (0, cubara_render::sky::dark(&now)),
-                (15, hours_light(what, &now)),
-            ] {
+            let hour = hours_light(what, &now);
+            let dark = cubara_render::sky::dark(&now).min(hour);
+            let mut above = [255.0f32; 3];
+            for sky in [15u32, 14, 12, 8, 0] {
                 let frame = picture(what, sky, now).expect("a GPU");
-                let seen = middle_light(&frame, 32);
-                let want = own * light;
-                let off = |c: usize| (srgb_of(seen[c]) - srgb_of(want[c])).abs();
-                eprintln!("{what} at {name}, level {sky}: {seen:?}, for {want}");
-                // Chosen, not derived: a step and a half of the screen's 255.
+                let light = middle_light(&frame, 32);
+                let want = own * (hour * 0.8f32.powf(2.2 * (15 - sky) as f32)).max(dark);
+                let seen = light.map(srgb_of);
+                eprintln!("{what} at {name}, level {sky}: {light:?}, for {want}");
                 for c in 0..3 {
+                    // Chosen, not derived: a step and a half of the screen's 255.
+                    let off = (seen[c] - srgb_of(want[c])).abs();
                     assert!(
-                        off(c) <= 1.5,
-                        "{what} at {name}, level {sky}, channel {c}: {} of 255 off",
-                        off(c)
+                        off <= 1.5,
+                        "{what} at {name}, level {sky}, channel {c}: {off} of 255 off"
+                    );
+                    assert!(
+                        seen[c] <= above[c] + 0.5,
+                        "{what} at {name}, channel {c}: {} at level {sky}, {} above it",
+                        seen[c],
+                        above[c]
                     );
                 }
+                above = seen;
                 if name == "dusk" && sky == 15 {
-                    red_at_dusk.push(seen[0] / seen[2]);
+                    red_at_dusk.push(light[0] / light[2]);
                 }
             }
         }

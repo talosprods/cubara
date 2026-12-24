@@ -18,13 +18,17 @@ fn sky_curve(level: f32) -> f32 {
 
 // What is seen of a face on which the hour lays `hour` (`face.wgsl`) and which
 // `sky` of the daylight reaches (`sky_curve`): that share of the hour's light,
-// and never less than the dark, which comes in as the daylight goes out.
+// and never less than the dark.
 //
-// **The dark is one colour on every face** (`sky.rs`'s `dark`), and no share of
-// the hour's light on it: under a low sun a wall that looks to the west is gold
-// and one that looks away is blue, and a share of that is a sunset shining into
-// a cave through the whole mountain. Nor has the open any of it, for there
-// `sky` is 1: a night is as dark as its hour says.
+// **The dark is one colour whichever way a face looks** (`sky.rs`'s `dark`), and
+// no share of the hour's light on it: under a low sun a wall that looks to the
+// west is gold and one that looks away is blue, and a share of that is a sunset
+// shining into a cave through the whole mountain.
+//
+// **And no face is lighter in the dark than it is in the open**, hence the
+// `min`: by night the underside of a ledge has less light than the dark. So a
+// face only ever gets darker on the way into a cave, and under the open sky it
+// has the hour's light and nothing else.
 fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> {
-    return max(hour * sky, frame.dark.rgb * (1.0 - sky));
+    return max(hour * sky, min(hour, frame.dark.rgb));
 }

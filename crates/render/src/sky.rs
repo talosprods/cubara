@@ -319,28 +319,24 @@ pub fn water_share(now: &Lighting, water: Vec3) -> f32 {
     }
 }
 
-/// The darkest a face is drawn in the brightest of its three colours, at every
-/// hour. A cave with no way to the sky is not black: until there is a lamp to
-/// carry, a player digs by the colour of the rock, and has to tell one layer
-/// from the next. `docs/LIGHT.md` §6.3 has the numbers; it drops to 0.005 with
-/// the torch.
-const CAVE_FLOOR: f32 = 0.08;
-
-/// What is left of it by night: the blue, and little else.
-const DARK_BY_NIGHT: Vec3 = Vec3::new(0.25 * CAVE_FLOOR, 0.375 * CAVE_FLOOR, CAVE_FLOOR);
+/// The brightest of the dark's three colours, at every hour. A cave with no way
+/// to the sky is not black: until there is a lamp to carry, a player digs by the
+/// colour of the rock, and has to tell one layer from the next. No more than the
+/// blue of a night's shade, or a cave would be a lamp in the night. `docs/LIGHT.md`
+/// §6.3 has the numbers; it drops to 0.005 with the torch.
+const CAVE_FLOOR: f32 = 0.028;
 
 /// **The dark** (`docs/LIGHT.md` §6.3): what is seen of a face that no daylight
-/// reaches, whichever way it looks. `light.wgsl` lets it in as the daylight goes
-/// out.
+/// reaches, whichever way it looks. `light.wgsl` shows no face darker.
 ///
-/// It asks the shade on the side away from the sun, and no more of that than
-/// the floor. So there is nothing of a low sun in it: from sunrise to sunset it
-/// is one grey, while the land outside goes from gold to red. As the night
-/// falls it turns blue with the land, and dimmer to the eye, so that a cave is
-/// darker than the open ground at midnight too.
+/// It is the shade on the side away from the sun and the moon, and no more of
+/// that than the floor. So there is nothing of a low sun in it: from sunrise to
+/// sunset it is one grey, while the land outside goes from gold to red. By night
+/// it is that shade itself: seen from outside a cave, a room without a lamp and
+/// the ground under a wood are as dark as the far side of a hill, and do not
+/// glow.
 pub fn dark(now: &Lighting) -> Vec3 {
-    let shade = now.shade.walls[1];
-    shade.min(Vec3::splat(CAVE_FLOOR)).max(DARK_BY_NIGHT)
+    now.shade.walls[1].min(Vec3::splat(CAVE_FLOOR))
 }
 
 /// The colour of the line round the aimed-at block: black by day, and paler
@@ -572,17 +568,20 @@ mod tests {
         assert_eq!(water_share(&Lighting::default(), water), 1.0);
     }
 
-    /// **No hour shines into a cave**: at every minute the brightest colour of
-    /// the dark is one, from sunrise to sunset it is one grey whatever the land
-    /// outside is, it is never warmer than that, and it is darker to the eye
-    /// than the open ground.
+    /// **No hour shines into a cave, and no cave shines into the night**: at
+    /// every minute the brightest colour of the dark is one, from sunrise to
+    /// sunset it is one grey whatever the land outside is, it is never warmer
+    /// than that, and it is never lighter than a wall that looks away from the
+    /// sun or the moon.
     #[test]
     fn the_dark_has_nothing_of_a_low_sun_in_it() {
-        let mut nearest = (0.0f32, 0);
         for minute in 0..1440 {
             let now = Sky::at(minute as f32 / 1440.0);
             let dark = dark(&now);
-            assert_eq!(dark.max_element(), CAVE_FLOOR, "minute {minute}: {dark}");
+            assert!(
+                (dark.max_element() - CAVE_FLOOR).abs() < 1e-5,
+                "minute {minute}: {dark}"
+            );
             assert!(
                 dark.x <= dark.y && dark.y <= dark.z,
                 "minute {minute}: a warm dark, {dark}"
@@ -590,14 +589,16 @@ mod tests {
             if (225..=1215).contains(&minute) {
                 assert_eq!(dark, Vec3::splat(CAVE_FLOOR), "minute {minute}");
             }
-            let share = luminance(dark) / luminance(face_light(Vec3::Y, &now));
-            if share > nearest.0 {
-                nearest = (share, minute);
+            for wall in [Vec3::X, Vec3::NEG_X] {
+                let open = face_light(wall, &now);
+                assert!(
+                    dark.cmple(open + 1e-6).all(),
+                    "minute {minute}: a cave of {dark} beside a wall of {open}"
+                );
             }
         }
-        eprintln!("the dark is at most {nearest:?} of the open ground (share, minute)");
-        assert!(nearest.0 < 0.75, "{nearest:?} of the open ground");
         assert_eq!(dark(&Lighting::default()), Vec3::splat(CAVE_FLOOR));
+        // And a night's cave is a cave in the night, not in the day.
         let night = luminance(dark(&Sky::at(0.0))) / CAVE_FLOOR;
         assert!(
             (0.3..0.5).contains(&night),

@@ -419,12 +419,12 @@ word 3:  as today
 
 ### 6.3 The shader: sky light in the slot that is there
 
-The level of a corner is a share of the light the hour lays on its face (§7.2). What that share leaves over is **the dark's**:
+The level of a corner is a share of the light the hour lays on its face (§7.2). It is never less than **the dark**:
 
 ```wgsl
 // light.wgsl. 0.8 of the brightness on screen a level: 0.8^2.2 in the linear light the shader works in.
 fn sky_curve(level: f32) -> f32 { return select(exp2(-0.70823 * (15.0 - level)), 1.0, level >= 15.0); }
-fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> { return max(hour * sky, frame.dark.rgb * (1.0 - sky)); }
+fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> { return max(hour * sky, min(hour, frame.dark.rgb)); }
 
 // mesh.wgsl, vs_main, after `lit_ao`; `turned` is how far the corner is through the rings' band (§6.2)
 let sky = mix(sky_curve(own_sky), sky_curve(parent_sky), turned);
@@ -435,12 +435,16 @@ out.haze_blend.x = max(haze * sky, moving_fog);     // or a black cave wall glow
 - **One rule for all that has a level**: the land, water (`water_light(face)`) and the things on the floor (`face_light(normal)`) ask `seen_light`, and `check-architecture.sh` lets no other shader read the dark.
 - **Nothing is added per pixel, and the words between the stages stay eleven.** The light was two flat words (three half floats) and one smooth one, the shade; it is three smooth ones with the shade in them, and the pixel does no unpacking. About 20 operations a vertex
   are added. On the quiet M3 an extra compare, select and multiply in this very vertex stage read -0.1 and -0.2% (¹²⁸), a test per node -0.3 to -0.4% (¹²⁶ [R]). So budget 0.004 ms for this step and for step 4 each, and measure them apart (§11.3).
-- With all levels 15 a face has the hour's light and nothing else, to the bit: `sky` is 1 there and the dark is multiplied by 0. The far terrain is always 15 and does not change.
+- With all levels 15 a face has the hour's light and nothing else, to the bit: `sky` is 1 there, and what is taken from the dark is no more than that light. The far terrain is always 15 and does not change.
 - `0.8 a level` is the classic game's old rule ([S: the classic game's wiki, page Light]), read as brightness on screen.
 - **The dark has no side** (`sky.rs`'s `dark`). Until the land answered the sky (§7.1) the dark was a share of the face's own light, one number for its three colours, and that was enough: the light of an hour had one colour. Now a wall that looks to the
-  sunset is gold and one that looks away is blue, and a share of that is a sunset shining into a cave through the whole mountain. So the dark is a colour a frame, the same on every face: the shade on the side away from the sun and no more of it than `CAVE_FLOOR`,
-  which is 0.08 of white from sunrise to sunset. As the night falls it goes to (0.020, 0.030, 0.080), `DARK_BY_NIGHT`: as strong in its blue, and to the eye 0.4 as bright [C]. That last colour is **PROVISIONAL**: it is lighter than the shade under a night's open sky (0.007, 0.0105, 0.028), so that a cave can be read at midnight.
-- `CAVE_FLOOR`: **0.08 until the torch is in the game (step 10), then 0.005**. At 0.08 textures of 0.5, 0.3 and 0.15 show at 56, 43 and 29 of 255 in the open; at 0.02 they would be 25, 18 and 10, too alike to follow a rock layer by its colour, which is how he digs before he can make a lamp. At 0.005 the brightest of them is 8, and 3 in a corner [M].
+  sunset is gold and one that looks away is blue, and a share of that is a sunset shining into a cave through the whole mountain. So the dark is a colour a frame, the same on every face: the shade on the side away from the sun and no more of it than
+  `CAVE_FLOOR`. From sunrise to sunset that is one grey.
+- **By night a cave does not glow.** The dark is then that shade itself, (0.007, 0.0105, 0.028): seen from outside a cave, a room without a lamp and the ground under a wood are as dark as the side of a hill that looks away from the moon, and never lighter. At
+  2.9 times that a cave could be read at midnight as it can by day, and it shone blue out of a black hillside [M: both drawn]. And no face is lighter in the dark than under the open sky (the `min`): the underside of a ledge has less light by night than the dark.
+- `CAVE_FLOOR`: **0.028 until the torch is in the game (step 10), then 0.005**. It is the brightest of the dark's three colours at every hour, so a cave is as deep by day as by night: grey by day, blue by night. A texture of 0.5 shows at 31 of 255, one of 0.3 at
+  23 and one of 0.15 at 13 [C]: the rock can just be told from the ore, which is how he digs before he can make a lamp. It was 0.08 (56, 43 and 29): a flat grey, more like dusk than like a cave, and nearly three times the night outside. At 0.005 the brightest
+  of the three is 8, and 3 in a corner [M].
 - `water.wgsl`: its light is whole for a face, so all of this goes into the flat `light` in the vertex stage. No input is added.
 
 **Trees too.** Level 0 draws a tree as blocks, levels 1 and up as a model with its own shade (`PHASE3` §9.7). With light on the blocks only, each trunk would be 2.7 times brighter beyond level 0: a lone oak's trunk
@@ -844,7 +848,7 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `without_light_and_in_the_open_a_mesh_is_the_mesh_it_was` (world), `a_level_of_daylight_is_four_fifths_of_the_brightness`, and every golden of open land, unblessed (the design's `full_light_is_todays_picture`) | the curve is not exactly 1 at 15; light splits a quad or turns a diagonal in the open |
 | `a_tunnel_dims_a_level_a_block_from_its_mouth`, `every_corner_is_the_mean_of_the_open_cells_that_touch_it` (world, no GPU: a dug tunnel through two chunk borders; every corner round a pit and under a tree against the world's own light) | a corner reads a wrong cell, light comes through rock or round two walls, a node and its neighbour disagree on their border |
 | `a_cave_is_dark_and_its_mouth_is_not` (four goldens of a dug tunnel), `a_dark_wall_takes_no_haze`, `a_house_is_lit_by_its_window` (two goldens: with the window, and bricked up) | light leaks through rock, or the haze lights the wall |
-| `no_hour_shines_into_the_dark` (the ground, a wall to the west, one to the east and water, with no daylight and in the open, at noon, dusk and midnight), `the_dark_has_nothing_of_a_low_sun_in_it` (every minute) | the dark is a share of the light on a face, or has a side; it is let into the open; water ignores its level |
+| `no_hour_shines_into_the_dark` (the ground, a wall to the west, one to the east, a ceiling and water, at five levels, at noon, dusk and midnight), `the_dark_has_nothing_of_a_low_sun_in_it` (every minute) | the dark is a share of the light on a face, or has a side; it is let into the open; a cave glows in the night, or is darker at its mouth than in its depth; water ignores its level |
 | `coarse_light_is_near_a_solve` (coarse nodes **with caves**; a bound for too dark and one for too bright) | a term or a step width is wrong |
 | `the_formula_is_its_three_lines` (random tops, water and roofs; and how many cells it asks for) | a term or the climb is off by one; a cell over its own ground asks round for nothing |
 | `the_bed_is_one_brightness_near_and_far` | near and far count depth from another block |
@@ -1039,8 +1043,8 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 | Where the sun stands at noon | 73.3 degrees; today's light is 10:04 | The only even path through the sun he knows | `LEAN`, `RISE` in `sky.rs` |
 | Length of a day | 50 minutes | The middle of his 40 to 60; #367 | `day_ticks` (`DAY_TICKS` until step 2) |
 | The hour a new world starts | 04:30, first daylight | He starts with a whole day before him; #367 | `START_TICKS` |
-| How dark a cave is without a lamp | Dark but readable until the torch exists; then nearly black | He digs for half an hour before he meets anything | `CAVE_FLOOR` in `sky.rs` |
-| The colour of the dark | One grey on every side by day, blue by night (0.020, 0.030, 0.080) | A sunset must not shine through a mountain; a cave is no brighter to the eye than the ground at midnight | `dark` and `DARK_BY_NIGHT` in `sky.rs` |
+| How dark a cave is without a lamp | As dark as the far side of a hill at midnight, by day and by night, and the rock can just be told; nearly black once there is a torch | At night nothing out there may look like a lamp; he digs for half an hour before he meets anything | `CAVE_FLOOR` in `sky.rs` |
+| The colour of the dark | Grey on every side by day, the night's own blue by night | A sunset must not shine through a mountain | `dark` in `sky.rs` |
 | How fast light fades | 0.8 a level on screen, 15 levels | The classic game | `sky_curve` in `light.wgsl` and its CPU twin |
 | Deep water | One level darker a block, black at 15 | The classic game | `light: Dim` in `water.ron` |
 | Strength of lamps | Torch 14, burning furnace 13, lava 15 | The classic game | `emits` in each block's file |
