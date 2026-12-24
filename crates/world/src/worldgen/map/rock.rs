@@ -152,6 +152,13 @@ impl Stack {
     /// The stack of a seed. With `hardness_one` every layer has `H = 1`: the plain
     /// world (a test that proves the machinery adds nothing of its own).
     pub fn new(seed: u64, hardness_one: bool) -> Self {
+        Self::with_top(seed, hardness_one, 2.8)
+    }
+
+    /// The stack with the hardest layers' hardness `top` instead of 2.8. The
+    /// layers, their edges and their classes are the same.
+    pub fn with_top(seed: u64, hardness_one: bool, top: f64) -> Self {
+        let span = ((top - 1.6) * 65_536.0) as i64;
         let layer = |i: i64| -> (i64, i64, bool) {
             let h = hash(seed + 620, i, 5);
             let t = THICKNESS[((h & 0xffff_ffff) >> 26) as usize];
@@ -165,7 +172,7 @@ impl Stack {
             } else if class < 0xAAAA_AAAA {
                 52_429 + ((26_214 * v) >> 32)
             } else {
-                104_858 + ((78_643 * v) >> 32)
+                104_858 + ((span * v) >> 32)
             };
             (t, (ONE << 16) / hh, !hardness_one && class >= 0xAAAA_AAAA)
         };

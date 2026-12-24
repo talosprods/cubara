@@ -118,6 +118,9 @@ const fn top_table() -> [f64; 4] {
         } * 1.28;
         let p = PLAIN[l] * 1.95;
         out[l] = if r > p { r } else { p };
+        if l > 0 && out[l] < [0.0, 0.5, 0.9, 1.2][l] {
+            out[l] = [0.0, 0.5, 0.9, 1.2][l];
+        }
         l += 1;
     }
     out
@@ -329,7 +332,66 @@ pub struct RangeSteepness {
     shared: Mutex<Shared>,
 }
 
+pub(crate) fn env(name: &str, d: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(d)
+}
+/// PROTOTYPE: cell km, chance, least and most radius km, steepness of map levels 1 to 3.
+static HORN: std::sync::LazyLock<[f64; 8]> = std::sync::LazyLock::new(|| {
+    [
+        env("H_CELL", 30.0),
+        env("H_CHANCE", 0.0),
+        env("H_R0", 2.5),
+        env("H_R1", 4.5),
+        env("H1", 0.33),
+        env("H2", 0.66),
+        env("H3", 0.88),
+        env("H_CORE", 0.35),
+    ]
+});
+
+/// The lone summit of the cell of `(x, z)`: its centre and radius, blocks.
+pub fn horn(seed: u64, x: f64, z: f64) -> Option<[f64; 3]> {
+    let c = &*HORN;
+    let cell = c[0] * 1000.0;
+    let (i, j) = ((x / cell).floor() as i64, (z / cell).floor() as i64);
+    let h = hash(seed + 113, i, j);
+    if lo01(h >> 23) >= c[1] {
+        return None;
+    }
+    let at = |i: i64, t: f64| (i as f64 + 0.2 + 0.6 * t) * cell;
+    let (cx, cz) = (at(i, lo01(h)), at(j, hi01(h)));
+    // On a node of map level 1: there the climb gives it its height.
+    let sp = SPACING[1];
+    let (gx, gz) = ((cx / sp).floor() as i64, (cz / sp).floor() as i64);
+    let (nx, nz) = super::lattice::node_position(seed, 1, gx, gz, sp);
+    Some([nx, nz, (c[2] + (c[3] - c[2]) * lo01(h >> 11)) * 1000.0])
+}
+
+fn horn_weight(seed: u64, x: f64, z: f64) -> f64 {
+    let Some([cx, cz, r]) = horn(seed, x, z) else {
+        return 0.0;
+    };
+    let d = ((x - cx) * (x - cx) + (z - cz) * (z - cz)).sqrt() / r;
+    if d > 1.4 {
+        return 0.0;
+    }
+    let d = d * (1.0 + 0.45 * gradient_noise(seed + 114, x / r * 1.7, z / r * 1.7));
+    smooth((1.0 - d) / (1.0 - HORN[7]))
+}
+
 impl RangeSteepness {
+    fn horned(&self, level: usize, x: f64, z: f64, coast: f64, s: f64) -> f64 {
+        if level == 0 {
+            return s;
+        }
+        let w = horn_weight(self.seed, x, z);
+        let shore = 0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]);
+        s + w * (HORN[3 + level] * shore - s).max(0.0)
+    }
+
     /// The steepness from a place's relief `(m, age, band, hill, v)`.
     fn steep_of(level: usize, coast: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
         let (m, age, band, hill, v) = r;
@@ -354,7 +416,7 @@ impl RangeSteepness {
     /// The same land with rock layers (§12.15). Nothing in the game asks for
     /// this yet.
     pub fn with_rock(mut self) -> Self {
-        self.rock = Some(Stack::new(self.seed, false));
+        self.rock = Some(Stack::with_top(self.seed, false, env("ROCK", 2.8).max(1.7)));
         self
     }
 
@@ -560,12 +622,12 @@ impl Steepness for RangeSteepness {
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let r = self.relief(near, x, z);
-        Self::steep_of(level, coast, r)
+        self.horned(level, x, z, coast, Self::steep_of(level, coast, r))
     }
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
         let r = self.relief(near, x, z);
-        let steep = Self::steep_of(level, coast, r);
+        let steep = self.horned(level, x, z, coast, Self::steep_of(level, coast, r));
         match self.rock {
             Some(ref stack) if level >= 2 => {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);

@@ -167,7 +167,12 @@ impl Maps {
     /// (`WorldGen::surface_height`), and the bounds, `prepare` and `ready` know
     /// them. Off in the game until §12.21.11's last pull request.
     pub fn with_canyons(seed: u64) -> Arc<Self> {
-        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [false, true, false])
+        let steep = if super::steepness::env("ROCK", 0.0) > 0.0 {
+            Steep::new(seed).with_rock()
+        } else {
+            Steep::new(seed)
+        };
+        Self::build_with(seed, steep, KEEP, REACH, [false, true, false])
     }
 
     /// The maps of a land with the giant canyons whose rock lies in layers
