@@ -2262,6 +2262,12 @@ mod tests {
         );
     }
 
+    /// A block higher than the fixture's hover: there the feet are in the cell
+    /// on the ground, and nobody places a block where they stand.
+    fn hover_clear_of_the_ground(game: &mut Game) {
+        game.host_player_mut().pos.y += cubara_voxel::Fixed::from_blocks(1);
+    }
+
     /// A game with the real registries wired in, standing just above the
     /// ground and looking down -- the fixture every break/place test needs.
     /// Uses the shipped `assets/`, not a synthetic registry: a block whose
@@ -2411,6 +2417,7 @@ mod tests {
         game.host_player_mut().inventory.add(stack, &items);
         game.select_hotbar(0);
         game.settle();
+        hover_clear_of_the_ground(&mut game);
         game.place_block();
         game.settle();
 
@@ -3518,6 +3525,7 @@ mod tests {
     fn cobble_can_be_placed() {
         let (mut game, ground) = game_looking_at_ground();
         hold(&mut game, "cubara:cobble");
+        hover_clear_of_the_ground(&mut game);
         game.place_block();
         game.settle();
         let registry = game.server().blocks_registry.clone().unwrap();
@@ -3758,6 +3766,7 @@ mod tests {
         let slot = game.host_player_mut().inventory.selected_slot() as usize;
         game.host_player_mut().inventory.set_slot(slot, Some(stack));
 
+        hover_clear_of_the_ground(&mut game);
         game.place_block();
         game.settle();
         let _ = furnace;
