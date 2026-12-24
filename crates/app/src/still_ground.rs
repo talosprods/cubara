@@ -136,7 +136,11 @@ fn watch(transition: Transition, fade: Duration) -> Option<Seen> {
     };
     let eyes = |eye: [f32; 3]| Some([glam::Vec3::from(eye).as_dvec3(); 4]);
     s.renderer.set_morph_eyes(eyes(detail_eye(0.0)));
-    s.settle(&flight, detail_eye(0.0));
+    // A debug build beside other tests loads the start in more than the settle's
+    // own patience, and what came late was then counted as one jump.
+    let patience = crate::reload::patience(Duration::from_secs(60));
+    s.settle_within(&flight, detail_eye(0.0), patience);
+    assert!(s.settled(), "the start was not loaded within {patience:?}");
     let frame = |s: &mut Streamed, eye: [f32; 3], step: Duration| {
         s.renderer.set_morph_eyes(eyes(eye));
         s.frame_at(&flight, eye, start, step);
