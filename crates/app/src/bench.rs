@@ -1254,9 +1254,10 @@ fn report(
     let cpu_p50 = cpu_ms[n / 2];
     let cpu_p99 = cpu_ms[((n as f64 * 0.99) as usize).min(n - 1)];
 
-    // GPU/frame: how long the main scene pass itself took on the GPU,
-    // separate from `CPU submit / frame` above -- at high resolutions the
-    // two move together (submit stalls on a full GPU), which is exactly the
+    // GPU/frame: how long the scene's passes took on the GPU, with what the
+    // frame drew of the sky's maps before them (`GpuTimestamps`), separate
+    // from `CPU submit / frame` above -- at high resolutions the two move
+    // together (submit stalls on a full GPU), which is exactly the
     // GPU-backpressure `CPU/frame` alone can't tell apart from real CPU cost.
     // `None` when the device has no `TIMESTAMP_QUERY`, or
     // (in principle) if every readback is still in flight at report time.

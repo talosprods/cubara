@@ -182,8 +182,6 @@ struct App {
     /// The hour the frames are lit by (`--time`, `--day-seconds`); `None`
     /// only for a measuring window without either.
     hour: Option<day::Hour>,
-    /// `--sky`, over the settings' own choice.
-    sky: Option<settings::SkyDetail>,
     /// `--no-tune`: never start the start-up `--bench tune` child.
     no_tune: bool,
     /// The far terrain's quads this many times as wide on screen as its
@@ -725,7 +723,10 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // Before the surface is configured: the frame cap decides its present
         // mode (issue #425).
-        self.settings = settings::load(&self.paths.settings).unwrap_or_default();
+        self.settings = settings::Settings {
+            sky_asked: self.settings.sky_asked,
+            ..settings::load(&self.paths.settings).unwrap_or_default()
+        };
         let (cap, window_use, wanted) = (self.settings.frame_cap, self.window_use(), self.present);
         let rings = ring_schedule::Rings::at(self.settings.far, self.rings);
         let (mut renderer, mesh_assets) = Renderer::new(
@@ -1208,7 +1209,7 @@ impl ApplicationHandler for App {
                     let moment = day::Moment {
                         days: hour.days(self.game.clock_ticks()),
                         seed: self.game.world().seed(),
-                        sky: self.sky.or(self.settings.sky),
+                        sky: self.settings.sky_shown(),
                     };
                     moment.set(renderer, self.settings.far);
                 }
@@ -1482,9 +1483,10 @@ fn main() {
             .map(|i| args.get(i + 1).map(String::as_str).unwrap_or(""))
     };
     // `--sky flat|clear|clouds`: what the sky shows wherever there is an hour,
-    // in place of the settings' choice; without either it goes with the far
-    // terrain's quality, and has clouds from Medium up. `--day N`: which day of
-    // the world a `--time` is in, 0 the first: each has its own clouds.
+    // in place of the settings' choice, until `[S]` makes another; without
+    // either it goes with the far terrain's quality, and has clouds from Medium
+    // up. `--day N`: which day of the world a `--time` is in, 0 the first: each
+    // has its own clouds.
     let sky = time_flag("--sky").map(|text| {
         settings::SkyDetail::parse(text).unwrap_or_else(|| {
             eprintln!("--sky needs flat, clear or clouds");
@@ -2209,7 +2211,10 @@ fn main() {
         present,
         frame_latency,
         pace: args.iter().any(|a| a == "--pace").then(Pace::new),
-        sky,
+        settings: settings::Settings {
+            sky_asked: sky,
+            ..settings::Settings::default()
+        },
         hour: day::Hour::of_flags(hour.map(|m| m.days), day_seconds, window_walk),
         ..App::default()
     };

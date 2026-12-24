@@ -158,9 +158,10 @@ pub struct WaterFrame<'a> {
 }
 
 /// Where [`SceneRenderer::encode_scene`] writes the two timestamps bracketing
-/// the main scene pass (terrain + figures + outline -- not the overlay text
-/// pass, which is comparatively free and not what a caller measuring draw
-/// cost wants included).
+/// the frame's passes: what is drawn of the sky's maps if any is, the main pass
+/// (terrain, figures, outline) and the water's -- not the overlay text pass,
+/// which is comparatively free and not what a caller measuring draw cost wants
+/// included.
 ///
 /// The caller owns the query set, any resolve/readback buffers, and the
 /// bookkeeping that makes reading them back safe ([`crate::TimestampRing`]);
@@ -175,9 +176,9 @@ pub struct WaterFrame<'a> {
 /// wgpu-core code path this crate doesn't use.
 pub struct GpuTimestamps<'a> {
     pub query_set: &'a wgpu::QuerySet,
-    /// Index written just before the main pass begins.
+    /// Index written just before the first of them begins.
     pub begin: u32,
-    /// Index written just after the main pass ends.
+    /// Index written just after the last of them ends.
     pub end: u32,
 }
 
@@ -1112,8 +1113,8 @@ impl SceneRenderer {
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
         self.eye = eye;
-        let under = crate::sky_pass::reaches(eye.y + anchor[1] as f32, lighting.fog_end);
-        self.sky.set(under, lighting.heavens);
+        let height = eye.y + anchor[1] as f32;
+        self.sky.set(height, lighting.fog_end, lighting.heavens);
         self.set_lighting(device, lighting);
     }
 
@@ -1130,6 +1131,7 @@ impl SceneRenderer {
             FrameUniform::FOG_OFFSET,
             bytemuck::bytes_of(&FrameUniform::moving_fog(range)),
         );
+        self.sky.set_fog_end(range.1);
     }
 
     /// The colour of the water's haze for an eye `depth` blocks under the
@@ -1176,9 +1178,25 @@ impl SceneRenderer {
         // An eye in water has the water's colour in the frame's uniform, and
         // sees no sky.
         let in_water = frame.water.as_ref().is_some_and(|w| w.view.under_water);
-        (encoded.cloud_tiles, encoded.sky_strips) =
-            self.sky
-                .prepare(device, queue, encoder, &self.camera_bind_group, !in_water);
+        // The frame's time begins with the first of its passes: what is drawn of
+        // the sky's maps if any is, else the main one.
+        let mut begin = frame
+            .gpu_timestamps
+            .as_ref()
+            .map(|ts| wgpu::ComputePassTimestampWrites {
+                query_set: ts.query_set,
+                beginning_of_pass_write_index: Some(ts.begin),
+                end_of_pass_write_index: None,
+            });
+        (encoded.cloud_tiles, encoded.sky_strips) = self.sky.prepare(
+            device,
+            queue,
+            encoder,
+            &self.camera_bind_group,
+            !in_water,
+            &mut begin,
+        );
+        let begun = begin.is_none();
 
         let SceneFrame {
             arena,
@@ -1363,16 +1381,18 @@ impl SceneRenderer {
             // `_INSIDE_PASSES` tier (neither of which this uses).
             //
             // A frame with water in view ends in a second pass (below), so
-            // the end write moves to it: the span still covers the frame.
+            // the end write moves to it, as the begin write has moved to the
+            // sky's own passes if there were any: the span covers the frame.
             let water_pass = in_water || water.is_some_and(|w| w.arena.drawn_indices() > 0);
-            let timestamp_writes =
-                gpu_timestamps
-                    .as_ref()
-                    .map(|ts| wgpu::RenderPassTimestampWrites {
-                        query_set: ts.query_set,
-                        beginning_of_pass_write_index: Some(ts.begin),
-                        end_of_pass_write_index: (!water_pass).then_some(ts.end),
-                    });
+            let timestamp_writes = gpu_timestamps
+                .as_ref()
+                .map(|ts| wgpu::RenderPassTimestampWrites {
+                    query_set: ts.query_set,
+                    beginning_of_pass_write_index: (!begun).then_some(ts.begin),
+                    end_of_pass_write_index: (!water_pass).then_some(ts.end),
+                })
+                // With both elsewhere this pass has no write of its own to ask.
+                .filter(|_| !(begun && water_pass));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
