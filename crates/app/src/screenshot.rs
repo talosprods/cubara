@@ -187,7 +187,7 @@ pub fn shoot(
             {
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
-                far = cubara_world::far::build_with(
+                far = far_on_all(
                     &WorldGen::with_maps(world.seed(), std::sync::Arc::clone(world.maps())),
                     &view,
                     crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
@@ -280,6 +280,26 @@ pub fn shoot(
         frame.width,
         frame.height
     );
+}
+
+/// `cubara_world::far::build_with` on every core.
+fn far_on_all(
+    gen: &WorldGen,
+    view: &cubara_world::far::FarView,
+    trees: Option<cubara_world::far::WithTrees>,
+) -> Vec<cubara_world::far::PatchHeights> {
+    use cubara_world::far::{generate_with, select, PatchHeights, PatchKey};
+    let mut have = std::collections::HashMap::<PatchKey, PatchHeights>::new();
+    loop {
+        let keys = select(view, |k| have.get(&k).map(|p| p.error));
+        let new = keys.iter().copied().filter(|k| !have.contains_key(k));
+        let new: Vec<PatchKey> = new.collect();
+        if new.is_empty() {
+            return keys.iter().filter_map(|k| have.remove(k)).collect();
+        }
+        let made = crate::look::on_all(new.len(), |i| generate_with(gen, new[i], trees));
+        have.extend(new.iter().copied().zip(made));
+    }
 }
 
 /// [`mesh_nodes`] on every core.

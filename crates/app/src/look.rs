@@ -1053,7 +1053,17 @@ pub fn run(
         }
     }
     let mut notes = String::new();
+    // A run on GitHub keeps no file when its hour is over: rather a picture less.
+    let minutes = std::env::var("LOOK_MINUTES").ok();
+    let minutes = minutes
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(u64::MAX / 60);
+    let started = std::time::Instant::now();
     for place in found {
+        if started.elapsed().as_secs() > minutes * 60 {
+            log::warn!("{}: no time left for it", place.name);
+            continue;
+        }
         let line = format!(
             "{}: --eye {},{},{} --look {:.4},{:.4},{:.4} | {}",
             place.name,
