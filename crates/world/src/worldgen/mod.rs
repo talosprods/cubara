@@ -346,6 +346,11 @@ pub const SURFACE_MAX: i32 = 4096;
 /// blocks. *Chosen, not derived*: the lead's "at least 4".
 const RIVER_SEAL: i32 = 4;
 
+/// What [`Ground::flow`] says of the dry ground on a canyon's floor that its river made
+/// (an island, a beach): it is the river's, so no cave opens in it, though trees stand
+/// on it.
+const SHORE: u8 = 15;
+
 /// The sea's level as a bound: no sea water stands above it. **Not a bound on
 /// all generated water** (issue #354 decision 15): a river or a lake stands
 /// above the sea, and what lets a cell skip the question is
@@ -393,7 +398,8 @@ pub struct Column {
     /// ([`river_ground::blocks`]). 0 for a dry column.
     pub fill16: u8,
     /// The direction a river's water runs in, 1 to 8 counter-clockwise from
-    /// east ([`river_ground::compass`]); 0 where it does not run.
+    /// east ([`river_ground::compass`]); 0 where it does not run, and 15 on the dry
+    /// ground a canyon's river made ([`SHORE`]).
     pub flow: u8,
     /// What its surface wears ([`Cover`]): the land's own cover but on a
     /// giant canyon's wall (§12.21.2), where it is grass on the rock or bare
@@ -421,7 +427,7 @@ pub(crate) struct Ground {
 impl Ground {
     /// Whether the column is a river's: under its water, or in its dry bed.
     pub(crate) const fn in_a_river(&self) -> bool {
-        self.flow != 0 || self.dry_bed
+        self.flow != 0 && self.flow != SHORE || self.dry_bed
     }
 
     /// A column known by its surface and its water top: what a node's records
@@ -1371,11 +1377,12 @@ impl WorldGen {
             // A canyon's own floor, and its own water: still, in the pools of a
             // river from wall to wall (§12.21.13).
             let wet = lifted < level;
+            let shore = !wet && level != canyon::floor::NEVER;
             return Ground {
                 surface: SEA_LEVEL + lifted,
                 water: wet.then_some(SEA_LEVEL + level),
                 fill16: if wet { 16 } else { 0 },
-                flow: 0,
+                flow: if shore { SHORE } else { 0 },
                 dry_bed: false,
                 cover,
             };

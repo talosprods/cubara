@@ -131,7 +131,11 @@ const FORD: i32 = 6;
 const DEEP: f64 = 8.0;
 
 /// The level of a floor without water ([`Under::level`]): no ground lies under it.
-const NEVER: i32 = i16::MIN as i32;
+pub(crate) const NEVER: i32 = i16::MIN as i32;
+
+/// What [`Node::along`] counts from on a dry floor, where it holds the level of the river
+/// that ends there, 1/16 block: blocks above the sea.
+const LOW: i32 = -1_024;
 
 /// How much more along one node than the next says that they lie beside two rivers, in
 /// steps of [`Node::along`].
@@ -342,8 +346,13 @@ impl Floor {
                 };
             }
             out.ground = share(n.bed);
-            if n.cut.max(n.own) >= 250 {
-                out.level = Some(NEVER);
+            match n.cut.max(n.own) {
+                0 => {}
+                // Where the river ends: still, and as high as it ran in.
+                1..250 => {
+                    out.level = Some((n.along / (2 * ALONG)).div_euclid(16) + LOW);
+                }
+                _ => out.level = Some(NEVER),
             }
         } else if n.cut > 0 {
             let (level, least) = self.pool(n.along);
@@ -360,11 +369,9 @@ impl Floor {
                 };
             }
         }
-        if n.scree > 0 {
+        if n.scree >= 128 {
             out.ground = out.ground.saturating_add(n.scree);
-            if n.scree >= 128 {
-                out.cover = Cover::Rubble;
-            }
+            out.cover = Cover::Rubble;
         }
         out
     }

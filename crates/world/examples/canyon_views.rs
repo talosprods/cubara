@@ -29,7 +29,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use cubara_world::canyon::floor::{FloorKind, Floors};
-use cubara_world::canyon::{Canyon, CellPlan, Kind};
+use cubara_world::canyon::walls::WallPoint;
+use cubara_world::canyon::{Canyon, CellPlan, Kind, CELL};
 use cubara_world::climate::climate;
 use cubara_world::map::cache::RegionKey;
 use cubara_world::map::maps::Maps;
@@ -467,6 +468,36 @@ fn rim(gen: &WorldGen, at: [f64; 2], way: [f64; 2]) {
     println!("--eye {x:.1},{y:.1},{z:.1} --look {dx:.3},-0.280,{dz:.3}   ({t} blocks out)");
 }
 
+/// The river lines of every canyon's record that pass within 60 blocks of `at`.
+fn lines_near(gen: &WorldGen, at: [f64; 2]) {
+    let cell = at.map(|v| (v / CELL as f64).floor() as i64);
+    for (i, j) in (-1..=1).flat_map(|j| (-1..=1).map(move |i| (i, j))) {
+        let plan = gen.maps().canyon_cell(cell[0] + i, cell[1] + j);
+        let plan = plan.expect("canyons");
+        for k in 0..plan.canyons.len() {
+            let walls = gen.maps().canyon_walls(&plan, k);
+            for (n, p) in walls.pieces().iter().enumerate() {
+                let far = |q: &WallPoint| (q.x - at[0]).hypot(q.z - at[1]);
+                let near = walls.points_of(p).iter();
+                let Some(q) = near.min_by(|a, b| far(a).total_cmp(&far(b))) else {
+                    continue;
+                };
+                if far(q) < 60.0 {
+                    println!(
+                        "  line {n} trunk {}: {:.0} away, level {:.2}, floor {:.0}, lift {:.0} of {:.0}",
+                        p.trunk,
+                        far(q),
+                        q.l / 256.0,
+                        q.f,
+                        q.u / 256.0,
+                        p.umax / 256.0
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The lakes nearest to the floor of canyon `k` of `plan`.
 fn lakes(gen: &WorldGen, plan: &CellPlan, k: usize) {
     /// The side of a region of the finest map, blocks.
@@ -549,6 +580,7 @@ fn main() {
             let maps = Maps::with_canyon_floors(seed, floors(kind));
             let gen = WorldGen::with_maps(seed ^ CONTINENT_SEED_MIX, maps);
             draw(&gen, [x - r, z - r], [x + r, z + r], 1, |_, _| true, path);
+            lines_near(&gen, [f64::from(x), f64::from(z)]);
             for j in -3..=3 {
                 let row = (-3..=3).map(|i| gen.column(x + i, z + j));
                 let of = |c: cubara_world::Column| {

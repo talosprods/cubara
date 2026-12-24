@@ -9,7 +9,7 @@ use super::tests_walls::{fixture_in, Fixture, SEED};
 use super::*;
 use crate::worldgen::map::hashing::ASKED;
 use crate::worldgen::map::maps::Maps;
-use crate::worldgen::{Cover, SEA_LEVEL};
+use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX, SEA_LEVEL};
 
 const FLOORS: [FloorKind; 3] = [FloorKind::River, FloorKind::Green, FloorKind::Dry];
 const KINDS: [Kind; 2] = [Kind::Narrow, Kind::Wide];
@@ -313,7 +313,7 @@ fn the_islands_of_a_river_are_few_long_and_green() {
     let gen = f.gen();
     let (mut islands, mut places) = (0usize, 0usize);
     for (at, half) in trunk(&f, 800.0) {
-        let r = 0.72 * half;
+        let r = 1.05 * half;
         let (lo, n) = (at.map(|v| (v - r).floor() as i32), r.ceil() as i32 * 2);
         let tile = gen.tiled(lo, lo.map(|v| v + n));
         // Every other column.
@@ -376,9 +376,14 @@ fn the_islands_of_a_river_are_few_long_and_green() {
 
 #[test]
 fn a_green_floor_has_a_river_of_its_own_and_red_sand_at_its_walls() {
-    // The river 20 to 30 blocks wide in a wide canyon and half that in a narrow one,
-    // sand along it, green behind the sand and red sand at the walls' feet.
-    for (kind, widths) in [(Kind::Wide, 18.0..36.0), (Kind::Narrow, 8.0..20.0)] {
+    // The river 20 to 30 blocks wide in a wide canyon and half that in a narrow one (more
+    // where the river that runs in is as wide itself), sand along it, green behind the
+    // sand and red sand at the walls' feet.
+    for (kind, widths, most) in [
+        (Kind::Wide, 20.0..32.0, 40.0),
+        (Kind::Narrow, 9.0..17.0, 20.0),
+    ] {
+        let mut wides = Vec::new();
         let f = floored(kind, FloorKind::Green);
         let gen = f.gen();
         let (mut shore, mut sandy, mut edge, mut red) = (0usize, 0usize, 0usize, 0usize);
@@ -392,7 +397,11 @@ fn a_green_floor_has_a_river_of_its_own_and_red_sand_at_its_walls() {
             // As wide as its water in a round of 40 blocks is over that round's middle.
             let wet = disc(at, 40.0).filter(|p| tile.column(p[0], p[1]).water_top.is_some());
             let wide = wet.count() as f64 / 80.0;
-            assert!(widths.contains(&wide), "{kind:?}: {wide:.0} wide at {at:?}");
+            assert!(
+                (widths.start * 0.8..most).contains(&wide),
+                "{kind:?}: {wide:.0} wide at {at:?}"
+            );
+            wides.push(wide);
             let line = lines(&f, at, r + 200.0);
             for p in disc(at, r).filter(|p| (p[0] + 3 * p[1]) % 7 == 0) {
                 let c = tile.column(p[0], p[1]);
@@ -420,6 +429,9 @@ fn a_green_floor_has_a_river_of_its_own_and_red_sand_at_its_walls() {
                 }
             }
         }
+        wides.sort_by(f64::total_cmp);
+        let middle = wides[wides.len() / 2];
+        assert!(widths.contains(&middle), "{kind:?}: {middle:.0} wide");
         let of = |n: usize, all: usize| n as f64 / all.max(1) as f64;
         eprintln!(
             "{kind:?}: {:.2} of {shore} shore sand, {:.2} of {near} green, {:.2} of {edge} red",
@@ -434,6 +446,77 @@ fn a_green_floor_has_a_river_of_its_own_and_red_sand_at_its_walls() {
         assert!(of(lush, near) > 0.6, "{kind:?}: {lush} of {near}");
         assert!(of(red, edge) > 0.7, "{kind:?}: {red} of {edge}");
     }
+}
+
+#[test]
+fn no_cave_opens_in_an_island_or_a_beach() {
+    // The dry ground a canyon's river made is whole: no pit in it, near or in the
+    // record far terrain is drawn from. Trees do stand on it.
+    let f = floored(Kind::Wide, FloorKind::River);
+    let gen = f.gen();
+    let (mut dry, mut cut) = (0usize, 0usize);
+    for (at, half) in trunk(&f, 1_600.0) {
+        let r = half + 10.0;
+        let tile = gen.tiled(
+            at.map(|v| (v - r - 2.0) as i32),
+            at.map(|v| (v + r + 2.0) as i32),
+        );
+        for p in disc(at, r) {
+            let c = tile.column(p[0], p[1]);
+            if c.water_top.is_none() && matches!(c.cover, Cover::Sand | Cover::Lush) {
+                dry += 1;
+                cut += usize::from(c.top < c.surface);
+                assert_eq!(c.top, c.surface, "a pit at {p:?}");
+                assert!(!tile.ground_at(p[0], p[1]).in_a_river(), "no tree at {p:?}");
+            }
+        }
+    }
+    assert!(dry > 5_000 && cut == 0, "{cut} pits in {dry} columns");
+}
+
+#[test]
+fn a_side_river_runs_on_into_the_water_of_the_floor() {
+    // Where the land's own side rivers run over the floor of the valley, a floor with
+    // water takes at most a few blocks of them away, in a step down.
+    let plain = Maps::for_the_game(SEED);
+    let was = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, plain);
+    let mut met = 0;
+    for bottom in [FloorKind::River, FloorKind::Green] {
+        for kind in KINDS {
+            let f = floored(kind, bottom);
+            let (gen, walls) = (f.gen(), f.walls());
+            for p in walls.pieces().iter().filter(|p| !p.trunk) {
+                let (mut gap, mut wet) = (0, false);
+                for w in walls.points_of(p).windows(2) {
+                    // Down at the level the line has without the canyon.
+                    if w[0].u > 0.0 || w[1].u > 0.0 {
+                        continue;
+                    }
+                    let d = [w[1].x - w[0].x, w[1].z - w[0].z];
+                    let n = (d[0].abs().max(d[1].abs())).ceil().max(1.0) as i32;
+                    for k in 0..n {
+                        let t = f64::from(k) / f64::from(n);
+                        let at = [w[0].x + d[0] * t, w[0].z + d[1] * t];
+                        let (x, z) = (at[0].floor() as i32, at[1].floor() as i32);
+                        if was.column(x, z).water_top.is_none() {
+                            continue;
+                        }
+                        if gen.column(x, z).water_top.is_some() {
+                            (gap, wet) = (0, true);
+                            met += 1;
+                        } else {
+                            gap += 1;
+                        }
+                        assert!(
+                            !wet || gap <= 4,
+                            "{kind:?} {bottom:?}: {gap} blocks without water at {x} {z}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(met > 200, "{met} columns of side rivers");
 }
 
 #[test]

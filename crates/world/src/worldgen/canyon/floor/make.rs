@@ -11,7 +11,7 @@
 //! **The islands are a list** ([`Isle`]), a few to a canyon, at its bends. A noise
 //! with a threshold makes many small ones and never says how many.
 
-use super::{Floor, FloorKind, Node, Pool, ALONG, DEEP, GREEN_FROM, NO_CELL, UNDER_RIVER};
+use super::{Floor, FloorKind, Node, Pool, ALONG, DEEP, GREEN_FROM, LOW, NO_CELL, UNDER_RIVER};
 use crate::worldgen::canyon::lift::{Course, Lifts};
 use crate::worldgen::canyon::walls::LIST;
 use crate::worldgen::canyon::{lerp, smoothstep, Canyon, Kind};
@@ -43,6 +43,9 @@ struct Shape {
     /// floor there are any: its half width, blocks.
     isle_least: (f64, f64),
     isles_from: f64,
+    /// How much wider than itself a side river's mouth is on a floor with water, blocks
+    /// on each side: about a node, or it would fall between two.
+    inlet: f64,
     /// How long the waves of the shore are, blocks.
     shore: f64,
     /// The river of a green floor: its half width, its depth and the sand beside it.
@@ -94,6 +97,7 @@ impl Shape {
                 isle: ((0.9, 1.4), (0.16, 0.2)),
                 isle_least: (44.0, 8.0),
                 isles_from: 48.0,
+                inlet: 3.5,
                 shore: 46.0,
                 stream: (6.0, 2.6, 2.4),
                 wash: 5.5,
@@ -130,6 +134,7 @@ impl Shape {
                 isle: ((0.36, 0.66), (0.075, 0.125)),
                 isle_least: (120.0, 30.0),
                 isles_from: 200.0,
+                inlet: 7.0,
                 shore: 150.0,
                 stream: (13.0, 3.6, 5.5),
                 wash: 11.0,
@@ -1246,6 +1251,11 @@ fn node(
     }
     // The river that runs in and out of the canyon.
     let own = p.channel + 2.0;
+    // Where a side river comes in the water reaches out to it, or the floor's own ground
+    // would cut it off short of the water.
+    let inlet = spot
+        .side
+        .map_or(f64::MIN, |s| s.channel + shape.inlet - s.d);
     // How much of the floor is free for what falls from the walls, blocks.
     let room = match kind {
         FloorKind::River => {
@@ -1260,7 +1270,7 @@ fn node(
             let strip = shape.sand * (1.0 + 1.1 * wave);
             let bar = shape.bar * p.floor * (1.0 + 0.6 * wave);
             let sand = lerp((strip, bar), bend).max(0.0) * open;
-            let e = wide - p.d - sand;
+            let e = (wide - p.d - sand).max(inlet);
             let mut bed = profile(e, (deep, shape.shelf), (shape.rise, shape.top));
             let mut green = (sand - shape.green) / 6.0;
             for isle in isles.iter().filter(|isle| isle.line == p.line) {
@@ -1297,7 +1307,7 @@ fn node(
             let sand = sand * (1.0 - 0.8 * wave);
             let e = wide - p.d;
             let shore = (GREEN_FROM as f64 / 256.0 / sand, shape.top);
-            let bed = profile(e, (lerp((2.0, deep), open), 0.7 * wide), shore);
+            let bed = profile(e.max(inlet), (lerp((2.0, deep), open), 0.7 * wide), shore);
             out.bed = (bed * 16.0).floor() as i16;
             let share = clamp01(1.0 - (-e - sand) / shape.blend.1).min(clamp01(4.0 * open));
             out.cut = percent(share);
@@ -1319,17 +1329,20 @@ fn node(
             let deep = lerp((-1.2, 0.8), smoothstep((open - 0.2) / 0.3));
             let bed = p.level + profile(e, (deep, 0.6 * half), (0.3, 1.5));
             let mut share = clamp01(1.0 - (-e - 3.0) / shape.blend.1).min(clamp01(4.0 * open));
-            let mut bed = bed;
+            let (mut bed, mut level) = (bed, p.level);
             // The same bar where a side river comes in at the wall's foot.
             if let Some(s) = spot.side {
                 let over = clamp01((s.channel + 12.0 - s.d) / 8.0);
                 let off = (beyond - 6.0) / 16.0;
                 let bar = over * clamp01(1.5 - if off < 0.0 { -off } else { off });
                 if bar > share {
-                    (share, bed) = (bar, s.level + 1.2);
+                    (share, bed, level) = (bar, s.level + 1.2, s.level);
                 }
             }
             out.bed = (bed * 16.0).clamp(-32_000.0, 32_000.0).floor() as i16;
+            // (Half a block lower: it stands still and full where the river ran in part.)
+            let over = (level - 0.5 - f64::from(LOW)) * 16.0;
+            out.along = over.clamp(0.0, f64::from(u16::MAX)).floor() as u16;
             out.cut = percent(share);
             // Gravel over 0 and cracked mud under a half; red sand between.
             out.growth = signed(tongue.max(-0.45).min(-0.5 - 0.5 * pan));
