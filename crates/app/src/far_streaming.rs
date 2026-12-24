@@ -555,17 +555,29 @@ pub(crate) fn standin_ring(wanted: Hole) -> Vec<PatchKey> {
 ///
 /// No face crosses a [`far::JOIN_GRID`] line and the boxes' sides are on
 /// them, so a face's first quad says where all of it is.
+#[cfg(test)]
 pub fn standin_faces(patch: &PatchHeights, voxels: VoxelBox) -> Vec<FarFace> {
-    let [ox, oz] = patch.key.origin().map(|o| o as f64);
-    let quad = patch.key.quad() as f64;
-    to_far_faces(patch)
-        .into_iter()
-        .filter(|face| {
-            let [i, j] = face.owner();
-            let at = [ox + i as f64 * quad, oz + j as f64 * quad];
-            within(voxels.wanted, at, quad) && !within(voxels.drawn, at, quad)
-        })
-        .collect()
+    let in_strip = in_strip(patch.key, voxels);
+    to_far_faces(patch).into_iter().filter(in_strip).collect()
+}
+
+/// [`standin_faces`]' upload, cut out of the whole patch's (`resting`, which
+/// its worker made ready): on the thread that draws, for every patch of a
+/// strip in one frame, so neither its faces nor their order are made again
+/// (#589).
+fn standin_upload(key: PatchKey, resting: &PreparedPatch, voxels: VoxelBox) -> PreparedPatch {
+    resting.only(in_strip(key, voxels))
+}
+
+/// Whether a face of the patch `key` is the stand-in's ([`standin_faces`]).
+fn in_strip(key: PatchKey, voxels: VoxelBox) -> impl Fn(&FarFace) -> bool {
+    let [ox, oz] = key.origin().map(|o| o as f64);
+    let quad = key.quad() as f64;
+    move |face| {
+        let [i, j] = face.owner();
+        let at = [ox + i as f64 * quad, oz + j as f64 * quad];
+        within(voxels.wanted, at, quad) && !within(voxels.drawn, at, quad)
+    }
 }
 
 /// How a drawn far patch stands in for something finer that is not drawn
@@ -2310,10 +2322,13 @@ impl FarStreaming {
                 let Some(patch) = self.plan.patch(key) else {
                     continue;
                 };
-                let faces = standin_faces(patch, strip);
+                let cut = standin_upload(key, self.uploads.of(key, patch), strip);
                 laps.count(Count::FarInserts, 1);
-                laps.count(Count::FarBytes, face_bytes(&faces));
-                match renderer.far_insert_as(to_far_patch(patch, &faces), FarRole::StandIn) {
+                laps.count(
+                    Count::FarBytes,
+                    (cut.faces() * std::mem::size_of::<FarFace>()) as u64,
+                );
+                match renderer.far_insert_prepared(&cut, FarRole::StandIn) {
                     Some(slot) => {
                         self.standin_slots.insert(key, slot);
                     }
@@ -2594,8 +2609,8 @@ mod tests {
                 PatchCull::of(&stored, 8.0).group_counts()[0] as usize
             });
             time("all", &mut || prepare_patch(&patch).faces());
-            let prepared = prepare_patch(&patch);
-            time("clone", &mut || prepared.clone().faces());
+            let resting = prepare_patch(&patch);
+            time("cut", &mut || resting.only(|f| f.i0 >= 8).faces());
         }
     }
 
@@ -3647,6 +3662,11 @@ mod tests {
         }
         let (voxels, dx, dz, patch) = found.expect("no place has the walls the test needs");
         let faces = standin_faces(&patch, voxels);
+        // What is uploaded is those faces, cut out of the whole patch.
+        assert_eq!(
+            standin_upload(patch.key, &prepare_patch(&patch), voxels),
+            PreparedPatch::of(to_far_patch(&patch, &faces))
+        );
         let tops: u32 = faces
             .iter()
             .filter(|f| f.dir == FarDir::Top)

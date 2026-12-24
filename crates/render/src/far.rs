@@ -1218,6 +1218,32 @@ impl PreparedPatch {
         }
     }
 
+    /// The patch with only the faces `keep` says: what [`of`](Self::of) makes
+    /// of those, without ordering them again -- they lie in their order here.
+    pub fn only(&self, keep: impl Fn(&FarFace) -> bool) -> Self {
+        let mut packed = Vec::with_capacity(self.packed.len());
+        let mut stored = Vec::with_capacity(self.packed.len());
+        for &words in &self.packed {
+            let face = FarFace::unpack(words);
+            if keep(&face) {
+                packed.push(words);
+                stored.push(face);
+            }
+        }
+        let cull = PatchCull::of(&stored, self.placed.skirt);
+        let (lo, hi) = cull.range();
+        Self {
+            placed: PlacedPatch {
+                lo,
+                hi,
+                faces: packed.len() as u32,
+                ..self.placed
+            },
+            packed,
+            cull,
+        }
+    }
+
     /// How many faces it uploads.
     pub fn faces(&self) -> usize {
         self.packed.len()
@@ -2906,6 +2932,16 @@ mod tests {
             assert_eq!(ready.placed, PlacedPatch::of(&patch), "{n} faces");
             let packed: Vec<_> = sorted.iter().map(FarFace::pack).collect();
             assert_eq!(ready.packed, packed, "{n} faces");
+            // Cut to some of its faces: as if made of those.
+            for side in [0, 9, 32] {
+                let keep = |f: &FarFace| f.i0 < side;
+                let kept: Vec<FarFace> = faces.iter().copied().filter(keep).collect();
+                let of_kept = PreparedPatch::of(FarPatch {
+                    faces: &kept,
+                    ..patch
+                });
+                assert_eq!(ready.only(keep), of_kept, "{n} faces, under {side}");
+            }
         }
     }
 
