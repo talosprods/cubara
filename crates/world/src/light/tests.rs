@@ -78,6 +78,8 @@ impl Blocks {
                 tool: None,
                 interact: Interact::None,
                 pass: RenderPass::default(),
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
                 light: Some(light),
                 emits,
             };
@@ -105,6 +107,7 @@ impl Blocks {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
+                leaf_reach: 6,
             }),
             ..TerrainBlocks::from_registry(&registry)
         };
