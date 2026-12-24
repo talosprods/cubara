@@ -5,18 +5,23 @@
 //! cargo run --release -p cubara-world --example cave_plan -- <folder>
 //! ```
 //!
-//! For four chances of a gallery, for cells of three sizes and for a grid that runs
-//! along the map's axes, it writes two pictures into the folder, one pixel a block:
+//! For some chances of a gallery, for cells of three sizes, for a grid that runs along
+//! the map's axes and for floors that are all flat, it writes these pictures into the
+//! folder:
 //!
 //! - `plan-*.ppm`: the land round the gate's valley from above, 2,048 blocks square,
-//!   north up, and on it the storey at the height of the valley's floor. A ramp
-//!   fades as it leaves the storey; a shaft down is a black dot;
+//!   north up, one pixel a block, and on it the storey at the height of the valley's
+//!   floor. A ramp fades as it leaves the storey; a shaft down is a black dot;
 //! - `section-*.ppm`: an upright cut from that valley through the highest hill
-//!   beside it, every storey. What lies in 64 blocks of depth is seen in it.
+//!   beside it, every storey. What lies in 64 blocks of depth is seen in it;
+//! - `walk-*.ppm`: what a person sees in two galleries of that storey, the nearest one
+//!   and the one that climbs most, and `hall-*.ppm` in the three great halls that are
+//!   nearest. With a light of its own, not the game's.
 //!
-//! What one can walk through without digging has one colour, the same in both; a cave
-//! of less than 150 blocks is grey. To standard output go the numbers of §5, from
-//! the 16 km² round each of the gate's four eyes, and what the work costs (§7).
+//! What one can walk through without digging has one colour, the same in a plan and a
+//! section; a cave of less than 150 blocks is grey. To standard output go the numbers
+//! of §5, from the 16 km² round each of the gate's four eyes, and what the work costs
+//! (§7).
 
 use std::collections::BTreeMap;
 use std::hint::black_box;
@@ -24,7 +29,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use cubara_world::cracks::{
-    Cracks, Line, Network, Piece, Place, Reach, CELL, GALLERY_CHANCE, WHOLE,
+    Carved, Cracks, Line, Network, Piece, Place, Plan, Reach, CELL, GALLERY_CHANCE, STOREY,
+    STOREY_BASE, SWAY, WHOLE,
 };
 use cubara_world::eyes;
 use cubara_world::map::maps::VALLEY_SQUARE;
@@ -53,16 +59,25 @@ const COLOURS: [[u8; 3]; 12] = [
 ];
 
 /// A name for the pictures, how many blocks wide the cells of the grid are, whether
-/// the grid is turned to the angle the caves have, and the chance of a gallery.
-const KINDS: [(&str, i64, bool, i32); 7] = [
-    ("chance-025", 64, true, 64),
-    ("chance-030", 64, true, 77),
-    ("chance-034", 64, true, GALLERY_CHANCE),
-    ("chance-035", 64, true, 90),
-    ("cell-048", 48, true, GALLERY_CHANCE),
-    ("cell-096", 96, true, GALLERY_CHANCE),
-    ("not-turned", 64, false, GALLERY_CHANCE),
+/// the grid is turned to the angle the caves have, the chance of a gallery, and how far
+/// a floor lies from its storey's height.
+const KINDS: [(&str, i64, bool, i32, i32); 10] = [
+    ("chosen", 96, true, GALLERY_CHANCE, SWAY),
+    ("flat", 96, true, GALLERY_CHANCE, 0),
+    ("chance-77", 96, true, 77, SWAY),
+    ("chance-80", 96, true, 80, SWAY),
+    ("chance-82", 96, true, 82, SWAY),
+    ("chance-84", 96, true, 84, SWAY),
+    ("chance-88", 96, true, 88, SWAY),
+    ("cell-064", 64, true, GALLERY_CHANCE, SWAY),
+    ("cell-128", 128, true, GALLERY_CHANCE, SWAY),
+    ("not-turned", 96, false, GALLERY_CHANCE, SWAY),
 ];
+
+/// The storey a floor belongs to, and the height of its floors.
+fn storey_of(floor: i32) -> i32 {
+    STOREY_BASE + (floor - STOREY_BASE + STOREY / 2).div_euclid(STOREY) * STOREY
+}
 
 /// The ground of a rectangle, asked once every `step` blocks: the surface block and
 /// the water over it.
@@ -163,10 +178,9 @@ impl Caves {
         };
         for (_, piece) in caves.cracks.clone().pieces() {
             match *piece {
-                Piece::Gallery { line, floor, .. } => caves.lay(&line, [floor; 2], land, valley),
-                Piece::Ramp { line, floors } => caves.lay(&line, floors, land, valley),
-                Piece::Shaft { at, floor, .. } if shafts => {
-                    let ends = [floor, floor - 32].map(|floor| caves.node(at, floor));
+                Piece::Passage { line, floors, .. } => caves.lay(&line, floors, land, valley),
+                Piece::Shaft { at, floors, .. } if shafts => {
+                    let ends = floors.map(|floor| caves.node(at, floor));
                     caves.join(ends[0], ends[1]);
                 }
                 _ => {}
@@ -229,7 +243,7 @@ impl Caves {
         let steps = (blocks / 4.0) as i64;
         let each = blocks / (steps + 1) as f64;
         let middle = block(line.at(line.length() / 2)).map(|v| v.div_euclid(VALLEY_SQUARE));
-        let over = floors[0].max(floors[1]) - valley(middle);
+        let over = storey_of(floors[0].max(floors[1])) - valley(middle);
         self.drawn.push((over, blocks));
         let ends = [
             self.node(line.points[0], floors[0]),
@@ -289,11 +303,7 @@ impl Caves {
             off(a) <= off(b)
         };
         let (at, floor) = match *piece {
-            Piece::Gallery { line, floor, .. } => {
-                let [a, .., b] = line.points;
-                (if near(a, b) { a } else { b }, floor)
-            }
-            Piece::Ramp { line, floors } => {
+            Piece::Passage { line, floors, .. } => {
                 let [a, .., b] = line.points;
                 if near(a, b) {
                     (a, floors[0])
@@ -301,7 +311,8 @@ impl Caves {
                     (b, floors[1])
                 }
             }
-            Piece::Room { at, floor, .. } | Piece::Shaft { at, floor, .. } => (at, floor),
+            Piece::Room { at, floor, .. } => (at, floor),
+            Piece::Shaft { at, floors, .. } => (at, floors[0]),
         };
         let id = self.nodes.get(&[at[0], at[1], floor.into()])?;
         Some(self.cave(*id))
@@ -368,28 +379,30 @@ fn map_of(land: &Land) -> Picture {
     picture
 }
 
-/// The caves of one storey on the land.
-fn plan(land: &Land, caves: &Caves, floor: i32) -> Picture {
+/// The caves of one storey on the land, by the height of its floors.
+fn plan(land: &Land, caves: &Caves, storey: i32) -> Picture {
     let mut picture = map_of(land);
     let colours = caves.colours();
     // The level pieces first, then what leaves the storey.
     for pass in 0..3 {
         for (reach, piece) in caves.cracks.pieces() {
-            let (on, level) = match *piece {
-                Piece::Gallery { floor, .. } | Piece::Room { floor, .. } => (0, floor),
-                // One that goes down from here, or one that comes down to here.
-                Piece::Ramp { floors, .. } if floors.contains(&floor) => (1, floor),
-                Piece::Ramp { floors, .. } => (1, floors[0]),
-                Piece::Shaft { floor, .. } => (2, floor),
+            let is_here = |floor: i32| storey_of(floor) == storey;
+            let (on, is_on_it) = match *piece {
+                // A ramp that goes down from here, or one that comes down to here.
+                Piece::Passage { floors, .. } => {
+                    (i32::from(piece.is_ramp()), floors.into_iter().any(is_here))
+                }
+                Piece::Room { floor, .. } => (0, is_here(floor)),
+                Piece::Shaft { floors, .. } => (2, is_here(floors[0])),
             };
-            if on != pass || level != floor {
+            if on != pass || !is_on_it {
                 continue;
             }
             for z in reach.min[2].max(land.min[1])..=reach.max[2].min(land.min[1] + land.size[1]) {
                 for x in reach.min[0]..=reach.max[0] {
                     let rows = piece.rows(x, z, WHOLE);
                     let foot = match piece {
-                        Piece::Shaft { .. } => floor,
+                        Piece::Shaft { floors, .. } => floors[0],
                         _ => rows.start,
                     };
                     if rows.is_empty() || foot + 1 > land.at([x, z]).0 - ROOF {
@@ -397,13 +410,14 @@ fn plan(land: &Land, caves: &Caves, floor: i32) -> Picture {
                     }
                     let cave = caves.cave_at(piece, [x, z]);
                     let colour = cave.and_then(|id| colours.get(&id)).unwrap_or(&GREY);
-                    let share = match piece {
-                        Piece::Ramp { .. } => 1.0 - f64::from((rows.start - floor).abs()) / 40.0,
-                        _ => 1.0,
+                    let share = if piece.is_ramp() {
+                        1.0 - f64::from((rows.start - storey).abs()) / 40.0
+                    } else {
+                        1.0
                     };
                     let colour = match piece {
                         // The well itself, not the rim round it.
-                        Piece::Shaft { .. } if rows.start == floor => continue,
+                        Piece::Shaft { .. } if rows.start == foot => continue,
                         Piece::Shaft { .. } => [0; 3],
                         _ => *colour,
                     };
@@ -478,6 +492,153 @@ impl Cut {
         }
         picture
     }
+}
+
+/// How far round an eye the blocks of a cave are looked at.
+const SIGHT: i32 = 160;
+
+/// The blocks round an eye.
+fn round(net: &Network, valley: &dyn Fn([i32; 2]) -> i32, eye: [f64; 3]) -> Carved {
+    let [x, y, z] = eye.map(|v| v.floor() as i32);
+    let min = [x - SIGHT, y - 24, z - SIGHT];
+    let max = [x + SIGHT, y + 39, z + SIGHT];
+    net.over(valley, min, max)
+        .carve(Reach { min, max }, &|_| WHOLE)
+}
+
+/// How far a look goes to the first rock, and across which axis it meets that.
+fn ray(blocks: &Carved, eye: [f64; 3], way: [f64; 3]) -> (f64, usize) {
+    let mut at = eye.map(|v| v.floor() as i32);
+    let each = way.map(|v| 1.0 / v.abs().max(1e-9));
+    let mut next = [0, 1, 2].map(|a| {
+        let part = eye[a] - eye[a].floor();
+        each[a] * if way[a] < 0.0 { part } else { 1.0 - part }
+    });
+    let (mut gone, mut side) = (0.0, 1);
+    while blocks.holds(at) == Some(true) {
+        side = (0..3).fold(0, |a, b| if next[b] < next[a] { b } else { a });
+        gone = next[side];
+        at[side] += if way[side] < 0.0 { -1 } else { 1 };
+        next[side] += each[side];
+    }
+    (gone, side)
+}
+
+/// A place along a passage as an eye, and the way ahead of it there.
+fn stand(piece: &Piece, along: i64, on: i64) -> ([f64; 3], [f64; 2]) {
+    let Piece::Passage { line, .. } = piece else {
+        panic!("{piece:?} is no passage")
+    };
+    let [here, there] = [along, along + on].map(|v| line.at(v));
+    let [x, z] = block(here);
+    let floor = f64::from(piece.rows(x, z, WHOLE).start);
+    let [hx, hz] = here.map(|v| v as f64 / 16.0);
+    let [dx, dz] = [0, 1].map(|a| (there[a] - here[a]) as f64);
+    let long = dx.hypot(dz).max(1e-9);
+    ([hx, floor + 1.62, hz], [dx / long, dz / long])
+}
+
+/// What a person sees who stands in a cave and looks one way, level: the faces of the
+/// blocks by the way they look, darker far off, with their edges drawn.
+fn look(blocks: &Carved, eye: [f64; 3], [ax, az]: [f64; 2]) -> Picture {
+    let mut picture = Picture::new(960, 540);
+    let up = 35f64.to_radians().tan();
+    for j in 0..picture.high {
+        for i in 0..picture.wide {
+            let across = f64::from(2 * i + 1 - picture.wide) / f64::from(picture.high) * up;
+            let rise = f64::from(picture.high - 2 * j - 1) / f64::from(picture.high) * up;
+            let long = (1.0 + across * across + rise * rise).sqrt();
+            let way = [ax - az * across, rise, az + ax * across].map(|v| v / long);
+            let (far, side) = ray(blocks, eye, way);
+            let light = [[0.78, 0.78], [1.0, 0.5], [0.64, 0.64]][side][usize::from(way[1] > 0.0)];
+            let edge = (0..3).filter(|&a| a != side).any(|a| {
+                let at = eye[a] + way[a] * far;
+                (at - at.round()).abs() < 0.012 + 0.0012 * far
+            });
+            let light = light * if edge { 0.8 } else { 1.0 } / (1.0 + far / 60.0);
+            picture.lay(i, j, [214.0, 203.0, 184.0].map(|c| c * light), 1.0);
+        }
+    }
+    picture
+}
+
+/// The two galleries of a storey that are looked into: of the twenty of a common size
+/// nearest a place, the first and the one that climbs most.
+fn two_walks(cracks: &Cracks, storey: i32, [x, z]: [i32; 2]) -> [Piece; 2] {
+    let mut near: Vec<(i64, i32, Piece)> = Vec::new();
+    for (_, piece) in cracks.pieces() {
+        if let Piece::Passage {
+            line,
+            floors: [a, b],
+            wide: 4..=6,
+            high: 4..=5,
+            shut: [false, false],
+        } = *piece
+        {
+            let [px, pz] = block(line.at(line.length() / 2));
+            let off = i64::from(px - x).pow(2) + i64::from(pz - z).pow(2);
+            if storey_of(a) == storey && storey_of(b) == storey {
+                near.push((off, (a - b).abs(), *piece));
+            }
+        }
+    }
+    near.sort_by_key(|n| n.0);
+    near.truncate(20);
+    let steepest = near.iter().max_by_key(|n| (n.1, -n.0));
+    [near[0].2, steepest.expect("a gallery").2]
+}
+
+/// The three great halls nearest a place: an eye on the floor of each, near its side,
+/// that looks across it.
+fn three_halls(cracks: &Cracks, [x, z]: [i32; 2]) -> Vec<([f64; 3], [f64; 2])> {
+    let mut near: Vec<(i64, [f64; 3])> = Vec::new();
+    for (_, piece) in cracks.pieces() {
+        if let Piece::Room {
+            at,
+            floor,
+            radii: [a @ 20.., 20..],
+            ..
+        } = *piece
+        {
+            let [px, pz] = block(at);
+            let off = i64::from(px - x).pow(2) + i64::from(pz - z).pow(2);
+            let [hx, hz] = at.map(|v| v as f64 / 16.0);
+            near.push((off, [hx - f64::from(a) * 0.8, f64::from(floor) + 1.62, hz]));
+        }
+    }
+    near.sort_by_key(|n| n.0);
+    near.truncate(3);
+    near.into_iter().map(|(_, eye)| (eye, [1.0, 0.0])).collect()
+}
+
+/// How far one sees straight on in a gallery: the longest of the level looks within ten
+/// degrees of the way ahead, from eight places in each of 150 galleries.
+fn sight(net: &Network, valley: &dyn Fn([i32; 2]) -> i32, cracks: &Cracks, storey: i32) -> String {
+    let mut all = Vec::new();
+    let is_here = |piece: &&Piece| matches!(piece, Piece::Passage { floors, .. } if floors.map(storey_of) == [storey; 2]);
+    for piece in cracks.pieces().map(|(_, p)| p).filter(is_here).take(150) {
+        let Piece::Passage { line, .. } = piece else {
+            continue;
+        };
+        for (part, on) in [1, 3, 5, 7].into_iter().flat_map(|k| [(k, 32), (k, -32)]) {
+            let (eye, [ax, az]) = stand(piece, line.length() * part / 8, on);
+            let blocks = round(net, valley, eye);
+            let looks = (-5..=5).map(|k| {
+                let (sin, cos) = f64::from(2 * k).to_radians().sin_cos();
+                ray(
+                    &blocks,
+                    eye,
+                    [ax * cos - az * sin, 0.0, az * cos + ax * sin],
+                )
+                .0
+            });
+            all.push(looks.fold(0.0, f64::max));
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    let at = |part: f64| all[((all.len() - 1) as f64 * part) as usize];
+    let list = [0.5, 0.75, 0.9, 1.0].map(|part| format!("{:.0}", at(part)));
+    list.join(" / ")
 }
 
 /// The length of cave under which so much of all passage lies, a quarter to nine
@@ -693,7 +854,7 @@ fn main() {
     let (_, [x, z]) = eyes[0];
     let near = Land::over(&gen, [x - 1_024, z - 1_024], [2_048; 2], 1);
     let level = valley([x, z].map(|v| v.div_euclid(VALLEY_SQUARE)));
-    let floor = 8 + 32 * (level - 8 + 16).div_euclid(32);
+    let floor = storey_of(level);
     let long = 1_408;
     let hill = |axis: usize, way: i32| {
         let heights = (256..1_000).map(|k| {
@@ -720,14 +881,20 @@ fn main() {
     };
     println!("the plan: the storey with its floor at {floor}; the cut: {long} blocks from {from:?} along axis {axis}");
 
-    for (name, wide, turned, galleries) in KINDS {
+    let mut walks = None;
+    for (name, wide, turned, galleries, sway) in KINDS {
         let cell = if turned {
-            CELL.map(|v| v * wide / 64)
+            CELL.map(|v| v * wide / 96)
         } else {
             [wide * 16, 0]
         };
-        let net = Network::with(maps.seed(), cell, galleries);
-        let round = |shafts: bool| -> Vec<Caves> {
+        let plan_of = Plan {
+            cell,
+            galleries,
+            sway,
+        };
+        let net = Network::with(maps.seed(), plan_of);
+        let caves = |shafts: bool| -> Vec<Caves> {
             let of = |(land, (_, [x, z])): (&Land, &(&str, [i32; 2]))| {
                 let min = [x - HALF, -700, z - HALF];
                 let max = [x + HALF - 1, 1_500, z + HALF - 1];
@@ -735,11 +902,45 @@ fn main() {
             };
             lands.iter().zip(&eyes).map(of).collect()
         };
-        let on_foot = round(false);
+        let on_foot = caves(false);
         plan(&near, &on_foot[0], floor).write(&folder.join(format!("plan-{name}.ppm")));
         cut.draw(&slab, &on_foot[0])
             .write(&folder.join(format!("section-{name}.ppm")));
-        count(name, &valley, &on_foot, &round(true));
+        count(name, &valley, &on_foot, &caves(true));
+        let cracks = &on_foot[0].cracks;
+        println!(
+            "  one sees straight on in a gallery at 50 / 75 / 90% of the places and at the most: {} blocks",
+            sight(&net, &valley, cracks, floor)
+        );
+        if name == "chosen" {
+            for (k, (eye, ahead)) in three_halls(cracks, [x, z]).into_iter().enumerate() {
+                look(&round(&net, &valley, eye), eye, ahead)
+                    .write(&folder.join(format!("hall-{k}.ppm")));
+            }
+        }
+        // Two galleries of the chosen kind, the same two with flat floors, and two of
+        // the other cells.
+        let chosen = *walks.get_or_insert_with(|| two_walks(cracks, floor, [x, z]));
+        let here = match name {
+            "chosen" => chosen,
+            "flat" => chosen.map(|mut piece| {
+                if let Piece::Passage { floors, .. } = &mut piece {
+                    *floors = floors.map(storey_of);
+                }
+                piece
+            }),
+            "cell-064" | "cell-128" => two_walks(cracks, floor, [x, z]),
+            _ => continue,
+        };
+        for (k, piece) in here.iter().enumerate() {
+            let Piece::Passage { line, floors, .. } = piece else {
+                continue;
+            };
+            println!("  walk {k}: {floors:?}, {} blocks long", line.length() / 16);
+            let (eye, ahead) = stand(piece, line.length() / 10, 12 * 16);
+            look(&round(&net, &valley, eye), eye, ahead)
+                .write(&folder.join(format!("walk-{k}-{name}.ppm")));
+        }
     }
     cost(&gen, &eyes);
 }
