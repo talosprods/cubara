@@ -235,6 +235,24 @@ mod tests {
         }
     }
 
+    /// No strand breaks off, also where it comes round. Each lane begins at a
+    /// place of its own, so that is a seam in no row of the tile, and has to be
+    /// asked of the lane: from texel to texel it goes no steeper than the
+    /// steepest of its curve.
+    #[test]
+    fn no_strand_breaks_off() {
+        for (step, wide) in [(32, 4), (32, 2), (16, 1), (8, 2), (4, 1)] {
+            for c in (0..SIZE).step_by(wide) {
+                let at = |s: usize| strand(7, [s % SIZE, c], step, wide);
+                let steepest = (0..SIZE)
+                    .map(|s| (at(s + 1) - at(s)).abs())
+                    .fold(0.0, f32::max);
+                let most = 1.5 / step as f32 + 1.0e-4;
+                assert!(steepest < most, "a strand of {step} at {c}: {steepest}");
+            }
+        }
+    }
+
     /// The tile comes round without a seam, and what is combed is combed
     /// along the stream.
     #[test]

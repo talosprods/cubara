@@ -255,13 +255,18 @@ struct RunsOut {
     // x: the haze over this vertex, y: the alpha still water has here, z: how
     // much it runs, w: how much foam there is, both 0 to 1.
     @location(1) haze_alpha: vec4<f32>,
-    // Where the point is on the tile, in tiles: x and y along the stream, for
-    // the pattern's two looks at two speeds, z across.
-    @location(2) tile: vec3<f32>,
+    // Where the point is for the tile, in blocks (`on_tile`): over the ground,
+    // and how far it is back along any way, for the pattern's two looks.
+    @location(2) place: vec4<f32>,
     @location(3) haze_color: vec3<f32>,
     // x and y: where it is over the ground, in cells of the node. z: how much
     // of its opacity water as thin as here has.
     @location(4) cell: vec3<f32>,
+    // How much it runs each of the eight ways, 1 to 4 and 5 to 8: all of it one
+    // way at a corner, and from one corner to the next the one goes over into
+    // the other.
+    @location(5) ways: vec4<f32>,
+    @location(6) ways_back: vec4<f32>,
 };
 
 // How much of its way down water counts beside its way over the ground: at a
@@ -272,31 +277,32 @@ const DOWN: f32 = 0.5;
 // runs: a sheet that hangs over a step is lit nearly as its top is, not as a
 // block's side. And the face that looks up (`vertex_decode.wgsl`).
 const LEAN: f32 = 0.83;
-const UP: u32 = 2u;
+const FACE_UP: u32 = 2u;
 // How much clearer than a lake's the thinnest water is.
 const CLEAR: f32 = 0.8;
 
-// Where a point `p` of a face that runs is on the tile, in blocks: x is
-// downstream, y across. A top runs over the ground its own way, and down with
-// it; a wall the water comes over carries on where the top ends, so that the
-// streaks run over the edge unbroken. Every wall of a fall runs down; a wall
-// the water passes, its bank's side, runs along.
+// Where `place` is on the tile for water that runs `way`, in tiles: x and y
+// downstream, for the two looks, z across. The same way at every point of the
+// world, so a streak goes on from face to face. And as `place` holds how high
+// the point is (`DOWN`), it goes on over an edge and down the wall there.
+fn on_tile(place: vec4<f32>, way: vec2<f32>) -> vec3<f32> {
+    let across = dot(place.xy, vec2<f32>(-way.y, way.x));
+    return vec3<f32>(vec2<f32>(dot(place.xy, way)) - place.zw, across) / tile_blocks;
+}
+
+// Where a point `p` of a face that does not run over the ground is, in blocks:
+// x is downstream, y across. Every wall of a fall runs down; a wall the water
+// passes, its bank's side, runs along.
 fn along_and_across(p: vec3<f32>, n: vec3<f32>, flow_dir: u32) -> vec2<f32> {
-    let way = FLOW[flow_dir];
+    if flow_dir != FALLING {
+        return vec2<f32>(dot(p.xz, FLOW[flow_dir]), p.y);
+    }
+    // A falling cell shows a top only for the moment after what fed it is
+    // gone, and that has no way to run.
     if n.y != 0.0 {
-        // A falling cell shows a top only for the moment after what fed it
-        // is gone, and that has no way to run.
-        if flow_dir == FALLING {
-            return p.xz;
-        }
+        return p.xz;
     }
-    if flow_dir == FALLING {
-        return vec2<f32>(-p.y, dot(p.xz, n.zx));
-    }
-    if n.y != 0.0 || abs(dot(n.xz, way)) > 0.5 {
-        return vec2<f32>(dot(p.xz, way) - DOWN * p.y, dot(p.xz, vec2<f32>(-way.y, way.x)));
-    }
-    return vec2<f32>(dot(p.xz, way), p.y);
+    return vec2<f32>(-p.y, dot(p.xz, n.zx));
 }
 
 // How wide a turn round the end of a fall's foot is on the tile, in blocks a
@@ -339,7 +345,7 @@ fn vs_runs(in: VsIn) -> RunsOut {
     // Not where it does not run yet: there it is the lake's own wall.
     let leans = sheet == WATER && normal.y == 0.0 && lane > 0u;
     let above = select(0.0, LEAN * min(f32(lane) * 0.5, 1.0), leans);
-    let light = mix(water_light(face), water_light(UP), above);
+    let light = mix(water_light(face), water_light(FACE_UP), above);
     let at = seen(world_pos);
 
     var out: RunsOut;
@@ -359,24 +365,37 @@ fn vs_runs(in: VsIn) -> RunsOut {
     // thirty-seconds of a block a second: in `CLOCK_SECONDS` whole tiles.
     var a_second = f32((flow_speeds >> (4u * speed)) & 0xFu);
     let way = FLOW[flow_dir];
-    var place: vec2<f32>;
+    var on: vec2<f32>;
     if spreads {
-        place = along_and_across_the_foot(world_pos, shift / 2.0, way);
+        on = along_and_across_the_foot(world_pos, shift / 2.0, way);
     } else {
-        place = along_and_across(world_pos, normal, flow_dir);
+        on = along_and_across(world_pos, normal, flow_dir);
     }
     if falls {
-        place.x += f32(lane) * 2.6875 + f32(sheet) * 3.3125;
-        place.y += f32(sheet) * 2.5625;
+        on.x += f32(lane) * 2.6875 + f32(sheet) * 3.3125;
+        on.y += f32(sheet) * 2.5625;
         a_second += (f32((lane * 5u) & 7u) - 3.0) * 0.125;
     }
     if sheet == MIST {
         // It rises, slowly.
-        place.x = -place.x;
+        on.x = -on.x;
         a_second = 0.5;
     }
     let ran = frame.water.z * vec2<f32>(a_second, a_second * 0.75);
-    out.tile = vec3<f32>(place.xx - ran, place.y) / tile_blocks;
+    // A top runs over the ground its corners' ways, and so does a wall the
+    // water comes over. All else has a place of its own on the tile, and is
+    // handed on as ground that runs toward +z.
+    let over_ground = flow_dir < FALLING && (normal.y != 0.0 || abs(dot(normal.xz, way)) > 0.5);
+    var toward = 3u;
+    out.place = vec4<f32>(-on.y, on.x, ran);
+    if over_ground {
+        toward = flow_dir;
+        out.place = vec4<f32>(world_pos.xz, ran + DOWN * world_pos.y);
+    }
+    let nothing = vec4<f32>(0.0);
+    let whole = vec4<f32>(1.0);
+    out.ways = select(nothing, whole, vec4<u32>(toward) == vec4<u32>(1u, 2u, 3u, 4u));
+    out.ways_back = select(nothing, whole, vec4<u32>(toward) == vec4<u32>(5u, 6u, 7u, 8u));
 
     // How much foam lies along each side where ground stands. The faster the
     // water the more, and most where it runs against it.
@@ -398,12 +417,42 @@ fn vs_runs(in: VsIn) -> RunsOut {
 fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
     let sheet = in.light.y >> 16u;
-    let one = textureSample(flow_tile, block_sampler, in.tile.xz);
-    let two = textureSample(flow_tile, block_sampler, in.tile.yz + vec2<f32>(0.3125, 0.53125));
-    // The higher of two even patterns, squared, is even again.
-    let pair = max(one, two);
-    let high = select(select(pair.y, pair.z, sheet == FALL || sheet == STRANDS), pair.w, sheet == MIST);
-    let pattern = high * high;
+
+    // The tile, as each way the water runs here shows it, by its share. Nearly
+    // everywhere that is one way. Where it turns, the streaks of the one way
+    // come up between those of the other, and none ends on a block's border.
+    let right = dpdx(in.place);
+    let up = dpdy(in.place);
+    var tone = 0.0;
+    var pattern = 0.0;
+    var grain = 0.0;
+    var alone = 0.0;
+    for (var i = 0u; i < 8u; i += 1u) {
+        let share = select(in.ways_back[i & 3u], in.ways[i & 3u], i < 4u);
+        if share < 1.0 / 256.0 {
+            continue;
+        }
+        let way = FLOW[i + 1u];
+        let at = on_tile(in.place, way);
+        let dx = on_tile(right, way);
+        let dy = on_tile(up, way);
+        let one = textureSampleGrad(flow_tile, block_sampler, at.xz, dx.xz, dy.xz);
+        let beside = at.yz + vec2<f32>(0.3125, 0.53125);
+        let two = textureSampleGrad(flow_tile, block_sampler, beside, dx.yz, dy.yz);
+        // The higher of two even patterns, squared, is even again.
+        let pair = max(one, two);
+        let falls = select(pair.y, pair.z, sheet == FALL || sheet == STRANDS);
+        let high = select(falls, pair.w, sheet == MIST);
+        tone += share * one.x;
+        pattern += share * high * high;
+        grain += share * max(length(dx.xz), length(dy.xz));
+        alone += share * share;
+    }
+    // The mean of two patterns is a grey. Drawn as far apart again as one of
+    // them is, a turn is no calm patch in the stream.
+    let apart = inverseSqrt(alone);
+    tone = clamp(0.5 + (tone - 0.5) * apart, 0.0, 1.0);
+    pattern = clamp(0.5 + (pattern - 0.5) * apart, 0.0, 1.0);
 
     // Foam along the sides where ground stands, less and less over a few
     // texels: by the texel, as all else is.
@@ -422,13 +471,12 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let amount = max(in.haze_alpha.w, edge);
     let over = pattern + amount - 1.0;
     let rise = select(FOAM_RISE, MIST_RISE, sheet == MIST);
-    let grain = max(length(dpdx(in.tile.xz)), length(dpdy(in.tile.xz))) * tile_blocks * 16.0;
-    let far = clamp((log2(grain) - 1.0) / 1.5, 0.0, 1.0);
+    let far = clamp((log2(grain * tile_blocks * 16.0) - 1.0) / 1.5, 0.0, 1.0);
     let mean = select(amount - rise * 0.5, amount * amount / (2.0 * rise), amount < rise);
     let foam = mix(clamp(over / rise, 0.0, 1.0), mean, far);
     let past = max(amount - white_from + 1.0 / 6.0, 0.0);
     let white = mix(
-        clamp((over + (one.x - 0.5) * 0.5 - white_from) * 6.0, 0.0, 1.0),
+        clamp((over + (tone - 0.5) * 0.5 - white_from) * 6.0, 0.0, 1.0),
         select(past * past, past - 0.25, past > 0.5),
         far,
     );
@@ -436,8 +484,8 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     // The more it runs the darker it is, and the more opaque; its streaks are
     // whole as soon as it runs at all.
     let run = in.haze_alpha.z;
-    let tone = 1.0 + streaks * min(run * 4.0, 1.0) * (mix(one.x, 0.5, far) * 2.0 - 1.0);
-    let water = vec3<f32>(water_r, water_g, water_b) * (tone * mix(1.0, fall_shade, run));
+    let streaked = 1.0 + streaks * min(run * 4.0, 1.0) * (mix(tone, 0.5, far) * 2.0 - 1.0);
+    let water = vec3<f32>(water_r, water_g, water_b) * (streaked * mix(1.0, fall_shade, run));
     // Strands and mist are foam and nothing else. Water that is white has all
     // its foam, so what is blue is the rest of it: from near, and in the mean.
     let bare = sheet == STRANDS || sheet == MIST;

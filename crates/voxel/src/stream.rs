@@ -2,13 +2,14 @@
 //! a chunk's flowing and falling blocks, as one sheet over the ground.
 //!
 //! **A corner belongs to all the blocks round it.** How high the water stands
-//! there, how much it runs, foams and thins out is asked of the corner and
-//! never of a block (section 7.2), so neighbours meet without a step and down a
-//! slope of one-block steps the water is one slanting sheet. Only where it
-//! drops further than a block does a wall stand between the two.
+//! there, which way and how much it runs, foams and thins out is asked of the
+//! corner and never of a block (section 7.2), so neighbours meet without a step
+//! and down a slope of one-block steps the water is one slanting sheet. Only
+//! where it drops further than a block does a wall stand between the two.
 //!
 //! Water that stands is not laid here: the greedy pass merges it as it did
-//! before water could run (`voxel.rs`), and this one ends on its level.
+//! before water could run (`voxel.rs`), and this one ends on its level. But for
+//! a [`spring`], the one block of a stream that stands.
 
 use std::cell::Cell;
 
@@ -20,8 +21,8 @@ use crate::{BlockId, Chunk};
 const SIZE: i32 = Chunk::SIZE as i32;
 /// How far past its chunk's sides, and over and under it, a sheet asks for
 /// blocks. A change there is a change of the sheet.
-pub const ASIDE: i32 = 2;
-pub const ABOVE: i32 = 5;
+pub const ASIDE: i32 = 3;
+pub const ABOVE: i32 = 6;
 
 /// How full a block that runs is, in sixteenths: falling, then from the
 /// thickest (`FluidState::Flowing`'s 1) to the thinnest.
@@ -42,8 +43,7 @@ const RIM_FOOT: u32 = 13;
 /// How much a wall runs, and its foam by how many blocks it is under the lip
 /// and over the foot.
 const WALL_RUN: u32 = 9;
-/// How much it runs on the flat. Little: there its way turns by 45 degrees
-/// from block to block, and strong streaks show every turn as parquet.
+/// How much it runs on the flat. Little: there it turns the most.
 const FLAT_RUN: u32 = 2;
 const FOAM_UNDER_LIP: [u32; 4] = [4, 3, 2, 2];
 const FOAM_OVER_FOOT: [u32; 4] = [9, 5, 3, 2];
@@ -53,12 +53,39 @@ pub fn runs(state: Option<FluidState>) -> bool {
     matches!(state, Some(FluidState::Flowing(_) | FluidState::Falling))
 }
 
+/// Whether the water in `p` is a spring: a block that stands with none that
+/// stands beside, over or under it, and from which water runs or falls. It is
+/// the top of its stream and is laid with it: drawn as a lake is, it was a cube
+/// on the slope.
+pub fn spring(
+    registry: &BlockRegistry,
+    block: impl Fn([i32; 3]) -> BlockId,
+    [x, y, z]: [i32; 3],
+) -> bool {
+    let id = block([x, y, z]);
+    if !registry.is_water(id) || runs(registry.fluid_state(id)) {
+        return false;
+    }
+    let mut feeds = false;
+    let round = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(|[dx, dz]| [x + dx, y, z + dz]);
+    for p in round.into_iter().chain([[x, y - 1, z]]) {
+        let id = block(p);
+        if registry.is_water(id) {
+            if !runs(registry.fluid_state(id)) {
+                return false;
+            }
+            feeds = true;
+        }
+    }
+    feeds && !registry.is_water(block([x, y + 1, z]))
+}
+
 /// What a cell is to the water beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Is {
     Open,
     Solid,
-    /// Water, `full` sixteenths high when none stands on it.
+    /// Water, `full` sixteenths high when none stands on it. A spring runs.
     Water {
         full: i32,
         runs: bool,
@@ -78,6 +105,9 @@ enum Member {
 struct Corner {
     /// How high it stands, in sixteenths over the chunk's floor.
     high: i32,
+    /// Which way it runs, 1 to 8 as [`FLOW`](crate::water::FLOW) counts them;
+    /// 0 in the middle of a fall, where that is up to the wall.
+    way: u32,
     run: u32,
     foam: u32,
     thin: u32,
@@ -110,7 +140,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             },
             _ if self.registry.is_water(id) => Is::Water {
                 full: STANDS_16THS,
-                runs: false,
+                runs: spring(self.registry, &self.block, p),
             },
             _ if self.registry.is_solid(id) => Is::Solid,
             _ => Is::Open,
@@ -195,6 +225,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             // water: nobody sees the line.
             return Corner {
                 high,
+                way: self.way([cx, cz], high),
                 run: if past { 9 } else { 0 },
                 foam: if past { 8 } else { 0 },
                 thin: 0,
@@ -215,6 +246,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
         };
         Corner {
             high,
+            way: self.way([cx, cz], high),
             run,
             foam: foam.max(if near { FOAM_OVER_FOOT[1] } else { 0 }),
             thin: if rim && !past { RIM } else { 0 },
@@ -230,29 +262,32 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             .max(FOAM_UNDER_LIP[under_lip.unwrap_or(3) as usize]);
         Corner {
             high: 16 * row,
+            way: 0,
             run: WALL_RUN,
             foam,
             thin: 0,
         }
     }
 
-    /// Which way the water in `p` runs over the ground, 1 to 8 as
-    /// [`FLOW`](crate::water::FLOW) counts them: where it and the surfaces
-    /// round it pull together ([`pull`](Self::pull)), each no further up or
-    /// down than a block for every block aside. By its own pull alone, on
-    /// steps that kink, a block turned another way than the next one, and the
-    /// streaks were a herringbone.
-    fn way(&self, p: [i32; 3]) -> u32 {
-        let Some(own) = self.top(p) else {
-            return compass(self.pull(p));
-        };
-        let round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| [dx, dz]));
-        let pulls = round.filter_map(|[dx, dz]: [i32; 2]| {
-            let far = dx.abs() + dz.abs();
+    /// Which way the water runs over the ground at the corner `[cx, cz]`,
+    /// where it stands `high`: 1 to 8 as [`FLOW`](crate::water::FLOW) counts
+    /// them, where the surfaces in the four by four columns round it are pulled
+    /// ([`pull`](Self::pull)) together. Of a column beside the corner that is
+    /// the one no more than a block higher or lower, one column on no more than
+    /// two.
+    ///
+    /// Of the corner, for whoever has it: by a way for each block the streaks
+    /// broke off on its border, and where steps kink they were a herringbone.
+    fn way(&self, [cx, cz]: [i32; 2], high: i32) -> u32 {
+        let row = (high - 1).div_euclid(16);
+        let on = |at: i32, c: i32| (at - c).max(c - 1 - at);
+        let round = (cx - 2..=cx + 1).flat_map(|x| (cz - 2..=cz + 1).map(move |z| [x, z]));
+        let pulls = round.filter_map(|[x, z]| {
+            let far = 1 + on(x, cx).max(on(z, cz));
             (0..=far)
-                .flat_map(|up| [p[1] - up, p[1] + up])
-                .map(|y| [p[0] + dx, y, p[2] + dz])
-                .find(|&q| self.top(q).is_some_and(|t| (t - own).abs() <= 16 * far))
+                .flat_map(|up| [row - up, row + up])
+                .map(|y| [x, y, z])
+                .find(|&q| self.top(q).is_some_and(|t| (t - high).abs() <= 16 * far))
                 .filter(|&q| matches!(self.at(q), Is::Water { runs: true, .. }))
                 .map(|q| self.pull(q))
         });
@@ -296,12 +331,15 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
         let [x, y, z] = p;
         let top = self.top(p);
         let below = self.at([x, y - 1, z]);
-        if let Some(of) = top {
-            let corners = [[0, 0], [0, 1], [1, 1], [1, 0]].map(|[dx, dz]| {
+        // Its surface, and its corners: its sides begin there.
+        let surface = top.map(|of| {
+            [[0, 0], [0, 1], [1, 1], [1, 0]].map(|[dx, dz]| {
                 let at = [x + dx, z + dz];
                 (at, self.corner(at, of))
-            });
-            push(water, Face::PosY, self.way(p), corners);
+            })
+        });
+        if let Some(corners) = surface {
+            push(water, Face::PosY, 0, corners);
         }
         // Water in the air, for the moment before it has fallen on.
         if below == Is::Open {
@@ -309,7 +347,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                 let at = [x + dx, z + dz];
                 (at, self.wall([x, z], [x, z], y))
             });
-            push(water, Face::NegY, self.way(p), corners);
+            push(water, Face::NegY, 0, corners);
         }
         // Each side, from its foot at `a` and `b` up, and the way it looks.
         let sides = [
@@ -333,13 +371,16 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             let beside = self
                 .top(out)
                 .or_else(|| (!self.wet(out)).then(|| self.top([out[0], y - 1, out[2]]))?);
+            // No more than a block apart the two are one sheet (`corner`).
+            if top.zip(beside).is_some_and(|(a, b)| (a - b).abs() <= 16) {
+                continue;
+            }
             let [low_a, low_b, high_a, high_b] = [(a, false), (b, false), (a, true), (b, true)]
                 .map(|([ax, az], upper)| {
                     let at = [x + ax, z + az];
-                    let own = match top {
-                        Some(of) => self.corner(at, of),
-                        None => self.wall([x, z], [out[0], out[2]], y + 1),
-                    };
+                    let own = surface
+                        .and_then(|corners| corners.into_iter().find(|c| c.0 == at))
+                        .map_or_else(|| self.wall([x, z], [out[0], out[2]], y + 1), |c| c.1);
                     if upper {
                         return (at, own);
                     }
@@ -396,11 +437,26 @@ fn compass([x, z]: [i32; 2]) -> u32 {
     }
 }
 
+/// The way a wall that looks the way `looks` shows water that runs `way`: as
+/// the top over it does, whose streaks go on down it, but not where the water
+/// passes along it. There they would lie level.
+fn down(looks: u32, way: u32) -> u32 {
+    match (way + 8 - looks) % 8 {
+        0 | 1 | 7 if way > 0 => way,
+        _ => looks,
+    }
+}
+
 /// One quad, its corners to the left round it as seen from outside, split
-/// where that bends it least.
-fn push(water: &mut Mesh, face: Face, way: u32, corners: [([i32; 2], Corner); 4]) {
+/// where that bends it least: of a wall that looks the way `looks`, or level
+/// where that is 0.
+fn push(water: &mut Mesh, face: Face, looks: u32, corners: [([i32; 2], Corner); 4]) {
     let start = water.vertices.len() as u32;
     for ([x, z], corner) in corners {
+        let way = match looks {
+            0 => corner.way.max(1),
+            _ => down(looks, corner.way),
+        };
         let lattice = (corner.high + 15).div_euclid(16).max(0);
         // A surface a little under the chunk's floor: the next chunk's sheet
         // meets it there.
@@ -536,8 +592,8 @@ mod tests {
         let mut high = BTreeMap::new();
         for quad in &quads {
             assert_eq!(quad[0].1.face(), Face::PosY, "a wall in the sheet");
-            assert_eq!(quad[0].1.flow(), (1, SPEED));
-            for ([x, y, z], _) in quad {
+            for ([x, y, z], v) in quad {
+                assert_eq!(v.flow(), (1, SPEED));
                 let first = *high.entry((*x, *z)).or_insert(*y);
                 assert_eq!(first, *y, "a step at {x}, {z}");
             }
@@ -567,8 +623,8 @@ mod tests {
         });
         let quads = quads(&mesh);
         let tops = quads.iter().filter(|q| q[0].1.face() == Face::PosY);
-        let ways: Vec<u32> = tops.map(|q| q[0].1.flow().0).collect();
-        assert_eq!(ways, [1; 3 * SIZE as usize]);
+        let ways: Vec<u32> = tops.flatten().map(|c| c.1.flow().0).collect();
+        assert_eq!(ways, [1; 4 * 3 * SIZE as usize]);
     }
 
     /// Down higher steps it falls: a wall from each lip to the next step, that
@@ -708,15 +764,119 @@ mod tests {
             .into_iter()
             .filter(|q| q[0].1.face() == Face::PosY);
         let mut asked = [0; 3];
-        for top in tops {
-            // Its first corner is its block's own.
-            let side = (top[0].0[0] / 16 - 5).signum();
-            let way = [4, 3, 2][(side + 1) as usize];
-            assert_eq!(top[0].1.flow().0, way, "at {:?}", top[0].0);
-            asked[(side + 1) as usize] += 1;
+        for (at, v) in tops.flatten() {
+            // The two corners of the middle column, and those to either side.
+            let side = match at[0] / 16 {
+                ..=4 => 0,
+                5 | 6 => 1,
+                _ => 2,
+            };
+            assert_eq!(v.flow().0, [4, 3, 2][side], "at {at:?}");
+            asked[side] += 1;
         }
-        // Ten blocks a half, and the last of each is dry.
-        assert_eq!(asked, [9, 6, 9]);
+        // The middle column has six blocks, either side of it nine.
+        assert_eq!(asked, [27, 42, 27]);
+    }
+
+    /// A slope whose steps kink from row to row, the water five wide on it.
+    fn kinked([x, y, z]: [i32; 3]) -> &'static str {
+        let ground = |x: i32| 10 - (x + [0, 2, 1, 3, 1][(z - 6).rem_euclid(5) as usize]) / 2;
+        let below_a_step = ground(x - 1) > ground(x);
+        match y - ground(x) {
+            ..=0 => "stone",
+            _ if !(6..=10).contains(&z) => "",
+            1 if below_a_step => "falls",
+            2 if below_a_step => "2",
+            1 => "1",
+            _ => "",
+        }
+    }
+
+    /// Whoever has a corner says the same of it: how high, which way, how much
+    /// it runs, foams and thins out. So nothing on a sheet ends on a block's
+    /// border, and where its way turns it turns from corner to corner. And a
+    /// wall never shows water that passes along it.
+    #[test]
+    fn whoever_has_a_corner_says_the_same_of_it() {
+        let mut ways = std::collections::BTreeSet::new();
+        for mesh in [laid(kinked), laid(steps(2)), laid(lake_and_fall)] {
+            let quads = quads(&mesh);
+            let mut said = BTreeMap::new();
+            for (at, v) in quads.iter().flatten() {
+                let looks = [1, 5, 0, 0, 3, 7][v.face() as usize];
+                let way = v.flow().0;
+                if looks == 0 {
+                    ways.insert(way);
+                    let says = (way, v.run(), v.foam(), v.thin());
+                    assert_eq!(*said.entry(*at).or_insert(says), says, "at {at:?}");
+                } else {
+                    assert!([0, 1, 7].contains(&((way + 8 - looks) % 8)), "at {at:?}");
+                }
+            }
+        }
+        assert!(ways.len() > 1, "it only runs {ways:?}: this tells nothing");
+    }
+
+    /// Water poured on the flat, the rule's sheet round it.
+    fn poured([x, y, z]: [i32; 3]) -> &'static str {
+        match (y, (x - 8).abs() + (z - 8).abs()) {
+            (..=4, _) => "stone",
+            (5, 0) => "lake",
+            (5, far @ 1..=7) => ["1", "2", "3", "4", "5", "6", "7"][far as usize - 1],
+            _ => "",
+        }
+    }
+
+    /// A spring is the top of its sheet and no cube on it: no wall round it,
+    /// its corners as high as the water round it makes them, and the water
+    /// runs from it to all sides.
+    #[test]
+    fn a_spring_is_the_top_of_its_sheet() {
+        let quads = quads(&laid(poured));
+        let of_it = |q: &&[([i32; 3], Vertex); 4]| {
+            q.iter()
+                .all(|(at, _)| at[0] / 16 / 2 == 4 && at[2] / 16 / 2 == 4)
+        };
+        let faces: Vec<_> = quads.iter().filter(of_it).collect();
+        assert_eq!(faces.len(), 1, "a top and no wall");
+        let corners = faces[0].map(|(at, v)| (at, v.flow().0));
+        let high = 5 * 16 + 12;
+        let way = |x: i32, z: i32, way| ([x * 16, high, z * 16], way);
+        let all = [way(8, 8, 6), way(8, 9, 4), way(9, 9, 2), way(9, 8, 8)];
+        assert_eq!(corners, all);
+        let highest = quads.iter().flatten().map(|c| c.0[1]).max();
+        assert_eq!(highest, Some(high), "it is the top");
+    }
+
+    /// Only a block that stands alone and feeds a stream is a spring: not a
+    /// lake's, not one with nothing running from it, not a fall's pool.
+    #[test]
+    fn a_lake_is_no_spring() {
+        let registry = registry();
+        let id = |name: &str| registry.id_of(name).expect(name);
+        let (lake, brook) = (id("cubara:water"), id("cubara:water_flowing_1"));
+        let falls = id("cubara:water_falling");
+        let is = |own: BlockId, beside: &[([i32; 3], BlockId)]| {
+            let at = |p: [i32; 3]| match p {
+                [0, 0, 0] => own,
+                _ => beside
+                    .iter()
+                    .find(|b| b.0 == p)
+                    .map_or(BlockId::AIR, |b| b.1),
+            };
+            spring(&registry, at, [0; 3])
+        };
+        assert!(is(lake, &[([1, 0, 0], brook)]));
+        assert!(is(lake, &[([0, -1, 0], falls)]), "over a drop");
+        assert!(!is(lake, &[]), "a puddle");
+        assert!(!is(brook, &[([1, 0, 0], brook)]), "it runs itself");
+        for beside in [[-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]] {
+            assert!(
+                !is(lake, &[([1, 0, 0], brook), (beside, lake)]),
+                "{beside:?}"
+            );
+        }
+        assert!(!is(lake, &[([1, 0, 0], brook), ([0, 1, 0], falls)]));
     }
 
     /// The greedy pass leaves water that runs to this module and says so, and

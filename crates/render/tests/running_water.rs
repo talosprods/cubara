@@ -513,6 +513,78 @@ fn the_streaks_run_on_over_an_edge() {
     assert!(once > 0.2, "only {once} of the wall moves at all");
 }
 
+/// Where water turns, its streaks go over into those of the other way from the
+/// one corner to the next. No row of the picture breaks off from the row over
+/// it, and halfway between two ways there is as much on the water as where it
+/// runs one. With a way for each face, every block's border showed.
+#[test]
+fn where_its_way_turns_no_streak_breaks_off() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("where_its_way_turns_no_streak_breaks_off") else {
+        return;
+    };
+    renderer.set_water_look(WaterLook {
+        streaks: 1.0,
+        ..WaterLook::GAME
+    });
+    // A wall of bands a block high. At every other height it runs straight
+    // down, and aslant at those between.
+    let mut mesh = Mesh::default();
+    for band in 0..16 {
+        let far = SHEET as u32;
+        let start = mesh.vertices.len() as u32;
+        for [x, y] in [[0, band], [far, band], [far, band + 1], [0, band + 1]] {
+            let v = Vertex::new(x, y, 0, 3, Face::PosZ, 0, 0, 0);
+            mesh.vertices.push(v.with_flow(3 - y % 2, 0).with_run(9));
+        }
+        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
+    }
+    let coarser = Vec::new();
+    let wall = sea_node(node(0), [-SHEET / 2, -8, 0], WaterMesh { mesh, coarser });
+    let eye = (DVec3::new(0.3, 0.0, 6.0), -Vec3::Z);
+    let seen = frame(&mut renderer, vec![wall], eye, whole(1.0));
+    // How far each pixel of each row is from the row's mean.
+    let rows: Vec<Vec<f64>> = seen
+        .chunks(W as usize * 4)
+        .map(|row| {
+            let lights: Vec<f64> = row.as_chunks::<4>().0.iter().map(|p| light(p[2])).collect();
+            let mean = lights.iter().sum::<f64>() / f64::from(W);
+            lights.into_iter().map(|l| l / mean - 1.0).collect()
+        })
+        .collect();
+    let mean = |all: Vec<f64>| all.iter().sum::<f64>() / all.len() as f64;
+    let apart = |a: &[f64], b: &[f64]| mean(a.iter().zip(b).map(|(a, b)| (a - b).abs()).collect());
+    let steps = rows.windows(2).map(|r| apart(&r[0], &r[1]));
+    let worst = steps.fold(0.0, f64::max);
+    let strangers = mean(rows.iter().map(|r| apart(&r[..80], &r[80..])).collect());
+    assert!(
+        strangers > 0.3,
+        "{strangers} apart: this could tell nothing"
+    );
+    assert!(worst < 0.6 * strangers, "a break: {worst} of {strangers}");
+
+    // The height of a row in blocks, and how far that is from the nearest
+    // corner: 0 where it runs one way, a half where it is as much the other.
+    let off_corner = |y: usize| {
+        let up = (f64::from(H) / 2.0 - y as f64 - 0.5) * 6.0 * 2.0 * 30f64.to_radians().tan();
+        let up = up / f64::from(H);
+        (up - up.round()).abs()
+    };
+    let spread = |from: f64, to: f64| {
+        let there = (0..H as usize).filter(|y| (from..to).contains(&off_corner(*y)));
+        mean(
+            there
+                .flat_map(|y| rows[y].iter().map(|t| t.abs()))
+                .collect(),
+        )
+    };
+    let (straight, between) = (spread(0.0, 0.1), spread(0.4, 0.5));
+    assert!(
+        between > 0.8 * straight,
+        "{between} in a turn, {straight} beside it"
+    );
+}
+
 /// Water that runs shows from outside only. A fall seen from behind is seen
 /// through the river it comes from, and a river's top from below through the
 /// bend before it; drawn later, either would lie over the face one sees it

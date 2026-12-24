@@ -29,6 +29,8 @@ const POOL: (i32, i32) = (50, 8);
 /// under the top of its cell.
 const LIP: i32 = 22 * 16;
 const POOL_TOP: i32 = 13 * 16 - 2;
+/// How high a chunk is, in sixteenths of a block.
+const CHUNK: i32 = 16 * 16;
 /// The columns of the pool the fall comes down in front of, by their z.
 const FOOT: std::ops::Range<i32> = 5..11;
 /// Stones that stand in the river, a block out of the water.
@@ -393,7 +395,9 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
             push(corners, cell(0, z), Face::PosY, Sheet::Water);
         }
         // Down, the strands of each column a little before the body and not
-        // all as far.
+        // all as far. Where their chunk ends they lie on it: the water of two
+        // chunks is in no order, so no look may go past a strand of the one to
+        // the body of the other.
         let before = 3 + (uneven(7, z) * 3.9) as i32;
         let sheets = [
             (7, &body[..], 0, Sheet::Fall),
@@ -402,8 +406,10 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
         for (from, foams, before, sheet) in sheets {
             for cut in rows(from).windows(2) {
                 let at = |down: i32, z: i32| {
-                    let before = on_line(&[[0, 0], [20, before]], down);
-                    let place = [cliff + out(down) + before, LIP - down, z * 16];
+                    let over = (LIP - down).rem_euclid(CHUNK);
+                    let hangs = on_line(&[[0, 0], [20, before]], down)
+                        .min(on_line(&[[0, 0], [16, before]], over.min(CHUNK - over)));
+                    let place = [cliff + out(down) + hangs, LIP - down, z * 16];
                     corner(place, on_line(foams, down), lane + before as u32)
                 };
                 let corners = [
@@ -412,9 +418,6 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
                     at(cut[0], z),
                     at(cut[0], z + 1),
                 ];
-                // A quad has one lane, that of how far it hangs before.
-                let lane = corners[0].run;
-                let corners = corners.map(|c| Corner { run: lane, ..c });
                 push(corners, cell(cut[0], z), Face::PosX, sheet);
             }
         }

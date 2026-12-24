@@ -468,8 +468,9 @@ impl Vertex {
     /// is down, and from [`SPREADING`](crate::water::SPREADING) on it is
     /// [`with_from_foot`](Self::with_from_foot)'s) at the speed `speed`
     /// ([`crate::water::WaterLook::speeds`]).
-    /// The same on a quad's four vertices: a face runs one way, and the
-    /// shader reads its first.
+    /// Of water that runs over the ground the way belongs to the corner, as
+    /// its foam does: from one corner to the next the one way goes over into
+    /// the other (`water.wgsl`). What falls or spreads has one for a face.
     pub fn with_flow(self, flow_dir: u32, speed: u32) -> Self {
         debug_assert!(
             (flow_dir as usize) < crate::water::FLOW.len(),

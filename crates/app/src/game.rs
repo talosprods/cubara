@@ -5515,7 +5515,7 @@ mod tests {
         assert_eq!(edit(17, stone), [east], "no water runs there");
         edit(14, brook);
         assert_eq!(edit(17, BlockId::AIR), [east, west]);
-        assert_eq!(edit(18, stone), [east], "further than it reads");
+        assert_eq!(edit(19, stone), [east], "further than it reads");
     }
 
     /// A batch of one chunk's blocks (`docs/WATER_FLOW.md` D21) lands whole in the
