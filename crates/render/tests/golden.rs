@@ -7540,18 +7540,13 @@ fn land_with_a_tunnel() -> (World, glam::Vec3) {
 /// What an eye at `eye` sees looking along `look`, of what stands within 48
 /// blocks: in the world's light, or (`lit` false) meshed without it.
 fn seen_from(world: &World, eye: glam::Vec3, look: glam::Vec3, lit: bool) -> Option<Frame> {
+    if lit {
+        return seen_at(world, eye, look, Lighting::default());
+    }
     let shot = Shot {
         camera: Some((eye.as_dvec3(), look)),
         ..Shot::default()
     };
-    if lit {
-        return render_selection_within(
-            world,
-            shot,
-            cubara_world::node::DEFAULT_RING_SCHEDULE,
-            48.0,
-        );
-    }
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -7564,6 +7559,71 @@ fn seen_from(world: &World, eye: glam::Vec3, look: glam::Vec3, lit: bool) -> Opt
             .collect();
     let _gpu = gpu_lifecycle::lock();
     headless::render(nodes, shot)
+}
+
+/// What an eye at `eye` sees looking along `look`, of what stands within 48
+/// blocks, in the world's light and at the hour of `lighting`.
+fn seen_at(world: &World, eye: glam::Vec3, look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
+    let shot = Shot {
+        camera: Some((eye.as_dvec3(), look)),
+        lighting,
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    render_selection_within(world, shot, schedule, 48.0)
+}
+
+/// **The evening and the night stay outside** (design §6.3, §7.1): the tunnel
+/// from eight blocks in, looking out to the west where the sun sets, and the
+/// house from before its window, both at 19:30 and at midnight. Outside the
+/// sky has its colours and the land takes them; inside, the rock is dark, and
+/// no redder in the evening than it is at noon. At midnight the opening is the
+/// lighter of the two from inside, and the room is no lamp from outside.
+#[test]
+fn the_evening_and_the_night_stay_outside() {
+    let (tunnel, mouth) = land_with_a_tunnel();
+    let (house, corner) = land_with_a_house(true);
+    let out = |t: f32| {
+        let eye = mouth + glam::vec3(8.0, 1.6, 0.0);
+        let look = glam::vec3(-1.0, 0.03, 0.05);
+        seen_at(&tunnel, eye, look, cubara_render::Sky::at(t))
+    };
+    let before = |t: f32| {
+        let eye = corner + glam::vec3(7.0, 1.9, -8.0);
+        let look = glam::vec3(-0.35, -0.02, 1.0);
+        seen_at(&house, eye, look, cubara_render::Sky::at(t))
+    };
+    let Some(noon) = out(0.5) else {
+        headless::skip_or_require_gpu("the_evening_and_the_night_stay_outside");
+        return;
+    };
+    // The rock at the tunnel's side by the eye: a strip at the picture's edge.
+    let rock = |frame: &Frame| {
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        let mut sum = [0.0f32; 3];
+        for y in h / 4..3 * h / 4 {
+            for x in 0..w / 16 {
+                let at = 4 * (y * w + x);
+                for (sum, value) in sum.iter_mut().zip(&frame.pixels[at..at + 3]) {
+                    *sum += linear_of(*value);
+                }
+            }
+        }
+        sum
+    };
+    let warmth = |[r, _, b]: [f32; 3]| r / b;
+    let day = warmth(rock(&noon));
+    for (name, t) in &HOURS[1..] {
+        let (inside, outside) = (out(*t).expect("a GPU"), before(*t).expect("a GPU"));
+        let rock = warmth(rock(&inside));
+        eprintln!("{name}: the rock's red against its blue is {rock:.3}, at noon {day:.3}");
+        assert_frame_golden(&format!("tunnel_looking_out_{name}"), Some(inside));
+        assert_frame_golden(&format!("house_{name}"), Some(outside));
+        assert!(
+            rock < 1.25 * day,
+            "{name}: the rock inside is {rock:.3} red against blue, at noon {day:.3}"
+        );
+    }
 }
 
 /// **A cave is dark and its mouth is not** (design §10.3), in four pictures

@@ -419,35 +419,29 @@ word 3:  as today
 
 ### 6.3 The shader: sky light in the slot that is there
 
-`ao` is one smooth value worked out per vertex, and the pixel multiplies by it. Sky light is a factor too. So:
+The level of a corner is a share of the light the hour lays on its face (§7.2). What that share leaves over is **the dark's**:
 
 ```wgsl
 // light.wgsl. 0.8 of the brightness on screen a level: 0.8^2.2 in the linear light the shader works in.
 fn sky_curve(level: f32) -> f32 { return select(exp2(-0.70823 * (15.0 - level)), 1.0, level >= 15.0); }
+fn seen_light(sky: f32, hour: vec3<f32>) -> vec3<f32> { return max(hour * sky, frame.dark.rgb * (1.0 - sky)); }
 
-// mesh.wgsl, vs_main, after `lit_ao`; `light` is the face's light at this hour (§7.2), `morph` the factor of the vertex's place and level
-let sky   = mix(sky_curve(own_sky), sky_curve(parent_sky), morph);
-let hour  = max(light.r, max(light.g, light.b));
-let floor = CAVE_FLOOR / max(hour, 0.01);           // so the hour does not take the floor away again
-let seen  = max(sky, min(floor, 1.0));
-out.ao_haze.x = lit_ao * seen;
-out.ao_haze.y = max(haze * sky, moving_fog);        // or a black cave wall glows blue; the moving edge fog and the under-water branch stay as they are
+// mesh.wgsl, vs_main, after `lit_ao`; `turned` is how far the corner is through the rings' band (§6.2)
+let sky = mix(sky_curve(own_sky), sky_curve(parent_sky), turned);
+out.light = seen_light(sky, block_light(face)) * lit_ao;
+out.haze_blend.x = max(haze * sky, moving_fog);     // or a black cave wall glows blue; the moving edge fog and the under-water branch stay as they are
 ```
 
-`morph` here is the factor of the place itself, **not** the colour morph's factor, which is 0 on faces without a parent. As built it is `light_turned`: the rings' band, also where nothing morphs (§6.2).
-
-- **Nothing is added between the stages and nothing per pixel.** About 20 operations a vertex are added. On the quiet M3 an extra compare, select and multiply in this very
-  vertex stage read -0.1 and -0.2% (¹²⁸), a test per node -0.3 to -0.4% (¹²⁶ [R]). So budget 0.004 ms for this step and for step 4 each, and measure them apart (§11.3).
-- With all levels 15 the sum is what step 1 left. The far terrain is always 15 and does not change.
+- **One rule for all that has a level**: the land, water (`water_light(face)`) and the things on the floor (`face_light(normal)`) ask `seen_light`, and `check-architecture.sh` lets no other shader read the dark.
+- **Nothing is added per pixel, and the words between the stages stay eleven.** The light was two flat words (three half floats) and one smooth one, the shade; it is three smooth ones with the shade in them, and the pixel does no unpacking. About 20 operations a vertex
+  are added. On the quiet M3 an extra compare, select and multiply in this very vertex stage read -0.1 and -0.2% (¹²⁸), a test per node -0.3 to -0.4% (¹²⁶ [R]). So budget 0.004 ms for this step and for step 4 each, and measure them apart (§11.3).
+- With all levels 15 a face has the hour's light and nothing else, to the bit: `sky` is 1 there and the dark is multiplied by 0. The far terrain is always 15 and does not change.
 - `0.8 a level` is the classic game's old rule ([S: the classic game's wiki, page Light]), read as brightness on screen.
-- **As built (step 7): the dark has the hour's colour.** `seen` is one number for the three colours, so the darkest cave shows the hour's own light, dimmed until its
-  brightest colour is `CAVE_FLOOR`: 0.08 of white at noon, and at midnight 0.34 of the moon's blue, (0.017, 0.034, 0.080) on a face that looks up [M: the picture's cave
-  is 0.0705 of the open at noon, 0.279 at dusk, 0.342 at midnight]. To the eye a grey rock in the dark is about 0.4 as bright at midnight as at noon, and blue.
-  `the_darkest_cave_is_one_at_noon_and_midnight` holds the brightest colour to one value at noon, dusk and midnight. One colour of dark at every hour would need a colour a
-  corner at the pixel, which this step does not send; at the 0.005 of step 10 the difference is less than a screen shows. `min(floor, 1.0)` keeps the floor from lifting a face over the light it has, in the open as in a cave; it is reached by no hour of §7
-  today: the faintest light of the day is on a ceiling at midnight, 0.0975. The test reaches it with a light made for it.
+- **The dark has no side** (`sky.rs`'s `dark`). Until the land answered the sky (§7.1) the dark was a share of the face's own light, one number for its three colours, and that was enough: the light of an hour had one colour. Now a wall that looks to the
+  sunset is gold and one that looks away is blue, and a share of that is a sunset shining into a cave through the whole mountain. So the dark is a colour a frame, the same on every face: the shade on the side away from the sun and no more of it than `CAVE_FLOOR`,
+  which is 0.08 of white from sunrise to sunset. As the night falls it goes to (0.020, 0.030, 0.080), `DARK_BY_NIGHT`: as strong in its blue, and to the eye 0.4 as bright [C]. That last colour is **PROVISIONAL**: it is lighter than the shade under a night's open sky (0.007, 0.0105, 0.028), so that a cave can be read at midnight.
 - `CAVE_FLOOR`: **0.08 until the torch is in the game (step 10), then 0.005**. At 0.08 textures of 0.5, 0.3 and 0.15 show at 56, 43 and 29 of 255 in the open; at 0.02 they would be 25, 18 and 10, too alike to follow a rock layer by its colour, which is how he digs before he can make a lamp. At 0.005 the brightest of them is 8, and 3 in a corner [M].
-- `water.wgsl`: its light is whole for a face, so the sky, the floor and the lamp are multiplied into the flat `light` in the vertex stage. No input is added.
+- `water.wgsl`: its light is whole for a face, so all of this goes into the flat `light` in the vertex stage. No input is added.
 
 **Trees too.** Level 0 draws a tree as blocks, levels 1 and up as a model with its own shade (`PHASE3` §9.7). With light on the blocks only, each trunk would be 2.7 times brighter beyond level 0: a lone oak's trunk
 sides get 0.375 of the light, the undersides of its leaves 0.69, their sides 0.98 [M]. So the light is solved once on the model's own lattice, a tree on level ground, and baked in: `TreeVertex.open` becomes `shade = mix(ao_floor, 1, open) * sky_curve(sky)`,
@@ -469,7 +463,7 @@ let room  = 1.0 - clamp(hour * seen, 0.0, 1.0);
 let level = sky_curve(block) * select(0.0, 1.0, block > 0.0);
 out.lamp  = room * select(level * lit_ao * (1.0 - morph), level, glow);
 // fs_lamp
-let lit = tex.rgb * (light * in.ao_haze.x + LAMP_COLOUR * in.lamp);
+let lit = tex.rgb * (in.light + LAMP_COLOUR * in.lamp);
 ```
 
 **A block that emits is drawn at least as bright as its own light, at every level** (`glow`). Lava in a volcano is land, not an edit: it is there at every distance, and a coarse node of it is in the lamp list. The slope round it
@@ -548,23 +542,22 @@ The rest of #368 holds, also "the sun is below the horizon in the dark and in th
 
 ```wgsl
 struct VsOut {                                       // today                      new
-    @location(0) @interpolate(flat) light: vec2<u32>,        // normal: vec3<f32>          the face's light, three half floats
-    @location(1) ao_haze: vec3<f32>,                         // the same
+    @location(0) light: vec3<f32>,                           // normal: vec3<f32>          the light at this corner, its shade in it (§6.3)
+    @location(1) haze_blend: vec2<f32>,                      // ao_haze: vec3<f32>         the same without the shade
     @location(2) uv: vec2<f32>,                              // the same
     @location(3) @interpolate(flat) layers: u32,             // the same
     @location(5) haze_color: vec3<f32>,                      // nothing                    the sky's colour behind this corner (4 is the dissolve's)
 }
 // vs_main
-let light = block_light(face);                       // face.wgsl
-out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2(light.b, 0.0)));
+out.light = seen_light(sky, block_light(face)) * lit_ao;  // light.wgsl, face.wgsl
 out.haze_color = haze_colour(frame.eye.xyz, world_pos);   // sky_colour.wgsl
 // fs_main
-let lit = tex.rgb * light * in.ao_haze.x;
+let lit = tex.rgb * in.light;
 return vec4(mix(lit, in.haze_color, fog_amount), 1.0);
 ```
 
-- **Eleven words where there were nine**: two flat ones fewer for the normal's three, three smooth ones more for the haze, whose colour differs with the direction. The pixel loses `face_brightness` and gains an unpack. It still cannot see a uniform: that alone once cost the M3 a third of its frames (⁶⁰ [R]), and the group stays visible to the vertex stage only (`render.rs:2491` [R]).
-  The vertex gains one read of the frame's uniform; budget 0.004 ms (§11.3). Half floats are at most 0.05 of 255 off [M]; the goldens allow 12.
+- **Eleven words where there were nine**: the haze's colour is three more, for it differs with the direction, and the shade went into the light. The pixel loses `face_brightness`. It still cannot see a uniform: that alone once cost the M3 a third of its frames (⁶⁰ [R]), and the group stays visible to the vertex stage only (`render.rs:2491` [R]).
+  The vertex gains one read of the frame's uniform; budget 0.004 ms (§11.3).
 - **Shade has a colour and a side** (§7.1). One formula, in `face.wgsl`, twinned by `aggregate::light_on`:
 
 ```wgsl
@@ -747,7 +740,7 @@ band for everything, and step 16 fills it: each lamp the client knows of, up to 
 They take the light of the cell they are in: `light_at` for the client, run as a job of the mesh pool, kept for the few chunks that hold figures, eased over 0.1 s. `figure.wgsl` gets two values a vertex, sky and lamp. Only figures pay.
 
 **As built (step 7): things on the floor take daylight already.** They came into the game while step 7 was built, and a thing that is drawn in full daylight glows on the floor of a cave. So `FloorItem` carries the daylight of the
-block it lies in, `floor.wgsl` draws it as `mesh.wgsl` draws a face in that light (the same `sky_curve`, the same floor, no haze in the dark), and under the open sky both factors are 1 and the picture is what it was.
+block it lies in, `floor.wgsl` draws it as `mesh.wgsl` draws a face in that light (the same `seen_light`, no haze in the dark), and under the open sky the picture is what it was.
 `Game::floor_sky` reads it from the light its chunk is meshed in (`light::chunk_light`): one solve for a chunk, kept for all that lies in it, and done again when an edit names the chunk, so a roof built over a thing darkens
 it though it does not move. It runs where the effects are applied, not in the mesh pool, and nothing is eased: a thing is small, a level is a fifth of its brightness, and the solve is the one the chunk's mesh job has done
 already with the land's facts kept. Left for step 14: the figures and the hand, the lamp's value for all of them, and the job in the pool if a frame ever shows the solve.
@@ -851,7 +844,7 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `without_light_and_in_the_open_a_mesh_is_the_mesh_it_was` (world), `a_level_of_daylight_is_four_fifths_of_the_brightness`, and every golden of open land, unblessed (the design's `full_light_is_todays_picture`) | the curve is not exactly 1 at 15; light splits a quad or turns a diagonal in the open |
 | `a_tunnel_dims_a_level_a_block_from_its_mouth`, `every_corner_is_the_mean_of_the_open_cells_that_touch_it` (world, no GPU: a dug tunnel through two chunk borders; every corner round a pit and under a tree against the world's own light) | a corner reads a wrong cell, light comes through rock or round two walls, a node and its neighbour disagree on their border |
 | `a_cave_is_dark_and_its_mouth_is_not` (four goldens of a dug tunnel), `a_dark_wall_takes_no_haze`, `a_house_is_lit_by_its_window` (two goldens: with the window, and bricked up) | light leaks through rock, or the haze lights the wall |
-| `the_darkest_cave_is_one_at_noon_and_midnight` (the brightest colour of the dark, at noon, dusk and midnight; and under a light fainter than the floor the open is as faint as that light) | the floor is multiplied by the hour, or it lifts a light fainter than itself |
+| `no_hour_shines_into_the_dark` (the ground, a wall to the west, one to the east and water, with no daylight and in the open, at noon, dusk and midnight), `the_dark_has_nothing_of_a_low_sun_in_it` (every minute) | the dark is a share of the light on a face, or has a side; it is let into the open; water ignores its level |
 | `coarse_light_is_near_a_solve` (coarse nodes **with caves**; a bound for too dark and one for too bright) | a term or a step width is wrong |
 | `the_formula_is_its_three_lines` (random tops, water and roofs; and how many cells it asks for) | a term or the climb is off by one; a cell over its own ground asks round for nothing |
 | `the_bed_is_one_brightness_near_and_far` | near and far count depth from another block |
@@ -1046,7 +1039,8 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 | Where the sun stands at noon | 73.3 degrees; today's light is 10:04 | The only even path through the sun he knows | `LEAN`, `RISE` in `sky.rs` |
 | Length of a day | 50 minutes | The middle of his 40 to 60; #367 | `day_ticks` (`DAY_TICKS` until step 2) |
 | The hour a new world starts | 04:30, first daylight | He starts with a whole day before him; #367 | `START_TICKS` |
-| How dark a cave is without a lamp | Dark but readable until the torch exists; then nearly black | He digs for half an hour before he meets anything | `CAVE_FLOOR` in `light.wgsl` |
+| How dark a cave is without a lamp | Dark but readable until the torch exists; then nearly black | He digs for half an hour before he meets anything | `CAVE_FLOOR` in `sky.rs` |
+| The colour of the dark | One grey on every side by day, blue by night (0.020, 0.030, 0.080) | A sunset must not shine through a mountain; a cave is no brighter to the eye than the ground at midnight | `dark` and `DARK_BY_NIGHT` in `sky.rs` |
 | How fast light fades | 0.8 a level on screen, 15 levels | The classic game | `sky_curve` in `light.wgsl` and its CPU twin |
 | Deep water | One level darker a block, black at 15 | The classic game | `light: Dim` in `water.ron` |
 | Strength of lamps | Torch 14, burning furnace 13, lava 15 | The classic game | `emits` in each block's file |
