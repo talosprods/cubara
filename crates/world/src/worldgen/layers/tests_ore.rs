@@ -8,6 +8,7 @@ use super::clusters::{kept, place, radius, Cluster, REACH};
 use super::open::{Open, Squares, FAR};
 use super::tests::{columns, layers, EDGE_OF_THE_WORLD};
 use super::{Bed, Layers};
+use crate::worldgen::canyon::calm::Calms;
 use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
 use crate::worldgen::map::hashing::hash;
@@ -23,7 +24,7 @@ fn fill<G: Fn(i32, i32) -> i32>(l: &Layers, origin: [i32; 3], open: &mut Open<G>
     let mut beds = Box::new([Bed::default(); Chunk::VOLUME]);
     // What was in it is gone.
     let mut ore = Box::new([true; Chunk::VOLUME]);
-    l.fill_with_ore(origin, open, &mut beds, &mut ore);
+    l.fill_with_ore(Calms::default(), origin, open, &mut beds, &mut ore);
     (beds, ore)
 }
 
@@ -162,7 +163,7 @@ fn a_cluster_is_whole_from_every_chunk() {
             let squares = Squares::default();
             for i in (0..Chunk::VOLUME).rev() {
                 let mut open = Open::new(&squares, hills);
-                let alone = l.block_at(block(origin, i), &mut open);
+                let alone = l.block_at(Calms::default(), block(origin, i), &mut open);
                 assert_eq!(
                     alone,
                     (beds[i], ore[i]),
@@ -197,7 +198,10 @@ fn the_farthest_block_of_a_cluster_is_ore() {
         for block in blocks(&l, &cluster) {
             let away = (0..3).map(|a| (block[a] - cluster.middle[a]).abs()).max();
             if away >= Some(5) {
-                assert!(l.block_at(block, &mut open).1, "{block:?} of {cluster:?}");
+                assert!(
+                    l.block_at(Calms::default(), block, &mut open).1,
+                    "{block:?} of {cluster:?}"
+                );
                 assert_eq!(away, Some(5));
                 farthest += 1;
             }
@@ -551,9 +555,9 @@ fn a_prepared_chunk_reads_its_ore_without_making_a_region() {
         gen.prepare(min, max, 8);
         assert!(maps.ready(min, max, 8) && !maps.ready(min, max, 1));
         let (lo, hi) = Squares::area(min, max);
-        assert!(!maps.ready(lo, hi, 8), "the land the ore reads");
+        assert!(!maps.land_ready(lo, hi, 8), "the land the ore reads");
         gen.prepare(min, max, 1);
-        assert!(maps.ready(min, max, 1) && maps.ready(lo, hi, 8));
+        assert!(maps.ready(min, max, 1) && maps.land_ready(lo, hi, 8));
         let before = maps.made_by_others();
         for k in 0..12 {
             let mut open = gen.open().expect("a world with layers");

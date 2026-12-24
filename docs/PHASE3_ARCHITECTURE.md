@@ -120,10 +120,13 @@ built on the head block 3.1c ([#341](../../issues/341)) lands on:
 | bits              | opaque-vertex owner                                                        | water-vertex owner                  | issue             |
 |-------------------|-----------------------------------------------------------------------------|--------------------------------------|-------------------|
 | word 1 bit 31     | `latent`: a riser with no height until the morph opens it                    | unused                               | #380              |
+| word 2 bits 16–17 | `corner_u`, `corner_v`: which corner of its quad this is (R1's shade)        | `foam`, 0–3                          | #327 / `WATER_FLOW.md` L2 |
+| word 2 bits 18–19 | `ao_width_log2`: the cell's width the shade is scaled by                     | `speed`, 0–3                         | #327 / `WATER_FLOW.md` L2 |
 | word 2 bits 20–21 | `morph_level`: the level whose band moves this vertex                        | `drop_16ths` bits 0–1 (of bits 20–23)| #380 / #341 d2    |
 | word 2 bits 22–23 | `morph_delta` bits 0–1 (of bits 22–31, signed, quarter blocks)              | `drop_16ths` bits 2–3                | #380 / #341 d2    |
-| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir` (reserved, bits 24–27)    | #380 / #347 d2    |
-| word 2 bits 28–31 | `morph_delta` bits 6–9                                                       | unused                               | #380              |
+| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir`, 0–9                      | #380 / #347 d2, `WATER_FLOW.md` L2 |
+| word 2 bit 28     | `morph_delta` bit 6                                                          | `push`: drawn 1/16 out of its plane  | #380 / `WATER_FLOW.md` L2 |
+| word 2 bits 29–31 | `morph_delta` bits 7–9                                                       | unused                               | #380              |
 
 **Amended in block 3.1c ([#341](../../issues/341)).** This table was written
 on 2026-11-10 for the season window of [#371](../../issues/371): its kind in
@@ -142,7 +145,10 @@ thirteen, as the table now says (`Vertex::with_morph`, `Vertex::with_latent`;
   water vertex takes no part in the distance morph, and the two meshes go to
   two arenas and two shaders, each reading its own meaning.
   `the_drop_is_in_the_bits_an_opaque_vertex_morphs_with` pins that the two
-  share the range on purpose, so a change to either field is seen.
+  share the range on purpose, so a change to either field is seen. How a
+  water face runs (`WATER_FLOW.md` §7.3) went the same way, into bits 16–19
+  and 24–28; `what_a_water_vertex_carries_does_not_overlap` holds the six
+  fields of a water vertex apart.
 - **For #371: the season window has no home in word 2 any more.** The
   vertex has grown a fourth word since (the colour morph, §9.6), of which
   `mesh.wgsl` reads bits 0–29. Where the window goes is #371's to decide
@@ -303,12 +309,16 @@ empty world's.
    the `FluidQueue` #346 adds -- nothing that meshes reads them. One
    snapshot per request batch (`NodeStreaming::follow_visibility`,
    `invalidate`), shared by its jobs.
-2. **Edits are filed by region behind `Arc`s** (`EditMap`: save/load's
-   32-chunk region as the key, each region's `BTreeMap` behind its own
-   `Arc`). `set_block` does `Arc::make_mut` on the outer map and on the one
-   region it lands in. So an edit while a snapshot is held copies one entry
-   per edited region plus that one region's edits, never the whole set; with
-   no snapshot held it copies nothing.
+2. **Edits are filed by region and by chunk behind `Arc`s** (`EditMap`:
+   save/load's 32-chunk region as the key, each region a `BTreeMap` of its
+   edited chunks, each chunk's edits a sorted list; every region and every
+   chunk behind its own `Arc`). `set_block` does `Arc::make_mut` on the outer
+   map, on the one region and on the one chunk it lands in. So an edit while a
+   snapshot is held copies one entry per edited region, one per edited chunk of
+   that region, and that chunk's edits, never the whole set; with no snapshot
+   held it copies nothing. (Until flowing water a region's edits were one map.
+   One flood puts 100,000 of them in a region, and each step of the water
+   copied them all: `docs/WATER_FLOW.md` §6.5.)
 3. `World` **derefs to** `WorldSnapshot`: every read of terrain and edits is
    the snapshot's, once (Rule 5). `World` adds what only the simulation owns.
 4. **Nothing holds an `Arc<World>` across a tick.** `World::clone_generation`
@@ -319,12 +329,12 @@ empty world's.
 **For #346.** The `FluidQueue` lives on `World` beside the edits (its decision
 1 is unchanged) but is not part of `WorldSnapshot`, so a held mesh snapshot
 never copies it; a flood step edits through `set_block` and so touches only
-its own regions' maps. #346's PR keeps `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
+its own chunks' edits. #346's PR keeps `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
 green and adds its own variant with the queue populated.
 
 Iteration order over the edits is still total and fixed by the contents
-(Rule 1) -- regions ascending, positions within each -- but no longer plain
-position order; nothing depended on that (`dirty_chunks` sorts, the hash
+(Rule 1) -- regions ascending, chunks within each, cells within each -- but no
+longer plain position order; nothing depended on that (`dirty_chunks` sorts, the hash
 reads chunks, a client applies a snapshot's edits in any order), and the
 cross-platform fixture hashes are unchanged.
 
@@ -6317,6 +6327,42 @@ zeros -- three times vertex 0, a triangle with no area. `PHASE1_ARCHITECTURE.md`
 §11 said "sorted back-to-front"; it is amended there, with the reason. No
 frustum cull: the GPU clips.
 
+*Amended by `WATER_FLOW.md` step L1 (D18): water that stands is drawn first,
+then the tops of water that runs, then its sides.* The pass writes no depth, so of two
+water faces over one pixel the later draw is on top, and since the opacity
+grows with the way through the water (below) a deep sea is opaque: a fall in
+front of it, or a river's top where one sees the pool below the fall through
+it, would be gone wherever the sea's node came later in the buffer, and which
+of the two comes later is the order the nodes streamed in. The index buffer
+is therefore three regions (`IndexRegions`): a quarter of the buffer for
+water that stands, and the rest for the tops and the sides of what runs,
+growing toward each other. What stands is one direct `draw_indexed`, the
+sides are one, and the tops are one a node, from the lowest up: of two tops
+seen from above the higher is the nearer. Water that runs is drawn from its
+outside only, by a pipeline that culls its back faces: a face seen from
+inside is behind the one it is seen through. For an eye in the water no face
+is culled. Water that stands keeps the order it had, walls and all, so a
+world where nothing runs is drawn as it was, in one draw. Two falls' sides
+over one pixel are still unsorted (W1 there).
+
+*Amended by `WATER_FLOW.md` step L2 (D15): water that runs.* A water vertex
+also carries how its face runs -- the way, one of eight over the ground or
+down; one of four speeds; one of four foams (§5's table) -- and
+`FrameUniform::water.z` a clock, the caller's own seconds on screen
+(`WaterView::clock`), started again every 256, where no tile is halfway at
+any speed. A face that runs or foams wears a second tile, `water_flow_1.png`
+to `_3` by its foam, placed by where the face is in the world and moved
+downstream by the clock, so cells that run one way show one pattern; its
+colour is the still tile's on average
+(`the_flow_tile_is_the_water_tiles_colour`) and its alpha is where foam lies.
+A side of falling water takes an opacity of its own in place of
+the way through to the bed. All of it is worked out in the vertex stage and
+rides to the fragment stage in the sixteen bits the face's light leaves free:
+no varying more, no texture sample more, no uniform there. Water that stands
+is drawn as it was, to the byte. Nothing makes such faces yet: that is step
+L4. How it looks is `cubara_voxel::WaterLook`, and `--water-look` sets a
+field of it for one run.
+
 The arena has its own origins buffer, not the chunk arena's: a node of
 nothing but water (the sea's surface over a bed that is another node's) has
 no slot there, and a node sliding into place (§9.17) lowers its blocks'
@@ -6445,9 +6491,12 @@ depth instead.
 - Water takes no part in the distance morph (§9.6): where the ground under a
   shore moves with the morph, the water's edge does not move with it.
 - `WaterArena::VERTICES` and `INDICES` are chosen, not derived from the
-  selection as the chunk arena's are (§10); an insert past them is refused,
-  counted (`WaterUsage::refused`) and warned about. Not yet measured
-  against a sea-wide view.
+  selection as the chunk arena's are (§10): 1,048,576 and half as many again,
+  16 MiB and 6 MiB, twice what the largest flood measured on a prototype
+  needs (`WATER_FLOW.md` §8). An insert past them is refused, counted
+  (`WaterUsage::refused`) and warned about, and **the node keeps the water it
+  had** (since step L1; before it, a sea re-meshed in a full arena was gone).
+  Not yet measured against a sea-wide view.
 - The neighbour across a node's border is taken at the node's own level
   (above).
 - The mesher's faces between water and a solid block are the block's, with
@@ -7102,13 +7151,24 @@ there is none, the column's ground (`WorldGen::ground_at`); a cave is asked
 only for a cell under the ground's surface. Not measured on this branch: the
 benchmark rows are the lead's, taken with no agent running.
 
-**Not built, and the owner's.** With the four rules as written a swimmer
-walks out onto a bank that is level with the water, and cannot climb one
-that stands a block over it: the feet come hardly higher than the water's
-top, and there is no jump in water. The classic voxel game lifts a swimmer who
-pushes against such a bank. The issue does not ask for it, so it is not
-here. Currents, boats, diving equipment and floating items are out of scope
-(the issue's list).
+**Climbing out** (filled in by us; the owner's word replaces it). The four
+rules left a swimmer unable to leave over a bank a block above the water. The
+classic voxel game lifts a swimmer who pushes against such a bank, so
+`physics::step` does: when a swimmer's horizontal move is blocked, and the
+block its feet are in is the top block of its water column (the surface is
+that block's top, `y + 1`; the feet are less than a block under it), the box
+is lifted to stand `CLIMB_BANK` = 1 block over the surface and the same
+horizontal move is made again. The lift stands only if the lifted box is
+blocked by nothing, on the way up or on the move after it. So a bank whose top
+is one block over the surface is climbed, a bank two blocks over is a wall,
+and a one-block bank with a block on it is a wall (the box needs the room).
+The lift is one step of the tick, not a rise over several: the velocity's
+vertical part is zeroed and gravity settles the box on the bank the next
+tick. Only water lifts; on land there is still no step-up. It is in `step`,
+so the server and the client's prediction cannot differ
+(`a_swimmer_climbs_onto_a_one_block_bank_and_prediction_agrees` in
+`crates/server/tests/prediction.rs`). Currents, boats, diving equipment and
+floating items are out of scope (the issue's list).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

@@ -354,3 +354,35 @@ fn a_placed_blast_furnace_burns() {
         Some((rig.item("cubara:steel_ingot"), 1))
     );
 }
+
+#[test]
+fn another_ore_in_the_middle_of_a_block_of_iron() {
+    // 800 ticks into a block of iron (1,600), the player swaps it for raw iron
+    // (100): what has been worked must not count for the raw iron, and nothing
+    // may go wrong.
+    let mut rig = Rig::new();
+    let at = blast_furnace_with(
+        &mut rig,
+        "cubara:blast_furnace",
+        ("cubara:iron_block", 1),
+        ("cubara:oak_log", 2),
+    );
+    for _ in 0..800 {
+        rig.s.tick_world();
+    }
+    let raw = rig.item("cubara:raw_iron");
+    let stack = rig.s.items.as_ref().unwrap().new_stack(raw, 5).unwrap();
+    rig.s.sim.player_mut(rig.who).crafting.set_held(Some(stack));
+    rig.s.apply_as(
+        rig.who,
+        Action::ClickFurnace {
+            pos: at,
+            slot: cubara_server::FurnaceSlot::Input,
+        },
+    );
+    let f = *rig.s.world.furnace_at(at).unwrap();
+    assert_eq!(f.input, Some((raw, 5)), "the click did not swap the input");
+    rig.s.tick_world();
+    let f = *rig.s.world.furnace_at(at).unwrap();
+    assert_eq!(f.output, None, "an ingot out of one tick's work");
+}
