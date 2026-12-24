@@ -137,7 +137,8 @@ fn vs_main(in: VsIn) -> WaterOut {
     let speed = (in.packed2 >> 18u) & 0x3u;
     let flow_dir = (in.packed2 >> 24u) & 0xFu;
     let push = f32((in.packed2 >> 28u) & 0x1u) / 16.0;
-    let on_lattice = origin.xyz + vertex_local_pos(in) * origin.w;
+    let local_pos = vertex_local_pos(in);
+    let on_lattice = origin.xyz + local_pos * origin.w;
     // No crack seal (`face.wgsl`'s `CRACK_SEAL`): a sealed quad overlaps the
     // ones beside it, and where two translucent quads overlap the water is
     // drawn twice -- a darker line along every seam. A pixel a T-junction
@@ -179,7 +180,7 @@ fn vs_main(in: VsIn) -> WaterOut {
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     let near_alpha = select(water_alpha, fall_alpha, sheet);
     out.haze_alpha = vec2<f32>(max(haze, moving_fog), mix(near_alpha, 1.0, toward_join));
-    out.uv = vertex_tile(in);
+    out.uv = vertex_tile(local_pos, face);
     if flow_dir != 0u {
         let a_second = f32((flow_speeds >> (4u * speed)) & 0xFu);
         out.uv = running_tile(world_pos, normal, flow_dir, frame.water.z * a_second);

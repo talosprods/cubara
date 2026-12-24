@@ -1,9 +1,10 @@
 // Packed node-local geometry, textured. Vertices carry a lattice position
-// local to their node plus baked AO, a texture-array layer, a face
-// direction, this corner's own tile coordinate, and the node index itself --
-// see docs/PHASE1_ARCHITECTURE.md §5.2 for the bit layout. World placement is
-// a per-node origin add (scaled by the node's own lattice step) here, not a
-// CPU-side translate.
+// local to their node plus the light there, baked AO, a texture-array layer,
+// a face direction, and the node index itself -- see
+// docs/PHASE1_ARCHITECTURE.md §5.2 for the bit layout. A corner's tile
+// coordinate is not carried: it follows from where the corner stands
+// (`vertex_decode.wgsl`). World placement is a per-node origin add (scaled by
+// the node's own lattice step) here, not a CPU-side translate.
 
 // What moves with the hour -- the sun, the ambient and the haze's colour -- is
 // read from the frame in the vertex stage and handed on in flat words
@@ -92,15 +93,14 @@ struct VsOut {
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
-    // The position, the face, the tile coordinate and the node index are
-    // read by `vertex_decode.wgsl`, as `water.wgsl` reads them; what follows
-    // is the opaque mesh's own.
-    // word 0: x:10 y:10 z:10 ao:2
-    let ao_raw = (in.packed0 >> 30u) & 0x3u;
-
-    // word 1: tex_layer:12 face:3 u:8 v:8 latent:1
+    // The position, the face, the tile that follows from them and the node
+    // index are read by `vertex_decode.wgsl`, as `water.wgsl` reads them;
+    // what follows is the opaque mesh's own.
+    // word 1: tex_layer:12 face:3 latent:1 ao:2 block:4 glow:1
     let tex_layer = in.packed1 & 0xFFFu;
     let face = vertex_face(in);
+    let latent = ((in.packed1 >> 15u) & 1u) == 1u;
+    let ao_raw = (in.packed1 >> 16u) & 0x3u;
 
     // word 2: node_index:16 corner_u:1 corner_v:1 ao_width_log2:2
     //         morph_level:2 morph_delta:10 (read below)
@@ -162,11 +162,10 @@ fn vs_main(in: VsIn) -> VsOut {
         select(0.0, su, ua == 1u) + select(0.0, sv, va == 1u),
         select(0.0, su, ua == 2u) + select(0.0, sv, va == 2u),
     );
-    // A latent riser (word 1's top bit, `Vertex::with_latent`) has no
-    // height until the morph opens it: its vertical seal grows with the
-    // morph, so unmorphed it stays flat and morphed it overlaps the top face
-    // beside it like any riser.
-    let latent = (in.packed1 >> 31u) == 1u;
+    // A latent riser (`Vertex::with_latent`) has no height until the morph
+    // opens it: its vertical seal grows with the morph, so unmorphed it
+    // stays flat and morphed it overlaps the top face beside it like any
+    // riser.
     let seal = outward * vec3<f32>(1.0, select(1.0, morph, latent), 1.0);
     let world_pos = on_grid + seal * (CRACK_SEAL * distance(on_grid, frame.eye.xyz));
 
@@ -248,7 +247,13 @@ fn vs_main(in: VsIn) -> VsOut {
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
-    out.uv = vertex_tile(in);
+    // The tile of where the corner was meshed, not of where the morph has
+    // taken it -- but a latent riser was meshed with no rows at all, so its
+    // tile counts the rows it has at full morph, one a block.
+    out.uv = vertex_tile(
+        local_pos + vec3<f32>(0.0, select(0.0, morph_delta, latent), 0.0),
+        face,
+    );
     out.layers = tex_layer | (parent_layer << 16u);
     return out;
 }

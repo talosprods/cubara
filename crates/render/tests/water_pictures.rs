@@ -16,10 +16,14 @@ const W: u32 = 640;
 const H: u32 = 360;
 const TOP: i32 = 300;
 
-/// A 1,000 x 1,000 top face at node row 0, in the texture `layer`.
+/// How many blocks a cell of the hand-made faces here is: a vertex holds a
+/// place up to 255 (`cubara_voxel::Vertex`), so 1,000 blocks are 250 cells.
+const CELL: u32 = 4;
+
+/// A top face of `size` blocks at node row 0, in the texture `layer`.
 fn slab(id: [i32; 3], origin: [i32; 3], size: [u32; 2], layer: u32) -> cubara_render::MeshedNode {
     let corner = |x: u32, z: u32| {
-        cubara_voxel::Vertex::new(x, 0, z, 3, cubara_voxel::Face::PosY, layer, 0, 0)
+        cubara_voxel::Vertex::new(x / CELL, 0, z / CELL, 3, cubara_voxel::Face::PosY, layer)
     };
     let mut mesh = cubara_voxel::Mesh {
         vertices: vec![
@@ -35,7 +39,7 @@ fn slab(id: [i32; 3], origin: [i32; 3], size: [u32; 2], layer: u32) -> cubara_re
     cubara_render::MeshedNode {
         id: cubara_render::NodeId { level: 0, pos: id },
         origin,
-        scale: 1.0,
+        scale: CELL as f32,
         mesh,
         late_cover: Default::default(),
         local_aabb: cubara_render::culling::Aabb::new(
@@ -51,27 +55,31 @@ fn slab(id: [i32; 3], origin: [i32; 3], size: [u32; 2], layer: u32) -> cubara_re
 
 /// A sea 1,000 x 1,000 at the top of the world's water.
 fn sea(id: [i32; 3], origin: [i32; 3]) -> cubara_render::MeshedNode {
+    // Eight blocks over the node's floor: two cells.
     let corner = |x: u32, z: u32| {
-        cubara_voxel::Vertex::new(x, 8, z, 3, cubara_voxel::Face::PosY, 0, 0, 0)
+        cubara_voxel::Vertex::new(x / CELL, 8 / CELL, z / CELL, 3, cubara_voxel::Face::PosY, 0)
             .with_drop(cubara_voxel::WATER_SURFACE_DROP_16THS)
     };
-    sea_node(
-        cubara_render::NodeId { level: 0, pos: id },
-        [origin[0], origin[1] - 8, origin[2]],
-        cubara_render::WaterMesh {
-            mesh: cubara_voxel::Mesh {
-                vertices: vec![
-                    corner(0, 0),
-                    corner(1000, 0),
-                    corner(1000, 1000),
-                    corner(0, 1000),
-                ],
-                indices: vec![0, 1, 2, 2, 3, 0],
-                ..Default::default()
+    cubara_render::MeshedNode {
+        scale: CELL as f32,
+        ..sea_node(
+            cubara_render::NodeId { level: 0, pos: id },
+            [origin[0], origin[1] - 8, origin[2]],
+            cubara_render::WaterMesh {
+                mesh: cubara_voxel::Mesh {
+                    vertices: vec![
+                        corner(0, 0),
+                        corner(1000, 0),
+                        corner(1000, 1000),
+                        corner(0, 1000),
+                    ],
+                    indices: vec![0, 1, 2, 2, 3, 0],
+                    ..Default::default()
+                },
+                coarser: Vec::new(),
             },
-            coarser: Vec::new(),
-        },
-    )
+        )
+    }
 }
 
 fn save(name: &str, pixels: &[u8]) {

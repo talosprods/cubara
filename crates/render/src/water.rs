@@ -1513,7 +1513,7 @@ mod tests {
         let water = |way, foam| {
             let mut mesh = Mesh::default();
             for (q, face) in (0..).zip(faces) {
-                let vertex = Vertex::new(0, 0, 0, 3, face, 0, 0, 0);
+                let vertex = Vertex::new(0, 0, 0, 3, face, 0);
                 mesh.vertices
                     .extend([vertex.with_flow(way, 0).with_foam(foam); 4]);
                 mesh.indices.extend(QUAD.map(|i| i + 4 * q));
@@ -1544,7 +1544,7 @@ mod tests {
         // one it falls into can be in one node.
         let mut stairs = Mesh::default();
         for (q, (y, drop)) in (0..).zip([(9, 0), (2, 5), (5, 9), (5, 2), (2, 7)]) {
-            let vertex = Vertex::new(0, y, 0, 3, Face::PosY, 0, 0, 0).with_drop(drop);
+            let vertex = Vertex::new(0, y, 0, 3, Face::PosY, 0).with_drop(drop);
             stairs.vertices.extend([vertex.with_flow(1, 0); 4]);
             stairs.indices.extend(QUAD.map(|i| i + 4 * q));
         }
@@ -1985,7 +1985,7 @@ mod tests {
         }
         // And what only a water vertex carries is read where `Vertex` packs
         // it: the drop, the way and the speed it runs, its foam, its push.
-        let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0, 0, 0);
+        let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0);
         for (read, v, value) in [
             (
                 "let drop = f32((in.packed2 >> 20u) & 0xFu) / 16.0;",

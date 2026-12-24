@@ -1061,9 +1061,9 @@ fn water_face(
     }
 }
 
-/// Emit one merged quad of the water mesh: [`push_quad`]'s corners and tile
-/// coordinates, as water vertices ([`Vertex::with_drop`]). A top face is
-/// lowered whole, a side face along its upper edge.
+/// Emit one merged quad of the water mesh: [`push_quad`]'s corners, as water
+/// vertices ([`Vertex::with_drop`]). A top face is lowered whole, a side
+/// face along its upper edge.
 fn push_water_quad(
     mesh: &mut Mesh,
     (d, u, v): (usize, usize, usize),
@@ -1073,10 +1073,10 @@ fn push_water_quad(
     scale: [i32; 3],
 ) {
     let face = Face::from_axis_sign(d, cell.sign);
-    let (verts, uvs, _) = quad_corners(d, u, v, plane, (i, j, w, h), cell.sign, scale);
+    let (verts, _) = quad_corners(d, u, v, plane, (i, j, w, h), cell.sign);
     let top = verts.iter().map(|c| c[1]).max().unwrap_or(0);
     let start = mesh.vertices.len() as u32;
-    for (c, (cu, cv)) in verts.iter().zip(uvs) {
+    for c in &verts {
         let drop = if d == 1 || c[1] == top {
             cell.drop as u32
         } else {
@@ -1093,8 +1093,6 @@ fn push_water_quad(
                 face,
                 // Water has one texture, which its pipeline knows.
                 0,
-                cu as u32,
-                cv as u32,
             )
             .with_drop(drop),
         );
@@ -1564,10 +1562,17 @@ fn wall_ao(
 
 /// The four corners of a merged quad on the plane `plane` along axis `d`,
 /// spanning `w`×`h` cells in the (`u`,`v`) axes from (`i`,`j`) and facing
-/// `sign`: each corner's lattice position, its tile coordinate, and which
-/// side of the quad it is on along `u` and `v` -- in the order the quad is
-/// wound. What an opaque quad and a water quad have in common.
-#[allow(clippy::type_complexity)]
+/// `sign`: each corner's lattice position and which side of the quad it is
+/// on along `u` and `v` -- in the order the quad is wound. What an opaque
+/// quad and a water quad have in common.
+///
+/// No tile coordinate: a corner's tile is where it stands
+/// ([`Vertex::tile`]), **one tile per block** whatever the cell's width, so
+/// a coarse face shows the tile at the size level 0 shows it and the sampler
+/// picks the mip level 0 picks (`docs/PROPOSAL_LOD_TRANSITIONS.md` R4;
+/// issue #423 -- one tile per *cell* drew the pattern 2^level times too
+/// large, most of what changed on the ground when a node swapped levels,
+/// #380).
 fn quad_corners(
     d: usize,
     u: usize,
@@ -1575,8 +1580,7 @@ fn quad_corners(
     plane: i32,
     (i, j, w, h): (i32, i32, i32, i32),
     sign: i8,
-    scale: [i32; 3],
-) -> ([[i32; 3]; 4], [(i32, i32); 4], [(bool, bool); 4]) {
+) -> ([[i32; 3]; 4], [(bool, bool); 4]) {
     let mut base = [0i32; 3];
     base[d] = plane;
     base[u] = i;
@@ -1595,45 +1599,14 @@ fn quad_corners(
     ];
     let c3 = [base[0] + dv[0], base[1] + dv[1], base[2] + dv[2]];
 
-    // Each corner's own texel-tile coordinate, **one tile per block**, tiling
-    // the texture across the merged quad: a cell `scale` blocks wide along an
-    // axis spans `scale` tiles along it, so a coarse face shows the tile at
-    // the size level 0 shows it, and the sampler picks the mip level 0 picks
-    // (`docs/PROPOSAL_LOD_TRANSITIONS.md` R4; issue #423 -- one tile per
-    // *cell* drew the pattern 2^level times too large, most of what changed
-    // on the ground when a node swapped levels, #380). A level-3 node's
-    // faces reach 128 tiles, which the 8-bit fields hold.
-    //
-    // Floors and ceilings take the sweep axes as they come. **Walls do not:**
-    // the sweep axes are (y, z) for an x wall and (x, y) for a z wall, so
-    // following them lays a texture on its side on one and upside down on the
-    // other -- grass hanging off the left edge of a block. A wall's texture
-    // row 0 is its top, so v is measured down from the quad's top edge, and u
-    // runs along the horizontal axis toward the right of someone looking at
-    // the face from outside (so lettering on a furnace would read correctly).
-    let (su, sv) = (scale[u], scale[v]);
-    let tile = |a: i32, b: i32| -> (i32, i32) {
-        match d {
-            // x wall: u axis is y, v axis is z. Right is -z for +x, +z for -x.
-            0 => ((if sign == 1 { h - b } else { b }) * sv, (w - a) * su),
-            // z wall: u axis is x, v axis is y. Right is +x for +z, -x for -z.
-            2 => ((if sign == 1 { a } else { w - a }) * su, (h - b) * sv),
-            _ => (a * su, b * sv),
-        }
-    };
-    let uv0 = tile(0, 0);
-    let uv1 = tile(w, 0);
-    let uv2 = tile(w, h);
-    let uv3 = tile(0, h);
-
     // (du × dv) points toward +d, so keep that order for +d faces and reverse for -d
-    // faces to stay outward/CCW for back-face culling. UV follows the same reorder.
+    // faces to stay outward/CCW for back-face culling.
     // Which side of the quad each corner is on, along the sweep axes u and v.
     let (k0, k1, k2, k3) = ((false, false), (true, false), (true, true), (false, true));
     if sign == 1 {
-        ([c0, c1, c2, c3], [uv0, uv1, uv2, uv3], [k0, k1, k2, k3])
+        ([c0, c1, c2, c3], [k0, k1, k2, k3])
     } else {
-        ([c0, c3, c2, c1], [uv0, uv3, uv2, uv1], [k0, k3, k2, k1])
+        ([c0, c3, c2, c1], [k0, k3, k2, k1])
     }
 }
 
@@ -1670,7 +1643,7 @@ fn push_quad(
         .map(|name| (ctx.layer_of)(name))
         .unwrap_or(0);
 
-    let (verts, uvs, sides) = quad_corners(d, u, v, plane, (i, j, w, h), sign, scale);
+    let (verts, sides) = quad_corners(d, u, v, plane, (i, j, w, h), sign);
     // AO follows the corners' reorder for a -d face.
     let (vao, widths) = if sign == 1 {
         ([ao[0], ao[1], ao[2], ao[3]], ao_width)
@@ -1695,9 +1668,7 @@ fn push_quad(
     let centre = verts.iter().map(at_full).fold([0.0f32; 3], |a, c| {
         [a[0] + c[0] / 4.0, a[1] + c[1] / 4.0, a[2] + c[2] / 4.0]
     });
-    for ((((c, (cu, cv)), a), width), (u_max, v_max)) in
-        verts.iter().zip(uvs).zip(vao).zip(widths).zip(sides)
-    {
+    for (((c, a), width), (u_max, v_max)) in verts.iter().zip(vao).zip(widths).zip(sides) {
         let y = c[1] * scale[1];
         let vertex = Vertex::new(
             (c[0] * scale[0]) as u32,
@@ -1706,8 +1677,6 @@ fn push_quad(
             a as u32,
             face,
             tex_layer,
-            cu as u32,
-            cv as u32,
         )
         .with_corner(u_max, v_max)
         .with_ao_width(width as u32);
@@ -1970,11 +1939,12 @@ fn push_latent_riser(
         for (vertex, at) in mesh.vertices[start..].iter_mut().zip(&corners) {
             let is_top = vertex.y() == upper;
             let delta = if is_top { top } else { bot } as f32 - l.y as f32;
+            // Its tile counts the rows the morph gives it (`Vertex::tile`):
+            // one a block from its top at full morph down to its foot.
             let mut out = vertex
                 .with_y(y)
                 .with_latent(true)
-                .with_morph(morph_level, delta)
-                .with_tile_v(if is_top { 0 } else { (top - bot).max(0) as u32 });
+                .with_morph(morph_level, delta);
             if let (Some(look), Some(p)) = (look, parent) {
                 let toward = std::array::from_fn(|k| at[k] + 0.01 * (centre[k] - at[k]));
                 out = out
@@ -1991,6 +1961,19 @@ mod tests {
     use super::*;
     use crate::registry::{DropRule, Faces, Interact, Material, Shape};
 
+    /// Each corner's tile counted from the quad's lowest, so from 0 up to
+    /// the quad's extent in tiles: the numbers a vertex stored before its
+    /// tile was worked out from where it stands ([`Vertex::tile`],
+    /// `docs/LIGHT.md` §6.2), which the hashes pinned below were taken over
+    /// and which say how many tiles a quad spans, and which way they run.
+    fn tiles_from_the_corner(quad: &[Vertex]) -> Vec<(u32, u32)> {
+        let lowest = |of: fn((i32, i32)) -> i32| quad.iter().map(|v| of(v.tile())).min();
+        let (u0, v0) = (lowest(|t| t.0).unwrap_or(0), lowest(|t| t.1).unwrap_or(0));
+        quad.iter()
+            .map(|v| ((v.tile().0 - u0) as u32, (v.tile().1 - v0) as u32))
+            .collect()
+    }
+
     /// Deterministic FNV-1a-based hash of a mesh's full vertex content (every
     /// public accessor -- position, ao, face, texture layer, tile uv, corner
     /// bits, node index) and its index buffer, in order. Used only to pin
@@ -2006,18 +1989,20 @@ mod tests {
                 h = h.wrapping_mul(0x100000001b3);
             }
         };
-        for v in &mesh.vertices {
-            mix_u32(v.x());
-            mix_u32(v.y());
-            mix_u32(v.z());
-            mix_u32(v.ao());
-            mix_u32(v.face() as u32);
-            mix_u32(v.tex_layer());
-            mix_u32(v.u());
-            mix_u32(v.v());
-            mix_u32(v.corner().0 as u32);
-            mix_u32(v.corner().1 as u32);
-            mix_u32(v.node_index());
+        for quad in mesh.vertices.chunks(4) {
+            for (v, (tile_u, tile_v)) in quad.iter().zip(tiles_from_the_corner(quad)) {
+                mix_u32(v.x());
+                mix_u32(v.y());
+                mix_u32(v.z());
+                mix_u32(v.ao());
+                mix_u32(v.face() as u32);
+                mix_u32(v.tex_layer());
+                mix_u32(tile_u);
+                mix_u32(tile_v);
+                mix_u32(v.corner().0 as u32);
+                mix_u32(v.corner().1 as u32);
+                mix_u32(v.node_index());
+            }
         }
         for &i in &mesh.indices {
             mix_u32(i);
@@ -2742,9 +2727,9 @@ mod tests {
             sides += 1;
             // Looking at the face from outside: forward is -n, up is +y.
             let right = cross([-n[0], -n[1], -n[2]], [0.0, 1.0, 0.0]);
-            for a in quad {
+            for (a, tile) in quad.iter().zip(tiles_from_the_corner(quad)) {
                 assert_eq!(
-                    a.v(),
+                    tile.1,
                     top - a.y(),
                     "{face:?}: v is not measured down from the top"
                 );
@@ -2752,7 +2737,7 @@ mod tests {
                     let along = sub(position(*b), position(*a));
                     let dist = along[0] * right[0] + along[2] * right[2];
                     assert_eq!(
-                        b.u() as f32 - a.u() as f32,
+                        (b.tile().0 - a.tile().0) as f32,
                         dist,
                         "{face:?}: u does not grow to the viewer's right"
                     );
@@ -2943,11 +2928,11 @@ mod tests {
         }
         assert_eq!(latent.len(), 2, "a foot per row of z: {latent:?}");
         for q in latent {
-            for v in q {
+            for (v, tile) in q.iter().zip(tiles_from_the_corner(q)) {
                 assert_eq!(v.y(), 1, "{v:?}");
                 let top = v.morph_delta() == 3.0;
                 assert!(top || v.morph_delta() == 0.0, "{v:?}");
-                assert_eq!(v.v(), if top { 0 } else { 3 }, "one tile a row: {v:?}");
+                assert_eq!(tile.1, if top { 0 } else { 3 }, "one tile a row: {v:?}");
             }
         }
     }
@@ -2969,7 +2954,7 @@ mod tests {
         ];
         let vertices = corners
             .iter()
-            .map(|&([x, y, z], ao)| Vertex::new(x, y, z, ao, Face::PosY, 9, 0, 0))
+            .map(|&([x, y, z], ao)| Vertex::new(x, y, z, ao, Face::PosY, 9))
             .collect();
         let parent_mesh = Mesh {
             vertices,
@@ -3022,7 +3007,7 @@ mod tests {
             let (y0, y1) = rows;
             wall.vertices.extend(
                 [[1, y0, 0], [1, y1, 0], [1, y1, 2], [1, y0, 2]]
-                    .map(|[x, y, z]| Vertex::new(x, y, z, 3, Face::PosX, layer, 0, 0)),
+                    .map(|[x, y, z]| Vertex::new(x, y, z, 3, Face::PosX, layer)),
             );
             wall.indices.extend([0, 1, 2, 0, 2, 3].map(|k| start + k));
         }
@@ -3622,10 +3607,10 @@ mod tests {
         );
         assert_eq!(mesh.triangle_count(), 12);
         for quad in mesh.vertices.as_chunks::<4>().0 {
-            let span = |f: fn(&Vertex) -> u32| {
+            let span = |f: fn(&Vertex) -> i32| {
                 quad.iter().map(f).max().unwrap() - quad.iter().map(f).min().unwrap()
             };
-            let (u, v) = (span(|v| v.u()), span(|v| v.v()));
+            let (u, v) = (span(|v| v.tile().0), span(|v| v.tile().1));
             match quad[0].face() {
                 Face::PosY | Face::NegY => assert_eq!((u, v), (4, 4), "top or bottom"),
                 face => assert_eq!((u, v), (4, 2), "{face:?}: across by down"),
@@ -4485,9 +4470,13 @@ mod tests {
             assert!(top
                 .iter()
                 .all(|v| v.drop_16ths() == WATER_SURFACE_DROP_16THS));
+            let span = |of: fn((i32, i32)) -> i32| {
+                let tiles = top.iter().map(|v| of(v.tile()));
+                tiles.clone().max().unwrap_or(0) - tiles.min().unwrap_or(0)
+            };
             assert_eq!(
-                top.iter().map(|v| (v.u(), v.v())).max(),
-                Some((8, 4)),
+                (span(|t| t.0), span(|t| t.1)),
+                (8, 4),
                 "one tile per block: 8 along z, 4 along x"
             );
         }

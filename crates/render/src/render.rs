@@ -4029,8 +4029,7 @@ mod tests {
             pos: [0, 0, 0],
         };
         let quad = |vertices: usize| {
-            let v =
-                cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+            let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
             cubara_voxel::Mesh {
                 vertices: vec![v; vertices],
                 indices: vec![0, 1, 2, 0, 2, 3],
@@ -4167,7 +4166,7 @@ mod tests {
             level: 0,
             pos: [1, 2, 0],
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let mesh = cubara_voxel::Mesh {
             vertices: vec![v; 4],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -4207,7 +4206,7 @@ mod tests {
     fn late_cover_renderer(pose: CameraPose) -> Option<Renderer> {
         let (mut r, _assets) = Renderer::offscreen(64, 64, pose, ArenaCapacity::FLOOR)?;
         let top = |x: u32, z: u32, u_max, v_max| {
-            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0)
                 .with_corner(u_max, v_max)
         };
         let mut mesh = cubara_voxel::Mesh {
@@ -4373,7 +4372,7 @@ mod tests {
         // One top face over the node's first cell at row 10, and an envelope
         // 30 blocks over it: a cover of one top.
         let top = |x: u32, z: u32, u_max, v_max| {
-            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0)
                 .with_corner(u_max, v_max)
         };
         let mut mesh = cubara_voxel::Mesh {
@@ -4622,7 +4621,7 @@ mod tests {
         });
         // The node's ground: one top face far under the view.
         let top = |x: u32, z: u32, u_max, v_max| {
-            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0)
                 .with_corner(u_max, v_max)
         };
         let mut mesh = cubara_voxel::Mesh {
@@ -4741,7 +4740,7 @@ mod tests {
             );
             return;
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let mesh = cubara_voxel::Mesh {
             vertices: vec![v; 4],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -4919,7 +4918,7 @@ mod tests {
             crate::headless::skip_or_require_gpu("lift_flush_cost_report");
             return;
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let mesh = cubara_voxel::Mesh {
             vertices: vec![v; 4],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -5126,7 +5125,7 @@ mod tests {
             r.last_work().encoded.voxels
         };
         assert!(!frame(&mut r), "bound with no voxel node resident");
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         r.apply_node_updates(
             Vec::new(),
             [MeshedNode {
@@ -5216,7 +5215,7 @@ mod tests {
             level: 0,
             pos: [0, 0, 0],
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         r.apply_node_updates(
             Vec::new(),
             [MeshedNode {
@@ -5283,8 +5282,7 @@ mod tests {
             return;
         };
         let node = |x: i32, vertices: usize, quads: usize| {
-            let v =
-                cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+            let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
             let id = NodeId {
                 level: 0,
                 pos: [x, 0, 0],
@@ -5420,7 +5418,7 @@ mod tests {
         let words = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v);
         let bits = |(u, v): (bool, bool)| u32::from(u) | (u32::from(v) << 1);
         let corners = [(false, false), (true, false), (false, true), (true, true)];
-        let base = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5)
+        let base = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7)
             .with_morph(2, 1.5)
             .with_parent(9, 0.5);
         for corner in corners {
@@ -5447,7 +5445,7 @@ mod tests {
         let wgsl = crate::haze::MESH_WGSL;
         assert!(wgsl.contains("let own_open = (in.packed3 & (1u << 29u)) != 0u;"));
         assert!(wgsl.contains("f32((in.packed3 >> 21u) & 0xFFu) / 255.0"));
-        let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5).with_parent(9, 0.5);
+        let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7).with_parent(9, 0.5);
         let word3 = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v)[3];
         assert_eq!(
             word3(corner) & (1 << 29),
@@ -5463,6 +5461,125 @@ mod tests {
                 "{read} for {open}"
             );
             assert_eq!(v.own_openness(), Some(read));
+        }
+    }
+
+    /// **Every shader unpacks what the CPU packs** (`docs/LIGHT.md` §6.2):
+    /// the position in eight bits an axis, the face, the latent bit and the
+    /// shade where `Vertex` puts them, read by the shader's own shifts; no
+    /// scene shader still reads a bit of the layout before it; and the tile
+    /// the shaders work out from the position is `Vertex::tile`, for every
+    /// face, a latent riser's rows included. Pinned here, since nothing ties
+    /// a shader's shifts to the packing. The cover pass keeps a layout of
+    /// its own, which `cubara_voxel::late_cover` pins beside its packer.
+    #[test]
+    fn every_shader_unpacks_what_the_cpu_packs() {
+        use cubara_voxel::Face;
+        let decode = include_str!("shaders/vertex_decode.wgsl");
+        let (mesh, water) = (crate::haze::MESH_WGSL, crate::haze::WATER_WGSL);
+        for line in [
+            "let x = f32(in.packed0 & 0xFFu);",
+            "let y = f32((in.packed0 >> 8u) & 0xFFu);",
+            "let z = f32((in.packed0 >> 16u) & 0xFFu);",
+            "return (in.packed1 >> 12u) & 0x7u;",
+            "return vec2<f32>(dot(local_pos, TILE_U[face]), dot(local_pos, TILE_V[face]));",
+        ] {
+            assert_eq!(
+                decode.matches(line).count(),
+                1,
+                "vertex_decode.wgsl: {line}"
+            );
+        }
+        for line in [
+            "let tex_layer = in.packed1 & 0xFFFu;",
+            "let latent = ((in.packed1 >> 15u) & 1u) == 1u;",
+            "let ao_raw = (in.packed1 >> 16u) & 0x3u;",
+            "local_pos + vec3<f32>(0.0, select(0.0, morph_delta, latent), 0.0),",
+        ] {
+            assert_eq!(mesh.matches(line).count(), 1, "mesh.wgsl: {line}");
+        }
+        assert_eq!(
+            water
+                .matches("out.uv = vertex_tile(local_pos, face);")
+                .count(),
+            1,
+            "water.wgsl takes its tile from where the corner stands"
+        );
+        // What the layout before this one read: ten bits an axis, the shade
+        // on top of word 0, a stored tile, the latent bit on top of word 1.
+        for (name, wgsl) in [("mesh.wgsl", mesh), ("water.wgsl", water)] {
+            for old in [
+                "0x3FFu",
+                "packed0 >> 30u",
+                "packed1 >> 23u",
+                "packed1 >> 31u",
+            ] {
+                assert!(!wgsl.contains(old), "{name} still reads {old}");
+            }
+        }
+
+        // The shader's shifts, applied to what `Vertex` packs.
+        let words = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v);
+        for (at, ao, face, layer, latent) in [
+            ([200u32, 128, 77], 2u32, Face::NegZ, 0xABCu32, true),
+            ([0, 255, 1], 0, Face::PosY, 0, false),
+            ([255, 0, 128], 3, Face::PosX, 0xFFF, false),
+        ] {
+            let v = Vertex::new(at[0], at[1], at[2], ao, face, layer)
+                .with_latent(latent)
+                .with_sky(5, 9)
+                .with_block_light(11, true)
+                .with_node_index(0xBEEF);
+            let [w0, w1, _, _] = words(v);
+            assert_eq!(
+                [w0 & 0xFF, (w0 >> 8) & 0xFF, (w0 >> 16) & 0xFF],
+                at,
+                "the position"
+            );
+            assert_eq!(w1 & 0xFFF, layer, "the layer");
+            assert_eq!((w1 >> 12) & 0x7, face as u32, "the face");
+            assert_eq!((w1 >> 15) & 1, u32::from(latent), "the latent bit");
+            assert_eq!((w1 >> 16) & 0x3, ao, "the shade");
+        }
+
+        // The two tables the tile is the dot product with, read out of the
+        // shader's text: six rows each, by the packed face.
+        let table = |name: &str| -> Vec<[i32; 3]> {
+            let from = decode
+                .find(&format!("const {name} = array<vec3<f32>, 6>("))
+                .unwrap_or_else(|| panic!("no {name} in vertex_decode.wgsl"));
+            let body = &decode[from..from + decode[from..].find(");").expect("its end")];
+            body.lines()
+                .filter_map(|l| l.trim().strip_prefix("vec3<f32>("))
+                .map(|l| {
+                    let row: Vec<i32> = l
+                        .trim_end_matches("),")
+                        .split(',')
+                        .map(|n| n.trim().parse::<f32>().expect("a number") as i32)
+                        .collect();
+                    [row[0], row[1], row[2]]
+                })
+                .collect()
+        };
+        let (tile_u, tile_v) = (table("TILE_U"), table("TILE_V"));
+        assert_eq!((tile_u.len(), tile_v.len()), (6, 6));
+        let dot = |a: [i32; 3], b: [i32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        for face in Face::DRAW_ORDER {
+            for (latent, delta) in [(false, 0.0f32), (false, 6.0), (true, 6.0), (true, -2.0)] {
+                let v = Vertex::new(3, 5, 9, 3, face, 0)
+                    .with_morph(1, delta)
+                    .with_latent(latent);
+                // `mesh.wgsl`: the position, and a latent riser's rows.
+                let at = [3, 5 + if latent { delta as i32 } else { 0 }, 9];
+                assert_eq!(
+                    (
+                        dot(at, tile_u[face as usize]),
+                        dot(at, tile_v[face as usize])
+                    ),
+                    v.tile(),
+                    "{face:?}, latent {latent}, moving {delta}"
+                );
+            }
         }
     }
 
@@ -5738,7 +5855,7 @@ mod tests {
             level: 0,
             pos: [0, 0, 0],
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let node = MeshedNode {
             trees: Vec::new(),
             id,

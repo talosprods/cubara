@@ -18,6 +18,10 @@ const W: u32 = 160;
 const H: u32 = 120;
 /// How wide a sheet is, past everything an eye over its middle sees.
 const SHEET: i32 = 1000;
+/// How many blocks a cell of a sheet is: a vertex holds a place up to 255
+/// (`cubara_voxel::Vertex`), so a sheet is [`CELLS`] cells of four blocks.
+const CELL: i32 = 4;
+const CELLS: u32 = (SHEET / CELL) as u32;
 
 fn renderer(test: &str) -> Option<Renderer> {
     let camera = CameraPose {
@@ -48,7 +52,7 @@ fn sheet(
     foam: u32,
     push: bool,
 ) -> MeshedNode {
-    let far = SHEET as u32;
+    let far = CELLS;
     let half = SHEET / 2;
     let corners = [[0, 0], [far, 0], [far, far], [0, far]];
     let (vertices, origin): (Vec<[u32; 3]>, _) = match face {
@@ -63,7 +67,7 @@ fn sheet(
         other => panic!("no sheet faces {other:?}"),
     };
     let vertices = vertices.into_iter().map(|[x, y, z]| {
-        Vertex::new(x, y, z, 3, face, 0, 0, 0)
+        Vertex::new(x, y, z, 3, face, 0)
             .with_flow(way, speed)
             .with_foam(foam)
             .with_push(push)
@@ -74,17 +78,20 @@ fn sheet(
         ..Default::default()
     };
     let coarser = Vec::new();
-    sea_node(node(0), origin, WaterMesh { mesh, coarser })
+    MeshedNode {
+        scale: CELL as f32,
+        ..sea_node(node(0), origin, WaterMesh { mesh, coarser })
+    }
 }
 
-/// A wall of one texel of `layer` toward +z, `out` cells of `cell` blocks in
-/// front of the plane through `middle`.
+/// A wall of `layer` toward +z, [`CELLS`] cells of `cell` blocks wide and
+/// high round `middle`, `out` cells in front of the plane through it.
 fn rock(layer: u32, middle: [i32; 3], cell: f32, out: u32) -> MeshedNode {
-    let reach = (SHEET as f32 * cell / 2.0) as i32;
-    let far = SHEET as u32;
+    let reach = (CELLS as f32 * cell / 2.0) as i32;
+    let far = CELLS;
     let mut mesh = Mesh {
         vertices: [[0, 0], [far, 0], [far, far], [0, far]]
-            .map(|[x, y]| Vertex::new(x, y, out, 3, Face::PosZ, layer, 0, 0))
+            .map(|[x, y]| Vertex::new(x, y, out, 3, Face::PosZ, layer))
             .into(),
         indices: vec![0, 1, 2, 0, 2, 3],
         ..Default::default()
@@ -416,7 +423,10 @@ fn a_pushed_wall_is_seen_before_rock_in_its_plane() {
     };
     let eye = (DVec3::new(0.3, 0.2, 3.0), Vec3::new(0.3, -0.2, -1.0));
     let mut seen = |out: u32, wall: Option<bool>| {
-        let mut nodes = vec![rock(0, [0; 3], 1.0 / 32.0, out)];
+        // Under eight blocks wide at this cell: put where it fills the
+        // frame, which sees x from -1.1 to 5.2 and y from -3.5 to 1.6 of
+        // the plane.
+        let mut nodes = vec![rock(0, [1, -2, 0], 1.0 / 32.0, out)];
         nodes.extend(wall.map(|push| sheet(Face::PosZ, [0; 3], (FALLING, 3), MAX_FOAM, push)));
         frame(&mut renderer, nodes, eye, NO_JOIN)
     };

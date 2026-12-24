@@ -446,7 +446,7 @@ fn a_coarse_node_shares_every_edge_in_a_plane_whole() {
 /// sharing an edge with their copies pushed apart.
 #[test]
 fn the_check_sees_a_t_junction_short_ones_and_split_copies() {
-    let v = |x, y, z| Vertex::new(x, y, z, 3, Face::PosZ, 0, 0, 0);
+    let v = |x, y, z| Vertex::new(x, y, z, 3, Face::PosZ, 0);
     // A quad in the plane z = 4, `[a0, a1] x [b0, b1]`, each corner pushed
     // out of it as the mesher pushes it.
     let quad = |m: &mut Mesh, a0, a1, b0, b1| {
@@ -666,6 +666,12 @@ fn tile_row(v: Vertex) -> i32 {
 /// on a wall to the right of someone who looks at it from outside, and down
 /// from its top row. `v` is a corner of `quad` or a vertex on one of its
 /// edges.
+///
+/// This was compared with what the vertices still stored, corner by corner
+/// and for the vertices on edges, on the commit before the stored tile went
+/// (the same nodes: 37,676 corners, 1,354 latent risers, 346 vertices on
+/// edges, none different), so it is the old rule and not a second guess at
+/// the new one.
 fn tile_as_it_was(quad: &[Vertex], v: Vertex) -> (i32, i32) {
     let at = |v: Vertex| [v.x() as i32, tile_row(v), v.z() as i32];
     let lo = |k: usize| quad.iter().map(|&c| at(c)[k]).min().expect("four corners");
@@ -704,9 +710,9 @@ fn opens_outward(quad: &[Vertex]) -> bool {
 /// follows from where the vertex stands ([`Vertex::tile`], `docs/LIGHT.md`
 /// §6.2). Over nodes of all four levels meshed as the game meshes them,
 /// every corner of every quad and every vertex the watertight pass put on a
-/// quad's edge has the tile it had while it was stored, up to one whole
-/// number of tiles a quad -- which the sampler does not see. Latent risers
-/// too, whose rows are the morph's.
+/// quad's edge has the tile it had while it was stored
+/// ([`tile_as_it_was`]), up to one whole number of tiles a quad -- which the
+/// sampler does not see. Latent risers too, whose rows are the morph's.
 #[test]
 fn the_tile_is_the_tile_it_was() {
     let (world, registry, blocks) = setup();
@@ -734,12 +740,7 @@ fn the_tile_is_the_tile_it_was() {
                     continue;
                 }
                 let of = |v: Vertex| {
-                    let (was, is) = ((v.u() as i32, v.v() as i32), v.tile());
-                    assert_eq!(
-                        tile_as_it_was(quad, v),
-                        was,
-                        "{node:?}: the rule written here is not what was stored: {v:?} of {quad:?}"
-                    );
+                    let (was, is) = (tile_as_it_was(quad, v), v.tile());
                     (is.0 - was.0, is.1 - was.1)
                 };
                 let first = of(quad[0]);
@@ -780,7 +781,8 @@ fn the_tile_is_the_tile_it_was() {
             for (i, &v) in mesh.vertices.iter().enumerate().skip(n) {
                 let q = quad_of[i].unwrap_or_else(|| panic!("{node:?}: no triangle uses {v:?}"));
                 let Some(want) = shift[q] else { continue };
-                let (was, is) = ((v.u() as i32, v.v() as i32), v.tile());
+                let quad = &mesh.vertices[4 * q..4 * q + 4];
+                let (was, is) = (tile_as_it_was(quad, v), v.tile());
                 assert_eq!(
                     (is.0 - was.0, is.1 - was.1),
                     want,

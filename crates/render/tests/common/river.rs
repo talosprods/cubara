@@ -256,7 +256,7 @@ fn lay(face: &WaterFace, meshes: &mut BTreeMap<[i32; 3], Mesh>) {
             let at = |v: i32, axis: usize| (v - chunk[axis] * 16) as u32;
             let (x, z) = (at(x, 0), at(z, 2));
             mesh.vertices.push(
-                Vertex::new(x, at(y, 1), z, 3, face.face, 0, z, x)
+                Vertex::new(x, at(y, 1), z, 3, face.face, 0)
                     .with_drop((y * 16 - h) as u32)
                     .with_flow(face.flow.0, face.flow.1)
                     .with_foam(face.foam),

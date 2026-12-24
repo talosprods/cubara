@@ -6668,7 +6668,7 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
     use cubara_voxel::{Face, Mesh, Vertex};
     let quad = |y: u32| {
         let at = |x: u32, z: u32, u_max, v_max| {
-            Vertex::new(x, y, z, 3, Face::PosY, 0, z, x).with_corner(u_max, v_max)
+            Vertex::new(x, y, z, 3, Face::PosY, 0).with_corner(u_max, v_max)
         };
         let mut mesh = Mesh {
             vertices: vec![
@@ -6717,7 +6717,7 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
 fn hour_wall() -> MeshedNode {
     use cubara_voxel::{Face, Mesh, Vertex};
     let at = |x: u32, y: u32, u_max, v_max| {
-        Vertex::new(x, y, 0, 3, Face::PosZ, 0, x, y).with_corner(u_max, v_max)
+        Vertex::new(x, y, 0, 3, Face::PosZ, 0).with_corner(u_max, v_max)
     };
     let mut mesh = Mesh {
         vertices: vec![

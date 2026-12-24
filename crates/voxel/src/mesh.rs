@@ -5,6 +5,8 @@
 //! `wgpu`. The matching `wgpu` vertex layout for [`Vertex`] lives with the code
 //! that owns pipelines, in `cubara-render`.
 
+use crate::light::MAX_LIGHT;
+
 /// Which of the six axis-aligned directions a greedy-meshed face points.
 ///
 /// 3 bits is enough to pack because a greedy-meshed voxel face is always
@@ -79,18 +81,37 @@ impl Face {
     }
 }
 
-const POS_BITS: u32 = 10;
+/// A position runs from 0 to 128, a level-3 node's 16 cells of 8 blocks:
+/// eight bits an axis.
+const POS_BITS: u32 = 8;
 const POS_MASK: u32 = (1 << POS_BITS) - 1;
-const AO_MASK: u32 = 0b11;
+/// The largest node-local coordinate a vertex holds.
+pub const MAX_POSITION: u32 = POS_MASK;
+/// Word 0, above the position: the daylight at this corner and the daylight
+/// the parent level shows there, a level each (`docs/LIGHT.md` §6.2).
+const LIGHT_MASK: u32 = MAX_LIGHT as u32;
+const SKY_SHIFT: u32 = 3 * POS_BITS;
+const PARENT_SKY_SHIFT: u32 = SKY_SHIFT + 4;
 const TEX_LAYER_BITS: u32 = 12;
 const TEX_LAYER_MASK: u32 = (1 << TEX_LAYER_BITS) - 1;
 const FACE_BITS: u32 = 3;
 const FACE_MASK: u32 = 0b111;
-const EXTENT_BITS: u32 = 8;
-const EXTENT_MASK: u32 = (1 << EXTENT_BITS) - 1;
 const FACE_SHIFT: u32 = TEX_LAYER_BITS;
-const U_SHIFT: u32 = TEX_LAYER_BITS + FACE_BITS;
-const V_SHIFT: u32 = TEX_LAYER_BITS + FACE_BITS + EXTENT_BITS;
+/// Word 1, above the face: this vertex is a corner of a latent riser, one
+/// the distance morph opens from no height (`crate::voxel`). `mesh.wgsl`
+/// scales its vertical crack seal by the morph factor, so unmorphed it stays
+/// flat and morphed it seals like any riser, and counts its tile over the
+/// rows the morph gives it ([`Vertex::tile`]).
+const LATENT_BIT: u32 = 1 << (FACE_SHIFT + FACE_BITS);
+const AO_SHIFT: u32 = FACE_SHIFT + FACE_BITS + 1;
+const AO_MASK: u32 = 0b11;
+/// Word 1, above the shade: the lamp light at this corner, a level, and
+/// whether the face is of a block that gives light itself, so that the
+/// level is its own (`docs/LIGHT.md` §6.4).
+const BLOCK_LIGHT_SHIFT: u32 = AO_SHIFT + 2;
+const GLOW_BIT: u32 = 1 << (BLOCK_LIGHT_SHIFT + 4);
+/// Word 1's bits that nothing uses: the nine above the glow.
+pub const FREE_BITS: u32 = !((GLOW_BIT << 1) - 1);
 /// Matches `NodeIndexAllocator`'s `MAX_NODES` in `cubara-render`'s arena; 16
 /// bits is generous headroom over that cap.
 const NODE_INDEX_BITS: u32 = 16;
@@ -153,11 +174,6 @@ const SPEED_MASK: u32 = 0b11;
 const FLOW_SHIFT: u32 = DROP_SHIFT + 4;
 const FLOW_MASK: u32 = 0b1111;
 const PUSH_BIT: u32 = 1 << (FLOW_SHIFT + 4);
-/// Word 1's one spare bit: this vertex is a corner of a latent riser, one
-/// the distance morph opens from no height (`crate::voxel`). `mesh.wgsl`
-/// scales its vertical crack seal by the morph factor, so unmorphed it stays
-/// flat and morphed it seals like any riser.
-const LATENT_BIT: u32 = 1 << 31;
 /// Word 3, the colour morph ([`Vertex::with_parent`]): the parent level's
 /// texture layer (as wide as the vertex's own), its openness in
 /// [`PARENT_OPEN_STEPS`] steps, and whether the vertex has a parent at all.
@@ -193,22 +209,22 @@ const NOT_PARENT_BITS: u32 = OWN_OPEN_BITS | REST_FLIP_BITS;
 pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 * MORPH_DELTA_STEP;
 
 /// A single mesh vertex, packed into 16 bytes: node-local lattice position,
-/// baked ambient occlusion, texture-array layer, face direction, this
-/// vertex's own texel-tile coordinate, the arena node it belongs to, and
-/// what the next coarser level shows where the distance morph takes it
-/// (`docs/PHASE1_ARCHITECTURE.md` §5.2/§5.3).
+/// the light at it, texture-array layer, face direction, baked ambient
+/// occlusion, the arena node it belongs to, and what the next coarser level
+/// shows where the distance morph takes it
+/// (`docs/PHASE1_ARCHITECTURE.md` §5.2/§5.3, `docs/LIGHT.md` §6.2).
 ///
 /// ```text
-/// word 0:  x:10  y:10  z:10  ao:2
-/// word 1:  tex_layer:12  face:3  u:8  v:8  latent:1
+/// word 0:  x:8  y:8  z:8  sky:4  parent_sky:4
+/// word 1:  tex_layer:12  face:3  latent:1  ao:2  block:4  glow:1  (9 unused)
 /// word 2:  node_index:16  corner_u:1  corner_v:1  ao_width_log2:2  morph_level:2  morph_delta:10
 ///   (water)  node_index:16  foam:2  speed:2  drop_16ths:4  flow_dir:4  push:1  (3 unused)
 /// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  rest_flip:2
 /// ```
 ///
 /// A vertex of a node's **water** mesh ([`NodeMesh`]) is the same sixteen
-/// bytes read by another shader (`water.wgsl`): position, face and tile
-/// coordinate where an opaque vertex has them, and in the rest of word 2 its
+/// bytes read by another shader (`water.wgsl`): position, light and face
+/// where an opaque vertex has them, and in the rest of word 2 its
 /// drop ([`Vertex::with_drop`]) and how its face runs
 /// ([`Vertex::with_flow`], [`Vertex::with_foam`], [`Vertex::with_push`]),
 /// where an opaque vertex has its corner, its shade's width and its morph.
@@ -220,16 +236,18 @@ pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 *
 /// vertex's fully morphed position. `mesh.wgsl` blends toward them by the
 /// same factor that moves the vertex, so at the end of its band a node shows
 /// its parent's colours as well as its parent's shape. It is a fourth word
-/// rather than bits found in the other three because none are left there,
-/// and because the fourth word measured free on the M3 (an A/B of a padded
+/// rather than bits found in the other three because none were left there
+/// when it came, and because the fourth word measured free on the M3 (an
+/// A/B of a padded
 /// 16-byte vertex against the 12-byte one, `--bench gate`, two rounds each:
 /// ground 1,125 and 1,128 FPS against 1,130 and 1,125; hill 1,082 and 1,079
 /// against 1,089 and 1,082).
 ///
-/// `u`/`v` are *this vertex's* coordinate -- 0 or the greedy quad's extent,
-/// depending on which of the four corners it is -- not a value shared by the
-/// whole quad. That is what makes the texture tile once per grid cell across
-/// a merged face: each corner samples at its own integer tile coordinate.
+/// **No tile coordinate is stored.** One tile is one block and the sampler
+/// repeats, so a corner's tile follows from where it stands and which way
+/// its face looks ([`Vertex::tile`]); that is what makes the texture tile
+/// once per block across a merged face. The sixteen bits it took, and six
+/// the positions did not need, are where the light is.
 ///
 /// Positions are node-local, not world-space; placing a chunk in the world is
 /// a GPU-side per-node origin add, keyed by `node_index` (word 2). That index
@@ -252,29 +270,24 @@ pub struct Vertex {
 }
 
 impl Vertex {
-    /// `x`/`y`/`z` are node-local lattice coordinates (0..=1023 fits; a full
-    /// chunk only ever uses 0..=16). `ao` is 0..=3 (see the voxel crate's
-    /// `vertex_ao`). `u`/`v` are this corner's own tile coordinate.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        x: u32,
-        y: u32,
-        z: u32,
-        ao: u32,
-        face: Face,
-        tex_layer: u32,
-        u: u32,
-        v: u32,
-    ) -> Self {
+    /// `x`/`y`/`z` are node-local lattice coordinates, in blocks
+    /// (0..=[`MAX_POSITION`]; a level-3 node reaches 128). `ao` is 0..=3
+    /// (see the voxel crate's `vertex_ao`). The vertex is in full daylight
+    /// and no lamp reaches it until [`with_sky`](Self::with_sky) and
+    /// [`with_block_light`](Self::with_block_light) say otherwise.
+    pub fn new(x: u32, y: u32, z: u32, ao: u32, face: Face, tex_layer: u32) -> Self {
         debug_assert!(
             x <= POS_MASK && y <= POS_MASK && z <= POS_MASK,
             "position out of range"
         );
         debug_assert!(ao <= AO_MASK, "ao out of range");
         debug_assert!(tex_layer <= TEX_LAYER_MASK, "texture layer out of range");
-        debug_assert!(u <= EXTENT_MASK && v <= EXTENT_MASK, "u/v out of range");
-        let packed0 = x | (y << POS_BITS) | (z << (2 * POS_BITS)) | (ao << (3 * POS_BITS));
-        let packed1 = tex_layer | ((face as u32) << FACE_SHIFT) | (u << U_SHIFT) | (v << V_SHIFT);
+        let packed0 = x
+            | (y << POS_BITS)
+            | (z << (2 * POS_BITS))
+            | (LIGHT_MASK << SKY_SHIFT)
+            | (LIGHT_MASK << PARENT_SKY_SHIFT);
+        let packed1 = tex_layer | ((face as u32) << FACE_SHIFT) | (ao << AO_SHIFT);
         Self {
             packed0,
             packed1,
@@ -390,7 +403,8 @@ impl Vertex {
     }
 
     /// Returns a copy of this vertex marked as a corner of a latent riser
-    /// (word 1's spare bit, [`LATENT_BIT`]).
+    /// ([`LATENT_BIT`]). Its tile then counts the rows the morph gives it
+    /// ([`tile`](Self::tile)), so set its morph with it.
     pub fn with_latent(self, latent: bool) -> Self {
         Self {
             packed1: (self.packed1 & !LATENT_BIT) | if latent { LATENT_BIT } else { 0 },
@@ -589,15 +603,60 @@ impl Vertex {
         })
     }
 
-    /// Returns a copy of this vertex with its second tile coordinate set
-    /// (on a wall, the one measured down from the quad's top edge) -- for a
-    /// latent riser, whose tile runs over the rows it has at full morph.
-    pub fn with_tile_v(self, v: u32) -> Self {
-        debug_assert!(v <= EXTENT_MASK, "v out of range");
+    /// Returns a copy of this vertex in daylight of level `sky`
+    /// (0..=[`MAX_LIGHT`]), where the parent level shows `parent_sky`
+    /// (`docs/LIGHT.md` §6.2): `mesh.wgsl` goes from the one to the other
+    /// with the morph factor of the vertex's place.
+    pub fn with_sky(self, sky: u32, parent_sky: u32) -> Self {
+        debug_assert!(
+            sky <= LIGHT_MASK && parent_sky <= LIGHT_MASK,
+            "light out of range"
+        );
+        let mask = (LIGHT_MASK << SKY_SHIFT) | (LIGHT_MASK << PARENT_SKY_SHIFT);
         Self {
-            packed1: (self.packed1 & !(EXTENT_MASK << V_SHIFT)) | (v << V_SHIFT),
+            packed0: (self.packed0 & !mask)
+                | ((sky & LIGHT_MASK) << SKY_SHIFT)
+                | ((parent_sky & LIGHT_MASK) << PARENT_SKY_SHIFT),
             ..self
         }
+    }
+
+    /// The daylight at this corner, a level: [`MAX_LIGHT`] under the open
+    /// sky and for every vertex nobody has called
+    /// [`with_sky`](Self::with_sky) on.
+    pub fn sky(self) -> u32 {
+        (self.packed0 >> SKY_SHIFT) & LIGHT_MASK
+    }
+
+    /// The daylight the parent level shows where this corner is.
+    pub fn parent_sky(self) -> u32 {
+        (self.packed0 >> PARENT_SKY_SHIFT) & LIGHT_MASK
+    }
+
+    /// Returns a copy of this vertex lit by lamps to `level`
+    /// (0..=[`MAX_LIGHT`]). `glow`: its face is of a block that gives light
+    /// itself, and `level` is that block's own (`docs/LIGHT.md` §6.4), so
+    /// it is drawn at least that bright at every distance.
+    pub fn with_block_light(self, level: u32, glow: bool) -> Self {
+        debug_assert!(level <= LIGHT_MASK, "light out of range");
+        let mask = (LIGHT_MASK << BLOCK_LIGHT_SHIFT) | GLOW_BIT;
+        Self {
+            packed1: (self.packed1 & !mask)
+                | ((level & LIGHT_MASK) << BLOCK_LIGHT_SHIFT)
+                | if glow { GLOW_BIT } else { 0 },
+            ..self
+        }
+    }
+
+    /// The lamp light at this corner, a level: 0 where no lamp reaches.
+    pub fn block_light(self) -> u32 {
+        (self.packed1 >> BLOCK_LIGHT_SHIFT) & LIGHT_MASK
+    }
+
+    /// Whether [`with_block_light`](Self::with_block_light) marked this
+    /// vertex's face as one that gives light itself.
+    pub fn glows(self) -> bool {
+        self.packed1 & GLOW_BIT != 0
     }
 
     /// Returns a copy of this vertex drawn from texture layer `layer`.
@@ -626,7 +685,7 @@ impl Vertex {
     }
 
     pub fn ao(self) -> u32 {
-        (self.packed0 >> (3 * POS_BITS)) & AO_MASK
+        (self.packed1 >> AO_SHIFT) & AO_MASK
     }
 
     pub fn tex_layer(self) -> u32 {
@@ -661,14 +720,6 @@ impl Vertex {
             Face::PosZ => (x, -y),
             Face::NegZ => (-x, -y),
         }
-    }
-
-    pub fn u(self) -> u32 {
-        (self.packed1 >> U_SHIFT) & EXTENT_MASK
-    }
-
-    pub fn v(self) -> u32 {
-        (self.packed1 >> V_SHIFT) & EXTENT_MASK
     }
 }
 
@@ -774,7 +825,7 @@ mod tests {
     /// leaves the other three words alone; a vertex without it has none.
     #[test]
     fn a_vertex_carries_its_parent_and_keeps_the_rest() {
-        let base = Vertex::new(1023, 7, 512, 2, Face::NegZ, 4095, 255, 200)
+        let base = Vertex::new(255, 7, 128, 2, Face::NegZ, 4095)
             .with_corner(true, false)
             .with_ao_width(3)
             .with_node_index(0xBEEF)
@@ -800,7 +851,7 @@ mod tests {
     /// leave it alone both ways, and it leaves them alone.
     #[test]
     fn a_vertex_keeps_its_own_openness_beside_its_parent() {
-        let base = Vertex::new(1, 2, 3, 0, Face::PosX, 9, 4, 5).with_ao_width(2);
+        let base = Vertex::new(1, 2, 3, 0, Face::PosX, 9).with_ao_width(2);
         assert_eq!(base.own_openness(), None);
         assert!(!base.is_inserted());
         let v = base.with_own_openness(0.6);
@@ -829,7 +880,7 @@ mod tests {
     #[test]
     fn a_vertex_keeps_its_rest_corner_beside_the_rest_of_word_3() {
         let corners = [(false, false), (true, false), (false, true), (true, true)];
-        let base = Vertex::new(1023, 7, 512, 2, Face::NegZ, 4095, 255, 200)
+        let base = Vertex::new(255, 7, 128, 2, Face::NegZ, 4095)
             .with_ao_width(3)
             .with_node_index(0xBEEF)
             .with_morph(2, -3.25);
@@ -866,7 +917,7 @@ mod tests {
     /// an open one, and a dark corner of an 8-wide cell 7/8 open.
     #[test]
     fn openness_is_the_shaders_ao_without_the_floor() {
-        let v = |ao, width| Vertex::new(0, 0, 0, ao, Face::PosY, 0, 0, 0).with_ao_width(width);
+        let v = |ao, width| Vertex::new(0, 0, 0, ao, Face::PosY, 0).with_ao_width(width);
         assert_eq!(v(0, 0).openness(), 0.0);
         assert_eq!(v(3, 0).openness(), 1.0);
         assert!((v(1, 0).openness() - 1.0 / 3.0).abs() < 1e-6);
@@ -876,7 +927,7 @@ mod tests {
 
     #[test]
     fn a_vertex_carries_its_morph_and_keeps_the_rest() {
-        let base = Vertex::new(1023, 7, 512, 2, Face::NegZ, 4095, 255, 200)
+        let base = Vertex::new(255, 7, 128, 2, Face::NegZ, 4095)
             .with_corner(true, false)
             .with_ao_width(3)
             .with_node_index(0xBEEF);
@@ -886,17 +937,12 @@ mod tests {
             assert_eq!(v.morph_delta(), delta.max(-MAX_MORPH_DELTA));
             assert_eq!(v.is_latent(), level % 2 == 1);
             assert_eq!(
-                (
-                    v.x(),
-                    v.y(),
-                    v.z(),
-                    v.ao(),
-                    v.face(),
-                    v.tex_layer(),
-                    v.u(),
-                    v.v()
-                ),
-                (1023, 7, 512, 2, Face::NegZ, 4095, 255, 200)
+                (v.x(), v.y(), v.z(), v.ao(), v.face(), v.tex_layer()),
+                (255, 7, 128, 2, Face::NegZ, 4095)
+            );
+            assert_eq!(
+                (v.sky(), v.parent_sky(), v.block_light(), v.glows()),
+                (MAX_LIGHT as u32, MAX_LIGHT as u32, 0, false)
             );
             assert_eq!(
                 (v.corner(), v.ao_width_log2(), v.node_index()),
@@ -910,11 +956,10 @@ mod tests {
             "quarter blocks"
         );
         assert_eq!(base.with_y(9).y(), 9);
-        assert_eq!(base.with_y(9).z(), 512);
+        assert_eq!(base.with_y(9).z(), 128);
     }
 
     #[test]
-    #[allow(clippy::type_complexity)]
     fn pack_unpack_round_trips_every_field_at_its_limits() {
         let faces = [
             Face::PosX,
@@ -924,33 +969,28 @@ mod tests {
             Face::PosZ,
             Face::NegZ,
         ];
-        let cases: [(u32, u32, u32, u32, u32, u32, u32, u32); 4] = [
-            (0, 0, 0, 0, 0, 0, 0, 0),
+        let cases: [(u32, u32, u32, u32, u32, u32); 4] = [
+            (0, 0, 0, 0, 0, 0),
             (
                 POS_MASK,
                 POS_MASK,
                 POS_MASK,
                 AO_MASK,
                 TEX_LAYER_MASK,
-                EXTENT_MASK,
-                EXTENT_MASK,
                 NODE_INDEX_MASK,
             ),
-            (17, 512, 999, 2, 4095, 200, 3, 12345),
-            (1, 2, 3, 1, 1, 255, 0, 1),
+            (17, 128, 255, 2, 4095, 12345),
+            (1, 2, 3, 1, 1, 1),
         ];
-        for (x, y, z, ao, tex_layer, u, v, node_index) in cases {
+        for (x, y, z, ao, tex_layer, node_index) in cases {
             for face in faces {
-                let vertex =
-                    Vertex::new(x, y, z, ao, face, tex_layer, u, v).with_node_index(node_index);
+                let vertex = Vertex::new(x, y, z, ao, face, tex_layer).with_node_index(node_index);
                 assert_eq!(vertex.x(), x, "x for {face:?}");
                 assert_eq!(vertex.y(), y, "y for {face:?}");
                 assert_eq!(vertex.z(), z, "z for {face:?}");
                 assert_eq!(vertex.ao(), ao, "ao for {face:?}");
                 assert_eq!(vertex.tex_layer(), tex_layer, "tex_layer for {face:?}");
                 assert_eq!(vertex.face(), face, "face round-trip");
-                assert_eq!(vertex.u(), u, "u for {face:?}");
-                assert_eq!(vertex.v(), v, "v for {face:?}");
                 assert_eq!(vertex.node_index(), node_index, "node_index for {face:?}");
             }
         }
@@ -960,7 +1000,7 @@ mod tests {
     /// other, in both orders.
     #[test]
     fn corner_and_node_index_keep_each_other() {
-        let v = Vertex::new(1, 2, 3, 1, Face::PosZ, 7, 4, 5);
+        let v = Vertex::new(1, 2, 3, 1, Face::PosZ, 7);
         let a = v.with_corner(true, false).with_node_index(NODE_INDEX_MASK);
         assert_eq!(
             (a.corner(), a.node_index()),
@@ -979,7 +1019,7 @@ mod tests {
     /// arena insertion.
     #[test]
     fn ao_width_corner_and_node_index_all_keep_each_other() {
-        let v = Vertex::new(1, 2, 3, 1, Face::PosZ, 7, 4, 5);
+        let v = Vertex::new(1, 2, 3, 1, Face::PosZ, 7);
         let a = v
             .with_ao_width(3)
             .with_corner(true, false)
@@ -1004,43 +1044,127 @@ mod tests {
     fn fields_do_not_bleed_into_each_other() {
         // Set only one field at a time to a nonzero value; every other field
         // must read back as zero -- proves the bit ranges don't overlap.
-        let x_only = Vertex::new(POS_MASK, 0, 0, 0, Face::PosX, 0, 0, 0);
-        assert_eq!((x_only.y(), x_only.z(), x_only.ao()), (0, 0, 0));
-
-        let y_only = Vertex::new(0, POS_MASK, 0, 0, Face::PosX, 0, 0, 0);
-        assert_eq!((y_only.x(), y_only.z(), y_only.ao()), (0, 0, 0));
-
-        let z_only = Vertex::new(0, 0, POS_MASK, 0, Face::PosX, 0, 0, 0);
-        assert_eq!((z_only.x(), z_only.y(), z_only.ao()), (0, 0, 0));
-
-        let ao_only = Vertex::new(0, 0, 0, AO_MASK, Face::PosX, 0, 0, 0);
-        assert_eq!((ao_only.x(), ao_only.y(), ao_only.z()), (0, 0, 0));
-
-        let tex_only = Vertex::new(0, 0, 0, 0, Face::PosX, TEX_LAYER_MASK, 0, 0);
-        assert_eq!(tex_only.face(), Face::PosX);
-        assert_eq!((tex_only.u(), tex_only.v()), (0, 0));
-
-        let u_only = Vertex::new(0, 0, 0, 0, Face::PosX, 0, EXTENT_MASK, 0);
-        assert_eq!((u_only.tex_layer(), u_only.v()), (0, 0));
-
-        let v_only = Vertex::new(0, 0, 0, 0, Face::PosX, 0, 0, EXTENT_MASK);
-        assert_eq!((v_only.tex_layer(), v_only.u()), (0, 0));
-
-        let node_index_only =
-            Vertex::new(0, 0, 0, 0, Face::PosX, 0, 0, 0).with_node_index(NODE_INDEX_MASK);
-        assert_eq!(
-            (
-                node_index_only.x(),
-                node_index_only.y(),
-                node_index_only.z(),
-                node_index_only.ao(),
-                node_index_only.tex_layer(),
-                node_index_only.u(),
-                node_index_only.v(),
-            ),
-            (0, 0, 0, 0, 0, 0, 0)
+        // The light is read too: with the sky taken out of a vertex its
+        // words are zero but for the one field.
+        let dark = |v: Vertex| v.with_sky(0, 0);
+        let rest = |v: Vertex| {
+            [
+                v.x(),
+                v.y(),
+                v.z(),
+                v.ao(),
+                v.tex_layer(),
+                v.sky(),
+                v.parent_sky(),
+                v.block_light(),
+                u32::from(v.glows()),
+                u32::from(v.is_latent()),
+                v.node_index(),
+            ]
+        };
+        let only = |v: Vertex, at: usize, value: u32| {
+            let mut want = [0; 11];
+            want[at] = value;
+            assert_eq!(rest(v), want, "field {at}");
+            assert_eq!(v.face(), Face::PosX, "field {at}");
+            assert_eq!(v.packed1 & FREE_BITS, 0, "field {at}: a bit nobody owns");
+        };
+        only(
+            dark(Vertex::new(POS_MASK, 0, 0, 0, Face::PosX, 0)),
+            0,
+            POS_MASK,
         );
-        assert_eq!(node_index_only.face(), Face::PosX);
+        only(
+            dark(Vertex::new(0, POS_MASK, 0, 0, Face::PosX, 0)),
+            1,
+            POS_MASK,
+        );
+        only(
+            dark(Vertex::new(0, 0, POS_MASK, 0, Face::PosX, 0)),
+            2,
+            POS_MASK,
+        );
+        only(
+            dark(Vertex::new(0, 0, 0, AO_MASK, Face::PosX, 0)),
+            3,
+            AO_MASK,
+        );
+        only(
+            dark(Vertex::new(0, 0, 0, 0, Face::PosX, TEX_LAYER_MASK)),
+            4,
+            TEX_LAYER_MASK,
+        );
+        let none = dark(Vertex::new(0, 0, 0, 0, Face::PosX, 0));
+        only(none.with_sky(LIGHT_MASK, 0), 5, LIGHT_MASK);
+        only(none.with_sky(0, LIGHT_MASK), 6, LIGHT_MASK);
+        only(none.with_block_light(LIGHT_MASK, false), 7, LIGHT_MASK);
+        only(none.with_block_light(0, true), 8, 1);
+        only(none.with_latent(true), 9, 1);
+        only(none.with_node_index(NODE_INDEX_MASK), 10, NODE_INDEX_MASK);
+    }
+
+    /// `docs/LIGHT.md` §6.2: a vertex is made in full daylight with no lamp
+    /// on it, which is the light every picture had before light was worked
+    /// out; each of the four light fields holds every level, and setting one
+    /// leaves the others and the rest of the vertex as they were.
+    #[test]
+    fn a_vertex_starts_in_full_light_and_carries_what_it_is_given() {
+        let base = Vertex::new(POS_MASK, 7, 128, AO_MASK, Face::NegZ, TEX_LAYER_MASK)
+            .with_latent(true)
+            .with_corner(true, false)
+            .with_node_index(0xBEEF);
+        let light = |v: Vertex| (v.sky(), v.parent_sky(), v.block_light(), v.glows());
+        assert_eq!(light(base), (15, 15, 0, false), "full, and no lamp");
+        assert_eq!(
+            base.packed0 >> 24,
+            0xFF,
+            "word 0: sky:4 parent_sky:4 on top"
+        );
+        for level in 0..=LIGHT_MASK {
+            let other = LIGHT_MASK - level;
+            let v = base.with_sky(level, other);
+            assert_eq!(light(v), (level, other, 0, false));
+            assert_eq!((v.packed0 >> 24) & 0xF, level, "bits 24-27 of word 0");
+            assert_eq!(v.packed0 >> 28, other, "bits 28-31 of word 0");
+            let w = v.with_block_light(other, level % 2 == 0);
+            assert_eq!(light(w), (level, other, other, level % 2 == 0));
+            assert_eq!((w.packed1 >> 18) & 0xF, other, "bits 18-21 of word 1");
+            assert_eq!((w.packed1 >> 22) & 1, u32::from(level % 2 == 0), "bit 22");
+            assert_eq!(w.packed1 & FREE_BITS, 0, "the nine bits above stay free");
+            assert_eq!(FREE_BITS.count_ones(), 9);
+            assert_eq!(
+                (w.x(), w.y(), w.z(), w.ao(), w.face(), w.tex_layer()),
+                (POS_MASK, 7, 128, AO_MASK, Face::NegZ, TEX_LAYER_MASK)
+            );
+            assert!(w.is_latent());
+            assert_eq!((w.packed2, w.packed3), (base.packed2, base.packed3));
+            // Taken back, it is the vertex it was.
+            assert_eq!(w.with_block_light(0, false).with_sky(15, 15), base);
+        }
+    }
+
+    /// `docs/LIGHT.md` §6.2's table: the tile of a corner is its position
+    /// with a sign. A wall's tile runs down and to the right of someone who
+    /// looks at it from outside; a latent riser's counts the rows the morph
+    /// gives it, since it has none of its own.
+    #[test]
+    fn a_tile_is_where_the_corner_stands() {
+        let at = |face| Vertex::new(3, 5, 9, 3, face, 0);
+        assert_eq!(at(Face::PosX).tile(), (-9, -5));
+        assert_eq!(at(Face::NegX).tile(), (9, -5));
+        assert_eq!(at(Face::PosY).tile(), (9, 3));
+        assert_eq!(at(Face::NegY).tile(), (9, 3));
+        assert_eq!(at(Face::PosZ).tile(), (3, -5));
+        assert_eq!(at(Face::NegZ).tile(), (-3, -5));
+        // A vertex the morph moves keeps the tile of where it was meshed.
+        let moved = at(Face::PosX).with_morph(1, 4.0);
+        assert_eq!(moved.tile(), (-9, -5));
+        // A latent riser's top and foot stand in one row and are tiles apart.
+        let (top, foot) = (
+            moved.with_latent(true),
+            at(Face::PosX).with_morph(1, -2.0).with_latent(true),
+        );
+        assert_eq!((top.tile(), foot.tile()), ((-9, -9), (-9, -3)));
     }
 
     #[test]
@@ -1055,21 +1179,11 @@ mod tests {
 
     /// Issue #341, decision 2: a water vertex's drop is word 2's bits 20-23,
     /// and setting it leaves the fields `water.wgsl` reads beside it alone --
-    /// the position, the face, the tile coordinate and the node index, each
-    /// at its limit.
+    /// the position, the face and the node index, each at its limit.
     #[test]
     fn a_water_vertex_carries_its_drop_and_keeps_the_rest() {
-        let base = Vertex::new(
-            POS_MASK,
-            POS_MASK,
-            POS_MASK,
-            AO_MASK,
-            Face::NegZ,
-            0,
-            EXTENT_MASK,
-            EXTENT_MASK,
-        )
-        .with_node_index(NODE_INDEX_MASK);
+        let base = Vertex::new(POS_MASK, POS_MASK, POS_MASK, AO_MASK, Face::NegZ, 0)
+            .with_node_index(NODE_INDEX_MASK);
         assert_eq!(base.drop_16ths(), 0, "no drop until one is set");
         for drop in [0, 1, 2, 8, MAX_DROP_16THS] {
             let v = base.with_drop(drop);
@@ -1095,13 +1209,13 @@ mod tests {
     /// way round). A vertex is one or the other by the mesh it is in.
     #[test]
     fn the_drop_is_in_the_bits_an_opaque_vertex_morphs_with() {
-        let morphed = Vertex::new(0, 0, 0, 0, Face::PosY, 0, 0, 0).with_morph(3, 0.25);
+        let morphed = Vertex::new(0, 0, 0, 0, Face::PosY, 0).with_morph(3, 0.25);
         assert_eq!(
             morphed.drop_16ths(),
             3 | (1 << 2),
             "the level, and the delta's lowest bits above it"
         );
-        let dropped = Vertex::new(0, 0, 0, 0, Face::PosY, 0, 0, 0).with_drop(2);
+        let dropped = Vertex::new(0, 0, 0, 0, Face::PosY, 0).with_drop(2);
         assert_eq!(dropped.morph_level(), 2, "and a drop reads back as a level");
     }
 
@@ -1111,7 +1225,7 @@ mod tests {
     #[test]
     fn what_a_water_vertex_carries_does_not_overlap() {
         use crate::water::{FALLING, MAX_FOAM, MAX_SPEED};
-        let still = Vertex::new(1, 2, 3, 3, Face::PosZ, 0, 4, 5);
+        let still = Vertex::new(1, 2, 3, 3, Face::PosZ, 0);
         let read = |v: Vertex| {
             let (way, speed) = v.flow();
             let push = u32::from(v.is_pushed());

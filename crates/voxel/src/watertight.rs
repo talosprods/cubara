@@ -705,7 +705,6 @@ fn inserted(q: &Quad, from: Vertex, to: Vertex, p: [i32; 2], push: Option<(bool,
     at[d] = q.plane;
     at[ua] = p[0];
     at[va] = p[1];
-    let tile = |x: u32, y: u32| lerp(x as f32, y as f32).round() as u32;
     let openness = lerp(from.openness(), to.openness());
     let (u_max, v_max) = push.unwrap_or_else(|| {
         // Across the edge, out of the quad; along it, either way.
@@ -723,8 +722,6 @@ fn inserted(q: &Quad, from: Vertex, to: Vertex, p: [i32; 2], push: Option<(bool,
         (openness * 3.0).round().clamp(0.0, 3.0) as u32,
         q.face,
         from.tex_layer(),
-        tile(from.u(), to.u()),
-        tile(from.v(), to.v()),
     )
     .with_corner(u_max, v_max)
     .with_morph(
@@ -790,12 +787,11 @@ mod tests {
     /// A +z face's quad `[a0, a1] x [b0, b1]` on the plane z = 4, as the
     /// mesher pushes one (`push_quad`, sign +1: corners c0..c3 counter-
     /// clockwise from (a0, b0), each marked with its own side), with corner
-    /// AO `ao` and its tile one a block.
+    /// AO `ao`.
     fn quad(m: &mut Mesh, [a0, a1, b0, b1]: [u32; 4], ao: [u32; 4]) {
         let s = m.vertices.len() as u32;
         let corner = |a, b, k: usize, u_max, v_max| {
-            // A +z wall's tile: u along x, v measured down from the top.
-            Vertex::new(a, b, 4, ao[k], Face::PosZ, 3, a - a0, b1 - b).with_corner(u_max, v_max)
+            Vertex::new(a, b, 4, ao[k], Face::PosZ, 3).with_corner(u_max, v_max)
         };
         m.vertices.extend([
             corner(a0, b0, 0, false, false),
@@ -881,7 +877,7 @@ mod tests {
 
     /// `A`'s shade ramps from AO 1 at its foot to 3 at its top; the vertex
     /// put at (2, 1) carries the ramp's value there, (1/3 + 1) / 2, and the
-    /// tile coordinate between its corners'.
+    /// tile of where it stands, which is the one between its corners'.
     #[test]
     fn a_point_on_a_ramp_carries_the_ramps_shade() {
         let w = watertight(&a_t(), Split::Always);
@@ -893,7 +889,8 @@ mod tests {
             .expect("one");
         let open = v.own_openness().expect("its own openness");
         assert!((open - 2.0 / 3.0).abs() <= 0.5 / 255.0 + 1e-6, "{open}");
-        assert_eq!((v.u(), v.v()), (2, 1));
+        // A +z wall's tile: along x, and down.
+        assert_eq!(v.tile(), (2, -1));
         assert_eq!((v.tex_layer(), v.face()), (3, Face::PosZ));
     }
 

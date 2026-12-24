@@ -350,6 +350,7 @@ All 128 bits are used today (`crates/voxel/src/mesh.rs:183` [R]). Two things in 
 | +y, -y | +z | +x |
 
   Checked over all quads of a 16 x 16 slice, six faces and five cell sizes: 2,219,520 corners, 0 wrong [M]. The position is the one **before** the morph, as today.
+  And as built (step 4), against the tile each vertex still stored, on nodes of all four levels of the game's own land: 37,676 corners, 1,354 latent risers and 346 vertices the watertight pass put on an edge, 0 wrong [M, GitHub's machine].
   One exception: a **latent riser** (all four corners in one row until the morph opens it) has `v = -(y + morph_delta)`, a whole number there.
   The watertight pass puts vertices on whole positions only, so the rule holds for them.
 - **Positions, 6 bits.** They run from 0 to 128 and take 10 bits each. 8 are enough.
@@ -784,6 +785,8 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 **Step 4. Free the bits.** Sees: nothing, and that is the test: no golden moves.
 - The tile from the position before the morph; positions in 8 bits; `ao` and `latent` moved; the light fields packed as full; `CoverVertex`'s own packer.
 - Files: `voxel/src/{mesh,voxel,watertight,late_cover}.rs`, `render/src/trees.rs`, `shaders/{vertex_decode,mesh,water,cover}.wgsl`. After 1. Costs: 0 bytes. Useful alone: #371 gets room.
+- What a test's hand-made mesh can no longer ask for: a tile of its own choosing (one texel drawn over a whole quad, a texture upside down) and a place past 255.
+  A quad wider than that is fewer cells at a larger node scale; its texture is then a tile a cell.
 
 **Step 5. Tops and facts.** Sees: nothing. `sky_tops`, `chunk_light`, `FactsCache`, `light_at`, `chunks_lit_by_edit`. Files: `world/src/light.rs` (new), `world/src/keep.rs` (the store of the canyons' records, now for both),
 `world/src/world.rs` (the edits of a box of chunks), `world/src/worldgen/trees.rs` (how high a tree stands over a column). After 3. Costs: nothing calls it; `set_block` is not touched.
