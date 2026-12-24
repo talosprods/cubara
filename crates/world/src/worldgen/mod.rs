@@ -35,7 +35,7 @@ mod test_land;
 mod trees;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
-pub use self::trees::{Oak, TreeSite};
+pub use self::trees::{Oak, TreeSite, LUSH_TREES};
 #[allow(unused_imports)]
 use self::{caves::*, ores::*, trees::*};
 

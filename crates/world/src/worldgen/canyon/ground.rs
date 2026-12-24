@@ -520,6 +520,12 @@ impl Patch {
         (shaped.ground, shaped.cover)
     }
 
+    /// Whether a canyon of the patch has a floor of its own.
+    pub(crate) fn has_floor(&self) -> bool {
+        let floor = |p: &Part| p.walls.as_ref().is_some_and(|w| w.floor().is_some());
+        self.parts.iter().any(floor)
+    }
+
     /// The highest the canyons' own water stands over the patch, blocks above the
     /// sea; `None` where they have none.
     pub(crate) fn highest_water(&self) -> Option<i32> {

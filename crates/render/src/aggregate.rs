@@ -505,7 +505,7 @@ pub struct Materials {
     /// §12.21.9): what the far terrain draws a face's stone with where it is
     /// that rock (`crate::far::FarFace::rock`). After those, one for each of
     /// `cubara_voxel::rock::LOOSE`: what a face's surface block is on a canyon's own
-    /// floor (`crate::far::FarFace::loose`). No part of a slope's own colour.
+    /// floor (`crate::far::FarFace::surface`). No part of a slope's own colour.
     pub rock: [Vec3; CANYON_COLOURS],
     /// How many blocks of soil lie between the surface block and the stone
     /// (`cubara_world::SOIL_DEPTH`; this crate does not depend on the world).

@@ -659,6 +659,7 @@ impl Maps {
         // of a node, the box of a patch), which may be another map level.
         if self.surface_bound_known(min, max).is_none() {
             let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
+            let _ = self.canyon_floor_bound(min, max, Some(true));
         }
     }
 
@@ -743,6 +744,13 @@ pub fn reads_walls(q: i32) -> bool {
 }
 
 impl Maps {
+    /// Whether their canyons have floors of their own
+    /// ([`with_canyon_floors`](Self::with_canyon_floors)).
+    pub fn has_floors(&self) -> bool {
+        let store = self.canyons.as_ref();
+        store.is_some_and(|s| s.floors() != Floors::Valley)
+    }
+
     /// Whether these maps have the giant canyons ([`with_canyons`](Self::with_canyons)).
     pub fn has_canyons(&self) -> bool {
         self.canyons.is_some()
@@ -941,9 +949,10 @@ impl Maps {
     /// The lowest the canyons' own floors cut the land to over `[min, max]`, 1/256
     /// block (§12.21.13); `i32::MAX` where none does. From part 1 and the land's
     /// bound alone: a river from wall to wall is cut [`DEEPEST`] under its own river
-    /// at most, whose level is the land's there, and it reaches no farther from it than the
-    /// floor. `None` if a part or a region is not made and `make` is false.
-    fn canyon_floor_bound(&self, min: [i32; 2], max: [i32; 2], make: bool) -> Option<i32> {
+    /// at most, which lies over the land's lowest there, and it reaches no farther from
+    /// that river than the floor. `make`: `None` for the parts and regions that are
+    /// made and nothing else (`None` if one is not), else whether a worker asks.
+    fn canyon_floor_bound(&self, min: [i32; 2], max: [i32; 2], make: Option<bool>) -> Option<i32> {
         /// The river's own half width and what the floor's record reaches beyond
         /// its edge, at most, blocks.
         const ROUND: i32 = 128;
@@ -955,10 +964,9 @@ impl Maps {
             return Some(low);
         }
         for (ci, cj) in cells_meeting(min, max) {
-            let plan = if make {
-                self.canyon_cell_by(ci, cj, false)
-            } else {
-                store.peek_cell(ci, cj)?
+            let plan = match make {
+                Some(worker) => self.canyon_cell_by(ci, cj, worker),
+                None => store.peek_cell(ci, cj)?,
             };
             for c in &plan.canyons {
                 if c.bottom != Some(FloorKind::River) || c.max_lift_in(min, max) == 0 {
@@ -966,11 +974,11 @@ impl Maps {
                 }
                 let by = c.floor.ceil() as i32 + ROUND;
                 let (a, b) = (min.map(|v| v - by), max.map(|v| v + by));
-                let (lo, _) = if make {
-                    self.ground_bound(a, b)
-                } else {
-                    self.ground_bound_known(a, b)?
-                };
+                let (lo, hi, wet) = self.node_range_in(a, b, &|k| match make {
+                    Some(worker) => Some(self.made_for(k, worker)),
+                    None => self.cache.peek(k),
+                })?;
+                let (lo, _) = widen(bound_level(a, b), lo, hi, wet, self.reach);
                 low = low.min(lo - DEEPEST * 256);
             }
         }
@@ -1661,7 +1669,7 @@ impl Maps {
         let (lo, hi) = self.ground_bound(min, max);
         let made = "made on demand";
         let lift = self.canyon_lift_bound(min, max, true).expect(made);
-        let floor = self.canyon_floor_bound(min, max, true).expect(made);
+        let floor = self.canyon_floor_bound(min, max, Some(false)).expect(made);
         (lo.min(floor), hi.saturating_add(lift))
     }
 
@@ -1684,16 +1692,11 @@ impl Maps {
     /// nothing else: `None` if one it needs is not. Never makes a region and never
     /// waits, so the render thread may call it.
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
-        let (lo, hi) = self.ground_bound_known(min, max)?;
-        let lift = self.canyon_lift_bound(min, max, false)?;
-        let floor = self.canyon_floor_bound(min, max, false)?;
-        Some((lo.min(floor), hi.saturating_add(lift)))
-    }
-
-    /// [`ground_bound`](Self::ground_bound) from the regions that are made.
-    fn ground_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
-        Some(widen(bound_level(min, max), lo, hi, wet, self.reach))
+        let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
+        let lift = self.canyon_lift_bound(min, max, false)?;
+        let floor = self.canyon_floor_bound(min, max, None)?;
+        Some((lo.min(floor), hi.saturating_add(lift)))
     }
 
     fn node_range_in(

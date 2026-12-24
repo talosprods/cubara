@@ -92,7 +92,7 @@ const RIVER_WET: (f64, f64) = (150.0, 900.0);
 const GREEN_WET: (f64, f64) = (150.0, 550.0);
 
 /// The floor drawn for the canyon that starts at `start`.
-fn draw(seed: u64, start: (i64, i64), wet: i32) -> FloorKind {
+pub(super) fn draw(seed: u64, start: (i64, i64), wet: i32) -> FloorKind {
     let between = |(a, b): (f64, f64)| clamp01((f64::from(wet) - a) / (b - a));
     let h = hash(seed + salts::FLOOR_KIND, start.0, start.1);
     if lo01(h) < lerp(RIVER_CHANCE, between(RIVER_WET)) {
@@ -179,9 +179,9 @@ const UNDER_RIVER: f64 = 8.0;
 const STEP_DOWN: i32 = 5;
 
 /// How deep the bed is cut under the river's level at most, blocks: the deepest
-/// river, a pool as far under the river as it may lie, and a block for the
-/// rounding.
-pub(crate) const DEEPEST: i32 = 8 + UNDER_RIVER as i32 + 2;
+/// river, a pool as far under the river as it may lie, the next lower one where the
+/// two meet between two nodes, and two for the bed's own waves and the rounding.
+pub(crate) const DEEPEST: i32 = 8 + UNDER_RIVER as i32 + STEP_DOWN + 2;
 
 /// One node of the lattice.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
