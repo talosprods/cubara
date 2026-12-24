@@ -35,11 +35,11 @@ pub(super) const ROLL: u64 = 690;
 pub(super) const ORE_PLACE: u64 = 730;
 pub(super) const ORE_EDGE: u64 = 731;
 
-/// The cracks (`cracks.rs`): where a node lies, and how the cracks that run east
-/// and those that run south bend.
+/// The cracks (`cracks.rs`): where a node lies, and how the cracks along the grid's
+/// first axis and those along its second bend.
 pub(super) const CRACK_NODE: u64 = 740;
 pub(super) const CRACK_BEND: [u64; 2] = [741, 742];
-/// What a crack has become on a storey, and how wide and high: east, south.
+/// What a crack has become on a storey, and how wide and high: first axis, second.
 pub(super) const CRACK_OPEN: [u64; 2] = [743, 744];
 /// What stands where cracks meet, and how large the room there is.
 pub(super) const CRACK_MEET: u64 = 745;
