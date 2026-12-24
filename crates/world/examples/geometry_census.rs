@@ -24,12 +24,15 @@
 //! meshes the same nodes with and without light on six kinds of the game's
 //! own land and prints the quads and the time of each. `[radius]` is then
 //! how many chunks round each place, 4 if it is not given.
+//!
+//! **`CENSUS_GATE=1` counts the same round the gate's four eyes**: every
+//! node the game holds there, with its own rings, without light and with it.
 
 use std::path::Path;
 
 use cubara_voxel::{BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry, StructureRegistry};
 use cubara_world::light::FactsCache;
-use cubara_world::mesh::{mesh_node, mesh_node_lit};
+use cubara_world::mesh::{build_node_lit, mesh_node, mesh_node_lit};
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_for_radius, NodeKey};
 use cubara_world::{places, TerrainBlocks, World, WorldGen};
 
@@ -67,6 +70,10 @@ fn main() {
         .with_ores(&ores, &registry);
     let world = World::new();
     let layer_of = |_: &str| 0;
+    if std::env::var_os("CENSUS_GATE").is_some() {
+        gate_census(&world, &registry, blocks);
+        return;
+    }
     if std::env::var_os("CENSUS_LIGHT").is_some() {
         let radius = args.first().copied().unwrap_or(4);
         light_census(&world, &registry, blocks, radius);
@@ -301,6 +308,86 @@ fn light_census(world: &World, registry: &BlockRegistry, blocks: TerrainBlocks, 
                 100.0 * (lit as f64 - plain as f64) / plain.max(1) as f64,
             );
         }
+    }
+}
+
+/// What light adds to what the game holds round each of the gate's four eyes
+/// (`cubara_world::eyes`): every node of its own rings there
+/// (`DEFAULT_RING_SCHEDULE`), built by the game's own job without light and
+/// with it. A frame draws the part of these that is in view.
+///
+/// Corners and triangles as the GPU gets them, the water's with the land's.
+/// `CENSUS_SQUASH` is how much flatter than wide the selection is, the game's
+/// own 2 if it is not given.
+fn gate_census(world: &World, registry: &BlockRegistry, blocks: TerrainBlocks) {
+    use cubara_world::eyes::{flight_eye, ground_eye};
+    let gen = WorldGen::new(world.seed());
+    let land = cubara_world::eyes::resolve(&gen);
+    let squash = std::env::var("CENSUS_SQUASH")
+        .ok()
+        .and_then(|k| k.parse().ok())
+        .unwrap_or(2);
+    // About as high over the ground as a player's eye: only the chunk it is
+    // in counts here.
+    let eyes = [
+        ("valley", ground_eye(land.valley, 1.6)),
+        ("pass", ground_eye(land.pass, 1.6)),
+        ("peak", ground_eye(land.peak, 1.6)),
+        ("flight", flight_eye(&land)),
+    ];
+    let layer_of = |_: &str| 0;
+    let snapshot = world.snapshot();
+    println!("eye | level | nodes | corners | with light | more | triangles | with light | more");
+    for (name, eye) in eyes {
+        let [x, y, z] = eye.map(|c| (c.floor() as i32).div_euclid(16));
+        let nodes = desired_nodes_3d(
+            ChunkCoord::new(x, y, z),
+            squash,
+            cubara_world::node::DEFAULT_RING_SCHEDULE,
+        );
+        let facts = FactsCache::new(blocks, registry);
+        // Corners and triangles of a node, its water with its land.
+        let drawn = |node: NodeKey, land: Option<&FactsCache>| {
+            let built = build_node_lit(&snapshot, registry, &layer_of, node, blocks, land);
+            let meshes = built.geometry.iter().map(|g| &g.mesh).chain(&built.water);
+            meshes.fold([0usize; 2], |sum, mesh| {
+                [
+                    sum[0] + mesh.vertices.len(),
+                    sum[1] + mesh.indices.len() / 3,
+                ]
+            })
+        };
+        // A level: its nodes, then corners and triangles without light, then
+        // with it.
+        let mut levels = [[0usize; 5]; 4];
+        for &node in &nodes {
+            let (plain, lit) = (drawn(node, None), drawn(node, Some(&facts)));
+            let row = &mut levels[node.level as usize];
+            let add = [1, plain[0], plain[1], lit[0], lit[1]];
+            *row = std::array::from_fn(|i| row[i] + add[i]);
+        }
+        let all = levels.iter().fold([0usize; 5], |sum, row| {
+            std::array::from_fn(|i| sum[i] + row[i])
+        });
+        let more = |plain: usize, lit: usize| {
+            let more = lit as i64 - plain as i64;
+            format!(
+                "{more:+} ({:+.2}%)",
+                100.0 * more as f64 / plain.max(1) as f64
+            )
+        };
+        let line =
+            |level: &str, [nodes, corners, triangles, lit_corners, lit_triangles]: [usize; 5]| {
+                println!(
+                "{name} | {level} | {nodes} | {corners} | {lit_corners} | {} | {triangles} | {lit_triangles} | {}",
+                more(corners, lit_corners),
+                more(triangles, lit_triangles),
+            );
+            };
+        for (level, row) in levels.iter().enumerate() {
+            line(&level.to_string(), *row);
+        }
+        line("all", all);
     }
 }
 
