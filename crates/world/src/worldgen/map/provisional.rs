@@ -159,7 +159,7 @@ pub const ISLAND_PEAK: f64 = 0.25;
 /// island of 300 blocks would be 10 high and show from 1.5 km.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.25];
+pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.32];
 /// The share of the inland seas' candidates the decided land keeps: with fewer
 /// arms than land, more discs are whole land, and without this there are 71 to
 /// 104 inland seas where the land the game has holds 57 to 79.
@@ -173,4 +173,4 @@ pub const LAKE_ISLAND_RADIUS: f64 = 600.0;
 /// The least an island stands over the water in its middle, as a share of its
 /// radius: what `an_island_shows` proves and the rule of sight is asked with.
 /// The design asks a tenth; the lowest of 48 measured stands at 0.163.
-pub const ISLAND_SHOWS: f64 = 0.15;
+pub const ISLAND_SHOWS: f64 = 0.2;

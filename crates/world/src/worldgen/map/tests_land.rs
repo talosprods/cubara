@@ -1268,11 +1268,11 @@ fn a_lake_has_an_island_one_time_in_three() {
 /// game has stay where they are (`docs/LAND.md` §7); these are the new land's
 /// own, blessed again whenever a step moves it on purpose.
 const PINNED_DECIDED: [(usize, i64, i64, u64); 5] = [
-    (0, 0, 0, 0),
-    (1, 0, 0, 0),
-    (2, 0, 0, 0),
-    (3, 0, 0, 0),
-    (3, 0, 0, 0),
+    (0, 0, -1, 0xacc0_7094_7a59_8d41),
+    (1, 0, -1, 0x7370_8a20_8814_acf8),
+    (2, 2, -1, 0x5b62_2b01_b45c_4cff),
+    (3, 20, -4, 0xfd92_d1c7_0ca5_d34b),
+    (3, 34, -38, 0),
 ];
 
 #[test]
