@@ -47,7 +47,11 @@ fn a_slope_of_layers_has_one_colour_at_every_level() {
     let rock = |measure: &dyn Fn(Footprint) -> Measure| {
         let mut all = Faces::default();
         for &fp in &slope {
-            all.add(&measure(fp).faces);
+            // With what the harness counts apart, over ground a cave has opened: a wall
+            // of rock is one there as well, and a wide quad nearly always holds some.
+            let measured = measure(fp);
+            all.add(&measured.faces);
+            all.add(&measured.cave);
         }
         let stone: f64 = all.material.iter().map(|m| m[STONE]).sum();
         (rock_of(&setup, &all), stone)

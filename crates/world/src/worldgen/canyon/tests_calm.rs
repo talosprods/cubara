@@ -265,9 +265,9 @@ fn nodes(level: u32) -> Vec<(WorldGen, NodeKey)> {
 /// **A coarse cell wears the rock of a real block**: the one that holds the cell's
 /// top wears the rock of the top block of one of its columns, or, where that lies
 /// farther off than the cell is wide, the rock at its own height: a cell half way down
-/// a cliff once wore the rock of the rim, a speck of another colour in every band of a
-/// canyon's wall. One of a wall wears a rock that lies in its rows in one of its
-/// columns. Never an ore.
+/// a cliff once wore the rock of the rim, and one over a cave's mouth that of its floor,
+/// specks of another colour in every band of a canyon's wall. One of a wall wears a rock
+/// that lies in its rows in one of its columns. Never an ore.
 #[test]
 fn a_coarse_cell_wears_the_rock_of_a_real_block() {
     let blocks = blocks();
@@ -556,7 +556,7 @@ fn a_lone_block_of_a_prepared_node_makes_no_region() {
             let gen = make();
             let maps = gen.maps();
             let (lo, hi) = Squares::area([x, z], [x, z]);
-            maps.prepare(lo, hi, 16);
+            maps.prepare_land(lo, hi, 16);
             assert!(maps.land_ready(lo, hi, 1), "{x} {z}");
             assert!(!maps.ready([x, z], [x, z], 1), "{x} {z}");
             waited += 1;

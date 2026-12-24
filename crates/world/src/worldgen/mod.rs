@@ -2043,26 +2043,30 @@ impl WorldGen {
             flow: 0,
             cover: c.cover,
         };
-        match self.pit_from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, rocks) {
-            Some(floor) => floor,
-            None => match self.layer_at(top, c.cover, wet, top) {
-                GroundLayer::Surface => rocks.blocks.grass,
-                GroundLayer::Soil => rocks.blocks.soil,
-                // The rock of the picked column's own top block, which level 0 shows
-                // from above; the cell's top may be another height. On a cliff that
-                // block can lie farther above or under the cell than the cell is wide:
-                // there the rock of the cell's own height, which level 0's wall shows.
-                GroundLayer::Stone => {
-                    let near = (c.top - top).abs() <= covered.len().isqrt() as i32;
-                    let row = if rocks.in_layers() && near {
-                        c.top
-                    } else {
-                        top
-                    };
-                    let [x, z] = rocks.column([x, z], c.at);
-                    rocks.stone([x, top, z], row)
-                }
-            },
+        // Rock in layers. What level 0 shows from above there can lie farther above or
+        // under the cell than the cell is wide: the rim of a cliff, the floor of a pit.
+        // Its rock would be a speck of another colour on the wall; the cell shows the
+        // rock of its own height, as level 0's wall does.
+        let far_off = (c.top - top).abs() > covered.len().isqrt() as i32;
+        let rock_at = |row: i32| {
+            let [x, z] = rocks.column([x, z], c.at);
+            rocks.stone([x, top, z], row)
+        };
+        let from_above = [x + c.at[0] as i32, z + c.at[1] as i32];
+        if let Some(floor) = self.pit_from_above(from_above[0], from_above[1], column, rocks) {
+            let layer = self.layer_at(c.surface, c.cover, column.water_top.is_some(), c.top);
+            let of_rock = rocks.in_layers() && layer == GroundLayer::Stone;
+            return if of_rock && far_off {
+                rock_at(top)
+            } else {
+                floor
+            };
+        }
+        match self.layer_at(top, c.cover, wet, top) {
+            GroundLayer::Surface => rocks.blocks.grass,
+            GroundLayer::Soil => rocks.blocks.soil,
+            GroundLayer::Stone if rocks.in_layers() && !far_off => rock_at(c.top),
+            GroundLayer::Stone => rock_at(top),
         }
     }
 
