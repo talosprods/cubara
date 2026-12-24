@@ -224,8 +224,8 @@ fn surface_at_feet(aabb: &Aabb, is_water: &impl Fn(i32, i32, i32) -> bool) -> Op
 
 /// Where a swimmer pushed against a wall ends up, if the wall is a bank it
 /// climbs out onto: `flat` (the box after the vertical move, before the
-/// horizontal ones) lifted so its feet stand [`CLIMB_BANK`] block over the
-/// water's surface, then moved horizontally again. `None` when it does not
+/// horizontal ones) lifted, no higher than it needs to be (to the surface's height, else
+/// [`CLIMB_BANK`] block over it), then moved horizontally again. `None` when it does not
 /// apply, or when the lifted box is blocked: by a ceiling, by a bank higher
 /// than that, or by a block over the bank.
 fn climb_out(
@@ -240,15 +240,20 @@ fn climb_out(
         return None;
     }
     let surface = surface_at_feet(&flat, is_water)?;
-    let lift = Fixed::from_blocks(surface + CLIMB_BANK) - flat.feet().y;
-    let (lifted, blocked, _) = move_axis(flat, 1, lift, is_solid);
-    if blocked {
-        return None;
-    }
     let per_tick = |v: Fixed| v.div_floor(TICKS_PER_SECOND);
-    let (lifted, x_blocked, _) = move_axis(lifted, 0, per_tick(player.velocity.x), is_solid);
-    let (lifted, z_blocked, _) = move_axis(lifted, 2, per_tick(player.velocity.z), is_solid);
-    (!x_blocked && !z_blocked).then_some(lifted)
+    // The lowest lift that works: first onto the surface's own height (a bank
+    // level with the water, which is then walked onto and not hopped), and
+    // only if that is still blocked one block over it.
+    (0..=CLIMB_BANK).find_map(|over| {
+        let lift = Fixed::from_blocks(surface + over) - flat.feet().y;
+        let (lifted, blocked, _) = move_axis(flat, 1, lift, is_solid);
+        if blocked {
+            return None;
+        }
+        let (lifted, x_blocked, _) = move_axis(lifted, 0, per_tick(player.velocity.x), is_solid);
+        let (lifted, z_blocked, _) = move_axis(lifted, 2, per_tick(player.velocity.z), is_solid);
+        (!x_blocked && !z_blocked).then_some(lifted)
+    })
 }
 
 /// Advance one fixed tick of walking physics. Turns by `input.look_delta`
@@ -886,6 +891,24 @@ mod water_tests {
         assert_eq!(feet_of(&player), Fixed::from_blocks(5), "not on the bank");
         assert!(player.pos.z < Fixed::ZERO, "still in the water's column");
         assert!(player.on_ground);
+    }
+
+    /// **A bank level with the water is walked onto, not hopped**: on no tick
+    /// do the feet come more than a hair above its top (`y = 4`).
+    #[test]
+    fn a_swimmer_pushed_against_a_level_bank_is_not_lifted_over_it() {
+        let mut player = player_with_feet_at(Fixed::from_raw(7 * ONE / 2));
+        let solid = bank(3);
+        let hair = Fixed::from_raw(ONE / 100);
+        for tick in 0..40 {
+            step(&mut player, &forward(), &solid, pool_by_the_bank);
+            assert!(
+                feet_of(&player) <= Fixed::from_blocks(4) + hair,
+                "tick {tick}: feet at {:?}, over a bank topped at 4",
+                feet_of(&player)
+            );
+        }
+        assert!(player.pos.z < Fixed::ZERO, "never got onto the bank");
     }
 
     /// **A bank two blocks over it stays a wall**.

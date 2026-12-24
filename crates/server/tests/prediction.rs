@@ -670,6 +670,31 @@ fn a_swimmer_climbs_onto_a_one_block_bank_and_prediction_agrees() {
     assert_eq!(h.believed(), h.authoritative());
 }
 
+/// **A bank level with the water is walked onto without a hop**, and the
+/// client predicted that too: on no tick does the client believe the feet
+/// more than a hair over the lane's floor.
+#[test]
+fn a_level_bank_is_walked_onto_without_a_hop_and_prediction_agrees() {
+    let mut h = Harness::with_bank(0);
+    let mut highest = f32::MIN;
+    for (i, frame) in swim_script().iter().enumerate() {
+        if i == 40 {
+            h.mispredictions = 0;
+            h.checked = 0;
+        }
+        h.tick(*frame);
+        highest = highest.max(-h.depth_below_the_lane());
+    }
+    h.settle();
+    assert!(
+        highest <= 0.01,
+        "the feet came {highest} over the level bank"
+    );
+    assert!(h.believed().pos.z.floor_block() < h.lane[2] - POOL_FAR - 1);
+    assert!(h.checked > 500, "only {} predictions checked", h.checked);
+    assert_eq!(h.mispredictions, 0, "prediction disagreed with the server");
+}
+
 /// A bank two blocks high stays a wall, on both sides alike.
 #[test]
 fn a_two_block_bank_stays_a_wall_and_prediction_agrees() {
