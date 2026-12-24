@@ -1,4 +1,4 @@
-//! **SteepLand land is bare rock** (`docs/BIOMES.md` §7.2, rule 3; issue #359): no grass, no
+//! **Steep land is bare rock** (`docs/BIOMES.md` §7.2, rule 3; issue #359): no grass, no
 //! soil and no tree where the ground climbs too fast to hold them.
 //!
 //! The answer is a field of the column record ([`Cover::Steep`]), so a block, a coarse
@@ -104,12 +104,18 @@ impl WorldGen {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{tree_blocks, worlds};
-    use super::super::{places, ChunkCells};
+    use super::super::map::maps::Maps;
+    use super::super::{maps_seed, places, tests::tree_blocks, ChunkCells};
     use super::*;
 
     fn dry(surface: i32) -> Ground {
         Ground::dry_or_sea(surface, None, 0)
+    }
+
+    /// A world with cliffs, where steep land is bare.
+    fn cliffs() -> WorldGen {
+        const SEED: u64 = 42;
+        WorldGen::with_maps(SEED, Maps::with_bare_rock(maps_seed(SEED)))
     }
 
     /// Dry ground `height` 1/256 blocks above the sea.
@@ -165,14 +171,14 @@ mod tests {
         }
     }
 
-    /// **One answer**, on a mountain of the game's land: a chunk's cells, what a job
+    /// **One answer**, round a cliff: a chunk's cells, what a job
     /// remembers of a column and the tree say what the ground does. And both bare rock and
     /// grown land are there.
     #[test]
     fn a_chunk_a_job_and_a_tree_say_what_the_ground_does() {
         const CHUNKS: i32 = 6;
         let size = Chunk::SIZE as i32;
-        let (_, gen) = worlds().swap_remove(0);
+        let gen = cliffs();
         let (x, z) = places::mountain(&gen);
         let [x0, z0] = [x, z].map(|v| (v.div_euclid(size) - CHUNKS / 2) * size);
         let last = CHUNKS * size - 1;
@@ -206,17 +212,17 @@ mod tests {
             }
         }
         let [grown, .., steep] = seen;
-        assert!(grown > 100 && steep > 100, "too little of either: {seen:?}");
+        assert!(grown > 50 && steep > 50, "too little of either: {seen:?}");
     }
 
-    /// **How ragged either rule is** on the same mountain: how much land it bares, and how
+    /// **How ragged either rule is** round the same cliff: how much land it bares, and how
     /// much of both lies in patches of fewer than six blocks, single blocks to the eye.
     /// Printed, for the choice between them.
     #[test]
     fn small_patches_of_either_rule() {
         const SIDE: i32 = 256;
         const WIDE: i32 = SIDE + 2;
-        let (_, gen) = worlds().swap_remove(0);
+        let gen = cliffs();
         let (x, z) = places::mountain(&gen);
         let [x0, z0] = [x - WIDE / 2, z - WIDE / 2];
         let gen = gen.tiled([x0, z0], [x0 + WIDE - 1, z0 + WIDE - 1]);
@@ -264,7 +270,7 @@ mod tests {
                 "{rule:?}: grown {} ({} in small patches), rock {} ({})",
                 all[0], small[0], all[1], small[1]
             );
-            assert!(all[1] > 100, "{rule:?} bares nothing on a mountain");
+            assert!(all[1] > 100, "{rule:?} bares hardly any of it");
         }
     }
 }

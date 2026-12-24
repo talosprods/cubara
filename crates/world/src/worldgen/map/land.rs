@@ -96,7 +96,7 @@ pub struct LandRules {
     /// The rock in the climb, passes, hills and deltas (step 5); not built yet.
     pub ranges: bool,
     /// What steep land wears (`docs/BIOMES.md` §7.2, rule 3).
-    pub steep: Steep,
+    pub steep: SteepLand,
 }
 
 /// What steep land wears.

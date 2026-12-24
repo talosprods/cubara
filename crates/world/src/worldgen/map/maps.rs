@@ -159,6 +159,25 @@ impl Maps {
         Self::build(seed, Steep::new(seed).with_rock(), KEEP, reach, false)
     }
 
+    /// [`with_rock`](Self::with_rock) where steep land is bare rock: ground with cliffs
+    /// for the tests of that rule. The game's own land has hardly a step of 2 before its
+    /// mountains are built (#357).
+    #[cfg(test)]
+    pub(crate) fn with_bare_rock(seed: u64) -> Arc<Self> {
+        let rules = LandRules {
+            steep: super::land::SteepLand::Steps,
+            ..LandRules::AS_BUILT
+        };
+        Self::build_on(
+            seed,
+            Steep::new(seed).with_rock(),
+            KEEP,
+            REACH,
+            [false, false, false, false],
+            rules,
+        )
+    }
+
     /// The maps of a land whose rock has every layer of hardness 1: the proof that
     /// the rock's machinery adds nothing of its own.
     pub fn with_uniform_rock(seed: u64) -> Arc<Self> {
@@ -893,7 +912,7 @@ impl Maps {
 impl Maps {
     /// What steep land wears on this land.
     #[inline]
-    pub(crate) fn steep_rule(&self) -> super::land::Steep {
+    pub(crate) fn steep_rule(&self) -> super::land::SteepLand {
         self.land.rules().steep
     }
 
