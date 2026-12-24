@@ -680,9 +680,19 @@ impl LandField {
                     && self.seas(c.x + a * 9000.0, c.z + b * 9000.0).0 > LAND_SEEN
             })
         };
+        // Nor where an island of a group may lie within its reach: there the
+        // ground is the group's, and low at its shore.
+        let grouped = || {
+            self.near_a_group(c.x, c.z)
+                || RING.iter().any(|&(a, b)| {
+                    self.near_a_group(c.x + 0.5 * a * edge, c.z + 0.5 * b * edge)
+                        || self.near_a_group(c.x + a * edge, c.z + b * edge)
+                })
+        };
         let stands = deep < 0.0
             && wanted
             && !seen()
+            && !grouped()
             && [0.0, 0.25, 0.5, 0.75, 1.0, 1.2].iter().all(|&s| {
                 let d = edge + s * ISLAND_CLEAR;
                 RING.iter()
@@ -887,8 +897,9 @@ impl LandField {
             return (GROUP_PEAK * v, false);
         }
         if v > -0.1 {
-            // A shelf: the sea floor comes up towards the island.
-            c *= -v / 0.1;
+            // A shelf: the sea floor comes up towards the island. Where the
+            // island itself may not stand, too near the land, a shoal is left.
+            c *= (-v / 0.1).clamp(0.2, 1.0);
         }
         if level >= ISLAND_LEVEL {
             return self.islands_in(x, z, (c, inland));
