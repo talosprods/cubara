@@ -294,6 +294,15 @@ fn the_seal_holds_water_from_a_cave() {
         (bare(y + 7), dry(y - 9), Level0::Air, "in a bare wall"),
         (bare(y), dry(y - 9), Level0::Air, "its surface"),
         (
+            Ground {
+                cover: Cover::Bare,
+                ..sea(y + 1, y + 40)
+            },
+            sea(y + 1, y + 40),
+            Level0::Ground,
+            "in a bare bed",
+        ),
+        (
             dry(y + 30),
             sea(y - 5, y + 3),
             Level0::Sealed,

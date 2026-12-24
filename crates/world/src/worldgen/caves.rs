@@ -118,13 +118,12 @@ impl WorldGen {
         if y <= own.surface - CAVE_ROOF {
             return self.is_cracked(cracks, [x, y, z]);
         }
-        // (The ground of a wide far quad is not the blocks': its walls are whole.)
-        if own.cover != Cover::Bare || self.lod.is_some() {
-            return false;
-        }
+        // Under water a wall keeps the roof: a bed is whole. (And the ground of a wide
+        // far quad is not the blocks', so its walls are.)
+        let opens = own.cover == Cover::Bare && own.water.is_none() && self.lod.is_none();
         // The block itself, or what lies right under too thin a roof.
         let lowest = y.min(own.surface - BARE_ROOF + 1);
-        (lowest..=y).any(|y| self.is_cracked(cracks, [x, y, z]))
+        opens && (lowest..=y).any(|y| self.is_cracked(cracks, [x, y, z]))
     }
 
     /// Whether a block lies in a piece of the cracks: from the job's blocks, or from
@@ -256,9 +255,9 @@ impl WorldGen {
     /// where no level opens it through ground level 0 draws
     /// ([`cave_opens_only_where_level_0_does`](Self::cave_opens_only_where_level_0_does)).
     ///
-    /// None in a world with the caves along the cracks: a roof lies over each of
-    /// them, and what no one can see from outside is drawn at level 0 alone
-    /// (`docs/CAVES.md` §8.6).
+    /// None in a world with the caves along the cracks (`docs/CAVES.md` §8.6): where
+    /// one stands open to the sky, the tops of its columns say so. The rest lies under
+    /// a roof, where no one sees it from afar, and is drawn at level 0 alone.
     pub(super) fn row_is_cave(
         &self,
         columns: impl Iterator<Item = (i32, i32, i32)>,

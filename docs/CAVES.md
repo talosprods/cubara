@@ -188,7 +188,7 @@ next leave no way round.
   cliff, so no roof of one height does: with 8 a gallery stops two blocks short of the air all along it. With 2, as this design first had it, it opens in
   slits, 120 of the 169 mouths of one canyon. With 1 those become holes, but where a passage runs just under the slope its roof is single blocks that hang in
   the air. (Set 3, from one spot.) An open column is a pit like a sinkhole's: its top is the passage's floor, for every level of detail (§8.6).
-  In the land's own ground, a canyon's grown terraces among it, the roof is 8 as everywhere.
+  In the land's own ground, a canyon's grown terraces among it, the roof is 8 as everywhere, and so it is where a wall runs on under water.
 - **A sinkhole** is a piece the roof does not hold: a ramp from a node up to the ground. (The other two: a drowned mouth, §4.7, and a
   volcano's pipe, §4.9.)
   - Where: one node in 20, by a draw that asks nothing of the land. Only for such a node the ground is read. It gets a sinkhole when a
@@ -601,10 +601,10 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   passage's floor). `every_level_stands_in_an_open_wall`. `no_coarse_node_draws_a_cave`.
   `every_valley_a_job_reads_is_made_ready` and `a_prepared_job_finds_its_valleys_made`. `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens
   `cave_gallery`, on the test land, and `cave_mouth_in_a_wall`, in a canyon: the test land has no wall steep enough.
-- Counts, by `examples/cave_mouths`: 23 mouths a kilometre of canyon wall, 103 of them in 4 km² of one canyon. 82 are two blocks high or more, and
-  55 of those can be walked into from the ground beside. Two of the 55 lead on foot to a great hall, the nearer one after 223 blocks. (With
-  a roof of 2 under bare rock: 169, 49 and 22. With 8 there too: 40 and 38.) None in a square kilometre round each of the four gate eyes, where no
-  canyon is. Fewer than one per 2 km of wall would have asked for the thin roof under any column that stands 6 or more above its
+- Counts, by `examples/cave_mouths`: 22 mouths a kilometre of canyon wall, 99 of them in 4 km² of one canyon. 93 are two blocks high or more, and
+  66 of those can be walked into from the ground beside. Two of the 66 lead on foot to a great hall, the nearer one after 223 blocks. (With
+  a roof there of 2: 169, 49 and 22. Of 1: 103, 82 and 55. Of 8: 40 and 38.) None in a square kilometre round each of the four gate eyes, where no
+  canyon is. Fewer than one per 2 km of wall would have asked for the open wall under any column that stands 6 or more above its
   lowest neighbour.
 
 **Step 3. Ramps, shafts and great halls.**
