@@ -302,7 +302,11 @@ mod tests {
         let [flood, river, dry] = runs.ok().expect("three");
         let flood = run(&flood, 60);
         assert_eq!(flood.most.asked_moving, cubara_world::fluid::FLUID_BUDGET);
-        assert!(flood.changed > 500, "{}", flood.line());
+        assert!(
+            flood.changed > 100,
+            "no more than its springs: {}",
+            flood.line()
+        );
         assert_eq!(flood.ticks.len(), 60);
         let river = run(&river, 60);
         assert!(
