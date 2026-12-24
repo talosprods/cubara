@@ -311,8 +311,8 @@ pub(crate) struct Pair {
     /// sky, and one moment twice is one map alone.
     pub(crate) from: Option<f64>,
     pub(crate) to: f64,
-    /// The second has other clouds, not the same ones a while on: the first of
-    /// all, and the first after a jump of the clock.
+    /// The second has other clouds, not the same ones a while on: where they
+    /// come up, and after a jump of the clock.
     pub(crate) others: bool,
 }
 
@@ -330,13 +330,13 @@ struct Plan {
     /// How long that takes. More than [`EVERY`] when the clock runs too fast
     /// for this machine to draw a map in that.
     every: f64,
-    /// The moment of the map being drawn, whether its clouds are others
-    /// ([`Pair`]), how many of its tiles are there, and how many frames there
-    /// have been since the last one was whole.
+    /// The moment of the map being drawn, how many of its tiles are, and how
+    /// many frames there have been since the last one was whole.
     next: f64,
-    others: bool,
     done: u32,
     frames: u32,
+    /// The clock has jumped since then.
+    jumped: bool,
     /// The clock at the last look.
     seen: f64,
 }
@@ -361,9 +361,9 @@ impl Plan {
             since: now,
             every: EVERY,
             next: now,
-            others: true,
             done: 0,
             frames: 0,
+            jumped: false,
             seen: now,
         }
     }
@@ -387,7 +387,7 @@ impl Plan {
             }
             self.since += by;
             self.next += by;
-            (self.others, self.done) = (true, 0);
+            (self.jumped, self.done) = (true, 0);
         }
         self.seen = now;
         self.frames += 1;
@@ -419,21 +419,20 @@ impl Plan {
         if self.done < self.tiles {
             return false;
         }
-        self.shown = Some(Pair {
-            from: match self.shown {
-                Some(pair) => Some(pair.to),
-                // Under a clock that stands still they would never come up.
-                None => (now == self.since).then_some(self.next),
-            },
-            to: self.next,
-            others: self.others,
-        });
+        let (from, others) = match self.shown {
+            Some(pair) => (Some(pair.to), self.jumped),
+            // Under a clock that stands still they would never come up.
+            None if now == self.since => (Some(self.next), false),
+            None => (None, true),
+        };
+        let to = self.next;
+        self.shown = Some(Pair { from, to, others });
         // What the clock goes on in the fewest frames a map takes, and some.
         let a_frame = (now - self.since) / f64::from(self.frames);
         self.every = (1.25 * a_frame * f64::from(self.tiles / MOST)).max(EVERY);
         self.since = now;
         self.next = now + 2.0 * self.every;
-        (self.others, self.done, self.frames) = (false, 0, 0);
+        (self.done, self.frames, self.jumped) = (0, 0, false);
         true
     }
 
@@ -830,6 +829,7 @@ mod tests {
         assert_eq!(tiles, TILES);
         let map = run.plan.shown.unwrap();
         assert_eq!((map.from, map.to), (Some(run.now), run.now));
+        assert!(!map.others, "nothing goes over into it");
     }
 
     /// **After a jump of the clock the old clouds stay where they are, and go
@@ -913,9 +913,9 @@ mod tests {
         assert!(turns > 25, "{turns} maps in 50 s");
     }
 
-    /// **The shader measures the clouds as the wind does**: how far it carries
-    /// them is worked out here, in lengths that `cloud_map.wgsl` has for itself.
-    /// With one of them changed on one side the clouds would glide at another
+    /// **The shader measures as this file does**: a tile, and the clouds, whose
+    /// wind is worked out here in lengths that `cloud_map.wgsl` has for itself.
+    /// With one of those changed on one side the clouds would glide at another
     /// pace than they are drawn at, and step back at every new map.
     #[test]
     fn the_shader_has_the_same_lengths() {
