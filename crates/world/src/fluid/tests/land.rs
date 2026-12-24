@@ -40,6 +40,26 @@ struct Walked {
     steps: usize,
     /// Cells that would change: where, what they are, what they would be.
     unrest: Vec<(Cell, u8, u8)>,
+    /// Cells of water that would not come back if somebody took them out: where, what they
+    /// are, what would be there.
+    scars: Vec<(Cell, u8, u8)>,
+}
+
+/// The land with one cell of it taken out.
+struct Without<'a>(&'a Window<'a>, Cell);
+
+impl FluidView for Without<'_> {
+    fn cell(&self, q: Cell) -> u8 {
+        if q == self.1 {
+            OPEN
+        } else {
+            self.0.cell(q)
+        }
+    }
+
+    fn gen(&self, q: Cell) -> u8 {
+        self.0.gen(q)
+    }
 }
 
 impl Land {
@@ -105,6 +125,10 @@ impl Land {
             if !water(is) {
                 continue;
             }
+            let after = next(&Without(&view, p), p);
+            if after != is {
+                walked.scars.push((p, is, after));
+            }
             let own = gen.ground_at(p[0], p[2]);
             // A drowned cave's water stands, whatever runs over it.
             let runs = own.flow != 0 && p[1] > own.surface;
@@ -155,18 +179,14 @@ impl Land {
         lines.join("\n")
     }
 
-    /// The places of `walked` that would change, by what they are and would be, each
-    /// kind with a drawing or two.
-    fn report(&mut self, name: &str, walked: &Walked) -> String {
+    /// The places of a walk that change, by what they are and would be, each kind with a
+    /// drawing or two.
+    fn report(&mut self, name: &str, changes: &[(Cell, u8, u8)]) -> String {
         let mut kinds: BTreeMap<(u8, u8), Vec<Cell>> = BTreeMap::new();
-        for &(p, is, becomes) in &walked.unrest {
+        for &(p, is, becomes) in changes {
             kinds.entry((is, becomes)).or_default().push(p);
         }
-        let mut out = format!(
-            "{name}: {} cells of {} chunks would change\n",
-            walked.unrest.len(),
-            walked.chunks
-        );
+        let mut out = format!("{name}: {} cells would change\n", changes.len());
         for ((is, becomes), cells) in kinds {
             out += &format!(
                 "{} -> {}: {} cells\n",
@@ -245,7 +265,7 @@ fn hunt_for_unrest() {
             let name = format!("seed {seed}, chunks from ({x}, {z})");
             println!(
                 "{name}: {} chunks, {} still, {} of lakes, {} river tops, {} under them, \
-                 {} in caves, {} steps, {} would change",
+                 {} in caves, {} steps, {} would change, {} would not come back",
                 walked.chunks,
                 walked.still,
                 walked.lakes,
@@ -253,12 +273,14 @@ fn hunt_for_unrest() {
                 walked.river_under,
                 walked.in_caves,
                 walked.steps,
-                walked.unrest.len()
+                walked.unrest.len(),
+                walked.scars.len()
             );
-            if !walked.unrest.is_empty() {
-                let report = land.report(&name, &walked);
-                println!("{report}");
-                failed += &format!("{name}: {}\n", walked.unrest.len());
+            for (what, changes) in [("at rest", &walked.unrest), ("taken out", &walked.scars)] {
+                if !changes.is_empty() {
+                    println!("{}", land.report(&format!("{name}, {what}"), changes));
+                    failed += &format!("{name}, {what}: {}\n", changes.len());
+                }
             }
             all.chunks += walked.chunks;
             done += 1;
@@ -283,7 +305,12 @@ const WET: [(u64, [i32; 2]); 4] = [
 fn walk_at_rest(name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>) -> Walked {
     let walked = land.walk(columns);
     println!("{name}: {} chunk columns, {walked:?}", columns.len());
-    assert!(walked.unrest.is_empty(), "{}", land.report(name, &walked));
+    println!(
+        "{}",
+        land.report(&format!("{name}, taken out"), &walked.scars)
+    );
+    let report = land.report(name, &walked.unrest);
+    assert!(walked.unrest.is_empty(), "{report}");
     walked
 }
 

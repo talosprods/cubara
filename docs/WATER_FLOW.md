@@ -1248,7 +1248,7 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T1 | `what_is_generated_is_at_rest`: every cell of four squares of 512 blocks with rivers, coast and flooded caves, on three seeds, and of a canyon's floor: `next == cell`. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
+| T1 | `what_is_generated_is_at_rest`: every cell of four squares of 512 blocks with rivers, coast and flooded caves, on three seeds: `next == cell`. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
 | T2 | `a_source_on_flat_ground_spreads_seven_blocks`: 113 cells, levels by distance | an off-by-one in `feed` |
 | T3 | `water_goes_to_a_pit_within_reach_and_nowhere_else` | rule (b) missing, or its tie rule |
 | T4 | `a_pit_dug_beside_a_stream_turns_it` | dependents too narrow |
