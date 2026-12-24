@@ -48,3 +48,16 @@ pub const COAST_DISTANCE_OF_START_BLOCKS: i32 = 16_000;
 ///
 /// PROVISIONAL: owner question in #350 (how often inland seas come).
 pub const INLAND_DISC_STEPS: i64 = 6;
+
+/// How far a boat sails in the three minutes within which the owner wants land
+/// in sight (`docs/LAND.md` §4.1): 180 s at 8 blocks a second, the classic
+/// game's boat.
+///
+/// PROVISIONAL: filled in by us (#569); boats do not exist yet.
+pub const BOAT_BLOCKS: f64 = 1440.0;
+
+/// How high land must stand over the water for every block of distance beyond
+/// [`BOAT_BLOCKS`] to count as in sight: 6 blocks in 1,000 (`docs/LAND.md` §4.1).
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const SIGHT_SLOPE: f64 = 0.006;

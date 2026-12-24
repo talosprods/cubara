@@ -1,0 +1,331 @@
+//! The division of land and sea as pictures and numbers (`docs/LAND.md`, issue
+//! #569): the before and the after of every step.
+//!
+//! ```text
+//! cargo run --release -p cubara-world --example land_map -- map <rules> <seed> <cx km> <cz km> <km> <px> <file.png>
+//! cargo run --release -p cubara-world --example land_map -- shape <rules> [km] [step km]
+//! cargo run --release -p cubara-world --example land_map -- sight <rules>
+//! cargo run --release -p cubara-world --example land_map -- inland <rules>
+//! cargo run --release -p cubara-world --example land_map -- way <rules>
+//! ```
+//!
+//! `<rules>` is `as-built` (the land the game has). `map` draws a square of
+//! `<km>` round a centre, with no text in the picture: the sea by its depth, the
+//! land by its height with the light from the north-west. It reads map level 1
+//! for a square over 200 km, map level 2 down to 20 km and map level 3 under
+//! that, and the land field itself for where the shore is. `shape` prints the
+//! sea's share and how the sea lies against the land on eight seeds; `sight`
+//! how much of the sea has land in sight (§4.1); `inland` the inland seas of
+//! 2,304 cells; `way` what a young and an old range cost to climb (§6.1).
+
+#[path = "map_regions/png.rs"]
+mod png;
+
+use std::sync::Arc;
+
+use cubara_world::map::check;
+use cubara_world::map::maps::Maps;
+use cubara_world::map::provisional::BOAT_BLOCKS;
+use cubara_world::map::Steepness;
+
+const SEEDS: [u64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
+
+fn arg<T: std::str::FromStr>(a: &[String], i: usize, default: T) -> T {
+    a.get(i).and_then(|s| s.parse().ok()).unwrap_or(default)
+}
+
+/// The maps of a seed under the named rules.
+fn maps_for(rules: &str, seed: u64) -> Arc<Maps> {
+    match rules {
+        "as-built" => Maps::new(seed),
+        other => panic!("rules are as-built, not {other}"),
+    }
+}
+
+/// A colour on a ramp of `(at, rgb)` stops.
+fn ramp(stops: &[(f64, [f64; 3])], v: f64) -> [f64; 3] {
+    if v <= stops[0].0 {
+        return stops[0].1;
+    }
+    for w in stops.windows(2) {
+        if v <= w[1].0 {
+            let t = (v - w[0].0) / (w[1].0 - w[0].0);
+            return [0, 1, 2].map(|k| w[0].1[k] + t * (w[1].1[k] - w[0].1[k]));
+        }
+    }
+    stops[stops.len() - 1].1
+}
+
+const LAND: [(f64, [f64; 3]); 7] = [
+    (0.0, [196.0, 190.0, 138.0]),
+    (12.0, [128.0, 168.0, 88.0]),
+    (120.0, [88.0, 140.0, 70.0]),
+    (400.0, [150.0, 150.0, 92.0]),
+    (900.0, [146.0, 116.0, 84.0]),
+    (1600.0, [176.0, 168.0, 162.0]),
+    (2600.0, [248.0, 248.0, 250.0]),
+];
+const SEA: [(f64, [f64; 3]); 4] = [
+    (-3000.0, [14.0, 34.0, 82.0]),
+    (-600.0, [28.0, 62.0, 124.0]),
+    (-80.0, [52.0, 104.0, 168.0]),
+    (0.0, [108.0, 164.0, 206.0]),
+];
+
+fn map(rules: &str, seed: u64, cx: f64, cz: f64, km: f64, px: usize, file: &str) {
+    let maps = maps_for(rules, seed);
+    let level = if km > 200.0 {
+        1
+    } else if km > 20.0 {
+        2
+    } else {
+        3
+    };
+    let side = km * 1000.0;
+    let (x0, z0) = (cx * 1000.0 - side / 2.0, cz * 1000.0 - side / 2.0);
+    let mpp = side / px as f64;
+    // One more row and column than the picture, for the light.
+    let n = px + 1;
+    let mut h = vec![0f64; n * n];
+    let rows = std::sync::Mutex::new(Vec::new());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let band = 32usize;
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| loop {
+                let j0 = next.fetch_add(band, std::sync::atomic::Ordering::Relaxed);
+                if j0 >= n {
+                    break;
+                }
+                let j1 = (j0 + band).min(n);
+                let min = [x0 as i32 - 64, (z0 + j0 as f64 * mpp) as i32 - 64];
+                let max = [(x0 + side) as i32 + 64, (z0 + j1 as f64 * mpp) as i32 + 64];
+                let view = maps.view(level, min, max);
+                let mut out = Vec::with_capacity((j1 - j0) * n);
+                for j in j0..j1 {
+                    for i in 0..n {
+                        let (x, z) = (x0 + i as f64 * mpp, z0 + j as f64 * mpp);
+                        // The shore is the field's own, whatever the map level.
+                        let k = maps.land_field(x, z).0;
+                        let g = f64::from(view.ground_lod(x as i32, z as i32)) / 256.0;
+                        out.push(if k < 0.0 { g.min(-1.0) } else { g.max(0.0) });
+                    }
+                }
+                rows.lock().unwrap().push((j0, out));
+            });
+        }
+    });
+    for (j0, out) in rows.into_inner().unwrap() {
+        h[j0 * n..j0 * n + out.len()].copy_from_slice(&out);
+    }
+    let mut rgb = Vec::with_capacity(px * px * 3);
+    for j in 0..px {
+        for i in 0..px {
+            let g = h[j * n + i];
+            let c = if g < 0.0 {
+                ramp(&SEA, g)
+            } else {
+                // Light from the north-west, the relief drawn four times as high
+                // as it is wide so that hills read at this scale.
+                let (dx, dz) = (
+                    (h[j * n + i + 1].max(0.0) - g) / mpp,
+                    (h[(j + 1) * n + i].max(0.0) - g) / mpp,
+                );
+                let e = 4.0 * (level as f64 * 2.0).max(1.0);
+                let shade =
+                    (1.0 + 0.7 * e * (dx + dz)) / (1.0 + e * e * (dx * dx + dz * dz)).sqrt();
+                ramp(&LAND, g).map(|v| v * (0.55 + 0.45 * shade.clamp(0.0, 1.6)))
+            };
+            rgb.extend(c.iter().map(|v| v.clamp(0.0, 255.0) as u8));
+        }
+    }
+    std::fs::write(file, png::encode(px, px, &rgb)).expect("write the picture");
+    let sea = h.iter().filter(|&&g| g < 0.0).count() as f64 / h.len() as f64;
+    println!(
+        "{file}: seed {seed}, {km} km round ({cx}, {cz}) km, map level {level}, sea {:.1}%",
+        sea * 100.0
+    );
+}
+
+/// The sea of a square of `km` round the origin, sampled every `step` km.
+fn sea_grid(maps: &Maps, km: f64, step: f64) -> (Vec<bool>, usize) {
+    let n = (km / step) as usize;
+    let mut sea = vec![false; n * n];
+    let rows: Vec<(usize, Vec<bool>)> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..3)
+            .map(|t| {
+                s.spawn(move || {
+                    (t..n)
+                        .step_by(3)
+                        .map(|j| {
+                            let row = (0..n)
+                                .map(|i| {
+                                    let at = |v: usize| (v as f64 * step - km / 2.0) * 1000.0;
+                                    maps.land_field(at(i), at(j)).0 < 0.0
+                                })
+                                .collect();
+                            (j, row)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hands.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    for (j, row) in rows {
+        sea[j * n..(j + 1) * n].copy_from_slice(&row);
+    }
+    (sea, n)
+}
+
+fn shape(rules: &str, km: f64, step: f64) {
+    println!("{rules}: {km} km round the origin, a sample every {step} km");
+    println!("seed   sea%  coast km/1000km2  land->sea p50/p95 km  sea->land p50/p99/max km  sea within 10 km");
+    let mut sum = check::SeaShape::default();
+    for seed in SEEDS {
+        let maps = maps_for(rules, seed);
+        let (sea, n) = sea_grid(&maps, km, step);
+        let s = check::sea_shape(&sea, n, step);
+        println!(
+            "{seed}  {:5.1}  {:6.1}  {:5.0} / {:4.0}  {:5.0} / {:4.0} / {:4.0}  {:5.1}%",
+            s.sea * 100.0,
+            s.coast_km_per_1000,
+            s.land_to_sea_p50,
+            s.land_to_sea_p95,
+            s.sea_to_land_p50,
+            s.sea_to_land_p99,
+            s.sea_to_land_max,
+            s.sea_within_10km * 100.0
+        );
+        sum.sea += s.sea / 8.0;
+        sum.coast_km_per_1000 += s.coast_km_per_1000 / 8.0;
+        sum.land_to_sea_p50 += s.land_to_sea_p50 / 8.0;
+        sum.sea_to_land_p50 += s.sea_to_land_p50 / 8.0;
+        sum.sea_to_land_p99 += s.sea_to_land_p99 / 8.0;
+        sum.sea_within_10km += s.sea_within_10km / 8.0;
+    }
+    println!(
+        "mean  {:5.1}  {:6.1}  {:5.0}         {:5.0} / {:4.0}         {:5.1}%",
+        sum.sea * 100.0,
+        sum.coast_km_per_1000,
+        sum.land_to_sea_p50,
+        sum.sea_to_land_p50,
+        sum.sea_to_land_p99,
+        sum.sea_within_10km * 100.0
+    );
+}
+
+/// Land in sight on the nodes of map level 1 of 512 km round the origin, as the
+/// design measured it: 82 km of reach, so the middle 348 km are asked.
+fn sight(rules: &str) {
+    for seed in &SEEDS[..3] {
+        let maps = maps_for(rules, *seed);
+        let n = 256usize;
+        let mut h = vec![-1f32; n * n];
+        for rz in -2..2i64 {
+            for rx in -2..2i64 {
+                let r = maps.region(1, rx, rz);
+                for z in 0..64i64 {
+                    for x in 0..64i64 {
+                        let (gx, gz) = (rx * 64 + x, rz * 64 + z);
+                        let node = r.node(gx, gz).unwrap();
+                        if !node.is_sea() {
+                            h[(gz + 128) as usize * n + (gx + 128) as usize] =
+                                (node.height_256() as f32 / 256.0).max(0.0);
+                        }
+                    }
+                }
+            }
+        }
+        let s = check::sight(&h, n, 2048.0, 40, BOAT_BLOCKS + 2048.0);
+        println!(
+            "{rules} seed {seed}: {} sea nodes of map level 1; land in sight {:.1}%; land within 3,488 blocks {:.1}%",
+            s.sea,
+            s.seen as f64 / s.sea.max(1) as f64 * 100.0,
+            s.near as f64 / s.sea.max(1) as f64 * 100.0
+        );
+    }
+}
+
+fn inland(rules: &str) {
+    for seed in SEEDS {
+        let maps = maps_for(rules, seed);
+        let n = (-24..24)
+            .flat_map(|j| (-24..24).map(move |i| (i, j)))
+            .filter(|&(i, j)| maps.land().inland_sea(i, j).is_some())
+            .count();
+        println!("{rules} seed {seed}: {n} inland seas in 2,304 cells of 196 km");
+    }
+}
+
+/// The nearest place to the origin in the middle of a young (or an old) range.
+fn range_site(maps: &Maps, young: bool) -> Option<(f64, f64)> {
+    let st = maps.steepness();
+    let near = st.near([-900_000.0, -900_000.0], [900_000.0, 900_000.0]);
+    for ring in 0..200i64 {
+        for k in -ring..=ring {
+            for (i, j) in [(k, -ring), (k, ring), (-ring, k), (ring, k)] {
+                let (x, z) = (i as f64 * 4000.0, j as f64 * 4000.0);
+                let (m, age) = st.range_and_age(&near, x, z);
+                let wanted = if young {
+                    age > 0.85
+                } else {
+                    age < 0.2 && age > 0.02
+                };
+                if m > 0.97 && wanted && maps.land_field(x, z).0 > 0.3 {
+                    return Some((x, z));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn way(rules: &str) {
+    for seed in &SEEDS[..3] {
+        let maps = maps_for(rules, *seed);
+        for young in [true, false] {
+            let name = if young { "young" } else { "old" };
+            let Some((cx, cz)) = range_site(&maps, young) else {
+                println!("{rules} seed {seed}: no {name} range found");
+                continue;
+            };
+            let n = 4096usize;
+            let (x0, z0) = (cx as i32 - n as i32 / 2, cz as i32 - n as i32 / 2);
+            let (min, max) = ([x0 - 4, z0 - 4], [x0 + n as i32 + 4, z0 + n as i32 + 4]);
+            let tile = maps.view(3, min, max).tile(min, max);
+            let h: Vec<i32> = (0..n * n)
+                .map(|q| {
+                    tile.ground(x0 + (q % n) as i32, z0 + (q / n) as i32)
+                        .div_euclid(256)
+                })
+                .collect();
+            let w = check::way_up(&h, n, 2048);
+            println!(
+                "{rules} seed {seed} {name} range at ({cx:.0}, {cz:.0}): foot {} ridge {}; blocks to take away {}; per 2 km front {:?}; over 45 degrees {:.1}%, over 60 {:.1}%",
+                w.foot, w.ridge, w.cost, w.fronts, w.over_45 * 100.0, w.over_60 * 100.0
+            );
+        }
+    }
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let rules = a.get(2).map_or("as-built", String::as_str);
+    match a.get(1).map(String::as_str) {
+        Some("map") => map(
+            rules,
+            arg(&a, 3, 1000),
+            arg(&a, 4, 0.0),
+            arg(&a, 5, 0.0),
+            arg(&a, 6, 512.0),
+            arg(&a, 7, 1024),
+            a.get(8).map_or("land.png", String::as_str),
+        ),
+        Some("shape") => shape(rules, arg(&a, 3, 2048.0), arg(&a, 4, 4.0)),
+        Some("sight") => sight(rules),
+        Some("inland") => inland(rules),
+        Some("way") => way(rules),
+        _ => eprintln!("see the top of this file"),
+    }
+}
