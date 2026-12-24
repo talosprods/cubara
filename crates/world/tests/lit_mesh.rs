@@ -173,6 +173,12 @@ impl WorldLight<'_> {
         self.registry.light(block).0 != LightPass::Opaque
     }
 
+    /// Whether the block at `p` is solid: one that has faces.
+    fn solid(&self, p: [i32; 3]) -> bool {
+        let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
+        self.registry.is_solid(block)
+    }
+
     /// The daylight of the cell `p`, read from its own chunk's light.
     fn sky(&mut self, p: [i32; 3]) -> u32 {
         let coord = ChunkCoord::from_block(p[0], p[1], p[2]);
@@ -204,8 +210,8 @@ impl WorldLight<'_> {
 }
 
 /// How many corners of `built`'s faces were held to §6.1, how many of them
-/// are not in full daylight, and how many stand behind rock. Every one of
-/// the first is asserted.
+/// are not in full daylight, and how many nobody sees (behind rock, or a
+/// skirt's). Every one of the first is asserted.
 fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 3] {
     let Some(geometry) = &built.geometry else {
         return [0; 3];
@@ -240,8 +246,11 @@ fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 3] {
             }
             // A face on a node's border is drawn wherever the mesher is not
             // sure its neighbour covers it. Where rock does, nobody sees it
-            // and it has no light to hold to.
-            if !light.open(front) {
+            // and it has no light to hold to. Nor has a skirt, which hangs
+            // from a wall on the border over cells that have no face of
+            // their own, in the wall's light: there is no block behind it.
+            let behind: [i32; 3] = std::array::from_fn(|k| front[k] - normal[k]);
+            if !light.open(front) || !light.solid(behind) {
                 hidden += 1;
                 continue;
             }
@@ -310,9 +319,9 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
             hidden += behind;
         }
         println!(
-            "{name} at {x} {y} {z}: {held} corners, {shaded} not in full daylight, {hidden} behind rock"
+            "{name} at {x} {y} {z}: {held} corners, {shaded} not in full daylight, {hidden} unseen"
         );
-        assert!(hidden * 10 < held, "{name}: {hidden} corners behind rock");
+        assert!(hidden * 5 < held, "{name}: {hidden} corners nobody sees");
         assert!(held > 2_000, "{name}: only {held} corners");
         assert!(shaded > 100, "{name}: only {shaded} corners in any shade");
     }

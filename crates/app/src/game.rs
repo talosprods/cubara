@@ -5162,8 +5162,9 @@ mod tests {
 
     /// In the light of the world an edit names more than the chunks whose
     /// blocks it touches: every chunk its light reaches too, each once and
-    /// after those (`docs/LIGHT.md` §5.5). Breaking the ground opens a column
-    /// to the sky, and a wall of the hole a chunk further on is lit by it.
+    /// after those (`docs/LIGHT.md` §5.5). A stone put in the air, three
+    /// blocks from every side of its chunk, touches that chunk alone; it
+    /// shades what is under it and beside it, in the chunks round it too.
     #[test]
     fn an_edit_names_the_chunks_its_light_reaches() {
         let (mut game, ground) = game_looking_at_ground();
@@ -5171,15 +5172,18 @@ mod tests {
         let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
         let land = Arc::new(light::FactsCache::new(terrain, &registry));
         game.light_by(Some(Arc::clone(&land)));
-        let before = light::edit_facts(game.world(), &land, ground);
+        // The ground looked at lies on a corner of its chunk.
+        let stone = ground.map(|c| c + 3);
+        let before = light::edit_facts(game.world(), &land, stone);
 
-        game.server_mut().set_block(ground, BlockId::AIR);
+        game.server_mut().set_block(stone, terrain.stone);
         let dirty = game.settle_dirty();
 
-        let after = light::edit_facts(game.world(), &land, ground);
-        assert_ne!(before, after, "the ground stopped light and was a top");
-        let touched = cubara_world::mesh::chunks_affected_by_edit(ground).to_vec();
-        let lit = light::chunks_lit_by_edit(before.0, after.0, ground, (before.1, after.1));
+        let after = light::edit_facts(game.world(), &land, stone);
+        assert_ne!(before, after, "the stone stops light and is a top");
+        let touched = cubara_world::mesh::chunks_affected_by_edit(stone).to_vec();
+        assert_eq!(touched.len(), 1, "inside its chunk: {touched:?}");
+        let lit = light::chunks_lit_by_edit(before.0, after.0, stone, (before.1, after.1));
         assert!(
             lit.iter().any(|cc| !touched.contains(cc)),
             "its light reaches a chunk its blocks do not touch: {lit:?}"
