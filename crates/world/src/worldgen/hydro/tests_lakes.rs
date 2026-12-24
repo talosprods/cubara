@@ -532,14 +532,12 @@ fn no_lake_holds_water_under_the_sea() {
     assert_eq!(lake_top(&Lake { h: 256, ..wet[0] }), Some(256));
 }
 
+/// A river node, its indices and its region's corner.
+type RiverAt = (RiverNode, (i64, i64), (f64, f64));
+
 /// The river nodes of map level `level` (those a query draws lines for) in the square of
 /// half side `half` round `c`: the node, its indices and its region's corner.
-fn river_nodes(
-    h: &Hydro,
-    level: usize,
-    c: [f64; 2],
-    half: f64,
-) -> Vec<(RiverNode, (i64, i64), (f64, f64))> {
+fn river_nodes(h: &Hydro, level: usize, c: [f64; 2], half: f64) -> Vec<RiverAt> {
     let r = REGION_NODES as i64;
     let rsz = r as f64 * SPACING[level];
     let mut all = Vec::new();
@@ -584,9 +582,8 @@ fn a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed() {
             let lakes = small_lakes(&h, lake_level);
             let step = (lakes.len() / 12).max(1);
             for l in lakes.iter().step_by(step).take(12) {
-                for level in lake_level.max(1)..=3 {
-                    let half =
-                        (LAKE_REACH * l.r + 12.0 * SPACING[level]).min(6000.0 * (4 - level) as f64);
+                for (level, sp) in SPACING.iter().enumerate().skip(lake_level.max(1)) {
+                    let half = (LAKE_REACH * l.r + 12.0 * sp).min(6000.0 * (4 - level) as f64);
                     for (n, at, corner) in river_nodes(&h, level, [l.x, l.z], half) {
                         nodes += 1;
                         let walk = (LAKE_WALK, LAKE_DIP);

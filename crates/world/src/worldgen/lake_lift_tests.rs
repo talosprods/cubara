@@ -265,7 +265,8 @@ const GAME_LEVELS: [usize; 3] = [1, 2, 3];
 /// Whether lake `l` is looked at on map level `level`: on its own level and the next always,
 /// two or three levels finer (thousands of nodes round one lake) every eighth lake by its id.
 fn looked_at(l: &Lake, level: usize) -> bool {
-    level >= l.level as usize && (level - l.level as usize <= 1 || l.r <= 300.0 || l.id % 8 == 0)
+    level >= l.level as usize
+        && (level - l.level as usize <= 1 || l.r <= 300.0 || l.id.is_multiple_of(8))
 }
 
 /// The two ends of every line of `near` with two points or more.
@@ -559,7 +560,7 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
         let (mut step, mut step_was) = (hydro::Near::default(), hydro::Near::default());
         for l in wet_lakes(&gen) {
             for level in GAME_LEVELS {
-                if !looked_at(&l, level) || (l.r > 300.0 && l.id % 8 != 0) {
+                if !looked_at(&l, level) || (l.r > 300.0 && !l.id.is_multiple_of(8)) {
                     continue;
                 }
                 let sp = SPACING[level];

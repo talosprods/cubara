@@ -10470,7 +10470,7 @@ blocks.
    - What the bounds leave (`a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed`, which walks
      four times as far and as deep): of 185,480 river nodes round lakes, 7,334 lie under the lake
      ahead; 157 more have their lake past the 64 nodes, the deepest 0.54 block under it. Those keep
-     a step of under a block where the walk ends, on flat land, kilometres from the lake.
+     a step of under a block where the walk ends, on flat land, more than 64 nodes up the river.
    - The steps of the walk are remembered in the caller's own scratch (`Near`, as its lines are): a
      walk along a river reads each node once.
 5. **What it reads beyond a question's area.** The walk reads the river lists of the regions down the
