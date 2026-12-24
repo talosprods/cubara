@@ -207,30 +207,45 @@ impl Rig {
     }
 
     /// Fills `holes` with what was there and takes `walls` out, lets the water come to
-    /// rest, and holds the world against the generator's. Gives how many cells of still
-    /// water stay away: one comes back between two others, by the classic rule, and so none
-    /// in a narrow inlet.
-    fn put_back(&mut self, name: &str, holes: &[Cell], walls: &[Cell]) -> usize {
-        let made = self.generated();
+    /// rest, and holds the world against the generator's. Gives the cells of still water
+    /// that stay away, and what is there instead: one comes back between two others, by the
+    /// classic rule, and so none in a narrow inlet. Those are filled by hand then, so that
+    /// whoever digs next begins on whole land.
+    fn put_back(
+        &mut self,
+        name: &str,
+        holes: &[Cell],
+        walls: &[Cell],
+    ) -> Vec<(Cell, Option<FluidState>)> {
+        let (made, blocks) = (self.generated(), self.blocks);
         for &p in walls {
             self.put(p, BlockId::AIR);
         }
         for &[x, y, z] in holes {
-            let was = made.block_at(x, y, z, self.blocks);
-            if !self.blocks.is_water(was) {
+            let was = made.block_at(x, y, z, blocks);
+            if !blocks.is_water(was) {
                 self.put([x, y, z], was);
             }
         }
         self.settle();
-        let mut away = 0;
-        for (p, block) in self.s.world.edits() {
-            let was = made.block_at(p[0], p[1], p[2], self.blocks);
+        let differ = |world: &World| -> Vec<Cell> {
+            let edits = world.edits();
+            let other = edits.filter(|&(p, b)| b != made.block_at(p[0], p[1], p[2], blocks));
+            other.map(|(p, _)| p).collect()
+        };
+        let mut away = Vec::new();
+        for p in differ(&self.s.world) {
             let chunk = ChunkCoord::from_block(p[0], p[1], p[2]);
-            if block != was && made.fluid_cells(chunk, self.blocks).gen(p) == STILL {
-                away += 1;
-                continue;
+            let still = made.fluid_cells(chunk, blocks).gen(p) == STILL;
+            assert!(still, "{name}: {p:?} is not as it was");
+            away.push((p, self.state(p)));
+        }
+        if !away.is_empty() {
+            for &(p, _) in &away {
+                self.put(p, blocks.water);
             }
-            assert_eq!(block, was, "{name}: {p:?} is not as it was");
+            self.settle();
+            assert_eq!(differ(&self.s.world), [] as [Cell; 0], "{name}");
         }
         away
     }
@@ -265,7 +280,7 @@ fn a_trench_dug_in_a_rivers_bank_fills_and_drains() {
                 "{name}: {:?} is left",
                 rig.poured()
             );
-            assert_eq!(rig.put_back(&name, &trench, &[]), 0, "{name}");
+            assert_eq!(rig.put_back(&name, &trench, &[]), [], "{name}");
         }
     }
 }
@@ -286,7 +301,7 @@ fn a_trench_from_the_sea_takes_seven_blocks() {
                 .zip((1..=7).map(FluidState::Flowing))
                 .collect();
             assert_eq!(water, expected, "{name}");
-            assert_eq!(rig.put_back(&name, &trench, &[]), 0, "{name}");
+            assert_eq!(rig.put_back(&name, &trench, &[]), [], "{name}");
         }
     }
 }
@@ -331,7 +346,7 @@ fn a_shaft_under_the_water_fills_and_drains_when_plugged() {
                 "{name}: {:?} is left",
                 rig.poured()
             );
-            assert_eq!(rig.put_back(&name, &holes, &[]), 0, "{name}");
+            assert_eq!(rig.put_back(&name, &holes, &[]), [], "{name}");
         }
     }
     assert!(dug >= 4, "whole ground under {dug} places only");
@@ -358,7 +373,7 @@ fn a_dam_across_a_river_leaves_no_mark() {
         }
         built += dam.len();
         rig.dig(&name, &[], &dam);
-        assert_eq!(rig.put_back(&name, &[], &dam), 0, "{name}");
+        assert_eq!(rig.put_back(&name, &[], &dam), [], "{name}");
     }
     assert!(built >= 20, "only {built} blocks of dam");
 }
@@ -366,8 +381,13 @@ fn a_dam_across_a_river_leaves_no_mark() {
 impl Rig {
     /// Digs a dozen boxes out or walls them up round `shore`, wherever the dice say: the
     /// water comes to rest, every cell of it is what the rule says, and once it is all put
-    /// back the land is the generator's, but for as many cells of still water as this gives.
-    fn dig_anywhere(&mut self, name: &str, shore: &Shore, dice: &mut Dice) -> usize {
+    /// back the land is the generator's, but for the cells of still water that this gives.
+    fn dig_anywhere(
+        &mut self,
+        name: &str,
+        shore: &Shore,
+        dice: &mut Dice,
+    ) -> Vec<(Cell, Option<FluidState>)> {
         let (mut holes, mut walls) = (BTreeSet::new(), BTreeSet::new());
         for _ in 0..12 {
             let [x, y, z] = shore.cell(dice.below(12) - 4, dice.below(10) - 3);
@@ -410,7 +430,7 @@ fn digging_anywhere_near_water_leaves_no_mark() {
         assert_eq!(shores.len(), 4, "too few shores");
         for shore in shores {
             let name = format!("seed {seed}, digging at {shore:?}");
-            assert_eq!(rig.dig_anywhere(&name, &shore, &mut dice), 0, "{name}");
+            assert_eq!(rig.dig_anywhere(&name, &shore, &mut dice), [], "{name}");
         }
     }
 }
@@ -426,11 +446,16 @@ fn hunt_for_a_mark() {
     for (seed, from) in HUNT {
         let mut rig = Rig::of_seed(seed);
         for of in [Of::ARiver, Of::ALake, Of::TheSea] {
-            for shore in rig.shores_with(1, of, from, places) {
+            let shores = rig.shores_with(1, of, from, places);
+            println!(
+                "seed {seed}, round {from:?}: {} places of {of:?}",
+                shores.len()
+            );
+            for shore in shores {
                 let name = format!("seed {seed}, digging at {shore:?} of {of:?}");
                 let away = rig.dig_anywhere(&name, &shore, &mut dice);
-                if away > 0 {
-                    println!("{name}: {away} cells of still water stay away");
+                if !away.is_empty() {
+                    println!("{name}: still water stays away: {away:?}");
                 }
             }
         }
