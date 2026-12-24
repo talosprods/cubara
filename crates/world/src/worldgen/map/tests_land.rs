@@ -453,8 +453,8 @@ fn every_river_ends_in_the_sea_or_a_basin() {
                     land.fetch_add(report.land, std::sync::atomic::Ordering::Relaxed);
                     if report.uphill > 0 {
                         // Say where: the node, its receiver, and the sea there.
-                        for z in rz * r..rz * r + r {
-                            for x in rx * r..rx * r + r {
+                        for z in rz * r - 96..rz * r + r + 96 {
+                            for x in rx * r - 96..rx * r + r + 96 {
                                 let q = b.node(level, x, z);
                                 if q.is_sea() || q.down >= 8 {
                                     continue;
@@ -467,6 +467,13 @@ fn every_river_ends_in_the_sea_or_a_basin() {
                                         "uphill at node {x} {z} ({}, {}): {} to {} (flags {:#x} to {:#x}), the sea without islands {:.4} and {:.4}",
                                         q.x, q.z, q.height_256(), t.height_256(), q.flags, t.flags,
                                         f.seas(q.x, q.z).0, f.seas(t.x, t.z).0
+                                    );
+                                    eprintln!(
+                                        "  as map level 2 sees them {:.4} and {:.4}, a group may stand {} {}",
+                                        f.sample_level(None, 2, q.x, q.z).0,
+                                        f.sample_level(None, 2, t.x, t.z).0,
+                                        f.near_a_group(q.x, q.z),
+                                        f.near_a_group(t.x, t.z)
                                     );
                                 }
                             }
