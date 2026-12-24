@@ -218,9 +218,9 @@ for shader in crates/render/src/shaders/mesh.wgsl crates/render/src/shaders/cove
 done
 
 # One light for every scene shader: a face's brightness is `face.wgsl`'s
-# `face_light`, of the sun and the ambient in the one `struct Frame`
-# (`frame.wgsl`). A shader that reads them itself is lit by a formula of its
-# own and drifts at the first hour that differs from noon; a second `struct
+# `face_light` (`block_light` and `water_light` on a block's six faces), of the
+# sun and the sky's light in the one `struct Frame` (`frame.wgsl`). A shader that
+# reads them itself is lit by a formula of its own and drifts at the first hour that differs from noon; a second `struct
 # Frame` is a second layout of the same buffer.
 for shader in crates/render/src/shaders/*.wgsl; do
     [ -f "$shader" ] || continue
@@ -230,7 +230,7 @@ for shader in crates/render/src/shaders/*.wgsl; do
     # A comment starts at `//`: a single slash is a division, and may stand
     # before the read.
     sed 's|//.*||' "$shader" \
-        | grep -n -E "frame\.(sun_dir|sun_color|ambient_color|ambient\.([xyrg]|\[))" \
+        | grep -n -E "frame\.(sun_dir|sun_color|shade|faces|ambient\.([xyrg]|\[))" \
         | sed "s|^|$shader:|" \
         | report "Rule 5" "a scene shader works out a face's brightness without face_light"
     # The haze is the sky's colour behind what it covers: one function for both.

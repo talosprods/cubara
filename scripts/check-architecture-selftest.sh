@@ -145,6 +145,8 @@ check_fixture rule5_builtin_read_cover "$ARCH_SCRIPT" crates/render/src/shaders/
 check_fixture rule5_face_light "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without face_light"
 check_fixture rule5_face_light_divided "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without face_light"
 check_fixture rule5_face_light_letters "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without face_light"
+check_fixture rule5_face_light_shade "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without face_light"
+check_fixture rule5_face_light_faces "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without face_light"
 check_fixture rule5_haze_colour "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without sky_colour"
 check_fixture rule5_sky_low "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without sky_colour"
 check_fixture rule5_second_frame "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "a second struct Frame"
