@@ -33,13 +33,16 @@
 
 use std::sync::Arc;
 
+use crate::worldgen::map::basin::Basin;
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
-use crate::worldgen::map::lakes::{Lake, LAKE_REACH};
+use crate::worldgen::map::lakes::{Lake, LAKE_LIFT_REACH, LAKE_REACH};
 use crate::worldgen::map::land::{LandSampler, NearSeas};
 use crate::worldgen::map::maps::{lod_level, Maps};
 use crate::worldgen::map::node::{flag, wet_state, MapNode, NodeWater, DX, DZ};
-use crate::worldgen::map::river_line::{line_mode, river_line, LineEnv, LinePoint, LineWater};
+use crate::worldgen::map::river_line::{
+    line_box, line_ends, line_mode, line_place, river_line, LineEnv, LinePoint, LineWater, WARP,
+};
 use crate::worldgen::map::rivers::{RiverList, RiverNode};
 use crate::worldgen::map::seeds::LINE_STEPS;
 use crate::worldgen::map::steepness::Steepness;
@@ -55,6 +58,26 @@ pub use crate::worldgen::map::rivers::{dry_half_width, river_width, wet_width, K
 /// little: under 2. Three leaves room, and `a_nodes_box_holds_every_line...`
 /// checks it on every node it draws. Chosen, not derived.
 pub const REACH: f64 = 3.0;
+
+/// **How far a lake can stand over the bed of the river that runs into it**, 1/256 block:
+/// where a line looks for the lake its river runs into ([`Hydro::lake_ahead`], §12.30), it
+/// stops looking once the river has fallen this far below the line's own lowest bed, since
+/// no lake further down stands over the line then. Chosen with room, not derived: the
+/// deepest a bed lies under the lake it enters is 9.4 blocks over the lakes looked at, and
+/// `a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed` looks four times as deep.
+pub const LAKE_DIP: i32 = 16 * 256;
+
+/// **How many nodes down its river a line looks at most** for the lake it runs into: the
+/// bound of what a line can cost on flat land, where the river does not fall
+/// ([`LAKE_DIP`] ends the walk everywhere else). It is not the rule, which has no distance
+/// in it. Chosen, not derived: with 8 nodes 11 of 557 small lakes kept a joint that steps
+/// by more than a block, with 16 nodes 4, with 32 and with 64 none. The same test
+/// measures what it leaves (flat land where a river lies a fraction of a block under its
+/// lake for more than 32 nodes: a step of under a block where the walk ends).
+pub const LAKE_WALK: usize = 32;
+
+/// How many steps down a river a [`Near`] remembers ([`Step`]). Chosen, not derived.
+const MEMO_STEPS: usize = 8192;
 
 /// The height under which a river is drawn at sea level, 1/256 block (decision 12).
 const SEA_SNAP: i64 = 256;
@@ -95,6 +118,21 @@ pub fn lake_ground(l: &Lake, x: f64, z: f64) -> Option<f64> {
     } else {
         top - lake_floor_depth(d)
     })
+}
+
+/// **The lake that holds `(x, z)`** among `lakes`: where lakes overlap the one with the
+/// highest water wins, a tie the lower id. One rule for the column, the coarse cell
+/// and the end of a river's line (review of #575, point 8): each used to take another
+/// (the last, the highest, the first found).
+pub fn lake_over<'a>(
+    lakes: impl IntoIterator<Item = &'a Lake>,
+    x: f64,
+    z: f64,
+) -> Option<&'a Lake> {
+    lakes
+        .into_iter()
+        .filter(|l| l.sdf(x, z) < 0.0)
+        .max_by(|a, b| bed_height(a.h).cmp(&bed_height(b.h)).then(b.id.cmp(&a.id)))
 }
 
 /// How far below its water a lake's ground lies `d` blocks inside the shore.
@@ -174,6 +212,8 @@ pub struct Near {
     pieces: Vec<Piece>,
     /// The lakes the query found (see [`Near::lakes`]).
     lakes: Vec<Lake>,
+    /// The nodes of closed basins with water that touch the area (see [`Near::pools`]).
+    pools: Vec<Pool>,
     /// Room for the lakes a line is cut by.
     scratch: Vec<Lake>,
     jobs: Vec<Job>,
@@ -182,10 +222,25 @@ pub struct Near {
     held: Vec<(RegionKey, Arc<Made>)>,
     /// The lines drawn for the nodes asked about lately (see [`MemoNode`]).
     memo: Vec<MemoNode>,
+    /// The steps down the rivers walked lately (see [`Step`]), by map level and node.
+    steps: std::collections::HashMap<(u8, i64, i64), Step>,
     /// Which maps `held` and `memo` are of. A `Weak` keeps the allocation, so the
     /// address of other maps made later can never be the same one (a bare address
     /// could come back after the maps were dropped).
     owner: std::sync::Weak<Maps>,
+}
+
+/// One node of a closed basin that holds water: the place of the node and the level of
+/// the basin's water (§12.26), as the plane of the ground sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pool {
+    pub x: f64,
+    pub z: f64,
+    /// The water's level, blocks above the sea.
+    pub level: f64,
+    /// The square of the reach of the node in the plane's fit: `2.7` spacings
+    /// squared (a column farther than that weighs nothing).
+    pub reach2: f64,
 }
 
 /// How many nodes' lines a [`Near`] remembers. Chosen, not derived: a walk along
@@ -203,6 +258,18 @@ struct MemoLine {
     bbox: [f64; 4],
 }
 
+/// **One step down a river**, from a node to the node it runs to: what a line that looks
+/// for the lake ahead reads at every node it passes. A function of the seed, the map level
+/// and the node, kept in the caller's own scratch like the lines (the same answer comes
+/// whether it is there or not).
+#[derive(Clone, Copy)]
+struct Step {
+    /// The node the river runs to, with its region's corner; `None`: it ends here.
+    to: Option<(RiverNode, (f64, f64))>,
+    /// The level of the lake the line between the two enters, if it enters one.
+    lake: Option<i32>,
+}
+
 /// What a [`Near`] keeps of a node it has drawn: its lines as the query returns
 /// them. It is the caller's own scratch, not a cache shared between callers
 /// (Rule 2): the same answer comes whether it is there or not.
@@ -214,7 +281,10 @@ struct MemoNode {
 
 impl PartialEq for Near {
     fn eq(&self, o: &Self) -> bool {
-        self.points == o.points && self.pieces == o.pieces && self.lakes == o.lakes
+        self.points == o.points
+            && self.pieces == o.pieces
+            && self.lakes == o.lakes
+            && self.pools == o.pools
     }
 }
 
@@ -234,6 +304,7 @@ impl Near {
         self.points.clear();
         self.pieces.clear();
         self.lakes.clear();
+        self.pools.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -253,6 +324,14 @@ impl Near {
     /// is [`lake_top`] and the ground inside it [`lake_ground`].
     pub fn lakes(&self) -> &[Lake] {
         &self.lakes
+    }
+
+    /// **The nodes of closed basins that hold water**, of the map level that answers the
+    /// question, whose reach in the plane's fit touches the area (the lakes' sibling,
+    /// §12.26): a column takes the nearest of them and is under water where its ground
+    /// is under that node's basin level.
+    pub fn pools(&self) -> &[Pool] {
+        &self.pools
     }
 
     /// The pieces with their points, in the fixed order.
@@ -276,17 +355,52 @@ struct Job {
     node: MapNode,
     main: bool,
     water: LineWater,
+    /// **The lake the line's river runs into**: the level (1/256 block, as
+    /// [`bed_height`] draws it) of the first lake a line downstream of the node enters
+    /// ([`Hydro::lake_ahead`]), if any. Where the line's own bed lies under it, the bed
+    /// stands at that level, as the bed of the line that enters the lake does (§12.30).
+    into: Option<i32>,
 }
 
 /// The query over the maps of one seed.
 #[derive(Clone)]
 pub struct Hydro {
     maps: Arc<Maps>,
+    /// Whether a lake that meets the land a canyon lifts is left out of what is asked
+    /// (LAND.md 5.5: the whole lake or none of it). The canyons themselves are decided
+    /// by an unguarded one ([`Maps::canyon_hydro`]): the maps do not hear of the guard.
+    guard: bool,
+    /// How many nodes down its river a line looks for its lake at most, and how far the
+    /// river may fall before it stops looking: [`LAKE_WALK`] and [`LAKE_DIP`], unless a
+    /// test measures the rule against the lines without it.
+    walk: (usize, i32),
 }
 
 impl Hydro {
     pub fn new(maps: Arc<Maps>) -> Self {
-        Self { maps }
+        Self {
+            maps,
+            guard: true,
+            walk: (LAKE_WALK, LAKE_DIP),
+        }
+    }
+
+    /// A query that leaves no lake out and whose lines do not look for the lake ahead
+    /// (§12.30): what the canyons are decided from, the lines as the maps have them.
+    pub fn unguarded(maps: Arc<Maps>) -> Self {
+        Self {
+            maps,
+            guard: false,
+            walk: (0, LAKE_DIP),
+        }
+    }
+
+    /// The same query with lines that look `walk` nodes down their river for a lake (0:
+    /// no line knows the lake ahead, the lines as they were before §12.30).
+    #[cfg(test)]
+    pub(crate) fn walking(mut self, walk: usize) -> Self {
+        self.walk.0 = walk;
+        self
     }
 
     pub fn maps(&self) -> &Arc<Maps> {
@@ -406,14 +520,8 @@ impl Hydro {
             .map(|n| (*n, (rx as f64 * rsz, rz as f64 * rsz)))
     }
 
-    fn collect(
-        &self,
-        min: [f64; 2],
-        max: [f64; 2],
-        around: Option<([f64; 2], f64)>,
-        (level, thin): (usize, f64),
-        out: &mut Near,
-    ) {
+    /// Clear `out` and make it the scratch of these maps.
+    fn begin(&self, out: &mut Near) {
         out.clear();
         out.jobs.clear();
         out.order.clear();
@@ -424,9 +532,135 @@ impl Hydro {
         if !mine || out.memo.len() > MEMO_NODES {
             out.memo.clear();
         }
+        if !mine || out.steps.len() > MEMO_STEPS {
+            out.steps.clear();
+        }
         if !mine {
             out.owner = Arc::downgrade(&self.maps);
         }
+    }
+
+    /// The lakes of map level `level` that reach `[min, max]`, with a diameter of at
+    /// least `thin`, into `out.lakes` by id (nothing without lakes in the maps).
+    fn lakes_of_level(
+        &self,
+        out: &mut Near,
+        level: usize,
+        thin: f64,
+        min: [f64; 2],
+        max: [f64; 2],
+    ) {
+        if self.maps.has_lakes() {
+            let mut found = std::mem::take(&mut out.scratch);
+            found.clear();
+            self.gather_lakes(out, level, min, max, &mut found);
+            for l in &found {
+                if 2.0 * l.r >= thin {
+                    out.lakes.push(*l);
+                }
+            }
+            out.lakes.sort_by_key(|l| l.id);
+            out.scratch = found;
+        }
+    }
+
+    /// The nodes of map level `level` that drain to a closed basin with a level above
+    /// the sea and lie within the plane's reach of `[min, max]`, into `out.pools`
+    /// in the fixed order of the nodes (nothing without lakes in the maps).
+    fn pools_of_level(&self, out: &mut Near, level: usize, min: [f64; 2], max: [f64; 2]) {
+        if !self.maps.has_lakes() {
+            return;
+        }
+        let sp = SPACING[level];
+        let reach = 1.64 * sp + 1.0;
+        let rsz = REGION_NODES as f64 * sp;
+        let r = REGION_NODES as i64;
+        let reach2 = 2.7 * sp * sp;
+        let (rx0, rx1) = (
+            ((min[0] - reach - sp) / rsz).floor() as i64,
+            ((max[0] + reach + sp) / rsz).floor() as i64,
+        );
+        let (rz0, rz1) = (
+            ((min[1] - reach - sp) / rsz).floor() as i64,
+            ((max[1] + reach + sp) / rsz).floor() as i64,
+        );
+        // Every node of the box, with the basin it drains to. Only when a node of it is a
+        // wet basin's are they listed: the nearest of ALL nodes decides a column (the
+        // prototype's heaviest node of the fit), so a column over the rim, whose nearest
+        // node is not the basin's, holds none of its water (§12.26).
+        let mut all: Vec<(Option<Basin>, f64, f64)> = Vec::new();
+        for rz in rz0..=rz1 {
+            for rx in rx0..=rx1 {
+                let made = self.held(out, RegionKey::new(level, rx, rz));
+                let (gx0, gx1) = (
+                    (((min[0] - reach) / sp).floor() as i64 - 1).max(rx * r) - rx * r,
+                    (((max[0] + reach) / sp).ceil() as i64 + 1).min(rx * r + r - 1) - rx * r,
+                );
+                let (gz0, gz1) = (
+                    (((min[1] - reach) / sp).floor() as i64 - 1).max(rz * r) - rz * r,
+                    (((max[1] + reach) / sp).ceil() as i64 + 1).min(rz * r + r - 1) - rz * r,
+                );
+                for j in gz0..=gz1 {
+                    for i in gx0..=gx1 {
+                        let n = made.ground.node(i as usize, j as usize);
+                        if n.bad
+                            || n.x < min[0] - reach
+                            || n.x > max[0] + reach
+                            || n.z < min[1] - reach
+                            || n.z > max[1] + reach
+                        {
+                            continue;
+                        }
+                        let basin = made.ground.basin_at(i as usize, j as usize).copied();
+                        all.push((basin, n.x, n.z));
+                    }
+                }
+            }
+        }
+        let first = out.pools.len();
+        let mut levels = Vec::with_capacity(all.len());
+        for (basin, _, _) in &all {
+            // A basin whose water stands less than a block over the sea is the sea's
+            // (§12.26, decision 12): the sea's rule draws it.
+            let l = basin
+                .and_then(|b| self.maps.basin_level(&b))
+                .filter(|&l| l >= SEA_SNAP)
+                .map_or(f64::NEG_INFINITY, |l| l as f64 / 256.0);
+            levels.push(l);
+        }
+        if levels.iter().all(|l| *l == f64::NEG_INFINITY) {
+            return;
+        }
+        for ((_, x, z), level) in all.into_iter().zip(levels) {
+            out.pools.push(Pool {
+                x,
+                z,
+                level,
+                reach2,
+            });
+        }
+        debug_assert!(out.pools.len() > first);
+    }
+
+    /// **The lakes alone** that touch the rectangle `[min, max]` (blocks) for a
+    /// footprint of `q` blocks (a far quad's width), into `out` (cleared first): the
+    /// same lakes [`near_area`](Self::near_area) returns, with no river line drawn.
+    /// What a far patch of quads wider than a tile's lattice asks, once.
+    pub fn lakes_area(&self, min: [f64; 2], max: [f64; 2], q: i32, out: &mut Near) {
+        self.begin(out);
+        self.lakes_of_level(out, lod_level(q), f64::from(q) / 32.0, min, max);
+        self.pools_of_level(out, lod_level(q), min, max);
+    }
+
+    fn collect(
+        &self,
+        min: [f64; 2],
+        max: [f64; 2],
+        around: Option<([f64; 2], f64)>,
+        (level, thin): (usize, f64),
+        out: &mut Near,
+    ) {
+        self.begin(out);
         let r = REGION_NODES as i64;
         // 1. The nodes whose boxes reach the area, in the fixed order. A node the
         //    scratch has not drawn gets its lines made as jobs.
@@ -501,15 +735,23 @@ impl Hydro {
             let sampler = LandSampler::new(self.maps.land(), &seas);
             let steep = self.maps.steepness();
             let steep_near = steep.near([lo[0] as f64, lo[1] as f64], [hi[0] as f64, hi[1] as f64]);
-            let env = LineEnv {
-                seed: self.maps.seed(),
-                land: &sampler,
-                steep,
-                near: &steep_near,
-                water: None,
-                lakes: false,
-            };
             for j in &jobs {
+                // The lakes this node's line may cross: it falls only outside them.
+                let mut crossed = Vec::new();
+                if self.maps.has_lakes() {
+                    let r = REACH * SPACING[j.level];
+                    let (x, z) = (j.node.x, j.node.z);
+                    self.gather_lakes(out, j.level, [x - r, z - r], [x + r, z + r], &mut crossed);
+                }
+                let env = LineEnv {
+                    seed: self.maps.seed(),
+                    land: &sampler,
+                    steep,
+                    near: &steep_near,
+                    water: None,
+                    lakes: false,
+                    lake_list: &crossed,
+                };
                 river_line(
                     &env,
                     j.level,
@@ -526,18 +768,8 @@ impl Hydro {
             out.jobs.clear();
         }
         // 2b. The lakes of the same level, by the same footprint.
-        if self.maps.has_lakes() {
-            let mut found = std::mem::take(&mut out.scratch);
-            found.clear();
-            self.gather_lakes(out, level, min, max, &mut found);
-            for l in &found {
-                if 2.0 * l.r >= thin {
-                    out.lakes.push(*l);
-                }
-            }
-            out.lakes.sort_by_key(|l| l.id);
-            out.scratch = found;
-        }
+        self.lakes_of_level(out, level, thin, min, max);
+        self.pools_of_level(out, level, min, max);
         // 3. The pieces: every line of those nodes that the area and the footprint
         //    ask for.
         for k in 0..out.order.len() {
@@ -617,8 +849,15 @@ impl Hydro {
             self.gather_lakes(out, j.level, [bb[0], bb[1]], [bb[2], bb[3]], &mut lakes);
         }
         let m = &mut out.memo[j.entry];
-        let covered = |x: f64, z: f64| lakes.iter().find(|l| l.sdf(x, z) < 0.0);
+        let covered = |x: f64, z: f64| lake_over(lakes.iter(), x, z);
         if lakes.is_empty() || all.iter().all(|p| covered(p.x, p.z).is_none()) {
+            // The river runs into a lake further down: where its bed dips under that
+            // lake's level it stands at the level, as the line that enters the lake does.
+            if let Some(top) = j.into {
+                for p in all.iter_mut() {
+                    p.bed = p.bed.max(top);
+                }
+            }
             Self::keep_run(m, j.arm, &all, &hws);
         } else {
             // The runs outside the lakes, each ending (or starting) on the shore at
@@ -646,6 +885,10 @@ impl Hydro {
                 run.clear();
                 hws.clear();
             };
+            // The lake the line has just left: until its own bed is at or under the
+            // lake's water, the line is held at that level (a river never leaves a
+            // lake higher than the lake's water; 136 of 1,051 lakes had such a line).
+            let mut hold: Option<i32> = None;
             for (p, &hw) in all.iter().zip(&hws) {
                 let here = covered(p.x, p.z);
                 match (prev, here) {
@@ -653,20 +896,32 @@ impl Hydro {
                         run.push(shore(&q, l, p));
                         run_hw.push(qhw);
                         keep(m, &mut run, &mut run_hw, Some(bed_height(l.h)));
+                        hold = None;
                     }
                     (Some((q, _, Some(l))), None) => {
                         run.push(shore(p, l, &q));
                         run_hw.push(hw);
+                        hold = Some(bed_height(l.h));
                     }
                     _ => {}
                 }
                 if here.is_none() {
-                    run.push(*p);
+                    let mut p = *p;
+                    if let Some(top) = hold {
+                        if p.bed > top {
+                            p.bed = top;
+                        } else {
+                            hold = None;
+                        }
+                    }
+                    run.push(p);
                     run_hw.push(hw);
                 }
                 prev = Some((*p, hw, here));
             }
-            keep(m, &mut run, &mut run_hw, None);
+            // The run that reaches the line's end goes on into the next line: the lake
+            // that river runs into holds it as it holds the line at its shore.
+            keep(m, &mut run, &mut run_hw, j.into);
         }
         out.scratch = lakes;
     }
@@ -695,6 +950,23 @@ impl Hydro {
             widest,
             bbox,
         });
+    }
+
+    /// **A lake under a canyon's lift is not there** (LAND.md 5.5, the rule for now):
+    /// whether the square of the lake's extent (`LAKE_LIFT_REACH` radii, the bank included)
+    /// meets land a canyon lifts. Where lakes are read for columns this is the one place
+    /// that drops it, so the single column, the tile, the far quads and the spawn agree;
+    /// the lake's record, the river's route and its water in the maps stay as they were
+    /// (a canyon is chosen by a river's water and never reads what it changed itself).
+    fn lifted(&self, l: &Lake) -> bool {
+        if !self.guard {
+            return false;
+        }
+        let e = LAKE_LIFT_REACH * l.r;
+        self.maps.canyon_meets(
+            [(l.x - e).floor() as i32, (l.z - e).floor() as i32],
+            [(l.x + e).ceil() as i32, (l.z + e).ceil() as i32],
+        )
     }
 
     /// The lakes of map level `level` (those it chose and those handed down to it)
@@ -735,7 +1007,7 @@ impl Hydro {
                         && l.x - e <= max[0]
                         && l.z + e >= min[1]
                         && l.z - e <= max[1];
-                    if touches && !into.iter().any(|m| m.id == l.id) {
+                    if touches && !into.iter().any(|m| m.id == l.id) && !self.lifted(l) {
                         into.push(*l);
                     }
                 }
@@ -765,6 +1037,9 @@ impl Hydro {
             evap: 0,
         };
         let node = n.map_node(ox, oz);
+        let into = self
+            .lake_ahead(out, level, (gx, gz), n, (ox, oz), self.walk)
+            .map(|(top, _)| top);
         if n.main_dir >= 8 {
             // Nothing runs into the node: its river starts here.
             out.jobs.push(Job {
@@ -779,6 +1054,7 @@ impl Hydro {
                     node: node_water,
                     mode: line_mode(true, true, false, false),
                 },
+                into,
             });
             return;
         }
@@ -816,7 +1092,140 @@ impl Hydro {
                     node: node_water,
                     mode: line_mode(false, d == n.main_dir, wettest != 8, d == wettest),
                 },
+                into,
             });
+        }
+    }
+
+    /// **The lake the river of node `n` runs into** (§12.30): the level of the first lake
+    /// a line downstream of the node enters, 1/256 block, and how many nodes down the
+    /// line that enters it is. `None`: the river ends, or it enters no lake before it has
+    /// fallen more than `fall` below the node's lowest bed (no lake further down stands
+    /// over the node's lines then, [`LAKE_DIP`]) or passed `nodes` nodes ([`LAKE_WALK`]).
+    ///
+    /// It walks the river tree: the node's way down says which node is next
+    /// ([`step_down`](Self::step_down)). No distance to a lake and no heading are in it: a
+    /// river that passes a lake enters none.
+    ///
+    /// A function of the seed, the map level and the node alone: it reads the regions'
+    /// lists and the lakes' records, never the lines a question happened to draw, so
+    /// every line of the node has one answer from every place and in any order.
+    pub(crate) fn lake_ahead(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (mut gx, mut gz): (i64, i64),
+        n: &RiverNode,
+        corner: (f64, f64),
+        (nodes, fall): (usize, i32),
+    ) -> Option<(i32, usize)> {
+        if !self.maps.has_lakes() {
+            return None;
+        }
+        // The lowest bed of the node's lines: the end they share.
+        let low = bed_height(n.h_mid as i64);
+        let (mut from, mut from_corner) = (*n, corner);
+        for hop in 1..=nodes {
+            let step = self.step_down(out, level, (gx, gz), &from, from_corner);
+            if let Some(top) = step.lake {
+                return Some((top, hop));
+            }
+            let (to, to_corner) = step.to?;
+            if low - bed_height(to.h_mid as i64) > fall {
+                return None;
+            }
+            gx += DX[from.down as usize];
+            gz += DZ[from.down as usize];
+            (from, from_corner) = (to, to_corner);
+        }
+        None
+    }
+
+    /// **One step down the river** from node `from` at `(gx, gz)`: the node it runs to and
+    /// the lake the line between them enters, if any. The line is laid where
+    /// [`river_line`] lays it ([`line_place`]: the place of a line reads no height and no
+    /// land) and asked, point by point, for the lake that holds it ([`lake_over`], from the
+    /// lakes its box touches, with the canyon's guard): the lake `remember` cuts that line
+    /// at.
+    fn step_down(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (gx, gz): (i64, i64),
+        from: &RiverNode,
+        from_corner: (f64, f64),
+    ) -> Step {
+        let key = (level as u8, gx, gz);
+        if let Some(step) = out.steps.get(&key) {
+            return *step;
+        }
+        let step = self.step_made(out, level, (gx, gz), from, from_corner);
+        out.steps.insert(key, step);
+        step
+    }
+
+    fn step_made(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (gx, gz): (i64, i64),
+        from: &RiverNode,
+        from_corner: (f64, f64),
+    ) -> Step {
+        const END: Step = Step {
+            to: None,
+            lake: None,
+        };
+        // The node the river runs to, as the lines' own rule reads it (`jobs_of`: an arm
+        // is a node that runs down into this one and does not end).
+        if from.down >= 8 || from.flags & (flag::END | flag::SEA | flag::BAD) != 0 {
+            return END;
+        }
+        let r = REGION_NODES as i64;
+        let sp = SPACING[level];
+        let rsz = r as f64 * sp;
+        let (tx, tz) = (gx + DX[from.down as usize], gz + DZ[from.down as usize]);
+        let (rx, rz) = (tx.div_euclid(r), tz.div_euclid(r));
+        let made = self.held(out, RegionKey::new(level, rx, rz));
+        let Some(to) = made
+            .water
+            .get((tx - rx * r) as i16, (tz - rz * r) as i16)
+            .filter(|d| d.state != wet_state::NEVER)
+            .copied()
+        else {
+            return END;
+        };
+        let to_corner = (rx as f64 * rsz, rz as f64 * rsz);
+        let (a, b) = (
+            from.map_node(from_corner.0, from_corner.1),
+            to.map_node(to_corner.0, to_corner.1),
+        );
+        // The lakes the line can touch: those of its box, with the warp.
+        let pad = if level < 3 { WARP * sp } else { 0.0 };
+        let bb = line_box(Some(&a), &b);
+        let mut lakes = Vec::new();
+        self.gather_lakes(
+            out,
+            level,
+            [bb[0] - pad, bb[1] - pad],
+            [bb[2] + pad, bb[3] + pad],
+            &mut lakes,
+        );
+        let mut lake = None;
+        if !lakes.is_empty() {
+            let ends = line_ends(Some(&a), &b);
+            for i in 0..=LINE_STEPS {
+                let t = i as f64 / LINE_STEPS as f64;
+                let (x, z) = line_place(self.maps.seed(), level, Some(&a), &b, &ends, t);
+                if let Some(l) = lake_over(lakes.iter(), x, z) {
+                    lake = Some(bed_height(l.h));
+                    break;
+                }
+            }
+        }
+        Step {
+            to: Some((to, to_corner)),
+            lake,
         }
     }
 }

@@ -278,6 +278,7 @@ impl<S: Steepness> RegionBuilder<S> {
             near: &near,
             water: None,
             lakes: self.lakes,
+            lake_list: &[],
         };
         if !self.water {
             return compute_window(&env, window, parent.as_ref());
@@ -307,6 +308,7 @@ impl<S: Steepness> RegionBuilder<S> {
             near: &near,
             water: Some(&wenv),
             lakes: self.lakes,
+            lake_list: &[],
         };
         compute_window(&wenv_env, window, parent.as_ref())
     }

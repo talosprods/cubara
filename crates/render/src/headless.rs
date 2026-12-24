@@ -60,6 +60,15 @@ pub type PanelShot = (
     (f32, f32),
 );
 
+/// What lies on the floor in a headless frame.
+#[derive(Clone, Debug, Default)]
+pub struct Floor {
+    pub looks: crate::floor::FloorLooks,
+    pub items: Vec<crate::floor::FloorItem>,
+    /// Seconds, for how far round and how high each thing is.
+    pub time: f64,
+}
+
 /// Not `Copy`: `panel` holds the screen's slot contents, whose length depends
 /// on the grid width. `Clone` is enough -- a `Shot` is built once per test.
 #[derive(Clone, Debug)]
@@ -106,6 +115,8 @@ pub struct Shot {
     pub cracking: Option<([i32; 3], f32)>,
     /// Saplings to draw, by block (`SEASONS.md` §8.2).
     pub props: Vec<[i32; 3]>,
+    /// What lies on the floor, or nothing.
+    pub floor: Floor,
     /// Hotbar slots to draw along the bottom, or `None` for no HUD. Plain data
     /// -- a golden test builds it directly, with no sim and no inventory,
     /// which is the point of `HotbarView` carrying colours and counts rather
@@ -173,6 +184,7 @@ impl Default for Shot {
             highlighted_block: None,
             cracking: None,
             props: Vec::new(),
+            floor: Floor::default(),
             hotbar: None,
             panel: None,
             health: None,
@@ -600,6 +612,7 @@ fn render_arena(
         highlighted_block,
         cracking,
         props,
+        floor,
         hotbar,
         panel,
         health,
@@ -729,6 +742,10 @@ fn render_arena(
     // `cubara-app`'s job, which is why `--screenshot`/the golden tests never
     // see it either).
     scene.set_props(props);
+    if !floor.items.is_empty() {
+        scene.set_floor_looks(&device, &queue, &floor.looks);
+        scene.set_floor(floor.items, floor.time);
+    }
     scene.set_camera(
         &device,
         &queue,

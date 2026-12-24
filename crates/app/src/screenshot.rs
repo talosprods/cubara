@@ -19,7 +19,7 @@ use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
 use cubara_world::mesh::{mesh_nodes, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
-use cubara_world::{World, WorldGen};
+use cubara_world::WorldGen;
 
 use crate::streaming::{to_meshed_node, VERTICAL_LOD_SQUASH};
 
@@ -46,26 +46,6 @@ pub struct View {
     pub palette: cubara_render::materials::Palette,
     /// How water that runs looks: the game's, or `--water-look`'s.
     pub water_look: cubara_voxel::WaterLook,
-    /// `--land-decided` (issue #569): the shot is of the land as the owner
-    /// decided it, as far as it is built, before the game is on it. The
-    /// default is the game's land.
-    pub land_decided: bool,
-}
-
-/// The world a shot is of: the game's, or with `decided` the same seed over
-/// the decided land (`docs/LAND.md`).
-pub fn world_of(decided: bool) -> World {
-    if !decided {
-        return World::new();
-    }
-    let seed = cubara_world::DEFAULT_SEED;
-    World::with_maps(
-        seed,
-        cubara_world::map::maps::Maps::with_canyons_on(
-            cubara_world::maps_seed(seed),
-            cubara_world::map::LandRules::DECIDED,
-        ),
-    )
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -116,11 +96,11 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hour: Option<crate::day::Moment>,
+    cracks: bool,
 ) {
     // `--time`, or the light every screenshot had.
     let at_hour = hour.map_or_else(Lighting::default, crate::day::Moment::light);
-    let decided = view.as_ref().is_some_and(|v| v.land_decided);
-    let world = world_of(decided);
+    let world = crate::caves::world(cracks);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -191,7 +171,7 @@ pub fn run(
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
                 far = cubara_world::far::build_with(
-                    &WorldGen::with_maps(world.seed(), world.maps().clone()),
+                    &WorldGen::with_maps(world.seed(), std::sync::Arc::clone(world.maps())),
                     &view,
                     crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
                 );

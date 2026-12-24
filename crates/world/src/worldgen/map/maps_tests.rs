@@ -10,9 +10,10 @@ use std::sync::Arc;
 use super::cache::RegionKey;
 use super::check::world_shape;
 use super::hashing::{hash, hi01, lo01};
-use super::maps::{lod_level, wanted, Maps, Tile, View, LOD_SWITCH};
+use super::maps::{lod_level, wanted, Maps, Tile, View, LOD_SWITCH, VALLEY_SQUARE};
 use super::steepness::REACH;
 use super::*;
+use crate::worldgen::SEA_LEVEL;
 
 /// Places of a seed to look at: at a coast, inland, and further inland, found
 /// from the land field (blocks).
@@ -1678,4 +1679,106 @@ fn the_lakes_sizes_measured() {
             long.iter().filter(|&&v| v > 5000.0).count()
         );
     }
+}
+
+/// **A square's valley level is the height of its lowest node**, one by one as well
+/// as from the pyramid (`docs/CAVES.md` §4.3). So it is the lowest ground there, give
+/// or take a few blocks: the floor of the valley, that of a dry basin far under the
+/// sea too, and the sea's own level at sea.
+#[test]
+fn a_valleys_level_is_the_lowest_node_of_its_square() {
+    let (mut dry, mut wet, mut under) = (Vec::new(), 0, 0);
+    for seed in [1000u64, 2000] {
+        let maps = Maps::new(seed);
+        let sea = maps.land().find_place(-0.3, -0.1, 4096.0);
+        let basin = (0..4).find_map(|i| {
+            let made = maps.made(RegionKey::new(0, -(i % 2), -(i / 2)));
+            let side = REGION_NODES;
+            let nodes = (0..side * side).map(|k| made.ground.node(k % side, k / side));
+            let lowest = nodes
+                .filter(|n| !n.bad)
+                .min_by(|a, b| a.h.total_cmp(&b.h))?;
+            (lowest.h < -60.0).then_some((lowest.x, lowest.z))
+        });
+        for p in places(&maps).into_iter().chain(sea).chain(basin) {
+            let first = [p.0, p.1].map(|v| (v as i32).div_euclid(VALLEY_SQUARE) - 2);
+            for square in (0..16).map(|i| [first[0] + i % 4, first[1] + i / 4]) {
+                let nodes = (0..256).map(|i| [square[0] * 16 + i % 16, square[1] * 16 + i / 16]);
+                let heights = nodes.filter_map(|at| {
+                    let [rx, rz] = at.map(|v| i64::from(v).div_euclid(REGION_NODES as i64));
+                    let [i, j] = at.map(|v| v.rem_euclid(REGION_NODES as i32) as usize);
+                    let node = maps.made(RegionKey::new(3, rx, rz)).ground.node(i, j);
+                    (!node.bad).then_some(node.h)
+                });
+                let lowest = heights.fold(f64::INFINITY, f64::min).floor() as i32;
+                let level = maps.valley_level(square);
+                assert_eq!(level, SEA_LEVEL + lowest, "seed {seed}, {square:?}");
+                if level == SEA_LEVEL {
+                    wet += 1;
+                    continue;
+                }
+                under += usize::from(level < SEA_LEVEL);
+                let [x, z] = square.map(|v| v * VALLEY_SQUARE + 8);
+                let ground = (0..1024).map(|i| maps.ground(x + i % 32 * 16, z + i / 32 * 16));
+                let ground = ground.min().unwrap().div_euclid(256);
+                dry.push(SEA_LEVEL + ground - level);
+            }
+        }
+    }
+    dry.sort_unstable();
+    println!(
+        "the lowest ground over the valley's level: {dry:?}; {wet} at the sea, {under} under it"
+    );
+    let counts = [dry.len(), wet, under];
+    assert!(dry.len() > 40 && wet > 5 && under > 10, "{counts:?}");
+    assert!(dry[0] >= -6 && dry[dry.len() - 1] <= 12, "{dry:?}");
+}
+
+/// **Land that a canyon lifts carries its valley's level up with it**, so that its
+/// caves lie as far under it as they would have; and where a canyon lifts nothing
+/// the level stays. Made ready first, it is read without making anything, the
+/// canyon's walls neither.
+#[test]
+fn a_canyon_lifts_the_valleys_level_with_its_land() {
+    let (maps, plain) = (Maps::with_canyons(4000), Maps::new(4000));
+    let plan = maps.canyon_cell(0, -2).expect("maps with canyons");
+    let middle = |square: [i32; 2]| square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
+    let (mut lifted, mut level) = (0, 0);
+    for canyon in &plan.canyons {
+        let (min, max) = canyon.lifted_area();
+        let squares = (0..400).map(|i| {
+            [0, 1].map(|a| {
+                let wide = (max[a] - min[a]) as u64;
+                let at = min[a] + (hash(3, i, a as i64) % wide) as i32;
+                at.div_euclid(VALLEY_SQUARE)
+            })
+        });
+        let is_lifted = |square: &[i32; 2]| {
+            let [x, z] = middle(*square);
+            canyon.lift_at(x, z) > 0
+        };
+        let first = squares.clone().find(is_lifted).expect("lifted land");
+        maps.prepare_valleys(first, first.map(|v| v + 1));
+        let before = maps.made_by_others();
+        for k in 0..4 {
+            maps.valley_level([first[0] + k % 2, first[1] + k / 2]);
+        }
+        assert_eq!(maps.made_by_others(), before, "from {first:?}");
+        for square in squares {
+            let [x, z] = middle(square);
+            let ground = maps.ground(x, z);
+            let lift = maps.canyon_ground(ground, x, z) - ground;
+            let up = maps.valley_level(square) - plain.valley_level(square);
+            let most = plan.canyons.iter().map(|c| c.lift_at(x, z)).max();
+            if most == Some(0) {
+                assert_eq!(up, 0, "{square:?}");
+                level += 1;
+            } else if most == Some(lift) && plain.valley_level(square) > SEA_LEVEL {
+                // The square's middle lies outside the canyon's walls.
+                assert!((up - lift / 256).abs() <= 1, "{square:?}: {up} of {lift}");
+                lifted += 1;
+            }
+        }
+    }
+    assert!(lifted > 100 && level > 20, "{lifted} lifted, {level} level");
 }

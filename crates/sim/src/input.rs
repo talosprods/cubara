@@ -56,6 +56,11 @@ pub struct InputFrame {
     /// can only do that if "was the button down on this tick" is part of the
     /// recorded input.
     pub breaking: bool,
+    /// How many notches faster than its slowest the Spectator camera flies
+    /// ([`crate::fly_speed`]). Held state like [`Self::move_axes`]: the client
+    /// keeps it and says it every frame, so it is in a replay and nowhere in the
+    /// world. It does nothing while walking.
+    pub fly_notch: u8,
 }
 
 impl InputFrame {

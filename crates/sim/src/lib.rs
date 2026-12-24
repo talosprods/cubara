@@ -24,12 +24,15 @@ pub use hash::{hash_region, WorldHash};
 pub use input::InputFrame;
 pub use inventory::{Inventory, HOTBAR_WIDTH, SLOT_COUNT};
 pub use player::{
-    Player, PlayerId, PlayerState, SpectatorState, BREATH_REFILL_PER_TICK, DROWN_DAMAGE,
-    DROWN_INTERVAL, FALL_DAMAGE_PER_BLOCK, HEART, MAX_BREATH, MAX_HEALTH, REGEN_INTERVAL,
-    SAFE_FALL, SENSITIVITY_PER_PIXEL,
+    fly_speed, Player, PlayerId, PlayerState, SpectatorState, BREATH_REFILL_PER_TICK, DROWN_DAMAGE,
+    DROWN_INTERVAL, FALL_DAMAGE_PER_BLOCK, FLY_LIMIT_BLOCKS, HEART, MAX_BREATH, MAX_FLY_NOTCH,
+    MAX_HEALTH, REGEN_INTERVAL, SAFE_FALL, SENSITIVITY_PER_PIXEL,
 };
 pub use rng::WorldRng;
-pub use save::{load_world, plan_save, save_world, LoadError, SaveError, SavePlan, FORMAT_VERSION};
+pub use save::{
+    load_world, load_world_into, plan_save, save_world, LoadError, SaveError, SavePlan,
+    FORMAT_VERSION,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -247,7 +250,15 @@ impl Sim {
             if p.is_spectating() {
                 continue;
             }
-            self.entities.collect_nearby(p.pos, &mut p.inventory, items);
+            // From the middle of the body: from the eye the floor is out of
+            // reach but for the spot straight under it.
+            let middle = cubara_voxel::FixedVec3::new(
+                p.pos.x,
+                p.pos.y - physics::EYE_HEIGHT + physics::HEIGHT.div_floor(2),
+                p.pos.z,
+            );
+            self.entities
+                .collect_nearby(middle, &mut p.inventory, items);
         }
     }
 
@@ -463,6 +474,29 @@ mod tests {
             Angle::ZERO,
             Angle::ZERO,
         )
+    }
+
+    /// Space held in the shallow edge of a river: up out of the water a hair,
+    /// back down, again and again. Never more than a hair high, so no fall.
+    #[test]
+    fn bobbing_in_water_one_block_deep_is_no_fall() {
+        let mut world = World::new();
+        let up = InputFrame {
+            move_axes: [0.0, 1.0, 0.0],
+            ..InputFrame::default()
+        };
+        let mut sim = Sim::new(0, in_a_pool(&mut world, 1));
+        for _ in 0..20 * 60 {
+            sim.tick(&mut world, &only(up), blocks());
+        }
+        for _ in 0..120 {
+            sim.tick(&mut world, &no_input(), blocks());
+        }
+        assert_eq!(
+            sim.player(P).health,
+            crate::MAX_HEALTH,
+            "hurt by a fall that never was"
+        );
     }
 
     /// The tick asks the world where the water is: a player let go of in a
