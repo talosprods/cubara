@@ -41,8 +41,10 @@ pub const CELL: Place = [58 * BLOCK, 27 * BLOCK];
 pub const STOREY: i32 = 32;
 pub const STOREY_BASE: i32 = 8;
 
-/// Of 256 cracks on a main level, how many are a gallery.
-pub const GALLERY_CHANCE: i32 = 77;
+/// Of 256 cracks on a main level, how many are a gallery: about a third. Fewer, and
+/// a cave is a passage of a minute or two; a few more, and most of them are one
+/// (§5 has what was counted on the game's land).
+pub const GALLERY_CHANCE: i32 = 86;
 /// The main levels: the storeys whose floors lie from this far under the valley's
 /// level to this far over it.
 const MAIN_BELOW: i32 = 48;
@@ -599,7 +601,8 @@ impl Network {
     /// A crack keeps to the cells of its two nodes, a room to its node's own cell
     /// and a great hall to that and the eight round it
     /// (`no_piece_leaves_the_cells_round_its_nodes`). So these are the nodes of the
-    /// cells the area touches and of the cells beside those. Deep down and high up
+    /// cells the area touches and of the cells beside those. (A piece whose box meets
+    /// the area while no block of it does may be left out.) Deep down and high up
     /// only the valley's level is read.
     pub fn over(&self, valley: &dyn Fn([i32; 2]) -> i32, min: [i32; 3], max: [i32; 3]) -> Cracks {
         let area = Reach { min, max };
