@@ -1509,6 +1509,22 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
     })
 }
 
+/// A node with nothing left to draw, in place of what was drawn of it.
+fn nothing_at(node: NodeKey) -> MeshedNode {
+    MeshedNode {
+        id: to_node_id(node),
+        origin: node.world_origin(),
+        scale: (1u32 << node.level) as f32,
+        mesh: cubara_voxel::Mesh::default(),
+        late_cover: Default::default(),
+        local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO),
+        trees: Vec::new(),
+        tree_model: tree_model_for(node.level),
+        rise: 0.0,
+        water: None,
+    }
+}
+
 /// Whether an eye at `eye` is under water as it is drawn (issue #341,
 /// decision 5): its cell is water -- `is_water` of a block position, the
 /// world's to answer -- and it is not above the surface, which is drawn
@@ -2454,8 +2470,14 @@ impl NodeStreaming {
         // not seen, drawing no held node's space, and not what the far hole
         // waits for -- that is work, not geometry, and cancelling it is what
         // keeps walking back and forth from queueing meshes nobody wants.
-        let wanted =
-            |n: &NodeKey| self.visible.contains(n) || replacing.contains(n) || ahead.contains(n);
+        // A drawn node in flight is one that was changed: its old mesh stays
+        // for good if this one is given up.
+        let wanted = |n: &NodeKey| {
+            self.visible.contains(n)
+                || replacing.contains(n)
+                || ahead.contains(n)
+                || self.resident.contains(n)
+        };
         let unwanted: Vec<NodeKey> = self.mesh_pool.in_flight().filter(|n| !wanted(n)).collect();
         self.mesh_pool.cancel(unwanted);
         for &node in &unload_now {
@@ -2869,12 +2891,8 @@ impl NodeStreaming {
         far: bool,
     ) -> cubara_render::WaterView {
         cubara_render::WaterView {
-            under_water: eye_under_water(eye, |[x, y, z]| {
-                world.block_at(x, y, z, blocks) == blocks.water
-            }),
-            depth: eye_water_depth(eye, |[x, y, z]| {
-                world.block_at(x, y, z, blocks) == blocks.water
-            }),
+            under_water: eye_under_water(eye, |[x, y, z]| world.is_water_at(x, y, z, blocks)),
+            depth: eye_water_depth(eye, |[x, y, z]| world.is_water_at(x, y, z, blocks)),
             join: far.then(|| self.voxel_edge_blocks()),
             clock: 0.0,
         }
@@ -3160,14 +3178,19 @@ impl NodeStreaming {
                 // Merely not seen is no reason: a node still asked for is
                 // seen, or draws a held node's space where the search cannot
                 // tell (`take_answer`).
-                if !self.selection.contains(&built.node)
-                    || self.sure.hidden(built.node, &self.visible)
+                // One that is drawn takes it whatever is selected: it was
+                // changed.
+                if !self.resident.contains(&built.node)
+                    && (!self.selection.contains(&built.node)
+                        || self.sure.hidden(built.node, &self.visible))
                 {
                     return None;
                 }
                 let node = built.node;
                 let new = self.resident.insert(node);
-                let meshed = to_meshed_node(built);
+                // Drawn before and nothing in it now: the renderer takes what
+                // it had away.
+                let meshed = to_meshed_node(built).or_else(|| (!new).then(|| nothing_at(node)));
                 // Beyond the frontier of a box still opening, it is
                 // uploaded and not drawn (#465). An empty node has nothing
                 // to hide.
@@ -8234,5 +8257,108 @@ mod tests {
                     .join(", ")
             );
         }
+    }
+
+    /// the last block of a chunk, broken, leaves the screen. The way the
+    /// game does it: the edit, `invalidate`, the mesh of the pool, the
+    /// window's renderer. Needs a GPU.
+    #[test]
+    fn the_last_block_of_a_chunk_leaves_the_screen() {
+        // First, so it drops last -- after the device it protects (#475).
+        let _gpu = crate::gpu_lifecycle::lock();
+        let mut world = World::new();
+        // In the air: a chunk with nothing in it but what is put there.
+        let y = (world.surface_height(8, 8).div_euclid(16) + 4) * 16 + 8;
+        let camera = cubara_render::CameraPose {
+            eye: glam::DVec3::new(8.5, f64::from(y) + 5.0, 8.5),
+            look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
+        };
+        let Some((mut renderer, _assets)) =
+            Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+        else {
+            cubara_render::headless::skip_or_require_gpu(
+                "the_last_block_of_a_chunk_leaves_the_screen",
+            );
+            return;
+        };
+        let draw = |renderer: &mut Renderer| {
+            renderer.render(
+                camera,
+                None,
+                None,
+                &[],
+                cubara_render::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    breath: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            renderer.read_frame().expect("an offscreen frame").pixels
+        };
+        let mut s = real_streaming();
+        let chunk = ChunkCoord::from_block(8, y, 8);
+        s.selection = Selection::of([NodeKey::containing(chunk, 0)]);
+        let sky = draw(&mut renderer);
+        let mut change = |s: &mut NodeStreaming, renderer: &mut Renderer, block| {
+            world.set_block(8, y, 8, block);
+            s.invalidate(&world, chunk);
+            let mut built = Vec::new();
+            for _ in 0..4_000 {
+                built.extend(s.mesh_pool.poll());
+                if !built.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(built.len(), 1, "the pool meshed the chunk");
+            let meshed = s.take_meshes(built);
+            s.upload(renderer, Vec::new(), meshed);
+        };
+        let stone = s.blocks.stone;
+        change(&mut s, &mut renderer, stone);
+        let placed = draw(&mut renderer);
+        change(&mut s, &mut renderer, cubara_voxel::BlockId::AIR);
+        let mut broken = draw(&mut renderer);
+        // Not a frame too early either.
+        for _ in 0..30 {
+            broken = draw(&mut renderer);
+        }
+        assert_ne!(placed, sky, "a block placed is not drawn");
+        assert_eq!(broken, sky, "a block broken is still on screen");
+    }
+
+    /// a block changed in a chunk that is drawn and not in sight just
+    /// then -- a friend builds behind a hill -- is in the picture once the
+    /// chunk is in sight.
+    #[test]
+    fn a_change_out_of_sight_is_drawn_once_in_sight() {
+        let mut s = real_streaming();
+        let world = World::new();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let here = NodeKey::containing(center, 0);
+        let changed = ChunkCoord::new(5, 4, -2);
+        let there = NodeKey::containing(changed, 0);
+        s.resident.extend(selected.iter().copied());
+        // The change, and in the same frame the answer of a search that did
+        // not reach the chunk and is not sure of it: it stays drawn.
+        s.invalidate(&world, changed);
+        assert!(s.mesh_pool.is_in_flight(there), "asked for");
+        s.take_answer(answer_of(&s, center, selected.iter().copied(), [here]));
+        assert!(s.resident.contains(&there), "still drawn, as it was");
+        let kept = s.mesh_pool.is_in_flight(there);
+        // And then it is seen.
+        let answered = s.take_answer(answer_of(
+            &s,
+            center,
+            selected.iter().copied(),
+            [here, there],
+        ));
+        let asked = answered.load.iter().any(|&(n, _)| n == there);
+        assert!(kept || asked, "the change is never drawn");
     }
 }

@@ -292,6 +292,9 @@ pub fn compute_window<S: Steepness>(
             if key[v] == NO_KEY || flags[v] & flag::SEA != 0 {
                 continue;
             }
+            if basin_of[v] > 0 {
+                basins[basin_of[v] as usize - 1].include(x0 + (v % n) as i64, z0 + (v / n) as i64);
+            }
             if basin_of[v] > 0 && costs.shore_cost[v].is_finite() {
                 let b = &mut basins[basin_of[v] as usize - 1];
                 b.rim = b.rim.min(pass_height(
@@ -403,6 +406,7 @@ pub fn compute_window<S: Steepness>(
     };
     if let Some(we) = env.water {
         let land = |x: f64, z: f64| env.land.sample(x, z).0;
+        let mut sinks = Vec::new();
         grid.water = make_water(
             env,
             &WaterIn {
@@ -417,7 +421,15 @@ pub fn compute_window<S: Steepness>(
                 land: &land,
             },
             we,
+            &mut sinks,
         );
+        for k in &sinks {
+            let b = grid.nodes[k.node].basin;
+            if b > 0 {
+                grid.basins[b as usize - 1].inflow = k.inflow;
+                grid.basins[b as usize - 1].evap_ppm = k.evap_ppm;
+            }
+        }
         // A lake is dry if the river that feeds it is not wet, or less flows in than
         // the air takes off its surface (the prototype's rule, 3 r^2 / 1024 cells
         // of open water at the evaporation of sea level less 0.3).

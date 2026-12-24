@@ -1,6 +1,16 @@
-//! Caves: the 3D noise field subtracted from the height field (§8.3).
+//! Caves: the 3D noise field subtracted from the height field (§8.3), and in a world
+//! made with them the galleries along the cracks in the rock ([`cracks`],
+//! `docs/CAVES.md`), which are to take its place.
 
+use std::sync::Arc;
+
+use super::cracks::{Carved, Cracks, Network, Reach, READS, STOREY, STOREY_BASE, WHOLE};
+use super::map::maps::VALLEY_SQUARE;
 use super::*;
+use crate::keep::Keep;
+
+#[cfg(test)]
+mod tests;
 
 // Cave shape. `CAVE_FREQ` sets tunnel scale; `CAVE_THRESHOLD` sets how much
 // of the noise field's ~[-1,1] range counts as "inside a tunnel" -- higher
@@ -31,6 +41,159 @@ pub(super) const DISTANT_CAVE_DEPTH: i32 = 24;
 pub(super) const CAVE_CARVE_AMOUNT: f32 = 1_000_000.0;
 
 pub(super) const CAVE_SEED_MIX: u64 = 0xD6E8_FEB8_6659_FD93;
+
+/// **The roof**: a block along a crack is cave only so many blocks under the surface
+/// of its own column (#535 decision 1), so no cave opens in the ground. Under a sea,
+/// a lake or a river the surface is the bed.
+pub(super) const CAVE_ROOF: i32 = 8;
+
+/// The least rock over a passage in a canyon's bare wall: where it would have less it
+/// has none, and it lies open to the sky. So a passage comes out of the wall as high
+/// as it is. Such a wall climbs three or four blocks a column: under a roof of eight a
+/// gallery stops short of the air all along it, and one of a block or two leaves slits,
+/// or single blocks that hang in the air. PROVISIONAL (`docs/CAVES.md` §4.6).
+pub(super) const BARE_ROOF: i32 = 2;
+
+/// The valley's level on the land of the picture tests, which has no maps to read it
+/// from: the height that land swings round.
+#[cfg(feature = "test-land")]
+const TEST_LAND_VALLEY: i32 = 24;
+
+/// The box of blocks whose pieces are kept for a block asked alone. One storey high,
+/// from its floor: two storeys reach into it, its own and the one above.
+const LONE_BOX: [i32; 3] = [64, STOREY, 64];
+
+/// How many of those boxes are kept: the four round each of four players, on one
+/// storey, as [`LONE_SQUARES`]. *Chosen.*
+const LONE_BOXES: usize = 16;
+
+/// **The caves along the cracks**, for a world that has them
+/// ([`WorldGen::with_cracks`]), and what questions about them keep.
+#[derive(Clone)]
+pub(super) struct CrackCaves {
+    net: Network,
+    /// The pieces round the blocks that were asked alone last, by the box they lie
+    /// in. A speed, never a result.
+    lone: Arc<Keep<[i32; 3], Cracks>>,
+    /// Set on the generator of a job ([`WorldGen::over_caves`]): its blocks, all
+    /// worked out at once.
+    job: Option<Arc<Carved>>,
+}
+
+impl std::fmt::Debug for CrackCaves {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CrackCaves({:?})", self.net)
+    }
+}
+
+impl CrackCaves {
+    /// Those of the world over these maps.
+    pub(super) fn over(maps: &map::maps::Maps) -> Self {
+        Self {
+            net: Network::new(maps.seed()),
+            lone: Arc::new(Keep::new(LONE_BOXES)),
+            job: None,
+        }
+    }
+}
+
+impl WorldGen {
+    /// This world **with the caves along the cracks** (`docs/CAVES.md`) in place of
+    /// those of the noise: the same land with other holes in it. It makes its maps
+    /// anew, so it is called where a world is made. Off in the game until that
+    /// design's step 5.
+    pub fn with_cracks(mut self) -> Self {
+        self.maps = self.maps.with_cracks();
+        self.cracks = Some(CrackCaves::over(&self.maps));
+        self
+    }
+
+    /// **Whether a block of the ground is cave**, by the column it stands in: the one
+    /// rule for what is hollow. A block of the noise's caves, or one along a crack
+    /// with the roof over it, or in a canyon's bare wall, where a passage opens.
+    pub(super) fn is_cave(&self, [x, y, z]: [i32; 3], own: Ground) -> bool {
+        let Some(cracks) = &self.cracks else {
+            return self.cave_at(x, y, z);
+        };
+        if y <= own.surface - CAVE_ROOF {
+            return self.is_cracked(cracks, [x, y, z]);
+        }
+        // Under water a wall keeps the roof: a bed is whole. (And the ground of a wide
+        // far quad is not the blocks', so its walls are.)
+        let opens = own.cover == Cover::Bare && own.water.is_none() && self.lod.is_none();
+        // The block itself, or what lies right under too thin a roof.
+        let lowest = y.min(own.surface - BARE_ROOF + 1);
+        opens && (lowest..=y).any(|y| self.is_cracked(cracks, [x, y, z]))
+    }
+
+    /// Whether a block lies in a piece of the cracks: from the job's blocks, or from
+    /// the pieces round it.
+    fn is_cracked(&self, cracks: &CrackCaves, block @ [x, y, z]: [i32; 3]) -> bool {
+        if let Some(is_hollow) = cracks.job.as_ref().and_then(|job| job.holds(block)) {
+            return is_hollow;
+        }
+        let first = [0, STOREY_BASE, 0];
+        let key = [0, 1, 2].map(|a| (block[a] - first[a]).div_euclid(LONE_BOX[a]));
+        let (pieces, _) = cracks.lone.get(key, || {
+            let min = [0, 1, 2].map(|a| first[a] + key[a] * LONE_BOX[a]);
+            let max = [0, 1, 2].map(|a| min[a] + LONE_BOX[a] - 1);
+            self.cracks_over(cracks, min, max)
+        });
+        pieces.shape(x, y, z, &|| rock_number(block))
+    }
+
+    /// The pieces of the cracks that reach a box of blocks.
+    pub(super) fn cracks_over(&self, cracks: &CrackCaves, min: [i32; 3], max: [i32; 3]) -> Cracks {
+        let valley = |square| {
+            #[cfg(feature = "test-land")]
+            if self.test_land {
+                return TEST_LAND_VALLEY;
+            }
+            self.maps.valley_level(square)
+        };
+        cracks.net.over(&valley, min, max)
+    }
+
+    /// This generator with the caves of a box of up to 64 rows of blocks worked out at
+    /// once, for a job that asks for all of them: a chunk, or a node and the blocks
+    /// round it. What it has already is used again where it covers the box. A block
+    /// outside is answered as ever, so the box is a speed and never a result.
+    pub(crate) fn over_caves(mut self, min: [i32; 3], max: [i32; 3]) -> Self {
+        let Some(cracks) = &self.cracks else {
+            return self;
+        };
+        let has = |job: &Arc<Carved>| [min, max].iter().all(|&b| job.holds(b).is_some());
+        if cracks.job.as_ref().is_some_and(has) {
+            return self;
+        }
+        let carved = self
+            .cracks_over(cracks, min, max)
+            .carve(Reach { min, max }, &rock_number);
+        self.cracks = Some(CrackCaves {
+            job: Some(Arc::new(carved)),
+            ..cracks.clone()
+        });
+        self
+    }
+}
+
+/// The first and the last square of the land whose valley the caves of a job over
+/// `[min, max]` may go by: a block that it asks alone has all of its box asked.
+pub(super) fn valleys_round(min: [i32; 2], max: [i32; 2]) -> [[i32; 2]; 2] {
+    let square = |v: i32| v.div_euclid(VALLEY_SQUARE);
+    let round = READS + LONE_BOX[0];
+    [
+        min.map(|v| square(v - round)),
+        max.map(|v| square(v + round)),
+    ]
+}
+
+/// How much of a cave the rock of a block leaves ([`cracks::WHOLE`] to 0,
+/// `docs/CAVES.md` §4.5). All of it, until that design's step 7 gives every kind of
+/// rock its number.
+fn rock_number(_block: [i32; 3]) -> u8 {
+    WHOLE
+}
 
 impl WorldGen {
     /// Whether the block at `(x, y, z)` is cave: where the cave noise
@@ -91,6 +254,10 @@ impl WorldGen {
     /// **Necessary, not enough**: a row this finds cave is drawn as cave only
     /// where no level opens it through ground level 0 draws
     /// ([`cave_opens_only_where_level_0_does`](Self::cave_opens_only_where_level_0_does)).
+    ///
+    /// None in a world with the caves along the cracks (`docs/CAVES.md` §8.6): where
+    /// one stands open to the sky, the tops of its columns say so. The rest lies under
+    /// a roof, where no one sees it from afar, and is drawn at level 0 alone.
     pub(super) fn row_is_cave(
         &self,
         columns: impl Iterator<Item = (i32, i32, i32)>,
@@ -99,7 +266,7 @@ impl WorldGen {
         y: i32,
         v: i32,
     ) -> bool {
-        if y <= peak - DISTANT_CAVE_DEPTH {
+        if self.cracks.is_some() || y <= peak - DISTANT_CAVE_DEPTH {
             return false;
         }
         let last = (y + v - 1).min(top);

@@ -22,8 +22,9 @@
 use std::time::{Duration, Instant};
 
 use cubara_world::far::{self, PatchKey};
+use cubara_world::map::maps::Maps;
 use cubara_world::node::NodeKey;
-use cubara_world::{TerrainBlocks, WorldGen};
+use cubara_world::{maps_seed, TerrainBlocks, WorldGen};
 
 /// Columns per timed batch.
 pub const BATCH: usize = 100;
@@ -647,9 +648,145 @@ pub fn rock_run(gen: &WorldGen, blocks: TerrainBlocks, eyes: &[[f32; 3]; 4]) -> 
     }
 }
 
+/// What the rock layers cost in the world (`docs/ROCK_LAYERS.md` §7, PR 4): the
+/// same chunks and nodes made without them and with them. Printed as a fifth line,
+/// `LAYERS:`.
+#[derive(Clone, Debug)]
+pub struct LayersReport {
+    pub places: [LayersCost; LAYERS_OF.len()],
+}
+
+/// The mean of a kind of work without the layers and with them, seconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LayersCost {
+    pub items: usize,
+    pub without: f64,
+    pub with: f64,
+}
+
+/// What is timed: at the four eyes, and across the walls of one giant canyon.
+const LAYERS_OF: [&str; 8] = [
+    "chunk",
+    "node L1",
+    "node L2",
+    "node L3",
+    "canyon chunk",
+    "canyon node L1",
+    "canyon node L2",
+    "canyon node L3",
+];
+/// Each is timed this many times each way, in turn, and its fastest counts, so that
+/// what else the machine does falls on both ways alike.
+const LAYERS_ROUNDS: usize = 3;
+
+impl LayersReport {
+    pub fn line(&self) -> String {
+        let one = |(name, cost): (&str, &LayersCost)| {
+            format!(
+                "{name} {:.3} -> {:.3} ms ({:.2}x of {})",
+                cost.without * 1e3,
+                cost.with * 1e3,
+                cost.with / cost.without,
+                cost.items
+            )
+        };
+        let places: Vec<_> = LAYERS_OF.into_iter().zip(&self.places).map(one).collect();
+        format!(
+            "LAYERS: without -> with: {} | means of each one's fastest of {LAYERS_ROUNDS}, regions made first",
+            places.join(", ")
+        )
+    }
+}
+
+/// Columns along the river of the first giant canyon round the origin whose walls
+/// stand high there: its floor, its walls and the land behind them.
+fn canyon_columns(maps: &Maps) -> Vec<[i32; 2]> {
+    let plans = (0..12).flat_map(|r: i64| {
+        let ring = (-r..=r).flat_map(move |a| (-r..=r).map(move |b| (a, b)));
+        ring.filter(move |(a, b)| a.abs().max(b.abs()) == r)
+    });
+    let plan = plans
+        .filter_map(|(ci, cj)| maps.canyon_cell(ci, cj))
+        .find(|plan| !plan.canyons.is_empty())
+        .expect("a canyon near the origin");
+    let (canyon, walls) = (&plan.canyons[0], maps.canyon_walls(&plan, 0));
+    let floor: Vec<[i32; 2]> = walls
+        .pieces()
+        .iter()
+        .filter(|piece| piece.trunk)
+        .map(|piece| walls.points_of(piece)[0])
+        .map(|point| [point.x as i32, point.z as i32])
+        .filter(|&[x, z]| canyon.lift_at(x, z) >= canyon.lift / 2)
+        .collect();
+    let along = (0..10).map(|k| floor[k * floor.len() / 10]);
+    along
+        .flat_map(|[x, z]| [-480, -240, -120, 0, 120, 240, 480].map(|by| [x + by, z]))
+        .collect()
+}
+
+/// Runs the bench of the layers in the world `seed` around `eyes`.
+pub fn layers_run(seed: u64, blocks: TerrainBlocks, eyes: &[[f32; 3]; 4]) -> LayersReport {
+    let maps = [Maps::with_canyons, Maps::with_layers].map(|make| make(maps_seed(seed)));
+    let canyon = canyon_columns(&maps[0]);
+    let gens = maps.map(|maps| WorldGen::with_maps(seed, maps));
+    let nearest = nearest_offsets(NODES_PER_EYE);
+    let round = eyes.iter().flat_map(|eye| {
+        let by = |[dx, dz]: [i32; 2]| [eye[0] as i32 + 64 * dx, eye[2] as i32 + 64 * dz];
+        nearest.iter().copied().map(by)
+    });
+    let columns = [round.collect::<Vec<_>>(), canyon];
+    let places = std::array::from_fn(|k| {
+        let level = k as u32 % 4;
+        let wide = 16 << level;
+        let mut cost = LayersCost::default();
+        for &[x, z] in &columns[k / 4] {
+            let surface = gens[0].surface_height(x, z);
+            let origin = [x, surface, z].map(|v| v.div_euclid(wide) * wide);
+            let node = NodeKey::new(level, origin.map(|v| v / wide));
+            let mut fastest = [f64::MAX; 2];
+            for (gen, fastest) in gens.iter().zip(&mut fastest) {
+                let (lo, hi) = ([origin[0], origin[2]], [0, 2].map(|a| origin[a] + wide));
+                gen.prepare(lo.map(|v| v - 64), hi.map(|v| v + 64), wide / 16);
+                for _ in 0..LAYERS_ROUNDS {
+                    let started = Instant::now();
+                    if level == 0 {
+                        std::hint::black_box(gen.generate(origin, 1, blocks));
+                    } else {
+                        let rows = node.cell_height_blocks();
+                        let made = gen.generate_aniso(origin, wide / 16, rows, blocks);
+                        std::hint::black_box(made);
+                    }
+                    *fastest = fastest.min(started.elapsed().as_secs_f64());
+                }
+            }
+            cost.items += 1;
+            cost.without += fastest[0];
+            cost.with += fastest[1];
+        }
+        cost.without /= cost.items as f64;
+        cost.with /= cost.items as f64;
+        cost
+    });
+    LayersReport { places }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_layers_line_names_every_measure() {
+        let cost = LayersCost {
+            items: 7,
+            without: 2e-3,
+            with: 2.5e-3,
+        };
+        let line = LayersReport { places: [cost; 8] }.line();
+        assert!(line.starts_with("LAYERS: without -> with: chunk 2.000 -> 2.500 ms (1.25x of 7), "));
+        for name in LAYERS_OF {
+            assert!(line.contains(&format!("{name} 2.000 ->")), "{line}");
+        }
+    }
 
     #[test]
     fn the_median_and_the_p99_of_a_hundred_timings() {

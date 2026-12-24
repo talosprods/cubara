@@ -12,14 +12,19 @@
 //! meshes, origins and a camera, nothing that knows what a `World` is (§1).
 //! [`streaming`] is the older, chunk-only equivalent of [`node`]/[`mesh`],
 //! kept only as the radius-64 baseline comparison (`BENCHMARKS.md`) -- no
-//! production code streams through it anymore.
+//! production code streams through it anymore. [`fluid`] is how water moves:
+//! the rule alone, over one byte a cell, with no world in it.
 
 pub mod block_entity;
 pub mod chunk_state;
+pub mod coarse_light;
 pub mod due;
 pub mod durable;
 pub mod far;
 pub mod far_trees;
+pub mod fluid;
+mod keep;
+pub mod light;
 pub mod mesh;
 pub mod morph;
 pub mod node;
@@ -35,10 +40,12 @@ pub use block_entity::{BlockEntities, Furnace, FurnaceOutcome, SmeltCtx, TimedPr
 pub use chunk_state::{ChunkState, ChunkStates, Woken};
 pub use raycast::{raycast, RayHit};
 pub use world::{
-    simulation_box, EditMap, RegionEdits, RegionKey, World, WorldSnapshot, DEFAULT_SEED,
+    placed_edits, simulation_box, ChunkEdits, EditMap, RegionEdits, RegionKey, World,
+    WorldSnapshot, DEFAULT_SEED,
 };
 pub use worldgen::canyon;
 pub use worldgen::climate;
+pub use worldgen::cracks;
 pub use worldgen::eyes;
 pub use worldgen::hydro;
 pub use worldgen::layers;

@@ -15,6 +15,7 @@ use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::Stack;
+use crate::worldgen::rocks::Rocks;
 use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
 
 /// The maps' seed of the test canyons. Its first cell, (0, -2), holds a narrow
@@ -1903,8 +1904,9 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                             .min()
                             .expect("a cell covers a column")
                             - step;
+                        let rocks = Rocks::alone(&tile, blocks);
                         for y in (low.div_euclid(step)..=top.div_euclid(step)).map(|k| k * step) {
-                            let b = tile.coarse_cell([x, y, z], &ground, at, blocks, step);
+                            let b = tile.coarse_cell([x, y, z], &ground, at, &rocks, step);
                             if !blocks.is_solid(b) {
                                 continue;
                             }

@@ -108,6 +108,11 @@ fn placeholder_color(name: &str) -> [u8; 3] {
     [r, g, b]
 }
 
+/// A plain tile of a [`swatch_color`], for an item with no art.
+pub fn swatch_tile(color: [f32; 3]) -> Vec<u8> {
+    solid_tile(color.map(|c| (c * 255.0).round() as u8))
+}
+
 fn solid_tile(color: [u8; 3]) -> Vec<u8> {
     let [r, g, b] = color;
     (0..TILE_SIZE * TILE_SIZE)
@@ -330,23 +335,20 @@ fn read_tile(textures_dir: &Path, name: &str) -> Option<Vec<u8>> {
     Some(img.to_rgba8().into_raw())
 }
 
-/// Build the texture array (view + sampler) and the texture-name -> layer
-/// table from `registry`. Every texture gets its own layer, in the order of
-/// [`layer_names`]. `textures_dir` is where each name's `.png` lives
-/// (`assets/textures/` for the real app; see [`load_tile`]), and `palette`
-/// what recolours them (the default: nothing).
-pub fn build(
+/// A texture array of 16x16 RGBA `tiles`, one layer each, every layer with
+/// its full mip chain: the blocks' array, and the one for what lies on the
+/// floor ([`crate::floor`]).
+pub(crate) fn tile_array(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    registry: &BlockRegistry,
-    textures_dir: &Path,
-    palette: &Palette,
-) -> (wgpu::TextureView, wgpu::Sampler, TextureLayers) {
-    let names = layer_names(registry);
-    let layer_count = names.len() as u32;
+    label: &'static str,
+    tiles: Vec<Vec<u8>>,
+) -> wgpu::TextureView {
+    // Never zero layers: wgpu refuses an empty texture.
+    let layer_count = tiles.len().max(1) as u32;
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("block-texture-array"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: TILE_SIZE,
             height: TILE_SIZE,
@@ -398,18 +400,19 @@ pub fn build(
         }
     };
 
-    for (layer, &name) in names.iter().enumerate() {
-        let pixels = load_tile(textures_dir, name, palette)
-            .unwrap_or_else(|| solid_tile(placeholder_color(name)));
+    for (layer, pixels) in tiles.into_iter().enumerate() {
         write_layer(layer as u32, pixels);
     }
 
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+    texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
-    });
+    })
+}
 
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+/// How a tile array is sampled.
+pub(crate) fn tile_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("block-texture-sampler"),
         address_mode_u: wgpu::AddressMode::Repeat,
         address_mode_v: wgpu::AddressMode::Repeat,
@@ -427,7 +430,28 @@ pub fn build(
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..Default::default()
+    })
+}
+
+/// Build the texture array (view + sampler) and the texture-name -> layer
+/// table from `registry`. Every texture gets its own layer, in the order of
+/// [`layer_names`]. `textures_dir` is where each name's `.png` lives
+/// (`assets/textures/` for the real app; see [`load_tile`]), and `palette`
+/// what recolours them (the default: nothing).
+pub fn build(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    registry: &BlockRegistry,
+    textures_dir: &Path,
+    palette: &Palette,
+) -> (wgpu::TextureView, wgpu::Sampler, TextureLayers) {
+    let names = layer_names(registry);
+    let tiles = names.iter().map(|&name| {
+        load_tile(textures_dir, name, palette)
+            .unwrap_or_else(|| solid_tile(placeholder_color(name)))
     });
+    let view = tile_array(device, queue, "block-texture-array", tiles.collect());
+    let sampler = tile_sampler(device);
 
     (view, sampler, TextureLayers::from_registry(registry))
 }

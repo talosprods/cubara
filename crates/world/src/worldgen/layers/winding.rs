@@ -1,10 +1,12 @@
 //! How the rock winds, at one place (`docs/ROCK_LAYERS.md` §1.2): how far a
 //! block's height in the stack is from its height in the world, and how the
-//! boundaries of the beds have moved there.
+//! boundaries of the beds have moved there. Near a canyon less of it, down to none
+//! ([`Wind`]).
 //!
 //! Only `+ - *` and `floor` on floats, and an integer comes out: the same bits on
 //! every system.
 
+use crate::worldgen::canyon::calm::{Wind, WHOLE};
 use crate::worldgen::map::gradient::fade;
 use crate::worldgen::map::hashing::hash3;
 use crate::worldgen::salts;
@@ -78,8 +80,14 @@ fn round(v: f64) -> i32 {
     (v + 0.5).floor() as i32
 }
 
+/// `v` times a share of [`WHOLE`], rounded down.
+#[inline]
+fn part(v: i32, share: i32) -> i32 {
+    ((i64::from(v) * i64::from(share)) >> WHOLE.trailing_zeros()) as i32
+}
+
 /// The winding at one place.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Corner {
     /// How much lower the place lies in the stack than in the world, 1/256
     /// block.
@@ -87,11 +95,24 @@ pub(super) struct Corner {
     /// The three noises the boundaries are moved by, -1024 to 1024
     /// ([`Boundary::edge`](super::beds::Boundary::edge)).
     pub(super) shifts: [i32; 3],
+    /// How far the lenses are open, of [`WHOLE`].
+    pub(super) open: i32,
+    /// Whether nothing winds here: a cell with eight such corners is laid out by
+    /// the canyon's tilt at each of its columns.
+    pub(super) calm: bool,
 }
 
 impl Corner {
-    /// At a place in blocks.
-    pub(super) fn at(seed: u64, place: [i64; 3]) -> Self {
+    /// At a place in blocks, where there is as much winding as `wind` says.
+    pub(super) fn at(seed: u64, place: [i64; 3], wind: Wind) -> Self {
+        if wind.is_calm() {
+            return Self {
+                drop: wind.tilt as i32,
+                shifts: [0; 3],
+                open: 0,
+                calm: true,
+            };
+        }
         let place = place.map(|v| v as f64);
         let mut lay = place;
         for (wave, distance, salt) in FOLDS {
@@ -104,9 +125,14 @@ impl Corner {
         let fold = round((place[1] - lay[1]) * 256.0);
         let [roll, ..] = noise3x3(seed.wrapping_add(salts::ROLL), over(ROLL_WAVE));
         let shifts = noise3x3(seed.wrapping_add(salts::SHIFT), over(SHIFT_WAVE));
+        let shifts = shifts.map(|n| round(n * SHIFT_SCALE * 1024.0).clamp(-1024, 1024));
         Self {
-            drop: fold + round(ROLL_MOVE * roll * 256.0),
-            shifts: shifts.map(|n| round(n * SHIFT_SCALE * 1024.0).clamp(-1024, 1024)),
+            drop: part(fold, wind.folds)
+                + part(round(ROLL_MOVE * roll * 256.0), wind.roll)
+                + part(wind.tilt as i32, WHOLE - wind.folds),
+            shifts: shifts.map(|shift| part(shift, wind.folds)),
+            open: wind.folds,
+            calm: false,
         }
     }
 }
