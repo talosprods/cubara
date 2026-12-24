@@ -2943,8 +2943,7 @@ mod tests {
 
     /// **A spring is laid with its stream**, also where a chunk's border lies
     /// between the two and the spring's chunk has no water that runs: once, and
-    /// not by the greedy pass as well. Of two that stand side by side the
-    /// greedy pass keeps both.
+    /// not by the greedy pass as well. A pool the greedy pass keeps.
     #[test]
     fn a_spring_is_laid_with_its_stream_over_a_chunks_border() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
@@ -2970,9 +2969,11 @@ mod tests {
         };
         world.set_block(15, 401, 5, named("cubara:water"));
         assert_eq!(tops(&world), [[1; 4]], "one top, and it runs east");
-        world.set_block(14, 401, 5, named("cubara:water"));
+        for (x, z) in [(14, 5), (14, 6), (15, 6)] {
+            world.set_block(x, 401, z, named("cubara:water"));
+        }
         let stands = cubara_voxel::water::STILL;
-        assert_eq!(tops(&world), [[stands; 4]], "a pool of two");
+        assert_eq!(tops(&world), [[stands; 4]], "a pool, in one face");
     }
 
     /// **A change is seen by all the water that reads it** (`WATER_FLOW.md`

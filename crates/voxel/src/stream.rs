@@ -53,31 +53,30 @@ pub fn runs(state: Option<FluidState>) -> bool {
     matches!(state, Some(FluidState::Flowing(_) | FluidState::Falling))
 }
 
-/// Whether the water in `p` is a spring: a block that stands with none that
-/// stands beside, over or under it, and from which water runs or falls. It is
-/// the top of its stream and is laid with it: drawn as a lake is, it was a cube
-/// on the slope.
+/// Whether the water in `p` is a spring: a block that stands, from which water
+/// runs or falls, and that is of no pool. A pool is two blocks wide both ways,
+/// so what a player pours on a slope is one, also a few in a row. It is the top
+/// of its stream and is laid with it: drawn as a lake is, it was a cube on the
+/// slope.
 pub fn spring(
     registry: &BlockRegistry,
     block: impl Fn([i32; 3]) -> BlockId,
     [x, y, z]: [i32; 3],
 ) -> bool {
-    let id = block([x, y, z]);
-    if !registry.is_water(id) || runs(registry.fluid_state(id)) {
-        return false;
-    }
-    let mut feeds = false;
-    let round = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(|[dx, dz]| [x + dx, y, z + dz]);
-    for p in round.into_iter().chain([[x, y - 1, z]]) {
-        let id = block(p);
-        if registry.is_water(id) {
-            if !runs(registry.fluid_state(id)) {
-                return false;
-            }
-            feeds = true;
-        }
-    }
-    feeds && !registry.is_water(block([x, y + 1, z]))
+    let is = |dx: i32, dy: i32, dz: i32| {
+        let id = block([x + dx, y + dy, z + dz]);
+        let water = registry.is_water(id);
+        (water, water && !runs(registry.fluid_state(id)))
+    };
+    let stands = |dx: i32, dy: i32, dz: i32| is(dx, dy, dz).1;
+    let feeds = |[dx, dy, dz]: [i32; 3]| is(dx, dy, dz) == (true, false);
+    let from = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]];
+    let pool = |[dx, dz]: [i32; 2]| stands(dx, 0, 0) && stands(0, 0, dz) && stands(dx, 0, dz);
+    stands(0, 0, 0)
+        && from.into_iter().any(feeds)
+        && ![[1, 1], [1, -1], [-1, 1], [-1, -1]].into_iter().any(pool)
+        && !stands(0, -1, 0)
+        && !is(0, 1, 0).0
 }
 
 /// What a cell is to the water beside it.
@@ -848,8 +847,9 @@ mod tests {
         assert_eq!(highest, Some(high), "it is the top");
     }
 
-    /// Only a block that stands alone and feeds a stream is a spring: not a
-    /// lake's, not one with nothing running from it, not a fall's pool.
+    /// Only what feeds a stream and is of no pool is a spring: not a lake's
+    /// block, not one with nothing running from it, not one a fall comes down
+    /// on.
     #[test]
     fn a_lake_is_no_spring() {
         let registry = registry();
@@ -866,17 +866,23 @@ mod tests {
             };
             spring(&registry, at, [0; 3])
         };
-        assert!(is(lake, &[([1, 0, 0], brook)]));
+        let east = ([1, 0, 0], brook);
+        assert!(is(lake, &[east]));
         assert!(is(lake, &[([0, -1, 0], falls)]), "over a drop");
+        let row = [east, ([0, 0, 1], lake), ([0, 0, -1], lake)];
+        assert!(is(lake, &row), "the middle of three in a row");
         assert!(!is(lake, &[]), "a puddle");
-        assert!(!is(brook, &[([1, 0, 0], brook)]), "it runs itself");
-        for beside in [[-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]] {
-            assert!(
-                !is(lake, &[([1, 0, 0], brook), (beside, lake)]),
-                "{beside:?}"
-            );
+        assert!(!is(brook, &[east]), "it runs itself");
+        // A pool of four, to every side of it: the stream runs off beside it.
+        for [x, z] in [[1, 1], [1, -1], [-1, 1], [-1, -1]] {
+            let off = ([-x, 0, 0], brook);
+            let mut pool = vec![off, ([x, 0, 0], lake), ([0, 0, z], lake)];
+            assert!(is(lake, &pool), "a bend is no pool");
+            pool.push(([x, 0, z], lake));
+            assert!(!is(lake, &pool), "a pool to {x}, {z}");
         }
-        assert!(!is(lake, &[([1, 0, 0], brook), ([0, 1, 0], falls)]));
+        assert!(!is(lake, &[east, ([0, -1, 0], lake)]), "two deep");
+        assert!(!is(lake, &[east, ([0, 1, 0], falls)]), "a fall's foot");
     }
 
     /// The greedy pass leaves water that runs to this module and says so, and
