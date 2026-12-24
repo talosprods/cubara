@@ -244,6 +244,7 @@ fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
 struct SkyOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) there: vec2<f32>,
+    @location(1) dir: vec3<f32>,
 };
 
 // The finished sky, drawn as the octahedron its map is laid flat from
@@ -275,12 +276,22 @@ fn vs_sky(@builtin(vertex_index) v: u32) -> SkyOut {
         dir.y = -sky.drawn.x;
     }
     out.pos = far_off(dir);
+    out.dir = dir;
     return out;
 }
 
+// Under the horizon the map has only the horizon's own texel, with the light
+// round a low sun and what clouds stand there, and would run them straight down
+// in a column. There the sky goes over into the haze's colour, as fast as the
+// light round the sun ends (`halo`). Land covers nearly all of those pixels.
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-    return vec4(textureSampleLevel(whole, clouds_sampler, in.there, 0.0).rgb, 1.0);
+    var colour = textureSampleLevel(whole, clouds_sampler, in.there, 0.0).rgb;
+    if in.dir.y < 0.0 {
+        let dir = normalize(in.dir);
+        colour = mix(colour, sky_colour(dir), smoothstep(0.0, 0.03, -dir.y));
+    }
+    return vec4(colour, 1.0);
 }
 
 // The light close round the sun, and at night round the moon. The sky's alone,

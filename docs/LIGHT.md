@@ -611,6 +611,8 @@ No rain, and no rule asks about them: nobody decided that.
 A third map is drawn while two show: the clouds of the moment at which it will have taken over whole. So nothing jumps when the maps change places. After a jump of the clock (a night slept through) one is drawn in a hurry, in 64 frames, and the old ones show until it is there.
 With the clock standing still nothing is drawn after the first map. A picture (`--screenshot`, a golden) draws the whole map of its moment first.
 
+**Under the horizon** the map has nothing of its own: it would repeat its edge, and run the light round a low sun straight down in a column. A pixel there takes the haze's colour instead, over the same 0.03 the light round the sun ends in. It works that colour out itself; land covers nearly all of those pixels.
+
 **Why a finished picture.** Every pixel that looks one way sees the same sky, and it changes slowly. Worked out in each pixel, the air's colours took 0.027 ms of a frame on the M3 at 1920x1080 and the clouds 0.031 more, over a sky of one colour; from the finished picture the air takes 0.010 to 0.013 and both together 0.012 to 0.019 [M, the haze on the land with it, the peak's eye at Low, in turn within one run, beside other work].
 The sky is drawn as the octahedron its map is laid flat from, so the place on the map runs evenly over each face and reaches a pixel by itself. The stars are worked out as seldom, into a buffer (`cs_stars`): where each stands, and how much of it the clouds leave.
 
