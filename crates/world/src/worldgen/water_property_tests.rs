@@ -682,7 +682,10 @@ fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
     let mut best: Option<(i32, u64, Lake)> = None;
     for seed in SEEDS {
         let gen = WorldGen::new(seed);
-        for l in wet_lakes(&gen) {
+        let t = std::time::Instant::now();
+        let lakes = wet_lakes(&gen);
+        eprintln!("seed {seed}: {} wet lakes in {:?}", lakes.len(), t.elapsed());
+        for l in lakes {
             let Some(top) = super::hydro::lake_top(&l) else {
                 continue;
             };
@@ -692,6 +695,7 @@ fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
             }
         }
     }
+    eprintln!("searched");
     let (over_sea, seed, lake) = best.expect("a lake that holds water");
     println!("the highest lake: seed {seed}, water {over_sea} blocks over the sea");
     assert!(
@@ -733,7 +737,7 @@ fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
             assert_no_water_wall(&gen, seed, [sx, cy, sz], &mut seen);
         }
     }
-    println!("the shore: {seen:?}");
+    eprintln!("the shore: {seen:?}");
     assert!(seen.water >= 500, "{} water cells at the shore", seen.water);
     assert!(
         seen.sealed >= 1,
