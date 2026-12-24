@@ -766,15 +766,16 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `a_frame_draws_little_of_the_clouds`, `a_map_is_drawn_evenly_and_turns_unseen` | a frame that draws a whole map; a jump where maps change places; work with the clock standing still |
 | `the_wind_carries_the_clouds_on_between_two_maps` (a clock of a quarter of a second a frame, against the picture of that very moment) | the clouds stand still between two maps, and jump at each new one |
 | `the_finished_sky_is_drawn_in_step_with_the_clock` | a frame that draws a whole sky; one drawn anew with the clock standing still, or with the noise of every map |
-| `a_jump_of_the_clock_shows_no_old_sky` | the evening's sky over a morning that was slept to |
+| `a_jump_of_the_clock_shows_no_old_sky`, `a_jump_of_the_clock_shows_the_picture_of_the_new_moment` (noon, midnight, evening, morning) | the evening's sky over a morning that was slept to; a night with the stars of noon, which are none |
 | `the_wind_carries_the_finished_sky_on` (against the picture of that very moment) | the sky stands still between two finished ones |
 | `no_gap_is_left_between_the_sky_and_the_lands_end` (heights, distances and lenses) | the sky's walls end over the land's end, and the cleared colour shows |
 | `a_moment_shows_the_sky_that_was_asked_for`, `a_view_has_the_sky_of_its_quality` | clouds at Low that nobody chose; a choice the quality overrules; a benchmark with another sky than the game's |
 | `a_cloud_far_off_hides_the_suns_face` | the sun's square shows through a thick cloud |
+| `a_low_sun_gilds_the_clouds_on_its_own_side` | the clouds are as gold over against the sun as round it |
 | `the_winds_way_starts_again_unseen` | a part of the noise that has not come round when the wind's way starts again |
 | `some_days_are_clear_and_few_are_heavy`, `the_colours_change_smoothly`, `the_light_changes_sides_in_the_dark` | the weather's shares; a jump of colour; the moon's side seen in the sun's light |
 | `the_shade_has_the_colour_of_the_sky_it_looks_at`, `a_low_sun_gilds_the_land_and_the_night_is_cold` | the shade's colours drift from the sky's; grass that stays green under a golden sky; a warm night |
-| `a_face_has_the_light_of_the_side_of_the_sky_it_looks_to` (four faces of one stone) | the sun's side turned round in the uniform |
+| `a_face_has_the_light_of_the_side_of_the_sky_it_looks_to` (five faces of one stone), `a_body_has_the_light_...` (four sides of a player, whose light the shader works out) | the sun's side turned round; two faces changed over; the shader's sum is not the CPU's |
 | `a_new_hour_builds_no_pipeline` (a day in 100 frames; counts pipelines) | a colour went back into a constant |
 | `every_scene_shader_shows_one_hour` (white voxel, far face, tree, cover, figure, water in one picture, at noon, dusk, midnight) | one shader keeps a formula or a colour of its own |
 | `night_is_dark_but_readable`, `dusk_at_the_valley_eye` (goldens; ridge edges above a bound, red without the moon) | night is black, or grey |
