@@ -47,7 +47,7 @@
 //! renderer has none). Texture detail within a face belongs to the caller: the
 //! [`Materials`] are the faces' mean colours.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::Lighting;
 
@@ -453,15 +453,16 @@ pub fn visible_weights(
 }
 
 /// How a face of normal `n` is lit, before its texture and its baked ambient
-/// occlusion: hemispheric ambient in the shade's colour plus the sun's (or the
-/// moon's) diffuse term in the light's. `face.wgsl`'s `face_light` is the
-/// definition, read by every scene shader; this is the same expression, for
-/// the CPU.
+/// occlusion: by that part of the sky it looks at ([`crate::render::Shade`])
+/// and by the sun or the moon. `face.wgsl`'s `face_light` is the definition,
+/// read by every scene shader; this is the same expression, for the CPU.
 pub fn face_light(n: Vec3, lighting: &Lighting) -> Vec3 {
+    let shade = &lighting.shade;
+    let to_the_sun = 0.5 + 0.5 * Vec2::new(n.x, n.z).dot(lighting.sun_side());
+    let wall = shade.walls[1].lerp(shade.walls[0], to_the_sun);
+    let level = if n.y > 0.0 { shade.up } else { shade.down };
     let diffuse = n.dot(lighting.sun_dir).max(0.0) * lighting.diffuse_weight;
-    let ambient =
-        lighting.ambient_low + (lighting.ambient_high - lighting.ambient_low) * (n.y * 0.5 + 0.5);
-    lighting.ambient_color * ambient + lighting.sun_color * diffuse
+    wall.lerp(level, n.y.abs()) + lighting.sun_color * diffuse
 }
 
 /// How much of a face's light `mesh.wgsl` keeps at a corner whose baked
@@ -1020,19 +1021,34 @@ mod tests {
         );
     }
 
-    /// `face_light` is `face.wgsl`'s, worked by hand for the
-    /// default sun: ambient mixed by `n.y`, plus the diffuse term.
+    /// `face_light` is `face.wgsl`'s, worked by hand for the default sun: the
+    /// shade of where the face looks, plus the diffuse term.
     #[test]
     fn face_light_is_the_mesh_shaders_lighting() {
         let l = Lighting::default();
         let up = face_light(Vec3::Y, &l);
-        assert!((up.x - (l.ambient_high + l.diffuse_weight * l.sun_dir.y)).abs() < 1e-6);
+        assert!((up.x - (0.42 + l.diffuse_weight * l.sun_dir.y)).abs() < 1e-6);
         let away = face_light(-l.sun_dir.with_y(0.0).normalize(), &l);
-        let mid = (l.ambient_low + l.ambient_high) / 2.0;
         assert!(
-            (away.x - mid).abs() < 1e-6,
-            "a side facing away from the sun gets ambient only"
+            (away.x - 0.35).abs() < 1e-6,
+            "a side facing away from the sun gets the shade only"
         );
+        // Between two faces it runs straight, as it did when the shade was a
+        // mix of two numbers by `n.y`.
+        for y in [-1.0f32, -0.6, 0.0, 0.3, 0.8, 1.0] {
+            let n = Vec3::new(-(1.0 - y * y).sqrt(), y, 0.0);
+            let dark = face_light(
+                n,
+                &Lighting {
+                    diffuse_weight: 0.0,
+                    ..l
+                },
+            );
+            assert!(
+                (dark - Vec3::splat(0.35 + 0.07 * y)).length() < 1e-6,
+                "{y}: {dark}"
+            );
+        }
     }
 
     /// The committed table is what `generate` makes. Rebuilding all of it

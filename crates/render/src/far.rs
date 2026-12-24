@@ -2461,8 +2461,8 @@ mod tests {
         let face = crate::haze::FACE_WGSL;
         assert!(face.contains("fn face_light(n: vec3<f32>) -> vec3<f32> {"));
         assert!(face.contains("max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w"));
-        assert!(face.contains("mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5)"));
-        assert!(face.contains("return frame.ambient_color.rgb * ambient"));
+        assert!(face.contains("mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun)"));
+        assert!(face.contains("return mix(wall, level, abs(n.y))"));
         for (name, wgsl) in [
             ("mesh.wgsl", crate::haze::MESH_WGSL),
             ("water.wgsl", crate::haze::WATER_WGSL),
@@ -2478,11 +2478,10 @@ mod tests {
             assert!(own.contains("face_light("), "{name} does not call it");
             for term in [
                 "max(dot(n",
-                "n.y * 0.5 + 0.5",
                 "frame.sun_dir",
                 "frame.sun_color",
                 "frame.ambient.x",
-                "frame.ambient.y",
+                "frame.shade",
                 "CRACK_SEAL: f32",
             ] {
                 assert!(!own.contains(term), "{name} has its own `{term}`");

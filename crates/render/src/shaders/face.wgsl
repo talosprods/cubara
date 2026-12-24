@@ -5,14 +5,16 @@
 // lit alike because they run the same lines, not copies of them.
 
 // The light on a face of unit normal `n`, before its colour and any ambient
-// occlusion: hemispheric ambient -- a touch brighter facing up (sky) than
-// down (ground) -- in the shade's colour, plus the sun's (or the moon's)
-// diffuse term in its own. `sun_dir` is normalized on the CPU (`Lighting`'s
-// doc comment); not renormalized here. The CPU's form of this is
-// `aggregate::face_light`.
+// occlusion: the shade, which is the light of that part of the sky the face
+// looks at (`render.rs`'s `Shade`: up, down, a wall on the sun's side of the
+// sky, a wall on the other), plus the sun's (or the moon's) diffuse term.
+// `sun_dir` is normalized on the CPU (`Lighting`'s doc comment); not
+// renormalized here. The CPU's form of this is `aggregate::face_light`.
 fn face_light(n: vec3<f32>) -> vec3<f32> {
-    let ambient = mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5);
-    return frame.ambient_color.rgb * ambient
+    let to_the_sun = 0.5 + 0.5 * dot(n.xz, frame.ambient.xy);
+    let wall = mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun);
+    let level = select(frame.shade[1].rgb, frame.shade[0].rgb, n.y > 0.0);
+    return mix(wall, level, abs(n.y))
         + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
 }
 

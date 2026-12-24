@@ -10,7 +10,8 @@ struct Frame {
     sun_dir: vec4<f32>,
     // .rgb its colour, .w diffuse_weight.
     sun_color: vec4<f32>,
-    // .x ambient_low, .y ambient_high, .z ao_floor.
+    // .xy the level direction toward the sun, x and z, for `shade`'s walls;
+    // .z ao_floor.
     ambient: vec4<f32>,
     // .rgb the haze's colour at the horizon, and the sky's; under water, the
     // water's. .w 1 while the sky has a gradient (`sky_colour.wgsl`).
@@ -38,8 +39,9 @@ struct Frame {
     // the water that runs, in seconds, 0 to 256 (`water.rs`'s
     // `frame_uniform`).
     water: vec4<f32>,
-    // .rgb the colour of the ambient term: the shade's own.
-    ambient_color: vec4<f32>,
+    // .rgb the light of the sky alone (`render.rs`'s `Shade`): on a face that
+    // looks up, down, to the sun's side of the sky and to the other.
+    shade: array<vec4<f32>, 4>,
     // .rgb the sky straight up. .w the share of its light that water keeps
     // (`sky.rs`'s `water_share`): below 1 only in the dark.
     zenith: vec4<f32>,
