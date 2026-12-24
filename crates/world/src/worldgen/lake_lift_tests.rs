@@ -345,7 +345,7 @@ fn the_joint_steps_per_lake() {
                     .filter(|(_, p)| p.len() >= 2)
                     .map(|(_, p)| (p[0], p[p.len() - 1]))
                     .collect();
-                let (mut joints, mut step) = (0, 0i32);
+                let (mut joints, mut step, mut at) = (0, 0i32, (0.0, 0.0));
                 for a in &ends {
                     for b in &ends {
                         let (p, q) = (a.1, b.0);
@@ -357,7 +357,10 @@ fn the_joint_steps_per_lake() {
                             continue;
                         }
                         joints += 1;
-                        step = step.max(q.bed - p.bed);
+                        if q.bed - p.bed > step {
+                            step = q.bed - p.bed;
+                            at = (p.x, p.z);
+                        }
                     }
                 }
                 if joints > 0 {
@@ -365,10 +368,40 @@ fn the_joint_steps_per_lake() {
                     over1 += i32::from(step > 256);
                     over3 += i32::from(step > 768);
                     worst = worst.max(step);
+                    if step > 768 {
+                        println!("  seed {seed}: lake {:x} ({:.0}, {:.0}) r {:.0} h {}: joint at ({:.1}, {:.1}) steps up {step}/256", l.id, l.x, l.z, l.r, l.h, at.0, at.1);
+                    }
                 }
             }
             println!(
                 "{name}, seed {seed}: {lakes} lakes, {with_joint} with a joint within 400 blocks, steps up over 1 block: {over1}, over 3 blocks: {over3}, worst {worst}/256"
+            );
+        }
+    }
+}
+
+/// The wet lakes nearest to three canyon places of the game's seed (a finder, for pictures).
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_lakes_near_three_canyons() {
+    let gen = WorldGen::new(crate::World::new().seed());
+    let all = wet_lakes(&gen);
+    for (name, x, z) in [
+        ("narrow", -23746.0, 25710.0),
+        ("narrow and wet", -89500.0, 51600.0),
+        ("wide", 107606.0, 29991.0),
+    ] {
+        let mut near: Vec<_> = all
+            .iter()
+            .map(|l| ((l.x - x).hypot(l.z - z), l))
+            .filter(|(d, _)| *d < 12_000.0)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (d, l) in near.iter().take(4) {
+            let w = gen.column(l.x as i32, l.z as i32).water_top;
+            println!(
+                "{name}: lake {:x} at ({:.0}, {:.0}) r {:.0} level {} {d:.0} blocks away, kept {}, water at middle {w:?}",
+                l.id, l.x, l.z, l.r, l.level, !meets(&gen, l, 0.0)
             );
         }
     }
