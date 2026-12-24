@@ -1078,8 +1078,10 @@ foam begins, or where it ends on open ground (`thin`: the thinner the clearer).
 
 The pattern is one tile of 8 x 8 blocks made at start (`flow_tile.rs`), read twice at two
 speeds. Foam is not a texture but a threshold: where the pattern and the corner's foam
-together pass one, so more foam covers more and is not whiter; the far mean is worked
-out, not sampled. Where a point lies on the tile follows from its place alone:
+together pass one, so more foam covers more and is not whiter. From where a texel is
+under a pixel it is the mean of that, worked out: a sample there is a mean of texels
+already, a mean seldom passes anything, and foam was a tenth too dim halfway. Where a
+point lies on the tile follows from its place alone:
 
 ```
 f     = FLOW[flow_dir]
@@ -1091,6 +1093,11 @@ A wall takes the way it looks. So the streaks of a top run on over its edge, dow
 wall and over the next top, without a tear, and what falls shows them twice as long and
 twice as fast. For that a sheet has **one** speed (2 blocks a second, 4 where it falls).
 Its walls are lit leaning to the sky, or each step would show a dark side.
+
+A block runs from its higher neighbours to its lower ones, and over an edge. Where rock
+or dry ground is on one side, the side across from it counts for both, so the blocks along
+a wall run as those beside them do and water that spreads is a fan. Counted as level, each
+turned by 45 degrees from the next, and the pattern was parquet.
 
 | corner of running water | height | run | foam | thin |
 |---|---|---|---|---|
