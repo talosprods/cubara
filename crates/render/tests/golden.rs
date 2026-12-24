@@ -1382,18 +1382,23 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
                     continue;
                 }
                 enclosed += 1;
-                // The pixel's ray, by the renderer's own projection.
-                let ndc = glam::vec2(
-                    (x as f32 + 0.5) / width as f32 * 2.0 - 1.0,
-                    1.0 - (y as f32 + 0.5) / height as f32 * 2.0,
-                );
-                let near = to_world.project_point3(ndc.extend(1.0));
-                let far = to_world.project_point3(ndc.extend(0.5));
-                let dir = (far - near).normalize();
-                if world
-                    .raycast(eye.as_vec3().to_array(), dir.to_array(), REACH, blocks)
-                    .is_some()
-                {
+                // The pixel's ray, by the renderer's own projection, and four towards
+                // its corners: behind a crack lies ground for all of them, and where one
+                // finds the sky the pixel lies on an outline (a tree's crown).
+                let finds_ground = |[dx, dy]: [f32; 2]| {
+                    let ndc = glam::vec2(
+                        (x as f32 + dx) / width as f32 * 2.0 - 1.0,
+                        1.0 - (y as f32 + dy) / height as f32 * 2.0,
+                    );
+                    let near = to_world.project_point3(ndc.extend(1.0));
+                    let far = to_world.project_point3(ndc.extend(0.5));
+                    let dir = (far - near).normalize();
+                    world
+                        .raycast(eye.as_vec3().to_array(), dir.to_array(), REACH, blocks)
+                        .is_some()
+                };
+                let rays = [[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]];
+                if rays.into_iter().all(finds_ground) {
                     cracks.push((x, y));
                 }
             }
