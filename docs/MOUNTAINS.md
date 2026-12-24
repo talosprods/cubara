@@ -29,8 +29,9 @@ with a number behind the dot is a section of `PHASE3_ARCHITECTURE.md`; any other
 
 ## 2. What the player sees
 
-0. **From nearly anywhere on land there is a mountain to walk to**: one summit that stands alone, 700 to 2,000 blocks high, a day's
-   walk off. Between it and you the hills are gentle for a while and then, for a kilometre or two, suddenly steep (§8.1).
+0. **There is a mountain to walk to**: one summit that stands alone, some 1,000 blocks over the land round it. You see one from four
+   places in ten, and else from a hill further on: a new one every 3 to 9 km. Between it and you the hills are gentle for a while and
+   then, for a kilometre or two, suddenly steep (§8.1).
 1. **From the plain**: a young range on the horizon, grey cliffs and green ledges under the snow. An old range beside it is round
    and green to the top.
 2. **You walk in along a river.** The valley opens. The floor is flat, a meadow 200 to 400 wide, with a slow river in it. On both
@@ -389,7 +390,9 @@ mountains' step 1.** It is built and proved (`Maps::with_rock`, §12.15) and off
 
 The land changed over tens of kilometres and nowhere faster, so a walk of hours crossed one kind of ground. Counted before anything was
 built (`examples/landmarks.rs`; a summit *stands clear* when the skyline falls 2 degrees or more on both sides of it, 2 km off or more):
-**one of 439 places** in three worlds saw one, and on 15 walks of 40 km there was none [M].
+**one of 439 places** in three worlds saw one, and on 15 walks of 40 km there was none [M]. Now it is 239 of 640 places in four worlds
+(37%), and 65 of 147 (44%) of those in the hills from where you see out; from the bottom of a valley the next hill is in front of it. A
+new one comes in sight every 2.5 to 8.5 km (the middle of four walks, per world) [M].
 
 Both are what every form of this land is: a place where the climb is steeper (`map/summits.rs`, asked by `map/steepness.rs`). So the
 rivers that come down a summit, the way up it and its place in the far terrain all follow, and nothing else in the game knows of them.
@@ -402,7 +405,10 @@ rivers that come down a summit, the way up it and its place in the far terrain a
   [M]: its rivers and its ground would not have met its neighbour's at their border. It is checked when the game is compiled.
 - **Steep hills** lie where a noise of 6 km is high: map levels 2 and 3 climb at 0.25 and 0.8 there.
 - **Never lower than the land was**: both take the higher of two steepnesses. A closed basin does not start on a summit.
-- **The voxels reach them** (#385): no summit rises 1,024 blocks within 1,152. The most seen in two worlds is 924 [M].
+- **How high**: 880 to 1,410 blocks over the land round it, the middle one 1,030 (the 21 on land of the default world within 120 km) [M].
+- **The voxels reach them** (#385): no summit rises 1,024 blocks within 1,152. The most seen is 957 [M].
+- **You can walk up**: over the upper 600 blocks of nine summits a walker digs 0, 0, 0, 0, 0, 2, 2, 14 and 17 blocks in all [M].
+- **How steep the steep hills are**: 25 to 29 degrees on average, beside 3 to 7 on the land round them; they are 20% of the land [M].
 
 Tried and dropped: a gentle middle and foot (0.33, 0.66 and 0.88 with a flat top of a third): 700 to 1,500 high, and from 9 km a
 molehill.
@@ -558,8 +564,8 @@ What a player would notice. All PROVISIONAL.
 | One valley floor in four is a lake, with a strip of land to walk round it; the bowl at the top of a valley one in two | More, or fewer that fill the floor from wall to wall | `stairs.rs`: `LAKE_FLOOR`, `LAKE_BOWL` |
 | All mountains show cliffs and ledges, as many as `LAND.md` allows | Even slopes, as today | `rock.rs`: the hard class |
 | The ranges' summits stay as high as they are, up to 3,270 | Higher: that needs voxels that reach further up first | `steepness.rs`: `YOUNG` |
-| Now and then one mountain stands alone, 700 to 2,000 high; you see one from about four places in ten, and every 5 to 15 km of walking a new one comes in sight | Fewer, so that one is an event; or higher, once the voxels reach further | `summits.rs`: `CHANCE`, `RADIUS`, `SUMMIT` |
-| About a sixth of the hills are suddenly steep, in patches of one to three km | Fewer and rougher, or everywhere a little | `summits.rs`: `HILLS`, `HILLS_FROM` |
+| Now and then one mountain stands alone, 900 to 1,400 over its land; you see one from about four places in ten, and every 3 to 9 km of walking a new one comes in sight | Fewer, so that one is an event; twice as many (cells of 24 km for 30); or higher, once the voxels reach further | `summits.rs`: `CHANCE`, `RADIUS`, `SUMMIT` |
+| About a fifth of the land has suddenly steep hills, in patches of one to three km | Fewer and rougher, or everywhere a little | `summits.rs`: `HILLS`, `HILLS_FROM` |
 | A waterfall is as wide as its river, so most are 1 to 2 blocks: white threads on a high wall | Drawn twice as wide as the brook above it | `hydro/mod.rs`: `Fall::half_width` |
 | At a canyon a brook drops from the rim to the floor in one fall | In leaps, from ledge to ledge | `canyon/lift.rs` |
 | A small river that meets the raised land of a canyon sinks into the ground and comes out of the canyon's wall | It ends in a pond at the foot, for good | `canyon/lift.rs`: `SINK_RUN` |
