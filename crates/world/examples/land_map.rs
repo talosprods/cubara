@@ -397,6 +397,73 @@ fn bias(rules: &str, want: f64, km: f64, step: f64) {
     }
 }
 
+/// What stands at a place: the field, the ground, and the inland sea or the
+/// plateau it belongs to.
+fn probe(rules: &str, seed: u64, x_km: f64, z_km: f64) {
+    let maps = maps_for(rules, seed);
+    let (x, z) = (x_km * 1000.0, z_km * 1000.0);
+    let (k, inland) = maps.land_field(x, z);
+    let g = maps
+        .view(
+            1,
+            [x as i32 - 64, z as i32 - 64],
+            [x as i32 + 64, z as i32 + 64],
+        )
+        .ground_lod(x as i32, z as i32);
+    println!("{rules} seed {seed} at ({x_km}, {z_km}) km: field {k:.3}, inland sea {inland}, ground of map level 1 {:.0} blocks", f64::from(g) / 256.0);
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let (ci, cj) = (
+                (x_km / 196.0).floor() as i64 + i,
+                (z_km / 196.0).floor() as i64 + j,
+            );
+            if let Some(s) = maps.land().inland_sea(ci, cj) {
+                let d = ((s.cx - x_km) * (s.cx - x_km) + (s.cz - z_km) * (s.cz - z_km)).sqrt();
+                println!(
+                    "  an inland sea at ({:.0}, {:.0}) km, radius {:.0} km, {d:.0} km away",
+                    s.cx, s.cz, s.radius
+                );
+            }
+            let (pi, pj) = (
+                (x_km / 230.0).floor() as i64 + i,
+                (z_km / 230.0).floor() as i64 + j,
+            );
+            if let Some(p) = maps.steepness().plateau(pi, pj) {
+                let d = ((p.cx - x_km) * (p.cx - x_km) + (p.cz - z_km) * (p.cz - z_km)).sqrt();
+                println!(
+                    "  a plateau at ({:.0}, {:.0}) km, radius {:.0} km, {d:.0} km away",
+                    p.cx, p.cz, p.radius
+                );
+            }
+        }
+    }
+}
+
+/// The closed basins, the inland seas and the plateaus of the 2,098 km round
+/// the origin (four regions of map level 0), and how many basins have their
+/// floor under the sea.
+fn basins(rules: &str) {
+    for seed in SEEDS {
+        let maps = maps_for(rules, seed);
+        let mut seen = std::collections::BTreeMap::new();
+        for (rx, rz) in [(0, 0), (-1, 0), (0, -1), (-1, -1)] {
+            for b in &maps.region(0, rx, rz).grid.basins {
+                seen.insert(b.id, (b.floor, b.rim));
+            }
+        }
+        let under = seen.values().filter(|b| b.0 < 0).count();
+        let deepest = seen.values().map(|b| b.0).min().unwrap_or(0) as f64 / 256.0;
+        let plateaus = (-5..5)
+            .flat_map(|j| (-5..5).map(move |i| (i, j)))
+            .filter(|&(i, j)| maps.steepness().plateau(i, j).is_some())
+            .count();
+        println!(
+            "{rules} seed {seed}: {} closed basins, {under} with the floor under the sea (deepest {deepest:.0}); {plateaus} plateaus in 100 cells of 230 km",
+            seen.len()
+        );
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let rules = a.get(2).map_or("as-built", String::as_str);
@@ -415,6 +482,8 @@ fn main() {
         Some("inland") => inland(rules, arg(&a, 3, 0)),
         Some("way") => way(rules),
         Some("slope") => slope(rules),
+        Some("probe") => probe(rules, arg(&a, 3, 1000), arg(&a, 4, 0.0), arg(&a, 5, 0.0)),
+        Some("basins") => basins(rules),
         Some("bias") => bias(
             rules,
             arg(&a, 3, 0.275),
