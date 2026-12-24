@@ -146,15 +146,36 @@ impl Heights {
         Some([x as f32 + 0.5, h as f32 + 1.0 + 1.62, z as f32 + 0.5])
     }
 
-    /// The rows of bare rock a column shows beside its lowest neighbour: what lies
-    /// deeper than the soil.
-    fn bare(&self, x: i32, z: i32) -> Option<std::ops::RangeInclusive<i32>> {
-        let h = self.at(x, z)?;
-        let low = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+    /// The lowest and the highest of a column's neighbours.
+    fn beside(&self, x: i32, z: i32) -> Option<[i32; 2]> {
+        let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)]
             .into_iter()
-            .filter_map(|(dx, dz)| self.at(x + dx, z + dz))
-            .min()?;
-        (h - 4 > low).then_some(low + 1..=h - 4)
+            .filter_map(|(dx, dz)| self.at(x + dx, z + dz));
+        beside.fold(None, |found: Option<[i32; 2]>, h| {
+            Some(found.map_or([h, h], |[lo, hi]| [lo.min(h), hi.max(h)]))
+        })
+    }
+
+    /// How many blocks of soil lie on a column: none where it steps 3 blocks or more to
+    /// a neighbour.
+    fn soil(&self, x: i32, z: i32) -> Option<i32> {
+        let h = self.at(x, z)?;
+        let [low, high] = self.beside(x, z)?;
+        Some(if h - low >= 3 || high - h >= 3 { 0 } else { 4 })
+    }
+
+    /// Whether a block that is seen is rock.
+    fn is_rock(&self, [x, y, z]: [i32; 3]) -> bool {
+        self.at(x, z)
+            .zip(self.soil(x, z))
+            .is_some_and(|(h, soil)| h - y >= soil)
+    }
+
+    /// The rows of bare rock a column shows beside its lowest neighbour.
+    fn bare(&self, x: i32, z: i32) -> Option<std::ops::RangeInclusive<i32>> {
+        let h = self.at(x, z)? - self.soil(x, z)?;
+        let [low, _] = self.beside(x, z)?;
+        (h > low).then_some(low + 1..=h)
     }
 }
 
@@ -332,9 +353,8 @@ impl<'a> Look<'a> {
                     for &ray in &rays {
                         match cubara_world::raycast(eye, ray, 260.0, |b| ground.holds(b)) {
                             Some(hit) => {
-                                let [x, y, z] = hit.block;
-                                let deep = ground.at(x, z).is_some_and(|h| h - y >= 4);
-                                bare += usize::from(deep && hit.distance > 8.0);
+                                bare +=
+                                    usize::from(ground.is_rock(hit.block) && hit.distance > 8.0);
                                 near += usize::from(hit.distance < 4.0);
                             }
                             None => sky += 1,
@@ -365,19 +385,44 @@ impl<'a> Look<'a> {
         out
     }
 
-    /// The highest young land within 60 km: in a range, and more young than old.
+    /// Of the ten highest places of young land within 60 km, in a range and more young
+    /// than old, the one with the most bare rock round it.
     fn range(&self) -> (i32, i32) {
         let steep = self.maps().steepness();
         let near = steep.near([-64_000.0; 2], [64_000.0; 2]);
-        let (score, x, z) = places::rings(1024, 58)
+        let mut young: Vec<(i64, i32, i32)> = places::rings(1024, 58)
             .map(|(x, z)| {
                 let (m, age) = steep.range_and_age(&near, f64::from(x), f64::from(z));
                 let high = self.maps().ground(x, z).div_euclid(256).clamp(0, 400);
                 ((m * age * f64::from(high) * 256.0) as i64, x, z)
             })
-            .max_by_key(|&(score, x, z)| (score, -(x.abs() + z.abs()), x, z))
-            .expect("land");
-        log::info!("the range: {score} at ({x}, {z})");
+            .collect();
+        young.sort_by_key(|&(score, x, z)| (std::cmp::Reverse(score), x.abs() + z.abs(), x, z));
+        let mut best: Vec<(usize, i32, i32)> = Vec::new();
+        for (score, x, z) in young {
+            let apart = |&(_, a, b): &(usize, i32, i32)| (x - a).abs().max((z - b).abs()) > 3_000;
+            if best.len() == 10 {
+                break;
+            }
+            if score <= 0 || !best.iter().all(apart) {
+                continue;
+            }
+            let ground = Heights::over(
+                &self.gen(),
+                [x, z].map(|v| v.div_euclid(128) * 128 - 512),
+                1024,
+            );
+            let mut faces = 0;
+            for (i, k) in (0..1024 * 1024).map(|c| (c % 1024, c / 1024)) {
+                let bare = ground.bare(ground.lo[0] + i, ground.lo[1] + k);
+                faces += bare.map_or(0, |rows| rows.count());
+            }
+            log::info!(
+                "({x}, {z}): score {score}, {faces} faces of bare rock in 1,024 blocks square"
+            );
+            best.push((faces, x, z));
+        }
+        let &(_, x, z) = best.iter().max().expect("young land");
         (x, z)
     }
 
@@ -404,7 +449,7 @@ impl<'a> Look<'a> {
     /// the most bare rock beyond the voxels, and the one where the voxels' rock and the
     /// far terrain's are beside each other.
     fn far(&self, ground: &Heights) -> Vec<Place> {
-        const VOXELS: f32 = 512.0;
+        const VOXELS: f32 = 1_024.0;
         let top = (0..ground.h.len())
             .max_by_key(|&i| (ground.h[i], std::cmp::Reverse(i)))
             .expect("ground");
@@ -415,7 +460,7 @@ impl<'a> Look<'a> {
             (ground.lo[1] + (top / w) as i32) as f32,
         ];
         log::info!("the summit {summit:?}");
-        const FARS: [f32; 6] = [450.0, 600.0, 750.0, 900.0, 1_150.0, 1_400.0];
+        const FARS: [f32; 6] = [800.0, 950.0, 1_100.0, 1_400.0, 1_900.0, 2_600.0];
         let views: Vec<Option<(V3, V3, [usize; 2])>> = on_all(48 * FARS.len(), |i| {
             let turn = (i / FARS.len()) as f32 / 48.0 * std::f32::consts::TAU;
             let (dz, dx) = turn.sin_cos();
@@ -426,11 +471,10 @@ impl<'a> Look<'a> {
             let (mut bare, mut near, mut sky) = ([0; 2], 0, 0);
             let rays = rays(look, 48, 27);
             for &ray in &rays {
-                match cubara_world::raycast(eye, ray, 2_000.0, |b| ground.holds(b)) {
+                match cubara_world::raycast(eye, ray, 4_000.0, |b| ground.holds(b)) {
                     Some(hit) => {
-                        let [x, y, z] = hit.block;
-                        let deep = ground.at(x, z).is_some_and(|h| h - y >= 4);
-                        bare[usize::from(hit.distance > VOXELS)] += usize::from(deep);
+                        let rock = ground.is_rock(hit.block);
+                        bare[usize::from(hit.distance > VOXELS)] += usize::from(rock);
                         near += usize::from(hit.distance < 24.0);
                     }
                     None => sky += 1,
@@ -459,7 +503,7 @@ impl<'a> Look<'a> {
                 look,
                 only: None,
                 dug: None,
-                note: format!("rays on bare rock within and beyond 512 blocks: {bare:?} of 1296"),
+                note: format!("rays on bare rock within and beyond 1,024 blocks: {bare:?} of 1296"),
             });
         }
         out
@@ -992,7 +1036,8 @@ pub fn run(
             found.extend(look.outcrop(&ground));
         }
         if wants("far") {
-            found.extend(look.far(&ground));
+            let lo = [x, z].map(|v| v.div_euclid(128) * 128 - 3072);
+            found.extend(look.far(&Heights::over(&look.gen(), lo, 6144)));
         }
     }
     type Finder<'a> = fn(&Look<'a>) -> Vec<Place>;
@@ -1028,7 +1073,7 @@ pub fn run(
         let view = View {
             eye: place.eye,
             look: place.look,
-            radius: 32,
+            radius: crate::streaming::render_radius_chunks(),
             size: (1600, 900),
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,

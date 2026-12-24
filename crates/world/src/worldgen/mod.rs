@@ -1354,7 +1354,7 @@ impl WorldGen {
     /// [`density`](Self::density)'s solid/air split (before caves) is
     /// measured against. A pure function of `(seed, x, z)` alone (§8.1).
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
-        self.ground_at(x, z).surface
+        self.own_ground_at(x, z).surface
     }
 
     /// [`surface_height`](Self::surface_height), and what the surface wears
@@ -1380,6 +1380,29 @@ impl WorldGen {
     /// 3b. Maps without canyons (the game's, until §12.21.11's 4) leave every
     /// column as the rivers made it.
     pub(crate) fn ground_at(&self, x: i32, z: i32) -> Ground {
+        let ground = self.own_ground_at(x, z);
+        // Pictures only: rule 3 of `docs/BIOMES.md` §7.2 (#359), bare rock where the
+        // ground steps 3 blocks or more to one of its four neighbours.
+        if ground.cover != Cover::Land
+            || ground.water.is_some()
+            || self.maps.rock_layers().is_none()
+        {
+            return ground;
+        }
+        let steps = |[dx, dz]: &[i32; 2]| {
+            let beside = self.own_ground_at(x + dx, z + dz).surface;
+            (beside - ground.surface).abs() >= 3
+        };
+        if GROUND_DIRECTIONS.iter().any(steps) {
+            return Ground {
+                cover: Cover::Bare,
+                ..ground
+            };
+        }
+        ground
+    }
+
+    fn own_ground_at(&self, x: i32, z: i32) -> Ground {
         #[cfg(feature = "test-land")]
         if self.test_land {
             // The old land whole: its frozen height and the sea's water, no river.
@@ -1668,7 +1691,7 @@ impl WorldGen {
     /// [`Ground`] once for this and its water (`tree_may_grow`).
     #[cfg(test)]
     pub(crate) fn in_a_river(&self, x: i32, z: i32) -> bool {
-        self.ground_at(x, z).in_a_river()
+        self.own_ground_at(x, z).in_a_river()
     }
 
     /// Whether a river may be in the columns this generator answers for: a tile
