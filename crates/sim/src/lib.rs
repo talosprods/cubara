@@ -247,7 +247,15 @@ impl Sim {
             if p.is_spectating() {
                 continue;
             }
-            self.entities.collect_nearby(p.pos, &mut p.inventory, items);
+            // From the middle of the body: from the eye the floor is out of
+            // reach but for the spot straight under it.
+            let middle = cubara_voxel::FixedVec3::new(
+                p.pos.x,
+                p.pos.y - physics::EYE_HEIGHT + physics::HEIGHT.div_floor(2),
+                p.pos.z,
+            );
+            self.entities
+                .collect_nearby(middle, &mut p.inventory, items);
         }
     }
 
