@@ -49,7 +49,13 @@ use std::collections::BTreeMap;
 /// `PlayerId::LOCAL`. Loading a version-4 world is a migration, not an error,
 /// because worlds exist on disk and losing one to a format bump is not an
 /// acceptable cost of adding multiplayer.
-pub const FORMAT_VERSION: u16 = 6;
+///
+/// **7:** the world's list of what will happen (`docs/SEASONS.md` §8.1) is
+/// saved, by name. A version-6 save loads with an empty list, and every leaf in
+/// it that is an edit was placed by a player (a tree's own leaves are never
+/// edits until they are broken), so loading renames those to
+/// `cubara:oak_leaves_placed`, which never fall.
+pub const FORMAT_VERSION: u16 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedRng {
@@ -80,6 +86,15 @@ struct SavedFurnace {
     output: Option<SavedStack>,
     burning: u32,
     progress: u32,
+}
+
+/// One entry of the world's list of what will happen (`SEASONS.md` §8.1):
+/// where, when, and what, by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedDue {
+    pos: (i32, i32, i32),
+    moment: u64,
+    what: String,
 }
 
 /// One item lying on the ground (§10.4).
@@ -211,6 +226,10 @@ struct SavedHeader {
     /// the seed on load (§7.4) and so cannot carry player state.
     #[serde(default)]
     block_entities: Vec<SavedFurnace>,
+    /// What will happen, and when, in the order of the places (`SEASONS.md`
+    /// §8.1). An older save has none.
+    #[serde(default)]
+    due: Vec<SavedDue>,
     /// Items on the ground, and the counter that names them.
     #[serde(default)]
     entities: Vec<SavedEntity>,
@@ -499,6 +518,15 @@ fn build_header(
                 progress: f.progress,
             })
             .collect(),
+        due: world
+            .due()
+            .iter()
+            .map(|(pos, moment, what)| SavedDue {
+                pos: (pos[0], pos[1], pos[2]),
+                moment,
+                what: what.name().to_string(),
+            })
+            .collect(),
         entities: sim
             .entities
             .sorted()
@@ -762,6 +790,18 @@ pub fn load_world(
     items: &ItemRegistry,
     blocks: TerrainBlocks,
 ) -> Result<(Sim, World), LoadError> {
+    load_world_into(dir, registry, items, blocks, World::with_seed)
+}
+
+/// [`load_world`] into the world that `unedited` makes of the save's seed: the edits
+/// of a save stand against the blocks its own world was made with.
+pub fn load_world_into(
+    dir: &Path,
+    registry: &BlockRegistry,
+    items: &ItemRegistry,
+    blocks: TerrainBlocks,
+    unedited: impl Fn(u64) -> World,
+) -> Result<(Sim, World), LoadError> {
     let text = std::fs::read_to_string(dir.join("level.ron")).map_err(LoadError::Io)?;
     let header: SavedHeader = ron::from_str(&text).map_err(LoadError::Ron)?;
 
@@ -788,7 +828,7 @@ pub fn load_world(
         remap.insert(*saved_id, runtime_id);
     }
 
-    let mut world = World::with_seed(header.seed);
+    let mut world = unedited(header.seed);
 
     let region_dir = dir.join("region");
     if region_dir.is_dir() {
@@ -808,6 +848,26 @@ pub fn load_world(
                     .ok_or(LoadError::UnmappedChunkIds { chunk: coord })?;
                 world.load_chunk_edits(coord, &remapped, blocks);
             }
+        }
+    }
+
+    // A leaf that is an edit, in a world from before the list, was placed by a
+    // player (`SEASONS.md` §8.4): it never falls.
+    if header.format_version < 7 {
+        if let (Some(from), Some(to)) = (
+            registry.id_of("cubara:oak_leaves"),
+            registry.id_of("cubara:oak_leaves_placed"),
+        ) {
+            world.rename_edits(from, to);
+        }
+    }
+    // What was due, by name; an entry this build cannot read is dropped rather
+    // than guessed at.
+    for d in &header.due {
+        if let Some(what) = cubara_world::due::What::from_name(&d.what) {
+            world
+                .due_mut()
+                .insert([d.pos.0, d.pos.1, d.pos.2], d.moment, what);
         }
     }
 

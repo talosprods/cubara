@@ -135,6 +135,14 @@ pub struct SmeltBook {
 }
 
 impl SmeltBook {
+    /// One number for what the furnaces make, as
+    /// [`RecipeBook::fingerprint`](crate::RecipeBook::fingerprint).
+    pub fn fingerprint(&self) -> u64 {
+        let mut all: Vec<String> = self.by_input.iter().map(|r| format!("{r:?}")).collect();
+        all.sort();
+        crate::fingerprint::of_names(all.iter().map(String::as_str))
+    }
+
     pub fn load(dir: &Path, items: &ItemRegistry) -> Result<Self, SmeltError> {
         let read_dir = std::fs::read_dir(dir).map_err(|error| SmeltError::Io {
             file: dir.to_path_buf(),
@@ -237,6 +245,7 @@ mod tests {
                     tool: None,
                     burn_ticks: None,
                     rarity: Rarity::Common,
+                    places: None,
                 },
             )
         };

@@ -245,6 +245,7 @@ impl WorldHash {
         total.write_sim(sim);
         total.write_hash(hash_region(world, region, blocks, thread_count));
         total.write_block_entities(world);
+        total.write_due(world);
         total.write_entities(sim);
         total
     }
@@ -268,6 +269,24 @@ impl WorldHash {
             self.write_i64(d.pos.y.raw());
             self.write_i64(d.pos.z.raw());
             self.write_u32(d.age);
+        }
+    }
+
+    /// Fold in the world's list of what will happen, in the order of the
+    /// places (`docs/SEASONS.md` §8.1).
+    fn write_due(&mut self, world: &World) {
+        // Only when there is something due, so a world with nothing on the list
+        // hashes as it did before the list existed.
+        if world.due().is_empty() {
+            return;
+        }
+        self.write_u64(world.due().len() as u64);
+        for (pos, moment, what) in world.due().iter() {
+            self.write_i32(pos[0]);
+            self.write_i32(pos[1]);
+            self.write_i32(pos[2]);
+            self.write_u64(moment);
+            self.write_u8(what as u8);
         }
     }
 
@@ -386,7 +405,11 @@ mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 

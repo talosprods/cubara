@@ -606,7 +606,7 @@ fn the_least_lift_finds_a_dip_inside_a_rectangle() {
         area: 0,
         joins: 0,
         bottom: None,
-        field: PField { x0, z0, w, h, p },
+        field: PField::new(x0, z0, w, h, p),
     };
     let span = (w as i32 - 1) * P_STEP;
     let (mut checked, mut inside) = (0, 0);

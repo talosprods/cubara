@@ -150,6 +150,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-23 | **Gate eye: pass** with one colour for sky and haze (#368), no hour, `--bench gate`, 2 runs, GPU 0.230 / 0.229 ms (the light before it, `db99b0d`, in turn: 3,923 / 3,821 FPS, GPU 0.217 / 0.222, CPU 0.152 / 0.144)¹⁴¹ | 429 of 1267 | as main | 3,690 / 3,763 (−3.8%) | 0.125 / 0.142 ms | 0.192 / 0.275 ms | `768e9ae` |
 | 2026-12-23 | **Gate eye: peak** with one colour for sky and haze (#368), no hour, `--bench gate`, 2 runs, GPU 0.258 / 0.259 ms (the light before it, `db99b0d`, in turn: 3,339 / 3,506 FPS, GPU 0.258 / 0.251, CPU 0.156 / 0.153)¹⁴¹ | 446 of 1536 | as main | 3,265 / 3,352 (−3.3%) | 0.138 / 0.139 ms | 0.280 / 0.268 ms | `768e9ae` |
 | 2026-12-23 | **Gate eye: flight** with one colour for sky and haze (#368), no hour, `--bench gate`, 2 runs, GPU 0.090 / 0.090 ms (the light before it, `db99b0d`, in turn: 8,331 / 8,305 FPS, GPU 0.090 / 0.090, CPU 0.096 / 0.091)¹⁴¹ | 0 | far only | 8,282 / 8,367 (+0.1%) | 0.095 / 0.101 ms | 0.221 / 0.235 ms | `768e9ae` |
+| 2026-12-24 | **Gate eye: valley** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.183 / 0.183 ms (main `6f9054c` in turn: 4,612 / 4,642 FPS, GPU 0.183 / 0.183, CPU 0.149 / 0.157)¹⁴² | 328 of 1300 | as main | 4,628 / 4,642 (+0.2%) | 0.151 / 0.144 ms | 0.236 / 0.260 ms | `d628774` |
+| 2026-12-24 | **Gate eye: pass** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.225 / 0.226 ms (main `6f9054c` in turn: 3,841 / 3,794 FPS, GPU 0.225 / 0.229, CPU 0.149 / 0.139)¹⁴² | 429 of 1267 | as main | 3,849 / 3,848 (+0.8%) | 0.137 / 0.131 ms | 0.259 / 0.245 ms | `d628774` |
+| 2026-12-24 | **Gate eye: peak** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.256 / 0.264 ms (main `6f9054c` in turn: 3,314 / 3,382 FPS, GPU 0.271 / 0.258, CPU 0.129 / 0.132)¹⁴² | 446 of 1536 | as main | 3,404 / 3,386 (+1.4%) | 0.155 / 0.129 ms | 0.305 / 0.202 ms | `d628774` |
+| 2026-12-24 | **Gate eye: flight** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.090 / 0.090 ms (main `6f9054c` in turn: 8,422 / 8,417 FPS, GPU 0.090 / 0.090, CPU 0.096 / 0.086)¹⁴² | 0 | far only | 8,369 / 8,528 (+0.3%) | 0.090 / 0.091 ms | 0.175 / 0.155 ms | `d628774` |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -367,7 +371,13 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-16 | Gate eye: pass, the same 2 runs (High 1,211 / 1,204, Low 1,476 / 1,470)¹³⁵ | -- | -- | 1,292 / 1,291 | 0.291 / 0.293 ms | 0.740 / 0.734 ms | `09e1f41` |
 | 2026-12-16 | **Gate eye: peak, under the gate at every quality with the far terrain on**, the same 2 runs (High 735 / 731, Low 854 / 847; far terrain off 1,013 / 1,010)¹³⁵ | -- | -- | **757 / 760** | 0.677 / 0.678 ms | 1.533 / 1.507 ms | `09e1f41` |
 | 2026-12-16 | Gate eye: flight, the same 2 runs; 0 draws (High 3,227 / 3,207, Low 4,175 / 4,140)¹³⁵ | 0 | far only | 4,338 / 4,033 | 0.112 / 0.108 ms | 0.195 / 0.165 ms | `09e1f41` |
-| 2026-12-22 | #343, a player in water (swimming, drowning, the breath's bubbles): **pending (lead)**, not measured, because other agents were running on the Mac. What a tick gains per player: at most 12 water queries for the box and 1 for the eye; nothing more is drawn while the breath is full, which is every frame of this bench | pending | pending | pending | pending | pending | *(this PR)* |
+| 2026-12-22 | #343, a player in water (swimming, drowning, the breath's bubbles): no row of its own; the rows of 2026-12-24 at `55d3730e` hold it. What a tick gains per player: at most 12 water queries for the box and 1 for the eye; nothing more is drawn while the breath is full, which is every frame of this bench | -- | -- | -- | -- | -- | `55d3730e` |
+| 2026-12-24 | #347, running water in the renderer (`WATER_FLOW.md` L1 and L2), an eye over open sea: `cargo run --release -- --bench 64 --eye 2512,40,-2176 --gpu-timing on`, beside main (`64926875`) on the same machine, in turn, 2 runs each: **-1.1%**¹⁴³. No gate eye holds voxel water. A water fragment does some 18 scalar operations more and no sample more; a world where nothing runs still draws its water in one draw | 400/1380 nodes | -- | 1,296 / 1,292 (main 1,307 / 1,309) | 0.492 / 0.492 ms (main 0.483 / 0.483) | 0.839 / 0.846 ms (main 0.848 / 0.844) | `55d3730e` |
+| 2026-12-24 | **Gate eye: valley**, the new land with its canyons and the hours of the day, 2 runs at noon and 2 at midnight in turn (**`GATE: MET at Low`** all four; at Medium the peak misses)¹⁴³ | -- | -- | noon 1,541 / 1,533, midnight 1,509 / 1,513 (**-1.7%**) | 0.421 / 0.425, 0.430 / 0.429 ms | 0.737 / 0.770, 0.790 / 0.746 ms | `55d3730e` |
+| 2026-12-24 | Gate eye: pass, the same 4 runs¹⁴³ | -- | -- | noon 1,045 / 1,046, midnight 1,035 / 1,036 (-1.0%) | 0.492 / 0.493, 0.496 / 0.496 ms | 1.092 / 1.100, 1.092 / 1.096 ms | `55d3730e` |
+| 2026-12-24 | **Gate eye: peak**, the same 4 runs: the tightest of the four, 0.9% over the gate¹⁴³ | -- | -- | noon 1,017 / 1,015, midnight 1,009 / 1,009 (-0.7%) | 0.491 / 0.493, 0.495 / 0.494 ms | 1.078 / 1.083, 1.098 / 1.079 ms | `55d3730e` |
+| 2026-12-24 | Gate eye: flight, the same 4 runs; 0 draws¹⁴³ | 0 | far only | noon 4,197 / 4,148, midnight 4,011 / 4,007 (-3.9%) | 0.105 / 0.108, 0.110 / 0.110 ms | 0.285 / 0.354, 0.313 / 0.301 ms | `55d3730e` |
+| 2026-12-24 | `--bench 64`, the whole region from above on the new land, 2 runs¹⁴³ | 1712/1714 nodes | -- | 438 / 438 | 1.486 / 1.485 ms | 3.115 / 3.177 ms | `55d3730e` |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -1452,10 +1462,9 @@ baseline; each issue states its budget relative to it. The eyes are explained in
 | 2026-12-16 | macOS, Apple M3 | #526, the machinery round the maps, which nothing in the game calls yet: no change (medians within 2% of the row above in the same window); 4 runs in three windows¹³⁶ | 0.09 (0.11) / 0.08 (0.10) / 0.08 (0.10) / 0.09 (0.11) | 0.05 (0.08) / 0.05 (0.07) / 0.05 (0.07) / 0.05 (0.08) | 0.88 (1.42) / 0.81 (1.35) / 0.81 (1.35) / 0.87 (2.17) | 34.33 (47.57) / 32.03 (38.54) / 32.05 (38.60) / 33.08 (39.90) | 11.80 (13.47) / 10.97 (12.54) / 10.97 (18.14) / 11.32 (12.95) | 12.54 (13.11) / 11.71 (18.29) / 11.67 (12.26) / 12.02 (12.58) | 14.75 (14.99) / 13.75 (13.96) / 13.75 (13.97) / 14.12 (14.41) | `3e70d8d` |
 | 2026-12-16 | macOS, Apple M3 | #529 and #528, the ranges and the climate, not called by the game either: no change (the same as the last two runs above, which they alternate with); what a *map* costs rises by half, see¹³⁶; 2 runs | 0.08 (0.10) / 0.09 (0.11) | 0.05 (0.07) / 0.05 (0.08) | 0.82 (1.32) / 0.86 (1.43) | 32.26 (38.64) / 33.19 (39.66) | 10.98 (12.54) / 11.42 (12.96) | 11.73 (12.21) / 12.12 (12.63) | 13.76 (14.04) / 14.22 (16.06) | `f3783d1` |
 | 2026-12-21 | Windows, i7-12650H | The game's new land (#537, #540), 2 runs, quiet machine¹³⁸ | 1.22 / 1.24 (229.57 / 237.78) | 0.05 (0.08) / 0.06 (0.08) | 0.73 (1.13) / 0.74 (1.15) | 17.30 (19.95) / 16.63 (20.20) | 52.63 (103.40) / 52.43 (109.20) | 218.93 (993.05) / 223.74 (997.17) | 73.86 (298.44) / 74.10 (290.73) | `22ae428` |
-| 2026-12-21 | macOS, Apple M3 | #353 part 2: lakes behind a switch that is off in the game, and the water's rules of §12.19 items 5 and 11 (carrying, the flow order, the hand-over, the dip), which every region the game makes runs; **pending (lead)**: not measured while agents run | pending | pending | pending | pending | pending | pending | pending | *(this PR)* |
-| 2026-12-21 | macOS, Apple M3 | #354, rivers in the blocks: **pending (lead)**, no `--bench worldgen` while agents run; what the crate's own example measured on a busy machine¹³⁹ | pending | pending | pending | pending | pending | pending | pending | *(this PR)* |
 | 2026-12-23 | Windows, i7-12650H | Main before the canyons, with the rivers of #354 in it, 2 runs, quiet machine¹⁴⁰ | 59.46 / 60.46 (304.15 / 369.48) | 0.06 (0.41) / 0.06 (0.42) | 0.87 (4.34) / 0.86 (4.53) | 44.03 (158.71) / 45.94 (157.27) | 62.29 (126.59) / 62.40 (132.44) | 229.88 (1133.74) / 226.45 (1129.58) | 85.66 (305.91) / 85.91 (312.74) | `aaef30c` |
 | 2026-12-23 | Windows, i7-12650H | **The canyons in the game** (#348, PR 4c), in turn with the row above¹⁴⁰ | 59.57 / 59.25 (271.46 / 275.61): −1% | 0.07 (0.44) / 0.07 (0.42) | 1.10 (4.73) / 1.11 (4.77): **+28%** | 45.45 (155.56) / 45.21 (155.81): +1% | 62.57 (127.81) / 62.49 (131.58): 0% | 226.65 (2013.87) / 218.19 (2004.43): −3%, p99 **+78%** | 134.23 (415.51) / 131.09 (411.76): **+55%** | `53ceb2c` |
+| 2026-12-24 | macOS, Apple M3 | **The new land with its rivers and canyons**, 2 runs, quiet machine: the one row for #353 part 2 (the water's rules), #354 (rivers in the blocks) and #348, against the quiet baseline of 2026-12-16 above¹⁴³ | 37.13 / 37.82 (182.51 / 181.85) | 0.05 (0.28) / 0.05 (0.28) | 0.92 (3.29) / 0.95 (3.35) | 32.93 (102.67) / 33.32 (103.81) | 42.21 (76.76) / 42.21 (76.76) | 136.05 (1422.60) / 137.72 (1402.96) | 80.70 (256.54) / 81.53 (258.96) | `55d3730e` |
 
 #### The climate (`--bench worldgen`, its `CLIMATE:` line)
 
@@ -1467,7 +1476,7 @@ draws reads the climate yet, so the frame benches and the `WORLDGEN:` line do no
 
 | Date | Machine | Change | region (ms) | column alone (µs) | column on a view (ns) | Commit |
 |---|---|---|---|---|---|---|
-| 2026-12-21 | macOS, Apple M3 | #361, the first row: **pending (lead)**, not measured, because other agents were running on the Mac | pending | pending | pending | *(this PR)* |
+| 2026-12-24 | macOS, Apple M3 | #361, the first row, 2 runs, quiet machine¹⁴³ | 5.60 (6.64) / 5.60 (6.64) | 18.21 (19.83) / 18.21 (19.96) | 5.8 (6.3) / 5.8 (6.3) | `55d3730e` |
 
 #### The rock (`--bench worldgen`, its `ROCK:` line)
 
@@ -1479,6 +1488,7 @@ before they do is what they are held against.
 | Date | Machine | Change | chunk of rock (µs) | Commit |
 |---|---|---|---|---|
 | 2026-12-23 | Windows, i7-12650H | #570 PR 1, the first row: the layers exist and nothing in the game asks them. Two runs, **machine shared** with other builds and tests: to be taken again on a quiet machine before the layers go on | 166.6 (586.1) / 261.3 (1136.2) | *(this PR)* |
+| 2026-12-24 | macOS, Apple M3 | The first row on a quiet machine, the layers still off, 2 runs¹⁴³ | 84.9 (309.8) / 85.1 (311.2) | `55d3730e` |
 
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
@@ -1522,6 +1532,7 @@ the whole frame in the game's own loop (`--bench walk`) in ⁸³.
 | 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path high`); 0 holes, 0 flicker, 0 first load¹³⁸ | high, 2 runs | 0.02% / 0.02% | 0.36% / 0.36% | 0% / 0% | 4.5 / 5.6 ms | *(this PR)* |
 | 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path down`); 0 holes, 0 flicker, 0 first load¹³⁸ | down, 2 runs | 0.08% / 0.08% | 0.95% / 0.94% | 0% / 0% | 3.5 / 3.5 ms | *(this PR)* |
 | 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path peak`); 0 holes, 0 flicker, 0 first load¹³⁸ | toward the peak, 2 runs | 0.04% / 0.04% | 0.23% / 0.23% | 0% / 0% | 4.8 / 3.4 ms | *(this PR)* |
+| 2026-12-24 | **macOS, Apple M3**, between a canyon's walls (`--path canyon`), 1280×720; 1 hole frame in 1,196 / 1,197¹⁴³ | canyon, 2 runs | 0.36% / 0.41% | 1.75% / 2.60% | 10% / 12% | 2.9 / 2.9 ms | `55d3730e` |
 
 ### Holes while flying — nothing drawn where land belongs (`--bench flight`)
 
@@ -4143,3 +4154,32 @@ Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured
 - **The gradient itself** was measured earlier that evening: 0.010 to 0.015 ms on the GPU, on against off at the same hour.
 - **The CPU's share goes both ways**, by up to 0.015 ms: more in the valley, less at the pass and the peak.
 - The M3 is not measured.
+
+¹⁴² **Between a canyon's walls, with the bound from a pyramid, on the Windows laptop** (#348; 2026-12-24, 00:41 to 01:07, i7-12650H / RTX 4060, Vulkan, on AC at 97%, nothing compiled for five minutes, no agents; thermal state not reported by the platform). Main `6f9054c` and `d628774`, in turn, two runs of each. What came after `d628774` is how the reading is written and tested; the count below was taken again with it and is the same.
+
+- **What was slow.** For each far patch the plan asks how far a canyon lifts it, on the thread that draws, and read the canyon's whole lattice for a patch that holds it. One walk of the selection asks 841 patches at the narrow test canyon and 853 at the wide one: 6.9 and 7.7 ms in all. The plan walks twice in one frame at most.
+- **From the maxima of its squares**: 0.24 ms at both, the same answers to the bit.
+- **The flight** (`--bench flight --path canyon`):
+
+| | Main, runs 1 / 2 | With the pyramid, runs 1 / 2 |
+|---|---|---|
+| Work a frame, mean | 3.06 / 3.30 ms | 2.04 / 1.95 ms |
+| of which the far plan | 1.32 / 1.41 ms | 0.15 / 0.15 ms |
+| Work p99 | 15.7 / 16.7 ms | 6.8 / 6.5 ms |
+| Frames over 16.7 ms | 7 of 1,016 / 11 of 971 | 1 of 1,059 / 0 of 1,045 |
+| Longest frame | 27.3 / 33.1 ms | 22.3 / 13.6 ms |
+| Picture still loading, mean | 1.70 / 2.31% | 2.05 / 2.17% |
+
+- **What is left**: up to 17 far patches are handed to the graphics card in one frame, 3.5 to 16.7 ms in the longest frames (#589).
+- **Elsewhere a frame costs what it did**: the four gate eyes stay within 1.4%, and see no canyon from near.
+- The M3 is not measured.
+
+¹⁴³ **The quiet rows of the Mac on the new land** (2026-12-24, 08:34 to 09:48, Apple M3, 8 GB, Metal, on AC at 100%, no thermal warning recorded, nobody at the machine, no agents running and nothing compiled for a quarter of an hour before the first run). `55d3730e` is main with the canyons (#348), the hours of the day (#368), swimming (#343) and the look of running water (#347, L1 and L2); `64926875` is main just before that look. Everything ran twice, in turn.
+
+- **The gate**: met at Low at all four eyes, all four runs. `--bench gate` tries High and Medium first; there the peak misses, as it did on 2026-12-16 (757 at Medium, 847 to 854 at Low). At Low it gained a fifth since then, with `09e1f41`'s far patches made cheaper and the new land under it, so the two are not the same picture.
+- **Midnight against noon**: 0.7 to 1.7% at the three eyes that see land, 3.9% at the one that sees only sky and far land, where a frame is 0.24 ms.
+- **Running water in the renderer**: 1.1% at an eye over open sea, which holds nothing that runs. That is what the wider vertex and the test in the shader cost everyone.
+- **A column costs 37 µs where the old land took 0.09**: it now asks the maps, the rivers and the canyons. A chunk (0.05 ms) and a node (0.92 ms) ask them once for all their columns, and cost what they did at the median; their slowest hundredth, where a river or a wall is, went from 0.08 to 0.28 ms and from 1.4 to 3.3 ms. The far patches of level 6 and up cost four to eleven times as much, on the workers.
+- **Between a canyon's walls** the Mac keeps up: no frame over 16.7 ms in 1,196, where the Windows laptop had up to one in a thousand (¹⁴²).
+- `--bench 64` draws the whole region from above, 1,712 nodes at once: a load no player's eye has. It is here as the first row on this land.
+- This backend gives no time of the graphics card's own (`n/a`), so the frame rates and the processor's time are all there is.

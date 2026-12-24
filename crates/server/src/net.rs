@@ -499,6 +499,7 @@ mod tests {
             you: PlayerId(0),
             blocks: 1,
             items: 2,
+            rules: 4,
             tick: 3,
         });
         assert_eq!(
@@ -508,6 +509,7 @@ mod tests {
                 you: PlayerId(0),
                 blocks: 1,
                 items: 2,
+                rules: 4,
                 tick: 3,
             }]
         );

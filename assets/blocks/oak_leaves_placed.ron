@@ -1,0 +1,15 @@
+// An oak leaf somebody placed (docs/SEASONS.md 8.4): the same look as the
+// leaf of a tree, but it holds nothing and stays for ever. The leaf item
+// places this block (`places` in items/oak_leaves.ron).
+Material(
+    name:   "cubara:oak_leaves_placed",
+    solid:  true,
+    faces:  All("oak_leaves"),
+    shapes: [Full],
+    wood:   PlacedLeaves,
+    // The same chance of a sapling as the leaf of a tree.
+    drops:  Chance(item: (item: "cubara:oak_sapling", count: 1), one_in: 20),
+    hardness: Some(12),
+    // Light comes through as through the leaf of a tree.
+    light: Some(Dim),
+)

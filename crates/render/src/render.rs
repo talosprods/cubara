@@ -504,10 +504,11 @@ pub struct FrameUniform {
     /// level's morph on its own. `[0].w` is the metric's vertical squash,
     /// `[1].w` its vertical shift ([`MorphParams::shift`]).
     morph_eye: [[f32; 4]; 4],
-    /// [`crate::water::join_uniform`]: the distances between which the
-    /// voxel water turns opaque toward the far terrain (issue #341). Only
-    /// `water.wgsl` reads it; all zero, "no join", until a frame with water
-    /// writes it ([`crate::scene::WaterFrame`]).
+    /// [`crate::water::frame_uniform`]: the distances between which the
+    /// voxel water turns opaque toward the far terrain (issue #341), and the
+    /// clock of the water that runs. Only `water.wgsl` reads it; all zero,
+    /// "no join" and the clock at its start, until a frame with water writes
+    /// it ([`crate::scene::WaterFrame`]).
     water: [f32; 4],
     /// [`Lighting::ambient_color`].
     ambient_color: [f32; 4],
@@ -1246,7 +1247,7 @@ impl Renderer {
             &tex_view,
             &tex_sampler,
             tree_models,
-            mesh_assets.water_layer(),
+            mesh_assets.water_paint(cubara_voxel::WaterLook::GAME),
         );
 
         let aspect = width as f32 / height as f32;
@@ -1729,6 +1730,13 @@ impl Renderer {
         self.water_view = view;
     }
 
+    /// Draw moving water with `look` from the next frame on, instead of the
+    /// game's: `--water-look`'s, or a picture's to compare. Builds pipelines,
+    /// so not for a frame in play.
+    pub fn set_water_look(&mut self, look: cubara_voxel::WaterLook) {
+        self.scene.set_water_look(&self.device, look);
+    }
+
     /// Make the arena over for a selection that needs `capacity` -- the
     /// settings changed. Empties the world as [`clear_nodes`](Self::clear_nodes)
     /// does (what was resident, queued, or drawn as trees is gone), so the
@@ -2166,6 +2174,22 @@ impl Renderer {
         self.report_fps();
         self.last_work = work;
         presented
+    }
+
+    /// Give the HUD its item icons; see [`crate::SceneRenderer::set_icons`].
+    /// The saplings in sight, to draw until the next call (`SEASONS.md` §8.2).
+    pub fn set_props(&mut self, props: Vec<[i32; 3]>) {
+        self.scene.set_props(props);
+    }
+
+    /// See [`crate::SceneRenderer::set_floor_looks`].
+    pub fn set_floor_looks(&mut self, looks: &crate::floor::FloorLooks) {
+        self.scene.set_floor_looks(&self.device, &self.queue, looks);
+    }
+
+    /// See [`crate::SceneRenderer::set_floor`].
+    pub fn set_floor(&mut self, items: Vec<crate::floor::FloorItem>, time: f64) {
+        self.scene.set_floor(items, time);
     }
 
     /// Give the HUD its item icons; see [`crate::SceneRenderer::set_icons`].

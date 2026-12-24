@@ -2005,6 +2005,65 @@ pub(crate) mod tests {
         }
     }
 
+    /// **A lake far away is drawn as water** (the lakes' half of #355): over the
+    /// largest lake of map level 0 on seed 1000, at every level of far quads, the
+    /// quads well inside the lake are water standing at the lake's top. Before the
+    /// lakes reached the quads wider than a tile's lattice, a lake was bare ground at
+    /// its water's height from 64 blocks up: no water, no pit.
+    #[test]
+    fn a_far_lake_is_water_at_its_top() {
+        use crate::worldgen::map::cache::RegionKey;
+        use crate::worldgen::map::maps::Maps;
+        let seed = 1000u64;
+        let gen = WorldGen::with_maps(
+            seed ^ crate::worldgen::CONTINENT_SEED_MIX,
+            Maps::with_lakes(seed),
+        );
+        let mut lakes = Vec::new();
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in gen.maps().made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                    if l.level == 0 && !l.dry {
+                        lakes.push(*l);
+                    }
+                }
+            }
+        }
+        lakes.sort_by(|a, b| b.r.total_cmp(&a.r));
+        let l = lakes[0];
+        let top = crate::worldgen::hydro::lake_top(&l)
+            .unwrap()
+            .div_euclid(256);
+        for level in 5..=9u32 {
+            let key = PatchKey::containing(level, l.x as i64, l.z as i64);
+            prepare(&gen, key);
+            let patch = generate(&gen, key);
+            let q = key.quad();
+            let [ox, oz] = key.origin();
+            let (mut inside, mut wet) = (0, 0);
+            for j in 0..PATCH_QUADS as i32 {
+                for i in 0..PATCH_QUADS as i32 {
+                    let (cx, cz) = (ox + (i as i64 * q + q / 2), oz + (j as i64 * q + q / 2));
+                    if l.sdf(cx as f64, cz as f64) >= -3.0 * q as f64
+                        || gen.maps().ground(cx as i32, cz as i32) < 0
+                    {
+                        continue;
+                    }
+                    inside += 1;
+                    let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
+                    let (y, is_water) = standing(patch.tops[at], patch.water[at]);
+                    wet += (is_water && y == crate::SEA_LEVEL + top) as u32;
+                }
+            }
+            println!("quad {q}: {wet} of {inside} quads well inside the lake are water at its top");
+            assert!(
+                inside >= if level < 9 { 20 } else { 1 },
+                "level {level}: {inside} quads inside"
+            );
+            assert_eq!(wet, inside, "level {level}");
+        }
+    }
+
     /// How far a footprint mean on fewer samples lies from the one on the old 4 x 4,
     /// per quad width, on mountains, a shore and plains (`--ignored --nocapture`).
     #[test]
@@ -3772,7 +3831,11 @@ mod block_tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         let (step, v) = (8, 4);
         assert_eq!(1i64 << FINEST_LEVEL, step as i64, "level 3's cell");
@@ -4638,7 +4701,23 @@ mod water_tests {
                             WorldGen::sample_columns(x0, z0, q as i32, top_samples(key))
                                 .map(|(x, z)| gen.column(x, z))
                                 .collect();
-                        let record = columns.iter().filter_map(|c| c.water_top).max();
+                        // The sea, whatever the samples; inland water (over the sea) in a
+                        // sampled quad only where half of its samples hold it
+                        // (`cell_top_and_water_sampled`, the review's point 3).
+                        let sampled = top_samples(key) < q as i32;
+                        let inland = columns
+                            .iter()
+                            .filter(|c| c.water_top.is_some_and(|w| w > crate::worldgen::SEA_LEVEL))
+                            .count();
+                        let record = columns
+                            .iter()
+                            .filter_map(|c| c.water_top)
+                            .filter(|&w| {
+                                !sampled
+                                    || w <= crate::worldgen::SEA_LEVEL
+                                    || inland * 2 >= columns.len()
+                            })
+                            .max();
                         let top = quad_top(&gen, key, i, j);
                         let want = record.filter(|&w| top - 1 < w);
                         let at = format!("level {level} quad ({i}, {j}) of {key:?}");
@@ -5061,6 +5140,58 @@ mod join_tests {
     #[test]
     fn the_far_water_meets_the_voxels_water_along_the_join() {
         let gen = WorldGen::new(0x005E_ED00_00C0_FFEE);
+        // The side of the voxels' box that crosses a coast, found by rule
+        // (`worldgen::places::coast_line`).
+        let (side, z0) = crate::worldgen::places::coast_line(&gen, 1000);
+        the_far_water_meets_the_voxels_water(&gen, side, z0);
+    }
+
+    /// **The same join at a lake** (#353): the side of the voxels' box runs along the
+    /// shore of the largest lake of map level 0 near the origin, on the game's land
+    /// with the lakes on, 500 columns each side of where it crosses the shore. The far
+    /// terrain draws a lake's water as it draws the sea's: the same assertions.
+    #[test]
+    fn the_far_water_meets_the_voxels_water_along_the_join_at_a_lake() {
+        use crate::worldgen::map::cache::RegionKey;
+        let seed = 1000u64;
+        let gen = WorldGen::with_maps(
+            seed ^ crate::worldgen::CONTINENT_SEED_MIX,
+            crate::worldgen::map::maps::Maps::with_lakes(seed),
+        );
+        let mut lakes = Vec::new();
+        for rz in -1..=1 {
+            for rx in -1..=1 {
+                for l in gen.maps().made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                    if l.level == 0 && !l.dry {
+                        lakes.push(*l);
+                    }
+                }
+            }
+        }
+        lakes.sort_by(|a, b| b.r.total_cmp(&a.r));
+        let l = lakes[0];
+        // A side through the lake, on a line of the box's snap (the multiples of
+        // 2,048: the box's low side moves with the eye by whole nodes), the one deepest
+        // inside the lake; walk along it from the lake's middle row to the shore.
+        let side = (-3..=3)
+            .map(|k| ((l.x as i32).div_euclid(2048) + k) * 2048)
+            .min_by(|&a, &b| {
+                l.sdf(f64::from(a), l.z)
+                    .total_cmp(&l.sdf(f64::from(b), l.z))
+            })
+            .unwrap();
+        assert!(
+            l.sdf(f64::from(side), l.z) < -200.0,
+            "a side inside the lake"
+        );
+        let mut z = l.z as i32;
+        while l.sdf(f64::from(side), f64::from(z)) < 0.0 {
+            z += 8;
+        }
+        the_far_water_meets_the_voxels_water(&gen, side, z - 500);
+    }
+
+    fn the_far_water_meets_the_voxels_water(gen: &WorldGen, side: i32, z0: i32) {
         let blocks = TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,
@@ -5068,14 +5199,15 @@ mod join_tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
-        // The side of the voxels' box that crosses a coast, found by rule
-        // (`worldgen::places::coast_line`): the box is 63 chunks to the low
-        // side of the eye's chunk (`node::covered_box_3d` of the game's
-        // schedule), so the eye stands there; its height is above the
-        // ground, or the sea, under it.
-        let (side, z0) = crate::worldgen::places::coast_line(&gen, 1000);
+        // The box is 63 chunks to the low side of the eye's chunk
+        // (`node::covered_box_3d` of the game's schedule), so the eye stands
+        // there; its height is above the ground, or the sea, under it.
         let ez = z0 + 500;
         let hole_for = |ex: i32| {
             let eye = [
@@ -5116,7 +5248,7 @@ mod join_tests {
             ox <= x && x < ox + size && oz < z0 + columns && z0 < oz + size
         };
         let mut have = std::collections::HashMap::new();
-        let keys = build_where(&gen, &view, None, &mut have, beside);
+        let keys = build_where(gen, &view, None, &mut have, beside);
         assert!(!keys.is_empty());
 
         // The voxels' coarsest level: cells of 8, rows of 4, nodes of 128.

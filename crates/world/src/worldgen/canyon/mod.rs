@@ -25,6 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::keep;
 use crate::worldgen::hydro::{segment_distance, Hydro, Near};
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
@@ -34,14 +35,17 @@ use crate::worldgen::map::node::{flag, wet_state, DX, DZ};
 use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
+pub mod calm;
 pub mod floor;
 pub mod ground;
-pub(crate) mod keep;
 pub mod lift;
+mod most;
 pub mod walls;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_calm;
 #[cfg(test)]
 mod tests_far;
 #[cfg(test)]
@@ -192,6 +196,22 @@ struct PField {
     w: usize,
     h: usize,
     p: Vec<u16>,
+    /// The largest values of `p`'s squares ([`Canyon::max_lift_in`]).
+    most: most::Most,
+}
+
+impl PField {
+    fn new(x0: i32, z0: i32, w: usize, h: usize, p: Vec<u16>) -> Self {
+        let most = most::Most::of(w, &p);
+        Self {
+            x0,
+            z0,
+            w,
+            h,
+            p,
+            most,
+        }
+    }
 }
 
 /// The canyons of one cell: none, one or two.
@@ -250,12 +270,7 @@ impl Canyon {
         };
         let (i0, i1) = cells(a[0], b[0], f.x0, f.w);
         let (j0, j1) = cells(a[1], b[1], f.z0, f.h);
-        let mut top = 0u16;
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                top = top.max(f.p[j as usize * f.w + i as usize]);
-            }
-        }
+        let top = f.most.within(f.w, &f.p, (i0, i1), (j0, j1));
         (i64::from(self.lift) * i64::from(top) / 65_535) as i32
     }
 
@@ -608,13 +623,7 @@ fn candidate(
         area: n.area,
         joins: 0,
         bottom: None,
-        field: PField {
-            x0: 0,
-            z0: 0,
-            w: 0,
-            h: 0,
-            p: Vec::new(),
-        },
+        field: PField::new(0, 0, 0, 0, Vec::new()),
     };
     canyon.joins = joins(nodes, &canyon, &path);
     let score = canyon.area * JOIN / (JOIN + i64::from(canyon.joins));
@@ -757,13 +766,7 @@ fn field(canyon: &Canyon) -> PField {
             p.push((v * 65_535.0 + 0.5).floor() as u16);
         }
     }
-    PField {
-        x0: x0 * P_STEP,
-        z0: z0 * P_STEP,
-        w,
-        h,
-        p,
-    }
+    PField::new(x0 * P_STEP, z0 * P_STEP, w, h, p)
 }
 
 /// The cells the maps keep before they forget the least recently asked.
@@ -783,6 +786,9 @@ const KEEP_WALLS: usize = 8;
 pub struct Store {
     cells: keep::Keep<(i64, i64), CellPlan>,
     walls: keep::Keep<(i64, i64, usize), walls::Walls>,
+    /// What the walls make of the winding of the rock round them; made only where
+    /// the rock winds, in a world with rock layers.
+    calms: keep::Keep<(i64, i64, usize), calm::Calm>,
     /// The climb every canyon's walls take: the stack of the maps' seed, made
     /// with the first record.
     climb: std::sync::OnceLock<Arc<walls::Climb>>,
@@ -796,6 +802,7 @@ impl Store {
         Self {
             cells: keep::Keep::new(KEEP_CELLS),
             walls: keep::Keep::new(KEEP_WALLS),
+            calms: keep::Keep::new(KEEP_WALLS),
             climb: std::sync::OnceLock::new(),
             floors,
         }
@@ -854,6 +861,26 @@ impl Store {
     /// The walls of canyon `k` of cell `(ci, cj)` if they are made.
     pub(crate) fn peek_walls(&self, ci: i64, cj: i64, k: usize) -> Option<Arc<walls::Walls>> {
         self.walls.peek((ci, cj, k))
+    }
+
+    /// What the walls of canyon `k` of `plan` make of the winding round them, made
+    /// if it is not yet from the walls that `walls` gives; and whether this call made
+    /// it.
+    pub(crate) fn calm(
+        &self,
+        plan: &CellPlan,
+        k: usize,
+        maps: &Maps,
+        walls: impl FnOnce() -> Arc<walls::Walls>,
+    ) -> (Arc<calm::Calm>, bool) {
+        let (ci, cj) = plan.cell;
+        self.calms
+            .get((ci, cj, k), || calm::Calm::new(maps, walls()))
+    }
+
+    /// Whether that is made for canyon `k` of cell `(ci, cj)`.
+    pub(crate) fn has_calm(&self, ci: i64, cj: i64, k: usize) -> bool {
+        self.calms.peek((ci, cj, k)).is_some()
     }
 }
 

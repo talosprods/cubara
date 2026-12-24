@@ -20,24 +20,35 @@ fn blocks() -> TerrainBlocks {
         soil: BlockId(2),
         stone: BlockId(3),
         water: BlockId(4),
+        moving_water: TerrainBlocks::STILL_WATER,
         rock: std::array::from_fn(|k| BlockId(10 + k as u16)),
+        ore: std::array::from_fn(|k| BlockId(50 + k as u16)),
+        loose: TerrainBlocks::no_loose(BlockId(2)),
+        plant: cubara_voxel::BlockId::AIR,
     }
 }
 
 /// **The game's blocks are the table's, colour by colour**: colour `k` of a canyon
-/// is the block of rock `k`, with the assets the game ships; after the colours, what
-/// lies loose on a floor (§12.21.13), in its table's order.
+/// is the block of rock `k`, with the assets the game ships; and so for the rocks no
+/// canyon shows, for each rock's ore, and for what lies loose on a canyon's own floor
+/// (§12.21.13).
 #[test]
 fn every_colour_of_a_canyon_is_the_block_of_its_rock() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
     let registry = cubara_voxel::BlockRegistry::load(&dir).expect("assets/blocks");
-    let names = TerrainBlocks::from_registry(&registry)
-        .rock
-        .map(|block| registry.name_of(block).expect("a block").to_string());
-    let loose = ["sand", "gravel", "red_sand", "rubble"].map(String::from);
-    let rocks = (1..=8).map(|n| format!("rock_{n}"));
-    let table: Vec<_> = rocks.chain(loose).map(|n| format!("cubara:{n}")).collect();
-    assert_eq!(names.to_vec(), table);
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let name = |block: BlockId| registry.name_of(block).expect("a block").to_string();
+    let names = |blocks: [BlockId; 11]| blocks.map(name);
+    let table: Vec<_> = (1..=11).map(|n| format!("cubara:rock_{n}")).collect();
+    assert_eq!(names(blocks.rock).to_vec(), table);
+    // A rock without an ore has none in its place either.
+    let ores = names(blocks.ore);
+    for (k, rock) in cubara_voxel::rock::ROCKS.iter().enumerate() {
+        assert_eq!(ores[k], rock.ore.unwrap_or(rock.block), "rock {}", k + 1);
+    }
+    assert!(ores.iter().filter(|name| name.ends_with("_ore")).count() >= 5);
+    let loose = ["sand", "gravel", "red_sand", "rubble"].map(|n| format!("cubara:{n}"));
+    assert_eq!(blocks.loose.map(name), loose);
 }
 
 /// The colour the rule gives the block `(x, y, z)` of a column of tilt
@@ -204,6 +215,9 @@ fn a_canyons_rock_holds_the_ores_of_stone() {
     });
     let stone = TerrainBlocks {
         rock: TerrainBlocks::plain_rock(coloured.stone),
+        ore: TerrainBlocks::plain_rock(coloured.stone),
+        loose: TerrainBlocks::no_loose(coloured.stone),
+        plant: cubara_voxel::BlockId::AIR,
         ..coloured
     };
     let f = fixture(Kind::Narrow);

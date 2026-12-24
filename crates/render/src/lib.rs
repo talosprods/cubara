@@ -22,6 +22,7 @@ mod fade;
 pub mod far;
 pub mod far_trees;
 pub mod figure;
+pub mod floor;
 /// One lock around every GPU test's device, from creation to teardown: the
 /// integration tests' own file, the one copy (issues #265, #412, #475).
 /// Cargo runs the unit tests on several threads too, and the Vulkan loader's
@@ -37,6 +38,7 @@ pub mod late;
 pub mod materials;
 pub mod panel;
 pub mod profiling;
+pub mod props;
 mod render;
 mod scene;
 pub mod sky;
@@ -62,6 +64,7 @@ pub use far::{
 };
 pub use far_trees::{FarTreePlacement, FarTreeTint, FarTrees, StandIn};
 pub use figure::{figure_vertices, FigureVertex, PlayerView};
+pub use floor::{FloorItem, FloorLook, FloorLooks};
 pub use gpu_timer::{
     classify_sample, timestamp_indices, timing_proven, GpuSample, GpuTimer, TimestampRing,
 };

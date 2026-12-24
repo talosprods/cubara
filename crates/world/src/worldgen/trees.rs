@@ -21,6 +21,8 @@ pub struct Oak {
     /// One in `density` chunk columns carries a tree. An integer so the
     /// decision is bit-identical across platforms (§8.5).
     pub density: u32,
+    /// How many leaves from a trunk a leaf still holds (`SEASONS.md` §8.4).
+    pub leaf_reach: u32,
 }
 
 /// How many times as many trees stand on the lush floor of a canyon
@@ -96,6 +98,28 @@ impl TreeSet {
     pub(super) fn iter(&self) -> impl Iterator<Item = &PlacedTree> {
         self.trees[..self.len].iter().flatten()
     }
+
+    /// The highest block these trees have in the column `(x, z)`, if they have
+    /// any there: of the shape [`WorldGen::tree_block_at`] fills.
+    pub(crate) fn top_at(&self, x: i32, z: i32, oak: Oak) -> Option<i32> {
+        self.iter()
+            .filter_map(|t| {
+                let (dx, dz) = ((x - t.x).abs(), (z - t.z).abs());
+                let (_, [reach, highest, _]) =
+                    cubara_voxel::tree_bounds(t.height, oak.canopy_radius);
+                if dx > reach || dz > reach {
+                    return None;
+                }
+                (0..=highest)
+                    .rev()
+                    .find(|&dy| {
+                        cubara_voxel::tree_part_at(dx, dz, dy, t.height, oak.canopy_radius)
+                            .is_some()
+                    })
+                    .map(|dy| t.base + dy)
+            })
+            .max()
+    }
 }
 
 impl TerrainBlocks {
@@ -131,6 +155,7 @@ impl TerrainBlocks {
             height: def.trunk.height,
             canopy_radius: def.canopy.radius,
             density: def.density,
+            leaf_reach: def.leaf_reach,
         });
         self
     }
@@ -340,14 +365,12 @@ impl WorldGen {
             let own = self.ground_at(x, z);
             !carved
                 && !own.in_a_river()
-                && self.material_at(
-                    x,
-                    surface,
-                    z,
+                && self.material_of(
+                    [x, surface, z],
                     surface,
                     own.cover,
                     own.water.is_some(),
-                    blocks,
+                    &Rocks::unnamed(self, blocks),
                 ) == oak.grows_on
         })
     }

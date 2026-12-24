@@ -35,6 +35,7 @@ fn test_items() -> cubara_voxel::ItemRegistry {
                 tool: None,
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
+                places: None,
             },
         )
     };
@@ -66,6 +67,10 @@ fn test_registry() -> BlockRegistry {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -81,6 +86,10 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -96,6 +105,10 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -111,6 +124,10 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
     ])
@@ -271,6 +288,44 @@ fn a_placed_block_keeps_its_own_material_across_a_round_trip() {
         blocks.grass,
         "a placed block must come back as itself, not as the terrain's material"
     );
+}
+
+/// **A world saved before water could flow reads its water as before** (issue
+/// #345). Its save names `cubara:water` and none of the forms water has had
+/// since; what stood there is that block still, and it is a source. Saved with
+/// a registry whose water is one block, loaded with the game's own.
+#[test]
+fn a_save_from_before_flowing_water_reads_its_water_as_before() {
+    let then = test_registry();
+    let blocks_then = TerrainBlocks::from_registry(&then);
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+    let now = BlockRegistry::load(&assets).expect("assets/blocks");
+    let blocks = TerrainBlocks::from_registry(&now);
+
+    let seed = 0x0011_2233_4455_6677;
+    let mut world = World::with_seed(seed);
+    // Deep in the rock, where no water is but this.
+    world.set_block(4, -60, 2, blocks_then.water);
+    let sim = Sim::new(
+        seed,
+        Player::new(
+            cubara_voxel::FixedVec3::from_f32([0.5, 40.0, 0.5]),
+            Angle::ZERO,
+            Angle::ZERO,
+        ),
+    );
+    let dir = scratch_dir("water-of-one-block");
+    save_world(&dir, &sim, &world, &then, &test_items(), blocks_then).expect("save");
+    let (_, loaded) = load_world(&dir, &now, &test_items(), blocks).expect("load");
+    std::fs::remove_dir_all(&dir).ok();
+
+    let block = loaded.block_at(4, -60, 2, blocks);
+    assert_eq!(now.name_of(block), Some("cubara:water"));
+    assert_eq!(
+        now.fluid_state(block),
+        Some(cubara_voxel::FluidState::Source)
+    );
+    assert_eq!(block, blocks.water, "what the generator's own water is");
 }
 
 #[test]
@@ -435,6 +490,9 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // Issue #348, `WORLDGEN_VERSION` 7 (the giant canyons): the same hand edit of
 // `level.ron`, 6 to 7, and the hash did not move: no canyon lies near the
 // fixture's region.
+// Issue #353, `WORLDGEN_VERSION` 8 (the lakes): the same hand edit, 7 to 8,
+// and the hash did not move (0xd64a_4681_38f8_02d7 before and after): no lake
+// lies near the fixture's region.
 const FIXTURE_HASH: u64 = 0xd64a_4681_38f8_02d7;
 
 fn fixture_dir() -> PathBuf {
@@ -541,6 +599,10 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -556,6 +618,10 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -571,6 +637,10 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
     ])
@@ -678,13 +748,13 @@ fn loading_an_unsupported_format_version_is_a_named_error() {
     // the moment block 2.8 bumped the version, which is a test rotting rather
     // than a bug being caught.
     let needle = format!("format_version: {FORMAT_VERSION}");
-    let tampered = text.replacen(&needle, "format_version: 7", 1);
+    let tampered = text.replacen(&needle, "format_version: 99", 1);
     assert_ne!(text, tampered, "the replace must have found something");
     std::fs::write(&level_path, tampered).unwrap();
 
     let err = load_world(&dir, &registry, &test_items(), blocks).unwrap_err();
     assert!(
-        matches!(err, LoadError::UnsupportedFormatVersion(7)),
+        matches!(err, LoadError::UnsupportedFormatVersion(99)),
         "{err:?}"
     );
     std::fs::remove_dir_all(&dir).ok();

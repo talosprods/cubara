@@ -541,10 +541,13 @@ the same day:
 #### Not in phase 3
 
 - The underground (caves at scale) is a later, larger phase.
-- Boats, villages and routes along the rivers, climbing aids, shadows, light
-  sources, weather events, and the game-rules screen. *(2026-12-23: the owner
-  asked for a light engine now, and for a design of structures and villages; see
-  "Recorded, 2026-12-23".)*
+- Boats, villages and routes along the rivers, climbing aids, weather events,
+  and the game-rules screen. *(2026-12-23: the owner asked for a design of
+  structures and villages; see "Recorded, 2026-12-23".)*
+- Shadows and light sources stood in this list until 2026-12-23, when the owner
+  asked for them: *"een light engine en goede fluid simulation voor het water
+  zouden nice zijn"*. They are in this phase now, step by step as
+  [`docs/LIGHT.md`](docs/LIGHT.md) §11 has them.
 - Crops, until the owner shapes them.
 - **2.9b (hunger, food, the first hostile mobs): later.** The owner decided
   this on 2026-11-09 (*"die kunnen later. we zijn toch nog bezig met de
@@ -845,6 +848,13 @@ seconds (`Effect::CommandReply`). **`/time` is not built**, because there is no
 time of day to set. `Lighting::time_of_day` is plumbing for a day/night cycle
 nobody has designed, and a cycle is a gameplay system, not a side effect of a
 command. `/time` answers with exactly that until the owner shapes one.
+
+**2026-12-24, after playing: easier commands, and flying fast.** *"krijg het met
+veel moeite werkend. dat moet makkeljiker kunnen. ook werkte ctrl v niet"*: T or
+any key that types a `/` opens the console, also from the pause menu, and Ctrl+V
+pastes. And *"kan je toevoegen dat in f4 mode, de scrollmodus een soort
+vliegsnelheid bepaald, het laagste is de huidige stand, en het kan eigenlijk
+oneindig omhoog"*: the wheel does that in Spectator.
 
 ### Recorded, 2026-09-26 — how far the world is drawn
 

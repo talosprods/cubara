@@ -50,6 +50,8 @@ pub struct View {
     /// `--dirt-color RRGGBB` (issue #493): the ground recoloured, at every
     /// level of detail alike, to compare candidates. The default is the game.
     pub palette: cubara_render::materials::Palette,
+    /// How water that runs looks: the game's, or `--water-look`'s.
+    pub water_look: cubara_voxel::WaterLook,
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -79,14 +81,20 @@ pub fn parse_floors(text: &str) -> Option<Floors> {
     })
 }
 
-/// The world a shot shows: the default seed's, with `floors` in its canyons.
-pub fn world_with(floors: Floors) -> World {
-    let world = World::new();
+/// The world a shot shows: the default seed's, with `floors` in its canyons, and
+/// with the caves along the `cracks` or without.
+pub fn world_with(floors: Floors, cracks: bool) -> World {
     if floors == Floors::Valley {
-        return world;
+        return crate::caves::world(cracks);
     }
-    let maps = Maps::with_canyon_floors(cubara_world::maps_seed(world.seed()), floors);
-    World::with_maps(world.seed(), maps)
+    let seed = cubara_world::DEFAULT_SEED;
+    let maps = Maps::with_canyon_floors(cubara_world::maps_seed(seed), floors);
+    let world = World::with_maps(seed, maps);
+    if cracks {
+        world.with_cracks()
+    } else {
+        world
+    }
 }
 
 /// `--stand X,Z`: a block column, as two whole numbers.
@@ -122,10 +130,11 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hour: Option<crate::day::Moment>,
+    cracks: bool,
 ) {
     // `--time`, or the light every screenshot had.
     let at_hour = hour.map_or_else(Lighting::default, crate::day::Moment::light);
-    let world = world_with(view.map_or(Floors::Valley, |v| v.floors));
+    let world = world_with(view.map_or(Floors::Valley, |v| v.floors), cracks);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -139,6 +148,7 @@ pub fn run(
     let mut far_params = None;
     let mut far_trees = false;
     let mut palette = cubara_render::materials::Palette::default();
+    let mut water_look = cubara_voxel::WaterLook::GAME;
     let (shot, built) = match view {
         None => {
             let shot = Shot::default();
@@ -195,7 +205,7 @@ pub fn run(
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
                 far = cubara_world::far::build_with(
-                    &WorldGen::with_maps(world.seed(), world.maps().clone()),
+                    &WorldGen::with_maps(world.seed(), std::sync::Arc::clone(world.maps())),
                     &view,
                     crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
                 );
@@ -206,6 +216,7 @@ pub fn run(
                 crate::far_streaming::far_materials(),
             ));
             palette = v.palette;
+            water_look = v.water_look;
             // Fog where the drawn land ends, as in the game (#491): the
             // far terrain's edge, or the voxels' when none of it is drawn.
             let (fog_start, fog_end) = Lighting::fog_range(crate::streaming::drawn_reach(
@@ -228,12 +239,13 @@ pub fn run(
                 water: cubara_render::WaterView {
                     under_water: crate::streaming::eye_under_water(
                         glam::DVec3::from(eye),
-                        |[x, y, z]| world.block_at(x, y, z, blocks) == blocks.water,
+                        |[x, y, z]| world.is_water_at(x, y, z, blocks),
                     ),
                     depth: crate::streaming::eye_water_depth(glam::DVec3::from(eye), |[x, y, z]| {
-                        world.block_at(x, y, z, blocks) == blocks.water
+                        world.is_water_at(x, y, z, blocks)
                     }),
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
+                    clock: 0.0,
                 },
                 ..shot
             };
@@ -266,6 +278,7 @@ pub fn run(
         headless::FarTreesShot::game(&trees, &density),
         shot,
         &palette,
+        water_look,
     ) else {
         log::error!("no suitable GPU adapter — cannot render a screenshot");
         return;

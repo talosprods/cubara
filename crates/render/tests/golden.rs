@@ -719,6 +719,8 @@ fn distance_fog_fades_the_far_ring_into_the_sky() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -771,6 +773,8 @@ fn a_cave_mouth_is_visible() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -817,6 +821,8 @@ fn iron_ore_is_visible_in_a_cave_wall() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -1591,6 +1597,8 @@ fn the_selected_block_shows_an_outline() {
         players: Vec::new(),
         highlighted_block: Some(hit.block),
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -1670,6 +1678,8 @@ fn a_block_being_dug_shows_cracks() {
         players: Vec::new(),
         highlighted_block: Some(hit.block),
         cracking: Some((hit.block, 0.75)),
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -1692,6 +1702,8 @@ fn a_block_being_dug_shows_cracks() {
         &world,
         Shot {
             cracking: None,
+            props: Vec::new(),
+            floor: Default::default(),
             ..shot.clone()
         },
     );
@@ -1706,6 +1718,87 @@ fn a_block_being_dug_shows_cracks() {
         assert!(changed > 1500, "cracks changed only {changed} pixels");
     }
     assert_golden("cracks", &world, shot);
+}
+
+#[test]
+fn a_sapling_stands_in_the_grass() {
+    // Two crossed pictures on a block of ground (`docs/SEASONS.md` §8.2),
+    // seen from a close camera. The terrain draws nothing for the block; the
+    // props pass does. Stood on the highest ground near the origin, well above
+    // any water, so that nothing but the sapling is new in the picture.
+    let mut world = old_land();
+    let blocks = real_blocks();
+    let ground = (0..24)
+        .flat_map(|x| (0..24).map(move |z| (x, z)))
+        .filter_map(|(x, z)| {
+            world.raycast(
+                [x as f32 + 0.5, 200.0, z as f32 + 0.5],
+                [0.0, -1.0, 0.0],
+                400.0,
+                blocks,
+            )
+        })
+        .max_by_key(|hit| {
+            (
+                hit.block[1],
+                std::cmp::Reverse((hit.block[0], hit.block[2])),
+            )
+        })
+        .expect("ground below");
+    let above = [ground.block[0], ground.block[1] + 1, ground.block[2]];
+    world.set_block(above[0], above[1], above[2], blocks.plant);
+    let at = [
+        above[0] as f32 + 0.5,
+        above[1] as f32 + 0.4,
+        above[2] as f32 + 0.5,
+    ];
+    let eye = glam::vec3(at[0] - 0.9, above[1] as f32 + 1.3, at[2] - 0.9);
+    let target = glam::vec3(at[0] + 0.2, above[1] as f32 - 0.2, at[2] + 0.2);
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width: 960,
+        height: 540,
+        region_radius: 3,
+        orbit_t: 0.0,
+        camera: Some((eye.as_dvec3(), target - eye)),
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        props: vec![above],
+        floor: Default::default(),
+        hotbar: None,
+        panel: None,
+        health: None,
+        breath: None,
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons: Vec::new(),
+        anchor: None,
+        menu: None,
+        lighting: Lighting::default(),
+    };
+    let with = render_world(&world, shot.clone());
+    let without = render_world(
+        &world,
+        Shot {
+            props: Vec::new(),
+            floor: Default::default(),
+            ..shot.clone()
+        },
+    );
+    if let (Some(a), Some(b)) = (with, without) {
+        let changed = a
+            .pixels
+            .chunks(4)
+            .zip(b.pixels.chunks(4))
+            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 40))
+            .count();
+        eprintln!("pixels the sapling changed: {changed}");
+        assert!(changed > 2000, "the sapling changed only {changed} pixels");
+    }
+    assert_golden("sapling", &world, shot);
 }
 
 #[test]
@@ -1752,6 +1845,8 @@ fn items_show_their_icons() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: Some(hotbar),
         panel: None,
         health: None,
@@ -1836,6 +1931,8 @@ fn metal_icons_tell_steel_from_iron() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: Some(hotbar),
         panel: None,
         health: None,
@@ -1917,6 +2014,8 @@ fn the_hotbar_shows_slots_counts_and_the_held_one() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: Some(hotbar),
         panel: None,
         health: None,
@@ -2049,6 +2148,8 @@ fn the_inventory_screen_shows_slots_a_recipe_and_the_cursor() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2148,6 +2249,8 @@ fn the_inventory_fits_a_small_window_and_is_drawn_where_it_is_hit() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2312,6 +2415,8 @@ fn an_item_name_shows_beside_the_cursor() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2372,6 +2477,8 @@ fn the_crosshair_marks_the_centre_of_the_screen() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -2423,6 +2530,8 @@ fn hearts_show_health_including_a_half() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: Some([None; 9]),
         panel: None,
         health: Some((13, 20)),
@@ -2475,6 +2584,8 @@ fn bubbles_show_the_breath_that_is_left() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: Some([None; 9]),
         panel: None,
         health: Some((13, 20)),
@@ -2578,6 +2689,8 @@ fn the_furnace_screen_shows_input_fuel_and_output() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2694,6 +2807,8 @@ fn a_furnace_shows_its_flame_and_progress() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2787,6 +2902,8 @@ fn distinct_materials_render_with_distinct_textures() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -2939,6 +3056,8 @@ fn three_players_stand_in_front_of_the_camera() {
         ],
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -4424,6 +4543,8 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
         }],
         highlighted_block: Some(add3(outline_block)),
         cracking: Some((add3(crack_block), 0.6)),
+        props: Vec::new(),
+        floor: Default::default(),
         hotbar: None,
         panel: None,
         health: None,
@@ -4485,6 +4606,8 @@ fn drawn_fraction(frame: &Frame, shot: &Shot) -> f64 {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
         ..shot.clone()
     };
     let sky = {
@@ -6014,6 +6137,7 @@ const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
     under_water: true,
     depth: 0.6,
     join: None,
+    clock: 0.0,
 };
 
 /// Whether the world's block at `eye` is water: the scenes below that say
@@ -6021,7 +6145,7 @@ const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
 fn in_water(world: &World, eye: (f64, f64, f64)) -> bool {
     let blocks = real_blocks();
     let cell = [eye.0, eye.1, eye.2].map(|c| c.floor() as i32);
-    world.block_at(cell[0], cell[1], cell[2], blocks) == blocks.water
+    world.is_water_at(cell[0], cell[1], cell[2], blocks)
 }
 
 /// The pixels `with` and `without` draw differently by more than the
@@ -6444,6 +6568,29 @@ fn maps_mountains() {
 fn canyon_from_the_rim() {
     let world = World::new();
     let gen = cubara_world::WorldGen::new(world.seed());
+    assert_frame_golden("canyon_from_the_rim", rim_frame(&world, &gen, 256));
+}
+
+/// **`rock_layers_canyon`**: the same view with the rock in layers
+/// (`docs/ROCK_LAYERS.md` §7, PR 4), behind the switch the game does not turn yet.
+/// The beds of the wall in front lie as straight as in `canyon_from_the_rim`, and
+/// between the same edges, with other rocks in them: black, white-blue and dark red
+/// ones among them. (Ore is 1 block in thousands of a bare wall, and none is in
+/// view.) The far terrain does not know the layers yet (PR 5), so where the voxels
+/// end the old order of the colours goes on.
+#[test]
+fn rock_layers_canyon() {
+    use cubara_world::map::maps::Maps;
+    let seed = World::new().seed();
+    let maps = Maps::with_layers(cubara_world::maps_seed(seed));
+    let world = World::with_maps(seed, maps.clone());
+    let gen = cubara_world::WorldGen::with_maps(seed, maps);
+    assert_frame_golden("rock_layers_canyon", rim_frame(&world, &gen, 512));
+}
+
+/// The view of the two above: voxels up to `beside` blocks beyond the square of 256
+/// that holds the eye, the far terrain from there on.
+fn rim_frame(world: &World, gen: &cubara_world::WorldGen, beside: i32) -> Option<Frame> {
     let eye = glam::DVec3::new(109_006.5, 300.0, 29_699.5);
     let rim = gen.surface_height(109_054, 29_685);
     let floor = gen.surface_height(108_900, 29_760);
@@ -6458,12 +6605,13 @@ fn canyon_from_the_rim() {
     // Voxels in a square around the eye, the far terrain from there on: the
     // far wall stands farther than a test has time to mesh.
     let side = |at: f64, by: i32| (at as i32).div_euclid(256) * 256 + by;
-    let low = [side(eye.x, -256), side(eye.z, -256)];
+    let low = [side(eye.x, -beside), side(eye.z, -beside)];
+    let wide = 256 + 2 * beside;
     let inside = |n: &NodeKey| {
-        let (o, wide) = (n.world_origin(), 16 * n.extent_chunks());
+        let (o, side) = (n.world_origin(), 16 * n.extent_chunks());
         // Nothing under the floor shows.
-        let shows = o[1] + wide > floor - 64;
-        shows && (0..2).all(|a| o[2 * a] >= low[a] && o[2 * a] + wide <= low[a] + 768)
+        let shows = o[1] + side > floor - 64;
+        shows && (0..2).all(|a| o[2 * a] >= low[a] && o[2 * a] + side <= low[a] + wide)
     };
     let nodes = selection_within(
         eye.as_vec3(),
@@ -6471,15 +6619,61 @@ fn canyon_from_the_rim() {
         800.0,
     );
     let nodes = nodes.into_iter().filter(inside).collect();
-    let hole = ([low[0], -1024, low[1]], [low[0] + 768, 2048, low[1] + 768]);
-    let (far, params) = far_around(&gen, eye, shot.height, 6_000.0, Some(hole));
+    let hole = (
+        [low[0], -1024, low[1]],
+        [low[0] + wide, 2048, low[1] + wide],
+    );
+    let (far, params) = far_around(gen, eye, shot.height, 6_000.0, Some(hole));
     let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
     let patches = far_patches(&far, &faces);
-    let nodes = meshed(&world, nodes);
+    let nodes = meshed(world, nodes);
     let _gpu = gpu_lifecycle::lock();
-    let frame = headless::render_with_far(nodes, &patches, Some(params), shot);
-    drop(_gpu);
-    assert_frame_golden("canyon_from_the_rim", frame);
+    headless::render_with_far(nodes, &patches, Some(params), shot)
+}
+
+/// **`cave_gallery`**: inside a gallery along a crack (`docs/CAVES.md` §4.4),
+/// from a player's eyes a fifth of the way along it: a level floor, walls that
+/// follow the crack, an arched roof. On the old land, so that the picture guards
+/// a gallery's shape and its drawing, not where one lies.
+#[test]
+fn cave_gallery() {
+    let world = World::over_test_land(DEFAULT_SEED).with_cracks();
+    let gen = cubara_world::WorldGen::over_test_land(DEFAULT_SEED).with_cracks();
+    let ends = cubara_world::places::gallery(&gen).expect("a gallery by the origin");
+    let [here, there] = ends.map(glam::DVec3::from);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((here + glam::DVec3::Y * 1.62, (there - here).as_vec3())),
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    let frame = render_selection_within(&world, shot, schedule, 96.0);
+    assert_frame_golden("cave_gallery", frame);
+}
+
+/// **`cave_mouth_in_a_wall`**: where a cave opens in the wall of a canyon, the one
+/// of `canyon_from_the_rim`, seen from the air before it: the mouth nearest a place
+/// on the rim. (The old land has no wall that is steep enough for one.)
+#[test]
+fn cave_mouth_in_a_wall() {
+    let world = World::new().with_cracks();
+    let gen = cubara_world::WorldGen::new(world.seed()).with_cracks();
+    let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
+    let ([x, y, z], out) = mouth.expect("a cave opens within 300 blocks");
+    eprintln!("cave_mouth_in_a_wall: at ({x}, {y}, {z}), open towards {out:?}");
+    let out = glam::DVec3::new(f64::from(out[0]), 0.0, f64::from(out[1]));
+    let mouth = glam::DVec3::new(f64::from(x), f64::from(y), f64::from(z));
+    let eye = mouth + out * 28.0 + glam::DVec3::new(0.5, 6.0, 0.5);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, (mouth - eye).as_vec3())),
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    let frame = render_selection_within(&world, shot, schedule, 200.0);
+    assert_frame_golden("cave_mouth_in_a_wall", frame);
 }
 
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
@@ -7317,6 +7511,53 @@ fn the_gradient_meets_the_haze_at_the_horizon() {
     }
 }
 
+#[path = "common/river.rs"]
+mod river;
+
+/// The hand-built river of `common/river.rs` from one of its eyes, `clock`
+/// seconds after its water began to run.
+fn river_frame(eye: &str, nodes: Vec<MeshedNode>, clock: f64) -> Option<Frame> {
+    let shot = Shot {
+        width: 960,
+        height: 540,
+        camera: river::camera(eye),
+        water: cubara_render::WaterView {
+            clock,
+            ..Default::default()
+        },
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(nodes, shot)
+}
+
+/// `docs/WATER_FLOW.md` section 7.3: a river that slopes, with streaks the
+/// way it runs, across the grid and along it, foam on its rapids, a fall with
+/// a white foot, and the pool still around it.
+#[test]
+fn a_river_runs_down_its_valley() {
+    let nodes = || river::valley(&real_registry());
+    assert_frame_golden("river_valley", river_frame("valley", nodes(), 0.0));
+    assert_frame_golden("river_from_its_bank", river_frame("river", nodes(), 0.5));
+}
+
+/// `docs/WATER_FLOW.md` T32: a fall is seen before the water behind it,
+/// whichever of the nodes they are in came first; and so is the river over
+/// its lip, whose slopes this eye sees one behind the other.
+#[test]
+fn a_fall_before_the_sea() {
+    let nodes = river::valley(&real_registry());
+    let mut backwards = river::valley(&real_registry());
+    backwards.reverse();
+    let frame = river_frame("fall", nodes, 0.5);
+    let other = river_frame("fall", backwards, 0.5);
+    if let (Some(frame), Some(other)) = (&frame, &other) {
+        let diff = headless::compare(&frame.pixels, &other.pixels, 0);
+        assert_eq!(diff.differing_fraction, 0.0, "the nodes' order shows");
+    }
+    assert_frame_golden("fall_before_the_sea", frame);
+}
+
 /// The night's sky over the far land: the moon, the stars, the horizon low.
 #[test]
 fn the_moon_and_the_stars_over_the_land() {
@@ -7334,3 +7575,73 @@ fn the_low_sun_with_the_gradient() {
     let light = cubara_render::Sky::at(0.8125).with_sky_gradient(true);
     assert_frame_golden("dusk_sky", range_picture(eye, look, light));
 }
+
+/// Three things lying on grass: a block, a tool and a pile of three lumps,
+/// each caught at its own turn.
+#[test]
+fn things_lie_on_the_grass() {
+    use cubara_render::{FloorItem, FloorLook, FloorLooks};
+    let world = old_land();
+    let blocks = real_blocks();
+    let grass = real_registry().id_of("cubara:grass").expect("grass");
+    // The top of the ground under a spot.
+    let ground = |x: i32, z: i32| {
+        let y = (0..96)
+            .rev()
+            .find(|&y| world.is_solid_at(x, y, z, blocks))
+            .expect("there is ground");
+        assert_eq!(
+            world.block_at(x, y, z, blocks),
+            grass,
+            "on grass at {x},{z}"
+        );
+        y + 1
+    };
+    let lying = |key: u64, kind: u16, count: u8, x: f64, z: f64| FloorItem {
+        key,
+        kind,
+        count,
+        pos: [
+            x,
+            ground(x.floor() as i32, z.floor() as i32) as f64 + 0.125,
+            z,
+        ],
+    };
+    let tile = |name: &str| cubara_render::load_icon(name).expect(name);
+    let looks = FloorLooks {
+        tiles: vec![
+            tile("cobble"),
+            tile("item_wooden_pick"),
+            tile("item_raw_copper"),
+        ],
+        looks: vec![
+            None,
+            Some(FloorLook::Cube([0; 6])),
+            Some(FloorLook::Flat(1)),
+            Some(FloorLook::Flat(2)),
+        ],
+    };
+    let (x, z) = (THINGS_AT.0 as f64, THINGS_AT.1 as f64);
+    let y = ground(THINGS_AT.0, THINGS_AT.1) as f32;
+    let eye = glam::vec3(x as f32 + 0.5, y + 1.4, z as f32 + 2.2);
+    let target = glam::vec3(x as f32 + 0.5, y + 0.1, z as f32 + 0.5);
+    let mut shot = Shot {
+        width: 960,
+        height: 540,
+        ..Shot::default()
+    };
+    shot.camera = Some((eye.as_dvec3(), target - eye));
+    shot.floor = headless::Floor {
+        looks,
+        items: vec![
+            lying(1, 1, 1, x - 0.15, z + 0.55),
+            lying(2, 2, 1, x + 0.5, z + 0.45),
+            lying(3, 3, 5, x + 1.15, z + 0.55),
+        ],
+        time: 0.4,
+    };
+    assert_golden("things_on_the_grass", &world, shot);
+}
+
+/// A flat bit of grass in the old land.
+const THINGS_AT: (i32, i32) = (8, 9);

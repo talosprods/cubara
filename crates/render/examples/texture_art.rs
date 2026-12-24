@@ -173,6 +173,46 @@ fn stick() -> Vec<Rgba> {
     s.outlined()
 }
 
+/// The head of a pick as a closed crescent: three pixels thick in the middle
+/// and two at the points, drawn on one side of the handle and mirrored over it
+/// -- (x, y) goes to (15 - y, 15 - x) -- so that its two arms are the same
+/// shape (the light may differ by side; the shape may not).
+fn pick_head(s: &mut Sprite, head: [u8; 3], light: [u8; 3], dark: [u8; 3]) {
+    let spine: Vec<(i32, i32, i32)> = (0i32..=5)
+        .map(|t| {
+            let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
+            (10 + t - curl, 5 + t + curl, t)
+        })
+        .collect();
+    for (i, &(x, y, t)) in spine.iter().enumerate() {
+        let tip = t >= 4;
+        s.set(x, y, if tip { dark } else { light });
+        s.set(x, y + 1, if tip { dark } else { head });
+        if !tip {
+            s.set(x - 1, y + 1, head);
+            s.set(x - 1, y + 2, dark);
+        }
+        if let Some(&(nx, ny, _)) = spine.get(i + 1) {
+            // The corner between this step and the next.
+            s.set(nx, y, light);
+            s.set(x, ny, head);
+        }
+    }
+    // The other arm: the same pixels, mirrored over the handle's line.
+    let n = N as i32;
+    for y in 0..n {
+        for x in 0..n {
+            if s.opaque(x, y) {
+                let c = s.0[y as usize * N + x as usize];
+                let (mx, my) = (n - 1 - y, n - 1 - x);
+                if !s.opaque(mx, my) {
+                    s.set(mx, my, [c[0], c[1], c[2]]);
+                }
+            }
+        }
+    }
+}
+
 /// A pickaxe: the handle, and a curved head across it whose colour is the
 /// tier -- wood, stone or iron -- lit along its top edge.
 fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
@@ -181,14 +221,13 @@ fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
     // The head runs across the handle's top along (1, 1), and its two ends
     // curl back towards the handle -- along (-1, 1) -- which is what makes it
     // a crescent rather than a straight bar.
-    for t in -5i32..=5 {
-        let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
-        let (x, y) = (10 + t - curl, 5 + t + curl);
-        let tip = t.abs() >= 4;
-        s.set(x, y, if tip { dark } else { light });
-        s.set(x - 1, y + 1, if tip { dark } else { head });
-        if t.abs() <= 2 {
-            s.set(x - 1, y + 2, dark);
+    // The head on a sprite of its own, so that mirroring it does not mirror the
+    // handle too, then laid over the handle.
+    let mut h = Sprite::new();
+    pick_head(&mut h, head, light, dark);
+    for (dst, src) in s.0.iter_mut().zip(h.0) {
+        if src[3] != 0 {
+            *dst = src;
         }
     }
     s.outlined()
@@ -688,6 +727,39 @@ fn loose(k: usize) -> Vec<Rgba> {
     }
 }
 
+/// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
+/// The block draws it as two crossed pictures; the item shows it flat.
+fn sapling() -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    const LEAF: [u8; 3] = [76, 140, 52];
+    const LEAF_LIGHT: [u8; 3] = [112, 176, 72];
+    const LEAF_DARK: [u8; 3] = [48, 98, 40];
+    // The trunk, from the ground up.
+    for y in 9..16 {
+        s.set(7, y, WOOD_LIGHT);
+        s.set(8, y, WOOD_DARK);
+    }
+    // The crown: a rough round of leaves, lit at the top, shaded below.
+    for y in 2..10 {
+        let half = match y {
+            2 | 9 => 2,
+            3 | 8 => 4,
+            _ => 5,
+        };
+        for x in (8 - half)..(8 + half) {
+            let c = if y <= 4 && (x + y) % 3 != 0 {
+                LEAF_LIGHT
+            } else if y >= 7 && (x + y) % 2 == 0 {
+                LEAF_DARK
+            } else {
+                LEAF
+            };
+            s.set(x, y, c);
+        }
+    }
+    s.0.to_vec()
+}
+
 /// The colour of each ore's lumps, by the ore's texture, and how far their lit edge
 /// goes to white: coal's farther, or that edge would be its rock's own colour. Iron ore is not among them:
 /// it keeps the texture it has until the world lays it in its rock.
@@ -740,6 +812,93 @@ fn ore(rock_index: usize, lump: [u8; 3], lit: f32) -> Vec<Rgba> {
     out
 }
 
+/// Noise along a row that comes round again at the tile's edge: a value every
+/// `step` texels, smooth between them, each row's set off by its own.
+fn along(seed: u32, x: usize, row: usize, step: usize) -> f32 {
+    let at = (x + hash(seed ^ 0x0FF5, row as u32, 0) as usize) % N;
+    let t = (at % step) as f32 / step as f32;
+    let knot = at / step;
+    let [a, b] = [knot, (knot + 1) % (N / step)].map(|k| unit(seed, k as u32, row as u32));
+    a + (b - a) * (t * t * (3.0 - 2.0 * t))
+}
+
+/// Streaks along x, a texel or two wide. Each row is three quarters evened
+/// out, so none stands out: a river of the tile would show it as a band a
+/// block apart.
+fn streaks(seed: u32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(N * N);
+    for y in 0..N {
+        let row: [f32; N] = std::array::from_fn(|x| {
+            along(seed, x, y, 8) * 0.85
+                + along(seed ^ 0x71, x, y, 4) * 0.15
+                + along(seed ^ 0x55, x, y / 2, 8) * 0.35
+                + unit(seed ^ 0xAA, x as u32, y as u32) * 0.05
+        });
+        let mean = row.iter().sum::<f32>() / N as f32;
+        out.extend(row.map(|v| v - mean * 0.75));
+    }
+    out
+}
+
+/// Where each value stands among all of them, the lowest at 0.
+fn ranks(values: &[f32]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|&a, &b| values[a].total_cmp(&values[b]).then(a.cmp(&b)));
+    let mut rank = vec![0; values.len()];
+    for (place, i) in order.into_iter().enumerate() {
+        rank[i] = place;
+    }
+    rank
+}
+
+/// The tile of water that runs (`docs/WATER_FLOW.md` 7.3), once for each foam
+/// it can have: streaks along x, which the shader turns downstream, and in
+/// the alpha where foam lies -- on a few of the streaks where a river grows
+/// wild, on nearly all of the tile at a fall's foot, and always where it lay
+/// with less.
+///
+/// `tones` are its colours from dark to light, each with how many of the 256
+/// texels it has: a count and not a threshold, so that the tile's mean is
+/// known beforehand. It is the still water's, because a river is the colour
+/// of the lake it runs into (`the_flow_tile_is_the_water_tiles_colour`).
+fn water_flow(tones: [([u8; 3], usize); 4]) -> [Vec<Rgba>; 3] {
+    // Of the first 600 seeds one with long streaks that shows little of the
+    // tile coming round again.
+    const SEED: u32 = 128;
+    /// How many texels foam covers whole, and how many beside those half.
+    const COVER: [(usize, usize); 3] = [(12, 40), (64, 56), (170, 40)];
+    let light = streaks(SEED);
+    let other = streaks(SEED ^ 0xF0A);
+    let foam: Vec<f32> = light
+        .iter()
+        .zip(&other)
+        .map(|(l, o)| l * 0.7 + o * 0.3)
+        .collect();
+    let tones: Vec<[u8; 3]> = tones
+        .into_iter()
+        .flat_map(|(tone, texels)| std::iter::repeat_n(tone, texels))
+        .collect();
+    let (light, foam) = (ranks(&light), ranks(&foam));
+    COVER.map(|(whole, half)| {
+        let texels = light.iter().zip(&foam);
+        texels
+            .map(|(&tone, &foam)| {
+                let [r, g, b] = tones[tone];
+                // How many texels are likelier to have foam than this one.
+                let before = N * N - 1 - foam;
+                let foam = if before < whole {
+                    255
+                } else if before < whole + half {
+                    128
+                } else {
+                    0
+                };
+                [r, g, b, foam]
+            })
+            .collect()
+    })
+}
+
 fn main() {
     // `TEXTURE_OUT` writes elsewhere, for the variants of `shots/tools`.
     let dir = std::env::var_os("TEXTURE_OUT")
@@ -760,6 +919,7 @@ fn main() {
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
     // block can ever pick one up as a face texture by accident.
+    save(&dir, "oak_sapling", &sapling());
     save(&dir, "item_stick", &stick());
     save(
         &dir,
@@ -822,4 +982,57 @@ fn main() {
         "item_emerald",
         &gem(true, [132, 236, 168], [36, 180, 92], [12, 112, 56]),
     );
+
+    // Water that runs, and the same with more contrast (`--water-look
+    // tile=strong`).
+    for (name, tones) in [
+        (
+            "water_flow",
+            [
+                ([35, 91, 155], 66),
+                ([43, 101, 168], 104),
+                ([53, 112, 179], 62),
+                ([72, 134, 200], 24),
+            ],
+        ),
+        (
+            "water_flow_strong",
+            [
+                ([24, 77, 143], 72),
+                ([36, 95, 164], 100),
+                ([54, 119, 188], 58),
+                ([92, 157, 218], 26),
+            ],
+        ),
+    ] {
+        for (foam, tile) in (1..).zip(water_flow(tones)) {
+            save(&dir, &format!("{name}_{foam}"), &tile);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pick's head, as a shape, is its own mirror over the handle (the
+    /// regression: one arm was a checkerboard with holes in its outline).
+    #[test]
+    fn a_picks_head_is_its_own_mirror_over_the_handle() {
+        let mut s = Sprite::new();
+        pick_head(&mut s, [1, 2, 3], [4, 5, 6], [7, 8, 9]);
+        let n = N as i32;
+        let mut count = 0;
+        for y in 0..n {
+            for x in 0..n {
+                assert_eq!(
+                    s.opaque(x, y),
+                    s.opaque(n - 1 - y, n - 1 - x),
+                    "({x}, {y}) has no mirror"
+                );
+                count += s.opaque(x, y) as usize;
+            }
+        }
+        assert!(count > 20, "the head is drawn at all");
+    }
 }

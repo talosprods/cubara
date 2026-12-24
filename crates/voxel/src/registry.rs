@@ -23,32 +23,84 @@ use serde::Deserialize;
 
 use crate::block::BlockId;
 use crate::item::ToolKind;
+use crate::light::MAX_LIGHT;
 use crate::mesh::Face;
 
-/// The physical shape a material comes in. Phase 1 has only `Full`; a
-/// material with more (`Stair`, `Slab`, …) would expand to one id per shape
-/// (§3.2). The one-element match in [`Shape::expand`] is written this way now
-/// because it costs nothing and is the actual current data — not a slot
-/// reserved for a shape that doesn't exist yet.
+/// The physical shape a material comes in. A material with more (`Stair`,
+/// `Slab`, …) would expand to one id per shape (§3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Shape {
     Full,
+    /// Every form a fluid takes: one id for each [`FluidState`]
+    /// (`docs/WATER_FLOW.md` §4.1). A state is a shape here because the two
+    /// are one problem (§3.5): what flows lower is a lower block.
+    Fluid,
+    /// Two crossed pictures, not solid: a plant (`docs/SEASONS.md` §8.2). The
+    /// terrain's mesher draws nothing for it; the props pass does
+    /// (`cubara_render::props`). A material's one shape names the block, as
+    /// `Full` does.
+    Cross,
 }
 
 impl Shape {
-    /// The expanded block name for this material+shape pair. `Full` is a
-    /// material's base form, so it takes the material's own name; a future
-    /// shape would append a suffix (e.g. a stairs variant).
-    fn expand(self, material_name: &str) -> String {
+    /// The blocks this material+shape pair becomes: the name of each, and what
+    /// it is of a fluid. `Full` and a fluid's source are a material's base
+    /// form, so they take the material's own name; the others append a suffix.
+    fn expand(self, material_name: &str) -> Vec<(String, Option<FluidState>)> {
         match self {
-            Shape::Full => material_name.to_string(),
+            Shape::Full | Shape::Cross => vec![(material_name.to_string(), None)],
+            Shape::Fluid => FluidState::ALL
+                .iter()
+                .map(|&state| (state.name_of(material_name), Some(state)))
+                .collect(),
+        }
+    }
+}
+
+/// How far a fluid flows over level ground from what feeds it, in blocks: as
+/// many flowing levels as there are.
+pub const FLUID_REACH: u8 = 7;
+
+/// What one cell of a fluid is (`docs/WATER_FLOW.md` §4.1; issue #345
+/// decision 1). Which block it is follows from the fluid's name
+/// ([`BlockRegistry::fluid_block`]), as names are what a block is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FluidState {
+    /// It stands: what generation places, and what a player pours.
+    Source,
+    /// It moves, this many blocks from what feeds it: 1 to [`FLUID_REACH`],
+    /// and 1 is the thickest.
+    Flowing(u8),
+    /// It moves, and there is more of it above.
+    Falling,
+}
+
+impl FluidState {
+    /// Every state: the source, the levels it flows in, and falling.
+    pub const ALL: [FluidState; FLUID_REACH as usize + 2] = {
+        let mut all = [FluidState::Source; FLUID_REACH as usize + 2];
+        let mut level = 1;
+        while level <= FLUID_REACH {
+            all[level as usize] = FluidState::Flowing(level);
+            level += 1;
+        }
+        all[level as usize] = FluidState::Falling;
+        all
+    };
+
+    /// The name of the block that is `material` in this state.
+    fn name_of(self, material: &str) -> String {
+        match self {
+            FluidState::Source => material.to_string(),
+            FluidState::Flowing(level) => format!("{material}_flowing_{level}"),
+            FluidState::Falling => format!("{material}_falling"),
         }
     }
 }
 
 /// Which texture each face of a block samples, by name — resolved to a
 /// texture-array layer by `cubara-render`, not here (§3.2).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub enum Faces {
     /// Every face uses the same texture.
     All(String),
@@ -120,6 +172,14 @@ pub struct Material {
     /// block is for the hand, which no tool beats.
     #[serde(default)]
     pub tool: Option<ToolKind>,
+    /// What this block is in a tree (`docs/SEASONS.md` §8.4). Absent: nothing.
+    #[serde(default)]
+    pub wood: Wood,
+    /// The structure this block is the sapling of, by name (`cubara:oak`): it
+    /// is planted on the ground that structure's `grows_on` names, with air
+    /// above (`SEASONS.md` §8.2). Absent: not a sapling.
+    #[serde(default)]
+    pub sapling_of: Option<String>,
     /// What right-clicking this block does, if anything.
     #[serde(default)]
     pub interact: Interact,
@@ -128,6 +188,42 @@ pub struct Material {
     /// water existed says what it always did.
     #[serde(default)]
     pub pass: RenderPass,
+    /// What this block does to light (`docs/LIGHT.md` §4.1). Absent means
+    /// [`LightPass::Opaque`] for a solid block and [`LightPass::Clear`] for
+    /// one that is not.
+    #[serde(default)]
+    pub light: Option<LightPass>,
+    /// The light this block gives, 0 to [`MAX_LIGHT`]. More is a load error.
+    #[serde(default)]
+    pub emits: u8,
+}
+
+impl Material {
+    /// What it does to light, a block that says nothing of it included, and
+    /// the light it gives.
+    fn light(&self) -> (LightPass, u8) {
+        let unsaid = if self.solid {
+            LightPass::Opaque
+        } else {
+            LightPass::Clear
+        };
+        (self.light.unwrap_or(unsaid), self.emits)
+    }
+}
+
+/// What a block does to the light that comes to it (`docs/LIGHT.md` §4.1).
+///
+/// `Dim` and `Clear` differ in one thing only: daylight falls from the sky
+/// through clear blocks for nothing, and a dim one ends that. From there on
+/// down every block costs a level, as a step sideways does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum LightPass {
+    /// Light passes, and daylight falls through it: air.
+    Clear,
+    /// Light passes, and daylight falls no further for nothing: water, leaves.
+    Dim,
+    /// No light passes: rock.
+    Opaque,
 }
 
 /// Which render pass a block is drawn in (`docs/PHASE1_ARCHITECTURE.md` §11:
@@ -197,6 +293,9 @@ pub enum DropRule {
     Nothing,
     /// Yield exactly this.
     Item(ItemDrop),
+    /// Yield this, one time in `one_in`, rolled with the world's own dice
+    /// (leaves and their sapling, `docs/SEASONS.md` §8.2). Otherwise nothing.
+    Chance { item: ItemDrop, one_in: u32 },
 }
 
 /// A specific drop: which item, and how many.
@@ -204,6 +303,20 @@ pub enum DropRule {
 pub struct ItemDrop {
     pub item: String,
     pub count: u8,
+}
+
+/// What a block is in a tree: the one thing the fall of leaves reads
+/// (`docs/SEASONS.md` §8.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum Wood {
+    #[default]
+    None,
+    /// A trunk: what leaves hold on to.
+    Log,
+    /// A leaf of a tree. Without a trunk within its species' reach it falls.
+    Leaves,
+    /// A leaf somebody placed: it holds nothing and stays for ever.
+    PlacedLeaves,
 }
 
 /// A validation failure while building a [`BlockRegistry`]. Every variant
@@ -228,6 +341,12 @@ pub enum RegistryError {
     },
     /// A material's `shapes` list is empty, so it expands to no block at all.
     EmptyShapes { name: String, file: PathBuf },
+    /// A material's `emits` is more than [`MAX_LIGHT`].
+    TooBright {
+        name: String,
+        emits: u8,
+        file: PathBuf,
+    },
     /// A material's `faces` names a texture with no matching file in the
     /// directory checked by [`BlockRegistry::validate_textures`].
     UnknownTexture {
@@ -258,6 +377,11 @@ impl fmt::Display for RegistryError {
                  at all",
                 file.display()
             ),
+            RegistryError::TooBright { name, emits, file } => write!(
+                f,
+                "{}: block \"{name}\" emits {emits} -- there is no more light than {MAX_LIGHT}",
+                file.display()
+            ),
             RegistryError::UnknownTexture {
                 name,
                 texture,
@@ -275,9 +399,11 @@ impl fmt::Display for RegistryError {
 impl std::error::Error for RegistryError {}
 
 /// A block's runtime entry: everything the registry knows about one id.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 struct Entry {
     name: String,
+    /// What this block is of a fluid; `None` for a block that is none.
+    fluid: Option<FluidState>,
     solid: bool,
     /// `None` only for air, which isn't authored as a [`Material`].
     faces: Option<Faces>,
@@ -288,8 +414,13 @@ struct Entry {
     requires_tier: u8,
     hardness: Option<u32>,
     tool: Option<ToolKind>,
+    wood: Wood,
+    sapling_of: Option<String>,
+    cross: bool,
     interact: Interact,
     pass: RenderPass,
+    /// What it does to light, and the light it gives.
+    light: (LightPass, u8),
 }
 
 /// Runtime block identity: which blocks exist, and the [`BlockId`]s assigned
@@ -344,6 +475,7 @@ impl BlockRegistry {
     pub fn from_materials(materials: Vec<(PathBuf, Material)>) -> Result<Self, RegistryError> {
         struct Expanded {
             name: String,
+            fluid: Option<FluidState>,
             solid: bool,
             faces: Faces,
             file: PathBuf,
@@ -351,22 +483,36 @@ impl BlockRegistry {
             requires_tier: u8,
             hardness: Option<u32>,
             tool: Option<ToolKind>,
+            wood: Wood,
+            sapling_of: Option<String>,
+            cross: bool,
             interact: Interact,
             pass: RenderPass,
+            light: (LightPass, u8),
         }
 
         let mut expanded: Vec<Expanded> = Vec::new();
         let mut first_seen: HashMap<String, PathBuf> = HashMap::new();
 
         for (file, material) in &materials {
+            if material.emits > MAX_LIGHT {
+                return Err(RegistryError::TooBright {
+                    name: material.name.clone(),
+                    emits: material.emits,
+                    file: file.clone(),
+                });
+            }
             if material.shapes.is_empty() {
                 return Err(RegistryError::EmptyShapes {
                     name: material.name.clone(),
                     file: file.clone(),
                 });
             }
-            for &shape in &material.shapes {
-                let name = shape.expand(&material.name);
+            let blocks = material.shapes.iter().flat_map(|&shape| {
+                let blocks = shape.expand(&material.name).into_iter();
+                blocks.map(move |(name, fluid)| (shape, name, fluid))
+            });
+            for (shape, name, fluid) in blocks {
                 if let Some(first) = first_seen.get(&name) {
                     return Err(RegistryError::DuplicateName {
                         name,
@@ -377,6 +523,7 @@ impl BlockRegistry {
                 first_seen.insert(name.clone(), file.clone());
                 expanded.push(Expanded {
                     name,
+                    fluid,
                     solid: material.solid,
                     faces: material.faces.clone(),
                     file: file.clone(),
@@ -384,8 +531,12 @@ impl BlockRegistry {
                     requires_tier: material.requires_tier,
                     hardness: material.hardness,
                     tool: material.tool,
+                    wood: material.wood,
+                    sapling_of: material.sapling_of.clone(),
+                    cross: shape == Shape::Cross,
                     interact: material.interact,
                     pass: material.pass,
+                    light: material.light(),
                 });
             }
         }
@@ -397,6 +548,7 @@ impl BlockRegistry {
 
         let mut entries = vec![Entry {
             name: "cubara:air".to_string(),
+            fluid: None,
             solid: false,
             faces: None,
             file: PathBuf::new(),
@@ -407,8 +559,12 @@ impl BlockRegistry {
             requires_tier: 0,
             hardness: None,
             tool: None,
+            wood: Wood::None,
+            sapling_of: None,
+            cross: false,
             interact: Interact::None,
             pass: RenderPass::Opaque,
+            light: (LightPass::Clear, 0),
         }];
         let mut by_name = HashMap::new();
         by_name.insert("cubara:air".to_string(), BlockId::AIR);
@@ -418,6 +574,7 @@ impl BlockRegistry {
             by_name.insert(e.name.clone(), id);
             entries.push(Entry {
                 name: e.name,
+                fluid: e.fluid,
                 solid: e.solid,
                 faces: Some(e.faces),
                 file: e.file,
@@ -425,8 +582,12 @@ impl BlockRegistry {
                 requires_tier: e.requires_tier,
                 hardness: e.hardness,
                 tool: e.tool,
+                wood: e.wood,
+                sapling_of: e.sapling_of,
+                cross: e.cross,
                 interact: e.interact,
                 pass: e.pass,
+                light: e.light,
             });
         }
 
@@ -460,6 +621,26 @@ impl BlockRegistry {
         self.entries.get(id.0 as usize).and_then(|e| e.tool)
     }
 
+    /// What `id` is in a tree: a log, a leaf, a placed leaf, or nothing.
+    pub fn wood(&self, id: BlockId) -> Wood {
+        self.entries
+            .get(id.0 as usize)
+            .map(|e| e.wood)
+            .unwrap_or_default()
+    }
+
+    /// The structure `id` is the sapling of, if it is one.
+    pub fn sapling_of(&self, id: BlockId) -> Option<&str> {
+        self.entries
+            .get(id.0 as usize)
+            .and_then(|e| e.sapling_of.as_deref())
+    }
+
+    /// Whether `id` is drawn as two crossed pictures ([`Shape::Cross`]).
+    pub fn is_cross(&self, id: BlockId) -> bool {
+        self.entries.get(id.0 as usize).is_some_and(|e| e.cross)
+    }
+
     /// What right-clicking `id` does.
     pub fn interact(&self, id: BlockId) -> Interact {
         self.entries
@@ -483,6 +664,18 @@ impl BlockRegistry {
         self.render_pass(id) == RenderPass::Water
     }
 
+    /// What `id` is of a fluid, or `None` for a block that is none (#345).
+    pub fn fluid_state(&self, id: BlockId) -> Option<FluidState> {
+        self.entries.get(id.0 as usize).and_then(|e| e.fluid)
+    }
+
+    /// The block that is the fluid `material` in `state`: the way back from
+    /// [`fluid_state`](Self::fluid_state). `None` where `material` is no fluid.
+    pub fn fluid_block(&self, material: &str, state: FluidState) -> Option<BlockId> {
+        self.id_of(&state.name_of(material))
+            .filter(|&id| self.fluid_state(id) == Some(state))
+    }
+
     /// How much work breaking `id` takes, or `None` if it cannot be broken
     /// (§4.3). Air and unknown ids are unbreakable.
     pub fn hardness(&self, id: BlockId) -> Option<u32> {
@@ -498,6 +691,14 @@ impl BlockRegistry {
             .get(id.0 as usize)
             .map(|e| e.solid)
             .unwrap_or(false)
+    }
+
+    /// What `id` does to light, and the light it gives (`docs/LIGHT.md` §4.1).
+    /// An unknown id is as air: what is not there throws no shade.
+    pub fn light(&self, id: BlockId) -> (LightPass, u8) {
+        self.entries
+            .get(id.0 as usize)
+            .map_or((LightPass::Clear, 0), |e| e.light)
     }
 
     /// The runtime id for a block name, if this registry has it.
@@ -609,6 +810,10 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )
     }
@@ -645,6 +850,74 @@ mod tests {
         );
     }
 
+    /// The game's own blocks.
+    fn shipped() -> BlockRegistry {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+        BlockRegistry::load(&dir).expect("assets/blocks must parse and validate")
+    }
+
+    /// Issue #345 decision 1: the game's water is nine blocks, each named for
+    /// its state, and the way from a state to its block and back ends where it
+    /// began. No other block is of a fluid.
+    #[test]
+    fn water_is_nine_blocks_and_each_state_finds_its_own() {
+        let registry = shipped();
+        let names: Vec<&str> = registry
+            .ids()
+            .filter(|&id| registry.fluid_state(id).is_some())
+            .map(|id| registry.name_of(id).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "cubara:water",
+                "cubara:water_falling",
+                "cubara:water_flowing_1",
+                "cubara:water_flowing_2",
+                "cubara:water_flowing_3",
+                "cubara:water_flowing_4",
+                "cubara:water_flowing_5",
+                "cubara:water_flowing_6",
+                "cubara:water_flowing_7",
+            ]
+        );
+        for state in FluidState::ALL {
+            let id = registry
+                .fluid_block("cubara:water", state)
+                .unwrap_or_else(|| panic!("no block for {state:?}"));
+            assert_eq!(registry.fluid_state(id), Some(state));
+        }
+        let source = registry.fluid_block("cubara:water", FluidState::Source);
+        assert_eq!(source, registry.id_of("cubara:water"), "a source is water");
+        assert_eq!(
+            registry.fluid_block("cubara:stone", FluidState::Source),
+            None,
+            "stone does not flow"
+        );
+        assert_eq!(registry.fluid_state(BlockId(999)), None);
+    }
+
+    /// Everything the light, the mesher and a player ask of water has one
+    /// answer for all nine of its blocks (`docs/WATER_FLOW.md` §6.8): a cell
+    /// that changes level changes no light. Compared whole, so a field a block
+    /// gains later is held to it too.
+    #[test]
+    fn every_water_id_has_one_light_class() {
+        let registry = shipped();
+        let but_its_form = |id: BlockId| Entry {
+            name: String::new(),
+            fluid: None,
+            ..registry.entries[id.0 as usize].clone()
+        };
+        let water = registry.id_of("cubara:water").expect("water");
+        assert!(registry.is_water(water) && !registry.is_solid(water));
+        assert_eq!(registry.light(water), (LightPass::Dim, 0));
+        for state in FluidState::ALL {
+            let id = registry.fluid_block("cubara:water", state).unwrap();
+            assert_eq!(but_its_form(id), but_its_form(water), "{state:?}");
+        }
+    }
+
     fn grass() -> (PathBuf, Material) {
         (
             PathBuf::from("grass.ron"),
@@ -663,6 +936,10 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )
     }
@@ -681,6 +958,10 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )
     }
@@ -807,6 +1088,10 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         );
         let b = (
@@ -822,6 +1107,10 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         );
         let err = BlockRegistry::from_materials(vec![a, b]).unwrap_err();
@@ -850,6 +1139,10 @@ mod tests {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )])
         .expect("valid");
@@ -873,6 +1166,10 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         );
         let err = BlockRegistry::from_materials(vec![material]).unwrap_err();
@@ -1046,7 +1343,11 @@ mod tests {
 
     /// Blocks that are for the hand, whatever one holds (`ORES_AND_TOOLS.md`
     /// §4.2): leaves and torches. Water has no hardness and cannot be broken.
-    const FOR_THE_HAND: &[&str] = &["cubara:oak_leaves"];
+    const FOR_THE_HAND: &[&str] = &[
+        "cubara:oak_leaves",
+        "cubara:oak_leaves_placed",
+        "cubara:oak_sapling",
+    ];
 
     #[test]
     fn every_block_that_can_break_names_its_tool() {
@@ -1095,5 +1396,61 @@ mod tests {
         for soil in ["cubara:grass", "cubara:soil"] {
             assert_eq!(tool(soil), Some(ToolKind::Shovel), "{soil}");
         }
+    }
+
+    /// `docs/LIGHT.md` §4.1: a block stops light where it is solid, unless its
+    /// file says otherwise; and of the game's own only water and leaves do.
+    #[test]
+    fn the_shipped_blocks_stop_light_where_they_are_solid_and_water_and_leaves_dim_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let blocks = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
+        for id in blocks.ids() {
+            let name = blocks.name_of(id).unwrap();
+            let expected = if blocks.is_water(id) || name.starts_with("cubara:oak_leaves") {
+                LightPass::Dim
+            } else if blocks.is_solid(id) {
+                LightPass::Opaque
+            } else {
+                LightPass::Clear
+            };
+            assert_eq!(blocks.light(id).0, expected, "{name}");
+        }
+        assert!(blocks.id_of("cubara:oak_leaves").is_some());
+        assert_eq!(blocks.light(BlockId::AIR), (LightPass::Clear, 0));
+        assert_eq!(
+            blocks.light(BlockId(999)),
+            (LightPass::Clear, 0),
+            "an unknown id throws no shade"
+        );
+    }
+
+    /// A lamp is as bright as its file says, in rock or out of it, and one that
+    /// asks for more light than there is does not load.
+    #[test]
+    fn a_lamp_gives_what_its_file_says_and_never_more_than_there_is() {
+        let lamp = |says: &str| {
+            let text = format!(
+                "Material(name: \"cubara:lamp\", solid: true, faces: All(\"lamp\"), \
+                 shapes: [Full], {says})"
+            );
+            let material = ron::from_str(&text).expect("a block file");
+            BlockRegistry::from_materials(vec![(PathBuf::from("lamp.ron"), material)])
+        };
+        for (says, expected) in [
+            ("", (LightPass::Opaque, 0)),
+            ("emits: 13", (LightPass::Opaque, 13)),
+            ("emits: 15, light: Some(Clear)", (LightPass::Clear, 15)),
+        ] {
+            let blocks = lamp(says).expect("valid");
+            let id = blocks.id_of("cubara:lamp").expect("registered");
+            assert_eq!(blocks.light(id), expected, "{says:?}");
+        }
+        let error = lamp("emits: 16").expect_err("16 is more than there is");
+        assert!(matches!(error, RegistryError::TooBright { emits: 16, .. }));
+        let message = error.to_string();
+        assert!(
+            message.contains("lamp.ron") && message.contains("cubara:lamp"),
+            "{message}"
+        );
     }
 }

@@ -120,10 +120,13 @@ built on the head block 3.1c ([#341](../../issues/341)) lands on:
 | bits              | opaque-vertex owner                                                        | water-vertex owner                  | issue             |
 |-------------------|-----------------------------------------------------------------------------|--------------------------------------|-------------------|
 | word 1 bit 31     | `latent`: a riser with no height until the morph opens it                    | unused                               | #380              |
+| word 2 bits 16–17 | `corner_u`, `corner_v`: which corner of its quad this is (R1's shade)        | `foam`, 0–3                          | #327 / `WATER_FLOW.md` L2 |
+| word 2 bits 18–19 | `ao_width_log2`: the cell's width the shade is scaled by                     | `speed`, 0–3                         | #327 / `WATER_FLOW.md` L2 |
 | word 2 bits 20–21 | `morph_level`: the level whose band moves this vertex                        | `drop_16ths` bits 0–1 (of bits 20–23)| #380 / #341 d2    |
 | word 2 bits 22–23 | `morph_delta` bits 0–1 (of bits 22–31, signed, quarter blocks)              | `drop_16ths` bits 2–3                | #380 / #341 d2    |
-| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir` (reserved, bits 24–27)    | #380 / #347 d2    |
-| word 2 bits 28–31 | `morph_delta` bits 6–9                                                       | unused                               | #380              |
+| word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir`, 0–9                      | #380 / #347 d2, `WATER_FLOW.md` L2 |
+| word 2 bit 28     | `morph_delta` bit 6                                                          | `push`: drawn 1/16 out of its plane  | #380 / `WATER_FLOW.md` L2 |
+| word 2 bits 29–31 | `morph_delta` bits 7–9                                                       | unused                               | #380              |
 
 **Amended in block 3.1c ([#341](../../issues/341)).** This table was written
 on 2026-11-10 for the season window of [#371](../../issues/371): its kind in
@@ -142,7 +145,10 @@ thirteen, as the table now says (`Vertex::with_morph`, `Vertex::with_latent`;
   water vertex takes no part in the distance morph, and the two meshes go to
   two arenas and two shaders, each reading its own meaning.
   `the_drop_is_in_the_bits_an_opaque_vertex_morphs_with` pins that the two
-  share the range on purpose, so a change to either field is seen.
+  share the range on purpose, so a change to either field is seen. How a
+  water face runs (`WATER_FLOW.md` §7.3) went the same way, into bits 16–19
+  and 24–28; `what_a_water_vertex_carries_does_not_overlap` holds the six
+  fields of a water vertex apart.
 - **For #371: the season window has no home in word 2 any more.** The
   vertex has grown a fourth word since (the colour morph, §9.6), of which
   `mesh.wgsl` reads bits 0–29. Where the window goes is #371's to decide
@@ -303,12 +309,16 @@ empty world's.
    the `FluidQueue` #346 adds -- nothing that meshes reads them. One
    snapshot per request batch (`NodeStreaming::follow_visibility`,
    `invalidate`), shared by its jobs.
-2. **Edits are filed by region behind `Arc`s** (`EditMap`: save/load's
-   32-chunk region as the key, each region's `BTreeMap` behind its own
-   `Arc`). `set_block` does `Arc::make_mut` on the outer map and on the one
-   region it lands in. So an edit while a snapshot is held copies one entry
-   per edited region plus that one region's edits, never the whole set; with
-   no snapshot held it copies nothing.
+2. **Edits are filed by region and by chunk behind `Arc`s** (`EditMap`:
+   save/load's 32-chunk region as the key, each region a `BTreeMap` of its
+   edited chunks, each chunk's edits a sorted list; every region and every
+   chunk behind its own `Arc`). `set_block` does `Arc::make_mut` on the outer
+   map, on the one region and on the one chunk it lands in. So an edit while a
+   snapshot is held copies one entry per edited region, one per edited chunk of
+   that region, and that chunk's edits, never the whole set; with no snapshot
+   held it copies nothing. (Until flowing water a region's edits were one map.
+   One flood puts 100,000 of them in a region, and each step of the water
+   copied them all: `docs/WATER_FLOW.md` §6.5.)
 3. `World` **derefs to** `WorldSnapshot`: every read of terrain and edits is
    the snapshot's, once (Rule 5). `World` adds what only the simulation owns.
 4. **Nothing holds an `Arc<World>` across a tick.** `World::clone_generation`
@@ -319,12 +329,12 @@ empty world's.
 **For #346.** The `FluidQueue` lives on `World` beside the edits (its decision
 1 is unchanged) but is not part of `WorldSnapshot`, so a held mesh snapshot
 never copies it; a flood step edits through `set_block` and so touches only
-its own regions' maps. #346's PR keeps `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
+its own chunks' edits. #346's PR keeps `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
 green and adds its own variant with the queue populated.
 
 Iteration order over the edits is still total and fixed by the contents
-(Rule 1) -- regions ascending, positions within each -- but no longer plain
-position order; nothing depended on that (`dirty_chunks` sorts, the hash
+(Rule 1) -- regions ascending, chunks within each, cells within each -- but no
+longer plain position order; nothing depended on that (`dirty_chunks` sorts, the hash
 reads chunks, a client applies a snapshot's edits in any order), and the
 cross-platform fixture hashes are unchanged.
 
@@ -6317,6 +6327,42 @@ zeros -- three times vertex 0, a triangle with no area. `PHASE1_ARCHITECTURE.md`
 §11 said "sorted back-to-front"; it is amended there, with the reason. No
 frustum cull: the GPU clips.
 
+*Amended by `WATER_FLOW.md` step L1 (D18): water that stands is drawn first,
+then the tops of water that runs, then its sides.* The pass writes no depth, so of two
+water faces over one pixel the later draw is on top, and since the opacity
+grows with the way through the water (below) a deep sea is opaque: a fall in
+front of it, or a river's top where one sees the pool below the fall through
+it, would be gone wherever the sea's node came later in the buffer, and which
+of the two comes later is the order the nodes streamed in. The index buffer
+is therefore three regions (`IndexRegions`): a quarter of the buffer for
+water that stands, and the rest for the tops and the sides of what runs,
+growing toward each other. What stands is one direct `draw_indexed`, the
+sides are one, and the tops are one a node, from the lowest up: of two tops
+seen from above the higher is the nearer. Water that runs is drawn from its
+outside only, by a pipeline that culls its back faces: a face seen from
+inside is behind the one it is seen through. For an eye in the water no face
+is culled. Water that stands keeps the order it had, walls and all, so a
+world where nothing runs is drawn as it was, in one draw. Two falls' sides
+over one pixel are still unsorted (W1 there).
+
+*Amended by `WATER_FLOW.md` step L2 (D15): water that runs.* A water vertex
+also carries how its face runs -- the way, one of eight over the ground or
+down; one of four speeds; one of four foams (§5's table) -- and
+`FrameUniform::water.z` a clock, the caller's own seconds on screen
+(`WaterView::clock`), started again every 256, where no tile is halfway at
+any speed. A face that runs or foams wears a second tile, `water_flow_1.png`
+to `_3` by its foam, placed by where the face is in the world and moved
+downstream by the clock, so cells that run one way show one pattern; its
+colour is the still tile's on average
+(`the_flow_tile_is_the_water_tiles_colour`) and its alpha is where foam lies.
+A side of falling water takes an opacity of its own in place of
+the way through to the bed. All of it is worked out in the vertex stage and
+rides to the fragment stage in the sixteen bits the face's light leaves free:
+no varying more, no texture sample more, no uniform there. Water that stands
+is drawn as it was, to the byte. Nothing makes such faces yet: that is step
+L4. How it looks is `cubara_voxel::WaterLook`, and `--water-look` sets a
+field of it for one run.
+
 The arena has its own origins buffer, not the chunk arena's: a node of
 nothing but water (the sea's surface over a bed that is another node's) has
 no slot there, and a node sliding into place (§9.17) lowers its blocks'
@@ -6445,9 +6491,12 @@ depth instead.
 - Water takes no part in the distance morph (§9.6): where the ground under a
   shore moves with the morph, the water's edge does not move with it.
 - `WaterArena::VERTICES` and `INDICES` are chosen, not derived from the
-  selection as the chunk arena's are (§10); an insert past them is refused,
-  counted (`WaterUsage::refused`) and warned about. Not yet measured
-  against a sea-wide view.
+  selection as the chunk arena's are (§10): 1,048,576 and half as many again,
+  16 MiB and 6 MiB, twice what the largest flood measured on a prototype
+  needs (`WATER_FLOW.md` §8). An insert past them is refused, counted
+  (`WaterUsage::refused`) and warned about, and **the node keeps the water it
+  had** (since step L1; before it, a sea re-meshed in a full arena was gone).
+  Not yet measured against a sea-wide view.
 - The neighbour across a node's border is taken at the node's own level
   (above).
 - The mesher's faces between water and a solid block are the block's, with
@@ -7102,13 +7151,24 @@ there is none, the column's ground (`WorldGen::ground_at`); a cave is asked
 only for a cell under the ground's surface. Not measured on this branch: the
 benchmark rows are the lead's, taken with no agent running.
 
-**Not built, and the owner's.** With the four rules as written a swimmer
-walks out onto a bank that is level with the water, and cannot climb one
-that stands a block over it: the feet come hardly higher than the water's
-top, and there is no jump in water. The classic voxel game lifts a swimmer who
-pushes against such a bank. The issue does not ask for it, so it is not
-here. Currents, boats, diving equipment and floating items are out of scope
-(the issue's list).
+**Climbing out** (filled in by us; the owner's word replaces it). The four
+rules left a swimmer unable to leave over a bank a block above the water. The
+classic voxel game lifts a swimmer who pushes against such a bank, so
+`physics::step` does: when a swimmer's horizontal move is blocked, and the
+block its feet are in is the top block of its water column (the surface is
+that block's top, `y + 1`; the feet are less than a block under it), the box
+is lifted to stand `CLIMB_BANK` = 1 block over the surface and the same
+horizontal move is made again. The lift stands only if the lifted box is
+blocked by nothing, on the way up or on the move after it. So a bank whose top
+is one block over the surface is climbed, a bank two blocks over is a wall,
+and a one-block bank with a block on it is a wall (the box needs the room).
+The lift is one step of the tick, not a rise over several: the velocity's
+vertical part is zeroed and gravity settles the box on the bank the next
+tick. Only water lifts; on land there is still no step-up. It is in `step`,
+so the server and the client's prediction cannot differ
+(`a_swimmer_climbs_onto_a_one_block_bank_and_prediction_agrees` in
+`crates/server/tests/prediction.rs`). Currents, boats, diving equipment and
+floating items are out of scope (the issue's list).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
@@ -8437,7 +8497,7 @@ everywhere else: switched off the maps are not one bit different (the region pin
 the water pins (`WATER_PINS`) and the rest of `worldgen::map` run unchanged with it off:
 46 tests with the lake tests). Not in this stretch: the query's lakes, basin levels (`blevel`), the
 water of a lake. PROVISIONAL (the prototype's, owner question in #353): `LAKE_CHANCE`
-0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.22 of a spacing, the outline's wobble.
+0.10 / 0.05 / 0.03 / 0, `LAKE_RADIUS` 0.09 to 0.13 of a spacing (least and greatest; the prototype's formula reads 0.09 to 0.22, see §12.29), the outline's wobble.
 
 1. **Where a lake is.** A node of map levels 0 to 2 has one by a hash, the area its first
    climb found (at least 4 cells), the steepness and the distance to the coast
@@ -8529,7 +8589,7 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    beyond the lake starts on the shore at that level. Nothing of a river lies inside a lake.
    Where the climb has the line dip under the lake's level before the shore, the bed stands
    at the lake's level there, so a river never rises into its lake and there is no step at
-   either end. Out of a lake the climb's beds never rose above the lake's level; that is
+   either end. The lines upstream of the one at the shore take that level too (§12.30). Out of a lake the climb's beds never rose above the lake's level; that is
    asserted, not forced (an injected clamp there never fired and was taken out). The cut
    is in the line of the node, drawn once from the lakes the line's box touches, so a piece is
    the same from every place that asks (`a_piece_cut_at_a_lake_is_the_same_from_any_place`).
@@ -9525,6 +9585,10 @@ for such a patch and `ready` waits for it, as for a tile.
   `surface_bound_known` answers `None` while a part 1 it needs is not made, as it does for a
   region (the far selection then takes the whole range, as now). `surface_bound` and `prepare`
   make it.
+- **The largest `P` over an area comes from the maxima of its squares** of 2, 4, 8, ... lattice
+  points (`canyon/most.rs`), a third more than the lattice itself. The far plan asks it for every
+  patch of a walk, on the thread that draws: read point by point that was 7 to 8 ms a walk
+  between a canyon's walls, and is 0.24 (`BENCHMARKS.md` ¹⁴²).
 - Everything that reads a bound (the sky test of a node, which chunks of a column stream, the
   box of a far patch, a stand-in's floor) reads these two. None reads the canyon by itself.
 
@@ -10142,6 +10206,310 @@ change. He sees it in the result, and his word replaces ours.
 | How a canyon's wall wears the colours | In bands of 8 to 52 blocks, thick beside thin, about eight to 160 blocks of rock, every edge of a cliff or bench the edge of a band (`rock::bands`, 12.21.9). The other choice: one colour a rock layer, three to five bands on a wall |
 | Where a canyon's wall is green | On the ledges only; a cliff is bare. His *"gras erdoorheen ook een beetje vaag"* (12.21.9) |
 | Whether the later dimension's higher tier does something in this world | Tiers and worlds stay open lists in the code |
+| What a salt flat (a dry closed basin) is made of | The land's own surface, flat at the pan's height, no water (`Basin::level` is `None`). A pale cover comes with the rock layers' surface (#365); until then it is the land's own, one place in the code (12.23) |
+| How many lakes there are | The prototype's chance (`lakes::lake_chance`), until #569 makes inland water follow the humidity. PROVISIONAL only for that reason |
+
+### 12.23 The water level of a closed basin (#353, part 3)
+
+Behind the same switch as the lakes (`Maps::with_lakes`) in what it draws; the level itself is
+data and is made with every maps. Nothing is in the blocks yet (that is §12.20's empty place, the
+next pull request); the pins are not touched (`Region::to_bytes` hashes the four fields it
+always did).
+
+1. **The rule is the prototype's `blevel`**: the height at which a lake is just large enough to
+   evaporate what flows in. `Basin::level` takes the deepened heights of the nodes of map level 1
+   that drain into the basin, sorts them, and gives the `need`th lowest, never over `rim - 2`
+   blocks, with `need = inflow / (evaporation x 4096)` (the area of a node of map level 1 in cells
+   of 32 x 32). `need` under one node, no inflow or no node is a **dry basin**: `None`, a salt
+   flat. What a salt flat is made of is #365's: nothing is drawn for it yet (PROVISIONAL: a
+   dry basin is the maps' ground, bare). Integers all through (the quotient in `i128`, floored:
+   the prototype's float quotient floored), so every platform agrees.
+2. **The inputs.** Three fields came to `Basin` (not hashed): `bounds`, the box of the nodes of map
+   level 0 that drain into it (found where the rim is, `level::compute_window`), `inflow`, the
+   water that arrives at its starting node, and `evap_ppm`, what open water there loses per cell,
+   in millionths, at the starting node's height (`water::evaporation_ppm`: the prototype's third
+   value of `water` at that height, not at the sea's like `NodeWater::evap`). The last two are
+   set in one place, from `water::SinkWater` (#569 may feed them from the climate there); maps
+   made with no water give 0 and every basin is dry.
+3. **One level from every region.** `Maps::basin_level(&Basin)` reads the box on map level 1
+   (`Basin::level_1_box`: the level-0 box in level-1 nodes and one level-0 node more all round)
+   and keeps the answer by the basin's id (a cache, never the decider: `basin_level_uncached` is
+   the same value). The record is one record on every level and from two windows
+   (`a_basin_is_the_same_record_from_two_windows`, `the_level_is_the_same_from_every_region_that_sees_the_basin`).
+4. **What the data says** (`the_basins_measured`, the nine regions of map level 0 round the
+   origin): seed 1000 316 basins, 42 dry, 274 with water, none under the sea; seed 2000 275, 43,
+   232, 3 under the sea; seed 3000 307, 45, 262, 3 under the sea. So about one in seven basins is a
+   salt flat and a basin lake can stand under the sea (down to its floor, up to 400 blocks): the far
+   box's `lowest_water` (`SEA_LEVEL - 1`) has to take it in when the basins' water is drawn.
+   A shallow basin can have its rim under its floor; its level is then under every node and
+   nothing of it is wet.
+5. **`lake_chance`** (`lakes.rs`) is now the one place that says how many lakes there are, with
+   the prototype's chance unchanged and marked PROVISIONAL: the owner decided that inland
+   water follows humidity (#569). The climb never reads the climate, so that is not a change of
+   this function alone; #569 settles it.
+
+### 12.24 Lakes in the blocks (#353 part 2 and #354 decision 6; behind the switch)
+
+The empty place §12.20 leaves in the column function, filled. Still behind
+`Maps::with_lakes`: the game's maps have no lakes, so nothing in the game changes.
+
+1. **One step after the rivers** (`Reach::lakes_step`, `river_ground.rs`; the prototype's
+   `column` loop over `c.lakes`). `Rivers` carries the lakes of the same `Near` query as
+   the lines (`Near::lakes`, so a lake is the record the maps made) and a column is worked
+   out in the order plane, rivers, lakes:
+   - **inside the outline** the ground is `hydro::lake_ground` (`0.12` a block from the shore
+     under the water, at most 40, and half a block more) and the water stands at
+     `lake_top` (decision 12 applies: a lake under a block over the sea is drawn at the sea);
+     a **dry lake** is bare ground flat at its height, no water (its cover is the land's
+     own: what a salt flat is made of is #365's, §12.22.9);
+   - **outside**, where no river's water stands: the ground is lifted to the water and 0.3
+     within 14 blocks of the shore, and held to `top + 0.4 + 1.2 sv d^2 / (d + 8)` (`sv` the
+     steepness of the 32-block cell, `d` the distance from the shore), so the shore is a bank
+     and not a wall; the cap never takes it under `top + 0.3`.
+   - a plane under the sea is the sea floor: no lake is cut in it (the sea beats a lake, as in
+     the prototype).
+   A lake pulls the columns within `LAKE_REACH` radii and `LAKE_PAD` (60) blocks of its middle
+   and no others (the prototype's `2.2 r + 60`), so the answer is the same whichever area
+   asked for the lake. Lakes alone in reach (no line) make the same `Rivers`, with no segment
+   work (`Grid::of` for no segment; the winners are not asked).
+2. **Every level.** The single column (`lone_rivers`), the tile and a coarse cell read the
+   same `Rivers`; `Rivers::wet_cell` gives a lake's cell like a river's (the cell's middle
+   inside a lake that holds water: whole or absent, its water at the lake's top, its
+   ground a block under it); `highest_water` takes in the lakes' tops, so `water_bound` holds
+   them. Far quads wider than 16 are the next step.
+3. **The bound** (`Maps::lakes_widen`, in `surface_bound` and `surface_bound_known`): the low
+   side takes in the floor of every lake the bound level's regions list that reaches the
+   area (`LAKE_FLOOR_MAX` under its top, 40.5 blocks), a dry lake its flat; the high side
+   its water's top (the nodes inside a lake stand under its water: on the big lake of seed
+   1000 the box's top was half a block under the water). For a bound level of 0 or 1 (areas
+   over 16 km across) the regions list no lake of the finer levels, so the low side goes
+   down by the deepest floor outright. A closed basin's own water, when it is drawn, must
+   feed the box's `lowest_water` as well: measured basins lie under the sea (§12.23 item 4).
+4. **Proof** (`lake_block_tests.rs`, `river_ground::tests`, seeds 1000 to 3000 on the game's
+   land with the lakes on): water at the lake's top and the floor in every sampled column of
+   the biggest lake of seed 1000 (and 20 blocks deep at most); a dry lake's columns bare and
+   flat; the lone column, the tile and the coarse cell agree; no wall at the shore (the
+   largest step of the ground between two columns beyond it is 2 blocks, 360 rays);
+   the bound holds the floor and the water of squares of 63 to 4,095 blocks (the closest a
+   column came to the low side: 112/256 block). The rule itself number by number
+   (`a_lake_cuts_its_floor_lifts_its_bank_and_caps_the_land`).
+   Seen red: no lakes step (3 tests of the 6), the bound not widened (the bound test); the
+   bank's lift taken out survives the land tests, since on the maps' own land the plane
+   stands at the water or over it at the shore, and is held by the unit test of the rule.
+
+### 12.25 Lakes in the far terrain (the lakes' half of #355; behind the switch)
+
+Without it a lake was bare ground at the water's height from the quads of 32 blocks up: the
+maps' plane inside a lake stands at the water level, a far quad draws the plane, so there was
+neither water nor a pit (`a_far_lake_is_water_at_its_top`, injected: 0 of 1,024 quads well inside the
+biggest lake of seed 1000 were water at the quads of 32). Quads of 16 and under took the
+tile and had lakes since §12.24.
+
+1. **One query per patch, never per column.** `WorldGen::lod` (the generator of a far patch)
+   asks `Hydro::lakes_area` once for the patch's area: the lakes of the map level that answers
+   the quad width (`lod_level(q)`, the thin rule `q / 32`), no river line (a wide quad draws
+   none until the rivers' half). `Rivers::over_lakes` keeps them in the generator's `rivers`
+   (lakes alone: no climbs, winners or memo for an area wider than the tile's; the steepness
+   of a column's 32-block cell is read only where a column needs it for a shore). `carved_at`
+   reads them for a lod generator.
+2. **The same column.** A column is the same from the single column, the tile and a far patch
+   inside a lake (`a_far_patch_has_the_lake_in_its_columns`: quads 32 to 2,048, water at the lake's
+   top and the floor to the bit); the far quad reads the column record, so a quad whose top is
+   under the lake's top is drawn as water at the top (`standing`), as the sea is drawn.
+3. **Seams.** At quad 16 (the tile) and every wider level the quads well inside the biggest lake of
+   seed 1000 are water at its top: 1024 of 1024 at 32, 892 of 892 at 64, 223 of 223 at 128, 26 of
+   26 at 256, 1 of 1 at 512 (`a_far_lake_is_water_at_its_top`), so two levels meet over a lake
+   with water at one height. The voxels against the far terrain, the sea's join test over the largest
+   lake of seed 1000 (`the_far_water_meets_the_voxels_water_along_the_join_at_a_lake`, quads of 16 there):
+   water on both sides at 498 columns, ground on both at 494, shore within a quad at 8 of 1,000 (the sea:
+   180, 796, 24); no column of the far side disagrees with the voxels by more than a quad.
+4. **Cost** (`tests/lake_far_cost.rs`, release, a loaded machine, median of 7, ms): the
+   generator of a patch over the lake, quads 32 to 512: 0.001 to 0.003 with the lakes against
+   0.000 to 0.002 without (the query is a lookup of the lists the regions keep). A patch built over
+   the biggest lake with the lakes on and with the lakes off (a different land beside it, since
+   the lakes move the maps, so only the wider levels compare): quad 64 117.6 against 116.9, 128
+   150.6 against 122.0, 256 152.4 against 129.6, 512 88.1 against 72.2; the same level far from
+   any lake, lakes on: 156.9, 155.7, 159.4, 40.9. The cost is the lake's outline per sampled column
+   inside its box: up to +23% on a patch that lies on a lake, none elsewhere.
+5. **The box**: a far patch's box reads `surface_bound`, which takes in a lake's top (§12.24 item 3).
+
+### 12.26 The water of closed basins in the blocks (#353 part 3; behind the switch)
+
+The prototype's rule (`column`, `kind 4`): the basin level of the node that weighs most in the
+column's fit is the column's `lev`; where the fitted ground is under it, the column is water at
+`lev`. Built as the lakes' sibling, in the same step of the column function (after the rivers and
+the lakes), so the single column, the tile and the far patch are one function.
+
+1. **Data.** `Ground` keeps, per node, the basin it drains to (`basin_at`, 2 bytes a node, nothing
+   for a region with no basin node) and the region's basins. `Hydro` lists, for the area of a query
+   and the map level that answers it, the nodes of basins with water as `Pool {x, z, level,
+   reach2}` (`Near::pools`, next to `Near::lakes`; `Maps::basin_level` is the level). A level under
+   one block over the sea is dropped: decision 12 draws it at the sea, and the sea's rule
+   draws a basin whose water would stand under the sea (§12.23 item 4: 3 basins of seeds 2000 and
+   3000). So `lowest_water` of a far box (`SEA_LEVEL - 1`) holds.
+2. **The step** (`Reach::pools_step`): the nearest node of ALL nodes within `2.7` spacings squared
+   (the prototype's heaviest node of the fit; `Near::pools` lists the nodes with no water too,
+   with level minus infinity, but only where a node of it holds water); if that node is a pool,
+   the column holds no river water and its ground is under the node's level, the water is the
+   level. So a column over the divide, whose nearest node drains elsewhere, holds none (the
+   coordinator's review, point 1). The ground is the maps' deepened one: no floor is shaped and
+   no bank lifted (the prototype draws none). `a_basins_water_never_stands_over_the_divide`
+   looks, from the regions' own nodes: 0 of 21,000 wet columns (11 basins, far patches of 32,
+   128 and 512) stand over a divide, **with the earlier rule too** (the nearest of the wet nodes
+   only): the fault the review read in the code does not show on these samples, the rule is
+   kept because it is the prototype's and costs nothing.
+3. **The bound.** The top takes in `rim - 2 blocks` of every basin whose box of level-0 nodes
+   (one node more all round) touches the area (`Maps::lakes_widen`). The cap, not the level: the
+   level reads regions that a bound never makes, and the bound is one rule made or not
+   (`surface_bound_known`). It is looser than needed over a half-full basin, tight over the
+   full ones (nearly all: the measured basins stand at `rim - 2`). The low side needs nothing: no
+   water is drawn under the ground. `highest_water` takes in the levels too (the water bound of a
+   tile).
+4. **Measured** (`the_basin_water_measured`; after review point 1 of #573, a level that is not
+   over the lowest node is a salt flat): basins in the nine regions round the origin: 316 (seed
+   1000, 183 dry, 133 wet, none under the sea), 275 (158 dry, 117 wet, 1 under the sea), 307
+   (177 dry, 130 wet, 1 under the sea); almost every level stands at `rim - 2` (the rule
+   itself; #569 changes it); the largest of seed 2000 stands at 392.9 blocks (before the recount) the largest of seed 2000 stands at 392.9
+   blocks (rim 394.9), 837 of the 512-block grid's columns are water, about 220 square km.
+   Proofs: `a_wet_basin_is_water_at_its_level_and_never_over_its_rim`, the tile and the far patch
+   agree, `the_bound_holds_a_basins_water`, `the_pools_of_a_query_stand_over_the_sea_and_under_the_rim`.
+
+### 12.28 A river line falls only outside its lakes (#353 and #354 decision 6; behind the switch)
+
+Review of #575 and #577 (points 1 and 2): a river line fell inside its own lake (its heights are
+spread over the cost of the climb along every segment), and the lake took its node's height, so
+the nodes round a lake stood up to 2 blocks under its water: a side river stepped up into it
+near the shore, and the lake stood behind a dam past the first 14 blocks of shore.
+
+1. **The rule.** A stretch of a line whose middle lies inside a lake of the level costs nothing
+   when the drop is spread (`river_line`, `LineEnv::lake_list`): inside the lake the line stands
+   at the lake's level and the whole drop is outside. The climb's seeds read the parent's lakes
+   (`Seeds::from_parent`, `parent.lakes`), the query reads the lakes that touch the node's box
+   (`Hydro::gather_lakes`); the two are the same records (§12.18 item 2). Without lakes the list is
+   empty and no bit moves.
+2. **Measured** (`the_lakes_edges_measured`, ignored, 5 minutes; 1,052 wet lakes of map levels 0 to
+   2 of seeds 1000, 2000, 3000): no line rises on its way into a lake by more than a quarter
+   block (0 of 1,052); one lake has more than half of its sixteen rays dammed (50 of 16,832
+   rays 40 blocks out of the shore stand 2 blocks under the water or more); a line leaves a lake
+   up to 12 blocks over its water (3,067/256: a river that crosses a lobe of the outline at its
+   own level; bounded in the test). Before: the review's estimate was three lakes in ten.
+   Strict version over every 40th lake (about 26): `no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam`.
+3. **Also** (from the same review): the lake's cap leaves a river's bank alone (within
+   `NEAR_REACH` of its water) and asks the steepness only where the cap can bite
+   (`LEAST_STEEPNESS`); a far quad wider than 16 draws inland water only where it covers half of
+   its samples (`WorldGen::cell_top_and_water_sampled`).
+
+### 12.29 The lakes' size, the outlet and overlapping lakes (#353, review of #575; in the game with world version 8)
+
+1. **`LAKE_RADIUS` is 0.09 to 0.13 of a spacing** (least and greatest: `sp * (.0 + (.1 - .0) * hash)`). The
+   prototype's own formula is `0.09 + 0.13 x hash`, which reads 0.09 to 0.22; the port first took the
+   pair as the two ends and the comment said the other. Both were tried: at 0.09 to 0.22, over 1,051 wet
+   lakes of map levels 0 to 2 (seeds 1000, 2000, 3000, counted by `the_lakes_edges_measured`), 136 lakes had
+   a river line over their water within 60 blocks of the outline (worst 17 blocks), and two stood behind a
+   dam on more than half of their 16 rays, one of them on all 16. The owner does not need giant lakes, so
+   the 0.13 stays and #569 chooses the size (`docs/LAND.md` section 5.2 carries the note).
+2. **A line leaves a lake held at the lake's level** until its own bed is at or under the water
+   (`Hydro`, the run that starts at the shore). Over 1,052 wet lakes at 0.09 to 0.13 the worst rise of a line on
+   the way out of a lake was 3,067/256 (12 blocks, a river over a lobe at its own level) without the rule and is
+   0 with it. The count of lakes with any line within 60 blocks of the outline more than a block over their water
+   (passing rivers included) is 67 without and 48 with the rule; those that remain are rivers that pass.
+   `no_river_steps_up_into_a_lake_and_no_lake_stands_behind_a_dam` asserts the rise is 0.
+3. **Dams**, at 0.09 to 0.13: 1 of 1,052 lakes of the three seeds has all 16 rays dammed (seed 1000, level 1,
+   radius 188, water 35 blocks over the sea); on the game's seed 2 of 468 (both level 0, radius about 1,800). Not
+   looked into one by one; #569 asks for a rule that no lake stands behind a dam on most of its rim.
+4. **Where lakes overlap** one lake answers for a point: the one with the highest water, a tie the lower id
+   (`hydro::lake_over`). The column (`lakes_step`), the coarse cell (`lake_cell`) and the end of a river's
+   line (`covered`) used the last, the highest and the first found.
+5. **A lake's floor is written once**, `hydro::lake_ground`; `lakes_step` calls it. A far quad over a
+   lake counts inland water only where half of its samples hold it (section 12.25).
+
+### 12.30 A line knows the lake its river runs into (#599; in the game with the lakes, world version 8)
+
+Found by the second reading of #583. §12.19 item 3 raises the bed of a line to the lake's level where
+the climb has it dip under that level before the shore. The raise reached only the line that ends on
+the shore. The line upstream of it ends at its own, lower bed, so the bed stepped up at the joint
+between the two: round the small lakes (up to 300 blocks in radius) on the lines a column reads (map
+level 3), 45 of 866 lakes of five seeds by more than a block and 7 by more than three, the worst 9.4
+blocks.
+
+1. **The rule.** Every line knows the lake its river runs into: the first lake a line further down
+   the same river enters. Where the line's own bed lies under that lake's level it stands at the
+   level, as the line at the shore does, up to the point where its own bed is higher. No distance to
+   a lake and no heading are in it. A rule by distance and heading was tried first (a line that heads
+   for a lake and ends within four spacings of its outline) and made it worse, 14 joints and the worst
+   52 blocks: a river in a valley beside a perched lake heads for the lake too, and was raised.
+2. **How it is found** (`Hydro::lake_ahead`). The river tree says which node is next (`RiverNode::down`).
+   The line from a node to the next is laid where `river_line` lays it (`river_line::line_place`: the
+   place of a line reads no height and no land) and asked point by point for the lake that holds it
+   (`hydro::lake_over`, from the lakes its box touches, with the canyons' guard). That is the lake
+   `Hydro::remember` cuts that same line at, so the line upstream and the line at the shore name one
+   lake.
+3. **Carried on `Job`, not a pass over the lines after they are made: the choice, and why.** The
+   coordinator left two ways open: walk the tree after the lines of a question are drawn, or carry the
+   lake on the line's `Job`. A pass afterwards can only see the lines the question drew, which are
+   those of the nodes near the area asked for and of the nodes the caller's scratch still remembers.
+   The line at the shore may lie outside the area, so the same line would stand at the lake's level
+   in a tile that holds the shore and at its own bed in the next tile, in a far quad, in the single
+   column of the spawn, or in the same tile asked in another order: a seam, and the end of §12.17's
+   "a piece is a function of (seed, map level, node, arm)". The walk on `Job` reads only the regions'
+   river lists and the lakes' records, from the node itself, so it gives one answer to the column,
+   the tile, the far quads, the spawn, every region and any order
+   (`a_line_held_by_the_lake_ahead_is_the_same_from_any_place`: 80 lines asked alone, each equal to
+   the line in the large answer). All lines of a node share their way down, so the walk is made once
+   a node and every arm takes its answer.
+4. **Where the walk ends.** The rule has no bound; the walk has two, and they are what a line may
+   cost, not what it means.
+   - `LAKE_DIP`, 16 blocks: the walk ends once the river has fallen that far below the line's lowest
+     bed. A lake stands at most so far over the bed of the river that enters it (the deepest seen is
+     9.4 blocks), so no lake further down stands over the line. This ends the walk after a few nodes
+     wherever the land slopes.
+   - `LAKE_WALK`, 32 nodes: on flat land the river does not fall and the walk would go on. Round a
+     lake the rivers of the finer levels lie flat, a few blocks under the lake's level, and wind along
+     the shore before they enter: with a walk of 8 nodes 11 of 557 small lakes still stepped by more
+     than a block, with 16 nodes 4, with 32 and with 64 none.
+   - What the bounds leave (`a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed`, which walks
+     four times as far and as deep): of 185,480 river nodes round lakes, 7,213 lie under a lake the
+     walk finds; 278 more have their lake past the 32 nodes, the deepest 0.54 block under it. Those
+     keep a step of under a block where the walk ends, on flat land, more than 32 nodes up the river.
+   - The steps of the walk are remembered in the caller's own scratch (`Near`, as its lines are): a
+     walk along a river reads each node once.
+5. **What it reads beyond a question's area, and the canyons.** The walk reads the river lists of
+   the regions down the river, up to 32 nodes on (half a region of its level), and asks the canyons'
+   guard about the lakes it meets there.
+   - `Maps::prepare` is not grown by it (tried: every job then makes the regions 37 nodes round its
+     area, and a job that shows no ore had made the ore's land). Under the blocks the eye's list has
+     made those regions long before; at a cold start a tile on flat land can make a neighbouring
+     region where it is asked, and it is counted (`Maps::made_by_others`).
+   - **A canyon is decided from lines that do not look for the lake ahead** (`Hydro::unguarded`,
+     the query of part 1): a plan reads the rivers of map level 1 as the maps have them, no further
+     than it did, and no canyon moves by this rule.
+   - **A canyon's walls are made from the lines the columns read**, with the rule
+     (`Maps::walls_hydro`), so the wall stands where the column's river is; the regions part 3 is
+     made from are 32 nodes wider (`canyon::walls::regions`).
+6. **Not in it: a line held down after it leaves a lake** (§12.29 item 2) is still held only to its
+   own end. Where a river crosses a lobe of an outline well over the lake's water, the next line
+   starts at its own bed again. Seen on map level 2 round lakes of map level 1 (up to 12 blocks);
+   round the small lakes on map level 3 no joint steps by more than a block after this rule. It
+   needs the lake a line comes from, which is a walk up a tree that branches, and is left for #569.
+7. **Measured** (`no_river_rises_downstream_across_a_joint_near_a_lake`: wet lakes the guard leaves, up
+   to 300 blocks in radius, lines of map level 3, joints within 400 blocks of the outline; a lake
+   counts by its worst joint):
+
+   | Seed | Lakes with a joint | Before: over 1 block | Before: over 3 | Before: worst | After: over 1/4 block | After: over 1 | After: over 3 | After: worst |
+   |---|---|---|---|---|---|---|---|---|
+   | 1000 | 175 | 10 | 2 | 6.13 | 0 | 0 | 0 | 0.00 |
+   | 2000 | 224 | 18 | 2 | 9.42 | 0 | 0 | 0 | 0.07 |
+   | 3000 | 158 | 5 | 0 | 2.71 | 2 | 0 | 0 | 0.75 |
+   | 4000 | 213 | 5 | 0 | 2.43 | 1 | 0 | 0 | 0.31 |
+   | 5000 | 96 | 7 | 3 | 6.43 | 0 | 0 | 0 | 0.00 |
+   | all | 866 | 45 (5.2%) | 7 (0.8%) | 9.42 | 3 | 0 | 0 | 0.75 |
+
+   Before the rule 150 of the 866 stepped by more than a quarter block.
+8. **What it moves in the world.** The beds of river lines that run into a lake and lay under its
+   level: they stand at the lake's level now, up to 9.4 blocks higher, so the river's channel and its
+   water there are higher, and the bank with them. Nothing else of a line moves (no point, no width,
+   no water), no lake moves, no canyon moves, and the maps (the regions' pins) do not change by a bit.
+   It goes into the game with the lakes, as world version 8.
 
 ### 12.27 The designs of 23 December 2026, and what they share
 
