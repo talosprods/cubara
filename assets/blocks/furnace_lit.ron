@@ -4,7 +4,10 @@
 Material(
     name:   "cubara:furnace_lit",
     solid:  true,
-    faces:  Sided(top: "furnace_top", side: "furnace_side_lit", bottom: "furnace_top"),
+    // Its top and bottom are the furnace's picture under a name of their own:
+    // a top names the sides that stand under it (`late_cover.rs`), and these
+    // sides are not the cold furnace's.
+    faces:  Sided(top: "furnace_top_lit", side: "furnace_side_lit", bottom: "furnace_top_lit"),
     shapes: [Full],
     // As the furnace it is.
     hardness: Some(135),

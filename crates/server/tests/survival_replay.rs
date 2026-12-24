@@ -179,7 +179,13 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // fells a tree: the leaves it leaves without a trunk go on the world's list,
 // which the hash folds when it is not empty, and whatever has fallen by the end
 // has rolled the world's dice for a sapling.
-const KNOWN_SURVIVAL_HASH: u64 = 0xA607_1D9F_FD2E_BF07;
+//
+// Updated for step 9 of `docs/LIGHT.md` (`0xA607_1D9F_FD2E_BF07` before it):
+// **a furnace that burns is another block.** The script smelts, so its furnace
+// turns into `cubara:furnace_lit` and back, which are edits the world keeps;
+// and the two lit blocks are new names, so every id after them moves, and the
+// digest folds ids.
+const KNOWN_SURVIVAL_HASH: u64 = 0xAAC5_DD5D_6DAD_52D7;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
