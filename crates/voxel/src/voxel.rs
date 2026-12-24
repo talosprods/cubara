@@ -2494,7 +2494,7 @@ mod tests {
     /// face has no open cell in front of it to take its light from. It is
     /// asked for by the place of that cell, once, and is not black.
     #[test]
-    fn a_face_its_neighbour_covers_is_lit_as_it_is_told() {
+    fn a_face_its_neighbour_covers_takes_the_light_it_is_told() {
         let registry = registry();
         let c = ctx(&registry);
         let mut chunk = empty();
