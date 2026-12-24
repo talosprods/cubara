@@ -470,23 +470,32 @@ direction = (cos a, sin a * cos(lean), sin a * sin(lean))
 
 Its top is **73.3 degrees** at noon. At `REFERENCE` the sun is 63.4 degrees up, at `(0.358, 0.894, 0.268)`: today's sun, to 1e-4 [M].
 
-**The table.** One row a moment; the afternoon is its mirror (`t` and `1 - t` have the same row). Straight lines between the rows, except the haze, which goes in a straight line on *screen* brightness (sRGB). In linear light the sky
-jumps at dusk. All numbers PROVISIONAL; the moon and the night's ambient are from #368.
+**The table.** One row a moment; the afternoon is its mirror (`t` and `1 - t` have the same row). The light's own colour and strength go in straight lines between the rows, the shade and the haze in a straight line on *screen* brightness (sRGB). In linear light the sky
+jumps at dusk. All numbers PROVISIONAL.
 
-| t | Clock | Light | Its colour (linear) | Strength | Ambient low / high | Ambient colour | Haze where the sky is one colour (linear) |
-|---|---|---|---|---|---|---|---|
-| 0 | 00:00 | moon | (0.21, 0.38, 0.825) | 0.12 | 0.065 / 0.091 | (0.275, 0.59, 1.50) | (0.008, 0.024, 0.084) |
-| 0.125 | 03:00 | moon | the same | 0.12 | the same | the same | the same |
-| 0.15625 | 03:45 | none | moon before, (1.00, 0.55, 0.30) after | 0 | 0.115 / 0.172 | (0.48, 0.68, 1.25) | (0.099, 0.156, 0.391) |
-| 0.1875 | 04:30 | sun | (1.00, 0.62, 0.36) | 0.35 | 0.18 / 0.27 | (0.88, 0.88, 1.00) | (0.620, 0.380, 0.300) |
-| 0.21875 | 05:15 | sun | (1.00, 0.85, 0.68) | 0.60 | 0.25 / 0.37 | (0.96, 0.97, 1.00) | (0.540, 0.560, 0.620) |
-| 0.25 to 0.5 | 06:00 to 12:00 | sun | white | 0.75 | 0.28 / 0.42 | white | (0.45, 0.62, 0.80) |
+| Clock | Light | Its colour (linear) | Strength | Shade, looking up | To the sun's side | To the other side | Looking down | Haze where the sky is one colour |
+|---|---|---|---|---|---|---|---|---|
+| 00:00 | moon | (0.36, 0.52, 1.00) | 0.105 | (0.010, 0.014, 0.040) | (0.007, 0.0105, 0.028) | the same | (0.004, 0.0055, 0.014) | (0.008, 0.024, 0.084) |
+| 02:15, 21:45 | moon | the same | 0.105 | the same | the same | the same | the same | the same |
+| 03:15, 20:45 | moon | the same | 0.03 | (0.125, 0.058, 0.085) | (0.17, 0.07, 0.08) | (0.026, 0.032, 0.08) | (0.03, 0.02, 0.03) | (0.028, 0.055, 0.158) |
+| 03:45, 20:15 | none | moon before, (1.00, 0.40, 0.14) after | 0 | (0.46, 0.17, 0.13) | (0.62, 0.22, 0.12) | (0.085, 0.08, 0.19) | (0.14, 0.07, 0.06) | (0.099, 0.156, 0.391) |
+| 04:30, 19:30 | sun | (1.00, 0.56, 0.24) | 0.90 | (1.20, 0.49, 0.18) | (0.50, 0.30, 0.22) | (0.17, 0.165, 0.30) | (0.22, 0.15, 0.14) | (0.620, 0.380, 0.300) |
+| 05:15, 18:45 | sun | (1.00, 0.78, 0.50) | 0.95 | (0.85, 0.47, 0.27) | (0.46, 0.36, 0.28) | (0.23, 0.25, 0.36) | (0.27, 0.23, 0.21) | (0.540, 0.560, 0.620) |
+| 06:30, 17:30 | sun | (1.00, 0.93, 0.80) | 0.80 | (0.52, 0.42, 0.36) | (0.37, 0.36, 0.34) | (0.31, 0.33, 0.39) | (0.28, 0.27, 0.27) | (0.45, 0.62, 0.80) |
+| 08:00 to 16:00 | sun | white | 0.75 | 0.42 | 0.35 | 0.35 | 0.28 | (0.45, 0.62, 0.80) |
 
-**The night is the bluer one of three** (`shots/light`, 2026-12-23): the first table's, one half as bright, and this one, from the same eye. The bluer one shows the outlines best and still looks cold; its ground is one step of 255 brighter than the
-first's, so the difference is the colour. In the darker one the land disappeared. The moon and the night's ambient were #368's before.
+**The land answers the sky.** The shade was one colour with a floor and a ceiling, so under a golden evening every wall was the same blue grey and the grass stayed dull green. Now a face has the light of that part of the sky it looks at:
+
+- **A wall** that looks to the sun's side is warm, one that looks away is blue violet, and one between them is between them. Their hue is what the sky's colours (§7.3) give over all that such a wall sees, against the same at noon; made stronger toward a low sun, as those are.
+- **The top of the land** gets more of a low sun than its angle would give a flat board: grass and soil are rough and stand up into it. That is what turns the grass golden at 19:15 and brown at 20:15.
+- **Water is smooth**, and gets the mean of all sides instead (`Shade::on_water`). Gilded as the grass it was mud.
+- By day nothing has a side: from 08:00 to 16:00 the four numbers are the old two and their middle, and the sum is the old one.
+
+**The night is dark and cold.** Of three nights the bluest was chosen first (2026-12-23), because it showed the outlines best. The owner, on that night: *"schaduwen en contouren zijn gaaf, maar het moet niet welkom voelen om naar buiten te gaan"*. So what the moon reaches keeps its light, a colder one, and what it does not reach is next to black:
+the outlines come from the contrast now and not from a glow that was everywhere. On the screen a stone wall in the shade is (4, 7, 19) at midnight, where it was (14, 26, 47), and grass under the moon (10, 37, 34), where it was (11, 46, 45) [C].
 
 So it is really dark for a quarter of the day and twilight for a sixteenth on each side, as #367 says. The direction jumps from moon to sun at 0.15625, where both have strength 0, so nobody sees it.
-With a day of 50 minutes the largest change in one second is **1.97 of 255**, over the sky in seven directions, the sun's disc, water and six mid-grey faces [M]. On the screen a grey top is 199 at noon, 105 at the start of daylight and (43, 62, 95) at midnight; the night's sky is (24, 45, 84) at the horizon [C].
+With a day of 50 minutes no channel changes by more than **2 of 255** in one second, over the sky in seven directions, the sun's disc, water and six mid-grey faces (`the_sky_changes_smoothly`).
 
 **Three sentences of #368 and #366 change, in the PR of step 1:**
 - *"Noon is today's light"* and *"60 degrees at noon"* cannot both hold: a path from +x to -x has no lean to the east at its top, and today's sun leans east. New: late morning is today's light, noon stands at 73.3. Rejected: turning the path until its
@@ -519,18 +528,22 @@ return vec4(mix(lit, in.haze_color, fog_amount), 1.0);
 
 - **Eleven words where there were nine**: two flat ones fewer for the normal's three, three smooth ones more for the haze, whose colour differs with the direction. The pixel loses `face_brightness` and gains an unpack. It still cannot see a uniform: that alone once cost the M3 a third of its frames (⁶⁰ [R]), and the group stays visible to the vertex stage only (`render.rs:2491` [R]).
   The vertex gains one `face_light`, a few operations; budget 0.004 ms (§11.3). Half floats are at most 0.05 of 255 off [M]; the goldens allow 12.
-- **Shade gets its own colour**: warm sun, blue shade. `Lighting` gains `ambient_color: Vec3`, white by default. One formula, in `face.wgsl`, twinned by `aggregate::face_light`:
+- **Shade has a colour and a side** (§7.1). One formula, in `face.wgsl`, twinned by `aggregate::light_on`:
 
 ```wgsl
-fn face_light(n: vec3<f32>) -> vec3<f32> {
-    let ambient = mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5);
-    return frame.ambient_color.rgb * ambient + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
+fn light_on(n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let to_the_sun = 0.5 + 0.5 * dot(n.xz, frame.ambient.xy);           // the level direction toward the sun
+    let wall = mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun);
+    let level = select(frame.shade[1].rgb, up, n.y > 0.0);
+    return mix(wall, level, abs(n.y)) + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
 }
+fn face_light(n: vec3<f32>) -> vec3<f32> { return light_on(n, frame.shade[0].rgb); }
+fn water_light(n: vec3<f32>) -> vec3<f32> { return light_on(n, frame.shade[4].rgb) * frame.shade[4].w; }
 ```
 
-  With white ambient that is today's sum.
-  **Water keeps less of it in the dark** (`sky.rs`'s `water_share`): no more than leaves it as bright as the sky straight up, half of it at midnight and all of it from 03:45 on. Lit as the land is, a lake stood out as if lit from below. `water.wgsl`, `far.wgsl`, `trees.wgsl`, `far_trees.wgsl`, `cover.wgsl` and `figure.wgsl` call it too; `trees.wgsl` and `figure.wgsl` have a formula of their own today.
-- **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. `ambient_color` and the sky's seven go last, so no offset moves.
+  All of it is worked out at a corner, so a pixel pays nothing for it.
+  **Water keeps less of its light in the dark** (`sky.rs`'s `water_share`): no more than leaves it as bright as the sky straight up. Lit as the land is, a lake stood out as if lit from below. `water.wgsl` and the water of `far.wgsl` call `water_light`; the rest of `far.wgsl`, `trees.wgsl`, `far_trees.wgsl`, `cover.wgsl` and `figure.wgsl` call `face_light`.
+- **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. The shade's five and the sky's seven go last, so no offset moves.
 - **The haze's colour is the sky's colour behind what it covers** (`sky_colour.wgsl`, one function; `Lighting::sky_in` on the CPU). `sky.wgsl` paints the sky with it, and every scene shader hazes with it, so land in full haze is gone at every height and on both sides of a low sun. With the horizon's one colour for all haze a dull band lay between the glow and the land, and a hill five degrees up stood 46 of 255 off its sky. Without a gradient it is `frame.fog_color`.
 - `encode_scene` replaces `frame.fog_color` under water (and with it the gradient's switch), so the mix of the two water colours in the pixel stage goes. That colour is multiplied by `Sky::over_daylight`, or the sea glows at night, and so is the tint laid over the screen (as its pass's blend constant): with the haze alone the sea kept half its daylight brightness at midnight.
 - **The cracks of a block being mined** are drawn by the figures' pipeline, so they take the hour with the face under them. Their colour is halved, so that by day they look as they did.
@@ -767,7 +780,7 @@ Each step is one PR and adds its rows to `BENCHMARKS.md`.
 
 **Step 1. The hour.** *The first thing he sees. Nothing has to be there before it.*
 - **Sees:** the day going by. Dusk, a dark blue night with moonlit ridges, dawn; near land, far land, water, trees and players together.
-- **`crates/render/src/sky.rs`** (new): §7.1, with the table as `const DAY: [SkyRow; 6]`. `Lighting` gains `ambient_color`; its unused field `time_of_day` goes.
+- **`crates/render/src/sky.rs`** (new): §7.1, with the table as `const DAY: [SkyRow; 6]`. `Lighting` gains `ambient_color` (`shade` since the land answers the sky); its unused field `time_of_day` goes.
 - **Shaders:** §7.2. `frame.wgsl` (new), `face.wgsl`, `mesh`, `water`, `far`, `trees`, `far_trees`, `cover`, `figure`. `haze.rs` joins them. `render.rs`, `scene.rs`, `water.rs`, `aggregate.rs` follow.
 - **`Renderer::set_hour(t: f32)`**: keeps `Sky::at(t)`; the frame's `Lighting` is that with the fog's range laid on top (`render.rs:2254`, where `..Default::default()` stands). Never called: `Lighting::default()`.
 - **`crates/app/src/day.rs`** (new), until step 2 replaces it:
@@ -784,10 +797,10 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - **Flags:** `--time <0..1 or HH:MM>` stops the clock there, in the window, `--screenshot` and `--bench`. `--day-seconds <n>` in the window: `120` shows a whole day in two minutes. Without `--time`, screenshots, benchmarks (one in the window too) and tests use `Lighting::default()`.
 - **What stands and what changes in the tests:**
   - All goldens stand (they use the default, where the sum is today's) **except `three_players`**, since the figure takes the blocks' light, and its sides were lit from the wrong way round: their direction pointed into the body. The PR says so and shows both.
-  - `lighting_default_matches…`, `face_light_is_the_mesh_shaders_lighting`, the four `rebuild_tests` and `the_dissolve_shader_is_mesh_wgsl_with_its_five_edits` stand; the first also pins white ambient.
+  - `lighting_default_matches…`, `face_light_is_the_mesh_shaders_lighting`, the four `rebuild_tests` and `the_dissolve_shader_is_mesh_wgsl_with_its_five_edits` stand; the first also pins the shade without a colour.
   - `mesh_pipeline_constants_carry…` keeps only what is still a constant; `the_water_shader_declares…` stands and both its lists shrink; `frame_uniform_packs…` grows by 16 bytes at the end; `the_far_terrain_and_the_voxels_are_lit_by_one_function` asks for
     `face_light(` in all seven shaders; `the_water_haze_goes_from…` keeps the two colours only: no shader reads the depth scale any more.
-  - Test pictures that ask for a black sun to get a black world (`golden.rs:5518`) set `ambient_color` to zero too.
+  - Test pictures that ask for a black sun to get a black world (`golden.rs:5518`) set the shade to zero too.
   - New: the first eight rows of §10.3.
 - **Before it:** the three sentences of §7.1 in #368 and #366. **Beside it:** 2, 3, 5, 6.
 - **Costs:** §10.1. Measure on a laptop: the gate before and after, and a walk with `--day-seconds 60`, p99 against a still hour. Pictures at 04:30, 10:04, 19:30 and midnight for the owner; they do not hold the PR (#368).
