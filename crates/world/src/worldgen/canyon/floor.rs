@@ -175,6 +175,10 @@ const ASIDE: f64 = 0.45;
 /// by ([`DEEPEST`]).
 const UNDER_RIVER: f64 = 8.0;
 
+/// How far to either side of a lip the bed stays a block under the water, half
+/// blocks: a ford as wide as one can wade along without stepping off it.
+const FORD: i32 = 6;
+
 /// The most one pool lies over the next, blocks, where the river falls slowly.
 const STEP_DOWN: i32 = 5;
 
@@ -325,7 +329,7 @@ impl Floor {
             .partition_point(|p| p.lip <= along)
             .saturating_sub(1);
         let here = self.pools[k];
-        let away = |half_blocks: i32| -256 - half_blocks * 128 / self.shoal;
+        let away = |half_blocks: i32| -256 - (half_blocks - FORD).max(0) * 128 / self.shoal;
         let mut least = i32::MIN;
         if k > 0 {
             least = away(along - here.lip);
@@ -355,7 +359,7 @@ impl Floor {
             FloorKind::River if n.own > 0 && !self.pools.is_empty() => {
                 let (level, least) = self.pool(n.along);
                 // Gravel stands out of the water here and there on a lip.
-                let least = least.saturating_add(n.growth * 3);
+                let least = least.saturating_add(n.growth.max(0) * 3);
                 let shoal = least > n.bed;
                 let bed = n.bed.max(least);
                 let own = i64::from(level * 256 + bed);

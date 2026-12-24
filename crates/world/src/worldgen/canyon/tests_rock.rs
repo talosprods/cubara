@@ -25,7 +25,8 @@ fn blocks() -> TerrainBlocks {
 }
 
 /// **The game's blocks are the table's, colour by colour**: colour `k` of a canyon
-/// is the block of rock `k`, with the assets the game ships.
+/// is the block of rock `k`, with the assets the game ships; after the colours, what
+/// lies loose on a floor (§12.21.13), in its table's order.
 #[test]
 fn every_colour_of_a_canyon_is_the_block_of_its_rock() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
@@ -33,7 +34,9 @@ fn every_colour_of_a_canyon_is_the_block_of_its_rock() {
     let names = TerrainBlocks::from_registry(&registry)
         .rock
         .map(|block| registry.name_of(block).expect("a block").to_string());
-    let table: Vec<_> = (1..=8).map(|n| format!("cubara:rock_{n}")).collect();
+    let loose = ["sand", "gravel", "red_sand", "rubble"].map(String::from);
+    let rocks = (1..=8).map(|n| format!("rock_{n}"));
+    let table: Vec<_> = rocks.chain(loose).map(|n| format!("cubara:{n}")).collect();
     assert_eq!(names.to_vec(), table);
 }
 

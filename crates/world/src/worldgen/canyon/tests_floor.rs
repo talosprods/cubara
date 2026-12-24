@@ -126,7 +126,9 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
     // Against the same canyon without a floor of its own: outside the floor and the
     // foot of its walls not one column differs, no column stands over the lifted
     // land, only fallen rock, a river's bars and its banks lie higher than the
-    // valley did, and only a river's bed lies lower.
+    // valley did, and only a river's bed lies lower, with the foot of the wall that
+    // now goes down to it: never under the river's own level, so never a dry hole
+    // beside the water.
     let plain = Maps::with_canyons(SEED);
     for (what, kind, bottom, f) in each() {
         let (walls, c) = (f.walls(), f.canyon());
@@ -148,7 +150,7 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
                         same += 1;
                         continue;
                     }
-                    let near = walls
+                    let (near, river) = walls
                         .pieces()
                         .iter()
                         .filter(|p| p.trunk)
@@ -156,9 +158,10 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
                         .map(|w| {
                             let (a, b) = ([w[0].x, w[0].z], [w[1].x, w[1].z]);
                             let d = segment_distance([f64::from(x), f64::from(z)], a, b);
-                            d - w[0].f.max(w[1].f)
+                            (d - w[0].f.max(w[1].f), w[0].l.min(w[1].l))
                         })
-                        .fold(f64::MAX, f64::min);
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .expect("a trunk");
                     assert!(near <= reach, "{what}: {near:.0} from the floor at {x} {z}");
                     if own.ground > was.ground {
                         higher += 1;
@@ -168,7 +171,10 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
                         );
                     } else if own.ground < was.ground {
                         lower += 1;
-                        assert!(own.level.is_some(), "{what}: cut at {x} {z}: {own:?}");
+                        assert!(
+                            own.level.is_some() || f64::from(own.ground) >= river.floor() - 1.0,
+                            "{what}: cut at {x} {z}: {own:?}, the river at {river}"
+                        );
                     }
                 }
             }
@@ -311,7 +317,8 @@ fn every_lip_of_a_river_can_be_waded_and_walked_up() {
             .all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1));
         let places = trunk(&f, 3.0);
         let mut crossed = 0;
-        for &(lip, level) in &pools[1..] {
+        for w in pools.windows(2) {
+            let ((_, below), (lip, level)) = (w[0], w[1]);
             // The trunk's point nearest to the lip, from where the walk spreads.
             let along = |at: &[f64; 2]| floor.along(at[0].floor() as i32, at[1].floor() as i32);
             let near = places
@@ -344,7 +351,9 @@ fn every_lip_of_a_river_can_be_waded_and_walked_up() {
                     sides[usize::from(side)] = true;
                 }
                 let own = floor.along(p[0], p[1]).map_or(0, |a| a - lip);
-                both[usize::from(own >= 0)] |= own.abs() >= 8 || own >= 0;
+                // In the lower pool's water or beside it, and in the higher pool.
+                both[0] |= own < 0 && h <= SEA_LEVEL + below;
+                both[1] |= own >= 0;
                 for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                     let q = [p[0] + i, p[1] + j];
                     if stand(q).is_some_and(|n| (n - h).abs() <= 1) && seen.insert(q) {
