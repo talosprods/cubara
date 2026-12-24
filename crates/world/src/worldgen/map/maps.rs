@@ -40,6 +40,7 @@ use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
 use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
 use crate::worldgen::hydro::Hydro;
 use crate::worldgen::layers::{Layers, Squares};
+use crate::worldgen::SEA_LEVEL;
 
 /// The steepness of the land the maps are made with. #351 changes this one line
 /// (and `steepness.rs`) when ranges land.
@@ -801,6 +802,36 @@ impl Maps {
     /// which show none.
     fn ore_area(&self, min: [i32; 2], max: [i32; 2], q: i32) -> Option<([i32; 2], [i32; 2])> {
         (self.layers.is_some() && q == 1).then(|| Squares::area(min, max))
+    }
+}
+
+// ------------------------------------------------------------------- valleys
+
+/// Blocks along a square of the land that has one valley's level
+/// ([`Maps::valley_level`]).
+pub const VALLEY_SQUARE: i32 = 512;
+/// The square of nodes of map level 3 that is one: 2 to this power of them a side.
+const VALLEY_NODES: usize = 4;
+
+const _: () = assert!(VALLEY_SQUARE as f64 == SPACING[3] * (1 << VALLEY_NODES) as f64);
+
+impl Maps {
+    /// **The level of the valley** of a square of the land, by the square's number,
+    /// as the row of a block (`docs/CAVES.md` §4.3): the lowest node of the square.
+    /// Every node drains down a valley, so that is the floor of the lowest valley in
+    /// it, and the river's bed where there is a river. A node at sea stands at the
+    /// sea's level, so the caves of a coast follow the water line. Land that a canyon
+    /// lifts carries its level up with it, by the ground rule at the square's middle.
+    pub fn valley_level(&self, square: [i32; 2]) -> i32 {
+        let first = square.map(|v| i64::from(v) << VALLEY_NODES);
+        let [rx, rz] = first.map(|v| v.div_euclid(REGION_NODES as i64));
+        let [i, j] = first.map(|v| v.rem_euclid(REGION_NODES as i64) as usize);
+        let made = self.made(RegionKey::new(3, rx, rz));
+        let (lowest, highest, _) = made.ground.square(VALLEY_NODES - 1, i, j);
+        // (A square that the climb never came to has no node to read.)
+        let lowest = if lowest <= highest { lowest } else { 0 };
+        let [x, z] = square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
+        SEA_LEVEL + self.canyon_ground(lowest, x, z).div_euclid(256)
     }
 }
 

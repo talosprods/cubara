@@ -484,8 +484,14 @@ impl Session {
             cubara_sim::Player::new(spawn, cubara_voxel::Angle::ZERO, cubara_voxel::Angle::ZERO);
         let id = self.server.sim.join(player);
         self.server.open_view(id);
+        self.server.driven.insert(id);
 
+        let rules = match (&self.server.recipes, &self.server.smelting) {
+            (Some(r), Some(s)) => crate::join::rules_fingerprint(r, s),
+            _ => 0,
+        };
         link.send(ServerMessage::Welcome {
+            rules,
             seed: self.server.world.seed(),
             you: id,
             blocks: self
@@ -646,6 +652,7 @@ impl Session {
         self.last_seq.remove(&who);
         self.queued.remove(&who);
         self.server.close_view(who);
+        self.server.driven.remove(&who);
         self.server.sim.leave(who);
         self.server.announce_departure(who);
     }

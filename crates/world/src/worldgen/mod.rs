@@ -19,6 +19,7 @@ pub mod canyon;
 mod caves;
 pub mod climate;
 mod columns;
+pub mod cracks;
 pub mod eyes;
 pub mod hydro;
 pub mod layers;
