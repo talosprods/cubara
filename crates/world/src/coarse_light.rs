@@ -162,6 +162,10 @@ mod tests {
                     .map(|k| side(k) - k)
                     .fold(0, i32::max)
             };
+            for y in own.ground - 1..own.ground + 17 {
+                let found = i32::from(own.fall(y));
+                assert_eq!(found, fall(own, y), "{own:?} at row {y}");
+            }
             let asked = Cell::new(0);
             let counted = |step| {
                 asked.set(asked.get() + 1);

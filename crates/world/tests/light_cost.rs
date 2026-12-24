@@ -310,3 +310,33 @@ fn the_light_of_a_coarse_node() {
         }
     }
 }
+
+/// The tops of the cells two blocks wide in reach of one chunk. A vertex of
+/// level 0 is to know what level 1 shows there (`parent_sky`, §6.2), so step 7
+/// needs them for every chunk with a cave in it: what that is when nobody keeps
+/// them.
+#[test]
+#[ignore = "a measurement: release build"]
+fn the_coarse_tops_round_a_chunk() {
+    let (world, _, _) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    for (name, (x, z)) in [
+        ("ground", places::dry_land(&gen)),
+        ("a pit", places::pits(&gen, 1)[0]),
+        ("a flank", places::steep_place(&gen, 128, 40).expect("one")),
+    ] {
+        let mut times = Times::default();
+        for i in 0..100 {
+            let node = NodeKey::new(0, [x / 16 + i % 10, 0, z / 16 + i / 10]);
+            let [x0, _, z0] = node.world_origin();
+            let world = world.tiled_for(node);
+            times.add(|| {
+                for i in 0..22 * 22 {
+                    let (x, z) = (x0 - 14 + i % 22 * 2, z0 - 14 + i / 22 * 2);
+                    std::hint::black_box(CellTop::from(&world.cell_ground(x, z, 2)));
+                }
+            });
+        }
+        times.say(&format!("{name}, 484 tops"));
+    }
+}
