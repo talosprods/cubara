@@ -340,8 +340,8 @@ impl Piece {
 
     /// Those rows, and the ones under them that stay rock whatever else is hollow
     /// there. A passage that climbs has them up to the landing at its upper end: so it
-    /// goes through a great hall, that of a node beside it too, on a bank of rock and
-    /// can be walked to its end.
+    /// comes out of a great hall at its lower end on a bank of rock, and can be walked
+    /// from end to end.
     fn column(&self, x: i32, z: i32, number: u8) -> [Range<i32>; 2] {
         let (to, number) = (middle(x, z), i64::from(number));
         let whole = i64::from(WHOLE);

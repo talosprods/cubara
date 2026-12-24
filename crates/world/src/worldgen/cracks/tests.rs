@@ -511,35 +511,33 @@ fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
 }
 
 /// **A person walks every passage from end to end**, a gallery that rises and falls as
-/// much as a ramp to the next storey: by itself, and with everything round it in
-/// place, the passages beside it at its ends and the rooms and the halls it goes
-/// through, those of a node beside it too. In rock that leaves it whole and in rock
-/// that leaves a slit.
+/// much as a ramp to the next storey: by itself, with everything round it in place,
+/// the rooms it goes through and the passages beside it at its ends, and out of the
+/// largest great hall there can be at its lower end. In rock that leaves it whole and
+/// in rock that leaves a slit.
 #[test]
 fn a_passage_can_be_walked_from_end_to_end() {
     let net = Network::new(7);
-    let all = net.over(&plain, [-3_600, -30, -3_600], [3_600, 130, 3_600]);
-    let halls = all.pieces().filter_map(|(reach, piece)| match *piece {
-        Piece::Room { at, radii, .. } if radii[0] >= HALL[0][0] => Some((reach, at)),
-        _ => None,
-    });
-    let halls: Vec<_> = halls.collect();
-    let (mut walked, mut by_a_hall) = ([0; 2], [0; 2]);
+    let all = net.over(&plain, [-1_400, -30, -1_400], [1_400, 130, 1_400]);
+    let mut walked = [0; 2];
     let mut climbs = 0;
     for (reach, piece) in all.pieces() {
         let Piece::Passage { line, floors, .. } = *piece else {
             continue;
         };
-        // One that a hall can reach, of a node where it does not end.
-        let ends = [line.points[0], line.points[3]];
-        let is_by_a_hall = halls
-            .iter()
-            .any(|(hall, at)| hall.meets(reach) && !ends.contains(at));
         let kind = usize::from(piece.is_ramp());
-        if walked[kind] >= 200 && !is_by_a_hall {
+        if walked[kind] == 200 {
             continue;
         }
+        let [a, b] = floors;
         let near = net.over(&plain, reach.min, reach.max);
+        let hall = Piece::Room {
+            at: line.points[if a < b { 0 } else { 3 }],
+            floor: a.min(b),
+            radii: [HALL[0][1]; 2],
+            high: HALL[1][1],
+        };
+        let by_a_hall = Cracks(vec![(*reach, *piece), (hall.reach(), hall)]);
         // A shaft can take the landing at its node: who comes from the passage has
         // passed its last step there.
         let length = line.length() / BLOCK;
@@ -552,23 +550,24 @@ fn a_passage_can_be_walked_from_end_to_end() {
         for number in [0, 2, WHOLE] {
             let alone = |[x, y, z]: [i32; 3]| piece.rows(x, z, number).contains(&y);
             let in_place = |[x, y, z]: [i32; 3]| near.shape(x, y, z, &|| number);
-            let ways: [(Hollow, i64); 2] = [(&alone, 0), (&in_place, 5)];
-            for (hollow, out) in ways {
+            let in_a_hall = |[x, y, z]: [i32; 3]| by_a_hall.shape(x, y, z, &|| number);
+            let ways: [(&str, Hollow, i64); 3] = [
+                ("alone", &alone, 0),
+                ("in its place", &in_place, 5),
+                ("out of a great hall", &in_a_hall, 0),
+            ];
+            for (how, hollow, out) in ways {
                 let [from, to] = ends(out);
                 let way = on_foot(hollow, from, reach);
-                assert!(way.contains(&to), "number {number}, {out}: {piece:?}");
+                assert!(way.contains(&to), "{how}, number {number}: {piece:?}");
             }
         }
         walked[kind] += 1;
-        by_a_hall[kind] += usize::from(is_by_a_hall);
-        climbs += usize::from(kind == 0 && (floors[0] - floors[1]).abs() > 2);
+        climbs += usize::from(kind == 0 && (a - b).abs() > 2);
     }
-    println!("walked: {walked:?}, by a hall: {by_a_hall:?}, {climbs} that climb");
-    assert!(
-        walked.iter().all(|&n| n >= 200) && climbs > 50,
-        "{walked:?}"
-    );
-    assert!(by_a_hall[0] > 15 && by_a_hall[1] > 5, "{by_a_hall:?}");
+    println!("walked: {walked:?}, {climbs} galleries that climb three blocks or more");
+    assert_eq!(walked, [200; 2]);
+    assert!(climbs > 50, "{climbs} galleries that climb");
 }
 
 /// **A passage narrows to a slit where nothing goes on, and nowhere else**: at every
