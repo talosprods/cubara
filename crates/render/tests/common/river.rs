@@ -259,11 +259,13 @@ struct WaterFace {
     beside: u8,
 }
 
-/// Where a corner is, in sixteenths; its foam; how much a top runs there or a
-/// fall's lane; and the way there from the fall's foot, in the pool.
+/// Where a corner is, in sixteenths; the way a river runs there, 0 for its
+/// face's; its foam; how much a top runs there or a fall's lane; and the way
+/// there from the fall's foot, in the pool.
 #[derive(Clone, Copy, Default)]
 struct Corner {
     at: [i32; 3],
+    way: u32,
     foam: u32,
     run: u32,
     from_foot: [i32; 2],
@@ -289,6 +291,7 @@ fn water_faces() -> Vec<WaterFace> {
             if !pool {
                 return Corner {
                     at: [cx * 16, high, cz * 16],
+                    way: course(cx).1,
                     foam: foam_at(cx, cz),
                     run: run_at(cx),
                     ..Corner::default()
@@ -304,6 +307,7 @@ fn water_faces() -> Vec<WaterFace> {
                     high + on_line(&[[0, 3], [4, 1], [8, 0]], off),
                     cz * 16,
                 ],
+                way: 0,
                 foam: on_line(&[[0, 15], [4, 12], [8, 8], [12, 4], [16, 0]], off) as u32,
                 run: on_line(&[[0, 14], [4, 9], [8, 5], [12, 2], [16, 0]], off) as u32,
                 from_foot: from_foot(cx, cz),
@@ -475,9 +479,13 @@ fn lay(face: &WaterFace, meshes: &mut BTreeMap<[i32; 3], Mesh>) {
         let beside = |v: i32| (v + 8).div_euclid(16);
         let lattice = [beside(x), (high + 15).div_euclid(16), beside(z)];
         let at = |axis: usize| (lattice[axis] - chunk[axis] * 16) as u32;
+        let way = match corner.way {
+            0 => face.flow.0,
+            way => way,
+        };
         let vertex = Vertex::new(at(0), at(1), at(2), 3, face.face, 0, 0, 0)
             .with_drop((lattice[1] * 16 - high) as u32)
-            .with_flow(face.flow.0, face.flow.1)
+            .with_flow(way, face.flow.1)
             .with_foam(corner.foam)
             .with_sheet(face.sheet)
             .with_beside(face.beside);
