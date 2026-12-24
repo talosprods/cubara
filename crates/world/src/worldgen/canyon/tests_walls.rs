@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use super::floor::{FloorKind, Floors};
 use super::ground::{ground_in, lowest};
 use super::tests::cells_of;
 use super::walls::{self, Climb, WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
@@ -18,7 +19,7 @@ use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
 /// The maps' seed of the test canyons. Its first cell, (0, -2), holds a narrow
 /// canyon across a range (range weight 0.87 under it) and a wide one on plain
 /// land (0.00).
-const SEED: u64 = 4000;
+pub(super) const SEED: u64 = 4000;
 
 /// One test canyon, in maps that have the canyons.
 pub(crate) struct Fixture {
@@ -132,7 +133,7 @@ pub(crate) fn fixture_with_layers(kind: Kind) -> Fixture {
     fixture_in(Maps::with_layers(SEED), kind)
 }
 
-fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
+pub(super) fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
     let (ci, cj) = cells_of(&maps)[0];
     assert_eq!((ci, cj), (0, -2), "the test cell moved");
     let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
@@ -1923,9 +1924,22 @@ fn a_canyon_is_an_obstacle() {
     // (§12.21.10; chosen, and PROVISIONAL: the owner's answer of 2026-12-21
     // is "few ways down", and not one every few hundred blocks).
     use std::collections::{BTreeSet, VecDeque};
+    //
+    // With a floor of its own in the canyon as well (§12.21.13): the rock fallen
+    // from the walls is no way up either.
     const WAY: i32 = 512;
-    for kind in [Kind::Narrow, Kind::Wide] {
-        let f = fixture(kind);
+    let of = |bottom: FloorKind| Maps::with_canyon_floors(SEED, Floors::All(bottom));
+    let worlds = [
+        Maps::with_canyons(SEED),
+        of(FloorKind::River),
+        of(FloorKind::Green),
+        of(FloorKind::Dry),
+    ];
+    for (maps, kind) in worlds
+        .into_iter()
+        .flat_map(|m| [(m.clone(), Kind::Narrow), (m, Kind::Wide)])
+    {
+        let f = fixture_in(maps, kind);
         let (walls, c) = (f.walls(), f.canyon());
         let mut ground = WalkGround {
             f: &f,
@@ -1970,6 +1984,7 @@ fn a_canyon_is_an_obstacle() {
             }
         }
         let per_10km = ways.len() as f64 * 10_000.0 / length;
+        let kind = (kind, c.bottom);
         eprintln!(
             "{kind:?}: walked {walked} columns over {:.1} km of wall, came to {rim} rim columns in {} squares of {WAY}: {per_10km:.2} ways per 10 km",
             length / 1000.0,

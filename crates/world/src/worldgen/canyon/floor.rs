@@ -279,10 +279,10 @@ impl Floor {
         self.nodes.len() * std::mem::size_of::<Node>() + (self.at.len() + self.high.len()) * 4
     }
 
-    /// The levels of its pools, from where the water leaves the canyon up, with how
-    /// far up each begins, blocks.
+    /// Its pools from where the water leaves the canyon up: how far up each begins,
+    /// half blocks, and its highest block of water, blocks above the sea.
     pub fn pools(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        self.pools.iter().map(|p| (p.lip / 2, p.level))
+        self.pools.iter().map(|p| (p.lip, p.level))
     }
 
     fn mixed(&self, x: i32, z: i32) -> Option<Mixed> {
@@ -331,9 +331,13 @@ impl Floor {
             least = away(along - here.lip);
         }
         if let Some(next) = self.pools.get(k + 1) {
-            // Under a higher fall the water is deep.
-            if next.level - here.level <= 2 {
-                least = least.max(away(next.lip - along));
+            let (down, rise) = (next.lip - along, next.level - here.level);
+            // Up to the lip of the next pool a block a block, so that one can walk
+            // from the one to the other; and shallow before a low lip, deep under a
+            // higher fall.
+            least = least.max(rise * 256 - 256 - down * 128);
+            if rise <= 2 {
+                least = least.max(away(down));
             }
         }
         (here.level, least)
@@ -1058,8 +1062,9 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, spot: &Spot) -> Node {
 
 #[cfg(test)]
 impl Floor {
-    /// How many cells of the record have nodes.
-    pub(crate) fn cells(&self) -> usize {
-        self.high.len()
+    /// How far up the canyon column `(x, z)` lies, half blocks, where the canyon's
+    /// own river is.
+    pub(crate) fn along(&self, x: i32, z: i32) -> Option<i32> {
+        self.mixed(x, z).filter(|n| n.own > 0).map(|n| n.along)
     }
 }

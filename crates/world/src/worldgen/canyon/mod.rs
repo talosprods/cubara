@@ -45,6 +45,8 @@ mod tests;
 #[cfg(test)]
 mod tests_far;
 #[cfg(test)]
+mod tests_floor;
+#[cfg(test)]
 mod tests_lift;
 #[cfg(test)]
 mod tests_rock;
