@@ -11,6 +11,7 @@ use cubara_sim::{
 use cubara_voxel::{
     Angle, BlockId, BlockRegistry, ChunkCoord, DropRule, Faces, Interact, Material, Shape,
 };
+use cubara_world::fluid::{Stratum, Waiting};
 use cubara_world::{TerrainBlocks, World, WORLDGEN_VERSION};
 
 /// The single player these fixtures drive.
@@ -326,6 +327,46 @@ fn a_save_from_before_flowing_water_reads_its_water_as_before() {
         Some(cubara_voxel::FluidState::Source)
     );
     assert_eq!(block, blocks.water, "what the generator's own water is");
+}
+
+/// The cells of water that wait to be asked are the world's: they come back from a
+/// save as they were, each with its tick, and a save from before there were any loads
+/// with none.
+#[test]
+fn the_water_that_waits_comes_back_from_a_save() {
+    let registry = test_registry();
+    let items = test_items();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let mut world = World::with_seed(3);
+    let all = [
+        (Stratum::Moving, Some(41), [1, 2, 3]),
+        (Stratum::Moving, Some(40), [-70, 900, 5]),
+        (Stratum::Standing, Some(43), [1, 2, 3]),
+        (Stratum::Moving, None, [4, -200, 6]),
+        (Stratum::Standing, None, [4, -200, 7]),
+    ];
+    for (stratum, due, at) in all {
+        world.fluids_mut().wait(Waiting { stratum, due, at });
+    }
+    let nobody = Player::new(cubara_voxel::FixedVec3::ZERO, Angle::ZERO, Angle::ZERO);
+    let sim = Sim::new(3, nobody);
+    let dir = scratch_dir("water-that-waits");
+    save_world(&dir, &sim, &world, &registry, &items, blocks).expect("save");
+    let (_, loaded) = load_world(&dir, &registry, &items, blocks).expect("load");
+    assert_eq!(loaded.fluids(), world.fluids());
+    assert_eq!(loaded.fluids().waiting().count(), all.len());
+
+    // Water at rest writes nothing of it, so with the number of before this is a save of
+    // before.
+    save_world(&dir, &sim, &World::with_seed(3), &registry, &items, blocks).expect("save");
+    let level = dir.join("level.ron");
+    let text = std::fs::read_to_string(&level).expect("read level.ron");
+    let now = format!("format_version: {FORMAT_VERSION},");
+    assert!(text.contains(&now) && !text.contains("fluid"), "{text}");
+    std::fs::write(&level, text.replace(&now, "format_version: 7,")).expect("write level.ron");
+    let (_, older) = load_world(&dir, &registry, &items, blocks).expect("load version 7");
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(older.fluids().is_empty());
 }
 
 #[test]
@@ -1171,8 +1212,10 @@ fn a_version_five_save_still_loads() {
         .collect();
     let level = dir.join("level.ron");
     let text = std::fs::read_to_string(&level).expect("read level.ron");
+    let now = format!("format_version: {FORMAT_VERSION},");
+    assert!(text.contains(&now), "the header names its version");
     let demoted = text
-        .replace("format_version: 6,", "format_version: 5,")
+        .replace(&now, "format_version: 5,")
         .replace("players: [],", &format!("players: [{list}],"));
     assert_ne!(
         demoted, text,
@@ -1420,4 +1463,144 @@ fn a_save_written_while_spectating_loads_at_the_body_not_spectating() {
     );
     assert!(p.is_creative(), "the normal mode was not saved");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A chest with a worn pick, a plain stack and empty places between them, as a
+/// script would leave one (`docs/ORES_AND_TOOLS.md` section 13, step 3).
+fn put_things_in_a_chest(world: &mut World, items: &cubara_voxel::ItemRegistry) {
+    let stone = items.id_of("cubara:stone").unwrap();
+    let pick = items.id_of("cubara:stone_pick").unwrap();
+    world.add_chest([4, 40, 4]);
+    let c = world.chest_at_mut([4, 40, 4]).unwrap();
+    c.places[0] = Some(cubara_world::ChestStack {
+        item: stone,
+        count: 41,
+        wear: None,
+    });
+    // A worn pick: 3 uses left of its 400, so a new one is not a quiet answer.
+    c.places[13] = Some(cubara_world::ChestStack {
+        item: pick,
+        count: 1,
+        wear: Some(3),
+    });
+    c.places[26] = Some(cubara_world::ChestStack {
+        item: stone,
+        count: 1,
+        wear: None,
+    });
+    // And a second chest, before it in the order of positions.
+    world.add_chest([-9, 12, 0]);
+    world.chest_at_mut([-9, 12, 0]).unwrap().places[5] = Some(cubara_world::ChestStack {
+        item: stone,
+        count: 7,
+        wear: None,
+    });
+}
+
+#[test]
+fn a_chest_comes_back_as_it_was() {
+    let registry = test_registry();
+    let items = test_items();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let seed = 0x0C4E_5700_0000_0001;
+    let mut world = World::with_seed(seed);
+    let sim = Sim::new(
+        seed,
+        Player::new(
+            cubara_voxel::FixedVec3::from_f32([0.5, 50.0, 0.5]),
+            Angle::ZERO,
+            Angle::ZERO,
+        ),
+    );
+    put_things_in_a_chest(&mut world, &items);
+
+    let dir = scratch_dir("a-chest-comes-back");
+    save_world(&dir, &sim, &world, &registry, &items, blocks).expect("save");
+    let (sim_b, world_b) = load_world(&dir, &registry, &items, blocks).expect("load");
+
+    // Not vacuous: the chests are there, with what was put in them.
+    let c = world_b.chest_at([4, 40, 4]).expect("the chest came back");
+    assert_eq!(c.places[0].map(|p| p.count), Some(41));
+    assert_eq!(c.places[1], None, "an empty place stayed empty");
+    assert_eq!(
+        c.places[13].map(|p| p.wear),
+        Some(Some(3)),
+        "the worn pick came back worn"
+    );
+    assert_eq!(c.places[26].map(|p| p.count), Some(1), "the last place");
+    assert_eq!(
+        world_b.chest_at([-9, 12, 0]).unwrap().places[5].map(|p| p.count),
+        Some(7)
+    );
+    assert_eq!(world_b, world, "the worlds are not the same");
+
+    let region = hash_region_coords();
+    let a = WorldHash::compute(&sim, &world, &region, blocks, 1);
+    let b = WorldHash::compute(&sim_b, &world_b, &region, blocks, 1);
+    assert_eq!(a.value(), b.value(), "one hash before and after the save");
+
+    // The hash sees a chest: one place less worn is another world.
+    let mut worn_less = world.clone();
+    worn_less.chest_at_mut([4, 40, 4]).unwrap().places[13]
+        .as_mut()
+        .unwrap()
+        .wear = Some(4);
+    let c = WorldHash::compute(&sim, &worn_less, &region, blocks, 1);
+    assert_ne!(
+        a.value(),
+        c.value(),
+        "the hash does not cover a chest's wear"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an older build does with a header: refuse one past its own number
+/// (`load_world`'s own comparison). The last number before the chest is 8 at
+/// most (running water), so a chest must be saved above that.
+#[test]
+fn an_older_build_refuses_a_world_with_a_chest() {
+    const LAST_BEFORE_THE_CHEST: u16 = 8;
+    let registry = test_registry();
+    let items = test_items();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let seed = 0x0C4E_5700_0000_0002;
+    let mut world = World::with_seed(seed);
+    let sim = Sim::new(
+        seed,
+        Player::new(
+            cubara_voxel::FixedVec3::from_f32([0.5, 50.0, 0.5]),
+            Angle::ZERO,
+            Angle::ZERO,
+        ),
+    );
+    put_things_in_a_chest(&mut world, &items);
+    let dir = scratch_dir("an-older-build-refuses");
+    save_world(&dir, &sim, &world, &registry, &items, blocks).expect("save");
+
+    let text = std::fs::read_to_string(dir.join("level.ron")).unwrap();
+    let written: u16 = text
+        .split("format_version:")
+        .nth(1)
+        .and_then(|rest| rest.trim_start().split(',').next())
+        .and_then(|n| n.trim().parse().ok())
+        .expect("level.ron names its format version");
+    assert_eq!(written, cubara_sim::FORMAT_VERSION);
+    assert!(
+        written > LAST_BEFORE_THE_CHEST,
+        "a world with a chest is saved as format {written}, which a build from before it opens"
+    );
+
+    // And this build refuses the number after its own, as the older one will
+    // refuse ours.
+    let newer = text.replacen(
+        &format!("format_version: {written}"),
+        &format!("format_version: {}", written + 1),
+        1,
+    );
+    std::fs::write(dir.join("level.ron"), newer).unwrap();
+    assert!(matches!(
+        load_world(&dir, &registry, &items, blocks),
+        Err(cubara_sim::LoadError::UnsupportedFormatVersion(_))
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -387,6 +387,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-24 | **Gate eye: peak**, the same 4 runs: the tightest of the four, 0.9% over the gate¹⁴³ | -- | -- | noon 1,017 / 1,015, midnight 1,009 / 1,009 (-0.7%) | 0.491 / 0.493, 0.495 / 0.494 ms | 1.078 / 1.083, 1.098 / 1.079 ms | `55d3730e` |
 | 2026-12-24 | Gate eye: flight, the same 4 runs; 0 draws¹⁴³ | 0 | far only | noon 4,197 / 4,148, midnight 4,011 / 4,007 (-3.9%) | 0.105 / 0.108, 0.110 / 0.110 ms | 0.285 / 0.354, 0.313 / 0.301 ms | `55d3730e` |
 | 2026-12-24 | `--bench 64`, the whole region from above on the new land, 2 runs¹⁴³ | 1712/1714 nodes | -- | 438 / 438 | 1.486 / 1.485 ms | 3.115 / 3.177 ms | `55d3730e` |
+| 2026-12-24 | #346, water that runs in the game (`WATER_FLOW.md` S4 and S5): `cargo run --release -- --bench edits`, its `EDITS:` line beside main's (`aeb15090`) and its four `FLUIDS:` lines; and `--bench 64` beside main, where no water is touched and nothing should move: **pending (lead)**, because other agents were running on the Mac. On one of GitHub's Linux machines, which only says how the runs compare: a flood of a hundred springs 0.043 ms a tick, p99 0.197; a river's bank dug four times a second 0.091 ms, p99 1.1; dry ground 0.011 ms | pending | pending | pending | pending | pending | *(this PR)* |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 

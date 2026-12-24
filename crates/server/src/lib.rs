@@ -30,6 +30,7 @@
 pub mod assets;
 pub mod clock;
 pub mod coordinator;
+mod fluid;
 mod growth;
 pub mod headless;
 mod homes;
@@ -41,9 +42,10 @@ pub mod shard;
 pub mod view;
 pub mod wire;
 
+pub use fluid::FluidTick;
 pub use homes::set_aside_as;
 
-use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs, PlayerState, Sim, SlotRef};
+use cubara_sim::{Crafting, InputFrame, Player, PlayerId, PlayerInputs, PlayerState, Sim, SlotRef};
 use cubara_voxel::{
     Angle, BlockRegistry, ChunkCoord, ItemRegistry, RecipeBook, SmeltBook, Station,
 };
@@ -60,8 +62,8 @@ use cubara_sim::REACH;
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
 use cubara_world::{
-    placed_edits, ChunkEdits, ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World,
-    SEA_LEVEL,
+    placed_edits, BlockEntity, ChestStack, ChunkEdits, ChunkState, Furnace, SmeltCtx,
+    TerrainBlocks, TimedProcess, World, SEA_LEVEL,
 };
 
 /// Everything the simulation is authoritative about.
@@ -255,6 +257,9 @@ pub struct Server {
     /// chunks were last recomputed. The memo that skips the recompute keys off
     /// the player's chunk, which does not move when an assignment does.
     assigned_changed: bool,
+    /// What the water is run with (`docs/WATER_FLOW.md` §6.4). Of the world's state
+    /// nothing is here.
+    fluids: fluid::Fluids,
     /// Which folders this server's world may be saved in.
     homes: homes::Homes,
 }
@@ -312,6 +317,18 @@ pub enum Action {
     /// that is not there cannot be clicked — so this is a lookup the server
     /// validates, not a claim it believes.
     ClickFurnace { pos: [i32; 3], slot: FurnaceSlot },
+    /// Click a place on the open chest's screen (`docs/ORES_AND_TOOLS.md` §13,
+    /// step 3).
+    ///
+    /// Named like [`ClickFurnace`](Action::ClickFurnace), and checked like it:
+    /// the chest must be there, and within reach. The click rules are those of
+    /// the bag's (`Crafting::exchange`); `right` is the half-stack click. A
+    /// `slot` past the 27 places is ignored, not clamped.
+    ClickChest {
+        pos: [i32; 3],
+        slot: u8,
+        right: bool,
+    },
     /// Select a hotbar slot.
     ///
     /// An action rather than something the client does to its own copy, because
@@ -375,6 +392,7 @@ pub enum FurnaceSlot {
 pub enum Screen {
     Bench,
     Furnace([i32; 3]),
+    Chest([i32; 3]),
 }
 
 /// What changed, for the client to apply to its replica (§8.3).
@@ -407,7 +425,7 @@ pub enum Effect {
     /// to it, and cannot desynchronise the way a missed delta can.
     BlockEntity {
         pos: [i32; 3],
-        furnace: Option<Furnace>,
+        entity: Option<BlockEntity>,
     },
     /// Open this screen.
     Open(Screen),
@@ -584,6 +602,7 @@ impl Server {
             recipes: None,
             smelting: None,
             sim_centre: None,
+            fluids: fluid::Fluids::default(),
             homes: homes::Homes::default(),
             views: BTreeMap::new(),
             mining: BTreeMap::new(),
@@ -1216,6 +1235,7 @@ impl Server {
         self.refresh_views();
         self.publish_player_states();
         self.tick_furnaces();
+        self.tick_fluids();
         // Leaves that lost their trunk go, when their moment comes (SEASONS.md
         // §8.1): one look at the first entry when nothing is due.
         self.tick_due();
@@ -1389,6 +1409,7 @@ impl Server {
                 }
                 self.sim = sim;
                 self.world = Arc::new(world);
+                self.fluids = fluid::Fluids::default();
                 // The simulation radius is recomputed from scratch: the saved
                 // world has no chunk lifecycle (§11), by design.
                 self.sim_centre = None;
@@ -1474,6 +1495,7 @@ impl Server {
         }
         self.sim = sim;
         self.world = Arc::new(self.unedited(seed));
+        self.fluids = fluid::Fluids::default();
         self.sim_centre = None;
         self.mining.clear();
         for &(who, creative) in &watching {
@@ -1640,7 +1662,7 @@ impl Server {
             if view.newly_visible(previous, *pos) {
                 owed.push(Effect::BlockEntity {
                     pos: *pos,
-                    furnace: Some(*f),
+                    entity: Some(*f),
                 });
             }
         }
@@ -1893,6 +1915,7 @@ impl Server {
                 self.close_screen_as(who);
             }
             Action::ClickFurnace { pos, slot } => self.click_furnace_as(who, pos, slot),
+            Action::ClickChest { pos, slot, right } => self.click_chest_as(who, pos, slot, right),
             Action::SelectSlot(index) => {
                 if (index as usize) < cubara_sim::HOTBAR_WIDTH {
                     self.sim.player_mut(who).inventory.select(index);
@@ -2115,7 +2138,7 @@ impl Server {
             .filter(|(pos, _)| visible(**pos))
             .map(|(pos, f)| Effect::BlockEntity {
                 pos: *pos,
-                furnace: Some(*f),
+                entity: Some(*f),
             });
         let lying = self.sim.entities.sorted();
         let floor = lying
@@ -2149,7 +2172,16 @@ impl Server {
         let old = self
             .terrain
             .map(|t| self.world.block_at(pos[0], pos[1], pos[2], t));
-        let cc = Arc::make_mut(&mut self.world).set_block(pos[0], pos[1], pos[2], block);
+        let world = Arc::make_mut(&mut self.world);
+        let cc = match self.terrain {
+            Some(blocks) => {
+                let chunk = world.edit(pos, block, self.sim.tick, blocks);
+                self.fluids_were_edited(pos, block, &blocks);
+                chunk
+            }
+            // Before there are blocks there is no water among them.
+            None => world.set_block(pos[0], pos[1], pos[2], block),
+        };
         self.publish_at(pos, Effect::Edit { pos, block });
         if let Some(old) = old {
             self.after_edit(pos, old, block);
@@ -2160,6 +2192,12 @@ impl Server {
     /// Give the block at `pos` a furnace, and tell the client.
     pub fn add_furnace(&mut self, pos: [i32; 3]) {
         Arc::make_mut(&mut self.world).add_furnace(pos);
+        self.note_block_entity(pos);
+    }
+
+    /// Give the block at `pos` an empty chest, and tell the client.
+    pub fn add_chest(&mut self, pos: [i32; 3]) {
+        Arc::make_mut(&mut self.world).add_chest(pos);
         self.note_block_entity(pos);
     }
 
@@ -2176,8 +2214,8 @@ impl Server {
 
     /// Record the block entity at `pos` as it now stands, for the same reason.
     fn note_block_entity(&mut self, pos: [i32; 3]) {
-        let furnace = self.world.furnace_at(pos).copied();
-        self.publish_at(pos, Effect::BlockEntity { pos, furnace });
+        let entity = self.world.block_entity_at(pos).copied();
+        self.publish_at(pos, Effect::BlockEntity { pos, entity });
     }
 
     /// Move an item between this player's inventory and their crafting grid.
@@ -2275,22 +2313,29 @@ impl Server {
         // Whatever state the block owned goes with it (§7) -- but its contents
         // now spill onto the floor rather than being destroyed (block 2.5,
         // §10.4). This is one of the five sites that used to lose items.
-        if let Some(f) = Arc::make_mut(&mut self.world).remove_block_entity(block) {
+        if let Some(entity) = Arc::make_mut(&mut self.world).remove_block_entity(block) {
             self.publish_at(
                 block,
                 Effect::BlockEntity {
                     pos: block,
-                    furnace: None,
+                    entity: None,
                 },
             );
-            let contents: Vec<_> = [
-                (f.input, f.input_wear),
-                (f.fuel, f.fuel_wear),
-                (f.output, None),
-            ]
-            .into_iter()
-            .filter_map(|(slot, wear)| slot.map(|(id, count)| (id, count, wear)))
-            .collect();
+            // Once: the entity left the world in the line above, so a second
+            // break of the same position finds nothing to spill.
+            let contents: Vec<_> = match entity {
+                BlockEntity::Furnace(f) => [
+                    (f.input, f.input_wear),
+                    (f.fuel, f.fuel_wear),
+                    (f.output, None),
+                ]
+                .into_iter()
+                .filter_map(|(slot, wear)| slot.map(|(id, count)| (id, count, wear)))
+                .collect(),
+                BlockEntity::Chest(c) => {
+                    c.stacks().map(|(_, s)| (s.item, s.count, s.wear)).collect()
+                }
+            };
             if let Some(items) = self.items.as_ref() {
                 let spawned: Vec<_> = contents
                     .into_iter()
@@ -2451,6 +2496,13 @@ impl Server {
                 self.note_block_entity([x, y, z]);
                 Some(Screen::Furnace([x, y, z]))
             }
+            Interact::Chest => {
+                // As the furnace: a chest from before its entity existed (or a
+                // stale position) gets an empty one on first use.
+                Arc::make_mut(&mut self.world).add_chest([x, y, z]);
+                self.note_block_entity([x, y, z]);
+                Some(Screen::Chest([x, y, z]))
+            }
         }
     }
 
@@ -2534,6 +2586,48 @@ impl Server {
         self.note_block_entity(pos);
     }
 
+    /// A click on a place of the open chest's screen
+    /// (`docs/ORES_AND_TOOLS.md` §13, step 3).
+    ///
+    /// The rules of a click are the bag's: [`Crafting::exchange`] decides what
+    /// stays and what is held, on stacks the server rebuilt from what lay in the
+    /// place, never from what the client says lay there. The reach check is
+    /// [`click_furnace_as`](Self::click_furnace_as)'s, for the same reason: the
+    /// position is named, so nothing else limits how far away it is.
+    fn click_chest_as(&mut self, who: PlayerId, pos: [i32; 3], slot: u8, right: bool) {
+        if self.is_spectating(who) {
+            return;
+        }
+        let Some(items) = self.items.as_ref() else {
+            return;
+        };
+        if !self.within_reach(who, pos) {
+            log::debug!("{who:?} clicked a chest at {pos:?}, out of reach");
+            return;
+        }
+        let slot = slot as usize;
+        if slot >= cubara_world::CHEST_PLACES {
+            return;
+        }
+        let held = self.sim.player_mut(who).crafting.held();
+        let world = Arc::make_mut(&mut self.world);
+        let Some(chest) = world.chest_at_mut(pos) else {
+            return;
+        };
+        let current = chest.places[slot].and_then(|p| slot_stack(items, p.item, p.count, p.wear));
+        let (new_slot, new_held) = Crafting::exchange(current, held, right, items);
+        chest.places[slot] = new_slot.map(|st| ChestStack {
+            item: st.item(),
+            count: st.count(),
+            wear: match st.state() {
+                ItemState::Durability { remaining } => Some(remaining),
+                ItemState::None => None,
+            },
+        });
+        self.sim.player_mut(who).crafting.set_held(new_held);
+        self.note_block_entity(pos);
+    }
+
     /// One tick of every furnace in the world (`PHASE2_ARCHITECTURE.md` §7).
     ///
     /// Iterates positions in `BTreeMap` order, so which furnace ticks first is
@@ -2595,7 +2689,7 @@ impl Server {
         let blocks = self.blocks_registry.as_deref();
         let terrain = self.terrain();
         let world = Arc::make_mut(&mut self.world);
-        let positions = world.block_entity_positions();
+        let positions = world.furnace_positions();
         if positions.is_empty() {
             return;
         }
@@ -2780,9 +2874,17 @@ impl Server {
                 )
             })
             .unwrap_or(false);
+        let is_chest = self
+            .blocks_registry
+            .as_deref()
+            .is_some_and(|r| r.interact(block) == Interact::Chest);
         let cc = self.set_block(target, block);
         if interactive {
             Arc::make_mut(&mut self.world).add_furnace(target);
+            self.note_block_entity(target);
+        }
+        if is_chest {
+            Arc::make_mut(&mut self.world).add_chest(target);
             self.note_block_entity(target);
         }
         Some(cc)

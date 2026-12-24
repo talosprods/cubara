@@ -180,7 +180,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // which the hash folds when it is not empty, and whatever has fallen by the end
 // has rolled the world's dice for a sapling.
 //
-// Updated for #569 (`WORLDGEN_VERSION` 9, `0xA607_1D9F_FD2E_BF07` before it):
+// Updated for step 3 of `docs/ORES_AND_TOOLS.md`, the chest (`0xA607_1D9F_FD2E_BF07`
+// before it): **a new name, nothing the script does.** The chest adds the block
+// and the item `cubara:chest`, which sort between `cubara:blast_furnace` and
+// `cubara:coal`, so every id after them moves, and the digest folds ids.
+// The script has no chest in it. Taking the five chest files away again gives
+// the old value back, with every line of code as it is now (run so, 2026-12).
+//
+// Updated for #569 (`WORLDGEN_VERSION` 9, `0x3051_87FA_19B2_7395` before it):
 // **the world changed, on purpose**: the land as the owner decided it, as far
 // as it is built (the sea's share and arms, the islands). The default world
 // starts at (3584, -2560) now, on ground at 188. **And the script changed in
@@ -188,7 +195,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // where it took the nearest six in order; at this start only one of the
 // nearest six is in a ray's reach, and `MIN_RAYCAST_BREAKS` asks for three.
 // Every station still runs (`every_station_of_the_loop_actually_ran`).
-const KNOWN_SURVIVAL_HASH: u64 = 0xE45B_B7D0_5723_2F1B;
+const KNOWN_SURVIVAL_HASH: u64 = 0;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

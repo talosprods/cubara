@@ -39,6 +39,8 @@ pub enum PanelLayout {
     Grid(usize),
     /// A furnace: input, fuel, output.
     Furnace,
+    /// A chest: 27 places in three rows of nine.
+    Chest,
 }
 
 impl PanelLayout {
@@ -46,6 +48,7 @@ impl PanelLayout {
         match self {
             PanelLayout::Grid(w) => crate::panel::InventoryPanel::layout(width, height, w),
             PanelLayout::Furnace => crate::panel::InventoryPanel::layout_furnace(width, height),
+            PanelLayout::Chest => crate::panel::InventoryPanel::layout_chest(width, height),
         }
     }
 }

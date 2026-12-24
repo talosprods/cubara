@@ -29,8 +29,9 @@
 //! standing water has a queue of its own, worked off whole every tick, and only
 //! moving water has a budget ([`step`]).
 //!
-//! This module knows no block, no chunk's contents and no server (`ARCHITECTURE.md`
-//! Rules 3 and 4): it reads codes through a [`FluidView`].
+//! The rule knows no block, no chunk's contents and no server (`ARCHITECTURE.md`
+//! Rules 3 and 4): it reads codes through a [`FluidView`]. What a block is to it, and the
+//! codes of the world's own chunks, are in `cells`.
 
 use std::collections::BTreeSet;
 use std::ops::Bound;
@@ -39,8 +40,12 @@ use cubara_voxel::{ChunkCoord, FLUID_REACH};
 
 use crate::worldgen::GROUND_DIRECTIONS as DIRECTIONS;
 
+mod cells;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use cells::generated;
+pub use cells::{block_of, chunks_read, code_of, that_read, FluidCells, Window};
 
 /// Ticks between a change and what follows from it: a quarter of a second, so
 /// water runs four blocks a second, sideways and down.
@@ -63,8 +68,8 @@ pub const FLUID_RADIUS_V: i32 = 10;
 /// How many of its four neighbours must stand for still water to come back into a
 /// cell it was taken from: the two-source rule, applied to the sea.
 pub const HEAL_STILL: usize = 2;
-/// The same for a river: one, so that it takes its bed back from any side that
-/// still runs.
+/// The same for a river ([`river_beside`]): one, so that it takes its bed back from any
+/// side that still runs.
 pub const HEAL_RIVER: usize = 1;
 /// How many sources beside an open cell make it one.
 const MAKES_SOURCE: usize = 2;
@@ -76,10 +81,12 @@ const MAKES_SOURCE: usize = 2;
 pub const REACH: [u8; 17] = [6, 6, 6, 6, 6, 5, 5, 4, 4, 3, 2, 2, 1, 1, 0, 0, 0];
 /// How many steps the search for a drop goes past the cell water would run into.
 const SEARCH: i32 = 4;
+/// The four columns that touch a column at a corner only.
+const CORNERS: [[i32; 2]; 4] = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 /// How far across the rule reads from the cell it is asked of: a neighbour, the
 /// cell that neighbour would run into, and the search from there. Up and down it
 /// reads one layer.
-const READS: i32 = 1 + 1 + SEARCH;
+pub const READS: i32 = 1 + 1 + SEARCH;
 
 // The codes below hold seven levels, and a cell's level is its last three bits.
 const _: () = assert!(FLUID_REACH == 7);
@@ -211,12 +218,7 @@ pub fn standing_next(view: &(impl FluidView + ?Sized), p: [i32; 3]) -> Option<u8
         let comes_back = if made == STILL {
             beside(&|q| standing(view.cell(q))) >= HEAL_STILL
         } else {
-            // A river one block deep has its next cell upstream a row higher,
-            // over its bed.
-            beside(&|q| {
-                let cell = view.cell(q);
-                pinned(cell) || cell == SOLID && is_river(view.cell([q[0], y + 1, q[2]]))
-            }) >= HEAL_RIVER
+            river_beside(view, p) >= HEAL_RIVER
         };
         return comes_back.then_some(made);
     }
@@ -225,6 +227,30 @@ pub fn standing_next(view: &(impl FluidView + ?Sized), p: [i32; 3]) -> Option<u8
         && (below == SOLID || source_like(below))
         && beside(&|q| source_like(view.cell(q))) >= MAKES_SOURCE;
     makes.then_some(SOURCE)
+}
+
+/// In how many of the columns round the river's cell `p` the river still runs.
+///
+/// Most of a river's columns are one block deep and a step lies between one and the next,
+/// so a column counts too whose water is a row higher, over its bed, or a row lower, under
+/// the open. A brook one block wide also runs on over a corner. That counts only where the
+/// generator's river has no way round the corner: a player who walls a pit off in a wide
+/// river leaves its corners open, and no water comes through those.
+fn river_beside(view: &(impl FluidView + ?Sized), [x, y, z]: [i32; 3]) -> usize {
+    let runs = |[dx, dz]: [i32; 2]| {
+        let at = |dy: i32| [x + dx, y + dy, z + dz];
+        let there = view.cell(at(0));
+        pinned(there)
+            || there == SOLID && is_river(view.cell(at(1)))
+            || there != SOLID && !pinned(view.gen(at(0))) && is_river(view.cell(at(-1)))
+    };
+    let made =
+        |dx: i32, dz: i32| (-1..=1).any(|dy: i32| is_river(view.gen([x + dx, y + dy, z + dz])));
+    let sides = DIRECTIONS.into_iter().filter(|&d| runs(d));
+    let over_corners = CORNERS
+        .into_iter()
+        .filter(|&[dx, dz]| !made(dx, 0) && !made(0, dz) && runs([dx, dz]));
+    sides.count() + over_corners.count()
 }
 
 /// What the cell at `p` is once the standing water is known: itself if it is
@@ -386,10 +412,12 @@ pub fn dependents(
     }
     standing(p);
     standing([x, y + 1, z]);
-    for [dx, dz] in DIRECTIONS {
-        standing([x + dx, y, z + dz]);
-        // To these it is a river's cell one step up.
-        standing([x + dx, y - 1, z + dz]);
+    // To a river's cell this is the column beside it or over a corner, in its own row or a
+    // step up or down.
+    for [dx, dz] in DIRECTIONS.into_iter().chain(CORNERS) {
+        for dy in -1..=1 {
+            standing([x + dx, y + dy, z + dz]);
+        }
     }
 }
 
@@ -437,6 +465,15 @@ pub struct Change {
     pub to: u8,
 }
 
+/// A cell that waits to be asked: by which half of the rule, and on which tick, or
+/// `None` where nobody is near enough for water to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub stratum: Stratum,
+    pub due: Option<u64>,
+    pub at: [i32; 3],
+}
+
 /// The cells that wait to be asked. Part of the world's state: it is saved,
 /// hashed and carried with it. Ordered throughout, so no machine's hashing
 /// decides who is asked first.
@@ -474,6 +511,45 @@ impl FluidQueue {
             .into_iter()
             .chain(first(&self.standing))
             .min()
+    }
+
+    /// Every cell that waits, in one fixed order: what a save and a hash hold.
+    pub fn waiting(&self) -> impl Iterator<Item = Waiting> + '_ {
+        let due = |stratum| {
+            move |&(due, at): &(u64, [i32; 3])| Waiting {
+                stratum,
+                due: Some(due),
+                at,
+            }
+        };
+        let parked = |&(_, stratum, at): &(ChunkCoord, Stratum, [i32; 3])| Waiting {
+            stratum,
+            due: None,
+            at,
+        };
+        self.ready
+            .iter()
+            .map(due(Stratum::Moving))
+            .chain(self.standing.iter().map(due(Stratum::Standing)))
+            .chain(self.parked.iter().map(parked))
+    }
+
+    /// Puts back a cell that waited.
+    pub fn wait(&mut self, Waiting { stratum, due, at }: Waiting) {
+        let Some(due) = due else {
+            let chunk = ChunkCoord::from_block(at[0], at[1], at[2]);
+            self.parked.insert((chunk, stratum, at));
+            return;
+        };
+        self.of(stratum).insert((due, at));
+    }
+
+    /// The cells of one stratum that are due some tick.
+    fn of(&mut self, stratum: Stratum) -> &mut BTreeSet<(u64, [i32; 3])> {
+        match stratum {
+            Stratum::Standing => &mut self.standing,
+            Stratum::Moving => &mut self.ready,
+        }
     }
 
     /// Whether nothing waits at all: the water has settled.
@@ -534,11 +610,7 @@ impl FluidQueue {
             let woken: Vec<_> = here.take(left + 1).copied().collect();
             for &(chunk, stratum, p) in woken.iter().take(left) {
                 self.parked.remove(&(chunk, stratum, p));
-                let waiting = match stratum {
-                    Stratum::Standing => &mut self.standing,
-                    Stratum::Moving => &mut self.ready,
-                };
-                waiting.insert((now + FLUID_TICK, p));
+                self.of(stratum).insert((now + FLUID_TICK, p));
             }
             if woken.len() > left {
                 return false;
