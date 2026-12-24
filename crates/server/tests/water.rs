@@ -197,6 +197,8 @@ fn a_block_placed_into_water_replaces_it() {
     let terrain = s.terrain.expect("assets are loaded");
     let (x, surface, z) = shallow_water(&s);
     let who = looking_down_at(&mut s, x, z);
+    // A block higher than the hover: nobody places a block where they stand.
+    s.sim.player_mut(who).pos.y += cubara_voxel::Fixed::from_blocks(1);
     let items = s.items.as_ref().expect("assets").clone();
     let cobble = items.id_of("cubara:cobble").expect("cobble is an item");
     let stack = items.new_stack(cobble, 1).expect("a stack");

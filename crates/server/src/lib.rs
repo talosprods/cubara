@@ -2611,6 +2611,16 @@ impl Server {
             }
         }
 
+        // Not into anybody: it would stand round their head or their legs.
+        if registry.is_solid(block)
+            && self
+                .sim
+                .players()
+                .any(|(_, p)| !p.is_spectating() && stands_in(p, target))
+        {
+            return None;
+        }
+
         // Only now that the placement is certain to happen. Creative doesn't
         // spend it -- `held` above already proved the slot isn't empty, which
         // is all creative needs; what's left keeps its full count.
@@ -2639,6 +2649,16 @@ impl Server {
         }
         Some(cc)
     }
+}
+
+/// Whether any of `p`'s body is in `cell`.
+fn stands_in(p: &Player, cell: [i32; 3]) -> bool {
+    use cubara_sim::physics::{EYE_HEIGHT, HALF_WIDTH, HEIGHT};
+    use cubara_voxel::Fixed;
+    let feet = p.pos.y - EYE_HEIGHT;
+    let lo = [p.pos.x - HALF_WIDTH, feet, p.pos.z - HALF_WIDTH];
+    let hi = [p.pos.x + HALF_WIDTH, feet + HEIGHT, p.pos.z + HALF_WIDTH];
+    (0..3).all(|i| lo[i] < Fixed::from_blocks(cell[i] + 1) && hi[i] > Fixed::from_blocks(cell[i]))
 }
 
 /// A furnace slot's contents back as a stack, with its tool's remaining wear.
