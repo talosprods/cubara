@@ -179,7 +179,7 @@ cell for good (measured by the first critic: 2 cells differ). A step down and a 
 were found by step S4, digging and damming at random in generated land: a brook one
 block wide turns by running on over a corner, so four of its columns between a corner
 and a step down stayed air for good once a dam over them was taken out (seed 2, at
-195, 416, 171; on 15 squares of river land about 40 cells would not have come back when
+195, 416, 171; on 30 squares of 512 blocks with rivers 28 cells would not have come back when
 taken out alone). A corner that the river can go round does not count, or a pit
 that a player walls off in a wide river without closing its corners would fill through
 them. *Rejected:* healing from
