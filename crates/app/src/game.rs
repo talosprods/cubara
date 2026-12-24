@@ -5458,6 +5458,267 @@ mod tests {
         game.advance(TICK_DT);
         assert_eq!(game.console_reply(), None, "still there after five seconds");
     }
+
+    #[test]
+    fn a_tree_is_outlined_when_it_is_aimed_at() {
+        let mut game = game_with_assets();
+        game.advance(TICK_DT);
+        let terrain = game.server().terrain();
+        let log = game
+            .server()
+            .blocks_registry
+            .as_ref()
+            .unwrap()
+            .id_of("cubara:oak_log")
+            .unwrap();
+        let from = game.host_player().pos;
+        let [px, py, pz] = from.floor_block();
+        let at = |x: i32, y: i32, z: i32| game.server().world.block_at(x, y, z, terrain);
+        // The nearest generated trunk with two free cells beside it.
+        let mut found = None;
+        'out: for r in 0i32..160 {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    if dx.abs().max(dz.abs()) != r {
+                        continue;
+                    }
+                    let (x, z) = (px + dx, pz + dz);
+                    for y in py - 24..py + 32 {
+                        if at(x, y, z) == log
+                            && (1..=3).all(|i| at(x, y, z + i) == cubara_voxel::BlockId::AIR)
+                            && (1..=3).all(|i| at(x, y - 1, z + i) == cubara_voxel::BlockId::AIR)
+                        {
+                            found = Some([x, y, z]);
+                            break 'out;
+                        }
+                    }
+                }
+            }
+        }
+        let trunk = found.expect("a tree within 160 blocks of the start");
+        let half = cubara_voxel::Fixed::from_raw(cubara_voxel::fixed::ONE / 2);
+        let eye = cubara_voxel::FixedVec3::new(
+            cubara_voxel::Fixed::from_blocks(trunk[0]) + half,
+            cubara_voxel::Fixed::from_blocks(trunk[1])
+                + cubara_voxel::Fixed::from_raw(cubara_voxel::fixed::ONE * 3 / 4),
+            cubara_voxel::Fixed::from_blocks(trunk[2] + 2) + half,
+        );
+        *game.host_player_mut() = Player::new(eye, Angle::ZERO, Angle::ZERO);
+        game.server_mut().refresh_views();
+        for _ in 0..3 {
+            game.advance(TICK_DT);
+        }
+        assert_eq!(
+            game.host_player().target,
+            Some(trunk),
+            "the server mines the trunk"
+        );
+        assert_eq!(
+            game.selected_block(),
+            Some(trunk),
+            "no outline on the trunk aimed at"
+        );
+    }
+
+    #[test]
+    fn a_furnace_burns_after_new_world() {
+        let dir = scratch_dir("new-world-furnace");
+        let mut game = game_with_assets();
+        let burns = |game: &mut Game| {
+            for _ in 0..5 {
+                game.advance(TICK_DT);
+            }
+            let [x, y, z] = game.host_player().pos.floor_block();
+            let pos = [x + 2, y + 1, z];
+            let furnace = game
+                .server()
+                .blocks_registry
+                .as_ref()
+                .unwrap()
+                .id_of("cubara:furnace")
+                .unwrap();
+            game.server_mut().set_block(pos, furnace);
+            game.server_mut().add_furnace(pos);
+            let (raw, log) = (item(game, "cubara:raw_iron"), item(game, "cubara:oak_log"));
+            edit_furnace(game, pos, |f| {
+                f.input = Some((raw, 2));
+                f.fuel = Some((log, 4));
+            });
+            for _ in 0..260 {
+                game.advance(TICK_DT);
+            }
+            let players: Vec<_> = game
+                .server()
+                .sim
+                .players()
+                .map(|(id, p)| (id, p.pos.to_f32()))
+                .collect();
+            let f = *game.server().world.furnace_at(pos).unwrap();
+            f.output.is_some()
+        };
+        assert!(burns(&mut game), "not even in the first world");
+        let kept = game.new_world_in(&dir, 4242, "test").expect("replaced");
+        let after = burns(&mut game);
+        game.server_mut().save_to(&dir);
+        let mut again = game_with_assets();
+        assert!(again.load_from(&dir));
+        let reopened = burns(&mut again);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&kept);
+        assert!(after, "no furnace burns after New World");
+        assert!(reopened, "nor after closing and opening it");
+    }
+
+    /// O: after a jump (`/tp`, a death) every frame is drawn from where you
+    /// were or from where you are, none from in between.
+    #[test]
+    fn no_frame_is_drawn_from_halfway_a_jump() {
+        let mut game = game_with_assets();
+        for _ in 0..60 {
+            game.advance(TICK_DT);
+        }
+        let from = game.camera_pose().eye;
+        command(&mut game, "tp 2792 400 1792");
+        let to = glam::DVec3::new(2792.0, 400.0, 1792.0);
+        let mut halfway = Vec::new();
+        for _ in 0..12 {
+            // Four frames a tick: a display of 240 Hz.
+            game.advance(TICK_DT / 4.0);
+            let eye = game.camera_pose().eye;
+            let far = |p: glam::DVec3| (eye.x - p.x).abs() > 8.0;
+            if far(from) && far(to) {
+                halfway.push(eye.to_array().map(|v| v.round()));
+            }
+        }
+        assert!(halfway.is_empty(), "{} frames in between", halfway.len());
+    }
+
+    /// a change somebody else made, heard of at the moment of a click, is
+    /// among what is drawn again.
+    #[test]
+    fn a_change_heard_of_at_a_click_is_drawn_again() {
+        let cfg = Config {
+            world: std::path::PathBuf::from("cubara-nonexistent-together"),
+            autosave_ticks: 0,
+            ..Config::default()
+        };
+        let mut s = Session::open(&cfg);
+        let mut game = game_with_assets();
+        game.join_over(s.attach()).expect("joined");
+        for _ in 0..10 {
+            game.advance(TICK_DT);
+            s.advance(1, &cfg);
+        }
+        let [x, y, z] = game.me.player().pos.floor_block();
+        let stone = s.server.terrain().stone;
+        let mut lost = Vec::new();
+        for (n, click) in [(0, "none"), (1, "place"), (2, "furnace")] {
+            let at = [x + 3 + n, y + 3, z];
+            s.server.set_block(at, stone);
+            s.advance(1, &cfg);
+            // The window's events come first, then the frame.
+            match click {
+                "place" => game.place_block(),
+                "furnace" => game.click_furnace([x, y, z], PanelSlotKind::Fuel, 0),
+                _ => {}
+            }
+            let dirty = game.advance(TICK_DT);
+            let heard = game.world().block_at(at[0], at[1], at[2], game.terrain()) == stone;
+            let drawn = dirty.contains(&ChunkCoord::from_block(at[0], at[1], at[2]));
+            if heard && !drawn {
+                lost.push(click);
+            }
+        }
+        assert!(lost.is_empty(), "never drawn after a click: {lost:?}");
+    }
+
+    /// who dies far away and comes back at the start is not left standing
+    /// where they died.
+    #[test]
+    fn who_goes_out_of_sight_is_not_left_standing() {
+        let cfg = Config {
+            world: std::path::PathBuf::from("cubara-nonexistent-together"),
+            autosave_ticks: 0,
+            ..Config::default()
+        };
+        let mut s = Session::open(&cfg);
+        let (mut a, mut b) = (game_with_assets(), game_with_assets());
+        a.join_over(s.attach()).expect("a joins");
+        b.join_over(s.attach()).expect("b joins");
+        for g in [&mut a, &mut b] {
+            command(g, "tp 4000 330 1792");
+        }
+        let go = |a: &mut Game, b: &mut Game, s: &mut Session, ticks: u32| {
+            for _ in 0..ticks {
+                a.advance(TICK_DT);
+                b.advance(TICK_DT);
+                s.advance(1, &cfg);
+            }
+        };
+        go(&mut a, &mut b, &mut s, 300);
+        let sees = |g: &Game| {
+            g.others
+                .drawn(1.0)
+                .into_iter()
+                .map(|(id, p)| (id, p.pos))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sees(&a).len(), 1, "they stand side by side");
+        s.server.sim.player_mut(b.me_id).take_damage(255);
+        go(&mut a, &mut b, &mut s, 300);
+        let real = s.server.sim.player(b.me_id).pos.to_f32();
+        assert!(sees(&a).is_empty(), "the dead is still standing there");
+        // And seen again when they are back.
+        command(&mut b, "tp 4000 330 1792");
+        go(&mut a, &mut b, &mut s, 300);
+        assert_eq!(sees(&a).len(), 1, "back again and not seen");
+    }
+
+    fn command(game: &mut Game, text: &str) {
+        if game.inventory_open() {
+            game.toggle_inventory();
+        }
+        game.open_console();
+        for c in text.chars() {
+            game.console_push(c);
+        }
+        game.console_submit();
+    }
+
+    /// The window's own game saves itself as often as a server does, so a crash
+    /// or an empty battery costs minutes and not the evening.
+    #[test]
+    fn the_windows_own_game_saves_itself_every_five_minutes() {
+        let game = Game::new();
+        assert_eq!(game.cfg.autosave_ticks, 60 * 60 * 5);
+    }
+
+    #[test]
+    fn a_world_kept_aside_is_said_on_the_screen() {
+        let dir = scratch_dir("said-on-screen");
+        let mut old = game_with_assets();
+        old.server_mut().save_to(&dir);
+        let level = dir.join("level.ron");
+        let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
+        let text = std::fs::read_to_string(&level).unwrap();
+        std::fs::write(
+            &level,
+            text.replacen(&version, "worldgen_version: 999999", 1),
+        )
+        .unwrap();
+
+        let mut game = game_with_assets();
+        assert!(!game.load_from(&dir));
+        let said = game.console_reply().unwrap_or_default().to_owned();
+        let kept = dir.with_file_name(format!(
+            "{}-unloaded-1",
+            dir.file_name().unwrap().to_string_lossy()
+        ));
+        let name = kept.file_name().unwrap().to_string_lossy().into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&kept);
+        assert!(said.contains(&name), "the screen says {said:?}");
+    }
 }
 
 #[cfg(test)]

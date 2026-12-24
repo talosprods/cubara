@@ -465,6 +465,29 @@ mod tests {
         )
     }
 
+    /// Space held in the shallow edge of a river: up out of the water a hair,
+    /// back down, again and again. Never more than a hair high, so no fall.
+    #[test]
+    fn bobbing_in_water_one_block_deep_is_no_fall() {
+        let mut world = World::new();
+        let up = InputFrame {
+            move_axes: [0.0, 1.0, 0.0],
+            ..InputFrame::default()
+        };
+        let mut sim = Sim::new(0, in_a_pool(&mut world, 1));
+        for _ in 0..20 * 60 {
+            sim.tick(&mut world, &only(up), blocks());
+        }
+        for _ in 0..120 {
+            sim.tick(&mut world, &no_input(), blocks());
+        }
+        assert_eq!(
+            sim.player(P).health,
+            crate::MAX_HEALTH,
+            "hurt by a fall that never was"
+        );
+    }
+
     /// The tick asks the world where the water is: a player let go of in a
     /// pool sinks at the water's 2 blocks/s, which no tick without the query
     /// would hold it to.
