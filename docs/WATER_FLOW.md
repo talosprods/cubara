@@ -1248,7 +1248,7 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T1 | `the_generated_world_is_at_rest`: every cell of sampled chunks along real rivers (steps, falls, mouths, lake shores, the coast, flooded caves), 3 seeds: `next == cell` | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
+| T1 | `what_is_generated_is_at_rest`: every cell of four squares of 512 blocks with rivers, coast and flooded caves, on three seeds, and of a canyon's floor: `next == cell`. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
 | T2 | `a_source_on_flat_ground_spreads_seven_blocks`: 113 cells, levels by distance | an off-by-one in `feed` |
 | T3 | `water_goes_to_a_pit_within_reach_and_nowhere_else` | rule (b) missing, or its tie rule |
 | T4 | `a_pit_dug_beside_a_stream_turns_it` | dependents too narrow |
@@ -1268,17 +1268,20 @@ ported as fixtures)
 | T42 | `a_straight_trench_from_the_sea_makes_no_source`; `a_dug_corner_of_the_shore_does` | the two-source rule counting one neighbour; a claim about trenches that is not the rule |
 | T17 | `a_brook_never_stands_higher_beside_itself`: for every `fill16` but 1, the fed cell's drawn height is at most the brook's | the reach table |
 
-**Running** (`crates/world`, `crates/server`)
+**Running** (`crates/server`: `src/fluid/tests.rs`, `tests/fluids`; `crates/app`)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with the cache capped at 1 chunk and uncapped | work put off because of the cache; a stale cache cell or mask |
+| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with room for no chunk, for one, for three and for all | work put off because of the cache; a stale cache cell or mask |
 | T19 | `a_flow_saved_mid_way_is_the_same_tick_for_tick` | a queue not saved whole; parked cells not saved |
 | T20 | `every_edit_path_schedules_the_reach` | an edit path that bypasses `World::edit` |
 | T21 | `a_drained_flood_is_the_generated_world_again`: chunk contents equal the generator's, and after a save and a load the overlay holds no entry for it | a drained cell left as water; an entry equal to the generator that survives a load |
-| T41 | `a_clients_queue_stays_empty`; `a_client_out_of_view_while_a_flood_drained_sees_it_gone` (he saw the pool, left, it drained, he comes back) | a client scheduling; a drained cell that needs a road of its own (red today by construction if entries were removed) |
+| T41 | `the_replica_shows_running_water_and_runs_none` (the app); `a_client_out_of_view_while_a_flood_drained_sees_it_gone` (he saw the pool, left, it drained, he comes back) | a client scheduling; a drained cell that needs a road of its own (red today by construction if entries were removed) |
 | T43 | `no_water_moves_where_a_near_client_is_not_told`: for every awake chunk, a client at the player's place perceives it | the fluid region taller than the view |
-| T44 | `every_level_0_node_is_awake`: `desired_nodes_3d` round a centre, every level-0 node's chunks are awake | a parked front inside what is drawn |
+| T44 | `water_runs_in_every_chunk_level_0_draws` (the app): every level-0 node of the selection round an eye is awake, also when the body is a chunk lower | a parked front inside what is drawn |
+| T12, T13, T42 again, on the game's land | `a_trench_dug_in_a_rivers_bank_fills_and_drains`, `a_trench_from_the_sea_takes_seven_blocks`, `a_shaft_under_the_water_fills_and_drains_when_plugged`, `a_dam_across_a_river_leaves_no_mark`, `digging_anywhere_near_water_leaves_no_mark`; `hunt_for_a_mark`, by hand | what the generator makes that the shapes of the rule's own tests do not have |
+| D7 | `a_flood_beside_a_walking_player_keeps_to_its_budget`, `water_waits_for_somebody` | more than a tick's share worked out in one tick; water that runs where nobody is, or is forgotten there |
+| D11 | `a_changed_chunk_is_meshed_again_only_where_level_0_is_drawn`, `a_drawn_chunk_that_changed_is_never_given_up` (the app) | a flood that meshes chunks nobody draws; a flood behind the player whose mesh is thrown away |
 | T22 | `a_column_falling_out_of_the_region_parks_and_resumes` | unbounded work under a shaft; water lost at the edge |
 | T23 | `a_region_flowing_elsewhere_lands_where_it_would_have_locally`; two clients see the same flood; `a_shards_install_replaces_a_chunks_entries`; `water_crosses_a_shard_seam_in_both_directions` (written in S6, ignored until S7) | a queue not carried by shards; batches out of order; a stale entry kept by the receiver; water stopping for good at a seam |
 | T24 | gate item 4, `cubara-server --test fluids`: a scripted player stands at a fixed place and keeps the region awake; a dam on a real river, a breach under the real sea (and a trench from a lake once #575 is in); the number of cells changed is not zero; hash equal at 1 and 6 workers every 100 ticks; `ready` empty and `parked` empty inside the region at the end; the overlay over the fluid region compared | the gate passing while water outside the furnaces' radius differs; the gate passing because nothing was awake (seen red by removing the player) |
