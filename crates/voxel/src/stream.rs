@@ -239,22 +239,34 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
     /// Which way the water in `p` runs over the ground, 1 to 8 as
     /// [`FLOW`](crate::water::FLOW) counts them: from the higher water to the
     /// lower, and over an edge.
+    ///
+    /// Where rock stands on one side, or ground the water has not come over,
+    /// the side across from it counts for both. So the blocks along a wall run
+    /// as those beside them do, and water that spreads is a fan: counted as
+    /// level, each turned by 45 degrees from the next, and its streaks were
+    /// parquet.
     fn way(&self, [x, y, z]: [i32; 3]) -> u32 {
         let Is::Water { full: own, .. } = self.at([x, y, z]) else {
             return 1;
         };
-        let mut to = [0, 0];
-        for [dx, dz] in [[1, 0], [0, 1], [-1, 0], [0, -1]] {
+        let less = |dx: i32, dz: i32| {
             let n = [x + dx, y, z + dz];
-            let less = match self.at(n) {
-                Is::Water { full, .. } => own - full,
-                Is::Open if self.at([n[0], y - 1, n[2]]) != Is::Solid => own,
-                _ => 0,
-            };
-            to[0] += less * dx;
-            to[1] += less * dz;
-        }
-        compass(to)
+            match self.at(n) {
+                Is::Water { full, .. } => Some(own - full),
+                Is::Open if self.at([n[0], y - 1, n[2]]) != Is::Solid => Some(own),
+                _ => None,
+            }
+        };
+        let along = |on: Option<i32>, back: Option<i32>| match (on, back) {
+            (Some(on), Some(back)) => on - back,
+            (Some(on), None) => 2 * on,
+            (None, Some(back)) => -2 * back,
+            (None, None) => 0,
+        };
+        compass([
+            along(less(1, 0), less(-1, 0)),
+            along(less(0, 1), less(0, -1)),
+        ])
     }
 
     /// Lay the faces of the water in `p`.
@@ -434,6 +446,10 @@ mod tests {
             ("1", id("cubara:water_flowing_1")),
             ("2", id("cubara:water_flowing_2")),
             ("3", id("cubara:water_flowing_3")),
+            ("4", id("cubara:water_flowing_4")),
+            ("5", id("cubara:water_flowing_5")),
+            ("6", id("cubara:water_flowing_6")),
+            ("7", id("cubara:water_flowing_7")),
         ]
         .into();
         let mut water = Mesh::default();
@@ -482,7 +498,7 @@ mod tests {
             let [x, y, z] = [v.x(), v.y(), v.z()].map(|c| c as i32 * 16);
             ([x, y - v.drop_16ths() as i32, z], *v)
         };
-        let quads = mesh.vertices.chunks_exact(4);
+        let quads = mesh.vertices.as_chunks::<4>().0.iter();
         quads
             .map(|q| std::array::from_fn(|i| place(&q[i])))
             .collect()
@@ -520,6 +536,13 @@ mod tests {
             .filter(|q| q[0].1.face() == Face::PosX)
             .collect();
         assert!(!walls.is_empty());
+        // Over the edge it bends: the lip is lower there than its block.
+        let all = quads(&mesh);
+        for lip in all.iter().filter(|q| q[0].1.face() == Face::PosY) {
+            for (at, _) in &lip[2..] {
+                assert_eq!(at[1].rem_euclid(16), RUNS_16THS[1] - BEND_16THS);
+            }
+        }
         for [low, _, high, _] in &walls {
             assert!(low.0[1] < high.0[1]);
         }
@@ -601,6 +624,82 @@ mod tests {
         }
         let asked = [corners(4, 5).len(), corners(6, 4).len(), foot().count()];
         assert!(asked.iter().all(|n| *n > 1), "{asked:?}");
+    }
+
+    /// A fall into a lake comes down to the lake's surface, which stands
+    /// under the top of its row: no slit between the two.
+    #[test]
+    fn a_fall_into_a_lake_comes_down_to_its_surface() {
+        let mesh = laid(|p| match p {
+            [_, ..=6, _] => "lake",
+            [5, 7..=12, 5] => "falls",
+            _ => "",
+        });
+        let quads = quads(&mesh);
+        let walls = || quads.iter().filter(|q| q[0].1.face() as usize / 2 != 1);
+        assert_eq!(walls().count(), 4 * 6, "four walls of six blocks");
+        let lowest = walls().flatten().map(|c| c.0[1]).min();
+        assert_eq!(lowest, Some(6 * 16 + STANDS_16THS));
+    }
+
+    /// Into a hole of five by five it comes as a fan: straight on in the
+    /// middle, and either half of it one way, the blocks along the walls too.
+    #[test]
+    fn into_a_hole_it_runs_as_a_fan() {
+        // What the rule makes of it: one thinner with every block it goes.
+        let mesh = laid(|[x, y, z]| {
+            let gone = 1 + (z - 3) + (x - 5).abs();
+            let hole = (3..=7).contains(&x) && (4..=8).contains(&z);
+            match y {
+                1 if hole || (x, z) == (5, 3) => {
+                    ["1", "2", "3", "4", "5", "6", "7", ""][(gone - 1) as usize]
+                }
+                2.. if hole => "",
+                2.. if (x, z) == (5, 3) => "",
+                _ => "stone",
+            }
+        });
+        let tops = quads(&mesh)
+            .into_iter()
+            .filter(|q| q[0].1.face() == Face::PosY);
+        let mut asked = [0; 3];
+        for top in tops {
+            // Its first corner is its block's own.
+            let side = (top[0].0[0] / 16 - 5).signum();
+            let way = [4, 3, 2][(side + 1) as usize];
+            assert_eq!(top[0].1.flow().0, way, "at {:?}", top[0].0);
+            asked[(side + 1) as usize] += 1;
+        }
+        // Ten blocks a half, and the last of each is dry.
+        assert_eq!(asked, [9, 6, 9]);
+    }
+
+    /// The greedy pass leaves water that runs to this module and says so, and
+    /// keeps all other water.
+    #[test]
+    fn the_greedy_pass_leaves_what_runs() {
+        let registry = registry();
+        let id = |name: &str| registry.id_of(name).expect(name);
+        let (stone, lake) = (id("cubara:stone"), id("cubara:water"));
+        let runs = id("cubara:water_flowing_3");
+        let ctx = crate::MeshContext {
+            registry: &registry,
+            layer_of: &|_| 0,
+        };
+        let mesh = |brook: BlockId| {
+            let chunk = Chunk::from_fn(|x, y, _| match (x, y) {
+                (_, 0) => stone,
+                (..=7, 1) => lake,
+                (_, 1) => brook,
+                _ => BlockId::AIR,
+            });
+            chunk.build_node_mesh(&ctx)
+        };
+        let widest = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.x()).max();
+        let (still, running) = (mesh(lake), mesh(runs));
+        assert!(!still.runs && running.runs);
+        assert_eq!(widest(&still.water), Some(16));
+        assert_eq!(widest(&running.water), Some(8), "the lake's faces alone");
     }
 
     /// The eight ways, and none.

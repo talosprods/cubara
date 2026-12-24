@@ -2823,6 +2823,46 @@ mod tests {
         nodes
     }
 
+    /// Water that runs over a chunk's border is one sheet there too: the
+    /// chunks on both sides put the corners they share at one height with one
+    /// foam, for each asks the world what stands across it
+    /// (`cubara_voxel::stream`).
+    #[test]
+    fn a_running_sheet_crosses_a_chunks_border_unbroken() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+        let registry = BlockRegistry::load(&dir).expect("the game's own blocks");
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let named = |name: &str| registry.id_of(name).expect("a block of the game's");
+        let mut world = World::new();
+        // High over the land a floor, and over it water that runs toward +x,
+        // thinner with every other block, from one chunk into the next.
+        for x in 10..22 {
+            for z in 3..9 {
+                world.set_block(x, 400, z, named("cubara:stone"));
+            }
+            let water = named(&format!("cubara:water_flowing_{}", 1 + (x - 10) / 2));
+            for z in 4..8 {
+                world.set_block(x, 401, z, water);
+            }
+        }
+        let on_border = |chunk: i32, x: u32| {
+            let node = NodeKey::new(0, [chunk, 25, 0]);
+            let built = build_node(&world, &registry, &|_| 0, node, blocks);
+            let water = built.water.expect("water runs there");
+            let corners = water.vertices.iter().filter(|v| v.x() == x);
+            let mut corners: Vec<[u32; 3]> = corners
+                .map(|v| [v.z(), v.y() * 16 - v.drop_16ths(), v.foam()])
+                .collect();
+            corners.sort_unstable();
+            corners.dedup();
+            corners
+        };
+        let (west, east) = (on_border(0, 16), on_border(1, 0));
+        assert_eq!(west, east);
+        // Five corners of the surface, and the foot of either rim.
+        assert_eq!(west.len(), 5 + 2, "{west:?}");
+    }
+
     /// **What a node reads beside its water is what the neighbour holds**
     /// (issue #341): for the same-level node beside it, across every border
     /// cell, [`NeighbourBlocks::beside`] says water, solid or open exactly
