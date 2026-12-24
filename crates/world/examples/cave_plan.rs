@@ -16,8 +16,9 @@
 //!   beside it, every storey. What lies in 64 blocks of depth is seen in it;
 //! - `hill-above.ppm` and `hill-section.ppm`: that hill once more, from above and in the
 //!   same cut, which lies between the two lines and runs from left to right in both. Here
-//!   a colour is a height: yellow for the highest of the four main storeys, then orange
-//!   and red to purple for the lowest, and grey for the deep;
+//!   a colour is a height: purple on the lowest of the valley's four main storeys, then
+//!   red and orange to yellow under the hill's top. The deep is grey, and from above it is
+//!   left out;
 //! - `walk-*.ppm`: what a person sees in two galleries of that storey, the nearest one
 //!   and the one that climbs most, and `hall-*.ppm` in the three great halls that are
 //!   nearest. With a light of its own, not the game's.
@@ -47,9 +48,9 @@ const HALF: i32 = 2_048;
 /// The least length of a cave that gets a colour of its own.
 const LONE: f64 = 150.0;
 const GREY: [u8; 3] = [125, 122, 118];
-/// The colours of the deep and of the four main storeys, from low to high.
-const HEIGHTS: [[u8; 3]; 5] = [
-    [120, 124, 138],
+/// The colour of the deep, and those of the storeys over it from low to high.
+const DEEP: [u8; 3] = [120, 124, 138];
+const HEIGHTS: [[u8; 3]; 4] = [
     [104, 44, 146],
     [190, 34, 62],
     [226, 104, 30],
@@ -509,7 +510,8 @@ impl Cut {
 
     /// The hill of the cut from above, and the caves on the storeys from `lowest` up, the
     /// higher over the lower.
-    fn above(&self, land: &Land, caves: &Caves, lowest: i32) -> Picture {
+    fn above(&self, land: &Land, caves: &Caves, heights: [i32; 2]) -> Picture {
+        let lowest = heights[0];
         let map = map_of(land);
         let mut picture = Picture::new(self.long, Self::ABOVE);
         let aside = (Self::ABOVE - Self::DEPTH) / 2;
@@ -529,7 +531,7 @@ impl Cut {
                 }
             }
         }
-        let colour_at = by_height(lowest);
+        let colour_at = by_height(heights);
         let mut pieces: Vec<_> = caves.cracks.pieces().collect();
         pieces.sort_by_key(|(reach, _)| reach.min[1]);
         for (reach, piece) in pieces {
@@ -563,14 +565,18 @@ fn by_cave(caves: &Caves) -> impl Fn(&Piece, [i32; 3]) -> [f64; 3] + '_ {
     }
 }
 
-/// By its height over the lowest of the main storeys.
-fn by_height(lowest: i32) -> impl Fn(&Piece, [i32; 3]) -> [f64; 3] {
+/// By its height between the lowest of the main storeys and the top of the hill.
+fn by_height([lowest, highest]: [i32; 2]) -> impl Fn(&Piece, [i32; 3]) -> [f64; 3] {
     move |_, [_, y, _]| {
-        let up = (f64::from(y - lowest) / f64::from(STOREY) + 1.0).clamp(0.0, 4.0);
-        let k = (up as usize).min(HEIGHTS.len() - 2);
-        let part = up - k as f64;
+        if y < lowest - STOREY / 2 {
+            return DEEP.map(f64::from);
+        }
+        let last = HEIGHTS.len() - 1;
+        let up = f64::from(y - lowest) / f64::from(highest - lowest) * last as f64;
+        let up = up.clamp(0.0, last as f64);
+        let k = (up as usize).min(last - 1);
         let [low, high] = [HEIGHTS[k], HEIGHTS[k + 1]].map(|c| c.map(f64::from));
-        [0, 1, 2].map(|c| low[c] + (high[c] - low[c]) * part)
+        [0, 1, 2].map(|c| low[c] + (high[c] - low[c]) * (up - k as f64))
     }
 }
 
@@ -996,10 +1002,10 @@ fn main() {
             sight(&net, &valley, cracks, floor)
         );
         if name == "chosen" {
-            let lowest = floor - STOREY;
-            cut.above(&near, &on_foot[0], lowest)
+            let heights = [floor - STOREY, cut.high - 40];
+            cut.above(&near, &on_foot[0], heights)
                 .write(&folder.join("hill-above.ppm"));
-            cut.draw(&slab, &on_foot[0], &by_height(lowest))
+            cut.draw(&slab, &on_foot[0], &by_height(heights))
                 .write(&folder.join("hill-section.ppm"));
             for (k, (eye, ahead)) in three_halls(cracks, [x, z]).into_iter().enumerate() {
                 look(&round(&net, &valley, eye), eye, ahead)
