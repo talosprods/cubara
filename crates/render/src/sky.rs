@@ -567,6 +567,93 @@ mod tests {
         }
     }
 
+    /// What a face of normal `n` gets of the whole sky: the air's colours over
+    /// all it sees, each by how squarely it comes in.
+    fn sky_on(light: &Lighting, n: Vec3) -> Vec3 {
+        let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
+        // A spiral over the upper half of the sphere, even in area.
+        for i in 0..400 {
+            let up = (i as f32 + 0.5) / 400.0;
+            let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
+            let dir = Vec3::new(cos, 0.0, sin) * (1.0 - up * up).sqrt() + Vec3::Y * up;
+            let square = dir.dot(n).max(0.0);
+            sum += light.sky_in(dir) * square;
+            weight += square;
+        }
+        sum / weight
+    }
+
+    /// **The land answers the sky.** Where the sky is warmer than it is by day,
+    /// so is the light of the shade on what looks there, and the wall on the
+    /// side of the low sun is warmer than the one across from it. By day the
+    /// shade has no colour and no side.
+    #[test]
+    fn the_shade_has_the_colour_of_the_sky_it_looks_at() {
+        // Red over blue: how warm a colour is, 0 for a grey one.
+        let warm = |c: Vec3| (c.x / c.z).ln();
+        let noon = Sky::at(0.5);
+        let mut apart: f32 = 0.0;
+        for minute in 0..720 {
+            let now = Sky::at(minute as f32 / 1440.0);
+            let side = now.sun_side();
+            let toward = Vec3::new(side.x, 0.0, side.y);
+            let [up, to, away] =
+                [Vec3::Y, toward, -toward].map(|n| warm(sky_on(&now, n)) - warm(sky_on(&noon, n)));
+            let shade = &now.shade;
+            let [lit_up, lit_to, lit_away] = [shade.up, shade.walls[0], shade.walls[1]].map(warm);
+            for (sky, lit, what) in [
+                (up, lit_up, "up"),
+                (to, lit_to, "to"),
+                (away, lit_away, "away"),
+            ] {
+                // The moon's night is a cold one whatever the sky's own colour.
+                if sky.abs() > 0.6 && minute > 180 {
+                    assert!(
+                        sky * lit > 0.0,
+                        "minute {minute}, {what}: sky {sky}, shade {lit}"
+                    );
+                }
+            }
+            if to - away > 0.6 {
+                assert!(
+                    lit_to - lit_away > 0.3,
+                    "minute {minute}: {lit_to}, {lit_away}"
+                );
+            }
+            apart = apart.max(lit_to - lit_away);
+        }
+        assert!(apart > 1.5, "the walls differ by {apart} at most");
+        assert_eq!(noon.shade, Shade::DAY);
+    }
+
+    /// An hour before sunset, in numbers: gold on what the sun reaches, the top
+    /// of the grass with it, and blue on what it does not. At night all of it
+    /// is cold, and a wall without the moon next to black.
+    #[test]
+    fn a_low_sun_gilds_the_land_and_the_night_is_cold() {
+        let evening = Sky::at(clock(19, 15));
+        let side = evening.sun_side();
+        let toward = Vec3::new(side.x, 0.0, side.y);
+        let lit = |n: Vec3| face_light(n, &evening);
+        let (sunny, shady, top) = (lit(toward), lit(-toward), lit(Vec3::Y));
+        assert!(
+            sunny.x > 1.4 * sunny.y && sunny.y > 1.4 * sunny.z,
+            "{sunny}"
+        );
+        assert!(shady.z > 1.4 * shady.x, "{shady}");
+        assert!(top.x > 1.3 * top.y && top.x > 1.4 * top.z, "{top}");
+        // As light as by day on the one side and much darker on the other.
+        let by_day = face_light(Vec3::Y, &Lighting::default());
+        assert!(luminance(sunny) > 0.7 * by_day.y && luminance(shady) < 0.25 * by_day.y);
+
+        let night = Sky::at(0.0);
+        for n in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z] {
+            let c = face_light(n, &night);
+            assert!(c.z > 1.8 * c.x && c.z > 1.3 * c.y, "{n}: {c}");
+        }
+        assert!(luminance(face_light(Vec3::X, &night)) < 0.02);
+    }
+
     #[test]
     fn over_daylight_is_exactly_one_for_the_default_light() {
         assert_eq!(Sky::over_daylight(&Lighting::default()), Vec3::ONE);
