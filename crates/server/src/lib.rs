@@ -93,6 +93,10 @@ struct Mining {
     progress: u32,
 }
 
+/// How long the button is held in Creative before the next block goes, in
+/// ticks: a quarter of a second, as in the classic voxel game. PROVISIONAL.
+const CREATIVE_REPEAT_TICKS: u32 = 14;
+
 /// How far from the origin column, in blocks, spawn looks for open ground.
 const SPAWN_SEARCH_RADIUS: i32 = 64;
 
@@ -193,6 +197,13 @@ pub struct Server {
     /// dedicated server has no business calling them and should use the
     /// `_as`/`_for` variants that name a player.
     pub local: Option<PlayerId>,
+    /// Where the last [`load_from`](Self::load_from) put a world it could not
+    /// open, until somebody has been told.
+    pub set_aside: Option<std::path::PathBuf>,
+    /// The players a client is connected for.
+    pub(crate) driven: std::collections::BTreeSet<PlayerId>,
+    /// Ticks until somebody in Creative who holds the button breaks the next.
+    creative_wait: std::collections::BTreeMap<PlayerId, u32>,
     pub blocks_registry: Option<Arc<BlockRegistry>>,
     pub terrain: Option<TerrainBlocks>,
     pub items: Option<ItemRegistry>,
@@ -221,6 +232,8 @@ pub struct Server {
     /// arrive late are handled by `refresh_view`'s backfill instead, which is
     /// where "new to *you*" belongs.
     last_pose: BTreeMap<PlayerId, (FixedVec3, Angle, Angle)>,
+    /// Whom each client was told of: who goes out of its sight is gone.
+    told: BTreeMap<PlayerId, std::collections::BTreeSet<PlayerId>>,
     /// The items each client was last told about, so an unchanged inventory is
     /// not re-sent. Same reasoning as `last_pose`, and the same trap avoided by
     /// `open_view` sending a fresh copy to anyone who joins.
@@ -549,8 +562,12 @@ impl Server {
             shirts: BTreeMap::new(),
             assigned_changed: false,
             last_pose: BTreeMap::new(),
+            told: BTreeMap::new(),
             last_items: BTreeMap::new(),
             local: Some(PlayerId::LOCAL),
+            set_aside: None,
+            driven: std::collections::BTreeSet::new(),
+            creative_wait: std::collections::BTreeMap::new(),
         };
         // The local client is watching from the start. A `Server` with no view
         // would queue every effect into nothing, which is not a smaller server
@@ -941,6 +958,14 @@ impl Server {
     /// here. It is not the right answer to a question this block is not asking.
     fn centre_player(&self) -> Option<PlayerId> {
         self.local
+            // Somebody who is here goes before a body that was saved and has
+            // no client.
+            .or_else(|| {
+                self.driven
+                    .iter()
+                    .copied()
+                    .find(|&w| self.sim.get(w).is_some())
+            })
             .or_else(|| self.sim.players().next().map(|(id, _)| id))
     }
 
@@ -973,8 +998,24 @@ impl Server {
     /// expressed in terms of it, rather than a second path (Rule 5).
     pub fn tick_sim_all(&mut self, inputs: &PlayerInputs) {
         let terrain = self.terrain();
+        let before: Vec<(PlayerId, FixedVec3)> =
+            self.sim.players().map(|(id, p)| (id, p.pos)).collect();
         self.sim
             .tick(Arc::make_mut(&mut self.world), inputs, terrain);
+        // Whoever is at the start all at once died. The start may have been
+        // dug away or built over since, so they wake where there is room, and
+        // that is their start from now on.
+        for (who, was) in before {
+            let back = |p: &&Player| p.pos == p.spawn && was != p.spawn;
+            let Some(spawn) = self.sim.get(who).filter(back).map(|p| p.spawn) else {
+                continue;
+            };
+            let [x, _, z] = spawn.floor_block();
+            if let Some(at) = self.open_surface_near(x, z, terrain, false) {
+                let p = self.sim.player_mut(who);
+                (p.pos, p.spawn) = (at, at);
+            }
+        }
     }
 
     /// One tick of every player's break-in-progress (block 2.14).
@@ -1053,12 +1094,21 @@ impl Server {
         }
         if !breaking {
             self.mining.remove(&who);
+            self.creative_wait.remove(&who);
             return;
         }
         let Some(p) = self.sim.get(who) else {
             self.mining.remove(&who);
             return;
         };
+        let creative = p.is_creative();
+        // One click is one block: held down, the next goes a while later.
+        if let Some(wait) = self.creative_wait.get_mut(&who).filter(|w| **w > 0) {
+            if creative {
+                *wait -= 1;
+                return;
+            }
+        }
         let (origin, dir) = (p.pos.to_f32(), p.look_dir_f32().to_array());
         let held = p.inventory.selected_stack().map(|s| s.item());
 
@@ -1113,6 +1163,9 @@ impl Server {
             return;
         }
         self.mining.remove(&who);
+        if creative {
+            self.creative_wait.insert(who, CREATIVE_REPEAT_TICKS);
+        }
         // The server raycast to decide what was hit, and counted the ticks that
         // earned it. Nothing the client said is taken on trust here beyond
         // "the button is down", which is the only thing it can know.
@@ -1316,11 +1369,14 @@ impl Server {
                 // world someone played must never be lost to a generator
                 // change -- it can be loaded again by a build that reads it.
                 match set_aside_as(dir, "unloaded") {
-                    Ok(kept) => log::error!(
-                        "could not load {}: {e} -- kept it as {} and starting a fresh world",
-                        dir.display(),
-                        kept.display()
-                    ),
+                    Ok(kept) => {
+                        log::error!(
+                            "could not load {}: {e} -- kept it as {} and starting a fresh world",
+                            dir.display(),
+                            kept.display()
+                        );
+                        self.set_aside = Some(kept);
+                    }
                     Err(io) => log::error!(
                         "could not load {}: {e}, nor move it aside ({io}) -- starting a fresh \
                          world, which will not be saved over it",
@@ -1368,6 +1424,10 @@ impl Server {
         let mut sim = Sim::new(0, fresh());
         for &(who, _) in &watching {
             sim.keep(who, fresh());
+        }
+        // `Sim::new` seats player 0; nobody may be driving that one here.
+        if !self.views.contains_key(&PlayerId::LOCAL) {
+            sim.leave(PlayerId::LOCAL);
         }
         self.sim = sim;
         self.world = Arc::new(World::with_seed(seed));
@@ -1491,6 +1551,10 @@ impl Server {
         // somebody else -- but a table that only grows is still a leak on a
         // server that stays up.
         self.last_pose.remove(&who);
+        self.told.remove(&who);
+        for told in self.told.values_mut() {
+            told.remove(&who);
+        }
         self.last_items.remove(&who);
         for view in self.views.values_mut() {
             view.push(Effect::PlayerGone(who));
@@ -1577,6 +1641,7 @@ impl Server {
                 if let Some(shirt) = shirt {
                     view.push(Effect::PlayerShirt { who: id, shirt });
                 }
+                self.told.entry(who).or_default().insert(id);
                 view.push(Effect::PlayerMoved {
                     who: id,
                     pos,
@@ -1677,6 +1742,7 @@ impl Server {
                     if let Some(&shirt) = shirts.get(&who) {
                         view.push(Effect::PlayerShirt { who, shirt });
                     }
+                    self.told.entry(watcher).or_default().insert(who);
                     view.push(Effect::PlayerMoved {
                         who,
                         pos,
@@ -1685,6 +1751,23 @@ impl Server {
                     });
                 }
             }
+        }
+        // Out of sight is gone, also for who only stopped moving there: they
+        // would be left standing where they were last seen.
+        for (watcher, view) in self.views.iter_mut() {
+            let Some(told) = self.told.get_mut(watcher) else {
+                continue;
+            };
+            let sim = &self.sim;
+            told.retain(|&who| {
+                let there = sim
+                    .get(who)
+                    .is_some_and(|p| view.perceives(block_of(p.pos)));
+                if !there {
+                    view.push(Effect::PlayerGone(who));
+                }
+                there
+            });
         }
     }
 
@@ -1784,14 +1867,12 @@ impl Server {
         let mut words = text.split_whitespace();
         let reply = match words.next() {
             Some("tp") => {
-                let coords: Option<[f32; 3]> = (|| {
-                    Some([
-                        words.next()?.parse().ok()?,
-                        words.next()?.parse().ok()?,
-                        words.next()?.parse().ok()?,
-                    ])
-                })();
-                let Some([x, y, z]) = coords else {
+                // As a log or a message writes them too: `[1, 2, 3]`.
+                let rest = text.trim_start().trim_start_matches("tp");
+                let numbers = rest.split(|c: char| c.is_whitespace() || "[](),".contains(c));
+                let numbers = numbers.filter(|n| !n.is_empty()).map(str::parse::<f32>);
+                let coords: Result<Vec<f32>, _> = numbers.collect();
+                let Ok(&[x, y, z]) = coords.as_deref() else {
                     self.reply(who, "usage: /tp x y z".to_string());
                     return;
                 };
@@ -1809,7 +1890,13 @@ impl Server {
                     return;
                 }
                 let player = self.sim.player_mut(who);
-                player.pos = FixedVec3::from_f32([x, y, z]);
+                let to = FixedVec3::from_f32([x, y, z]);
+                // A spectator's view goes there, and the body keeps waiting where
+                // F4 was pressed.
+                if player.move_spectator(to) {
+                    return;
+                }
+                player.pos = to;
                 player.velocity = FixedVec3::ZERO;
                 player.fall_distance = cubara_voxel::Fixed::ZERO;
                 player.on_ground = false;
@@ -2329,6 +2416,7 @@ impl Server {
             // rather than something the server took on trust.
             return;
         };
+        let smelting = f.input.map(|(id, _)| id);
         let (slot, wear) = match slot {
             FurnaceSlot::Input => (&mut f.input, &mut f.input_wear),
             FurnaceSlot::Fuel => (&mut f.fuel, &mut f.fuel_wear),
@@ -2354,6 +2442,10 @@ impl Server {
                 ItemState::Durability { remaining } => Some(remaining),
                 ItemState::None => None,
             };
+        }
+        // Something else to smelt starts from nothing.
+        if f.input.map(|(id, _)| id) != smelting {
+            f.progress = 0;
         }
         let given = previous.and_then(|(id, c, w)| slot_stack(items, id, c, w));
         self.sim.player_mut(who).crafting.set_held(given);
@@ -2575,6 +2667,16 @@ impl Server {
             }
         }
 
+        // Not into anybody: it would stand round their head or their legs.
+        if registry.is_solid(block)
+            && self
+                .sim
+                .players()
+                .any(|(_, p)| !p.is_spectating() && stands_in(p, target))
+        {
+            return None;
+        }
+
         // Only now that the placement is certain to happen. Creative doesn't
         // spend it -- `held` above already proved the slot isn't empty, which
         // is all creative needs; what's left keeps its full count.
@@ -2603,6 +2705,16 @@ impl Server {
         }
         Some(cc)
     }
+}
+
+/// Whether any of `p`'s body is in `cell`.
+fn stands_in(p: &Player, cell: [i32; 3]) -> bool {
+    use cubara_sim::physics::{EYE_HEIGHT, HALF_WIDTH, HEIGHT};
+    use cubara_voxel::Fixed;
+    let feet = p.pos.y - EYE_HEIGHT;
+    let lo = [p.pos.x - HALF_WIDTH, feet, p.pos.z - HALF_WIDTH];
+    let hi = [p.pos.x + HALF_WIDTH, feet + HEIGHT, p.pos.z + HALF_WIDTH];
+    (0..3).all(|i| lo[i] < Fixed::from_blocks(cell[i] + 1) && hi[i] > Fixed::from_blocks(cell[i]))
 }
 
 /// A furnace slot's contents back as a stack, with its tool's remaining wear.
