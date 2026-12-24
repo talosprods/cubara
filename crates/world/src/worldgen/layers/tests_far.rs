@@ -10,6 +10,7 @@ use crate::maps_seed;
 use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
 use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::LandRules;
 use crate::worldgen::{places, WorldGen};
 use cubara_voxel::rock::ROCKS;
 
@@ -322,7 +323,9 @@ fn a_far_patch_of_layers_is_prepared_whole() {
 #[test]
 fn a_patch_of_layers_has_room_for_its_faces() {
     let seed = maps_seed(1000);
-    let plain = WorldGen::with_maps(1000, Maps::for_the_game(seed));
+    // The land that `with_layers` has.
+    let plain = Maps::game_on(seed, LandRules::AS_BUILT);
+    let plain = WorldGen::with_maps(1000, plain);
     let layered = WorldGen::with_maps(1000, Maps::with_layers(seed));
     let (x, z) = places::steep_place(&plain, 128, 40).expect("the seed has relief");
     for level in [4, 5, 6, 7, 8, 10] {

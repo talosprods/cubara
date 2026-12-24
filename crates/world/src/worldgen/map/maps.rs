@@ -230,7 +230,8 @@ impl Maps {
     /// It takes the game's own switches (the lakes with the basins' water, and the
     /// canyons) with the layers on top, or the lakes would go out of the world with the
     /// layers coming in: `the_layers_come_with_all_that_the_game_has` goes red when the
-    /// two differ.
+    /// two differ. Its land is the one before world version 9 (`LandRules::AS_BUILT`):
+    /// the canyons that its tests and pictures stand on lie there.
     pub fn with_layers(seed: u64) -> Arc<Self> {
         Self::build_with(
             seed,
