@@ -392,6 +392,42 @@ fn what_is_generated_is_at_rest() {
     }
 }
 
+/// How often a brook goes over an edge without a fall (#616): in 16 squares of 384 blocks,
+/// 4 km apart, in each of five worlds. Prints, per world, how many chunk columns of rivers
+/// it walked, how many cells past an edge are about to run, and how far down it is there.
+#[test]
+#[ignore = "a measurement; prints its table"]
+fn how_often_a_brook_goes_over_an_edge() {
+    println!("| Seed | Chunk columns | River's top cells | Edges | Down, blocks |\n|---|---|---|---|---|");
+    for seed in [crate::DEFAULT_SEED, 1, 99, 1000, 2000] {
+        let mut land = Land::new(World::with_seed(seed));
+        let (mut chunks, mut tops, mut edges) = (0, 0, Vec::<Cell>::new());
+        for k in 0..16 {
+            let corner = [k % 4 - 2, k / 4 - 2].map(|v| v * 256);
+            let such = |own: Ground| own.water.is_some() && own.flow != 0;
+            let columns = columns_with(&land.world, corner, 24, such);
+            let walked = land.walk(&columns);
+            chunks += columns.len();
+            tops += walked.river_tops;
+            for (p, ..) in walked.unrest {
+                let near = |q: &Cell| (q[0] - p[0]).abs().max((q[2] - p[2]).abs()) < 24;
+                if !edges.iter().any(near) {
+                    edges.push(p);
+                }
+            }
+        }
+        let down = edges.iter().map(|&[x, y, z]| {
+            let own = land.world.worldgen.ground_at(x, z);
+            y - own.water.unwrap_or(own.surface)
+        });
+        let down: Vec<i32> = down.collect();
+        println!(
+            "| {seed} | {chunks} | {tops} | {} | {down:?} at {edges:?} |",
+            edges.len()
+        );
+    }
+}
+
 /// **The same with the caves along the cracks** (`docs/CAVES.md` §4.7): one under a river, a
 /// lake or the sea is dry, and no water there is about to run into it.
 #[test]
