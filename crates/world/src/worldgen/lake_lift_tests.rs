@@ -785,3 +785,62 @@ fn the_held_lines_out_found() {
         }
     }
 }
+
+/// A finder for pictures (#602): the stands on the ground from which both a joint and its
+/// lake's middle are in sight, 500 to 800 blocks away (inside the blocks) and 1,500 to 2,500
+/// (on the far terrain), on the game's seed.
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_stands_in_sight_of_a_joint_found() {
+    let gen = WorldGen::new(crate::DEFAULT_SEED);
+    let ground = |x: f64, z: f64| f64::from(gen.maps().ground(x as i32, z as i32)) / 256.0;
+    // The least room between the line of sight and the ground, past the first 48 blocks.
+    let room = |from: [f64; 3], to: [f64; 3]| {
+        let len = ((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+        let steps = (len / 8.0) as usize;
+        let mut least = f64::MAX;
+        for i in 6..steps {
+            let t = i as f64 / steps as f64;
+            let at = [0, 1, 2].map(|k| from[k] + (to[k] - from[k]) * t);
+            least = least.min(at[1] - ground(at[0], at[2]));
+        }
+        least
+    };
+    for (name, joint, lake, top) in [
+        ("worst", [-56836.0, -7236.0], [-56926.0, -7372.0], 285.03),
+        ("ordinary", [118133.0, 47952.0], [117931.0, 47781.0], 24.11),
+    ] {
+        let to_joint = [joint[0], ground(joint[0], joint[1]) + 1.0, joint[1]];
+        let to_lake = [lake[0], top, lake[1]];
+        for (what, radii) in [
+            ("near", [500.0, 650.0, 800.0]),
+            ("far", [1500.0, 2000.0, 2500.0]),
+        ] {
+            let mut found = Vec::new();
+            for r in radii {
+                for b in 0..32 {
+                    let a = f64::from(b) * std::f64::consts::TAU / 32.0;
+                    let (x, z) = (
+                        (joint[0] + r * a.cos()).floor(),
+                        (joint[1] + r * a.sin()).floor(),
+                    );
+                    let eye = [x + 0.5, ground(x, z) + 2.6, z + 0.5];
+                    let least = room(eye, to_joint).min(room(eye, to_lake));
+                    found.push((least, r, b, eye));
+                }
+            }
+            found.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (least, r, b, eye) in found.iter().take(4) {
+                println!(
+                    "STAND {name} {what}: room {least:.1} from {r:.0} blocks, bearing {b}/32: --stand {:.0},{:.0} (eye {:.1}); the joint at ({:.0}, {:.1}, {:.0})",
+                    eye[0] - 0.5,
+                    eye[2] - 0.5,
+                    eye[1],
+                    to_joint[0],
+                    to_joint[1],
+                    to_joint[2]
+                );
+            }
+        }
+    }
+}
