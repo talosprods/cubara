@@ -473,7 +473,8 @@ impl Cracks {
     /// [`shape`](Self::shape), which asks its pieces for a column anew for every
     /// block of it; here a column asks each piece once.
     pub fn carve(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Carved {
-        let mut columns = Vec::new();
+        // What is hollow, and the bridges of rock through it.
+        let mut columns: Vec<[u32; 2]> = Vec::new();
         if !self.is_empty() {
             columns.resize(area.columns(), [0; 2]);
         }
