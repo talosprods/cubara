@@ -712,7 +712,7 @@ fn walls_on(h: &[i32]) -> Vec<(usize, usize)> {
 fn the_wall_north_of_a_stand() {
     let seed = crate::DEFAULT_SEED;
     let game = WorldGen::new(seed);
-    let bare = WorldGen::with_maps(seed, Maps::with_canyons(seed));
+    let bare = WorldGen::with_maps(seed, Maps::with_canyons(super::maps_seed(seed)));
     let hy = hydro::Hydro::new(game.maps().clone());
     let mut near = hydro::Near::default();
     hy.near_area([117500.0, 47300.0], [118700.0, 48100.0], 0, &mut near);
@@ -747,15 +747,47 @@ fn the_wall_north_of_a_stand() {
     }
 }
 
-/// How often a wall stands on flat low land (`walls_on`): over 100 places of 1 km x 1 km
-/// of the game's seed, on lines 16 blocks apart both ways, with what lies at its foot and
-/// whether the world without lakes has it too.
+/// The tops (the ground the sky sees, pits of caves included) in front of the stand of
+/// `ordinary-near-500`, as surface minus top per column, 2 blocks apart, in the game's world
+/// and without lakes.
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_wall_in_front_of_the_stand_by_its_tops() {
+    let seed = crate::DEFAULT_SEED;
+    let game = WorldGen::new(seed);
+    let bare = WorldGen::with_maps(seed, Maps::with_canyons(super::maps_seed(seed)));
+    for (name, gen) in [("game", &game), ("no lakes", &bare)] {
+        println!("TOPS {name}: stand at (118133, 47452); a row per z, x from 118073 to 118193; depth of the pit, '.' none");
+        for z in (47446..47530).step_by(2) {
+            let row: String = (118073..118195)
+                .step_by(2)
+                .map(|x| {
+                    let c = gen.column(x, z);
+                    match c.surface - c.top {
+                        0 => '.',
+                        d @ 1..=9 => char::from(b'0' + d as u8),
+                        _ => '#',
+                    }
+                })
+                .collect();
+            let c = gen.column(118133, z);
+            println!(
+                "TOPS {name} z {z}: {row} surface {} top {} water {:?}",
+                c.surface, c.top, c.water_top
+            );
+        }
+    }
+}
+
+/// How often a wall stands on flat low land (`walls_on`), over the tops (the ground the sky
+/// sees, so the pit a cave opens counts): 100 places of 1 km x 1 km of the game's seed, on
+/// lines 16 blocks apart both ways. A wall is a pit's when the columns at its foot stand
+/// under their surface.
 #[test]
 #[ignore = "a measurement; prints its table"]
 fn the_walls_on_flat_low_land_counted() {
     let seed = crate::DEFAULT_SEED;
     let game = WorldGen::new(seed);
-    let bare = WorldGen::with_maps(seed, Maps::with_canyons(seed));
     let mut s = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = || {
         s = s
@@ -763,9 +795,9 @@ fn the_walls_on_flat_low_land_counted() {
             .wrapping_add(1442695040888963407);
         ((s >> 33) % 400_000) as i32 - 200_000
     };
-    // [any wall, water at the foot, a dry bed at the foot, none of the two, also without lakes]
-    let mut places = [0usize; 5];
-    let mut walls = [0usize; 5];
+    // [any wall, a cave's pit, the surface's own, a pit 16 columns or more across]
+    let mut places = [0usize; 4];
+    let mut walls = [0usize; 4];
     let mut done = 0;
     while done < 100 {
         let (x0, z0) = (next(), next());
@@ -774,8 +806,8 @@ fn the_walls_on_flat_low_land_counted() {
             continue;
         }
         done += 1;
-        let mut here = [0usize; 5];
-        let mut first: Option<(i32, i32, i32)> = None;
+        let mut here = [0usize; 4];
+        let mut first: Option<(i32, i32, i32, usize)> = None;
         for along_x in [true, false] {
             for line in (0..1000).step_by(16) {
                 let at = |i: usize| {
@@ -785,53 +817,50 @@ fn the_walls_on_flat_low_land_counted() {
                         (x0 + line, z0 + i as i32)
                     }
                 };
-                let g: Vec<_> = (0..1000)
-                    .map(|i| game.ground_at(at(i).0, at(i).1))
-                    .collect();
-                let h: Vec<i32> = g.iter().map(|g| g.surface).collect();
+                let c: Vec<_> = (0..1000).map(|i| game.column(at(i).0, at(i).1)).collect();
+                let h: Vec<i32> = c.iter().map(|c| c.top).collect();
                 for (i, w) in walls_on(&h) {
-                    // The low side's eight columns from the wall's foot.
-                    let low = if h[i] < h[i + w] {
-                        i - 7..i + 1
-                    } else {
-                        i + w..i + w + 8
-                    };
-                    let wet = g[low.clone()].iter().any(|g| g.water.is_some());
-                    let dry = g[low].iter().any(|g| g.dry_bed);
-                    let (a, b) = (at(i), at(i + w));
-                    let too = (bare.ground_at(a.0, a.1).surface - bare.ground_at(b.0, b.1).surface)
-                        .abs()
-                        >= 6;
+                    let foot = if h[i] < h[i + w] { i } else { i + w };
+                    let pit = c[foot].top < c[foot].surface;
+                    // How many columns of the line the pit is across, from the foot.
+                    let mut across = 0;
+                    if pit {
+                        let (mut a, mut b) = (foot, foot);
+                        while a > 0 && c[a - 1].top < c[a - 1].surface {
+                            a -= 1;
+                        }
+                        while b + 1 < 1000 && c[b + 1].top < c[b + 1].surface {
+                            b += 1;
+                        }
+                        across = b - a + 1;
+                    }
                     here[0] += 1;
-                    here[1] += usize::from(wet);
-                    here[2] += usize::from(dry && !wet);
-                    here[3] += usize::from(!dry && !wet);
-                    here[4] += usize::from(too);
-                    if !wet && first.is_none() {
-                        first = Some((a.0, a.1, h[i + w] - h[i]));
+                    here[1] += usize::from(pit);
+                    here[2] += usize::from(!pit);
+                    here[3] += usize::from(across >= 16);
+                    if first.is_none() {
+                        first = Some((at(i).0, at(i).1, h[i + w] - h[i], across));
                     }
                 }
             }
         }
-        for k in 0..5 {
+        for k in 0..4 {
             walls[k] += here[k];
             places[k] += usize::from(here[k] > 0);
         }
         println!(
-            "PLACE ({x0}, {z0}) ground {mid}: walls {} wet foot {} dry bed {} neither {} also without lakes {}; first dry {first:?}",
-            here[0], here[1], here[2], here[3], here[4]
+            "PLACE ({x0}, {z0}) ground {mid}: walls {} a pit's {} the surface's {} pits 16 across {}; first {first:?}",
+            here[0], here[1], here[2], here[3]
         );
     }
+    println!("| | Any wall | A cave's pit | The surface's own | A pit 16 columns or more across |");
+    println!("|---|---|---|---|---|");
     println!(
-        "| | Any wall | Water at the foot | A dry bed at the foot | Neither | Also without lakes |"
-    );
-    println!("|---|---|---|---|---|---|");
-    println!(
-        "| Places of 100 | {} | {} | {} | {} | {} |",
-        places[0], places[1], places[2], places[3], places[4]
+        "| Places of 100 | {} | {} | {} | {} |",
+        places[0], places[1], places[2], places[3]
     );
     println!(
-        "| Walls met on the lines | {} | {} | {} | {} | {} |",
-        walls[0], walls[1], walls[2], walls[3], walls[4]
+        "| Walls met on the lines | {} | {} | {} | {} |",
+        walls[0], walls[1], walls[2], walls[3]
     );
 }
