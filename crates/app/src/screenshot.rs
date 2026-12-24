@@ -18,8 +18,8 @@ use cubara_render::{headless, load_registry, Lighting, Shot};
 use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
 use cubara_world::mesh::{mesh_nodes, mesh_region};
-use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
-use cubara_world::WorldGen;
+use cubara_world::node::{desired_nodes_3d, schedule_for_radius, NodeKey};
+use cubara_world::{World, WorldGen};
 
 use crate::streaming::{to_meshed_node, VERTICAL_LOD_SQUASH};
 
@@ -96,11 +96,24 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hour: Option<crate::day::Moment>,
-    cracks: bool,
+    world: &World,
+) {
+    shoot(path, view, menu, paths, hour, world, None);
+}
+
+/// [`run`], of a world somebody dug in, and of these voxel nodes alone (and no far
+/// terrain) where `only` names them.
+pub fn shoot(
+    path: &str,
+    view: Option<View>,
+    menu: Option<String>,
+    paths: &crate::paths::SavePaths,
+    hour: Option<crate::day::Moment>,
+    world: &World,
+    only: Option<Vec<NodeKey>>,
 ) {
     // `--time`, or the light every screenshot had.
     let at_hour = hour.map_or_else(Lighting::default, crate::day::Moment::light);
-    let world = crate::caves::world(cracks);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -120,7 +133,7 @@ pub fn run(
             let shot = Shot::default();
             let schedule = schedule_for_radius(shot.region_radius);
             let built = mesh_region(
-                &world,
+                world,
                 &registry,
                 &layer_of,
                 ChunkCoord::new(0, 0, 0),
@@ -133,9 +146,11 @@ pub fn run(
         // The nodes the game streams around a player standing at `eye`.
         Some(v) => {
             let centre = ChunkCoord::from_world_pos(v.eye);
-            let nodes =
-                desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule_for_radius(v.radius));
-            let built = mesh_nodes(&world, &registry, &layer_of, nodes, blocks);
+            let alone = only.is_some();
+            let nodes = only.unwrap_or_else(|| {
+                desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule_for_radius(v.radius))
+            });
+            let built = mesh_on_all(world, &registry, &layers, nodes, blocks);
             let shot = Shot {
                 width: v.size.0,
                 height: v.size.1,
@@ -167,7 +182,9 @@ pub fn run(
                 Some(hole),
                 quality,
                 v.far_quad_scale,
-            ) {
+            )
+            .filter(|_| !alone)
+            {
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
                 far = cubara_world::far::build_with(
@@ -263,6 +280,24 @@ pub fn run(
         frame.width,
         frame.height
     );
+}
+
+/// [`mesh_nodes`] on every core.
+fn mesh_on_all(
+    world: &World,
+    registry: &cubara_voxel::BlockRegistry,
+    layers: &TextureLayers,
+    mut nodes: Vec<NodeKey>,
+    blocks: cubara_world::TerrainBlocks,
+) -> Vec<cubara_world::mesh::BuiltNode> {
+    const PART: usize = 16;
+    nodes.sort();
+    let built = crate::look::on_all(nodes.len().div_ceil(PART), |i| {
+        let part = nodes[i * PART..nodes.len().min((i + 1) * PART)].to_vec();
+        let layer_of = |name: &str| layers.layer_of(name);
+        mesh_nodes(&world.snapshot(), registry, &layer_of, part, blocks)
+    });
+    built.into_iter().flatten().collect()
 }
 
 #[cfg(test)]

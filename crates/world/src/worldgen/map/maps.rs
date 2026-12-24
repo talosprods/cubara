@@ -201,6 +201,18 @@ impl Maps {
         )
     }
 
+    /// Maps of another seed with every switch as it stands here.
+    pub fn of_seed(&self, seed: u64) -> Arc<Self> {
+        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
+        let steep = if self.steep.rock().is_some() {
+            Self::steep_of_the_game(seed)
+        } else {
+            Steep::new(seed)
+        };
+        let switches = [lakes, canyons, layers, self.cracks];
+        Self::build_with(seed, steep, KEEP, self.reach, switches)
+    }
+
     /// Maps of the same land for a world with the caves along the cracks
     /// (`docs/CAVES.md`, `WorldGen::with_cracks`), made anew with every other switch
     /// as it stands here.

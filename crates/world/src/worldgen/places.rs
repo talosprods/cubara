@@ -353,3 +353,52 @@ pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
             && gen.surface_height(x, z) >= SEA_LEVEL + 4
     })
 }
+
+/// Where to stand in the caves along the cracks of a box, and which way to look: in a
+/// passage a fifth of the way along it, towards the other end, and in a room or a hall
+/// at its side, across it. (For the pictures of the rock layers.)
+pub fn cave_eyes(
+    gen: &WorldGen,
+    min: [i32; 3],
+    max: [i32; 3],
+) -> Vec<(&'static str, [f64; 3], [f64; 3])> {
+    let Some(cracks) = gen.cracks.as_ref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (_, piece) in gen.cracks_over(cracks, min, max).pieces() {
+        match *piece {
+            Piece::Passage { line, .. } => {
+                let [a, b] = [1, 4].map(|fifths| {
+                    let [x, z] = line.at(line.length() * fifths / 5).map(|v| v as f64 / 16.0);
+                    let rows = piece.rows(x.floor() as i32, z.floor() as i32, WHOLE);
+                    [x, f64::from(rows.start), z]
+                });
+                let eye = [a[0], a[1] + 1.62, a[2]];
+                out.push(("passage", eye, [b[0] - a[0], b[1] - a[1], b[2] - a[2]]));
+                out.push((
+                    "passage",
+                    [b[0], b[1] + 1.62, b[2]],
+                    [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+                ));
+            }
+            Piece::Room {
+                at,
+                floor,
+                radii,
+                high,
+            } => {
+                let kind = if high >= 14 { "hall" } else { "room" };
+                let [x, z] = at.map(|v| v as f64 / 16.0);
+                let far = f64::from(radii[0].min(radii[1])) * 0.7;
+                for [dx, dz] in GROUND_DIRECTIONS {
+                    let [dx, dz] = [f64::from(dx), f64::from(dz)];
+                    let eye = [x - dx * far, f64::from(floor) + 1.62, z - dz * far];
+                    out.push((kind, eye, [dx, 0.12, dz]));
+                }
+            }
+            Piece::Shaft { .. } => {}
+        }
+    }
+    out
+}

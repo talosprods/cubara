@@ -1444,12 +1444,7 @@ impl Server {
 
     /// An unedited world of `seed` with the caves this server's world has.
     fn unedited(&self, seed: u64) -> World {
-        let world = World::with_seed(seed);
-        if self.world.maps().has_cracks() {
-            world.with_cracks()
-        } else {
-            world
-        }
+        World::with_maps(seed, self.world.maps().of_seed(cubara_world::maps_seed(seed)))
     }
 
     /// Replace this world with a fresh one on `seed` -- the pause menu's New

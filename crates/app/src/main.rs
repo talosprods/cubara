@@ -48,6 +48,7 @@ mod gpu_lifecycle;
 #[cfg(test)]
 mod late_cover;
 mod lod_motion;
+mod look;
 #[cfg(test)]
 mod lod_probe;
 #[cfg(test)]
@@ -1410,6 +1411,12 @@ fn main() {
         std::process::exit(2);
     });
 
+    // `--rock layers` (`look.rs`).
+    let layers = look::asked_for(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+
     // The dedicated server: `cubara server [options]`.
     //
     // A subcommand rather than a separate download, because a machine that has
@@ -2063,10 +2070,9 @@ fn main() {
         }
         let eye = match stand {
             Some((x, z)) => {
-                let mut gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
-                if cracks {
-                    gen = gen.with_cracks();
-                }
+                let seed = cubara_world::World::new().seed();
+                let maps = std::sync::Arc::clone(look::world(layers, cracks).maps());
+                let gen = cubara_world::WorldGen::with_maps(seed, maps);
                 let eye = screenshot::standing_eye(&gen, x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
@@ -2117,13 +2123,19 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, hour, cracks);
+        screenshot::run(path, view, menu, &paths, hour, &look::world(layers, cracks));
+        return;
+    }
+    if let Some(folder) = time_flag("--look-at-layers") {
+        look::run(std::path::Path::new(folder), time_flag("--places"), &paths, hour);
         return;
     }
 
     // The window keeps what it plays: never in the owner's own world.
-    if cracks && present::refuse_owners_world(&paths).is_err() {
-        eprintln!("--caves cracks in a window needs --world <dir>: a test's own world");
+    if (cracks || layers) && present::refuse_owners_world(&paths).is_err() {
+        eprintln!(
+            "--caves cracks and --rock layers in a window need --world <dir>: a test's own world"
+        );
         std::process::exit(2);
     }
     let event_loop = EventLoop::new().expect("create event loop");
@@ -2147,7 +2159,7 @@ fn main() {
         connect_to,
         game: Game::over(
             paths.clone(),
-            cubara_server::Server::over(caves::world(cracks)),
+            cubara_server::Server::over(look::world(layers, cracks)),
         ),
         paths,
         bench,
