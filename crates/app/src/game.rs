@@ -5162,9 +5162,9 @@ mod tests {
 
     /// In the light of the world an edit names more than the chunks whose
     /// blocks it touches: every chunk its light reaches too, each once and
-    /// after those (`docs/LIGHT.md` §5.5). A stone put in the air, three
-    /// blocks from every side of its chunk, touches that chunk alone; it
-    /// shades what is under it and beside it, in the chunks round it too.
+    /// after those (`docs/LIGHT.md` §5.5). A stone put in the air, well
+    /// inside its chunk, touches that chunk alone; it shades what is under
+    /// it and beside it, in the chunks round it too.
     #[test]
     fn an_edit_names_the_chunks_its_light_reaches() {
         let (mut game, ground) = game_looking_at_ground();
@@ -5173,7 +5173,7 @@ mod tests {
         let land = Arc::new(light::FactsCache::new(terrain, &registry));
         game.light_by(Some(Arc::clone(&land)));
         // The ground looked at lies on a corner of its chunk.
-        let stone = ground.map(|c| c + 3);
+        let stone = [ground[0] + 3, ground[1] + 8, ground[2] + 3];
         let before = light::edit_facts(game.world(), &land, stone);
 
         game.server_mut().set_block(stone, terrain.stone);
