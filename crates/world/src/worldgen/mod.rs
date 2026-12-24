@@ -6289,12 +6289,28 @@ pub(crate) mod tests {
     /// or a floor always one block down would pass.
     #[test]
     fn a_pits_floor_is_the_first_ground_under_the_carved_surface() {
-        let gen = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+        let old = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+        let [whole, soil, stone] = pit_floors(&old, (-848, 4832), 128);
+        assert!(
+            whole > 10_000 && soil > 50 && stone > 500,
+            "{whole} whole columns, {soil} soil floors, {stone} stone floors"
+        );
+        // And in the game, where a cave opens in the wall of a sinkhole.
+        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let [whole, soil, stone] = pit_floors(&gen, places::pits(&gen, 1)[0], 32);
+        assert!(
+            whole > 3_000 && soil + stone > 5,
+            "{whole} whole columns, {soil} soil floors, {stone} stone floors in a sinkhole"
+        );
+    }
+
+    /// That, in the square of so many blocks to either side of a place: how many columns
+    /// are whole, and how many show soil at the floor of a pit, and stone.
+    fn pit_floors(gen: &WorldGen, (mx, mz): (i32, i32), half: i32) -> [u32; 3] {
         let blocks = test_blocks();
-        let (mx, mz): (i32, i32) = (-848, 4832);
         let (mut whole, mut soil, mut stone) = (0, 0, 0);
-        for z in mz - 128..mz + 128 {
-            for x in mx - 128..mx + 128 {
+        for z in mz - half..mz + half {
+            for x in mx - half..mx + half {
                 let surface = gen.surface_height(x, z);
                 let Some(floor) = gen.pit_floor(x, z, surface) else {
                     assert!(
@@ -6308,6 +6324,7 @@ pub(crate) mod tests {
                             water_top: ground.water,
                             fill16: ground.fill16,
                             flow: ground.flow,
+                            cover: ground.cover,
                             ..Column::whole(surface)
                         }
                     );
@@ -6350,10 +6367,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert!(
-            whole > 10_000 && soil > 50 && stone > 500,
-            "{whole} whole columns, {soil} soil floors, {stone} stone floors"
-        );
+        [whole, soil, stone]
     }
 
     #[test]
