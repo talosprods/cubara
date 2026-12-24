@@ -166,8 +166,8 @@ fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
 }
 
 /// **The river runs through a dropped lake in its bed** (the player's question, not the
-/// cause's): in the biggest lakes the rule drops, the points of the rivers that drain
-/// `A_SIDE` or more (the trunks, not the side streams whose water a lift takes anyway) that
+/// cause's): in the biggest lakes the rule drops, the points of the trunk rivers (not the
+/// side streams, whose water a lift takes anyway) that
 /// lie inside the outline have water at their bed, and no ground stands 8 blocks or more over
 /// it. A canyon's walls made from a query that cut every line at the dropped lake's shore had
 /// no course inside the outline and lifted all of it: on seed 1000 lake 9a10b098 had 9,208 of
@@ -175,7 +175,7 @@ fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
 /// unguarded query.
 #[test]
 fn the_river_under_a_dropped_lake_runs_in_its_bed() {
-    use super::canyon::walls::A_SIDE;
+    use super::canyon::walls::TRUNK_AREA;
     use super::hydro::Near;
     use crate::worldgen::map::node::wet_state;
     let (mut points, mut dry, mut plateau, mut lakes_looked_at) = (0usize, 0usize, 0usize, 0);
@@ -193,8 +193,8 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
             hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut near);
             let mut here = 0;
             for (piece, pts) in near.pieces() {
-                // The lines the canyon's walls keep: those of nodes that drain `A_SIDE` or
-                // more (a smaller stream's water a lift takes anyway, section 12.21.11).
+                // The lines the canyon's walls keep: the trunks, nodes that drain `TRUNK_AREA`
+                // or more (a smaller stream's water a lift takes anyway, section 12.21.11).
                 let r = crate::worldgen::map::REGION_NODES as i64;
                 let key = super::map::cache::RegionKey::new(
                     3,
@@ -204,7 +204,7 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
                 let big = gen.maps().made(key).water.nodes.iter().any(|n| {
                     i64::from(n.ix) == piece.gx.rem_euclid(r)
                         && i64::from(n.iz) == piece.gz.rem_euclid(r)
-                        && n.area >= A_SIDE
+                        && n.area >= TRUNK_AREA
                         && n.state != wet_state::NEVER
                 });
                 if !big {
@@ -236,52 +236,5 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
     assert!(
         dry * 50 <= points && plateau * 50 <= points,
         "the river is dry or under a plateau under dropped lakes"
-    );
-}
-
-#[test]
-#[ignore = "a debug print"]
-fn debug_the_courses_through_the_odd_lake() {
-    let gen = WorldGen::new(1000);
-    let maps = gen.maps().clone();
-    let hy = hydro::Hydro::new(maps.clone());
-    let l = wet_lakes(&gen)
-        .into_iter()
-        .find(|l| format!("{:x}", l.id).starts_with("ff54ef74"))
-        .unwrap();
-    let cell = crate::worldgen::canyon::CELL;
-    let plan = maps
-        .canyon_cell((l.x as i64).div_euclid(cell), (l.z as i64).div_euclid(cell))
-        .unwrap();
-    let climb = maps.canyon_rock().unwrap();
-    let made = super::canyon::walls::made(&hy, &plan.canyons[0], climb);
-    let (mut inside, mut inside_lifted, mut total) = (0, 0, 0);
-    for c in &made.courses {
-        for p in &c.pts {
-            total += 1;
-            if l.sdf(p.x, p.z) < 0.0 {
-                inside += 1;
-                if p.u > 0.0 {
-                    inside_lifted += 1;
-                }
-            }
-        }
-    }
-    let mut shown = 0;
-    for c in &made.courses {
-        for p in &c.pts {
-            if l.sdf(p.x, p.z) < 0.0 && shown < 12 {
-                shown += 1;
-                let col = gen.column(p.x as i32, p.z as i32);
-                println!(
-                    "course point ({:.0}, {:.0}) trunk {} l {:.0} (block {}) f {:.1} u {}: surface {} water {:?}",
-                    p.x, p.z, c.trunk, p.l, SEA_LEVEL + (p.l / 256.0) as i32, p.f, p.u, col.surface, col.water_top
-                );
-            }
-        }
-    }
-    println!(
-        "courses {}: points {total}, inside the outline {inside}, of them lifted by the search (u > 0) {inside_lifted}",
-        made.courses.len()
     );
 }
