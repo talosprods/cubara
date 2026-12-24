@@ -22,11 +22,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use cubara_voxel::{
-    build_node_bounded, Aabb, Beside, BlockRegistry, ChunkCoord, Envelope, LateCover, Mesh,
-    MeshContext, MorphColumns, NodeChunk, ParentFaces, ParentView, WallLayers,
+    build_node_bounded, Aabb, Beside, BlockRegistry, ChunkCoord, Envelope, LateCover, LightPass,
+    Mesh, MeshContext, MeshLight, MorphColumns, NodeChunk, ParentFaces, ParentView, WallLayers,
 };
 
+use crate::light::FactsCache;
 use crate::node::{desired_nodes, node_dist_sq, NodeKey, RingSchedule};
+use crate::node_light::{node_light, Around, NodeLight};
 use crate::worldgen::TreeSite;
 use crate::{TerrainBlocks, WorldSnapshot};
 
@@ -202,11 +204,26 @@ pub fn build_node(
     node: NodeKey,
     blocks: TerrainBlocks,
 ) -> BuiltNode {
-    let parents = |parent| parent_faces(world, registry, layer_of, parent, blocks);
-    build_node_with(world, registry, layer_of, node, blocks, &parents)
+    build_node_lit(world, registry, layer_of, node, blocks, None)
 }
 
-/// [`build_node`], with its parent's faces (the colour morph) from a
+/// [`build_node`] in the light of the world (`docs/LIGHT.md`): `land` is what
+/// its land is to light, kept for everybody who asks ([`FactsCache`]). With
+/// `None` there is no light to work out and every face is as bright as under
+/// the open sky, which is [`build_node`] and the game with `--light off`.
+pub fn build_node_lit(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    land: Option<&FactsCache>,
+) -> BuiltNode {
+    let parents = |parent| parent_faces(world, registry, layer_of, parent, blocks);
+    build_node_with(world, registry, layer_of, node, blocks, &parents, land)
+}
+
+/// [`build_node_lit`], with its parent's faces (the colour morph) from a
 /// [`ParentCache`] its siblings share: what the [`MeshPool`]'s workers do.
 pub fn build_node_shared(
     world: &Arc<WorldSnapshot>,
@@ -215,13 +232,14 @@ pub fn build_node_shared(
     node: NodeKey,
     blocks: TerrainBlocks,
     cache: &ParentCache,
+    land: Option<&FactsCache>,
 ) -> BuiltNode {
     let parents = |parent| {
         cache.get(world, parent, || {
             parent_faces(world, registry, layer_of, parent, blocks)
         })
     };
-    build_node_with(world, registry, layer_of, node, blocks, &parents)
+    build_node_with(world, registry, layer_of, node, blocks, &parents, land)
 }
 
 /// The faces of a parent node, indexed, for the colour morph: made by
@@ -235,6 +253,7 @@ fn build_node_with(
     node: NodeKey,
     blocks: TerrainBlocks,
     parents: &Parents,
+    land: Option<&FactsCache>,
 ) -> BuiltNode {
     // **One tile for the whole job** (the cold start of the maps' world): the
     // columns the node, its morph, its borders and its parent read are fitted
@@ -246,11 +265,12 @@ fn build_node_with(
         tiled = world.tiled_for(node);
         &tiled
     };
-    build_node_in(world, registry, layer_of, node, blocks, parents)
+    build_node_in(world, registry, layer_of, node, blocks, parents, land)
 }
 
 /// [`build_node_with`] over `world` as it is: tiled or not, the same node
 /// (the ground is the same at every column).
+#[allow(clippy::too_many_arguments)]
 fn build_node_in(
     world: &WorldSnapshot,
     registry: &BlockRegistry,
@@ -258,6 +278,7 @@ fn build_node_in(
     node: NodeKey,
     blocks: TerrainBlocks,
     parents: &Parents,
+    land: Option<&FactsCache>,
 ) -> BuiltNode {
     let chunk = world.node_at(node, blocks);
     let links = crate::visibility::node_links(chunk.as_ref(), registry);
@@ -266,7 +287,8 @@ fn build_node_in(
         .as_ref()
         .and_then(|_| morph_columns(world, node, blocks, parents));
     let (geometry, water) = chunk.as_ref().map_or((None, None), |c| {
-        mesh_chunk_with(world, registry, layer_of, node, blocks, c, columns.as_ref())
+        let columns = columns.as_ref();
+        mesh_chunk_with(world, registry, layer_of, node, blocks, c, columns, land)
     });
     // Both halves of this guard are belt-and-braces, not load-bearing on
     // their own, which is why neither has a dedicated test here (found by
@@ -324,6 +346,26 @@ pub fn mesh_node(
     mesh_node_with(world, registry, layer_of, node, blocks, true)
 }
 
+/// [`mesh_node`] in the light of the world ([`build_node_lit`]): what a
+/// census counts the light's cost in quads on.
+pub fn mesh_node_lit(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    land: Option<&FactsCache>,
+) -> Option<NodeGeometry> {
+    let chunk = world.node_at(node, blocks)?;
+    let parents = |parent| parent_faces(world, registry, layer_of, parent, blocks);
+    let columns = morph_columns(world, node, blocks, &parents);
+    let columns = columns.as_ref();
+    mesh_chunk_with(
+        world, registry, layer_of, node, blocks, &chunk, columns, land,
+    )
+    .0
+}
+
 /// [`mesh_node`], with the distance morph baked in or not (issue #380's
 /// study): `false` is the mesh as it was before the morph, which a census
 /// counts the morph's cost against.
@@ -348,6 +390,7 @@ pub fn mesh_node_with(
         blocks,
         &chunk,
         columns.as_ref(),
+        None,
     )
     .0
 }
@@ -374,6 +417,7 @@ pub fn mesh_node_faces(
         blocks,
         &chunk,
         columns.as_ref(),
+        None,
     )
     .0
 }
@@ -433,8 +477,9 @@ pub struct NeighbourBlocks<'a> {
     blocks: TerrainBlocks,
     /// What was found at each cell a face of the node is shaded from
     /// ([`slot`](Self::slot)), layer by layer (`y` outer, then `z`); `None`
-    /// for one not asked yet.
-    seen: Vec<std::cell::Cell<Option<Beside>>>,
+    /// for one not asked yet. With it, whether light passes the cell: a
+    /// leaf is solid and light passes it.
+    seen: Vec<std::cell::Cell<Option<(Beside, bool)>>>,
     ground: std::cell::RefCell<BorderGround>,
 }
 
@@ -466,16 +511,34 @@ impl<'a> NeighbourBlocks<'a> {
     /// node: a solid block, water, or neither.
     pub fn beside(&self, gx: i32, gy: i32, gz: i32) -> Beside {
         let g = [gx, gy, gz];
+        debug_assert!(
+            self.slot(g).is_some(),
+            "no face of {:?} is shaded from {g:?}",
+            self.node
+        );
+        self.found(g).0
+    }
+
+    /// Whether light passes the lattice cell `(gx, gy, gz)` outside the node
+    /// (`docs/LIGHT.md` §4.1): what a face's light is the mean of (§6.1).
+    /// Any row of a column beside the node can be asked: the coarse levels'
+    /// light climbs to find a way out (§5.4).
+    pub fn passes_light(&self, gx: i32, gy: i32, gz: i32) -> bool {
+        self.found([gx, gy, gz]).1
+    }
+
+    /// What is at `g`, and whether light passes it: looked up once for a
+    /// cell a face is shaded from, each time for any other.
+    fn found(&self, g: [i32; 3]) -> (Beside, bool) {
         let Some(slot) = self.slot(g) else {
-            debug_assert!(false, "no face of {:?} is shaded from {g:?}", self.node);
             return self.look_up(g);
         };
-        if let Some(beside) = self.seen[slot].get() {
-            return beside;
+        if let Some(found) = self.seen[slot].get() {
+            return found;
         }
-        let beside = self.look_up(g);
-        self.seen[slot].set(Some(beside));
-        beside
+        let found = self.look_up(g);
+        self.seen[slot].set(Some(found));
+        found
     }
 
     /// Where [`seen`](Self::seen) keeps the cell `g`: across the ground one
@@ -490,7 +553,7 @@ impl<'a> NeighbourBlocks<'a> {
             .then(|| ((y * across + z) * across + x) as usize)
     }
 
-    fn look_up(&self, g: [i32; 3]) -> Beside {
+    fn look_up(&self, g: [i32; 3]) -> (Beside, bool) {
         let (level, origin) = (self.node.level, self.node.world_origin());
         // The lattice's cells: `2^level` blocks wide and deep, one block tall
         // at every level (`NodeChunk::mesh_dims`).
@@ -498,16 +561,19 @@ impl<'a> NeighbourBlocks<'a> {
         let step = [w, self.node.drawn_row_blocks(), w];
         let p: [i32; 3] = std::array::from_fn(|k| origin[k] + g[k] * step[k]);
         if level > 0 {
-            return self.ground.borrow_mut().beside(self.world, p, level);
+            // A coarse lattice holds ground and water, and no leaf.
+            let beside = self.ground.borrow_mut().beside(self.world, p, level);
+            return (beside, beside != Beside::Solid);
         }
         let block = self.world.unnamed_block_at(p, self.blocks);
-        if self.registry.is_solid(block) {
+        let beside = if self.registry.is_solid(block) {
             Beside::Solid
         } else if self.registry.is_water(block) {
             Beside::Water
         } else {
             Beside::Open
-        }
+        };
+        (beside, self.registry.light(block).0 != LightPass::Opaque)
     }
 }
 
@@ -546,9 +612,11 @@ fn mesh_chunk_with(
     blocks: TerrainBlocks,
     chunk: &NodeChunk,
     columns: Option<&MorphColumns>,
+    land: Option<&FactsCache>,
 ) -> (Option<NodeGeometry>, Option<Mesh>) {
-    let (geometry, water) =
-        mesh_faces_with(world, registry, layer_of, node, blocks, chunk, columns);
+    let (geometry, water) = mesh_faces_with(
+        world, registry, layer_of, node, blocks, chunk, columns, land,
+    );
     let geometry = geometry.map(|mut geometry| {
         // What its top faces rise to when it is drawn late (issue #423, §9.25):
         // the envelope its generation worked out (`AnisoChunk::with_envelope`),
@@ -657,6 +725,7 @@ fn mesh_faces_with(
     blocks: TerrainBlocks,
     chunk: &NodeChunk,
     columns: Option<&MorphColumns>,
+    land: Option<&FactsCache>,
 ) -> (Option<NodeGeometry>, Option<Mesh>) {
     let ctx = MeshContext { registry, layer_of };
     let origin = node.world_origin();
@@ -668,6 +737,25 @@ fn mesh_faces_with(
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
     let may_be_solid =
         |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
+    // The light its faces stand in (`docs/LIGHT.md` §6.1), where there is
+    // light to work out: asked for cell by cell, and only for the cells a
+    // face reads.
+    let light = land.map(|land| {
+        let around = Around {
+            world,
+            registry,
+            node,
+            chunk,
+            neighbours: &neighbours,
+        };
+        node_light(around, land)
+    });
+    let cell = |x: i32, y: i32, z: i32| light.as_ref().and_then(|l| l.cell(x, y, z));
+    let lit = match &light {
+        None => MeshLight::FULL,
+        Some(NodeLight::Uniform(all)) => MeshLight::Uniform(*all),
+        Some(_) => MeshLight::Cells(&cell),
+    };
     let built = build_node_bounded(
         chunk,
         &ctx,
@@ -676,6 +764,7 @@ fn mesh_faces_with(
         |gx, gy, gz| neighbours.solid(gx, gy, gz),
         |gx, gy, gz| neighbours.beside(gx, gy, gz),
         columns,
+        lit,
     );
     let geometry = built.opaque.map(|(mesh, local_aabb)| NodeGeometry {
         mesh,
@@ -716,7 +805,11 @@ fn parent_faces(
         &tiled
     };
     let chunk = world.node_at(parent, blocks)?;
-    let geometry = mesh_faces_with(world, registry, layer_of, parent, blocks, &chunk, None).0?;
+    // The colour morph reads the parent's faces and their shade, not light.
+    let faces = mesh_faces_with(
+        world, registry, layer_of, parent, blocks, &chunk, None, None,
+    );
+    let geometry = faces.0?;
     let w = parent.extent_chunks();
     Some(Arc::new(ParentFaces::from_mesh(&geometry.mesh, [w, 1, w])))
 }
@@ -1417,6 +1510,9 @@ pub struct MeshPool {
     in_flight: HashMap<NodeKey, u64>,
     next_ticket: u64,
     workers: Vec<JoinHandle<()>>,
+    /// What the land is to light, for the jobs asked for from now on
+    /// ([`light`](Self::light)); `None` meshes without light.
+    land: Option<Arc<FactsCache>>,
 }
 
 impl Drop for MeshPool {
@@ -1497,19 +1593,22 @@ impl MeshPool {
                                 layer_of,
                                 node,
                                 blocks,
+                                land,
                                 ticket,
                                 waits: _,
                             } = job;
                             // The regions this reads are made here, on a worker, from
                             // the node's own area (the eye's list goes on after).
                             world.prepare_node(node);
-                            let mut built = build_node_shared(
-                                &world, &registry, &*layer_of, node, blocks, &cache,
-                            );
+                            let land = land.as_deref();
+                            let build = || {
+                                build_node_shared(
+                                    &world, &registry, &*layer_of, node, blocks, &cache, land,
+                                )
+                            };
+                            let mut built = build();
                             for _ in 1..slow {
-                                built = build_node_shared(
-                                    &world, &registry, &*layer_of, node, blocks, &cache,
-                                );
+                                built = build();
                             }
                             if results.send((ticket, built)).is_err() {
                                 return; // caller gone
@@ -1526,7 +1625,17 @@ impl MeshPool {
             in_flight: HashMap::new(),
             next_ticket: 0,
             workers,
+            land: None,
         }
+    }
+
+    /// Mesh in the light of the world from the next request on
+    /// (`docs/LIGHT.md`): `land` is what the world's land is to light, one
+    /// for the world and shared by every job. `None` switches the light off:
+    /// every face as under the open sky, and light no reason to keep two
+    /// faces apart. A pool meshes without light until it is told otherwise.
+    pub fn light(&mut self, land: Option<Arc<FactsCache>>) {
+        self.land = land;
     }
 
     /// How many worker threads the pool runs: what it was made with.
@@ -1584,6 +1693,7 @@ impl MeshPool {
                     layer_of: Arc::clone(layer_of),
                     node,
                     blocks,
+                    land: self.land.clone(),
                     waits,
                     ticket,
                 });

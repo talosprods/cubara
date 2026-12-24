@@ -14,6 +14,7 @@
 //! is neither water nor solid.
 
 use crate::block::BlockId;
+use crate::face_light::{corner_light, seen, CellLight, CornerLight, MeshLight};
 use crate::mesh::{Face, Mesh, NodeMesh, Vertex};
 use crate::parent::{ParentLook, ParentView};
 use crate::registry::BlockRegistry;
@@ -52,6 +53,9 @@ struct MaskCell {
     ao_width: [u8; 4],
     /// The solid block this face belongs to (meaningless when `sign == 0`).
     block: BlockId,
+    /// The light at its four corners (`docs/LIGHT.md` §6.1): faces merge
+    /// only where they show the same light, as with their shade.
+    light: CornerLight,
     /// Where the distance morph moves this face's corners ([`Morph`]): two
     /// faces that move differently never merge, which is what cuts a
     /// node's greedy quads at its parent's cell boundaries.
@@ -67,6 +71,7 @@ const NO_CELL: MaskCell = MaskCell {
     ao: [0; 4],
     ao_width: [0; 4],
     block: BlockId::AIR,
+    light: CornerLight::NONE,
     morph: Morph::Static,
     parent: None,
 };
@@ -107,9 +112,16 @@ struct WaterCell {
     /// not water, else 0. On a top face every corner is lowered by it, on a
     /// side face the two upper corners; a bottom face has none.
     drop: u8,
+    /// The light of the cell the face looks into: one light a face, since
+    /// water has no shade to lay it smooth with (`docs/LIGHT.md` §6.2).
+    light: CellLight,
 }
 
-const NO_WATER_FACE: WaterCell = WaterCell { sign: 0, drop: 0 };
+const NO_WATER_FACE: WaterCell = WaterCell {
+    sign: 0,
+    drop: 0,
+    light: CellLight::DARK,
+};
 
 /// What a node's mesh needs to morph toward the next coarser level of detail
 /// (issue #380's study, 2026-11-20: CDLOD geomorphing on the height field):
@@ -545,6 +557,32 @@ impl Chunk {
         beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
     ) -> NodeMesh {
+        let light = MeshLight::FULL;
+        self.build_mesh_lit(
+            ctx,
+            occluded,
+            may_be_solid,
+            outside_solid,
+            beside,
+            morph,
+            light,
+        )
+    }
+
+    /// [`build_mesh_morph`](Self::build_mesh_morph) in the light `light`
+    /// gives its cells (`docs/LIGHT.md` §6.1): every face carries the light
+    /// at its corners, and faces merge only where it is the same.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_mesh_lit(
+        &self,
+        ctx: &MeshContext,
+        occluded: impl Fn(i32, i32, i32) -> bool,
+        may_be_solid: impl Fn(i32, i32, i32) -> bool,
+        outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
+        morph: Option<&MorphColumns>,
+        light: MeshLight,
+    ) -> NodeMesh {
         greedy_mesh_morph(
             [Self::SIZE as i32; 3],
             [1, 1, 1],
@@ -555,6 +593,7 @@ impl Chunk {
             beside,
             ctx,
             morph,
+            light,
         )
     }
 
@@ -669,6 +708,7 @@ pub(crate) fn greedy_mesh(
         |_, _, _| Beside::Open,
         ctx,
         None,
+        MeshLight::FULL,
     )
     .opaque
 }
@@ -708,6 +748,7 @@ pub(crate) fn greedy_mesh_morph(
     beside: impl Fn(i32, i32, i32) -> Beside,
     ctx: &MeshContext,
     morph: Option<&MorphColumns>,
+    light: MeshLight,
 ) -> NodeMesh {
     debug_assert!(
         morph.is_none() || scale[1] == 1,
@@ -740,6 +781,45 @@ pub(crate) fn greedy_mesh_morph(
         } else {
             ctx.registry.is_solid(block_at(x, y, z))
         }
+    };
+
+    // The light of a cell of the lattice or of one a step outside it, asked
+    // for once: a corner reads the cells round it, and so do the corners of
+    // the faces beside it. A cell's place holds 0 until it is asked.
+    const ASKED: u16 = 1 << 15;
+    const PASSES: u16 = 1 << 14;
+    let lit_dims = [dims[0] + 2, dims[1] + 2, dims[2] + 2];
+    let asked: Vec<std::cell::Cell<u16>> = match light {
+        MeshLight::Uniform(_) => Vec::new(),
+        MeshLight::Cells(_) => {
+            vec![std::cell::Cell::new(0); (lit_dims[0] * lit_dims[1] * lit_dims[2]) as usize]
+        }
+    };
+    let lit = |p: [i32; 3]| -> Option<CellLight> {
+        let cell = match light {
+            MeshLight::Uniform(all) => return Some(all),
+            MeshLight::Cells(cell) => cell,
+        };
+        // No face of the lattice has a corner further out than one step.
+        if (0..3).any(|k| !(-1..=dims[k]).contains(&p[k])) {
+            return None;
+        }
+        let at = ((p[1] + 1) * lit_dims[2] + p[2] + 1) * lit_dims[0] + p[0] + 1;
+        let slot = &asked[at as usize];
+        if slot.get() == 0 {
+            let found = cell(p[0], p[1], p[2]);
+            let code = found.map_or(0, |l| {
+                PASSES | u16::from(l.sky) | u16::from(l.parent_sky) << 4 | u16::from(l.block) << 8
+            });
+            slot.set(ASKED | code);
+            return found;
+        }
+        let code = slot.get();
+        (code & PASSES != 0).then_some(CellLight {
+            sky: (code & 15) as u8,
+            parent_sky: (code >> 4 & 15) as u8,
+            block: (code >> 8 & 15) as u8,
+        })
     };
 
     for d in 0..3usize {
@@ -807,7 +887,15 @@ pub(crate) fn greedy_mesh_morph(
                             },
                         );
                         any_water |= cell.sign != 0;
-                        water_mask[idx] = cell;
+                        // It looks into the cell that is not the water's.
+                        let front = if cell.sign == 1 { b_pos } else { a_pos };
+                        water_mask[idx] = match cell.sign {
+                            0 => cell,
+                            _ => WaterCell {
+                                light: lit(front).unwrap_or(CellLight::DARK),
+                                ..cell
+                            },
+                        };
                     }
                     let mut sign = if a == b {
                         0
@@ -840,11 +928,19 @@ pub(crate) fn greedy_mesh_morph(
                             let ao = wall_ao(&solid, scale, (d, u, v), air_d, sign, (uu, vv), ao);
                             (ao, [0; 4])
                         };
+                        let light = corner_light(|du, dv| {
+                            let mut p = [0i32; 3];
+                            p[d] = air_d;
+                            p[u] = uu + du;
+                            p[v] = vv + dv;
+                            lit(p)
+                        });
                         MaskCell {
                             sign,
                             ao,
                             ao_width,
                             block,
+                            light,
                             morph: Morph::Static,
                             parent: None,
                         }
@@ -897,8 +993,7 @@ pub(crate) fn greedy_mesh_morph(
                         w,
                         h,
                         m.sign,
-                        m.ao,
-                        m.ao_width,
+                        (m.ao, m.ao_width, m.light),
                         m.block,
                         ctx,
                         scale,
@@ -940,11 +1035,17 @@ pub(crate) fn greedy_mesh_morph(
                 );
             }
             for l in latent {
+                // It has no height until the morph opens it, and then looks
+                // into the cell beside the ground it rises from.
+                let mut front = [0i32; 3];
+                front[d] = if l.sign == 1 { pos[d] } else { pos[d] - 1 };
+                front[1] = l.y;
+                front[2 - d] = l.seg;
                 push_latent_riser(
                     &mut mesh,
                     (d, u, v),
                     pos[d],
-                    l,
+                    (l, lit(front).unwrap_or(CellLight::DARK)),
                     ctx,
                     scale,
                     morph_level,
@@ -1058,6 +1159,8 @@ fn water_face(
         } else {
             0
         },
+        // The caller's to say: it knows the cells.
+        light: CellLight::DARK,
     }
 }
 
@@ -1094,7 +1197,9 @@ fn push_water_quad(
                 // Water has one texture, which its pipeline knows.
                 0,
             )
-            .with_drop(drop),
+            .with_drop(drop)
+            .with_sky(cell.light.sky.into(), cell.light.parent_sky.into())
+            .with_block_light(cell.light.block.into(), false),
         );
     }
     mesh.indices
@@ -1628,8 +1733,7 @@ fn push_quad(
     w: i32,
     h: i32,
     sign: i8,
-    ao: [u8; 4],
-    ao_width: [u8; 4],
+    (ao, ao_width, light): ([u8; 4], [u8; 4], CornerLight),
     block: BlockId,
     ctx: &MeshContext,
     scale: [i32; 3],
@@ -1645,12 +1749,13 @@ fn push_quad(
 
     let (verts, sides) = quad_corners(d, u, v, plane, (i, j, w, h), sign);
     // AO follows the corners' reorder for a -d face.
-    let (vao, widths) = if sign == 1 {
-        ([ao[0], ao[1], ao[2], ao[3]], ao_width)
+    let (vao, widths, light) = if sign == 1 {
+        ([ao[0], ao[1], ao[2], ao[3]], ao_width, light)
     } else {
         (
             [ao[0], ao[3], ao[2], ao[1]],
             [ao_width[0], ao_width[3], ao_width[2], ao_width[1]],
+            light.turned(),
         )
     };
 
@@ -1668,7 +1773,9 @@ fn push_quad(
     let centre = verts.iter().map(at_full).fold([0.0f32; 3], |a, c| {
         [a[0] + c[0] / 4.0, a[1] + c[1] / 4.0, a[2] + c[2] / 4.0]
     });
-    for (((c, a), width), (u_max, v_max)) in verts.iter().zip(vao).zip(widths).zip(sides) {
+    let corners = verts.iter().zip(vao).zip(widths).zip(sides).enumerate();
+    for (k, (((c, a), width), (u_max, v_max))) in corners {
+        let lit = light.at(k);
         let y = c[1] * scale[1];
         let vertex = Vertex::new(
             (c[0] * scale[0]) as u32,
@@ -1679,13 +1786,14 @@ fn push_quad(
             tex_layer,
         )
         .with_corner(u_max, v_max)
-        .with_ao_width(width as u32);
-        // A face with a parent reads its morph factor from its node's band
-        // even where it does not move: that factor blends its colour.
-        let vertex = match (morph, parent) {
-            (Morph::Static, None) => vertex,
-            _ => vertex.with_morph(morph_level, (morph.target(y) - y) as f32),
-        };
+        .with_ao_width(width as u32)
+        .with_sky(lit.sky.into(), lit.parent_sky.into())
+        .with_block_light(lit.block.into(), false);
+        // The level on every vertex, also on one that does not move: its
+        // light turns into its parent's over that level's band, and so does
+        // its colour where it has a parent's (`docs/LIGHT.md` §6.2). Level
+        // 0's band is not a coarse node's.
+        let vertex = vertex.with_morph(morph_level, (morph.target(y) - y) as f32);
         mesh.vertices.push(match parent {
             Some((look, faces)) => {
                 let p = at_full(c);
@@ -1699,7 +1807,10 @@ fn push_quad(
     // Pick the diagonal that connects the two most-similar corners, so the darkened
     // corner doesn't bleed across the quad (the classic AO "flip" fix). Without it,
     // opposite-corner occlusion interpolates as an ugly gradient seam.
-    if vao[0] as u16 + vao[2] as u16 > vao[1] as u16 + vao[3] as u16 {
+    // Cut along the diagonal that shade times light asks for
+    // ([`seen`]): by the shade alone wherever the light is one.
+    let seen = |k: usize| seen(vao[k], light.at(k));
+    if seen(0) + seen(2) > seen(1) + seen(3) {
         mesh.indices.extend_from_slice(&[
             start + 1,
             start + 2,
@@ -1841,8 +1952,7 @@ fn push_skirt(
             qw,
             qh,
             m.sign,
-            m.ao,
-            m.ao_width,
+            (m.ao, m.ao_width, m.light),
             m.block,
             ctx,
             scale,
@@ -1877,7 +1987,7 @@ fn push_latent_riser(
     mesh: &mut Mesh,
     (d, u, v): (usize, usize, usize),
     plane: i32,
-    l: LatentRiser,
+    (l, light): (LatentRiser, CellLight),
     ctx: &MeshContext,
     scale: [i32; 3],
     morph_level: u32,
@@ -1916,8 +2026,7 @@ fn push_latent_riser(
             1,
             1,
             l.sign,
-            [3; 4],
-            [0; 4],
+            ([3; 4], [0; 4], CornerLight::flat(light)),
             l.block,
             ctx,
             scale,
@@ -2795,6 +2904,7 @@ mod tests {
             |_, _, _| Beside::Open,
             &ctx(&registry),
             Some(&morph),
+            MeshLight::FULL,
         )
         .opaque;
         (mesh, morph)
@@ -4450,6 +4560,7 @@ mod tests {
                 |_, _, _| Beside::Water,
                 &ctx(&registry),
                 None,
+                MeshLight::FULL,
             )
             .water;
             assert_eq!(

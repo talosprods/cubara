@@ -1,0 +1,299 @@
+//! The light a face shows (`docs/LIGHT.md` §6.1): from the cells in front of
+//! it to its four corners.
+//!
+//! A cell has whole levels ([`crate::light`]). A face shows, at each corner,
+//! the mean of the cells that touch that corner on its open side, so light
+//! falls off smoothly along a floor instead of in steps a block wide. Only
+//! cells light passes through are counted: a wall beside a face takes nothing
+//! off its light, since that is what the shade (ambient occlusion) is for, and
+//! counted twice a cave's corners would be black.
+//!
+//! The mesher asks for the light of a cell and knows nothing of where it comes
+//! from: a solve for level 0 and a formula for the coarse levels
+//! (`cubara_world::node_light`).
+
+use crate::light::MAX_LIGHT;
+
+/// The light of one cell, as a face beside it shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellLight {
+    /// Daylight, 0 to [`MAX_LIGHT`].
+    pub sky: u8,
+    /// The daylight the level above shows at this place: what `sky` turns
+    /// into as the node morphs toward that level, so a swap changes no light.
+    pub parent_sky: u8,
+    /// Light from lamps.
+    pub block: u8,
+}
+
+impl CellLight {
+    /// Under the open sky with no lamp near. What every face showed before
+    /// there was light, and shows with the light switched off.
+    pub const FULL: Self = Self {
+        sky: MAX_LIGHT,
+        parent_sky: MAX_LIGHT,
+        block: 0,
+    };
+
+    /// No light at all.
+    pub const DARK: Self = Self {
+        sky: 0,
+        parent_sky: 0,
+        block: 0,
+    };
+}
+
+/// The light a lattice is meshed in.
+#[derive(Clone, Copy)]
+pub enum MeshLight<'a> {
+    /// Every cell that light passes through has this much, so no cell is
+    /// asked: a node in the open air, one deep in the rock, or the light
+    /// switched off ([`CellLight::FULL`]).
+    Uniform(CellLight),
+    /// The light of the cell `(x, y, z)` of the lattice, or of one a step
+    /// outside it on any axis. `None` where no light passes (rock).
+    Cells(&'a dyn Fn(i32, i32, i32) -> Option<CellLight>),
+}
+
+impl MeshLight<'_> {
+    /// The light switched off: every face as bright as the open sky makes it.
+    pub const FULL: Self = Self::Uniform(CellLight::FULL);
+}
+
+/// The light at a face's four corners, in the mesher's corner order: (0, 0),
+/// (1, 0), (1, 1), (0, 1) along the face's two axes.
+///
+/// Part of what two faces must have alike to be merged into one quad, as
+/// their shade is: a quad has four corners and can show one straight slope of
+/// light, no more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CornerLight {
+    pub sky: [u8; 4],
+    pub parent_sky: [u8; 4],
+    pub block: [u8; 4],
+}
+
+impl CornerLight {
+    /// For a cell with no face.
+    pub const NONE: Self = Self::flat(CellLight::DARK);
+
+    /// The same light at all four.
+    pub const fn flat(light: CellLight) -> Self {
+        Self {
+            sky: [light.sky; 4],
+            parent_sky: [light.parent_sky; 4],
+            block: [light.block; 4],
+        }
+    }
+
+    /// The light at corner `k`.
+    pub fn at(&self, k: usize) -> CellLight {
+        CellLight {
+            sky: self.sky[k],
+            parent_sky: self.parent_sky[k],
+            block: self.block[k],
+        }
+    }
+
+    /// The corners in the order a face that looks down its axis lays them:
+    /// the same four, wound the other way (as its shade is turned).
+    pub fn turned(self) -> Self {
+        let turn = |c: [u8; 4]| [c[0], c[3], c[2], c[1]];
+        Self {
+            sky: turn(self.sky),
+            parent_sky: turn(self.parent_sky),
+            block: turn(self.block),
+        }
+    }
+}
+
+/// The light at the four corners of a face (`docs/LIGHT.md` §6.1). `cell` is
+/// the light of the cell so many steps along the face's two axes from the one
+/// in front of it, in the layer on its open side, and `None` where no light
+/// passes.
+///
+/// ```text
+/// use the front cell always; the two beside it if light passes them;
+/// the diagonal one if light passes it and at least one of those two
+/// corner = the mean of those used, rounded half up to a whole level
+/// ```
+///
+/// The diagonal cell is left out behind two walls because light cannot get
+/// from there to the corner: counted, a lamp in the next room would shine
+/// through the crack between two blocks.
+pub(crate) fn corner_light(cell: impl Fn(i32, i32) -> Option<CellLight>) -> CornerLight {
+    // A front cell is open, or there would be no face. Asked of something
+    // that says otherwise, the face is dark.
+    let front = cell(0, 0).unwrap_or(CellLight::DARK);
+    // The nine cells that touch the face's corners, each asked once:
+    // `round[dv + 1][du + 1]`.
+    let round: [[Option<CellLight>; 3]; 3] = std::array::from_fn(|j| {
+        std::array::from_fn(|i| {
+            if (i, j) == (1, 1) {
+                Some(front)
+            } else {
+                cell(i as i32 - 1, j as i32 - 1)
+            }
+        })
+    });
+    // Open ground under the sky, the floor of a hall: most faces by far.
+    if round.iter().flatten().all(|c| *c == Some(front)) {
+        return CornerLight::flat(front);
+    }
+    let mut out = CornerLight::flat(front);
+    for (k, (cu, cv)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
+        let (a, b) = (round[1][2 * cu], round[2 * cv][1]);
+        let c = round[2 * cv][2 * cu].filter(|_| a.is_some() || b.is_some());
+        let used = [Some(front), a, b, c];
+        let mean = |of: fn(&CellLight) -> u8| {
+            let lights = used.iter().flatten();
+            let (sum, n) = lights.fold((0u32, 0u32), |(sum, n), l| (sum + of(l) as u32, n + 1));
+            ((2 * sum + n) / (2 * n)) as u8
+        };
+        out.sky[k] = mean(|l| l.sky);
+        out.parent_sky[k] = mean(|l| l.parent_sky);
+        out.block[k] = mean(|l| l.block);
+    }
+    out
+}
+
+/// How bright a corner is seen, for choosing the diagonal a quad is cut
+/// along: its shade times its light. A quad is two triangles, and the corner
+/// that differs from the other three has to lie *on* the cut or it bleeds
+/// over half the quad; by the shade alone a round pool of light under a hole
+/// comes out as a pinwheel.
+///
+/// Whole numbers, so the cut is the same on every machine. With one light at
+/// all four corners the choice is the shade's, as it was before light.
+pub(crate) fn seen(ao: u8, light: CellLight) -> u32 {
+    // 0.8 of the brightness a level, the curve the shader draws
+    // (`light.wgsl`), times 1024.
+    const CURVE: [u32; MAX_LIGHT as usize + 1] = [
+        36, 45, 56, 70, 88, 110, 137, 172, 215, 268, 336, 419, 524, 655, 819, 1024,
+    ];
+    (2 + ao as u32) * CURVE[light.sky.max(light.block) as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sky(sky: u8) -> Option<CellLight> {
+        Some(CellLight {
+            sky,
+            parent_sky: sky,
+            block: 0,
+        })
+    }
+
+    /// A face's cells as a picture: three rows of three, `#` a cell no light
+    /// passes, a digit or letter the daylight of an open one (`f` is 15).
+    fn cells(rows: [&str; 3]) -> impl Fn(i32, i32) -> Option<CellLight> {
+        let rows = rows.map(|row| row.as_bytes().to_vec());
+        move |du, dv| {
+            let cell = rows[(dv + 1) as usize][(du + 1) as usize] as char;
+            cell.to_digit(16).and_then(|level| sky(level as u8))
+        }
+    }
+
+    #[test]
+    fn a_face_in_one_light_shows_that_light() {
+        assert_eq!(
+            corner_light(|_, _| sky(9)).sky,
+            [9; 4],
+            "nothing to take a mean of"
+        );
+        // And walls round it take nothing off: that is the shade's to do.
+        let walled = corner_light(cells(["###", "#9#", "###"]));
+        assert_eq!(walled.sky, [9; 4]);
+    }
+
+    #[test]
+    fn a_corner_is_the_mean_of_the_open_cells_that_touch_it() {
+        // Corner 0 touches the cells at -1: 4, 8, 2 and the front's 6 make 5.
+        // Corner 2 touches those at +1: 6, 7, 9, f make 9.25, so 9.
+        let light = corner_light(cells(["428", "867", "19f"]));
+        assert_eq!(light.sky[0], 5);
+        assert_eq!(light.sky[2], 9);
+        // Corner 1 is +1 along the first axis, -1 along the second: 6, 7, 2
+        // and 8 make 5.75, which is nearer 6.
+        assert_eq!(light.sky[1], 6);
+        // Corner 3: 6, 8, 9, 1 make 6.
+        assert_eq!(light.sky[3], 6);
+    }
+
+    #[test]
+    fn a_half_rounds_up() {
+        // 6 and 7 with the two others walls: 6.5.
+        let light = corner_light(cells(["###", "#67", "###"]));
+        assert_eq!(light.sky[1], 7);
+        assert_eq!(light.sky[2], 7);
+        assert_eq!(light.sky[0], 6, "only the front cell touches it");
+    }
+
+    #[test]
+    fn no_light_comes_round_two_walls() {
+        // The diagonal cell is bright and both cells beside it are walls: a
+        // lamp in the next room. The corner keeps the front cell's light.
+        let light = corner_light(cells(["###", "#2#", "##f"]));
+        assert_eq!(light.sky, [2; 4]);
+        // One of the two open, and it is a way round: 2, 2 and 15 make 6.33.
+        let light = corner_light(cells(["###", "#22", "##f"]));
+        assert_eq!(light.sky[2], 6);
+    }
+
+    #[test]
+    fn each_light_has_its_own_mean() {
+        let cell = |du: i32, _: i32| {
+            Some(CellLight {
+                sky: 10,
+                parent_sky: if du > 0 { 4 } else { 8 },
+                block: if du < 0 { 12 } else { 0 },
+            })
+        };
+        let light = corner_light(cell);
+        assert_eq!(light.sky, [10; 4]);
+        assert_eq!(light.parent_sky, [8, 6, 6, 8]);
+        assert_eq!(light.block, [6, 0, 0, 6]);
+    }
+
+    #[test]
+    fn turned_is_the_same_four_the_other_way_round() {
+        let light = CornerLight {
+            sky: [1, 2, 3, 4],
+            parent_sky: [5, 6, 7, 8],
+            block: [9, 10, 11, 12],
+        };
+        let turned = light.turned();
+        assert_eq!(turned.sky, [1, 4, 3, 2]);
+        assert_eq!(turned.parent_sky, [5, 8, 7, 6]);
+        assert_eq!(turned.block, [9, 12, 11, 10]);
+        assert_eq!(turned.turned(), light);
+    }
+
+    #[test]
+    fn the_cut_follows_shade_times_light() {
+        let lit = |sky| CellLight {
+            sky,
+            ..CellLight::FULL
+        };
+        // In one light the brighter shade is the brighter corner, at every
+        // level: the cut is the one the shade alone chose.
+        for level in 0..=MAX_LIGHT {
+            for ao in 0..3 {
+                assert!(seen(ao + 1, lit(level)) > seen(ao, lit(level)));
+            }
+        }
+        // And in one shade the brighter light is.
+        for level in 0..MAX_LIGHT {
+            assert!(seen(3, lit(level)) < seen(3, lit(level + 1)));
+        }
+        // A lamp counts where the sky does not reach.
+        let lamp = CellLight {
+            sky: 0,
+            parent_sky: 0,
+            block: 12,
+        };
+        assert_eq!(seen(3, lamp), seen(3, lit(12)));
+    }
+}

@@ -11,6 +11,7 @@ pub mod block;
 pub mod bounds;
 pub mod connectivity;
 pub mod coord;
+pub mod face_light;
 pub mod fingerprint;
 pub mod fixed;
 pub mod item;
@@ -39,6 +40,7 @@ pub use bounds::{
 };
 pub use connectivity::FaceLinks;
 pub use coord::ChunkCoord;
+pub use face_light::{CellLight, MeshLight};
 pub use fixed::{Fixed, FixedVec3, FRAC_BITS};
 pub use item::{
     ItemDef, ItemId, ItemRegistry, ItemRegistryError, ItemStack, ItemState, Rarity, StackError,
