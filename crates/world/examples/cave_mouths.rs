@@ -128,7 +128,7 @@ fn openings(gen: &WorldGen, middle: [i32; 2], side: i32) -> (Land, Open) {
                         .into_iter()
                         .min()
                         .expect("four");
-                    for y in low + 1..=top - 2 {
+                    for y in low + 1..top {
                         if !tile.solid_on(x, y, z, top) {
                             open.insert([x, y, z], (top - y, out, low));
                         }
