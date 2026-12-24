@@ -48,9 +48,11 @@ pub(super) const CAVE_SEED_MIX: u64 = 0xD6E8_FEB8_6659_FD93;
 pub(super) const CAVE_ROOF: i32 = 8;
 
 /// The roof under a canyon's bare rock. Such a wall climbs three or four blocks a
-/// column where it is no cliff, and under a roof of eight a gallery would stop two
-/// blocks short of the air all along it. PROVISIONAL (`docs/CAVES.md` §4.6).
-pub(super) const BARE_ROOF: i32 = 2;
+/// column where it is no cliff. Under a roof of eight a gallery would stop two blocks
+/// short of the air all along it, and under two it would open in a slit that nobody
+/// gets through: with the surface block alone over him he walks in. PROVISIONAL
+/// (`docs/CAVES.md` §4.6).
+pub(super) const BARE_ROOF: i32 = 1;
 
 /// The valley's level on the land of the picture tests, which has no maps to read it
 /// from: the height that land swings round.

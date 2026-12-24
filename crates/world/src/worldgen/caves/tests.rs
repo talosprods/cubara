@@ -121,7 +121,7 @@ fn over_columns(gen: &WorldGen, [x, z]: [i32; 2], each: Each) {
     }
 }
 
-/// **The roof**: eight blocks of ground lie over every cave, and two over one in a
+/// **The roof**: eight blocks of ground lie over every cave, and one over a cave in a
 /// canyon's bare rock; and right under them the cave is open, all of it.
 #[test]
 fn the_roof_holds() {
@@ -137,7 +137,7 @@ fn the_roof_holds() {
                 return;
             }
             let is_bare = own.cover == Cover::Bare;
-            let roof = if is_bare { 2 } else { 8 };
+            let roof = if is_bare { 1 } else { 8 };
             for &y in rows {
                 let over = own.surface - y;
                 let is_open = tile.level0(x, y, z, own, &beside) == Level0::Air;
@@ -266,12 +266,12 @@ fn the_seal_holds_water_from_a_cave() {
         ),
         (dry(y + 7), dry(y - 9), Level0::Ground, "in the roof"),
         (
-            bare(y + 2),
+            bare(y + 1),
             dry(y - 9),
             Level0::Air,
             "right under bare rock's",
         ),
-        (bare(y + 1), dry(y - 9), Level0::Ground, "in bare rock's"),
+        (bare(y), dry(y - 9), Level0::Ground, "in bare rock's"),
         (
             dry(y + 30),
             sea(y - 5, y + 3),
