@@ -86,6 +86,11 @@ const SHAFTS: i32 = 4;
 const RIM: i32 = 2;
 const RIM_HIGH: i32 = 3;
 
+/// No valley is asked for that lies more blocks than this from the area whose pieces
+/// are asked: what a job makes ready before it starts. (Two cells along both of the
+/// grid's axes are 181.)
+pub const READS: i32 = 192;
+
 /// Places on the map are in sixteenths of a block, and those in the grid in so many
 /// parts of a cell.
 const BLOCK: i64 = 16;
