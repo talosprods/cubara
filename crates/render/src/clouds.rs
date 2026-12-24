@@ -853,9 +853,11 @@ mod tests {
             run.now += jump;
             let landed = run.now;
             let step = (run.a_frame / EVERY) as f32 * 1.01;
+            let mut tiles = 0;
             let wait = (1..).find(|_| {
                 let seen = run.frame();
                 assert!(seen.tiles <= MOST, "{jump}: {} tiles", seen.tiles);
+                tiles += seen.tiles;
                 if !seen.turned {
                     assert!((seen.share - share).abs() <= step, "{jump}: a leap");
                     let (_, now) = drift(&run);
@@ -866,6 +868,7 @@ mod tests {
                 seen.turned
             });
             assert!(share + step >= 1.0, "{jump}: turned at {share}");
+            assert_eq!(tiles, TILES, "{jump}: a map with tiles of the old time");
             // 4 s, and the 64 frames that a map takes at least.
             assert!(wait.unwrap() <= 4 * 60 + TILES / MOST, "{jump}: {wait:?}");
             let pair = run.plan.shown.unwrap();
