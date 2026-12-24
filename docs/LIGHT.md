@@ -756,11 +756,15 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `the_sky_is_the_hazes_colour_in_every_direction` (eight hours, three views, every pixel but those round the sun, 2 of 255) | the sky and the haze drift apart, in the shader or on the CPU; a colour in bands |
 | `the_nights_sky_has_no_bands` (how much of a row is one value) | every pixel rounded alike |
 | `the_clouds_by_day_at_sunset_and_by_the_moon` (goldens) | their shape, or the side the light is on |
-| `the_same_world_and_clock_show_the_same_clouds` | something of them comes from the machine, the frame or the player |
+| `the_same_world_and_clock_have_the_same_clouds` | something of them comes from the machine, the frame or the player |
 | `the_clouds_stand_before_the_stars_and_behind_the_land` | stars shine through them; clouds under the horizon |
 | `a_frame_draws_little_of_the_clouds`, `a_map_is_drawn_evenly_and_turns_unseen` | a frame that draws a whole map; a jump where maps change places; work with the clock standing still |
+| `the_wind_carries_the_clouds_on_between_two_maps` (a clock of a quarter of a second a frame, against the picture of that very moment) | the clouds stand still between two maps, and jump at each new one |
+| `a_cloud_far_off_hides_the_suns_face` | the sun's square shows through a thick cloud |
 | `the_winds_way_starts_again_unseen` | a part of the noise that has not come round when the wind's way starts again |
 | `some_days_are_clear_and_few_are_heavy`, `the_colours_change_smoothly`, `the_light_changes_sides_in_the_dark` | the weather's shares; a jump of colour; the moon's side seen in the sun's light |
+| `the_shade_has_the_colour_of_the_sky_it_looks_at`, `a_low_sun_gilds_the_land_and_the_night_is_cold` | the shade's colours drift from the sky's; grass that stays green under a golden sky; a warm night |
+| `a_face_has_the_light_of_the_side_of_the_sky_it_looks_to` (four faces of one stone) | the sun's side turned round in the uniform |
 | `a_new_hour_builds_no_pipeline` (a day in 100 frames; counts pipelines) | a colour went back into a constant |
 | `every_scene_shader_shows_one_hour` (white voxel, far face, tree, cover, figure, water in one picture, at noon, dusk, midnight) | one shader keeps a formula or a colour of its own |
 | `night_is_dark_but_readable`, `dusk_at_the_valley_eye` (goldens; ridge edges above a bound, red without the moon) | night is black, or grey |
