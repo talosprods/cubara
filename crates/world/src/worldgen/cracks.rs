@@ -49,7 +49,7 @@ pub const SWAY: i32 = 3;
 /// Of 256 cracks on a main level, how many are a gallery: about a third. Fewer, and
 /// a cave is a passage of a minute or two; a few more, and most of them are one
 /// (§5 has what was counted on the game's land).
-pub const GALLERY_CHANCE: i32 = 86;
+pub const GALLERY_CHANCE: i32 = 84;
 /// The main levels: the storeys whose floors lie from this far under the valley's
 /// level to this far over it.
 const MAIN_BELOW: i32 = 48;
