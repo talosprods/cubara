@@ -510,8 +510,7 @@ fn a_gallery_can_be_walked() {
 /// other end it is as high as along its line.
 #[test]
 fn a_passage_narrows_only_to_a_dead_end() {
-    let area = blocks([-900, 8, -900], [1_800, 32, 1_800]);
-    let all = Network::new(15).over(&plain, area.min, area.max);
+    let all = Network::new(15).over(&plain, [-1_100, 8, -1_100], [1_100, 39, 1_100]);
     let mut ends = [0; 2];
     for (_, piece) in all.pieces() {
         let Piece::Gallery {
@@ -523,7 +522,7 @@ fn a_passage_narrows_only_to_a_dead_end() {
         for end in [line.points[0], line.points[3]] {
             let [x, z] = column(end);
             // Everything at a node nearer to the edge need not be in the list.
-            if x.abs() > 800 || z.abs() > 800 {
+            if x.abs() > 1_000 || z.abs() > 1_000 {
                 continue;
             }
             let goes_on = all.pieces().any(|(_, other)| match *other {
@@ -761,7 +760,11 @@ fn the_network_is_the_same_on_every_system() {
         }
         (all.0.len(), pieces, hollow)
     };
-    let pinned = [(0, 0, 0); 3];
+    let pinned = [
+        (689, 0xa2e7_62f3_8b36_1bdc, 833),
+        (243, 0x816c_6869_693d_f707, 231),
+        (605, 0xa6d9_ea43_70cf_864b, 650),
+    ];
     let found = [
         digest(1_000, [0, -40, 0]),
         digest(2_000, [-12_345, -300, 6_789]),

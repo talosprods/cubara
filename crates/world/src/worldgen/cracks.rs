@@ -120,8 +120,7 @@ fn square_of(at: Place) -> [i32; 2] {
 }
 
 /// The lowest and the highest of four corners, along each axis.
-fn bounds(corners: [[i32; 2]; 4]) -> [[i32; 2]; 2] {
-    let [a, b, c, d] = corners;
+fn bounds<T: Ord + Copy>([a, b, c, d]: [[T; 2]; 4]) -> [[T; 2]; 2] {
     [
         [0, 1].map(|v| a[v].min(b[v]).min(c[v]).min(d[v])),
         [0, 1].map(|v| a[v].max(b[v]).max(c[v]).max(d[v])),
@@ -223,15 +222,6 @@ impl Line {
         let stretch = self.along[k + 1] - self.along[k];
         let part = (along - self.along[k]).clamp(0, stretch);
         [0, 1].map(|a| from[a] + (to[a] - from[a]) * part / stretch)
-    }
-
-    /// The lowest and the highest place of the box round it.
-    fn ends(&self) -> [Place; 2] {
-        let over = |pick: fn(i64, i64) -> i64| {
-            let [a, b, c, d] = self.points;
-            [0, 1].map(|v| pick(pick(a[v], b[v]), pick(c[v], d[v])))
-        };
-        [over(i64::min), over(i64::max)]
     }
 
     /// The nearest place of the line to another: the square of how far off it lies,
@@ -396,10 +386,10 @@ impl Piece {
                 wide,
                 high,
                 ..
-            } => Reach::round(line.ends(), half_of(wide), floor..floor + high),
+            } => Reach::round(bounds(line.points), half_of(wide), floor..floor + high),
             Piece::Ramp { line, floors } => {
                 let [low, high] = [floors[0].min(floors[1]), floors[0].max(floors[1])];
-                Reach::round(line.ends(), half_of(RAMP), low..high + RAMP)
+                Reach::round(bounds(line.points), half_of(RAMP), low..high + RAMP)
             }
             Piece::Room {
                 at,
@@ -625,16 +615,18 @@ impl Network {
             for i in low[0] - 1..=high[0] + 1 {
                 let node = [i, j];
                 let at = self.node(node);
-                let near = |radius: i32| {
-                    let by = i64::from(radius) * BLOCK;
-                    Reach::round([at, at], by, min[1]..max[1] + 1).meets(&area)
-                };
+                let rows = min[1]..max[1] + 1;
+                let [has_room, has_hall] = [ROOM, HALL].map(|[radii, _]| {
+                    let by = i64::from(radii[1]) * BLOCK;
+                    Reach::round([at, at], by, rows.clone()).meets(&area)
+                });
                 let lines = [0, 1].map(|axis| {
                     let crack = Crack { axis, near: node };
-                    let line = (touches(node) || touches(crack.far())).then(|| self.line(crack))?;
+                    let points =
+                        (touches(node) || touches(crack.far())).then(|| self.points(crack))?;
                     let widest = half_of(LARGE_GALLERY[0][1]);
-                    let reach = Reach::round(line.ends(), widest, min[1]..max[1] + 1);
-                    reach.meets(&area).then_some((crack, line))
+                    let reach = Reach::round(bounds(points), widest, rows.clone());
+                    reach.meets(&area).then(|| (crack, Line::new(points)))
                 });
                 for storey in storeys.clone() {
                     for (crack, line) in lines.into_iter().flatten() {
@@ -650,7 +642,7 @@ impl Network {
                         }
                         found.push((reach, piece));
                     }
-                    if near(ROOM[0][1]) || near(HALL[0][1]) && self.may_be_hall(node, storey) {
+                    if has_room || has_hall && self.may_be_hall(node, storey) {
                         for piece in job.meeting(node, storey).into_iter().flatten() {
                             let reach = piece.reach();
                             if reach.meets(&area) {
@@ -693,9 +685,13 @@ impl Network {
         self.place([at(i, 0), at(j, 1)])
     }
 
-    /// The line of a crack: its two nodes, and the places a third and two thirds of
-    /// the way, each moved across by up to an eighth of a cell.
     fn line(&self, crack: Crack) -> Line {
+        Line::new(self.points(crack))
+    }
+
+    /// The points of a crack's line: its two nodes, and the places a third and two
+    /// thirds of the way, each moved across by up to an eighth of a cell.
+    fn points(&self, crack: Crack) -> [Place; 4] {
         let [i, j] = crack.near.map(i64::from);
         let h = hash(self.seed.wrapping_add(CRACK_BEND[crack.axis]), i, j);
         let (from, to) = (self.node(crack.near), self.node(crack.far()));
@@ -705,7 +701,7 @@ impl Network {
             let moved = self.place(across);
             [0, 1].map(|a| (from[a] * (3 - k) + to[a] * k).div_euclid(3) + moved[a])
         };
-        Line::new([from, third(1), third(2), to])
+        [from, third(1), third(2), to]
     }
 
     /// The hash that says what a crack is on a storey, and how large.
