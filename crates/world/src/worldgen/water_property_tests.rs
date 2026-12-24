@@ -136,11 +136,9 @@ fn shore(l: &Lake, n: usize) -> Vec<(i32, i32)> {
     out
 }
 
-/// A basin of the maps, with its water level (1/256 block over the sea) if it holds
-/// any, and the box of blocks its nodes lie in.
+/// A basin of the maps and the box of blocks its nodes lie in.
 struct Pan {
     basin: Basin,
-    level: Option<i64>,
     min: [i32; 2],
     max: [i32; 2],
 }
@@ -164,7 +162,6 @@ fn pans(gen: &WorldGen) -> Vec<Pan> {
                 let f = |v: i64, d: i64| ((v + d) as f64 * sp0) as i32;
                 all.push(Pan {
                     basin: *b,
-                    level: gen.maps().basin_level(b),
                     min: [f(b.bounds[0], 0), f(b.bounds[1], 0)],
                     max: [f(b.bounds[2], 1), f(b.bounds[3], 1)],
                 });
@@ -175,23 +172,39 @@ fn pans(gen: &WorldGen) -> Vec<Pan> {
     all
 }
 
-/// Columns on the edge of a basin's water: wet ones with a dry one a grid step
-/// beside them, on a grid of about 160 steps across the basin's box.
+/// The water level (1/256 block over the sea) of a basin if it holds any.
+fn level_of(gen: &WorldGen, p: &Pan) -> Option<i64> {
+    gen.maps().basin_level(&p.basin)
+}
+
+/// Columns on the edge of a basin's water: where a grid of about 64 steps across the
+/// basin's box has a wet column beside a dry one, the wet column of the pair a
+/// bisection finds next to its dry one.
 fn pan_shore(gen: &WorldGen, p: &Pan) -> Vec<(i32, i32)> {
     let side = (p.max[0] - p.min[0]).max(p.max[1] - p.min[1]);
-    let step = (side / 160).max(32);
+    let step = (side / 64).max(32);
     let wet = |x: i32, z: i32| gen.column(x, z).water_top.is_some();
     let mut out = Vec::new();
     let mut z = p.min[1];
     while z <= p.max[1] {
         let mut x = p.min[0];
         while x <= p.max[0] {
-            if wet(x, z)
-                && [(step, 0), (-step, 0), (0, step), (0, -step)]
+            if wet(x, z) {
+                if let Some(&(dx, dz)) = [(step, 0), (-step, 0), (0, step), (0, -step)]
                     .iter()
-                    .any(|&(dx, dz)| !wet(x + dx, z + dz))
-            {
-                out.push((x, z));
+                    .find(|&&(dx, dz)| !wet(x + dx, z + dz))
+                {
+                    let ((mut ax, mut az), (mut bx, mut bz)) = ((x, z), (x + dx, z + dz));
+                    while (ax - bx).abs() + (az - bz).abs() > 1 {
+                        let (mx, mz) = ((ax + bx).div_euclid(2), (az + bz).div_euclid(2));
+                        if wet(mx, mz) {
+                            (ax, az) = (mx, mz);
+                        } else {
+                            (bx, bz) = (mx, mz);
+                        }
+                    }
+                    out.push((ax, az));
+                }
             }
             x += step;
         }
@@ -223,13 +236,17 @@ fn chunk_columns(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
 /// Places `(x, z)` on the first rivers of a seed: along its wet runs.
 fn river_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     let f = found(gen, 3);
-    let all: Vec<(i32, i32)> = f
-        .rivers
-        .iter()
-        .flat_map(|run| along(run, 8.0))
-        .map(|(x, z, _)| (x.floor() as i32, z.floor() as i32))
-        .collect();
-    spread(&all, n)
+    let at = |run: &Vec<PiecePoint>, every: f64| -> Vec<(i32, i32)> {
+        along(run, every)
+            .into_iter()
+            .map(|(x, z, _)| (x.floor() as i32, z.floor() as i32))
+            .collect()
+    };
+    // The first ten rivers, every 16 blocks; then the others, spread.
+    let mut out: Vec<(i32, i32)> = f.rivers.iter().take(10).flat_map(|r| at(r, 16.0)).collect();
+    let rest: Vec<(i32, i32)> = f.rivers.iter().skip(10).flat_map(|r| at(r, 8.0)).collect();
+    out.extend(spread(&rest, n));
+    out
 }
 
 /// The lakes that hold water of a seed: those of the first rings of squares round
@@ -266,7 +283,7 @@ fn basin_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     eprintln!("basins: {} in {:?}", all.len(), t.elapsed());
     let shore = all
         .iter()
-        .find(|p| p.level.is_some())
+        .find(|p| level_of(gen, p).is_some())
         .map(|p| pan_shore(gen, p))
         .unwrap_or_default();
     eprintln!("basin shore: {} points in {:?}", shore.len(), t.elapsed());
@@ -487,9 +504,9 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     // Chunks on channels and at shores, with the rows that hold the water.
     let mut spots: Vec<[i32; 3]> = Vec::new();
     for (list, n) in [
-        (river_places(&cold, 400), 110),
-        (lake_places(&cold, 60), 70),
-        (basin_places(&cold, 40), 20),
+        (river_places(&cold, 400), 140),
+        (lake_places(&cold, 60), 90),
+        (basin_places(&cold, 40), 30),
     ] {
         for (cx, cz) in chunk_columns(&list).into_iter().take(n) {
             if let Some(rows) = rows_of_water(&cold, cx * 16 + 8, cz * 16 + 8) {
@@ -498,7 +515,7 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
         }
     }
     assert!(
-        spots.len() >= 150,
+        spots.len() >= 200,
         "{} chunks on channels and shores",
         spots.len()
     );
@@ -631,4 +648,176 @@ fn neighbouring_chunks_have_identical_borders() {
 #[ignore = "the 1,000 pairs of the gate, by hand: cargo test --release -p cubara-world --lib the_full_thousand -- --ignored"]
 fn the_full_thousand_pairs_have_identical_borders() {
     borders_of(1000);
+}
+
+/// A column inside a lake's outline where the column record says water stands at the
+/// lake's top: the nearest to its middle on a grid of a sixteenth of its radius.
+fn lake_water_column(gen: &WorldGen, l: &Lake) -> Option<(i32, i32, i32)> {
+    let top = SEA_LEVEL + super::hydro::lake_top(l)?.div_euclid(256);
+    let step = ((l.r / 16.0) as i32).max(1);
+    let mut best: Option<(f64, i32, i32)> = None;
+    for k in -8..=8 {
+        for j in -8..=8 {
+            let (x, z) = (l.x as i32 + k * step, l.z as i32 + j * step);
+            if l.sdf(f64::from(x), f64::from(z)) > -20.0 {
+                continue;
+            }
+            let d = f64::from(k * k + j * j);
+            if best.is_none_or(|(bd, _, _)| d < bd) && gen.column(x, z).water_top == Some(top) {
+                best = Some((d, x, z));
+            }
+        }
+    }
+    best.map(|(_, x, z)| (x, z, top))
+}
+
+/// **Water stands where the column says, a mountain lake** (issue #354 done-when): the
+/// highest lake that holds water, of three seeds and the lakes of map level 0, lies
+/// well over the sea. Where its column says water, the chunk holds water up to the
+/// column's top and air above it; the generator's bound on water lets the chunk be
+/// asked at all; and the chunks round its shore have no wall of water, with the caves
+/// beside it sealed (ground where a cave would open into the lake).
+#[test]
+fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
+    let mut best: Option<(i32, u64, Lake)> = None;
+    for seed in SEEDS {
+        let gen = WorldGen::new(seed);
+        for l in wet_lakes(&gen) {
+            let Some(top) = super::hydro::lake_top(&l) else {
+                continue;
+            };
+            let top = top.div_euclid(256);
+            if lake_water_column(&gen, &l).is_some() && best.is_none_or(|(h, _, _)| top > h) {
+                best = Some((top, seed, l));
+            }
+        }
+    }
+    let (over_sea, seed, lake) = best.expect("a lake that holds water");
+    println!("the highest lake: seed {seed}, water {over_sea} blocks over the sea");
+    assert!(
+        over_sea >= 50,
+        "the highest lake is {over_sea} over the sea"
+    );
+    let gen = WorldGen::new(seed);
+    let (x, z, top) = lake_water_column(&gen, &lake).expect("water in the middle");
+    let [cx, cz] = [x.div_euclid(16), z.div_euclid(16)];
+    let tile = gen.tiled([cx * 16 - 1, cz * 16 - 1], [cx * 16 + 16, cz * 16 + 16]);
+    assert!(
+        tile.water_bound() >= top,
+        "the bound on water ({}) is under the lake's water {top}",
+        tile.water_bound()
+    );
+    let blocks = blocks();
+    let cell = |y: i32| {
+        let chunk = gen.generate([cx * 16, y.div_euclid(16) * 16, cz * 16], 1, blocks);
+        chunk.get(
+            x.rem_euclid(16) as usize,
+            y.rem_euclid(16) as usize,
+            z.rem_euclid(16) as usize,
+        )
+    };
+    assert_eq!(
+        cell(top),
+        blocks.water,
+        "water at the lake's top ({x}, {top}, {z})"
+    );
+    assert_eq!(cell(top + 1), BlockId::AIR, "air over it");
+    assert_eq!(cell(top - 3), blocks.water, "water under its top");
+    // The shore.
+    let mut seen = Seen::default();
+    for (sx, sz) in chunk_columns(&shore(&lake, 48)) {
+        let Some(rows) = rows_of_water(&gen, sx * 16 + 8, sz * 16 + 8) else {
+            continue;
+        };
+        for cy in rows {
+            assert_no_water_wall(&gen, seed, [sx, cy, sz], &mut seen);
+        }
+    }
+    println!("the shore: {seen:?}");
+    assert!(seen.water >= 500, "{} water cells at the shore", seen.water);
+    assert!(
+        seen.sealed >= 1,
+        "no cave cell beside the lake was sealed: nothing tested"
+    );
+}
+
+/// The basin of the seed with the lowest dry floor under the sea: `(floor column,
+/// surface)`.
+fn deepest_dry_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
+    let mut best: Option<(i32, i32, i32)> = None;
+    for p in pans(gen).iter().take(60) {
+        if level_of(gen, p).is_some() {
+            continue;
+        }
+        let side = (p.max[0] - p.min[0]).max(p.max[1] - p.min[1]);
+        let step = (side / 48).max(32);
+        let mut z = p.min[1];
+        while z <= p.max[1] {
+            let mut x = p.min[0];
+            while x <= p.max[0] {
+                let c = gen.column(x, z);
+                if c.surface < SEA_LEVEL - 30
+                    && best.is_none_or(|(_, _, s)| c.surface < s)
+                    && gen.maps().ground(x, z) < 0
+                {
+                    best = Some((x, z, c.surface));
+                }
+                x += step;
+            }
+            z += step;
+        }
+    }
+    best
+}
+
+/// **Water stands where the column says, a dry basin under the sea** (issue #354
+/// done-when; §12.6: below the sea's level is not the same as under water): a closed
+/// basin that holds no water, whose floor lies well under the sea's level, has none in
+/// its voxels: the column says no water, and the chunks from its floor up to the sea's
+/// level are ground and air. Found by rule, the lowest floor of the dry basins of three
+/// seeds.
+#[test]
+fn a_dry_basin_floor_under_the_sea_holds_no_water() {
+    let mut best: Option<(u64, i32, i32, i32)> = None;
+    for seed in SEEDS {
+        if let Some((x, z, s)) = deepest_dry_floor(&WorldGen::new(seed)) {
+            if best.is_none_or(|(_, _, _, bs)| s < bs) {
+                best = Some((seed, x, z, s));
+            }
+        }
+    }
+    let (seed, x, z, surface) = best.expect("a dry basin with its floor under the sea");
+    println!("seed {seed}: a dry floor at ({x}, {z}), surface {surface}, sea {SEA_LEVEL}");
+    let gen = WorldGen::new(seed);
+    let blocks = blocks();
+    let (mut air, mut ground) = (0u32, 0u32);
+    for dz in [0, 5, 11] {
+        for dx in [0, 5, 11] {
+            let (x, z) = (x + dx, z + dz);
+            let c = gen.column(x, z);
+            assert_eq!(c.water_top, None, "({x}, {z}): the column says water");
+            let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+            for cy in (c.surface - 8).div_euclid(16)..=(SEA_LEVEL + 1).div_euclid(16) {
+                let chunk = gen.generate([cx * 16, cy * 16, cz * 16], 1, blocks);
+                let (lx, lz) = (x.rem_euclid(16) as usize, z.rem_euclid(16) as usize);
+                for ly in 0..16 {
+                    let b = chunk.get(lx, ly, lz);
+                    assert_ne!(
+                        b,
+                        blocks.water,
+                        "water at ({x}, {}, {z})",
+                        cy * 16 + ly as i32
+                    );
+                    let y = cy * 16 + ly as i32;
+                    if y > c.surface && y <= SEA_LEVEL {
+                        air += (b == BlockId::AIR) as u32;
+                    } else if y <= c.surface - 8 {
+                        ground += blocks.is_solid(b) as u32;
+                    }
+                }
+            }
+        }
+    }
+    println!("{air} cells of air between the floor and the sea's level, {ground} of ground");
+    assert!(air >= 100, "{air} cells of air over the floors: too few");
 }
