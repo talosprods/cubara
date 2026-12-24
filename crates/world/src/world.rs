@@ -364,6 +364,15 @@ impl World {
         Self::with_worldgen(WorldGen::with_maps(seed, maps))
     }
 
+    /// This world **with the caves along the cracks**
+    /// ([`WorldGen::with_cracks`]). Asked where a world is made: its edits stand
+    /// against the blocks it was made with.
+    pub fn with_cracks(mut self) -> Self {
+        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its caves");
+        self.terrain.worldgen = self.terrain.worldgen.with_cracks();
+        self
+    }
+
     fn with_worldgen(worldgen: WorldGen) -> Self {
         Self {
             terrain: WorldSnapshot {
@@ -640,7 +649,7 @@ impl WorldSnapshot {
     /// ever, so the area is a speed and never a result; a job's inner readers
     /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
-        self.over_ground(self.ground_for(node, 0))
+        self.over_ground(self.ground_for(node, 0), node)
     }
 
     /// The generator a job for `node` works with ([`tiled_for`](Self::tiled_for)),
@@ -660,12 +669,25 @@ impl WorldSnapshot {
             .remembering()
     }
 
-    /// This snapshot over `ground`: one of its own generator's
-    /// ([`ground_for`](Self::ground_for)).
-    pub(crate) fn over_ground(&self, ground: crate::WorldGen) -> WorldSnapshot {
+    /// This snapshot for `node`'s job over `ground`: one of its own
+    /// generator's ([`ground_for`](Self::ground_for)).
+    pub(crate) fn over_ground(
+        &self,
+        ground: crate::WorldGen,
+        node: crate::node::NodeKey,
+    ) -> WorldSnapshot {
         debug_assert!(Arc::ptr_eq(ground.maps(), self.worldgen.maps()));
+        // The blocks of level 0 that such a job looks at: a node's own, and those
+        // round it where a neighbour may be drawn at that level
+        // (`mesh::border_samples`).
+        let worldgen = if node.level <= 1 {
+            let (o, side) = (node.world_origin(), 16 * node.extent_chunks());
+            ground.over_caves(o.map(|v| v - 1), o.map(|v| v + side))
+        } else {
+            ground
+        };
         WorldSnapshot {
-            worldgen: ground,
+            worldgen,
             edits: Arc::clone(&self.edits),
         }
     }

@@ -20,6 +20,7 @@ mod arena_capacity;
 mod bench;
 mod caps;
 mod capture;
+mod caves;
 mod clipboard;
 mod day;
 #[cfg(test)]
@@ -34,6 +35,7 @@ mod flight;
 #[cfg(test)]
 mod fog_edge;
 mod frame_work;
+mod full_speed;
 mod game;
 /// One lock around every GPU test's device, from creation to teardown: the
 /// render crate's, the one copy (issues #265, #412, #475). Cargo runs this
@@ -806,6 +808,7 @@ impl ApplicationHandler for App {
         self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
+        renderer.set_floor_looks(&self.game.floor_looks());
         self.renderer = Some(renderer);
         // Capture the mouse for first-person look (Esc releases it). A window
         // concern, so the app owns it rather than the renderer.
@@ -1257,6 +1260,7 @@ impl ApplicationHandler for App {
                     menu_text(&self.game)
                 };
                 renderer.set_props(self.game.plants_in_sight());
+                renderer.set_floor(self.game.things_on_the_floor(), self.game.floor_time());
                 let presented = renderer.render(
                     camera,
                     self.game.selected_block(),
@@ -1403,6 +1407,11 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // `--caves cracks` (`caves.rs`).
+    let cracks = caves::asked_for(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
 
     // The dedicated server: `cubara server [options]`.
     //
@@ -1596,6 +1605,10 @@ fn main() {
         }
     });
 
+    if args.iter().any(|a| a == "--bench") && !full_speed::ask() {
+        log::warn!("the system may run this measurement on its slow cores");
+    }
+
     // A watchdog: an occluded window can stop redrawing, and under Fifo
     // `nextDrawable` blocks inside `render`, so nothing in the loop could end
     // the run. Past the run's length plus a slack, say so and stop.
@@ -1621,6 +1634,17 @@ fn main() {
         .filter(|_| !window_walk)
     {
         let target = bench::parse_target(args.get(i + 1).map(String::as_str));
+        if cracks
+            && !matches!(
+                target,
+                bench::Target::Radius(_) | bench::Target::Gate | bench::Target::Worldgen
+            )
+        {
+            eprintln!(
+                "--caves cracks goes with --bench <radius>, --bench gate and --bench worldgen"
+            );
+            std::process::exit(2);
+        }
         let size = match args.iter().position(|a| a == "--size") {
             // Refused rather than defaulted: a typo silently measuring 1080p
             // would be recorded as the size that was asked for.
@@ -1697,7 +1721,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees),
+                    (far_quad_scale, far_trees, cracks),
                     rings,
                     &eyes,
                     hour,
@@ -1733,7 +1757,10 @@ fn main() {
                 let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
                     .with_oak(&game::load_structure_registry(), &registry)
                     .with_ores(&game::load_ore_registry(), &registry);
-                let gen = cubara_world::WorldGen::new(bench::GATE_SEED);
+                let mut gen = cubara_world::WorldGen::new(bench::GATE_SEED);
+                if cracks {
+                    gen = gen.with_cracks();
+                }
                 let points = eyes.map(|e| e.eye);
                 log::info!("{}", worldgen_cost::run(&gen, blocks, &points).line());
                 log::info!("{}", worldgen_cost::maps_run(&gen).line());
@@ -1934,7 +1961,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees),
+                    (far_quad_scale, far_trees, false),
                     // What is written to the settings is for the game's
                     // rings, whatever `--ring-schedule` says.
                     ring_schedule::Rings::GAME,
@@ -1982,6 +2009,7 @@ fn main() {
             radius,
             size,
             bench::View {
+                floor: flag("--floor").and_then(|n| n.parse().ok()).unwrap_or(0),
                 eye,
                 squash,
                 far: args
@@ -1992,6 +2020,7 @@ fn main() {
                 far_trees,
                 rings,
                 hour,
+                cracks,
                 water_look,
             },
             overlay,
@@ -2034,7 +2063,10 @@ fn main() {
         }
         let eye = match stand {
             Some((x, z)) => {
-                let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
+                let mut gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
+                if cracks {
+                    gen = gen.with_cracks();
+                }
                 let eye = screenshot::standing_eye(&gen, x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
@@ -2085,10 +2117,15 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, hour);
+        screenshot::run(path, view, menu, &paths, hour, cracks);
         return;
     }
 
+    // The window keeps what it plays: never in the owner's own world.
+    if cracks && present::refuse_owners_world(&paths).is_err() {
+        eprintln!("--caves cracks in a window needs --world <dir>: a test's own world");
+        std::process::exit(2);
+    }
     let event_loop = EventLoop::new().expect("create event loop");
     // Poll continuously rather than waiting for OS events — we want max FPS.
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -2108,7 +2145,10 @@ fn main() {
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
-        game: Game::with_paths(paths.clone()),
+        game: Game::over(
+            paths.clone(),
+            cubara_server::Server::over(caves::world(cracks)),
+        ),
         paths,
         bench,
         no_tune,

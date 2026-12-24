@@ -229,7 +229,7 @@ pub fn build_node_shared(
     if world.is_certainly_sky(node, blocks) {
         return build_node_in(world, registry, layer_of, node, blocks, parents);
     }
-    let over = world.over_ground(cache.grounds.get(world, node));
+    let over = world.over_ground(cache.grounds.get(world, node), node);
     build_node_in(&over, registry, layer_of, node, blocks, parents)
 }
 
@@ -2647,7 +2647,7 @@ mod tests {
         let of = |n: NodeKey| cache.get(&snap, n);
         let count = |g: &crate::WorldGen| g.columns_worked_out().expect("it remembers");
         assert_eq!(count(&of(node)), 0);
-        snap.over_ground(of(node))
+        snap.over_ground(of(node), node)
             .node_at(node, blocks)
             .expect("ground");
         let worked_out = count(&of(node));

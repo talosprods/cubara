@@ -67,6 +67,15 @@ pub(crate) fn tree_dissolve_wgsl() -> String {
         + include_str!("shaders/tree_dissolve.wgsl")
 }
 
+/// What lies on the floor, lit and hazed as the figures are.
+pub(crate) const FLOOR_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
+    include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
+    include_str!("shaders/face.wgsl"),
+    include_str!("shaders/floor.wgsl")
+);
+
 /// [`dissolve_wgsl`]'s edits of [`MESH_WGSL`]: what to find, once, and what
 /// to put there.
 const DISSOLVE_EDITS: [(&str, &str); 5] = [

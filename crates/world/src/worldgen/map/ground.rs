@@ -43,6 +43,11 @@ pub struct Ground {
     /// Per node, how far the rock layers are lifted there, 1/256 block (§12.15);
     /// empty without rock, so the plain world costs nothing for it.
     tilt: Vec<i32>,
+    /// Per node, the closed basin it drains to as an index into `basins` plus
+    /// one (0: none); empty when no node of the region drains to a basin (§12.26).
+    basin: Vec<u16>,
+    /// The basins of the region's grid (the records the node indices point to).
+    basins: Vec<super::basin::Basin>,
     /// Lowest and highest height of the squares of 2, 4, ... 64 nodes (aligned to
     /// the region), `[level][square]`, row by row. Square `k` of side `2^(k+1)`
     /// holds `(64 >> (k+1))^2` entries. The highest includes the climb above the
@@ -106,6 +111,16 @@ impl Ground {
             } else {
                 Vec::new()
             },
+            basin: if r.grid.nodes.iter().any(|n| n.basin > 0 && !n.is_sea()) {
+                r.grid
+                    .nodes
+                    .iter()
+                    .map(|n| if n.is_sea() { 0 } else { n.basin })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            basins: r.grid.basins.clone(),
             lo: Default::default(),
             hi: Default::default(),
             wet: Default::default(),
@@ -183,6 +198,18 @@ impl Ground {
         }
     }
 
+    /// The closed basins the region lists.
+    pub fn basins(&self) -> &[super::basin::Basin] {
+        &self.basins
+    }
+
+    /// The closed basin node `(i, j)` drains to, if it is not at sea.
+    #[inline]
+    pub fn basin_at(&self, i: usize, j: usize) -> Option<&super::basin::Basin> {
+        let b = *self.basin.get(j * R + i)?;
+        (b > 0).then(|| &self.basins[b as usize - 1])
+    }
+
     /// Lowest and highest height in 1/256 block of the nodes of the square of
     /// `2^(k+1)` nodes that holds local node `(i, j)`, and whether any is at sea.
     #[inline]
@@ -205,6 +232,8 @@ impl Ground {
         self.nodes.len() * 12
             + self.up.len() * 2
             + self.tilt.len() * 4
+            + self.basin.len() * 2
+            + self.basins.len() * std::mem::size_of::<super::basin::Basin>()
             + (self.sea.len() + self.bad.len()) * 8
             + b
     }
