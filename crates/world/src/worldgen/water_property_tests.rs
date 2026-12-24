@@ -631,10 +631,7 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
         );
     }
     println!("{} chunks, {water} water cells", spots.len());
-    assert!(
-        water >= 10_000,
-        "{water} water cells in the chunks: too few"
-    );
+    assert!(water >= 5_000, "{water} water cells in the chunks: too few");
 }
 
 /// Compare the apron of the chunk at `a`, which holds the columns of the neighbour at

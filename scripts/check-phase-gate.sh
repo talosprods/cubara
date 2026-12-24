@@ -366,13 +366,13 @@ if [ "$phase" = "3" ]; then
     # built by 3.4b (carved rivers/lakes) and 3.4c (far terrain to the
     # horizon).
     run_n "item 2: no seams -- a chunk is the same with a cold cache and a warm one; neighbouring chunks have identical borders (3.4b, #354)" 2 \
-        cargo test --release -p cubara-world --lib a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one neighbouring_chunks_have_identical_borders
+        cargo test --release -p cubara-world --lib -- a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one neighbouring_chunks_have_identical_borders
     not_yet "item 2: no seams" "3.4c" "355"
 
     # Item 3: hydrology -- the drainage network (3.4a) and water within N
     # blocks of every spawn (3.4d).
     run_n "item 3: every river runs down and ends in the sea or a basin (3.4a, #353)" 2 \
-        cargo test --release -p cubara-world --lib every_river_runs_down every_river_ends_in_the_sea_or_a_basin
+        cargo test --release -p cubara-world --lib -- every_river_runs_down every_river_ends_in_the_sea_or_a_basin
     not_yet "item 3: hydrology" "3.4d" "356"
 
     # Item 4: flowing water is deterministic and bounded -- 3.2b.
