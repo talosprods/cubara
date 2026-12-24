@@ -104,6 +104,8 @@ pub struct Shot {
     pub highlighted_block: Option<[i32; 3]>,
     /// A block to draw cracks on, and how far the dig has got. `None` for none.
     pub cracking: Option<([i32; 3], f32)>,
+    /// Saplings to draw, by block (`SEASONS.md` §8.2).
+    pub props: Vec<[i32; 3]>,
     /// Hotbar slots to draw along the bottom, or `None` for no HUD. Plain data
     /// -- a golden test builds it directly, with no sim and no inventory,
     /// which is the point of `HotbarView` carrying colours and counts rather
@@ -170,6 +172,7 @@ impl Default for Shot {
             players: Vec::new(),
             highlighted_block: None,
             cracking: None,
+            props: Vec::new(),
             hotbar: None,
             panel: None,
             health: None,
@@ -596,6 +599,7 @@ fn render_arena(
         players,
         highlighted_block,
         cracking,
+        props,
         hotbar,
         panel,
         health,
@@ -724,6 +728,7 @@ fn render_arena(
     // to derive a fog range from anyway (`ARCHITECTURE.md` Rule 3 -- that's
     // `cubara-app`'s job, which is why `--screenshot`/the golden tests never
     // see it either).
+    scene.set_props(props);
     scene.set_camera(
         &device,
         &queue,

@@ -2352,6 +2352,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         )])
         .expect("fixture registry is valid")
@@ -3150,6 +3152,8 @@ mod tests {
                     hardness: Some(1),
                     tool: None,
                     interact: Interact::None,
+                    wood: crate::Wood::None,
+                    sapling_of: None,
                 },
             )
         };
@@ -3795,6 +3799,8 @@ mod tests {
                     hardness: Some(1),
                     tool: None,
                     interact: Interact::None,
+                    wood: crate::Wood::None,
+                    sapling_of: None,
                 },
             ),
             (
@@ -3810,6 +3816,8 @@ mod tests {
                     hardness: Some(1),
                     tool: None,
                     interact: Interact::None,
+                    wood: crate::Wood::None,
+                    sapling_of: None,
                 },
             ),
         ])
@@ -3860,6 +3868,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         )])
         .unwrap();
@@ -4016,6 +4026,8 @@ mod tests {
                     hardness: Some(1),
                     tool: None,
                     interact: Interact::None,
+                    wood: crate::Wood::None,
+                    sapling_of: None,
                 },
             )
         }
