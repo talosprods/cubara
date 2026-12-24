@@ -35,8 +35,9 @@ use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
 pub mod ground;
-mod keep;
+pub(crate) mod keep;
 pub mod lift;
+mod most;
 pub mod walls;
 
 #[cfg(test)]
@@ -48,7 +49,7 @@ mod tests_lift;
 #[cfg(test)]
 mod tests_rock;
 #[cfg(test)]
-mod tests_walls;
+pub(crate) mod tests_walls;
 
 /// A cell, blocks a side: 64 km, a quarter of a map-level-1 region, so a cell's
 /// canyons are made from one region's nodes. Chosen, not derived.
@@ -186,6 +187,22 @@ struct PField {
     w: usize,
     h: usize,
     p: Vec<u16>,
+    /// The largest values of `p`'s squares ([`Canyon::max_lift_in`]).
+    most: most::Most,
+}
+
+impl PField {
+    fn new(x0: i32, z0: i32, w: usize, h: usize, p: Vec<u16>) -> Self {
+        let most = most::Most::of(w, &p);
+        Self {
+            x0,
+            z0,
+            w,
+            h,
+            p,
+            most,
+        }
+    }
 }
 
 /// The canyons of one cell: none, one or two.
@@ -244,12 +261,7 @@ impl Canyon {
         };
         let (i0, i1) = cells(a[0], b[0], f.x0, f.w);
         let (j0, j1) = cells(a[1], b[1], f.z0, f.h);
-        let mut top = 0u16;
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                top = top.max(f.p[j as usize * f.w + i as usize]);
-            }
-        }
+        let top = f.most.within(f.w, &f.p, (i0, i1), (j0, j1));
         (i64::from(self.lift) * i64::from(top) / 65_535) as i32
     }
 
@@ -587,13 +599,7 @@ fn candidate(
         stretch,
         area: n.area,
         joins: 0,
-        field: PField {
-            x0: 0,
-            z0: 0,
-            w: 0,
-            h: 0,
-            p: Vec::new(),
-        },
+        field: PField::new(0, 0, 0, 0, Vec::new()),
     };
     canyon.joins = joins(nodes, &canyon, &path);
     let score = canyon.area * JOIN / (JOIN + i64::from(canyon.joins));
@@ -736,13 +742,7 @@ fn field(canyon: &Canyon) -> PField {
             p.push((v * 65_535.0 + 0.5).floor() as u16);
         }
     }
-    PField {
-        x0: x0 * P_STEP,
-        z0: z0 * P_STEP,
-        w,
-        h,
-        p,
-    }
+    PField::new(x0 * P_STEP, z0 * P_STEP, w, h, p)
 }
 
 /// The cells the maps keep before they forget the least recently asked.

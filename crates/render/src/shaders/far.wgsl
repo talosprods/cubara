@@ -38,7 +38,7 @@ struct Params {
     // voxels' water wears.
     water_color: vec4<f32>,
     // What the stone of a face of a giant canyon's rock shows, by colour
-    // (`cubara_voxel::rock::PALETTE`): the means of the textures the voxels'
+    // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
     // rock wears.
     rock_color: array<vec4<f32>, 8>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,

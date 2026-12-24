@@ -574,7 +574,8 @@ impl WorldSnapshot {
 
     /// Make the regions the generation of `node` reads (its square and the
     /// trees' reach round it), so that a worker starting it never makes one
-    /// in the middle of its job: [`crate::worldgen::map::maps::Maps::prepare`].
+    /// in the middle of its job: [`crate::worldgen::map::maps::Maps::prepare`],
+    /// at the width of the node's cells.
     pub fn prepare_node(&self, node: crate::node::NodeKey) {
         const AROUND: i32 = 64;
         let [x, _, z] = node.world_origin();
@@ -582,7 +583,7 @@ impl WorldSnapshot {
         self.worldgen.prepare(
             [x - AROUND, z - AROUND],
             [x + w + AROUND, z + w + AROUND],
-            8,
+            node.extent_chunks(),
         );
     }
 
