@@ -238,3 +238,59 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
         "the river is dry or under a plateau under dropped lakes"
     );
 }
+
+/// **No river's bed rises downstream across a joint**: where one line of a river ends on
+/// the node the next begins (the lines of `Hydro::remember` are one a node and its upstream
+/// arm), the bed of the downstream line's first point is no more than a quarter block above
+/// the upstream line's last, in 400 blocks of a lake's outline. The raise at a lake's level
+/// (`remember`) once held only the line that enters the lake, so the line upstream of it,
+/// ending lower, stepped up at the joint: 70 to 93 joints a seed, the worst 9.4 blocks.
+#[test]
+fn no_river_rises_downstream_across_a_joint_near_a_lake() {
+    use super::hydro::Near;
+    let (mut joints, mut up, mut worst) = (0usize, 0usize, 0i32);
+    for seed in [1000u64, 2000, 3000] {
+        let gen = WorldGen::new(seed);
+        let hy = hydro::Hydro::new(gen.maps().clone());
+        let mut near = Near::default();
+        for l in wet_lakes(&gen).iter().filter(|l| l.level >= 1) {
+            let e = LAKE_REACH * l.r + 400.0;
+            hy.near_area_of_level(
+                [l.x - e, l.z - e],
+                [l.x + e, l.z + e],
+                l.level as usize,
+                &mut near,
+            );
+            let all: Vec<_> = near.pieces().collect();
+            for (_, a) in &all {
+                let Some(end) = a.last() else { continue };
+                if l.sdf(end.x, end.z) > 400.0 {
+                    continue;
+                }
+                for (_, b) in &all {
+                    let Some(start) = b.first() else { continue };
+                    if std::ptr::eq(*a, *b)
+                        || (start.x - end.x).abs() > 3.0
+                        || (start.z - end.z).abs() > 3.0
+                    {
+                        continue;
+                    }
+                    joints += 1;
+                    let rise = start.bed - end.bed;
+                    if rise > 64 {
+                        up += 1;
+                        worst = worst.max(rise);
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{joints} joints near lakes, {up} step up over a quarter block, the worst {worst}/256"
+    );
+    assert!(joints > 0, "no joint was looked at");
+    assert_eq!(
+        up, 0,
+        "a river's bed steps up downstream across a joint near a lake"
+    );
+}
