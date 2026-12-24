@@ -183,6 +183,81 @@ fn islands(rules: &str, seed: u64, cx: f64, cz: f64, km: f64) {
     println!("{rules} seed {seed}: {count} islands in {km} km round ({cx}, {cz}) km");
 }
 
+/// The islands of a square of `km` round `(cx, cz)` km by size: the land the
+/// sea without islands does not have, sampled every 32 blocks, and what hangs
+/// together counted as one island.
+fn sizes(rules: &str, seed: u64, cx: f64, cz: f64, km: f64) {
+    let maps = maps_for(rules, seed);
+    let f = maps.land();
+    let step = 32.0;
+    let n = (km * 1000.0 / step) as usize;
+    let at = |c: f64, v: usize| c * 1000.0 + (v as f64 - n as f64 / 2.0) * step;
+    let rows: Vec<Vec<(bool, bool)>> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..3)
+            .map(|t| {
+                s.spawn(move || {
+                    (t..n)
+                        .step_by(3)
+                        .map(|j| {
+                            (0..n)
+                                .map(|i| {
+                                    let (x, z) = (at(cx, i), at(cz, j));
+                                    let sea = f.seas(x, z).0 < 0.0;
+                                    (sea, sea && f.sample(x, z).0 >= 0.0)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let parts: Vec<Vec<Vec<(bool, bool)>>> =
+            hands.into_iter().map(|h| h.join().unwrap()).collect();
+        (0..n).map(|j| parts[j % 3][j / 3].clone()).collect()
+    });
+    let sea = rows.iter().flatten().filter(|c| c.0).count();
+    let mut seen = vec![false; n * n];
+    // Across, in blocks: under 100, to 300, to 1,000, to 3,000, over.
+    let mut by_size = [0usize; 5];
+    let mut stack = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            if !rows[j][i].1 || seen[j * n + i] {
+                continue;
+            }
+            let mut cells = 0usize;
+            seen[j * n + i] = true;
+            stack.push((i, j));
+            while let Some((a, b)) = stack.pop() {
+                cells += 1;
+                for (da, db) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                    let (u, v) = (a as i64 + da, b as i64 + db);
+                    if u < 0 || v < 0 || u >= n as i64 || v >= n as i64 {
+                        continue;
+                    }
+                    let (u, v) = (u as usize, v as usize);
+                    if rows[v][u].1 && !seen[v * n + u] {
+                        seen[v * n + u] = true;
+                        stack.push((u, v));
+                    }
+                }
+            }
+            // As wide as a square of the same area.
+            let across = (cells as f64).sqrt() * step;
+            let k = [100.0, 300.0, 1000.0, 3000.0]
+                .iter()
+                .position(|&w| across < w)
+                .unwrap_or(4);
+            by_size[k] += 1;
+        }
+    }
+    println!(
+        "{rules} seed {seed}, {km} km round ({cx}, {cz}) km, {:.0} km2 of sea: islands under 100 blocks across {}, to 300 {}, to 1,000 {}, to 3,000 {}, over {}",
+        sea as f64 * step * step / 1e6,
+        by_size[0], by_size[1], by_size[2], by_size[3], by_size[4]
+    );
+}
+
 /// The sea of a square of `km` round the origin, sampled every `step` km.
 fn sea_grid(maps: &Maps, km: f64, step: f64) -> (Vec<bool>, usize) {
     let n = (km / step) as usize;
@@ -525,6 +600,13 @@ fn main() {
         Some("slope") => slope(rules),
         Some("probe") => probe(rules, arg(&a, 3, 1000), arg(&a, 4, 0.0), arg(&a, 5, 0.0)),
         Some("basins") => basins(rules),
+        Some("sizes") => sizes(
+            rules,
+            arg(&a, 3, 1000),
+            arg(&a, 4, 0.0),
+            arg(&a, 5, 0.0),
+            arg(&a, 6, 64.0),
+        ),
         Some("islands") => islands(
             rules,
             arg(&a, 3, 0),
