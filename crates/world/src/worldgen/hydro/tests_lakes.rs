@@ -684,83 +684,47 @@ fn a_line_held_by_the_lake_ahead_is_the_same_from_any_place() {
 #[test]
 #[ignore]
 fn dbg_joint() {
-    for (seed, level, id) in [
-        (1000u64, 2usize, 0x8d5fa96a45b50575u64),
-        (2000, 2, 0xc7d537bd95a1cc3b),
-        (1000, 2, 0xbf0108aef4971d0a),
-        (2000, 2, 0x6ba691cb8312880),
-    ] {
+    let mut shown = 0;
+    for seed in [2000u64, 1000] {
         let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
         let old = h.clone().walking(0);
-        let l = *lakes_of(h.maps(), 1)
-            .iter()
-            .find(|l| l.id == id)
-            .expect("lake");
-        let top = bed_height(l.h);
-        println!(
-            "== seed {seed} level {level} lake {id:x} level {} r {:.0} top {top}",
-            l.level, l.r
-        );
-        let e = LAKE_REACH * l.r + 8.0 * SPACING[level];
-        let (mut a, mut b) = (Near::default(), Near::default());
-        h.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], level, &mut a);
-        old.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], level, &mut b);
-        for m in a.lakes() {
-            println!(
-                "  lake {:x} lvl {} r {:.0} top {} dry {} at ({:.0},{:.0})",
-                m.id,
-                m.level,
-                m.r,
-                bed_height(m.h),
-                m.dry,
-                m.x,
-                m.z
-            );
-        }
-        let ps: Vec<_> = a.pieces().collect();
-        let os: Vec<_> = b.pieces().collect();
-        let mut at: Vec<usize> = (0..ps.len())
-            .filter(|&i| {
-                let end = ps[i].1[ps[i].1.len() - 1];
-                end.bed == top && l.sdf(end.x, end.z).abs() < 1.5
-            })
-            .collect();
-        for hop in 0..4 {
-            let mut next = Vec::new();
-            for &i in &at {
-                let (p, pts) = ps[i];
-                let o = os[i].1;
-                let sd = |q: &PiecePoint| {
-                    a.lakes()
-                        .iter()
-                        .map(|m| m.sdf(q.x, q.z))
-                        .fold(f64::MAX, f64::min)
-                };
-                println!(
-                    "  hop {hop} piece ({},{}) arm {} n {} state {}..{} bed {}..{} (was {}..{}) max {} sdf first {:.0} last {:.0} at ({:.0},{:.0})->({:.0},{:.0})",
-                    p.gx, p.gz, p.arm, pts.len(), pts[0].state, pts[pts.len() - 1].state,
-                    pts[0].bed, pts[pts.len() - 1].bed, o[0].bed, o[o.len() - 1].bed,
-                    pts.iter().map(|q| q.bed).max().unwrap(),
-                    sd(&pts[0]), sd(&pts[pts.len() - 1]),
-                    pts[0].x, pts[0].z, pts[pts.len() - 1].x, pts[pts.len() - 1].z
-                );
+        let mut lakes = small_lakes(&h, 1);
+        lakes.extend(small_lakes(&h, 2));
+        for l in lakes.iter().filter(|l| !l.dry && l.r <= 300.0 && !h.lifted(l)) {
+            let top = bed_height(l.h);
+            let e = LAKE_REACH * l.r + 400.0;
+            let (mut a, mut b) = (Near::default(), Near::default());
+            h.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut a);
+            old.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut b);
+            let ps: Vec<_> = a.pieces().collect();
+            let os: Vec<_> = b.pieces().collect();
+            let sd = |q: &PiecePoint| a.lakes().iter().map(|m| m.sdf(q.x, q.z)).fold(f64::MAX, f64::min);
+            for i in 0..ps.len() {
                 for k in 0..ps.len() {
-                    let q = ps[k].1;
-                    let last = q[q.len() - 1];
-                    if k != i && (last.x - pts[0].x).abs() < 0.5 && (last.z - pts[0].z).abs() < 0.5
-                    {
-                        println!(
-                            "      joint with ({},{}) arm {}: rise {}",
-                            ps[k].0.gx,
-                            ps[k].0.gz,
-                            ps[k].0.arm,
-                            pts[0].bed - last.bed
-                        );
-                        next.push(k);
+                    let (pa, pb) = (ps[i].1, ps[k].1);
+                    if pa.len() < 2 || pb.len() < 2 {
+                        continue;
                     }
+                    let (end, start) = (pa[pa.len() - 1], pb[0]);
+                    let d = l.sdf(end.x, end.z);
+                    if (end.x - start.x).abs() > 0.01 || (end.z - start.z).abs() > 0.01 || !(0.0..=400.0).contains(&d) {
+                        continue;
+                    }
+                    let rise = start.bed - end.bed;
+                    if rise <= 256 || shown >= 40 {
+                        continue;
+                    }
+                    shown += 1;
+                    let (oa, ob) = (os[i].1, os[k].1);
+                    println!(
+                        "seed {seed} lake {:x} lvl {} r {:.0} top {top} rise {rise} d {:.0} | A ({},{}) arm {} n {} bed {}..{} was {}..{} sdf {:.0}..{:.0} | B ({},{}) arm {} n {} bed {}..{} was {}..{} sdf {:.0}..{:.0} | lakes {:?}",
+                        l.id, l.level, l.r, d,
+                        ps[i].0.gx, ps[i].0.gz, ps[i].0.arm, pa.len(), pa[0].bed, end.bed, oa[0].bed, oa[oa.len() - 1].bed, sd(&pa[0]), sd(&end),
+                        ps[k].0.gx, ps[k].0.gz, ps[k].0.arm, pb.len(), start.bed, pb[pb.len() - 1].bed, ob[0].bed, ob[ob.len() - 1].bed, sd(&start), sd(&pb[pb.len() - 1]),
+                        a.lakes().iter().map(|m| (m.level, m.r as i32, bed_height(m.h))).collect::<Vec<_>>()
+                    );
                 }
             }
-            at = next;
         }
     }
 }
