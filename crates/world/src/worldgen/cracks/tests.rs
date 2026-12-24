@@ -473,6 +473,46 @@ fn a_gallery_can_be_walked() {
     assert!(walked >= 200, "{walked} galleries");
 }
 
+/// **A passage narrows to a slit where nothing goes on, and nowhere else**: at every
+/// other end it is as high as along its line.
+#[test]
+fn a_passage_narrows_only_to_a_dead_end() {
+    let area = blocks([-900, 8, -900], [1_800, 32, 1_800]);
+    let all = Network::new(15).over(&plain, area.min, area.max);
+    let mut ends = [0; 2];
+    for (_, piece) in all.pieces() {
+        let Piece::Gallery {
+            line, floor, high, ..
+        } = *piece
+        else {
+            continue;
+        };
+        for end in [line.points[0], line.points[3]] {
+            let [x, z] = column(end);
+            // Everything at a node nearer to the edge need not be in the list.
+            if x.abs() > 800 || z.abs() > 800 {
+                continue;
+            }
+            let goes_on = all.pieces().any(|(_, other)| match *other {
+                Piece::Gallery { line: l, .. } if l == line => false,
+                Piece::Gallery {
+                    line: l, floor: f, ..
+                } => f == floor && (l.points[0] == end || l.points[3] == end),
+                Piece::Ramp { line: l, floors } => {
+                    [(l.points[0], floors[0]), (l.points[3], floors[1])].contains(&(end, floor))
+                }
+                Piece::Room { at, floor: f, .. } | Piece::Shaft { at, floor: f, .. } => {
+                    (at, f) == (end, floor)
+                }
+            });
+            let rows = piece.rows(x, z, WHOLE).len() as i32;
+            assert_eq!(rows, if goes_on { high } else { 2 }, "{piece:?} at {x} {z}");
+            ends[usize::from(goes_on)] += 1;
+        }
+    }
+    assert!(ends.iter().all(|&n| n > 100), "{ends:?}");
+}
+
 /// **A ramp joins two storeys on foot**, with everything round it in place: the
 /// room or the hall it comes down through, and the passages beside it at its ends.
 #[test]
