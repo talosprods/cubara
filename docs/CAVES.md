@@ -139,8 +139,8 @@ One draw `u` (0 to 255) for each crack and storey, with `c` the chance above:
 storey below, which would take the ramp's floor away over its whole length. Four in ten go that way, so a sixth is drawn to keep a tenth. The
 shortest crack there can be, half a cell, is long enough for the highest ramp: no step is more than a block (the compiler checks it).
 **A passage keeps the rock under its sloping floor**, whatever else is hollow there: down to the floor at its lower end and at most six rows
-of it, all along it but on the landing at its upper end. So it goes through a great hall on a bank of rock, that of a node beside it too, and can
-be walked to its end.
+of it, all along it but on the landing at its upper end. So it comes out of a great hall at its lower end on a bank of rock, and can be walked
+from end to end. (The hall of another node never comes so far as a passage: not one in 400,000 drawn [M].)
 
 At a node, per storey, with `a` the number of galleries and ramps that end there:
 
@@ -572,8 +572,8 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   `a_box_is_what_its_blocks_are`. `two_cracks_meet_only_at_a_node`.
   `the_draws_keep_their_shares` (galleries, ramps, rooms over 100,000 cracks) catches a wrong chance or a salt used twice.
   `nothing_under_the_deep_and_nothing_over_the_main_levels`, also 20,000 blocks down. `a_passage_can_be_walked_from_end_to_end` (a box of 0.6 by
-  1.8 from node to node, at the numbers 0, 2 and 4, for 250 galleries and 250 ramps, alone and with everything round them in place) catches a step
-  through a corner, a step of two and a roof under 3. `a_passage_narrows_only_to_a_dead_end`. `a_shaft_ends_in_open_cave` and
+  1.8 from node to node, at the numbers 0, 2 and 4, for 200 galleries and 200 ramps: alone, with everything round them in place, and out of the largest
+  great hall at their lower end) catches a step through a corner, a step of two, a roof under 3 and a floor that a hall takes away. `a_passage_narrows_only_to_a_dead_end`. `a_shaft_ends_in_open_cave` and
   `every_way_out_of_a_node_can_be_reached_on_foot`, with everything round them in place and in rock whose number changes every few blocks.
   `a_chunk_asks_some_dozens_of_draws`. `the_network_is_the_same_on_every_system`. In `maps_tests.rs`: `a_valleys_level_is_the_lowest_node_of_its_square`
   and `a_canyon_lifts_the_valleys_level_with_its_land`.
