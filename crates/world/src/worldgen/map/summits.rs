@@ -29,7 +29,14 @@ const CHANCE: f64 = 0.6;
 pub const RADIUS: [f64; 2] = [3_000.0, 5_000.0];
 /// How steep a summit's middle is, per map level (as `YOUNG` of the ranges). Map
 /// level 0 has no part: a summit is smaller than one of its nodes.
-pub const SUMMIT: [f64; LEVELS] = [0.0, 0.7, 1.1, 1.2];
+///
+/// **Map level 3 climbs twice as steeply as map level 2, or more**, as in the ranges.
+/// Where it does not, a node's cheapest climb starts at a low river far off and not at
+/// the high one beside it, and a region depends on more nodes than its window holds: at
+/// 0.7, 1.1 and 1.2 one region in seven on a summit came out other than from a larger
+/// window (`the_same_nodes_from_two_windows_with_summits`).
+pub const SUMMIT: [f64; LEVELS] = [0.0, 0.6, 0.85, 1.8];
+const _: () = assert!(SUMMIT[3] >= 2.0 * SUMMIT[2] && HILLS[3] >= 2.0 * HILLS[2]);
 /// The share of the radius that is as steep as the middle.
 const CORE: f64 = 0.05;
 /// How far a noise bends a summit's foot in and out, as a share of the distance.

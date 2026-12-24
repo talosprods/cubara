@@ -3971,7 +3971,8 @@ pub(crate) mod tests {
     /// **The land in a range is steeper than the land between** (§12.4): at
     /// places with a high range weight the relief within 128 blocks (highest
     /// minus lowest over 9 x 9 columns 32 apart) has a larger median than at
-    /// places with a low one. Dry places on a 512 lattice within 20 km.
+    /// places with a low one. Dry places on a 512 lattice within 20 km, off the lone
+    /// summits and the steep hills, which lie in and between the ranges alike.
     #[test]
     fn the_land_in_a_range_is_steeper_than_the_land_between() {
         for seed in [DEFAULT_TEST_SEED, 0x5EED, 119] {
@@ -3985,6 +3986,12 @@ pub(crate) mod tests {
             let near = steep.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
             let mut places: Vec<(f64, i32)> = vec![];
             for (x, z) in (-40..=40).flat_map(|i| (-40..=40).map(move |k| (i * 512, k * 512))) {
+                let at = (maps.seed(), f64::from(x), f64::from(z));
+                if map::summits::summit_weight(at.0, at.1, at.2) > 0.0
+                    || map::summits::hills_weight(at.0, at.1, at.2) > 0.0
+                {
+                    continue;
+                }
                 let (mut lo, mut hi) = (i32::MAX, i32::MIN);
                 for dz in (-128..=128).step_by(32) {
                     for dx in (-128..=128).step_by(32) {

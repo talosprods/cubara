@@ -4,7 +4,8 @@
 //! Every property here has been seen to fail with the code it guards broken on
 //! purpose; the pull request lists what was injected and what caught it.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use super::check::downhill;
@@ -195,53 +196,57 @@ fn a_summit_stands_high_over_the_land_round_it() {
     );
 }
 
-/// **A summit has a way up**: from its top a walker comes down 600 blocks over columns
-/// that differ by one block at most, so the same way leads up. Asked at every fourth
-/// column, with four blocks between them.
+/// **A summit has a way up** (the owner: a way you find or make "by taking a few blocks
+/// away now and then"): a walker comes 600 blocks down from the top over columns that
+/// differ by one block at most, but for [`DUG`] blocks to take away in all. The same way
+/// leads up. Asked at every fourth column, with four blocks between them.
 #[test]
 fn a_summit_has_a_way_up() {
+    const DUG: i32 = 24;
     const STEP: i32 = 4;
-    const HALF: i32 = 500;
+    const HALF: i32 = 400;
     const SIDE: i32 = 2 * HALF + 1;
-    let mut walked = 0;
+    let mut most = vec![];
     for seed in SEEDS {
         let maps = Maps::for_the_game(seed);
-        for s in summits_on_land(&maps, 2) {
+        for s in summits_on_land(&maps, 3) {
             let (top, tx, tz) = top_of(&maps, &s);
             let reach = HALF * STEP;
             let view = maps.view_lod(1, [tx - reach, tz - reach], [tx + reach, tz + reach]);
             let ground = |i: i32| {
                 let (x, z) = (tx + (i % SIDE - HALF) * STEP, tz + (i / SIDE - HALF) * STEP);
-                f64::from(view.ground_lod(x, z)) / 256.0
+                view.ground_lod(x, z) / 256
             };
-            let middle = HALF * SIDE + HALF;
-            let mut seen = vec![false; (SIDE * SIDE) as usize];
-            let mut next = VecDeque::from([(middle, ground(middle))]);
-            seen[middle as usize] = true;
-            let mut lowest = top;
-            while let Some((i, h)) = next.pop_front() {
-                lowest = lowest.min(h);
-                let (a, b) = (i % SIDE, i / SIDE);
-                if a == 0 || b == 0 || a == SIDE - 1 || b == SIDE - 1 || lowest < top - 600.0 {
-                    break;
+            // The least dug on the way to every column, the least first.
+            let mut dug = vec![i32::MAX; (SIDE * SIDE) as usize];
+            let mut next = BinaryHeap::from([Reverse((0, HALF * SIDE + HALF))]);
+            let found = loop {
+                let Some(Reverse((spent, i))) = next.pop() else {
+                    break None;
+                };
+                let (a, b, h) = (i % SIDE, i / SIDE, ground(i));
+                if h < top as i32 - 600 {
+                    break Some(spent);
+                }
+                if a == 0 || b == 0 || a == SIDE - 1 || b == SIDE - 1 || dug[i as usize] < spent {
+                    continue;
                 }
                 for n in [i - 1, i + 1, i - SIDE, i + SIDE] {
-                    let g = ground(n);
-                    if !seen[n as usize] && (g - h).abs() <= f64::from(STEP) {
-                        seen[n as usize] = true;
-                        next.push_back((n, g));
+                    let all = spent + ((ground(n) - h).abs() - STEP).max(0);
+                    if all < dug[n as usize] {
+                        dug[n as usize] = all;
+                        next.push(Reverse((all, n)));
                     }
                 }
-            }
-            eprintln!("seed {seed} {s:?}: walked from {top:.0} down to {lowest:.0}");
-            assert!(
-                lowest < top - 600.0,
-                "seed {seed} {s:?}: no way under {lowest} from {top}"
-            );
-            walked += 1;
+            };
+            eprintln!("seed {seed} {s:?}: from {top:.0} down 600, {found:?} blocks to dig");
+            most.push(found.expect("600 blocks lower ground within 1,600"));
         }
     }
-    assert!(walked >= 5, "{walked}");
+    assert!(
+        most.len() >= 6 && most.iter().all(|&n| n <= DUG),
+        "{most:?}"
+    );
 }
 
 /// **Steep hills come now and then**: they lie on a tenth to a quarter of the land,
