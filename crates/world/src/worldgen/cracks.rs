@@ -92,9 +92,7 @@ const CHAMBERS: i32 = 2;
 /// two passages or more meet.
 const HALL: [[i32; 2]; 2] = [[20, 44], [14, 24]];
 const HALLS: i32 = 48;
-/// How far along a passage the hall at its end can reach, bends and all; and how much
-/// rock stays standing there under a passage that climbs.
-const HALL_REACH: i64 = 56 * BLOCK;
+/// How much rock stays standing under a passage that climbs through one.
 const BANK: i32 = 6;
 /// The radius of a shaft, and one in so many of the places that can have one does.
 const SHAFT: [i32; 2] = [2, 3];
@@ -341,9 +339,9 @@ impl Piece {
     }
 
     /// Those rows, and the ones under them that stay rock whatever else is hollow
-    /// there. A passage that climbs has them as far as a great hall at its lower end can
-    /// reach: so it goes up through the hall on a bank of rock, and can be walked to its
-    /// end.
+    /// there. A passage that climbs has them up to the landing at its upper end: so it
+    /// goes through a great hall, that of a node beside it too, on a bank of rock and
+    /// can be walked to its end.
     fn column(&self, x: i32, z: i32, number: u8) -> [Range<i32>; 2] {
         let (to, number) = (middle(x, z), i64::from(number));
         let whole = i64::from(WHOLE);
@@ -367,9 +365,9 @@ impl Piece {
                 let rows = (i64::from(high) * left[0] / left[1]).max(LEAST_ROWS);
                 let open = arch(off2, [wide, high], rows, left);
                 let floor = floor_along([a, b], along, end);
-                let from_low = if a <= b { along } else { end - along };
-                let bank = HALL_REACH.min(end - i64::from(LANDING) * BLOCK);
-                let foot = if open > 0 && from_low < bank {
+                // (A shaft's well can go down through the upper landing.)
+                let from_top = if a > b { along } else { end - along };
+                let foot = if open > 0 && from_top > i64::from(LANDING) * BLOCK {
                     a.min(b).max(floor - BANK)
                 } else {
                     floor

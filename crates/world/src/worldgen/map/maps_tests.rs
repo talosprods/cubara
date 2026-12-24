@@ -1680,7 +1680,7 @@ fn a_valleys_level_is_the_lowest_node_of_its_square() {
         let maps = Maps::new(seed);
         let sea = maps.land().find_place(-0.3, -0.1, 4096.0);
         let basin = (0..4).find_map(|i| {
-            let made = maps.made(RegionKey::new(1, -(i % 2), -(i / 2)));
+            let made = maps.made(RegionKey::new(0, -(i % 2), -(i / 2)));
             let side = REGION_NODES;
             let nodes = (0..side * side).map(|k| made.ground.node(k % side, k / side));
             let lowest = nodes
