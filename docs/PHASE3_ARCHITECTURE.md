@@ -9909,7 +9909,7 @@ use provisionally, is gone from the table.
   (`far::mesh_rock`), so a far cliff shows the bands the blocks show. **A wall is cut at the
   tilt of the lower of its two quads**, the land it stands on: the middle of the higher one can
   lie behind the rim, in the cells whose tilt reads 0. A face carries the colour with the water flag, in
-  four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 9 rock), and `far.wgsl` draws
+  four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 12 rock; the eleven of `ROCK_LAYERS.md`), and `far.wgsl` draws
   the stone's share of its mix in the mean of that colour's texture. A face that shows no
   stone, grass on the plateau, carries none and merges as it did.
 - **A patch over a wall has more faces than one of a top a quad and a wall a line** (3,136).
@@ -10542,7 +10542,7 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 
 | Word | Bits | |
 |---|---|---|
-| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, where it means nothing today: this rock winds (`ROCK_LAYERS.md` §3) |
+| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, which has none: the rock of the top winds more than it does not (`ROCK_LAYERS.md` §3) |
 | 1 | `top:18 rise:14` | From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
 | 2 | by what the face is, below | |
 
