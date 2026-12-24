@@ -5935,6 +5935,7 @@ mod tests {
         let (mut a, mut b) = (game_with_assets(), game_with_assets());
         a.join_over(s.attach()).expect("a joins");
         b.join_over(s.attach()).expect("b joins");
+        eprintln!("DBG spawn {:?} ground at 4000,1792: {}", s.server.world_spawn().map(|p| p.to_f32()), s.server.world.surface_height(4000, 1792));
         for g in [&mut a, &mut b] {
             command(g, "tp 4000 330 1792");
         }

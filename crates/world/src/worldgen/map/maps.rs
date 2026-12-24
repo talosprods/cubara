@@ -2098,6 +2098,7 @@ impl Maps {
             bound_level(min, max),
             wet,
             widen(bound_level(min, max), lo, hi, wet, self.reach),
+            [min, max],
         )
     }
 
@@ -2115,10 +2116,16 @@ impl Maps {
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
         let level = bound_level(min, max);
-        let (lo, hi) = self.over_islands(level, wet, widen(level, lo, hi, wet, self.reach));
+        let (lo, hi) = self.over_islands(level, wet, widen(level, lo, hi, wet, self.reach), [min, max]);
         let (lo, hi) = self.lakes_widen(min, max, lo, hi, &|k| self.cache.peek(k))?;
         let lift = self.canyon_lift_bound(min, max, false)?;
         Some((lo, hi.saturating_add(lift)))
+    }
+
+    /// Whether a lone island's land may lie in the blocks `[min, max]`
+    /// ([`LandField::lone_in`]): where the bound of a wide area is raised.
+    pub fn lone_island_in(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        self.land.lone_in(min, max)
     }
 
     /// A bound from the nodes of a map level that does not see the islands,
@@ -2126,19 +2133,36 @@ impl Maps {
     /// its widest radius at the steepest a stream climbs on the finest level.
     /// Loose on purpose (some 800 blocks over open sea): an island the bound
     /// does not know would be culled.
-    fn over_islands(&self, level: usize, wet: bool, (lo, hi): (i32, i32)) -> (i32, i32) {
+    fn over_islands(
+        &self,
+        level: usize,
+        wet: bool,
+        (lo, hi): (i32, i32),
+        [min, max]: [[i32; 2]; 2],
+    ) -> (i32, i32) {
         if !wet || level >= ISLAND_LEVEL || !self.land.rules().islands {
             return (lo, hi);
         }
         let hard = (self.reach / REACH).max(1.0);
-        let lone = ISLAND_RADIUS.1 * (1.0 + ISLAND_WOBBLE) * TOP[3] * hard;
+        // Only where a lone island stands in the area: open sea without one
+        // keeps the water's own bound, which is what lets a far patch over
+        // it lie inside the voxels' hole (`far::maps_bound`).
+        let lone = if self.land.lone_in(min, max) {
+            ISLAND_RADIUS.1 * (1.0 + ISLAND_WOBBLE) * TOP[3] * hard
+        } else {
+            0.0
+        };
         // An island of a group is at most some 3 km from its shore to its top.
         let group = if level < GROUP_LEVEL_SEEN {
             GROUP_REACH * TOP[2] * hard
         } else {
             0.0
         };
-        (lo, hi.max((lone.max(group) * 256.0).ceil() as i32))
+        let lift = lone.max(group);
+        if lift <= 0.0 {
+            return (lo, hi);
+        }
+        (lo, hi.max((lift * 256.0).ceil() as i32))
     }
 
     fn node_range_in(

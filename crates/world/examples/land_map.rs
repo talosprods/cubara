@@ -258,6 +258,66 @@ fn sizes(rules: &str, seed: u64, cx: f64, cz: f64, km: f64) {
     );
 }
 
+/// TEMP: what the place finders find on the default world.
+fn place() {
+    for seed in [cubara_world::DEFAULT_SEED, 0x005E_ED00_00C0_FFEE] {
+        let gen = cubara_world::WorldGen::new(seed);
+        let (x, z) = cubara_world::places::mountain(&gen);
+        println!("seed {seed:x}: mountain at ({x}, {z}) h {} relief {}", gen.surface_height(x, z), cubara_world::places::relief(&gen, x, z));
+        for dz in (-96..=96).step_by(32) {
+            let row: Vec<i32> = (-96..=96).step_by(32).map(|dx| gen.surface_height(x + dx, z + dz)).collect();
+            println!("   {row:?}");
+        }
+        for dz in -3..=3 {
+            let row: Vec<i32> = (-3..=3).map(|dx| gen.surface_height(x + dx, z + dz)).collect();
+            println!("   near {row:?}");
+        }
+        println!("   steep {:?}", [40, 20, 10].map(|m| cubara_world::places::steep_place(&gen, 128, m)));
+        println!("   peaks {:?}", cubara_world::places::peaks(&gen, 3));
+    }
+}
+
+/// Which worlds start at sea: for the world seeds 1 to 80, the decided land's
+/// field at the origin and how far the nearest land is (up to 24 km).
+fn origins() {
+    for seed in 1u64..=80 {
+        let f = cubara_world::map::LandField::with_rules(
+            cubara_world::maps_seed(seed),
+            cubara_world::map::LandRules::DECIDED,
+        );
+        let c = f.sample(0.0, 0.0).0;
+        let mut land = None;
+        'out: for ring in 1..=48 {
+            let d = 500.0 * f64::from(ring);
+            for k in 0..32 {
+                let (a, b) = [
+                    (1.0, 0.0),
+                    (0.98, 0.2),
+                    (0.92, 0.38),
+                    (0.83, 0.56),
+                    (0.71, 0.71),
+                    (0.56, 0.83),
+                    (0.38, 0.92),
+                    (0.2, 0.98),
+                ][k % 8];
+                let (a, b) = match k / 8 {
+                    0 => (a, b),
+                    1 => (-b, a),
+                    2 => (-a, -b),
+                    _ => (b, -a),
+                };
+                if f.seas(a * d, b * d).0 >= 0.0 {
+                    land = Some(d);
+                    break 'out;
+                }
+            }
+        }
+        if c < 0.0 {
+            println!("seed {seed}: at sea, field {c:.3}, land {land:?} blocks off");
+        }
+    }
+}
+
 /// The smoothest stretches of shore of three seeds: 512 km round the origin,
 /// a sample every 250 blocks, windows of 20 km, the sea without its islands.
 fn smooth(rules: &str) {
@@ -642,6 +702,8 @@ fn main() {
         Some("slope") => slope(rules),
         Some("probe") => probe(rules, arg(&a, 3, 1000), arg(&a, 4, 0.0), arg(&a, 5, 0.0)),
         Some("basins") => basins(rules),
+        Some("place") => place(),
+        Some("origins") => origins(),
         Some("smooth") => smooth(rules),
         Some("sizes") => sizes(
             rules,

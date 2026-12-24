@@ -761,7 +761,7 @@ impl Server {
         // under the old start height, as this always did.
         let hit = self
             .world
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, terrain)?;
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, terrain)?;
         Some(FixedVec3::new(
             cubara_voxel::Fixed::from_f32(0.5),
             cubara_voxel::Fixed::from_blocks(hit.block[1] + 2),

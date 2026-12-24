@@ -493,7 +493,12 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // Issue #353, `WORLDGEN_VERSION` 8 (the lakes): the same hand edit, 7 to 8,
 // and the hash did not move (0xd64a_4681_38f8_02d7 before and after): no lake
 // lies near the fixture's region.
-const FIXTURE_HASH: u64 = 0xd64a_4681_38f8_02d7;
+// Issue #569, `WORLDGEN_VERSION` 9 (the land as the owner decided it): the
+// same hand edit, 8 to 9, and this time the hash moved (0xd64a_4681_38f8_02d7
+// before): the whole land is other ground, the fixture's region with it, and
+// what the region regenerates to is folded. The fixture's own files (its
+// edits and its player) are otherwise untouched.
+const FIXTURE_HASH: u64 = 0xfe7c_42f0_1a8d_24c8;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")

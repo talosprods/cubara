@@ -1040,7 +1040,7 @@ fn the_level_one_ring_morphs_its_heights_on_screen() {
     );
     let world = World::new();
     let gen = cubara_world::WorldGen::new(world.seed());
-    let (x, z) = cubara_world::places::mountain(&gen);
+    let (x, z) = cubara_world::places::peaks(&gen, 1)[0];
     let eye = glam::Vec3::new(x as f32, gen.surface_height(x, z) as f32 + 60.0, z as f32);
     morph_ring_over("the maps' land", &world, eye, false);
 }
@@ -4989,7 +4989,7 @@ fn the_mountains_mean_colour_holds_across_levels() {
     mean_colour_over("old land", &old_land(), (-1024, 4736));
     let world = World::new();
     let gen = cubara_world::WorldGen::new(world.seed());
-    let (x, z) = cubara_world::places::mountain(&gen);
+    let (x, z) = cubara_world::places::peaks(&gen, 1)[0];
     mean_colour_over(
         "the maps' land",
         &world,
@@ -6560,9 +6560,23 @@ fn maps_mountains() {
 /// canyon lies there is asserted.
 #[test]
 fn canyon_from_the_rim() {
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    let (world, gen) = old_canyon_world();
     assert_frame_golden("canyon_from_the_rim", rim_frame(&world, &gen, 256));
+}
+
+/// The game's world on the land before world version 9 (`LandRules::AS_BUILT`):
+/// the canyon of `canyon_from_the_rim` and `cave_mouth_in_a_wall` lies at a
+/// fixed place of that land, and the pictures are of a canyon's wall, not of the
+/// land. They move to a canyon of the decided land when the as-built land goes
+/// out of the code (`docs/LAND.md` step 3).
+fn old_canyon_world() -> (World, cubara_world::WorldGen) {
+    use cubara_world::map::{maps::Maps, LandRules};
+    let seed = World::new().seed();
+    let maps = Maps::game_on(cubara_world::maps_seed(seed), LandRules::AS_BUILT);
+    (
+        World::with_maps(seed, maps.clone()),
+        cubara_world::WorldGen::with_maps(seed, maps),
+    )
 }
 
 /// **`rock_layers_canyon`**: the same view with the rock in layers
@@ -6651,8 +6665,8 @@ fn cave_gallery() {
 /// on the rim. (The old land has no wall that is steep enough for one.)
 #[test]
 fn cave_mouth_in_a_wall() {
-    let world = World::new().with_cracks();
-    let gen = cubara_world::WorldGen::new(world.seed()).with_cracks();
+    let (world, gen) = old_canyon_world();
+    let (world, gen) = (world.with_cracks(), gen.with_cracks());
     let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
     let ([x, y, z], out) = mouth.expect("a cave opens within 300 blocks");
     eprintln!("cave_mouth_in_a_wall: at ({x}, {y}, {z}), open towards {out:?}");

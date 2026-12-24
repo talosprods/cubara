@@ -781,6 +781,32 @@ impl LandField {
         (t < 2.0 && self.island_stands(i, j, &lone)).then_some(t)
     }
 
+    /// Whether a lone island's land may lie in the blocks `[min, max]`: the
+    /// cells whose island reaches the area, each asked whether it stands. For
+    /// the bound of an area whose map level does not see the islands: over
+    /// open sea with no island the bound stays the water's.
+    pub fn lone_in(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        if !self.rules.islands {
+            return false;
+        }
+        // An island's land lies in its own cell (`island_near` reads no other).
+        let cell = |v: i32| (f64::from(v) / ISLAND_CELL).floor() as i64;
+        let (i0, i1) = (cell(min[0]), cell(max[0]));
+        let (j0, j1) = (cell(min[1]), cell(max[1]));
+        if (i1 - i0 + 1) * (j1 - j0 + 1) > 36 {
+            return true;
+        }
+        (j0..=j1).any(|j| {
+            (i0..=i1).any(|i| {
+                let lone = self.lone(i, j);
+                let c = &lone.isle;
+                let dx = (f64::from(min[0]) - c.x).max(c.x - f64::from(max[0])).max(0.0);
+                let dz = (f64::from(min[1]) - c.z).max(c.z - f64::from(max[1])).max(0.0);
+                dx * dx + dz * dz <= lone.reach * lone.reach && self.island_stands(i, j, &lone)
+            })
+        })
+    }
+
     /// Where the groups of islands are, 0 to 1 at a place in km: a slow noise
     /// that leaves two thirds of the world's water empty of them.
     fn group_mask(&self, qx: f64, qz: f64) -> f64 {

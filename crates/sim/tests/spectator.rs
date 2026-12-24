@@ -62,7 +62,7 @@ fn f4() -> InputFrame {
 fn standing(creative: bool, above: f32) -> (Sim, World, i32) {
     let mut world = World::with_seed(7);
     let ground = world
-        .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, blocks())
+        .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, blocks())
         .expect("ground below")
         .block[1];
     let mut sim = Sim::new(
