@@ -141,6 +141,18 @@ const DROP_MASK: u32 = 0b1111;
 /// The furthest [`Vertex::with_drop`] can lower a vertex: fifteen sixteenths
 /// of a block.
 pub const MAX_DROP_16THS: u32 = DROP_MASK;
+/// How a **water** vertex's face runs (`docs/WATER_FLOW.md` §7.3), in the
+/// rest of word 2 that an opaque vertex has its corner bits, its shade's
+/// width and its morph in: how white it is, how fast it runs and which way
+/// ([`crate::water`]), and whether it is drawn a little out of its plane.
+/// All 0 on water that stands, which is so the vertex it always was.
+const FOAM_SHIFT: u32 = NODE_INDEX_BITS;
+const FOAM_MASK: u32 = 0b11;
+const SPEED_SHIFT: u32 = FOAM_SHIFT + 2;
+const SPEED_MASK: u32 = 0b11;
+const FLOW_SHIFT: u32 = DROP_SHIFT + 4;
+const FLOW_MASK: u32 = 0b1111;
+const PUSH_BIT: u32 = 1 << (FLOW_SHIFT + 4);
 /// Word 1's one spare bit: this vertex is a corner of a latent riser, one
 /// the distance morph opens from no height (`crate::voxel`). `mesh.wgsl`
 /// scales its vertical crack seal by the morph factor, so unmorphed it stays
@@ -190,16 +202,18 @@ pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 *
 /// word 0:  x:10  y:10  z:10  ao:2
 /// word 1:  tex_layer:12  face:3  u:8  v:8  latent:1
 /// word 2:  node_index:16  corner_u:1  corner_v:1  ao_width_log2:2  morph_level:2  morph_delta:10
-///   (water)  node_index:16  (4 unused)  drop_16ths:4  (8 unused)
+///   (water)  node_index:16  foam:2  speed:2  drop_16ths:4  flow_dir:4  push:1  (3 unused)
 /// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  rest_flip:2
 /// ```
 ///
 /// A vertex of a node's **water** mesh ([`NodeMesh`]) is the same sixteen
 /// bytes read by another shader (`water.wgsl`): position, face and tile
-/// coordinate where an opaque vertex has them, and word 2's bits 20-23 its
-/// drop ([`Vertex::with_drop`]) where an opaque vertex has its morph. It has
-/// no shade, no corner bits, no morph and no parent, and its texture layer
-/// field is left 0: water has one texture, which its pipeline knows.
+/// coordinate where an opaque vertex has them, and in the rest of word 2 its
+/// drop ([`Vertex::with_drop`]) and how its face runs
+/// ([`Vertex::with_flow`], [`Vertex::with_foam`], [`Vertex::with_push`]),
+/// where an opaque vertex has its corner, its shade's width and its morph.
+/// It has none of those and no parent, and its texture layer field is left 0:
+/// which of water's textures a face wears follows from how it runs.
 ///
 /// Word 3 is the colour morph ([`Vertex::with_parent`]): the texture layer
 /// and the openness ([`Vertex::openness`]) the parent level draws at this
@@ -407,12 +421,13 @@ impl Vertex {
     /// It overwrites the bits [`with_morph`](Self::with_morph) writes its
     /// level and the low end of its delta to, so a vertex has a drop or a
     /// morph, never both: debug builds refuse one whose morph delta reaches
-    /// past the drop's bits.
+    /// past the drop's bits. Set it before [`with_flow`](Self::with_flow),
+    /// whose bits are among those.
     pub fn with_drop(self, drop_16ths: u32) -> Self {
         debug_assert!(drop_16ths <= MAX_DROP_16THS, "drop out of range");
         debug_assert!(
             self.packed2 >> (DROP_SHIFT + DROP_MASK.count_ones()) == 0,
-            "a vertex has a drop or a morph, never both"
+            "a vertex has a drop or a morph, never both, and its drop before its flow"
         );
         Self {
             packed2: (self.packed2 & !(DROP_MASK << DROP_SHIFT))
@@ -426,6 +441,64 @@ impl Vertex {
     /// are its morph.
     pub fn drop_16ths(self) -> u32 {
         (self.packed2 >> DROP_SHIFT) & DROP_MASK
+    }
+
+    /// Returns a copy of this **water** vertex on a face that runs the way
+    /// `flow_dir` ([`crate::water::FLOW`]; [`FALLING`](crate::water::FALLING)
+    /// is down) at the speed `speed` ([`crate::water::WaterLook::speeds`]).
+    /// The same on a quad's four vertices: a face runs one way, and the
+    /// shader reads its first.
+    pub fn with_flow(self, flow_dir: u32, speed: u32) -> Self {
+        debug_assert!(flow_dir <= crate::water::FALLING, "no such way to run");
+        debug_assert!(speed <= crate::water::MAX_SPEED, "speed out of range");
+        Self {
+            packed2: (self.packed2 & !((FLOW_MASK << FLOW_SHIFT) | (SPEED_MASK << SPEED_SHIFT)))
+                | ((flow_dir & FLOW_MASK) << FLOW_SHIFT)
+                | ((speed & SPEED_MASK) << SPEED_SHIFT),
+            ..self
+        }
+    }
+
+    /// The way and the speed [`with_flow`](Self::with_flow) set: `(0, 0)` for
+    /// water that stands. A water vertex's alone, like
+    /// [`drop_16ths`](Self::drop_16ths).
+    pub fn flow(self) -> (u32, u32) {
+        (
+            (self.packed2 >> FLOW_SHIFT) & FLOW_MASK,
+            (self.packed2 >> SPEED_SHIFT) & SPEED_MASK,
+        )
+    }
+
+    /// Returns a copy of this **water** vertex on a face with foam on it, 0
+    /// (none) to 3 (a fall's foot). The same on a quad's four vertices.
+    pub fn with_foam(self, foam: u32) -> Self {
+        debug_assert!(foam <= crate::water::MAX_FOAM, "foam out of range");
+        Self {
+            packed2: (self.packed2 & !(FOAM_MASK << FOAM_SHIFT))
+                | ((foam & FOAM_MASK) << FOAM_SHIFT),
+            ..self
+        }
+    }
+
+    /// The foam [`with_foam`](Self::with_foam) set.
+    pub fn foam(self) -> u32 {
+        (self.packed2 >> FOAM_SHIFT) & FOAM_MASK
+    }
+
+    /// Returns a copy of this **water** vertex drawn a sixteenth of a block
+    /// out of its face's plane, the way the face looks: a wall of water that
+    /// stands in the plane of the rock behind it, as a coarse node's fall
+    /// does, is then in front of the rock.
+    pub fn with_push(self, push: bool) -> Self {
+        Self {
+            packed2: (self.packed2 & !PUSH_BIT) | if push { PUSH_BIT } else { 0 },
+            ..self
+        }
+    }
+
+    /// Whether [`with_push`](Self::with_push) set this vertex out.
+    pub fn is_pushed(self) -> bool {
+        self.packed2 & PUSH_BIT != 0
     }
 
     /// Returns a copy of this vertex at node-local height `y` -- for a riser
@@ -1004,5 +1077,60 @@ mod tests {
         );
         let dropped = Vertex::new(0, 0, 0, 0, Face::PosY, 0, 0, 0).with_drop(2);
         assert_eq!(dropped.morph_level(), 2, "and a drop reads back as a level");
+    }
+
+    /// Word 2 of a water vertex holds six fields and none of them another's
+    /// bits: each set to all it can be on top of the others leaves the others
+    /// what they were, and taken back leaves the vertex it was.
+    #[test]
+    fn what_a_water_vertex_carries_does_not_overlap() {
+        use crate::water::{FALLING, MAX_FOAM, MAX_SPEED};
+        let still = Vertex::new(1, 2, 3, 3, Face::PosZ, 0, 4, 5);
+        let read = |v: Vertex| {
+            let (way, speed) = v.flow();
+            let push = u32::from(v.is_pushed());
+            [v.node_index(), v.drop_16ths(), way, speed, v.foam(), push]
+        };
+        type Set = fn(Vertex, bool) -> Vertex;
+        // In the order they are read; the drop before the flow, as it asks.
+        let sets: [(Set, [u32; 6]); 5] = [
+            (
+                |v, on| v.with_node_index(if on { NODE_INDEX_MASK } else { 0 }),
+                [NODE_INDEX_MASK, 0, 0, 0, 0, 0],
+            ),
+            (
+                |v, on| v.with_drop(if on { MAX_DROP_16THS } else { 0 }),
+                [0, MAX_DROP_16THS, 0, 0, 0, 0],
+            ),
+            (
+                |v, on| {
+                    if on {
+                        v.with_flow(FALLING, MAX_SPEED)
+                    } else {
+                        v.with_flow(0, 0)
+                    }
+                },
+                [0, 0, FALLING, MAX_SPEED, 0, 0],
+            ),
+            (
+                |v, on| v.with_foam(if on { MAX_FOAM } else { 0 }),
+                [0, 0, 0, 0, MAX_FOAM, 0],
+            ),
+            (|v, on| v.with_push(on), [0, 0, 0, 0, 0, 1]),
+        ];
+        let mut all = still;
+        let mut expected = [0; 6];
+        for (set, field) in sets {
+            assert_eq!(read(set(still, true)), field, "alone");
+            assert_eq!(set(set(still, true), false), still, "taken back");
+            all = set(all, true);
+            expected = std::array::from_fn(|i| expected[i] | field[i]);
+            assert_eq!(read(all), expected, "on top of the others");
+        }
+        // The three words beside it are not water's to change.
+        let words = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v);
+        let (a, b) = (words(all), words(still));
+        assert_eq!([a[0], a[1], a[3]], [b[0], b[1], b[3]]);
+        assert_eq!(a[2] >> 29, 0, "word 2's last three bits are free");
     }
 }

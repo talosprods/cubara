@@ -5,7 +5,7 @@
 //! is what makes a committed reference image *evidence*: if this rendered anything
 //! other than what the game renders, a passing golden test would prove nothing.
 
-use cubara_voxel::{Chunk, ChunkCoord, MeshContext};
+use cubara_voxel::{Chunk, ChunkCoord, MeshContext, WaterLook};
 
 use crate::anchor::{self, Anchor};
 use crate::arena::{ChunkArena, MeshedNode, NodeId};
@@ -104,6 +104,8 @@ pub struct Shot {
     pub highlighted_block: Option<[i32; 3]>,
     /// A block to draw cracks on, and how far the dig has got. `None` for none.
     pub cracking: Option<([i32; 3], f32)>,
+    /// Saplings to draw, by block (`SEASONS.md` §8.2).
+    pub props: Vec<[i32; 3]>,
     /// Hotbar slots to draw along the bottom, or `None` for no HUD. Plain data
     /// -- a golden test builds it directly, with no sim and no inventory,
     /// which is the point of `HotbarView` carrying colours and counts rather
@@ -170,6 +172,7 @@ impl Default for Shot {
             players: Vec::new(),
             highlighted_block: None,
             cracking: None,
+            props: Vec::new(),
             hotbar: None,
             panel: None,
             health: None,
@@ -355,6 +358,7 @@ pub fn render_with_far_trees(
         far_trees,
         shot,
         &crate::materials::Palette::default(),
+        WaterLook::GAME,
     )
 }
 
@@ -368,6 +372,9 @@ pub fn render_with_far_trees(
 /// ([`crate::far::ground_materials_in`]) -- taken from the palette and not
 /// from `far_params.materials`, of which only the soil's depth is read, so
 /// a caller cannot recolour the one and forget the other (#423).
+///
+/// And with the water that runs drawn as `water_look` says: `--water-look`,
+/// for the same kind of choice ([`WaterLook::GAME`] is the game's).
 pub fn render_with_far_trees_in(
     meshed: impl IntoIterator<Item = MeshedNode>,
     far: &[crate::far::FarPatch<'_>],
@@ -375,12 +382,13 @@ pub fn render_with_far_trees_in(
     far_trees: FarTreesShot<'_>,
     shot: Shot,
     palette: &crate::materials::Palette,
+    water_look: WaterLook,
 ) -> Option<Frame> {
     let mut frame = None;
     let hours = [shot.lighting];
     let mut keep = |f| frame = Some(f);
     render_hours(
-        meshed, far, far_params, far_trees, shot, palette, &hours, &mut keep,
+        meshed, far, far_params, far_trees, shot, palette, water_look, &hours, &mut keep,
     )?;
     frame
 }
@@ -396,6 +404,7 @@ pub fn render_hours(
     far_trees: FarTreesShot<'_>,
     shot: Shot,
     palette: &crate::materials::Palette,
+    water_look: WaterLook,
     hours: &[crate::render::Lighting],
     each: &mut dyn FnMut(Frame),
 ) -> Option<()> {
@@ -408,7 +417,7 @@ pub fn render_hours(
     render_arena_at(
         (hours, each),
         shot,
-        palette,
+        (palette, water_look),
         (far, far_params, crate::far::FarCulling::default()),
         far_trees,
         tree_data,
@@ -441,7 +450,7 @@ pub fn render_with_far_culled(
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
     render_arena(
         shot,
-        &crate::materials::Palette::default(),
+        (&crate::materials::Palette::default(), WaterLook::GAME),
         (far, far_params, culling),
         FarTreesShot::NONE,
         tree_data,
@@ -464,7 +473,7 @@ pub fn render_with_far_culled(
 pub fn render_chunks(chunks: &[(ChunkCoord, Chunk)], shot: Shot) -> Option<Frame> {
     render_arena(
         shot,
-        &crate::materials::Palette::default(),
+        (&crate::materials::Palette::default(), WaterLook::GAME),
         (&[], None, crate::far::FarCulling::default()),
         FarTreesShot::NONE,
         Vec::new(),
@@ -565,11 +574,11 @@ impl NodeTrees {
 /// them. `tree_data` is each node's already-resolved tree positions +
 /// model (issue #332, R2) -- empty for [`render_chunks`], which has no
 /// `cubara_world::mesh::BuiltNode`s to have carried any. `palette` is what
-/// the block textures are loaded under: the default everywhere but
-/// [`render_with_far_trees_in`].
+/// the block textures are loaded under and `water_look` how water that runs
+/// is drawn: the game's everywhere but [`render_with_far_trees_in`].
 fn render_arena(
     shot: Shot,
-    palette: &crate::materials::Palette,
+    look: (&crate::materials::Palette, WaterLook),
     far: FarShot<'_>,
     far_trees: FarTreesShot<'_>,
     tree_data: Vec<NodeTrees>,
@@ -581,7 +590,7 @@ fn render_arena(
     render_arena_at(
         (&hours, &mut keep),
         shot,
-        palette,
+        look,
         far,
         far_trees,
         tree_data,
@@ -611,7 +620,7 @@ impl<F> BuildArena for F where
 fn render_arena_at(
     (hours, each): (&[crate::render::Lighting], &mut dyn FnMut(Frame)),
     shot: Shot,
-    palette: &crate::materials::Palette,
+    (palette, water_look): (&crate::materials::Palette, WaterLook),
     (far, far_params, culling): FarShot<'_>,
     far_trees: FarTreesShot<'_>,
     tree_data: Vec<NodeTrees>,
@@ -647,6 +656,7 @@ fn render_arena_at(
         players,
         highlighted_block,
         cracking,
+        props,
         hotbar,
         panel,
         health,
@@ -768,8 +778,9 @@ fn render_arena_at(
         &tex_view,
         &tex_sampler,
         tree_models,
-        mesh_assets.water_layer(),
+        mesh_assets.water_paint(water_look),
     );
+    scene.set_props(props);
     if !icons.is_empty() {
         scene.set_icons(&device, &queue, &icons);
     }

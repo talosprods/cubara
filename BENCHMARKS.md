@@ -150,6 +150,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-23 | **Gate eye: pass** with one colour for sky and haze (#368), no hour, `--bench gate`, 2 runs, GPU 0.230 / 0.229 ms (the light before it, `db99b0d`, in turn: 3,923 / 3,821 FPS, GPU 0.217 / 0.222, CPU 0.152 / 0.144)¹⁴¹ | 429 of 1267 | as main | 3,690 / 3,763 (−3.8%) | 0.125 / 0.142 ms | 0.192 / 0.275 ms | `768e9ae` |
 | 2026-12-23 | **Gate eye: peak** with one colour for sky and haze (#368), no hour, `--bench gate`, 2 runs, GPU 0.258 / 0.259 ms (the light before it, `db99b0d`, in turn: 3,339 / 3,506 FPS, GPU 0.258 / 0.251, CPU 0.156 / 0.153)¹⁴¹ | 446 of 1536 | as main | 3,265 / 3,352 (−3.3%) | 0.138 / 0.139 ms | 0.280 / 0.268 ms | `768e9ae` |
 | 2026-12-23 | **Gate eye: flight** with one colour for sky and haze (#368), no hour, `--bench gate`, 2 runs, GPU 0.090 / 0.090 ms (the light before it, `db99b0d`, in turn: 8,331 / 8,305 FPS, GPU 0.090 / 0.090, CPU 0.096 / 0.091)¹⁴¹ | 0 | far only | 8,282 / 8,367 (+0.1%) | 0.095 / 0.101 ms | 0.221 / 0.235 ms | `768e9ae` |
+| 2026-12-24 | **Gate eye: valley** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.183 / 0.183 ms (main `6f9054c` in turn: 4,612 / 4,642 FPS, GPU 0.183 / 0.183, CPU 0.149 / 0.157)¹⁴² | 328 of 1300 | as main | 4,628 / 4,642 (+0.2%) | 0.151 / 0.144 ms | 0.236 / 0.260 ms | `d628774` |
+| 2026-12-24 | **Gate eye: pass** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.225 / 0.226 ms (main `6f9054c` in turn: 3,841 / 3,794 FPS, GPU 0.225 / 0.229, CPU 0.149 / 0.139)¹⁴² | 429 of 1267 | as main | 3,849 / 3,848 (+0.8%) | 0.137 / 0.131 ms | 0.259 / 0.245 ms | `d628774` |
+| 2026-12-24 | **Gate eye: peak** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.256 / 0.264 ms (main `6f9054c` in turn: 3,314 / 3,382 FPS, GPU 0.271 / 0.258, CPU 0.129 / 0.132)¹⁴² | 446 of 1536 | as main | 3,404 / 3,386 (+1.4%) | 0.155 / 0.129 ms | 0.305 / 0.202 ms | `d628774` |
+| 2026-12-24 | **Gate eye: flight** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.090 / 0.090 ms (main `6f9054c` in turn: 8,422 / 8,417 FPS, GPU 0.090 / 0.090, CPU 0.096 / 0.086)¹⁴² | 0 | far only | 8,369 / 8,528 (+0.3%) | 0.090 / 0.091 ms | 0.175 / 0.155 ms | `d628774` |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -368,6 +372,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-16 | **Gate eye: peak, under the gate at every quality with the far terrain on**, the same 2 runs (High 735 / 731, Low 854 / 847; far terrain off 1,013 / 1,010)¹³⁵ | -- | -- | **757 / 760** | 0.677 / 0.678 ms | 1.533 / 1.507 ms | `09e1f41` |
 | 2026-12-16 | Gate eye: flight, the same 2 runs; 0 draws (High 3,227 / 3,207, Low 4,175 / 4,140)¹³⁵ | 0 | far only | 4,338 / 4,033 | 0.112 / 0.108 ms | 0.195 / 0.165 ms | `09e1f41` |
 | 2026-12-22 | #343, a player in water (swimming, drowning, the breath's bubbles): **pending (lead)**, not measured, because other agents were running on the Mac. What a tick gains per player: at most 12 water queries for the box and 1 for the eye; nothing more is drawn while the breath is full, which is every frame of this bench | pending | pending | pending | pending | pending | *(this PR)* |
+| 2026-12-24 | #347, running water in the renderer (`WATER_FLOW.md` L1 and L2), an eye over open sea: `cargo run --release -- --bench 64 --eye 2512,40,-2176 --gpu-timing on`, beside main (`64926875`) on the same machine: **pending (lead)**, because other agents were running on the Mac. No gate eye holds voxel water. A water fragment does some 18 scalar operations more and no sample more; a world where nothing runs still draws its water in one draw | pending | pending | pending | pending | pending | *(this PR)* |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -4142,4 +4147,23 @@ Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured
 - **At 19:30, with the gradient, up to 0.02 ms more**: valley 0.184 / 0.187 ms (0.177 / 0.177 before), pass 0.235 / 0.242 (0.225 / 0.229), peak 0.270 / 0.273 (0.251 / 0.251), flight 0.102 / 0.101 (0.102 / 0.102). FPS 4,583 / 4,494, 3,710 / 3,626, 3,254 / 3,257 and 7,563 / 7,513, against 4,721 / 4,733, 3,790 / 3,818, 3,433 / 3,430 and 7,526 / 7,559.
 - **The gradient itself** was measured earlier that evening: 0.010 to 0.015 ms on the GPU, on against off at the same hour.
 - **The CPU's share goes both ways**, by up to 0.015 ms: more in the valley, less at the pass and the peak.
+- The M3 is not measured.
+
+¹⁴² **Between a canyon's walls, with the bound from a pyramid, on the Windows laptop** (#348; 2026-12-24, 00:41 to 01:07, i7-12650H / RTX 4060, Vulkan, on AC at 97%, nothing compiled for five minutes, no agents; thermal state not reported by the platform). Main `6f9054c` and `d628774`, in turn, two runs of each. What came after `d628774` is how the reading is written and tested; the count below was taken again with it and is the same.
+
+- **What was slow.** For each far patch the plan asks how far a canyon lifts it, on the thread that draws, and read the canyon's whole lattice for a patch that holds it. One walk of the selection asks 841 patches at the narrow test canyon and 853 at the wide one: 6.9 and 7.7 ms in all. The plan walks twice in one frame at most.
+- **From the maxima of its squares**: 0.24 ms at both, the same answers to the bit.
+- **The flight** (`--bench flight --path canyon`):
+
+| | Main, runs 1 / 2 | With the pyramid, runs 1 / 2 |
+|---|---|---|
+| Work a frame, mean | 3.06 / 3.30 ms | 2.04 / 1.95 ms |
+| of which the far plan | 1.32 / 1.41 ms | 0.15 / 0.15 ms |
+| Work p99 | 15.7 / 16.7 ms | 6.8 / 6.5 ms |
+| Frames over 16.7 ms | 7 of 1,016 / 11 of 971 | 1 of 1,059 / 0 of 1,045 |
+| Longest frame | 27.3 / 33.1 ms | 22.3 / 13.6 ms |
+| Picture still loading, mean | 1.70 / 2.31% | 2.05 / 2.17% |
+
+- **What is left**: up to 17 far patches are handed to the graphics card in one frame, 3.5 to 16.7 ms in the longest frames (#589).
+- **Elsewhere a frame costs what it did**: the four gate eyes stay within 1.4%, and see no canyon from near.
 - The M3 is not measured.

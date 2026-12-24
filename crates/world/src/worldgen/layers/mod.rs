@@ -6,11 +6,13 @@
 //! In the beds lie the ores, in [`clusters`] that grow with the distance to the
 //! [`open`].
 //!
-//! **Here the rock winds in full everywhere.** Level rock at a canyon, and the
-//! tilt of the canyon's own stack, are not in it yet, and nothing in the game
-//! asks these layers.
+//! Near a giant canyon it winds less and less, and at the canyon it lies as the
+//! walls climb it ([`Calms`]). A world has the layers when its maps are made with
+//! them ([`Maps::with_layers`]); the game's are not yet.
 //!
 //! [`Stack`]: crate::map::rock::Stack
+//! [`Calms`]: crate::canyon::calm::Calms
+//! [`Maps::with_layers`]: crate::map::maps::Maps::with_layers
 
 mod beds;
 mod cell;
@@ -25,7 +27,7 @@ mod winding;
 use cubara_voxel::Chunk;
 
 use self::beds::Beds;
-use self::cell::Corners;
+pub(crate) use self::cell::Corners;
 pub use self::open::{Open, Squares};
 use crate::worldgen::map::rock::Stack;
 
@@ -78,21 +80,21 @@ impl Layers {
         }
     }
 
-    /// The bed that holds the block, and the height of the block's middle in the
-    /// stack, 1/256 block.
+    /// The bed that holds the block, far from every canyon, and the height of the
+    /// block's middle in the stack, 1/256 block.
     pub fn bed_at(&self, x: i32, y: i32, z: i32) -> (Bed, i64) {
         let block = [x, y, z];
         Corners::new(self, block, block).bed_at(block)
     }
 
-    /// The rock of the block, an index into
+    /// The rock of the block, far from every canyon: an index into
     /// [`ROCKS`](cubara_voxel::rock::ROCKS).
     pub fn rock_at(&self, x: i32, y: i32, z: i32) -> usize {
         usize::from(self.bed_at(x, y, z).0.rock)
     }
 
-    /// The bed of every block of the chunk whose lowest block is `origin`, in a
-    /// chunk's order (x, then y, then z): what [`bed_at`](Self::bed_at) says of
+    /// The bed of every block of the chunk whose lowest block is `origin`, far from
+    /// every canyon, in a chunk's order (x, then y, then z): what [`bed_at`](Self::bed_at) says of
     /// each, at a small part of the cost.
     ///
     /// # Panics

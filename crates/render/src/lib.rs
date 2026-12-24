@@ -38,6 +38,7 @@ pub mod late;
 pub mod materials;
 pub mod panel;
 pub mod profiling;
+pub mod props;
 mod render;
 mod scene;
 pub mod sky;
