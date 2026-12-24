@@ -973,13 +973,21 @@ fn mouths(
                 let t = f64::from(k) / 64.0;
                 (last.0 + t * (to.x - last.0), last.1 + t * (to.z - last.1))
             });
-            let mouth = pts
-                .iter()
-                .map(|p| (p.x, p.z))
-                .chain(on)
-                .find(|&(x, z)| sampler.sample(x, z).0 < 0.0);
-            if let Some(mouth) = mouth {
-                out.push((mouth, (to.x, to.z)));
+            let way: Vec<(f64, f64)> = pts.iter().map(|p| (p.x, p.z)).chain(on).collect();
+            let wet = |&(x, z): &(f64, f64)| sampler.sample(x, z).0 < 0.0;
+            if let Some(k) = way.iter().position(wet) {
+                // The points of a coarse line lie up to a km apart: the shore
+                // is found between the last dry one and the first wet one.
+                let (mut dry, mut sea) = (if k > 0 { way[k - 1] } else { (nd.x, nd.z) }, way[k]);
+                for _ in 0..8 {
+                    let mid = (0.5 * (dry.0 + sea.0), 0.5 * (dry.1 + sea.1));
+                    if wet(&mid) {
+                        sea = mid;
+                    } else {
+                        dry = mid;
+                    }
+                }
+                out.push((sea, (to.x, to.z)));
             }
         }
     }

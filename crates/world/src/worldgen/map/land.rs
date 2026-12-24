@@ -478,7 +478,7 @@ impl LandField {
         // of its candidates is left out, so that inland seas stay as rare.
         let kept = match self.rules.field {
             Field::AsBuilt => true,
-            Field::Arms => lo01(h >> 37) < INLAND_KEEP_DECIDED,
+            Field::Arms => lo01(hash(self.seed + 99, i, j)) < INLAND_KEEP_DECIDED,
         };
         let found = (whole_disc_is_land && kept).then(|| InlandSea {
             cx,

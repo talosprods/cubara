@@ -68,7 +68,7 @@ pub const SIGHT_SLOPE: f64 = 0.006;
 /// `a_world_of_continents_and_seas` holds it (`docs/LAND.md` §3.2).
 ///
 /// PROVISIONAL: filled in by us (#569): 27.5% within his 25 to 30.
-pub const SEA_BIAS_DECIDED: f64 = 0.324;
+pub const SEA_BIAS_DECIDED: f64 = 0.326;
 
 /// How deep an arm of the sea cuts into the land field at its core. The field
 /// rises by about 1 in 130 km inland, so 0.9 lets an arm reach about 100 km
@@ -159,7 +159,7 @@ pub const ISLAND_PEAK: f64 = 0.25;
 /// island of 300 blocks would be 10 high and show from 1.5 km.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.38];
+pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.5];
 /// The same for an island of a group, which may be some km wide.
 pub const GROUP_STEEP: [f64; 4] = [0.0, 0.0, 0.10, 0.16];
 /// The share of the inland seas' candidates the decided land keeps: with fewer
@@ -167,7 +167,7 @@ pub const GROUP_STEEP: [f64; 4] = [0.0, 0.0, 0.10, 0.16];
 /// 104 inland seas where the land the game has holds 57 to 79.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const INLAND_KEEP_DECIDED: f64 = 0.62;
+pub const INLAND_KEEP_DECIDED: f64 = 0.68;
 /// A lake wider than this radius, in blocks, may have an island.
 ///
 /// PROVISIONAL: filled in by us (#569).
