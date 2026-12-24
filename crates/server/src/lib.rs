@@ -94,6 +94,10 @@ struct Mining {
 }
 
 /// How far from the origin column, in blocks, spawn looks for open ground.
+/// How long the button is held in Creative before the next block goes, in
+/// ticks: a quarter of a second, as in the classic voxel game. PROVISIONAL.
+const CREATIVE_REPEAT_TICKS: u32 = 14;
+
 const SPAWN_SEARCH_RADIUS: i32 = 64;
 
 /// Spacing of the square rings spawn walks out from the origin to find land,
@@ -195,6 +199,8 @@ pub struct Server {
     pub local: Option<PlayerId>,
     /// The players a client is connected for.
     pub(crate) driven: std::collections::BTreeSet<PlayerId>,
+    /// Ticks until somebody in Creative who holds the button breaks the next.
+    creative_wait: std::collections::BTreeMap<PlayerId, u32>,
     pub blocks_registry: Option<Arc<BlockRegistry>>,
     pub terrain: Option<TerrainBlocks>,
     pub items: Option<ItemRegistry>,
@@ -554,6 +560,7 @@ impl Server {
             last_items: BTreeMap::new(),
             local: Some(PlayerId::LOCAL),
             driven: std::collections::BTreeSet::new(),
+            creative_wait: std::collections::BTreeMap::new(),
         };
         // The local client is watching from the start. A `Server` with no view
         // would queue every effect into nothing, which is not a smaller server
@@ -1080,12 +1087,21 @@ impl Server {
         }
         if !breaking {
             self.mining.remove(&who);
+            self.creative_wait.remove(&who);
             return;
         }
         let Some(p) = self.sim.get(who) else {
             self.mining.remove(&who);
             return;
         };
+        let creative = p.is_creative();
+        // One click is one block: held down, the next goes a while later.
+        if let Some(wait) = self.creative_wait.get_mut(&who).filter(|w| **w > 0) {
+            if creative {
+                *wait -= 1;
+                return;
+            }
+        }
         let (origin, dir) = (p.pos.to_f32(), p.look_dir_f32().to_array());
         let held = p.inventory.selected_stack().map(|s| s.item());
 
@@ -1140,6 +1156,9 @@ impl Server {
             return;
         }
         self.mining.remove(&who);
+        if creative {
+            self.creative_wait.insert(who, CREATIVE_REPEAT_TICKS);
+        }
         // The server raycast to decide what was hit, and counted the ticks that
         // earned it. Nothing the client said is taken on trust here beyond
         // "the button is down", which is the only thing it can know.
