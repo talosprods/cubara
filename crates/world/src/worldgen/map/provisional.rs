@@ -98,7 +98,7 @@ pub const ARM_FLOOR: f64 = 0.25;
 /// wavelength where it crosses zero, so this is `ARM_KM / (ARM_SLOPE * 130)`.
 ///
 /// PROVISIONAL: filled in by us (#569); smaller is a gentler shore.
-pub const ARM_SHORE: f64 = 1.1;
+pub const ARM_SHORE: f64 = 0.8;
 
 /// How ragged an arm's shore is: the share of the base field's fine octaves
 /// (16 km and under) that moves it. 1 is as ragged as an open coast, 0 the

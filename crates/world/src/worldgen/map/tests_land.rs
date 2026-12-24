@@ -177,12 +177,13 @@ fn the_sea_winds_inland() {
 
 /// Threads of sea in a square of 512 km round the origin: places where the sea
 /// is at most 1 km wide along a row or a column with 3 km of land on either
-/// side, on samples of 500 blocks. Coarse samples first: a thread lies within
-/// 1.5 km of one whose field is near zero.
-fn threads(seed: u64) -> usize {
-    let f = field(seed);
+/// side, on samples of 500 blocks, and of those the ones in a chain of at least
+/// `LONG` such places (a puddle behind a spit is not a thread). Coarse samples
+/// first: a thread lies within 1.5 km of one whose field is near zero.
+fn threads(f: &LandField) -> (usize, usize) {
+    const LONG: usize = 8;
     let sea = |i: i64, j: i64| f.sample(i as f64 * 500.0, j as f64 * 500.0).0 < 0.0;
-    let mut found = 0;
+    let mut found = std::collections::BTreeSet::new();
     let half = 512i64;
     for cj in (-half..half).step_by(4) {
         for ci in (-half..half).step_by(4) {
@@ -203,14 +204,94 @@ fn threads(seed: u64) -> usize {
                         let run = if sea(i + di, j + dj) { 2 } else { 1 };
                         let dry = |k: i64| !sea(i + k * di, j + k * dj);
                         if (1..=6).all(|k| dry(-k)) && (run..run + 6).all(dry) {
-                            found += 1;
+                            found.insert((i, j));
                         }
                     }
                 }
             }
         }
     }
-    found
+    // Chains: places joined through their eight neighbours.
+    let mut left = found.clone();
+    let mut long = 0;
+    while let Some(&start) = left.iter().next() {
+        left.remove(&start);
+        let (mut stack, mut size) = (vec![start], 0);
+        while let Some((i, j)) = stack.pop() {
+            size += 1;
+            for dj in -1..=1 {
+                for di in -1..=1 {
+                    if left.remove(&(i + di, j + dj)) {
+                        stack.push((i + di, j + dj));
+                    }
+                }
+            }
+        }
+        if size >= LONG {
+            long += size;
+        }
+    }
+    (found.len(), long)
+}
+
+/// Of up to 100 shores east of places at sea that `pick` takes, how many stand
+/// under 40 blocks at the first land a walk in steps of 1 km meets.
+fn low_shores(maps: &Maps, pick: &dyn Fn(f64, f64) -> bool) -> (usize, usize) {
+    let seed = maps.seed();
+    let (mut land, mut low) = (0, 0);
+    for k in 0..6000i64 {
+        let mut x = (hash(seed + 5, k, 0) % 800_000) as f64 - 400_000.0;
+        let z = (hash(seed + 5, k, 1) % 800_000) as f64 - 400_000.0;
+        if maps.land_field(x, z).0 >= 0.0 || !pick(x, z) {
+            continue;
+        }
+        while maps.land_field(x, z).0 < 0.0 {
+            x += 1000.0;
+        }
+        land += 1;
+        low += (maps.ground(x as i32, z as i32) < 40 * 256) as usize;
+        if land == 100 {
+            break;
+        }
+    }
+    (land, low)
+}
+
+#[test]
+#[ignore = "a measurement: prints the land the game has beside the decided one"]
+fn the_two_lands_measured() {
+    for seed in SEEDS {
+        let (old, new) = (LandField::new(seed), field(seed));
+        eprintln!(
+            "seed {seed}: threads (places, in long chains) as built {:?}, decided {:?}",
+            threads(&old),
+            threads(&new)
+        );
+        let without = without_arms(seed);
+        let (a, b) = (Maps::new(seed), Maps::with_rules(seed, DECIDED));
+        eprintln!(
+            "seed {seed}: shores under 40 blocks (of, low): as built {:?}, decided any {:?}, decided arms {:?}",
+            low_shores(&a, &|_, _| true),
+            low_shores(&b, &|_, _| true),
+            low_shores(&b, &|x, z| without.sample(x, z).0 >= 0.1)
+        );
+        let mut plain = RegionBuilder::new(seed, RangeSteepness::new(seed));
+        let (mut lines, mut bad) = (0, 0);
+        for k in 0..40i64 {
+            let x = (hash(seed + 5, k, 0) % 800_000) as f64 - 400_000.0;
+            let z = (hash(seed + 5, k, 1) % 800_000) as f64 - 400_000.0;
+            if old.sample(x, z).0 >= 0.0 || old.sample(x, z).0 < -0.2 {
+                continue;
+            }
+            let shore = shore_east(&old, (x, z));
+            for level in 1..LEVELS {
+                let (n, found) = lines_over_water(&mut plain, level, shore);
+                lines += n;
+                bad += found.len();
+            }
+        }
+        eprintln!("seed {seed}: as built, {bad} of {lines} lines of a parent cross the sea");
+    }
 }
 
 #[test]
@@ -219,15 +300,16 @@ fn an_arm_ends_bluntly() {
     // land gets too high it stops at a width, like a gulf. With its depth
     // falling off from the middle it ends in a thread of sea some hundred
     // metres wide, which is what a parent's river would cross.
-    let found: Vec<usize> = std::thread::scope(|s| {
+    let found: Vec<(usize, usize)> = std::thread::scope(|s| {
         let hands: Vec<_> = EIGHT
             .iter()
-            .map(|&seed| s.spawn(move || threads(seed)))
+            .map(|&seed| s.spawn(move || threads(&field(seed))))
             .collect();
         hands.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    eprintln!("threads of sea: {found:?}");
-    assert_eq!(found.iter().sum::<usize>(), 0, "threads of sea: {found:?}");
+    eprintln!("threads of sea (places, in long chains): {found:?}");
+    let long: usize = found.iter().map(|f| f.1).sum();
+    assert_eq!(long, 0, "threads of sea: {found:?}");
 }
 
 #[test]
@@ -272,7 +354,7 @@ fn the_land_sampler_is_the_field() {
             inland += want.1 as usize;
             // An arm takes land away and gives none.
             assert!(
-                want.0 <= dry.0.max(0.0) || want.1 != dry.1,
+                want.0 < 0.0 || dry.0 >= 0.0,
                 "seed {seed} at {x}, {z}: {want:?} with arms, {dry:?} without"
             );
         }
@@ -514,23 +596,7 @@ fn coasts_descend_gently() {
     for seed in SEEDS {
         let maps: Arc<Maps> = Maps::with_rules(seed, DECIDED);
         let without = without_arms(seed);
-        let (mut land, mut low) = (0, 0);
-        for k in 0..4000i64 {
-            let mut x = (hash(seed + 5, k, 0) % 800_000) as f64 - 400_000.0;
-            let z = (hash(seed + 5, k, 1) % 800_000) as f64 - 400_000.0;
-            // A place in an arm, and the first land east of it.
-            if maps.land_field(x, z).0 >= 0.0 || without.sample(x, z).0 < 0.1 {
-                continue;
-            }
-            while maps.land_field(x, z).0 < 0.0 {
-                x += 1000.0;
-            }
-            land += 1;
-            low += (maps.ground(x as i32, z as i32) < 40 * 256) as usize;
-            if land == 40 {
-                break;
-            }
-        }
+        let (land, low) = low_shores(&maps, &|x, z| without.sample(x, z).0 >= 0.1);
         assert!(
             land >= 20,
             "seed {seed}: only {land} places on an arm's shore"

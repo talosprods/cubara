@@ -12,7 +12,7 @@
 //! where such a stretch would be skipped; nothing of it is built here (#353).
 
 use super::gradient::gradient_noise;
-use super::land::LandSampler;
+use super::land::{Field, LandSampler};
 use super::node::{wet_state, MapNode, NodeWater, KEY_MASK, KEY_SHIFT};
 use super::steepness::Steepness;
 use super::water::{QEND, QSTART};
@@ -162,6 +162,55 @@ pub fn line_box(from: Option<&MapNode>, n: &MapNode) -> [f64; 4] {
 /// most 2.2 and the two noises add to 0.125).
 pub const WARP: f64 = 0.28;
 
+/// How near zero the land field must come along a line for every point of it
+/// to be asked whether it lies at sea: about 4 km from a shore.
+const NEAR_A_SHORE: f64 = 0.03;
+
+/// A point of a line that the curve or the warp has swung out over the sea is
+/// put back on the straight way between the nodes, which the climb sampled dry
+/// (`docs/LAND.md` §3.5). Beside an arm of the sea a river runs along the
+/// shore for a long way, and a finer level would end it at the first water and
+/// start the rest of the line beyond it, at the parent's height: a river born
+/// on a beach. Every fourth point is asked first; a line that comes nowhere
+/// near a shore costs those.
+fn dry_course<S: Steepness>(
+    env: &LineEnv<S>,
+    from: Option<&MapNode>,
+    node: &MapNode,
+    steps: usize,
+    out: &mut [LinePoint],
+) {
+    let field = |p: &LinePoint| env.land.sample(p.x, p.z).0;
+    if !(0..=steps)
+        .step_by(4)
+        .any(|i| field(&out[i]) < NEAR_A_SHORE)
+    {
+        return;
+    }
+    let ([ax, az], _, _, [ex, ez]) = line_ends(from, node);
+    for (i, p) in out.iter_mut().enumerate() {
+        if field(p) >= 0.0 {
+            continue;
+        }
+        let t = i as f64 / steps as f64;
+        // From the middle of the edge above to the node, and on to the middle
+        // of the edge below; a line that starts at its node has the second
+        // half only.
+        let (x, z) = match from {
+            Some(_) if t < 0.5 => (ax + (node.x - ax) * 2.0 * t, az + (node.z - az) * 2.0 * t),
+            Some(_) => (
+                node.x + (ex - node.x) * (2.0 * t - 1.0),
+                node.z + (ez - node.z) * (2.0 * t - 1.0),
+            ),
+            None => (ax + (ex - ax) * t, az + (ez - az) * t),
+        };
+        if env.land.sample(x, z).0 >= 0.0 {
+            p.x = x;
+            p.z = z;
+        }
+    }
+}
+
 /// The line of the river from `from` through `node` towards the node it runs to,
 /// on map level `level`, as `steps + 1` points in `out`.
 ///
@@ -235,6 +284,10 @@ pub fn river_line<S: Steepness>(
             q,
             w,
         });
+    }
+
+    if level <= 1 && env.land.rules().field == Field::Arms {
+        dry_course(env, from, node, steps, out);
     }
 
     // Heights: from the key where the line starts to the key where it ends,

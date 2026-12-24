@@ -554,6 +554,11 @@ impl<'a> LandSampler<'a> {
         Self { field, near }
     }
 
+    /// The rules of the field.
+    pub fn rules(&self) -> LandRules {
+        self.field.rules()
+    }
+
     /// As [`LandField::sample`], bit for bit.
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
         self.field.sample_near(self.near, x, z)
