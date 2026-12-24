@@ -364,15 +364,16 @@ mod tests {
             eprintln!("{found}");
             assert!(cells > 100, "{found}");
             assert!(dark * 100 <= cells, "{found}");
-            // **Loosened for the land of world version 9** (#569), and said so:
-            // one cell in 20 too bright and half a level a cell were the lines.
-            // Level 2 on this land is 100 of 1,165 too bright and 827 levels
-            // off: its summits and the pits by the start are steeper ground,
-            // where a coarse cell lets in more sky than the columns under it.
-            // The coarse light itself is as it was; the lines are one in 10
-            // and one level a cell until it is looked at on this land.
-            assert!(bright * 10 <= cells, "{found}");
-            assert!(off <= cells, "{found}");
+            // **Loosened at level 2 for the land of world version 9** (#569),
+            // and said so. There 100 of 1,165 cells are too bright and all
+            // together are 827 off: the summits and the pits by the start are
+            // steeper ground, where a coarse cell lets in more sky than the
+            // columns under it. The coarse light itself is as it was. The
+            // lines are one in 10 and one level a cell until it is looked at
+            // on this land (#610); one in 20 and half a level elsewhere.
+            let (one_in, a_level_in) = if level == 2 { (10, 1) } else { (20, 2) };
+            assert!(bright * one_in <= cells, "{found}");
+            assert!(off * a_level_in <= cells, "{found}");
         }
     }
 }

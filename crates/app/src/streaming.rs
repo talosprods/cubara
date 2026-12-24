@@ -2389,11 +2389,10 @@ impl NodeStreaming {
         &mut self,
         renderer: &mut Renderer,
         world: &World,
-        mut done: SearchDone,
+        done: SearchDone,
         laps: &mut impl Laps,
     ) {
-        done.drop_sky_built_in(world);
-        let Answered { unload, load } = self.take_answer(done);
+        let Answered { unload, load } = self.take_answer_today(world, done);
         renderer.apply_node_updates(leaving(unload, &self.selection), std::iter::empty());
         laps.count(Count::Asked, load.len() as u64);
         // One snapshot for the whole batch (issue #387 decision 2): every job
@@ -2401,6 +2400,13 @@ impl NodeStreaming {
         let snapshot = Arc::new(world.snapshot());
         self.mesh_pool
             .request_all(&snapshot, &self.registry, &self.layer_of, load, self.blocks);
+    }
+
+    /// [`take_answer`](Self::take_answer), less what `world` says has changed
+    /// since the search began ([`SearchDone::drop_sky_built_in`]).
+    fn take_answer_today(&mut self, world: &World, mut done: SearchDone) -> Answered {
+        done.drop_sky_built_in(world);
+        self.take_answer(done)
     }
 
     /// [`follow_visibility`](Self::follow_visibility)'s bookkeeping, apart
@@ -4404,7 +4410,7 @@ mod tests {
         let selected = selection_round(center);
         let here = NodeKey::containing(center, 0);
         let built_in = NodeKey::containing(ChunkCoord::new(3, 5, -2), 0);
-        let mut done = SearchDone {
+        let done = SearchDone {
             sky: vec![here, built_in],
             ..answer_of(&s, center, selected.iter().copied(), [here, built_in])
         };
@@ -4416,8 +4422,7 @@ mod tests {
             -2 * 16 + 7,
             cubara_voxel::BlockId::STONE,
         );
-        done.drop_sky_built_in(&world);
-        let answered = s.take_answer(done);
+        let answered = s.take_answer_today(&world, done);
         assert_eq!(answered.load, [(built_in, None)], "only what was built in");
         assert!(s.resident.contains(&here) && !s.resident.contains(&built_in));
     }
