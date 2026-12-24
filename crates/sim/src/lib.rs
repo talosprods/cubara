@@ -24,9 +24,9 @@ pub use hash::{hash_region, WorldHash};
 pub use input::InputFrame;
 pub use inventory::{Inventory, HOTBAR_WIDTH, SLOT_COUNT};
 pub use player::{
-    Player, PlayerId, PlayerState, SpectatorState, BREATH_REFILL_PER_TICK, DROWN_DAMAGE,
-    DROWN_INTERVAL, FALL_DAMAGE_PER_BLOCK, HEART, MAX_BREATH, MAX_HEALTH, REGEN_INTERVAL,
-    SAFE_FALL, SENSITIVITY_PER_PIXEL,
+    fly_speed, Player, PlayerId, PlayerState, SpectatorState, BREATH_REFILL_PER_TICK, DROWN_DAMAGE,
+    DROWN_INTERVAL, FALL_DAMAGE_PER_BLOCK, FLY_LIMIT_BLOCKS, HEART, MAX_BREATH, MAX_FLY_NOTCH,
+    MAX_HEALTH, REGEN_INTERVAL, SAFE_FALL, SENSITIVITY_PER_PIXEL,
 };
 pub use rng::WorldRng;
 pub use save::{load_world, plan_save, save_world, LoadError, SaveError, SavePlan, FORMAT_VERSION};

@@ -640,6 +640,7 @@ fn put_input(out: &mut Vec<u8>, i: &InputFrame) {
     out.push(i.jump as u8);
     out.push(i.toggle_spectate as u8);
     out.push(i.breaking as u8);
+    out.push(i.fly_notch);
 }
 
 fn get_input(c: &mut Cursor<'_>) -> Result<InputFrame, WireError> {
@@ -649,6 +650,7 @@ fn get_input(c: &mut Cursor<'_>) -> Result<InputFrame, WireError> {
         jump: c.bool()?,
         toggle_spectate: c.bool()?,
         breaking: c.bool()?,
+        fly_notch: c.u8()?,
     })
 }
 
@@ -1035,6 +1037,7 @@ mod tests {
                     jump: true,
                     toggle_spectate: true,
                     breaking: true,
+                    fly_notch: 17,
                 },
             },
             ClientMessage::Act(Action::Interact),

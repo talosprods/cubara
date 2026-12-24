@@ -1769,14 +1769,12 @@ impl Server {
         let mut words = text.split_whitespace();
         let reply = match words.next() {
             Some("tp") => {
-                let coords: Option<[f32; 3]> = (|| {
-                    Some([
-                        words.next()?.parse().ok()?,
-                        words.next()?.parse().ok()?,
-                        words.next()?.parse().ok()?,
-                    ])
-                })();
-                let Some([x, y, z]) = coords else {
+                // As a log or a message writes them too: `[1, 2, 3]`.
+                let rest = text.trim_start().trim_start_matches("tp");
+                let numbers = rest.split(|c: char| c.is_whitespace() || "[](),".contains(c));
+                let numbers = numbers.filter(|n| !n.is_empty()).map(str::parse::<f32>);
+                let coords: Result<Vec<f32>, _> = numbers.collect();
+                let Ok(&[x, y, z]) = coords.as_deref() else {
                     self.reply(who, "usage: /tp x y z".to_string());
                     return;
                 };
@@ -1794,7 +1792,13 @@ impl Server {
                     return;
                 }
                 let player = self.sim.player_mut(who);
-                player.pos = FixedVec3::from_f32([x, y, z]);
+                let to = FixedVec3::from_f32([x, y, z]);
+                // A spectator's view goes there, and the body keeps waiting where
+                // F4 was pressed.
+                if player.move_spectator(to) {
+                    return;
+                }
+                player.pos = to;
                 player.velocity = FixedVec3::ZERO;
                 player.fall_distance = cubara_voxel::Fixed::ZERO;
                 player.on_ground = false;
