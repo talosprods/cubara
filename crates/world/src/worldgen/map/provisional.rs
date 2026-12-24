@@ -112,4 +112,4 @@ pub const ARM_ROUGH: f64 = 1.0;
 /// rare as they were, 50 to 80 in 2,304 cells (`docs/LAND.md` §3.2).
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const INLAND_DISC_STEPS_DECIDED: i64 = 7;
+pub const INLAND_DISC_STEPS_DECIDED: i64 = 8;
