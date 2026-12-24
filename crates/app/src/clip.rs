@@ -640,47 +640,57 @@ fn looks(
     }
 }
 
-/// Slopes for a stream from a spring on their top: down over sixteen blocks in steps,
-/// most of one block and some higher.
+/// Slopes for a stream from a spring on their top: down over twelve blocks in many steps, none
+/// so high that it is a bare wall, and most of them low.
 fn stairs(gen: &WorldGen, reach: i32) -> Vec<Bank> {
-    let mut found: Vec<(i32, Bank)> = Vec::new();
-    for (x, z) in rings(9, reach / 9) {
+    let mut found: Vec<(i32, Bank, Vec<i32>)> = Vec::new();
+    let mut most = 0;
+    for (x, z) in rings(5, reach / 5) {
+        let top = gen.column(x, z);
+        if top.water_top.is_some() || top.surface < SEA_LEVEL + 12 {
+            continue;
+        }
         for side in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
-            let ground = |k: i32, aside: i32| {
-                let c = gen.column(
-                    x + side[0] * k + side[1] * aside,
-                    z + side[1] * k + side[0] * aside,
-                );
+            let ground = |k: i32| {
+                let c = gen.column(x + side[0] * k, z + side[1] * k);
                 c.water_top.is_none().then_some(c.surface)
             };
-            let Some(line) = (0..=16).map(|k| ground(k, 0)).collect::<Option<Vec<i32>>>() else {
+            // Most of the land is flat: look at the far end first.
+            if ground(12).is_none_or(|far| top.surface - far < 8) {
+                continue;
+            }
+            let Some(line) = (0..=12).map(ground).collect::<Option<Vec<i32>>>() else {
                 continue;
             };
             let steps: Vec<i32> = line.windows(2).map(|w| w[0] - w[1]).collect();
-            if steps.iter().any(|s| !(0..=6).contains(s)) || line[0] <= SEA_LEVEL + 20 {
+            if steps.iter().any(|s| !(0..=9).contains(s)) {
                 continue;
             }
-            let ones = steps.iter().filter(|s| **s == 1).count() as i32;
-            let falls = steps.iter().filter(|s| **s >= 2).count() as i32;
-            if ones < 5 || falls < 1 {
-                continue;
-            }
+            let low = steps.iter().filter(|s| (1..=2).contains(*s)).count() as i32;
+            let falls = steps.iter().filter(|s| **s > 2).count() as i32;
+            most = most.max(low);
             let bank = Bank {
                 river: [x, z],
                 side,
                 top: line[0],
                 wide: 0,
-                drop: line[0] - line[16],
+                drop: line[0] - line[12],
             };
-            let far = |o: &(i32, Bank)| (o.1.river[0] - x).abs().max((o.1.river[1] - z).abs()) > 60;
-            if found.iter().all(far) {
-                found.push((ones + 2 * falls.min(4), bank));
+            let score = 3 * low + 2 * falls.min(3);
+            let near = |o: &(i32, Bank, Vec<i32>)| {
+                (o.1.river[0] - x).abs().max((o.1.river[1] - z).abs()) <= 60
+            };
+            match found.iter().position(near) {
+                Some(at) if found[at].0 < score => found[at] = (score, bank, steps),
+                Some(_) => {}
+                None => found.push((score, bank, steps)),
             }
         }
     }
-    found.sort_by_key(|(score, b)| (-score, b.river));
-    for (n, (score, b)) in found.iter().take(8).enumerate() {
-        log::info!("BANK {n}: stairs {score}, {b:?}");
+    found.sort_by_key(|(score, b, _)| (-score, b.river));
+    log::info!("BANK: {} slopes, at most {most} low steps", found.len());
+    for (n, (score, b, steps)) in found.iter().take(6).enumerate() {
+        log::info!("BANK {n}: stairs {score}, {steps:?}, {b:?}");
     }
-    found.into_iter().map(|(_, b)| b).collect()
+    found.into_iter().map(|(_, b, _)| b).collect()
 }
