@@ -5,9 +5,11 @@
 //! is te groot voor hoe dichtbij we zijn". How far out level 0 has to reach
 //! before that step stops reading as motion is a question for a
 //! measurement (`crate::lod_motion`), and a measurement needs the rings to
-//! move without a rebuild. This is a **diagnostic**: the game's schedule is
-//! still `cubara_world::node::DEFAULT_RING_SCHEDULE`, and without the flag
-//! nothing here changes a frame.
+//! move without a rebuild. This is a **diagnostic**: without the flag the
+//! rings are those of the machine's quality ([`Rings::at`]): level 0 reaches
+//! 16 chunks at High and Medium ([`Rings::WIDE`]) and 10 at Low and Off
+//! ([`Rings::GAME`], `cubara_world::node::DEFAULT_RING_SCHEDULE`), where a
+//! machine has no frames to spare for it (`docs/PHASE3_ARCHITECTURE.md` §9.33).
 //!
 //! **State, not a global** (`ARCHITECTURE.md` Rule 2): a [`Rings`] is a
 //! small `Copy` value. `main` parses it once and hands it to whatever
@@ -22,6 +24,7 @@ use std::fmt;
 use cubara_world::morph::{morph_bands, MORPH_LEVELS};
 use cubara_world::node::{RingSchedule, DEFAULT_RING_SCHEDULE};
 
+use crate::far_streaming::FarQuality;
 use crate::streaming::VERTICAL_LOD_SQUASH;
 
 /// How many rings a schedule has: levels 0 to 3, the game's.
@@ -88,7 +91,27 @@ impl Default for Rings {
 }
 
 impl Rings {
-    /// The game's own: [`DEFAULT_RING_SCHEDULE`].
+    /// **Level 0 out to 16 chunks**, 256 blocks (issue #492): the step from
+    /// blocks of 1 to blocks of 2 stands 1.6 times as far off as in
+    /// [`GAME`](Self::GAME), and every step after it further too. The far
+    /// edge is the same.
+    pub const WIDE: Self = Self([(0, 16), (1, 24), (2, 38), (3, 64)]);
+
+    /// The rings to stream by at `quality`: `asked`'s where
+    /// `--ring-schedule` names some, else what the quality can pay for. The
+    /// one place it is decided (Rule 5).
+    ///
+    /// High and Medium share theirs, so a machine that misses frames and
+    /// steps down once keeps the ground it has; the step to Low gives up the
+    /// near detail, which is most of what a frame then costs less.
+    pub fn at(quality: FarQuality, asked: Option<Self>) -> Self {
+        asked.unwrap_or(match quality {
+            FarQuality::High | FarQuality::Medium => Self::WIDE,
+            FarQuality::Low | FarQuality::Off => Self::GAME,
+        })
+    }
+
+    /// The narrow ones: [`DEFAULT_RING_SCHEDULE`].
     pub const GAME: Self = Self([
         DEFAULT_RING_SCHEDULE[0],
         DEFAULT_RING_SCHEDULE[1],
@@ -165,17 +188,19 @@ impl Rings {
         Self::new(rings)
     }
 
-    /// The schedule `args` ask for: `--ring-schedule S`'s, or the game's
-    /// when the flag is absent. An error for a flag with no value or one
-    /// [`parse`](Self::parse) refuses.
-    pub fn of_args(args: &[String]) -> Result<Self, String> {
+    /// The schedule `args` ask for: `--ring-schedule S`'s, or none when the
+    /// flag is absent ([`at`](Self::at)). An error for a flag with no value
+    /// or one [`parse`](Self::parse) refuses.
+    pub fn of_args(args: &[String]) -> Result<Option<Self>, String> {
         let Some(i) = args.iter().position(|a| a == "--ring-schedule") else {
-            return Ok(Self::GAME);
+            return Ok(None);
         };
         let text = args.get(i + 1).ok_or(
             "--ring-schedule needs LEVEL:RADIUS for levels 0 to 3, e.g. 0:10,1:18,2:32,3:64",
         )?;
-        Self::parse(text).map_err(|e| format!("--ring-schedule {text}: {e}"))
+        Self::parse(text)
+            .map(Some)
+            .map_err(|e| format!("--ring-schedule {text}: {e}"))
     }
 
     /// The rings as the selection takes them.
@@ -227,14 +252,24 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    /// Without the flag, the game's schedule -- exactly, so nothing about
-    /// the game moves by this module existing.
+    /// Without the flag, the rings of the quality: level 0 far out where the
+    /// machine has the frames, as near as ever at Low. With it, the flag's at
+    /// every quality.
     #[test]
-    fn no_flag_is_the_games_schedule() {
-        let rings = Rings::of_args(&args(&["cubara", "--no-morph"])).unwrap();
-        assert_eq!(rings, Rings::GAME);
-        assert_eq!(rings.schedule(), DEFAULT_RING_SCHEDULE);
-        assert_eq!(Rings::new(Rings::GAME.0), Ok(Rings::GAME));
+    fn the_rings_follow_the_quality_unless_the_flag_names_them() {
+        let none = Rings::of_args(&args(&["cubara", "--no-morph"])).unwrap();
+        assert_eq!(none, None);
+        let named = Rings::parse("0:12,1:20,2:34,3:64").unwrap();
+        for quality in FarQuality::BEST_FIRST {
+            let wide = matches!(quality, FarQuality::High | FarQuality::Medium);
+            let expected = if wide { Rings::WIDE } else { Rings::GAME };
+            assert_eq!(Rings::at(quality, none), expected, "{quality:?}");
+            assert_eq!(Rings::at(quality, Some(named)), named, "{quality:?}");
+        }
+        assert_eq!(Rings::GAME.schedule(), DEFAULT_RING_SCHEDULE);
+        for rings in [Rings::GAME, Rings::WIDE] {
+            assert_eq!(Rings::new(rings.0), Ok(rings));
+        }
     }
 
     /// The flag's value is read level by level, and a schedule prints as
@@ -242,7 +277,9 @@ mod tests {
     #[test]
     fn a_schedule_parses_and_prints_as_the_flags_text() {
         let text = "0:16,1:24,2:38,3:64";
-        let rings = Rings::of_args(&args(&["cubara", "--ring-schedule", text])).unwrap();
+        let rings = Rings::of_args(&args(&["cubara", "--ring-schedule", text]))
+            .unwrap()
+            .expect("the flag names some");
         assert_eq!(rings.schedule(), &[(0, 16), (1, 24), (2, 38), (3, 64)]);
         assert_eq!(rings.to_string(), text);
         assert_eq!(rings.reach_chunks(), 64);

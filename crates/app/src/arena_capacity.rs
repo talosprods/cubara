@@ -144,10 +144,10 @@ pub fn capacity_for(schedule: &RingSchedule, squash: i32) -> ArenaCapacity {
     ArenaCapacity::new(vertices, indices)
 }
 
-/// The arena the game itself needs: its ring schedule and its vertical
-/// squash. The game's settings do not change the selection today; when one
-/// does (the start-up check of #434's context), this is called again with
-/// the new schedule and `Renderer::set_arena_capacity` is called with it.
+/// The arena for the narrow rings (`Rings::GAME`) and the game's vertical
+/// squash: what Low streams by, and the tests that need some arena. The game
+/// asks [`capacity_for`] with the rings of its quality, and again when that
+/// changes (`NodeStreaming::set_rings`).
 pub fn game_capacity() -> ArenaCapacity {
     capacity_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
 }
@@ -537,6 +537,13 @@ mod tests {
         assert!(game.vertices >= ArenaCapacity::FLOOR.vertices);
         assert!(game.vertices <= ArenaCapacity::CEILING.vertices);
         assert!(game.indices <= ArenaCapacity::CEILING.indices);
+        // The wide rings (issue #492) fit one buffer too, with room: past it
+        // the arena needs pages (#479).
+        let wide = crate::ring_schedule::Rings::WIDE;
+        let (vertices, indices) = required_for(wide.schedule(), VERTICAL_LOD_SQUASH);
+        println!("wide rings: {vertices} vertices, {indices} indices");
+        assert!(!ArenaCapacity::needs_more_than_a_buffer(vertices, indices));
+        assert!(vertices > game.vertices as u64);
         // A tiny setting still gets the floor, never an arena a few edits fill.
         assert_eq!(
             capacity_for(&node::schedule_for_radius(1), 2),

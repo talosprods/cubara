@@ -1026,13 +1026,15 @@ pub fn try_qualities(
     gpu_timing: GpuTimingMode,
     fog: bool,
     (far_quad_scale, far_trees, cracks): (f64, bool, bool),
-    rings: crate::ring_schedule::Rings,
+    asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
+        // As the game would stream at this quality, unless `asked` otherwise.
+        let rings = crate::ring_schedule::Rings::at(quality, asked);
+        let view_radius = rings.reach_chunks();
         let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {

@@ -199,10 +199,10 @@ struct App {
     /// `--swap-fade-ms N` (0: every swap at once, as before -- to see the
     /// two side by side, and the flights' A/B).
     swap_fade: std::time::Duration,
-    /// The voxel rings streamed by: the game's, or `--ring-schedule`'s
-    /// (issue #492) -- a diagnostic, for seeing and measuring where the
-    /// levels of detail change.
-    rings: ring_schedule::Rings,
+    /// `--ring-schedule`'s voxel rings (issue #492) -- a diagnostic, for
+    /// seeing and measuring where the levels of detail change. `None`: the
+    /// quality's (`ring_schedule::Rings::at`).
+    rings: Option<ring_schedule::Rings>,
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
@@ -512,8 +512,19 @@ impl App {
     /// Draw the far terrain at `quality` from now on, and give the frame watch
     /// time to settle before it judges the new quality.
     fn set_far_quality(&mut self, quality: far_streaming::FarQuality) {
+        let rings = ring_schedule::Rings::at(quality, self.rings);
         if let (Some(far), Some(renderer)) = (self.far.as_mut(), self.renderer.as_mut()) {
             far.set_quality(quality, renderer);
+            if let Some(streaming) = self.streaming.as_mut() {
+                streaming.set_rings(renderer, rings);
+                streaming::set_lod_bands(
+                    renderer,
+                    rings.schedule(),
+                    streaming::VERTICAL_LOD_SQUASH,
+                    !self.no_morph,
+                    self.transition,
+                );
+            }
         }
         self.follow_monitor();
         if let Some(w) = self.frame_watch.as_mut() {
@@ -711,6 +722,7 @@ impl ApplicationHandler for App {
         // mode (issue #425).
         self.settings = settings::load(&self.paths.settings).unwrap_or_default();
         let (cap, window_use, wanted) = (self.settings.frame_cap, self.window_use(), self.present);
+        let rings = ring_schedule::Rings::at(self.settings.far, self.rings);
         let (mut renderer, mesh_assets) = Renderer::new(
             window.clone(),
             self.game.camera_pose(),
@@ -719,8 +731,7 @@ impl ApplicationHandler for App {
             // exactly what it drew before (issue #425: bench behaviour is
             // out of scope).
             window_use == present::WindowUse::Play,
-            // The game's rings give `game_capacity` exactly.
-            arena_capacity::capacity_for(self.rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
+            arena_capacity::capacity_for(rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
@@ -740,14 +751,12 @@ impl ApplicationHandler for App {
         // late nodes are picked by the schedule's bands either way (#423).
         streaming::set_lod_bands(
             &mut renderer,
-            self.rings.schedule(),
+            rings.schedule(),
             streaming::VERTICAL_LOD_SQUASH,
             !self.no_morph,
             self.transition,
         );
-        if self.rings != ring_schedule::Rings::GAME {
-            log::info!("--ring-schedule {}: not the game's rings", self.rings);
-        }
+        log::info!("voxel rings {rings}");
         renderer.set_transition(self.transition);
         renderer.set_swap_fade(self.swap_fade);
         renderer.set_water_look(self.water_look);
@@ -786,7 +795,7 @@ impl ApplicationHandler for App {
             move |name: &str| layers.layer_of(name),
             threads,
         )
-        .with_rings(self.rings)
+        .with_rings(rings)
         .with_transition(self.transition);
         let mut far = far_streaming::FarStreaming::new(
             self.game.world().seed(),
@@ -1489,8 +1498,8 @@ fn main() {
         })
     });
     // `--ring-schedule 0:10,1:18,2:32,3:64`: the voxel rings' radii, for the
-    // window, a benchmark or a flight (issue #492). The game's without the
-    // flag; refused rather than defaulted, like `--size`.
+    // window, a benchmark or a flight (issue #492). The quality's without the
+    // flag (`Rings::at`); refused rather than defaulted, like `--size`.
     let rings = ring_schedule::Rings::of_args(&args).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
@@ -1835,7 +1844,7 @@ fn main() {
                         morph: !args.iter().any(|a| a == "--no-morph"),
                         transition: transition_of(&args),
                         swap_fade: swap_fade_of(&args),
-                        rings,
+                        rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                     },
                     away: number("--away", 5000.0),
                     overlap: args.iter().any(|a| a == "--overlap"),
@@ -1899,7 +1908,7 @@ fn main() {
                     morph: !args.iter().any(|a| a == "--no-morph"),
                     transition: transition_of(&args),
                     swap_fade: swap_fade_of(&args),
-                    rings,
+                    rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 };
                 // `--frames-every N`: also write every Nth rendered frame to
                 // the `--frames` directory, numbered, for a video.
@@ -1962,9 +1971,9 @@ fn main() {
                     gpu_timing,
                     fog,
                     (far_quad_scale, far_trees, false),
-                    // What is written to the settings is for the game's
+                    // What is written to the settings is for each quality's own
                     // rings, whatever `--ring-schedule` says.
-                    ring_schedule::Rings::GAME,
+                    None,
                     &bench::GATE_EYES,
                     // What is written to the settings is chosen as ever.
                     None,
@@ -2018,7 +2027,8 @@ fn main() {
                     .then_some(far_streaming::FarQuality::High),
                 far_quad_scale,
                 far_trees,
-                rings,
+                // Without `--far` too: the near ground the game draws.
+                rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 hour,
                 cracks,
                 water_look,

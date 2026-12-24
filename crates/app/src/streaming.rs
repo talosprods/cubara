@@ -2145,6 +2145,37 @@ impl NodeStreaming {
         self
     }
 
+    /// **Stream by `rings` from now on, in play** (the quality changed,
+    /// [`Rings::at`]): the next search picks by them, and what is drawn stays
+    /// until what replaces it is there, as for any swap -- a machine that
+    /// steps down because it is slow must not show the sky for it. Only where
+    /// the arena is too small for them is everything streamed anew.
+    pub fn set_rings(&mut self, renderer: &mut Renderer, rings: Rings) {
+        let has = renderer.arena_usage();
+        if let Some(needed) = self.take_rings(rings, (has.vertices_capacity, has.indices_capacity))
+        {
+            self.reset(renderer);
+            renderer.set_arena_capacity(needed);
+        }
+    }
+
+    /// [`set_rings`](Self::set_rings)'s bookkeeping, apart from the GPU, for
+    /// an arena of `(vertices, indices)`: the size it has to be made first,
+    /// if it is too small.
+    fn take_rings(
+        &mut self,
+        rings: Rings,
+        (vertices, indices): (u32, u32),
+    ) -> Option<cubara_render::ArenaCapacity> {
+        if rings == self.rings {
+            return None;
+        }
+        self.rings = rings;
+        self.visibility_stale = true;
+        let needed = crate::arena_capacity::capacity_for(rings.schedule(), VERTICAL_LOD_SQUASH);
+        (needed.vertices > vertices || needed.indices > indices).then_some(needed)
+    }
+
     /// How this streaming's renderer shows a swap (the morph by default):
     /// dissolved, no level ever leaves its own heights, and the meshes are
     /// made without the morph (issue #492, [`MeshPool::set_morph`]). Set
@@ -6899,6 +6930,30 @@ mod tests {
             (renderer.uploads_pending(), renderer.veiled_nodes()),
             (0, 0)
         );
+    }
+
+    /// **A machine that steps down to Low keeps the ground it draws** (issue
+    /// #492): the narrower rings are searched by at once, nothing resident is
+    /// let go for them, and the arena that held the wide ones is kept. Up from
+    /// Low the arena is too small, and says what it has to be.
+    #[test]
+    fn stepping_down_to_the_narrow_rings_drops_nothing() {
+        use crate::arena_capacity::capacity_for;
+        let of = |rings: Rings| capacity_for(rings.schedule(), VERTICAL_LOD_SQUASH);
+        let size = |c: cubara_render::ArenaCapacity| (c.vertices, c.indices);
+        let mut s = real_streaming().with_rings(Rings::WIDE);
+        s.resident.insert(NodeKey::new(0, [12, 3, 0]));
+        assert_eq!(s.take_rings(Rings::WIDE, (0, 0)), None, "no change");
+        assert!(!s.visibility_stale);
+
+        let wide = size(of(Rings::WIDE));
+        assert_eq!(s.take_rings(Rings::GAME, wide), None);
+        assert_eq!(s.rings, Rings::GAME);
+        assert!(s.visibility_stale, "nobody searches by the new rings");
+        assert_eq!(s.resident.len(), 1, "what is drawn was let go");
+
+        let needed = s.take_rings(Rings::WIDE, size(of(Rings::GAME)));
+        assert_eq!(needed.map(size), Some(wide));
     }
 
     const VOXEL_EDGE: f32 = 1024.0;
