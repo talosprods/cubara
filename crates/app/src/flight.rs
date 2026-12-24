@@ -1790,7 +1790,7 @@ pub fn walk(
     );
     renderer.set_swap_fade(cubara_render::FADE);
     if let Some(moment) = hour {
-        moment.set(&mut renderer);
+        moment.set(&mut renderer, FarQuality::High);
     }
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
@@ -1817,9 +1817,8 @@ pub fn walk(
     far.lend_helpers(nodes.help_offers());
     let budget = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut frame = |game: &mut Game, dt: f32, renderer: &mut Renderer| {
-        for cc in game.advance(dt) {
-            nodes.invalidate(game.world(), cc);
-        }
+        let changed = game.advance(dt);
+        nodes.invalidate(game.world(), &changed);
         renderer.advance_fades(Duration::from_secs_f32(dt.max(0.0)));
         let camera = game.camera_pose();
         let eye = camera.eye.as_vec3().to_array();
@@ -1993,7 +1992,7 @@ impl Streamed {
         renderer.set_transition(flight.transition);
         renderer.set_swap_fade(flight.swap_fade);
         if let Some(moment) = flight.hour {
-            moment.set(&mut renderer);
+            moment.set(&mut renderer, flight.quality);
         }
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);

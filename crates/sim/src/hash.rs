@@ -19,6 +19,7 @@
 //! value's little-endian bytes fed in one at a time.
 
 use cubara_voxel::{BlockId, Chunk, ChunkCoord, ItemStack, ItemState};
+use cubara_world::fluid::{Stratum, Waiting};
 use cubara_world::{TerrainBlocks, World};
 
 use crate::crafting::Crafting;
@@ -246,6 +247,7 @@ impl WorldHash {
         total.write_hash(hash_region(world, region, blocks, thread_count));
         total.write_block_entities(world);
         total.write_due(world);
+        total.write_fluids(world);
         total.write_entities(sim);
         total
     }
@@ -290,6 +292,24 @@ impl WorldHash {
         }
     }
 
+    /// Fold in the cells the water's rule still has to ask (`docs/WATER_FLOW.md` §6.6):
+    /// all of them, not those of the hashed chunks alone, for water runs farther from a
+    /// player than that. Water at rest leaves a hash as it was before water could move.
+    fn write_fluids(&mut self, world: &World) {
+        for Waiting { stratum, due, at } in world.fluids().waiting() {
+            self.write_u8(match (stratum, due) {
+                (Stratum::Moving, Some(_)) => 1,
+                (Stratum::Standing, Some(_)) => 2,
+                (Stratum::Moving, None) => 3,
+                (Stratum::Standing, None) => 4,
+            });
+            self.write_u64(due.unwrap_or(0));
+            for v in at {
+                self.write_i32(v);
+            }
+        }
+    }
+
     /// Fold in every block entity, in position order (`PHASE2_ARCHITECTURE.md`
     /// §7).
     ///
@@ -303,10 +323,36 @@ impl WorldHash {
     /// was sliced -- the same reasoning behind `hash_region`'s per-chunk
     /// digests.
     fn write_block_entities(&mut self, world: &World) {
-        for (pos, f) in world.block_entities() {
+        for (pos, e) in world.block_entities() {
             self.write_i32(pos[0]);
             self.write_i32(pos[1]);
             self.write_i32(pos[2]);
+            let f = match e {
+                cubara_world::BlockEntity::Furnace(f) => f,
+                cubara_world::BlockEntity::Chest(c) => {
+                    // A chest: a tag byte of its own, then every place in
+                    // order, an empty one marked as a furnace's slot is. A world
+                    // with no chest hashes as it always did.
+                    self.write_u8(0xC5);
+                    for place in c.places {
+                        match place {
+                            Some(p) => {
+                                self.write_u16(p.item.0);
+                                self.write_u8(p.count);
+                                // Only when worn, as a furnace's wear.
+                                if let Some(w) = p.wear {
+                                    self.write_u16(w);
+                                }
+                            }
+                            None => {
+                                self.write_u16(u16::MAX);
+                                self.write_u8(0);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
             for slot in [f.input, f.fuel, f.output] {
                 match slot {
                     Some((id, count)) => {
@@ -474,6 +520,37 @@ mod tests {
         world.set_block(0, 0, 0, BlockId::AIR);
         let after = WorldHash::compute(&sim, &world, &region(), blocks(), 1);
         assert_ne!(before, after);
+    }
+
+    /// Two worlds of which one still has water to ask are two worlds: which cell, on
+    /// which tick, by which half of the rule, and whether it waits for somebody.
+    #[test]
+    fn a_cell_of_water_that_waits_changes_the_hash() {
+        let sim = Sim::new(
+            1,
+            Player::new(cubara_voxel::FixedVec3::ZERO, Angle::ZERO, Angle::ZERO),
+        );
+        // Far from every chunk that is hashed.
+        let at = [9_000, 5, -7_000];
+        let waits = |stratum, due, at| Some(Waiting { stratum, due, at });
+        let mut seen = Vec::new();
+        for waiting in [
+            None,
+            waits(Stratum::Moving, Some(9), at),
+            waits(Stratum::Standing, Some(9), at),
+            waits(Stratum::Moving, Some(10), at),
+            waits(Stratum::Moving, Some(9), [at[0], at[1] + 1, at[2]]),
+            waits(Stratum::Moving, None, at),
+            waits(Stratum::Standing, None, at),
+        ] {
+            let mut world = World::with_seed(1);
+            if let Some(waiting) = waiting {
+                world.fluids_mut().wait(waiting);
+            }
+            let hash = WorldHash::compute(&sim, &world, &region(), blocks(), 1);
+            assert!(!seen.contains(&hash), "{waiting:?} hashes as another");
+            seen.push(hash);
+        }
     }
 
     #[test]

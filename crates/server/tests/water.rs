@@ -17,7 +17,7 @@ fn world_with_seed(seed: u64) -> Server {
 /// Whether the sea covers a seed's origin: the land field alone says so, no
 /// region is made.
 fn origin_in_the_sea(seed: u64) -> bool {
-    cubara_world::map::maps::Maps::new(cubara_world::maps_seed(seed))
+    cubara_world::map::maps::Maps::for_the_game(cubara_world::maps_seed(seed))
         .land_field(0.0, 0.0)
         .0
         < 0.0

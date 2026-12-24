@@ -329,8 +329,9 @@ empty world's.
 **For #346.** The `FluidQueue` lives on `World` beside the edits (its decision
 1 is unchanged) but is not part of `WorldSnapshot`, so a held mesh snapshot
 never copies it; a flood step edits through `set_block` and so touches only
-its own chunks' edits. #346's PR keeps `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
-green and adds its own variant with the queue populated.
+its own chunks' edits. #346's PR kept `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
+green and added its own variant with the queue populated
+(`a_held_mesh_snapshot_does_not_make_the_tick_clone_a_flood`).
 
 Iteration order over the edits is still total and fixed by the contents
 (Rule 1) -- regions ascending, chunks within each, cells within each -- but no
@@ -10596,7 +10597,7 @@ not said.
 | `BIOMES.md` | +10 µs [E] | +25% in a wood [E] | +2%, and 30 µs in a wood [E] | 2.9 ms a far patch, on 17 to 220 [E] | 0.03 ms for the far land; in a forest 0.35 to 0.5 ms on 1.0 [E] | 0.3 MB |
 | `ROCK_LAYERS.md` | 43 to 57 µs a chunk of rock, where the noise took 73 to 84 [M]; its target is no more than today | | +0.24 ms [E]; +0.08 at level 1, +0.8 at level 3 | | | 1.1 KB a chunk of rock |
 | `CAVES.md` | 4 µs at the mean, where the noise took up to 27 [C]; its target is no slower | | less: a box test where the noise was sampled | | fewer cave walls [E] | a few hundred bytes a job |
-| `WATER_FLOW.md` | 0 | | 0 | | +2.5% on water's pixels [M, a laptop]; the server's fluid tick under 0.5 ms at p99 while water moves [B] | 12 MB more for the water's vertices; 12 KB a cached chunk, the cap not yet sized |
+| `WATER_FLOW.md` | 0 | | 0 | | +2.5% on water's pixels [M, a laptop]; the server's fluid tick under 0.5 ms at p99 while water moves [B]; 0.2 ms [M, a machine of GitHub's] | 12 MB more for the water's vertices; 12 KB a cached chunk, 12 MB at most |
 | `VOLCANOES.md` | | the canyons' 1.25 times is its bound | | 0.45 to 0.69 ms for a cell's plan, once [M] | nothing at the gate's eyes; the lava's light 16 to 21 ms of a worker a second while it moves beside a player [C] | |
 
 `LIGHT_MODERN.md` adds nothing in the classic mode. `STRUCTURES.md` is not in the table; its designer adds its row.
@@ -10629,7 +10630,7 @@ the wood have to give on the first, the rock on the second.
 
 Three things more than one design touches, each with one owner.
 
-- **`FORMAT_VERSION`** (`crates/sim/src/save.rs`) is 6. `WATER_FLOW.md` saves its queues, `SEASONS.md` its list, and `LIGHT.md`'s calendar the date. **Each takes the next free number on
+- **`FORMAT_VERSION`** (`crates/sim/src/save.rs`) was 6 when this was written. `WATER_FLOW.md` saves its queues, `SEASONS.md` its list, and `LIGHT.md`'s calendar the date. **Each takes the next free number on
   the day its pull request goes on**, as the world versions of §12.27.1 do, and no document names the number. A field that loads with a default from an older save needs none
   (§9.32's breath did not). An older save loads with the new state empty.
 - **One file holds every salt of the generator's random streams**: `crates/world/src/worldgen/salts.rs`, each a named constant, and no stream takes its salt from anywhere else.

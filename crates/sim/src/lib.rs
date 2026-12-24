@@ -399,7 +399,7 @@ mod tests {
     fn tick_targets_the_block_the_player_is_looking_at() {
         let mut world = World::new();
         let ground = world
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, blocks())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, blocks())
             .expect("ground below");
         // Hover just above the surface, looking straight down at it.
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
@@ -577,7 +577,7 @@ mod tests {
     fn walking_uneven_terrain_for_10_000_ticks_never_intersects_solid_or_falls_through() {
         let mut world = World::new();
         let ground = world
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, blocks())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, blocks())
             .expect("ground below");
         let spawn = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 10.0, 0.5]);
         let mut sim = Sim::new(7, Player::new(spawn, Angle::ZERO, Angle::ZERO));

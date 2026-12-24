@@ -180,9 +180,25 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // which the hash folds when it is not empty, and whatever has fallen by the end
 // has rolled the world's dice for a sapling.
 //
-// Updated for #535 (`WORLDGEN_VERSION` 11): the caves lie along cracks, and the region's
-// chunks held some of the caves of before. Old value 0xa607_1d9f_fd2e_bf07.
-const KNOWN_SURVIVAL_HASH: u64 = 0x4892_5FF2_8F11_B76B;
+// Updated for step 3 of `docs/ORES_AND_TOOLS.md`, the chest (`0xA607_1D9F_FD2E_BF07`
+// before it): **a new name, nothing the script does.** The chest adds the block
+// and the item `cubara:chest`, which sort between `cubara:blast_furnace` and
+// `cubara:coal`, so every id after them moves, and the digest folds ids.
+// The script has no chest in it. Taking the five chest files away again gives
+// the old value back, with every line of code as it is now (run so, 2026-12).
+//
+// Updated for #569 (`WORLDGEN_VERSION` 9, `0x3051_87FA_19B2_7395` before it):
+// **the world changed, on purpose**: the land as the owner decided it, as far
+// as it is built (the sea's share and arms, the islands). The default world
+// starts at (3584, -2560) now, on ground at 188. **And the script changed in
+// one place:** it fells the logs a ray reaches first and digs the rest out,
+// where it took the nearest six in order; at this start only one of the
+// nearest six is in a ray's reach, and `MIN_RAYCAST_BREAKS` asks for three.
+// Every station still runs (`every_station_of_the_loop_actually_ran`).
+//
+// Updated for #535 (`WORLDGEN_VERSION` 11, `0x20B7_F58D_62DC_8BE8` before it): the
+// caves lie along cracks, and the region's chunks held some of the caves of before.
+const KNOWN_SURVIVAL_HASH: u64 = 0x20B7_F58D_62DC_8BE8;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
@@ -674,9 +690,20 @@ fn run_survival_script() -> Fixture {
          starts at a tree, so this fixture cannot run",
         logs.len()
     );
-    for log in logs.iter().take(LOGS_WANTED) {
-        if !f.chop(*log) {
+    // The logs a ray reaches first, nearest first, then the nearest of the
+    // rest dug out. (Until the land of world version 9 the nearest six were
+    // taken in order; at that land's start only one of the nearest six is in
+    // a ray's reach, the others stand inside their leaves.)
+    let mut felled = Vec::new();
+    for log in &logs {
+        if felled.len() < LOGS_WANTED && f.chop(*log) {
+            felled.push(*log);
+        }
+    }
+    for log in &logs {
+        if felled.len() < LOGS_WANTED && !felled.contains(log) {
             f.dig(*log);
+            felled.push(*log);
         }
     }
     assert_eq!(

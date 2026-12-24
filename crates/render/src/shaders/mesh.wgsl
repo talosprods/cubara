@@ -67,7 +67,7 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    // The face's light (`face.wgsl`'s `face_light`), three half floats,
+    // The face's light (`face.wgsl`'s `block_light`), three half floats,
     // resolved once per *vertex* rather than once per *fragment*:
     // greedy-meshed faces never bend across a triangle, so there is nothing
     // to interpolate, and the fragment stage reads no uniform for it.
@@ -244,7 +244,7 @@ fn vs_main(in: VsIn) -> VsOut {
         select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),
         clip.w,
     );
-    let light = face_light(FACE_NORMALS[face]);
+    let light = block_light(face);
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);

@@ -7,10 +7,14 @@
 //! `WorldSnapshot` now, which shares the edit overlay by reference, and this
 //! test is what keeps the tick from ever paying for it again.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cubara_server::Server;
 use cubara_sim::{InputFrame, PlayerId, PlayerInputs};
+use cubara_voxel::ChunkCoord;
+use cubara_world::fluid::FluidQueue;
+use cubara_world::region::region_of;
 use cubara_world::{RegionEdits, RegionKey};
 
 /// Edits spread over ten regions (512 blocks apart on x), deep underground,
@@ -83,10 +87,58 @@ fn a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits() {
     drop(held);
 }
 
+/// The same while water runs (#346): with a snapshot held, a tick copies neither the
+/// world nor what of the water still waits, and once the water moves, the edits of the
+/// region it moves in and of no other.
+#[test]
+fn a_held_mesh_snapshot_does_not_make_the_tick_clone_a_flood() {
+    let mut server = Server::new();
+    server.open(std::path::Path::new(
+        "cubara-nonexistent-mesh-snapshot-fixture",
+    ));
+    server.place_player_on_ground();
+    edit_ten_regions(&mut server);
+    let [x, y, z] = server.sim.player(PlayerId::LOCAL).pos.floor_block();
+    let pour = [x + 2, y + 3, z];
+    let water = server.terrain().water;
+    server.set_block(pour, water);
+
+    let held = Arc::new(server.world.snapshot());
+    let of_the_job: BTreeMap<RegionKey, &Arc<RegionEdits>> = held.edit_regions().collect();
+    assert_eq!(of_the_job.len(), 11, "the ten and the one of the pour");
+    let generation = server.world.clone_generation();
+    let waiting: *const FluidQueue = server.world.fluids();
+    let inputs = PlayerInputs::one(PlayerId::LOCAL, InputFrame::default());
+    let mut moved = 0;
+    for tick in 0..60 {
+        server.tick_sim_all(&inputs);
+        server.tick_world();
+        moved += server.fluid_tick().changed;
+        assert_eq!(server.world.clone_generation(), generation, "tick {tick}");
+        assert!(!server.world.fluids().is_empty(), "nothing waits");
+        assert!(
+            std::ptr::eq(server.world.fluids(), waiting),
+            "tick {tick} copied what waits"
+        );
+        let regions = server.world.edit_regions();
+        let copied = regions.filter(|(key, ours)| {
+            let theirs = of_the_job.get(key);
+            theirs.is_some_and(|theirs| !Arc::ptr_eq(ours, theirs))
+        });
+        let copied: Vec<RegionKey> = copied.map(|(key, _)| key).collect();
+        let home = region_of(ChunkCoord::from_block(pour[0], pour[1], pour[2]));
+        assert!(
+            copied.iter().all(|&key| moved > 0 && key == home),
+            "tick {tick} copied {copied:?}, and {moved} blocks have changed round {home:?}"
+        );
+    }
+    assert!(moved > 10, "only {moved} blocks changed");
+}
+
 /// The other half of the bargain: the snapshot a job holds is what the world
 /// was, and the world the tick runs on keeps moving. A tick that edits a
-/// block (here, the server's own `set_block` between two ticks, as a flood
-/// step in #346 will) copies that block's region and leaves the other nine
+/// block (here, the server's own `set_block` between two ticks, as a flood's
+/// step does) copies that block's region and leaves the other nine
 /// shared with the snapshot.
 #[test]
 fn an_edit_between_ticks_copies_one_region_and_the_snapshot_keeps_the_rest() {

@@ -164,8 +164,7 @@ fn vs_main(in: VsIn) -> WaterOut {
 
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    // In the dark water keeps less of it: no lake outshines the sky over it.
-    let light = face_light(normal) * frame.zenith.w;
+    let light = water_light(face);
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.
     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;
@@ -189,7 +188,7 @@ fn vs_main(in: VsIn) -> WaterOut {
 
 @fragment
 fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
-    // Lit as a block's face is (`face.wgsl`), in `vs_main`.
+    // Lit in `vs_main` (`face.wgsl`'s `water_light`).
     let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
     let runs = in.light.y >> 16u;
     let tex = textureSample(block_textures, block_sampler, in.uv, runs & 0xFFFu);

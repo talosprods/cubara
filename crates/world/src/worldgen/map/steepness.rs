@@ -11,7 +11,9 @@ use std::sync::{Mutex, OnceLock};
 
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
-use super::land::LandField;
+use super::land::{Field, IslandKind};
+use super::land::{LandField, LandRules};
+use super::provisional::{GROUP_STEEP, ISLAND_STEEP};
 use super::rock::{fault, fold_tilt, Stack};
 use super::{LEVELS, SPACING};
 
@@ -326,6 +328,12 @@ pub struct RangeSteepness {
     /// Which of the rock's tilts are on, for the comparison with the prototype's
     /// modes: the folds, the faults. Both on is the rock.
     parts: (bool, bool),
+    /// The land field the islands are asked of, when the land has islands.
+    isles: Option<LandField>,
+    /// Whether a plateau is stretched and turned and its ring pulled at
+    /// harder, as the decided land has it (`docs/LAND.md` §8.1): no plateau
+    /// drawn with a compass.
+    shaped: bool,
     shared: Mutex<Shared>,
 }
 
@@ -349,6 +357,36 @@ impl RangeSteepness {
     /// are a function of their cell here and a table there.
     pub fn ranges_only(seed: u64) -> Self {
         Self::build(seed, false)
+    }
+
+    /// The same relief on the land of `rules`: the plateaus ask that land
+    /// whether their ring stands dry.
+    pub fn with_rules(mut self, rules: LandRules) -> Self {
+        *self.shared.lock().unwrap() = Shared {
+            land: LandField::with_rules(self.seed, rules),
+            known: BTreeMap::new(),
+        };
+        self.shaped = rules.field == Field::Arms;
+        self.isles = rules
+            .islands
+            .then(|| LandField::with_rules(self.seed, rules));
+        self
+    }
+
+    /// On an island the land is at least [`ISLAND_STEEP`], so that it stands
+    /// high enough over the water to show (`docs/LAND.md` §4.2).
+    fn on_an_island(&self, level: usize, x: f64, z: f64, steep: f64) -> f64 {
+        let Some(land) = &self.isles else {
+            return steep;
+        };
+        if steep >= ISLAND_STEEP[level].max(GROUP_STEEP[level]) {
+            return steep;
+        }
+        match land.on_island(level, x, z) {
+            Some(IslandKind::Lone) => steep.max(ISLAND_STEEP[level]),
+            Some(IslandKind::Group) => steep.max(GROUP_STEEP[level]),
+            None => steep,
+        }
     }
 
     /// The same land with rock layers (§12.15). Nothing in the game asks for
@@ -387,6 +425,8 @@ impl RangeSteepness {
             plateaus,
             rock: None,
             parts: (true, true),
+            isles: None,
+            shaped: false,
             shared: Mutex::new(Shared {
                 land: LandField::new(seed),
                 known: BTreeMap::new(),
@@ -424,10 +464,19 @@ impl RangeSteepness {
             // along 32 rays must be land: walk each ray out in steps and
             // test the places the ring's weight is not zero at, or within the foot.
             RING_DIRECTIONS.iter().all(|&(gx, gz)| {
-                let mut d = 0.5 * radius;
-                while d < 1.6 * radius {
+                let (mut d, end) = if self.shaped {
+                    (0.3 * radius, 2.6 * radius)
+                } else {
+                    (0.5 * radius, 1.6 * radius)
+                };
+                while d < end {
                     let (qx, qz) = (cx + d * gx, cz + d * gz);
-                    let off = (d - self.ring_edge(&p, qx, qz)).abs();
+                    let from = if self.shaped {
+                        self.ring_distance(&p, qx, qz)
+                    } else {
+                        d
+                    };
+                    let off = (from - self.ring_edge(&p, qx, qz)).abs();
                     if off < RING_HALF_WIDTH_KM + RING_FOOT_KM
                         && land.sample(qx * 1000.0, qz * 1000.0).0 <= RING_LAND_MARGIN
                     {
@@ -445,9 +494,35 @@ impl RangeSteepness {
     /// radius, wobbled by two noises (up to 1.46 radii).
     pub fn ring_edge(&self, p: &Plateau, qx: f64, qz: f64) -> f64 {
         let (s, r) = (self.seed, p.radius);
+        if self.shaped {
+            return r
+                * (1.0
+                    + 0.36 * gradient_noise(s + 39, qx / r, qz / r)
+                    + 0.16 * gradient_noise(s + 40, qx / r * 3.1, qz / r * 3.1)
+                    + 0.08 * gradient_noise(s + 44, qx / r * 8.3, qz / r * 8.3));
+        }
         r * (1.0
             + 0.34 * gradient_noise(s + 39, qx / r, qz / r)
             + 0.12 * gradient_noise(s + 40, qx / r * 3.1, qz / r * 3.1))
+    }
+
+    /// How far `(qx, qz)` km is from the centre of `p`, as its ring measures
+    /// it: the plain distance, and on the decided land a shorter one along
+    /// the plateau's long axis, which a hash of its place turns.
+    fn ring_distance(&self, p: &Plateau, qx: f64, qz: f64) -> f64 {
+        let (dx, dz) = (qx - p.cx, qz - p.cz);
+        if !self.shaped {
+            return (dx * dx + dz * dz).sqrt();
+        }
+        let h = hash(self.seed + 96, p.cx.floor() as i64, p.cz.floor() as i64);
+        let (ax, az) = (lo01(h) - 0.5, hi01(h) - 0.5);
+        let l = (ax * ax + az * az).sqrt().max(1e-6);
+        let (ax, az) = (ax / l, az / l);
+        // 1.3 to 2.1 times as long as wide.
+        let stretch = (1.3 + 0.8 * lo01(h >> 21)).sqrt();
+        let along = (dx * ax + dz * az) / stretch;
+        let across = (dz * ax - dx * az) * stretch;
+        (along * along + across * across).sqrt()
     }
 
     /// The candidates of the nine cells around `(i, j)`, in the order of rows
@@ -480,8 +555,8 @@ impl RangeSteepness {
         };
         let (mut band, mut inside) = (0.0f64, 0.0f64);
         for p in candidates.iter().flatten() {
-            let d = ((qx - p.cx) * (qx - p.cx) + (qz - p.cz) * (qz - p.cz)).sqrt();
-            if d > RING_REACH * p.radius + 10.0 {
+            let d = self.ring_distance(p, qx, qz);
+            if d > RING_REACH * p.radius * if self.shaped { 1.12 } else { 1.0 } + 10.0 {
                 continue;
             }
             let e = self.ring_edge(p, qx, qz);
@@ -504,7 +579,14 @@ impl RangeSteepness {
             * smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
         let (band, inside) = self.ring(near, x / 1000.0, z / 1000.0);
         // Inside a plateau the land is plain: a range does not cross it.
-        let m = m * (1.0 - inside);
+        let m = if self.shaped {
+            // On the decided land a range that would cross shows as low rises
+            // on the floor: a plateau is not one flat field.
+            let calm = 0.55 + 0.45 * (0.5 + 0.5 * gradient_noise(s + 45, rx / 31.0, rz / 31.0));
+            m * (1.0 - inside * calm)
+        } else {
+            m * (1.0 - inside)
+        };
         let age = smooth((gradient_noise(s + 38, rx / 520.0, rz / 520.0) + 0.28) / 0.5);
         let v = 0.72 + 0.56 * (0.5 + 0.5 * gradient_noise(s + 42, wx / 26.0, wz / 26.0));
         (m, age, band, roughness(s, rx, rz), v)
@@ -560,12 +642,12 @@ impl Steepness for RangeSteepness {
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let r = self.relief(near, x, z);
-        Self::steep_of(level, coast, r)
+        self.on_an_island(level, x, z, Self::steep_of(level, coast, r))
     }
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
         let r = self.relief(near, x, z);
-        let steep = Self::steep_of(level, coast, r);
+        let steep = self.on_an_island(level, x, z, Self::steep_of(level, coast, r));
         match self.rock {
             Some(ref stack) if level >= 2 => {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
