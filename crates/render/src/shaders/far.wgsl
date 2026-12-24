@@ -103,13 +103,8 @@ const DIR_POS_Z: u32 = 3u;
 // A face's kind (`FarFace::pack`).
 const KIND_WATER: u32 = 1u;
 const KIND_ROCK: u32 = 2u;
-const FACE_NORMALS = array<vec3<f32>, 5>(
-    vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(1.0, 0.0, 0.0),
-    vec3<f32>(-1.0, 0.0, 0.0),
-    vec3<f32>(0.0, 0.0, 1.0),
-    vec3<f32>(0.0, 0.0, -1.0),
-);
+// Which of a block's faces each direction is, in `face.wgsl`'s order.
+const BLOCK_FACE = array<u32, 5>(2u, 0u, 1u, 4u, 5u);
 
 struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -334,8 +329,8 @@ fn vs_main(
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
     let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);
-    let n = FACE_NORMALS[dir];
-    out.color = shade(sealed, colour, select(face_light(n), water_light(n), water), tint);
+    let face = BLOCK_FACE[dir];
+    out.color = shade(sealed, colour, select(block_light(face), water_light(face), water), tint);
     return out;
 }
 
@@ -389,12 +384,12 @@ fn tree_tint(p: vec3<f32>, wooded: f32, quad: f32) -> vec4<f32> {
     let sx = select(1u, 0u, east);
     let sz = select(4u, 3u, south);
     // How each seen face is lit (`trees.wgsl`'s light).
-    let lit_top = face_light(vec3<f32>(0.0, 1.0, 0.0));
-    let lit_x = face_light(vec3<f32>(select(-1.0, 1.0, east), 0.0, 0.0));
-    let lit_z = face_light(vec3<f32>(0.0, 0.0, select(-1.0, 1.0, south)));
+    let lit_top = block_light(BLOCK_FACE[DIR_TOP]);
+    let lit_x = block_light(select(1u, 0u, east));
+    let lit_z = block_light(select(5u, 4u, south));
     // How much of a face each way the line of sight sees, per block of
     // ground, over `v.y`: the top's is 1, a side's its projected area (not
-    // a light; that is `face_light`'s, above) times its shadow's share
+    // a light; that is `block_light`'s, above) times its shadow's share
     // on the top, below. And how far behind it a tree's side hides the
     // ground, per block of its height: the line of sight's run over its rise.
     let fx = abs(v.x) / v.y;

@@ -58,7 +58,7 @@ struct VsIn {
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    @location(0) @interpolate(flat) normal: vec3<f32>,
+    @location(0) @interpolate(flat) light: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) layer: i32,
     @location(3) @interpolate(flat) color: vec3<f32>,
@@ -97,7 +97,7 @@ fn stands(in: VsIn) -> Stands {
 fn placed(in: VsIn, world_pos: vec3<f32>) -> VsOut {
     var out: VsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    out.normal = in.normal;
+    out.light = face_light(in.normal);
     out.uv = in.uv;
     out.layer = i32(in.layer);
     out.color = in.color;
@@ -137,8 +137,6 @@ fn vs_late(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let n = in.normal;
-
     // Negative `layer` (the silhouette) reads `color`; a non-negative one
     // (the oak model) samples the block texture array. `select` evaluates
     // both arguments, so the layer is clamped to a valid index regardless of
@@ -147,7 +145,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sampled = textureSample(tree_textures, tree_sampler, in.uv, safe_layer).rgb;
     let base = select(in.color, sampled, in.layer >= 0);
 
-    let lit = base * face_light(n) * in.shade;
+    let lit = base * in.light * in.shade;
 
     // Same fog as the terrain and the figures: radial distance from the eye,
     // fading into the sky's colour behind it, plus the height haze.

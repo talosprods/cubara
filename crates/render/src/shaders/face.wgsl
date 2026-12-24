@@ -6,28 +6,31 @@
 
 // The light on a face of unit normal `n`, before its colour and any ambient
 // occlusion: the shade, which is the light of that part of the sky the face
-// looks at (`render.rs`'s `Shade`: `up`, down, a wall on the sun's side of the
+// looks at (`render.rs`'s `Shade`: up, down, a wall on the sun's side of the
 // sky, a wall on the other), plus the sun's (or the moon's) diffuse term.
 // `sun_dir` is normalized on the CPU (`Lighting`'s doc comment); not
-// renormalized here.
-fn light_on(n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+// renormalized here. The CPU's form is `aggregate::face_light`. This is for
+// what turns, as a body does; a block asks `block_light`.
+fn face_light(n: vec3<f32>) -> vec3<f32> {
     let to_the_sun = 0.5 + 0.5 * dot(n.xz, frame.ambient.xy);
     let wall = mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun);
-    let level = select(frame.shade[1].rgb, up, n.y > 0.0);
+    let level = select(frame.shade[1].rgb, frame.shade[0].rgb, n.y > 0.0);
     return mix(wall, level, abs(n.y))
         + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
 }
 
-// On a face of anything but water. The CPU's form is `aggregate::face_light`.
-fn face_light(n: vec3<f32>) -> vec3<f32> {
-    return light_on(n, frame.shade[0].rgb);
+// The same on one of a block's six faces, in the order of `vertex_decode.wgsl`'s
+// `FACE_NORMALS`. The CPU works the six out once a frame: a wide view has close
+// to a million corners, and they all ask.
+fn block_light(face: u32) -> vec3<f32> {
+    return frame.faces[face].rgb;
 }
 
-// On a face of water: a smooth surface, that a low sun does not gild as it does
-// the top of the land (`Shade::on_water`), and that keeps less of its light in
-// the dark, for no lake outshines the sky over it (`sky.rs`'s `water_share`).
-fn water_light(n: vec3<f32>) -> vec3<f32> {
-    return light_on(n, frame.shade[4].rgb) * frame.shade[4].w;
+// On such a face of water: a smooth surface, that a low sun does not gild as it
+// does the top of the land (`Shade::on_water`), and that keeps less of its light
+// in the dark, for no lake outshines the sky over it (`sky.rs`'s `water_share`).
+fn water_light(face: u32) -> vec3<f32> {
+    return frame.faces[face + 6u].rgb;
 }
 
 // How far a corner moves out of its quad, per block of distance from the eye:
