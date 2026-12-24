@@ -1706,8 +1706,8 @@ fn main() {
                     .and_then(|t| t.parse().ok())
                     .unwrap_or(tick_cost::DEFAULT_TICKS);
                 log::info!("{}", tick_cost::compare(ticks).line());
-                for cost in fluid_cost::measure(ticks) {
-                    log::info!("{}", cost.line());
+                for line in fluid_cost::measure(ticks) {
+                    log::info!("{line}");
                 }
                 return;
             }

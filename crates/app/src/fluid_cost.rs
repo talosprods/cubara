@@ -11,13 +11,16 @@
 //!   water in: what a player at play does;
 //! - **dry ground**: the same digging where no water is, for what it costs to find that
 //!   out.
+//!
+//! And what the codes of a chunk cost to work out, which is what a tick pays for each one
+//! that is not kept.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cubara_server::{FluidTick, Server};
-use cubara_voxel::{BlockId, FixedVec3};
+use cubara_voxel::{BlockId, ChunkCoord, FixedVec3};
 use cubara_world::fluid::FLUID_TICK;
 use cubara_world::places::{dry_land, mountain, rings};
 use cubara_world::{World, WorldGen, SEA_LEVEL};
@@ -30,7 +33,7 @@ type Cell = [i32; 3];
 
 /// One run's measurement.
 #[derive(Clone, Debug, Default)]
-pub struct FluidCost {
+struct FluidCost {
     name: &'static str,
     /// Every call of `Server::tick_world`.
     ticks: Vec<Duration>,
@@ -57,7 +60,7 @@ fn spread(times: &[Duration]) -> String {
 }
 
 impl FluidCost {
-    pub fn line(&self) -> String {
+    fn line(&self) -> String {
         format!(
             "FLUIDS: {}: a tick {} | an edit {} | a client's share {} | at most {} moving and {} \
              standing cells asked and {} chunks worked out a tick, {} kept | {} blocks changed and \
@@ -202,13 +205,38 @@ fn scripts() -> Vec<Script> {
     vec![flood, river, dry]
 }
 
-/// All runs, `ticks` ticks each.
-pub fn measure(ticks: usize) -> Vec<FluidCost> {
+/// What the codes of the 7 x 7 x 7 chunks round each run's walker cost, one by one.
+fn codes(scripts: &[Script]) -> String {
+    let mut server = Server::new();
+    server.open(std::path::Path::new(
+        "cubara-nonexistent-fluid-cost-fixture",
+    ));
+    let blocks = server.terrain();
+    let mut took = Vec::new();
+    for script in scripts {
+        let [x, y, z] = script.walks_from;
+        let home = ChunkCoord::from_block(x, y, z);
+        for k in 0..7 * 7 * 7 {
+            let [dx, dy, dz] = [k % 7 - 3, k / 7 % 7 - 3, k / 49 - 3];
+            let chunk = ChunkCoord::new(home.x + dx, home.y + dy, home.z + dz);
+            let started = Instant::now();
+            std::hint::black_box(server.world.fluid_cells(chunk, blocks));
+            took.push(started.elapsed());
+        }
+    }
+    format!("FLUIDS: the codes of a chunk: {}", spread(&took))
+}
+
+/// The line of every run, `ticks` ticks each, and that of a chunk's codes.
+pub fn measure(ticks: usize) -> Vec<String> {
+    let scripts = scripts();
     let best = |script: &Script| {
         let rounds = (0..ROUNDS).map(|_| run(script, ticks));
-        rounds.min_by_key(FluidCost::took).expect("a round")
+        rounds.min_by_key(FluidCost::took).expect("a round").line()
     };
-    scripts().iter().map(best).collect()
+    let mut lines: Vec<String> = scripts.iter().map(best).collect();
+    lines.push(codes(&scripts));
+    lines
 }
 
 #[cfg(test)]
