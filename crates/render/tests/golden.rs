@@ -7947,7 +7947,10 @@ fn a_low_sun_gilds_the_clouds_on_its_own_side() {
         headless::skip_or_require_gpu("a_low_sun_gilds_the_clouds_on_its_own_side");
         return;
     };
-    assert!(near > 1.5 * far, "{near} by the sun, {far} over against it");
+    // Chosen between what was measured, not derived: 2.25 times, and 1.57 with
+    // the clouds lit alike on every side, where the sky behind them alone
+    // makes the difference.
+    assert!(near > 1.9 * far, "{near} by the sun, {far} over against it");
 }
 
 /// **What the clouds cover does not shine through them**, and they cover the
