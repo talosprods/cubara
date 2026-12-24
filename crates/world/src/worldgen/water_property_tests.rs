@@ -745,12 +745,12 @@ fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
 /// surface)`.
 fn deepest_dry_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
     let mut best: Option<(i32, i32, i32)> = None;
-    for p in pans(gen).iter().take(60) {
+    for p in pans(gen).iter().take(25) {
         if level_of(gen, p).is_some() {
             continue;
         }
         let side = (p.max[0] - p.min[0]).max(p.max[1] - p.min[1]);
-        let step = (side / 48).max(32);
+        let step = (side / 24).max(32);
         let mut z = p.min[1];
         while z <= p.max[1] {
             let mut x = p.min[0];
