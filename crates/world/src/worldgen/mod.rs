@@ -2068,7 +2068,7 @@ impl WorldGen {
                 GroundLayer::Soil => rocks.blocks.soil,
                 // The rock of the picked column's own top block, which level 0 shows
                 // from above; the cell's top may be another height. On a cliff that
-                // block can lie a whole wall higher or lower than the cell is wide:
+                // block can lie farther above or under the cell than the cell is wide:
                 // there the rock of the cell's own height, which level 0's wall shows.
                 GroundLayer::Stone => {
                     let near = (c.top - top).abs() <= covered.len().isqrt() as i32;

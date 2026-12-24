@@ -211,8 +211,13 @@ impl Beds {
             if shows_stone(ground.top) {
                 // A quad that stands in stands higher: by half its width where the land
                 // climbs a block a block.
+                let beside = |dx: i32, dz: i32| top_of([own[0] + dx, own[1] + dz]);
+                let climbs = [
+                    climb(beside(-1, 0), top, beside(1, 0)),
+                    climb(beside(0, -1), top, beside(0, 1)),
+                ];
                 beds.put(top_place(own), |bands| {
-                    ask.top(corner, [top, top + q / 2], bands);
+                    ask.top(corner, climbs, [top, top + q / 2], bands);
                 });
             }
             for ([dx, dz], side) in GROUND_DIRECTIONS.into_iter().zip(ground.sides) {
@@ -255,6 +260,20 @@ impl Beds {
     }
 }
 
+/// How much the ground climbs over a quad along one axis, by how high it stands, and the
+/// quads before and behind it: the gentler of the two slopes, and none where they lead
+/// opposite ways. A quad on the edge of a cliff is level.
+fn climb(before: i32, own: i32, behind: i32) -> i32 {
+    let (a, b) = (own - before, behind - own);
+    if a.signum() != b.signum() {
+        0
+    } else if a.abs() < b.abs() {
+        a
+    } else {
+        b
+    }
+}
+
 /// What the rock of one patch is asked with.
 struct Ask<'a> {
     gen: &'a WorldGen,
@@ -292,15 +311,21 @@ impl<'a> Ask<'a> {
         }
     }
 
-    /// The bands of the top whose lowest corner is `[x, z]`: at four places of it.
-    fn top(&self, [x, z]: [i32; 2], blocks: [i32; 2], bands: &mut Vec<Band>) {
+    /// The bands of the top whose lowest corner is `[x, z]`, of ground that `climbs` so
+    /// much over it along x and z: at four places of it, each as high as the slope is
+    /// there. At one height they would mostly be one bed, and not what the slope shows.
+    fn top(&self, [x, z]: [i32; 2], climbs: [i32; 2], blocks: [i32; 2], bands: &mut Vec<Band>) {
         let q = self.q;
         let middle = [x + q / 2, z + q / 2];
         let part = |far: i32| q / 4 / STEP * STEP + far * q / 2;
-        let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[a, b]| [x + part(a), z + part(b)]);
-        let one = [middle];
-        let columns: &[[i32; 2]] = if q < 2 * STEP { &one } else { &four };
-        self.bands(middle, columns, blocks, bands);
+        let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[a, b]| {
+            let up = ((2 * a - 1) * climbs[0] + (2 * b - 1) * climbs[1]) / 4;
+            let up = (up + STEP / 2).div_euclid(STEP) * STEP;
+            [x + part(a), up, z + part(b)]
+        });
+        let one = [[middle[0], 0, middle[1]]];
+        let places: &[[i32; 3]] = if q < 2 * STEP { &one } else { &four };
+        self.bands(middle, places, blocks, bands);
     }
 
     /// The bands of the wall on the line of one quad's width from `[x, z]` along `way`:
@@ -311,17 +336,20 @@ impl<'a> Ask<'a> {
         let on = |at: i32| [x + way[0] * at, z + way[1] * at];
         let n = (q / STEP).clamp(1, 4);
         let apart = q / n;
-        let columns: [[i32; 2]; 4] = std::array::from_fn(|k| match n {
-            1 => on(q / 2),
-            _ => on(k as i32 * apart + apart / 2 / STEP * STEP),
+        let places: [[i32; 3]; 4] = std::array::from_fn(|k| {
+            let [x, z] = match n {
+                1 => on(q / 2),
+                _ => on(k as i32 * apart + apart / 2 / STEP * STEP),
+            };
+            [x, 0, z]
         });
-        self.bands(on(q / 2), &columns[..n as usize], blocks, bands);
+        self.bands(on(q / 2), &places[..n as usize], blocks, bands);
     }
 
     fn bands(
         &self,
         middle: [i32; 2],
-        columns: &[[i32; 2]],
+        places: &[[i32; 3]],
         blocks: [i32; 2],
         bands: &mut Vec<Band>,
     ) {
@@ -336,7 +364,22 @@ impl<'a> Ask<'a> {
         } else {
             let step = (self.q / 4).max(STEP);
             self.layers
-                .mixed_bands(&self.calms, columns, blocks, step, bands);
+                .mixed_bands(&self.calms, places, blocks, step, bands);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::climb;
+
+    /// **A quad climbs as the gentler side of it**, and on the edge of a cliff, a ridge or
+    /// in a hollow not at all.
+    #[test]
+    fn a_far_quad_climbs_as_its_gentler_side() {
+        assert_eq!(climb(10, 20, 26), 6);
+        assert_eq!(climb(26, 20, 10), -6);
+        assert_eq!(climb(20, 20, 90), 0);
+        assert_eq!(climb(10, 20, 10), 0);
     }
 }

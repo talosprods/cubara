@@ -108,12 +108,13 @@ impl Layers {
     /// The bands that hold the blocks `lo` to `hi` (both included) of a wall in rock
     /// that winds, added to `bands` the highest first: each reaches up to the one
     /// before it. A band is `step` blocks high, a multiple of [`CELL`], and shows the
-    /// mean of the beds at `columns`, one block of them every [`CELL`]: all on the
-    /// lattice, where a block costs one corner, if the columns are.
+    /// mean of the beds at `places`, one block of them every [`CELL`]. A place is
+    /// `[x, up, z]`, read `up` blocks above the band; one on the lattice costs one
+    /// corner a block.
     pub(crate) fn mixed_bands(
         &self,
         calms: &Calms,
-        columns: &[[i32; 2]],
+        places: &[[i32; 3]],
         [lo, hi]: [i32; 2],
         step: i32,
         bands: &mut Vec<Band>,
@@ -124,16 +125,19 @@ impl Layers {
         let [low, high] = [lo, hi].map(|y| (y + step / 2).div_euclid(step));
         let rows = step / CELL;
         let row = |k: i32, r: i32| k * step + (r - rows / 2) * CELL;
-        let least = |a: usize| columns.iter().map(|c| c[a]).min().expect("a column");
-        let most = |a: usize| columns.iter().map(|c| c[a]).max().expect("a column");
-        let from = [least(0), row(low, 0), least(1)];
-        let to = [most(0), row(high, rows - 1), most(1)];
+        let [mut from, mut to] = [places[0]; 2];
+        for place in places {
+            from = std::array::from_fn(|a| from[a].min(place[a]));
+            to = std::array::from_fn(|a| to[a].max(place[a]));
+        }
+        from[1] += row(low, 0);
+        to[1] += row(high, rows - 1);
         let mut corners = Corners::over(self, calms.clone(), from, to);
         for k in (low..=high).rev() {
             let (mut sum, mut n) = ([0; 3], 0);
             for r in 0..rows {
-                for &[x, z] in columns {
-                    let (bed, _) = corners.bed_at([x, row(k, r), z]);
+                for &[x, up, z] in places {
+                    let (bed, _) = corners.bed_at([x, row(k, r) + up, z]);
                     let own = OWN[usize::from(bed.rock)];
                     sum = std::array::from_fn(|c| sum[c] + own[c]);
                     n += 1;
@@ -209,8 +213,8 @@ mod tests {
     }
 
     /// **A band of winding rock is what lies in it**: of one column read once, the bed
-    /// at that block; of more columns and rows, the mean of the blocks read, which lie
-    /// in the band. One wall's bands do not run on into the next one's.
+    /// at that block; of more places and rows, the mean of the blocks read, each place as
+    /// far above the band as it says. One wall's bands do not run on into the next one's.
     #[test]
     fn a_band_is_the_mean_of_the_blocks_in_it() {
         let layers = layers();
@@ -218,9 +222,10 @@ mod tests {
         let mut bands = Vec::new();
         for (x, z) in [(8, -16), (1_000, 4_008), (3, 5), (-77, 1_029)] {
             for (step, across) in [(8, 1), (8, 4), (16, 4), (32, 2)] {
-                let columns: Vec<[i32; 2]> = (0..across).map(|k| [x, z + 8 * k]).collect();
+                let places = (0..across).map(|k| [x, 8 * k - 8, z + 8 * k]);
+                let places: Vec<[i32; 3]> = places.collect();
                 let first = bands.len();
-                layers.mixed_bands(&calms, &columns, [-90, 310], step, &mut bands);
+                layers.mixed_bands(&calms, &places, [-90, 310], step, &mut bands);
                 let own = &bands[first..];
                 for y in -90..=310 {
                     let k = (y + step / 2).div_euclid(step);
@@ -228,8 +233,8 @@ mod tests {
                     let mut n = 0;
                     let rows = (k * step - step / 2..k * step + step / 2).filter(|y| y % 8 == 0);
                     for row in rows {
-                        for &[x, z] in &columns {
-                            let own = OWN[layers.rock_at(x, row, z)];
+                        for &[x, up, z] in &places {
+                            let own = OWN[layers.rock_at(x, row + up, z)];
                             sum = std::array::from_fn(|c| sum[c] + own[c]);
                             n += 1;
                         }

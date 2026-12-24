@@ -101,7 +101,8 @@ impl Met {
 
 /// Holds every face of `patch` against the blocks. Where the rock lies still, block for
 /// block, in the column at the middle of each of its quads; where it winds, by the mean
-/// colour of the blocks behind it, of which it looks at eight along each quad.
+/// colour of what is there: the blocks behind a wall, those the ground shows under a top.
+/// It looks at eight places along each quad.
 fn check(gen: &WorldGen, patch: &PatchHeights, faces: &[Face], met: &mut Met) {
     let maps = gen.maps();
     let layers = maps.rock_layers().expect("a world with layers");
@@ -123,33 +124,37 @@ fn check(gen: &WorldGen, patch: &PatchHeights, faces: &[Face], met: &mut Met) {
             // Along which axes it reaches a quad far.
             let wide = [0, 1].map(|a| beside.is_none_or(|b| b[a] == own_quad[a]));
             let middle = [0, 1].map(|a| low[a] + if wide[a] { q / 2 } else { 0 });
-            let least = beside.map_or(foot(own_quad), |b| foot(b).min(foot(own_quad)));
             let far = [0, 1].map(|a| low[a] + if wide[a] { q - 1 } else { 0 });
+            let least = beside.map_or(foot(own_quad), |b| foot(b).min(foot(own_quad)));
             let calms = maps.calms(low, far);
-            let wind = calms.wind([middle[0], least - 1, middle[1]]);
-            let from = [low[0], blocks.start, low[1]];
-            let to = [far[0], blocks.end - 1, far[1]];
+            let calm = calms.wind([middle[0], least - 1, middle[1]]).is_calm();
+            let mut seen: Vec<[i32; 3]> = Vec::new();
+            if calm {
+                seen.extend(blocks.clone().map(|y| [middle[0], y, middle[1]]));
+            } else {
+                for x in (low[0]..=far[0]).step_by(every) {
+                    for z in (low[1]..=far[1]).step_by(every) {
+                        match beside {
+                            Some(_) => seen.extend(blocks.clone().map(|y| [x, y, z])),
+                            None => seen.push([x, gen.surface_height(x, z), z]),
+                        }
+                    }
+                }
+            }
+            let lowest = seen.iter().map(|at| at[1]).min().expect("a block");
+            let highest = seen.iter().map(|at| at[1]).max().expect("a block");
+            let [from, to] = [(low, lowest), (far, highest)].map(|([x, z], y)| [x, y, z]);
             let mut corners = Corners::over(layers, calms, from, to);
-            let mut rock = |[x, z]: [i32; 2], y: i32| {
-                let (bed, _) = corners.bed_at([x, y, z]);
-                usize::from(bed.rock)
-            };
-            if wind.is_calm() {
-                for y in blocks.clone() {
-                    let want = (rock(middle, y) as u8 + 1, 0);
-                    assert_eq!((face.rock, face.mean), want, "block {y} of {face:?}");
+            let mut rock = |at: [i32; 3]| usize::from(corners.bed_at(at).0.rock);
+            if calm {
+                for at in seen {
+                    let want = (rock(at) as u8 + 1, 0);
+                    assert_eq!((face.rock, face.mean), want, "block {at:?} of {face:?}");
                 }
                 met.still += 1;
                 continue;
             }
-            let along = |a: usize| (low[a]..=far[a]).step_by(every);
-            let columns = along(0).flat_map(|x| along(1).map(move |z| [x, z]));
-            let columns: Vec<[i32; 2]> = columns.collect();
-            let behind = columns
-                .iter()
-                .flat_map(|&at| blocks.clone().map(move |y| (at, y)));
-            let behind = mean_of(behind.map(|(at, y)| own(rock(at, y))));
-            let off = steps(shown(face), behind);
+            let off = steps(shown(face), mean_of(seen.iter().map(|&at| own(rock(at)))));
             match face.dir {
                 FaceDir::Top => met.tops.push(off),
                 _ => met.walls.push(off),
@@ -311,8 +316,9 @@ fn a_far_patch_of_layers_is_prepared_whole() {
     }
 }
 
-/// **The layers cost a patch few faces more**: their walls are cut into bands, and the
-/// wide quads, which are drawn where the colours are gone, are not.
+/// **The layers cost a patch few faces more**: its walls are cut into bands, those of the
+/// widest quads, which show one colour, not at all. **There is room for them where all the
+/// ground is bare**, as steep slopes are to be (`docs/BIOMES.md` §7.2).
 #[test]
 fn a_patch_of_layers_has_room_for_its_faces() {
     let seed = maps_seed(1000);
@@ -321,12 +327,16 @@ fn a_patch_of_layers_has_room_for_its_faces() {
     let (x, z) = places::steep_place(&plain, 128, 40).expect("the seed has relief");
     for level in [4, 5, 6, 7, 8, 10] {
         let key = PatchKey::containing(level, i64::from(x), i64::from(z));
+        let laid_bare = bare(&layered, key).faces.len();
         let [plain, layered] = [&plain, &layered].map(|gen| patch(gen, key));
         let beside_canyons = !plain.tilts.is_empty();
         let [plain, layered] = [plain, layered].map(|patch| patch.faces.len());
         let q = key.quad();
-        eprintln!("quads of {q}: {plain} faces, with layers {layered}");
+        eprintln!("quads of {q}: {plain} faces, with layers {layered}, laid bare {laid_bare}");
         assert!(layered <= far::PATCH_MAX_FACES / 2, "{key:?}: {layered}");
+        // One with more would show whole walls in one colour (`mesh_rock`).
+        let room = far::PATCH_MAX_FACES * 3 / 4;
+        assert!(laid_bare < room, "{key:?} laid bare: {laid_bare}");
         if q >= 256 && !beside_canyons {
             assert_eq!(layered, plain, "{key:?}");
         }
