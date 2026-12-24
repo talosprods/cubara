@@ -14,6 +14,9 @@ use cubara_world::{ChunkEdits, TerrainBlocks, World};
 
 use crate::{Effect, Server};
 
+#[cfg(test)]
+mod tests;
+
 // No water moves where somebody near it is not told (`docs/WATER_FLOW.md` §6.6).
 const _: () = assert!(
     FLUID_RADIUS_V == crate::view::VIEW_VERTICAL
@@ -165,10 +168,11 @@ impl FluidWorld for Running<'_> {
             }
             let kept = &self.cache.chunks;
             let view = Window::round(chunk, |c| kept.get(&c).map(|kept| &*kept.cells));
-            let changes = of_one_chunk
-                .iter()
-                .filter_map(|&(_, p)| stratum.ask(&view, p));
-            found.extend(changes);
+            found.extend(
+                of_one_chunk
+                    .iter()
+                    .filter_map(|&(_, p)| view.ask(stratum, p)),
+            );
         }
         found
     }

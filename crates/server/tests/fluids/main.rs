@@ -1,15 +1,19 @@
 //! Water that runs, on the server (`docs/WATER_FLOW.md` §9, "Running"): what wakes it,
 //! where it runs, what the clients are told of it, and that a save loses none of it.
 
+mod land;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cubara_server::view::ClientView;
 use cubara_server::{Action, Effect, Server};
-use cubara_sim::{Player, PlayerId};
+use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs};
 use cubara_voxel::{Angle, BlockId, ChunkCoord, FixedVec3, FluidState, ItemStack, ItemState};
 use cubara_world::fluid::{
-    dependents, near_a_player, Stratum, FLUID_RADIUS_H, FLUID_RADIUS_V, FLUID_TICK,
+    dependents, near_a_player, Stratum, FLUID_BUDGET, FLUID_RADIUS_H, FLUID_RADIUS_V, FLUID_TICK,
+    STANDING_CAP,
 };
 use cubara_world::{TerrainBlocks, World};
 
@@ -517,6 +521,50 @@ fn no_water_moves_where_a_near_client_is_not_told() {
     }
     let across = (2 * FLUID_RADIUS_H + 1) * (2 * FLUID_RADIUS_H + 1);
     assert_eq!(awake, across * (2 * FLUID_RADIUS_V + 1));
+}
+
+/// A flood beside a walking player: no tick asks more than its budget, a chunk is worked out
+/// a few times at most, and he walks as he would with no water there.
+#[test]
+fn a_flood_beside_a_walking_player_keeps_to_its_budget() {
+    let walk = |flood: bool| {
+        let mut rig = Rig::new();
+        rig.floor(HIGH, [-40, -12], [40, 12]);
+        // His path lies apart: what runs off the floor falls beside it.
+        rig.floor(HIGH, [-40, 16], [40, 18]);
+        rig.stand(rig.who, [-38, HIGH + 2, 17]);
+        rig.s.sim.player_mut(rig.who).yaw = Angle::ZERO;
+        for k in 0..if flood { 27 * 3 } else { 0 } {
+            rig.put([k % 27 * 3 - 39, HIGH, k / 27 * 8 - 8], rig.blocks.water);
+        }
+        let ahead = InputFrame {
+            move_axes: [0.0, 0.0, 1.0],
+            ..InputFrame::default()
+        };
+        let (mut steps, mut most, mut built, mut changed) = (Vec::new(), 0, 0, 0);
+        for _ in 0..600 {
+            rig.s.tick_sim_all(&PlayerInputs::one(rig.who, ahead));
+            rig.s.tick_world();
+            let did = rig.s.fluid_tick();
+            assert!(did.asked_moving <= FLUID_BUDGET && did.asked_standing <= STANDING_CAP);
+            most = most.max(did.asked_moving);
+            built += did.built;
+            changed += did.changed;
+            steps.push(rig.s.sim.player(rig.who).pos);
+        }
+        println!("flood {flood}: {most} asked at most, {built} chunks, {changed} changes");
+        (steps, most, built, changed)
+    };
+    let (dry, ..) = walk(false);
+    let (wet, most, built, changed) = walk(true);
+    let [from, to] = [dry[0], dry[599]].map(|p| [p.x, p.z].map(|v| v.floor_block()));
+    assert!(from != to, "he walked from {from:?} to {to:?}");
+    assert!(dry == wet, "the flood moved him");
+    assert_eq!(most, FLUID_BUDGET, "too small a flood to tell");
+    assert!(
+        changed > 2_000 && built < 600,
+        "{changed} changes, {built} chunks"
+    );
 }
 
 /// A server with nobody on it moves no water, and loses none of what was to move: the

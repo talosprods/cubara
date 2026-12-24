@@ -4453,6 +4453,26 @@ mod tests {
         assert!(!s.mesh_pool.is_in_flight(there), "a mesh nobody draws");
     }
 
+    /// `docs/WATER_FLOW.md` D11 (T44): water runs in every chunk that is drawn at
+    /// level 0, so none is seen that stands still because nobody is near. The
+    /// eye's chunk is his body's, or the one over it.
+    #[test]
+    fn water_runs_in_every_chunk_level_0_draws() {
+        for eye in [ChunkCoord::new(3, 4, -2), ChunkCoord::new(-8, -5, 7)] {
+            let level_0 = selection_round(eye).into_iter().filter(|n| n.level == 0);
+            let drawn: Vec<ChunkCoord> = level_0
+                .map(|n| ChunkCoord::new(n.pos[0], n.pos[1], n.pos[2]))
+                .collect();
+            assert!(drawn.len() > 5_000, "{} chunks", drawn.len());
+            for body in [eye, ChunkCoord::new(eye.x, eye.y - 1, eye.z)] {
+                for &chunk in &drawn {
+                    let near = cubara_world::fluid::near_a_player(&[body], chunk);
+                    assert!(near.is_some(), "{chunk:?} is drawn from {body:?}");
+                }
+            }
+        }
+    }
+
     /// A drawn chunk that changed shows it, though the search does not see the
     /// chunk, or another level is to draw it soon: water runs behind the
     /// player too. Given up, the old mesh stood there when he turned round.

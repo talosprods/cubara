@@ -84,7 +84,7 @@ const SEARCH: i32 = 4;
 /// How far across the rule reads from the cell it is asked of: a neighbour, the
 /// cell that neighbour would run into, and the search from there. Up and down it
 /// reads one layer.
-pub(crate) const READS: i32 = 1 + 1 + SEARCH;
+pub const READS: i32 = 1 + 1 + SEARCH;
 
 // The codes below hold seven levels, and a cell's level is its last three bits.
 const _: () = assert!(FLUID_REACH == 7);

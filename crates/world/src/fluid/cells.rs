@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use cubara_voxel::{BlockId, Chunk, ChunkCoord, GenWater, FLUID_REACH};
 
 use super::{
-    dependents, flowing, pinned, river, spread_mask, standing, structural, FluidView, FALLING,
-    OPEN, REACH, READS, SOLID, SOURCE, STILL,
+    dependents, flowing, pinned, river, spread_mask, standing, structural, Change, FluidView,
+    Stratum, FALLING, OPEN, REACH, READS, SOLID, SOURCE, STILL,
 };
 use crate::world::WorldSnapshot;
 use crate::TerrainBlocks;
@@ -136,6 +136,12 @@ impl<'a> Window<'a> {
             lowest,
             chunks: std::array::from_fn(|i| find(the_chunk(lowest, i))),
         }
+    }
+
+    /// [`Stratum::ask`] of this window. A function of this crate and not one of every
+    /// caller's own making: a test build works out this crate's code at full speed only.
+    pub fn ask(&self, stratum: Stratum, p: [i32; 3]) -> Option<Change> {
+        stratum.ask(self, p)
     }
 
     /// The chunk that holds `p`.

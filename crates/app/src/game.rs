@@ -5164,6 +5164,32 @@ mod tests {
         assert!(!named.contains(&above), "nothing touches the chunk above");
     }
 
+    /// `docs/WATER_FLOW.md` §6.3 (T41): the water runs on the server alone. The
+    /// replica is told of every block and has nothing of its own waiting to run.
+    #[test]
+    fn the_replica_shows_running_water_and_runs_none() {
+        let (mut game, ground) = game_looking_at_ground();
+        let blocks = game.server().terrain.expect("assets are set");
+        let pour = [ground[0], ground[1] + 3, ground[2]];
+        game.server_mut().set_block(pour, blocks.water);
+        assert!(
+            !game.server().world.fluids().is_empty(),
+            "nothing is to run"
+        );
+        let mut told = 0;
+        for _ in 0..240 {
+            told += usize::from(!game.advance(1.0 / 60.0).is_empty());
+            assert!(game.world().fluids().is_empty(), "the replica runs water");
+        }
+        let water = |world: &World| {
+            let edits = world.edits().filter(|&(_, block)| blocks.is_water(block));
+            edits.collect::<Vec<_>>()
+        };
+        let shown = water(game.world());
+        assert_eq!(shown, water(&game.server().world));
+        assert!(shown.len() > 20 && told > 5, "{} blocks", shown.len());
+    }
+
     /// The furnace screen is drawn from the **replica**, so a furnace smelting
     /// away has to be replicated every tick it changes -- otherwise the panel
     /// would freeze the moment it opened.
