@@ -191,15 +191,19 @@ Edges, hardness, cliffs and benches stay as they are.
 | | Zero | Whole | Distance to |
 |---|---|---|---|
 | `f`, the folds, lenses and moves | within 24 blocks | at 624 | the canyon's 64 x 64 cells that list a wall (`Walls`), sideways; its lowest floor, downward |
-| `g`, the slow roll | the same | at 6,024 | the canyon's lifted rectangle (`lifted_area`), sideways; its lowest floor, downward |
+| `g`, the slow roll | the same | at 6,024 | the canyon's lifted rectangle (`lifted_area`), sideways; the sea's level, downward |
 
-Both by the smooth step `t*t*(3 - 2t)`, floored to 1/256; with two canyons the smaller counts. The cells' distances are made once a canyon, with its walls, and read bilinearly.
+Both by the smooth step `t*t*(3 - 2t)`, rounded down to 1/65,536; with two canyons the smaller counts. Sideways and downward are one distance, `sqrt(s*s + d*d)`. The cells' distances are made once a canyon, with its walls, and read bilinearly (`canyon/calm.rs`).
+
+- **Not to 1/256**, as this said first: the folds are up to 800 blocks high and the roll 4,200, so one step of 1/256 would move a bed by 3 and by 16 blocks at once.
+- **The roll goes by the sea's level** and not by the canyon's floor, because the floor is known only with the walls, and those of a canyon 6 km away would have to be made for it.
 The roll needs more room because it is up to 4,200 blocks high: over 600 blocks it would stand every layer on end.
 
 - **A wall shows** straight beds following the canyon's own tilt, with ore in small clusters: 0.02 to 0.12% of its bare face [M1].
 - **Behind the wall** the same beds bend away and start to fold. Under the floor too.
 - **A step that is there today goes.** The canyon's tilt is zero outside its listed cells, so a tunnel there would show beds jump. `tilt` is now asked wherever `f < 256`, from the same fold and fault functions, and fades out with `256 - f`.
-- **Waiting.** Chunks within 648 blocks of a canyon's walls wait for that canyon's walls: 72 to 100 ms, once a canyon [R]. `Maps::prepare` gets the wider border.
+- **In a cell of 8 blocks where nothing winds** each column goes by its own tilt, not by the mix of the cell's corners: the wall was climbed column by column.
+- **Waiting.** Chunks within 648 blocks of a canyon's walls wait for that canyon's walls: 72 to 100 ms, once a canyon [R]. `Maps::prepare` gets the wider border, and 6,040 blocks round for the plans that say where canyons are.
 
 **The mountains.** Their cliffs do not come from this rock until the rock is in the maps' climb. Step 5 of `LAND.md` owns that switch (§6.2 there), and it goes on with that design's world version. Until then a mountain shows winding layers that do not follow its ledges.
 When #569 comes, a range is treated as a canyon is: `f = 0` at its walls.
@@ -209,13 +213,15 @@ When #569 comes, a range is treated as a canyon is: `f = 0` at its walls.
 | Where | What it shows | Why |
 |---|---|---|
 | Level 0 | The block, ore too | |
-| Levels 1 to 3 | The rock of the real block whose face the cell stands for, **never ore** | A speck of ore would become a cube of 2, 4 or 8 blocks. Ore is 0.02 to 0.12% of a bare face [M1] |
-| A coarse cell more than 24 blocks under the ground (`DISTANT_CAVE_DEPTH`) | Plain `stone`, without asking | No cave opens there at these levels, so no face can show it |
+| Levels 1 to 3 | The rock of the real block whose face the cell stands for, at that block's own column, **never ore** | A speck of ore would become a cube of 2, 4 or 8 blocks. Ore is 0.02 to 0.12% of a bare face [M1] |
+| A coarse cell inside the ground that no face can show | Plain `stone`, without asking | Only its sides cost anything. A face can show a cell beside a cave, one above ground beside it that the morph may lower, and one at the node's side as deep as a cave can open beyond it at its own level (24 blocks, `DISTANT_CAVE_DEPTH`). **What is left**: where a deeper cave of level 0 runs into the side of a coarse node, that side is plain stone |
 | A far wall (`mesh_rock`) | Cut into beds as today at a canyon. In winding rock one bed every 8 blocks of height, from the quad's middle column | |
 | A far top of bare rock | The bed at its middle column | |
 
 Cost of the coarse levels: about 0.08, 0.24 and 0.8 ms a node at levels 1, 2 and 3 [E], beside 0.73 ms at level 2 and 3.1 to 3.9 ms at level 3 [R]. That is the largest cost of the whole design in share, and PR 4 measures it first.
 The lever is to keep corners per node; they are asked along the surface only.
+The second lever was needed at level 1: the rule was first "no cell deeper than 24 blocks", and that asked for 25 to 31% of a node's cells and made level 1 1.45 times as dear [M]. With the rule of the table it is 12% of them.
+A top wears the rock of the top block of the column its colour already comes from, which may be a few blocks above or under the cell's own top. A row of a wall that no column shows a face in wears its own height's rock, as at a canyon today.
 
 **What keeps the colour from popping.**
 
@@ -425,15 +431,25 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 
 **PR 4. In the world, behind the switch.** §2 and levels 0 to 3 of §3.
 
-- *Files*: `worldgen/mod.rs` (`stone_at`, `material_at`, `coarse_block`, `coarse_cell`, `TerrainBlocks.rock` of 11 and `.ore`), `map/maps.rs` (`with_layers`), `canyon/walls.rs` (distances of the cells, `tilt` beyond them), `canyon/mod.rs`.
+- *Files*: new `worldgen/rocks.rs` (what a job finds in the place of plain stone) and `canyon/calm.rs` (`f`, `g` and the tilt round a canyon); `worldgen/mod.rs` (`coarse_block`, `coarse_cell`, `TerrainBlocks.rock` of 11 and `.ore`), `map/maps.rs` (`with_layers`), `canyon/walls.rs`, `canyon/mod.rs`, `layers/cell.rs`.
+- *Ore only where the ground is stone.* Rock is asked after the soil and the surface are laid, so a cluster never shows in them.
+- *A lone block prepares nothing itself.* Its ore reads ground up to 800 blocks off, and the canyons round it. The worker that prepared the node it lies in has made all that; a level-0 node waits for it. A server without mesh workers makes the regions on its tick, as it does for the ground today.
+- *Who only asks whether a block is solid* (a tree, the shading of a node's edge) does not work out which rock it is.
 
 | Test | The mistake it catches |
 |---|---|
 | `without_the_switch_not_one_block_changes` | The switch leaks |
 | `a_canyons_wall_changes_rock_at_the_edges_of_its_cliffs` | Two stacks, or corner values used in a calm cell |
-| `no_bed_jumps_on_the_way_out_of_a_canyon` (a tunnel of 700 blocks from the wall: height in the stack changes at most 2 blocks a block, away from faults) | `tilt` cut off at the listed cells; a fade by the box |
+| `no_bed_jumps_on_the_way_out_of_a_canyon` (tunnels of 1,000 blocks from the wall, and shafts from the floor: height in the stack changes at most 2 blocks a block more than the folds do there of themselves, away from faults) | `tilt` cut off at the listed cells |
+| `the_folds_are_as_whole_as_the_walls_are_far` | A fade by the box |
 | `a_coarse_cell_wears_the_rock_of_a_real_block` | Rock asked at the cell's middle |
-| `no_unseen_cell_is_asked_for_its_rock` (counts) | The cost of level 3 |
+| `no_unseen_cell_is_asked_for_its_rock` (an eighth of a node's cells, and none deep down) | The cost of level 1 |
+| `no_face_of_a_coarse_node_is_plain_stone` | A cell taken for unseen that is seen |
+| `no_ore_lies_in_the_soil` | Ore asked before the soil |
+| `a_chunk_of_layers_is_its_blocks` | A chunk that goes by other canyons than its blocks |
+| `a_lone_block_of_a_prepared_node_makes_no_region` | `prepare` without the canyons round the rock |
+
+The tunnel was to be 700 blocks and to change by 2 at most. The folds alone change by up to 4 blocks a block, far from every canyon [M], and from the middle of the wide test canyon's walls no tunnel of 700 blocks gets out of its reach [M]. So both numbers moved.
 
 - *Goldens*: none; a new one, `rock_layers_canyon`, with the switch on. *Measured*: `--bench worldgen` with and without the switch, nodes at levels 1 to 3; at most 1.25 times without, as the canyons' budget is [R].
 
@@ -473,6 +489,8 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 | How long coal burns | 8 smelts, as in the classic game | 4, one log's worth: hardly worth a detour | `burn_ticks` in `coal.ron` |
 | What the power ore gives | 4 dust | 1; a random count, which the drops cannot do yet | `power_ore.ron` |
 | What a far mountain looks like | Its layers fade into one warm colour between 300 and 1,200 blocks. Canyon walls keep their bands | Bands to the horizon: they flicker when a level swaps | `ROCK_FADE` in `far.wgsl` |
+| Which rock the top of a coarse cell wears | That of the top block of one of its columns, the one its grass or soil comes from | That at the cell's own height: a rock level 0 may not show there | `top_block` |
+| What a coarse node's side shows deep in the ground | Plain stone, where a cave of level 0 runs into it | Its rock: up to 4,000 more cells to ask in every node under the ground | `coarse_cells` |
 | Ore seen from afar | Not beyond the nearest level | On levels 1 to 3 too: cubes of ore of up to 8 blocks | `coarse_block` |
 
 ## 9. Left out, and where this design is weakest
