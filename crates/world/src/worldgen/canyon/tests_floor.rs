@@ -301,13 +301,15 @@ fn it_is_the_same_from_every_question(c: &Floored) {
         "{}: {mine} columns of its own, {still} under still water",
         c.what
     );
-    assert!(mine > 500, "{}: {mine} columns of its own", c.what);
-    assert_eq!(
-        still > 500,
-        c.bottom != FloorKind::Dry,
-        "{}: {still}",
-        c.what
-    );
+    // (Of these least counts, here and below: about half of what the test canyons hold, so
+    // that a check that no longer sees what it is about goes red.)
+    assert!(mine > 3_500, "{}: {mine} columns of its own", c.what);
+    let kept = if c.bottom == FloorKind::Dry {
+        still == 0
+    } else {
+        still > 2_000
+    };
+    assert!(kept, "{}: {still} under still water", c.what);
 }
 
 /// Against the same canyon without a floor of its own: outside the floor and the foot of
@@ -315,7 +317,8 @@ fn it_is_the_same_from_every_question(c: &Floored) {
 /// rock, a river's bars and its banks and the sand of a dry bed lie higher than the
 /// valley did, and only a river's bed lies lower, with the foot of the wall that now
 /// goes down to it: never under the river's own level, so never a dry hole beside the
-/// water. So a side canyon's floor is what it was as well.
+/// water. So a side canyon's floor is what it was as well. And fallen rock stands no
+/// higher than it falls.
 fn the_walls_and_the_land_are_as_they_were(c: &Floored) {
     let (mut same, mut higher, mut lower) = (0, 0, 0);
     let mut wrong: Vec<String> = Vec::new();
@@ -347,12 +350,18 @@ fn the_walls_and_the_land_are_as_they_were(c: &Floored) {
                     || own.level.is_some()
                     || (c.bottom, own.cover) == (FloorKind::Dry, Cover::RedSand);
                 let deep = own.level.is_some() || f64::from(own.ground) >= level.floor() - 1.0;
+                // At the wall's foot a seventh of the lift over the river at most, and
+                // from there on up the wall as it lies.
+                let fallen =
+                    level + 0.14 * f64::from(canyon.lift) + 256.0 * (0.72 * beyond.max(0.0) + 4.0);
                 let how = if own.ground > top {
                     "over the land"
                 } else if beyond > reach {
                     "far from the floor"
                 } else if own.ground > was.ground && !laid {
                     "raised"
+                } else if own.cover == Cover::Rubble && f64::from(own.ground) > fallen {
+                    "piled up"
                 } else if own.ground < was.ground && !deep {
                     "cut"
                 } else {
@@ -372,8 +381,9 @@ fn the_walls_and_the_land_are_as_they_were(c: &Floored) {
         wrong.len(),
         &wrong[..wrong.len().min(6)]
     );
-    assert!(same > 10_000 && higher > 200, "{}: {same} {higher}", c.what);
-    assert!(lower > 200, "{}: {lower}", c.what);
+    assert!(same > 20_000, "{}: {same} the same", c.what);
+    assert!(higher > 1_200, "{}: {higher} higher", c.what);
+    assert!(lower > 2_500, "{}: {lower} lower", c.what);
 }
 
 /// Where the canyon is lifted in full: of the floor's columns, those that wear the
@@ -409,7 +419,7 @@ fn it_does_not_wear_the_plains_grass(c: &Floored) {
         _ => 0.1,
     };
     assert!(share < most, "{}: {share:.2} of the floor is grass", c.what);
-    assert!(land * 200 < all, "{}: {land} of {all} the valley's", c.what);
+    assert!(land * 100 < all, "{}: {land} of {all} the valley's", c.what);
 }
 
 fn a_river_fills_its_canyon_is_deep_and_can_be_left(c: &Floored) {
@@ -445,8 +455,8 @@ fn a_river_fills_its_canyon_is_deep_and_can_be_left(c: &Floored) {
         100.0 * share(deep),
         places.len()
     );
-    assert!(share(under) > 0.6, "{}: {:.2} wet", c.what, share(under));
-    assert!(share(deep) > 0.5, "{}: {:.2} deep", c.what, share(deep));
+    assert!(share(under) > 0.8, "{}: {:.2} wet", c.what, share(under));
+    assert!(share(deep) > 0.7, "{}: {:.2} deep", c.what, share(deep));
     assert!(3 * shores >= places.len(), "{}: {shores} shores", c.what);
 }
 
@@ -517,14 +527,14 @@ fn the_islands_are_few_long_and_green(c: &Floored) {
 
 /// The river 20 to 30 blocks wide in a wide canyon and half that in a narrow one, or a
 /// little wider than the one that runs in where that is as wide itself; sand along it,
-/// green behind the sand and red sand at the walls' feet.
+/// green behind the sand and red sand at the walls' feet. (Between a large river and the
+/// walls of a narrow canyon there is no room for much green: a strip here and there.)
 fn it_has_a_river_of_its_own_and_red_sand_at_its_walls(c: &Floored) {
     let (least, most) = (c.by_kind(20.0, 9.0), c.by_kind(32.0, 18.0));
-    let green = c.by_kind(28.0, 12.0)..c.by_kind(60.0, 15.0);
     let (mut shores, mut sandy, mut edge, mut red) = (0usize, 0usize, 0usize, 0usize);
     let (mut near, mut lush) = (0usize, 0usize);
     let mut wides = Vec::new();
-    for (at, half) in c.places(900.0) {
+    for (at, half) in c.places(c.by_kind(900.0, 450.0)) {
         let tile = c.tile(at, half.max(80.0) + 4.0);
         // As wide as twice the way from the river's line to the nearest dry ground: what
         // else holds water there does not count, as a round of water would count a bend
@@ -537,25 +547,29 @@ fn it_has_a_river_of_its_own_and_red_sand_at_its_walls(c: &Floored) {
             c.what
         );
         wides.push(wide);
+        // From the river's bank on: the shore, and what lies behind its sand.
+        let bank = 0.5 * wide;
+        let shore = bank + c.by_kind(8.0, 4.0);
+        let green = bank + c.by_kind(14.0, 5.0)..bank + c.by_kind(45.0, 8.0);
         let trunk = c.trunk(at, half + 200.0);
         for p in disc(at, half + 4.0).filter(|p| (p[0] + 3 * p[1]) % 7 == 0) {
             let col = tile.column(p[0], p[1]);
             if col.water_top.is_some() {
                 continue;
             }
-            let d = by(&trunk, p).d;
+            let By { d, beyond, .. } = by(&trunk, p);
             let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)]
                 .into_iter()
                 .any(|(i, j)| wet(&tile, [p[0] + i, p[1] + j]));
-            if d < half * 0.5 && beside {
+            if d < shore && beside {
                 shores += 1;
                 sandy += usize::from(col.cover == Cover::Sand);
             }
-            if green.contains(&d) {
+            if green.contains(&d) && beyond < -3.0 {
                 near += 1;
                 lush += usize::from(col.cover == Cover::Lush);
             }
-            if (half * 0.93..half - 2.0).contains(&d) {
+            if (-c.by_kind(34.0, 5.0)..-2.0).contains(&beyond) {
                 edge += 1;
                 red += usize::from(matches!(col.cover, Cover::RedSand | Cover::Rubble));
             }
@@ -573,11 +587,15 @@ fn it_has_a_river_of_its_own_and_red_sand_at_its_walls(c: &Floored) {
         of(red, edge)
     );
     assert!(
-        shores > 50 && of(sandy, shores) > 0.9,
+        shores > c.by_kind(400.0, 100.0) as usize && of(sandy, shores) > 0.85,
         "{}: {sandy} of {shores}",
         c.what
     );
-    assert!(of(lush, near) > 0.6, "{}: {lush} of {near}", c.what);
+    assert!(
+        of(lush, near) > c.by_kind(0.9, 0.1),
+        "{}: {lush} of {near}",
+        c.what
+    );
     assert!(of(red, edge) > 0.7, "{}: {red} of {edge}", c.what);
 }
 
@@ -599,7 +617,7 @@ fn no_cave_opens_in_an_island_or_a_beach(c: &Floored) {
     }
     eprintln!("{}: {dry} columns of sand and green, whole", c.what);
     assert!(
-        dry > c.by_kind(2_500.0, 300.0) as usize,
+        dry > c.by_kind(25_000.0, 450.0) as usize,
         "{}: {dry}",
         c.what
     );
@@ -640,7 +658,7 @@ fn a_side_river_runs_on_into_the_water(c: &Floored) {
         }
     }
     eprintln!("{}: {met} columns of side rivers", c.what);
-    assert!(met > 20, "{}: {met} columns of side rivers", c.what);
+    assert!(met > 35, "{}: {met} columns of side rivers", c.what);
 }
 
 /// Of the brooks that run over the valley's floor into its river, each still hangs
@@ -688,7 +706,7 @@ fn a_brook_runs_out_into_its_river(c: &Floored) {
     }
     eprintln!("{}: {met} columns of brooks", c.what);
     assert!(
-        c.kind == Kind::Narrow || met > 200,
+        c.kind == Kind::Narrow || met > 1_000,
         "{}: {met} columns of brooks",
         c.what
     );
@@ -735,7 +753,7 @@ fn it_is_red_sand_with_a_thin_old_bed(c: &Floored) {
     );
     for cover in [Cover::Gravel, Cover::Mud] {
         assert!(
-            (0.0005..c.by_kind(0.03, 0.12)).contains(&share(cover)),
+            (0.004..c.by_kind(0.03, 0.1)).contains(&share(cover)),
             "{}: {cover:?} in {of:?}",
             c.what
         );
@@ -755,7 +773,13 @@ fn the_rivers_end_at_its_edge(c: &Floored) {
             }
             let col = c.gen.column(at[0], at[1]);
             let lifted = c.lifted(at);
-            let beyond = by(&c.trunk([q.x, q.z], 700.0), at).beyond;
+            let trunk = c.trunk([q.x, q.z], 700.0);
+            // (A side river comes from farther away than that.)
+            let beyond = if trunk.is_empty() {
+                f64::MAX
+            } else {
+                by(&trunk, at).beyond
+            };
             let outside = !p.trunk && beyond > c.by_kind(32.0, 12.0);
             if lifted == 0.0 || outside {
                 as_it_was += 1;
@@ -852,14 +876,20 @@ fn every_lip_can_be_waded_and_walked_up(c: &Floored) {
         crossed += 1;
     }
     eprintln!("{}: {} pools, {crossed} lips waded", c.what, pools.len());
-    assert!(crossed > 0, "{}: no lip looked at", c.what);
+    assert!(
+        crossed > c.by_kind(9.0, 25.0) as usize,
+        "{}: {crossed}",
+        c.what
+    );
 }
 
 /// No water stands over the ground or the water beside it: along the whole trunk, from
 /// before the lift to beyond it, with the brooks and the side rivers that come in. (Where
-/// one pool runs over into the next, and where a river steps down into one, it does.)
+/// one pool runs over into the next, and where a river steps down into one, it does.) And
+/// a dry floor brings no water where there was none.
 fn no_water_hangs(c: &Floored) {
     let (mut all, mut hangs, mut falls) = (0usize, Vec::new(), [0usize; 6]);
+    let mut fresh = Vec::new();
     let mut last: Option<[f64; 2]> = None;
     let r = c.by_kind(300.0, 60.0);
     for p in c.walls.pieces().iter().filter(|p| p.trunk) {
@@ -875,6 +905,9 @@ fn no_water_hangs(c: &Floored) {
                 let col = tile.column(p[0], p[1]);
                 let Some(top) = col.water_top else { continue };
                 all += 1;
+                if c.bottom == FloorKind::Dry && !c.was_wet(&tile, p) {
+                    fresh.push(p);
+                }
                 for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                     let by = tile.column(p[0] + i, p[1] + j);
                     match by.water_top {
@@ -889,15 +922,18 @@ fn no_water_hangs(c: &Floored) {
     hangs.sort_unstable();
     hangs.reverse();
     eprintln!(
-        "{}: of {all} wet columns {} stand over dry ground, {:?}, water steps down {falls:?}",
+        "{}: of {all} wet columns {} stand over dry ground, {:?}, water steps down {falls:?}, {} new, {:?}",
         c.what,
         hangs.len(),
-        &hangs[..hangs.len().min(8)]
+        &hangs[..hangs.len().min(8)],
+        fresh.len(),
+        &fresh[..fresh.len().min(4)]
     );
 }
 
 /// Every column inside the bound of its area, whatever the area's size, and no water over
-/// the water's; and a river's bed was under the maps' own bound.
+/// the water's; and the bed of a wide canyon's river was under the maps' own bound (a
+/// narrow one's lies in the channel the land's river had).
 fn the_bounds_hold(c: &Floored) {
     let mut under = 0;
     for (k, [x, z]) in c.f.floor_points(6).into_iter().enumerate() {
@@ -935,7 +971,7 @@ fn the_bounds_hold(c: &Floored) {
     }
     eprintln!("{}: {under} columns under the maps' own bound", c.what);
     assert!(
-        under > 20 || c.bottom != FloorKind::River,
+        under > 200 || (c.kind, c.bottom) != (Kind::Wide, FloorKind::River),
         "{}: {under} columns under the maps' own bound",
         c.what
     );

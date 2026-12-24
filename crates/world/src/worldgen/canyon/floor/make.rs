@@ -1345,8 +1345,9 @@ fn node(
             let mut share = clamp01(1.0 - (-e - 3.0) / shape.blend.1).min(clamp01(4.0 * open));
             // The river runs in as far as the top of that bar.
             let mut level = (open < 0.25).then_some(p.level);
-            // The same bar where a side river comes in at the wall's foot.
-            if let Some(s) = spot.side {
+            // The same bar where a side river comes in at the wall's foot. (A lifted side
+            // canyon is dry, and a bar as high as its line would stand before its mouth.)
+            if let Some(s) = spot.side.filter(|s| s.wet) {
                 let over = clamp01((s.channel + 12.0 - s.d) / 8.0);
                 let off = (beyond - 0.2 * shape.beyond) / (0.5 * shape.beyond);
                 let bar = over * clamp01(1.5 - if off < 0.0 { -off } else { off });
@@ -1354,7 +1355,7 @@ fn node(
                     (share, bed) = (bar, s.level + 1.2);
                 }
                 let along_it = s.d < s.channel + 2.0 * f64::from(shape.step);
-                if s.wet && along_it && off > 0.0 {
+                if along_it && off > 0.0 {
                     level = Some(s.level);
                 }
             }
