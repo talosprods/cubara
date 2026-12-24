@@ -185,18 +185,18 @@ const COLOURS: [(f32, Colours); 9] = [
     (
         clock(4, 30),
         colours(
-            [1.150, 0.600, 0.270],
-            [0.270, 0.250, 0.380],
-            [1.050, 0.680, 0.420],
+            [1.400, 0.680, 0.240],
+            [0.240, 0.220, 0.420],
+            [1.150, 0.700, 0.400],
         ),
     ),
     // 05:15 and 18:45
     (
         clock(5, 15),
         colours(
-            [1.100, 0.800, 0.500],
-            [0.360, 0.380, 0.500],
-            [1.000, 0.850, 0.660],
+            [1.250, 0.880, 0.500],
+            [0.340, 0.380, 0.550],
+            [1.000, 0.870, 0.680],
         ),
     ),
     // 06:30 and 17:30
@@ -622,6 +622,208 @@ impl CloudMaps {
             queue.submit([encoder.finish()]);
             if complete {
                 return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plan seen through frames of `dt` seconds, a day taking `day` of them.
+    struct Run {
+        plan: Plan,
+        now: f64,
+        a_frame: f64,
+    }
+
+    /// One frame of it.
+    struct Seen {
+        tiles: u32,
+        share: f32,
+        turned: bool,
+    }
+
+    impl Run {
+        fn new(fps: f64, day: f64) -> Self {
+            let now = 100.3;
+            Self {
+                plan: Plan::new(now),
+                now,
+                a_frame: 1.0 / fps / day,
+            }
+        }
+
+        fn frame(&mut self) -> Seen {
+            self.now += self.a_frame;
+            self.plan.look(self.now);
+            let step = self.plan.step(self.now);
+            let turned = step.count > 0 && self.plan.drawn(step, self.now);
+            Seen {
+                tiles: step.count,
+                share: self.plan.share(self.now),
+                turned,
+            }
+        }
+    }
+
+    /// **The clouds cost a frame a bounded and even piece of work, and nothing
+    /// shows of the maps changing places**: at a turn the second map was all
+    /// there was to see, and then it is the first and still all.
+    #[test]
+    fn a_map_is_drawn_evenly_and_turns_unseen() {
+        for (fps, most) in [(1000.0, 1), (240.0, 2), (60.0, 5), (30.0, 9)] {
+            let mut run = Run::new(fps, 3000.0);
+            let first = (0..).find(|_| run.frame().turned).unwrap() + 1;
+            assert_eq!(first, TILES / MOST, "frames until the first map");
+            let frames = (120.0 * fps) as usize;
+            let (mut tiles, mut turns, mut share) = (0, 0, 0.0);
+            for _ in 0..frames {
+                let [_, to] = run.plan.shown.unwrap();
+                let seen = run.frame();
+                assert!(seen.tiles <= most, "{fps}: {} tiles", seen.tiles);
+                tiles += seen.tiles;
+                let step = (run.a_frame / EVERY) as f32 * 1.01;
+                if seen.turned {
+                    turns += 1;
+                    assert!(share + step >= 1.0, "{fps}: turned at {share}");
+                    assert!(seen.share <= step, "{fps}: began at {}", seen.share);
+                    assert_eq!(run.plan.shown.unwrap()[0], to);
+                } else {
+                    assert!((seen.share - share).abs() <= step, "{fps}: a jump");
+                }
+                share = seen.share;
+            }
+            // 120 s, 4 s to a map.
+            assert!((29..=30).contains(&turns), "{fps}: {turns} maps");
+            assert!((29 * TILES..=30 * TILES).contains(&tiles), "{fps}: {tiles}");
+        }
+    }
+
+    /// A stopped clock (`--time`) has one map drawn, of exactly its moment,
+    /// and no work after it.
+    #[test]
+    fn a_clock_that_stands_still_draws_one_map() {
+        let mut run = Run::new(60.0, 3000.0);
+        run.a_frame = 0.0;
+        let tiles: u32 = (0..1000).map(|_| run.frame().tiles).sum();
+        assert_eq!(tiles, TILES);
+        assert_eq!(run.plan.shown, Some([run.now; 2]));
+    }
+
+    /// After a jump of the clock, forward or back, the old maps show until one
+    /// of the new time is there, which is as soon as the first one was.
+    #[test]
+    fn a_jump_of_the_clock_draws_the_new_time_in_a_hurry() {
+        for jump in [0.4, -0.4] {
+            let mut run = Run::new(60.0, 3000.0);
+            (0..1000).for_each(|_| {
+                run.frame();
+            });
+            let before = run.plan.shown;
+            run.now += jump;
+            let landed = run.now;
+            for _ in 1..TILES / MOST {
+                run.frame();
+                assert_eq!(run.plan.shown, before);
+            }
+            run.frame();
+            let [from, to] = run.plan.shown.unwrap();
+            assert_eq!(from, to);
+            assert!((to - landed).abs() < EVERY, "{jump}: a map of {to}");
+        }
+    }
+
+    /// A day in two minutes at 60 frames a second is more than a map in
+    /// [`EVERY`]: each then takes longer to come up, and none jumps in.
+    #[test]
+    fn a_fast_clock_gives_every_map_longer() {
+        let mut run = Run::new(60.0, 120.0);
+        let mut share = 1.0;
+        let mut turns = 0;
+        for _ in 0..3000 {
+            let seen = run.frame();
+            assert!(seen.tiles <= MOST);
+            if seen.turned {
+                turns += 1;
+                if turns > 2 {
+                    assert!(share > 0.95, "turned at {share}");
+                    assert_eq!(seen.share, 0.0);
+                }
+            }
+            share = seen.share;
+        }
+        assert!(turns > 25, "{turns} maps in 50 s");
+    }
+
+    /// The same world at the same time has the same clouds, to the bit; with
+    /// another seed or another day they are others.
+    #[test]
+    fn the_clouds_follow_from_the_seed_and_the_clock() {
+        let of = |seed, days| {
+            let uniform = WeatherUniform::new(Clouds { seed, days }, 0);
+            bytemuck::bytes_of(&uniform).to_vec()
+        };
+        assert_eq!(of(7, 12.4), of(7, 12.4));
+        assert_ne!(of(7, 12.4), of(8, 12.4));
+        assert_ne!(of(7, 12.4), of(7, 13.4));
+    }
+
+    /// **Some days clear, some half covered, now and then heavy, and never
+    /// shut**, over many worlds and days; and it changes over hours, not at
+    /// once.
+    #[test]
+    fn some_days_are_clear_and_few_are_heavy() {
+        let mut heaps = Vec::new();
+        for seed in 0..40 {
+            for quarter in 0..200 {
+                let days = f64::from(quarter) / 4.0;
+                let now = Clouds { seed, days }.weather();
+                heaps.push(now.heaps);
+                let days = days + 1.0 / 24.0 / 60.0;
+                let next = Clouds { seed, days }.weather();
+                assert!((next.heaps - now.heaps).abs() < 0.01);
+                assert!((next.veils - now.veils).abs() < 0.01);
+            }
+        }
+        let share = |of: &dyn Fn(f32) -> bool| {
+            heaps.iter().filter(|h| of(**h)).count() as f32 / heaps.len() as f32
+        };
+        let clear = share(&|h| h < 0.22);
+        let half = share(&|h| (0.30..0.45).contains(&h));
+        let heavy = share(&|h| h > 0.50);
+        assert!((0.15..0.35).contains(&clear), "clear: {clear}");
+        assert!((0.25..0.60).contains(&half), "half covered: {half}");
+        assert!((0.02..0.12).contains(&heavy), "heavy: {heavy}");
+        assert!(heaps.iter().all(|h| *h < 0.67));
+    }
+
+    /// The light on the clouds goes from the sun's side to the moon's while
+    /// there is next to none of it.
+    #[test]
+    fn the_light_changes_sides_in_the_dark() {
+        for t in [BY_SUN, 1.0 - BY_SUN] {
+            let now = Colours::at(t);
+            assert!(now.light.max_element() < 0.35 * now.shade.max_element());
+            let side = |t: f32| lit_by(&Sky::at(t).heavens.unwrap()).1;
+            let (night, day) = (if t < 0.5 { -1e-3 } else { 1e-3 }, 0.0);
+            assert!(side(t + night).dot(side(t + day)) < 0.0, "{t}: one side");
+        }
+    }
+
+    /// No colour of the clouds jumps: as the sky's own, by at most 2 of 255 in
+    /// a second of the game's day.
+    #[test]
+    fn the_colours_change_smoothly() {
+        let screen = |c: Vec3| c.to_array().map(|v| crate::sky::encode(v.min(1.0)) * 255.0);
+        let at = |i: u32| {
+            let c = Colours::at(i as f32 / 3000.0);
+            [c.light, c.shade, c.veil].map(screen)
+        };
+        for i in 0..3000 {
+            for (a, b) in at(i).iter().flatten().zip(at(i + 1).iter().flatten()) {
+                assert!((a - b).abs() <= 2.0, "{i} s: from {a} to {b}");
             }
         }
     }

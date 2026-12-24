@@ -140,21 +140,21 @@ const AIR: [(f32, Air); 8] = [
     (
         clock(4, 30),
         Air {
-            zenith: Vec3::new(0.062, 0.125, 0.37),
-            middle: [Vec3::new(0.62, 0.40, 0.38), Vec3::new(0.24, 0.26, 0.48)],
-            low: [Vec3::new(1.00, 0.52, 0.20), Vec3::new(0.56, 0.44, 0.50)],
-            glow: Vec3::new(1.00, 0.58, 0.22),
-            glow_share: 0.60,
+            zenith: Vec3::new(0.050, 0.115, 0.42),
+            middle: [Vec3::new(0.60, 0.33, 0.42), Vec3::new(0.27, 0.24, 0.52)],
+            low: [Vec3::new(1.00, 0.46, 0.13), Vec3::new(0.70, 0.40, 0.46)],
+            glow: Vec3::new(1.00, 0.66, 0.20),
+            glow_share: 0.50,
         },
     ),
     // 05:15 and 18:45
     (
         clock(5, 15),
         Air {
-            zenith: Vec3::new(0.068, 0.165, 0.46),
-            middle: [Vec3::new(0.40, 0.43, 0.56), Vec3::new(0.18, 0.32, 0.62)],
-            low: [Vec3::new(0.95, 0.72, 0.46), Vec3::new(0.52, 0.56, 0.70)],
-            glow: Vec3::new(1.00, 0.78, 0.46),
+            zenith: Vec3::new(0.060, 0.165, 0.50),
+            middle: [Vec3::new(0.30, 0.44, 0.70), Vec3::new(0.17, 0.32, 0.66)],
+            low: [Vec3::new(1.00, 0.78, 0.44), Vec3::new(0.54, 0.57, 0.72)],
+            glow: Vec3::new(1.00, 0.82, 0.44),
             glow_share: 0.45,
         },
     ),
@@ -164,7 +164,7 @@ const AIR: [(f32, Air); 8] = [
         Air {
             zenith: Vec3::new(0.070, 0.19, 0.52),
             middle: [Vec3::new(0.25, 0.43, 0.72), Vec3::new(0.17, 0.37, 0.72)],
-            low: [Vec3::new(0.68, 0.71, 0.74), Vec3::new(0.47, 0.63, 0.82)],
+            low: [Vec3::new(0.66, 0.73, 0.80), Vec3::new(0.47, 0.63, 0.82)],
             glow: Vec3::new(1.00, 0.88, 0.66),
             glow_share: 0.30,
         },
