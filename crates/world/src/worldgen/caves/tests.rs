@@ -1,0 +1,432 @@
+//! The caves along the cracks, in the blocks (`docs/CAVES.md` §4.6, §4.7 and §6, step
+//! 2). Each test has been seen to fail with the code it guards broken on purpose; the
+//! pull request lists what was injected and what caught it.
+
+use super::*;
+use crate::node::NodeKey;
+use crate::worldgen::canyon::{tests_walls::fixture_with_layers, Kind};
+use crate::worldgen::cracks::Piece;
+use crate::worldgen::map::maps::Maps;
+use crate::worldgen::tests::worlds;
+use crate::World;
+
+fn blocks() -> TerrainBlocks {
+    TerrainBlocks {
+        oak: None,
+        ores: OreSet::EMPTY,
+        grass: BlockId(1),
+        soil: BlockId(2),
+        stone: BlockId(3),
+        rock: TerrainBlocks::plain_rock(BlockId(3)),
+        water: BlockId(4),
+    }
+}
+
+/// The places round some others, 64 blocks apart: three by three each.
+fn round(places: impl IntoIterator<Item = (i32, i32)>) -> Vec<[i32; 2]> {
+    let nine = |(x, z)| (0..9).map(move |k| [x + (k % 3 - 1) * 64, z + (k / 3 - 1) * 64]);
+    places.into_iter().flat_map(nine).collect()
+}
+
+/// Dry ground: the nearest there is, and the nearest steep slope and cliff.
+fn on_land(gen: &WorldGen) -> Vec<[i32; 2]> {
+    let steep = places::steep_place(gen, 128, 40);
+    let cliff = places::cliff(gen, 32, 40, 5);
+    round([places::dry_land(gen)].into_iter().chain(steep).chain(cliff))
+}
+
+/// From a coast out to sea.
+fn at_sea(gen: &WorldGen) -> Vec<[i32; 2]> {
+    let (x, z) = places::coast(gen, 400);
+    let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .find(|(dx, dz)| gen.surface_height(x + dx * 400, z + dz * 400) < SEA_LEVEL - 3)
+        .expect("a coast has sea one way");
+    round((0..4).map(|k| (x + dx * k * 150, z + dz * k * 150)))
+}
+
+/// Along the first river.
+fn by_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
+    let line = places::wide_river(gen, 0.5, 12).expect("a river by rule");
+    let mut at: Vec<[i32; 2]> = Vec::new();
+    for [x, z] in line {
+        let next = [x, z].map(|v| v.floor() as i32);
+        let is_new = |last: &[i32; 2]| (0..2).any(|a| (last[a] - next[a]).abs() >= 64);
+        if at.last().is_none_or(is_new) {
+            at.push(next);
+        }
+    }
+    at
+}
+
+/// **The columns of the 64 by 64 blocks round a place that the shape of the cracks
+/// alone hollows out**, whatever lies over them: the generator of a job over the
+/// square, the column, its ground, and the rows, from forty under the surface up to it.
+fn over_columns(
+    gen: &WorldGen,
+    [x, z]: [i32; 2],
+    each: &mut dyn FnMut(&WorldGen, [i32; 2], Ground, &[i32]),
+) {
+    const DEPTH: i32 = 40;
+    let (first, last) = ([x - 32, z - 32], [x + 31, z + 31]);
+    let tile = gen.tiled(first.map(|v| v - 2), last.map(|v| v + 2));
+    let columns = || (0..64 * 64).map(|k| [first[0] + k % 64, first[1] + k / 64]);
+    let surface = |[x, z]: [i32; 2]| tile.ground_at(x, z).surface;
+    let low = columns().map(surface).min().expect("a square") - DEPTH;
+    let high = columns().map(surface).max().expect("a square");
+    let cracks = tile.cracks.as_ref().expect("a world with cracks");
+    let pieces = tile.cracks_over(cracks, [first[0], low, first[1]], [last[0], high, last[1]]);
+    for [x, z] in columns() {
+        let own = tile.ground_at(x, z);
+        let is_hollow = |y: &i32| pieces.shape(x, *y, z, &|| WHOLE);
+        let rows: Vec<i32> = (own.surface - DEPTH..=own.surface)
+            .filter(is_hollow)
+            .collect();
+        if !rows.is_empty() {
+            each(&tile, [x, z], own, &rows);
+        }
+    }
+}
+
+/// **The roof**: eight blocks of ground lie over every cave, and two over one in a
+/// canyon's bare rock; and right under them the cave is open, all of it.
+#[test]
+fn the_roof_holds() {
+    // Under land and under bare rock: what the roof keeps shut of the rows that are
+    // hollow by the shape, and what is open right under it.
+    let mut seen = [[0; 2]; 2];
+    let mut look = |gen: &WorldGen, at: [i32; 2]| {
+        over_columns(gen, at, &mut |tile, [x, z], own, rows| {
+            let beside = tile.beside(x, z);
+            // (What water does to a cave is the next tests'.)
+            let is_wet = |ground: Ground| ground.water.is_some() || ground.in_a_river();
+            if is_wet(own) || (0..4).any(|d| is_wet(beside(d))) {
+                return;
+            }
+            let is_bare = own.cover == Cover::Bare;
+            let roof = if is_bare { 2 } else { 8 };
+            for &y in rows {
+                let over = own.surface - y;
+                let is_open = tile.level0(x, y, z, own, &beside) == Level0::Air;
+                assert_eq!(is_open, over >= roof, "({x}, {y}, {z}), {over} under");
+                if over <= roof {
+                    seen[usize::from(is_bare)][usize::from(is_open)] += 1;
+                }
+            }
+        });
+    };
+    for (_, gen) in worlds() {
+        let places = on_land(&gen);
+        let gen = gen.with_cracks();
+        places.into_iter().for_each(|at| look(&gen, at));
+    }
+    let canyon = fixture_with_layers(Kind::Wide);
+    let gen = canyon.gen().with_cracks();
+    let walls = canyon.wall_points(12);
+    walls.into_iter().for_each(|at| look(&gen, at));
+    println!("shut by the roof and open under it, land and bare rock: {seen:?}");
+    assert!(seen.iter().flatten().all(|&n| n > 100), "{seen:?}");
+}
+
+/// **Nothing opens under water**: eight blocks of rock lie under the bed of the sea
+/// and of a river, whatever runs there.
+#[test]
+fn no_cave_under_a_bed() {
+    for (name, gen) in worlds() {
+        let places = [at_sea(&gen), by_a_river(&gen)].concat();
+        let gen = gen.with_cracks();
+        let mut held = [0; 2];
+        for at in places {
+            over_columns(&gen, at, &mut |tile, [x, z], own, rows| {
+                if own.water.is_none() {
+                    return;
+                }
+                let beside = tile.beside(x, z);
+                for &y in rows.iter().filter(|&&y| own.surface - y < 8) {
+                    let cell = tile.level0(x, y, z, own, &beside);
+                    assert_eq!(cell, Level0::Ground, "{name}: ({x}, {y}, {z})");
+                    held[usize::from(own.flow != 0)] += 1;
+                }
+            });
+        }
+        println!("{name}: kept shut under the sea and under a river: {held:?}");
+        assert!(held.iter().all(|&n| n > 50), "{name}: {held:?}");
+    }
+}
+
+/// **No water stands beside a cave, over it or under it**: what the shape hollows out
+/// next to a sea's or a river's water at its own height stays rock. On the land beside
+/// them, and on the floor of a canyon.
+#[test]
+fn no_water_stands_beside_a_cave() {
+    let mut open = 0;
+    let mut look = |name: &str, gen: &WorldGen, at: [i32; 2]| {
+        over_columns(gen, at, &mut |tile, [x, z], own, rows| {
+            let beside = tile.beside(x, z);
+            for &y in rows {
+                let cell = tile.level0(x, y, z, own, &beside);
+                assert_ne!(cell, Level0::Water, "{name}: ({x}, {y}, {z})");
+                if cell != Level0::Air {
+                    continue;
+                }
+                open += 1;
+                let round = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]];
+                for [dx, dy, dz] in round {
+                    let [x, y, z] = [x + dx, y + dy, z + dz];
+                    let there = tile.level0(x, y, z, tile.ground_at(x, z), &tile.beside(x, z));
+                    assert_ne!(there, Level0::Water, "{name}: ({x}, {y}, {z})");
+                }
+            }
+        });
+    };
+    for (name, gen) in worlds() {
+        let places = [at_sea(&gen), by_a_river(&gen)].concat();
+        let gen = gen.with_cracks();
+        places.into_iter().for_each(|at| look(name, &gen, at));
+    }
+    let canyon = fixture_with_layers(Kind::Narrow);
+    let gen = canyon.gen().with_cracks();
+    let floor = canyon.floor_points(12);
+    floor.into_iter().for_each(|at| look("canyon", &gen, at));
+    println!("{open} open blocks near water");
+    assert!(open > 10_000, "{open} open blocks");
+}
+
+/// A block in the middle of a gallery under the sea's level, by rule.
+fn in_a_gallery(gen: &WorldGen) -> [i32; 3] {
+    let cracks = gen.cracks.as_ref().expect("a world with cracks");
+    let (min, max) = ([-500, SEA_LEVEL - 200, -500], [500, SEA_LEVEL - 20, 500]);
+    let pieces = gen.cracks_over(cracks, min, max);
+    let gallery = pieces.pieces().find_map(|(_, piece)| match *piece {
+        Piece::Gallery { line, floor, .. } => Some((line.at(line.length() / 2), floor)),
+        _ => None,
+    });
+    let (at, floor) = gallery.expect("a gallery in a square kilometre");
+    let [x, z] = at.map(|v| v.div_euclid(16) as i32);
+    [x, floor, z]
+}
+
+/// **The seal and the roof on ground made by hand**: a block that the cracks hollow
+/// out, in columns of every kind. So that no kind is missed that the land round the
+/// tests' places does not have.
+#[test]
+fn the_seal_holds_water_from_a_cave() {
+    let gen = WorldGen::new(3).with_cracks();
+    let [x, y, z] = in_a_gallery(&gen);
+    let dry = |surface| Ground::dry_or_sea(surface, None, 0);
+    let bare = |surface| Ground {
+        cover: Cover::Bare,
+        ..dry(surface)
+    };
+    let sea = |bed, top| Ground::dry_or_sea(bed, Some(top), 0);
+    let river = |bed, top| Ground::dry_or_sea(bed, Some(top), 3);
+    let cell = |own, there| {
+        let sides = [[there, dry(y + 30)], [dry(y + 30), there]];
+        // From whichever side it stands.
+        let cells = sides.map(|[a, b]| gen.level0(x, y, z, own, &|d| if d < 2 { a } else { b }));
+        assert_eq!(cells[0], cells[1]);
+        cells[0]
+    };
+    for (own, there, is, what) in [
+        (dry(y + 30), dry(y + 30), Level0::Air, "deep"),
+        (dry(y + 8), dry(y - 9), Level0::Air, "right under the roof, a cliff beside"),
+        (dry(y + 7), dry(y - 9), Level0::Ground, "in the roof"),
+        (bare(y + 2), dry(y - 9), Level0::Air, "right under bare rock's"),
+        (bare(y + 1), dry(y - 9), Level0::Ground, "in bare rock's"),
+        (dry(y + 30), sea(y - 5, y + 3), Level0::Sealed, "the sea beside it"),
+        (dry(y + 30), sea(y - 5, y), Level0::Sealed, "its topmost block"),
+        (dry(y + 30), sea(y - 5, y - 1), Level0::Air, "the sea under it"),
+        (dry(y + 30), sea(y, y + 20), Level0::Air, "a bed beside it"),
+        (sea(y + 8, y + 40), sea(y + 8, y + 40), Level0::Air, "under a sea"),
+        (sea(y + 7, y + 40), sea(y + 8, y + 40), Level0::Ground, "in its bed"),
+        (sea(y + 8, y + 40), sea(y - 1, y + 40), Level0::Sealed, "a bed's cliff"),
+        (bare(y + 9), river(y - 5, y + 3), Level0::Sealed, "a river beside it"),
+        (bare(y + 3), river(y - 2, y - 1), Level0::Ground, "at a river's edge"),
+        (bare(y + 4), river(y - 2, y - 1), Level0::Air, "over a river"),
+        (river(y + 8, y + 9), river(y + 8, y + 9), Level0::Air, "under a river"),
+    ] {
+        assert_eq!(cell(own, there), is, "{what}");
+    }
+}
+
+/// **A cave under the sea is air**: the sea stands on its bed and nowhere else.
+#[test]
+fn a_cave_under_the_sea_is_air() {
+    for (name, gen) in worlds() {
+        let places = at_sea(&gen);
+        let gen = gen.with_cracks();
+        let mut air = 0;
+        for at in places {
+            over_columns(&gen, at, &mut |tile, [x, z], own, rows| {
+                if own.water.is_none() || own.flow != 0 {
+                    return;
+                }
+                for y in rows.iter().copied().filter(|y| own.surface - y >= 8) {
+                    let block = tile.block_at(x, y, z, blocks());
+                    assert_ne!(block, Some(blocks().water), "{name}: ({x}, {y}, {z})");
+                    air += u32::from(block.is_none());
+                }
+            });
+        }
+        assert!(air > 1_000, "{name}: {air} blocks of cave under the sea");
+    }
+}
+
+/// **The ground is whole, and it is the same ground**: with the caves along the
+/// cracks every column's top is its surface, and that is where it is without them.
+#[test]
+fn the_ground_is_whole() {
+    let mut pits = 0;
+    let mut same = |gen: &WorldGen, at: [i32; 2]| {
+        let (first, last) = (at.map(|v| v - 32), at.map(|v| v + 31));
+        let [without, with] =
+            [gen.clone(), gen.clone().with_cracks()].map(|gen| gen.tiled(first, last));
+        for k in 0..64 * 64 {
+            let [x, z] = [first[0] + k % 64, first[1] + k / 64];
+            let [a, b] = [&without, &with].map(|gen| gen.column(x, z));
+            assert_eq!((b.top, b.surface), (a.surface, a.surface), "({x}, {z})");
+            pits += u32::from(a.top != a.surface);
+        }
+    };
+    for (_, gen) in worlds() {
+        on_land(&gen).into_iter().for_each(|at| same(&gen, at));
+    }
+    let canyon = fixture_with_layers(Kind::Wide);
+    let walls = canyon.wall_points(3);
+    walls.into_iter().for_each(|at| same(&canyon.gen(), at));
+    assert!(pits > 100, "{pits} pits in the land without them");
+}
+
+/// **A block is cave, or it is not, whoever asks**: the chunk it lies in, the block
+/// alone from a generator that has kept nothing yet and from one that has, a job over
+/// more than the chunk, and every question of whether it is solid.
+#[test]
+fn a_block_is_cave_from_every_question() {
+    let blocks = blocks();
+    let mut caves = 0;
+    for (name, gen) in worlds() {
+        let [land, sea] = [on_land(&gen)[4], at_sea(&gen)[13]];
+        let river = by_a_river(&gen)[0];
+        let gen = gen.with_cracks();
+        let cracks = gen.cracks.as_ref().expect("a world with cracks");
+        for [x, z] in [land, sea, river] {
+            let ground = gen.surface_height(x, z);
+            let (min, max) = ([x - 90, ground - 70, z - 90], [x + 90, ground, z + 90]);
+            let pieces: Vec<_> = gen.cracks_over(cracks, min, max).pieces().copied().collect();
+            assert!(pieces.len() > 8, "{name}: {} pieces", pieces.len());
+            for (reach, _) in pieces.iter().step_by(pieces.len() / 5) {
+                let middle = [0, 1, 2].map(|a| (reach.min[a] + reach.max[a]).div_euclid(2));
+                let origin = middle.map(|v| v & !15);
+                let chunk = gen.generate(origin, 1, blocks);
+                let alone = WorldGen::with_maps(gen.seed(), gen.maps().clone());
+                let near = gen
+                    .tiled([origin[0] - 9, origin[2] - 9], [origin[0] + 24, origin[2] + 24])
+                    .over_caves(origin.map(|v| v - 9), origin.map(|v| v + 24));
+                // From the last block to the first: no two in the order of a chunk.
+                for k in (0..4_096).rev() {
+                    let at = [k % 16, k / 16 % 16, k / 256];
+                    let [x, y, z] = [0, 1, 2].map(|a| origin[a] + at[a] as i32);
+                    let here = chunk.get(at[0], at[1], at[2]);
+                    let block = (here != BlockId::AIR).then_some(here);
+                    let is_solid = block.is_some_and(|block| block != blocks.water);
+                    let what = || format!("{name}: ({x}, {y}, {z})");
+                    assert_eq!(alone.block_at(x, y, z, blocks), block, "{}", what());
+                    assert_eq!(gen.block_at(x, y, z, blocks), block, "{}", what());
+                    assert_eq!(near.block_at(x, y, z, blocks), block, "{}", what());
+                    assert_eq!(alone.is_solid(x, y, z), is_solid, "{}", what());
+                    let surface = gen.surface_height(x, z);
+                    assert_eq!(gen.solid_on(x, y, z, surface), is_solid, "{}", what());
+                    caves += u32::from(y <= surface && block.is_none());
+                }
+            }
+        }
+    }
+    assert!(caves > 5_000, "{caves} blocks of cave");
+}
+
+/// **A coarse node draws no cave** (§8.6): under its tops it is all rock, where the
+/// blocks have caves right under the ground.
+#[test]
+fn no_coarse_node_draws_a_cave() {
+    let blocks = blocks();
+    let mut under = [0; 2];
+    for (name, gen) in worlds() {
+        let places = on_land(&gen);
+        let gen = [gen.clone().with_cracks(), gen];
+        for [x, z] in places.into_iter().step_by(3) {
+            let ground = gen[0].surface_height(x, z);
+            for level in 1..=3 {
+                let chunk = cubara_voxel::ChunkCoord::from_block(x, ground - 9, z);
+                let node = NodeKey::containing(chunk, level);
+                let (origin, w) = (node.world_origin(), node.extent_chunks());
+                let rows = node.cell_height_blocks();
+                for (which, gen) in gen.iter().enumerate() {
+                    let tops = gen.node_ground(origin[0], origin[2], w).tops;
+                    let drawn = gen.generate_aniso(origin, w, rows, blocks);
+                    let [wide, high, _] = drawn.dims();
+                    for (cell, top) in tops.iter().enumerate() {
+                        let whole = (top + 1 - origin[1]).div_euclid(rows).clamp(0, high as i32);
+                        for row in 0..whole as usize {
+                            let block = drawn.get(cell % wide, row, cell / wide);
+                            under[which] += u32::from(block == BlockId::AIR);
+                        }
+                    }
+                }
+                assert_eq!(under[0], 0, "{name}: {node:?}");
+            }
+        }
+    }
+    // The noise's caves do show there: the count can see one.
+    assert!(under[1] > 0, "{under:?}");
+}
+
+/// **Making a job ready makes the valleys ready that its caves go by**, so nothing is
+/// made in the middle of it: in nodes at the edges of the maps' regions, where a
+/// valley lies in the next one.
+#[test]
+fn a_prepared_job_finds_its_valleys_made() {
+    let blocks = blocks();
+    let mut made = 0;
+    // The regions of the finest maps are so many chunks wide.
+    let wide = 128;
+    for (i, [x, z]) in [[0, 0], [1, 40], [-1, 90], [60, -2], [30, 127]].into_iter().enumerate() {
+        for level in [0, 1] {
+            let node = NodeKey::new(level, [(x + wide * i as i32) >> level, -2, z >> level]);
+            let world = World::with_seed(21 + i as u64).with_cracks();
+            world.prepare_node(node);
+            assert_eq!(world.maps().made_by_others(), 0);
+            let job = world.snapshot().tiled_for(node);
+            job.node_at(node, blocks);
+            assert_eq!(world.maps().made_by_others(), 0, "{node:?}");
+            // Not prepared, the same job does make them.
+            let cold = World::with_seed(21 + i as u64).with_cracks();
+            cold.snapshot().tiled_for(node).node_at(node, blocks);
+            made += cold.maps().made_by_others();
+        }
+    }
+    assert!(made > 0, "nothing had to be made");
+}
+
+/// **The maps of a world with the cracks are those of the land without them**, with
+/// everything that land has; and every generator made over them has the caves.
+#[test]
+fn the_maps_say_whether_a_world_has_cracks() {
+    let kinds = [Maps::new(9), Maps::with_lakes(9), Maps::with_canyons(9), Maps::with_layers(9)];
+    for maps in kinds.into_iter().chain([Maps::with_rock(9)]) {
+        let with = maps.with_cracks();
+        assert!(with.has_cracks() && !maps.has_cracks());
+        let what = |maps: &Maps| {
+            let (min, max) = ([-900, -900], [900, 900]);
+            let heights: Vec<_> = (0..200).map(|k| maps.ground(k * 37 - 3_000, k * 91)).collect();
+            let lands = [maps.has_lakes(), maps.has_canyons(), maps.layers().is_some()];
+            (maps.seed(), lands, maps.surface_bound(min, max), heights)
+        };
+        assert_eq!(what(&with), what(&maps));
+        let seed = 9 ^ maps_seed(0);
+        let gen = WorldGen::with_maps(seed, with.clone());
+        assert!(gen.cracks.is_some() && gen.lod(1).cracks.is_some());
+        assert!(WorldGen::with_maps(seed, maps).cracks.is_none());
+        // Asked twice it is still that world.
+        assert!(gen.with_cracks().maps().has_cracks());
+    }
+}
