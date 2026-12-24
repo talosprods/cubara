@@ -112,8 +112,16 @@ fn along(run: &[PiecePoint], every: f64) -> Vec<(f64, f64, f64)> {
 fn shore(l: &Lake, n: usize) -> Vec<(i32, i32)> {
     let mut out = Vec::new();
     for k in 0..n {
-        let a = k as f64 / n as f64 * std::f64::consts::TAU;
-        let at = |t: f64| (l.x + t * a.cos(), l.z + t * a.sin());
+        // A ray out to the n-th point of a square's rim (no trigonometry in here).
+        let q = k as f64 / n as f64 * 4.0;
+        let f = q.fract() * 2.0 - 1.0;
+        let (dx, dz) = match q as u32 {
+            0 => (1.0, f),
+            1 => (-f, 1.0),
+            2 => (-1.0, -f),
+            _ => (f, -1.0),
+        };
+        let at = |t: f64| (l.x + t * dx, l.z + t * dz);
         let (mut lo, mut hi) = (0.0, l.r * 4.0);
         let inside = |t: f64| {
             let (x, z) = at(t);
@@ -312,7 +320,6 @@ fn lake_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
 /// Places on the shore of the biggest closed basin that holds water; those with a river
 /// within 300 blocks (its mouths) first, the others after.
 fn basin_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
-    let t = std::time::Instant::now();
     let all = pans(gen);
     let shore = all
         .iter()
@@ -333,10 +340,9 @@ fn basin_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
         }
     }
     eprintln!(
-        "basin shore: {} points, {} by a river, in {:?}",
+        "basin shore: {} points, {} by a river",
         shore.len(),
-        mouths.len(),
-        t.elapsed()
+        mouths.len()
     );
     mouths.extend(rest);
     mouths.truncate(n);
