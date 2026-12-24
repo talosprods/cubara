@@ -2370,7 +2370,7 @@ mod tests {
         let mut game = Game::new();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         // Stand just above the surface, looking down — now it is within reach.
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
@@ -2421,7 +2421,7 @@ mod tests {
         );
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
         *game.host_player_mut() = Player::new(eye, Angle::ZERO, Angle::from_radians(-1.5));
@@ -3060,7 +3060,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no block {block_name}"));
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let b = ground.block;
         game.server_mut().set_block(b, id);
@@ -4364,7 +4364,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         // Ten blocks: past the 3-block safe distance, but **survivable**.
         // A longer drop would deal more than full health, and death restores
@@ -4399,7 +4399,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let spawn = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.0, 0.5]);
         *game.host_player_mut() = Player::new(spawn, Angle::ZERO, Angle::ZERO);
@@ -4443,7 +4443,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         *game.host_player_mut() = Player::new(
             cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 2.5, 0.5]),
@@ -4488,7 +4488,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         *game.host_player_mut() = Player::new(
             cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 80.0, 0.5]),
