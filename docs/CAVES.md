@@ -443,7 +443,7 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 | A column | less than today | no cave sample; the pit walk only in an open wall. A test of the distance to a sinkhole, in the jobs that one reaches |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
-| A node, for its sinkhole | **0.05 ms**, once [M, GitHub's Linux] | one read of the ground; for one in seven some twenty more, and for the few that are left a look over 128 by 128 blocks. The last 4,096 are kept |
+| A node, for its sinkhole | **0.05 ms**, once [M, GitHub's Linux] | one read of the ground; for one in seven some twenty more [E], and for the few that are left a look over 128 by 128 blocks. The last 4,096 are kept |
 | A drowned node | **36 µs**, once | one node in 20: one read of its column, and eight hashes more for a node that passes. A block in its cell: three compares, and the four columns beside, which the seal reads already [E] |
 | A volcano's pipe | one compare a job outside its reach | within 500 blocks of an axis the price is `VOLCANOES.md`'s (its PR 3 measures a chunk with a pipe) |
 | `valley_level` | **1 µs** a square, once | a few reads of the minima kept per region [R: `Maps::node_range_in`]. It may make a level-3 region the tile needs anyway |
