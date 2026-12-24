@@ -33,8 +33,9 @@ const TRIES: i64 = 4;
 pub(super) const ON_LAND: f64 = 0.02;
 /// The most a range weighs there: in a range it would be one peak of many.
 pub(super) const OFF_RANGES: f64 = 0.3;
-/// No summit's middle lies nearer the middle of the map, where a world starts, blocks.
-pub(super) const OFF_THE_START: f64 = 10_000.0;
+/// No summit's middle lies nearer the middle of the map than this, blocks: a world starts
+/// some kilometres from there, and not on the foot of a mountain.
+pub(super) const OFF_THE_START: f64 = 15_000.0;
 
 /// One kind of summit: how it looks from far.
 #[derive(Clone, Copy, Debug, PartialEq)]
