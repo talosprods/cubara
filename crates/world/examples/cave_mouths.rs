@@ -241,9 +241,14 @@ fn count(name: &str, land: &Land, open: &Open) -> Vec<Mouth> {
     all
 }
 
+/// The mouths two blocks high or more, and those that nobody gets through.
+fn tall_and_slits(mouths: Vec<Mouth>) -> (Vec<Mouth>, Vec<Mouth>) {
+    mouths.into_iter().partition(|m| m.high() >= 2)
+}
+
 fn views(gen: &WorldGen, name: &str, mouths: &[Mouth], far: i32) {
     // The largest first, and what stands level with the ground before what does not.
-    let mut best: Vec<&Mouth> = mouths.iter().filter(|m| m.high() >= 2).collect();
+    let mut best: Vec<&Mouth> = mouths.iter().collect();
     best.sort_by_key(|m| (-(m.blocks.len() as i32), m.floor()));
     for mouth in best.iter().take(6) {
         let at = mouth.middle();
@@ -264,19 +269,18 @@ fn views(gen: &WorldGen, name: &str, mouths: &[Mouth], far: i32) {
     }
 }
 
-/// The eye that has the most mouths in view, of those two blocks high or more: what it
+/// The eye that has the most of these mouths in view, up to `far` blocks off, what it
 /// looks at, and how many they are.
 fn best_eye(
     gen: &WorldGen,
-    mouths: &[Mouth],
+    (mouths, far): (&[Mouth], f64),
     eyes: impl Iterator<Item = [f64; 3]>,
 ) -> Option<([f64; 3], [f64; 3], usize)> {
-    let tall = mouths.iter().filter(|m| m.high() >= 2);
-    let tall: Vec<[f64; 3]> = tall.map(Mouth::middle).collect();
+    let places: Vec<[f64; 3]> = mouths.iter().map(Mouth::middle).collect();
     let mut best = None;
     let mut most = 0;
     for eye in eyes {
-        let near = tall.iter().filter(|at| distance(eye, **at) < DRAWN);
+        let near = places.iter().filter(|at| distance(eye, **at) < far);
         let near: Vec<[f64; 3]> = near.copied().collect();
         if near.len() <= most {
             continue;
@@ -302,7 +306,7 @@ fn best_eye(
 
 /// The best places to look at the walls of a canyon: on its floor or its slopes, and in
 /// the air before them.
-fn before_the_walls(gen: &WorldGen, land: &Land, mouths: &[Mouth]) {
+fn before_the_walls(gen: &WorldGen, land: &Land, name: &str, mouths: (&[Mouth], f64)) {
     let places = move |step: i32| {
         let along = move |k: i32| (0..land.side / step).map(move |i| [k * step, i * step]);
         let all = (0..land.side / step).flat_map(along);
@@ -320,7 +324,7 @@ fn before_the_walls(gen: &WorldGen, land: &Land, mouths: &[Mouth]) {
     for (from, best) in [("ground", from_ground), ("air", from_air)] {
         if let Some((eye, at, count)) = best {
             println!(
-                "  {count} mouths in view from the {from}: {}",
+                "  {count} {name} in view from the {from}: {}",
                 view(eye, at)
             );
         }
@@ -423,7 +427,7 @@ fn main() {
     for (name, at) in gate {
         let (land, open) = openings(&gen, at, 1_024);
         let all = count(name, &land, &open);
-        views(&gen, name, &all, 40);
+        views(&gen, name, &tall_and_slits(all).0, 40);
     }
     let (land, open) = openings(&gen, CANYON, 2_048);
     let all = count("canyon", &land, &open);
@@ -445,7 +449,12 @@ fn main() {
         "  {:.2} mouths for a kilometre of wall ({wall:.1} km)",
         all.len() as f64 / wall
     );
-    views(&gen, "canyon", &all, 100);
-    before_the_walls(&gen, &land, &all);
+    let (tall, slits) = tall_and_slits(all);
+    views(&gen, "canyon", &tall, 100);
+    before_the_walls(&gen, &land, "mouths", (&tall, DRAWN));
+    before_the_walls(&gen, &land, "slits one block high", (&slits, 50.0));
+    let is_thin = |m: &Mouth| m.blocks.values().all(|&over| over < 8);
+    let thin: Vec<Mouth> = tall.into_iter().filter(is_thin).collect();
+    views(&gen, "canyon, only with the thin roof", &thin, 24);
     inside(&gen, gate[0].1);
 }
