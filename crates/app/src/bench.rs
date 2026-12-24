@@ -1462,7 +1462,6 @@ mod tests {
                     seed: 7,
                     sky: None,
                 }),
-                cracks: false,
                 water_look: cubara_voxel::WaterLook::GAME,
             };
             let heavens = view.at_hour().heavens.expect("an hour has a sky");

@@ -326,8 +326,10 @@ mod tests {
     /// the ground, in the open and in the water, it is the flood. Under it a guess, and a
     /// coarse node of the game draws nothing open there: its caves are never drawn from
     /// afar (`docs/CAVES.md` §8.6). So the guess is the pictures' land's alone, whose caves
-    /// are the noise's: when this was written none of its 472 cells at level 1 was four
-    /// levels too dark, and 33 were as much too bright.
+    /// are the noise's. When this was written none of its cells was four levels too dark, and
+    /// 33 of 472 at level 1, 20 of 806 at level 2 and none of 128 at level 3 were as much too
+    /// bright. (The lines are one in 20 and half a level a cell, and twice that at level 1:
+    /// *chosen, not derived*. Most of its cells lie in pits, whose walls are the steepest.)
     #[test]
     fn coarse_light_is_near_a_solve() {
         let (game, old) = (World::new(), World::over_test_land(crate::DEFAULT_SEED));
@@ -375,12 +377,13 @@ mod tests {
             }
         }
         println!("levels 1 to 3, the game and the pictures' land: {found:?}");
-        for [game, [cells, dark, bright, off]] in found {
+        for (level, [game, [cells, dark, bright, off]]) in (1..).zip(found) {
             assert_eq!(game[0], 0, "the game draws caves from afar: {found:?}");
             assert!(cells > 100, "{found:?}");
             assert!(dark * 100 <= cells, "{found:?}");
-            assert!(bright * 7 <= cells, "{found:?}");
-            assert!(off * 4 <= 5 * cells, "{found:?}");
+            let twice = if level == 1 { 2 } else { 1 };
+            assert!(bright * 20 <= twice * cells, "level {level}: {found:?}");
+            assert!(off * 2 <= twice * cells, "level {level}: {found:?}");
         }
     }
 }
