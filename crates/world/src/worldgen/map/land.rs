@@ -122,6 +122,10 @@ pub const GROUP_LEVEL_SEEN: usize = 2;
 /// The land field at a group's island rises by this for each unit its noise
 /// stands over the water's edge.
 const GROUP_PEAK: f64 = 0.5;
+/// The least an island of a group stands over the water's edge, in the units
+/// of of the field (`group`): what is lower is a shoal, so that no island is a
+/// few blocks on a spike (#614). The field there is zero, so it is continuous.
+const GROUP_LEAST: f64 = 0.01;
 
 /// A lone island with its shape: see [`LandField::lone`].
 struct Lone {
@@ -899,7 +903,7 @@ impl LandField {
         }
         if self.group_most(x, z) > 0.0 {
             let c = self.seas(x, z).0;
-            if c < 0.0 && self.group(x, z, c) > 0.0 && self.clear_of_land(x, z) {
+            if c < 0.0 && self.group(x, z, c) > GROUP_LEAST && self.clear_of_land(x, z) {
                 return Some(IslandKind::Group);
             }
         }
@@ -923,8 +927,8 @@ impl LandField {
             return (c, inland);
         }
         let v = self.group(x, z, c);
-        if v > 0.0 && self.clear_of_land(x, z) {
-            return (GROUP_PEAK * v, false);
+        if v > GROUP_LEAST && self.clear_of_land(x, z) {
+            return (GROUP_PEAK * (v - GROUP_LEAST), false);
         }
         if v > -0.1 {
             // A shelf: the sea floor comes up towards the island. Where the

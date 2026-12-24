@@ -232,3 +232,86 @@ fn every_stream_of_an_island_ends_in_the_sea() {
         );
     }
 }
+
+/// The islands of groups in a square of `half` blocks round `(cx, cz)`, on a
+/// grid of `step` blocks: for each, the cells it covers (4-connected) and the
+/// highest value of the field on it.
+fn group_islands_in(
+    f: &LandField,
+    (cx, cz): (f64, f64),
+    half: f64,
+    step: f64,
+) -> Vec<(usize, f64)> {
+    let n = (2.0 * half / step) as usize;
+    let at = |i: usize, j: usize| (cx - half + i as f64 * step, cz - half + j as f64 * step);
+    let dry: Vec<Option<f64>> = (0..n * n)
+        .map(|k| {
+            let (x, z) = at(k % n, k / n);
+            (f.on_island(ISLAND_LEVEL, x, z) == Some(IslandKind::Group)).then(|| f.sample(x, z).0)
+        })
+        .collect();
+    let mut seen = vec![false; n * n];
+    let mut out = vec![];
+    for s in 0..n * n {
+        if dry[s].is_none() || seen[s] {
+            continue;
+        }
+        let (mut stack, mut cells, mut peak) = (vec![s], 0, 0.0f64);
+        seen[s] = true;
+        while let Some(k) = stack.pop() {
+            cells += 1;
+            peak = peak.max(dry[k].unwrap_or(0.0));
+            let (i, j) = (k % n, k / n);
+            for (a, b) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                let (u, v) = (i as i64 + a, j as i64 + b);
+                if u < 0 || v < 0 || u >= n as i64 || v >= n as i64 {
+                    continue;
+                }
+                let m = v as usize * n + u as usize;
+                if dry[m].is_some() && !seen[m] {
+                    seen[m] = true;
+                    stack.push(m);
+                }
+            }
+        }
+        out.push((cells, peak));
+    }
+    out
+}
+
+#[test]
+fn no_island_of_a_group_is_a_needle() {
+    // An island has a least size: what is smaller is a shoal. Before, a few
+    // blocks across stood on a spike some 90 blocks high.
+    let all = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|sc| {
+        for seed in [1000u64, 2000, 3000] {
+            let all = &all;
+            sc.spawn(move || {
+                let f = LandField::with_rules(seed, ISLES);
+                for (_, p) in group_beaches(&f, 80_000.0, 25)
+                    .into_iter()
+                    .map(|b| ((), b.1))
+                {
+                    let mut isles = group_islands_in(&f, p, 1500.0, 6.0);
+                    all.lock().unwrap().append(&mut isles);
+                }
+            });
+        }
+    });
+    let mut all = all.into_inner().unwrap();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    eprintln!(
+        "{} islands; the smallest (cells of 6 blocks, peak): {:?}",
+        all.len(),
+        &all[..all.len().min(8)]
+    );
+    assert!(all.len() >= 30, "{} islands looked at", all.len());
+    // The windows cut some at their rim: those are left out below.
+    assert!(
+        all[0].0 >= 12,
+        "an island of {} cells of 6 blocks, peak {}",
+        all[0].0,
+        all[0].1
+    );
+}
