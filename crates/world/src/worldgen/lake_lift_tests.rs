@@ -328,7 +328,23 @@ fn the_joint_steps_per_lake() {
         ("reader's (level 3 lines, lakes up to 300 blocks)", true),
         ("mine (lake's own level lines, levels 1 and 2)", false),
     ] {
-        for seed in [1000u64, 2000, 3000] {
+        // `FINDER_SEEDS=1,2` replaces the seeds; 0 stands for the game's own seed.
+        let seeds: Vec<u64> = std::env::var("FINDER_SEEDS").map_or_else(
+            |_| vec![1000, 2000, 3000],
+            |v| {
+                v.split(',')
+                    .filter_map(|t| t.parse().ok())
+                    .map(|n: u64| {
+                        if n == 0 {
+                            crate::World::new().seed()
+                        } else {
+                            n
+                        }
+                    })
+                    .collect()
+            },
+        );
+        for seed in seeds {
             let gen = WorldGen::new(seed);
             let hy = hydro::Hydro::new(gen.maps().clone());
             let mut near = Near::default();
