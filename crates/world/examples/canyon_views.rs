@@ -270,7 +270,60 @@ fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
     }
 }
 
+/// The river's level along the canyon, a value a kilometre from where the land
+/// is lifted by a twentieth to where it is again, blocks above the sea.
+fn levels(gen: &WorldGen, plan: &CellPlan, k: usize) {
+    let c: &Canyon = &plan.canyons[k];
+    let walls = gen.maps().canyon_walls(plan, k);
+    let mut on: Vec<(f64, f64, f64, f64)> = walls
+        .pieces()
+        .iter()
+        .filter(|p| p.trunk && p.umax == 0.0)
+        .flat_map(|p| walls.points_of(p).iter())
+        .filter(|q| c.lift_at(q.x as i32, q.z as i32) > c.lift / 20)
+        .map(|q| (q.l / 256.0, q.x, q.z, q.f))
+        .collect();
+    on.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut line = String::new();
+    let (mut run, mut last) = (0.0, None::<(f64, f64, f64, f64)>);
+    let mut next = 0.0;
+    // Down the river in the order of its level: a zigzag where it is flat, so
+    // the length is only a bound.
+    for q in &on {
+        if let Some(l) = last {
+            let d = ((q.1 - l.1).powi(2) + (q.2 - l.2).powi(2)).sqrt();
+            run += d.min(64.0);
+        }
+        last = Some(*q);
+        if run >= next {
+            line += &format!(" {:.1}", q.0);
+            next += 1000.0;
+        }
+    }
+    let (hi, lo) = (on.first(), on.last());
+    if let (Some(hi), Some(lo)) = (hi, lo) {
+        println!(
+            "   levels of cell {:?} {k}: {:.1} down to {:.1} over {:.1} km, floor {:.0}:{line}",
+            plan.cell,
+            hi.0,
+            lo.0,
+            run / 1000.0,
+            hi.3
+        );
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "levels") {
+        let gen = WorldGen::new(DEFAULT_SEED);
+        for (ci, cj) in (-1..=1).flat_map(|j| (-2..=1).map(move |i| (i, j))) {
+            let plan = gen.maps().canyon_cell(ci, cj).expect("maps with canyons");
+            for k in 0..plan.canyons.len() {
+                levels(&gen, &plan, k);
+            }
+        }
+        return;
+    }
     let a: Vec<i64> = std::env::args()
         .skip(1)
         .filter_map(|s| s.parse().ok())
