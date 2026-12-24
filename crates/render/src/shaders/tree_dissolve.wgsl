@@ -5,7 +5,7 @@
 
 struct DissolveOut {
     @builtin(position) clip_pos: vec4<f32>,
-    @location(0) @interpolate(flat) normal: vec3<f32>,
+    @location(0) @interpolate(flat) light: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) layer: i32,
     @location(3) @interpolate(flat) color: vec3<f32>,
@@ -18,13 +18,13 @@ struct DissolveOut {
 fn vs_dissolve(in: VsIn) -> DissolveOut {
     let s = stands(in);
     let v = placed(in, s.foot + vec3<f32>(0.0, s.lift, 0.0) + in.position);
-    return DissolveOut(v.clip_pos, v.normal, v.uv, v.layer, v.color, v.world_pos, v.shade, node_covers[s.node_index]);
+    return DissolveOut(v.clip_pos, v.light, v.uv, v.layer, v.color, v.world_pos, v.shade, node_covers[s.node_index]);
 }
 
 @fragment
 fn fs_dissolve(in: DissolveOut) -> @location(0) vec4<f32> {
     // The colour first: its texture samples want uniform control flow.
-    let color = tree_colour(VsOut(in.clip_pos, in.normal, in.uv, in.layer, in.color, in.world_pos, in.shade));
+    let color = tree_colour(VsOut(in.clip_pos, in.light, in.uv, in.layer, in.color, in.world_pos, in.shade));
     if (!picks(in.cover, in.clip_pos.xy)) {
         discard;
     }

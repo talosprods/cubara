@@ -7204,7 +7204,21 @@ streamer does (`dissolving_every_pixel_of_every_column_shows_exactly_one_node`,
 sky dissolves like the rest, and so do the trees, with the cover of the node
 they stand on (`tree_dissolve.wgsl`). A swap that is not complete changes no
 pixel at all (`a_swap_that_is_not_complete_changes_no_pixel`): a slow machine
-keeps the old detail longer and never shows a hole for it. The late covers
+keeps the old detail longer and never shows a hole for it.
+
+Three cases where a node takes no part in a swap, found by the review of #612:
+
+- **The trees of a node that stands still** go through the dissolve's pipeline too, as
+  long as anything in the frame dissolves, and read their node's cover. So a slot
+  of the arena is written full when a node takes it, and all of them once at the
+  start: a cover left by the node before made far forests blink at every swap.
+- **Behind the veil** (#465) nothing dissolves: what a veiled node replaces was
+  never drawn, so it stands whole the frame the veil is lifted.
+- **A node that is only no longer seen** (`Leaving::UNSEEN`) stands for two fades
+  before it leaves. What hides it, such as a coarser level that closes the mouth of a
+  cave, may still be coming in, and until then the open mouth is seen.
+
+The late covers
 (§9.25, #484) are drawn last and show against the open sky only.
 
 **A mesh without the morph.** Dissolving, no level leaves its own heights, so
@@ -7321,6 +7335,15 @@ frame is what the test below says, not this table.
 | coarser ground is meshed before finer | `finer_ground_in_view_is_worked_before_what_is_behind_the_eye`, `new_ground_is_worked_before_what_replaces_a_drawn_node` |
 | what is in view is not asked | `finer_ground_in_view_is_worked_before_what_is_behind_the_eye` |
 | a node is out of view when its middle is | `nothing_in_the_cone_is_called_out_of_view` |
+| the shared ground's key leaves the level out | `the_ground_under_a_column_of_nodes_is_worked_out_once` |
+| a shared ground outlives its world | `a_shared_ground_builds_the_nodes_a_job_of_its_own_builds` |
+| the morph is the default again | `no_ground_shifts_or_jumps_when_the_detail_changes`, `the_swaps_dissolve_unless_the_morph_is_asked_for` |
+| new rings wait for the next chunk | `stepping_down_to_the_narrow_rings_drops_nothing` |
+| a node takes an arena slot and leaves the cover that is there | `the_trees_of_what_does_not_dissolve_stay_whole` |
+| the covers are not written once at the start | `the_trees_of_what_does_not_dissolve_stay_whole` |
+| the far terrain's stand-in trees go through the dissolve | `the_trees_of_what_does_not_dissolve_stay_whole` |
+| a node behind the veil dissolves in | `what_replaces_an_unseen_node_behind_the_veil_is_whole_at_once` |
+| a node no longer seen leaves at once, or after one fade | `a_node_no_longer_seen_outlives_the_swap_that_hides_it` |
 
 **What still changes on one frame**: the water of a node; a late cover, which
 stands or goes at once where a late node meets the open sky (§9.25); and the far
