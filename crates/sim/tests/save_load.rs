@@ -69,6 +69,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -86,6 +88,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -103,6 +107,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -120,6 +126,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
     ])
@@ -555,6 +563,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -572,6 +582,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -589,6 +601,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
     ])

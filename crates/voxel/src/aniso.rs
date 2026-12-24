@@ -505,6 +505,8 @@ mod tests {
                 interact: Interact::None,
                 wood: crate::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )])
         .expect("fixture registry is valid")
@@ -916,6 +918,8 @@ mod tests {
                     interact: Interact::None,
                     wood: crate::Wood::None,
                     sapling_of: None,
+                    light: None,
+                    emits: 0,
                 },
             )
         };

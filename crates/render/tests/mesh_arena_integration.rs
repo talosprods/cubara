@@ -42,6 +42,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )
     };
