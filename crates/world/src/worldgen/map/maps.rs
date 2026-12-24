@@ -2116,7 +2116,12 @@ impl Maps {
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
         let level = bound_level(min, max);
-        let (lo, hi) = self.over_islands(level, wet, widen(level, lo, hi, wet, self.reach), [min, max]);
+        let (lo, hi) = self.over_islands(
+            level,
+            wet,
+            widen(level, lo, hi, wet, self.reach),
+            [min, max],
+        );
         let (lo, hi) = self.lakes_widen(min, max, lo, hi, &|k| self.cache.peek(k))?;
         let lift = self.canyon_lift_bound(min, max, false)?;
         Some((lo, hi.saturating_add(lift)))

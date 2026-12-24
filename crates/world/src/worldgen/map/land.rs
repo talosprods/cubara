@@ -800,8 +800,12 @@ impl LandField {
             (i0..=i1).any(|i| {
                 let lone = self.lone(i, j);
                 let c = &lone.isle;
-                let dx = (f64::from(min[0]) - c.x).max(c.x - f64::from(max[0])).max(0.0);
-                let dz = (f64::from(min[1]) - c.z).max(c.z - f64::from(max[1])).max(0.0);
+                let dx = (f64::from(min[0]) - c.x)
+                    .max(c.x - f64::from(max[0]))
+                    .max(0.0);
+                let dz = (f64::from(min[1]) - c.z)
+                    .max(c.z - f64::from(max[1]))
+                    .max(0.0);
                 dx * dx + dz * dz <= lone.reach * lone.reach && self.island_stands(i, j, &lone)
             })
         })

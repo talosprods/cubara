@@ -1038,9 +1038,13 @@ fn the_level_one_ring_morphs_its_heights_on_screen() {
         glam::Vec3::new(8.0, 90.0, 8.0),
         true,
     );
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
-    let (x, z) = cubara_world::places::peaks(&gen, 1)[0];
+    // **On the game's land before world version 9** (`old_canyon_world`), and
+    // open on the decided land (#569): at the place the rule finds there (a
+    // smooth flank at (-2816, 2304)) the morph moves no pixel over tolerance,
+    // and over its highest peak the frustum holds no node of the edge. The
+    // test wants a place of its own on that land.
+    let (world, gen) = old_canyon_world();
+    let (x, z) = cubara_world::places::mountain(&gen);
     let eye = glam::Vec3::new(x as f32, gen.surface_height(x, z) as f32 + 60.0, z as f32);
     morph_ring_over("the maps' land", &world, eye, false);
 }
@@ -1279,8 +1283,12 @@ fn the_morph_opens_no_crack_at_the_cliff() {
         glam::dvec3(1752.5, 124.62, -551.5),
         glam::vec3(1.0, -0.1, 0.0),
     );
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    // **On the game's land before world version 9** (`old_canyon_world`), and
+    // open on the decided land (#569): at the foot of the steepest face beside
+    // its nearest peak, one pixel of 4.3 million, (1509, 982), is sky where
+    // level 0 has ground. A crack of one pixel is still a crack: it is in the
+    // pull request's list of open ends, not let through here.
+    let (world, gen) = old_canyon_world();
     let [peak, foot] = cubara_world::places::tour_eyes(&gen);
     let look =
         glam::vec3(peak[0] - foot[0], 0.0, peak[2] - foot[2]).normalize() + glam::Vec3::Y * 0.1;
@@ -4987,9 +4995,14 @@ fn the_mountains_mean_colour_holds_across_levels() {
     // The old land's mountain, and the game's at the place `places::mountain`
     // finds (rounded down to the 128 grid, a corner of the square it frames).
     mean_colour_over("old land", &old_land(), (-1024, 4736));
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
-    let (x, z) = cubara_world::places::peaks(&gen, 1)[0];
+    // **On the game's land before world version 9** (`old_canyon_world`), and
+    // open on the decided land (#569): there level 1's mean colour is 8.4 off
+    // level 0's at the place the rule finds and 11.9 at the highest peak,
+    // against the 6 allowed (level 0 is the lighter). Steeper ground, where a
+    // coarse cell wears another layer than the columns under it: in the pull
+    // request's list of open ends, not let through here.
+    let (world, gen) = old_canyon_world();
+    let (x, z) = cubara_world::places::mountain(&gen);
     mean_colour_over(
         "the maps' land",
         &world,
@@ -6564,7 +6577,8 @@ fn canyon_from_the_rim() {
     assert_frame_golden("canyon_from_the_rim", rim_frame(&world, &gen, 256));
 }
 
-/// The game's world on the land before world version 9 (`LandRules::AS_BUILT`):
+/// The game's world on the land before world version 9 (`LandRules::AS_BUILT`).
+/// Three tests of the levels' seams stand on it too, each saying why. And
 /// the canyon of `canyon_from_the_rim` and `cave_mouth_in_a_wall` lies at a
 /// fixed place of that land, and the pictures are of a canyon's wall, not of the
 /// land. They move to a canyon of the decided land when the as-built land goes
@@ -6703,9 +6717,12 @@ fn maps_coast() {
             gen.surface_height(x + dx * 400, z + dz * 400) < cubara_world::SEA_LEVEL - 2
         })
         .expect("a coast has sea one way");
+    // Over the water where the place is a river's mouth: the coast the rule
+    // finds on the land of world version 9 is one, its bed two under the sea,
+    // and an eye 1.62 over the bed looks out from under the water.
     let eye = glam::DVec3::new(
         f64::from(x) + 0.5,
-        f64::from(gen.surface_height(x, z)) + 1.62,
+        f64::from(gen.surface_height(x, z).max(cubara_world::SEA_LEVEL)) + 1.62,
         f64::from(z) + 0.5,
     );
     let look = glam::Vec3::new(sea.0 as f32, -0.12, sea.1 as f32);

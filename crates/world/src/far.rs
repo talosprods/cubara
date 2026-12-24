@@ -2147,18 +2147,22 @@ pub(crate) mod tests {
             let last = wide.size() as i32 - 1;
             // Nor an island of a group, which the land field alone does not
             // show: the ground itself, every 128 blocks.
-            let no_island = !gen
-                .maps()
-                .lone_island_in([wx, wz], [wx + last, wz + last])
-                && (0..=last).step_by(128).all(|a| {
-                    (0..=last)
-                        .step_by(128)
-                        .all(|b| gen.surface_height(wx + a, wz + b) < crate::SEA_LEVEL)
-                });
-            if no_island
-                && (-2048..=2048)
-                    .step_by(256)
-                    .all(|a| (-2048..=2048).step_by(256).all(|b| sea(e[0] + a, e[1] + b)))
+            let no_island = || {
+                !gen.maps().lone_island_in([wx, wz], [wx + last, wz + last])
+                    && (0..=last).step_by(128).all(|a| {
+                        (0..=last)
+                            .step_by(128)
+                            .all(|b| gen.surface_height(wx + a, wz + b) < crate::SEA_LEVEL)
+                    })
+            };
+            // Sea for 5 km each way (2 km until #569): the bound of a patch
+            // 4,096 wide reads the nodes of a square that reaches some 4 km
+            // beyond it, and the arms of the decided land are narrower than
+            // the seas before them.
+            if (-5120..=5120)
+                .step_by(512)
+                .all(|a| (-5120..=5120).step_by(512).all(|b| sea(e[0] + a, e[1] + b)))
+                && no_island()
             {
                 eye = Some(e);
                 break;

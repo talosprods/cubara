@@ -5935,9 +5935,10 @@ mod tests {
         let (mut a, mut b) = (game_with_assets(), game_with_assets());
         a.join_over(s.attach()).expect("a joins");
         b.join_over(s.attach()).expect("b joins");
-        eprintln!("DBG spawn {:?} ground at 4000,1792: {}", s.server.world_spawn().map(|p| p.to_f32()), s.server.world.surface_height(4000, 1792));
+        // (The ground there stands at 301 on the land of world version 9; from
+        // 330, as it was, the fall is one nobody walks away from.)
         for g in [&mut a, &mut b] {
-            command(g, "tp 4000 330 1792");
+            command(g, "tp 4000 304 1792");
         }
         let go = |a: &mut Game, b: &mut Game, s: &mut Session, ticks: u32| {
             for _ in 0..ticks {
@@ -5959,7 +5960,7 @@ mod tests {
         go(&mut a, &mut b, &mut s, 300);
         assert!(sees(&a).is_empty(), "the dead is still standing there");
         // And seen again when they are back.
-        command(&mut b, "tp 4000 330 1792");
+        command(&mut b, "tp 4000 304 1792");
         go(&mut a, &mut b, &mut s, 300);
         assert_eq!(sees(&a).len(), 1, "back again and not seen");
     }

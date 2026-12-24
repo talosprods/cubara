@@ -258,25 +258,6 @@ fn sizes(rules: &str, seed: u64, cx: f64, cz: f64, km: f64) {
     );
 }
 
-/// TEMP: what the place finders find on the default world.
-fn place() {
-    for seed in [cubara_world::DEFAULT_SEED, 0x005E_ED00_00C0_FFEE] {
-        let gen = cubara_world::WorldGen::new(seed);
-        let (x, z) = cubara_world::places::mountain(&gen);
-        println!("seed {seed:x}: mountain at ({x}, {z}) h {} relief {}", gen.surface_height(x, z), cubara_world::places::relief(&gen, x, z));
-        for dz in (-96..=96).step_by(32) {
-            let row: Vec<i32> = (-96..=96).step_by(32).map(|dx| gen.surface_height(x + dx, z + dz)).collect();
-            println!("   {row:?}");
-        }
-        for dz in -3..=3 {
-            let row: Vec<i32> = (-3..=3).map(|dx| gen.surface_height(x + dx, z + dz)).collect();
-            println!("   near {row:?}");
-        }
-        println!("   steep {:?}", [40, 20, 10].map(|m| cubara_world::places::steep_place(&gen, 128, m)));
-        println!("   peaks {:?}", cubara_world::places::peaks(&gen, 3));
-    }
-}
-
 /// Which worlds start at sea: for the world seeds 1 to 80, the decided land's
 /// field at the origin and how far the nearest land is (up to 24 km).
 fn origins() {
@@ -702,7 +683,6 @@ fn main() {
         Some("slope") => slope(rules),
         Some("probe") => probe(rules, arg(&a, 3, 1000), arg(&a, 4, 0.0), arg(&a, 5, 0.0)),
         Some("basins") => basins(rules),
-        Some("place") => place(),
         Some("origins") => origins(),
         Some("smooth") => smooth(rules),
         Some("sizes") => sizes(

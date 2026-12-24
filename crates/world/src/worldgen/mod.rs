@@ -7228,7 +7228,10 @@ pub(crate) mod tests {
              bank at the sea's level (the known defect)"
         );
         // The defect is rare, and stays so: a count that grows fails here.
-        assert!(proud * 1000 <= water, "{proud} open faces of river water over a flat shore");
+        assert!(
+            proud * 1000 <= water,
+            "{proud} open faces of river water over a flat shore"
+        );
         assert_eq!(chunks, 300);
         assert!(
             flooded >= 100 && sealed >= 100,
