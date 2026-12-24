@@ -129,7 +129,7 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
     // valley did, and only a river's bed lies lower, with the foot of the wall that
     // now goes down to it: never under the river's own level, so never a dry hole
     // beside the water.
-    let plain = Maps::with_canyons(SEED);
+    let plain = Maps::for_the_game(SEED);
     for (what, kind, bottom, f) in each() {
         let (walls, c) = (f.walls(), f.canyon());
         let (mut same, mut higher, mut lower) = (0, 0, 0);
@@ -301,6 +301,77 @@ fn a_river_fills_its_canyon_is_deep_and_can_be_left() {
 }
 
 #[test]
+fn the_islands_of_a_river_are_few_long_and_green() {
+    // In the stream, off the sand at the walls' feet: whatever stands dry there is an
+    // island of its own, never a crumb; at most two lie near each other; each is sand
+    // round a green top and nothing else.
+    let f = floored(Kind::Wide, FloorKind::River);
+    let gen = f.gen();
+    let (mut islands, mut places) = (0usize, 0usize);
+    for (at, half) in trunk(&f, 800.0) {
+        let r = 0.72 * half;
+        let (lo, n) = (at.map(|v| (v - r).floor() as i32), r.ceil() as i32 * 2);
+        let tile = gen.tiled(lo, lo.map(|v| v + n));
+        // Every other column.
+        let dry: HashSet<[i32; 2]> = disc(at, r)
+            .filter(|p| p[0] % 2 == 0 && p[1] % 2 == 0)
+            .filter(|p| tile.column(p[0], p[1]).water_top.is_none())
+            .collect();
+        let mut left: Vec<[i32; 2]> = dry.iter().copied().collect();
+        left.sort_unstable();
+        let (mut seen, mut here) = (HashSet::new(), 0);
+        for start in left {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut patch = vec![start];
+            let mut k = 0;
+            while k < patch.len() {
+                let [x, z] = patch[k];
+                k += 1;
+                for (i, j) in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
+                    let q = [x + i, z + j];
+                    if dry.contains(&q) && seen.insert(q) {
+                        patch.push(q);
+                    }
+                }
+            }
+            // (One the disc cuts is looked at from another place.)
+            let off = |p: &[i32; 2]| {
+                let d = [f64::from(p[0]) - at[0], f64::from(p[1]) - at[1]];
+                (d[0] * d[0] + d[1] * d[1]).sqrt()
+            };
+            if patch.iter().any(|p| off(p) > r - 4.0) {
+                continue;
+            }
+            here += 1;
+            let long = |a: usize| {
+                let of = patch.iter().map(|p| p[a]);
+                of.clone().max().expect("a patch") - of.min().expect("a patch")
+            };
+            assert!(
+                long(0).max(long(1)) >= 100 && patch.len() * 4 > 6_000,
+                "{} columns at {start:?}",
+                patch.len() * 4
+            );
+            let of = |cover| {
+                patch
+                    .iter()
+                    .filter(|p| tile.column(p[0], p[1]).cover == cover)
+            };
+            let (sand, green) = (of(Cover::Sand).count(), of(Cover::Lush).count());
+            assert_eq!(sand + green, patch.len(), "of sand and green at {start:?}");
+            assert!(green > patch.len() / 3, "{green} of {} green", patch.len());
+        }
+        assert!(here <= 2, "{here} islands round {at:?}");
+        islands += here;
+        places += 1;
+    }
+    eprintln!("{islands} islands whole in sight of {places} places");
+    assert!(islands >= 3 && islands <= places, "{islands} of {places}");
+}
+
+#[test]
 fn every_lip_of_a_river_can_be_waded_and_walked_up() {
     // At each place where one pool runs over into the next: on foot, a step of a
     // block at most, in water a block deep at most, from one wall's foot to the
@@ -311,10 +382,11 @@ fn every_lip_of_a_river_can_be_waded_and_walked_up() {
         let floor = walls.floor().expect("a floor");
         let pools: Vec<(i32, i32)> = floor.pools().collect();
         assert!(pools.len() > 2, "{kind:?}: {pools:?}");
-        // The highest pool under the river's own level, the lowest first.
+        // The highest pool under the river's own level, the lowest first, and never more
+        // than a block from one to the next: two blocks at once are a wall in the water.
         assert!(pools
             .windows(2)
-            .all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1));
+            .all(|w| w[0].0 < w[1].0 && (0..=1).contains(&(w[1].1 - w[0].1))));
         let places = trunk(&f, 3.0);
         let mut crossed = 0;
         for w in pools.windows(2) {

@@ -165,7 +165,10 @@ fn vs_main(in: VsIn) -> WaterOut {
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     // In the dark water keeps less of it: no lake outshines the sky over it.
-    let light = face_light(normal) * frame.zenith.w;
+    // Towards the join a side of it takes the light of its surface, as the far
+    // terrain's water has: there a river's step is no wall but a line across it.
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let light = mix(face_light(normal), face_light(up), toward_join) * frame.zenith.w;
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.
     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;

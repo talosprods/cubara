@@ -7,10 +7,13 @@
 //! cargo run --release -p cubara-world --example canyon_views -- [cells round the middle] [how many]
 //! cargo run --release -p cubara-world --example canyon_views -- floors
 //! cargo run --release -p cubara-world --example canyon_views -- levels
+//! cargo run --release -p cubara-world --example canyon_views -- map river 1 0 out.bmp [blocks a pixel]
 //! ```
 //!
 //! `floors`: the same for one narrow and one wide canyon with each of the floors a
 //! canyon can have (§12.21.13). `levels`: how the river falls along each canyon.
+//! `map`: the first canyon of a cell from straight above, its floor of one kind, every
+//! other pool a shade darker.
 //!
 //! A view point is found by looking: from places along the canyon rays are
 //! walked over the ground the world has there, and the place whose picture shows
@@ -23,7 +26,7 @@ use cubara_world::canyon::floor::{FloorKind, Floors};
 use cubara_world::canyon::{Canyon, CellPlan, Kind};
 use cubara_world::climate::climate;
 use cubara_world::map::maps::Maps;
-use cubara_world::{maps_seed, WorldGen, DEFAULT_SEED, SEA_LEVEL};
+use cubara_world::{maps_seed, Cover, WorldGen, DEFAULT_SEED, SEA_LEVEL};
 
 /// A player's eye over the top of the block they stand on, blocks.
 const EYE: f64 = 1.0 + 1.62;
@@ -320,7 +323,115 @@ fn levels(gen: &WorldGen, plan: &CellPlan, k: usize) {
     }
 }
 
+/// The canyon `k` of `plan` from straight above, a pixel for every `step` blocks,
+/// written to `path` as a BMP.
+fn map(gen: &WorldGen, plan: &CellPlan, k: usize, step: i32, path: &str) {
+    /// The squares it is worked out in, blocks.
+    const SQUARE: i32 = 256;
+    let c = &plan.canyons[k];
+    let walls = gen.maps().canyon_walls(plan, k);
+    let line: Vec<[i32; 2]> = walls
+        .pieces()
+        .iter()
+        .filter(|p| p.trunk && p.umax == 0.0)
+        .flat_map(|p| walls.points_of(p).iter())
+        .map(|q| [q.x as i32, q.z as i32])
+        .filter(|q| c.lift_at(q[0], q[1]) > c.lift / 20)
+        .collect();
+    let round = c.floor as i32 + 260;
+    let lo = [0, 1].map(|a| line.iter().map(|q| q[a]).min().expect("a line") - round);
+    let hi = [0, 1].map(|a| line.iter().map(|q| q[a]).max().expect("a line") + round);
+    let lo = lo.map(|v| v.div_euclid(SQUARE) * SQUARE);
+    let (w, h) = ((hi[0] - lo[0]) / step, (hi[1] - lo[1]) / step);
+    let mut pixels = vec![[24u8, 24, 28]; (w * h) as usize];
+    let near = |x: i32, z: i32| {
+        let r = round + SQUARE;
+        let off = |q: &[i32; 2]| (q[0] - x - SQUARE / 2).pow(2) + (q[1] - z - SQUARE / 2).pow(2);
+        line.iter().any(|q| off(q) < r * r)
+    };
+    for z0 in (lo[1]..hi[1]).step_by(SQUARE as usize) {
+        for x0 in (lo[0]..hi[0]).step_by(SQUARE as usize) {
+            if !near(x0, z0) {
+                continue;
+            }
+            let tile = gen.tiled([x0, z0], [x0 + SQUARE - 1, z0 + SQUARE - 1]);
+            for z in (z0..z0 + SQUARE).step_by(step as usize) {
+                for x in (x0..x0 + SQUARE).step_by(step as usize) {
+                    let (i, j) = ((x - lo[0]) / step, (z - lo[1]) / step);
+                    if i >= w || j >= h {
+                        continue;
+                    }
+                    let column = tile.column(x, z);
+                    let up = f64::from(column.surface - SEA_LEVEL);
+                    let ground = match column.cover {
+                        Cover::Sand => [231.0, 216.0, 160.0],
+                        Cover::Gravel => [140.0, 133.0, 124.0],
+                        Cover::RedSand => [214.0, 138.0, 90.0],
+                        Cover::Rubble => [134.0, 84.0, 72.0],
+                        Cover::Lush => [52.0, 142.0, 70.0],
+                        Cover::Land => [104.0, 164.0, 96.0],
+                        Cover::Bench | Cover::Bare => [150.0, 78.0, 62.0],
+                    };
+                    let lit = 0.72 + 0.28 * (up / 20.0 - (up / 20.0).floor());
+                    let mut rgb = match column.cover {
+                        Cover::Bench | Cover::Bare => ground.map(|v: f64| v * lit),
+                        _ => ground,
+                    };
+                    if let Some(top) = column.water_top {
+                        let deep = (f64::from(top - column.surface) / 9.0).min(1.0);
+                        let shade = if top % 2 == 0 { 1.0 } else { 0.92 };
+                        let mix = |a: f64, b: f64| (a + (b - a) * deep.sqrt()) * shade;
+                        rgb = [mix(120.0, 26.0), mix(200.0, 78.0), mix(228.0, 170.0)];
+                    }
+                    pixels[(j * w + i) as usize] = rgb.map(|v| v as u8);
+                }
+            }
+        }
+    }
+    // Rows from the bottom up, each a multiple of four bytes, blue first.
+    let row = (w as usize * 3).div_ceil(4) * 4;
+    let size = 54 + row * h as usize;
+    let mut out = Vec::with_capacity(size);
+    out.extend(b"BM");
+    for v in [size as u32, 0, 54, 40, w as u32, h as u32] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend([1, 0, 24, 0]);
+    out.resize(54, 0);
+    for j in (0..h as usize).rev() {
+        let from = out.len();
+        for p in &pixels[j * w as usize..(j + 1) * w as usize] {
+            out.extend([p[2], p[1], p[0]]);
+        }
+        out.resize(from + row, 0);
+    }
+    std::fs::write(path, out).expect("the picture is written");
+    println!("{path}: {w} x {h}, from {lo:?}, {step} blocks a pixel");
+    if let Some(floor) = walls.floor() {
+        let pools: Vec<_> = floor.pools().map(|(lip, y)| (lip / 2, y)).collect();
+        println!("pools (how far up, blocks; the highest water): {pools:?}");
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, kind, ci, cj, path, rest @ ..] = &args[..] {
+        if what == "map" {
+            let floors = match kind.as_str() {
+                "river" => Floors::All(FloorKind::River),
+                "green" => Floors::All(FloorKind::Green),
+                "dry" => Floors::All(FloorKind::Dry),
+                _ => Floors::Drawn,
+            };
+            let maps = Maps::with_canyon_floors(maps_seed(DEFAULT_SEED), floors);
+            let gen = WorldGen::with_maps(DEFAULT_SEED, maps);
+            let cell = [ci, cj].map(|v| v.parse().expect("a cell's number"));
+            let plan = gen.maps().canyon_cell(cell[0], cell[1]).expect("canyons");
+            let step = rest.first().map_or(8, |v| v.parse().expect("blocks"));
+            map(&gen, &plan, 0, step, path);
+            return;
+        }
+    }
     if std::env::args().any(|a| a == "floors") {
         for kind in [FloorKind::River, FloorKind::Green, FloorKind::Dry] {
             println!("\n==== {kind:?}");

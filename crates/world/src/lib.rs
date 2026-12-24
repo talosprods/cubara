@@ -54,7 +54,7 @@ pub use worldgen::map;
 #[cfg(feature = "test-land")]
 pub use worldgen::places;
 pub use worldgen::{
-    maps_seed, CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
+    maps_seed, CellGround, Column, Cover, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
     TopRule, TreeSite, WorldGen, CONTINENT_SEED_MIX, GROUND_DIRECTIONS, LUSH_TREES, MAX_ORES,
     SEA_LEVEL, SOIL_DEPTH, TOP_RULE, WORLDGEN_VERSION,
 };

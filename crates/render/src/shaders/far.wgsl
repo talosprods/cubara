@@ -343,7 +343,10 @@ fn vs_main(
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
     let colour = select(face_colour(dir, word2, kind, wears) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);
-    out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
+    // A side of water is lit as its surface is: from here it is a river's step from one
+    // block down to the next, and lit as a wall it drew a dark line across the water.
+    let faces = select(dir, DIR_TOP, water);
+    out.color = shade(sealed, colour, FACE_NORMALS[faces], tint);
     return out;
 }
 
