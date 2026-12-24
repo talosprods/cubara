@@ -121,15 +121,16 @@ mod tests {
         assert_eq!(Most::of(0, &[]).within(0, &[], (0, 0), (0, 0)), 0);
     }
 
-    /// A rectangle that holds nearly all of a large lattice asks for few
-    /// squares: a million points, a few hundred reads.
+    /// A rectangle that holds nearly all of a large lattice asks for few of
+    /// its squares, not for a million points.
     #[test]
     fn a_wide_rectangle_reads_few_squares() {
         // The largest value lies in the corner the rectangle leaves out, so
-        // every square over that corner is opened.
+        // every square over that corner is opened; the rest climbs in the
+        // order the squares are asked, so none is left for holding less.
         let w = 1024;
-        let mut p = vec![1u16; w * w];
-        p[0] = 9;
+        let mut p: Vec<u16> = (0..w * w).map(|k| (k / w + k % w) as u16).collect();
+        p[0] = u16::MAX;
         let most = Most::of(w, &p);
         let (mut top, mut reads) = (0, 0);
         let read = &mut |level: usize, i: i32, j: i32| {
@@ -144,7 +145,7 @@ mod tests {
         };
         let whole = most.levels.len();
         look(whole, (0, 0), ((1, 1023), (1, 1023)), read, &mut top);
-        assert_eq!((top, most.levels.len()), (1, 10));
+        assert_eq!((top, most.levels.len()), (2046, 10));
         assert!(reads < 300, "{reads} reads");
     }
 }
