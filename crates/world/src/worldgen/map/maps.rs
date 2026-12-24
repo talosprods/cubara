@@ -242,6 +242,19 @@ impl Maps {
         )
     }
 
+    /// The game's maps with the cache keeping `keep` regions of each level (a test of
+    /// the cache uses small numbers so that eviction happens).
+    #[cfg(test)]
+    pub(crate) fn for_the_game_keeping(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
+        Self::build_with(
+            seed,
+            Steep::new(seed),
+            keep,
+            REACH,
+            [true, true, false, false],
+        )
+    }
+
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
         Self::build_with(seed, steep, keep, reach, [lakes, false, false, false])

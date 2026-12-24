@@ -3670,6 +3670,8 @@ mod lake_block_tests;
 mod lake_edges_tests;
 #[cfg(test)]
 mod lake_lift_tests;
+#[cfg(test)]
+mod water_property_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
