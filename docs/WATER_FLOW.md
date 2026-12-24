@@ -1059,59 +1059,49 @@ in step L6).
 
 ### 7.3 The vertex, flow and foam
 
-Word 2 of a water vertex (16 bytes, unchanged):
+*As built in steps L2 and L8 (`crates/voxel/src/stream.rs`, `water.rs`, `water.wgsl`).
+The first draft had one foam a face and a texture for each foam; in the pictures of
+2026-12-24 every change then showed as a straight edge on a block's border.*
 
-| bits | field | was |
-|---|---|---|
-| 0-15 | `node_index` | same |
-| 16-17 | `foam` 0 to 3 | unused |
-| 18-19 | `speed` 0 to 3 | unused |
-| 20-23 | `drop_16ths` | same |
-| 24-27 | `flow_dir` 0 to 9 | reserved for this (P3 §5) |
-| 28 | `push`: a coarse fall wall, drawn a sixteenth out of its plane | unused |
-| 29-31 | unused | unused |
+A water vertex (16 bytes, unchanged) has where an opaque one has its morph and its
+parent:
 
-All four are the same on a quad's four vertices and are read flat from the first.
+| word | field |
+|---|---|
+| 2 | `speed` 2 bits, `drop_16ths` 4, `flow_dir` 4 (0 stands, 1 to 8 the compass, 9 falls, 10 to 13 spreads from a fall's foot) |
+| 3 | `foam` 4, `shift_x` and `shift_z` 5 each, `sheet` 2, `run` or a fall's `lane` 4, `beside` 8, `thin` 4 |
 
-```
-f  = FLOW[flow_dir]                                   // a table of 10 unit vectors
-uv = (dot(p.xz, f), dot(p.xz, perp(f))) - (clock * (speed + 1), 0)      // flow_dir 1..=8
-```
+`speed`, `flow_dir`, `sheet`, `lane` and `beside` are one for a face; **`foam`, `run` and
+`thin` belong to the corner** and run evenly between corners, as its height does (7.2).
+So a sheet has no line on it where a lake becomes a stream (`run` 0 is a lake), where
+foam begins, or where it ends on open ground (`thin`: the thinner the clearer).
 
-A diagonal of `FLOW` is 181/256 along each axis and not the root of a half, one part in
-nine thousand short: 4,096 blocks of it, the steps the render anchor moves in, are then
-a whole number of tiles, and a diagonal river does not jump when the anchor moves.
-
-The coordinate comes from the place, not the quad, so neighbouring cells with one
-direction show one unbroken pattern. `flow_dir` 9 takes the tile coordinate its
-position gives, turned so the streaks stand upright, and scrolls down. `flow_dir` 0
-with foam 0 passes the tile coordinate untouched: the same bits reach the fragment
-stage as today. The clock is `FrameUniform::water.z`,
-seconds wrapped at 256 (a whole number of tiles at every speed), render time outside
-the simulation; a headless shot gives 0.
-
-Moving faces wear a second tile: streaks along `+u`, its mean colour within 1/255 of
-`water.png`'s (measured: `water.png`'s four colours lie within 16 steps of brightness, so
-scrolling it shows nothing), and **its alpha channel is where foam lies**. It is there
-once for each foam, `water_flow_1.png` to `water_flow_3.png`: the same streaks, with foam
-on 0.13, 0.36 and 0.74 of the tile, always where it lay with less. A face wears the one
-its foam names when `flow_dir != 0` or `foam != 0`; without foam the first, and its alpha
-is not asked.
+The pattern is one tile of 8 x 8 blocks made at start (`flow_tile.rs`), read twice at two
+speeds. Foam is not a texture but a threshold: where the pattern and the corner's foam
+together pass one, so more foam covers more and is not whiter; the far mean is worked
+out, not sampled. Where a point lies on the tile follows from its place alone:
 
 ```
-foam   = (bits.foam != 0) * tex.a
-colour = mix(tex.rgb, FOAM_COLOUR, foam * 0.6) * light
-alpha  = max(alpha, foam * 0.9)
+f     = FLOW[flow_dir]
+along = dot(p.xz, f) - p.y / 2            // tops and walls alike
+aside = dot(p.xz, perp(f))
 ```
 
-More foam covers more and is not whiter. The first draft had one mask, as white as the
-level (`bits.foam / 3`): in the pictures of step L2 a rapid then turned pale all over
-behind a straight edge where it began, and a fall's foot was a third as white as snow.
-With a texture a level, a few streaks turn white where the rapid begins, and they grow.
+A wall takes the way it looks. So the streaks of a top run on over its edge, down the
+wall and over the next top, without a tear, and what falls shows them twice as long and
+twice as fast. For that a sheet has **one** speed (2 blocks a second, 4 where it falls).
+Its walls are lit leaning to the sky, or each step would show a dark side.
 
-Linear in the alpha on purpose: a mip is a mean, so the share of white is the same at
-every distance and the far terrain's per-vertex colour is the exact mean of what the
-voxels draw.
+| corner of running water | height | run | foam | thin |
+|---|---|---|---|---|
+| beside water that stands | that water's | 0 | 0 | 0 |
+| on the flat | the mean round it | 2 | 0 | 0 |
+| on a slope of one-block steps | the mean: one slanting sheet | 7 | 2 | 0 |
+| on a rim over open ground | the mean with the ground | as above | 0 | 7, and 13 at its foot |
+| where it goes over an edge | 5 sixteenths lower: it bends | 9 | 4 | 0 |
+| where a fall comes down | the top of that row | 11 | 9, a block on 5 | 0 |
+
+The first draft's foams, for the falls and rivers that are generated (L4, L6):
 
 | foam | where |
 |---|---|

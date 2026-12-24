@@ -42,6 +42,9 @@ const RIM_FOOT: u32 = 13;
 /// How much a wall runs, and its foam by how many blocks it is under the lip
 /// and over the foot.
 const WALL_RUN: u32 = 9;
+/// How much it runs on the flat. Little: there its way turns by 45 degrees
+/// from block to block, and strong streaks show every turn as parquet.
+const FLAT_RUN: u32 = 2;
 const FOAM_UNDER_LIP: [u32; 4] = [4, 3, 2, 2];
 const FOAM_OVER_FOOT: [u32; 4] = [9, 5, 3, 2];
 
@@ -208,7 +211,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             let bent = (mean - BEND_16THS).max(16 * row + 1);
             (bent, WALL_RUN, FOAM_UNDER_LIP[0])
         } else {
-            (mean, (3 + steep / 4).min(8), (steep / 6).min(3))
+            (mean, (FLAT_RUN + steep / 3).min(8), (steep / 6).min(3))
         };
         Corner {
             high,
@@ -468,7 +471,7 @@ mod tests {
             (4..=7, 9) if beside == 1 => "2",
             (8, 9) if beside == 0 => "2",
             (8, 4..=8) if beside == 0 => "falls",
-            (7..=11, 4) if beside <= 1 => "1",
+            (8..=11, 4) if beside <= 1 => "1",
             _ => "",
         }
     }
@@ -566,7 +569,7 @@ mod tests {
                     assert!(edges[&edge(a, b)] > 1, "scene {n}: a slit at {a:?} {b:?}");
                 }
             }
-            assert!(asked > 10, "scene {n}: {asked} edges asked");
+            assert!(asked > 8, "scene {n}: {asked} edges asked");
         }
     }
 
@@ -590,17 +593,14 @@ mod tests {
         for (_, v) in corners(6, 4) {
             assert_eq!([v.foam(), v.thin()], [0, RIM], "a rim is clear");
         }
-        for (_, v) in corners(9, 5) {
-            assert_eq!(
-                [v.foam(), v.thin()],
-                [FOAM_OVER_FOOT[0], 0],
-                "a foot is white"
-            );
+        // The lip of the fall is over that corner too.
+        let foot = || corners(9, 5).into_iter().filter(|c| c.0[1] <= 5 * 16);
+        for (_, v) in foot() {
+            let is = [v.foam(), v.thin()];
+            assert_eq!(is, [FOAM_OVER_FOOT[0], 0], "a foot is white");
         }
-        assert_eq!(
-            [corners(4, 5), corners(6, 4), corners(9, 5)].map(|c| c.len() > 1),
-            [true; 3]
-        );
+        let asked = [corners(4, 5).len(), corners(6, 4).len(), foot().count()];
+        assert!(asked.iter().all(|n| *n > 1), "{asked:?}");
     }
 
     /// The eight ways, and none.
