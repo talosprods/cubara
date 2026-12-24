@@ -50,6 +50,9 @@ const ARM_CORE: f64 = 0.45;
 /// The octaves of the base field that are its broad shape; the rest is the
 /// fine part a coast is ragged by, 32 km and under.
 const BROAD_OCTAVES: u64 = 3;
+/// Over how much of the field an arm gives way at its end, where the land's
+/// broad shape comes up to its depth.
+const ARM_TAIL: f64 = 0.12;
 /// The most of the fine octaves that moves an arm's shore: they add up to
 /// twice this at the very most, and hardly ever to this.
 const FINE_MOST: f64 = 0.10;
@@ -523,6 +526,16 @@ impl LandField {
             Some(_) => first,
             None => self.base_up_to(qx, qz, 11, arm.depth),
         };
+        // An arm ends where the land's broad shape rises to its depth. There it
+        // gives way over a short stretch: with its full depth to the last it
+        // ends in a trail of pools, one in every hollow of the fine octaves,
+        // in a line across the plain.
+        let broad = base.sum - base.fine.unwrap_or(0.0);
+        let tail = clamp01((arm.depth - broad) / ARM_TAIL);
+        if tail <= 0.0 {
+            return base.sum;
+        }
+        arm.depth *= tail;
         // The arm's shore takes the fine octaves of the base field, so that it
         // is as ragged as an open coast and not the smooth curve of its noise.
         if let Some(fine) = base.fine {
