@@ -296,7 +296,10 @@ impl Run {
             all.asked += stepped.asked_moving;
             all.changed += stepped.changes.len();
             all.made += stepped.changes.iter().filter(|c| standing(c.to)).count();
-            assert!(all.ticks < 1_000_000, "it does not settle: {all:?}");
+            // The slowest of all takes 600. A rule that never rests, under a budget,
+            // asks for more cells than it works off: that is to be told before
+            // they fill the memory.
+            assert!(all.ticks < 20_000, "it does not settle: {all:?}");
         }
         let (low, high) = self.layers.take().unwrap_or((0, 0));
         all.layers = (high - low + 1) as usize;
