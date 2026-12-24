@@ -268,7 +268,9 @@ is **how many**, since a pan that the climate leaves dry costs nothing but a fla
 | `LAKE_CHANCE`, map levels 0 / 1 / 2 | 0.10 / 0.05 / 0.03 | 0.5 / 0.4 / 0.3 |
 | `LAKE_MIN_CELLS` | 4 | 2 |
 | `LAKE_MIN_COAST`, node spacings | 1.5 | 0.75 |
-| `LAKE_RADIUS` | 0.09 to 0.22 spacings | unchanged: no giant lakes |
+| `LAKE_RADIUS` | 0.09 to 0.13 spacings (least and greatest, `sp * (.0 + (.1 - .0) * hash)`; the prototype's own formula `0.09 + 0.13 x hash` reads 0.09 to 0.22, and an earlier version of this table said so) | unchanged: no giant lakes |
+
+**What the larger radius did (#583, measured, 1,051 wet lakes of map levels 0 to 2 in seeds 1000, 2000 and 3000, counted by `the_lakes_edges_measured`):** at 0.09 to 0.22, 136 lakes had a river line over their water within 60 blocks of the outline (worst 17 blocks over), and two stood behind a dam (land 2 or more blocks under their water 40 blocks out of the outline) on more than half of their 16 rays, one of them on all 16 (seed 1000, level 0, radius 2,790 blocks, water 47 blocks over the sea; why was not looked into). At 0.09 to 0.13 the number of lakes behind a dam on more than half of their rays is 1 (the table of section 12.28). **#569 chooses the size with pictures of both sizes, and with a rule that no lake stands behind a dam on most of its rim.**
 
 That is a pan of 3 to 7 km about every 50 km on gentle land, one of 400 to 900 blocks every
 6 km, and a pond every kilometre [E]. In a desert they are the same flats, dry.

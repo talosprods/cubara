@@ -69,6 +69,16 @@ impl Seeds {
 
     /// Draw every river of `parent` and seed the cells they cross.
     pub fn from_parent<S: Steepness>(env: &LineEnv<S>, w: &Window, parent: &NodeGrid) -> Self {
+        // The parent's lines fall only outside the parent's lakes.
+        let env = &LineEnv {
+            seed: env.seed,
+            land: env.land,
+            steep: env.steep,
+            near: env.near,
+            water: env.water,
+            lakes: env.lakes,
+            lake_list: if env.lakes { &parent.lakes } else { &[] },
+        };
         let n = w.n;
         let nn = n * n;
         let sp = SPACING[w.level];
