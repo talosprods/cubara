@@ -260,7 +260,7 @@ impl FactsCache {
             let trees = land.trees_near(cx, cz, self.blocks);
             let tops: [i32; Chunk::SIZE * Chunk::SIZE] = std::array::from_fn(|i| {
                 let (x, z) = (x0 + i as i32 % SIZE, z0 + i as i32 / SIZE);
-                let column = land.column(x, z);
+                let column = land.column_alone(x, z);
                 let ground = ground_top(&column, |y| land.solid_on(x, y, z, column.surface));
                 let tree = self.blocks.oak.and_then(|oak| trees.top_at(x, z, oak));
                 let over = column.water_top.max(tree);

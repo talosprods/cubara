@@ -285,7 +285,8 @@ impl WorldGen {
         let x = chunk_x * size + margin + ((h >> 8) % span) as i32;
         let z = chunk_z * size + margin + ((h >> 24) % span) as i32;
 
-        let surface = self.surface_height(x, z);
+        let own = self.ground_at(x, z);
+        let surface = own.surface;
         // Only on the block it grows on, which keeps trees off stone and out
         // of caves -- and only where that surface block is actually there,
         // since a cave can carve the ground out from under it.
@@ -298,13 +299,7 @@ impl WorldGen {
         //
         // The density check is the second half: a cave can carve the ground
         // out from under a surface height, and a tree must not grow on air.
-        if !self.tree_may_grow(
-            x,
-            z,
-            surface,
-            !self.solid_on(x, surface, z, surface),
-            blocks,
-        ) {
+        if !self.tree_may_grow([x, z], own, !self.solid_on(x, surface, z, surface), blocks) {
             return None;
         }
 
@@ -320,9 +315,9 @@ impl WorldGen {
 }
 
 impl WorldGen {
-    /// **Whether a tree may grow on the column `(x, z)`** whose surface
-    /// block is at `surface`, `carved` whether a cave has carved that block
-    /// away: on the block the oak grows on, and on ground that is there.
+    /// **Whether a tree may grow on the column `[x, z]`** of the ground `own`
+    /// ([`ground_at`](Self::ground_at)), `carved` whether a cave has carved its
+    /// surface block away: on the block the oak grows on, and on ground that is there.
     /// The one rule: the placement asks it of the column a tree's hash
     /// picks ([`tree_in_column`](Self::tree_in_column)), and the far
     /// terrain of the columns a quad's top is judged on
@@ -332,23 +327,21 @@ impl WorldGen {
     /// on: the material is asked with the column's own water, the sea's or a
     /// river's. Asked as dry, every seabed was grass to this rule and a tree
     /// could stand under the sea (`nothing_grows_under_water`). On a giant
-    /// canyon's wall it is asked with what the column wears ([`Cover`]): no
-    /// tree grows on bare rock (§12.21.2).
+    /// canyon's wall and on steep land it is asked with what the column wears
+    /// ([`Cover`]): no tree grows on bare rock (§12.21.2, [`steep`](super::steep)).
     pub(super) fn tree_may_grow(
         &self,
-        x: i32,
-        z: i32,
-        surface: i32,
+        [x, z]: [i32; 2],
+        own: Ground,
         carved: bool,
         blocks: TerrainBlocks,
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
-            let own = self.ground_at(x, z);
             !carved
                 && !own.in_a_river()
                 && self.material_of(
-                    [x, surface, z],
-                    surface,
+                    [x, own.surface, z],
+                    own.surface,
                     own.cover,
                     own.water.is_some(),
                     &Rocks::unnamed(self, blocks),

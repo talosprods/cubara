@@ -33,6 +33,7 @@ pub mod places;
 pub(crate) mod river_ground;
 mod rocks;
 mod salts;
+mod steep;
 #[cfg(feature = "test-land")]
 mod test_land;
 mod trees;
@@ -201,6 +202,8 @@ pub enum Cover {
     Bench = 1,
     /// Rock from the surface down.
     Bare = 2,
+    /// The same on the land's own ground, where it is steep ([`steep`]).
+    Steep = 3,
 }
 
 impl Cover {
@@ -209,6 +212,7 @@ impl Cover {
         match v {
             1 => Cover::Bench,
             2 => Cover::Bare,
+            3 => Cover::Steep,
             _ => Cover::Land,
         }
     }
@@ -217,6 +221,18 @@ impl Cover {
 /// The four ways a riser can face, as `(dx, dz)`: the order of
 /// [`GroundFaces::sides`] and [`GroundFaces::side_open`].
 pub const GROUND_DIRECTIONS: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+/// What the top of a cell shows, by the columns it is judged on
+/// ([`WorldGen::top_cover`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TopCover {
+    /// The layer of the one column the cell's hash picks.
+    pub picked: GroundLayer,
+    /// The share of the columns that show each [`GroundLayer`] from above.
+    pub shares: [f32; 3],
+    /// The share of them a tree may grow on.
+    pub wooded: f32,
+}
 
 /// What level 0 shows over a square of ground, from its columns alone
 /// ([`WorldGen::ground_faces`], over [`WorldGen::column`]): the faces a
@@ -357,10 +373,11 @@ impl ChunkCells {
             for (ax, column) in row.iter_mut().enumerate() {
                 let inside = (1..=Chunk::SIZE).contains(&ax) && (1..=Chunk::SIZE).contains(&az);
                 if inside || reaches_water {
-                    *column = gen.ground_at(origin[0] + ax as i32 - 1, z);
+                    *column = gen.ground_alone(origin[0] + ax as i32 - 1, z);
                 }
             }
         }
+        gen.bare_the_steep(origin, &mut columns, reaches_water);
         Self {
             gen,
             origin,
@@ -429,6 +446,9 @@ pub struct Column {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ground {
     pub(crate) surface: i32,
+    /// Its height before it is rounded to blocks, 1/256 block above the sea: what
+    /// says how steep the land is ([`steep`]).
+    pub(crate) height: i32,
     pub(crate) water: Option<i32>,
     pub(crate) fill16: u8,
     pub(crate) flow: u8,
@@ -450,6 +470,7 @@ impl Ground {
     pub(crate) const fn dry_or_sea(surface: i32, water: Option<i32>, flow: u8) -> Self {
         Self {
             surface,
+            height: Self::height_of(surface),
             water,
             fill16: if water.is_some() { 16 } else { 0 },
             flow,
@@ -458,11 +479,17 @@ impl Ground {
         }
     }
 
+    /// The height of ground that is known in whole blocks.
+    const fn height_of(surface: i32) -> i32 {
+        surface.saturating_sub(SEA_LEVEL).saturating_mul(256)
+    }
+
     /// The ground of the sea and the land the maps give: water where it is
     /// under the sea, and the land's own cover.
     pub(crate) const fn of_surface(surface: i32) -> Self {
         Self {
             surface,
+            height: Self::height_of(surface),
             water: WorldGen::sea_water_top(surface),
             fill16: if surface < SEA_LEVEL { 16 } else { 0 },
             flow: 0,
@@ -528,7 +555,7 @@ impl Column {
 }
 
 // Every cover fits the 2 bits a column packs it in.
-const _: () = assert!((Cover::Bare as u64) < 4);
+const _: () = assert!((Cover::Steep as u64) < 4);
 
 // Every height a column can hold fits the 16 bits it is packed in.
 const _: () = assert!(
@@ -915,7 +942,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// owner decided them. The sea is 27% of the world and not 45%, it winds into the
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
-pub const WORLDGEN_VERSION: u32 = 9;
+///
+/// (**10** to **12** are kept for work that lands before this.)
+///
+/// **13** (issue #359, `docs/BIOMES.md` §7.2): steep land is bare rock. A column that steps
+/// 3 blocks or more to one beside it loses its grass, its soil and its tree ([`steep`]).
+pub const WORLDGEN_VERSION: u32 = 13;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -1358,7 +1390,7 @@ impl WorldGen {
     /// [`density`](Self::density)'s solid/air split (before caves) is
     /// measured against. A pure function of `(seed, x, z)` alone (§8.1).
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
-        self.ground_at(x, z).surface
+        self.ground_alone(x, z).surface
     }
 
     /// [`surface_height`](Self::surface_height), and what the surface wears
@@ -1383,7 +1415,25 @@ impl WorldGen {
     /// lift raises holds no river's water: the water's own lift is §12.21.11's
     /// 3b. Maps without canyons (the game's, until §12.21.11's 4) leave every
     /// column as the rivers made it.
+    ///
+    /// Whether the land is so steep there that it is bare rock comes after it, and is
+    /// [`steep`]'s.
     pub(crate) fn ground_at(&self, x: i32, z: i32) -> Ground {
+        let rule = self.steep_rule();
+        self.ground_alone(x, z).among(rule, self.beside(x, z))
+    }
+
+    /// [`ground_at`](Self::ground_at) for who does not ask what the surface wears: the
+    /// column by itself, without the look at the four beside it that says whether it is
+    /// steep.
+    pub(crate) fn ground_alone(&self, x: i32, z: i32) -> Ground {
+        match &self.columns {
+            Some(columns) => columns.ground(x, z, || self.work_out_ground(x, z)),
+            None => self.work_out_ground(x, z),
+        }
+    }
+
+    fn work_out_ground(&self, x: i32, z: i32) -> Ground {
         #[cfg(feature = "test-land")]
         if self.test_land {
             // The old land whole: its frozen height and the sea's water, no river.
@@ -1394,6 +1444,7 @@ impl WorldGen {
         let lifted = g.div_euclid(256);
         let Some(b) = river.filter(|b| b.surface == lifted) else {
             return Ground {
+                height: g,
                 cover,
                 ..Ground::of_surface(SEA_LEVEL + lifted)
             };
@@ -1401,6 +1452,7 @@ impl WorldGen {
         if let Some((top, fill)) = b.water {
             return Ground {
                 surface: SEA_LEVEL + b.surface,
+                height: g,
                 water: Some(SEA_LEVEL + top),
                 fill16: fill,
                 flow: b.dir,
@@ -1409,6 +1461,7 @@ impl WorldGen {
             };
         }
         Ground {
+            height: g,
             dry_bed: b.dry_bed,
             cover,
             ..Ground::of_surface(SEA_LEVEL + b.surface)
@@ -1673,7 +1726,7 @@ impl WorldGen {
     /// [`Ground`] once for this and its water (`tree_may_grow`).
     #[cfg(test)]
     pub(crate) fn in_a_river(&self, x: i32, z: i32) -> bool {
-        self.ground_at(x, z).in_a_river()
+        self.ground_alone(x, z).in_a_river()
     }
 
     /// Whether a river may be in the columns this generator answers for: a tile
@@ -1755,7 +1808,11 @@ impl WorldGen {
         // here its border and its morph find worked out.
         let side = (Chunk::SIZE as i32 + 2) * step;
         let gen = self
-            .tiled([x0 - step, z0 - step], [x0 + side - step, z0 + side - step])
+            .tiled(
+                // And the column beside the first, which says whether that is steep.
+                [x0 - step - 1, z0 - step - 1],
+                [x0 + side - step, z0 + side - step],
+            )
             .remembering();
         let bound = gen.water_bound();
         let rivers = gen.clone();
@@ -2097,7 +2154,7 @@ impl WorldGen {
     /// sampled, as their tops are: over many cells a pit's floor still shows
     /// in the share the sampled columns are pit.
     pub fn top_layer(&self, x0: i32, z0: i32, w: i32, n: i32, top: i32) -> GroundLayer {
-        self.top_cover(x0, z0, w, n, top, None).0
+        self.top_cover(x0, z0, w, n, top, None).picked
     }
 
     /// [`top_layer`](Self::top_layer), and **the share of the same columns
@@ -2120,35 +2177,45 @@ impl WorldGen {
         n: i32,
         top: i32,
         blocks: Option<TerrainBlocks>,
-    ) -> (GroundLayer, f32) {
-        let mut columns: Vec<(i32, i32, i32, i32, bool, Cover)> =
-            Self::sample_columns(x0, z0, w, n)
-                .map(|(x, z)| {
-                    let column = self.column(x, z);
-                    (
-                        column.top,
-                        z,
-                        x,
-                        column.surface,
-                        column.water_top.is_some(),
-                        column.cover,
-                    )
-                })
-                .collect();
+    ) -> TopCover {
+        let mut columns: Vec<(i32, i32, i32, Ground)> = Self::sample_columns(x0, z0, w, n)
+            .map(|(x, z)| {
+                let own = self.ground_at(x, z);
+                (self.top_over_ground(x, z, own), z, x, own)
+            })
+            .collect();
         let grows = blocks.map_or(0, |blocks| {
             columns
                 .iter()
-                .filter(|&&(floor, z, x, surface, _, _)| {
-                    // `column`'s top is under its surface exactly where a
-                    // cave has carved the surface block away (`pit_floor`).
-                    self.tree_may_grow(x, z, surface, floor < surface, blocks)
+                // A column's top is under its surface exactly where a cave has
+                // carved the surface block away (`pit_floor`).
+                .filter(|&&(floor, z, x, own)| {
+                    self.tree_may_grow([x, z], own, floor < own.surface, blocks)
                 })
                 .count()
         });
-        let share = grows as f32 / columns.len() as f32;
-        columns.sort_unstable();
-        let (floor, _, _, surface, wet, cover) = columns[self.top_pick(x0, z0, top, columns.len())];
-        (self.layer_at(surface, cover, wet, floor), share)
+        let layer = |&(floor, _, _, own): &(i32, i32, i32, Ground)| {
+            self.layer_at(own.surface, own.cover, own.water.is_some(), floor)
+        };
+        let mut shares = [0.0; 3];
+        for column in &columns {
+            shares[layer(column) as usize] += 1.0 / columns.len() as f32;
+        }
+        columns.sort_unstable_by_key(|&(top, z, x, _)| (top, z, x));
+        TopCover {
+            picked: layer(&columns[self.top_pick(x0, z0, top, columns.len())]),
+            shares,
+            wooded: grows as f32 / columns.len() as f32,
+        }
+    }
+
+    /// The top of the column `(x, z)` whose ground by itself or whole is `ground`.
+    fn top_over_ground(&self, x: i32, z: i32, ground: Ground) -> i32 {
+        if self.columns.is_some() {
+            return self.column(x, z).top;
+        }
+        let floor = self.pit_floor_over(x, z, ground);
+        floor.unwrap_or(ground.surface)
     }
 
     /// What level 0 shows from directly above `column`, the column at
@@ -2246,7 +2313,7 @@ impl WorldGen {
         let asked = std::cell::Cell::new(None::<[Ground; 4]>);
         move |d| {
             let all = asked.get().unwrap_or_else(|| {
-                let all = GROUND_DIRECTIONS.map(|[dx, dz]| self.ground_at(x + dx, z + dz));
+                let all = GROUND_DIRECTIONS.map(|[dx, dz]| self.ground_alone(x + dx, z + dz));
                 asked.set(Some(all));
                 all
             });
@@ -2495,7 +2562,17 @@ impl WorldGen {
     /// `(x, z)`: [`column`](Self::column)`.top`. **Where a column stands,
     /// to every level**: `cell_top(x, z, 1)` is this.
     pub fn column_top(&self, x: i32, z: i32) -> i32 {
-        self.column(x, z).top
+        self.column_alone(x, z).top
+    }
+
+    /// [`column`](Self::column) for who does not ask what its surface wears: its cover is
+    /// the one it would have on level land. A generator that is
+    /// [`remembering`](Self::remembering) knows the columns beside it, and gives it whole.
+    pub fn column_alone(&self, x: i32, z: i32) -> Column {
+        if self.columns.is_some() {
+            return self.column(x, z);
+        }
+        self.column_over(x, z, self.ground_alone(x, z))
     }
 
     /// The `y` of the floor of the pit a cave has opened in the column
@@ -2506,7 +2583,7 @@ impl WorldGen {
     /// found**: [`column`](Self::column) reads it, and every top and every
     /// top's colour reads that.
     pub fn pit_floor(&self, x: i32, z: i32, surface: i32) -> Option<i32> {
-        let own = self.ground_at(x, z);
+        let own = self.ground_alone(x, z);
         debug_assert_eq!(own.surface, surface, "the surface of this column");
         self.pit_floor_over(x, z, own)
     }
@@ -2567,7 +2644,7 @@ impl WorldGen {
             self
         };
         let columns: Vec<Column> = (0..w * w)
-            .map(|k| this.column(x0 + k % w, z0 + k / w))
+            .map(|k| this.column_alone(x0 + k % w, z0 + k / w))
             .collect();
         let tops: Vec<i32> = columns.iter().map(|c| c.top).collect();
         let top = Self::top_over(
@@ -2658,7 +2735,7 @@ impl WorldGen {
                 let rows = row..=(row + v - 1).min(top).min(cell.top);
                 // The surface only where a row could be sealed at all.
                 !rows.is_empty() && {
-                    let own = self.ground_at(x, z);
+                    let own = self.ground_alone(x, z);
                     let beside = self.beside(x, z);
                     rows.into_iter()
                         .any(|r| self.level0(x, r, z, own, &beside) == Level0::Sealed)
@@ -2726,12 +2803,13 @@ impl WorldGen {
     ///
     /// **A giant canyon's wall** (§12.21.2) has no soil: where its column's
     /// [`Cover`] is `Bench` the surface block lies straight on stone, and
-    /// where it is `Bare` the column is stone from its surface down.
+    /// where it is `Bare` the column is stone from its surface down; so is the land's
+    /// own where it is `Steep`.
     pub fn layer_at(&self, surface: i32, cover: Cover, wet: bool, y: i32) -> GroundLayer {
         let layer = match cover {
             Cover::Land => Self::ground_layer(surface - y),
             Cover::Bench if surface - y <= 0 => GroundLayer::Surface,
-            Cover::Bench | Cover::Bare => GroundLayer::Stone,
+            Cover::Bench | Cover::Bare | Cover::Steep => GroundLayer::Stone,
         };
         match layer {
             GroundLayer::Surface if wet && !self.on_test_land() => GroundLayer::Soil,
@@ -3101,38 +3179,42 @@ impl WorldGen {
         // in the square and one ring around it, so they are worked out once.
         let exact = n >= w;
         let side = (w + 2) as usize;
-        let grid: Vec<Column> = if exact {
+        // Each by itself, and its top: what the surface wears is asked of the column
+        // the faces belong to, whose four neighbours are at hand.
+        let read = |x: i32, z: i32| {
+            let ground = self.ground_alone(x, z);
+            (ground, self.top_over_ground(x, z, ground))
+        };
+        let grid: Vec<(Ground, i32)> = if exact {
             (0..side * side)
-                .map(|k| self.column(x0 - 1 + (k % side) as i32, z0 - 1 + (k / side) as i32))
+                .map(|k| read(x0 - 1 + (k % side) as i32, z0 - 1 + (k / side) as i32))
                 .collect()
         } else {
             Vec::new()
         };
-        let column = |x: i32, z: i32| -> Column {
+        let column = |x: i32, z: i32| {
             if exact {
                 grid[(z - z0 + 1) as usize * side + (x - x0 + 1) as usize]
             } else {
-                self.column(x, z)
+                read(x, z)
             }
         };
+        let rule = self.steep_rule();
 
         let mut out = GroundFaces::default();
         let (mut top_open, mut side_open) = (0f64, [0f64; 4]);
         for (x, z) in Self::sample_columns(x0, z0, w, n) {
             {
                 // The nine tops this column's faces can be occluded by.
-                let own = column(x, z);
-                let mut near = [[0i32; 3]; 3];
-                for (dz, row) in near.iter_mut().enumerate() {
-                    for (dx, h) in row.iter_mut().enumerate() {
-                        *h = if (dx, dz) == (1, 1) {
-                            own.top
-                        } else {
-                            column(x + dx as i32 - 1, z + dz as i32 - 1).top
-                        };
-                    }
-                }
-                let h = own.top;
+                let round: [[(Ground, i32); 3]; 3] = std::array::from_fn(|dz| {
+                    std::array::from_fn(|dx| column(x + dx as i32 - 1, z + dz as i32 - 1))
+                });
+                let near = round.map(|row| row.map(|(_, top)| top));
+                let own = round[1][1].0.among(rule, |d| {
+                    let [dx, dz] = GROUND_DIRECTIONS[d];
+                    round[(1 + dz) as usize][(1 + dx) as usize].0
+                });
+                let h = near[1][1];
                 // The ground as blocks: solid at and under a column's top.
                 let solid = |bx: i32, by: i32, bz: i32| -> bool {
                     by <= near[(bz - z + 1) as usize][(bx - x + 1) as usize]
@@ -3144,12 +3226,8 @@ impl WorldGen {
                 for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                     let below = near[(1 + dz) as usize][(1 + dx) as usize];
                     for y in below + 1..=h {
-                        out.sides[d][self.layer_at(
-                            own.surface,
-                            own.cover,
-                            own.water_top.is_some(),
-                            y,
-                        ) as usize] += 1.0;
+                        out.sides[d][self.layer_at(own.surface, own.cover, own.water.is_some(), y)
+                            as usize] += 1.0;
                         let ao = if dx != 0 {
                             cubara_voxel::face_ao_of(&solid, 0, 1, 2, x + dx, y, z)
                         } else {
@@ -3313,14 +3391,15 @@ impl WorldGen {
         surface: i32,
         rocks: &Rocks,
     ) -> Option<BlockId> {
-        let own = self.ground_at(x, z);
+        let mut own = self.ground_alone(x, z);
         debug_assert_eq!(own.surface, surface, "the surface of this column");
-        self.block_of(
-            self.level0(x, y, z, own, &self.beside(x, z)),
-            [x, y, z],
-            own,
-            rocks,
-        )
+        let beside = self.beside(x, z);
+        let cell = self.level0(x, y, z, own, &beside);
+        // Deeper than its soil a column is stone, steep or not.
+        if surface - y <= SOIL_DEPTH {
+            own = own.among(self.steep_rule(), beside);
+        }
+        self.block_of(cell, [x, y, z], own, rocks)
     }
 
     /// The block a cell the rule has judged ([`level0`](Self::level0)) is
@@ -3362,7 +3441,7 @@ impl WorldGen {
     /// caller's height is never over it -- the ground before the rivers cut it,
     /// say (`solid_on_takes_a_pits_top_for_its_surface`).
     pub fn solid_on(&self, x: i32, y: i32, z: i32, surface: i32) -> bool {
-        let own = self.ground_at(x, z);
+        let own = self.ground_alone(x, z);
         debug_assert!(
             surface <= own.surface,
             "({x}, {z}): a surface of {surface} over the column's own {}",
@@ -5184,7 +5263,7 @@ pub(crate) mod tests {
                     continue;
                 }
                 assert!(
-                    !tile.tree_may_grow(x, z, g.surface, false, blocks),
+                    !tile.tree_may_grow([x, z], g, false, blocks),
                     "{name}: ({x}, {z})"
                 );
                 would += (tile.material_at(x, g.surface, z, g.surface, g.cover, false, blocks)
@@ -6526,7 +6605,7 @@ pub(crate) mod tests {
                                         // #350: no grass on a seabed).
                                         assert_eq!(
                                             wears,
-                                            gen.top_cover(x0, z0, step, step, top, None).0,
+                                            gen.top_cover(x0, z0, step, step, top, None).picked,
                                             "{at}: the top cell"
                                         );
                                     }
@@ -7012,7 +7091,7 @@ pub(crate) mod tests {
                     "seed {seed:#x}: the seabed at ({x}, {z}) is not soil"
                 );
                 assert!(
-                    !gen.tree_may_grow(x, z, column.surface, false, blocks),
+                    !gen.tree_may_grow([x, z], gen.ground_at(x, z), false, blocks),
                     "seed {seed:#x}: a tree may grow under water at ({x}, {z})"
                 );
                 wet += 1;

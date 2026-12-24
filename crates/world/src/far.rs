@@ -738,7 +738,7 @@ impl QuadGround {
         let [ox, oz] = key.origin();
         let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
         // `top - 1`: the top block, which the top face is one above.
-        let (layer, trees) = gen.top_cover(
+        let cover = gen.top_cover(
             x0 as i32,
             z0 as i32,
             q as i32,
@@ -746,13 +746,19 @@ impl QuadGround {
             top - 1,
             blocks,
         );
-        let wears = match layer {
+        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let wears = match cover.picked {
+            // Wider than what stands beside the voxels it is as much of each as its
+            // ground is: one quad in one layer would be a speck a hundred blocks wide.
+            _ if q > 2 * EXACT_TOP_QUAD => {
+                let [_, soil, stone] = cover.shares.map(unit);
+                [255 - soil - stone, soil]
+            }
             GroundLayer::Surface => [255, 0],
             GroundLayer::Soil => [0, 255],
             GroundLayer::Stone => [0, 0],
         };
         let faces = gen.ground_faces(x0 as i32, z0 as i32, q as i32, face_samples(key));
-        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let all: [f32; 3] = [0, 1, 2].map(|l| faces.sides.iter().map(|s| s[l]).sum());
         let total: f32 = all.iter().sum();
         let fallback = if total > 0.0 {
@@ -774,7 +780,7 @@ impl QuadGround {
             top_open: unit(faces.top_open),
             sides,
             side_open: faces.side_open.map(unit),
-            trees: unit(trees),
+            trees: unit(cover.wooded),
         }
     }
 }

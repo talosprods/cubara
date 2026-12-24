@@ -1,6 +1,6 @@
 //! The columns one job asks for, each worked out once.
 
-use super::Column;
+use super::{Column, Cover, Ground, SEA_LEVEL};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// **The columns of an area, worked out when they are first asked for**
@@ -21,16 +21,21 @@ pub(super) struct Columns {
     side: [usize; 2],
     /// [`Column::packed`], row by row (`z` outer); 0 for one not asked yet.
     words: Vec<AtomicU64>,
+    /// [`Ground::packed`] of the columns as each is by itself, in the same order: a
+    /// column's record looks at the four grounds beside it.
+    grounds: Vec<AtomicU64>,
 }
 
 impl Columns {
     /// Nothing yet, for the columns of `[min, max]` (blocks, inclusive).
     pub(super) fn over(min: [i32; 2], max: [i32; 2]) -> Self {
         let side = [0, 1].map(|k| (max[k] - min[k] + 1) as usize);
+        let none = || (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect();
         Self {
             min,
             side,
-            words: (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect(),
+            words: none(),
+            grounds: none(),
         }
     }
 
@@ -38,20 +43,50 @@ impl Columns {
     /// every time, for one outside the area.
     #[inline]
     pub(super) fn get(&self, x: i32, z: i32, work_out: impl FnOnce() -> Column) -> Column {
+        self.remembered(
+            &self.words,
+            [x, z],
+            work_out,
+            Column::packed,
+            Column::unpacked,
+        )
+    }
+
+    /// The same of the ground there by itself.
+    #[inline]
+    pub(super) fn ground(&self, x: i32, z: i32, work_out: impl FnOnce() -> Ground) -> Ground {
+        self.remembered(
+            &self.grounds,
+            [x, z],
+            work_out,
+            Ground::packed,
+            Ground::unpacked,
+        )
+    }
+
+    #[inline]
+    fn remembered<T: Copy>(
+        &self,
+        words: &[AtomicU64],
+        [x, z]: [i32; 2],
+        work_out: impl FnOnce() -> T,
+        pack: impl Fn(T) -> u64,
+        unpack: impl Fn(u64) -> T,
+    ) -> T {
         let (i, j) = (x.wrapping_sub(self.min[0]), z.wrapping_sub(self.min[1]));
         // A negative one is past the end as well, unsigned.
         let (i, j) = (i as u32 as usize, j as u32 as usize);
         if i >= self.side[0] || j >= self.side[1] {
             return work_out();
         }
-        let slot = &self.words[j * self.side[0] + i];
+        let slot = &words[j * self.side[0] + i];
         let word = slot.load(Ordering::Relaxed);
         if word != 0 {
-            return Column::unpacked(word);
+            return unpack(word);
         }
-        let column = work_out();
-        slot.store(column.packed(), Ordering::Relaxed);
-        column
+        let made = work_out();
+        slot.store(pack(made), Ordering::Relaxed);
+        made
     }
 
     /// How many columns were worked out.
@@ -61,6 +96,43 @@ impl Columns {
             .iter()
             .filter(|w| w.load(Ordering::Relaxed) != 0)
             .count()
+    }
+}
+
+impl Ground {
+    /// The ground in one word, never 0. From the low bits: the height (24 bits; the
+    /// surface is its whole blocks), the water's height (16) and whether there is
+    /// water, its fill (5) and flow (4), the cover (2), whether it is a dry bed, and bit
+    /// 63 always set.
+    fn packed(self) -> u64 {
+        debug_assert_eq!(self.surface, SEA_LEVEL + self.height.div_euclid(256));
+        debug_assert!(self.height.abs() < 1 << 23, "a height of {}", self.height);
+        let water = match self.water {
+            Some(y) => 1 << 16 | u64::from(y as i16 as u16),
+            None => 0,
+        };
+        1 << 63
+            | u64::from(self.dry_bed) << 52
+            | (self.cover as u64) << 50
+            | u64::from(self.flow) << 46
+            | u64::from(self.fill16) << 41
+            | water << 24
+            | u64::from(self.height as u32 & 0xff_ffff)
+    }
+
+    /// [`packed`](Self::packed), back.
+    fn unpacked(word: u64) -> Self {
+        // The sign is the 24 bits' highest.
+        let height = ((word as u32) << 8) as i32 >> 8;
+        Self {
+            surface: SEA_LEVEL + height.div_euclid(256),
+            height,
+            water: (word >> 40 & 1 == 1).then(|| i32::from((word >> 24) as u16 as i16)),
+            fill16: (word >> 41 & 0x1f) as u8,
+            flow: (word >> 46 & 0xf) as u8,
+            dry_bed: word >> 52 & 1 == 1,
+            cover: Cover::from_u8((word >> 50 & 3) as u8),
+        }
     }
 }
 
@@ -75,6 +147,44 @@ impl std::fmt::Debug for Columns {
 mod tests {
     use super::super::{tests::worlds, Cover, WorldGen, PIT_FLOOR_SEARCH, SEA_LEVEL, SURFACE_MAX};
     use super::*;
+
+    /// And the ground of a column by itself.
+    #[test]
+    fn a_ground_survives_its_packing() {
+        const DEEP: i32 = 1 << 23;
+        let covers = [Cover::Land, Cover::Bench, Cover::Bare, Cover::Steep];
+        let (mut words, mut made) = (std::collections::HashSet::new(), 0);
+        for height in [1 - DEEP, -257, -256, -1, 0, 1, 255, 256, DEEP - 1] {
+            for water in [
+                None,
+                Some(-40),
+                Some(-1),
+                Some(0),
+                Some(SEA_LEVEL),
+                Some(900),
+            ] {
+                for (fill16, flow) in [(0, 0), (16, 0), (16, 8), (3, 5)] {
+                    for (dry_bed, cover) in covers.iter().flat_map(|&c| [(false, c), (true, c)]) {
+                        let ground = Ground {
+                            surface: SEA_LEVEL + height.div_euclid(256),
+                            height,
+                            water,
+                            fill16,
+                            flow,
+                            dry_bed,
+                            cover,
+                        };
+                        let word = ground.packed();
+                        assert_ne!(word, 0, "{ground:?}");
+                        assert_eq!(Ground::unpacked(word), ground);
+                        words.insert(word);
+                        made += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(words.len(), made, "two grounds in one word");
+    }
 
     /// A column comes out of its word as it went in: the deepest and the
     /// highest the world makes, dry and under water, on both sides of zero,

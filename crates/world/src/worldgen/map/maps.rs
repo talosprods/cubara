@@ -891,6 +891,12 @@ impl Maps {
 // ------------------------------------------------------------- rock layers
 
 impl Maps {
+    /// What steep land wears on this land.
+    #[inline]
+    pub(crate) fn steep_rule(&self) -> super::land::Steep {
+        self.land.rules().steep
+    }
+
     /// The ground's heights the ore reads, for maps whose rock lies in layers
     /// ([`with_layers`](Self::with_layers)).
     pub(crate) fn layers(&self) -> Option<&Squares> {

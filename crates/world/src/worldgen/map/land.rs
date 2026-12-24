@@ -95,6 +95,21 @@ pub struct LandRules {
     pub pans: bool,
     /// The rock in the climb, passes, hills and deltas (step 5); not built yet.
     pub ranges: bool,
+    /// What steep land wears (`docs/BIOMES.md` §7.2, rule 3).
+    pub steep: Steep,
+}
+
+/// What steep land wears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steep {
+    /// Grass and soil, as level land does.
+    Grown,
+    /// Bare rock where the ground steps 3 blocks to one of the four beside it.
+    Steps,
+    /// Bare rock where the ground climbs 2.5 blocks a block, whatever way it faces: a
+    /// slope between 2 and 3 is one thing by it, where the steps make stripes of it.
+    /// No land has it yet; it is measured beside the steps.
+    Climbs,
 }
 
 impl LandRules {
@@ -105,6 +120,7 @@ impl LandRules {
         climate: false,
         pans: false,
         ranges: false,
+        steep: Steep::Grown,
     };
     /// The land as the owner decided it, as far as it is built.
     pub const DECIDED: Self = Self {
@@ -113,6 +129,7 @@ impl LandRules {
         climate: false,
         pans: false,
         ranges: false,
+        steep: Steep::Steps,
     };
 }
 

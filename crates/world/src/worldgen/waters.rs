@@ -34,7 +34,7 @@ impl WorldGen {
     /// player's box touches is not water, and only one that is pays for the trees round
     /// it.
     pub fn generated_water(&self, [x, y, z]: [i32; 3], blocks: TerrainBlocks) -> Option<GenWater> {
-        let own = self.ground_at(x, z);
+        let own = self.ground_alone(x, z);
         if self.level0(x, y, z, own, &self.beside(x, z)) != Level0::Water {
             return None;
         }
@@ -89,7 +89,7 @@ impl WorldGen {
         let gen = self.tiled(min, max);
         y <= gen.water_bound()
             && (min[1]..=max[1]).any(|z| {
-                (min[0]..=max[0]).any(|x| gen.ground_at(x, z).water.is_some_and(|top| y <= top))
+                (min[0]..=max[0]).any(|x| gen.ground_alone(x, z).water.is_some_and(|top| y <= top))
             })
     }
 }

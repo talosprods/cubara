@@ -1766,7 +1766,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                         continue;
                     }
                     assert_eq!(
-                        tile.tree_may_grow(x, z, column.surface, false, blocks),
+                        tile.tree_may_grow([x, z], tile.ground_at(x, z), false, blocks),
                         expect != Cover::Bare,
                         "{kind:?}: a tree at {x} {z}, {expect:?}"
                     );
@@ -1864,7 +1864,9 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                                 assert_eq!(grass, cover != Cover::Bare, "{at}: the top cell");
                             }
                             match cover {
-                                Cover::Bare => assert_eq!(wears, GroundLayer::Stone, "{at}"),
+                                Cover::Bare | Cover::Steep => {
+                                    assert_eq!(wears, GroundLayer::Stone, "{at}")
+                                }
                                 Cover::Bench => assert_ne!(wears, GroundLayer::Soil, "{at}"),
                                 Cover::Land => {}
                             }
@@ -1884,7 +1886,8 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                     continue;
                 };
                 let top = under.iter().map(|c| c.top).max().expect("columns");
-                let (layer, share) = tile.top_cover(sx, sz, 8, 8, top, Some(blocks));
+                let shown = tile.top_cover(sx, sz, 8, 8, top, Some(blocks));
+                let (layer, share) = (shown.picked, shown.wooded);
                 let at = format!("{kind:?}: the quad at {sx} {sz}, {cover:?}");
                 let bare = cover == Cover::Bare;
                 assert_eq!(layer == GroundLayer::Surface, !bare, "{at}: its top");
@@ -1894,7 +1897,9 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                     let soil = side[GroundLayer::Soil as usize];
                     let grass = side[GroundLayer::Surface as usize];
                     match cover {
-                        Cover::Bare => assert!(soil == 0.0 && grass == 0.0, "{at}: {side:?}"),
+                        Cover::Bare | Cover::Steep => {
+                            assert!(soil == 0.0 && grass == 0.0, "{at}: {side:?}")
+                        }
                         Cover::Bench => assert!(soil == 0.0, "{at}: {side:?}"),
                         Cover::Land => {}
                     }

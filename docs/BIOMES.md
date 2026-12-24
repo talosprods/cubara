@@ -277,7 +277,9 @@ All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `
 1. **Bed**: the column holds water. The biome's `bed`; but sand where the sea is at most 4 deep, so a beach goes on into the water.
 2. **Beach**: the ground stands at the sea's level or one block above it, `inland < 1,500`, no step of 3 beside it, and it is no swamp.
    Sand, 3 deep; gravel where the year is colder than 2 °C.
-3. **Rock**: the ground steps 3 blocks or more to one of its four neighbours (#359). Bare `stone_at`.
+3. **Rock**: the ground steps 3 blocks or more to one of its four neighbours (#359). Bare `stone_at`. Built ahead of the biomes
+   (`worldgen/steep.rs`, `Cover::Steep` in the column record). A neighbour that holds water counts as high as its water, so a river's bank and a
+   low shore stay green (PROVISIONAL); a canyon's walls and benches keep their own rule (§12.21.2).
 4. **Volcano**: on a cone of `VOLCANOES.md`, where the column record says `Cover::Bare` (its §5.1: the inner 0.55 of the radius, and patches out to 0.70).
    Bare `basalt` or `ash`, in every climate: a cone's slope never steps 2 and a hot land's tree line lies above its rim, so the cone itself has to say where it is
    bare, or a volcano in a jungle would be green. Where the cone's cover is the land's, the ground of the climate's biome lies on the basalt (#365), so a
