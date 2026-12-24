@@ -26,6 +26,22 @@ use crate::input::InputFrame;
 pub const SENSITIVITY_PER_PIXEL: i32 = 1_503_844;
 /// Movement speed through the world, in blocks per second.
 const SPEED: f32 = 24.0;
+/// How much faster the Spectator camera flies with each notch of the wheel.
+const FLY_NOTCH: f32 = 1.25;
+/// The highest notch that still makes it faster: 1.7 million blocks per second.
+/// The wheel has no end a player would notice; this one is there for a client that
+/// lies.
+pub const MAX_FLY_NOTCH: u8 = 50;
+/// How far from the origin, per axis, the Spectator camera flies, blocks: ten seconds
+/// at the highest notch. The land was asked four times as far out and still held
+/// (2026-12-24); the block coordinates end at 128 times this.
+pub const FLY_LIMIT_BLOCKS: i32 = 16_777_216;
+
+/// How fast the Spectator camera flies at `notch`, blocks per second (owner,
+/// 2026-12-24: the lowest is the speed it always had, and it goes up without end).
+pub fn fly_speed(notch: u8) -> f32 {
+    (0..notch.min(MAX_FLY_NOTCH)).fold(SPEED, |speed, _| speed * FLY_NOTCH)
+}
 /// Pitch is clamped just short of straight up/down to avoid the view flipping.
 /// ~88°, as a binary angle.
 const PITCH_LIMIT: Angle = Angle::from_raw(1_052_690_524);
@@ -135,8 +151,9 @@ impl SpectatorState {
     }
 
     /// Apply one fixed tick's worth of noclip flight: turn by
-    /// `input.look_delta`, then move by `input.move_axes` at [`SPEED`]
-    /// blocks/second, `dt` seconds' worth. `move_axes[2]` (forward) moves along
+    /// `input.look_delta`, then move by `input.move_axes` at [`fly_speed`]
+    /// of `input.fly_notch`, `dt` seconds' worth, no further than
+    /// [`FLY_LIMIT_BLOCKS`]. `move_axes[2]` (forward) moves along
     /// the full look direction -- fly toward where you look -- `[0]` (strafe)
     /// along the horizontal right vector, `[1]` (vertical) along world up.
     /// Ignores collision entirely: that is what Spectator is.
@@ -154,8 +171,12 @@ impl SpectatorState {
         if delta != Vec3::ZERO {
             // A camera is never authoritative over anything -- the body it
             // leaves behind is -- so converting through f32 costs nothing.
-            let step = delta.normalize() * SPEED * dt;
+            let step = delta.normalize() * fly_speed(input.fly_notch) * dt;
             self.pos += FixedVec3::from_f32([step.x, step.y, step.z]);
+            let limit = Fixed::from_blocks(FLY_LIMIT_BLOCKS);
+            for axis in 0..3 {
+                self.pos[axis] = self.pos[axis].max(-limit).min(limit);
+            }
         }
     }
 }
@@ -474,6 +495,16 @@ impl Player {
         self.spectating = None;
     }
 
+    /// Put the Spectator camera at `pos`, looking where it looked. `false`, and
+    /// nothing done, when the player is not spectating.
+    pub fn move_spectator(&mut self, pos: FixedVec3) -> bool {
+        let Some(camera) = &mut self.spectating else {
+            return false;
+        };
+        camera.pos = pos;
+        true
+    }
+
     /// Where the player's *view* is: the camera while spectating, the body's
     /// eye otherwise. What the render camera, streaming and interest follow.
     pub fn view_pos(&self) -> FixedVec3 {
@@ -711,6 +742,46 @@ mod tests {
             "{:?}",
             cam.pos
         );
+    }
+
+    #[test]
+    fn each_notch_flies_faster_and_none_flies_as_ever() {
+        let flown = |fly_notch| {
+            let mut cam = camera();
+            let input = InputFrame {
+                fly_notch,
+                ..moving([0.0, 0.0, 1.0])
+            };
+            cam.fly(&input, 1.0);
+            -cam.pos.z.to_f32()
+        };
+        assert_eq!(flown(0), SPEED);
+        for notch in 1..=MAX_FLY_NOTCH {
+            let (slower, faster) = (fly_speed(notch - 1), fly_speed(notch));
+            assert!(faster > slower * 1.2, "notch {notch}: {slower} to {faster}");
+        }
+        assert!((flown(10) - fly_speed(10)).abs() < 0.01, "{}", flown(10));
+        // What a lying client can say is the highest notch, not more.
+        assert_eq!(fly_speed(u8::MAX), fly_speed(MAX_FLY_NOTCH));
+    }
+
+    #[test]
+    fn the_camera_stops_at_the_end_of_the_safe_coordinates() {
+        let limit = Fixed::from_blocks(FLY_LIMIT_BLOCKS);
+        for (axes, want) in [
+            ([1.0, 1.0, 1.0], [limit, limit, -limit]),
+            ([-1.0, -1.0, -1.0], [-limit, -limit, limit]),
+        ] {
+            let mut cam = camera();
+            let input = InputFrame {
+                fly_notch: u8::MAX,
+                ..moving(axes)
+            };
+            for _ in 0..60 {
+                cam.fly(&input, 10.0);
+            }
+            assert_eq!([cam.pos.x, cam.pos.y, cam.pos.z], want);
+        }
     }
 
     #[test]

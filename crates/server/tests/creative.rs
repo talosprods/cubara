@@ -216,6 +216,36 @@ fn creative_breaking_is_instant_and_grants_no_drop() {
 }
 
 #[test]
+fn tp_reads_a_place_as_a_log_writes_it() {
+    let (mut s, who) = fixture();
+    for (command, want) in [
+        ("tp [-433, 49.5, -219]", [-433.0, 49.5, -219.0]),
+        ("tp 1,2,3", [1.0, 2.0, 3.0]),
+        // Four numbers are a decimal comma somewhere, and which is a guess.
+        ("tp 1,5 7 8", [1.0, 2.0, 3.0]),
+    ] {
+        s.apply_as(who, Action::Command(command.to_string()));
+        assert_eq!(
+            s.sim.player(who).pos,
+            FixedVec3::from_f32(want),
+            "{command}"
+        );
+    }
+}
+
+/// F4 leaves the body where it is, so while flying the camera is what goes.
+#[test]
+fn tp_moves_a_spectators_view_and_not_its_body() {
+    let (mut s, who) = fixture();
+    let body = s.sim.player(who).pos;
+    s.sim.player_mut(who).enter_spectator();
+    s.apply_as(who, Action::Command("tp 10 64 -20".to_string()));
+    let player = s.sim.player(who);
+    assert_eq!(player.view_pos(), FixedVec3::from_f32([10.0, 64.0, -20.0]));
+    assert_eq!(player.pos, body, "the body went along");
+}
+
+#[test]
 fn tp_command_moves_the_player_and_clears_its_fall() {
     let (mut s, who) = fixture();
     s.sim.player_mut(who).velocity = FixedVec3::from_f32([1.0, -5.0, 2.0]);
