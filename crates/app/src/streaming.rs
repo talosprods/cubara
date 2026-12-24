@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
+use cubara_world::light::FactsCache;
 use cubara_world::mesh::{job_order, sort_batch, BuiltNode, MeshPool};
 use cubara_world::node::{self, node_box, ChunkBox, FastHash, NodeKey, NodeSet};
 use cubara_world::visibility;
@@ -2065,16 +2066,21 @@ impl NodeStreaming {
             threads.search, SEARCH_THREADS,
             "the visibility search is one thread ({threads:?})"
         );
+        // Resolved once, here, and carried with every meshing job.
+        // Meshing used to re-derive this per node from the registry, which
+        // was both wasted work and blind to structures (block 2.3a).
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(structures, &registry)
+            .with_ores(ores, &registry);
+        // In the light of the world (`docs/LIGHT.md`), as the game is played:
+        // `with_light(false)` is `--light off`.
+        let mut mesh_pool = MeshPool::new(threads.mesh, threads.slow);
+        mesh_pool.light(Some(Arc::new(FactsCache::new(blocks, &registry))));
         Self {
-            // Resolved once, here, and carried with every meshing job.
-            // Meshing used to re-derive this per node from the registry, which
-            // was both wasted work and blind to structures (block 2.3a).
-            blocks: TerrainBlocks::from_registry(&registry)
-                .with_oak(structures, &registry)
-                .with_ores(ores, &registry),
+            blocks,
             registry,
             layer_of: Arc::new(layer_of),
-            mesh_pool: MeshPool::new(threads.mesh, threads.slow),
+            mesh_pool,
             resident: NodeSet::default(),
             held: NodeSet::default(),
             beyond: NodeSet::default(),
@@ -2121,6 +2127,18 @@ impl NodeStreaming {
     /// ([`morph_params_for`], `crate::arena_capacity::capacity_for`).
     pub fn with_rings(mut self, rings: Rings) -> Self {
         self.rings = rings;
+        self
+    }
+
+    /// Mesh in the light of the world or without it (`--light on|off`,
+    /// `docs/LIGHT.md` step 7). Without it every face is as bright as under
+    /// the open sky and light keeps no two faces apart: the game as it was
+    /// before there was light, in the same build, so that what light costs
+    /// can be measured against it. Asked for before the first
+    /// [`update`](Self::update).
+    pub fn with_light(mut self, on: bool) -> Self {
+        let land = on.then(|| Arc::new(FactsCache::new(self.blocks, &self.registry)));
+        self.mesh_pool.light(land);
         self
     }
 
@@ -2237,6 +2255,11 @@ impl NodeStreaming {
         let unload = self.resident.drain().map(to_node_id).collect();
         self.held.clear();
         self.beyond.clear();
+        // What the old world's land was to light is not the new one's.
+        if self.mesh_pool.is_lit() {
+            let land = FactsCache::new(self.blocks, &self.registry);
+            self.mesh_pool.light(Some(Arc::new(land)));
+        }
         // Pending swaps are for terrain that no longer exists either; none of
         // them landed, so none is counted.
         self.swap_pending.clear();

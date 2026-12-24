@@ -33,7 +33,7 @@ use cubara_render::{
     TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
-use cubara_world::mesh::mesh_nodes;
+use cubara_world::mesh::mesh_nodes_in;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 use cubara_world::World;
 
@@ -109,6 +109,11 @@ pub struct View {
     /// How water that runs looks: the game's, or `--water-look`'s, to measure
     /// what another costs.
     pub water_look: cubara_voxel::WaterLook,
+    /// Whether the region is meshed in the light of the world
+    /// (`docs/LIGHT.md` step 7): yes, unless `--light off` asks for the same
+    /// build's world as it was before there was light, to measure what light
+    /// costs against it.
+    pub light: bool,
 }
 
 /// `--gpu-timing off|auto|on`. Found necessary on Metal: attaching
@@ -315,17 +320,22 @@ pub fn run(
         None => desired_nodes(center, (center.y - 2)..=(center.y + 2), &schedule),
     };
     let meshing = Instant::now();
-    let meshed = mesh_nodes(
+    let blocks = cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
+        .with_oak(
+            &crate::game::load_structure_registry(),
+            &mesh_assets.registry,
+        )
+        .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry);
+    let land = view
+        .light
+        .then(|| cubara_world::light::FactsCache::new(blocks, &mesh_assets.registry));
+    let meshed = mesh_nodes_in(
         &world,
         &mesh_assets.registry,
         &layer_of,
         nodes,
-        cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
-            .with_oak(
-                &crate::game::load_structure_registry(),
-                &mesh_assets.registry,
-            )
-            .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry),
+        blocks,
+        land.as_ref(),
     );
     log::info!(
         "meshed in {:.2} s (single thread)",
@@ -981,7 +991,7 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees): (f64, bool),
+    (far_quad_scale, far_trees, light): (f64, bool, bool),
     rings: crate::ring_schedule::Rings,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
@@ -1008,6 +1018,7 @@ pub fn try_qualities(
                     hour,
                     // The gate and the tuning judge the game.
                     water_look: cubara_voxel::WaterLook::GAME,
+                    light,
                 };
                 (
                     *gate_eye,

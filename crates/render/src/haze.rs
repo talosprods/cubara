@@ -23,6 +23,7 @@ pub(crate) const MESH_WGSL: &str = concat!(
     include_str!("shaders/haze.wgsl"),
     include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
+    include_str!("shaders/light.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/mesh.wgsl")
@@ -35,6 +36,7 @@ pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/haze.wgsl"),
     include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
+    include_str!("shaders/light.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/water.wgsl")
 );

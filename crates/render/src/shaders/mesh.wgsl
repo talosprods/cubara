@@ -244,9 +244,19 @@ fn vs_main(in: VsIn) -> VsOut {
         clip.w,
     );
     let light = face_light(FACE_NORMALS[face]);
+    // Daylight (`light.wgsl`, `docs/LIGHT.md` §6.3): the level at this corner
+    // (word 0, bits 24-27), turning into what the level above shows here
+    // (bits 28-31) by the factor that moves the vertex -- of its place and
+    // its level, not the colour morph's, which is 0 on a face without a
+    // parent's look. It goes into the shade, so the pixel does nothing new.
+    // The haze is light scattered on the way to the eye, and in a cave there
+    // is none to scatter: without `* sky` a black wall glows blue.
+    let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
+    let parent_sky = sky_curve(f32(in.packed0 >> 28u));
+    let sky = own_sky + (parent_sky - own_sky) * morph;
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
-    out.ao_haze = vec3<f32>(lit_ao, max(haze, moving_fog), blend);
+    out.ao_haze = vec3<f32>(lit_ao * seen_light(sky, light), max(haze * sky, moving_fog), blend);
     // The tile of where the corner was meshed, not of where the morph has
     // taken it -- but a latent riser was meshed with no rows at all, so its
     // tile counts the rows it has at full morph, one a block.

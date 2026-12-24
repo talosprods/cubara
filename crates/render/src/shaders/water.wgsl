@@ -166,7 +166,12 @@ fn vs_main(in: VsIn) -> WaterOut {
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     // In the dark water keeps less of it: no lake outshines the sky over it.
-    let light = face_light(normal) * frame.zenith.w;
+    // The daylight of the cell the face looks into (`light.wgsl`; word 0,
+    // bits 24-27): one level for the whole face, so it goes into the face's
+    // light here. Water under a roof of rock is as dark as the rock.
+    let hour_light = face_light(normal);
+    let sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
+    let light = hour_light * (frame.zenith.w * seen_light(sky, hour_light));
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.
     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;
@@ -179,7 +184,7 @@ fn vs_main(in: VsIn) -> WaterOut {
     );
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     let near_alpha = select(water_alpha, fall_alpha, sheet);
-    out.haze_alpha = vec2<f32>(max(haze, moving_fog), mix(near_alpha, 1.0, toward_join));
+    out.haze_alpha = vec2<f32>(max(haze * sky, moving_fog), mix(near_alpha, 1.0, toward_join));
     out.uv = vertex_tile(local_pos, face);
     if flow_dir != 0u {
         let a_second = f32((flow_speeds >> (4u * speed)) & 0xFu);

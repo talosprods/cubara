@@ -1294,13 +1294,30 @@ pub fn mesh_nodes(
     world: &WorldSnapshot,
     registry: &BlockRegistry,
     layer_of: &dyn Fn(&str) -> u32,
+    nodes: Vec<NodeKey>,
+    blocks: TerrainBlocks,
+) -> Vec<BuiltNode> {
+    // In the light of the world, as the game draws it: one set of the land's
+    // light facts for all of them.
+    let land = FactsCache::new(blocks, registry);
+    mesh_nodes_in(world, registry, layer_of, nodes, blocks, Some(&land))
+}
+
+/// [`mesh_nodes`] in the light `land` gives ([`build_node_lit`]), or with
+/// `None` in none: every face as under the open sky, which is `--light off`
+/// and what a test of the mesh's shape pins.
+pub fn mesh_nodes_in(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
     mut nodes: Vec<NodeKey>,
     blocks: TerrainBlocks,
+    land: Option<&FactsCache>,
 ) -> Vec<BuiltNode> {
     nodes.sort();
     nodes
         .into_iter()
-        .map(|node| build_node(world, registry, layer_of, node, blocks))
+        .map(|node| build_node_lit(world, registry, layer_of, node, blocks, land))
         .collect()
 }
 
@@ -1327,6 +1344,9 @@ struct MeshJob {
     /// worker re-deriving it from the registry per node -- which is what this
     /// used to do, and which also had no way to know about structures.
     blocks: TerrainBlocks,
+    /// What the land is to light, shared by every job of the world; `None`
+    /// meshes without light ([`MeshPool::light`]).
+    land: Option<Arc<FactsCache>>,
     /// The drawn node that stays until this one is meshed, if there is one
     /// ([`job_order`]).
     waits: Option<NodeKey>,
@@ -1636,6 +1656,12 @@ impl MeshPool {
     /// faces apart. A pool meshes without light until it is told otherwise.
     pub fn light(&mut self, land: Option<Arc<FactsCache>>) {
         self.land = land;
+    }
+
+    /// Whether the pool meshes in the light of the world
+    /// ([`light`](Self::light)).
+    pub fn is_lit(&self) -> bool {
+        self.land.is_some()
     }
 
     /// How many worker threads the pool runs: what it was made with.

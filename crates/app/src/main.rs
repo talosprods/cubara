@@ -194,6 +194,10 @@ struct App {
     /// (issue #492) -- a diagnostic, for seeing and measuring where the
     /// levels of detail change.
     rings: ring_schedule::Rings,
+    /// `--light off`: the world meshed without light, every face as bright
+    /// as under the open sky (`docs/LIGHT.md` step 7) -- the same binary
+    /// drawn both ways, to look at or measure.
+    light: bool,
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
@@ -758,7 +762,8 @@ impl ApplicationHandler for App {
             move |name: &str| layers.layer_of(name),
             threads,
         )
-        .with_rings(self.rings);
+        .with_rings(self.rings)
+        .with_light(self.light);
         let mut far = far_streaming::FarStreaming::new(
             self.game.world().seed(),
             Arc::clone(self.game.world().maps()),
@@ -1418,6 +1423,16 @@ fn main() {
             std::process::exit(2);
         })
     });
+    // `--light on|off`: the world in the light of the sky and of lamps, or
+    // as it was before there was light -- level 15 on every face, and light
+    // no reason to keep two faces apart (`docs/LIGHT.md` step 7). For the
+    // window and a benchmark; a flight and a screenshot draw the game's.
+    let light = time_flag("--light").map_or(true, |text| {
+        day::parse_on_off(text).unwrap_or_else(|| {
+            eprintln!("--light needs on or off");
+            std::process::exit(2);
+        })
+    });
     let hour = time_flag("--time").map(|text| {
         let share = day::parse_time(text).unwrap_or_else(|| {
             eprintln!("--time needs a share of the day (0 to under 1) or HH:MM, e.g. 19:30");
@@ -1652,7 +1667,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees),
+                    (far_quad_scale, far_trees, light),
                     rings,
                     &eyes,
                     hour,
@@ -1889,7 +1904,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees),
+                    (far_quad_scale, far_trees, light),
                     // What is written to the settings is for the game's
                     // rings, whatever `--ring-schedule` says.
                     ring_schedule::Rings::GAME,
@@ -1948,6 +1963,7 @@ fn main() {
                 rings,
                 hour,
                 water_look,
+                light,
             },
             overlay,
             gpu_timing,
@@ -2072,6 +2088,7 @@ fn main() {
         transition,
         swap_fade,
         rings,
+        light,
         no_far_trees: !far_trees,
         water_look,
         present,
