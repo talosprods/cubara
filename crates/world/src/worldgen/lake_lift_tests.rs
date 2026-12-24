@@ -267,6 +267,19 @@ fn debug_the_courses_through_the_odd_lake() {
             }
         }
     }
+    let mut shown = 0;
+    for c in &made.courses {
+        for p in &c.pts {
+            if l.sdf(p.x, p.z) < 0.0 && shown < 12 {
+                shown += 1;
+                let col = gen.column(p.x as i32, p.z as i32);
+                println!(
+                    "course point ({:.0}, {:.0}) trunk {} l {:.0} (block {}) f {:.1} u {}: surface {} water {:?}",
+                    p.x, p.z, c.trunk, p.l, SEA_LEVEL + (p.l / 256.0) as i32, p.f, p.u, col.surface, col.water_top
+                );
+            }
+        }
+    }
     println!(
         "courses {}: points {total}, inside the outline {inside}, of them lifted by the search (u > 0) {inside_lifted}",
         made.courses.len()
