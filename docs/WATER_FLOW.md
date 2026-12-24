@@ -1095,7 +1095,7 @@ Its walls are lit leaning to the sky, or each step would show a dark side.
 | corner of running water | height | run | foam | thin |
 |---|---|---|---|---|
 | beside water that stands | that water's | 0 | 0 | 0 |
-| on the flat | the mean round it | 3 | 0 | 0 |
+| on the flat | the mean round it | 2 | 0 | 0 |
 | on a slope of one-block steps | the mean: one slanting sheet | 7 | 2 | 0 |
 | on a rim over open ground | the mean with the ground | as above | 0 | 7, and 13 at its foot |
 | where it goes over an edge | 5 sixteenths lower: it bends | 9 | 4 | 0 |
