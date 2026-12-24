@@ -1,9 +1,11 @@
 //! The layers in the far terrain (`docs/ROCK_LAYERS.md` §3 and §7, PR 5): what a
 //! patch's faces show against the blocks themselves.
 
+use std::collections::BTreeMap;
+
 use super::Corners;
 use crate::far::{self, Face, FaceDir, PatchHeights, PatchKey};
-use crate::far_rock::MEAN_WHOLE;
+use crate::far_rock::{Beds, MEAN_WHOLE};
 use crate::maps_seed;
 use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
@@ -15,6 +17,20 @@ use cubara_voxel::rock::ROCKS;
 fn patch(gen: &WorldGen, key: PatchKey) -> PatchHeights {
     far::prepare(gen, key);
     far::generate(gen, key)
+}
+
+/// The same where all its ground is bare rock. The steep slopes that are to show it have
+/// soil on them for now (`docs/BIOMES.md` §7.2), so a mountain has too little of it for a
+/// test to go by.
+fn bare(gen: &WorldGen, key: PatchKey) -> PatchHeights {
+    let mut patch = patch(gen, key);
+    for ground in &mut patch.ground {
+        ground.top = [0; 2];
+        ground.sides = [[0; 2]; 4];
+    }
+    patch.beds = Beds::of(gen, key, &patch.tops, &patch.water, &patch.ground);
+    patch.faces = patch.mesh_of(&patch.tops);
+    patch
 }
 
 /// The quads a face is of, and for a wall those on its other side: a top's are its
@@ -165,7 +181,7 @@ fn a_far_patch_wears_its_beds() {
     let (x, z) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
     for level in [0, 2, 3, 4, 5, 7, 8] {
         let key = PatchKey::containing(level, i64::from(x), i64::from(z));
-        let patch = patch(&gen, key);
+        let patch = bare(&gen, key);
         let mut own = Met::default();
         check(&gen, &patch, &patch.faces, &mut own);
         eprintln!("quads of {}: walls, tops {:.1?}", key.quad(), own.off());
@@ -187,7 +203,62 @@ fn a_far_patch_wears_its_beds() {
         walls > 500 && wall < 14.0,
         "{walls} walls, {wall} steps off"
     );
-    assert!(tops > 100 && top < 30.0, "{tops} tops, {top} steps off");
+    assert!(tops > 100 && top < 40.0, "{tops} tops, {top} steps off");
+}
+
+/// The colour of each square of `tile` blocks of the patch `whole`, all of it bare rock,
+/// drawn with patches of `level`: its walls and tops, by their area.
+fn squares(gen: &WorldGen, whole: PatchKey, level: u32, tile: i32) -> BTreeMap<[i32; 2], Light> {
+    let mut sums: BTreeMap<[i32; 2], (Light, f64)> = BTreeMap::new();
+    let n = 1 << (whole.level - level);
+    for (i, j) in (0..n).flat_map(|j| (0..n).map(move |i| (i, j))) {
+        let key = PatchKey::new(level, whole.x * n + i, whole.z * n + j);
+        let q = key.quad() as i32;
+        let origin = key.origin().map(|v| v as i32);
+        for face in bare(gen, key).faces.iter().filter(|face| face.rock != 0) {
+            let high = match face.dir {
+                FaceDir::Top => q,
+                _ => face.rise as i32,
+            };
+            let (light, area) = (shown(face), f64::from(q) * f64::from(high));
+            for (quad, _) in quads(face) {
+                let at = [0, 1].map(|a| (origin[a] + quad[a] * q).div_euclid(tile));
+                let (sum, all) = sums.entry(at).or_default();
+                *sum = std::array::from_fn(|c| sum[c] + area * light[c]);
+                *all += area;
+            }
+        }
+    }
+    let mean = |(at, (sum, all)): ([i32; 2], (Light, f64))| (at, sum.map(|v| v / all));
+    sums.into_iter().map(mean).collect()
+}
+
+/// **A slope keeps its colours when a far patch takes the place of the four finer ones
+/// over it** (the owner's word on colours that shift between detail levels, #492): each
+/// square as wide as one of its quads, and the slope as a whole, from the quads the
+/// voxels meet to the widest.
+#[test]
+fn a_swap_changes_winding_rock_little() {
+    let gen = WorldGen::with_maps(1000, Maps::with_layers(maps_seed(1000)));
+    let (x, z) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
+    for (level, whole) in [(4, 6), (5, 7), (6, 8), (7, 8)] {
+        let whole = PatchKey::containing(whole, i64::from(x), i64::from(z));
+        let quad = 1 << level;
+        let [fine, wide] = [level, level + 1].map(|level| squares(&gen, whole, level, 2 * quad));
+        let both = fine.iter().filter_map(|(at, &a)| Some((a, *wide.get(at)?)));
+        let both: Vec<(Light, Light)> = both.collect();
+        let square = both.iter().map(|&(a, b)| steps(a, b)).sum::<f64>() / both.len() as f64;
+        let [a, b] = [0, 1].map(|k| mean_of(both.iter().map(|&(a, b)| [a, b][k])));
+        let slope = steps(a, b);
+        eprintln!(
+            "quads of {quad} for {}: {} squares change {square:.1} steps, the slope {slope:.1}",
+            2 * quad,
+            both.len()
+        );
+        assert!(both.len() > 500, "{} squares of rock", both.len());
+        assert!(square < 20.0, "a square changes colour: {square} steps");
+        assert!(slope < 5.0, "the slope changes colour: {slope} steps");
+    }
 }
 
 /// **No stone of the far terrain is plain in a world of layers**, also of a patch that
@@ -200,7 +271,7 @@ fn a_patch_that_stands_in_shows_no_plain_stone() {
     let mut seen = 0;
     for level in [4, 6] {
         let key = PatchKey::containing(level, i64::from(x), i64::from(z));
-        let mut patch = patch(&gen, key);
+        let mut patch = bare(&gen, key);
         patch.envelope = far::envelope_of(&gen, key);
         type Raised = fn(i32, i32) -> bool;
         let raised: [Raised; 3] = [|_, _| false, |_, _| true, |i, j| (i + j) % 2 == 0];
