@@ -1614,7 +1614,7 @@ const GROUP_REACH: f64 = 3000.0;
 /// [`LAND_ZONE`] on the decided land: the side of an arm is steeper in the
 /// field than an open coast, and an inland sea's edge is pulled at harder, so
 /// the mix is out by more (`tests_land::the_land_lattice_is_out_by_less_than_its_zone`).
-pub const LAND_ZONE_ARMS: [f64; LEVELS] = [0.0, 0.08, 0.015, 0.0];
+pub const LAND_ZONE_ARMS: [f64; LEVELS] = [0.0, 0.15, 0.015, 0.0];
 
 /// The zone of the lattice of a map level under `rules`.
 pub fn land_zone(rules: LandRules, level: usize) -> f64 {

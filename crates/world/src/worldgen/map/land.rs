@@ -52,7 +52,7 @@ const ARM_CORE: f64 = 0.45;
 const BROAD_OCTAVES: u64 = 3;
 /// Over how much of the field an arm gives way at its end, where the land's
 /// broad shape comes up to its depth.
-const ARM_TAIL: f64 = 0.12;
+const ARM_TAIL: f64 = 0.2;
 /// The most of the fine octaves that moves an arm's shore: they add up to
 /// twice this at the very most, and hardly ever to this.
 const FINE_MOST: f64 = 0.10;
@@ -801,10 +801,11 @@ impl LandField {
         let chain = (1.0 - line.abs() / 0.12).max(0.0);
         // The islands themselves: the sizes of a field's octaves, from a rock
         // of tens of blocks to an island of some km, and outlines to match.
-        let blob = 0.55 * gradient_noise(s + 86, qx / 5.0, qz / 5.0)
-            + 0.30 * gradient_noise(s + 87, qx / 1.7, qz / 1.7)
-            + 0.16 * gradient_noise(s + 88, qx / 0.55, qz / 0.55)
-            + 0.08 * gradient_noise(s + 89, qx / 0.18, qz / 0.18);
+        // Each in one of the two turned frames, for the same reason.
+        let blob = 0.55 * gradient_noise(s + 86, vx / 5.0 + 0.31, vz / 5.0 + 0.77)
+            + 0.30 * gradient_noise(s + 87, ux / 1.7 + 0.13, uz / 1.7 + 0.59)
+            + 0.16 * gradient_noise(s + 88, vx / 0.55 + 0.41, vz / 0.55 + 0.29)
+            + 0.08 * gradient_noise(s + 89, ux / 0.18 + 0.67, uz / 0.18 + 0.43);
         m * (0.45 * chain + 0.20) + blob - GROUP_LEVEL
     }
 
@@ -832,12 +833,12 @@ impl LandField {
     }
 
     /// Whether no land but islands lies within [`ISLAND_CLEAR`] of a place:
-    /// sixteen directions at five distances, a
+    /// sixteen directions at eight distances, a
     /// quarter further out than a lone island asks.
     fn clear_of_land(&self, x: f64, z: f64) -> bool {
         const QUARTER: [(f64, f64); 4] = [(1.0, 0.0), (0.92, 0.38), (0.71, 0.71), (0.38, 0.92)];
-        [0.25, 0.5, 0.75, 1.0, 1.25].iter().all(|&s| {
-            let d = s * ISLAND_CLEAR;
+        (1..=8).all(|k| {
+            let d = 0.15625 * f64::from(k) * ISLAND_CLEAR;
             QUARTER.iter().all(|&(a, b)| {
                 // The direction and its three quarter turns.
                 [(a, b), (-b, a), (-a, -b), (b, -a)]

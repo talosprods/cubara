@@ -68,7 +68,7 @@ pub const SIGHT_SLOPE: f64 = 0.006;
 /// `a_world_of_continents_and_seas` holds it (`docs/LAND.md` §3.2).
 ///
 /// PROVISIONAL: filled in by us (#569): 27.5% within his 25 to 30.
-pub const SEA_BIAS_DECIDED: f64 = 0.326;
+pub const SEA_BIAS_DECIDED: f64 = 0.328;
 
 /// How deep an arm of the sea cuts into the land field at its core. The field
 /// rises by about 1 in 130 km inland, so 0.9 lets an arm reach about 100 km
@@ -144,7 +144,7 @@ pub const ISLAND_CELL: f64 = 8192.0;
 /// stays inside the 24 nodes a window of map level 3 needs round a region.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_RADIUS: (f64, f64) = (330.0, 520.0);
+pub const ISLAND_RADIUS: (f64, f64) = (380.0, 520.0);
 /// How far an island's outline moves in and out, as a share of its radius.
 pub const ISLAND_WOBBLE: f64 = 0.45;
 /// How much open water an island has all round it, in blocks: no shore, and
@@ -159,7 +159,7 @@ pub const ISLAND_PEAK: f64 = 0.25;
 /// island of 300 blocks would be 10 high and show from 1.5 km.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.5];
+pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.55];
 /// The same for an island of a group, which may be some km wide.
 pub const GROUP_STEEP: [f64; 4] = [0.0, 0.0, 0.10, 0.16];
 /// The share of the inland seas' candidates the decided land keeps: with fewer
@@ -175,7 +175,7 @@ pub const LAKE_ISLAND_RADIUS: f64 = 600.0;
 /// The least an island stands over the water in its middle, as a share of its
 /// radius: what `an_island_shows` proves and the rule of sight is asked with.
 /// The design asks a tenth; the lowest of 48 measured stands at 0.163.
-pub const ISLAND_SHOWS: f64 = 0.26;
+pub const ISLAND_SHOWS: f64 = 0.29;
 /// The width of the waters with groups of islands and of the empty water
 /// between them, in km.
 ///
