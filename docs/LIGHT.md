@@ -292,6 +292,9 @@ pub fn chunks_lit_by_edit(old: (LightPass, u8), new: (LightPass, u8), pos: [i32;
    a hole over a lake lights the water under its surface. At most 7 a layer [M], and only those that stand at level 0.
 3. Otherwise none.
 
+Naming them, with `sky_top` before the edit and after, is 5 us [M] where the land's facts are known, as they are round a player. Where they are not, a chunk column and a chunk or two are generated first:
+milliseconds, so for an edit far from everybody a worker does it.
+
 `chunks_affected_by_edit` is asked for first, as today. The rest follow as *relight* jobs, nearest first:
 
 ```rust
