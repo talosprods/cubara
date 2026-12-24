@@ -29,8 +29,10 @@ struct Land {
 #[derive(Clone, Debug, Default)]
 struct Walked {
     chunks: usize,
-    /// Cells of water: standing, a river's top, a river's under it, and in a cave.
+    /// Cells of water: standing, of those over the sea, a river's top, a river's under
+    /// it, and in a cave.
     still: usize,
+    lakes: usize,
     river_tops: usize,
     river_under: usize,
     in_caves: usize,
@@ -108,6 +110,7 @@ impl Land {
                 walked.in_caves += 1;
             } else if is == STILL {
                 walked.still += 1;
+                walked.lakes += usize::from(p[1] > SEA_LEVEL);
             } else if own.water == Some(p[1]) {
                 walked.river_tops += 1;
                 let over_water = |[dx, dz]: &[i32; 2]| {
@@ -210,7 +213,11 @@ fn hunt_for_unrest() {
         let (mut done, mut all) = (0, Walked::default());
         // Squares a few kilometres apart, outward from the origin; those of open sea and
         // of dry land teach nothing.
+        let mut seen = BTreeSet::new();
         for (x, z) in crate::worldgen::places::rings(160, 40) {
+            if !seen.insert((x, z)) {
+                continue;
+            }
             let columns = wet_columns(&land.world, [x, z], 32);
             if columns.len() < 40 || columns.len() > 900 {
                 continue;
@@ -219,10 +226,11 @@ fn hunt_for_unrest() {
             land.kept.clear();
             let name = format!("seed {seed}, chunks from ({x}, {z})");
             println!(
-                "{name}: {} chunks, {} still, {} river tops, {} under them, {} in caves, {} steps, \
-                 {} would change",
+                "{name}: {} chunks, {} still, {} of lakes, {} river tops, {} under them, \
+                 {} in caves, {} steps, {} would change",
                 walked.chunks,
                 walked.still,
+                walked.lakes,
                 walked.river_tops,
                 walked.river_under,
                 walked.in_caves,
@@ -245,9 +253,17 @@ fn hunt_for_unrest() {
     assert!(failed.is_empty(), "not at rest:\n{failed}");
 }
 
-/// **T1: nothing the generator makes is about to move.** Along the rivers nearest the
-/// origin, on the coast and on the floor of a giant canyon, on three seeds: the rule
-/// gives every cell back as it is.
+/// Squares of 32 chunks a side with rivers, some with the sea: found by the hunt above.
+const WET: [(u64, [i32; 2]); 4] = [
+    (crate::DEFAULT_SEED, [0, 0]),
+    (crate::DEFAULT_SEED, [-160, 160]),
+    (1, [-320, -480]),
+    (99, [-320, 0]),
+];
+
+/// **T1: nothing the generator makes is about to move.** Along rivers, on coasts, in the
+/// caves under them and on the floor of a giant canyon, on three seeds: the rule gives
+/// every cell back as it is.
 #[test]
 fn what_is_generated_is_at_rest() {
     let mut all = Walked::default();
@@ -262,17 +278,10 @@ fn what_is_generated_is_at_rest() {
         all.in_caves += walked.in_caves;
         all.steps += walked.steps;
     };
-    for seed in [1, 99, 0xCAFE] {
+    for (seed, from) in WET {
         let mut land = Land::new(World::with_seed(seed));
-        let gen = land.world.worldgen.clone();
-        let (x, z) = crate::worldgen::places::river(&gen, 8.0).expect("a river by rule");
-        let chunk = chunk_of([x, 0, z]);
-        let rivers = wet_columns(&land.world, [chunk.x - 10, chunk.z - 10], 20);
-        check(&format!("seed {seed}, a river"), &mut land, &rivers);
-        land.kept.clear();
-        let (x, z) = gen.shore_chunk();
-        let coast = wet_columns(&land.world, [x - 4, z - 4], 8);
-        check(&format!("seed {seed}, the coast"), &mut land, &coast);
+        let columns = wet_columns(&land.world, from, 32);
+        check(&format!("seed {seed}, {from:?}"), &mut land, &columns);
     }
     let (seed, maps, floor) = floor_of_a_canyon(12);
     let mut land = Land::new(World::with_maps(seed, maps));
@@ -296,23 +305,29 @@ fn what_is_generated_is_at_rest() {
 /// generator's, along a river and on a coast, among trees and edits.
 #[test]
 fn the_codes_of_a_chunk_are_its_blocks() {
-    let world = World::with_seed(1);
+    let (seed, from) = WET[2];
+    let world = World::with_seed(seed);
     let blocks = blocks();
     let gen = world.worldgen.clone();
-    let (x, z) = crate::worldgen::places::river(&gen, 2.0).expect("a river by rule");
-    let river = [
-        x,
-        gen.column(x, z)
-            .water_top
-            .unwrap_or(gen.surface_height(x, z)),
-        z,
-    ];
-    let (cx, cz) = gen.shore_chunk();
+    // The chunk with the most columns of a river, and of the shore beside dry land.
+    let fullest = |of_a_river: bool| {
+        let wet = |c: &(i32, i32)| {
+            let columns = (0..256).map(|k| gen.ground_at(c.0 * 16 + k % 16, c.1 * 16 + k / 16));
+            let tops: Vec<i32> = columns
+                .filter_map(|own| own.water)
+                .filter(|&top| (top > SEA_LEVEL) == of_a_river)
+                .collect();
+            (tops.len(), tops.first().copied())
+        };
+        let all = wet_columns(&world, from, 32).into_iter();
+        let best = all.map(|c| (wet(&c), c)).filter(|((n, _), _)| *n < 200);
+        let ((_, top), (cx, cz)) = best.max().expect("water");
+        chunk_of([cx * 16, top.expect("water"), cz * 16])
+    };
     let mut rng = Rng(7);
     let (mut pinned_cells, mut poured) = (0, 0);
-    for at in [river, [cx * 16, SEA_LEVEL, cz * 16]] {
+    for chunk in [fullest(true), fullest(false)] {
         let mut world = world.clone();
-        let chunk = chunk_of(at);
         // Something of every kind on what is there.
         let puts: Vec<BlockId> = [BlockId::AIR, blocks.stone, blocks.water]
             .into_iter()
