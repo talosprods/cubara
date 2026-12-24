@@ -1122,10 +1122,15 @@ fn selection_within(eye: glam::Vec3, schedule: &[(u32, i32)], reach: f32) -> Vec
 
 /// `nodes`, meshed by the game's own mesher, as the renderer takes them.
 fn meshed(world: &World, nodes: Vec<NodeKey>) -> Vec<MeshedNode> {
+    meshed_of(world, nodes, real_blocks())
+}
+
+/// That, of these blocks.
+fn meshed_of(world: &World, nodes: Vec<NodeKey>, blocks: TerrainBlocks) -> Vec<MeshedNode> {
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
-    mesh_nodes(world, &registry, &layer_of, nodes, real_blocks())
+    mesh_nodes(world, &registry, &layer_of, nodes, blocks)
         .into_iter()
         .filter_map(to_meshed_node)
         .collect()
@@ -1272,6 +1277,10 @@ fn the_near_field_is_level_0_in_every_direction() {
 /// may a pixel of sky with land directly above and below it be one where
 /// level 0 has ground, by a raycast through the pixel. Goes red with either
 /// path's culling blind to the morph again.
+///
+/// **The ground alone, without its trees**: a tree's crown hangs over the land, so sky
+/// lies between the two, and the morph moves the crown's outline by a part of a pixel.
+/// That is no crack.
 #[test]
 fn the_morph_opens_no_crack_at_the_cliff() {
     // On the old land, at the cliff the cracks were seen at; and on the
@@ -1318,13 +1327,14 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
     };
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
     let nodes = selection_within(eye.as_vec3(), schedule, REACH);
+    let blocks = real_blocks_without_trees();
     let one_shot = {
-        let meshed = meshed(world, nodes.clone());
+        let meshed = meshed_of(world, nodes.clone(), blocks);
         let _gpu = gpu_lifecycle::lock();
         headless::render(meshed, shot).expect("the adapter that drew the sky")
     };
     let window = {
-        let meshed = meshed(world, nodes);
+        let meshed = meshed_of(world, nodes, blocks);
         let (vertices, indices) = meshed.iter().fold((0u64, 0u64), |(v, i), n| {
             (
                 v + n.mesh.vertices.len() as u64,
@@ -1368,7 +1378,6 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
         look,
     )
     .inverse();
-    let blocks = real_blocks();
     let (w, h) = (width as usize, height as usize);
     for (path, frame) in [("one-shot", &one_shot), ("window", &window)] {
         let px = |x: usize, y: usize| &frame.pixels[(y * w + x) * 4..][..4];
@@ -1390,23 +1399,18 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
                     continue;
                 }
                 enclosed += 1;
-                // The pixel's ray, by the renderer's own projection, and four towards
-                // its corners: behind a crack lies ground for all of them, and where one
-                // finds the sky the pixel lies on an outline (a tree's crown).
-                let finds_ground = |[dx, dy]: [f32; 2]| {
-                    let ndc = glam::vec2(
-                        (x as f32 + dx) / width as f32 * 2.0 - 1.0,
-                        1.0 - (y as f32 + dy) / height as f32 * 2.0,
-                    );
-                    let near = to_world.project_point3(ndc.extend(1.0));
-                    let far = to_world.project_point3(ndc.extend(0.5));
-                    let dir = (far - near).normalize();
-                    world
-                        .raycast(eye.as_vec3().to_array(), dir.to_array(), REACH, blocks)
-                        .is_some()
-                };
-                let rays = [[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]];
-                if rays.into_iter().all(finds_ground) {
+                // The pixel's ray, by the renderer's own projection.
+                let ndc = glam::vec2(
+                    (x as f32 + 0.5) / width as f32 * 2.0 - 1.0,
+                    1.0 - (y as f32 + 0.5) / height as f32 * 2.0,
+                );
+                let near = to_world.project_point3(ndc.extend(1.0));
+                let far = to_world.project_point3(ndc.extend(0.5));
+                let dir = (far - near).normalize();
+                if world
+                    .raycast(eye.as_vec3().to_array(), dir.to_array(), REACH, blocks)
+                    .is_some()
+                {
                     cracks.push((x, y));
                 }
             }

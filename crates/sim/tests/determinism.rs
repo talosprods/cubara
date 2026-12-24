@@ -287,7 +287,7 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 //
 // Updated for #535 (`WORLDGEN_VERSION` 11): the caves lie along cracks, and the region's
 // chunks held some of the caves of before. Old value 0xbaee_fe7f_191b_8920.
-const KNOWN_FIXTURE_HASH: u64 = 0xbaee_fe7f_191b_8920;
+const KNOWN_FIXTURE_HASH: u64 = 0x6ef3_5bb8_78b9_77b7;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {

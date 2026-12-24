@@ -13,7 +13,8 @@ use crate::worldgen::layers::{Bed, Corners, Squares};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::fault;
 use crate::worldgen::rocks::CELLS_ASKED;
-use crate::worldgen::{rock_height, OreSet, TerrainBlocks, WorldGen, DISTANT_CAVE_DEPTH};
+use crate::worldgen::tests::DEFAULT_TEST_SEED;
+use crate::worldgen::{places, rock_height, OreSet, TerrainBlocks, WorldGen, DISTANT_CAVE_DEPTH};
 use crate::{maps_seed, World};
 
 const ROCK: u16 = 10;
@@ -391,7 +392,12 @@ fn no_face_of_a_coarse_node_is_plain_stone() {
         });
         (triangles.len(), bare.count())
     };
-    let mut plain = 0;
+    // Without the layers there is plain stone to be seen: in the walls of the pits of the
+    // picture tests' land. (The game's own land had such pits too, before its caves lay
+    // along cracks.)
+    let old = World::over_test_land(DEFAULT_TEST_SEED);
+    let pits = places::pits(&old.worldgen, 4);
+    assert_eq!(pits.len(), 4);
     for level in 1..=3 {
         let mut all_of_them = 0;
         for (gen, node) in nodes(level) {
@@ -399,15 +405,17 @@ fn no_face_of_a_coarse_node_is_plain_stone() {
             let (all, bare) = worn(&world, node);
             assert_eq!(bare, 0, "level {level}: {node:?}, of {all}");
             all_of_them += all;
-            // Without the layers there is plain stone to be seen, on the mountains.
-            if gen.seed() == 1000 {
-                let world = World::with_seed(1000);
-                plain += worn(&world, node).1;
-            }
         }
         assert!(all_of_them > 10_000, "level {level}: {all_of_them}");
+        let wide = 16 << level;
+        let plain = pits.iter().map(|&(x, z)| {
+            let at = [x, old.column(x, z).top, z].map(|v| v.div_euclid(wide));
+            worn(&old, NodeKey::new(level, at)).1
+        });
+        let plain: Vec<usize> = plain.collect();
+        eprintln!("level {level}: {plain:?} triangles of plain stone at the pits");
+        assert!(plain.iter().sum::<usize>() > 0, "level {level}: {plain:?}");
     }
-    assert!(plain > 0, "no plain stone in the world without layers");
 }
 
 /// **The layers move no ground**: with them every block is what it is without, but

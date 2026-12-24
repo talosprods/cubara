@@ -198,7 +198,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 //
 // Updated for #535 (`WORLDGEN_VERSION` 11, `0x20B7_F58D_62DC_8BE8` before it): the
 // caves lie along cracks, and the region's chunks held some of the caves of before.
-const KNOWN_SURVIVAL_HASH: u64 = 0x20B7_F58D_62DC_8BE8;
+const KNOWN_SURVIVAL_HASH: u64 = 0xA297_34EE_3FBD_8123;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

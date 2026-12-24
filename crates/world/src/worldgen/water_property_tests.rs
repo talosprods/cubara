@@ -349,14 +349,19 @@ fn basin_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     mouths
 }
 
-/// The rows of chunks (`y / 16`) that hold the water round a place: from 15 blocks under
-/// the highest water within a few blocks of it to the row above.
-fn rows_of_water(gen: &WorldGen, x: i32, z: i32) -> Option<std::ops::RangeInclusive<i32>> {
-    let top = (-8..=8)
+/// The highest water within a few blocks of a place.
+fn highest_water(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
+    (-8..=8)
         .step_by(4)
         .flat_map(|dz| (-8..=8).step_by(4).map(move |dx| (dx, dz)))
         .filter_map(|(dx, dz)| gen.column(x + dx, z + dz).water_top)
-        .max()?;
+        .max()
+}
+
+/// The rows of chunks (`y / 16`) that hold the water round a place: from 15 blocks under
+/// the highest water within a few blocks of it to the row above.
+fn rows_of_water(gen: &WorldGen, x: i32, z: i32) -> Option<std::ops::RangeInclusive<i32>> {
+    let top = highest_water(gen, x, z)?;
     Some((top - 15).div_euclid(16)..=(top + 1).div_euclid(16))
 }
 
@@ -558,16 +563,19 @@ fn the_ground_never_stands_above_a_river_bed() {
 }
 
 /// **A chunk is the same with a cold cache and a warm one** (gate item 2, the voxel
-/// half): 120 chunks on channels and at lake shores, made by a generator that has
-/// made nothing, by one that first made the first of them 50 km away, and by one whose
-/// cache keeps a handful of regions and was warmed there as well (so that it has
-/// evicted and made again what it gave): bit for bit the same chunks.
+/// half): 120 chunks on channels and at lake shores, and 20 in the open walls of
+/// sinkholes, made by a generator that has made nothing, by one that first made the
+/// first of them 50 km away, and by one whose cache keeps a handful of regions and was
+/// warmed there as well (so that it has evicted and made again what it gave): bit for
+/// bit the same chunks.
 #[test]
 fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     const SEED: u64 = 1000;
     // The places are found by a generator of their own, so that `cold` has made nothing.
     let finder = WorldGen::new(SEED);
-    // Chunks on channels and at shores, with the rows that hold the water.
+    // Chunks on channels and at shores, each in the row that holds the water's top. (Before
+    // the caves along cracks it was the row under it: 897 cells of open water and 5,896 in
+    // flooded caves. No cave floods now, and in this row are 10,584 of open water.)
     let mut spots: Vec<[i32; 3]> = Vec::new();
     for (list, n) in [
         (river_places(&finder, 400), 70),
@@ -575,8 +583,8 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
         (basin_places(&finder, 40), 30),
     ] {
         for (cx, cz) in chunk_columns(&list).into_iter().take(n) {
-            if let Some(rows) = rows_of_water(&finder, cx * 16 + 8, cz * 16 + 8) {
-                spots.push([cx, *rows.end() - 1, cz]);
+            if let Some(top) = highest_water(&finder, cx * 16 + 8, cz * 16 + 8) {
+                spots.push([cx, top.div_euclid(16), cz]);
             }
         }
     }
@@ -586,6 +594,9 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
         spots.len()
     );
     spots.truncate(120);
+    // And with the floor of a cave that is open in the wall of a sinkhole.
+    let open = places::pits(&finder, 20).into_iter();
+    spots.extend(open.map(|(x, z)| [x, finder.column(x, z).top, z].map(|v| v.div_euclid(16))));
     let make = |gen: &WorldGen, at: &[[i32; 3]]| -> Vec<Chunk> {
         at.iter()
             .map(|&[cx, cy, cz]| gen.generate([cx * 16, cy * 16, cz * 16], 1, blocks()))
@@ -614,19 +625,28 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     );
     make(&keeping, &far);
     let third = make(&keeping, &spots);
-    let mut water = 0u64;
+    let (mut water, mut cave) = (0u64, 0u64);
     for (k, at) in spots.iter().enumerate() {
-        water += (0..Chunk::SIZE.pow(3))
-            .filter(|&i| first[k].get(i % 16, i / 16 % 16, i / 256) == blocks().water)
-            .count() as u64;
+        for i in 0..Chunk::SIZE.pow(3) {
+            let (lx, ly, lz) = (i % 16, i / 16 % 16, i / 256);
+            let block = first[k].get(lx, ly, lz);
+            water += u64::from(block == blocks().water);
+            let [x, y, z] = [0, 1, 2].map(|a| at[a] * 16 + [lx, ly, lz][a] as i32);
+            cave +=
+                u64::from(k >= 120 && block == BlockId::AIR && y <= finder.column(x, z).surface);
+        }
         assert!(first[k] == second[k], "chunk {at:?}: cold and warm differ");
         assert!(
             first[k] == third[k],
             "chunk {at:?}: cold and a small warm cache differ"
         );
     }
-    println!("{} chunks, {water} water cells", spots.len());
+    println!(
+        "{} chunks, {water} water cells, {cave} in caves",
+        spots.len()
+    );
     assert!(water >= 5_000, "{water} water cells in the chunks: too few");
+    assert!(cave >= 5_000, "{cave} cells of cave in the chunks: too few");
 }
 
 /// Compare the apron of the chunk at `a`, which holds the columns of the neighbour at

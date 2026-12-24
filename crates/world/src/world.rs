@@ -1687,8 +1687,12 @@ mod tests {
         // under open sky and 1 is solid. (On the land of world version 9, #569:
         // the origin stands at 226 on a slope. Before it: 35, 32 and 8, with
         // 40 chunks and 11,844 triangles, round a surface in layer 8.)
-        assert_eq!((with_sky, solid), (38, 1));
-        assert_eq!((chunks, tris), (39, 15370));
+        //
+        // On that land with the caves along cracks (world version 11, #535): 33 with air
+        // and 6 solid, and 12,404 triangles for 15,370. Five chunks more are solid: the
+        // only air in them was that of the caves of before.
+        assert_eq!((with_sky, solid), (33, 6));
+        assert_eq!((chunks, tris), (39, 12404));
     }
 
     #[test]
@@ -1914,9 +1918,18 @@ mod tests {
         let flooded = [0, 1, 2].map(|case| compared(&old, at, case));
         assert!(flooded.iter().all(|n| n[4] > 20), "{flooded:?}");
 
+        // The game's, on the square by its shore with the most even shares of sea and land.
         let world = World::with_seed(0x5EA5);
         let (cx, cz) = world.worldgen.shore_chunk();
-        let counted = [0, 1, 2].map(|case| compared(&world, [cx * 16, cz * 16], case));
+        let is_wet = |x: i32, z: i32| world.column(x, z).water_top.is_some();
+        let even = |&[x, z]: &[i32; 2]| {
+            let looks = (0..49).map(|k| [x - 24 + k % 7 * 8, z - 24 + k / 7 * 8]);
+            let wet = looks.filter(|&[x, z]| is_wet(x, z)).count();
+            wet.min(49 - wet)
+        };
+        let squares = (0..81).map(|k| [cx * 16 - 64 + k % 9 * 16, cz * 16 - 64 + k / 9 * 16]);
+        let at = squares.max_by_key(even).expect("a square");
+        let counted = [0, 1, 2].map(|case| compared(&world, at, case));
         // Counted on the branch, 2026-12-23: 1,483 of the 92,160 cells are
         // water with no oak (a shallow shore); the oak on the seabed has 211
         // blocks here, 4 of them where the sea is without it. Four cells are

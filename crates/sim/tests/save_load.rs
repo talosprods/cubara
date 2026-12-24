@@ -541,8 +541,9 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // edits and its player) are otherwise untouched.
 //
 // Issue #535, `WORLDGEN_VERSION` 11 (the caves along cracks; 10 is the mountains'): the
-// same hand edit, 9 to 11.
-const FIXTURE_HASH: u64 = 0xfe7c_42f0_1a8d_24c8;
+// same hand edit, 9 to 11. The hash moved (0xfe7c_42f0_1a8d_24c8 before): the region's
+// unedited chunks held some of the caves of before.
+const FIXTURE_HASH: u64 = 0x5079_80cc_47c7_6acd;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")

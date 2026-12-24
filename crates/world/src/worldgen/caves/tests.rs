@@ -861,7 +861,10 @@ impl Systems {
 /// main levels that lie under the land, joined where they meet, in the sixteen square
 /// kilometres round the origin. Most of them are a walk of minutes, a few go on for far
 /// longer, and some have a loop. (The bounds lie round what this land has. §5 counted
-/// four times as much of it, and its longest caves are longer.)
+/// four times as much of it, and its longest caves are longer. The last of the four
+/// lengths goes by a dozen caves at the most, the longest: 5,120 on the land before world
+/// version 9, 3,893 on this. The other three and the passage a km2 are what they were, to
+/// a tenth.)
 #[test]
 fn systems_are_as_long_as_the_sum_says() {
     const HALF: i32 = 2_048;
@@ -923,7 +926,7 @@ fn systems_are_as_long_as_the_sum_says() {
         [260.0, 360.0],
         [750.0, 1_050.0],
         [1_700.0, 2_300.0],
-        [4_300.0, 6_000.0],
+        [3_300.0, 4_600.0],
     ]) {
         assert!((least..most).contains(&is), "{lengths:.0?}");
     }

@@ -608,7 +608,8 @@ fn the_valleys_of_a_jobs_sinkholes_are_made_ready() {
     }
 }
 
-/// The sinkholes and the land in them, bit for bit.
+/// The sinkholes and the land in them, bit for bit. (32 of them and `0xbe19_7124_6eac_1b83`
+/// on the land before world version 9.)
 #[test]
 fn the_sinkholes_are_the_same_on_every_system() {
     let (gen, holes) = land();
@@ -630,5 +631,5 @@ fn the_sinkholes_are_the_same_on_every_system() {
             sum = hash(sum, ground.surface.into(), is_rock);
         }
     }
-    assert_eq!((holes.len(), sum), (32, 0xbe19_7124_6eac_1b83), "{sum:#x}");
+    assert_eq!((holes.len(), sum), (35, 0x9e42_04d2_51c6_9764), "{sum:#x}");
 }
