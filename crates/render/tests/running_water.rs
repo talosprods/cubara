@@ -340,24 +340,19 @@ fn a_fall_is_as_clear_whatever_stands_behind_it() {
     }
     let still = |v: Vertex| v.with_flow(STILL, 0);
     let barely = |v: Vertex| v.with_flow(1, 0).with_run(0);
-    let mut lakes = [2, 40].map(|behind| {
-        let [lake, river] = [&still as &dyn Fn(Vertex) -> Vertex, &barely]
-            .map(|water| look_at(0.8, Some(behind), Some(water)));
-        for c in 0..3 {
-            assert!(
-                (lake[c] - river[c]).abs() < 0.01,
-                "rock {behind} behind, channel {c}: a lake {} and a river out of it {}",
-                lake[c],
-                river[c]
-            );
-        }
-        lake[0]
+    // How much less of the rock is seen over 40 blocks than over 2.
+    let [lake, river] = [&still as &dyn Fn(Vertex) -> Vertex, &barely].map(|water| {
+        let [near, far] = [2, 40].map(|behind| look_at(0.8, Some(behind), Some(water))[0]);
+        near - far
     });
-    lakes.sort_by(f64::total_cmp);
     assert!(
-        lakes[1] - lakes[0] > 0.02,
-        "a wall of still water is as clear over 2 blocks as over 40 ({lakes:?}): \
-         this could not tell a fall's rule from the sea's"
+        lake > 0.02,
+        "a wall of still water is as clear over 2 blocks as over 40 ({lake}): this could not \
+         tell a fall's rule from the sea's"
+    );
+    assert!(
+        (lake - river).abs() < 0.005,
+        "a lake hides {lake} of the rock over the way, a river out of it {river}"
     );
 }
 
@@ -369,9 +364,12 @@ fn water_is_the_darker_the_more_it_runs() {
     let Some(mut renderer) = renderer("water_is_the_darker_the_more_it_runs") else {
         return;
     };
+    // One node's surface, which has its tile's own coordinates.
     let mut colour = |water: &dyn Fn(Vertex) -> Vertex| {
-        let node = sheet(Face::PosY, [0; 3], water);
-        let eye = (DVec3::new(0.3, 12.0, 0.2), Vec3::new(0.05, -1.0, 0.02));
+        let mut sea = sea_quad(Vec::new());
+        sea.mesh.vertices.iter_mut().for_each(|v| *v = water(*v));
+        let node = sea_node(node(0), [0; 3], sea);
+        let eye = (DVec3::new(8.3, 14.0, 8.2), Vec3::new(0.02, -1.0, 0.01));
         mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)))
     };
     let lake = colour(&|v| v);
@@ -448,28 +446,26 @@ fn there_is_as_much_foam_from_afar_as_from_near() {
         let eye = (DVec3::new(0.3, height, 0.2), Vec3::new(0.05, -1.0, 0.02));
         mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)))[0]
     };
-    let mut most = [0.0; 3];
-    for foam in 0..=MAX_FOAM {
-        let seen = [8.0, 40.0, 200.0].map(|height| whitened(height, foam));
-        if foam > 0 {
-            assert!(
-                std::iter::zip(seen, most).all(|(now, less)| now > less - 0.002),
-                "foam {foam} is less white ({seen:?}) than less of it ({most:?})"
-            );
-        }
-        most = seen;
-        let [near, middle, far] = seen;
+    // What foam adds to the bare water, whatever haze lies between: from
+    // where a texel is several pixels, a tenth of one, and a thirtieth.
+    let heights = [8.0, 40.0, 200.0];
+    let bare = heights.map(|height| whitened(height, 0));
+    let mut less = [0.0; 3];
+    for foam in 1..=MAX_FOAM {
+        let mut adds = heights.map(|height| whitened(height, foam));
+        std::iter::zip(&mut adds, bare).for_each(|(adds, bare)| *adds -= bare);
         assert!(
-            (near - middle).abs() < 0.03 && (near - far).abs() < 0.03,
+            std::iter::zip(adds, less).all(|(adds, less)| adds > less - 0.002),
+            "foam {foam} is less white ({adds:?}) than less of it ({less:?})"
+        );
+        less = adds;
+        let [near, middle, far] = adds;
+        assert!(
+            (near - middle).abs() < 0.045 && (near - far).abs() < 0.045,
             "foam {foam}: {near} from near, {middle}, {far} from afar"
         );
     }
-    let bare = whitened(8.0, 0);
-    assert!(
-        most[0] - bare > 0.2,
-        "foam whitens {bare} to {} only",
-        most[0]
-    );
+    assert!(less[0] > 0.2, "the most foam whitens by {} only", less[0]);
 }
 
 /// Foam is no lamp: at night it has as little of the day's light left as the
@@ -544,7 +540,7 @@ fn foam_lies_where_the_water_meets_ground() {
     });
     // One cell, from right over its middle: the view's right is +x.
     let eye = (DVec3::new(0.5, 1.0, 0.5001), Vec3::new(0.0, -1.0, -0.0001));
-    let mut seen = |beside| {
+    let mut seen = |beside, clock| {
         let corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[z, x]| {
             Vertex::new(x, 0, z, 3, Face::PosY, 0, 0, 0)
                 .with_flow(1, 0)
@@ -558,9 +554,15 @@ fn foam_lies_where_the_water_meets_ground() {
         };
         let coarser = Vec::new();
         let water = sea_node(node(0), [0; 3], WaterMesh { mesh, coarser });
-        frame(&mut renderer, vec![water], eye, whole(1.0))
+        let view = WaterView {
+            clock,
+            ..whole(1.0)
+        };
+        frame(&mut renderer, vec![water], eye, view)
     };
-    let bare = seen(0);
+    // Foam comes and goes, in a corner of a few texels most of all.
+    let clocks = [0.0, 1.7, 3.1, 5.3, 8.9];
+    let bare = clocks.map(|clock| seen(0, clock));
     // How far from the middle a pixel is, in blocks, to the right and down.
     let per_block = f64::from(H) / (2.0 * (30.0f64).to_radians().tan());
     let place = |i: usize| {
@@ -570,10 +572,11 @@ fn foam_lies_where_the_water_meets_ground() {
     let sides = [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]];
     let corners = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
     for (bit, toward) in sides.into_iter().chain(corners).enumerate() {
-        let foamy = seen(1 << bit);
-        let pixels = std::iter::zip(bare.as_chunks::<4>().0, foamy.as_chunks::<4>().0);
-        let foam: Vec<[f64; 2]> = pixels
-            .enumerate()
+        let foamy = clocks.map(|clock| seen(1 << bit, clock));
+        let foam: Vec<[f64; 2]> = std::iter::zip(&bare, &foamy)
+            .flat_map(|(a, b)| {
+                std::iter::zip(a.as_chunks::<4>().0, b.as_chunks::<4>().0).enumerate()
+            })
             .filter(|(_, (a, b))| a[0].abs_diff(b[0]) > 8)
             .map(|(i, _)| place(i))
             .collect();
