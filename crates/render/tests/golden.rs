@@ -6923,6 +6923,184 @@ fn every_scene_shader_shows_one_hour() {
     }
 }
 
+// ---------------------------------------------------------------------
+// Daylight on a vertex (light step 7, design §6.3 and §10.3)
+// ---------------------------------------------------------------------
+
+/// The mean colour, in linear light, of the `side` pixels square in the
+/// middle of `frame`.
+fn middle_of(frame: &Frame, side: u32) -> [f32; 3] {
+    let (x0, y0) = ((frame.width - side) / 2, (frame.height - side) / 2);
+    let mut sum = [0.0f32; 3];
+    for y in y0..y0 + side {
+        for x in x0..x0 + side {
+            let i = ((y * frame.width + x) * 4) as usize;
+            for (c, sum) in sum.iter_mut().enumerate() {
+                *sum += linear_of(frame.pixels[i + c]);
+            }
+        }
+    }
+    sum.map(|s| s / (side * side) as f32)
+}
+
+/// [`hour_node`]'s floor, or its water, with the daylight `sky` on every
+/// corner (and as what the level above shows), seen from straight above.
+fn daylight_picture(water: bool, sky: u32, lighting: Lighting) -> Option<Frame> {
+    let mut node = hour_node(!water, water, false);
+    let vertices = match &mut node.water {
+        Some(water) => &mut water.mesh.vertices,
+        None => &mut node.mesh.vertices,
+    };
+    for v in vertices {
+        *v = v.with_sky(sky, sky);
+    }
+    let shot = Shot {
+        width: 128,
+        height: 128,
+        camera: Some((
+            glam::DVec3::new(8.0, 40.0, 8.0),
+            glam::Vec3::new(0.0, -1.0, 0.001),
+        )),
+        lighting,
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render([node], shot)
+}
+
+/// **A level of daylight is four fifths of the brightness on screen**
+/// (design §6.3): a floor whose corners hold level 14, 13 or 12 is `0.8^2.2`
+/// as bright in linear light for each level under 15, against the same floor
+/// at 15 -- which is the floor every picture had before there was light.
+/// Under the cave's floor a level makes no difference any more: 5 and 0 are
+/// one picture, dark and not black. Water dims with its light too.
+#[test]
+fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
+    let picture = |water: bool, sky: u32| daylight_picture(water, sky, clear_hour(None));
+    let Some(full) = picture(false, 15) else {
+        headless::skip_or_require_gpu("a_level_of_daylight_is_four_fifths_of_the_brightness");
+        return;
+    };
+    let full = middle_of(&full, 32);
+    for level in [14u32, 13, 12] {
+        let seen = middle_of(&picture(false, level).expect("a GPU"), 32);
+        let want = 0.8f32.powf(2.2 * (15 - level) as f32);
+        for c in 0..3 {
+            let got = seen[c] / full[c];
+            assert!(
+                (got / want - 1.0).abs() < 0.08,
+                "level {level}, channel {c}: {got} of full daylight, not {want}"
+            );
+        }
+    }
+    let (five, none) = (
+        middle_of(&picture(false, 5).expect("a GPU"), 32),
+        middle_of(&picture(false, 0).expect("a GPU"), 32),
+    );
+    for c in 0..3 {
+        assert!(
+            (five[c] - none[c]).abs() < 0.002,
+            "channel {c}: level 5 is {five:?} and level 0 {none:?}"
+        );
+        let floor = none[c] / full[c];
+        eprintln!("the darkest cave, channel {c}: {floor} of full daylight");
+        assert!(
+            (0.02..0.25).contains(&floor),
+            "channel {c}: the darkest cave is {floor} of full daylight"
+        );
+    }
+    let (open, shaded) = (
+        middle_of(&picture(true, 15).expect("a GPU"), 32),
+        middle_of(&picture(true, 12).expect("a GPU"), 32),
+    );
+    eprintln!("water at 15: {open:?}, at 12: {shaded:?}");
+    assert!(
+        (0..3).all(|c| shaded[c] < 0.9 * open[c]),
+        "water at level 12 is {shaded:?}, in the open {open:?}"
+    );
+}
+
+/// **The darkest cave is one brightness at noon and at midnight** (design
+/// §6.3, §10.3): the floor the eye keeps in the dark is divided by the
+/// hour's light, so that the hour does not take it away again. In the open
+/// the same floor is several times darker at midnight than at noon, which is
+/// what makes the bound tell something.
+#[test]
+fn the_darkest_cave_is_one_at_noon_and_midnight() {
+    let brightest = |sky: u32, t: f32| {
+        let frame = daylight_picture(false, sky, clear_hour(Some(t)))?;
+        Some(middle_of(&frame, 32).into_iter().fold(0.0f32, f32::max))
+    };
+    let Some(noon) = brightest(0, 0.5) else {
+        headless::skip_or_require_gpu("the_darkest_cave_is_one_at_noon_and_midnight");
+        return;
+    };
+    for (name, t) in HOURS {
+        let cave = brightest(0, t).expect("a GPU");
+        let open = brightest(15, t).expect("a GPU") / brightest(15, 0.5).expect("a GPU");
+        eprintln!("{name}: the cave {cave}, at noon {noon}; the open {open} of noon's");
+        assert!(
+            (0.7..1.4).contains(&(cave / noon)),
+            "{name}: the darkest cave is {cave}, at noon {noon}"
+        );
+        assert!(cave > 0.004, "{name}: the darkest cave is black: {cave}");
+    }
+    let open = brightest(15, 0.0).expect("a GPU") / brightest(15, 0.5).expect("a GPU");
+    assert!(open < 0.5, "midnight in the open is {open} of noon");
+}
+
+/// **A dark wall takes no haze** (design §6.3): the haze is daylight
+/// scattered on the way to the eye, and in a cave there is none. A wall 200
+/// blocks off in thick haze is paler than in clear air where it stands in
+/// daylight; where it holds no daylight it is the wall it is in clear air.
+#[test]
+fn a_dark_wall_takes_no_haze() {
+    let picture = |sky: u32, hazy: bool| {
+        let mut node = hour_wall();
+        for v in &mut node.mesh.vertices {
+            *v = v.with_sky(sky, sky);
+        }
+        let density = if hazy { 1.0 / 200.0 } else { 0.0 };
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((
+                glam::DVec3::new(8.0, 16.0, 200.0),
+                glam::Vec3::new(0.0, 0.0, -1.0),
+            )),
+            lighting: Lighting {
+                haze: cubara_render::haze::Haze {
+                    density,
+                    ..Default::default()
+                },
+                ..Lighting::default()
+            },
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        Some(middle_of(&headless::render([node], shot)?, 8))
+    };
+    let Some(clear) = picture(15, false) else {
+        headless::skip_or_require_gpu("a_dark_wall_takes_no_haze");
+        return;
+    };
+    let off = |a: [f32; 3], b: [f32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+    let hazed = picture(15, true).expect("a GPU");
+    assert!(
+        off(clear, hazed) > 0.05,
+        "the haze does not show on a wall in daylight: {clear:?} and {hazed:?}"
+    );
+    let (dark, dark_hazed) = (
+        picture(0, false).expect("a GPU"),
+        picture(0, true).expect("a GPU"),
+    );
+    assert!(
+        off(dark, dark_hazed) < 0.004,
+        "a wall with no daylight is {dark:?} in clear air and {dark_hazed:?} in haze"
+    );
+    assert!(off(clear, dark) > 0.05, "the wall is not dark: {dark:?}");
+}
+
 /// Pixels whose brightness steps by more than [`RIDGE_STEP`] from the pixel
 /// under them: the lines a ridge draws against what is behind it.
 fn ridge_edges(frame: &Frame) -> u32 {

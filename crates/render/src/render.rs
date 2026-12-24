@@ -5469,8 +5469,9 @@ mod tests {
     /// shade where `Vertex` puts them, read by the shader's own shifts; no
     /// scene shader still reads a bit of the layout before it; and the tile
     /// the shaders work out from the position is `Vertex::tile`, for every
-    /// face, a latent riser's rows included. Pinned here, since nothing ties
-    /// a shader's shifts to the packing. The cover pass keeps a layout of
+    /// face, a latent riser's rows included; and the daylight and the level
+    /// above's, turned into brightness by one curve (step 7, §6.3). Pinned
+    /// here, since nothing ties a shader's shifts to the packing. The cover pass keeps a layout of
     /// its own, which `cubara_voxel::late_cover` pins beside its packer.
     #[test]
     fn every_shader_unpacks_what_the_cpu_packs() {
@@ -5495,9 +5496,33 @@ mod tests {
             "let latent = ((in.packed1 >> 15u) & 1u) == 1u;",
             "let ao_raw = (in.packed1 >> 16u) & 0x3u;",
             "local_pos + vec3<f32>(0.0, select(0.0, morph_delta, latent), 0.0),",
+            "let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));",
+            "let parent_sky = sky_curve(f32(in.packed0 >> 28u));",
         ] {
             assert_eq!(mesh.matches(line).count(), 1, "mesh.wgsl: {line}");
         }
+        assert_eq!(
+            water
+                .matches("let sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));")
+                .count(),
+            1,
+            "water.wgsl reads its daylight where a vertex holds it"
+        );
+        // One curve for both, and it is the mesher's: 0.8 of the brightness
+        // on screen a level, which is 0.8^2.2 in linear light
+        // (`cubara_voxel`'s `face_light::seen` cuts a quad by the same).
+        for (name, wgsl) in [("mesh.wgsl", mesh), ("water.wgsl", water)] {
+            assert_eq!(wgsl.matches("fn sky_curve(").count(), 1, "{name}");
+            assert_eq!(
+                wgsl.matches("exp2(-0.70823 * (15.0 - level))").count(),
+                1,
+                "{name}"
+            );
+        }
+        assert!(
+            (2.2 * 0.8f64.log2() + 0.70823).abs() < 1e-5,
+            "0.8^2.2 a level"
+        );
         assert_eq!(
             water
                 .matches("out.uv = vertex_tile(local_pos, face);")
@@ -5540,6 +5565,8 @@ mod tests {
             assert_eq!((w1 >> 12) & 0x7, face as u32, "the face");
             assert_eq!((w1 >> 15) & 1, u32::from(latent), "the latent bit");
             assert_eq!((w1 >> 16) & 0x3, ao, "the shade");
+            assert_eq!((w0 >> 24) & 0xF, 5, "the daylight");
+            assert_eq!(w0 >> 28, 9, "the daylight of the level above");
         }
 
         // The two tables the tile is the dot product with, read out of the
