@@ -3706,7 +3706,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             self.place_water(id, &node);
             // Where its slide puts it: below its place if it replaces drawn
             // nodes and rises, where it was if it slid already (#380).
-            let lift = self.fades.arrive(id, node.rise, resident);
+            // Behind the veil nothing it replaces is drawn: it stands whole, or it
+            // would dissolve in over nothing the frame the veil is lifted.
+            let rise = if self.veil.hides(id) { 0.0 } else { node.rise };
+            let lift = self.fades.arrive(id, rise, resident);
             if lift != 0.0 {
                 self.arena.set_lift(id, lift);
             }

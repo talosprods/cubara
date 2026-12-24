@@ -13,6 +13,13 @@
 //!   height, seen from above: on every frame of the fade each pixel shows
 //!   the planks exactly where the CPU's matrix picks the incoming node at
 //!   the cover the frame was drawn with, and the stone everywhere else.
+//! - `the_trees_of_what_does_not_dissolve_stay_whole`: while a swap
+//!   dissolves, the trees of a node that stands still show every pixel they
+//!   had: in a slot no node had before, in the slot of a node that dissolved
+//!   out, and those of the far terrain's stand-in.
+//! - `what_replaces_an_unseen_node_behind_the_veil_is_whole_at_once`: the
+//!   veil lifted, ground that replaces a node which was never drawn is there
+//!   in that frame, with nothing seen through it.
 //! - `a_swap_that_is_not_complete_changes_no_pixel`: half of what replaces a
 //!   node has landed, and the frame is the frame before, bit for bit.
 
@@ -88,6 +95,13 @@ fn hill(
         rise,
         water: None,
     }
+}
+
+fn planks(assets: &cubara_render::MeshAssets) -> BlockId {
+    assets
+        .registry
+        .id_of("cubara:plank")
+        .expect("the registry has planks")
 }
 
 /// Every frame of `frames` as a PNG in `CUBARA_SWAP_FRAMES`, if set.
@@ -357,10 +371,7 @@ fn the_gpu_picks_the_pixels_the_cpu_twin_picks() {
     let Some((mut renderer, assets)) = offscreen(camera, Some(DITHER_FADE), TEST) else {
         return;
     };
-    let planks = assets
-        .registry
-        .id_of("cubara:plank")
-        .expect("the registry has planks");
+    let planks = planks(&assets);
     renderer.apply_node_updates(
         [],
         [hill(
@@ -450,4 +461,178 @@ fn the_gpu_picks_the_pixels_the_cpu_twin_picks() {
         "the new level's share fell"
     );
     assert!(shares[0] < 0.1 && *shares.last().unwrap() > 0.9);
+}
+
+/// Frames until nothing is queued or dissolving.
+fn settle(renderer: &mut Renderer, camera: CameraPose) -> Vec<u8> {
+    for _ in 0..120 {
+        let frame = draw(renderer, camera);
+        if renderer.uploads_pending() == 0 && renderer.fades_pending() == 0 {
+            return frame;
+        }
+    }
+    panic!("it never settled");
+}
+
+/// **While anything dissolves, every tree in the frame goes through the
+/// dissolve's pipeline** and reads its node's cover, also the trees of nodes
+/// that stand still. (The review of #612: a node took the cover the last node
+/// of its slot had left, and its trees showed on some 4% of their pixels, or
+/// nowhere, for as long as any swap in the frame lasted.)
+#[test]
+fn the_trees_of_what_does_not_dissolve_stay_whole() {
+    let _gpu = gpu_lifecycle::lock();
+    const TEST: &str = "the_trees_of_what_does_not_dissolve_stay_whole";
+    // Looking along z, so x runs to the left: the swap is in the right half of
+    // the picture, the still node in the left, both against the sky.
+    let camera = CameraPose {
+        eye: glam::DVec3::new(16.0, 14.0, -26.0),
+        look_dir: glam::Vec3::new(0.0, -0.05, 1.0),
+    };
+    for case in ["a slot never used", "a slot used before", "the stand-in"] {
+        let Some((mut renderer, assets)) = offscreen(camera, Some(DITHER_FADE), TEST) else {
+            return;
+        };
+        let still = |rise| {
+            with_tree(
+                hill(&assets, 9, [18, 0, 0], BlockId::STONE, old_top, 8, rise),
+                [24, 10, 5],
+            )
+        };
+        let old = |n, x| hill(&assets, n, [x, 0, 0], BlockId::STONE, old_top, 8, 0.0);
+        let new = |n, x| hill(&assets, n, [x, 0, 0], planks(&assets), old_top, 8, 1.0);
+        match case {
+            "a slot used before" => {
+                // Node 0 dissolves out from under node 1 and leaves its slot
+                // with the cover it ended on; the still node takes it.
+                renderer.apply_node_updates([], [old(0, 0)]);
+                draw(&mut renderer, camera);
+                renderer.apply_node_updates(
+                    [Leaving {
+                        id: id(0),
+                        sink: 1.0,
+                    }],
+                    [new(1, 0)],
+                );
+                settle(&mut renderer, camera);
+                renderer.apply_node_updates([], [still(0.0)]);
+                settle(&mut renderer, camera);
+                renderer.apply_node_updates(
+                    [Leaving {
+                        id: id(1),
+                        sink: 1.0,
+                    }],
+                    [new(0, 0)],
+                );
+            }
+            _ => {
+                if case == "the stand-in" {
+                    renderer.set_standin_trees(0, TreeModel::Oak, still(0.0).trees);
+                    renderer.apply_node_updates([], [old(0, 0)]);
+                } else {
+                    // In a slot before the swap's two: covers are uploaded
+                    // as the range that changed, and one between them would
+                    // be written along with theirs.
+                    renderer.apply_node_updates([], [still(0.0)]);
+                    settle(&mut renderer, camera);
+                    renderer.apply_node_updates([], [old(0, 0)]);
+                }
+                settle(&mut renderer, camera);
+                renderer.apply_node_updates(
+                    [Leaving {
+                        id: id(0),
+                        sink: 1.0,
+                    }],
+                    [new(1, 0)],
+                );
+            }
+        }
+        // The left half of the picture holds the still node and its tree only.
+        let left = |frame: &[u8]| -> Vec<[u8; 4]> {
+            pixels(frame)
+                .chunks(SIZE.0 as usize)
+                .flat_map(|row| row[..SIZE.0 as usize / 2 - 20].iter().copied())
+                .collect()
+        };
+        let mut dissolving = 0;
+        let mut seen: Vec<Vec<[u8; 4]>> = Vec::new();
+        for _ in 0..60 {
+            let frame = draw(&mut renderer, camera);
+            if renderer.dissolving_draws() > 0 {
+                dissolving += 1;
+            }
+            seen.push(left(&frame));
+        }
+        let whole = seen.last().expect("sixty frames");
+        assert!(dissolving > 10, "{case}: nothing dissolved beside it");
+        // The tree stands over the skyline: without it there is sky there.
+        let standing = whole
+            .chunks(SIZE.0 as usize / 2 - 20)
+            .take(SIZE.1 as usize / 2 - 20)
+            .flatten()
+            .filter(|p| !shows_nothing(&p[..]))
+            .count();
+        assert!(
+            standing > 200,
+            "{case}: {standing} px of tree in the picture"
+        );
+        for (i, frame) in seen.iter().enumerate() {
+            let off = frame
+                .iter()
+                .zip(whole)
+                .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 2))
+                .count();
+            assert_eq!(
+                off, 0,
+                "{case}: {off} px of what stands still changed on frame {i}"
+            );
+        }
+    }
+}
+
+/// **Behind the veil nothing dissolves** (the review of #612): what a veiled
+/// node replaces was never drawn, so the frame the veil is lifted it has to be
+/// there whole. Dissolving in, it would let the sky through.
+#[test]
+fn what_replaces_an_unseen_node_behind_the_veil_is_whole_at_once() {
+    let _gpu = gpu_lifecycle::lock();
+    const TEST: &str = "what_replaces_an_unseen_node_behind_the_veil_is_whole_at_once";
+    let camera = CameraPose {
+        eye: glam::DVec3::new(-10.0, 14.0, 8.0),
+        look_dir: glam::Vec3::new(1.0, -0.2, 0.05),
+    };
+    let Some((mut renderer, assets)) = offscreen(camera, Some(DITHER_FADE), TEST) else {
+        return;
+    };
+    let old = hill(&assets, 0, [0, 0, 0], BlockId::STONE, old_top, 8, 0.0);
+    let new = hill(&assets, 1, [0, 0, 0], planks(&assets), old_top, 8, 1.0);
+    renderer.apply_node_updates_veiled([], [old], |_| true);
+    draw(&mut renderer, camera);
+    renderer.apply_node_updates_veiled(
+        [Leaving {
+            id: id(0),
+            sink: 1.0,
+        }],
+        [new],
+        |_| true,
+    );
+    draw(&mut renderer, camera);
+    // The caller let go of the old one: it lifts the veil of the new one only.
+    renderer.unveil_nodes([id(1)]);
+    let first = draw(&mut renderer, camera);
+    let last = settle(&mut renderer, camera);
+    let ground = pixels(&last)
+        .iter()
+        .filter(|p| !shows_nothing(&p[..]))
+        .count();
+    assert!(
+        ground > 2000,
+        "{ground} px of ground: nothing to see through"
+    );
+    let through = pixels(&first)
+        .iter()
+        .zip(pixels(&last))
+        .filter(|(p, q)| shows_nothing(&p[..]) && !shows_nothing(&q[..]))
+        .count();
+    assert_eq!(through, 0, "{through} px of sky through the ground");
 }

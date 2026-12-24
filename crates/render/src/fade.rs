@@ -195,6 +195,12 @@ pub(crate) struct Fades {
     fade: Duration,
     /// Every swap dissolving now or waiting to ([`crate::dissolve`]).
     dissolves: Dissolves,
+    /// Dissolving: the nodes nobody sees once what hides them is drawn
+    /// ([`Leaving::UNSEEN`](crate::Leaving::UNSEEN)), and for how long they have
+    /// stood since. A coarser level closes the mouth of a cave: until it has come in
+    /// the open mouth is still seen, and the sky through it if the ground inside
+    /// had gone.
+    unseen: BTreeMap<NodeId, Duration>,
     /// The fade's length changed: the next step says every dissolving
     /// node's cover again, changed by the step or not -- a node the new
     /// length puts all the way in is otherwise forgotten with the cover of
@@ -211,6 +217,7 @@ impl Fades {
             transition: Transition::Morph,
             fade: Duration::ZERO,
             dissolves: Dissolves::default(),
+            unseen: BTreeMap::new(),
             resend: false,
         }
     }
@@ -258,6 +265,7 @@ impl Fades {
             .filter(|s| s.leaving.is_some() && !s.held(self.half))
             .count()
             + self.dissolves.leaving_count()
+            + self.unseen.len()
     }
 
     pub fn is_on(&self) -> bool {
@@ -266,12 +274,12 @@ impl Fades {
 
     /// Nodes sliding now: still to settle.
     pub fn len(&self) -> usize {
-        self.slides.len() + self.dissolves.len()
+        self.slides.len() + self.dissolves.len() + self.unseen.len()
     }
 
     /// Nothing slides.
     pub fn is_empty(&self) -> bool {
-        self.slides.is_empty() && self.dissolves.is_empty()
+        self.slides.is_empty() && self.dissolves.is_empty() && self.unseen.is_empty()
     }
 
     /// Where `id` stands now, in blocks below full height.
@@ -283,7 +291,9 @@ impl Fades {
 
     /// Whether `id` is on its way out: drawn until its fade is over.
     pub fn leaving(&self, id: NodeId) -> bool {
-        self.slides.get(&id).is_some_and(|s| s.leaving.is_some()) || self.dissolves.leaving(id)
+        self.slides.get(&id).is_some_and(|s| s.leaving.is_some())
+            || self.dissolves.leaving(id)
+            || self.unseen.contains_key(&id)
     }
 
     /// Whether `id`'s trees are drawn now: not while it rises (amendment C).
@@ -311,6 +321,7 @@ impl Fades {
     /// ([`Dissolves::arrive`]).
     pub fn arrive(&mut self, id: NodeId, rise: f32, resident: bool) -> f32 {
         if self.dithers() {
+            self.unseen.remove(&id);
             let stage = self.is_on() && !resident && rise > 0.0;
             self.dissolves.arrive(id, stage);
             return 0.0;
@@ -367,7 +378,16 @@ impl Fades {
     /// Dissolving, a node that slides out here is **held and drawn** until
     /// its whole swap can go, and then dissolves out; one that was never
     /// drawn leaves now.
+    ///
+    /// One that is only no longer seen ([`Leaving::UNSEEN`](crate::Leaving::UNSEEN))
+    /// stands for two fades more: one is for the swap that hides it, the other for
+    /// that swap to be uploaded and begin. It takes no part in any swap.
     pub fn leave(&mut self, id: NodeId, sink: f32, room: bool) -> bool {
+        if self.dithers() && self.is_on() && room && sink == crate::Leaving::UNSEEN {
+            self.dissolves.forget(id);
+            self.unseen.entry(id).or_default();
+            return false;
+        }
         if !self.is_on() || sink <= 0.0 || !room {
             self.forget(id);
             return true;
@@ -414,6 +434,7 @@ impl Fades {
     /// `id` left the arena outright (or the world did): forget its slide.
     pub fn forget(&mut self, id: NodeId) {
         self.slides.remove(&id);
+        self.unseen.remove(&id);
         if self.dithers() {
             self.dissolves.forget(id);
         }
@@ -422,6 +443,7 @@ impl Fades {
     pub fn clear(&mut self) {
         self.slides.clear();
         self.dissolves.clear();
+        self.unseen.clear();
     }
 
     /// Move every slide on by `step` (the frame's, from the caller) and say
@@ -431,12 +453,21 @@ impl Fades {
         out.clear();
         let resend = std::mem::take(&mut self.resend);
         if self.dithers() {
-            let out = Changed {
+            let changed = Changed {
                 covers: &mut out.covers,
                 trees_in: &mut out.trees_in,
                 gone: &mut out.gone,
             };
-            self.dissolves.advance(step, self.fade, resend, out);
+            self.dissolves.advance(step, self.fade, resend, changed);
+            let stands = self.fade * 2;
+            self.unseen.retain(|&id, stood| {
+                *stood += step;
+                if *stood >= stands {
+                    out.gone.push(id);
+                }
+                *stood < stands
+            });
+            out.gone.sort_unstable();
             return;
         }
         let (half, bias) = (self.half, self.bias);
@@ -903,6 +934,49 @@ mod tests {
             assert_eq!(s.gone, [COARSE], "{shorter:?}");
             assert!(f.is_empty(), "{shorter:?}");
         }
+    }
+
+    /// **A node nobody sees any more stands until what hides it is drawn** (the
+    /// review of #612): a coarser level that closes the mouth of a cave comes in
+    /// over a whole fade, and the ground inside has to be behind it until then.
+    #[test]
+    fn a_node_no_longer_seen_outlives_the_swap_that_hides_it() {
+        let mut f = dithering();
+        let mut out = FadeStep::default();
+        f.arrive(id(0), 0.0, false);
+        f.arrive(id(9), 0.0, false);
+        // The swap that hides node 9 lands one frame after 9 is let go.
+        assert!(!f.leave(id(9), crate::Leaving::UNSEEN, true));
+        assert!(f.leaving(id(9)));
+        f.advance(FRAME, &mut out);
+        f.arrive(id(1), 1.0, false);
+        assert!(!f.leave(id(0), 1.0, true));
+        let (mut swap, mut unseen) = (None, None);
+        for frame in 0..200 {
+            f.advance(FRAME, &mut out);
+            assert_eq!(f.cover_of(id(9)), FULL, "it stands whole");
+            if out.gone.contains(&id(0)) {
+                swap = Some(frame);
+            }
+            if out.gone.contains(&id(9)) {
+                unseen = Some(frame);
+                break;
+            }
+        }
+        let (swap, unseen) = (swap.expect("the swap ended"), unseen.expect("node 9 left"));
+        assert!(
+            swap < unseen,
+            "node 9 left on frame {unseen}, the swap ended on {swap}"
+        );
+        assert!(f.is_empty(), "nothing is kept of it");
+        // Taken back while it stands: it is a node like any other again.
+        f.arrive(id(9), 0.0, false);
+        assert!(!f.leave(id(9), crate::Leaving::UNSEEN, true));
+        f.arrive(id(9), 0.0, true);
+        assert!(!f.leaving(id(9)));
+        // No room, or no dissolve: at once.
+        assert!(f.leave(id(9), crate::Leaving::UNSEEN, false));
+        assert!(on().leave(id(9), crate::Leaving::UNSEEN, true));
     }
 
     #[test]

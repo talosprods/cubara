@@ -224,14 +224,17 @@ fn rises_of<S: BuildHasher>(arriving: &[NodeKey], held: &HashSet<NodeKey, S>) ->
 /// How far a drawn node sinks before it leaves (issue #380, amendment A):
 /// its swap's [`swap_delta`] when the selection draws its space with other
 /// nodes -- finer (it split) or coarser (it merged) -- and 0 when nothing
-/// selected does (its space left the render distance) or it is still
-/// selected (the search is sure nothing of it can be seen): those leave at
-/// once, as every node did before. `tiling` is scratch.
+/// selected does (its space left the render distance), which leaves at once,
+/// as every node did before. [`Leaving::UNSEEN`] for one still selected: the
+/// search is sure nothing of it can be seen. `tiling` is scratch.
 fn sink_of(node: NodeKey, selection: &Selection, tiling: &mut Vec<NodeKey>) -> f32 {
     tiling.clear();
     selection.tiling(node, tiling);
-    if tiling.is_empty() || tiling.contains(&node) {
+    if tiling.is_empty() {
         return 0.0;
+    }
+    if tiling.contains(&node) {
+        return Leaving::UNSEEN;
     }
     swap_delta(tiling.iter().map(|n| n.level).fold(node.level, u32::max))
 }
@@ -3726,7 +3729,8 @@ mod tests {
 
     /// Issue #380, amendment A: a node the selection draws with others
     /// sinks one cell of the coarser level before it leaves; one whose space
-    /// nothing selected draws, or that is still selected, leaves at once.
+    /// nothing selected draws leaves at once, and one that is still selected is
+    /// only no longer seen.
     #[test]
     fn a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all() {
         let node = NodeKey::new(2, [0, 0, 0]);
@@ -3739,12 +3743,12 @@ mod tests {
         assert_eq!(sink_of(node, &merged, &mut tiling), 4.0);
         assert_eq!(
             sink_of(node.each_child().next().unwrap(), &split, &mut tiling),
-            0.0
+            Leaving::UNSEEN
         );
         let gone = Selection::of([NodeKey::new(3, [9, 0, 0])]);
         assert_eq!(sink_of(node, &gone, &mut tiling), 0.0);
         let kept = Selection::of([node]);
-        assert_eq!(sink_of(node, &kept, &mut tiling), 0.0);
+        assert_eq!(sink_of(node, &kept, &mut tiling), Leaving::UNSEEN);
         // The renderer is handed each id with its sink.
         assert_eq!(
             leaving(vec![to_node_id(node)], &merged),
