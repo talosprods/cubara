@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use cubara_voxel::{
-    BlockId, BlockRegistry, ChunkCoord, ChunkLight, Face, LightPass, OreRegistry,
+    BlockId, BlockRegistry, Channel, ChunkCoord, ChunkLight, Face, LightPass, OreRegistry,
     StructureRegistry, Vertex,
 };
 use cubara_world::light::{chunk_light, FactsCache, LightRoom};
@@ -164,6 +164,8 @@ struct WorldLight<'a> {
     land: &'a FactsCache,
     room: LightRoom,
     chunks: HashMap<ChunkCoord, ChunkLight>,
+    /// The top of the bare land by column, each looked for once.
+    bare: HashMap<[i32; 2], i32>,
 }
 
 impl WorldLight<'_> {
@@ -190,33 +192,89 @@ impl WorldLight<'_> {
         u32::from(light.sky.at(p.map(|c| c.rem_euclid(SIZE))))
     }
 
+    /// The top of the bare land in a column: its highest block that is not
+    /// air, looked for from its surface down (so no tree is found, and a
+    /// pit's floor is), or the top of its water. Read off the blocks, not
+    /// asked of the light.
+    fn bare_top(&mut self, x: i32, z: i32) -> i32 {
+        if let Some(&top) = self.bare.get(&[x, z]) {
+            return top;
+        }
+        let column = self.world.column(x, z);
+        let mut ground = column.surface;
+        while self
+            .registry
+            .light(self.world.block_at(x, ground, z, self.blocks))
+            .0
+            == LightPass::Clear
+        {
+            ground -= 1;
+        }
+        let top = column.water_top.map_or(ground, |water| water.max(ground));
+        self.bare.insert([x, z], top);
+        top
+    }
+
+    /// Whether the cell `p` is over the bare land.
+    fn over_the_land(&mut self, p: [i32; 3]) -> bool {
+        p[1] > self.bare_top(p[0], p[2])
+    }
+
+    /// The light of a face of the chunk `of` whose front cell `p` lets none
+    /// through: daylight at the top of the bare land, a level less a block
+    /// under it. A chunk with daylight in every open cell shows daylight.
+    fn covered(&mut self, of: ChunkCoord, p: [i32; 3]) -> u32 {
+        let (world, land, room) = (self.world, self.land, &mut self.room);
+        let own = self
+            .chunks
+            .entry(of)
+            .or_insert_with(|| chunk_light(world, land, of, room));
+        if own.sky == Channel::Uniform(15) {
+            return 15;
+        }
+        (15 + (p[1] - self.bare_top(p[0], p[2])).min(0)).max(0) as u32
+    }
+
+    /// The four cells that touch the corner of a face whose front cell is
+    /// `front`, with the cells `u` and `v` beside it.
+    fn round([front, u, v]: [[i32; 3]; 3]) -> [[i32; 3]; 4] {
+        let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        let (a, b) = (add(front, u), add(front, v));
+        [front, a, b, add(a, v)]
+    }
+
     /// §6.1 for the corner of a face whose front cell is `front`, with the
     /// cells `u` and `v` beside it: the front cell always, a side that light
     /// passes, the cell between them if light passes it and at least one side;
-    /// their mean, a half rounded up.
-    fn corner(&mut self, front: [i32; 3], u: [i32; 3], v: [i32; 3]) -> u32 {
-        let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-        let (a, b) = (add(front, u), add(front, v));
-        let between = add(a, v);
-        let mut cells = vec![front];
+    /// their mean, a half rounded up. A front cell light does not pass counts
+    /// with the light such a face of the chunk `of` is given.
+    fn corner(&mut self, of: ChunkCoord, front: [i32; 3], u: [i32; 3], v: [i32; 3]) -> u32 {
+        let [_, a, b, between] = Self::round([front, u, v]);
+        let first = if self.open(front) {
+            self.sky(front)
+        } else {
+            self.covered(of, front)
+        };
+        let mut cells = Vec::new();
         cells.extend([a, b].into_iter().filter(|&p| self.open(p)));
-        if self.open(between) && cells.len() > 1 {
+        if self.open(between) && !cells.is_empty() {
             cells.push(between);
         }
-        let n = cells.len() as u32;
-        let sum: u32 = cells.into_iter().map(|p| self.sky(p)).sum();
+        let n = cells.len() as u32 + 1;
+        let sum: u32 = first + cells.into_iter().map(|p| self.sky(p)).sum::<u32>();
         (2 * sum + n) / (2 * n)
     }
 }
 
-/// How many corners of `built`'s faces were held to §6.1, how many of them
-/// are not in full daylight, and how many nobody sees (behind rock, or a
-/// skirt's). Every one of the first is asserted.
-fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 3] {
+/// How many corners of `built`'s faces were held to §6.1; how many of them
+/// are not in full daylight; how many are of a face whose front cell is rock;
+/// and how many were held to turning into daylight, all of the cells round
+/// them being over the bare land. Every one of the first is asserted.
+fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 4] {
     let Some(geometry) = &built.geometry else {
-        return [0; 3];
+        return [0; 4];
     };
-    let (mut held, mut shaded, mut hidden) = (0, 0, 0);
+    let (mut held, mut shaded, mut covered, mut daylit) = (0, 0, 0, 0);
     for quad in geometry.mesh.quads() {
         // A latent riser has no height until the morph opens it, and takes the
         // light of the cell it looks into whole.
@@ -244,17 +302,18 @@ fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 3] {
                 step[k] = outward;
                 steps.push(step);
             }
-            // A face on a node's border is drawn wherever the mesher is not
-            // sure its neighbour covers it. Where rock does, nobody sees it
-            // and it has no light to hold to. Nor has a skirt, which hangs
-            // from a wall on the border over cells that have no face of
-            // their own, in the wall's light: there is no block behind it.
+            // A skirt hangs from a wall on the border over cells that have
+            // no face of their own, in the wall's light: there is no block
+            // behind it, and it has no light of its own to hold to.
             let behind: [i32; 3] = std::array::from_fn(|k| front[k] - normal[k]);
-            if !light.open(front) || !light.solid(behind) {
-                hidden += 1;
+            if !light.solid(behind) {
                 continue;
             }
-            let want = light.corner(front, steps[0], steps[1]);
+            // A face on a node's border is drawn wherever the mesher is not
+            // sure its neighbour covers it: where rock does, it is held to
+            // the light such a face is given.
+            covered += usize::from(!light.open(front));
+            let want = light.corner(built.node.chunk_origin(), front, steps[0], steps[1]);
             assert_eq!(
                 v.sky(),
                 want,
@@ -265,9 +324,24 @@ fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 3] {
             assert!(v.parent_sky() >= v.sky(), "{:?}: {p:?}", built.node);
             held += 1;
             shaded += usize::from(want < 15);
+            // Over the bare land the level above shows daylight, shade of a
+            // tree or not: a corner none of whose cells is under that land
+            // turns into daylight, and a swap of levels changes no light.
+            let round = WorldLight::round([front, steps[0], steps[1]]);
+            if round.into_iter().all(|cell| light.over_the_land(cell)) {
+                assert_eq!(
+                    v.parent_sky(),
+                    15,
+                    "{:?}: over the land at {p:?}, a {:?} face with {} of its own",
+                    built.node,
+                    quad[0].face(),
+                    v.sky()
+                );
+                daylit += 1;
+            }
         }
     }
-    [held, shaded, hidden]
+    [held, shaded, covered, daylit]
 }
 
 /// A column of dry land with a tree's leaves over it, near the origin.
@@ -287,6 +361,10 @@ fn under_a_tree(world: &World, registry: &BlockRegistry, blocks: TerrainBlocks) 
 /// it. The cells are read from the world's light chunk by chunk, so a corner
 /// on a node's border is held to what its neighbour holds it to: a seam
 /// between two nodes is a corner that fails here.
+///
+/// **And over the bare land every corner turns into daylight** (§6.2, as
+/// built): what the level above shows there, so the shade under a tree fades
+/// out over level 0's band and a swap changes nothing.
 #[test]
 fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
     let (world, registry, blocks) = setup();
@@ -310,20 +388,28 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
             land: &land,
             room: LightRoom::default(),
             chunks: HashMap::new(),
+            bare: HashMap::new(),
         };
-        let (mut held, mut shaded, mut hidden) = (0, 0, 0);
+        let mut sums = [0; 4];
         for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
-            let [h, s, behind] = held_to_the_rule(&built, &mut light);
-            held += h;
-            shaded += s;
-            hidden += behind;
+            let counts = held_to_the_rule(&built, &mut light);
+            sums = std::array::from_fn(|i| sums[i] + counts[i]);
         }
+        let [held, shaded, covered, daylit] = sums;
         println!(
-            "{name} at {x} {y} {z}: {held} corners, {shaded} not in full daylight, {hidden} unseen"
+            "{name} at {x} {y} {z}: {held} corners, {shaded} not in full daylight, \
+             {covered} of faces rock covers, {daylit} that turn into daylight"
         );
-        assert!(hidden * 5 < held, "{name}: {hidden} corners nobody sees");
         assert!(held > 2_000, "{name}: only {held} corners");
         assert!(shaded > 100, "{name}: only {shaded} corners in any shade");
+        assert!(
+            covered > 40,
+            "{name}: only {covered} corners of covered faces"
+        );
+        assert!(
+            daylit > 1_000,
+            "{name}: only {daylit} corners over the land"
+        );
     }
 }
 

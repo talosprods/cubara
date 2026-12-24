@@ -791,14 +791,14 @@ pub(crate) fn greedy_mesh_morph(
     let lit_dims = [dims[0] + 2, dims[1] + 2, dims[2] + 2];
     let asked: Vec<std::cell::Cell<u16>> = match light {
         MeshLight::Uniform(_) => Vec::new(),
-        MeshLight::Cells(_) => {
+        MeshLight::Cells { .. } => {
             vec![std::cell::Cell::new(0); (lit_dims[0] * lit_dims[1] * lit_dims[2]) as usize]
         }
     };
     let lit = |p: [i32; 3]| -> Option<CellLight> {
         let cell = match light {
             MeshLight::Uniform(all) => return Some(all),
-            MeshLight::Cells(cell) => cell,
+            MeshLight::Cells { cell, .. } => cell,
         };
         // No face of the lattice has a corner further out than one step.
         if (0..3).any(|k| !(-1..=dims[k]).contains(&p[k])) {
@@ -928,13 +928,23 @@ pub(crate) fn greedy_mesh_morph(
                             let ao = wall_ao(&solid, scale, (d, u, v), air_d, sign, (uu, vv), ao);
                             (ao, [0; 4])
                         };
-                        let light = corner_light(|du, dv| {
+                        let front = |du: i32, dv: i32| {
                             let mut p = [0i32; 3];
                             p[d] = air_d;
                             p[u] = uu + du;
                             p[v] = vv + dv;
-                            lit(p)
-                        });
+                            p
+                        };
+                        let light = corner_light(
+                            |du, dv| lit(front(du, dv)),
+                            || match light {
+                                MeshLight::Uniform(all) => all,
+                                MeshLight::Cells { covered, .. } => {
+                                    let p = front(0, 0);
+                                    covered(p[0], p[1], p[2])
+                                }
+                            },
+                        );
                         MaskCell {
                             sign,
                             ao,
@@ -2464,8 +2474,71 @@ mod tests {
         };
         assert_eq!(cut(MeshLight::FULL), (0, 15), "in full light");
         // The mean of three cells at 3 and one at 15 is 6.
-        assert_eq!(cut(MeshLight::Cells(&lit(true))), (1, 6), "bright ends");
-        assert_eq!(cut(MeshLight::Cells(&lit(false))), (0, 3), "bright sides");
+        let covered = |_: i32, _: i32, _: i32| CellLight::DARK;
+        let (ends, sides) = (lit(true), lit(false));
+        let ends = MeshLight::Cells {
+            cell: &ends,
+            covered: &covered,
+        };
+        let sides = MeshLight::Cells {
+            cell: &sides,
+            covered: &covered,
+        };
+        assert_eq!(cut(ends), (1, 6), "bright ends");
+        assert_eq!(cut(sides), (0, 3), "bright sides");
+    }
+
+    /// **A face the neighbour covers is lit as it is told** (`docs/LIGHT.md`
+    /// §6.1, as built): a block on the chunk's side whose neighbour is rock
+    /// keeps its face for a neighbour at another level of detail, and that
+    /// face has no open cell in front of it to take its light from. It is
+    /// asked for by the place of that cell, once, and is not black.
+    #[test]
+    fn a_face_its_neighbour_covers_is_lit_as_it_is_told() {
+        let registry = registry();
+        let c = ctx(&registry);
+        let mut chunk = empty();
+        let last = Chunk::SIZE - 1;
+        set(&mut chunk, last, 5, 5);
+        // Daylight everywhere inside, rock beyond the side.
+        let cell = |x: i32, _: i32, _: i32| (x < Chunk::SIZE as i32).then_some(CellLight::FULL);
+        let covered = |x: i32, y: i32, z: i32| {
+            assert_eq!([x, y, z], [Chunk::SIZE as i32, 5, 5], "the cell in front");
+            CellLight {
+                sky: 9,
+                parent_sky: 11,
+                block: 0,
+            }
+        };
+        let mesh = chunk
+            .build_mesh_lit(
+                &c,
+                |_, _, _| false,
+                |_, _, _| true,
+                |_, _, _| true,
+                |_, _, _| Beside::Open,
+                None,
+                MeshLight::Cells {
+                    cell: &cell,
+                    covered: &covered,
+                },
+            )
+            .opaque;
+        let side = mesh
+            .quads()
+            .find(|quad| quad[0].face() == Face::PosX)
+            .expect("the face on the chunk's side");
+        for v in side {
+            assert_eq!((v.sky(), v.parent_sky()), (9, 11));
+        }
+        let top = mesh
+            .quads()
+            .find(|quad| quad[0].face() == Face::PosY)
+            .expect("a top");
+        assert!(
+            top.iter().all(|v| v.sky() == 15),
+            "the open faces are as they were"
+        );
     }
 
     fn empty() -> Chunk {

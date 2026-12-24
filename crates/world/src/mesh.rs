@@ -751,10 +751,17 @@ fn mesh_faces_with(
         node_light(around, land)
     });
     let cell = |x: i32, y: i32, z: i32| light.as_ref().and_then(|l| l.cell(x, y, z));
+    let in_the_ground = |x: i32, y: i32, z: i32| {
+        let light = light.as_ref().expect("asked of a node that has light");
+        light.covered(x, y, z)
+    };
     let lit = match &light {
         None => MeshLight::FULL,
         Some(NodeLight::Uniform(all)) => MeshLight::Uniform(*all),
-        Some(_) => MeshLight::Cells(&cell),
+        Some(_) => MeshLight::Cells {
+            cell: &cell,
+            covered: &in_the_ground,
+        },
     };
     let built = build_node_bounded(
         chunk,

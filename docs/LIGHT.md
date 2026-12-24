@@ -332,6 +332,14 @@ These are the cells `vertex_ao` already reads. `MaskCell` gains `sky`, `parent_s
 the same `==` that keeps shade apart. Whole levels merge better than finer ones: +7.9% quads against +12.5% on the same land [M].
 `push_quad` cuts a quad along the diagonal its **shade times light** asks for, not the shade alone, or a round pool of light looks like a pinwheel.
 
+**As built (step 7): a face whose front cell is rock.** There is one on a node's border only: the neighbour of its own level covers it, and it is drawn for a neighbour
+at another level of detail that draws its ground lower there (`cubara_world::mesh`, "a face is dropped only when the outside is solid for *every* neighbour"). It is seen at
+a change of level and where the land is still loading. It has no `f` to read, and counted as dark it was a black wall at the edge of what is loaded. So it is lit **as the
+level above would show it**: 15 at the top of the bare land and one level less for each block under it (`NodeLight::covered`), with `a`, `b` and `c` counted as for any face.
+The side of a block of the surface is in daylight; a face 15 blocks under the land is dark, cave or not. Two things it gets wrong, both only while a neighbour is at another
+level: in a cave less than 15 blocks under the land such a face is lit by its depth and not by the cave; and a node with daylight in every open cell answers 15 at any depth,
+because asking cell by cell for these faces alone would take the short way from most nodes (§5.3).
+
 What it does to level 0's quads, on two made-up lands with one kind of rock: **+1.8% to +2.9%** in one, **+7.9%** in the other, with far more caves and trees [M].
 With torches everywhere +10 to +26%. The game's own land, with rivers, canyons and rock layers, is not measured: step 7 does that before any shader reads the light.
 
@@ -404,7 +412,7 @@ fn sky_curve(level: f32) -> f32 { return select(exp2(-0.70823 * (15.0 - level)),
 // mesh.wgsl, vs_main, after `lit_ao`; `light` is the face's light at this hour (§7.2), `morph` the factor of the vertex's place and level
 let sky   = mix(sky_curve(own_sky), sky_curve(parent_sky), morph);
 let hour  = max(light.r, max(light.g, light.b));
-let floor = CAVE_FLOOR / max(hour, 0.01);           // so the darkest cave is as bright at noon as at midnight
+let floor = CAVE_FLOOR / max(hour, 0.01);           // so the hour does not take the floor away again
 let seen  = max(sky, min(floor, 1.0));
 out.ao_haze.x = lit_ao * seen;
 out.ao_haze.y = max(haze * sky, moving_fog);        // or a black cave wall glows blue; the moving edge fog and the under-water branch stay as they are
@@ -416,6 +424,11 @@ out.ao_haze.y = max(haze * sky, moving_fog);        // or a black cave wall glow
   vertex stage read -0.1 and -0.2% (¹²⁸), a test per node -0.3 to -0.4% (¹²⁶ [R]). So budget 0.004 ms for this step and for step 4 each, and measure them apart (§11.3).
 - With all levels 15 the sum is what step 1 left. The far terrain is always 15 and does not change.
 - `0.8 a level` is the classic game's old rule ([S: the classic game's wiki, page Light]), read as brightness on screen.
+- **As built (step 7): the floor holds by day, and by night there is no shade.** `min(floor, 1.0)` keeps a cave from being brighter than the open at the same hour. With
+  the floor at 0.08 and the hours of §7 that is reached before midnight: a top face has 0.39 of light at noon, 0.098 at dusk and 0.018 at midnight, so from dusk to dawn
+  `seen` is 1 for every level, and a cave, the shade under a tree and the open are one brightness: the night's. The darkest cave is the same at noon and at dusk [M: 0.0195
+  and 0.0194 of full white, the open falling to a quarter] and at midnight it is the open's 0.0044. With the 0.005 of step 10 the floor is under the night's light and
+  caves are darker than the night again.
 - `CAVE_FLOOR`: **0.08 until the torch is in the game (step 10), then 0.005**. At 0.08 textures of 0.5, 0.3 and 0.15 show at 56, 43 and 29 of 255 in the open; at 0.02 they would be 25, 18 and 10, too alike to follow a rock layer by its colour, which is how he digs before he can make a lamp. At 0.005 the brightest of them is 8, and 3 in a corner [M].
 - `water.wgsl`: its light is whole for a face, so the sky, the floor and the lamp are multiplied into the flat `light` in the vertex stage. No input is added.
 
@@ -718,7 +731,7 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `without_light_and_in_the_open_a_mesh_is_the_mesh_it_was` (world), `a_level_of_daylight_is_four_fifths_of_the_brightness`, and every golden of open land, unblessed (the design's `full_light_is_todays_picture`) | the curve is not exactly 1 at 15; light splits a quad or turns a diagonal in the open |
 | `a_tunnel_dims_a_level_a_block_from_its_mouth`, `every_corner_is_the_mean_of_the_open_cells_that_touch_it` (world, no GPU: a dug tunnel through two chunk borders; every corner round a pit and under a tree against the world's own light) | a corner reads a wrong cell, light comes through rock or round two walls, a node and its neighbour disagree on their border |
 | `a_cave_is_dark_and_its_mouth_is_not` (four goldens of a dug tunnel), `a_dark_wall_takes_no_haze`, `a_house_is_lit_by_its_window` (golden) | light leaks through rock, or the haze lights the wall |
-| `the_darkest_cave_is_one_at_noon_and_midnight` | the floor is multiplied by the hour |
+| `the_darkest_cave_is_one_by_day_and_no_brighter_than_the_night` (noon and dusk are one brightness; at midnight the cave is the open's) | the floor is multiplied by the hour, or a cave is brighter than the night outside it |
 | `coarse_light_is_near_a_solve` (coarse nodes **with caves**; a bound for too dark and one for too bright) | a term or a step width is wrong |
 | `the_formula_is_its_three_lines` (random tops, water and roofs; and how many cells it asks for) | a term or the climb is off by one; a cell over its own ground asks round for nothing |
 | `the_bed_is_one_brightness_near_and_far` | near and far count depth from another block |

@@ -60,6 +60,37 @@ impl NodeLight<'_> {
             NodeLight::Coarse(coarse) => coarse.cell(x, y, z),
         }
     }
+
+    /// The light of a face whose front cell `(x, y, z)` lets none through
+    /// (`cubara_voxel::MeshLight::Cells`): one on the node's border that
+    /// its neighbour of the same level covers, kept for a neighbour at
+    /// another level of detail that draws its ground lower there. It is seen
+    /// at a change of level and where the land is still loading.
+    ///
+    /// **As the level above would show it** (`docs/LIGHT.md` §6.1, as built):
+    /// daylight at the top of the bare land, and a level less for each block
+    /// under it, so the side of a block of the surface is in daylight and one
+    /// deep under the land is dark, cave or not. The same sum at every level,
+    /// from the tops each level has anyway. A node with one light everywhere
+    /// shows that light on these faces too, whatever their depth: asking
+    /// cell by cell for them alone would take the short way from most nodes.
+    pub(crate) fn covered(&self, x: i32, y: i32, z: i32) -> CellLight {
+        let under_the_top = match self {
+            NodeLight::Uniform(all) => return *all,
+            NodeLight::Fine(fine) => fine.floor + y - fine.bare_top(x, z),
+            NodeLight::Coarse(coarse) => {
+                let top = coarse.top(x, z);
+                coarse.corner[1] + y - top.water.map_or(top.ground, |water| water.max(top.ground))
+            }
+        };
+        // Over the top there is a trunk or something built: in the open.
+        let sky = (i32::from(MAX_LIGHT) + under_the_top.min(0)).max(0) as u8;
+        CellLight {
+            sky,
+            parent_sky: sky,
+            block: 0,
+        }
+    }
 }
 
 /// The blocks a node's light is asked about: its own, and its neighbours'.
@@ -118,13 +149,12 @@ pub(crate) fn node_light<'a>(around: Around<'a>, land: &FactsCache) -> NodeLight
         bare,
         floor: coord.world_block()[1],
     };
-    // One light everywhere and all of it under the land's top: the level
-    // above shows the same.
+    // No daylight anywhere and all of it deep under the land's top: the
+    // level above shows the same, and so does a face rock covers.
     match uniform {
-        Some((sky, block)) if fine.is_under_the_land() => NodeLight::Uniform(CellLight {
-            sky,
-            parent_sky: sky,
+        Some((0, block)) if fine.is_deep_under_the_land() => NodeLight::Uniform(CellLight {
             block,
+            ..CellLight::DARK
         }),
         _ => NodeLight::Fine(fine),
     }
@@ -150,10 +180,11 @@ impl Fine<'_> {
         tops.bare_at(x % Chunk::SIZE, z % Chunk::SIZE)
     }
 
-    /// Whether every cell the chunk's faces read is at or under the top of
-    /// the bare land in its column.
-    fn is_under_the_land(&self) -> bool {
-        let highest = self.floor + SIZE;
+    /// Whether every cell the chunk's faces read is so far under the top of
+    /// the bare land in its column that a face rock covers is dark there
+    /// ([`NodeLight::covered`]): as many blocks as light has levels.
+    fn is_deep_under_the_land(&self) -> bool {
+        let highest = self.floor + SIZE + i32::from(MAX_LIGHT);
         (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| highest <= self.bare_top(x, z)))
     }
 

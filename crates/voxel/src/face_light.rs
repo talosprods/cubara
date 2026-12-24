@@ -50,9 +50,20 @@ pub enum MeshLight<'a> {
     /// asked: a node in the open air, one deep in the rock, or the light
     /// switched off ([`CellLight::FULL`]).
     Uniform(CellLight),
-    /// The light of the cell `(x, y, z)` of the lattice, or of one a step
-    /// outside it on any axis. `None` where no light passes (rock).
-    Cells(&'a dyn Fn(i32, i32, i32) -> Option<CellLight>),
+    /// Asked cell by cell.
+    Cells {
+        /// The light of the cell `(x, y, z)` of the lattice, or of one a step
+        /// outside it on any axis. `None` where no light passes (rock).
+        cell: &'a dyn Fn(i32, i32, i32) -> Option<CellLight>,
+        /// The light a face is drawn in whose front cell `(x, y, z)` lets
+        /// none through. There is such a face on a node's border only: the
+        /// neighbour of its own level covers it, and it is drawn for the one
+        /// of another level of detail that leaves it open
+        /// (`cubara_world::mesh`). So it is seen at a change of level and
+        /// where the land is still loading, and what it shows there has to
+        /// be the land's light, not black.
+        covered: &'a dyn Fn(i32, i32, i32) -> CellLight,
+    },
 }
 
 impl MeshLight<'_> {
@@ -121,10 +132,15 @@ impl CornerLight {
 /// The diagonal cell is left out behind two walls because light cannot get
 /// from there to the corner: counted, a lamp in the next room would shine
 /// through the crack between two blocks.
-pub(crate) fn corner_light(cell: impl Fn(i32, i32) -> Option<CellLight>) -> CornerLight {
-    // A front cell is open, or there would be no face. Asked of something
-    // that says otherwise, the face is dark.
-    let front = cell(0, 0).unwrap_or(CellLight::DARK);
+///
+/// `covered` is the light of a face whose front cell lets none through
+/// ([`MeshLight::Cells`]), asked only for such a face: it stands in for the
+/// front cell, and the cells beside it count as for any other.
+pub(crate) fn corner_light(
+    cell: impl Fn(i32, i32) -> Option<CellLight>,
+    covered: impl FnOnce() -> CellLight,
+) -> CornerLight {
+    let front = cell(0, 0).unwrap_or_else(covered);
     // The nine cells that touch the face's corners, each asked once:
     // `round[dv + 1][du + 1]`.
     let round: [[Option<CellLight>; 3]; 3] = std::array::from_fn(|j| {
@@ -196,15 +212,46 @@ mod tests {
         }
     }
 
+    /// What an open front cell never asks for.
+    fn dark() -> CellLight {
+        CellLight::DARK
+    }
+
+    /// A face whose front cell is rock is one a neighbour at another level
+    /// of detail lays open. It shows the light it is given for that, with
+    /// the open cells beside it counted as for any face: never black for
+    /// having no cell of its own.
+    #[test]
+    fn a_covered_face_shows_the_light_it_is_given() {
+        let given = || CellLight {
+            sky: 12,
+            parent_sky: 13,
+            block: 2,
+        };
+        let buried = corner_light(cells(["###", "###", "###"]), given);
+        assert_eq!(buried.sky, [12; 4]);
+        assert_eq!(buried.parent_sky, [13; 4]);
+        assert_eq!(buried.block, [2; 4]);
+        // The cell over it is open sky: 12 and 15 make 13.5, so 14, at the
+        // two corners that touch it.
+        let under_the_sky = corner_light(cells(["###", "###", "#f#"]), given);
+        assert_eq!(under_the_sky.sky, [12, 12, 14, 14]);
+        // An open front cell is its own light, and nothing is asked.
+        let open = corner_light(cells(["###", "#7#", "###"]), || {
+            panic!("the front cell is open")
+        });
+        assert_eq!(open.sky, [7; 4]);
+    }
+
     #[test]
     fn a_face_in_one_light_shows_that_light() {
         assert_eq!(
-            corner_light(|_, _| sky(9)).sky,
+            corner_light(|_, _| sky(9), dark).sky,
             [9; 4],
             "nothing to take a mean of"
         );
         // And walls round it take nothing off: that is the shade's to do.
-        let walled = corner_light(cells(["###", "#9#", "###"]));
+        let walled = corner_light(cells(["###", "#9#", "###"]), dark);
         assert_eq!(walled.sky, [9; 4]);
     }
 
@@ -212,7 +259,7 @@ mod tests {
     fn a_corner_is_the_mean_of_the_open_cells_that_touch_it() {
         // Corner 0 touches the cells at -1: 4, 8, 2 and the front's 6 make 5.
         // Corner 2 touches those at +1: 6, 7, 9, f make 9.25, so 9.
-        let light = corner_light(cells(["428", "867", "19f"]));
+        let light = corner_light(cells(["428", "867", "19f"]), dark);
         assert_eq!(light.sky[0], 5);
         assert_eq!(light.sky[2], 9);
         // Corner 1 is +1 along the first axis, -1 along the second: 6, 7, 2
@@ -225,7 +272,7 @@ mod tests {
     #[test]
     fn a_half_rounds_up() {
         // 6 and 7 with the two others walls: 6.5.
-        let light = corner_light(cells(["###", "#67", "###"]));
+        let light = corner_light(cells(["###", "#67", "###"]), dark);
         assert_eq!(light.sky[1], 7);
         assert_eq!(light.sky[2], 7);
         assert_eq!(light.sky[0], 6, "only the front cell touches it");
@@ -235,10 +282,10 @@ mod tests {
     fn no_light_comes_round_two_walls() {
         // The diagonal cell is bright and both cells beside it are walls: a
         // lamp in the next room. The corner keeps the front cell's light.
-        let light = corner_light(cells(["###", "#2#", "##f"]));
+        let light = corner_light(cells(["###", "#2#", "##f"]), dark);
         assert_eq!(light.sky, [2; 4]);
         // One of the two open, and it is a way round: 2, 2 and 15 make 6.33.
-        let light = corner_light(cells(["###", "#22", "##f"]));
+        let light = corner_light(cells(["###", "#22", "##f"]), dark);
         assert_eq!(light.sky[2], 6);
     }
 
@@ -251,7 +298,7 @@ mod tests {
                 block: if du < 0 { 12 } else { 0 },
             })
         };
-        let light = corner_light(cell);
+        let light = corner_light(cell, dark);
         assert_eq!(light.sky, [10; 4]);
         assert_eq!(light.parent_sky, [8, 6, 6, 8]);
         assert_eq!(light.block, [6, 0, 0, 6]);

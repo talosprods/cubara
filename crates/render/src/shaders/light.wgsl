@@ -25,8 +25,10 @@ fn sky_curve(level: f32) -> f32 {
 // What is seen of a face that `sky` of the daylight reaches (`sky_curve`),
 // `face` being the light of the hour on it (`face_light`). Never less than
 // the floor; and the floor is divided by the hour's light, which the pixel
-// multiplies by again, so the darkest cave is as bright at noon as at
-// midnight and does not go black when the sun sets over it.
+// multiplies by again, so the darkest cave is as bright at dusk as at noon
+// and does not go black when the sun sets over it. Never more than the
+// face's own light: in a night darker than the floor a cave is as dark as
+// the open, not brighter.
 fn seen_light(sky: f32, face: vec3<f32>) -> f32 {
     let hour = max(face.r, max(face.g, face.b));
     return max(sky, min(CAVE_FLOOR / max(hour, 0.01), 1.0));
