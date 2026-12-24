@@ -107,7 +107,7 @@ fn a_sinkhole_keeps_to_its_reach() {
 #[test]
 fn the_ground_is_whole_but_for_sinkholes() {
     let (gen, holes) = land();
-    let before = WorldGen::new(DEFAULT_TEST_SEED);
+    let before = gen.without_caves();
     let (mut grass, mut rock, mut opened) = (0, 0, 0);
     for hole in &holes {
         let [min, max] = round(hole, 8);
@@ -160,7 +160,7 @@ fn the_ground_is_whole_but_for_sinkholes() {
 #[test]
 fn a_sinkhole_lies_well_on_the_land() {
     let (gen, holes) = land();
-    let before = WorldGen::new(DEFAULT_TEST_SEED);
+    let before = gen.without_caves();
     for hole in &holes {
         let [min, max] = round(hole, 0);
         let [before, gen] = [&before, &gen].map(|gen| gen.tiled(min, max));
@@ -188,6 +188,43 @@ fn a_sinkhole_lies_well_on_the_land() {
         assert!((9..=23).contains(&wall), "{rim:?}: {hole:?}");
         assert!((4..=18).contains(&end), "{rim:?}: {hole:?}");
     }
+}
+
+/// **And it would on any land**, not only where a cave happens to lie under it: over every
+/// node of the cracks, in ten directions. (Few of a land's saddles have a cave.)
+#[test]
+fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
+    let gen = WorldGen::new(DEFAULT_TEST_SEED);
+    let net = &gen.cracks.as_ref().expect("a world with cracks").net;
+    let land = gen.unsunk();
+    let ways = TURNS.map(|(up, _)| [up, up.map(|v| -v)]).concat();
+    let (mut asked, mut taken) = (0, 0);
+    for (node, mouth) in net.nodes_near([-SIDE / 2; 2], [SIDE / 2 - 1; 2], 0) {
+        let floor = land.top_at(mouth) + 1 - (DEPTH[0] + DEPTH[1]) / 2;
+        let shape = Shape::of(net, node, floor);
+        for &up in &ways {
+            asked += 1;
+            let hole = Sinkhole {
+                mouth,
+                floor,
+                up,
+                shape,
+            };
+            let Some((_, hole)) = land.lies_for(hole) else {
+                continue;
+            };
+            taken += 1;
+            let over = |at: Place| land.top_at(at) + 1 - floor;
+            let [left, right] = hole.sides().map(over);
+            let wall = over(hole.place(-hole.shape.wall - 3 * BLOCK, 0));
+            let what = || format!("{:?}: {hole:?}", [left, wall, right]);
+            assert!((left - right).abs() <= TILT, "one side is high, {}", what());
+            assert!(left.max(right) <= wall + TILT, "a low wall, {}", what());
+            assert!((WALL[0]..=WALL[1]).contains(&wall), "{}", what());
+        }
+    }
+    println!("{taken} of {asked} lie well");
+    assert!(taken > 1_000 && taken < asked / 2, "{taken} of {asked}");
 }
 
 /// **It is dry**: its floor lies over the sea's level, and no water stands or runs in it
@@ -278,7 +315,7 @@ fn a_sinkhole_can_be_walked_in_and_out() {
 #[test]
 fn every_level_stands_in_a_sinkhole() {
     let (gen, holes) = land();
-    let mut lower = [0; 3];
+    let (mut lower, mut farthest) = ([0; 3], 0);
     for hole in holes.iter().step_by(3) {
         let [min, max] = round(hole, 16);
         let whole = gen.tiled(min, max);
@@ -296,6 +333,13 @@ fn every_level_stands_in_a_sinkhole() {
                 assert_eq!(job.column(x, z), whole.column(x, z), "({x}, {z})");
             }
         }
+        // And one that has no more of it than its farthest column.
+        let mouth = column_of(hole.mouth);
+        let far = |[x, z]: [i32; 2]| (x - mouth[0]).abs().max((z - mouth[1]).abs());
+        let in_it = columns([min, max]).filter(|&[x, z]| whole.has_sunk(x, z));
+        let end @ [x, z] = in_it.max_by_key(|&at| far(at)).expect("a column of it");
+        assert_eq!(gen.tiled(end, end).column(x, z), whole.column(x, z));
+        farthest = farthest.max(far(end));
         let alone = WorldGen::with_maps(gen.seed(), gen.maps().clone());
         let quads = [8, 16].map(|quad| gen.lod(quad, min, max));
         let wide = gen.lod(32, min, max);
@@ -329,15 +373,16 @@ fn every_level_stands_in_a_sinkhole() {
             }
         }
     }
-    println!("cells of 2, 4 and 8 that lie lower in them: {lower:?}");
+    println!("cells of 2, 4 and 8 that lie lower in them: {lower:?}; {farthest} blocks far");
     assert!(lower.iter().all(|&n| n > 100), "{lower:?}");
+    assert!(farthest > REACH / 2, "{farthest}");
 }
 
 /// **No tree stands in one**, in the way of who walks down and in front of the cave.
 #[test]
 fn no_tree_stands_in_a_sinkhole() {
     let (gen, holes) = land();
-    let before = WorldGen::new(DEFAULT_TEST_SEED);
+    let before = gen.without_caves();
     let mut none = 0;
     for hole in &holes {
         let [min, max] = round(hole, 0).map(|at| at.map(|v| v.div_euclid(16)));
@@ -389,6 +434,22 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
     }
     println!("{beyond} jobs, by their kind so many columns that sank: {sunk:?}");
     assert!(sunk.iter().all(|&n| n > 0), "{sunk:?}");
+}
+
+/// **With the valleys that those near it go by**, in the next regions too. (Those of a
+/// valley are the widest that the maps are made in, and four of them meet at the origin.)
+#[test]
+fn the_valleys_of_a_jobs_sinkholes_are_made_ready() {
+    let gen = WorldGen::new(DEFAULT_TEST_SEED);
+    let at = [DECIDES + 40, 3_000];
+    gen.prepare_sinkholes(at, at);
+    let [min, max] = [at.map(|v| v - DECIDES), at.map(|v| v + DECIDES)];
+    let [first, last] = caves::valleys_round(min, max);
+    assert!(first[0] < 0 && min[0] > 0, "all in one region");
+    for square in columns([first, last]) {
+        gen.valley_level(square);
+        assert_eq!(gen.maps().made_by_others(), 0, "the valley {square:?}");
+    }
 }
 
 /// The sinkholes and the land in them, bit for bit.

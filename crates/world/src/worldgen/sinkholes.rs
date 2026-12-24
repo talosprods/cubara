@@ -77,6 +77,9 @@ const LOOKS: i64 = 12;
 /// from it than this: a cell and a half along both.
 const PASSAGE: i32 = 160;
 const BESIDE: i32 = 205;
+/// How far from a job the land lies that decides its sinkholes: a node that is fit for one
+/// asks those beside it, and the end of a second passage is the farthest a node looks.
+const DECIDES: i32 = REACH + BESIDE + 2 * PASSAGE;
 
 /// How far a sinkhole reaches from its node, blocks: the floor lies to one side of
 /// that, and the slope beyond it, as far as the waves take it.
@@ -223,7 +226,7 @@ impl Sinkhole {
         let at = middle(x, z);
         let low = self.floor - 1;
         let left = self.left(at);
-        if left >= UNIT || land <= low {
+        if left >= UNIT {
             return None;
         }
         let over = i64::from(land - low);
@@ -522,10 +525,7 @@ impl WorldGen {
         if nodes.iter().all(is_known) {
             return;
         }
-        // A node that is fit asks the eight round it, and the far end of a second passage
-        // is the farthest that a node looks.
-        let far = REACH + BESIDE + 2 * PASSAGE;
-        let (min, max) = (min.map(|v| v - far), max.map(|v| v + far));
+        let (min, max) = (min.map(|v| v - DECIDES), max.map(|v| v + DECIDES));
         self.maps.prepare(min, max, 2);
         let [first, last] = caves::valleys_round(min, max);
         self.maps.prepare_valleys(first, last);
