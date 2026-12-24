@@ -61,5 +61,5 @@ pub use tree_shape::{tree_bounds, tree_part_at, TreePart};
 pub use voxel::{
     face_ao_of, riser_map, Beside, Chunk, MeshContext, MorphColumns, WATER_SURFACE_DROP_16THS,
 };
-pub use water::{FlowTile, GenWater, WaterLook};
+pub use water::{GenWater, Sheet, WaterLook};
 pub use watertight::{watertight, Split};
