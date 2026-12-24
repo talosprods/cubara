@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cubara_voxel::{BlockId, Chunk, FluidState};
+use cubara_voxel::{BlockId, Chunk, FluidState, GenWater};
 
 use super::*;
 use crate::worldgen::canyon::tests_walls::floor_of_a_canyon;
@@ -354,6 +354,36 @@ fn the_river_in_a_canyon_is_at_rest() {
         walked.river_tops > 1_000 && walked.river_under > 100 && walked.steps > 10,
         "too little water to tell: {walked:?}"
     );
+}
+
+/// How far a river runs into a trench is how full it is drawn: its top block, and what
+/// lies under that is full. The sea stands, however full.
+#[test]
+fn a_river_runs_as_far_as_it_is_full() {
+    let sixteenths = [
+        (16, 0),
+        (14, 0),
+        (13, 1),
+        (11, 2),
+        (9, 3),
+        (8, 4),
+        (6, 5),
+        (4, 6),
+    ];
+    for (fill16, reach) in sixteenths {
+        let top = 70;
+        for flow in 1..=8 {
+            let water = GenWater { top, fill16, flow };
+            assert_eq!(generated(water, top), river(reach), "{fill16} sixteenths");
+            assert_eq!(generated(water, top - 1), river(0), "under them");
+        }
+        let water = GenWater {
+            top,
+            fill16,
+            flow: 0,
+        };
+        assert_eq!(generated(water, top), STILL);
+    }
 }
 
 /// A chunk's codes are its blocks, one by one: solid, open, a player's water and the

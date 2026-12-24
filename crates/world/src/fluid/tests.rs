@@ -1189,6 +1189,34 @@ fn a_pit_walled_off_in_a_river_stays_dry() {
     }
 }
 
+/// So does one on a step of a brook, where the river runs on a block lower under his wall;
+/// and with the walls out again the brook is as it was.
+#[test]
+fn a_pit_walled_off_on_a_step_stays_dry() {
+    let made = brook_tank();
+    let mut under_a_wall = 0;
+    for pit in brook() {
+        let [x, y, z] = pit;
+        let mut walls = Vec::new();
+        for [dx, dz] in DIRECTIONS.into_iter().chain(CORNERS) {
+            let at = |dy: i32| [x + dx, y + dy, z + dz];
+            walls.extend(
+                [at(0), at(1)]
+                    .into_iter()
+                    .filter(|&p| made.cell(p) != SOLID),
+            );
+            under_a_wall += (made.cell(at(0)) == OPEN && is_river(made.cell(at(-1)))) as u32;
+        }
+        let all = |code: u8| walls.iter().map(|&p| (p, code)).collect::<Edits>();
+        let filled = settled(&made, &[all(SOLID), vec![(pit, SOLID)]].concat());
+        let dug = settled(&filled, &[(pit, OPEN)]);
+        assert_eq!(dug.cell(pit), OPEN, "{pit:?}:\n{}", dug.plan(y));
+        let out = settled(&dug, &all(OPEN));
+        assert!(out == made, "{pit:?}: {}\n{}", out.differ(), out.plan(y));
+    }
+    assert!(under_a_wall > 0, "no pit is on a step");
+}
+
 /// T13. By pinned water that the rule changes.
 #[test]
 fn a_lake_cannot_be_emptied_by_a_breach() {
