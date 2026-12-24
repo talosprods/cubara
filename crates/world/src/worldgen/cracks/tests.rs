@@ -737,8 +737,8 @@ fn no_valley_far_away_is_read() {
     assert!(farthest > READS / 2, "{farthest} blocks at the farthest");
 }
 
-/// **A chunk asks some dozens of draws**, and none of them far away: on the main
-/// levels, where every storey has caves.
+/// **A chunk asks some dozens of draws** on the main levels, where every storey has
+/// caves, and none at all far under them or over them.
 #[test]
 fn a_chunk_asks_some_dozens_of_draws() {
     let net = Network::new(13);
@@ -756,6 +756,11 @@ fn a_chunk_asks_some_dozens_of_draws() {
     let [middle, most] = [draws[500], draws[999]];
     println!("draws for a chunk: {middle} in the middle, {most} at the most");
     assert!(middle < 60 && most < 250, "{middle} and {most} draws");
+    for y in [-20_000, -400, 200, 2_000] {
+        let before = ASKED.get();
+        assert!(net.over(&plain, [0, y, 0], [15, y + 15, 15]).is_empty());
+        assert_eq!(ASKED.get(), before, "draws at {y}");
+    }
 }
 
 /// The network itself, pinned: every machine finds these pieces and these blocks,
