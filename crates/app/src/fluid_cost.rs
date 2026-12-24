@@ -1,0 +1,256 @@
+//! `--bench edits`, its other lines: what running water costs a tick
+//! (`docs/WATER_FLOW.md` §8, T25).
+//!
+//! No GPU and no window, as in [`tick_cost`](crate::tick_cost): a [`Server`] is
+//! ticked, and a second world is written from what one client is told, a mesh job's
+//! snapshot held, as the game's own client writes it. On the game's land:
+//!
+//! - **a flood**: a hundred springs on steep ground, beside which somebody walks. It
+//!   keeps the budget full, so its ticks are the dearest there are;
+//! - **a river's bank**: a block of it dug every quarter second, each of which lets
+//!   water in: what a player at play does;
+//! - **dry ground**: the same digging where no water is, for what it costs to find that
+//!   out.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cubara_server::{FluidTick, Server};
+use cubara_voxel::{BlockId, FixedVec3};
+use cubara_world::fluid::FLUID_TICK;
+use cubara_world::places::{dry_land, mountain, rings};
+use cubara_world::{World, WorldGen, SEA_LEVEL};
+
+/// Rounds a run is measured; the one that took least is reported, as in
+/// [`tick_cost`](crate::tick_cost).
+const ROUNDS: usize = 3;
+
+type Cell = [i32; 3];
+
+/// One run's measurement.
+#[derive(Clone, Debug, Default)]
+pub struct FluidCost {
+    name: &'static str,
+    /// Every call of `Server::tick_world`.
+    ticks: Vec<Duration>,
+    /// Every call of `Server::set_block`.
+    edits: Vec<Duration>,
+    /// Writing a tick's news into the client's world.
+    told: Vec<Duration>,
+    /// The most of everything one tick of the water did.
+    most: FluidTick,
+    built: usize,
+    changed: usize,
+}
+
+/// The mean, the 99th of a hundred and the longest, in milliseconds.
+fn spread(times: &[Duration]) -> String {
+    let mut ms: Vec<f64> = times.iter().map(|t| t.as_secs_f64() * 1e3).collect();
+    ms.sort_by(f64::total_cmp);
+    let Some(&longest) = ms.last() else {
+        return "none".to_string();
+    };
+    let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+    let p99 = ms[(ms.len() * 99 / 100).min(ms.len() - 1)];
+    format!("{mean:.3} ms, p99 {p99:.3}, longest {longest:.3}")
+}
+
+impl FluidCost {
+    pub fn line(&self) -> String {
+        format!(
+            "FLUIDS: {}: a tick {} | an edit {} | a client's share {} | at most {} moving and {} \
+             standing cells asked and {} chunks worked out a tick, {} kept | {} blocks changed and \
+             {} chunks worked out in {} ticks",
+            self.name,
+            spread(&self.ticks),
+            spread(&self.edits),
+            spread(&self.told),
+            self.most.asked_moving,
+            self.most.asked_standing,
+            self.most.built,
+            self.most.kept,
+            self.changed,
+            self.built,
+            self.ticks.len(),
+        )
+    }
+
+    fn took(&self) -> Duration {
+        self.ticks.iter().sum()
+    }
+}
+
+/// What is done in a run: blocks written before it, one more every step of the water,
+/// and where somebody walks, a tenth of a block a tick.
+struct Script {
+    name: &'static str,
+    first: Vec<(Cell, BlockId)>,
+    then: Vec<(Cell, BlockId)>,
+    walks_from: Cell,
+}
+
+fn run(script: &Script, ticks: usize) -> FluidCost {
+    let mut server = Server::new();
+    server.open(std::path::Path::new(
+        "cubara-nonexistent-fluid-cost-fixture",
+    ));
+    let who = server.local.expect("a local client");
+    let mut client = Arc::new(World::with_maps(
+        server.world.seed(),
+        Arc::clone(server.world.maps()),
+    ));
+    let mut cost = FluidCost {
+        name: script.name,
+        ..FluidCost::default()
+    };
+    let [x, y, z] = script.walks_from;
+    let feet = FixedVec3::from_blocks(x, y, z);
+    server.sim.player_mut(who).pos = feet;
+    server.refresh_views();
+    server.drain_effects_for(who);
+    for &(p, block) in &script.first {
+        server.set_block(p, block);
+    }
+    let mut then = script.then.iter();
+    for tick in 0..ticks {
+        if tick as u64 % FLUID_TICK == 0 {
+            if let Some(&(p, block)) = then.next() {
+                let started = Instant::now();
+                server.set_block(p, block);
+                cost.edits.push(started.elapsed());
+            }
+        }
+        let walked = FixedVec3::from_f32([tick as f32 / 10.0, 0.0, 0.0]);
+        server.sim.player_mut(who).pos = feet + walked;
+        server.sim.tick += 1;
+        let started = Instant::now();
+        server.tick_world();
+        cost.ticks.push(started.elapsed());
+        let did = server.fluid_tick();
+        cost.most.asked_moving = cost.most.asked_moving.max(did.asked_moving);
+        cost.most.asked_standing = cost.most.asked_standing.max(did.asked_standing);
+        cost.most.built = cost.most.built.max(did.built);
+        cost.most.kept = cost.most.kept.max(did.kept);
+        cost.built += did.built;
+        cost.changed += did.changed;
+
+        let news = server.drain_effects_for(who);
+        let held = client.snapshot();
+        let started = Instant::now();
+        for (p, block) in news.iter().flat_map(|e| e.edits()) {
+            Arc::make_mut(&mut client).set_block(p[0], p[1], p[2], block);
+        }
+        cost.told.push(started.elapsed());
+        drop(held);
+    }
+    cost
+}
+
+/// The three runs over the land of the game's own seed.
+fn scripts() -> Vec<Script> {
+    let mut server = Server::new();
+    server.open(std::path::Path::new(
+        "cubara-nonexistent-fluid-cost-fixture",
+    ));
+    let blocks = server.terrain();
+    let gen = WorldGen::with_maps(server.world.seed(), Arc::clone(server.world.maps()));
+    let top = |x: i32, z: i32| gen.column(x, z).surface;
+
+    let (x, z) = mountain(&gen);
+    let springs = (0..100).map(|k| [x + k % 10 * 4 - 20, z + k / 10 * 4 - 20]);
+    let flood = Script {
+        name: "a flood",
+        first: springs
+            .map(|[x, z]| ([x, top(x, z) + 1, z], blocks.water))
+            .collect(),
+        then: Vec::new(),
+        walks_from: [x - 30, top(x - 30, z) + 1, z],
+    };
+
+    // The blocks of ground level with a river's top beside it, round the first there is.
+    let of_a_river = |x: i32, z: i32| gen.column(x, z).water_top.filter(|&t| t > SEA_LEVEL);
+    let (rx, rz) = rings(8, 500)
+        .find(|&(x, z)| of_a_river(x, z).is_some())
+        .expect("a river");
+    let mut bank = BTreeSet::new();
+    for (x, z) in (0..128 * 128).map(|k| (rx + k % 128 - 64, rz + k / 128 - 64)) {
+        let Some(t) = of_a_river(x, z) else { continue };
+        for [bx, bz] in [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]] {
+            let beside = gen.column(bx, bz);
+            if beside.water_top.is_none() && beside.surface >= t {
+                bank.insert([bx, t, bz]);
+            }
+        }
+    }
+    let dug = |cells: Vec<Cell>| cells.into_iter().map(|p| (p, BlockId::AIR)).collect();
+    let river = Script {
+        name: "a river's bank",
+        first: Vec::new(),
+        // One in seven, so that what runs into one hole is not in the next yet.
+        then: dug(bank.into_iter().step_by(7).collect()),
+        walks_from: [rx - 30, top(rx, rz) + 3, rz],
+    };
+
+    let (x, z) = dry_land(&gen);
+    let dry = Script {
+        name: "dry ground",
+        first: Vec::new(),
+        then: dug((0..200).map(|k| [x + k, top(x + k, z), z]).collect()),
+        walks_from: [x, top(x, z) + 1, z],
+    };
+    vec![flood, river, dry]
+}
+
+/// All runs, `ticks` ticks each.
+pub fn measure(ticks: usize) -> Vec<FluidCost> {
+    let best = |script: &Script| {
+        let rounds = (0..ROUNDS).map(|_| run(script, ticks));
+        rounds.min_by_key(FluidCost::took).expect("a round")
+    };
+    scripts().iter().map(best).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The runs measure what they say: the flood fills the budget and changes blocks, the
+    /// river's bank lets water in, and on dry ground nothing is asked.
+    #[test]
+    fn each_run_does_what_it_is_named_for() {
+        let [flood, river, dry]: [Script; 3] = scripts().try_into().ok().expect("three");
+        let flood = run(&flood, 60);
+        assert_eq!(flood.most.asked_moving, cubara_world::fluid::FLUID_BUDGET);
+        assert!(flood.changed > 500, "{}", flood.line());
+        assert_eq!(flood.ticks.len(), 60);
+        let river = run(&river, 60);
+        assert!(
+            river.changed >= 2 && river.edits.len() == 4,
+            "{}",
+            river.line()
+        );
+        let dry = run(&dry, 60);
+        assert_eq!((dry.most, dry.changed), (FluidTick::default(), 0));
+        assert_eq!(dry.edits.len(), 4);
+    }
+
+    #[test]
+    fn the_line_names_the_mean_the_99th_and_the_longest() {
+        let ms = |v: u64| Duration::from_millis(v);
+        let cost = FluidCost {
+            name: "a test",
+            ticks: (1..=100).map(ms).collect(),
+            ..FluidCost::default()
+        };
+        let line = cost.line();
+        assert!(
+            line.contains("a tick 50.500 ms, p99 100.000, longest 100.000"),
+            "{line}"
+        );
+        assert!(
+            line.contains("an edit none") && line.contains("in 100 ticks"),
+            "{line}"
+        );
+    }
+}

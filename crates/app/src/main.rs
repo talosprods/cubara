@@ -30,6 +30,7 @@ mod far_trees;
 #[cfg(test)]
 mod far_trees_census;
 mod flight;
+mod fluid_cost;
 #[cfg(test)]
 mod fog_edge;
 mod frame_work;
@@ -1699,12 +1700,15 @@ fn main() {
             }
             // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
             // 10,000 edits, a mesh job's snapshot held across every tick
-            // (issue #387). No GPU.
+            // (issue #387); and what running water costs it (`fluid_cost`). No GPU.
             bench::Target::Edits => {
                 let ticks = flag("--ticks")
                     .and_then(|t| t.parse().ok())
                     .unwrap_or(tick_cost::DEFAULT_TICKS);
                 log::info!("{}", tick_cost::compare(ticks).line());
+                for cost in fluid_cost::measure(ticks) {
+                    log::info!("{}", cost.line());
+                }
                 return;
             }
             bench::Target::Walk => {

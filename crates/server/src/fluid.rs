@@ -145,8 +145,9 @@ pub struct FluidTick {
     pub asked_moving: usize,
     /// Cells that changed.
     pub changed: usize,
-    /// Chunks whose codes were worked out.
+    /// Chunks whose codes were worked out, and that are kept.
     pub built: usize,
+    pub kept: usize,
 }
 
 /// The world a step works on: behind the cache.
@@ -226,6 +227,7 @@ impl Server {
             asked_moving: stepped.asked_moving,
             changed: stepped.changes.len(),
             built: std::mem::take(&mut self.fluids.cache.built),
+            kept: self.fluids.cache.chunks.len(),
         };
         self.fluids.round = round;
         self.tell_of(&stepped.changes, &blocks);
