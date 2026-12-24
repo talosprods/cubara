@@ -1034,6 +1034,11 @@ neighbours in it differ by more than 16. Each piece is a **run**.
 3. Between two runs at a corner stands a wall: the higher run's cells draw their side
    faces down to the lower run. Within a run no side face is drawn.
 
+*As built in step L8*, two things more. Where water that stands is in the run, the run takes
+*its* height and not the mean: the greedy pass lays a lake at one level, and a brook that
+leaves it must not leave a slit. And where water goes over an edge, the run is 5 sixteenths
+lower there: it bends before it falls (7.3).
+
 So every cell round a corner agrees on its height or has a wall between (test T29b).
 Solid cells take no part, so water does not climb a bank. An open cell over water or
 over a drop is no member, so a lip is not pulled down. The generated world has no open
@@ -1329,7 +1334,7 @@ ported as fixtures)
 | T30 | `a_corner_on_a_nodes_border_is_the_neighbours_too`; `a_change_on_a_chunks_corner_remeshes_all_that_read_it` | a cell outside the lattice read without its level; a step in a flood's surface along chunk borders |
 | T31 | `a_coarse_fall_is_a_pale_wall`; `a_coarse_slope_is_not_a_fall` (a river of `rapid` 0 to 2 at levels 1 to 3 and at far quads of 4 to 16: no riser with a fall's foam); `a_coarse_fall_is_the_near_falls_mean` | a fall drawn as a cliff; every sloping river a flight of white stairs; a fall changing colour where levels swap |
 | T32 | `water_that_runs_is_drawn_after_all_that_stands_and_its_sides_last`; `a_face_is_drawn_in_its_waters_turn`; `running_water_is_drawn_over_the_sea_behind_it_whichever_came_first`; `water_that_runs_is_drawn_from_its_outside_only`; golden `a_fall_before_the_sea` with the nodes inserted in either order | one index range: the fall, or the river over its lip, erased by the sea behind it; a lake's wall drawn over the lake; a fall's inside drawn over the river |
-| T33 | `the_scroll_wraps_without_a_step`; `the_flow_tile_is_the_water_tiles_colour`; `the_far_foam_is_the_near_foams_mean` | a jump every 256 s; a river changing colour where it starts to move; a seam at the join |
+| T33 | `the_scroll_wraps_without_a_step`; `every_pattern_is_even_in_every_copy`; `there_is_as_much_foam_from_afar_as_from_near`; `the_far_foam_is_the_near_foams_mean` | a jump every 256 s; foam that grows or goes with the distance; a seam at the join |
 | T34 | R1 `still_water_is_drawn_at_fourteen`; R2 `a_river_meets_still_water_within_a_sixteenth`; R3 `a_generated_fall_is_the_rules_cells`; R4 `rapid_is_the_same_from_a_column_a_cell_and_a_quad`; `a_far_river_stands_where_the_voxels_does` | each requirement of 7.1 |
 | T35 | `the_eye_is_under_water_below_the_surface_it_sees`; `the_breath_and_the_picture_agree_on_a_sloped_river`; `a_film_of_water_does_not_slow_a_walk` | the fixed 14/16; drowning with the head out of a river; ankle-deep water as deep water |
 | T45 | `a_full_arena_keeps_the_water_it_had`; `a_river_bank_has_no_piling_foam` (a real oblique river); `the_foot_foam_drifts_outward` | a sea vanishing when a flood fills the arena; a dashed white line along river banks; a still white blotch per block |
@@ -1542,8 +1547,11 @@ recorded when that machine is free.
 *The player sees:* past the join a river stands at its own level; a fall is a pale band
 on the far cliff, and a brook's fall a faint streak.
 
-**L8. Simulated water drawn** (#347). `crates/voxel/src/water.rs` (`level16` and
-`flow` from the states, the taper), `voxel.rs`. Tests T26's taper, T37's
+**L8. Simulated water drawn** (#347). `crates/voxel/src/stream.rs` (the sheet: heights and
+ways from the states, the taper), `voxel.rs` (the greedy pass leaves what runs),
+`crates/world/src/mesh.rs` (the neighbours' blocks). Built, at level 0, with its own tests
+(`stream.rs`, and `a_running_sheet_crosses_a_chunks_border_unbroken` for T30). Open: at
+coarse levels water that runs is drawn as water that stands; T29b's random fields; T37's
 `water_flows_down_a_slope` and `a_sheet_across_a_chunk_corner`; a flooding chunk's
 re-mesh time and the longest a visible chunk went without a new mesh, in
 `BENCHMARKS.md`; `--bench gate` within noise. It needs the ids, not the queue, so it
