@@ -377,6 +377,11 @@ impl Game {
 
     /// A game that saves to, and loads from, `paths`.
     pub fn with_paths(paths: crate::paths::SavePaths) -> Self {
+        Self::hosting(paths, Server::new())
+    }
+
+    /// [`with_paths`](Self::with_paths), around a server made elsewhere.
+    pub fn hosting(paths: crate::paths::SavePaths, server: Server) -> Self {
         // **No server yet, and no world.** A client is constructed before the
         // window exists, and a world cannot open until assets are loaded --
         // which happens once the renderer has validated its textures. Until
@@ -404,7 +409,7 @@ impl Game {
         // there are none until `set_assets`. So the world exists and this
         // client is not in it yet, which is exactly the state a client waiting
         // to connect is in.
-        let mut host = Session::around(Server::new(), &cfg);
+        let mut host = Session::around(server, &cfg);
         // Joined immediately, over a link, exactly as a connected client is.
         // A world with no assets still has somewhere to stand, so there is no
         // reason to make this client wait for the renderer.

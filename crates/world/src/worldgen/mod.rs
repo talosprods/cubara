@@ -1043,7 +1043,14 @@ impl WorldGen {
         if self.on_test_land() {
             return;
         }
-        self.maps.prepare(min, max, q);
+        // The caves of its blocks go by the levels of the valleys round it.
+        let around = if self.cracks.is_some() && q <= 2 {
+            cracks::READS
+        } else {
+            0
+        };
+        self.maps
+            .prepare(min.map(|v| v - around), max.map(|v| v + around), q);
     }
 
     /// **Which far quad widths are drawn from the carved ground** (the tile path,
