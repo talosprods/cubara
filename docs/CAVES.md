@@ -92,9 +92,10 @@ and for each the draws of the one or two storeys its heights touch, but only for
 Where the chance is 0 for every storey a chunk's heights touch, it stops after one read of `V`.
 The result is a short list of pieces, each with its box, in a fixed order (cell, storey, kind): `Network::over(valley, min, max)`.
 
-- A job (a chunk, a node, a far patch's tile) makes its list once, where it takes its tile today (`WorldGen::over_tile`).
-- A block asked alone (`is_solid`, a raycast, the mesher's look across a border) reads a memo of the last 16 lists by cell and storey,
-  beside `Scratch::squares`. A speed, never a result (`PHASE3` §3): `a_block_is_cave_from_every_question` compares the two paths.
+- A job (a chunk, a node of level 0 or 1 with the blocks round it) makes its list once and works out all its blocks from it, where it takes its
+  tile (`WorldGen::over_caves`). What draws no block of level 0 (a coarse node, a far patch) asks nothing.
+- A block asked alone (`is_solid`, a raycast) reads a memo of the last 16 lists, each for a box of 64 by 32 by 64 blocks (`CrackCaves::lone`).
+  A speed, never a result (`PHASE3` §3): `a_block_is_cave_from_every_question` compares the two paths.
 
 ### 4.3 Storeys, and the valley's level
 
@@ -371,6 +372,8 @@ hollow(x, y, z, own, beside) =
     shape(x, y, z)       otherwise: Air or Water
 ```
 
+After step 2 that is `WorldGen::is_cave`: the cracks' shape under the roof. What is drowned, open or a volcano's comes in with the step that makes it.
+
 What reads it:
 
 | Reader | Today | Becomes |
@@ -381,11 +384,15 @@ What reads it:
 | `row_is_cave` (the coarse levels, §9.4) | `cave_at` for every block of the row | `open` for every block of the row: sinkholes, drowned mouths and craters only (§8.6) |
 | `WorldGen::generated_water` (§8.2) | none: a reader takes the column record | below a column's bed, the cave's water: a bowl's, a stream's with its direction, a drowned cell's |
 | `cave_opens_only_where_level_0_does` (§9.12) | | unchanged |
-| `WorldGen::over_tile` | tile, rivers, canyon patch | also `cracks`, for the area and the heights of the job |
-| `Scratch` | the rivers' last 16 squares | also the cracks' last 16 lists |
+| `WorldGen::over_caves` (new) | | the blocks of a job worked out in one go, a bit each: a chunk's 4,096, or a node's of level 0 or 1 and the row of blocks round it |
+| A block asked alone | the noise | the pieces round it, kept for the last 16 boxes of 64 by 32 by 64 blocks. All generators of one world share them |
 
-`valley_level(square)` is a function of `Maps` (`map/maps.rs`), kept by square in the same scratch. On the picture tests' land everything
-above is skipped and the frozen noise answers (§9).
+`valley_level(square)` is a function of `Maps` (`map/maps.rs`), cheap enough to be worked out anew each time it is asked. A job makes the regions
+it reads ready before it starts (`WorldGen::prepare`, `READS` blocks round the job): nothing is made in the middle of one.
+
+**Whether a world has the cracks stands in its maps** (`Maps::with_cracks`), which every reader of one world shares: the server, the client, the
+far land and each worker make their generators over them, and all of these have the same caves. A server's loaded world and its new one get
+the caves of the world it was made over.
 
 ## 7. Cost
 
@@ -470,7 +477,6 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
 - **A canyon stays an obstacle.** A mouth is a hole in a wall: he climbs or builds to it. No piece is made to join rim and floor. A chain of
   ramps and shafts down ten storeys of the deep is possible and rare [E]; step 5 runs `a_canyon_is_an_obstacle` (§12.21.10) with caves on and
   counts the ways down that pass through a cave.
-- The canyons are off in the game until §12.21.11's step 4. The caves do not wait for them.
 
 ### 8.5 The sea, rivers and lakes
 
