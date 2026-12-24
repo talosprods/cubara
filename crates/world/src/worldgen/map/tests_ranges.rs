@@ -42,7 +42,7 @@ fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
 /// `n` unit vectors round the circle, counter-clockwise from east, by halving
 /// the angle between the four axes with `sqrt` alone (no trigonometry in this
 /// module). `n` is 4 times a power of two.
-fn circle(n: usize) -> Vec<(f64, f64)> {
+pub(super) fn circle(n: usize) -> Vec<(f64, f64)> {
     let mut points: Vec<(f64, f64)> = vec![(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
     while points.len() < n {
         let mut next = Vec::with_capacity(points.len() * 2);

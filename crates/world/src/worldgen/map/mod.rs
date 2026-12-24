@@ -80,6 +80,8 @@ mod tests_ranges;
 #[cfg(test)]
 mod tests_rock;
 #[cfg(test)]
+mod tests_summits;
+#[cfg(test)]
 mod tests_water;
 
 pub use basin::Basin;
