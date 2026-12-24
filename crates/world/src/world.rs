@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use cubara_voxel::{BlockId, Chunk, ChunkCoord, NodeChunk};
 
-use crate::block_entity::{BlockEntities, Furnace};
+use crate::block_entity::{BlockEntities, BlockEntity, Chest, Furnace};
 use crate::chunk_state::{ChunkStates, Woken};
 use crate::due::DueList;
 use crate::fluid::{self, FluidQueue};
@@ -415,7 +415,7 @@ impl World {
     /// second, and what it would again if something held an `Arc<World>`.
     pub fn clone_bytes(&self) -> usize {
         const EDIT: usize = std::mem::size_of::<[i32; 3]>() + std::mem::size_of::<BlockId>();
-        const ENTITY: usize = std::mem::size_of::<[i32; 3]>() + std::mem::size_of::<Furnace>();
+        const ENTITY: usize = std::mem::size_of::<[i32; 3]>() + std::mem::size_of::<BlockEntity>();
         self.edit_count() * EDIT + self.block_entities.len() * ENTITY
     }
 
@@ -481,17 +481,57 @@ impl World {
     }
 
     pub fn furnace_at(&self, pos: [i32; 3]) -> Option<&Furnace> {
+        self.block_entities.get(&pos).and_then(BlockEntity::furnace)
+    }
+
+    /// The furnace at `pos`, for mutation. `None` for a chest.
+    pub fn furnace_at_mut(&mut self, pos: [i32; 3]) -> Option<&mut Furnace> {
+        match self.block_entities.get_mut(&pos) {
+            Some(BlockEntity::Furnace(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Whatever block entity stands at `pos`.
+    pub fn block_entity_at(&self, pos: [i32; 3]) -> Option<&BlockEntity> {
         self.block_entities.get(&pos)
     }
 
-    /// The furnace at `pos`, for mutation.
-    pub fn furnace_at_mut(&mut self, pos: [i32; 3]) -> Option<&mut Furnace> {
-        self.block_entities.get_mut(&pos)
+    /// The chest at `pos`, if that is what stands there.
+    pub fn chest_at(&self, pos: [i32; 3]) -> Option<&Chest> {
+        self.block_entities.get(&pos).and_then(BlockEntity::chest)
+    }
+
+    /// The chest at `pos`, for mutation.
+    pub fn chest_at_mut(&mut self, pos: [i32; 3]) -> Option<&mut Chest> {
+        match self.block_entities.get_mut(&pos) {
+            Some(BlockEntity::Chest(c)) => Some(c),
+            _ => None,
+        }
     }
 
     /// Give the block at `pos` a furnace's state. Called when one is placed.
     pub fn add_furnace(&mut self, pos: [i32; 3]) {
-        self.block_entities.entry(pos).or_default();
+        let entry = self
+            .block_entities
+            .entry(pos)
+            .or_insert_with(|| BlockEntity::Furnace(Furnace::default()));
+        // One entity a position: a chest left behind by a block that was
+        // replaced without being broken is not a furnace's.
+        if entry.furnace().is_none() {
+            *entry = BlockEntity::Furnace(Furnace::default());
+        }
+    }
+
+    /// Give the block at `pos` an empty chest, unless it has one.
+    pub fn add_chest(&mut self, pos: [i32; 3]) {
+        let entry = self
+            .block_entities
+            .entry(pos)
+            .or_insert_with(|| BlockEntity::Chest(Chest::default()));
+        if entry.chest().is_none() {
+            *entry = BlockEntity::Chest(Chest::default());
+        }
     }
 
     /// Set the block entity at `pos` to exactly `furnace`, creating it if it is
@@ -505,23 +545,25 @@ impl World {
     /// [`add_furnace`](Self::add_furnace) and [`furnace_at_mut`](Self::furnace_at_mut),
     /// which is where the rules live.
     pub fn put_furnace(&mut self, pos: [i32; 3], furnace: Furnace) {
-        self.block_entities.insert(pos, furnace);
+        self.block_entities
+            .insert(pos, BlockEntity::Furnace(furnace));
     }
 
-    /// Drop the block entity at `pos`, if any. Called when the block is broken.
-    ///
-    /// **Its contents go with it.** Spilling them would need dropped-item
-    /// entities, which do not exist until ECS (block 2.5), and quietly moving
-    /// them to the player's inventory would be a gameplay rule nobody has
-    /// decided. Returned so the caller can decide, once there is something to
-    /// decide with.
-    pub fn remove_block_entity(&mut self, pos: [i32; 3]) -> Option<Furnace> {
+    /// [`put_furnace`](Self::put_furnace) for whatever the server says stands
+    /// at `pos`.
+    pub fn put_block_entity(&mut self, pos: [i32; 3], entity: BlockEntity) {
+        self.block_entities.insert(pos, entity);
+    }
+
+    /// Drop the block entity at `pos`, if any. Called when the block is broken;
+    /// the caller spills what was in it.
+    pub fn remove_block_entity(&mut self, pos: [i32; 3]) -> Option<BlockEntity> {
         self.block_entities.remove(&pos)
     }
 
     /// Every block entity, in position order. The order is load-bearing: it
     /// feeds the world-state hash (Rule 1).
-    pub fn block_entities(&self) -> impl Iterator<Item = (&[i32; 3], &Furnace)> {
+    pub fn block_entities(&self) -> impl Iterator<Item = (&[i32; 3], &BlockEntity)> {
         self.block_entities.iter()
     }
 
@@ -529,6 +571,17 @@ impl World {
     /// can mutate them one at a time without holding a borrow on the map.
     pub fn block_entity_positions(&self) -> Vec<[i32; 3]> {
         self.block_entities.keys().copied().collect()
+    }
+
+    /// The positions of the furnaces only, in order: the one kind of block
+    /// entity that changes over time. A chest is passed over here by one
+    /// comparison, so a world of a thousand chests ticks as one of none.
+    pub fn furnace_positions(&self) -> Vec<[i32; 3]> {
+        self.block_entities
+            .iter()
+            .filter(|(_, e)| matches!(e, BlockEntity::Furnace(_)))
+            .map(|(p, _)| *p)
+            .collect()
     }
 
     /// The list of what will happen (`SEASONS.md` §8.1).

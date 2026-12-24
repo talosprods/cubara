@@ -785,7 +785,7 @@ The server has the cache alone. There is no slow road beside it: a `FluidView` s
 - **Saved.** Moving cells are blocks in the overlay, written with their chunks.
   `level.ron` gains `fluid_ready`, `fluid_standing: Vec<(u64, [i32; 3])>` and
   `fluid_parked: Vec<(bool, [i32; 3])>` (true: it stands), sorted, each left out while it
-  is empty. `FORMAT_VERSION` is 8 with them (`PHASE3_ARCHITECTURE.md` §12.27.4); older
+  is empty. `FORMAT_VERSION` is 10 with them (`PHASE3_ARCHITECTURE.md` §12.27.4); older
   saves load with all three empty.
 - **Hashed.** `WorldHash` folds the three sets, whole, in order, and nothing at all while
   no water waits: a world at rest hashes as it did. Not "the entries
@@ -1437,7 +1437,7 @@ region costs a walking player nothing; a write copies its own chunk's edits only
 `worldgen/waters.rs` (`generated_water`), `world.rs`, `crates/sim/src/save.rs`, `hash.rs`:
 the rule reads the game's own blocks through codes and window (6.4); `World` holds the
 `FluidQueue` behind an `Arc`; `World::edit` with the pre-test (6.3); the three saved
-vectors, format 8; the whole queue in the hash. Tests T1, T19, T20, T41.
+vectors, format 10; the whole queue in the hash. Tests T1, T19, T20, T41.
 *The player sees:* nothing yet (nothing steps the queue).
 
 **S5. The server** (#346), *built*. `crates/server/src/fluid.rs`, `lib.rs`, `view.rs`

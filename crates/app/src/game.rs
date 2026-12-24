@@ -175,6 +175,9 @@ pub struct Game {
     /// The furnace whose screen is open, by world position. `None` when the
     /// open screen is the plain inventory or a bench.
     open_furnace: Option<[i32; 3]>,
+    /// The chest whose screen is open, if one is: the same shape as
+    /// `open_furnace`, and never both.
+    open_chest: Option<[i32; 3]>,
     /// The pause menu (owner's call, 2026-09-18 -- `ROADMAP.md`'s phase 3
     /// note), open on `Escape` when nothing else is. Screen state, same as
     /// [`Self::inventory_open`] -- what it switches (play mode) lives on the
@@ -523,6 +526,7 @@ impl Game {
             assets: None,
             inventory_open: false,
             open_furnace: None,
+            open_chest: None,
             pause_open: false,
             console: None,
             console_reply: None,
@@ -1330,7 +1334,7 @@ impl Game {
     fn interact(&mut self) -> bool {
         self.act(Action::Interact);
         self.settle();
-        self.open_furnace.is_some() || self.inventory_open
+        self.open_furnace.is_some() || self.open_chest.is_some() || self.inventory_open
     }
 
     /// Break a specific block, bypassing the raycast.
@@ -1428,10 +1432,10 @@ impl Game {
                         }
                     }
                 }
-                Effect::BlockEntity { pos, furnace } => {
+                Effect::BlockEntity { pos, entity } => {
                     let world = Arc::make_mut(&mut self.world);
-                    match furnace {
-                        Some(f) => world.put_furnace(pos, f),
+                    match entity {
+                        Some(e) => world.put_block_entity(pos, e),
                         None => {
                             world.remove_block_entity(pos);
                         }
@@ -1439,15 +1443,26 @@ impl Game {
                 }
                 Effect::Open(Screen::Bench) => {
                     self.open_furnace = None;
+                    self.open_chest = None;
                     self.inventory_open = true;
                 }
                 Effect::Open(Screen::Furnace(pos)) => {
                     self.open_furnace = Some(pos);
+                    self.open_chest = None;
+                    self.inventory_open = true;
+                }
+                Effect::Open(Screen::Chest(pos)) => {
+                    self.open_chest = Some(pos);
+                    self.open_furnace = None;
                     self.inventory_open = true;
                 }
                 Effect::CloseIfAt(pos) => {
                     if self.open_furnace == Some(pos) {
                         self.open_furnace = None;
+                        self.inventory_open = false;
+                    }
+                    if self.open_chest == Some(pos) {
+                        self.open_chest = None;
                         self.inventory_open = false;
                     }
                 }
@@ -1565,6 +1580,12 @@ impl Game {
         self.world.furnace_at(pos).copied()
     }
 
+    /// The chest whose screen is open, as the replica has it.
+    pub fn open_chest(&self) -> Option<cubara_world::Chest> {
+        let pos = self.open_chest?;
+        self.world.chest_at(pos).copied()
+    }
+
     /// Which ids the terrain is made of — delegated to the server, which owns
     /// the registries (§8.1).
     ///
@@ -1583,7 +1604,7 @@ impl Game {
         }
         // A furnace screen has no crafting grid to empty -- its slots belong to
         // the block and stay in it. Only the cursor needs somewhere to go.
-        if self.open_furnace.take().is_some() {
+        if self.open_furnace.take().is_some() || self.open_chest.take().is_some() {
             self.inventory_open = false;
             // The cursor's contents go back to the inventory, and that is a rule
             // about items rather than about a window -- so the server applies
@@ -1624,13 +1645,20 @@ impl Game {
         ) else {
             return;
         };
-        let panel = match self.open_furnace {
-            Some(_) => InventoryPanel::layout_furnace(width, height),
-            None => InventoryPanel::layout(width, height, self.me.player().crafting.width()),
+        let panel = match (self.open_furnace, self.open_chest) {
+            (Some(_), _) => InventoryPanel::layout_furnace(width, height),
+            (None, Some(_)) => InventoryPanel::layout_chest(width, height),
+            (None, None) => {
+                InventoryPanel::layout(width, height, self.me.player().crafting.width())
+            }
         };
         let Some((kind, index)) = panel.hit(x, y) else {
             return;
         };
+        if let Some(pos) = self.open_chest {
+            self.click_chest(pos, kind, index, right);
+            return;
+        }
         if let Some(pos) = self.open_furnace {
             self.click_furnace(pos, kind, index);
             return;
@@ -1641,7 +1669,7 @@ impl Game {
             PanelSlotKind::Result => SlotRef::Result,
             // A furnace slot cannot appear in the crafting layout; ignoring it
             // is the safe branch rather than mapping it to a grid cell.
-            PanelSlotKind::Fuel => return,
+            PanelSlotKind::Fuel | PanelSlotKind::Chest => return,
         };
         // **Asked for, not done.** Moving an item between an inventory and a
         // grid changes world state, and a client that did it locally would be a
@@ -1687,7 +1715,7 @@ impl Game {
             PanelSlotKind::Grid => FurnaceSlot::Input,
             PanelSlotKind::Fuel => FurnaceSlot::Fuel,
             PanelSlotKind::Result => FurnaceSlot::Output,
-            PanelSlotKind::Inventory => return,
+            PanelSlotKind::Inventory | PanelSlotKind::Chest => return,
         };
         self.act(Action::ClickFurnace { pos, slot });
         // The furnace's new contents come back as a `BlockEntity` effect, and
@@ -1695,6 +1723,28 @@ impl Game {
         // would appear to do nothing until the next tick.
         let heard = self.sync();
         self.stale.extend(heard);
+    }
+
+    /// Route a click on the open chest's screen: the bag's slots go as they do
+    /// on the furnace's, a place of the chest goes to the server as an
+    /// [`Action::ClickChest`], and what it did comes back as a `BlockEntity`
+    /// effect.
+    fn click_chest(&mut self, pos: [i32; 3], kind: PanelSlotKind, index: usize, right: bool) {
+        match kind {
+            PanelSlotKind::Inventory => self.act(Action::ClickSlot {
+                slot: SlotRef::Inventory(index),
+                right,
+            }),
+            PanelSlotKind::Chest => {
+                self.act(Action::ClickChest {
+                    pos,
+                    slot: index as u8,
+                    right,
+                });
+                self.sync();
+            }
+            _ => {}
+        }
     }
 
     /// The screen's layout and contents, or `None` when it is closed.
@@ -1822,9 +1872,11 @@ impl Game {
         let crafting = &self.me.player().crafting;
         let book = self.assets.as_ref().map(|a| &a.recipes);
         let furnace = self.open_furnace();
-        let panel = match self.open_furnace {
-            Some(_) => InventoryPanel::layout_furnace(width, height),
-            None => InventoryPanel::layout(width, height, crafting.width()),
+        let chest = self.open_chest();
+        let panel = match (self.open_furnace, self.open_chest) {
+            (Some(_), _) => InventoryPanel::layout_furnace(width, height),
+            (None, Some(_)) => InventoryPanel::layout_chest(width, height),
+            (None, None) => InventoryPanel::layout(width, height, crafting.width()),
         };
         let of = |stack: cubara_voxel::ItemStack| (stack.item(), stack.count());
 
@@ -1844,6 +1896,9 @@ impl Game {
                 }
                 // Only a furnace layout produces a fuel slot.
                 (PanelSlotKind::Fuel, None) => None,
+                (PanelSlotKind::Chest, _) => chest
+                    .and_then(|c| c.places.get(s.index).copied().flatten())
+                    .map(|p| (p.item, p.count)),
             })
             .collect();
         Some((panel, stacks))
@@ -2099,6 +2154,7 @@ impl Game {
         self.pause_open = false;
         self.inventory_open = false;
         self.open_furnace = None;
+        self.open_chest = None;
         self.breaking = false;
         log::info!("new world, seed {seed}");
         Some(kept)

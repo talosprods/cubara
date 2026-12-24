@@ -1,0 +1,13 @@
+// Eight planks round a hole: the same ring as the furnace, in wood.
+Recipe(
+    name:    "cubara:chest",
+    pattern: [
+        "PPP",
+        "P P",
+        "PPP",
+    ],
+    key: {
+        'P': "cubara:plank",
+    },
+    output: (item: "cubara:chest", count: 1),
+)

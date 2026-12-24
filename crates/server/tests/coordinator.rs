@@ -127,10 +127,13 @@ fn a_peer_that_conjures_an_item_is_caught() {
 
     // The lie: a furnace that produced more than the ticks paid for.
     let mut cheated = worker.extract_shard(&chunks);
-    let (_, f) = cheated
+    let (_, entity) = cheated
         .block_entities
         .first_mut()
         .expect("the furnace is in the shard");
+    let cubara_world::BlockEntity::Furnace(f) = entity else {
+        panic!("a furnace");
+    };
     f.output = Some((
         f.output.map(|(id, _)| id).unwrap_or_else(|| {
             worker

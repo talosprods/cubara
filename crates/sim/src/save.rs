@@ -57,9 +57,19 @@ use std::collections::BTreeMap;
 /// edits until they are broken), so loading renames those to
 /// `cubara:oak_leaves_placed`, which never fall.
 ///
-/// **8:** the cells of water that still wait to be asked are saved
+/// **8** was never written: running water and the chest were built side by
+/// side, and the chest landed first.
+///
+/// **9:** the header holds a list of chests (`docs/ORES_AND_TOOLS.md` §12.2),
+/// each with its 27 places in the order of the panel, and the chests in the
+/// order of their positions. A version-7 save loads with no chests. The number
+/// goes up so that a build from before the chest **refuses** a world that has
+/// one (`header.format_version > FORMAT_VERSION`) instead of opening it and
+/// losing what is in it.
+///
+/// **10:** the cells of water that still wait to be asked are saved
 /// (`docs/WATER_FLOW.md` §6.6). An older save loads with none: its water stood still.
-pub const FORMAT_VERSION: u16 = 8;
+pub const FORMAT_VERSION: u16 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedRng {
@@ -90,6 +100,13 @@ struct SavedFurnace {
     output: Option<SavedStack>,
     burning: u32,
     progress: u32,
+}
+
+/// A chest, by position: its 27 places in order, empty ones `None`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedChest {
+    pos: (i32, i32, i32),
+    places: Vec<Option<SavedStack>>,
 }
 
 /// One entry of the world's list of what will happen (`SEASONS.md` §8.1):
@@ -230,6 +247,10 @@ struct SavedHeader {
     /// the seed on load (§7.4) and so cannot carry player state.
     #[serde(default)]
     block_entities: Vec<SavedFurnace>,
+    /// Chests, in position order (format 9). Furnaces stay in
+    /// `block_entities`, in the form they had.
+    #[serde(default)]
+    chests: Vec<SavedChest>,
     /// What will happen, and when, in the order of the places (`SEASONS.md`
     /// §8.1). An older save has none.
     #[serde(default)]
@@ -530,6 +551,7 @@ fn build_header(
             .collect(),
         block_entities: world
             .block_entities()
+            .filter_map(|(pos, e)| Some((pos, e.furnace()?)))
             .map(|(pos, f)| SavedFurnace {
                 pos: (pos[0], pos[1], pos[2]),
                 input: to_saved(stack_of(f.input, f.input_wear, items), items),
@@ -537,6 +559,21 @@ fn build_header(
                 output: to_saved(stack_of(f.output, None, items), items),
                 burning: f.burning,
                 progress: f.progress,
+            })
+            .collect(),
+        chests: world
+            .block_entities()
+            .filter_map(|(pos, e)| Some((pos, e.chest()?)))
+            .map(|(pos, c)| SavedChest {
+                pos: (pos[0], pos[1], pos[2]),
+                places: c
+                    .places
+                    .iter()
+                    .map(|p| {
+                        let p = (*p)?;
+                        to_saved(stack_of(Some((p.item, p.count)), p.wear, items), items)
+                    })
+                    .collect(),
             })
             .collect(),
         due: world
@@ -1011,6 +1048,35 @@ pub fn load_world_into(
             furnace.progress = f.progress;
             spill.extend(excess.into_iter().map(|st| (above, st)));
         }
+    }
+
+    // Chests, in the order the file lists them (position order). A place whose
+    // item this build does not know is dropped like any saved stack; one
+    // bigger than its stack limit goes to the floor above, never deleted.
+    for ch in &header.chests {
+        let pos = [ch.pos.0, ch.pos.1, ch.pos.2];
+        world.add_chest(pos);
+        let above = cubara_voxel::FixedVec3::from_blocks(pos[0], pos[1] + 1, pos[2]);
+        let mut excess = Vec::new();
+        if let Some(chest) = world.chest_at_mut(pos) {
+            for (i, saved) in ch
+                .places
+                .iter()
+                .take(cubara_world::CHEST_PLACES)
+                .enumerate()
+            {
+                chest.places[i] =
+                    from_saved(saved, items, &mut excess).map(|st| cubara_world::ChestStack {
+                        item: st.item(),
+                        count: st.count(),
+                        wear: match st.state() {
+                            ItemState::Durability { remaining } => Some(remaining),
+                            ItemState::None => None,
+                        },
+                    });
+            }
+        }
+        spill.extend(excess.into_iter().map(|st| (above, st)));
     }
 
     for (pos, stack) in spill {
