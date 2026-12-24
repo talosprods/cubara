@@ -5,8 +5,8 @@
 //! cargo run --release -p cubara-world --example cave_plan -- <folder>
 //! ```
 //!
-//! For three chances of a gallery, for cells of three sizes and for a grid that is
-//! turned, it writes two pictures into the folder, one pixel a block:
+//! For three chances of a gallery, for cells of three sizes and for a grid that runs
+//! along the map's axes, it writes two pictures into the folder, one pixel a block:
 //!
 //! - `plan-*.ppm`: the land round the gate's valley from above, 2,048 blocks square,
 //!   north up, and on it the storey at the height of the valley's floor. A ramp
@@ -23,7 +23,9 @@ use std::hint::black_box;
 use std::path::Path;
 use std::time::Instant;
 
-use cubara_world::cracks::{Cracks, Line, Network, Piece, Place, GALLERY_CHANCE, WHOLE};
+use cubara_world::cracks::{
+    Cracks, Line, Network, Piece, Place, Reach, CELL, GALLERY_CHANCE, WHOLE,
+};
 use cubara_world::eyes;
 use cubara_world::map::maps::VALLEY_SQUARE;
 use cubara_world::{WorldGen, DEFAULT_SEED};
@@ -50,16 +52,15 @@ const COLOURS: [[u8; 3]; 12] = [
     [60, 60, 72],
 ];
 
-/// A name for the pictures, the cell of the grid in blocks (its step along the first
-/// axis), and the chance of a gallery.
-const KINDS: [(&str, [i64; 2], i32); 7] = [
-    ("chance-025", [64, 0], 64),
-    ("chance-030", [64, 0], GALLERY_CHANCE),
-    ("chance-035", [64, 0], 90),
-    ("cell-048", [48, 0], GALLERY_CHANCE),
-    ("cell-096", [96, 0], GALLERY_CHANCE),
-    ("turned-030", [57, 28], GALLERY_CHANCE),
-    ("turned-035", [57, 28], 90),
+/// A name for the pictures, how many blocks wide the cells of the grid are, whether
+/// the grid is turned to the angle the caves have, and the chance of a gallery.
+const KINDS: [(&str, i64, bool, i32); 6] = [
+    ("chance-025", 64, true, 64),
+    ("chance-030", 64, true, 77),
+    ("chance-035", 64, true, 90),
+    ("cell-048", 48, true, GALLERY_CHANCE),
+    ("cell-096", 96, true, GALLERY_CHANCE),
+    ("not-turned", 64, false, GALLERY_CHANCE),
 ];
 
 /// The ground of a rectangle, asked once every `step` blocks: the surface block and
@@ -615,7 +616,13 @@ fn cost(gen: &WorldGen, eyes: &[(&str, [i32; 2])]) {
             }
             some.push(took);
             let start = Instant::now();
-            black_box(found.chunk(chunk, &|_| WHOLE));
+            black_box(found.hollow(
+                Reach {
+                    min: chunk,
+                    max: chunk.map(|v| v + 15),
+                },
+                &|_| WHOLE,
+            ));
             filled.push(start.elapsed().as_secs_f64() * 1e6);
         }
     }
@@ -712,8 +719,13 @@ fn main() {
     };
     println!("the plan: the storey with its floor at {floor}; the cut: {long} blocks from {from:?} along axis {axis}");
 
-    for (name, cell, galleries) in KINDS {
-        let net = Network::with(maps.seed(), cell.map(|v| v * 16), galleries);
+    for (name, wide, turned, galleries) in KINDS {
+        let cell = if turned {
+            CELL.map(|v| v * wide / 64)
+        } else {
+            [wide * 16, 0]
+        };
+        let net = Network::with(maps.seed(), cell, galleries);
         let round = |shafts: bool| -> Vec<Caves> {
             let of = |(land, (_, [x, z])): (&Land, &(&str, [i32; 2]))| {
                 let min = [x - HALF, -700, z - HALF];

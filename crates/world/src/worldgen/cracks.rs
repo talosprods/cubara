@@ -31,7 +31,11 @@ mod tests;
 /// The step from a cell of the grid to the next one along its first axis, in
 /// sixteenths of a block; the second axis stands square to the first. Each cell has
 /// one node.
-pub const CELL: Place = [64 * BLOCK, 0];
+///
+/// Some 64 blocks, at 25 degrees to the axes of the map. Passages that all run due
+/// east or due south show the grid on every map somebody draws of them, and their
+/// walls are as flat as a building's.
+pub const CELL: Place = [58 * BLOCK, 27 * BLOCK];
 /// Blocks from the floor of one storey to the next, and the floor of storey 0. A
 /// floor's row is the lowest row of air: who stands on it has his feet in it.
 pub const STOREY: i32 = 32;
@@ -164,6 +168,18 @@ impl Reach {
 
     fn holds(&self, block: [i32; 3]) -> bool {
         (0..3).all(|a| self.min[a] <= block[a] && block[a] <= self.max[a])
+    }
+
+    /// How many columns it has, and the number of one of them.
+    fn columns(&self) -> usize {
+        let [wide, high, deep] = [0, 1, 2].map(|a| self.max[a] - self.min[a] + 1);
+        assert!(high <= 32, "a column's rows are bits of a word");
+        (wide * deep) as usize
+    }
+
+    fn column(&self, x: i32, z: i32) -> usize {
+        let wide = self.max[0] - self.min[0] + 1;
+        ((z - self.min[2]) * wide + x - self.min[0]) as usize
     }
 
     fn meets(&self, other: &Reach) -> bool {
@@ -453,37 +469,57 @@ impl Cracks {
         hollow
     }
 
-    /// **The hollow blocks of a chunk, all at once**, for the chunk whose lowest
-    /// corner is `min`: each column's sixteen rows as bits, the lowest the first, by
-    /// `z` and then by `x`. The blocks are those of [`shape`](Self::shape), which
-    /// asks its pieces for a column anew for every block of it; here a column asks
-    /// each piece once.
-    pub fn chunk(&self, min: [i32; 3], number: &dyn Fn([i32; 3]) -> u8) -> [u16; 256] {
-        let (mut hollow, mut rock) = ([0u16; 256], [0u16; 256]);
-        let max = min.map(|v| v + 15);
+    /// **The hollow blocks of a box, all at once.** They are those of
+    /// [`shape`](Self::shape), which asks its pieces for a column anew for every
+    /// block of it; here a column asks each piece once.
+    pub fn hollow(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Hollow {
+        let mut columns = Vec::new();
+        if !self.is_empty() {
+            columns.resize(area.columns(), [0; 2]);
+        }
         for (reach, piece) in &self.0 {
-            let [x0, y0, z0] = [0, 1, 2].map(|a| reach.min[a].max(min[a]));
-            let [x1, y1, z1] = [0, 1, 2].map(|a| reach.max[a].min(max[a]));
+            let [x0, y0, z0] = [0, 1, 2].map(|a| reach.min[a].max(area.min[a]));
+            let [x1, y1, z1] = [0, 1, 2].map(|a| reach.max[a].min(area.max[a]));
             for z in z0..=z1 {
                 for x in x0..=x1 {
                     let rows = piece.rows(x, z, WHOLE);
-                    let at = ((z - min[2]) * 16 + x - min[0]) as usize;
+                    let [hollow, bridge] = &mut columns[area.column(x, z)];
                     if let Some(y) = piece.bridge(&rows).filter(|y| (y0..=y1).contains(y)) {
-                        rock[at] |= 1 << (y - min[1]);
+                        *bridge |= 1 << (y - area.min[1]);
                     }
                     for y in rows.start.max(y0)..rows.end.min(y1 + 1) {
                         let number = number([x, y, z]);
                         if number == WHOLE || piece.rows(x, z, number).contains(&y) {
-                            hollow[at] |= 1 << (y - min[1]);
+                            *hollow |= 1 << (y - area.min[1]);
                         }
                     }
                 }
             }
         }
-        for (hollow, rock) in hollow.iter_mut().zip(rock) {
-            *hollow &= !rock;
+        let rows = columns.iter().map(|[hollow, bridge]| hollow & !bridge);
+        Hollow {
+            area,
+            rows: rows.collect(),
         }
-        hollow
+    }
+}
+
+/// Which blocks of a box are hollow ([`Cracks::hollow`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hollow {
+    area: Reach,
+    /// The rows of each column as bits, the lowest row the first; nothing where no
+    /// piece reaches the box.
+    rows: Vec<u32>,
+}
+
+impl Hollow {
+    /// Whether a block is hollow, or `None` for one outside the box.
+    pub fn holds(&self, block @ [x, y, z]: [i32; 3]) -> Option<bool> {
+        self.area.holds(block).then(|| {
+            let rows = self.rows.get(self.area.column(x, z));
+            rows.is_some_and(|rows| rows >> (y - self.area.min[1]) & 1 == 1)
+        })
     }
 }
 

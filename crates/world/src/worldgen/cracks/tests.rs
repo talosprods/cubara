@@ -110,11 +110,9 @@ fn cracks_are_the_same_from_any_area() {
 #[test]
 fn no_piece_leaves_the_cells_round_its_nodes() {
     let mut seen = [0; 5];
-    for (k, cell) in [[48, 0], [64, 0], [96, 0], [57, 28], [-20, 61]]
-        .into_iter()
-        .enumerate()
-    {
-        let net = Network::with(k as u64, cell.map(|v| v * BLOCK), GALLERY_CHANCE);
+    let cells = [[48, 0], [64, 0], [96, 0], [-20, 61]].map(|cell| cell.map(|v| v * BLOCK));
+    for (k, cell) in cells.into_iter().chain([CELL]).enumerate() {
+        let net = Network::with(k as u64, cell, GALLERY_CHANCE);
         let all = net.over(&plain, [-2_000, -300, -2_000], [2_000, 200, 2_000]);
         for (i, (reach, piece)) in all.pieces().enumerate() {
             let (kind, nodes, floor, round) = match *piece {
@@ -189,35 +187,45 @@ fn a_piece_keeps_to_its_box_and_shrinks_with_the_number() {
     assert!(filled > 100_000, "{filled} blocks");
 }
 
-/// **A chunk asked at once is its blocks asked one by one**, with everything that can
-/// stand in one and with rock of every number.
+/// **A box asked at once is its blocks asked one by one**, with everything that can
+/// stand in one and with rock of every number: a chunk, and one with the blocks
+/// round it.
 #[test]
-fn a_chunk_is_what_its_blocks_are() {
+fn a_box_is_what_its_blocks_are() {
     let net = Network::new(14);
     let whole = blocks([-480, -32, -480], [960, 160, 960]);
     let all = net.over(&plain, whole.min, whole.max);
     let number = |[x, y, z]: [i32; 3]| (hash3(14, x.into(), y.into(), z.into()) % 5) as u8;
-    let (mut hollow, mut chunks) = (0, 0);
+    let (mut hollow, mut boxes) = (0, 0);
     for i in 0..600 {
         // A chunk that a piece reaches, so none of them is all rock for nothing.
         let h = hash(14, i, 9);
         let (reach, _) = &all.0[one_of(h, 3, all.0.len() as i64) as usize];
-        let area = blocks(within(reach, h).map(|v| v & !15), [16; 3]);
+        let chunk = within(reach, h).map(|v| v & !15);
+        let area = match i % 2 {
+            0 => blocks(chunk, [16; 3]),
+            _ => blocks(chunk.map(|v| v - 2), [20, 21, 19]),
+        };
         let found = net.over(&plain, area.min, area.max);
-        let rows = found.chunk(area.min, &number);
-        for k in 0..4_096 {
-            let [dx, dy, dz] = [k & 15, k >> 4 & 15, k >> 8];
-            let block = [0, 1, 2].map(|a| area.min[a] + [dx, dy, dz][a]);
-            let alone = found.shape(block[0], block[1], block[2], &|| number(block));
-            let at_once = rows[(dz * 16 + dx) as usize] >> dy & 1 == 1;
-            assert_eq!(at_once, alone, "{block:?} of {area:?}");
-            hollow += u32::from(alone);
+        let at_once = found.hollow(area, &number);
+        let mut here = 0;
+        for z in area.min[2]..=area.max[2] {
+            for y in area.min[1]..=area.max[1] {
+                for x in area.min[0]..=area.max[0] {
+                    let alone = found.shape(x, y, z, &|| number([x, y, z]));
+                    assert_eq!(at_once.holds([x, y, z]), Some(alone), "{x} {y} {z}");
+                    here += u32::from(alone);
+                }
+            }
         }
-        chunks += u32::from(rows.iter().any(|&row| row != 0));
+        let outside = [area.max[0] + 1, area.min[1], area.min[2]];
+        assert_eq!(at_once.holds(outside), None);
+        hollow += here;
+        boxes += u32::from(here > 0);
     }
     assert!(
-        hollow > 40_000 && chunks > 300,
-        "{hollow} blocks, {chunks} chunks"
+        hollow > 40_000 && boxes > 300,
+        "{hollow} blocks in {boxes} boxes"
     );
 }
 
@@ -635,10 +643,10 @@ fn a_shaft_ends_in_open_cave() {
     assert!(seen > 100, "{seen} shafts");
 }
 
-/// **What a chunk costs is some hundreds of draws at most**, and none of them far
-/// away: on the main levels, where every storey has caves.
+/// **A chunk asks some dozens of draws**, and none of them far away: on the main
+/// levels, where every storey has caves.
 #[test]
-fn a_chunk_asks_some_hundreds_of_draws() {
+fn a_chunk_asks_some_dozens_of_draws() {
     let net = Network::new(13);
     let mut draws: Vec<u64> = (0..1_000)
         .map(|i| {
@@ -653,7 +661,7 @@ fn a_chunk_asks_some_hundreds_of_draws() {
     draws.sort_unstable();
     let [middle, most] = [draws[500], draws[999]];
     println!("draws for a chunk: {middle} in the middle, {most} at the most");
-    assert!(middle < 200 && most < 900, "{middle} and {most} draws");
+    assert!(middle < 60 && most < 250, "{middle} and {most} draws");
 }
 
 /// The network itself, pinned: every machine finds these pieces and these blocks,
