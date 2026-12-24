@@ -31,7 +31,7 @@ use cubara_voxel::Chunk;
 
 use self::beds::Beds;
 pub(crate) use self::cell::Corners;
-pub(crate) use self::column::Band;
+pub(crate) use self::column::{Band, MEAN_WHOLE};
 pub use self::open::{Open, Squares};
 use crate::worldgen::map::rock::Stack;
 

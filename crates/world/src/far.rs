@@ -27,7 +27,7 @@
 //! lattice the voxel rings' coarse cells stand on -- so where the two meet
 //! their steps fall on the same lines.
 
-use crate::far_rock::{Beds, Rock, WINDS_WHOLE};
+use crate::far_rock::{Beds, Rock};
 use crate::far_trees::FarTree;
 use crate::worldgen::map::maps::lod_level;
 use crate::{TerrainBlocks, WorldGen};
@@ -438,7 +438,7 @@ pub struct PatchHeights {
     /// laid out as [`tops`](Self::tops); empty where no canyon lifts one, and in a
     /// world whose rock lies in layers.
     pub tilts: Vec<Option<i32>>,
-    /// The beds under every quad, in a world whose rock lies in layers.
+    /// The beds its faces show, in a world whose rock lies in layers.
     pub beds: Option<Beds>,
     /// The water top of every quad ([`quad_water`]), laid out as `tops` is,
     /// apron and all: the `y` of the highest block of water among the
@@ -1175,11 +1175,12 @@ pub struct Face {
     /// the bands' edges). Always 0 for a face that shows no stone, and for
     /// water.
     pub rock: u8,
-    /// How much that rock winds, of [`WINDS_WHOLE`] (`docs/ROCK_LAYERS.md` §3): so
-    /// much of its colour goes over into the mean of all rock with the distance. 0 at
-    /// a canyon, whose beds lie straight and keep their colours. A top has room for
-    /// all of it or nothing.
-    pub winds: u8,
+    /// How much of the mean of all rock is in that colour, of
+    /// [`MEAN_WHOLE`](crate::far_rock::MEAN_WHOLE) (`docs/ROCK_LAYERS.md` §3); the rest
+    /// is the rock's own. A far face in rock that winds covers more beds than one, and
+    /// this is how it shows their mean colour. 0 at a canyon, whose beds lie straight
+    /// and are drawn one by one. A top has room for all of it or nothing.
+    pub mean: u8,
 }
 
 impl Face {
@@ -1373,23 +1374,13 @@ fn mesh_walls(
     if let Some(Rock::Canyons { tilts, .. }) = rock {
         assert_eq!(tilts.len(), TOPS_SIDE * TOPS_SIDE, "a patch's tilts");
     }
-    // The rock and its place in it of a quad whose rock is known, -1 and N being the
-    // ring round the patch.
-    let rock_at = |i: i32, j: i32| {
-        let at = (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
-        rock.filter(|rock| rock.is_known(at)).map(|rock| (rock, at))
-    };
-    // What a quad's top shows of the rock: its top block's colour, and whether that
-    // winds more than it does not.
+    // What a quad's top shows of the rock: the colour of its top block.
     let top_rock = |i: usize, j: usize| {
-        let (top, wet) = stand(i as i32, j as i32);
-        rock_at(i as i32, j as i32)
-            .filter(|_| !wet && shows_stone(shows(i, j).top))
-            .map_or((0, 0), |(rock, at)| {
-                let whole = rock.winds(at) > WINDS_WHOLE / 2;
-                let winds = if whole { WINDS_WHOLE } else { 0 };
-                (rock.band(at, top - 1).0, winds)
-            })
+        let quad = [i as i32, j as i32];
+        let (top, wet) = stand(quad[0], quad[1]);
+        rock.filter(|_| !wet && shows_stone(shows(i, j).top))
+            .and_then(|rock| rock.top(quad, top - 1))
+            .unwrap_or((0, 0))
     };
 
     // Tops: the widest run of equal quads along x, then as many equal rows
@@ -1426,7 +1417,7 @@ fn mesh_walls(
             }
             let (top, water) = stand(i as i32, j as i32);
             let shown = shows(i, j);
-            let (rock, winds) = top_rock(i, j);
+            let (rock, mean) = top_rock(i, j);
             faces.push(Face {
                 dir: FaceDir::Top,
                 i0: i as u8,
@@ -1441,7 +1432,7 @@ fn mesh_walls(
                 trees: shown.trees,
                 water,
                 rock,
-                winds,
+                mean,
             });
         }
     }
@@ -1471,12 +1462,12 @@ fn mesh_walls(
             let g = shows(i as usize, j as usize);
             let d = dir as usize - 1;
             // The rock only where the wall shows it: two walls that show
-            // none merge as they did. The lower quad's, where that is known.
+            // none merge as they did.
             let (stands, wet) = stand(i, j);
             let lower = stand(oi, oj).0 < stands;
-            let rock = rock_at(i, j)
+            let rock = rock
                 .filter(|_| !wet && shows_stone(g.sides[d]))
-                .map(|own| rock_at(oi, oj).filter(|_| lower).unwrap_or(own));
+                .and_then(|rock| rock.wall([i, j], [oi, oj], lower));
             (g.sides[d], g.side_open[d], rock)
         };
         for line in 0..=N as i32 {
@@ -1532,8 +1523,8 @@ fn mesh_walls(
                         && (next_mix, next_open) == (mix, open)
                         && match (rock, next_rock) {
                             (None, None) => true,
-                            (Some((rock, a)), Some((_, b))) => {
-                                rock.is_alike(a, b, [foot.min(top - 1), top - 1])
+                            (Some(rock), Some(next)) => {
+                                rock.is_alike(&next, [foot.min(top - 1), top - 1])
                             }
                             _ => false,
                         }
@@ -1548,8 +1539,7 @@ fn mesh_walls(
                 } else {
                     (k0, line, k1, line)
                 };
-                let winds = rock.map_or(0, |(rock, at)| rock.winds(at));
-                let face = |top: i32, rise: u32, border: bool, rock: u8| Face {
+                let face = |top: i32, rise: u32, border: bool, (rock, mean): (u8, u8)| Face {
                     dir,
                     i0,
                     j0,
@@ -1563,35 +1553,30 @@ fn mesh_walls(
                     trees: 0,
                     water,
                     rock,
-                    winds,
+                    mean,
                 };
                 match rock {
                     // A border's wall with no rise is there for its skirt
                     // alone: the layer of the block under its foot. One that
                     // is not cut wears its top block's.
-                    Some((rock, at)) if rise == 0 || !cut => {
-                        faces.push(face(top, rise, border, rock.band(at, top - 1).0));
+                    Some(rock) if rise == 0 || !cut => {
+                        faces.push(face(top, rise, border, rock.band(top - 1).0));
                     }
                     // Rock: one face a layer, from the top down.
-                    Some((rock, at)) => {
+                    Some(rock) => {
                         let mut y = top - 1;
                         loop {
-                            let (colour, lowest) = rock.band(at, y);
+                            let (shown, lowest) = rock.band(y);
                             let lowest = lowest.max(foot);
                             let last = lowest == foot;
-                            faces.push(face(
-                                y + 1,
-                                (y + 1 - lowest) as u32,
-                                border && last,
-                                colour,
-                            ));
+                            faces.push(face(y + 1, (y + 1 - lowest) as u32, border && last, shown));
                             if last {
                                 break;
                             }
                             y = lowest - 1;
                         }
                     }
-                    None => faces.push(face(top, rise, border, 0)),
+                    None => faces.push(face(top, rise, border, (0, 0))),
                 }
                 k = end;
             }
@@ -4198,7 +4183,7 @@ mod block_tests {
                 trees: 0,
                 water: false,
                 rock: 0,
-                winds: 0,
+                mean: 0,
             }),
             "{flat:?}"
         );
@@ -4230,7 +4215,7 @@ mod block_tests {
             trees: 0,
             water: false,
             rock: 0,
-            winds: 0,
+            mean: 0,
         };
         assert_eq!(inner, vec![wall(0, 16), wall(16, 32)]);
         // Each of the two cells it crosses: the inside in two, and its two

@@ -1,32 +1,27 @@
-//! The rock a patch of the far terrain shows: which of the coloured rocks lies at
-//! each height under each of its quads (`docs/ROCK_LAYERS.md` §3;
+//! The rock a patch of the far terrain shows: the colours of the beds that lie behind
+//! each of its walls and under each of its tops (`docs/ROCK_LAYERS.md` §3;
 //! `docs/PHASE3_ARCHITECTURE.md` §12.21.9).
-//!
-//! A quad is a column here, the one at its middle, and the stone that a top or a
-//! wall of the patch shows is that column's.
 
 use crate::far::{shows_stone, standing, PatchKey, QuadGround, PATCH_QUADS, TOPS_SIDE};
-use crate::worldgen::canyon::calm::{Calms, Wind, WHOLE};
-use crate::worldgen::layers::Band;
+use crate::worldgen::canyon::calm::Calms;
+use crate::worldgen::layers::{self, Band, Layers};
 use crate::worldgen::map::maps::reads_walls;
 use crate::worldgen::map::rock::Stack;
-use crate::worldgen::{rock_height, WorldGen};
+use crate::worldgen::{rock_height, WorldGen, GROUND_DIRECTIONS};
 use crate::SEA_LEVEL;
 
-/// How much a face's rock winds, where it winds in full ([`Face::winds`]).
-///
-/// [`Face::winds`]: crate::far::Face::winds
-pub const WINDS_WHOLE: u8 = 31;
+/// [`Face::mean`](crate::far::Face::mean) of a face that shows the mean of all rock and
+/// nothing of its own.
+pub const MEAN_WHOLE: u8 = layers::MEAN_WHOLE;
 
-/// Blocks of height that one bed of winding rock is read for, at least: the lattice
-/// the winding is worked out on.
+/// Blocks of height that one band of winding rock has at least: the lattice the
+/// winding is worked out on.
 const STEP: i32 = 8;
 
-/// From this width on, in blocks, a quad's winding rock is one bed whatever its walls'
-/// height: quads this wide are drawn where that rock has gone over into its mean
-/// (`cubara_render::far::ROCK_FADE`), and one face shows that as well as twenty.
+/// From this width on, in blocks, a quad's winding rock shows the mean of all rock and
+/// nothing is asked: its walls cover so many beds that little else is left of them.
 /// PROVISIONAL.
-const ONE_BED: i32 = 256;
+const ALL_ROCK: i32 = 256;
 
 /// The rock of the patch that is meshed ([`mesh_rock`](crate::far::mesh_rock)).
 #[derive(Clone, Copy, Debug)]
@@ -42,45 +37,85 @@ pub enum Rock<'a> {
     Layers(&'a Beds),
 }
 
-impl Rock<'_> {
-    /// Whether anything is known of the rock under the quad `at`, by its place in
-    /// [`PatchHeights::tops`](crate::far::PatchHeights::tops).
-    pub(crate) fn is_known(&self, at: usize) -> bool {
-        match self {
-            Self::Canyons { tilts, .. } => tilts[at].is_some(),
-            Self::Layers(beds) => !beds.of_quad(at).is_empty(),
-        }
+/// What a face shows of its rock: [`Face::rock`](crate::far::Face::rock) and
+/// [`Face::mean`](crate::far::Face::mean).
+pub(crate) type Shown = (u8, u8);
+
+/// The rock behind one wall.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Behind<'a> {
+    /// A canyon's, of this tilt.
+    Tilted(&'a Stack, i32),
+    /// The highest band first; it goes on up, and the lowest down.
+    Bands(&'a [Band]),
+}
+
+impl<'a> Rock<'a> {
+    /// What the top of the patch's own quad `[i, j]` shows, its top block at `y`; `None`
+    /// where nothing is known of its rock.
+    pub(crate) fn top(&self, quad: [i32; 2], y: i32) -> Option<Shown> {
+        let behind = match self {
+            Self::Canyons { stack, tilts } => Behind::Tilted(stack, tilts[around(quad)]?),
+            Self::Layers(beds) => beds.behind(top_place(quad))?,
+        };
+        Some(behind.band(y).0)
     }
 
-    /// The colour ([`Face::rock`](crate::far::Face::rock)) of the block at `y` under
-    /// the quad `at`, and the lowest block of its band, never above `y`.
-    ///
-    /// # Panics
-    ///
-    /// If the quad's rock [is not known](Self::is_known).
-    pub(crate) fn band(&self, at: usize, y: i32) -> (u8, i32) {
+    /// The rock behind the wall between the quad `own`, whose wall it is, and the quad
+    /// `other` beside it, -1 and [`PATCH_QUADS`] being the ring round the patch. **A
+    /// canyon's is that of the lower quad**, where that is known: the land the wall
+    /// stands on. The middle of the higher one can lie behind the rim, where no piece of
+    /// the canyon reaches and the tilt is 0 (`Walls::tilt`), while the wall itself is
+    /// tilted.
+    pub(crate) fn wall(&self, own: [i32; 2], other: [i32; 2], lower: bool) -> Option<Behind<'a>> {
         match self {
             Self::Canyons { stack, tilts } => {
-                rock_band(stack, tilts[at].expect("a tilted quad"), y)
+                let tilt = tilts[around(own)]?;
+                let beside = tilts[around(other)].filter(|_| lower);
+                Some(Behind::Tilted(stack, beside.unwrap_or(tilt)))
             }
-            Self::Layers(beds) => beds.band(at, y),
+            Self::Layers(beds) => beds.behind(wall_place(own, other)),
+        }
+    }
+}
+
+impl Behind<'_> {
+    /// What the block at `y` shows, and the lowest block of its band, never above `y`.
+    pub(crate) fn band(&self, y: i32) -> (Shown, i32) {
+        match self {
+            Self::Tilted(stack, tilt) => {
+                let (rock, lowest) = rock_band(stack, *tilt, y);
+                ((rock, 0), lowest)
+            }
+            Self::Bands(bands) => {
+                let (last, above) = bands.split_last().expect("a wall's rock");
+                match above.iter().find(|band| band.lowest <= y) {
+                    Some(band) => ((band.rock + 1, band.mean), band.lowest),
+                    None => ((last.rock + 1, last.mean), i32::MIN),
+                }
+            }
         }
     }
 
-    /// How much the rock under the quad `at` winds, of [`WINDS_WHOLE`].
-    pub(crate) fn winds(&self, at: usize) -> u8 {
-        match self {
-            Self::Canyons { .. } => 0,
-            Self::Layers(beds) => beds.quads[at].winds,
+    /// Whether two walls show the same between the blocks `lo` and `hi`, both included:
+    /// one face can stand for both.
+    pub(crate) fn is_alike(&self, other: &Self, [lo, hi]: [i32; 2]) -> bool {
+        if let (Self::Tilted(_, a), Self::Tilted(_, b)) = (self, other) {
+            return a == b;
         }
-    }
-
-    /// Whether the blocks `lo` to `hi`, both included, are banded alike under two
-    /// quads: one wall can stand on both.
-    pub(crate) fn is_alike(&self, a: usize, b: usize, blocks: [i32; 2]) -> bool {
-        match self {
-            Self::Canyons { tilts, .. } => tilts[a] == tilts[b],
-            Self::Layers(beds) => beds.is_alike(a, b, blocks),
+        let mut y = hi;
+        loop {
+            let [one, two] = [self, other].map(|rock| {
+                let (shown, lowest) = rock.band(y);
+                (shown, lowest.max(lo))
+            });
+            if one != two {
+                return false;
+            }
+            if one.1 == lo {
+                return true;
+            }
+            y = one.1 - 1;
         }
     }
 }
@@ -97,38 +132,55 @@ pub(crate) fn rock_band(stack: &Stack, tilt: i32, y: i32) -> (u8, i32) {
     (colour as u8 + 1, lowest.min(i64::from(y)) as i32)
 }
 
-/// **The beds under the quads of a patch** and the ring round them, in a world whose
-/// rock lies in layers.
+const N: i32 = PATCH_QUADS as i32;
+/// The tops of a patch and the lines its walls can stand on, along both axes.
+const PLACES: usize = (N * N + 2 * (N + 1) * N) as usize;
+
+/// The place of a quad in [`PatchHeights::tops`](crate::far::PatchHeights::tops).
+fn around([i, j]: [i32; 2]) -> usize {
+    (j + 1) as usize * TOPS_SIDE + (i + 1) as usize
+}
+
+/// The place of the patch's own quad's top in [`Beds::places`].
+fn top_place([i, j]: [i32; 2]) -> usize {
+    (j * N + i) as usize
+}
+
+/// The place there of the wall between two quads side by side.
+fn wall_place(own: [i32; 2], other: [i32; 2]) -> usize {
+    let across = usize::from(own[0] == other[0]);
+    let line = own[across].max(other[across]);
+    (N * N + across as i32 * (N + 1) * N + line * N + own[1 - across]) as usize
+}
+
+/// **The beds that show in a patch**, in a world whose rock lies in layers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Beds {
-    /// Laid out as [`PatchHeights::tops`](crate::far::PatchHeights::tops); empty where
-    /// no quad shows its rock, as in most of the world: a patch keeps this as long as it
+    /// Of each top and then of each wall, as [`top_place`] and [`wall_place`] say; empty
+    /// where none shows rock, as in most of the world: a patch keeps this as long as it
     /// is drawn.
-    quads: Vec<Quad>,
+    places: Vec<Place>,
     bands: Vec<Band>,
 }
 
-/// What is known of one quad's rock.
+/// The bands of one top or wall, the highest first: from which of [`Beds::bands`] on,
+/// and how many. None where it shows no rock.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Quad {
-    /// Its bands, the highest first: from which of [`Beds::bands`] on, and how many.
-    /// None where no face shows the quad's rock.
+struct Place {
     first: u32,
     bands: u16,
-    /// How much it winds, of [`WINDS_WHOLE`].
-    winds: u8,
 }
 
 impl Beds {
     /// Of a patch that shows no rock.
     pub(crate) fn none() -> Self {
         Self {
-            quads: Vec::new(),
+            places: Vec::new(),
             bands: Vec::new(),
         }
     }
 
-    /// The beds under the patch `key` that its faces show, standing on `tops` and in
+    /// The beds that the faces of the patch `key` show, standing on `tops` and in
     /// `water` or on its envelope; `None` in a world without layers. `gen` is the
     /// patch's own.
     pub(crate) fn of(
@@ -140,131 +192,152 @@ impl Beds {
     ) -> Option<Self> {
         let layers = gen.maps().rock_layers()?;
         let mut beds = Self::none();
-        let shown = shown(tops, water, ground);
-        if shown.iter().all(Option::is_none) {
+        let bare = |g: &QuadGround| shows_stone(g.top) || g.sides.into_iter().any(shows_stone);
+        if !ground.iter().any(bare) {
             return Some(beds);
         }
-        beds.quads.resize(shown.len(), Quad::default());
-        let q = key.quad() as i32;
-        // The column at the middle of quad `k - 1`: the ring begins one quad out.
-        let middle = |o: i64, k: usize| (o + k as i64 * i64::from(q)) as i32 - q + q / 2;
-        let [ox, oz] = key.origin();
-        let ends = |o: i64| [middle(o, 0), middle(o, TOPS_SIDE - 1)];
-        let ([x0, x1], [z0, z1]) = (ends(ox), ends(oz));
-        // A quad too wide to read a canyon's walls asks the canyon alone.
-        let near = reads_walls(q);
-        let calms = if near {
-            gen.maps().calms([x0, z0], [x1, z1])
-        } else {
-            Calms::default()
+        let ask = Ask::new(gen, layers, key);
+        let q = ask.q;
+        let [ox, oz] = key.origin().map(|v| v as i32);
+        // The block that a quad's top shows.
+        let top_of = |quad: [i32; 2]| {
+            let at = around(quad);
+            standing(tops[at], water[at]).0 - 1
         };
-        for (at, shown) in shown.into_iter().enumerate() {
-            let Some([lo, hi]) = shown else { continue };
-            let column = [middle(ox, at % TOPS_SIDE), middle(oz, at / TOPS_SIDE)];
-            // A quad that stands in stands higher: by half its width where the land
-            // climbs a block a block.
-            let shown = [lo, hi + q / 2];
-            let first = beds.bands.len() as u32;
-            let still = if near {
-                None
-            } else {
-                gen.rock_tilt(column[0], column[1])
-            };
-            let wind = match still {
-                Some(tilt) => {
-                    layers.still_bands(tilt, shown, &mut beds.bands);
-                    None
+        for (k, ground) in ground.iter().enumerate() {
+            let own = [k as i32 % N, k as i32 / N];
+            let corner = [ox + own[0] * q, oz + own[1] * q];
+            let top = top_of(own);
+            if shows_stone(ground.top) {
+                // A quad that stands in stands higher: by half its width where the land
+                // climbs a block a block.
+                beds.put(top_place(own), |bands| {
+                    ask.top(corner, [top, top + q / 2], bands);
+                });
+            }
+            for ([dx, dz], side) in GROUND_DIRECTIONS.into_iter().zip(ground.sides) {
+                let other = [own[0] + dx, own[1] + dz];
+                let at = wall_place(own, other);
+                if !shows_stone(side) || beds.behind(at).is_some() {
+                    continue;
                 }
-                None => {
-                    let step = (q < ONE_BED).then_some((q / 4).max(STEP));
-                    Some(layers.bands(&calms, column, shown, step, &mut beds.bands))
-                }
-            };
-            beds.quads[at] = Quad {
-                first,
-                bands: (beds.bands.len() - first as usize) as u16,
-                winds: wind.map_or(0, winds),
-            };
+                let beside = top_of(other);
+                // From the block under its foot, which a wall of no height shows, to as
+                // high as either stands in.
+                let blocks = [top.min(beside), top.max(beside) + q / 2];
+                let from = [corner[0] + dx.max(0) * q, corner[1] + dz.max(0) * q];
+                beds.put(at, |bands| {
+                    ask.wall(from, [dz.abs(), dx.abs()], blocks, bands);
+                });
+            }
         }
         Some(beds)
     }
 
-    fn of_quad(&self, at: usize) -> &[Band] {
-        let Some(quad) = self.quads.get(at) else {
-            return &[];
+    fn put(&mut self, at: usize, make: impl FnOnce(&mut Vec<Band>)) {
+        if self.places.is_empty() {
+            self.places.resize(PLACES, Place::default());
+        }
+        let first = self.bands.len();
+        make(&mut self.bands);
+        self.places[at] = Place {
+            first: first as u32,
+            bands: (self.bands.len() - first) as u16,
         };
-        let first = quad.first as usize;
-        &self.bands[first..first + quad.bands as usize]
     }
 
-    /// See [`Rock::band`]. The highest band goes on up, and the lowest down.
-    fn band(&self, at: usize, y: i32) -> (u8, i32) {
-        let (last, above) = self.of_quad(at).split_last().expect("a quad's rock");
-        match above.iter().find(|band| band.lowest <= y) {
-            Some(band) => (band.rock + 1, band.lowest),
-            None => (last.rock + 1, i32::MIN),
+    /// The rock at one of the places; `None` where nobody asked for it.
+    fn behind(&self, at: usize) -> Option<Behind<'_>> {
+        let place = self.places.get(at).filter(|place| place.bands > 0)?;
+        let first = place.first as usize;
+        let bands = &self.bands[first..first + place.bands as usize];
+        Some(Behind::Bands(bands))
+    }
+}
+
+/// What the rock of one patch is asked with.
+struct Ask<'a> {
+    gen: &'a WorldGen,
+    layers: &'a Layers,
+    calms: Calms<'a>,
+    /// Blocks along a side of a quad.
+    q: i32,
+}
+
+impl<'a> Ask<'a> {
+    fn new(gen: &'a WorldGen, layers: &'a Layers, key: PatchKey) -> Self {
+        let q = key.quad() as i32;
+        let low = key.origin().map(|v| v as i32);
+        // A quad too wide to read a canyon's walls asks the canyon alone.
+        let calms = if reads_walls(q) {
+            gen.maps().calms(low, low.map(|v| v + N * q))
+        } else {
+            Calms::default()
+        };
+        Self {
+            gen,
+            layers,
+            calms,
+            q,
         }
     }
 
-    /// See [`Rock::is_alike`].
-    fn is_alike(&self, a: usize, b: usize, [lo, hi]: [i32; 2]) -> bool {
-        if self.quads[a].winds != self.quads[b].winds {
-            return false;
+    /// The tilt of the rock at a place where it lies still; `None` where it winds.
+    fn still(&self, [x, y, z]: [i32; 3]) -> Option<i64> {
+        if reads_walls(self.q) {
+            let wind = self.calms.wind([x, y, z]);
+            wind.is_calm().then_some(wind.tilt)
+        } else {
+            self.gen.rock_tilt(x, z)
         }
-        let mut y = hi;
-        loop {
-            let [one, other] = [a, b].map(|at| {
-                let (rock, lowest) = self.band(at, y);
-                (rock, lowest.max(lo))
+    }
+
+    /// The bands of the top whose lowest corner is `[x, z]`: at four places of it.
+    fn top(&self, [x, z]: [i32; 2], blocks: [i32; 2], bands: &mut Vec<Band>) {
+        let q = self.q;
+        let middle = [x + q / 2, z + q / 2];
+        let part = |far: i32| q / 4 / STEP * STEP + far * q / 2;
+        let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[a, b]| [x + part(a), z + part(b)]);
+        let one = [middle];
+        let columns: &[[i32; 2]] = if q < 2 * STEP { &one } else { &four };
+        self.bands(middle, columns, blocks, true, bands);
+    }
+
+    /// The bands of the wall on the line of one quad's width from `[x, z]` along `way`:
+    /// at up to four places of it, so that what a wall shows is what lies in it, not
+    /// somewhere in the quad behind.
+    fn wall(&self, [x, z]: [i32; 2], way: [i32; 2], blocks: [i32; 2], bands: &mut Vec<Band>) {
+        let q = self.q;
+        let on = |at: i32| [x + way[0] * at, z + way[1] * at];
+        let n = (q / STEP).clamp(1, 4);
+        let apart = q / n;
+        let columns: [[i32; 2]; 4] = std::array::from_fn(|k| match n {
+            1 => on(q / 2),
+            _ => on(k as i32 * apart + apart / 2 / STEP * STEP),
+        });
+        self.bands(on(q / 2), &columns[..n as usize], blocks, false, bands);
+    }
+
+    fn bands(
+        &self,
+        middle: [i32; 2],
+        columns: &[[i32; 2]],
+        blocks: [i32; 2],
+        flat: bool,
+        bands: &mut Vec<Band>,
+    ) {
+        if let Some(tilt) = self.still([middle[0], blocks[0], middle[1]]) {
+            self.layers.still_bands(tilt, blocks, bands);
+        } else if self.q >= ALL_ROCK {
+            bands.push(Band {
+                lowest: blocks[0],
+                rock: 0,
+                mean: MEAN_WHOLE,
             });
-            if one != other {
-                return false;
-            }
-            if one.1 == lo {
-                return true;
-            }
-            y = one.1 - 1;
+        } else {
+            let step = (self.q / 4).max(STEP);
+            self.layers
+                .mixed_bands(&self.calms, columns, blocks, step, flat, bands);
         }
     }
-}
-
-/// The share of the winding that is there, of [`WINDS_WHOLE`].
-fn winds(wind: Wind) -> u8 {
-    let whole = i32::from(WINDS_WHOLE);
-    ((wind.folds * whole + WHOLE / 2) / WHOLE) as u8
-}
-
-/// The lowest and the highest block that a face of the patch can show of the rock
-/// under each quad, laid out as `tops`; `None` where no face shows any.
-///
-/// A quad's own top shows its top block, and a wall the blocks from its foot up, on
-/// the quad below it. Which of two quads is the lower can turn when one stands in, so
-/// a quad beside one with rock in its side has its top block known too.
-fn shown(tops: &[i32], water: &[i32], ground: &[QuadGround]) -> Vec<Option<[i32; 2]>> {
-    let mut shown: Vec<Option<[i32; 2]>> = vec![None; TOPS_SIDE * TOPS_SIDE];
-    let mut show = |at: usize, up_to: i32| {
-        let lo = standing(tops[at], water[at]).0 - 1;
-        let hi = shown[at].map_or(lo, |[_, hi]| hi).max(up_to);
-        shown[at] = Some([lo, hi]);
-    };
-    for j in 0..PATCH_QUADS {
-        for i in 0..PATCH_QUADS {
-            let at = (j + 1) * TOPS_SIDE + i + 1;
-            let ground = &ground[j * PATCH_QUADS + i];
-            let top = standing(tops[at], water[at]).0 - 1;
-            // In the order of `FaceDir`: along x, against it, along z, against it.
-            let beside = [at + 1, at - 1, at + TOPS_SIDE, at - TOPS_SIDE];
-            let mut own = shows_stone(ground.top);
-            for (beside, side) in beside.into_iter().zip(ground.sides) {
-                if shows_stone(side) {
-                    show(beside, top);
-                    own = true;
-                }
-            }
-            if own {
-                show(at, top);
-            }
-        }
-    }
-    shown
 }
