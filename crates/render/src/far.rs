@@ -655,9 +655,24 @@ pub fn tile_groups(b: &Aabb, floor: f32, exempt: bool, eye: Vec3) -> [bool; 5] {
 /// A patch's faces in the order they are stored and drawn in: by direction
 /// ([`GROUP_ORDER`]), then by tile ([`FarFace::tile`]), otherwise as they
 /// came -- segment by segment ([`SEGMENTS`]).
+///
+/// Counted into place, not compared: a patch has thousands of faces and few
+/// segments, and a patch that stands in is ordered on the thread that draws.
 pub fn stored_order(faces: &[FarFace]) -> Vec<FarFace> {
+    let segment = |f: &FarFace| group_of(f.dir) * TILES + f.tile();
+    let mut next = [0u32; SEGMENTS + 1];
+    for f in faces {
+        next[segment(f) + 1] += 1;
+    }
+    for s in 0..SEGMENTS {
+        next[s + 1] += next[s];
+    }
     let mut out = faces.to_vec();
-    out.sort_by_key(|f| group_of(f.dir) * TILES + f.tile());
+    for f in faces {
+        let at = &mut next[segment(f)];
+        out[*at as usize] = *f;
+        *at += 1;
+    }
     out
 }
 
@@ -767,6 +782,16 @@ impl PatchCull {
             starts[s + 1] += starts[s];
         }
         Self { starts, tiles }
+    }
+
+    /// The lowest and the highest point of any face, skirt included: every
+    /// tile's.
+    fn range(&self) -> (f32, f32) {
+        self.tiles
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), t| {
+                (lo.min(t.lo), hi.max(t.hi))
+            })
     }
 
     /// How many faces of each direction group ([`GROUP_ORDER`]).
@@ -1185,10 +1210,11 @@ impl PreparedPatch {
             patch.faces.len()
         );
         let stored = stored_order(patch.faces);
+        let cull = PatchCull::of(&stored, patch.skirt);
         Self {
-            placed: PlacedPatch::of(&patch),
+            placed: PlacedPatch::reaching(&patch, cull.range()),
             packed: stored.iter().map(FarFace::pack).collect(),
-            cull: PatchCull::of(&stored, patch.skirt),
+            cull,
         }
     }
 
@@ -1219,7 +1245,11 @@ struct PlacedPatch {
 
 impl PlacedPatch {
     fn of(patch: &FarPatch<'_>) -> Self {
-        let (lo, hi) = min_max(patch);
+        Self::reaching(patch, min_max(patch))
+    }
+
+    /// Of a patch whose lowest and highest point are known.
+    fn reaching(patch: &FarPatch<'_>, (lo, hi): (f32, f32)) -> Self {
         Self {
             role: FarRole::Terrain,
             origin: patch.origin,
@@ -2853,6 +2883,30 @@ mod tests {
         let proj = glam::Mat4::perspective_rh(60f32.to_radians(), 1.0, 1.0, 1.0e6);
         let view = glam::Mat4::look_at_rh(eye, centre, Vec3::Z);
         Frustum::from_view_proj(proj * view)
+    }
+
+    /// **Counted into place is sorted**: the faces of a patch made ready lie
+    /// by direction, then by tile, and otherwise as they came; and its box is
+    /// that of all their corners, for no faces too.
+    #[test]
+    fn a_patch_made_ready_is_its_faces_sorted() {
+        let mut next = stream(0x50F7);
+        for n in [0, 1, 2, 40, 900, 4000] {
+            let faces: Vec<FarFace> = (0..n).map(|_| some_face(&mut next)).collect();
+            let mut sorted = faces.clone();
+            sorted.sort_by_key(|f| (group_of(f.dir), f.tile()));
+            assert_eq!(stored_order(&faces), sorted, "{n} faces");
+            let patch = FarPatch {
+                origin: [64, -128],
+                quad: 4.0,
+                faces: &faces,
+                skirt: 9.0,
+            };
+            let ready = PreparedPatch::of(patch);
+            assert_eq!(ready.placed, PlacedPatch::of(&patch), "{n} faces");
+            let packed: Vec<_> = sorted.iter().map(FarFace::pack).collect();
+            assert_eq!(ready.packed, packed, "{n} faces");
+        }
     }
 
     /// **Culling never drops a face the eye could see** (issue #422): over

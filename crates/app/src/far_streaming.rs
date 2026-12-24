@@ -2558,6 +2558,47 @@ fn face_bytes(faces: &[FarFace]) -> u64 {
 mod tests {
     use super::*;
 
+    /// What one strip patch costs the thread that draws before its write, in
+    /// parts (#589).
+    #[test]
+    #[ignore = "a measurement: release build"]
+    fn standin_cost_report() {
+        use cubara_render::far::{stored_order, PatchCull};
+        let maps = cubara_world::map::maps::Maps::with_canyons(4000);
+        let plan = maps.canyon_cell(0, -2).expect("canyons");
+        let gen = WorldGen::with_maps(1, maps.clone());
+        let c = &plan.canyons[0];
+        let mid = c.stretch[c.stretch.len() / 2];
+        for level in [3, 4] {
+            let key = PatchKey::containing(level, mid[0] as i64, mid[1] as i64);
+            far::prepare(&gen, key);
+            let patch = far::generate(&gen, key);
+            let time = |name: &str, f: &mut dyn FnMut() -> usize| {
+                let mut least = f64::MAX;
+                let mut n = 0;
+                for _ in 0..50 {
+                    let t = std::time::Instant::now();
+                    n = std::hint::black_box(f());
+                    least = least.min(t.elapsed().as_secs_f64() * 1e6);
+                }
+                println!("level {level} {name}: {least:.1} us ({n})");
+            };
+            let faces = to_far_faces(&patch);
+            let stored = stored_order(&faces);
+            time("to_far_faces", &mut || to_far_faces(&patch).len());
+            time("stored_order", &mut || stored_order(&faces).len());
+            time("pack", &mut || {
+                stored.iter().map(FarFace::pack).collect::<Vec<_>>().len()
+            });
+            time("cull", &mut || {
+                PatchCull::of(&stored, 8.0).group_counts()[0] as usize
+            });
+            time("all", &mut || prepare_patch(&patch).faces());
+            let prepared = prepare_patch(&patch);
+            time("clone", &mut || prepared.clone().faces());
+        }
+    }
+
     /// **No more than [`STARTS_PER_FRAME`] patches start standing in on a
     /// frame**, nearest the eye first, all within `ceil(n / budget)` frames.
     #[test]
