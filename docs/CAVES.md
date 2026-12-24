@@ -668,6 +668,11 @@ air, but for set 1, which is made outside the game.
 | 5. Rock | 7 | Numbers 4, 2, 0 in thirds (chosen), all 4, and 4, 3, 2 | One gallery through three layers from inside; the same in section |
 | 6. Water | 6 | A lake in one room in three (chosen), in every low room, in none | A room with a lake from its door. A stream along a gallery |
 
+**What the first three showed.** Set 1 settled the angle of the grid, the cell of 96, the chance and the moving floors (§4.1, §4.3, §4.4).
+Set 2: at 2 to 4 wide a gallery is a corridor for one, and at 4 to 8 it no longer differs from a room, so the rooms stop being places.
+Set 3: the storeys do not show as rows, whatever stands between them, because few passages reach a wall. What a wall shows is decided by
+the rule at its surface (§4.6), and the best sight of all is a great hall that lies open in it.
+
 ## 12. Choices filled in
 
 All PROVISIONAL. Each is one value in one place, changed without touching the rest.

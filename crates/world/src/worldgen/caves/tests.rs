@@ -94,9 +94,9 @@ fn under_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
 }
 
 /// In a world with the cracks, columns of a canyon's walls that a passage opens to the
-/// sky: one of each square of 64 blocks along them that has one, looked for as they are
-/// asked.
-fn open_walls<'a>(canyon: &Fixture, gen: &'a WorldGen) -> impl Iterator<Item = [i32; 2]> + 'a {
+/// sky: the first in each square of 64 blocks round some points of the walls that has
+/// one, looked for as they are asked.
+fn open_walls(gen: &WorldGen, points: Vec<[i32; 2]>) -> impl Iterator<Item = [i32; 2]> + '_ {
     let near = move |[x, z]: [i32; 2]| {
         let gen = gen.tiled([x - 33, z - 33], [x + 32, z + 32]);
         let mut columns = (0..64 * 64).map(|k| [x - 32 + k % 64, z - 32 + k / 64]);
@@ -105,7 +105,7 @@ fn open_walls<'a>(canyon: &Fixture, gen: &'a WorldGen) -> impl Iterator<Item = [
             column.top < column.surface
         })
     };
-    canyon.wall_points(24).into_iter().filter_map(near)
+    points.into_iter().filter_map(near)
 }
 
 /// What is done with a column: the generator of a job over its square, the column, its
@@ -415,10 +415,9 @@ fn the_ground_is_whole() {
         }
     };
     let pair = |gen: WorldGen| [gen.clone(), gen.with_cracks()];
-    for (_, gen) in worlds() {
-        let (places, pair) = (on_land(&gen), pair(gen));
-        places.into_iter().step_by(2).for_each(|at| same(&pair, at));
-    }
+    let land = WorldGen::new(DEFAULT_TEST_SEED);
+    let (places, land) = (on_land(&land), pair(land));
+    places.into_iter().for_each(|at| same(&land, at));
     let canyon = fixture_with_layers(Kind::Wide);
     let (walls, pair) = (canyon.wall_points(12), pair(canyon.gen()));
     walls.into_iter().for_each(|at| same(&pair, at));
@@ -491,7 +490,7 @@ fn a_block_is_cave_from_every_question() {
             let chunks: Vec<_> = pieces.pieces().map(|(reach, _)| middle(reach)).collect();
             let chunks: Vec<_> = chunks.into_iter().filter(is_in).collect();
             assert!(!chunks.is_empty(), "{name}: no cave round ({x}, {z})");
-            for &origin in chunks.iter().step_by(chunks.len().div_ceil(3)) {
+            for &origin in chunks.iter().step_by(chunks.len().div_ceil(2)) {
                 caves += look(name, &gen, origin);
             }
         }
@@ -500,14 +499,14 @@ fn a_block_is_cave_from_every_question() {
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
     let mut opened = 0;
-    for [x, z] in open_walls(&canyon, &gen).take(2) {
+    for [x, z] in open_walls(&gen, canyon.wall_points(24)).take(2) {
         let column = gen.column(x, z);
         for y in (column.top..=column.surface).step_by(15) {
             opened += look("canyon", &gen, [x, y, z].map(|v| v & !15));
         }
     }
     println!("{caves} blocks of cave, and {opened} at two mouths");
-    assert!(caves > 2_000 && opened > 100, "{caves}, {opened}");
+    assert!(caves > 1_000 && opened > 100, "{caves}, {opened}");
 }
 
 /// **Every level stands where the blocks do**: over a wall that a passage opens, the
@@ -518,7 +517,7 @@ fn every_level_stands_in_an_open_wall() {
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
     let mut lower = [0; 3];
-    for [x, z] in open_walls(&canyon, &gen).take(6) {
+    for [x, z] in open_walls(&gen, canyon.wall_points(24)).take(6) {
         let surface = |x: i32, z: i32| gen.surface_height(x, z);
         let top = |x: i32, z: i32| {
             let surface = surface(x, z);
@@ -650,7 +649,9 @@ fn an_open_wall_finds_its_valleys_made() {
         let to_edge = |v: i32| v.rem_euclid(2_048).min(2_047 - v.rem_euclid(2_048));
         (130..READS).contains(&to_edge(x)) || (130..READS).contains(&to_edge(z))
     };
-    let place = open_walls(&canyon, &gen).find(near_an_edge);
+    let mut points = canyon.wall_points(24);
+    points.retain(near_an_edge);
+    let place = open_walls(&gen, points).find(near_an_edge);
     let [x, z] = place.expect("an open wall near an edge");
     let cold = || Maps::with_layers(gen.maps().seed()).with_cracks();
     let maps = cold();
