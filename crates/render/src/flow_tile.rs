@@ -15,7 +15,7 @@
 
 /// How many texels the tile is along the stream, and across.
 pub(crate) const SIZE: usize = 128;
-/// How many blocks that is: a texel is as large as a block's.
+/// How many blocks that is: its texels are as large as a block's own.
 pub(crate) const BLOCKS: usize = SIZE / 16;
 
 /// Scatters `key`: neighbouring keys give unrelated numbers.

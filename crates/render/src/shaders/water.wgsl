@@ -237,7 +237,7 @@ const FALL: u32 = 1u;
 const STRANDS: u32 = 2u;
 const MIST: u32 = 3u;
 // How many blocks the tile is each way (`flow_tile.rs`).
-const TILE_BLOCKS: f32 = 8.0;
+override tile_blocks: f32 = 8.0;
 
 struct RunsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -329,7 +329,7 @@ fn vs_runs(in: VsIn) -> RunsOut {
         a_second = 0.5;
     }
     let ran = frame.water.z * vec2<f32>(a_second, a_second * 0.75);
-    out.tile = vec3<f32>(place.xx - ran, place.y) / TILE_BLOCKS;
+    out.tile = vec3<f32>(place.xx - ran, place.y) / tile_blocks;
 
     // How much foam lies along each side where ground stands. The faster the
     // water the more, and most where it runs against it.
@@ -374,7 +374,7 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let amount = max(in.haze_alpha.w, edge);
     let over = pattern + amount - 1.0;
     let rise = select(FOAM_RISE, MIST_RISE, sheet == MIST);
-    let grain = max(length(dpdx(in.tile.xz)), length(dpdy(in.tile.xz))) * TILE_BLOCKS * 16.0;
+    let grain = max(length(dpdx(in.tile.xz)), length(dpdy(in.tile.xz))) * tile_blocks * 16.0;
     let far = clamp((log2(grain) - 3.0) / 2.0, 0.0, 1.0);
     let mean = select(amount - rise * 0.5, amount * amount / (2.0 * rise), amount < rise);
     let foam = mix(clamp(over / rise, 0.0, 1.0), mean, far);

@@ -379,7 +379,7 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
     // The two ends.
     let misty = [[foot - 18, 0], [foot, 9]];
     for (z, face) in [(FOOT.start, Face::NegZ), (FOOT.end, Face::PosZ)] {
-        let mut end = |[a, b]: [i32; 2], [low, high]: [[i32; 2]; 2], sheet| {
+        let mut end = |[a, b]: [i32; 2], [low, high]: [[i32; 2]; 2], sheet: Sheet| {
             // From `a` to `b` out from the cliff, `low` and `high` down there.
             let foams = if sheet == Sheet::Mist {
                 &misty[..]

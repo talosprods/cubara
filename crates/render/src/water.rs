@@ -68,6 +68,7 @@ use cubara_voxel::{Face, Mesh, Vertex};
 
 use crate::anchor::{self, Anchor};
 use crate::arena::{NodeId, NodeIndexAllocator, SlabAllocator};
+use crate::flow_tile;
 use crate::haze::Haze;
 
 /// How much of what is behind it water hides, near the eye (issue #341,
@@ -249,6 +250,7 @@ pub fn pipeline_constants(
         ("fall_alpha", look.fall_alpha),
         ("strands_alpha", look.strands),
         ("mist_alpha", look.mist),
+        ("tile_blocks", flow_tile::BLOCKS as f32),
     ];
     mesh.iter()
         .copied()
