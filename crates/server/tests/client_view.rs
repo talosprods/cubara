@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use cubara_server::view::VIEW_RADIUS;
 use cubara_server::{Effect, Server};
 use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs};
-use cubara_voxel::{Angle, BlockId, Chunk, FixedVec3};
+use cubara_voxel::{Angle, BlockId, Chunk, FixedVec3, ItemId, ItemStack, ItemState};
 
 /// A fresh world with the real assets and nothing loaded from disk.
 fn server() -> Server {
@@ -721,4 +721,64 @@ fn a_newcomer_is_told_what_the_people_already_there_are_wearing() {
             .any(|e| matches!(e, Effect::PlayerMoved { who, .. } if *who == resident)),
         "the newcomer was not told where the resident is"
     );
+}
+
+/// What a client is told about the floor in one drain.
+fn floor_news(s: &mut Server, who: PlayerId) -> Vec<Effect> {
+    s.drain_effects_for(who)
+        .into_iter()
+        .filter(|e| matches!(e, Effect::FloorItem { .. } | Effect::FloorGone { .. }))
+        .collect()
+}
+
+/// A thing on the floor is told once, costs nothing while it lies, and is
+/// taken back when it goes or goes out of sight.
+#[test]
+fn a_thing_on_the_floor_is_told_when_it_changes() {
+    let mut s = server();
+    let local = s.local.expect("a local client");
+    let home = s.sim.player(local).pos;
+    let stack = ItemStack::new(ItemId(1), 3, ItemState::None, 64).unwrap();
+    tick(&mut s, &PlayerInputs::default());
+    assert!(floor_news(&mut s, local).is_empty(), "nothing lies there");
+
+    let key = s.sim.entities.spawn_item(stack, home, FixedVec3::ZERO);
+    tick(&mut s, &PlayerInputs::default());
+    let there = |pos| Effect::FloorItem {
+        key: key.0,
+        item: ItemId(1),
+        count: 3,
+        pos,
+    };
+    let lies = s.sim.entities.sorted()[0].1.pos;
+    assert_eq!(floor_news(&mut s, local), [there(lies)]);
+    tick(&mut s, &PlayerInputs::default());
+    let now = s.sim.entities.sorted()[0].1.pos;
+    let expected = if now == lies {
+        vec![]
+    } else {
+        vec![there(now)]
+    };
+    assert_eq!(floor_news(&mut s, local), expected, "only what changed");
+
+    // Somebody who arrives is told what already lies there.
+    let second = add_player(&mut s, [home.x.floor_block(), home.y.floor_block(), 0]);
+    tick(&mut s, &PlayerInputs::default());
+    assert_eq!(floor_news(&mut s, second).len(), 1);
+    floor_news(&mut s, local);
+
+    // Carried out of their sight, it is taken back.
+    let far = home.x.floor_block() + (VIEW_RADIUS + 3) * Chunk::SIZE as i32;
+    let (_, mut d) = s.sim.entities.sorted()[0];
+    d.pos = FixedVec3::from_blocks(far, home.y.floor_block(), home.z.floor_block());
+    s.sim.entities.despawn(key);
+    s.sim.entities.restore_item(key, d);
+    tick(&mut s, &PlayerInputs::default());
+    assert_eq!(
+        floor_news(&mut s, local),
+        [Effect::FloorGone { key: key.0 }]
+    );
+    s.sim.entities.despawn(key);
+    tick(&mut s, &PlayerInputs::default());
+    assert!(floor_news(&mut s, local).is_empty(), "gone already");
 }
