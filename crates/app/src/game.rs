@@ -1066,7 +1066,11 @@ impl Game {
         // the server's registry would be an in-process shortcut that stops
         // existing the moment somebody connects.
         self.assets = Some(ClientAssets {
-            terrain: TerrainBlocks::from_registry(&registry),
+            // With the trees and ores, as the server has it: the outline aims
+            // through this, and a joined client walks into it.
+            terrain: TerrainBlocks::from_registry(&registry)
+                .with_oak(&load_structure_registry(), &registry)
+                .with_ores(&load_ore_registry(), &registry),
             blocks: Arc::clone(&registry),
             smelting: cubara_server::assets::load_smelt_book(&items),
             icons: item_icons(&items, &registry),
