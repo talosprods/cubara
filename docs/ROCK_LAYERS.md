@@ -218,7 +218,7 @@ When #569 comes, a range is treated as a canyon is: `f = 0` at its walls.
 | A far wall (`mesh_rock`) where the rock lies straight, at a canyon | The beds at the middle of its line, cut at their edges, as today | They are what a player knows a canyon by |
 | A far wall in winding rock | Bands of 8 blocks of height, 16 at quads of 64 and 32 at quads of 128, each in **the mean colour of the beds that lie in it**, read every 8 blocks up at four places along the wall (two at quads of 16, one below that) | A far quad is wider than a bed is thick: one bed of the several behind it says little about the wall, and more bands would be faces nobody can tell apart |
 | A far wall of a quad 256 blocks wide and more, in winding rock | The mean colour of all rock, without asking | It covers so many beds that little else is left of them |
-| A far top of bare rock | The mean of the beds at its own height, at four places of the quad | |
+| A far top of bare rock | The mean of the beds at four places of the quad, each as high as the slope is there, by the quads beside it | At one height the four would mostly be one bed |
 
 Cost of the coarse levels: about 0.08, 0.24 and 0.8 ms a node at levels 1, 2 and 3 [E], beside 0.73 ms at level 2 and 3.1 to 3.9 ms at level 3 [R]. That is the largest cost of the whole design in share, and PR 4 measures it first.
 The lever is to keep corners per node; they are asked along the surface only.
