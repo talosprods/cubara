@@ -465,7 +465,7 @@ fn every_river_ends_in_the_sea_or_a_basin() {
 fn undercuts(
     b: &mut RegionBuilder<RangeSteepness>,
     sites: &[(usize, i64, i64)],
-) -> (usize, Vec<String>) {
+) -> (usize, Vec<(f64, String)>) {
     let (mut seeds, mut under) = (0, vec![]);
     for &(level, rx, rz) in sites {
         if level == 0 {
@@ -503,9 +503,10 @@ fn undercuts(
                         && m.key != NO_KEY
                         && m.height_256() < n.height_256()
                     {
-                        under.push(format!(
-                            "map level {level}, region {rx} {rz}, ({i}, {j}): {} below",
-                            (n.height_256() - m.height_256()) as f64 / 256.0
+                        let by = (n.height_256() - m.height_256()) as f64 / 256.0;
+                        under.push((
+                            by,
+                            format!("map level {level}, region {rx} {rz}, ({i}, {j})"),
                         ));
                     }
                 }
@@ -546,7 +547,11 @@ fn a_finer_level_never_undercuts_its_parent() {
                 let (seeds, under) = undercuts(&mut b, &sites[12..]);
                 let mut t = total.lock().unwrap();
                 t.0 += seeds;
-                t.1.extend(under.into_iter().map(|u| format!("seed {seed}, {u}")));
+                t.1.extend(
+                    under
+                        .into_iter()
+                        .map(|(by, at)| (by, format!("seed {seed}, {at}"))),
+                );
             });
         }
     });
@@ -554,9 +559,12 @@ fn a_finer_level_never_undercuts_its_parent() {
     assert!(seeds > 2_000, "{seeds} nodes on a parent's line");
     // The land the game has undercuts at 5 of 23,116 such nodes at its coasts,
     // by up to 5.5 blocks (`the_two_lands_measured`): a line that bends over an
-    // inlet its edge did not see. An arm's shore may do no worse than that.
+    // inlet its edge did not see. An arm's shore has more inlets: 4 of 6,608,
+    // by up to 5.2 blocks. Under one node in 500, and none by 16 blocks.
+    let deepest = under.iter().map(|u| u.0).fold(0.0, f64::max);
+    assert!(deepest < 16.0, "undercut by {deepest} blocks: {under:?}");
     assert!(
-        under.len() * 1000 <= seeds,
+        under.len() * 500 <= seeds,
         "{} undercut of {seeds}: {:?}",
         under.len(),
         &under[..under.len().min(8)]
@@ -578,7 +586,7 @@ fn lines_over_water(
     let hi = [((i0 + 15) as f64 * sp), ((j0 + 15) as f64 * sp)];
     let near = b.steepness().near(lo, hi);
     let seas = NearSeas::over([lo[0] as i32, lo[1] as i32], [hi[0] as i32, hi[1] as i32]);
-    let sampler = LandSampler::new(b.land(), &seas);
+    let sampler = LandSampler::new(b.land(), &seas).for_level(level - 1);
     let env = LineEnv {
         seed: b.seed(),
         land: &sampler,

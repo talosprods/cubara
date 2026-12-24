@@ -464,7 +464,7 @@ impl LandField {
         // The arm's shore takes the fine octaves of the base field, so that it
         // is as ragged as an open coast and not the smooth curve of its noise.
         if let Some(fine) = base.fine {
-            let fine = fine.max(-FINE_MOST).min(FINE_MOST);
+            let fine = fine.clamp(-FINE_MOST, FINE_MOST);
             arm.off = (arm.off + ARM_ROUGH * fine / ARM_SHORE).max(0.0);
         }
         arm.carve(base.sum)

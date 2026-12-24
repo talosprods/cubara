@@ -98,7 +98,7 @@ pub const ARM_FLOOR: f64 = 0.25;
 /// wavelength where it crosses zero, so this is `ARM_KM / (ARM_SLOPE * 130)`.
 ///
 /// PROVISIONAL: filled in by us (#569); smaller is a gentler shore.
-pub const ARM_SHORE: f64 = 0.65;
+pub const ARM_SHORE: f64 = 0.55;
 /// How much of the world has arms: the offset of the mask that leaves the rest
 /// to the open sea and the closed coast. 0.55 is two thirds of the world, 0.4
 /// about half.
