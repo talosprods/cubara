@@ -112,7 +112,7 @@ fn costs(gen: &WorldGen) {
 }
 
 fn main() {
-    let gen = WorldGen::new(DEFAULT_SEED).with_cracks();
+    let gen = WorldGen::new(DEFAULT_SEED);
     let l = eyes::resolve(&gen);
     let gate = [
         ("valley", [l.valley.x, l.valley.z]),

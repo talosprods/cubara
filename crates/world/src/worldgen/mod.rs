@@ -13,8 +13,6 @@ use cubara_voxel::{
     AnisoChunk, BlockId, BlockRegistry, Chunk, FluidState, OreRegistry, StructureRegistry, NO_WATER,
 };
 
-use crate::noise::fbm3;
-
 pub mod canyon;
 mod caves;
 pub mod climate;
@@ -34,6 +32,8 @@ pub(crate) mod river_ground;
 mod rocks;
 mod salts;
 pub mod sinkholes;
+#[cfg(feature = "test-land")]
+mod test_caves;
 #[cfg(feature = "test-land")]
 mod test_land;
 mod trees;
@@ -820,7 +820,7 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 }
 
 /// Bumped whenever a change in this file could change already-generated
-/// terrain's shape -- any of the constants above, `density_at`,
+/// terrain's shape -- any of the constants above, `is_cave`,
 /// `surface_height`, or the noise functions themselves. Save/load (block
 /// 1.9, §7.2) refuses to load a world whose header disagrees with this: an
 /// old save's *unedited* chunks are regenerated on load (§7.4), so a
@@ -918,8 +918,9 @@ pub struct WorldGen {
     /// Set by [`remembering`](Self::remembering): the columns of the tile's
     /// area that were asked for.
     columns: Option<std::sync::Arc<columns::Columns>>,
-    /// The caves along the cracks, in a world that has them instead of the noise's
-    /// ([`with_cracks`](Self::with_cracks)).
+    /// The caves along the cracks. `None` on the picture tests' land, which has its own
+    /// ([`over_test_land`](Self::over_test_land)), and where the land is asked as it lay
+    /// before any of it sank into one ([`sinkholes`]).
     cracks: Option<CrackCaves>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
@@ -1008,7 +1009,7 @@ impl WorldGen {
     pub fn with_maps(seed: u64, maps: std::sync::Arc<map::maps::Maps>) -> Self {
         debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         let rock = maps.canyon_rock();
-        let cracks = maps.has_cracks().then(|| CrackCaves::over(&maps));
+        let cracks = Some(CrackCaves::over(&maps));
         Self {
             seed,
             maps,
@@ -1028,11 +1029,13 @@ impl WorldGen {
     /// This seed over **the old land**, the frozen formula of the picture
     /// tests (`test_land.rs`): `surface_height`, the bounds of a square and
     /// the lod and tile readers answer from it; the maps are never asked.
-    /// Caves, trees and ores go by the plain seed as ever. Only with the
+    /// Its caves are frozen too (`test_caves.rs`); trees and ores go by the plain seed as
+    /// ever. Only with the
     /// `test-land` feature, which the game is never built with.
     #[cfg(feature = "test-land")]
     pub fn over_test_land(seed: u64) -> Self {
         let mut gen = Self::new(seed);
+        gen.cracks = None;
         gen.test_land = true;
         gen
     }
@@ -1289,9 +1292,8 @@ impl WorldGen {
         self.cell_top(x, z, step.max(1))
     }
 
-    /// The terrain height field in blocks: a fractal noise surface that
-    /// [`density`](Self::density)'s solid/air split (before caves) is
-    /// measured against. A pure function of `(seed, x, z)` alone (§8.1).
+    /// The terrain height field in blocks: the row of a column's highest block of
+    /// ground. A pure function of `(seed, x, z)` alone (§8.1).
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
         self.ground_at(x, z).surface
     }
@@ -1648,39 +1650,6 @@ impl WorldGen {
             (Some(_), None) => SEA_WATER,
             (None, _) => i32::MAX,
         }
-    }
-
-    /// [`density`](Self::density), given an already-known `surface_height(x,
-    /// z)` -- the shared body every per-block query below funnels through,
-    /// so the 2D height field (expensive: fitted from the maps) is computed by the caller once per column and passed in,
-    /// not recomputed per voxel. See [`generate`](Self::generate)'s doc
-    /// comment for why that matters.
-    ///
-    /// **One block of level 0.** A coarse cell is not this function at a
-    /// larger size: its top is [`cell_top`](Self::cell_top), and it is cave
-    /// where [`row_is_cave`](Self::row_is_cave) says so.
-    fn density_at(&self, x: i32, y: i32, z: i32, surface: i32) -> f32 {
-        let terrain = (surface - y + 1) as f32;
-        if terrain <= 0.0 {
-            // Already air from the height field alone. `carved` below is
-            // always >= 0 (it's either 0 or CAVE_CARVE_AMOUNT), so caves can
-            // only ever *remove* solid mass, never add it -- this cell can't
-            // become solid no matter what the cave noise says, so there's no
-            // need to sample it. Skipping this is a real, load-bearing
-            // optimization, not a micro one: roughly half of any generated
-            // region's volume is above the surface, and the cave noise is by
-            // far the most expensive part of this function (CAVE_OCTAVES
-            // rounds of 3D value noise, 8 hashed corners each) -- see
-            // `generate`'s doc comment for the regression this and the
-            // surface-amortization above it together fix.
-            return terrain;
-        }
-        let carved = if self.cave_at(x, y, z) {
-            CAVE_CARVE_AMOUNT
-        } else {
-            0.0
-        };
-        terrain - carved
     }
 
     /// The ground under the coarse node at `(x0, z0)` whose cells are `step`
@@ -2222,9 +2191,9 @@ impl WorldGen {
     /// [`water_bound`](Self::water_bound), so ground above every water costs
     /// what it did.
     ///
-    /// **A cave along a crack does not flood** ([`with_cracks`](Self::with_cracks),
-    /// `docs/CAVES.md` §4.7): the water of a column stands over its bed and nowhere
-    /// else, and under a sea lie eight blocks of rock and then a dry cave.
+    /// **A cave does not flood** (`docs/CAVES.md` §4.7): the water of a column stands
+    /// over its bed and nowhere else, and under a sea lie eight blocks of rock and then a
+    /// dry cave. (Those of the picture tests' land do, up to the sea's level.)
     fn level0(
         &self,
         x: i32,
@@ -2236,8 +2205,8 @@ impl WorldGen {
         let surface = own.surface;
         let wet = |g: Ground| g.water.is_some_and(|w| y <= w);
         if y > surface {
-            // Air by the height field alone: no cave is asked (see
-            // `density_at`), and water only ever fills what is not solid.
+            // Air by the height field alone: no cave is asked, for it can only take
+            // ground away, and water only ever fills what is not solid.
             return if wet(own) { Level0::Water } else { Level0::Air };
         }
         if !self.is_cave([x, y, z], own) {
@@ -2245,11 +2214,11 @@ impl WorldGen {
         }
         // No cave opens into a river, its bed or the column beside it: the
         // ground is whole from the bed (the surface of a wet column) down by
-        // `RIVER_SEAL` blocks (issue #354). The sea's caves flood as ever.
+        // `RIVER_SEAL` blocks (issue #354).
         if self.sealed_by_a_river(y, own, beside) {
             return Level0::Ground;
         }
-        let floods = self.cracks.is_none();
+        let floods = self.on_test_land();
         if floods && wet(own) {
             return Level0::Water;
         }
@@ -2259,7 +2228,8 @@ impl WorldGen {
         let water_beside = |d: usize| {
             let [dx, dz] = GROUND_DIRECTIONS[d];
             let there = beside(d);
-            wet(there) && (y > there.surface || floods && self.cave_at(x + dx, y, z + dz))
+            let is_flooded = || floods && self.is_test_cave([x + dx, y, z + dz]);
+            wet(there) && (y > there.surface || is_flooded())
         };
         if (0..GROUND_DIRECTIONS.len()).any(water_beside) {
             Level0::Sealed
@@ -3114,27 +3084,7 @@ impl WorldGen {
         out
     }
 
-    /// Terrain density at a world position: positive means solid. The
-    /// height field minus a threshold-gated 3D cave noise field (§8.3) -- a
-    /// **The field before water**: a cave cell the seal has kept ground
-    /// ([`level0`](Self::level0)) is still negative here. What is solid is
-    /// [`is_solid`](Self::is_solid)'s to say. A
-    /// pure function of `(seed, x, y, z)` alone, so no chunk this feeds
-    /// depends on any other chunk, generated in any order (§8.1). Caves are
-    /// noise, not carved tunnels, specifically so a cave crossing a chunk
-    /// boundary agrees with itself on both sides for free.
-    ///
-    /// `+ 1` on the height-field term: `surface_height` names the *last
-    /// solid row*, so at `y == surface_height` density must already be
-    /// positive (solid), not exactly zero -- zero is reserved for the first
-    /// *air* row, one above the surface. Without the offset "positive means
-    /// solid" and "the surface block is solid" contradict each other by
-    /// exactly one block.
-    pub fn density(&self, x: i32, y: i32, z: i32) -> f32 {
-        self.density_at(x, y, z, self.surface_height(x, z))
-    }
-
-    /// Shorthand for `density(x, y, z) > 0.0` -- what a single-block
+    /// Whether a block is solid -- what a single-block
     /// solidity query (a raycast step, [`World::is_solid_at`]) needs,
     /// without pulling in [`TerrainBlocks`] just to ask a yes/no question.
     ///
@@ -3144,7 +3094,7 @@ impl WorldGen {
     }
 
     /// The material a solid position should render as, given an
-    /// already-known `surface_height(x, z)` (see [`density_at`](Self::density_at)):
+    /// already-known `surface_height(x, z)`:
     /// `blocks.grass` at the surface, `blocks.soil` for the next
     /// [`SOIL_DEPTH`] blocks, `blocks.stone` deeper than that -- including
     /// cave walls, which sit far enough below the surface height that this
@@ -7108,7 +7058,7 @@ pub(crate) mod tests {
                             origin[2] + lz as i32,
                         );
                         let (surface, cover) = gen.surface_cover(x, z);
-                        if blocks.is_solid(block) && y <= surface && gen.cave_at(x, y, z) {
+                        if blocks.is_solid(block) && y <= surface && gen.is_test_cave([x, y, z]) {
                             sealed += 1;
                             assert!(gen.is_solid(x, y, z), "a sealed cell is solid");
                             assert_eq!(
@@ -7220,7 +7170,8 @@ pub(crate) mod tests {
                         water += (block == blocks.water) as u64;
                         sealed += (blocks.is_solid(block)
                             && y <= gen.surface_height(x, z)
-                            && gen.cave_at(x, y, z)) as u64;
+                            && gen.is_test_cave([x, y, z]))
+                            as u64;
                     }
                 }
             }
@@ -7253,7 +7204,7 @@ pub(crate) mod tests {
                         "seed {seed} ({x}, {z}), surface {}",
                         column.surface
                     );
-                    sealed_tops += gen.cave_at(x, column.top, z) as u32;
+                    sealed_tops += gen.is_test_cave([x, column.top, z]) as u32;
                 }
             }
         }

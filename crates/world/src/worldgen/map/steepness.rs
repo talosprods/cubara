@@ -373,15 +373,6 @@ impl RangeSteepness {
         self
     }
 
-    /// The same steepness again, for other maps of this land.
-    pub fn anew(&self) -> Self {
-        Self {
-            rock: self.rock.clone(),
-            parts: self.parts,
-            ..Self::build(self.seed, self.plateaus)
-        }
-    }
-
     fn fold_of(&self, x: f64, z: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
         if self.parts.0 {
             fold_tilt(self.seed, x, z, r.0, r.1)

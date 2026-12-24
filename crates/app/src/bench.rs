@@ -108,8 +108,6 @@ pub struct View {
     pub rings: crate::ring_schedule::Rings,
     /// `--time`: the hour measured, or `None` for `Lighting::default()`.
     pub hour: Option<crate::day::Moment>,
-    /// `--caves cracks` (`caves.rs`).
-    pub cracks: bool,
     /// How water that runs looks: the game's, or `--water-look`'s, to measure
     /// what another costs.
     pub water_look: cubara_voxel::WaterLook,
@@ -323,7 +321,7 @@ pub fn run(
     // Meshing happens through `cubara_world::mesh` (this crate is the one place
     // allowed to depend on both `cubara-render` and `cubara-world`,
     // `ARCHITECTURE.md` §1) and hands the renderer already-built geometry.
-    let world = crate::caves::world(view.cracks);
+    let world = cubara_world::World::new();
     let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
     let schedule = schedule_within(view.rings.schedule(), radius);
@@ -1025,7 +1023,7 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees, cracks): (f64, bool, bool),
+    (far_quad_scale, far_trees): (f64, bool),
     rings: crate::ring_schedule::Rings,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
@@ -1051,7 +1049,6 @@ pub fn try_qualities(
                     far_trees,
                     rings,
                     hour,
-                    cracks,
                     // The gate and the tuning judge the game.
                     water_look: cubara_voxel::WaterLook::GAME,
                 };

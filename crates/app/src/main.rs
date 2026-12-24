@@ -20,7 +20,6 @@ mod arena_capacity;
 mod bench;
 mod caps;
 mod capture;
-mod caves;
 mod clipboard;
 mod day;
 #[cfg(test)]
@@ -1403,11 +1402,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // `--caves cracks` (`caves.rs`).
-    let cracks = caves::asked_for(&args).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(2);
-    });
 
     // The dedicated server: `cubara server [options]`.
     //
@@ -1626,17 +1620,6 @@ fn main() {
         .filter(|_| !window_walk)
     {
         let target = bench::parse_target(args.get(i + 1).map(String::as_str));
-        if cracks
-            && !matches!(
-                target,
-                bench::Target::Radius(_) | bench::Target::Gate | bench::Target::Worldgen
-            )
-        {
-            eprintln!(
-                "--caves cracks goes with --bench <radius>, --bench gate and --bench worldgen"
-            );
-            std::process::exit(2);
-        }
         let size = match args.iter().position(|a| a == "--size") {
             // Refused rather than defaulted: a typo silently measuring 1080p
             // would be recorded as the size that was asked for.
@@ -1713,7 +1696,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, cracks),
+                    (far_quad_scale, far_trees),
                     rings,
                     &eyes,
                     hour,
@@ -1749,10 +1732,7 @@ fn main() {
                 let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
                     .with_oak(&game::load_structure_registry(), &registry)
                     .with_ores(&game::load_ore_registry(), &registry);
-                let mut gen = cubara_world::WorldGen::new(bench::GATE_SEED);
-                if cracks {
-                    gen = gen.with_cracks();
-                }
+                let gen = cubara_world::WorldGen::new(bench::GATE_SEED);
                 let points = eyes.map(|e| e.eye);
                 log::info!("{}", worldgen_cost::run(&gen, blocks, &points).line());
                 log::info!("{}", worldgen_cost::maps_run(&gen).line());
@@ -2012,7 +1992,6 @@ fn main() {
                 far_trees,
                 rings,
                 hour,
-                cracks,
                 water_look,
             },
             overlay,
@@ -2055,10 +2034,7 @@ fn main() {
         }
         let eye = match stand {
             Some((x, z)) => {
-                let mut gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
-                if cracks {
-                    gen = gen.with_cracks();
-                }
+                let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
                 let eye = screenshot::standing_eye(&gen, x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
@@ -2109,15 +2085,10 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, hour, cracks);
+        screenshot::run(path, view, menu, &paths, hour);
         return;
     }
 
-    // The window keeps what it plays: never in the owner's own world.
-    if cracks && present::refuse_owners_world(&paths).is_err() {
-        eprintln!("--caves cracks in a window needs --world <dir>: a test's own world");
-        std::process::exit(2);
-    }
     let event_loop = EventLoop::new().expect("create event loop");
     // Poll continuously rather than waiting for OS events — we want max FPS.
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -2137,10 +2108,7 @@ fn main() {
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
-        game: Game::over(
-            paths.clone(),
-            cubara_server::Server::over(caves::world(cracks)),
-        ),
+        game: Game::with_paths(paths.clone()),
         paths,
         bench,
         no_tune,

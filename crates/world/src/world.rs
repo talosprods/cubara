@@ -364,11 +364,10 @@ impl World {
         Self::with_worldgen(WorldGen::with_maps(seed, maps))
     }
 
-    /// This world **with the caves along the cracks**
-    /// ([`WorldGen::with_cracks`]). Asked where a world is made: its edits stand
-    /// against the blocks it was made with.
+    /// The land of the picture tests with the game's caves
+    /// ([`WorldGen::with_cracks`]).
+    #[cfg(feature = "test-land")]
     pub fn with_cracks(mut self) -> Self {
-        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its caves");
         self.terrain.worldgen = self.terrain.worldgen.with_cracks();
         self
     }
