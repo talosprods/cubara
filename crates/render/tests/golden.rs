@@ -6877,7 +6877,8 @@ fn every_scene_shader_shows_one_hour() {
                 cubara_render::Sky::over_daylight(&lighting)
                     * cubara_render::sky::water_share(&lighting, mean.into())
             } else {
-                let up = |light| cubara_render::aggregate::face_light(glam::Vec3::Y, light);
+                let up =
+                    |light: &Lighting| cubara_render::aggregate::face_light(glam::Vec3::Y, light);
                 up(&lighting) / up(&Lighting::default())
             };
             let frame = hour_picture(element, true, lighting).expect("a GPU");
@@ -6972,26 +6973,32 @@ fn range_picture(eye: glam::Vec3, look: glam::Vec3, lighting: Lighting) -> Optio
 }
 
 /// A golden of the range at the hour `t`, which must show its ridges: more
-/// than `edges` of [`ridge_edges`] with the moon or the low sun, and fewer
-/// with that light put out.
+/// than `edges` of [`ridge_edges`], and fewer in a light that is the same on
+/// every side.
 fn assert_ridges(name: &str, eye: glam::Vec3, look: glam::Vec3, t: f32, edges: u32) -> Option<f64> {
     let lighting = cubara_render::Sky::at(t);
     let Some(frame) = range_picture(eye, look, lighting) else {
         headless::skip_or_require_gpu(name);
         return None;
     };
-    let dark = Lighting {
+    let all_round = (lighting.shade.up + lighting.shade.walls[0] + lighting.shade.walls[1]) / 3.0;
+    let even = Lighting {
         diffuse_weight: 0.0,
+        shade: cubara_render::Shade {
+            up: all_round,
+            down: all_round,
+            walls: [all_round; 2],
+        },
         ..lighting
     };
-    let dark = range_picture(eye, look, dark).expect("a GPU");
-    let (lit, unlit) = (ridge_edges(&frame), ridge_edges(&dark));
+    let even = range_picture(eye, look, even).expect("a GPU");
+    let (lit, flat) = (ridge_edges(&frame), ridge_edges(&even));
     let brightness = mean_luma(&frame);
-    eprintln!("{name}: {lit} edge pixels, {unlit} without the light; mean luma {brightness:.1}");
+    eprintln!("{name}: {lit} edge pixels, {flat} in an even light; mean luma {brightness:.1}");
     assert!(lit > edges, "{name}: {lit} edge pixels, not over {edges}");
     assert!(
-        unlit < edges,
-        "{name}: {unlit} edge pixels without the light: the bound tells nothing"
+        flat < edges,
+        "{name}: {flat} edge pixels in an even light: the bound tells nothing"
     );
     assert_frame_golden(name, Some(frame));
     Some(brightness)

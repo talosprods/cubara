@@ -4338,7 +4338,7 @@ mod tests {
     /// its daylight self times the hour's light on an up face.
     #[test]
     fn the_late_cover_shows_the_hour() {
-        let up = |light| crate::aggregate::face_light(glam::Vec3::Y, light);
+        let up = |light: &Lighting| crate::aggregate::face_light(glam::Vec3::Y, light);
         let _gpu = crate::gpu_lifecycle::lock();
         let pose = OVER_THE_COVER;
         let Some(mut r) = late_cover_renderer(pose) else {
