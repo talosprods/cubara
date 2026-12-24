@@ -616,7 +616,7 @@ fn cost(gen: &WorldGen, eyes: &[(&str, [i32; 2])]) {
             }
             some.push(took);
             let start = Instant::now();
-            black_box(found.hollow(
+            black_box(found.carve(
                 Reach {
                     min: chunk,
                     max: chunk.map(|v| v + 15),

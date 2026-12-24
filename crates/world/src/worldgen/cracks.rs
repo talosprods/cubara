@@ -472,7 +472,7 @@ impl Cracks {
     /// **The hollow blocks of a box, all at once.** They are those of
     /// [`shape`](Self::shape), which asks its pieces for a column anew for every
     /// block of it; here a column asks each piece once.
-    pub fn hollow(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Hollow {
+    pub fn carve(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Carved {
         let mut columns = Vec::new();
         if !self.is_empty() {
             columns.resize(area.columns(), [0; 2]);
@@ -497,23 +497,23 @@ impl Cracks {
             }
         }
         let rows = columns.iter().map(|[hollow, bridge]| hollow & !bridge);
-        Hollow {
+        Carved {
             area,
             rows: rows.collect(),
         }
     }
 }
 
-/// Which blocks of a box are hollow ([`Cracks::hollow`]).
+/// Which blocks of a box are hollow ([`Cracks::carve`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hollow {
+pub struct Carved {
     area: Reach,
     /// The rows of each column as bits, the lowest row the first; nothing where no
     /// piece reaches the box.
     rows: Vec<u32>,
 }
 
-impl Hollow {
+impl Carved {
     /// Whether a block is hollow, or `None` for one outside the box.
     pub fn holds(&self, block @ [x, y, z]: [i32; 3]) -> Option<bool> {
         self.area.holds(block).then(|| {

@@ -207,7 +207,7 @@ fn a_box_is_what_its_blocks_are() {
             _ => blocks(chunk.map(|v| v - 2), [20, 21, 19]),
         };
         let found = net.over(&plain, area.min, area.max);
-        let at_once = found.hollow(area, &number);
+        let at_once = found.carve(area, &number);
         let mut here = 0;
         for z in area.min[2]..=area.max[2] {
             for y in area.min[1]..=area.max[1] {
