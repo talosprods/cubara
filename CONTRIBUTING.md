@@ -55,8 +55,8 @@ Every check of a PR is green before it merges (GitHub Actions,
     workspace, and the tests of every package but the two below
   - `test, world (ubuntu-latest)` — the `cubara-world` package
   - `test, game (ubuntu-latest)` and `test, game-alone (ubuntu-latest)` — the
-    game's own tests; the second runs the few the workflow's `GAME_ALONE`
-    names, which need a runner to themselves
+    game's own tests, in two halves: the second runs what the workflow's
+    `GAME_ALONE` names
 - what can differ on another system, in one job each:
   `clippy + build + test (windows-latest)` (DX12/Vulkan backend) and
   `clippy + build + test (macos-latest)` (Metal backend) — Clippy, the build,
@@ -76,6 +76,17 @@ Every check of a PR is green before it merges (GitHub Actions,
 
   After a merge the same jobs build `main` for the cache and run no test: its
   tree is the one the pull request's round tested.
+
+A branch that has no machine to build on can borrow one of GitHub's before there
+is a pull request: `.github/workflows/try.yml` runs the cargo commands you name on
+it, from `main`'s cache, in about three minutes:
+
+```bash
+gh workflow run try.yml --ref <branch> -f cargo='test -p cubara-sim ;; clippy --workspace'
+```
+
+It judges nothing. Nothing lands by it, and no speed measured there means anything:
+its graphics card is software.
 
   GitHub often has no Mac to give. Then that job's tests may run on a Mac of our
   own, on exactly the tree that merges, and the PR says so.
