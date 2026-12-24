@@ -156,6 +156,83 @@ fn a_tunnel_dims_a_level_a_block_from_its_mouth() {
     assert!(dark >= 16, "only {dark} corners in the dark");
 }
 
+/// **A lamp lights the faces round it, across a chunk's border** (§4.3,
+/// §6.4): a burning furnace in the wall at the tunnel's end gives 13, the
+/// cell before it has 12 and each one on a level less, so a corner of the
+/// floor has `13 - d` where the cell `d` blocks from the furnace is the
+/// nearer of its two. The border at x = 128 is six blocks from the furnace:
+/// the node west of it draws light it can only have read from its
+/// neighbour's. The furnace's own face shows all of its 13 and says that it
+/// glows; no face of the rock says so. And the lamp changes no daylight.
+#[test]
+fn a_lamp_lights_the_faces_round_it_across_a_chunks_border() {
+    let (_, registry, blocks) = setup();
+    let lamp = registry
+        .id_of("cubara:furnace_lit")
+        .expect("a burning furnace");
+    assert_eq!(registry.light(lamp).1, 13, "what a burning furnace gives");
+    let [x0, y0, z0] = MOUTH;
+    let end = x0 + LENGTH;
+    let nodes = {
+        let (west, east) = (
+            ChunkCoord::from_block(x0, y0, z0),
+            ChunkCoord::from_block(end, y0, z0),
+        );
+        nodes_of([west.x, west.y, west.z], [east.x, east.y, east.z])
+    };
+    let land = FactsCache::new(blocks, &registry);
+    let dark = world_with_a_tunnel(blocks);
+    let mut world = world_with_a_tunnel(blocks);
+    world.set_block(end, y0, z0, lamp);
+
+    let before = meshed(&dark, &registry, blocks, &nodes, Some(&land));
+    let after = meshed(&world, &registry, blocks, &nodes, Some(&land));
+    // Lit corners of the floor west and east of the border, the corners of
+    // the furnace's face, and the corners that had lamp light without one.
+    let (mut west, mut east, mut glowing, mut unlit) = (0usize, 0usize, 0usize, 0usize);
+    for built in &before {
+        let mesh = &built.geometry.as_ref().expect("stone").mesh;
+        unlit += mesh.vertices.iter().filter(|v| v.block_light() > 0).count();
+    }
+    assert_eq!(unlit, 0, "lamp light in a world with no lamp");
+    for built in &after {
+        let mesh = &built.geometry.as_ref().expect("stone").mesh;
+        for quad in mesh.quads() {
+            let at: Vec<[i32; 3]> = quad.iter().map(|&v| place(built, v)).collect();
+            let face = quad[0].face();
+            let of_the_furnace = face == Face::NegX
+                && at
+                    .iter()
+                    .all(|p| p[0] == end && (y0..=y0 + 1).contains(&p[1]));
+            for (&v, p) in quad.iter().zip(&at) {
+                if of_the_furnace {
+                    assert_eq!((v.block_light(), v.glows()), (13, true), "at {p:?}");
+                    glowing += 1;
+                    continue;
+                }
+                assert!(!v.glows(), "rock that glows at {p:?}");
+                let on_the_floor = face == Face::PosY
+                    && p[1] == y0
+                    && (z0..=z0 + 1).contains(&p[2])
+                    && (x0..end).contains(&p[0]);
+                if on_the_floor {
+                    // The nearer cell of the corner's two is at `p[0]`.
+                    let want = (13 - (end - p[0])).max(0) as u32;
+                    assert_eq!(v.block_light(), want, "the floor at {p:?}");
+                    // And the daylight is what it is without the furnace.
+                    let sky = (15 - (p[0] - x0)).max(0) as u32;
+                    assert_eq!(v.sky(), sky, "the daylight at {p:?}");
+                    west += usize::from(want > 0 && p[0] < 128);
+                    east += usize::from(want > 0 && p[0] > 128);
+                }
+            }
+        }
+    }
+    assert_eq!(glowing, 4, "the furnace's face into the tunnel");
+    assert!(east >= 8, "only {east} lit corners east of the border");
+    assert!(west >= 8, "only {west} lit corners west of the border");
+}
+
 /// The light of the world's chunks, each solved once.
 struct WorldLight<'a> {
     world: &'a World,

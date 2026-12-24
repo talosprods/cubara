@@ -171,7 +171,14 @@ fn vs_main(in: VsIn) -> WaterOut {
     // light here. Water under a roof of rock is as dark as the rock.
     let hour_light = face_light(normal);
     let sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
-    let light = hour_light * (frame.zenith.w * seen_light(sky, hour_light));
+    // A lamp's light on it (`lamp.wgsl`; word 1, as a block's face has it),
+    // added to the face's light for the same reason: a pond beside a fire is
+    // lit by it as its bank is. Water has no shade of its own, and the light
+    // fades out over level 0's band as the land's beside it does. With no
+    // lamp near this adds exactly 0.
+    let lamp_fade = morph_factor(on_lattice, node_floor(origin.y), 0u);
+    let lamp = lamp_light(in.packed1, hour_light, sky, 1.0, lamp_fade);
+    let light = hour_light * (frame.zenith.w * seen_light(sky, hour_light)) + LAMP_COLOUR * lamp;
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.
     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;

@@ -31,12 +31,17 @@ pub(crate) const MESH_WGSL: &str = concat!(
 /// The voxel water's shader (issue #341; `water.wgsl`): the haze, a face's
 /// light and the packed vertex prepended, as they are to `mesh.wgsl` -- one
 /// definition of each, read by both (decision 4).
+/// And the lamp's light with the band it fades over (`lamp.wgsl`,
+/// `morph.wgsl`): water's light is whole for a face, so a lamp's goes into
+/// it in the vertex stage and nothing more is handed to the pixel.
 pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
     include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/light.wgsl"),
+    include_str!("shaders/morph.wgsl"),
+    include_str!("shaders/lamp.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/water.wgsl")
 );
