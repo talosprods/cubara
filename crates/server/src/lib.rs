@@ -238,6 +238,8 @@ pub struct Server {
     last_pose: BTreeMap<PlayerId, (FixedVec3, Angle, Angle)>,
     /// Whom each client was told of: who goes out of its sight is gone.
     told: BTreeMap<PlayerId, std::collections::BTreeSet<PlayerId>>,
+    /// What each client was told lies on the floor, by entity key.
+    told_floor: BTreeMap<PlayerId, BTreeMap<u64, (ItemId, u8, FixedVec3)>>,
     /// The items each client was last told about, so an unchanged inventory is
     /// not re-sent. Same reasoning as `last_pose`, and the same trap avoided by
     /// `open_view` sending a fresh copy to anyone who joins.
@@ -489,6 +491,27 @@ pub enum Effect {
     /// with every new command -- the reason [`Action::Command`] is one
     /// variant too.
     CommandReply(String),
+    /// **Something lies on the floor**, or lies somewhere else now: what it
+    /// is, how many and where. Sent when it comes into sight and when it
+    /// changes, so a floor at rest costs nothing.
+    FloorItem {
+        key: u64,
+        item: ItemId,
+        count: u8,
+        pos: FixedVec3,
+    },
+    /// What `key` named is no longer there to be seen: picked up, aged out, or
+    /// out of sight.
+    FloorGone { key: u64 },
+}
+
+fn floor_item(key: u64, (item, count, pos): (ItemId, u8, FixedVec3)) -> Effect {
+    Effect::FloorItem {
+        key,
+        item,
+        count,
+        pos,
+    }
 }
 
 /// The item half of a client's own state.
@@ -543,8 +566,14 @@ impl Server {
     /// point; [`set_assets`](Self::set_assets) is what stands them on the
     /// ground once it does.
     pub fn new() -> Self {
+        Self::over(World::new())
+    }
+
+    /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come
+    /// after it, a loaded one and a new one, have the caves it has.
+    pub fn over(world: World) -> Self {
         let mut server = Self {
-            world: Arc::new(World::new()),
+            world: Arc::new(world),
             sim: Sim::new(
                 0,
                 Player::new(
@@ -567,6 +596,7 @@ impl Server {
             assigned_changed: false,
             last_pose: BTreeMap::new(),
             told: BTreeMap::new(),
+            told_floor: BTreeMap::new(),
             last_items: BTreeMap::new(),
             local: Some(PlayerId::LOCAL),
             set_aside: None,
@@ -1209,6 +1239,8 @@ impl Server {
             let terrain = self.terrain();
             self.sim.tick_entities(&self.world, terrain, items);
         }
+        // After they moved and were picked up, so a client hears the same tick.
+        self.publish_floor();
     }
 
     /// The world's state reduced to one number (`cubara_sim::WorldHash`).
@@ -1350,7 +1382,8 @@ impl Server {
         if !dir.join("level.ron").exists() {
             return false;
         }
-        match cubara_sim::load_world(dir, registry, items, blocks) {
+        let unedited = |seed| self.unedited(seed);
+        match cubara_sim::load_world_into(dir, registry, items, blocks, unedited) {
             Ok((mut sim, world)) => {
                 // **Whoever is watching keeps a body.** A load replaces every
                 // player with the save's, and a client already seated here --
@@ -1402,6 +1435,16 @@ impl Server {
         }
     }
 
+    /// An unedited world of `seed` with the caves this server's world has.
+    fn unedited(&self, seed: u64) -> World {
+        let world = World::with_seed(seed);
+        if self.world.maps().has_cracks() {
+            world.with_cracks()
+        } else {
+            world
+        }
+    }
+
     /// Replace this world with a fresh one on `seed` -- the pause menu's New
     /// World (`ROADMAP.md`, the owner's starting shape for the menu).
     ///
@@ -1444,7 +1487,7 @@ impl Server {
             sim.leave(PlayerId::LOCAL);
         }
         self.sim = sim;
-        self.world = Arc::new(World::with_seed(seed));
+        self.world = Arc::new(self.unedited(seed));
         self.sim_centre = None;
         self.mining.clear();
         for &(who, creative) in &watching {
@@ -1493,12 +1536,15 @@ impl Server {
     /// queueing effects nobody will ever collect.
     pub fn open_view(&mut self, who: PlayerId) {
         self.views.entry(who).or_default();
+        // A new pair of eyes has been told nothing.
+        self.told_floor.remove(&who);
         self.refresh_view(who);
     }
 
     /// Drop a client's view. Their player may well still exist.
     pub fn close_view(&mut self, who: PlayerId) {
         self.views.remove(&who);
+        self.told_floor.remove(&who);
     }
 
     /// Record the colour a client asked for, and tell everyone who can see
@@ -1566,6 +1612,7 @@ impl Server {
         // server that stays up.
         self.last_pose.remove(&who);
         self.told.remove(&who);
+        self.told_floor.remove(&who);
         for told in self.told.values_mut() {
             told.remove(&who);
         }
@@ -1782,6 +1829,36 @@ impl Server {
                 }
                 there
             });
+        }
+    }
+
+    /// Tell each client what has changed on the floor in its sight.
+    ///
+    /// Compared against what it was last told, like the inventory: items are
+    /// spawned, moved and removed in several places, and one that forgot to say
+    /// so would leave a thing lying in a client's world for ever.
+    fn publish_floor(&mut self) {
+        if self.sim.entities.is_empty() && self.told_floor.values().all(BTreeMap::is_empty) {
+            return;
+        }
+        let lying = self.sim.entities.sorted();
+        for (&who, view) in self.views.iter_mut() {
+            let told = self.told_floor.entry(who).or_default();
+            let mut now = BTreeMap::new();
+            for (key, d) in &lying {
+                if !view.perceives(block_of(d.pos)) {
+                    continue;
+                }
+                let what = (d.stack.item(), d.stack.count(), d.pos);
+                if told.get(&key.0) != Some(&what) {
+                    view.push(floor_item(key.0, what));
+                }
+                now.insert(key.0, what);
+            }
+            for &key in told.keys().filter(|key| !now.contains_key(key)) {
+                view.push(Effect::FloorGone { key });
+            }
+            *told = now;
         }
     }
 
@@ -2054,7 +2131,12 @@ impl Server {
                 pos: *pos,
                 furnace: Some(*f),
             });
-        edits.into_iter().chain(entities).collect()
+        let lying = self.sim.entities.sorted();
+        let floor = lying
+            .into_iter()
+            .filter(|(_, d)| visible(block_of(d.pos)))
+            .map(|(key, d)| floor_item(key.0, (d.stack.item(), d.stack.count(), d.pos)));
+        edits.into_iter().chain(entities).chain(floor).collect()
     }
 
     /// Tell the client to close whatever screen is showing the block at `pos`.
@@ -2950,6 +3032,54 @@ mod tests {
                 region.contains(&coord),
                 "{coord:?} is simulating but is outside the hashed region"
             );
+        }
+    }
+
+    /// **The spawn search never lands in a lake** (#353 with the lakes switched on): the
+    /// search for open surface started in the middle of each of the biggest wet lakes
+    /// of seed 1000 ends on a dry column outside the lake's outline, not in its water.
+    /// `spawn_is_never_under_water` (the integration test) holds the rule for the
+    /// spawns themselves; this one makes the search start where the water is.
+    #[test]
+    fn the_spawn_search_started_in_a_lake_ends_on_the_shore() {
+        use cubara_world::map::cache::RegionKey;
+        let mut server = Server::new();
+        server.open(std::path::Path::new("/nonexistent-so-a-fresh-world"));
+        server.new_world(1000);
+        let terrain = server.terrain.expect("assets are loaded");
+        let maps = server.world.maps().clone();
+        let mut lakes: Vec<_> = (-1..=1)
+            .flat_map(|rz| (-1..=1).map(move |rx| (rx, rz)))
+            .flat_map(|(rx, rz)| maps.made(RegionKey::new(0, rx, rz)).lakes.to_vec())
+            .filter(|l| !l.dry && maps.ground(l.x as i32, l.z as i32) >= 256)
+            .collect();
+        lakes.sort_by(|a, b| b.r.total_cmp(&a.r).then(a.id.cmp(&b.id)));
+        lakes.dedup_by_key(|l| l.id);
+        // A lake under a canyon's lift is dropped by the guard and holds no water: take the
+        // biggest ones whose middle is water in the game.
+        lakes.retain(|l| {
+            server
+                .world
+                .column(l.x as i32, l.z as i32)
+                .water_top
+                .is_some()
+        });
+        assert!(lakes.len() >= 3, "{} wet lakes", lakes.len());
+        for l in lakes.iter().take(3) {
+            let (cx, cz) = (l.x as i32, l.z as i32);
+            // The search reaches `SPAWN_SEARCH_RADIUS`, a big lake is wider: start
+            // 20 blocks inside its edge, going east from the middle.
+            let mut x = cx;
+            while server.world.column(x + 1, cz).water_top.is_some() {
+                x += 1;
+            }
+            let start = x - 20;
+            assert!(server.world.column(start, cz).water_top.is_some());
+            let at = server
+                .open_surface_near(start, cz, terrain, false)
+                .expect("a surface within the search radius");
+            let (sx, sz) = (at.x.to_f32().floor() as i32, at.z.to_f32().floor() as i32);
+            assert_eq!(server.world.column(sx, sz).water_top, None, "({sx}, {sz})");
         }
     }
 

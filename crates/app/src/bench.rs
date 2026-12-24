@@ -35,7 +35,6 @@ use cubara_render::{
 use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::mesh_nodes_in;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
-use cubara_world::World;
 
 use crate::streaming::to_meshed_node;
 
@@ -79,6 +78,9 @@ const GPU_TIMER_DEPTH: usize = 1024;
 /// Where the camera is, for [`run`].
 #[derive(Clone, Copy, Debug)]
 pub struct View {
+    /// This many piles of three lying in front of the camera (`--floor N`):
+    /// what things on the floor cost. 0 for every other row.
+    pub floor: usize,
     /// A first-person camera at this eye position, turning slowly on the spot
     /// and looking a little down. `None` is the orbit above the whole region
     /// every earlier row was measured with.
@@ -106,6 +108,8 @@ pub struct View {
     pub rings: crate::ring_schedule::Rings,
     /// `--time`: the hour measured, or `None` for `Lighting::default()`.
     pub hour: Option<crate::day::Moment>,
+    /// `--caves cracks` (`caves.rs`).
+    pub cracks: bool,
     /// How water that runs looks: the game's, or `--water-look`'s, to measure
     /// what another costs.
     pub water_look: cubara_voxel::WaterLook,
@@ -255,6 +259,28 @@ pub enum Outcome {
     NothingInView,
 }
 
+/// `n` piles of three, cubes and tools by turns, in rows of twenty ahead of
+/// the camera and a little under its eye: all of them in view.
+fn floor_heap(n: usize, pose: &CameraPose, items: &[u16]) -> Vec<cubara_render::FloorItem> {
+    let ahead = glam::Vec3::new(pose.look_dir.x, 0.0, pose.look_dir.z).normalize_or_zero();
+    let right = ahead.cross(glam::Vec3::Y);
+    (0..n)
+        .map(|i| {
+            let (row, col) = ((i / 20) as f32, (i % 20) as f32);
+            let out = ahead * (6.0 + row * 1.6) + right * ((col - 9.5) * 0.6);
+            let at = pose.eye + (out - glam::Vec3::Y * (2.0 + row * 0.3)).as_dvec3();
+            cubara_render::FloorItem {
+                key: i as u64,
+                kind: items[i % items.len()],
+                count: 3,
+                pos: at.to_array(),
+                // A heap to time the drawing of, wherever it hangs.
+                sky: cubara_voxel::MAX_LIGHT,
+            }
+        })
+        .collect()
+}
+
 pub fn run(
     radius: i32,
     (width, height): (u32, u32),
@@ -304,7 +330,7 @@ pub fn run(
     // Meshing happens through `cubara_world::mesh` (this crate is the one place
     // allowed to depend on both `cubara-render` and `cubara-world`,
     // `ARCHITECTURE.md` §1) and hands the renderer already-built geometry.
-    let world = World::new();
+    let world = crate::caves::world(view.cracks);
     let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
     let schedule = schedule_within(view.rings.schedule(), radius);
@@ -477,7 +503,10 @@ pub fn run(
             let with_trees =
                 crate::far_trees::with_trees(tree_blocks, &view, height).filter(|_| far_trees_on);
             let patches = cubara_world::far::build_with(
-                &cubara_world::WorldGen::new(world.seed()),
+                &cubara_world::WorldGen::with_maps(
+                    world.seed(),
+                    std::sync::Arc::clone(world.maps()),
+                ),
                 &view,
                 with_trees,
             );
@@ -573,6 +602,19 @@ pub fn run(
         tree_models,
         mesh_assets.water_paint(view.water_look),
     );
+    // `--floor N`: the items the piles are made of, and their pictures.
+    let floor_kinds: Vec<u16> = if view.floor > 0 {
+        let items = crate::game::load_item_registry();
+        let looks = crate::game::floor_looks(&items, &cubara_render::load_registry());
+        scene.set_floor_looks(&device, &queue, &looks);
+        ["cobble", "wooden_pick", "soil", "coal"]
+            .iter()
+            .filter_map(|name| items.id_of(&format!("cubara:{name}")))
+            .map(|id| id.0)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // Offscreen colour target (the window's equivalent is the surface texture).
     let color = device.create_texture(&wgpu::TextureDescriptor {
@@ -686,6 +728,10 @@ pub fn run(
         scene.wait_for_lighting_rebuild();
         let frustum = Frustum::from_view_proj(vp);
 
+        if !floor_kinds.is_empty() {
+            let heap = floor_heap(view.floor, &pose, &floor_kinds);
+            scene.set_floor(heap, vt as f64);
+        }
         // CPU cull + indirect-list upload — the per-frame work we're measuring.
         let draw_count = arena.prepare(&queue, &frustum);
         trees.prepare(&device, &queue, &frustum, arena.late());
@@ -991,7 +1037,7 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees, light): (f64, bool, bool),
+    (far_quad_scale, far_trees, light, cracks): (f64, bool, bool, bool),
     rings: crate::ring_schedule::Rings,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
@@ -1009,6 +1055,7 @@ pub fn try_qualities(
                     gate_eye.eye
                 );
                 let view = View {
+                    floor: 0,
                     eye: Some(gate_eye.eye),
                     squash: Some(crate::streaming::VERTICAL_LOD_SQUASH),
                     far: Some(quality),
@@ -1016,6 +1063,7 @@ pub fn try_qualities(
                     far_trees,
                     rings,
                     hour,
+                    cracks,
                     // The gate and the tuning judge the game.
                     water_look: cubara_voxel::WaterLook::GAME,
                     light,

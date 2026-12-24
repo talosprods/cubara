@@ -531,3 +531,155 @@ fn no_lake_holds_water_under_the_sea() {
     }
     assert_eq!(lake_top(&Lake { h: 256, ..wet[0] }), Some(256));
 }
+
+/// A river node, its indices and its region's corner.
+type RiverAt = (RiverNode, (i64, i64), (f64, f64));
+
+/// The river nodes of map level `level` (those a query draws lines for) in the square of
+/// half side `half` round `c`: the node, its indices and its region's corner.
+fn river_nodes(h: &Hydro, level: usize, c: [f64; 2], half: f64) -> Vec<RiverAt> {
+    let r = REGION_NODES as i64;
+    let rsz = r as f64 * SPACING[level];
+    let mut all = Vec::new();
+    for rz in ((c[1] - half) / rsz).floor() as i64..=((c[1] + half) / rsz).floor() as i64 {
+        for rx in ((c[0] - half) / rsz).floor() as i64..=((c[0] + half) / rsz).floor() as i64 {
+            let made = h.maps().made(RegionKey::new(level, rx, rz));
+            let (ox, oz) = (rx as f64 * rsz, rz as f64 * rsz);
+            for n in &made.water.nodes {
+                let (x, z) = (ox + n.x as f64 / 256.0, oz + n.z as f64 / 256.0);
+                let inside = (0..r as i16).contains(&n.ix) && (0..r as i16).contains(&n.iz);
+                if inside
+                    && n.state != wet_state::NEVER
+                    && (x - c[0]).abs() <= half
+                    && (z - c[1]).abs() <= half
+                {
+                    all.push((*n, (rx * r + n.ix as i64, rz * r + n.iz as i64), (ox, oz)));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// **What the bounds of the walk leave** (§12.30): a line looks down its river for the lake
+/// it runs into until the river has fallen [`LAKE_DIP`] below its own lowest bed, at most
+/// [`LAKE_WALK`] nodes; the rule itself has no bound. From every river node round lakes of
+/// the game's maps, on the three map levels the game asks, a walk four times as far and as
+/// deep finds the lakes the walk stopped short of that stand over the node's bed: they lie
+/// on flat land, where a river runs a fraction of a block under its lake for more than 64
+/// nodes, and none stands a block over the bed (the step left where the walk ends). No bed
+/// lies as deep under its lake as the walk allows for. Prints how many nodes down the lakes
+/// that raise a bed lie, and how deep the bed lies under them.
+#[test]
+fn a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed() {
+    // Nodes down: 1, 2 to 8, 9 to 32, 33 to the walk's end.
+    let (mut count, mut deepest) = ([0usize; 4], [0i32; 4]);
+    let (mut nodes, mut left, mut worst) = (0usize, 0usize, 0i32);
+    for seed in [1000u64, 2000, 3000] {
+        let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
+        let mut out = Near::default();
+        for lake_level in 0..3usize {
+            let lakes = small_lakes(&h, lake_level);
+            let step = (lakes.len() / 12).max(1);
+            for l in lakes.iter().step_by(step).take(12) {
+                for (level, sp) in SPACING.iter().enumerate().skip(lake_level.max(1)) {
+                    let half = (LAKE_REACH * l.r + 12.0 * sp).min(6000.0 * (4 - level) as f64);
+                    for (n, at, corner) in river_nodes(&h, level, [l.x, l.z], half) {
+                        nodes += 1;
+                        let walk = (LAKE_WALK, LAKE_DIP);
+                        let near = h.lake_ahead(&mut out, level, at, &n, corner, walk);
+                        let far = h.lake_ahead(
+                            &mut out,
+                            level,
+                            at,
+                            &n,
+                            corner,
+                            (4 * LAKE_WALK, 4 * LAKE_DIP),
+                        );
+                        // The lowest bed of the node's lines: the end they share.
+                        let low = bed_height(n.h_mid as i64);
+                        if let Some((top, hop)) = near {
+                            assert_eq!(far, near, "the first lake down the river is one lake");
+                            if top > low {
+                                let k = [1, 8, 32].iter().filter(|&&e| hop > e).count();
+                                count[k] += 1;
+                                deepest[k] = deepest[k].max(top - low);
+                            }
+                        } else if let Some((top, _)) = far.filter(|(top, _)| *top > low) {
+                            left += 1;
+                            worst = worst.max(top - low);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{nodes} river nodes; lines under the lake ahead, 1 / 2 to 8 / 9 to 32 / 33 and more nodes down: {count:?}, the deepest {deepest:?} / 256; {left} past the walk, the deepest {worst} / 256"
+    );
+    assert!(nodes > 1000 && count[0] > 0, "{nodes} nodes, {count:?}");
+    assert!(
+        deepest.iter().all(|d| *d < LAKE_DIP),
+        "a bed lies deeper under its lake than the walk allows for"
+    );
+    assert!(
+        worst < 256,
+        "a lake past the walk stands {worst} / 256 over a line's bed"
+    );
+}
+
+/// **A line that takes its lake's level is the same line from every question** (§12.30):
+/// the lines round a lake, asked for in one large area, are the lines a small question at
+/// each of them returns from a scratch that has drawn nothing else, among them lines that
+/// stand at the level of a lake another node's line enters.
+#[test]
+fn a_line_held_by_the_lake_ahead_is_the_same_from_any_place() {
+    let (mut compared, mut held) = (0usize, 0usize);
+    for seed in [1000u64, 2000] {
+        let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
+        let old = h.clone().walking(0);
+        for level in [1usize, 2] {
+            for l in small_lakes(&h, 1).iter().rev() {
+                if compared >= 40 * (seed as usize / 1000) {
+                    break;
+                }
+                let e = LAKE_REACH * l.r + 6.0 * SPACING[level];
+                let (min, max) = ([l.x - e, l.z - e], [l.x + e, l.z + e]);
+                let (mut big, mut was) = (Near::default(), Near::default());
+                h.near_area_of_level(min, max, level, &mut big);
+                old.near_area_of_level(min, max, level, &mut was);
+                for ((p, pts), (_, before)) in big.pieces().zip(was.pieces()) {
+                    if pts == before {
+                        continue;
+                    }
+                    held += 1;
+                    // Asked alone, at the line's own first point.
+                    let mut small = Near::default();
+                    let c = pts[0];
+                    h.near_area_of_level(
+                        [c.x - 1.0, c.z - 1.0],
+                        [c.x + 1.0, c.z + 1.0],
+                        level,
+                        &mut small,
+                    );
+                    let (_, alone) = small
+                        .pieces()
+                        .find(|(q, qs)| {
+                            (q.level, q.gx, q.gz, q.arm) == (p.level, p.gx, p.gz, p.arm)
+                                && qs[0].x == c.x
+                                && qs[0].z == c.z
+                        })
+                        .expect("the line is in the small answer");
+                    assert_eq!(
+                        pts, alone,
+                        "seed {seed} level {level}: node ({}, {})",
+                        p.gx, p.gz
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    println!("{held} lines stand at the level of a lake ahead, {compared} asked alone");
+    assert!(compared >= 10, "{compared}");
+}

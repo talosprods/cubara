@@ -694,8 +694,10 @@ pub(crate) fn regions(canyon: &Canyon, m: f64) -> Vec<RegionKey> {
     let (lo, hi) = canyon.lifted_area();
     let sp = SPACING[3];
     // The lines of a node lie within `REACH` spacings of it; two more for the
-    // arms' nodes and the bound's fit.
-    let pad = m + (crate::worldgen::hydro::REACH + 2.0) * sp;
+    // arms' nodes and the bound's fit; and a line looks `LAKE_WALK` nodes down its
+    // river for the lake it runs into (§12.30).
+    let pad =
+        m + (crate::worldgen::hydro::REACH + 2.0 + crate::worldgen::hydro::LAKE_WALK as f64) * sp;
     let rsz = REGION_NODES as f64 * sp;
     let r = |v: f64| (v / rsz).floor() as i64;
     let (rx0, rx1) = (r(f64::from(lo[0]) - pad), r(f64::from(hi[0]) + pad));

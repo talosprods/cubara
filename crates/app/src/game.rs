@@ -16,7 +16,9 @@
 use std::sync::Arc;
 
 use cubara_render::CameraPose;
-use cubara_render::{swatch_color, HotbarSlot, InventoryPanel, PanelSlotKind};
+use cubara_render::{
+    swatch_color, FloorItem, FloorLook, FloorLooks, HotbarSlot, InventoryPanel, PanelSlotKind,
+};
 use cubara_sim::{
     fly_speed, InputFrame, Player, PlayerId, MAX_FLY_NOTCH, SENSITIVITY_PER_PIXEL, TICK_DT,
 };
@@ -136,6 +138,12 @@ pub struct Game {
     /// until there was something to draw. The *local* player is never in it:
     /// you are the camera.
     others: OtherPlayers,
+    /// What lies on the floor in sight, by entity key, as the server told it.
+    floor: std::collections::BTreeMap<u64, FloorItem>,
+    /// The light of each chunk a thing on the floor lies in
+    /// ([`Game::floor_sky`]): solved once for all that lie there, and again
+    /// when an edit's light reaches the chunk.
+    floor_light: std::collections::BTreeMap<ChunkCoord, cubara_voxel::ChunkLight>,
     /// The client's own world (`RESEARCH_MULTIPLAYER.md` §8.2).
     ///
     /// **A replica, not a cache, and not the server's.** The instinct is to
@@ -335,6 +343,70 @@ fn item_icon(name: &str, blocks: &BlockRegistry) -> Option<Vec<u8>> {
     })
 }
 
+/// How every item looks lying on the floor, indexed by `ItemId`.
+///
+/// **A solid block is a small cube** with its own six faces. **Everything else
+/// is its picture**, flat: what has an `item_<name>` drawing, and a plant, by
+/// its block's tile. An item with no art at all is a cube of its swatch colour,
+/// so nothing that lies there is invisible.
+pub fn floor_looks(items: &ItemRegistry, blocks: &BlockRegistry) -> FloorLooks {
+    use cubara_voxel::Face;
+    let mut out = FloorLooks::default();
+    let mut names: Vec<String> = Vec::new();
+    let mut ids: Vec<_> = items.ids().collect();
+    ids.sort();
+    for id in ids {
+        let Some(name) = items.name_of(id) else {
+            continue;
+        };
+        let bare = name.rsplit(':').next().unwrap_or(name);
+        let at = id.0 as usize;
+        if out.looks.len() <= at {
+            out.looks.resize(at + 1, None);
+        }
+        // Each picture is one layer, however many items or faces wear it.
+        let mut layer = |picture: &str, fallback: [f32; 3]| -> u16 {
+            if let Some(i) = names.iter().position(|n| n == picture) {
+                return i as u16;
+            }
+            names.push(picture.to_string());
+            out.tiles.push(
+                cubara_render::load_icon(picture)
+                    .unwrap_or_else(|| cubara_render::materials::swatch_tile(fallback)),
+            );
+            (names.len() - 1) as u16
+        };
+        let block = blocks.id_of(name);
+        let solid = block.filter(|&b| blocks.is_solid(b));
+        let drawing = format!("item_{bare}");
+        let look = if let Some(b) = solid {
+            // The renderer's order of faces.
+            FloorLook::Cube(
+                [
+                    Face::PosX,
+                    Face::NegX,
+                    Face::PosY,
+                    Face::NegY,
+                    Face::PosZ,
+                    Face::NegZ,
+                ]
+                .map(|face| {
+                    let tile = blocks.texture_for_face(b, face).unwrap_or(bare);
+                    layer(tile, swatch_color(name))
+                }),
+            )
+        } else if cubara_render::load_icon(&drawing).is_some() {
+            FloorLook::Flat(layer(&drawing, swatch_color(name)))
+        } else if let Some(tile) = block.and_then(|b| blocks.texture_for_face(b, Face::PosZ)) {
+            FloorLook::Flat(layer(tile, swatch_color(name)))
+        } else {
+            FloorLook::Cube([layer(bare, swatch_color(name)); 6])
+        };
+        out.looks[at] = Some(look);
+    }
+    out
+}
+
 /// What one slot of an open screen holds: an item and how many, or nothing.
 type SlotStack = Option<(cubara_voxel::ItemId, u8)>;
 
@@ -399,6 +471,11 @@ impl Game {
 
     /// A game that saves to, and loads from, `paths`.
     pub fn with_paths(paths: crate::paths::SavePaths) -> Self {
+        Self::over(paths, Server::new())
+    }
+
+    /// [`with_paths`](Self::with_paths), around a server made elsewhere.
+    pub fn over(paths: crate::paths::SavePaths, server: Server) -> Self {
         // **No server yet, and no world.** A client is constructed before the
         // window exists, and a world cannot open until assets are loaded --
         // which happens once the renderer has validated its textures. Until
@@ -425,7 +502,7 @@ impl Game {
         // there are none until `set_assets`. So the world exists and this
         // client is not in it yet, which is exactly the state a client waiting
         // to connect is in.
-        let mut host = Session::around(Server::new(), &cfg);
+        let mut host = Session::around(server, &cfg);
         // Joined immediately, over a link, exactly as a connected client is.
         // A world with no assets still has somewhere to stand, so there is no
         // reason to make this client wait for the renderer.
@@ -447,6 +524,8 @@ impl Game {
             light: None,
             me: Prediction::new(World::new().seed(), player),
             others: OtherPlayers::new(),
+            floor: Default::default(),
+            floor_light: Default::default(),
             host: Some(host),
             link: Some(link),
             cfg,
@@ -485,6 +564,52 @@ impl Game {
     /// as those whose blocks it touches, so that each is meshed again.
     pub fn light_by(&mut self, land: Option<Arc<light::FactsCache>>) {
         self.light = land;
+        // What lies on the floor already was lit by the light there was.
+        self.relight_floor(|_| true);
+    }
+
+    /// The daylight in the block `pos` lies in, for a thing on the floor
+    /// (`docs/LIGHT.md` §9.5): the light its chunk's faces are meshed in, so
+    /// a thing is as dark as the ground under it. Full where nothing is drawn
+    /// in the light of the world.
+    ///
+    /// One solve for a chunk, kept for everything that lies in it: a thing
+    /// that falls or is pulled along asks every tick, and most ticks it has
+    /// only moved inside its chunk.
+    fn floor_sky(&mut self, pos: [f64; 3]) -> u8 {
+        let Some(land) = self.light.as_deref() else {
+            return cubara_voxel::MAX_LIGHT;
+        };
+        let cell = pos.map(|c| c.floor() as i32);
+        let coord = ChunkCoord::from_block(cell[0], cell[1], cell[2]);
+        let world = &self.world;
+        let light = self.floor_light.entry(coord).or_insert_with(|| {
+            light::chunk_light(world, land, coord, &mut light::LightRoom::default())
+        });
+        light
+            .sky
+            .at(cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32)))
+    }
+
+    /// Light the things on the floor anew that lie in a chunk `changed` says
+    /// yes to, and forget the light of every chunk that holds none.
+    fn relight_floor(&mut self, changed: impl Fn(ChunkCoord) -> bool) {
+        let chunk_of = |pos: [f64; 3]| {
+            let [x, y, z] = pos.map(|c| c.floor() as i32);
+            ChunkCoord::from_block(x, y, z)
+        };
+        self.floor_light.retain(|coord, _| !changed(*coord));
+        let lying: Vec<(u64, [f64; 3])> = self.floor.values().map(|i| (i.key, i.pos)).collect();
+        for &(key, pos) in &lying {
+            if changed(chunk_of(pos)) {
+                let sky = self.floor_sky(pos);
+                if let Some(item) = self.floor.get_mut(&key) {
+                    item.sky = sky;
+                }
+            }
+        }
+        self.floor_light
+            .retain(|coord, _| lying.iter().any(|&(_, pos)| chunk_of(pos) == *coord));
     }
 
     /// Which ids the terrain is made of, from the client's own definitions.
@@ -721,6 +846,26 @@ impl Game {
             eye[2].floor() as i32,
         ];
         self.world.plants_near(centre, 48, self.terrain())
+    }
+
+    /// What lies on the floor, as last heard from the server, in the order of
+    /// the entity keys.
+    pub fn things_on_the_floor(&self) -> Vec<FloorItem> {
+        self.floor.values().copied().collect()
+    }
+
+    /// The time of the frame in seconds, for what turns and bobs: the server's
+    /// ticks and the part of one since the last.
+    pub fn floor_time(&self) -> f64 {
+        self.server_tick as f64 * TICK_DT as f64 + self.since_tick
+    }
+
+    /// How every item looks on the floor, for the renderer.
+    pub fn floor_looks(&self) -> FloorLooks {
+        match self.assets.as_ref() {
+            Some(a) => floor_looks(&a.items, &a.blocks),
+            None => FloorLooks::default(),
+        }
     }
 
     /// The other players in sight, ready to draw (block 2.12b).
@@ -1319,6 +1464,8 @@ impl Game {
         // none -- the whole point of the id coming from `Welcome`.
         let who = self.me_id;
         let snapshot = self.server().snapshot_for(who);
+        // The snapshot says what lies there; nothing older may stay.
+        self.floor.clear();
         // The hour too: a frame may be drawn before the next tick.
         self.hear_tick(self.server().sim.tick);
         self.apply_effects(snapshot);
@@ -1329,6 +1476,8 @@ impl Game {
     fn apply_effects(&mut self, effects: Vec<Effect>) -> Vec<ChunkCoord> {
         let mut dirty = Vec::new();
         let mut named = std::collections::BTreeSet::new();
+        // Whether a thing on the floor came, moved or went.
+        let mut floor_moved = false;
         for e in effects {
             match e {
                 Effect::Edit { .. } | Effect::Edits { .. } => {
@@ -1424,12 +1573,43 @@ impl Game {
                 // shows up as a desync weeks later.
                 Effect::SelfItems(items) => items.apply_to(self.me.player_mut()),
                 Effect::CommandReply(text) => self.console_reply = Some((text, REPLY_TICKS)),
+                Effect::FloorItem {
+                    key,
+                    item,
+                    count,
+                    pos,
+                } => {
+                    let pos = pos.to_f64();
+                    let kind = item.0;
+                    let sky = self.floor_sky(pos);
+                    self.floor.insert(
+                        key,
+                        FloorItem {
+                            key,
+                            kind,
+                            count,
+                            pos,
+                            sky,
+                        },
+                    );
+                    floor_moved = true;
+                }
+                Effect::FloorGone { key } => {
+                    self.floor.remove(&key);
+                    floor_moved = true;
+                }
                 Effect::SelfState { seq, state } => {
                     let blocks = self.terrain();
                     self.me
                         .reconcile(seq, state, Arc::make_mut(&mut self.world), blocks);
                 }
             }
+        }
+        // An edit changes the light of every chunk it named, and a thing
+        // that lies in one did not move to hear of it: a roof built over it,
+        // or dug away.
+        if floor_moved || !named.is_empty() {
+            self.relight_floor(|coord| named.contains(&coord));
         }
         dirty
     }
@@ -3940,6 +4120,139 @@ mod tests {
             "input and fuel are on the floor, got {}",
             game.server().sim.entities.len()
         );
+    }
+
+    #[test]
+    fn every_item_has_a_look_on_the_floor() {
+        let (game, _) = game_looking_at_ground();
+        let looks = game.floor_looks();
+        let server = game.server();
+        let items = server.items.as_ref().unwrap();
+        let look = |name: &str| looks.looks[items.id_of(name).expect(name).0 as usize];
+        assert!(items.ids().all(|id| looks.looks[id.0 as usize].is_some()));
+        assert!(matches!(
+            look("cubara:cobble"),
+            Some(FloorLook::Cube(f)) if f == [f[0]; 6]
+        ));
+        let Some(FloorLook::Cube(grass)) = look("cubara:grass") else {
+            panic!("a block is a cube");
+        };
+        assert_ne!(grass[0], grass[2], "its top is not its side");
+        for flat in ["cubara:wooden_pick", "cubara:coal", "cubara:oak_sapling"] {
+            assert!(matches!(look(flat), Some(FloorLook::Flat(_))), "{flat}");
+        }
+    }
+
+    /// The whole road of a thing on the floor: the server says it is there,
+    /// says where it fell to, and says it is gone once picked up.
+    #[test]
+    fn a_thing_on_the_floor_is_seen_until_it_is_picked_up() {
+        let (mut game, _) = game_looking_at_ground();
+        assert!(game.things_on_the_floor().is_empty());
+        let (id, stack) = {
+            let items = game.server().items.as_ref().unwrap();
+            let id = items.id_of("cubara:cobble").unwrap();
+            (id, items.new_stack(id, 2).unwrap())
+        };
+        // Out of the player's reach, in the air.
+        let player = game.host_player_mut().pos;
+        let mut at = player;
+        at.x += cubara_voxel::Fixed::from_blocks(6);
+        at.y += cubara_voxel::Fixed::from_blocks(4);
+        game.server_mut()
+            .sim
+            .entities
+            .spawn_item(stack, at, FixedVec3::ZERO);
+        game.advance(TICK_DT);
+        let seen = game.things_on_the_floor();
+        assert_eq!(seen.len(), 1);
+        assert_eq!((seen[0].kind, seen[0].count), (id.0, 2));
+        for _ in 0..30 {
+            game.advance(TICK_DT);
+        }
+        let fallen = game.things_on_the_floor()[0];
+        assert!(fallen.pos[1] < seen[0].pos[1], "seen to fall");
+        // A replica built anew from the server's state has it too.
+        game.resync();
+        assert_eq!(game.things_on_the_floor(), [fallen]);
+
+        // Put the player where it lies.
+        let mut lies = game.server().sim.entities.sorted()[0].1.pos;
+        lies.y += cubara_voxel::Fixed::from_blocks(1);
+        game.host_player_mut().pos = lies;
+        game.advance(TICK_DT);
+        assert_eq!(game.server().sim.entities.len(), 0, "picked up");
+        assert!(game.things_on_the_floor().is_empty(), "and gone from sight");
+    }
+
+    /// A thing on the floor has the daylight of the block it lies in
+    /// (`docs/LIGHT.md` §9.5), and hears of a roof built over it though it
+    /// does not move: on a floor of stone in the open air, under a roof whose
+    /// edge is four steps away on every side, and with the roof gone again.
+    #[test]
+    fn a_thing_on_the_floor_has_the_light_of_where_it_lies() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let land = Arc::new(light::FactsCache::new(terrain, &registry));
+        game.light_by(Some(Arc::clone(&land)));
+        // Over everything the land has here, and out of the player's reach.
+        let y = ground[1] + 20;
+        let slab = |game: &mut Game, y: i32, half: i32, block: BlockId| {
+            for z in -half..=half {
+                for x in -half..=half {
+                    game.server_mut().set_block([6 + x, y, z], block);
+                }
+            }
+            game.settle();
+        };
+        let drop_at = |game: &mut Game, x: f32| {
+            let stack = {
+                let items = game.server().items.as_ref().unwrap();
+                items
+                    .new_stack(items.id_of("cubara:cobble").unwrap(), 1)
+                    .unwrap()
+            };
+            let at = FixedVec3::from_f32([x, y as f32 + 1.4, 0.5]);
+            game.server_mut()
+                .sim
+                .entities
+                .spawn_item(stack, at, FixedVec3::ZERO);
+            for _ in 0..30 {
+                game.advance(TICK_DT);
+            }
+        };
+        let skies = |game: &Game| -> Vec<u8> {
+            let lying = game.things_on_the_floor();
+            assert!(
+                lying.iter().all(|i| i.pos[1].floor() as i32 == y + 1),
+                "they lie on the floor of stone: {lying:?}"
+            );
+            lying.iter().map(|i| i.sky).collect()
+        };
+
+        slab(&mut game, y, 4, terrain.stone);
+        drop_at(&mut game, 6.5);
+        assert_eq!(skies(&game), [15], "under the open sky");
+
+        // A roof one block over it, seven across: the nearest place the sky
+        // lights is four steps off.
+        slab(&mut game, y + 2, 3, terrain.stone);
+        assert_eq!(skies(&game), [11], "four steps in under a roof");
+        // One more, a step from the roof's edge: it asks the light its chunk
+        // has already, and reads its own block of it.
+        drop_at(&mut game, 9.5);
+        assert_eq!(skies(&game), [11, 14], "and one step in");
+
+        // Drawn without the light of the world, nothing is darker; with it
+        // again, what lies there is lit anew.
+        game.light_by(None);
+        assert_eq!(skies(&game), [15, 15], "with the light off");
+        game.light_by(Some(land));
+        assert_eq!(skies(&game), [11, 14], "with the light on again");
+
+        slab(&mut game, y + 2, 3, BlockId::AIR);
+        assert_eq!(skies(&game), [15, 15], "the roof is gone");
     }
 
     #[test]
