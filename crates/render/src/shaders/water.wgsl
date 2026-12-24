@@ -335,8 +335,10 @@ fn vs_runs(in: VsIn) -> RunsOut {
     let spreads = flow_dir > FALLING;
     let beside_it = select(shift / 16.0, vec2<f32>(0.0), spreads);
     let world_pos = water_pos(in, origin) + vec3<f32>(beside_it.x, 0.0, beside_it.y);
-    let leans = sheet == WATER && normal.y == 0.0;
-    let lit = select(normal, normalize(normal + vec3<f32>(0.0, LEAN, 0.0)), leans);
+    // Not where it does not run yet: there it is the lake's own wall.
+    let leans = sheet == WATER && normal.y == 0.0 && lane > 0u;
+    let up = vec3<f32>(0.0, LEAN * min(f32(lane) * 0.5, 1.0), 0.0);
+    let lit = select(normal, normalize(normal + up), leans);
     let at = seen(world_pos, lit);
 
     var out: RunsOut;
@@ -412,19 +414,21 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let edges = max(sides, corners);
     let edge = max(max(edges.x, edges.y), max(edges.z, edges.w));
 
-    // Where the pattern and the foam together pass one. From so far that a
-    // texel is many times smaller than a pixel, the mean of the same. Where
-    // there is most it breaks, white, in threads as thin as the streaks.
+    // Where the pattern and the foam together pass one. Where there is most
+    // it breaks, white, in threads as thin as the streaks. From where a texel
+    // is under a pixel the mean of the same: a sample there is a mean of
+    // texels already, and a mean seldom passes anything.
     let amount = max(in.haze_alpha.w, edge);
     let over = pattern + amount - 1.0;
     let rise = select(FOAM_RISE, MIST_RISE, sheet == MIST);
     let grain = max(length(dpdx(in.tile.xz)), length(dpdy(in.tile.xz))) * tile_blocks * 16.0;
-    let far = clamp((log2(grain) - 3.0) / 2.0, 0.0, 1.0);
+    let far = clamp((log2(grain) - 1.0) / 1.5, 0.0, 1.0);
     let mean = select(amount - rise * 0.5, amount * amount / (2.0 * rise), amount < rise);
     let foam = mix(clamp(over / rise, 0.0, 1.0), mean, far);
+    let past = max(amount - white_from + 1.0 / 6.0, 0.0);
     let white = mix(
         clamp((over + (one.x - 0.5) * 0.5 - white_from) * 6.0, 0.0, 1.0),
-        clamp(amount - white_from - 0.1, 0.0, 1.0),
+        select(past * past, past - 0.25, past > 0.5),
         far,
     );
 
@@ -433,9 +437,11 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let run = in.haze_alpha.z;
     let tone = 1.0 + streaks * min(run * 4.0, 1.0) * (mix(one.x, 0.5, far) * 2.0 - 1.0);
     let water = vec3<f32>(water_r, water_g, water_b) * (tone * mix(1.0, fall_shade, run));
-    // Strands and mist are foam and nothing else.
+    // Strands and mist are foam and nothing else. Water that is white has all
+    // its foam, so what is blue is the rest of it: from near, and in the mean.
     let bare = sheet == STRANDS || sheet == MIST;
-    let foamy = mix(mix(water, FOAM_COLOUR, select(foam * foam_mix, 1.0, bare)), WHITE, white);
+    let blue = select(max(foam - white, 0.0) * foam_mix, 1.0 - white, bare);
+    let foamy = water * (1.0 - white - blue) + FOAM_COLOUR * blue + WHITE * white;
 
     let ray = ray_to(in.clip_pos);
     let color = hazed(foamy * light, ray, in.haze_alpha.x, in.haze_color);

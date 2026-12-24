@@ -482,7 +482,7 @@ mod tests {
             let [x, y, z] = [v.x(), v.y(), v.z()].map(|c| c as i32 * 16);
             ([x, y - v.drop_16ths() as i32, z], *v)
         };
-        let quads = mesh.vertices.chunks_exact(4);
+        let quads = mesh.vertices.as_chunks::<4>().0.iter();
         quads
             .map(|q| std::array::from_fn(|i| place(&q[i])))
             .collect()
