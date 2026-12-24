@@ -1198,11 +1198,11 @@ fn land_is_in_sight_from_every_sea() {
         blind += none.len();
     }
     assert!(all > 20_000, "{all} sea nodes");
-    // The owner's words are every sea. What is reached is 998 in 1,000
-    // (`docs/LAND.md` §8.1 says where the rest lie and what was tried); this
-    // keeps what is reached.
+    // The owner's words are every sea. What is reached is 59 short in 78,408
+    // (`docs/LAND.md` §8.1 says where they lie and what was tried); this keeps
+    // what is reached: under one in a thousand.
     assert!(
-        blind * 1000 <= all * 3,
+        blind * 1000 <= all,
         "{blind} of {all} sea nodes have no land in sight"
     );
 }
@@ -1272,7 +1272,7 @@ const PINNED_DECIDED: [(usize, i64, i64, u64); 5] = [
     (1, 0, -1, 0x7370_8a20_8814_acf8),
     (2, 2, -1, 0x5b62_2b01_b45c_4cff),
     (3, 20, -4, 0xfd92_d1c7_0ca5_d34b),
-    (3, 34, -38, 0),
+    (3, 34, -38, 0xeecf_2e42_15a3_280e),
 ];
 
 #[test]
