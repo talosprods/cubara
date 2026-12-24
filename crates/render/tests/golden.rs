@@ -6625,6 +6625,51 @@ fn rim_frame(world: &World, gen: &cubara_world::WorldGen, beside: i32) -> Option
     headless::render_with_far(nodes, &patches, Some(params), shot)
 }
 
+/// **`cave_gallery`**: inside a gallery along a crack (`docs/CAVES.md` §4.4),
+/// from a player's eyes a fifth of the way along it: a level floor, walls that
+/// follow the crack, an arched roof. On the old land, so that the picture guards
+/// a gallery's shape and its drawing, not where one lies.
+#[test]
+fn cave_gallery() {
+    let world = World::over_test_land(DEFAULT_SEED).with_cracks();
+    let gen = cubara_world::WorldGen::over_test_land(DEFAULT_SEED).with_cracks();
+    let ends = cubara_world::places::gallery(&gen).expect("a gallery by the origin");
+    let [here, there] = ends.map(glam::DVec3::from);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((here + glam::DVec3::Y * 1.62, (there - here).as_vec3())),
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    let frame = render_selection_within(&world, shot, schedule, 96.0);
+    assert_frame_golden("cave_gallery", frame);
+}
+
+/// **`cave_mouth_in_a_wall`**: where a cave opens in the wall of a canyon, the one
+/// of `canyon_from_the_rim`, seen from the air before it: the mouth nearest a place
+/// on the rim. (The old land has no wall that is steep enough for one.)
+#[test]
+fn cave_mouth_in_a_wall() {
+    let world = World::new().with_cracks();
+    let gen = cubara_world::WorldGen::new(world.seed()).with_cracks();
+    let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
+    let ([x, y, z], out) = mouth.expect("a cave opens within 300 blocks");
+    eprintln!("cave_mouth_in_a_wall: at ({x}, {y}, {z}), open towards {out:?}");
+    let out = glam::DVec3::new(f64::from(out[0]), 0.0, f64::from(out[1]));
+    let mouth = glam::DVec3::new(f64::from(x), f64::from(y), f64::from(z));
+    let eye = mouth + out * 28.0 + glam::DVec3::new(0.5, 6.0, 0.5);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, (mouth - eye).as_vec3())),
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    let frame = render_selection_within(&world, shot, schedule, 200.0);
+    assert_frame_golden("cave_mouth_in_a_wall", frame);
+}
+
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
 /// open sea 400 blocks off one way and dry land the other), at a player's eye
 /// height over the shore, looking out over the shallows -- the nodes within 480
