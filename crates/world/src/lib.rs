@@ -53,8 +53,7 @@ pub use worldgen::eyes;
 pub use worldgen::hydro;
 pub use worldgen::layers;
 pub use worldgen::map;
-/// Places to stand on, by rule, for the picture tests (`test-land` only).
-#[cfg(feature = "test-land")]
+/// Places to stand on, by rule.
 pub use worldgen::places;
 pub use worldgen::{
     maps_seed, CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
