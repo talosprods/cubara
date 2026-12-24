@@ -128,6 +128,9 @@ const GROUP_PEAK: f64 = 0.5;
 const GROUP_LEAST: f64 = 0.01;
 /// Half the least width of an island of a group, in blocks.
 const GROUP_WIDE: f64 = 8.0;
+/// The side, in blocks, of the world-aligned cells in which an island of a
+/// group is let stand or refused for the land near it, as a whole.
+const CLEAR_CELL: f64 = 32.0;
 
 /// A lone island with its shape: see [`LandField::lone`].
 struct Lone {
@@ -339,6 +342,9 @@ pub struct LandField {
     /// Whether the island candidate of a cell stands, once asked: a pure
     /// function of the seed and the cell, kept so that it is worked out once.
     isles: Mutex<BTreeMap<(i64, i64), bool>>,
+    /// Whether no land lies near the middle of each world-aligned cell of
+    /// [`CLEAR_CELL`] blocks, as [`clear_of_land`](Self::clear_of_land) asks.
+    clears: Mutex<BTreeMap<(i64, i64), bool>>,
 }
 
 /// An inland sea: centre and radius in km.
@@ -402,6 +408,7 @@ impl LandField {
             disc_steps: steps,
             inland: Mutex::new(BTreeMap::new()),
             isles: Mutex::new(BTreeMap::new()),
+            clears: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -900,6 +907,30 @@ impl LandField {
     /// sixteen directions at eight distances, a
     /// quarter further out than a lone island asks.
     fn clear_of_land(&self, x: f64, z: f64) -> bool {
+        let cell = (
+            (x / CLEAR_CELL).floor() as i64,
+            (z / CLEAR_CELL).floor() as i64,
+        );
+        if let Some(&known) = self.clears.lock().unwrap().get(&cell) {
+            return known;
+        }
+        // Decided at the middle of the cell, once: 128 reads of the field for
+        // every place of an island's beach were 0.6 ms for a chunk column.
+        let clear = self.clear_round(
+            (cell.0 as f64 + 0.5) * CLEAR_CELL,
+            (cell.1 as f64 + 0.5) * CLEAR_CELL,
+        );
+        self.clears.lock().unwrap().insert(cell, clear);
+        clear
+    }
+
+    /// The number of cells [`clear_of_land`](Self::clear_of_land) has decided.
+    #[cfg(test)]
+    pub(super) fn cells_decided(&self) -> usize {
+        self.clears.lock().unwrap().len()
+    }
+
+    fn clear_round(&self, x: f64, z: f64) -> bool {
         const QUARTER: [(f64, f64); 4] = [(1.0, 0.0), (0.92, 0.38), (0.71, 0.71), (0.38, 0.92)];
         (1..=8).all(|k| {
             let d = 0.15625 * f64::from(k) * ISLAND_CLEAR;

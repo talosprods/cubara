@@ -3,6 +3,7 @@
 
 use super::hashing::{hash, hi01};
 use super::land::{IslandKind, ISLAND_LEVEL};
+use super::maps::Maps;
 use super::tests_land::mouths_of;
 use super::*;
 
@@ -373,4 +374,30 @@ fn island_costs() {
         col / f64::from(cols) * 1e3,
         reg * 1e3
     );
+}
+
+#[test]
+fn a_chunk_column_at_a_beach_decides_a_few_cells() {
+    // Whether an island may stand for the land near it is decided once for a
+    // world-aligned cell of 32 blocks and kept: a column of 16 by 16 blocks
+    // at a beach touches at most four cells, each 128 reads of the field,
+    // where it was 128 reads for each of the 256 places.
+    let mut worst = 0;
+    for seed in [1000u64, 2000, 3000] {
+        for (_, (x, z)) in group_beaches(&LandField::with_rules(seed, ISLES), 80_000.0, 6) {
+            let f = LandField::with_rules(seed, ISLES);
+            for i in 0..16 {
+                for j in 0..16 {
+                    f.sample(x - 8.0 + f64::from(i), z - 8.0 + f64::from(j));
+                }
+            }
+            worst = worst.max(f.cells_decided());
+            assert!(
+                f.cells_decided() >= 1,
+                "seed {seed} at {x}, {z}: no cell decided"
+            );
+        }
+    }
+    eprintln!("a column decides at most {worst} cells");
+    assert!((1..=4).contains(&worst), "{worst} cells decided");
 }
