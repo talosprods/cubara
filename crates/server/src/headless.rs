@@ -484,6 +484,7 @@ impl Session {
             cubara_sim::Player::new(spawn, cubara_voxel::Angle::ZERO, cubara_voxel::Angle::ZERO);
         let id = self.server.sim.join(player);
         self.server.open_view(id);
+        self.server.driven.insert(id);
 
         link.send(ServerMessage::Welcome {
             seed: self.server.world.seed(),
@@ -646,6 +647,7 @@ impl Session {
         self.last_seq.remove(&who);
         self.queued.remove(&who);
         self.server.close_view(who);
+        self.server.driven.remove(&who);
         self.server.sim.leave(who);
         self.server.announce_departure(who);
     }

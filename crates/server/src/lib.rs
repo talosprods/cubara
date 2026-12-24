@@ -193,6 +193,8 @@ pub struct Server {
     /// dedicated server has no business calling them and should use the
     /// `_as`/`_for` variants that name a player.
     pub local: Option<PlayerId>,
+    /// The players a client is connected for.
+    pub(crate) driven: std::collections::BTreeSet<PlayerId>,
     pub blocks_registry: Option<Arc<BlockRegistry>>,
     pub terrain: Option<TerrainBlocks>,
     pub items: Option<ItemRegistry>,
@@ -551,6 +553,7 @@ impl Server {
             last_pose: BTreeMap::new(),
             last_items: BTreeMap::new(),
             local: Some(PlayerId::LOCAL),
+            driven: std::collections::BTreeSet::new(),
         };
         // The local client is watching from the start. A `Server` with no view
         // would queue every effect into nothing, which is not a smaller server
@@ -941,6 +944,14 @@ impl Server {
     /// here. It is not the right answer to a question this block is not asking.
     fn centre_player(&self) -> Option<PlayerId> {
         self.local
+            // Somebody who is here goes before a body that was saved and has
+            // no client.
+            .or_else(|| {
+                self.driven
+                    .iter()
+                    .copied()
+                    .find(|&w| self.sim.get(w).is_some())
+            })
             .or_else(|| self.sim.players().next().map(|(id, _)| id))
     }
 
@@ -1368,6 +1379,10 @@ impl Server {
         let mut sim = Sim::new(0, fresh());
         for &(who, _) in &watching {
             sim.keep(who, fresh());
+        }
+        // `Sim::new` seats player 0; nobody may be driving that one here.
+        if !self.views.contains_key(&PlayerId::LOCAL) {
+            sim.leave(PlayerId::LOCAL);
         }
         self.sim = sim;
         self.world = Arc::new(World::with_seed(seed));
@@ -2329,6 +2344,7 @@ impl Server {
             // rather than something the server took on trust.
             return;
         };
+        let smelting = f.input.map(|(id, _)| id);
         let (slot, wear) = match slot {
             FurnaceSlot::Input => (&mut f.input, &mut f.input_wear),
             FurnaceSlot::Fuel => (&mut f.fuel, &mut f.fuel_wear),
@@ -2354,6 +2370,10 @@ impl Server {
                 ItemState::Durability { remaining } => Some(remaining),
                 ItemState::None => None,
             };
+        }
+        // Something else to smelt starts from nothing.
+        if f.input.map(|(id, _)| id) != smelting {
+            f.progress = 0;
         }
         let given = previous.and_then(|(id, c, w)| slot_stack(items, id, c, w));
         self.sim.player_mut(who).crafting.set_held(given);
