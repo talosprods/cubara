@@ -389,15 +389,16 @@ fn a_block_is_cave_from_every_question() {
         for [x, z] in [land, sea, river] {
             let ground = gen.surface_height(x, z);
             let (min, max) = ([x - 90, ground - 70, z - 90], [x + 90, ground, z + 90]);
-            let pieces: Vec<_> = gen
-                .cracks_over(cracks, min, max)
-                .pieces()
-                .copied()
-                .collect();
-            assert!(pieces.len() > 8, "{name}: {} pieces", pieces.len());
-            for (reach, _) in pieces.iter().step_by(pieces.len() / 5) {
-                let middle = [0, 1, 2].map(|a| (reach.min[a] + reach.max[a]).div_euclid(2));
-                let origin = middle.map(|v| v & !15);
+            let pieces = gen.cracks_over(cracks, min, max);
+            // The chunks in the middle of the pieces, as far as they lie in that box.
+            let middle = |reach: &Reach| {
+                [0, 1, 2].map(|a| (reach.min[a] + reach.max[a]).div_euclid(2) & !15)
+            };
+            let is_in = |at: &[i32; 3]| (0..3).all(|a| min[a] <= at[a] && at[a] + 15 <= max[a]);
+            let chunks: Vec<_> = pieces.pieces().map(|(reach, _)| middle(reach)).collect();
+            let chunks: Vec<_> = chunks.into_iter().filter(is_in).collect();
+            assert!(chunks.len() > 5, "{name}: {} chunks", chunks.len());
+            for &origin in chunks.iter().step_by(chunks.len() / 5) {
                 let chunk = gen.generate(origin, 1, blocks);
                 let alone = WorldGen::with_maps(gen.seed(), gen.maps().clone());
                 let near = gen
@@ -420,7 +421,10 @@ fn a_block_is_cave_from_every_question() {
                     assert_eq!(alone.is_solid(x, y, z), is_solid, "{}", what());
                     let surface = gen.surface_height(x, z);
                     assert_eq!(gen.solid_on(x, y, z, surface), is_solid, "{}", what());
-                    caves += u32::from(y <= surface && block.is_none());
+                    // And nothing under the ground is hollow but along a crack.
+                    let is_cave = y <= surface && !is_solid;
+                    assert!(!is_cave || pieces.shape(x, y, z, &|| WHOLE), "{}", what());
+                    caves += u32::from(is_cave);
                 }
             }
         }
