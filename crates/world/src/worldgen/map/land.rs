@@ -504,6 +504,21 @@ impl LandField {
     /// The base field with the arms of the sea in (`docs/LAND.md` §3.1): what
     /// the inland seas are then cut into. Exact, and so continuous, wherever it
     /// lies within [`EXACT`] of zero.
+    /// What the arm is at a place in km, for a probe: the base field and its
+    /// fine part, then the arm's depth, distance, width and shore rate.
+    pub fn arm_probe(&self, qx: f64, qz: f64) -> Option<[f64; 6]> {
+        let base = self.base_up_to(qx, qz, 11, f64::INFINITY);
+        let arm = Arm::at(self.seed, qx, qz)?;
+        Some([
+            base.sum,
+            base.fine.unwrap_or(0.0),
+            arm.depth,
+            arm.off,
+            arm.width,
+            arm.shore,
+        ])
+    }
+
     fn with_arms(&self, qx: f64, qz: f64) -> f64 {
         let first = self.base_up_to(qx, qz, 11, 0.0);
         let c = first.sum;

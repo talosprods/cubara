@@ -441,6 +441,99 @@ pub struct SeaShape {
     pub sea_within_10km: f64,
 }
 
+/// How smooth the shore is in each window of `window` samples of an `n x n`
+/// grid of samples `step` blocks apart round the origin (`sea` true at sea),
+/// one window every half window.
+///
+/// The shore is followed line by line, across and down: where a line of the
+/// grid crosses it once inside the window, the crossing is found to a block.
+/// A shore drawn as one arc moves from line to line by steps that hardly
+/// change (an arc of 30 km radius: 2 blocks of change at lines 250 apart); an
+/// inlet, a headland or a notch changes them by tens of blocks. The measure is
+/// the middle one of those changes, in blocks, and only a window where at
+/// least half the lines give one counts: a shore too broken to follow line by
+/// line is not smooth. Returns `(blocks, x, z)`, the window's corner.
+pub fn shore_smoothness(
+    sea: &(impl Fn(f64, f64) -> bool + Sync),
+    n: usize,
+    step: f64,
+    window: usize,
+) -> Vec<(f64, f64, f64)> {
+    let at = |v: usize| (v as f64 - n as f64 / 2.0) * step;
+    let rows: Vec<Vec<bool>> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..3)
+            .map(|t| {
+                s.spawn(move || {
+                    (t..n)
+                        .step_by(3)
+                        .map(|j| (0..n).map(|i| sea(at(i), at(j))).collect::<Vec<_>>())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let parts: Vec<Vec<Vec<bool>>> = hands.into_iter().map(|h| h.join().unwrap()).collect();
+        (0..n).map(|j| parts[j % 3][j / 3].clone()).collect()
+    });
+    // The one crossing of line `l` between `a` and `a + window`, to a block:
+    // along a row (`across`) or down a column.
+    let crossing = |across: bool, l: usize, a: usize| -> Option<f64> {
+        let wet = |k: usize| if across { rows[l][k] } else { rows[k][l] };
+        let mut found = None;
+        for k in a..a + window - 1 {
+            if wet(k) != wet(k + 1) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(k);
+            }
+        }
+        let k = found?;
+        let (mut lo, mut hi, first) = (at(k), at(k + 1), wet(k));
+        for _ in 0..8 {
+            let mid = 0.5 * (lo + hi);
+            let here = if across {
+                sea(mid, at(l))
+            } else {
+                sea(at(l), mid)
+            };
+            if here == first {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(0.5 * (lo + hi))
+    };
+    let mut out = Vec::new();
+    let mut j0 = 0;
+    while j0 + window <= n {
+        let mut i0 = 0;
+        while i0 + window <= n {
+            let mut best: Option<f64> = None;
+            for across in [true, false] {
+                let (l0, a) = if across { (j0, i0) } else { (i0, j0) };
+                let at_line: Vec<Option<f64>> =
+                    (l0..l0 + window).map(|l| crossing(across, l, a)).collect();
+                let mut changes: Vec<f64> = at_line
+                    .windows(3)
+                    .filter_map(|w| Some((w[0]? - 2.0 * w[1]? + w[2]?).abs()))
+                    .collect();
+                if changes.len() * 2 >= window {
+                    changes.sort_by(f64::total_cmp);
+                    let middle = changes[changes.len() / 2];
+                    best = Some(best.map_or(middle, |b: f64| b.min(middle)));
+                }
+            }
+            if let Some(b) = best {
+                out.push((b, at(i0), at(j0)));
+            }
+            i0 += window / 2;
+        }
+        j0 += window / 2;
+    }
+    out
+}
+
 /// Measure [`SeaShape`] on an `n x n` grid of samples `km` apart, `sea` true at sea.
 pub fn sea_shape(sea: &[bool], n: usize, km: f64) -> SeaShape {
     assert_eq!(sea.len(), n * n);

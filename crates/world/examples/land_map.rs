@@ -258,6 +258,37 @@ fn sizes(rules: &str, seed: u64, cx: f64, cz: f64, km: f64) {
     );
 }
 
+/// The smoothest stretches of shore of three seeds: 512 km round the origin,
+/// a sample every 250 blocks, windows of 20 km, the sea without its islands.
+fn smooth(rules: &str) {
+    for seed in [1000u64, 2000, 3000] {
+        let maps = maps_for(rules, seed);
+        let f = maps.land();
+        let mut found = cubara_world::map::check::shore_smoothness(
+            &|x, z| f.seas(x, z).0 < 0.0,
+            2048,
+            250.0,
+            80,
+        );
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let low: Vec<String> = found
+            .iter()
+            .take(8)
+            .map(|w| format!("{:.1} at ({:.0}, {:.0})", w.0, w.1 / 1000.0, w.2 / 1000.0))
+            .collect();
+        let at = |q: f64| found[(q * (found.len() - 1) as f64) as usize].0;
+        println!(
+            "{rules} seed {seed}: {} windows of shore; change from line to line p1 {:.1}, p10 {:.1}, p50 {:.1} blocks; under 10: {}; lowest (km of the window's corner): {}",
+            found.len(),
+            at(0.01),
+            at(0.1),
+            at(0.5),
+            found.iter().filter(|w| w.0 < 10.0).count(),
+            low.join(", ")
+        );
+    }
+}
+
 /// The sea of a square of `km` round the origin, sampled every `step` km.
 fn sea_grid(maps: &Maps, km: f64, step: f64) -> (Vec<bool>, usize) {
     let n = (km / step) as usize;
@@ -509,6 +540,17 @@ fn probe(rules: &str, seed: u64, x_km: f64, z_km: f64) {
     let maps = maps_for(rules, seed);
     let (x, z) = (x_km * 1000.0, z_km * 1000.0);
     let (k, inland) = maps.land_field(x, z);
+    // The field and the arm along 12 km to the east, every 500 blocks.
+    for step in 0..24 {
+        let qx = x_km + 0.5 * f64::from(step);
+        let f = maps.land().seas(qx * 1000.0, z).0;
+        match maps.land().arm_probe(qx, z_km) {
+            Some([base, fine, depth, off, width, shore]) => println!(
+                "  {qx:.1}: field {f:.3}, base {base:.3} (fine {fine:.3}), arm depth {depth:.2} off {off:.3} width {width:.3} shore {shore:.2}"
+            ),
+            None => println!("  {qx:.1}: field {f:.3}, no arm"),
+        }
+    }
     let g = maps
         .view(
             1,
@@ -600,6 +642,7 @@ fn main() {
         Some("slope") => slope(rules),
         Some("probe") => probe(rules, arg(&a, 3, 1000), arg(&a, 4, 0.0), arg(&a, 5, 0.0)),
         Some("basins") => basins(rules),
+        Some("smooth") => smooth(rules),
         Some("sizes") => sizes(
             rules,
             arg(&a, 3, 1000),

@@ -829,6 +829,39 @@ fn the_land_lattice_is_out_by_less_than_its_zone() {
     assert!(!bad, "the lattice is out by more than half a zone");
 }
 
+#[test]
+fn no_shore_is_cut_with_a_knife() {
+    // An arm that gave way by the land's broad shape alone left 70 km of shore
+    // as one arc without an inlet (seed 1000, the peninsula at (220, -30) km):
+    // from line to line that shore moved by steps that changed by 6 blocks.
+    // The coasts of the land the game has change by 10.7 at the least, and by
+    // 55 in the middle. No 20 km of shore may be smoother than those.
+    let smoothest = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|sc| {
+        for seed in [1000u64, 2000, 3000] {
+            let smoothest = &smoothest;
+            sc.spawn(move || {
+                let f = field(seed);
+                let mut found =
+                    super::check::shore_smoothness(&|x, z| f.seas(x, z).0 < 0.0, 2048, 250.0, 80);
+                found.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(found.len() > 200, "seed {seed}: {} windows", found.len());
+                eprintln!(
+                    "seed {seed}: the smoothest of {} windows {:?}",
+                    found.len(),
+                    &found[..4]
+                );
+                smoothest.lock().unwrap().push((found[0], seed));
+            });
+        }
+    });
+    let smoothest = smoothest.into_inner().unwrap();
+    assert!(
+        smoothest.iter().all(|w| w.0 .0 >= 10.0),
+        "a shore as smooth as an arc ((blocks, x, z), seed): {smoothest:?}"
+    );
+}
+
 // ------------------------------------------------------------- the islands
 
 /// The decided land with its islands, whatever [`LandRules::DECIDED`] says.
