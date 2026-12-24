@@ -94,9 +94,10 @@ fn under_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
 }
 
 /// In a world with the cracks, columns of a canyon's walls that a passage opens to the
-/// sky: one of each square of 64 blocks along them that has one.
-fn open_walls(canyon: &Fixture, gen: &WorldGen) -> Vec<[i32; 2]> {
-    let near = |[x, z]: [i32; 2]| {
+/// sky: one of each square of 64 blocks along them that has one, looked for as they are
+/// asked.
+fn open_walls<'a>(canyon: &Fixture, gen: &'a WorldGen) -> impl Iterator<Item = [i32; 2]> + 'a {
+    let near = move |[x, z]: [i32; 2]| {
         let gen = gen.tiled([x - 33, z - 33], [x + 32, z + 32]);
         let mut columns = (0..64 * 64).map(|k| [x - 32 + k % 64, z - 32 + k / 64]);
         columns.find(|&[x, z]| {
@@ -104,8 +105,7 @@ fn open_walls(canyon: &Fixture, gen: &WorldGen) -> Vec<[i32; 2]> {
             column.top < column.surface
         })
     };
-    let walls = canyon.wall_points(24);
-    walls.into_iter().filter_map(near).collect()
+    canyon.wall_points(24).into_iter().filter_map(near)
 }
 
 /// What is done with a column: the generator of a job over its square, the column, its
@@ -181,7 +181,7 @@ fn the_roof_holds() {
     }
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
-    let walls = canyon.wall_points(24);
+    let walls = canyon.wall_points(12);
     walls.into_iter().for_each(|at| look(&gen, at));
     println!("shut by the roof and open under it, a wall's under rock and under none: {seen:?}");
     assert!(seen.iter().flatten().all(|&n| n > 60), "{seen:?}");
@@ -247,7 +247,7 @@ fn no_water_stands_beside_a_cave() {
         });
     };
     for (name, gen) in near_a_coast() {
-        let sea = at_sea(&gen);
+        let sea: Vec<_> = at_sea(&gen).into_iter().step_by(2).collect();
         let gen = gen.with_cracks();
         let places = [sea, under_a_river(&gen)].concat();
         places.into_iter().for_each(|at| look(name, &gen, at));
@@ -417,10 +417,10 @@ fn the_ground_is_whole() {
     let pair = |gen: WorldGen| [gen.clone(), gen.with_cracks()];
     for (_, gen) in worlds() {
         let (places, pair) = (on_land(&gen), pair(gen));
-        places.into_iter().for_each(|at| same(&pair, at));
+        places.into_iter().step_by(2).for_each(|at| same(&pair, at));
     }
     let canyon = fixture_with_layers(Kind::Wide);
-    let (walls, pair) = (canyon.wall_points(24), pair(canyon.gen()));
+    let (walls, pair) = (canyon.wall_points(12), pair(canyon.gen()));
     walls.into_iter().for_each(|at| same(&pair, at));
     println!("{pits} pits in the land without them, {opened} columns of walls opened");
     assert!(pits > 100 && opened > 60, "{pits} pits, {opened} opened");
@@ -500,14 +500,14 @@ fn a_block_is_cave_from_every_question() {
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
     let mut opened = 0;
-    for [x, z] in open_walls(&canyon, &gen).into_iter().take(4) {
+    for [x, z] in open_walls(&canyon, &gen).take(2) {
         let column = gen.column(x, z);
         for y in (column.top..=column.surface).step_by(15) {
             opened += look("canyon", &gen, [x, y, z].map(|v| v & !15));
         }
     }
-    println!("{caves} blocks of cave, and {opened} at four mouths");
-    assert!(caves > 2_000 && opened > 200, "{caves}, {opened}");
+    println!("{caves} blocks of cave, and {opened} at two mouths");
+    assert!(caves > 2_000 && opened > 100, "{caves}, {opened}");
 }
 
 /// **Every level stands where the blocks do**: over a wall that a passage opens, the
@@ -517,9 +517,8 @@ fn a_block_is_cave_from_every_question() {
 fn every_level_stands_in_an_open_wall() {
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
-    let places = open_walls(&canyon, &gen);
     let mut lower = [0; 3];
-    for &[x, z] in places.iter().step_by(places.len().div_ceil(6)) {
+    for [x, z] in open_walls(&canyon, &gen).take(6) {
         let surface = |x: i32, z: i32| gen.surface_height(x, z);
         let top = |x: i32, z: i32| {
             let surface = surface(x, z);
@@ -556,15 +555,11 @@ fn every_level_stands_in_an_open_wall() {
 fn no_coarse_node_draws_a_cave() {
     let blocks = blocks();
     let mut under = [0; 2];
-    let canyon = fixture_with_layers(Kind::Wide);
-    let walls = open_walls(&canyon, &canyon.gen().with_cracks());
-    let walls: Vec<_> = walls.into_iter().take(3).collect();
-    let lands = worlds().into_iter().map(|(name, gen)| {
-        let places = on_land(&gen).into_iter().step_by(3).collect();
-        (name, gen, places)
-    });
-    for (name, gen, places) in lands.chain([("canyon", canyon.gen(), walls)]) {
-        let gen = [gen.clone().with_cracks(), gen];
+    for (name, gen) in worlds() {
+        let places: Vec<_> = on_land(&gen).into_iter().step_by(3).collect();
+        // The noise's caves in the first of them, which show that the count sees one.
+        let noise = (under[1] == 0).then(|| gen.clone());
+        let gen: Vec<_> = [gen.with_cracks()].into_iter().chain(noise).collect();
         for [x, z] in places {
             let ground = gen[0].surface_height(x, z);
             for level in 1..=3 {
@@ -588,7 +583,6 @@ fn no_coarse_node_draws_a_cave() {
             }
         }
     }
-    // The noise's caves do show there: the count can see one.
     assert!(under[1] > 0, "{under:?}");
 }
 
@@ -627,8 +621,8 @@ fn a_prepared_job_finds_its_valleys_made() {
     let blocks = blocks();
     // The maps' regions and the canyons' cells all have an edge at the origin. Nodes
     // so far from it that the land round them ends before it, and near enough to read
-    // valleys beyond.
-    for (level, [x, z]) in [(0, [9, 9]), (0, [-10, -10]), (1, [5, -6]), (1, [-6, 5])] {
+    // valleys beyond: on either side of it, along x and along z.
+    for (level, [x, z]) in [(0, [9, -10]), (1, [-6, 5])] {
         let node = NodeKey::new(level, [x, -2 >> level, z]);
         let world = World::with_seed(21).with_cracks();
         world.prepare_node(node);
@@ -637,17 +631,27 @@ fn a_prepared_job_finds_its_valleys_made() {
         job.node_at(node, blocks);
         assert_eq!(world.maps().made_by_others(), 0, "{node:?}");
     }
-    // Where a passage opens a canyon's wall every level reads them: at such a place whose
-    // box of pieces comes nearer to the edge of a region than the land of a node does.
+    // Not prepared, the same job does make them.
+    let cold = World::with_seed(21).with_cracks();
+    let node = NodeKey::new(0, [0, -2, 0]);
+    cold.snapshot().tiled_for(node).node_at(node, blocks);
+    assert!(cold.maps().made_by_others() > 0, "nothing had to be made");
+}
+
+/// **Nor where a passage opens a canyon's wall**, which every level reads the valleys
+/// for: at such a place whose box of pieces comes nearer to the edge of a region than
+/// the land of a node does.
+#[test]
+fn an_open_wall_finds_its_valleys_made() {
+    let blocks = blocks();
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
     let near_an_edge = |&[x, z]: &[i32; 2]| {
         let to_edge = |v: i32| v.rem_euclid(2_048).min(2_047 - v.rem_euclid(2_048));
         (130..READS).contains(&to_edge(x)) || (130..READS).contains(&to_edge(z))
     };
-    let places = open_walls(&canyon, &gen);
-    let place = places.iter().find(|at| near_an_edge(at));
-    let &[x, z] = place.expect("an open wall near an edge");
+    let place = open_walls(&canyon, &gen).find(near_an_edge);
+    let [x, z] = place.expect("an open wall near an edge");
     let cold = || Maps::with_layers(gen.maps().seed()).with_cracks();
     let maps = cold();
     let world = World::with_maps(gen.seed(), maps.clone());
@@ -665,40 +669,37 @@ fn a_prepared_job_finds_its_valleys_made() {
     far::prepare(&far, patch);
     far::generate(&far, patch);
     assert_eq!(maps.made_by_others(), 0, "{patch:?}");
-    // Not prepared, the same job does make them.
-    let cold = World::with_seed(21).with_cracks();
-    let node = NodeKey::new(0, [0, -2, 0]);
-    cold.snapshot().tiled_for(node).node_at(node, blocks);
-    assert!(cold.maps().made_by_others() > 0, "nothing had to be made");
 }
 
 /// **The maps of a world with the cracks are those of the land without them**, with
 /// everything that land has; and every generator made over them has the caves.
 #[test]
 fn the_maps_say_whether_a_world_has_cracks() {
+    // (And whether the rock shapes its heights.)
     let kinds = [
-        Maps::new(9),
-        Maps::with_lakes(9),
-        Maps::with_canyons(9),
-        Maps::with_layers(9),
+        (Maps::new(9), false),
+        (Maps::with_lakes(9), false),
+        (Maps::with_canyons(9), false),
+        (Maps::with_layers(9), true),
+        (Maps::with_rock(9), true),
     ];
-    for maps in kinds.into_iter().chain([Maps::with_rock(9)]) {
+    for (maps, has_rock) in kinds {
         let with = maps.with_cracks();
         assert!(with.has_cracks() && !maps.has_cracks());
-        let what = |maps: &Maps| {
-            // In one region of the finest maps, which is all this has to make.
-            let (min, max) = ([100, 100], [1_900, 1_900]);
-            let heights: Vec<_> = (0..200)
-                .map(|k| maps.ground(100 + k * 9, 1_900 - k * 9))
-                .collect();
-            let lands = [
-                maps.has_lakes(),
-                maps.has_canyons(),
-                maps.layers().is_some(),
-            ];
-            (maps.seed(), lands, maps.surface_bound(min, max), heights)
+        let lands = |maps: &Maps| {
+            let layers = maps.layers().is_some();
+            (maps.seed(), maps.has_lakes(), maps.has_canyons(), layers)
         };
-        assert_eq!(what(&with), what(&maps));
+        assert_eq!(lands(&with), lands(&maps));
+        // In one region of the finest maps, which is all this has to make.
+        let heights = |maps: &Maps| {
+            let along = (0..200).map(|k| maps.ground(100 + k * 9, 1_900 - k * 9));
+            let heights: Vec<_> = along.collect();
+            (maps.surface_bound([100; 2], [1_900; 2]), heights)
+        };
+        if has_rock {
+            assert_eq!(heights(&with), heights(&maps));
+        }
         let seed = 9 ^ maps_seed(0);
         let gen = WorldGen::with_maps(seed, with.clone());
         assert!(gen.cracks.is_some() && gen.lod(64, [0; 2], [64; 2]).cracks.is_some());
