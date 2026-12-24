@@ -238,3 +238,37 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
         "the river is dry or under a plateau under dropped lakes"
     );
 }
+
+#[test]
+#[ignore = "a debug print"]
+fn debug_the_courses_through_the_odd_lake() {
+    let gen = WorldGen::new(1000);
+    let maps = gen.maps().clone();
+    let hy = hydro::Hydro::new(maps.clone());
+    let l = wet_lakes(&gen)
+        .into_iter()
+        .find(|l| format!("{:x}", l.id).starts_with("ff54ef74"))
+        .unwrap();
+    let cell = crate::worldgen::canyon::CELL;
+    let plan = maps
+        .canyon_cell((l.x as i64).div_euclid(cell), (l.z as i64).div_euclid(cell))
+        .unwrap();
+    let climb = maps.canyon_rock().unwrap();
+    let made = super::canyon::walls::made(&hy, &plan.canyons[0], climb);
+    let (mut inside, mut inside_lifted, mut total) = (0, 0, 0);
+    for c in &made.courses {
+        for p in &c.pts {
+            total += 1;
+            if l.sdf(p.x, p.z) < 0.0 {
+                inside += 1;
+                if p.u > 0.0 {
+                    inside_lifted += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "courses {}: points {total}, inside the outline {inside}, of them lifted by the search (u > 0) {inside_lifted}",
+        made.courses.len()
+    );
+}
