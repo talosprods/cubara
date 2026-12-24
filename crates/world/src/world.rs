@@ -640,20 +640,39 @@ impl WorldSnapshot {
     /// ever, so the area is a speed and never a result; a job's inner readers
     /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
-        let [x, _, z] = node.world_origin();
+        self.over_ground(self.ground_for(node, 0))
+    }
+
+    /// The generator a job for `node` works with ([`tiled_for`](Self::tiled_for)),
+    /// good for every node of its level over the same `2^share` by `2^share`
+    /// nodes of columns. It knows nothing of a node's height or of an edit, so
+    /// they may all work with one ([`crate::mesh::JobCache`]).
+    pub(crate) fn ground_for(&self, node: crate::node::NodeKey, share: u32) -> crate::WorldGen {
         let w = node.extent_chunks();
-        let side = 16 * w;
+        let side = (16 * w) << share;
+        let [x, z] = [node.pos[0], node.pos[2]].map(|p| (p >> share) * side);
         let around = (crate::morph::PAD + 3) * w + 16;
+        self.worldgen
+            .tiled(
+                [x - around, z - around],
+                [x + side + around, z + side + around],
+            )
+            .remembering()
+    }
+
+    /// This snapshot over `ground`: one of its own generator's
+    /// ([`ground_for`](Self::ground_for)).
+    pub(crate) fn over_ground(&self, ground: crate::WorldGen) -> WorldSnapshot {
+        debug_assert!(Arc::ptr_eq(ground.maps(), self.worldgen.maps()));
         WorldSnapshot {
-            worldgen: self
-                .worldgen
-                .tiled(
-                    [x - around, z - around],
-                    [x + side + around, z + side + around],
-                )
-                .remembering(),
+            worldgen: ground,
             edits: Arc::clone(&self.edits),
         }
+    }
+
+    /// The maps the ground comes from.
+    pub(crate) fn ground_maps(&self) -> &Arc<crate::map::maps::Maps> {
+        self.worldgen.maps()
     }
 
     /// How many columns a job's snapshot ([`tiled_for`](Self::tiled_for)) has

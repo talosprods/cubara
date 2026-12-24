@@ -784,7 +784,8 @@ impl ApplicationHandler for App {
             move |name: &str| layers.layer_of(name),
             threads,
         )
-        .with_rings(self.rings);
+        .with_rings(self.rings)
+        .with_transition(self.transition);
         let mut far = far_streaming::FarStreaming::new(
             self.game.world().seed(),
             Arc::clone(self.game.world().maps()),
@@ -1150,6 +1151,7 @@ impl ApplicationHandler for App {
                 // Streaming is chunk-granular, so the `f32` eye is enough for
                 // it (issue #379 decision 3); only the renderer needs `f64`.
                 let eye = camera.eye.as_vec3().to_array();
+                streaming.look(camera.look_dir);
                 streaming.update(renderer, self.game.world(), eye);
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --

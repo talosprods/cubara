@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
-use cubara_world::mesh::{job_order, sort_batch, BuiltNode, MeshPool};
+use cubara_world::mesh::{job_order, sort_batch, BuiltNode, Eye, MeshPool};
 use cubara_world::node::{self, node_box, ChunkBox, FastHash, NodeKey, NodeSet};
 use cubara_world::visibility;
 use cubara_world::TerrainBlocks;
@@ -694,7 +694,7 @@ fn request_order<S: BuildHasher>(
     };
     let mut order: Vec<(NodeKey, Option<NodeKey>)> =
         to_load.into_iter().map(|n| (n, swap_of(n))).collect();
-    order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, center));
+    order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, Eye::at(center)));
     order
 }
 
@@ -1727,6 +1727,9 @@ pub struct NodeStreaming {
     /// Where the eye is going, and how long an answer takes to come: what a
     /// search is started for.
     course: Course,
+    /// The way the eye looks, as the mesh pool was last told
+    /// ([`look`](Self::look)).
+    look: Option<glam::Vec3>,
     search_takes: u64,
     /// This streamer's own [`update`](Self::update) calls, counted rather
     /// than timed (rule 2: no clock inside `NodeStreaming`). The only frame
@@ -2123,6 +2126,7 @@ impl NodeStreaming {
             searching: false,
             asked_from: Vec::new(),
             course: Course::default(),
+            look: None,
             search_takes: 0,
             frame: 0,
             swap_pending: HashMap::default(),
@@ -2139,6 +2143,38 @@ impl NodeStreaming {
     pub fn with_rings(mut self, rings: Rings) -> Self {
         self.rings = rings;
         self
+    }
+
+    /// How this streaming's renderer shows a swap (the morph by default):
+    /// dissolved, no level ever leaves its own heights, and the meshes are
+    /// made without the morph (issue #492, [`MeshPool::set_morph`]). Set
+    /// before the first [`update`](Self::update).
+    pub fn with_transition(mut self, transition: cubara_render::Transition) -> Self {
+        self.mesh_pool
+            .set_morph(transition == cubara_render::Transition::Morph);
+        self
+    }
+
+    /// The way the eye looks: what is in view is meshed first
+    /// ([`job_order`]). Told to the pool once it has turned by
+    /// [`TURNED`](Self::TURNED).
+    pub fn look(&mut self, look: glam::Vec3) {
+        let look = look.normalize_or_zero();
+        if look != glam::Vec3::ZERO && self.look.is_none_or(|l| l.dot(look) < Self::TURNED) {
+            self.look = Some(look);
+            self.tell_pool();
+        }
+    }
+
+    /// The cosine of ten degrees: what the cone of [`Eye`] is wider than the
+    /// view.
+    const TURNED: f32 = 0.985;
+
+    fn tell_pool(&self) {
+        if let Some(chunk) = self.center {
+            let look = self.look.map(|l| l.to_array());
+            self.mesh_pool.set_eye(Eye { chunk, look });
+        }
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -2186,7 +2222,7 @@ impl NodeStreaming {
         self.frames_since_visibility += 1;
         if self.center != Some(center) {
             self.center = Some(center);
-            self.mesh_pool.set_eye(center);
+            self.tell_pool();
         }
         while let Ok(done) = self.searcher.done.try_recv() {
             if self.answer_holds(&done, center) {
@@ -3828,7 +3864,7 @@ mod tests {
     #[ignore = "builds every node three flights ask for: cargo test -p cubara --release streaming_work_report -- --ignored --nocapture"]
     fn streaming_work_report() {
         use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
-        use cubara_world::mesh::{build_node_shared, ParentCache};
+        use cubara_world::mesh::{build_node_shared, JobCache};
         use std::time::Instant;
 
         /// The pool the model runs: the mesh workers the thread budget
@@ -3978,12 +4014,13 @@ mod tests {
                 let mut nearest = to_load;
                 node::sort_nearest_first(&mut nearest, center);
                 let snapshot = Arc::new(world.snapshot());
-                let cache = ParentCache::default();
+                let cache = JobCache::default();
                 let mut cost = HashMap::new();
                 for &node in &asked {
                     let began = Instant::now();
-                    let built =
-                        build_node_shared(&snapshot, &registry, &layer_of, node, blocks, &cache);
+                    let built = build_node_shared(
+                        &snapshot, &registry, &layer_of, node, blocks, &cache, true,
+                    );
                     let took = began.elapsed().as_secs_f64() * 1000.0;
                     cost.insert(node, took);
                     let class = if built.geometry.is_some() {
@@ -7684,7 +7721,7 @@ mod tests {
     #[ignore = "builds every node four flights ask for: cargo test -p cubara --release node_burst_report -- --ignored --nocapture"]
     fn node_burst_report() {
         use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
-        use cubara_world::mesh::{build_node_shared, ParentCache};
+        use cubara_world::mesh::{build_node_shared, JobCache};
         use std::time::Instant;
 
         const FRAME_MS: f64 = 1000.0 / 60.0;
@@ -7809,7 +7846,7 @@ mod tests {
             .with_ores(&cubara_server::assets::load_ore_registry(), &registry);
         let layer_of = |_: &str| 0u32;
         let world = World::new();
-        let cache = ParentCache::default();
+        let cache = JobCache::default();
         let mut jobs: HashMap<NodeKey, Job> = HashMap::new();
         let flights = gate_flights(&cubara_world::WorldGen::new(world.seed()));
         // Every flight once for each pool size.
@@ -8030,7 +8067,7 @@ mod tests {
                         let job = *jobs.entry(n).or_insert_with(|| {
                             let began = Instant::now();
                             let built = build_node_shared(
-                                &snapshot, &registry, &layer_of, n, blocks, &cache,
+                                &snapshot, &registry, &layer_of, n, blocks, &cache, true,
                             );
                             let ms = began.elapsed().as_secs_f64() * 1000.0;
                             let bytes = built.geometry.as_ref().map_or(0, |g| {

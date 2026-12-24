@@ -1826,6 +1826,7 @@ pub fn walk(
         renderer.advance_fades(Duration::from_secs_f32(dt.max(0.0)));
         let camera = game.camera_pose();
         let eye = camera.eye.as_vec3().to_array();
+        nodes.look(camera.look_dir);
         nodes.update(renderer, game.world(), eye);
         let voxels = nodes.voxel_box(
             renderer,
@@ -2007,7 +2008,8 @@ impl Streamed {
             move |name: &str| layers.layer_of(name),
             threads,
         )
-        .with_rings(flight.rings);
+        .with_rings(flight.rings)
+        .with_transition(flight.transition);
         let world = Arc::new(World::new());
         let far = FarStreaming::new(
             world.seed(),
@@ -2056,6 +2058,7 @@ impl Streamed {
     ) -> FrameWork {
         let mut laps = Stopwatch::start();
         self.renderer.advance_fades(step);
+        self.nodes.look(glam::Vec3::from(flight.look));
         self.nodes
             .update_lapped(&mut self.renderer, &self.world, stream_eye, &mut laps);
         let far_draws = self.far.draws() && self.nodes.far_in_sight(stream_eye);
