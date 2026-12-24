@@ -273,7 +273,7 @@ impl Piece {
     ///
     /// The sizes shrink with the number, but never so far that nobody gets through:
     /// a passage keeps a slit of its least width and two rows, a ramp its three
-    /// rows, a shaft its rim.
+    /// rows, and a shaft all of it.
     pub fn rows(&self, x: i32, z: i32, number: u8) -> Range<i32> {
         let (to, number) = (middle(x, z), i64::from(number));
         let whole = i64::from(WHOLE);
@@ -321,9 +321,10 @@ impl Piece {
                 let up = (h * (a * b - out) / (a * b)).isqrt();
                 floor..floor + ((up + BLOCK / 2) / BLOCK) as i32
             }
+            // As wide in every rock. The rock at its rim need not be the rock of its
+            // well, and the way round has to be whole beside the widest.
             Piece::Shaft { at, floor, radius } => {
-                let well = (i64::from(radius) * BLOCK * number / whole).max(LEAST_HALF);
-                let rim = well + i64::from(RIM) * BLOCK;
+                let [well, rim] = [radius, radius + RIM].map(|r| i64::from(r) * BLOCK);
                 match apart2(at, to) {
                     off2 if off2 <= well * well => floor - STOREY..floor + RIM_HIGH,
                     off2 if off2 <= rim * rim => floor..floor + RIM_HIGH,

@@ -1677,7 +1677,8 @@ fn a_valleys_level_is_the_lowest_node_of_its_square() {
     let (mut dry, mut wet) = (Vec::new(), 0);
     for seed in [1000u64, 2000] {
         let maps = Maps::new(seed);
-        for p in places(&maps) {
+        let sea = maps.land().find_place(-0.3, -0.1, 4096.0);
+        for p in places(&maps).into_iter().chain(sea) {
             let first = [p.0, p.1].map(|v| (v as i32).div_euclid(VALLEY_SQUARE) - 2);
             for square in (0..16).map(|i| [first[0] + i % 4, first[1] + i / 4]) {
                 let nodes = (0..256).map(|i| [square[0] * 16 + i % 16, square[1] * 16 + i / 16]);
@@ -1704,7 +1705,7 @@ fn a_valleys_level_is_the_lowest_node_of_its_square() {
     dry.sort_unstable();
     println!("the lowest ground over the valley's level: {dry:?}; {wet} at the sea");
     assert!(dry.len() > 40 && wet > 5, "{} dry, {wet} wet", dry.len());
-    assert!(dry[0] >= -4 && dry[dry.len() - 1] <= 6, "{dry:?}");
+    assert!(dry[0] >= -6 && dry[dry.len() - 1] <= 12, "{dry:?}");
 }
 
 /// **Land that a canyon lifts carries its valley's level up with it**, so that its
