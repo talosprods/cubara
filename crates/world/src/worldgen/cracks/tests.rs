@@ -512,22 +512,30 @@ fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
 
 /// **A person walks every passage from end to end**, a gallery that rises and falls as
 /// much as a ramp to the next storey: by itself, and with everything round it in
-/// place, the rooms and the halls it goes through and the passages beside it at its
-/// ends. In rock that leaves it whole and in rock that leaves a slit.
+/// place, the passages beside it at its ends and the rooms and the halls it goes
+/// through, those of a node beside it too. In rock that leaves it whole and in rock
+/// that leaves a slit.
 #[test]
 fn a_passage_can_be_walked_from_end_to_end() {
     let all = Network::new(7).over(&plain, [-1_400, -30, -1_400], [1_400, 130, 1_400]);
-    let mut walked = [0; 2];
+    let (mut walked, mut through_a_hall) = ([0; 2], [0; 2]);
     let mut climbs = 0;
     for (reach, piece) in all.pieces() {
         let Piece::Passage { line, floors, .. } = *piece else {
             continue;
         };
+        let near = Cracks(all.pieces().filter(|p| p.0.meets(reach)).copied().collect());
+        // One that a hall can reach, of a node where it does not end.
+        let is_in_a_hall = near.pieces().any(|(_, other)| match *other {
+            Piece::Room { at, radii, .. } => {
+                radii[0] >= HALL[0][0] && at != line.points[0] && at != line.points[3]
+            }
+            _ => false,
+        });
         let kind = usize::from(piece.is_ramp());
-        if walked[kind] == 250 {
+        if walked[kind] >= 200 && !is_in_a_hall {
             continue;
         }
-        let near = Cracks(all.pieces().filter(|p| p.0.meets(reach)).copied().collect());
         // A shaft can take the landing at its node: who comes from the passage has
         // passed its last step there.
         let length = line.length() / BLOCK;
@@ -548,13 +556,15 @@ fn a_passage_can_be_walked_from_end_to_end() {
             }
         }
         walked[kind] += 1;
+        through_a_hall[kind] += usize::from(is_in_a_hall);
         climbs += usize::from(kind == 0 && (floors[0] - floors[1]).abs() > 2);
     }
-    println!("walked: {walked:?}, {climbs} galleries that climb three blocks or more");
+    println!("walked: {walked:?}, by a hall: {through_a_hall:?}, {climbs} that climb");
     assert!(
         walked.iter().all(|&n| n >= 200) && climbs > 50,
         "{walked:?}"
     );
+    assert!(through_a_hall.iter().all(|&n| n > 20), "{through_a_hall:?}");
 }
 
 /// **A passage narrows to a slit where nothing goes on, and nowhere else**: at every

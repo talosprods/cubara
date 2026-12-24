@@ -138,7 +138,8 @@ One draw `u` (0 to 255) for each crack and storey, with `c` the chance above:
 storey below, which would take the ramp's floor away over its whole length. Four in ten go that way, so a sixth is drawn to keep a tenth. The
 shortest crack there can be, half a cell, is long enough for the highest ramp: no step is more than a block (the compiler checks it).
 **A passage keeps the rock under its sloping floor**, whatever else is hollow there: down to the floor at its lower end and at most six rows
-of it, as far as a great hall there can reach. So it comes down through that hall on a bank of rock, and can be walked to its end.
+of it, all along it but on the landing at its upper end. So it goes through a great hall on a bank of rock, that of a node beside it too, and can
+be walked to its end.
 
 At a node, per storey, with `a` the number of galleries and ramps that end there:
 
