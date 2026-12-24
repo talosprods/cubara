@@ -34,6 +34,43 @@ impl FrameCap {
     }
 }
 
+/// What this machine shows in the sky, the cheapest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkyDetail {
+    /// One colour, the haze's, that goes with the hour.
+    Flat,
+    /// The air's colours by height and side, without clouds.
+    Clear,
+    #[default]
+    Clouds,
+}
+
+impl SkyDetail {
+    /// Its name on the options screen and after `--sky`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Clear => "clear",
+            Self::Clouds => "clouds",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Flat, Self::Clear, Self::Clouds]
+            .into_iter()
+            .find(|sky| sky.name() == name)
+    }
+
+    /// The next one up, and after the last the first: the options screen's key.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Flat => Self::Clear,
+            Self::Clear => Self::Clouds,
+            Self::Clouds => Self::Flat,
+        }
+    }
+}
+
 /// Everything that is this machine's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -49,6 +86,9 @@ pub struct Settings {
     /// a file written before the setting existed: capped.
     #[serde(default)]
     pub frame_cap: FrameCap,
+    /// Absent in a file written before there were clouds: with clouds.
+    #[serde(default)]
+    pub sky: SkyDetail,
 }
 
 /// The conditions a benchmark chose the settings under. A different monitor

@@ -16,6 +16,7 @@ pub mod aggregate;
 mod air;
 pub mod anchor;
 mod arena;
+pub mod clouds;
 pub mod crack;
 pub mod culling;
 pub mod dissolve;
@@ -49,11 +50,13 @@ mod uploads;
 mod veil;
 pub mod water;
 
+pub use air::Air;
 pub use anchor::Anchor;
 pub use arena::{
     faces_facing, node_floor, node_lifted, ArenaCapacity, ArenaUsage, ChunkArena, LiftFlush,
     MeshedNode, NodeId,
 };
+pub use clouds::Clouds;
 pub use culling::{Aabb, Frustum};
 pub use dissolve::{Transition, DITHER_FADE};
 pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
@@ -82,7 +85,6 @@ pub use scene::{
     Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
     SceneRenderer, TreeDraw, WaterFrame,
 };
-pub use air::Air;
 pub use sky::{Heavens, Sky};
 pub use text::TextRenderer;
 pub use trees::{

@@ -32,13 +32,7 @@ impl Air {
     /// The air at a share of the day, `0..=0.5`: how long before or after
     /// midnight. The evening is the morning's mirror, as the light is.
     pub(crate) fn at(from_midnight: f32) -> Self {
-        let i = AIR
-            .iter()
-            .rposition(|(t, _)| *t <= from_midnight)
-            .unwrap_or(0)
-            .min(AIR.len() - 2);
-        let ((from, a), (to, b)) = (&AIR[i], &AIR[i + 1]);
-        let k = ((from_midnight - from) / (to - from)).clamp(0.0, 1.0);
+        let (a, b, k) = between(&AIR, from_midnight);
         let mix = |a, b| on_screen_lerp(a, b, k);
         Self {
             zenith: mix(a.zenith, b.zenith),
@@ -70,8 +64,21 @@ impl Air {
     }
 }
 
+/// The rows a moment lies between, and how far it is from the one to the
+/// other. A table runs from midnight to noon.
+pub(crate) fn between<T>(rows: &[(f32, T)], from_midnight: f32) -> (&T, &T, f32) {
+    let i = rows
+        .iter()
+        .rposition(|(t, _)| *t <= from_midnight)
+        .unwrap_or(0)
+        .min(rows.len() - 2);
+    let ((from, a), (to, b)) = (&rows[i], &rows[i + 1]);
+    let k = ((from_midnight - from) / (to - from)).clamp(0.0, 1.0);
+    (a, b, k)
+}
+
 /// A moment, as its share of the day.
-const fn clock(hour: u32, minute: u32) -> f32 {
+pub(crate) const fn clock(hour: u32, minute: u32) -> f32 {
     (hour * 60 + minute) as f32 / 1440.0
 }
 

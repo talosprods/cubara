@@ -807,8 +807,9 @@ fn render_arena_at(
         );
         // A one-shot capture (headless render/golden/`--screenshot`): the mesh
         // pipeline must match `lighting` in this exact frame, not a frame or two
-        // later once a background rebuild lands.
+        // later once a background rebuild lands. Nor are its clouds.
         scene.wait_for_lighting_rebuild();
+        scene.finish_clouds(&device, &queue);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("headless-encoder"),
         });

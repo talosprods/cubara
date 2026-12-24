@@ -49,6 +49,9 @@ pub struct Encoded {
     pub water: bool,
     /// Draws of the sky (`sky_pass.rs`): none for a frame without an hour.
     pub sky: u32,
+    /// Tiles of the clouds' next map drawn before the pass (`clouds.rs`):
+    /// none without clouds, and in most frames of a fast machine.
+    pub cloud_tiles: u32,
     /// The under-water tint was drawn: only for a frame whose eye is in
     /// water.
     pub tint: bool,
@@ -1013,6 +1016,13 @@ impl SceneRenderer {
         }
     }
 
+    /// Draw the clouds the next frame shows at once and at exactly its moment:
+    /// for a picture that stands alone. A window draws them a little every
+    /// frame.
+    pub fn finish_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.sky.finish(device, queue);
+    }
+
     /// Swap a finished lighting rebuild in: every pipeline at once, so the
     /// nodes of a dissolving swap are never lit by another lighting than
     /// their neighbours, nor the water by another than its shore.
@@ -1061,7 +1071,7 @@ impl SceneRenderer {
         }
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
-        self.sky.write(queue, view_proj, lighting.heavens);
+        self.sky.set(view_proj, lighting.heavens);
         self.set_lighting(device, lighting);
     }
 
@@ -1104,6 +1114,7 @@ impl SceneRenderer {
         // Non-blocking: picks up a set_lighting rebuild if one finished
         // since last frame, otherwise costs one channel check and returns.
         self.poll_lighting_rebuild();
+        encoded.cloud_tiles = self.sky.prepare(device, queue, encoder);
 
         let SceneFrame {
             arena,

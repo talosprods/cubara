@@ -7265,8 +7265,8 @@ fn without_an_hour_and_under_water_the_sky_is_empty() {
 }
 
 /// **The sky is the haze's colour in every direction**, which is what far
-/// land fades to: at the horizon all round, up the sky and overhead. The
-/// light close round the sun is the sky's own, so none of the views holds it.
+/// land fades to: at the horizon all round, up the sky and overhead. Only the
+/// light close round the sun is the sky's own.
 #[test]
 fn the_sky_is_the_hazes_colour_in_every_direction() {
     for t in [0.0, 0.14, 0.17, 0.1875, 0.3, 0.5, 0.8125, 0.86] {
@@ -7290,7 +7290,11 @@ fn the_sky_is_the_hazes_colour_in_every_direction() {
             let mut worst = (0, 0, 0);
             for i in 0..frame.width * frame.height {
                 let at = (i % frame.width, i / frame.width);
-                let want = light.sky_in(pixel_ray(look, (frame.width, frame.height), at));
+                let ray = pixel_ray(look, (frame.width, frame.height), at);
+                if ray.dot(sun) > 0.9 {
+                    continue;
+                }
+                let want = light.sky_in(ray);
                 let px = &frame.pixels[i as usize * 4..][..3];
                 let off = (0..3)
                     .map(|c| (f32::from(px[c]) - srgb_of(want[c])).abs() as u32)

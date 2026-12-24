@@ -1,0 +1,628 @@
+//! The clouds (light design §7.4): low heaps, flat under and round above, and
+//! thin veils high over them.
+//!
+//! **What they are follows from the world's seed and its clock** ([`Clouds`]):
+//! how much of the sky they take, where the wind has carried them, how they
+//! have grown. Nothing of it is saved or sent, and every player of a world
+//! sees the same ones.
+//!
+//! **What they cost a frame does not grow with how fine they are.** They are
+//! drawn by compute shaders into a map of the sky's whole dome
+//! (`cloud_map.wgsl`), a few small tiles at a time, over the seconds in which
+//! hardly anything of them changes; the sky's pixels read two finished maps,
+//! one going over into the next ([`Plan`]). The maps hold how much light and
+//! shade shows where, not colours: those glide with the hour in every frame,
+//! and so does the wind.
+
+use glam::{DVec2, Vec3};
+
+use crate::air::{between, clock};
+use crate::sky::{on_screen_lerp, Heavens, Sky};
+
+/// Whose clouds, and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clouds {
+    /// The world's.
+    pub seed: u64,
+    /// The world's clock in days, all of them: 2.5 is noon of the third day.
+    pub days: f64,
+}
+
+/// How far the wind carries the heaps in a day, in heights of their base:
+/// straight up they pass at 0.17 degrees a second, a day being 3,000 s. The
+/// veils, 3.6 times as high, pass slower.
+const WIND: f64 = 9.0;
+const VEIL_WIND: f64 = 0.6 * 3.6 * WIND;
+
+/// What one length of the noise is, in the same measure: `cloud_map.wgsl`'s
+/// `PERIOD` and `VEIL_PERIOD`.
+const PERIOD: f64 = 2.4;
+const VEIL_PERIOD: f64 = 10.0;
+
+/// The wind's way starts again after this many lengths of the noise, where
+/// every part of it (`cloud_map.wgsl`) has come round. The numbers the shader
+/// gets stay small on any day.
+const ROUND: f64 = 32.0;
+
+/// How fast a cloud becomes another one: how far a day moves the block of
+/// noise up through the heaps, and up through the groups, in its own lengths.
+const GROWTH: f64 = 5.0;
+const REGROUPING: f64 = 0.4;
+
+/// The weather's turns: how many times a day another amount of cloud is what
+/// the sky is on its way to.
+const TURNS: f64 = 3.0;
+
+/// What the clouds are like at a moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Weather {
+    /// How much of the sky the heaps and the veils take, 0..1.
+    heaps: f32,
+    veils: f32,
+    /// How far the wind has carried the heaps, in heights of their base.
+    way: DVec2,
+    growth: f64,
+    regrouping: f64,
+}
+
+/// A number from 0 to under 1 that belongs to this world, this question and
+/// this turn (SplitMix64's mixer).
+fn chance(seed: u64, question: u64, turn: i64) -> f64 {
+    let mut v = seed
+        ^ question.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (turn as u64).wrapping_mul(0xD1B5_4A32_D192_ED03);
+    v = (v ^ (v >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    v = (v ^ (v >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    v ^= v >> 31;
+    (v >> 11) as f64 / (1u64 << 53) as f64
+}
+
+impl Clouds {
+    fn weather(self) -> Weather {
+        let turn = (self.days * TURNS).floor();
+        let k = self.days * TURNS - turn;
+        let k = k * k * (3.0 - 2.0 * k);
+        let over_the_turns = |question| {
+            let at = |turn| chance(self.seed, question, turn);
+            let (a, b) = (at(turn as i64), at(turn as i64 + 1));
+            a + (b - a) * k
+        };
+        let c = over_the_turns(1);
+        let from = std::f64::consts::TAU * chance(self.seed, 3, 0);
+        Weather {
+            // Mostly some heaps with much sky between them; nearly none as
+            // often as half of it, and now and then heavy.
+            heaps: (0.12 + 0.36 * c + 0.18 * c.powi(8)) as f32,
+            veils: (0.22 + 0.45 * over_the_turns(2)) as f32,
+            way: DVec2::new(from.cos(), from.sin()) * WIND * self.days,
+            growth: self.days * GROWTH,
+            regrouping: self.days * REGROUPING,
+        }
+    }
+}
+
+/// The clouds' colours at one hour, linear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Colours {
+    /// Of the light on the heaps, of their shade, and of the veils.
+    pub(crate) light: Vec3,
+    pub(crate) shade: Vec3,
+    pub(crate) veil: Vec3,
+}
+
+impl Colours {
+    pub(crate) fn at(t: f32) -> Self {
+        let (a, b, k) = between(&COLOURS, t.min(1.0 - t));
+        Self {
+            light: on_screen_lerp(a.light, b.light, k),
+            shade: on_screen_lerp(a.shade, b.shade, k),
+            veil: on_screen_lerp(a.veil, b.veil, k),
+        }
+    }
+}
+
+/// The moon lights the clouds before this share of the day and after its
+/// mirror, the sun between: also a while from under the horizon.
+const BY_SUN: f32 = clock(3, 0);
+
+const fn colours(light: [f32; 3], shade: [f32; 3], veil: [f32; 3]) -> Colours {
+    Colours {
+        light: Vec3::from_array(light),
+        shade: Vec3::from_array(shade),
+        veil: Vec3::from_array(veil),
+    }
+}
+
+/// From midnight to noon, as the air's (`air.rs`); provisional too. The veils
+/// stand higher and keep the sun's light longer.
+const COLOURS: [(f32, Colours); 9] = [
+    (
+        clock(0, 0),
+        colours(
+            [0.055, 0.075, 0.130],
+            [0.006, 0.012, 0.034],
+            [0.020, 0.028, 0.050],
+        ),
+    ),
+    // 02:15 and 21:45
+    (
+        clock(2, 15),
+        colours(
+            [0.050, 0.070, 0.125],
+            [0.006, 0.013, 0.036],
+            [0.022, 0.029, 0.054],
+        ),
+    ),
+    // 03:00 and 21:00: the sun's last light is gone and the moon's not there
+    // yet, so nothing shows of the light changing sides.
+    (
+        BY_SUN,
+        colours(
+            [0.012, 0.010, 0.022],
+            [0.018, 0.025, 0.070],
+            [0.160, 0.060, 0.080],
+        ),
+    ),
+    // 03:15 and 20:45
+    (
+        clock(3, 15),
+        colours(
+            [0.160, 0.035, 0.035],
+            [0.035, 0.042, 0.110],
+            [0.420, 0.100, 0.100],
+        ),
+    ),
+    // 03:45 and 20:15
+    (
+        clock(3, 45),
+        colours(
+            [0.950, 0.260, 0.100],
+            [0.130, 0.110, 0.220],
+            [1.000, 0.360, 0.200],
+        ),
+    ),
+    // 04:30 and 19:30
+    (
+        clock(4, 30),
+        colours(
+            [1.150, 0.600, 0.270],
+            [0.270, 0.250, 0.380],
+            [1.050, 0.680, 0.420],
+        ),
+    ),
+    // 05:15 and 18:45
+    (
+        clock(5, 15),
+        colours(
+            [1.100, 0.800, 0.500],
+            [0.360, 0.380, 0.500],
+            [1.000, 0.850, 0.660],
+        ),
+    ),
+    // 06:30 and 17:30
+    (
+        clock(6, 30),
+        colours(
+            [1.050, 0.950, 0.800],
+            [0.440, 0.500, 0.620],
+            [0.980, 0.940, 0.880],
+        ),
+    ),
+    (
+        clock(12, 0),
+        colours(
+            [1.000, 0.985, 0.960],
+            [0.500, 0.580, 0.700],
+            [0.950, 0.970, 1.000],
+        ),
+    ),
+];
+
+/// Toward what lights the clouds, and toward where the light on them comes
+/// from: a low sun's from a little under it, or their dark undersides would
+/// be all the land sees of them at dusk.
+pub(crate) fn lit_by(sky: &Heavens) -> (Vec3, Vec3) {
+    if !(BY_SUN..=1.0 - BY_SUN).contains(&sky.hour) {
+        return (sky.moon, sky.moon);
+    }
+    let mut light = sky.sun;
+    let k = (sky.sun.y / 0.35).clamp(0.0, 1.0);
+    light.y = if sky.sun.y > 0.0 {
+        sky.sun.y - 0.24 * (1.0 - k * k * (3.0 - 2.0 * k))
+    } else {
+        0.3 * sky.sun.y - 0.24
+    };
+    (sky.sun, light.normalize())
+}
+
+/// How long the sky goes over from one map into the next, in days: 4 s of the
+/// game's 3,000. In that time the sun goes a third of a degree and a cloud
+/// changes by less than one step of the noise.
+const EVERY: f64 = 1.0 / 750.0;
+
+/// The map's side and a tile's, in texels (`cloud_map.wgsl`'s `TILE`): 0.14
+/// degrees of sky to a texel.
+pub const MAP: u32 = 1024;
+const TILE: u32 = 32;
+const TILES: u32 = (MAP / TILE) * (MAP / TILE);
+
+/// The most tiles a frame draws. The first map takes 64 frames; after that,
+/// 60 frames a second need 5.
+const MOST: u32 = 16;
+
+/// Which moments the maps show, and what of the next one is drawn. While the
+/// second map takes over from the first, a third is drawn, of the moment at
+/// which it will have taken over in its turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plan {
+    /// The moments of the two maps that show, once there are any, and when
+    /// the second one began to take over.
+    shown: Option<[f64; 2]>,
+    since: f64,
+    /// How long that takes. More than [`EVERY`] when the clock runs too fast
+    /// for this machine to draw a map in that.
+    every: f64,
+    /// The moment of the map being drawn, how many of its tiles are, and in
+    /// how many frames.
+    next: f64,
+    done: u32,
+    frames: u32,
+    /// Drawn as fast as goes: the first one, or the first after a jump.
+    hurry: bool,
+}
+
+/// What a frame draws: tiles of the next map, from this one on, so many.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Step {
+    first: u32,
+    count: u32,
+}
+
+impl Plan {
+    fn new(now: f64) -> Self {
+        Self {
+            shown: None,
+            since: now,
+            every: EVERY,
+            next: now,
+            done: 0,
+            frames: 0,
+            hurry: true,
+        }
+    }
+
+    /// How far the second map has taken over from the first, 0..1.
+    fn share(&self, now: f64) -> f32 {
+        ((now - self.since) / self.every).clamp(0.0, 1.0) as f32
+    }
+
+    /// Look at the clock. After a jump of it -- a night slept through, a
+    /// window that stood still -- the map being drawn is of no use, and one of
+    /// this moment is drawn in a hurry; the old ones show until it is there.
+    fn look(&mut self, now: f64) {
+        let ahead = (self.next - now) / self.every;
+        if !(-2.0..=3.0).contains(&ahead) {
+            *self = Self {
+                shown: self.shown,
+                ..Self::new(now)
+            };
+        }
+    }
+
+    /// What this frame draws.
+    fn step(&self, now: f64) -> Step {
+        let due = if self.hurry {
+            TILES
+        } else {
+            (f64::from(self.share(now)) * f64::from(TILES)) as u32
+        };
+        Step {
+            first: self.done,
+            count: due.saturating_sub(self.done).min(MOST),
+        }
+    }
+
+    /// The step was drawn; whether the next map is complete with it. It shows
+    /// from now on: the third map is the second, the second the first.
+    fn drawn(&mut self, step: Step, now: f64) -> bool {
+        self.done += step.count;
+        self.frames += 1;
+        if self.done < TILES {
+            return false;
+        }
+        let from = match self.shown {
+            Some([_, to]) if !self.hurry => to,
+            _ => self.next,
+        };
+        self.shown = Some([from, self.next]);
+        // What the clock goes on in the fewest frames a map takes, and some.
+        let a_frame = (now - self.since) / f64::from(self.frames);
+        self.every = (1.25 * a_frame * f64::from(TILES / MOST)).max(EVERY);
+        self.since = now;
+        self.next = now + 2.0 * self.every;
+        self.done = 0;
+        self.frames = 0;
+        self.hurry = false;
+        true
+    }
+}
+
+/// `cloud_map.wgsl`'s `Weather`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct WeatherUniform {
+    heaps: [f32; 4],
+    veils: [f32; 4],
+    light: [f32; 4],
+    tiles: [u32; 4],
+}
+
+impl WeatherUniform {
+    fn new(clouds: Clouds, first: u32) -> Self {
+        let w = clouds.weather();
+        let sky = Sky::at(clouds.days.rem_euclid(1.0) as f32).heavens;
+        let (_, light) = lit_by(&sky.expect("an hour has a sky"));
+        let round = |v: f64| v.rem_euclid(ROUND) as f32;
+        let heaps = w.way / PERIOD;
+        let veils = w.way * (VEIL_WIND / WIND / VEIL_PERIOD);
+        Self {
+            heaps: [
+                round(heaps.x),
+                round(heaps.y),
+                w.growth.rem_euclid(1.0) as f32,
+                w.heaps,
+            ],
+            veils: [
+                round(veils.x),
+                round(veils.y),
+                w.regrouping.rem_euclid(1.0) as f32,
+                w.veils,
+            ],
+            light: light.extend(0.0).to_array(),
+            tiles: [first, 0, 0, 0],
+        }
+    }
+}
+
+/// The block of noise the clouds are cut from, in texels a side, and how many
+/// of its layers a frame draws until all are there.
+const NOISE: u32 = 96;
+const LAYERS: u32 = 4;
+
+const NOISE_WGSL: &str = concat!(
+    include_str!("shaders/scramble.wgsl"),
+    include_str!("shaders/cloud_noise.wgsl")
+);
+const MAP_WGSL: &str = concat!(
+    include_str!("shaders/scramble.wgsl"),
+    include_str!("shaders/dome.wgsl"),
+    include_str!("shaders/cloud_map.wgsl")
+);
+
+/// The maps, what draws them, and how far they are.
+pub(crate) struct CloudMaps {
+    clouds: Clouds,
+    plan: Plan,
+    layers: u32,
+    layer: wgpu::Buffer,
+    noise: (wgpu::ComputePipeline, wgpu::BindGroup),
+    weather: wgpu::Buffer,
+    draw: wgpu::ComputePipeline,
+    /// The three: the first that shows, the second, the one being drawn.
+    maps: [(wgpu::TextureView, wgpu::BindGroup); 3],
+}
+
+/// A texture of whole bytes that a compute shader writes and a shader reads.
+fn drawn_texture(
+    device: &wgpu::Device,
+    label: &str,
+    size: wgpu::Extent3d,
+    dimension: wgpu::TextureDimension,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+impl CloudMaps {
+    pub(crate) fn new(device: &wgpu::Device, clouds: Clouds) -> Self {
+        let uniform = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let pipeline = |label, source: &'static str, entry| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let layer = uniform("cloud-noise-layer", 16);
+        let weather = uniform(
+            "cloud-weather",
+            std::mem::size_of::<WeatherUniform>() as u64,
+        );
+        let noise = drawn_texture(
+            device,
+            "cloud-noise",
+            wgpu::Extent3d {
+                width: NOISE,
+                height: NOISE,
+                depth_or_array_layers: NOISE,
+            },
+            wgpu::TextureDimension::D3,
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("cloud-noise-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let noise_pipeline = pipeline("cloud-noise-pipeline", NOISE_WGSL, "cs_noise");
+        let noise_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud-noise-group"),
+            layout: &noise_pipeline.get_bind_group_layout(0),
+            entries: &[
+                entry(0, wgpu::BindingResource::TextureView(&noise)),
+                entry(1, layer.as_entire_binding()),
+            ],
+        });
+        let draw = pipeline("cloud-map-pipeline", MAP_WGSL, "cs_map");
+        let maps = [0, 1, 2].map(|_| {
+            let map = drawn_texture(
+                device,
+                "cloud-map",
+                wgpu::Extent3d {
+                    width: MAP,
+                    height: MAP,
+                    depth_or_array_layers: 1,
+                },
+                wgpu::TextureDimension::D2,
+            );
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud-map-group"),
+                layout: &draw.get_bind_group_layout(0),
+                entries: &[
+                    entry(0, weather.as_entire_binding()),
+                    entry(1, wgpu::BindingResource::TextureView(&noise)),
+                    entry(2, wgpu::BindingResource::Sampler(&sampler)),
+                    entry(3, wgpu::BindingResource::TextureView(&map)),
+                ],
+            });
+            (map, group)
+        });
+        Self {
+            clouds,
+            plan: Plan::new(clouds.days),
+            layers: 0,
+            layer,
+            noise: (noise_pipeline, noise_group),
+            weather,
+            draw,
+            maps,
+        }
+    }
+
+    /// The clouds of the next frame. Another world's have nothing of these.
+    pub(crate) fn look(&mut self, clouds: Clouds) {
+        if clouds.seed != self.clouds.seed {
+            self.plan = Plan::new(clouds.days);
+        }
+        self.clouds = clouds;
+        self.plan.look(clouds.days);
+    }
+
+    /// Draw what is due of the next map; whether another two show from now
+    /// on. How many tiles that took goes to `tiles`.
+    pub(crate) fn draw(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        tiles: &mut u32,
+    ) -> bool {
+        let (pipeline, group, size);
+        let mut step = None;
+        if self.layers < NOISE {
+            queue.write_buffer(&self.layer, 0, bytemuck::bytes_of(&[self.layers, 0, 0, 0]));
+            (pipeline, group) = (&self.noise.0, &self.noise.1);
+            size = [NOISE / 8, NOISE / 8, LAYERS];
+            self.layers += LAYERS;
+        } else {
+            let now = self.plan.step(self.clouds.days);
+            if now.count == 0 {
+                return false;
+            }
+            let of = Clouds {
+                days: self.plan.next,
+                ..self.clouds
+            };
+            let uniform = WeatherUniform::new(of, now.first);
+            queue.write_buffer(&self.weather, 0, bytemuck::bytes_of(&uniform));
+            (pipeline, group) = (&self.draw, &self.maps[2].1);
+            size = [TILE / 8, TILE / 8, now.count];
+            *tiles += now.count;
+            step = Some(now);
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("clouds"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(size[0], size[1], size[2]);
+        drop(pass);
+        let complete = step.is_some_and(|step| self.plan.drawn(step, self.clouds.days));
+        if complete {
+            self.maps.rotate_left(1);
+        }
+        complete
+    }
+
+    /// The two maps that show, once there are any. The first map of all, and
+    /// the first after a jump, is both of them.
+    pub(crate) fn shown(&self) -> Option<[&wgpu::TextureView; 2]> {
+        let [from, to] = self.plan.shown?;
+        Some([&self.maps[usize::from(from == to)].0, &self.maps[1].0])
+    }
+
+    /// How far the second has taken over, and how far the wind has carried
+    /// the clouds since the moment of each.
+    pub(crate) fn drift(&self) -> (f32, [f32; 4]) {
+        let way = |days| {
+            Clouds {
+                days,
+                ..self.clouds
+            }
+            .weather()
+            .way
+        };
+        let [from, to] = self.plan.shown.unwrap_or([self.clouds.days; 2]);
+        let now = way(self.clouds.days);
+        let [a, b] = [now - way(from), now - way(to)].map(|v| v.as_vec2());
+        (self.plan.share(self.clouds.days), [a.x, a.y, b.x, b.y])
+    }
+
+    /// Draw the whole map of exactly this moment: a single picture has no next
+    /// frame to wait for.
+    pub(crate) fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let exact = |plan: &Plan| plan.shown == Some([self.clouds.days; 2]);
+        if exact(&self.plan) {
+            return;
+        }
+        self.plan = Plan::new(self.clouds.days);
+        loop {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("clouds-at-once"),
+            });
+            let complete = self.draw(queue, &mut encoder, &mut 0);
+            queue.submit([encoder.finish()]);
+            if complete {
+                return;
+            }
+        }
+    }
+}

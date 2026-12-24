@@ -36,8 +36,11 @@ pub fn options_text(settings: &Settings, target_fps: u32, benchmarking: bool) ->
          [A] let the benchmark choose\n\
          Frame rate: {cap}\n\
          [V] vsync or unlimited\n\
+         Sky: {}\n\
+         [S] flat, clear or clouds\n\
          {bench}",
-        settings.far.name()
+        settings.far.name(),
+        settings.sky.name()
     )
 }
 
@@ -52,6 +55,8 @@ pub enum OptionsKey {
     Benchmark,
     /// Cap the window at the monitor's refresh rate, or lift the cap.
     FrameCap,
+    /// The next sky ([`SkyDetail::next`](crate::settings::SkyDetail::next)).
+    Sky,
 }
 
 /// The options screen's keys, by the character they type.
@@ -64,13 +69,14 @@ pub fn options_key(c: char) -> Option<OptionsKey> {
         'a' => OptionsKey::Auto,
         'b' => OptionsKey::Benchmark,
         'v' => OptionsKey::FrameCap,
+        's' => OptionsKey::Sky,
         _ => return None,
     })
 }
 
 /// Apply `key` to `settings`: a picked quality is the player's, and stays;
 /// `Auto` clears both that and the last benchmark, so one runs again;
-/// `FrameCap` switches between vsync and unlimited.
+/// `FrameCap` switches between vsync and unlimited, `Sky` to the next sky.
 pub fn apply(settings: &mut Settings, key: OptionsKey) {
     match key {
         OptionsKey::Quality(q) => {
@@ -83,6 +89,7 @@ pub fn apply(settings: &mut Settings, key: OptionsKey) {
         }
         OptionsKey::Benchmark => {}
         OptionsKey::FrameCap => settings.frame_cap = settings.frame_cap.toggled(),
+        OptionsKey::Sky => settings.sky = settings.sky.next(),
     }
 }
 
@@ -450,6 +457,21 @@ mod tests {
         assert!(t.contains("Frame rate: unlimited"), "{t}");
         apply(&mut s, OptionsKey::FrameCap);
         assert_eq!(s.frame_cap, FrameCap::Vsync);
+    }
+
+    /// The three skies in turn, and the screen names the one that is on.
+    #[test]
+    fn s_goes_round_the_skies_and_the_screen_says_which() {
+        use crate::settings::SkyDetail::{Clear, Clouds, Flat};
+        assert_eq!(options_key('s'), Some(OptionsKey::Sky));
+        let mut s = Settings::default();
+        for sky in [Clouds, Flat, Clear, Clouds] {
+            assert_eq!(s.sky, sky);
+            let t = options_text(&s, 144, false);
+            assert!(t.contains(&format!("Sky: {}\n", sky.name())), "{t}");
+            apply(&mut s, OptionsKey::Sky);
+        }
+        assert!(!s.by_hand, "the far quality became the player's");
     }
 
     #[test]

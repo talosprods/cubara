@@ -11,6 +11,7 @@ use glam::{Mat3, Vec3};
 
 use crate::aggregate::face_light;
 use crate::air::Air;
+use crate::clouds::Clouds;
 use crate::Lighting;
 
 /// The share of the day at which the sun rises: the middle of the morning
@@ -64,6 +65,10 @@ pub struct Heavens {
     /// The colour gradient over the whole sky; without it the sky is the
     /// haze's one colour.
     pub gradient: bool,
+    /// The share of the day all this is at.
+    pub hour: f32,
+    /// The clouds before it; they are drawn only over the gradient.
+    pub clouds: Option<Clouds>,
 }
 
 impl Heavens {
@@ -212,6 +217,8 @@ impl Sky {
                 stars: mix(a.stars, b.stars),
                 turned: std::f32::consts::TAU * t,
                 gradient: GRADIENT,
+                hour: t,
+                clouds: None,
             }),
             ..Lighting::default()
         }

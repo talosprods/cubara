@@ -383,6 +383,14 @@ impl Lighting {
         self
     }
 
+    /// This light with these clouds in its sky, or with none.
+    pub fn with_clouds(mut self, clouds: Option<crate::Clouds>) -> Self {
+        if let Some(heavens) = &mut self.heavens {
+            heavens.clouds = clouds;
+        }
+        self
+    }
+
     /// `(fog_start, fog_end)` for a render radius of `radius_blocks`, so fog
     /// dissolves the render-distance ring instead of drawing a hard edge --
     /// `end` a little inside the edge (`- 64.0`, one chunk), `start` at 60%
@@ -1015,6 +1023,8 @@ pub struct Renderer {
     /// [`Lighting::default`].
     hour: Option<Lighting>,
     sky_gradient: bool,
+    /// The sky's clouds ([`Self::set_clouds`]).
+    clouds: Option<crate::Clouds>,
     /// The distance morph's bands (issue #380's study), the caller's
     /// ([`set_morph`](Self::set_morph)); off until it says otherwise.
     morph: MorphParams,
@@ -1331,6 +1341,7 @@ impl Renderer {
             fog_reach: FogReach::at_rest(0.0),
             hour: None,
             sky_gradient: crate::sky::GRADIENT,
+            clouds: None,
             morph: MorphParams::OFF,
             late_bands: MorphParams::OFF,
             morph_eyes: None,
@@ -1721,13 +1732,22 @@ impl Renderer {
     /// uniform: no pipeline is built. Never called, the light is
     /// [`Lighting::default`].
     pub fn set_hour(&mut self, t: f32) {
-        self.hour = Some(crate::sky::Sky::at(t).with_sky_gradient(self.sky_gradient));
+        self.hour = Some(
+            crate::sky::Sky::at(t)
+                .with_sky_gradient(self.sky_gradient)
+                .with_clouds(self.clouds),
+        );
     }
 
     /// Whether the hours set from now on have the sky's colour gradient
     /// ([`crate::sky::GRADIENT`] unless told).
     pub fn set_sky_gradient(&mut self, on: bool) {
         self.sky_gradient = on;
+    }
+
+    /// The clouds of the hours set from now on; none unless told.
+    pub fn set_clouds(&mut self, clouds: Option<crate::Clouds>) {
+        self.clouds = clouds;
     }
 
     /// What the frames from now on are told of their view of the water

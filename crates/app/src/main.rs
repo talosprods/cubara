@@ -170,8 +170,8 @@ struct App {
     /// The hour the frames are lit by (`--time`, `--day-seconds`); `None`
     /// only for a measuring window without either.
     hour: Option<day::Hour>,
-    /// `--sky-gradient`.
-    sky_gradient: bool,
+    /// `--sky`, over the settings' own.
+    sky: Option<settings::SkyDetail>,
     /// `--no-tune`: never start the start-up `--bench tune` child.
     no_tune: bool,
     /// The far terrain's quads this many times as wide on screen as its
@@ -584,6 +584,8 @@ impl App {
             options::OptionsKey::Quality(q) => self.set_far_quality(q),
             options::OptionsKey::Auto | options::OptionsKey::Benchmark => self.start_tuning(),
             options::OptionsKey::FrameCap => self.apply_frame_cap(),
+            // Every frame reads it.
+            options::OptionsKey::Sky => {}
         }
     }
 
@@ -1137,8 +1139,12 @@ impl ApplicationHandler for App {
                 // The hour, from the server's clock: into the frame's uniform,
                 // no pipeline built.
                 if let Some(hour) = self.hour {
-                    renderer.set_sky_gradient(self.sky_gradient);
-                    renderer.set_hour(hour.share(self.game.clock_ticks()));
+                    let moment = day::Moment {
+                        days: hour.days(self.game.clock_ticks()),
+                        seed: self.game.world().seed(),
+                        sky: self.sky.unwrap_or(self.settings.sky),
+                    };
+                    moment.set(renderer);
                 }
                 // Whether the eye is under water, and where the water has to
                 // be opaque by (issue #341): the world's and the rings' to say.
@@ -1397,11 +1403,18 @@ fn main() {
             .position(|a| a == name)
             .map(|i| args.get(i + 1).map(String::as_str).unwrap_or(""))
     };
-    // `--sky-gradient on|off`: the sky from the haze's colour at the horizon
-    // to a deeper one overhead, or the one colour, wherever there is an hour.
-    let sky_gradient = time_flag("--sky-gradient").map_or(cubara_render::sky::GRADIENT, |text| {
-        day::parse_on_off(text).unwrap_or_else(|| {
-            eprintln!("--sky-gradient needs on or off");
+    // `--sky flat|clear|clouds`: what the sky shows wherever there is an hour,
+    // in place of the settings' choice. `--day N`: which day of the world a
+    // `--time` is in, 0 the first: each has its own clouds.
+    let sky = time_flag("--sky").map(|text| {
+        settings::SkyDetail::parse(text).unwrap_or_else(|| {
+            eprintln!("--sky needs flat, clear or clouds");
+            std::process::exit(2);
+        })
+    });
+    let day = time_flag("--day").map_or(0, |text| {
+        text.parse::<u32>().unwrap_or_else(|_| {
+            eprintln!("--day needs a whole number, 0 for the first day");
             std::process::exit(2);
         })
     });
@@ -1417,8 +1430,9 @@ fn main() {
         shares
             .into_iter()
             .map(|share| day::Moment {
-                share,
-                gradient: sky_gradient,
+                days: f64::from(day) + f64::from(share),
+                seed: cubara_world::World::new().seed(),
+                sky: sky.unwrap_or_default(),
             })
             .collect()
     });
@@ -2061,8 +2075,8 @@ fn main() {
         present,
         frame_latency,
         pace: args.iter().any(|a| a == "--pace").then(Pace::new),
-        sky_gradient,
-        hour: day::Hour::of_flags(hour.map(|m| m.share), day_seconds, window_walk),
+        sky,
+        hour: day::Hour::of_flags(hour.map(|m| m.days), day_seconds, window_walk),
         ..App::default()
     };
     event_loop.run_app(&mut app).expect("run app");

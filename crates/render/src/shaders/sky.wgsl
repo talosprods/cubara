@@ -1,7 +1,7 @@
 // What stands in the sky (`sky_pass.rs`): the sun, the moon and the stars as
-// square quads at the far plane, and the colour gradient behind them. Drawn
-// after everything opaque, where the depth is still the far plane's, so land
-// covers it and no covered pixel is shaded.
+// square quads at the far plane, the air's colours behind them and the clouds
+// before them. Drawn after everything opaque, where the depth is still the far
+// plane's, so land covers it and no covered pixel is shaded.
 
 struct SkyThings {
     // The direction through a pixel is ray[0] * x + ray[1] * y + ray[2], for
@@ -15,9 +15,60 @@ struct SkyThings {
     // The stars' turn about the path's axis, as three columns; [0].w how
     // bright they are, 0 by day.
     turn: array<vec4<f32>, 3>,
+    // The clouds' colours (`clouds.rs`): of the light on the heaps, .w how far
+    // the second map has taken over from the first; of their shade; of the
+    // veils.
+    heap_light: vec4<f32>,
+    heap_shade: vec4<f32>,
+    veil: vec4<f32>,
+    // How far the wind has carried them since the first map's moment (.xy) and
+    // since the second's (.zw), in heights of their base.
+    way: vec4<f32>,
+    // Toward the sun or the moon, whichever lights them.
+    lit_by: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> sky: SkyThings;
+// Two maps of the clouds (`cloud_map.wgsl`), the one going over into the other.
+@group(1) @binding(1) var clouds_from: texture_2d<f32>;
+@group(1) @binding(2) var clouds_to: texture_2d<f32>;
+@group(1) @binding(3) var clouds_sampler: sampler;
+
+// Whether there are any. Without them nothing here reads a map.
+override CLOUDS: bool = false;
+
+// The clouds in a direction: two samples. What was there when a map was drawn
+// has been carried on since.
+fn clouds_in(dir: vec3<f32>) -> vec4<f32> {
+    if dir.y <= 0.0 {
+        return vec4(0.0);
+    }
+    let from_there = dome_place(dir + vec3(sky.way.x, 0.0, sky.way.y) * dir.y);
+    let to_there = dome_place(dir + vec3(sky.way.z, 0.0, sky.way.w) * dir.y);
+    return mix(
+        textureSampleLevel(clouds_from, clouds_sampler, from_there, 0.0),
+        textureSampleLevel(clouds_to, clouds_sampler, to_there, 0.0),
+        sky.heap_light.w,
+    );
+}
+
+// How much of its light a cloud sends on nearly the way it came: 1 aside, much
+// more before the light itself (Henyey and Greenstein).
+fn sent_on(toward: f32, g: f32) -> f32 {
+    let d = 1.0 + g * g - 2.0 * g * toward;
+    return (1.0 - g * g) / (d * sqrt(d));
+}
+
+// `behind` with the clouds in front of it; `air` is the clear sky's colour in
+// that direction, and some of it stands before them too.
+fn behind_clouds(behind: vec3<f32>, air: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let here = clouds_in(dir);
+    let toward = dot(dir, sky.lit_by.xyz);
+    let shine = 0.74 + 0.055 * sent_on(toward, 0.82) + 0.17 * sent_on(toward, 0.25);
+    let veiled = mix(behind, sky.veil.rgb * shine, here.b);
+    let shade = mix(sky.heap_shade.rgb, air, 0.25);
+    return veiled * (1.0 - here.a) + sky.heap_light.rgb * (here.r * shine * 1.2) + shade * here.g;
+}
 
 struct ThingOut {
     @builtin(position) pos: vec4<f32>,
@@ -33,17 +84,6 @@ const MOON_COLOR: vec3<f32> = vec3<f32>(0.55, 0.60, 0.72);
 // Half a star's side, as a tangent: three pixels across at 1080p with a
 // 60-degree view. Smaller than a pixel it would blink as the view turns.
 const STAR_HALF: f32 = 0.0015;
-
-// One step of PCG, on whole numbers: the same stars on every graphics card.
-fn scramble(v: u32) -> u32 {
-    let state = v * 747796405u + 2891336453u;
-    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn share(v: u32) -> f32 {
-    return f32(v >> 8u) / 16777216.0;
-}
 
 @vertex
 fn vs_thing(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ThingOut {
@@ -77,7 +117,11 @@ fn vs_thing(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> T
         half_side = STAR_HALF;
         // Many faint ones and a few bright. Low ones are lost in the haze.
         let bright = 0.12 + 0.88 * pow(share(c), 4.0);
-        let seen = sky.turn[0].w * bright * smoothstep(0.02, 0.25, dir.y);
+        var seen = sky.turn[0].w * bright * smoothstep(0.02, 0.25, dir.y);
+        if CLOUDS {
+            let before = clouds_in(dir);
+            seen *= (1.0 - before.a) * (1.0 - before.b);
+        }
         out.color = vec4(mix(vec3(1.0, 0.86, 0.72), vec3(0.75, 0.86, 1.0), share(scramble(c))), seen);
     }
     // The square's sides. The sun and the moon stand upright, whichever way
@@ -111,6 +155,10 @@ fn fs_thing(in: ThingOut) -> @location(0) vec4<f32> {
     } else if in.kind == 1u {
         let dark = share(scramble(cell.y * 8u + cell.x + 40u)) < 0.22;
         color = vec4(color.rgb * select(1.0, 0.68, dark), 1.0);
+    }
+    if CLOUDS && in.kind < 2u {
+        let dir = normalize(in.dir);
+        color = vec4(behind_clouds(color.rgb, sky_colour(dir), dir), 1.0);
     }
     return color;
 }
@@ -154,5 +202,9 @@ fn between_steps(colour: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fs_gradient(in: GradientOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.dir);
-    return vec4(between_steps(sky_colour(dir) + halo(dir), in.pos.xy), 1.0);
+    var colour = sky_colour(dir) + halo(dir);
+    if CLOUDS {
+        colour = behind_clouds(colour, colour, dir);
+    }
+    return vec4(between_steps(colour, in.pos.xy), 1.0);
 }
