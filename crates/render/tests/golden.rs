@@ -4196,6 +4196,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                winds: 0,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
                 dir,
@@ -4211,6 +4212,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                winds: 0,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
                 dir,
@@ -4226,6 +4228,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                winds: 0,
             },
         };
         let patch = FarPatch {
@@ -4261,7 +4264,7 @@ fn far_shading_is_the_face_reference() {
         };
         let at = ((32 * frame.width + 32) * 4) as usize;
         let got = &frame.pixels[at..at + 3];
-        let want = (face_colour(&materials, &face)
+        let want = (face_colour(&materials, &face, 10.0)
             * face_open(&face, lighting.ao_floor)
             * face_light(n, &lighting))
         .to_array()
@@ -4323,6 +4326,7 @@ fn a_far_runs_padding_draws_nothing() {
         trees: 0,
         water: false,
         rock: 0,
+        winds: 0,
     };
     // One face in a corner; and fifteen that cover the middle, a hundred
     // kilometres away.
@@ -4402,6 +4406,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         trees: 0,
         water: false,
         rock: 0,
+        winds: 0,
     };
     let faces = [face];
     let patches = [FarPatch {
@@ -4483,6 +4488,7 @@ fn far_faces_are_hazed_by_distance() {
         trees: 0,
         water: false,
         rock: 0,
+        winds: 0,
     };
     let patch = FarPatch {
         origin: [0, 0],
@@ -4514,7 +4520,7 @@ fn far_faces_are_hazed_by_distance() {
     };
     let at = ((32 * frame.width + 32) * 4) as usize;
     let got = &frame.pixels[at..at + 3];
-    let lit = face_colour(&materials, &face)
+    let lit = face_colour(&materials, &face, eye.distance(centre))
         * face_open(&face, lighting.ao_floor)
         * face_light(dir.normal(), &lighting);
     let amount = lighting.haze.amount(eye, centre);
@@ -6977,6 +6983,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         trees: 0,
         water: false,
         rock: 0,
+        winds: 0,
     };
     let faces = [face];
     let patches = [cubara_render::far::FarPatch {

@@ -41,21 +41,23 @@ impl Layers {
     /// The bands that hold the blocks `lo` to `hi` (both included) of the column
     /// `(x, z)`, added to `bands` the highest first: each reaches up to the one
     /// before it. Where the rock winds, one bed every `step` blocks, a multiple of
-    /// [`CELL`]. Gives how much it winds at `lo`.
+    /// [`CELL`]; without a `step` one for them all, the bed at `lo`. Gives how much it
+    /// winds there.
     pub(crate) fn bands(
         &self,
         calms: &Calms,
         [x, z]: [i32; 2],
         [lo, hi]: [i32; 2],
-        step: i32,
+        step: Option<i32>,
         bands: &mut Vec<Band>,
     ) -> Wind {
-        debug_assert!(step % CELL == 0 && lo <= hi, "{step}, {lo} to {hi}");
         let wind = calms.wind([x, lo, z]);
         if wind.is_calm() {
             self.still_bands(wind.tilt, [lo, hi], bands);
             return wind;
         }
+        let (step, hi) = step.map_or((CELL, lo), |step| (step, hi));
+        debug_assert!(step % CELL == 0 && lo <= hi, "{step}, {lo} to {hi}");
         let first = bands.len();
         let mut column = Column { bands, first };
         // The band of row `k` lies round the height `k * step`, where the column has
