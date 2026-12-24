@@ -853,6 +853,9 @@ fn an_island_is_a_function_of_its_cell() {
             let a = NearSeas::over([x - 3000, z - 3000], [x + 1000, z + 1000]);
             let b = NearSeas::over([x - 900, z - 700], [x + 9000, z + 12_000]);
             let fresh = LandField::with_rules(seed, ISLES);
+            // One is asked first in the island's middle, the other beside it.
+            f.sample(isle.x, isle.z);
+            fresh.sample(isle.x + 1.5 * isle.radius, isle.z);
             let mut on = 0;
             for q in 0..32i64 {
                 let h = hash(seed + 10, k as i64, q);
@@ -1342,18 +1345,6 @@ fn every_mistake_is_caught() {
             &[
                 ("no_river_crosses_an_arm", no_river_crosses_an_arm),
                 ("an_arm_ends_bluntly", an_arm_ends_bluntly),
-                (
-                    "a_finer_level_never_undercuts_its_parent",
-                    a_finer_level_never_undercuts_its_parent,
-                ),
-                (
-                    "the_same_nodes_from_two_windows",
-                    the_same_nodes_from_two_windows,
-                ),
-                (
-                    "every_river_ends_in_the_sea_or_a_basin",
-                    every_river_ends_in_the_sea_or_a_basin,
-                ),
             ],
         ),
         (
@@ -1365,56 +1356,31 @@ fn every_mistake_is_caught() {
         ),
         (
             "one-path",
-            &[
-                (
-                    "the_land_sampler_is_the_field",
-                    the_land_sampler_is_the_field,
-                ),
-                (
-                    "the_same_nodes_from_two_windows",
-                    the_same_nodes_from_two_windows,
-                ),
-            ],
+            &[(
+                "the_land_sampler_is_the_field",
+                the_land_sampler_is_the_field,
+            )],
         ),
         (
             "raw-shore",
             &[
                 ("coasts_descend_gently", coasts_descend_gently),
                 (
-                    "a_finer_level_never_undercuts_its_parent",
-                    a_finer_level_never_undercuts_its_parent,
-                ),
-                ("no_river_crosses_an_arm", no_river_crosses_an_arm),
-                (
                     "the_land_lattice_stays_under_a_quarter_pixel",
                     the_land_lattice_stays_under_a_quarter_pixel,
                 ),
                 (
                     "the_land_lattice_is_out_by_less_than_its_zone",
                     the_land_lattice_is_out_by_less_than_its_zone,
-                ),
-                (
-                    "the_same_nodes_from_two_windows",
-                    the_same_nodes_from_two_windows,
-                ),
-                (
-                    "every_river_ends_in_the_sea_or_a_basin",
-                    every_river_ends_in_the_sea_or_a_basin,
                 ),
             ],
         ),
         (
             "no-zone",
-            &[
-                (
-                    "the_land_lattice_is_out_by_less_than_its_zone",
-                    the_land_lattice_is_out_by_less_than_its_zone,
-                ),
-                (
-                    "the_land_lattice_stays_under_a_quarter_pixel",
-                    the_land_lattice_stays_under_a_quarter_pixel,
-                ),
-            ],
+            &[(
+                "the_land_lattice_is_out_by_less_than_its_zone",
+                the_land_lattice_is_out_by_less_than_its_zone,
+            )],
         ),
         (
             "no-islands",

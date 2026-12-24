@@ -284,7 +284,7 @@ impl Arm {
             off: n.abs(),
             width: ARM_WIDTH
                 * (ARM_FLOOR + ARM_SPREAD * u * u * u)
-                * if mistake("thin-arm") { 0.04 } else { 1.0 },
+                * if mistake("thin-arm") { 0.3 } else { 1.0 },
             shore: ARM_SHORE * (SHORE_LEAST + (2.0 - 2.0 * SHORE_LEAST) * v),
         })
     }
@@ -709,13 +709,8 @@ impl LandField {
         let edge = c.radius * (1.0 + ISLAND_WOBBLE * gradient_noise(self.seed + 82, x / w, z / w));
         let t = d / edge;
         if mistake("memory") {
-            // Whoever asks first decides, by the sea where he stands.
-            let stands = *self
-                .isles
-                .lock()
-                .unwrap()
-                .entry((i, j))
-                .or_insert_with(|| self.seas(x, z).0 < 0.0);
+            // Whoever asks first decides: an island if he stands on it.
+            let stands = *self.isles.lock().unwrap().entry((i, j)).or_insert(t < 1.0);
             return (t < 2.0 && stands).then_some(t);
         }
         (t < 2.0 && self.island_stands(i, j, &c)).then_some(t)
