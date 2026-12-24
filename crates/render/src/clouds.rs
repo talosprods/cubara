@@ -412,6 +412,10 @@ pub(crate) struct CloudMaps {
     maps: [(wgpu::TextureView, wgpu::BindGroup); 3],
 }
 
+pub(crate) fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding, resource }
+}
+
 /// A texture of whole bytes that a compute shader writes and a shader reads.
 fn drawn_texture(
     device: &wgpu::Device,
@@ -481,7 +485,6 @@ impl CloudMaps {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let noise_pipeline = pipeline("cloud-noise-pipeline", NOISE_WGSL, "cs_noise");
         let noise_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud-noise-group"),
