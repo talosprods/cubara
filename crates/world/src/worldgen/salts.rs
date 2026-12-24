@@ -1,5 +1,5 @@
-//! The salts of the rock's random streams (`docs/ROCK_LAYERS.md` §1), and those the
-//! rest of the generator holds.
+//! The salts of the random streams of the rock (`docs/ROCK_LAYERS.md` §1) and of the
+//! cracks in it (`docs/CAVES.md` §4), and those the rest of the generator holds.
 //!
 //! Every random choice is the maps' [`hash`] of the seed plus a salt, and a place.
 //! Two choices with one salt draw the same numbers at the same places, and nothing
@@ -34,6 +34,16 @@ pub(super) const ROLL: u64 = 690;
 /// rough edge.
 pub(super) const ORE_PLACE: u64 = 730;
 pub(super) const ORE_EDGE: u64 = 731;
+
+/// The cracks (`cracks.rs`): where a node lies, and how the cracks that run east
+/// and those that run south bend.
+pub(super) const CRACK_NODE: u64 = 740;
+pub(super) const CRACK_BEND: [u64; 2] = [741, 742];
+/// What a crack has become on a storey, and how wide and high: east, south.
+pub(super) const CRACK_OPEN: [u64; 2] = [743, 744];
+/// What stands where cracks meet, and how large the room there is.
+pub(super) const CRACK_MEET: u64 = 745;
+pub(super) const CRACK_ROOM: u64 = 746;
 
 /// The salts held by streams that keep theirs where they are used, whole ranges
 /// where a salt counts on by map level, by octave or by edge.
@@ -74,15 +84,20 @@ const ELSEWHERE: [(std::ops::RangeInclusive<u64>, &str); 26] = [
 mod tests {
     use super::*;
 
-    /// **No two random choices draw the same numbers**: not two of the rock's, and
-    /// none of the rock's with a stream elsewhere in the generator.
+    /// **No two random choices draw the same numbers**: not two of the rock's and its
+    /// cracks', and none of theirs with a stream elsewhere in the generator.
     #[test]
     fn no_two_salts_are_equal() {
         let own = [
             PAGE_ORDER, WEIGHTS, BED_ROCK, LENS_ROCK, LENS_COUNT, LENS_PLACE, FOLD_1, FOLD_2,
             FOLD_3, SHIFT, ROLL, ORE_PLACE, ORE_EDGE,
         ];
+        let [bend, open] = [CRACK_BEND, CRACK_OPEN];
+        let cracks = [
+            CRACK_NODE, bend[0], bend[1], open[0], open[1], CRACK_MEET, CRACK_ROOM,
+        ];
         let mut all: Vec<_> = own.map(|salt| (salt..=salt, "the rock's")).to_vec();
+        all.extend(cracks.map(|salt| (salt..=salt, "the cracks'")));
         all.extend(ELSEWHERE);
         all.sort_by_key(|(salts, _)| *salts.start());
         for two in all.windows(2) {

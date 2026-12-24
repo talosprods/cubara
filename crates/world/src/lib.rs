@@ -38,6 +38,7 @@ pub use world::{
 };
 pub use worldgen::canyon;
 pub use worldgen::climate;
+pub use worldgen::cracks;
 pub use worldgen::eyes;
 pub use worldgen::hydro;
 pub use worldgen::layers;
