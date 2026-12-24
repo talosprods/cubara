@@ -365,16 +365,20 @@ impl<'a> Look<'a> {
         out
     }
 
-    /// The nearest young range: high, in the middle of it.
+    /// The highest young land within 60 km: in a range, and more young than old.
     fn range(&self) -> (i32, i32) {
         let steep = self.maps().steepness();
-        let near = steep.near([-120_000.0; 2], [120_000.0; 2]);
-        places::rings(1024, 110)
-            .find(|&(x, z)| {
+        let near = steep.near([-64_000.0; 2], [64_000.0; 2]);
+        let (score, x, z) = places::rings(1024, 58)
+            .map(|(x, z)| {
                 let (m, age) = steep.range_and_age(&near, f64::from(x), f64::from(z));
-                m > 0.95 && age > 0.8 && self.maps().ground(x, z) > 120 * 256
+                let high = self.maps().ground(x, z).div_euclid(256).clamp(0, 400);
+                ((m * age * f64::from(high) * 256.0) as i64, x, z)
             })
-            .expect("a young range")
+            .max_by_key(|&(score, x, z)| (score, -(x.abs() + z.abs()), x, z))
+            .expect("land");
+        log::info!("the range: {score} at ({x}, {z})");
+        (x, z)
     }
 
     fn cliff(&self, ground: &Heights) -> Vec<Place> {
@@ -668,7 +672,26 @@ impl<'a> Look<'a> {
                     }
                 }
             }
-            let [a, b] = [path[4], path[26]];
+            // Where most ore stands 3 to 14 blocks ahead.
+            let gen = self.gen();
+            let stands = |&[x, at, z]: &[i32; 3]| {
+                let mut ores = 0;
+                for up in -2..=3 {
+                    for aside in -2..=2i32 {
+                        let shell = up == -2 || up == 3 || aside.abs() == 2;
+                        let [x, z] = [x + side[0] * aside, z + side[1] * aside];
+                        let block = gen.block_at(x, at + up, z, self.blocks);
+                        let kind = block.and_then(|b| self.kinds.get(&b));
+                        ores += usize::from(shell && kind.is_some_and(|&(_, ore)| ore));
+                    }
+                }
+                ores
+            };
+            let ore: Vec<usize> = path.iter().map(stands).collect();
+            let from = (2..path.len() - 24)
+                .max_by_key(|&i| (ore[i + 3..=i + 14].iter().sum::<usize>(), path.len() - i))
+                .expect("a long path");
+            let [a, b] = [path[from], path[from + 22]];
             let eye = [
                 a[0] as f32 + 0.5,
                 a[1] as f32 - 1.0 + 1.62,
