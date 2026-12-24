@@ -795,6 +795,8 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - **First commit: count.** Light in `MaskCell`, and `geometry_census` on the game's own land: valley, pass, peak, a river, a canyon, a cave country, with a switch for the merge key. No GPU needed. More than +3%: §10.1's lever.
 - Then corner light, the diagonal, `parent_sky` and the morph level on every vertex, §6.3's shader lines, the light in the tree models, the relight jobs.
 - A level-0 job gives the chunk it generated, before the edits, to `FactsCache`. Without that the land is generated once for its blocks and once for its light.
+- `parent_sky` asks for the tops of the level above as far as light goes: 484 cells two blocks wide round a level-0 chunk, of which its job knows a hundred. Worked out for one chunk alone they take 0.3 to 0.6 ms on
+  ordinary land and 3.4 ms on a steep flank [M, GitHub's machine], more than the rest of the job. So they are kept as the land's tops are, a chunk column at a time: 64 cells, once for all who ask.
 - Files: `voxel/src/{voxel,parent,watertight,late_cover}.rs`, `world/src/mesh.rs`, `shaders/{light (new),mesh,water,cover,trees,far,far_trees}.wgsl`, `render/src/{trees,far_trees}.rs`, `app/src/{game,streaming,arena_capacity}.rs`.
 - A flag `--light off` (level 15 everywhere, light out of the merge key) stays in the build, so one build can be measured against itself.
 - After 4, 5, 6. Costs: §10.1 and §10.2; the arena must still hold the worst selection. Goldens with caves, trees or lakes change; the PR lists each and says why the new one is right.
