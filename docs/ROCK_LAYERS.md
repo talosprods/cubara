@@ -215,9 +215,10 @@ When #569 comes, a range is treated as a canyon is: `f = 0` at its walls.
 | Level 0 | The block, ore too | |
 | Levels 1 to 3 | The rock of the real block whose face the cell stands for, at that block's own column, **never ore** | A speck of ore would become a cube of 2, 4 or 8 blocks. Ore is 0.02 to 0.12% of a bare face [M1] |
 | A coarse cell inside the ground that no face can show | Plain `stone`, without asking | Only its sides cost anything. A face can show a cell beside a cave, one above ground beside it that the morph may lower, and one at the node's side as deep as a cave can open beyond it at its own level (24 blocks, `DISTANT_CAVE_DEPTH`). **What is left**: where a deeper cave of level 0 runs into the side of a coarse node, that side is plain stone |
-| A far wall (`mesh_rock`) | The beds under the middle of the lower of its two quads, the land it stands on. Where they lie straight, at a canyon, cut at their edges, as today. Where they wind, one bed every 8 blocks of height, 16 at quads of 64 and 32 at quads of 128 | A far quad is wider than a bed is thick: where in it an edge lies says nothing. More bands than that would be faces nobody can tell apart |
-| A far wall of a quad 256 blocks wide and more, in winding rock | One bed, whole | These are drawn beyond the fade, where every rock has the one colour |
-| A far top of bare rock | What a wall on it would show at its foot | |
+| A far wall (`mesh_rock`) where the rock lies straight, at a canyon | The beds at the middle of its line, cut at their edges, as today | They are what a player knows a canyon by |
+| A far wall in winding rock | Bands of 8 blocks of height, 16 at quads of 64 and 32 at quads of 128, each in **the mean colour of the beds that lie in it**, read every 8 blocks up at four places along the wall (two at quads of 16, one below that) | A far quad is wider than a bed is thick: one bed of the several behind it says little about the wall, and more bands would be faces nobody can tell apart |
+| A far wall of a quad 256 blocks wide and more, in winding rock | The mean colour of all rock, without asking | It covers so many beds that little else is left of them |
+| A far top of bare rock | The beds at its own height, at four places of the quad: the rock nearest to their mean, or the mean of all rock | The packing has one bit for it (below) |
 
 Cost of the coarse levels: about 0.08, 0.24 and 0.8 ms a node at levels 1, 2 and 3 [E], beside 0.73 ms at level 2 and 3.1 to 3.9 ms at level 3 [R]. That is the largest cost of the whole design in share, and PR 4 measures it first.
 The lever is to keep corners per node; they are asked along the surface only.
@@ -228,13 +229,14 @@ A top wears the rock of the top block of the column its colour already comes fro
 
 1. Levels 0 to 3 show the same rule at the same places. A swap makes bed edges coarser, never another rock.
 2. Straight beds at a canyon are long and level. Far walls keep them at every distance, as they do now.
-3. Winding beds are 11 blocks thick in the middle [M], thinner than a far quad (16 blocks and more). There a quad's one colour is a lottery, and each swap draws again.
-   So winding rock **fades to the mean colour of all rock** by its distance to the camera, whole up to 1,024 blocks and gone at 2,048 [E, set by eye]. It was to be 300 and 1,200, but the voxels go on to 1,024 and show their rock whole: a fade that has begun there draws a line round the player (`the_far_rock_fades_from_the_voxels_edge_on`).
-   Two levels of the same place are at the same distance and get the same share of the mean, so the step at a swap shrinks as quads grow.
-   The mean, weighted by the cards in linear light, is (189, 148, 120) for the bright look [C].
+3. Winding beds are 11 blocks thick in the middle [M], thinner than a far quad (16 blocks and more). One bed a quad would be a lottery, 30 to 50 steps of 255 beside the wall's true colour [C], and each swap would draw again.
+   So a far face shows a mean: one of the eleven rocks with so much of **the mean colour of all rock** in it, in sevenths of the way. What four finer walls show together is then what the wide one shows. With the distance every wall comes nearer to that one mean by itself, as it covers more beds.
+   The mean of all rock, weighted by the cards in linear light, is (189, 148, 120) for the bright look [C]. The means are worked out in whole numbers, with each part of a colour squared for its light, so that every machine draws the same.
+
+   *Tried first*: one bed a quad, and all winding rock fading to the mean of all by its distance to the camera, whole up to 1,024 blocks (where the voxels end) and gone at 2,048. Both levels of a swap fade alike that way, but up to 2,048 blocks the lottery shows, and beyond it nothing does.
 
 **In the data.** `FarFace` carries the kind in 4 bits: 0 ground, 1 water, 2 to 12 the eleven rocks. Lava takes 13 (`LIGHT.md`), and a volcano's basalt and ash take 14 and 15 (`VOLCANOES.md`), which fills the four bits.
-How much a face winds goes in 5 bits of the `trees` byte of walls, which is always 0 there (the other 3 are a waterfall's), and for tops in the `border` bit, which tops never use. The one table of a far face's bits is `PHASE3_ARCHITECTURE.md` §12.27.2. `rock_color` grows from 8 to 11 entries. No face gets larger.
+How much of the mean of all rock is in a face's colour goes in 5 bits of the `trees` byte of walls, which is always 0 there (the other 3 are a waterfall's), and for tops, all of it or nothing, in the `border` bit, which tops never use. The one table of a far face's bits is `PHASE3_ARCHITECTURE.md` §12.27.2. `rock_color` grows from 8 to 11 entries. No face gets larger.
 
 ## 4. Blocks
 
@@ -456,23 +458,23 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 
 **PR 5. The far terrain.** The far part of §3.
 
-- *Files*: `crates/world/src/far_rock.rs` (new: the beds under a patch's quads), `layers/column.rs` (new: one column's beds in bands), `crates/world/src/far.rs`, `crates/render/src/far.rs`, `aggregate.rs`, `far.wgsl`.
+- *Files*: `crates/world/src/far_rock.rs` (new: the beds that show in a patch), `layers/column.rs` (new: the beds of a wall in bands, one by one or as their mean), `crates/world/src/far.rs`, `crates/render/src/far.rs`, `aggregate.rs`, `far.wgsl`.
 - *Tests*, each with the mistake it is there for:
 
 | Test | Catches |
 |---|---|
 | `still_rock_keeps_its_beds` | A canyon's far wall read by rows of 8 |
-| `winding_rock_is_read_once_a_step` | Rows read at another height than they are drawn at |
-| `a_far_patch_wears_its_beds` | A wall that wears the higher quad's rock; a top or wall whose colour is not that of its bed; a share of winding that is not the place's |
+| `a_band_is_the_mean_of_the_blocks_in_it` | A band that is the mean of other blocks than those it is drawn over |
+| `the_nearest_colour_is_near` | A mean written as a rock and a share that stand for another colour |
+| `a_far_patch_wears_its_beds` (every face against the blocks behind it) | A canyon's wall that is not block for block that of its beds; a wall or top in winding rock that shows one bed, or a mean of other blocks than its own |
 | `a_patch_that_stands_in_shows_no_plain_stone` | Rock asked only for the heights the patch itself stands at, while its coarser stand-in stands higher |
 | `a_far_patch_of_layers_is_prepared_whole` | A job that has to work out canyons by itself |
 | `a_patch_of_layers_has_room_for_its_faces` | Beds that cut a patch into more faces than the renderer has room for |
-| `every_kind_of_face_survives_the_packing` | A rock past the eighth clipped; the bits of the winding lost |
+| `every_kind_of_face_survives_the_packing` | A rock past the eighth clipped; the bits of the mean lost |
 | `the_far_mean_is_the_mean_of_the_cards` | A mean of the colours that forgets how common each rock is |
-| `the_far_rock_fades_from_the_voxels_edge_on` | A fade that has begun where the voxels still show their rock whole: a line round the player |
 | `a_slope_of_layers_has_one_colour_at_every_level` | A level that leans to some of the rocks: the slope changes colour as a player walks to it |
-| `winding_rock_goes_over_into_the_mean`, `winding_rock_fades_as_the_reference_says` | A shader that fades elsewhere than the reference, or fades a canyon's straight beds too |
-| `a_swap_changes_winding_rock_little` (the colour of each 128 blocks of a slope drawn at two levels, where the fade begins, half way and at its end) | A fade by level instead of by distance |
+| `a_face_shows_its_share_of_the_mean`, `the_mean_in_a_rock_is_drawn_as_the_reference_says` | A shader that reads the share of the mean from other bits, or mixes otherwise than the reference |
+| `a_swap_changes_winding_rock_little` (the colour of each 128 blocks of a slope drawn at two levels) | One bed a quad instead of a mean; a mean that leans to some of the rocks |
 
 - *Goldens*: `far_*` only if the shader's sums change for plain ground; they should not. New: `rock_layers_far`. *Measured*: `--bench 64`, faces per patch, and the frame.
 
@@ -505,8 +507,8 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 | Whether a player can hold the new rocks | No: they give cobble, as the eight of the canyons do. The six ore blocks can be had in creative | An item for all eleven | `assets/items` |
 | How long coal burns | 8 smelts, as in the classic game | 4, one log's worth: hardly worth a detour | `burn_ticks` in `coal.ron` |
 | What the power ore gives | 4 dust | 1; a random count, which the drops cannot do yet | `power_ore.ron` |
-| What a far mountain looks like | Its layers fade into one warm colour between 1,024 and 2,048 blocks. Canyon walls keep their bands | Bands to the horizon: they flicker when a level swaps. From 300 on, as this design first said: a line round the player where the voxels end | `ROCK_FADE` in `far.wgsl` and `render/src/far.rs` |
-| How fine a far wall shows its winding beds | One bed every 8 blocks of height up to quads of 32, every quarter of the quad at 64 and 128, one for the whole wall from 256 on | Every bed at its own edges: up to twice the faces, for edges that a quad's middle column guesses anyway | `STEP`, `ONE_BED` in `far_rock.rs` |
+| What a far mountain looks like | Its bands grow fainter as quads grow, from about half as strong as the voxels show them at 1,024 blocks to one warm colour from 4,500 on. Canyon walls keep theirs | Bands as strong as near by, to the horizon: they are drawn again at every swap of levels. One colour from 2,048 on, by a fade with the distance (tried) | `ALL_ROCK` in `far_rock.rs` |
+| How fine a far wall shows its winding beds | A band every 8 blocks of height up to quads of 32, every quarter of the quad at 64 and 128, one for the whole wall from 256 on | Every bed at its own edges: up to twice the faces, for edges that run through a quad's width aslant anyway | `STEP`, `ALL_ROCK` in `far_rock.rs` |
 | Which rock the top of a coarse cell wears | That of the top block of one of its columns, the one its grass or soil comes from; on a cliff that at the cell's own height | That at the cell's own height everywhere: a rock level 0 may not show there | `top_block` |
 | What a coarse node's side shows deep in the ground | Plain stone, where a cave of level 0 runs into it | Its rock: up to 4,000 more cells to ask in every node under the ground | `coarse_cells` |
 | Ore seen from afar | Not beyond the nearest level | On levels 1 to 3 too: cubes of ore of up to 8 blocks | `coarse_block` |
@@ -519,7 +521,7 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 
 1. **Whether the start is fun.** An ore block about every two minutes down a bed near the surface, against 1% iron in all stone today. The numbers are measured; the play is not. `KEEP` and the radius at the surface are the two constants for it.
 2. **A shaft beats a layer for "any ore".** The owner wants players to follow layers. The reward for that is choice, and coloured rock that shows the way. If play shows that everyone digs straight down, cluster size could count distance *along* the bed only. That is another rule, not another number.
-3. **Levels 1 to 3 and the far fade are estimates.** Nothing of §3 was drawn. Winding beds are thinner than far quads, and 1,024 and 2,048 blocks are a first setting.
+3. **The join of the voxels and the far terrain.** At 1,024 blocks a wall goes from beds of its own colours to bands of their mean, about half as strong. The colour of the slope as a whole stays, its grain does not.
 4. **The cost was measured outside the game**, on flat land, without the ground heights, caves or storage. The comparison with the iron noise is of the same kind on both sides, but the noise was copied by hand.
 5. **Waiting for canyon walls 648 blocks away** makes more jobs wait than today, and reading land 560 blocks round needs more of the maps. The waiting was not counted; the heights of the land were (§1.5): 0.6 ms for the first chunk in a new land.
 6. **Mountains.** Until step 5 of `LAND.md` their layers and their ledges have nothing to do with each other. On a bare mountain that will be seen.
