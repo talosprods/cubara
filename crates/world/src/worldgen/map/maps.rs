@@ -242,14 +242,25 @@ impl Maps {
     }
 
     /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
-    /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8).
+    /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8), over the land as the
+    /// owner decided it, as far as it is built: the sea's share and arms and the
+    /// islands (`docs/LAND.md` steps 1 and 2; `WORLDGEN_VERSION` 9).
     pub fn for_the_game(seed: u64) -> Arc<Self> {
-        Self::build_with(
+        Self::game_on(seed, LandRules::DECIDED)
+    }
+
+    /// The game's switches over the land of `rules`: with
+    /// [`LandRules::AS_BUILT`] the game's maps as they were before the decided
+    /// land (`WORLDGEN_VERSION` 8), which the proofs that nothing but the rules
+    /// changed are kept on.
+    pub fn game_on(seed: u64, rules: LandRules) -> Arc<Self> {
+        Self::build_on(
             seed,
-            Steep::new(seed),
+            Steep::new(seed).with_rules(rules),
             KEEP,
             REACH,
             [true, true, false, false],
+            rules,
         )
     }
 
@@ -264,20 +275,6 @@ impl Maps {
             KEEP,
             REACH,
             [false, false, false, false],
-            rules,
-        )
-    }
-
-    /// The game's maps ([`with_canyons`](Self::with_canyons)) over the land of
-    /// `rules`: what a picture of the decided land is drawn from before the
-    /// game is on it (`--screenshot --land-decided`, `docs/LAND.md` step 6).
-    pub fn with_canyons_on(seed: u64, rules: LandRules) -> Arc<Self> {
-        Self::build_on(
-            seed,
-            Steep::new(seed).with_rules(rules),
-            KEEP,
-            REACH,
-            [false, true, false, false],
             rules,
         )
     }
