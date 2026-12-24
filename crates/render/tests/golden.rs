@@ -7726,7 +7726,7 @@ fn the_clouds_stand_before_the_stars_and_behind_the_land() {
 fn a_cloud_far_off_hides_the_suns_face() {
     // A moment at which one cloud stands before the whole sun, 13 degrees high,
     // and the map has 67 to 79 hundredths of cover there.
-    let days = 44.0 + 19.0 / 24.0;
+    let days: f64 = 44.0 + 19.0 / 24.0;
     let without_its_glow = |mut light: Lighting, face: bool| {
         let heavens = light.heavens.as_mut().unwrap();
         heavens.air.glow_share = 0.0;
