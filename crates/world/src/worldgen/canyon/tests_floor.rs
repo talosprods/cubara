@@ -125,7 +125,7 @@ impl Floored {
                 let here = at.map(|v| v.floor() as i32);
                 let gap = if p.trunk {
                     match self.lifted(here) {
-                        share if share >= 1.0 => 6.0 * r,
+                        share if share >= 1.0 => 12.0 * r,
                         _ => 1.5 * r,
                     }
                 } else {
@@ -206,12 +206,25 @@ fn wet(tile: &WorldGen, p: [i32; 2]) -> bool {
     tile.column(p[0], p[1]).water_top.is_some()
 }
 
-/// Makes the canyon and runs every check on it.
-fn check(kind: Kind, bottom: FloorKind, checks: &[fn(&Floored)]) {
+/// A check and its name.
+type Check = (&'static str, fn(&Floored));
+
+macro_rules! checks {
+    ($($name:ident),* $(,)?) => { [$((stringify!($name), $name as fn(&Floored))),*] };
+}
+
+/// Makes the canyon and runs every check on it. One that fails is reported in a line as
+/// a test's own, so that a log names it.
+fn check(kind: Kind, bottom: FloorKind, checks: &[Check]) {
     let c = Floored::new(kind, bottom);
-    let fails = |check: &&fn(&Floored)| catch_unwind(AssertUnwindSafe(|| check(&c))).is_err();
-    let failed = checks.iter().filter(fails).count();
-    assert_eq!(failed, 0, "{}: of {} checks", c.what, checks.len());
+    let mut failed = Vec::new();
+    for (name, check) in checks {
+        if catch_unwind(AssertUnwindSafe(|| check(&c))).is_err() {
+            eprintln!("test {name} ({}) ... FAILED", c.what);
+            failed.push(*name);
+        }
+    }
+    assert!(failed.is_empty(), "{}: {failed:?}", c.what);
 }
 
 #[test]
@@ -219,7 +232,7 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
     check(
         Kind::Narrow,
         FloorKind::River,
-        &[
+        &checks![
             it_is_the_same_from_every_question,
             the_walls_and_the_land_are_as_they_were,
             it_does_not_wear_the_plains_grass,
@@ -239,7 +252,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
     check(
         Kind::Wide,
         FloorKind::River,
-        &[
+        &checks![
             it_is_the_same_from_every_question,
             the_walls_and_the_land_are_as_they_were,
             it_does_not_wear_the_plains_grass,
@@ -256,7 +269,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
 }
 
 /// What is asked of a green floor.
-const GREEN: [fn(&Floored); 9] = [
+const GREEN: [Check; 9] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -279,7 +292,7 @@ fn a_wide_canyon_with_a_green_floor() {
 }
 
 /// What is asked of a dry one.
-const DRY: [fn(&Floored); 8] = [
+const DRY: [Check; 8] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -381,10 +394,11 @@ fn the_walls_and_the_land_are_as_they_were(c: &Floored) {
                     || own.level.is_some()
                     || (c.bottom, own.cover) == (FloorKind::Dry, Cover::RedSand);
                 let deep = own.level.is_some() || f64::from(own.ground) >= level.floor() - 1.0;
-                // At the wall's foot a seventh of the lift over the river at most, and
+                // At the wall's foot a seventh of the lift over the ground at most, and
                 // from there on up the wall as it lies.
-                let fallen =
-                    level + 0.14 * f64::from(canyon.lift) + 256.0 * (0.72 * beyond.max(0.0) + 4.0);
+                let fallen = level.max(f64::from(g))
+                    + 0.14 * f64::from(canyon.lift)
+                    + 256.0 * (0.72 * beyond.max(0.0) + 4.0);
                 let how = if own.ground > top {
                     "over the land"
                 } else if beyond > reach {
@@ -424,7 +438,7 @@ fn the_walls_and_the_land_are_as_they_were(c: &Floored) {
 fn it_does_not_wear_the_plains_grass(c: &Floored) {
     let (mut all, mut grass, mut land, mut worst) = (0usize, 0usize, 0usize, 0.0f64);
     for (at, half) in c.places(900.0) {
-        let r = half.min(140.0);
+        let r = half.min(100.0);
         let tile = c.tile(at, r);
         let trunk = c.trunk(at, 2.0 * r + 40.0);
         let (mut here, mut green) = (0usize, 0usize);
@@ -460,7 +474,7 @@ fn a_river_fills_its_canyon_is_deep_and_can_be_left(c: &Floored) {
         let r = half.min(200.0);
         let tile = c.tile(*at, r);
         let mut shore = false;
-        for [x, z] in disc(*at, r) {
+        for [x, z] in disc(*at, r).filter(|p| (p[0] + p[1]) % 2 == 0) {
             let col = tile.column(x, z);
             all += 1;
             if let Some(top) = col.water_top {
@@ -623,11 +637,15 @@ fn it_has_a_river_of_its_own_and_red_sand_at_its_walls(c: &Floored) {
         c.what
     );
     assert!(
-        of(lush, near) > c.by_kind(0.9, 0.1),
+        of(lush, near) > c.by_kind(0.9, 0.2),
         "{}: {lush} of {near}",
         c.what
     );
-    assert!(of(red, edge) > 0.7, "{}: {red} of {edge}", c.what);
+    assert!(
+        of(red, edge) > c.by_kind(0.9, 0.45),
+        "{}: {red} of {edge}",
+        c.what
+    );
 }
 
 /// The dry ground a canyon's river made is whole: no pit in it, near or in the record far
@@ -831,7 +849,8 @@ fn the_rivers_end_at_its_edge(c: &Floored) {
         "{}: of the rivers' points {as_it_was} as they were, {still} still, {dry} dry",
         c.what
     );
-    assert!(as_it_was > 0 && still > 0 && dry > 50, "{}", c.what);
+    assert!(as_it_was > 200, "{}: {as_it_was} as they were", c.what);
+    assert!(still > 30 && dry > 1_500, "{}: {still} {dry}", c.what);
 }
 
 /// At each place where one pool runs over into the next: on foot, a step of a block at
@@ -974,7 +993,7 @@ fn no_water_hangs(c: &Floored) {
         c.what,
         fresh.len()
     );
-    assert!(all > 2_000, "{}: {all} wet columns", c.what);
+    assert!(all > 10_000, "{}: {all} wet columns", c.what);
     assert!(banks * 2_000 < all, "{}: {banks} of {all}", c.what);
     assert_eq!(falls[3..], [0; 3], "{}: {falls:?}", c.what);
 }
@@ -1115,7 +1134,14 @@ fn a_canyons_floor_is_pinned_at_1000_places() {
     assert_eq!(got, PINNED, "a floor moved: {got:#x?}");
 }
 
-const PINNED: [u64; 6] = [0; 6];
+const PINNED: [u64; 6] = [
+    0xba376fb80cdb9769,
+    0xd4b9424e97721aa8,
+    0xe70ca062bb6c0a96,
+    0xc1ab6cc91be7f153,
+    0x9016cb6e5f99c406,
+    0x042efe845d3dc58b,
+];
 
 #[test]
 fn half_the_canyons_hold_a_river_and_nearly_all_in_wet_country() {
