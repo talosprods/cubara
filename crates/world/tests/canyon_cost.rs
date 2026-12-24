@@ -6,12 +6,11 @@
 //! cargo test --release -p cubara-world --test canyon_cost -- --ignored --nocapture
 //! ```
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use cubara_voxel::{BlockRegistry, DropRule, Faces, Interact, Material, Shape};
 use cubara_world::canyon::{CellPlan, Kind};
-use cubara_world::far::{self, PatchHeights, PatchKey};
+use cubara_world::far::{self, PatchKey};
 use cubara_world::map::maps::Maps;
 use cubara_world::mesh::build_node;
 use cubara_world::node::NodeKey;
@@ -203,28 +202,6 @@ fn a_node_job_in_a_canyon_costs_at_most_a_quarter_more() {
     assert!(worst <= 1.25, "a node job in a canyon costs {worst:.3}x");
 }
 
-/// What the patches `keys` take in each world, and the patches: the fastest of three
-/// rounds after a warm one, the worlds in turn.
-fn patches(gens: &[WorldGen; 2], keys: &BTreeSet<PatchKey>) -> [(Duration, Vec<PatchHeights>); 2] {
-    for gen in gens {
-        for &key in keys {
-            far::prepare(gen, key);
-        }
-    }
-    let mut out = [(); 2].map(|()| (Duration::MAX, Vec::new()));
-    for round in 0..4 {
-        for (gen, out) in gens.iter().zip(&mut out) {
-            let t = Instant::now();
-            let made: Vec<_> = keys.iter().map(|&key| far::generate(gen, key)).collect();
-            if round > 0 {
-                out.0 = out.0.min(t.elapsed());
-            }
-            out.1 = made;
-        }
-    }
-    out
-}
-
 /// What a far patch of map level 3 over a canyon costs against the same patch
 /// with the canyons off (§12.21.5): its quads read the walls at their samples,
 /// a line's term only where its canyon is half a quad across. A measurement:
@@ -247,15 +224,34 @@ fn a_far_patch_over_a_canyon() {
         ];
         // Quads of 32 to 256.
         for level in 5..=8u32 {
-            let keys: BTreeSet<PatchKey> = points
+            let keys: std::collections::BTreeSet<PatchKey> = points
                 .iter()
                 .map(|[x, z]| PatchKey::containing(level, i64::from(*x), i64::from(*z)))
                 .collect();
-            let made = patches(&gens, &keys);
-            let took = [made[0].0, made[1].0];
+            for gen in &gens {
+                for &key in &keys {
+                    far::prepare(gen, key);
+                }
+            }
+            // Warm, then three rounds, the worlds in turn; each world's
+            // fastest round.
+            let mut took = [Duration::MAX; 2];
+            let mut heights: [Vec<Vec<f32>>; 2] = [vec![], vec![]];
+            for round in 0..4 {
+                for (w, gen) in gens.iter().enumerate() {
+                    let t = Instant::now();
+                    let made: Vec<_> = keys.iter().map(|&key| far::generate(gen, key)).collect();
+                    if round > 0 {
+                        took[w] = took[w].min(t.elapsed());
+                    }
+                    heights[w] = made.into_iter().map(|p| p.heights).collect();
+                }
+            }
             // What is measured is a canyon: the patches differ.
-            let differ = (made[0].1.iter().zip(&made[1].1))
-                .filter(|(a, b)| a.heights != b.heights)
+            let differ = heights[0]
+                .iter()
+                .zip(&heights[1])
+                .filter(|(a, b)| a != b)
                 .count();
             assert_eq!(
                 differ,
@@ -270,44 +266,6 @@ fn a_far_patch_over_a_canyon() {
                 took[0].as_secs_f64() * 1e3 / keys.len() as f64,
                 took[1].as_secs_f64() * 1e3 / keys.len() as f64,
                 took[0].as_secs_f64() / took[1].as_secs_f64(),
-            );
-        }
-    }
-}
-
-/// What the rock layers cost a far patch (`docs/ROCK_LAYERS.md` §3): over the walls of a
-/// canyon, where their beds lie straight, and some way from them, where they wind,
-/// against the same patch as the game makes it. A measurement.
-#[test]
-#[ignore = "a measurement: release build"]
-fn a_far_patch_of_layers() {
-    let maps = Maps::for_the_game(SEED);
-    let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
-    let gens = [Maps::with_layers(SEED), maps.clone()]
-        .map(|maps| WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps));
-    for k in 0..plan.canyons.len() {
-        let points = wall_points(&maps, &plan, k, 12);
-        // Quads of 8 to 256.
-        for (level, aside) in (3..=8u32).flat_map(|level| [(level, 0), (level, 400)]) {
-            let keys: BTreeSet<PatchKey> = points
-                .iter()
-                .map(|&[x, z]| PatchKey::containing(level, i64::from(x + aside), i64::from(z)))
-                .collect();
-            let made = patches(&gens, &keys);
-            let n = keys.len() as f64;
-            let ms = [0, 1].map(|w| made[w].0.as_secs_f64() * 1e3 / n);
-            let faces = [0, 1].map(|w| made[w].1.iter().map(|p| p.faces.len()).sum::<usize>());
-            let rock = made[0].1.iter().flat_map(|p| &p.faces);
-            let rock = rock.filter(|f| f.rock != 0).count();
-            eprintln!(
-                "{:?}, {aside} blocks aside, quads of {}: {:.2} ms a patch against {:.2} ms, {:.0} faces against {:.0}, {:.0} of them of rock",
-                plan.canyons[k].kind,
-                1 << level,
-                ms[0],
-                ms[1],
-                faces[0] as f64 / n,
-                faces[1] as f64 / n,
-                rock as f64 / n,
             );
         }
     }
