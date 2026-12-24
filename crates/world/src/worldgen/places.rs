@@ -15,7 +15,7 @@
 //! the surface), an eye's height, a river's place. A test then reads the real
 //! ground at the place it is given.
 
-use super::cracks::Piece;
+use super::cracks::{Piece, WHOLE};
 use super::{WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
 /// The height a search compares at `(x, z)`: the land before the rivers.
@@ -262,26 +262,28 @@ pub fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
 
 /// A gallery of a world with the caves along the cracks
 /// ([`WorldGen::with_cracks`]), found by rule: the first in the kilometre round
-/// the origin that lies well under the sea's level, has a common size and goes
-/// on at both its ends. Its floor a fifth of the way along its line, and four
-/// fifths.
+/// the origin that lies well under the sea's level, has a common size, climbs
+/// three blocks or more and goes on at both its ends. Its floor a fifth of the
+/// way along its line, and four fifths.
 pub fn gallery(gen: &WorldGen) -> Option<[[f64; 3]; 2]> {
     let (min, max) = ([-500, SEA_LEVEL - 100, -500], [500, SEA_LEVEL - 40, 500]);
     let pieces = gen.cracks_over(gen.cracks.as_ref()?, min, max);
     let gallery = pieces.pieces().find_map(|(_, piece)| match *piece {
-        Piece::Gallery {
+        Piece::Passage {
             line,
-            floor,
+            floors: [a, b],
             wide: 4..=6,
             high: 4..=5,
             shut: [false, false],
-        } => Some((line, floor)),
+        } if (a - b).abs() >= 3 => Some((line, *piece)),
         _ => None,
     });
-    let (line, floor) = gallery?;
+    let (line, piece) = gallery?;
     Some([1, 4].map(|fifths| {
-        let [x, z] = line.at(line.length() * fifths / 5);
-        [x as f64 / 16.0, f64::from(floor), z as f64 / 16.0]
+        let at = line.at(line.length() * fifths / 5);
+        let [x, z] = at.map(|v| v as f64 / 16.0);
+        let rows = piece.rows(x.floor() as i32, z.floor() as i32, WHOLE);
+        [x, f64::from(rows.start), z]
     }))
 }
 

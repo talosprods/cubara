@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use cubara_world::cracks::{Network, Piece, STOREY, STOREY_BASE};
+use cubara_world::cracks::{Network, Piece, STOREY, STOREY_BASE, WHOLE};
 use cubara_world::eyes;
 use cubara_world::map::maps::VALLEY_SQUARE;
 use cubara_world::{WorldGen, DEFAULT_SEED, GROUND_DIRECTIONS};
@@ -288,31 +288,32 @@ fn inside(gen: &WorldGen, [x, z]: [i32; 2]) {
     println!("in the caves round {x},{z}, on the storey at {floor} (the valley is at {level})");
     for (_, piece) in cracks.pieces() {
         match *piece {
-            Piece::Gallery {
+            Piece::Passage {
                 line,
-                floor,
+                floors,
                 wide,
                 high,
                 shut,
             } => {
                 let long = line.length();
-                let [here, there] = [long / 5, long * 3 / 5].map(|k| on_map(line.at(k)));
+                // Eyes over the floor so many twentieths of the way along it.
+                let [from, to] = [3, 11].map(|k| {
+                    let at = on_map(line.at(long * k / 20));
+                    let [x, z] = at.map(|v| v.floor() as i32);
+                    eye(at, piece.rows(x, z, WHOLE).start)
+                });
+                let (kind, name) = if piece.is_ramp() {
+                    (2, "ramp")
+                } else {
+                    (usize::from(wide >= 7), "gallery")
+                };
                 let name = format!(
-                    "gallery {wide} wide, {high} high, {} long, shut {shut:?}",
-                    long / 16
+                    "{name} {wide} wide, {high} high, {} long, from {} to {}, shut {shut:?}",
+                    long / 16,
+                    floors[0],
+                    floors[1]
                 );
-                show(
-                    usize::from(wide >= 7),
-                    name,
-                    eye(here, floor),
-                    eye(there, floor),
-                );
-            }
-            Piece::Ramp { line, floors } => {
-                let [here, there] = [1, 11].map(|k| on_map(line.at(line.length() * k / 20)));
-                let half = (floors[0] + floors[1]) / 2;
-                let [from, to] = [eye(here, floors[0]), eye(there, half)];
-                show(2, format!("ramp {floors:?}"), from, to);
+                show(kind, name, from, to);
             }
             Piece::Room {
                 at,
@@ -331,8 +332,8 @@ fn inside(gen: &WorldGen, [x, z]: [i32; 2]) {
                     eye([x + reach, z], floor),
                 );
             }
-            Piece::Shaft { at, floor, radius } => {
-                let [x, z] = on_map(at);
+            Piece::Shaft { at, floors, radius } => {
+                let ([x, z], floor) = (on_map(at), floors[0]);
                 let edge = f64::from(radius) + 1.0;
                 let down = [x, f64::from(floor) - 3.0, z];
                 show(

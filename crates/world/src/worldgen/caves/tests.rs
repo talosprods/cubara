@@ -79,14 +79,14 @@ fn under_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
     at
 }
 
+/// What is done with a column: the generator of a job over its square, the column, its
+/// ground, and the rows that the cracks hollow out, from forty under the surface up to
+/// it.
+type Each<'a> = &'a mut dyn FnMut(&WorldGen, [i32; 2], Ground, &[i32]);
+
 /// **The columns of the 64 by 64 blocks round a place that the shape of the cracks
-/// alone hollows out**, whatever lies over them: the generator of a job over the
-/// square, the column, its ground, and the rows, from forty under the surface up to it.
-fn over_columns(
-    gen: &WorldGen,
-    [x, z]: [i32; 2],
-    each: &mut dyn FnMut(&WorldGen, [i32; 2], Ground, &[i32]),
-) {
+/// alone hollows out**, whatever lies over them.
+fn over_columns(gen: &WorldGen, [x, z]: [i32; 2], each: Each) {
     const DEPTH: i32 = 40;
     let (first, last) = ([x - 32, z - 32], [x + 31, z + 31]);
     let tile = gen.tiled(first.map(|v| v - 2), last.map(|v| v + 2));
