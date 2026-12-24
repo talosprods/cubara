@@ -565,9 +565,9 @@ fn the_ground_never_stands_above_a_river_bed() {
 /// **A chunk is the same with a cold cache and a warm one** (gate item 2, the voxel
 /// half): 120 chunks on channels and at lake shores, and 20 in the open walls of
 /// sinkholes, made by a generator that has made nothing, by one that first made the
-/// first of them 50 km away, and by one whose cache keeps a handful of regions and was
-/// warmed there as well (so that it has evicted and made again what it gave): bit for
-/// bit the same chunks.
+/// first of them 50 km away and then took them from the last to the first, and by one
+/// whose cache keeps a handful of regions and was warmed there as well (so that it has
+/// evicted and made again what it gave): bit for bit the same chunks.
 #[test]
 fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     const SEED: u64 = 1000;
@@ -618,7 +618,8 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     let first = make(&cold, &spots);
     let warm = WorldGen::new(SEED);
     make(&warm, &far);
-    let second = make(&warm, &spots);
+    let mut second = make(&warm, &spots.iter().rev().copied().collect::<Vec<_>>());
+    second.reverse();
     let keeping = WorldGen::with_maps(
         SEED,
         Maps::for_the_game_keeping(maps_seed(SEED), [4, 4, 5, 5]),
