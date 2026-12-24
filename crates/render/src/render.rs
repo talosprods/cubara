@@ -2182,6 +2182,17 @@ impl Renderer {
         self.scene.set_props(props);
     }
 
+    /// See [`crate::SceneRenderer::set_floor_looks`].
+    pub fn set_floor_looks(&mut self, looks: &crate::floor::FloorLooks) {
+        self.scene.set_floor_looks(&self.device, &self.queue, looks);
+    }
+
+    /// See [`crate::SceneRenderer::set_floor`].
+    pub fn set_floor(&mut self, items: Vec<crate::floor::FloorItem>, time: f64) {
+        self.scene.set_floor(items, time);
+    }
+
+    /// Give the HUD its item icons; see [`crate::SceneRenderer::set_icons`].
     pub fn set_icons(&mut self, icons: &[Option<Vec<u8>>]) {
         self.scene.set_icons(&self.device, &self.queue, icons);
     }

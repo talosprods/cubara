@@ -19,7 +19,7 @@ use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
 use cubara_world::mesh::{mesh_nodes, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
-use cubara_world::{World, WorldGen};
+use cubara_world::WorldGen;
 
 use crate::streaming::{to_meshed_node, VERTICAL_LOD_SQUASH};
 
@@ -96,10 +96,11 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hour: Option<crate::day::Moment>,
+    cracks: bool,
 ) {
     // `--time`, or the light every screenshot had.
     let at_hour = hour.map_or_else(Lighting::default, crate::day::Moment::light);
-    let world = World::new();
+    let world = crate::caves::world(cracks);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -170,7 +171,7 @@ pub fn run(
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
                 far = cubara_world::far::build_with(
-                    &cubara_world::WorldGen::new(world.seed()),
+                    &WorldGen::with_maps(world.seed(), std::sync::Arc::clone(world.maps())),
                     &view,
                     crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
                 );
