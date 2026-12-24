@@ -76,7 +76,7 @@ struct Patches {
     every: f64,
     chance: f64,
     /// Half their length, their half width, and how far their middle lies to a side of
-    /// the line at most, blocks.
+    /// the line at most, blocks; an end lies up to twice as far, for they lie aslant.
     long: (f64, f64),
     wide: f64,
     aside: f64,
@@ -102,9 +102,9 @@ impl Shape {
                 stream: (6.0, 2.6, 2.4),
                 wash: 5.5,
                 tongues: Patches {
-                    every: 80.0,
-                    chance: 0.8,
-                    long: (16.0, 34.0),
+                    every: 130.0,
+                    chance: 0.75,
+                    long: (15.0, 58.0),
                     wide: 3.2,
                     aside: 2.5,
                 },
@@ -139,11 +139,11 @@ impl Shape {
                 stream: (13.0, 3.6, 5.5),
                 wash: 11.0,
                 tongues: Patches {
-                    every: 210.0,
-                    chance: 0.8,
-                    long: (45.0, 95.0),
+                    every: 330.0,
+                    chance: 0.75,
+                    long: (40.0, 150.0),
                     wide: 6.5,
-                    aside: 5.0,
+                    aside: 6.0,
                 },
                 pans: Patches {
                     every: 900.0,
@@ -690,7 +690,10 @@ impl Place {
         let free = (0.5 * patches.every - long).max(0.0);
         let at = (k + 0.5) * patches.every + (2.0 * lo01(g) - 1.0) * free;
         let u = (self.arc - at) / long;
-        let v = (self.aside - (2.0 * hi01(g) - 1.0) * patches.aside) / patches.wide;
+        // Aslant over the bed: in a row down its middle they would be a road's marks.
+        let slant = 2.0 * lo01(hash(seed, h as i64, 2)) - 1.0;
+        let aside = (2.0 * hi01(g) - 1.0 + slant * u) * patches.aside;
+        let v = (self.aside - aside) / patches.wide;
         1.0 - u * u - if v < 0.0 { -v } else { v }
     }
 }
