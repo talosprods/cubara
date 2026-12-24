@@ -7570,6 +7570,7 @@ fn things_lie_on_the_grass() {
         ],
     };
     let (x, z) = (THINGS_AT.0 as f64, THINGS_AT.1 as f64);
+    let y = ground(THINGS_AT.0, THINGS_AT.1) as f32;
     let eye = glam::vec3(x as f32 + 0.5, y + 1.4, z as f32 + 2.2);
     let target = glam::vec3(x as f32 + 0.5, y + 0.1, z as f32 + 0.5);
     let mut shot = Shot {
