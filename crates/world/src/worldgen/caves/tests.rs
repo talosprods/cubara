@@ -223,12 +223,10 @@ fn the_roof_holds() {
         });
     };
     for (_, gen) in worlds() {
-        let places = on_land(&gen);
-        let gen = gen.with_cracks();
-        places.into_iter().for_each(|at| look(&gen, at));
+        on_land(&gen).into_iter().for_each(|at| look(&gen, at));
     }
     let canyon = fixture_with_layers(Kind::Wide);
-    let gen = canyon.gen().with_cracks();
+    let gen = canyon.gen();
     let walls = canyon.wall_points(12);
     walls.into_iter().for_each(|at| look(&gen, at));
     println!("shut by the roof and open under it, a wall's under rock and under none: {seen:?}");
@@ -240,9 +238,7 @@ fn the_roof_holds() {
 #[test]
 fn no_cave_under_a_bed() {
     for (name, gen) in near_a_coast() {
-        let sea = at_sea(&gen);
-        let gen = gen.with_cracks();
-        let places = [sea, under_a_river(&gen), under_a_lake(&gen)].concat();
+        let places = [at_sea(&gen), under_a_river(&gen), under_a_lake(&gen)].concat();
         let mut held = [0; 3];
         for at in places {
             over_columns(&gen, at, &mut |tile, [x, z], own, rows| {
@@ -298,12 +294,11 @@ fn no_water_stands_beside_a_cave() {
     };
     for (name, gen) in near_a_coast() {
         let sea: Vec<_> = at_sea(&gen).into_iter().step_by(3).collect();
-        let gen = gen.with_cracks();
         let places = [sea, under_a_river(&gen), under_a_lake(&gen)].concat();
         places.into_iter().for_each(|at| look(name, &gen, at));
     }
     let canyon = fixture_with_layers(Kind::Narrow);
-    let gen = canyon.gen().with_cracks();
+    let gen = canyon.gen();
     let floor = canyon.floor_points(8);
     floor.into_iter().for_each(|at| look("canyon", &gen, at));
     println!("{open} open blocks near water");
@@ -315,7 +310,7 @@ fn no_water_stands_beside_a_cave() {
 /// tests' places does not have.
 #[test]
 fn the_seal_holds_water_from_a_cave() {
-    let gen = WorldGen::new(3).with_cracks();
+    let gen = WorldGen::new(3);
     let [low, _] = places::gallery(&gen).expect("a gallery in a square kilometre");
     // And one over the sea's level, where the same water is a lake's.
     let cracks = gen.cracks.as_ref().expect("a world with cracks");
@@ -441,10 +436,8 @@ fn holds_water_from(gen: &WorldGen, [x, y, z]: [i32; 3]) {
 #[test]
 fn a_cave_under_the_sea_is_air() {
     for (name, gen) in near_a_coast() {
-        let sea = at_sea(&gen);
-        let gen = gen.with_cracks();
         let mut air = [0; 3];
-        for at in [sea, under_a_lake(&gen)].concat() {
+        for at in [at_sea(&gen), under_a_lake(&gen)].concat() {
             over_columns(&gen, at, &mut |tile, [x, z], own, rows| {
                 if own.water.is_none() || own.flow != 0 {
                     return;
@@ -462,13 +455,13 @@ fn a_cave_under_the_sea_is_air() {
     }
 }
 
-/// **The ground is whole, and it is the same ground**: with the caves along the
-/// cracks every column's top is its surface, and that is where it is without them.
-/// Only in a canyon's bare wall a passage opens columns, down to its floor. (Where the
-/// land sank into a cave is another test's: `the_ground_is_whole_but_for_sinkholes`.)
+/// **The ground is whole, and no cave moves it**: every column's top is its surface,
+/// and that is where it is without them. Only in a canyon's bare wall a passage opens
+/// columns, down to its floor. (Where the land sank into a cave is another test's:
+/// `the_ground_is_whole_but_for_sinkholes`.)
 #[test]
 fn the_ground_is_whole() {
-    let (mut pits, mut opened) = (0, 0);
+    let mut opened = 0;
     let mut same = |[without, with]: &[WorldGen; 2], at: [i32; 2]| {
         let (first, last) = (at.map(|v| v - 32), at.map(|v| v + 31));
         let [without, with] = [without, with].map(|gen| gen.tiled(first, last));
@@ -479,7 +472,7 @@ fn the_ground_is_whole() {
             }
             let [a, b] = [&without, &with].map(|gen| gen.column(x, z));
             assert_eq!((b.surface, b.cover), (a.surface, a.cover), "({x}, {z})");
-            pits += u32::from(a.top != a.surface);
+            assert_eq!(a.top, a.surface, "({x}, {z}): a hole without a cave");
             if b.top != b.surface {
                 assert_eq!(b.cover, Cover::Bare, "({x}, {z}) has a hole in it");
                 let is_solid = |y: i32| with.solid_on(x, y, z, b.surface);
@@ -489,15 +482,14 @@ fn the_ground_is_whole() {
             }
         }
     };
-    let pair = |gen: WorldGen| [gen.clone(), gen.with_cracks()];
-    let land = WorldGen::new(DEFAULT_TEST_SEED);
-    let (places, land) = (on_land(&land), pair(land));
-    places.into_iter().for_each(|at| same(&land, at));
+    let pair = |gen: WorldGen| [gen.without_caves(), gen];
+    let land = pair(WorldGen::new(DEFAULT_TEST_SEED));
+    on_land(&land[1]).into_iter().for_each(|at| same(&land, at));
     let canyon = fixture_with_layers(Kind::Wide);
     let (walls, pair) = (canyon.wall_points(12), pair(canyon.gen()));
     walls.into_iter().for_each(|at| same(&pair, at));
-    println!("{pits} pits in the land without them, {opened} columns of walls opened");
-    assert!(pits > 100 && opened > 60, "{pits} pits, {opened} opened");
+    println!("{opened} columns of walls opened");
+    assert!(opened > 60, "{opened} opened");
 }
 
 /// **A block is cave, or it is not, whoever asks**: the chunk it lies in, the block
@@ -550,7 +542,6 @@ fn a_block_is_cave_from_every_question() {
     let mut caves = 0;
     for (name, gen) in near_a_coast() {
         let [land, sea] = [on_land(&gen)[4], at_sea(&gen)[13]];
-        let gen = gen.with_cracks();
         let river = under_a_river(&gen)[0];
         let cracks = gen.cracks.as_ref().expect("a world with cracks");
         for [x, z] in [land, sea, river] {
@@ -572,7 +563,7 @@ fn a_block_is_cave_from_every_question() {
     }
     // Where a passage opens a canyon's wall, from its floor up to the last of its roof.
     let canyon = fixture_with_layers(Kind::Wide);
-    let gen = canyon.gen().with_cracks();
+    let gen = canyon.gen();
     let mut opened = 0;
     for [x, z] in open_walls(&gen, canyon.wall_points(24)).take(2) {
         let column = gen.column(x, z);
@@ -581,7 +572,7 @@ fn a_block_is_cave_from_every_question() {
         }
     }
     // And where the land sank into one: its floor, and up its wall.
-    let gen = WorldGen::new(DEFAULT_TEST_SEED).with_cracks();
+    let gen = WorldGen::new(DEFAULT_TEST_SEED);
     let mut sunk = 0;
     for hole in gen.sinkholes([-1_024; 2], [1_023; 2]).iter().take(3) {
         let [x, z] = hole.mouth.map(|v| v.div_euclid(16) as i32);
@@ -602,7 +593,7 @@ fn a_block_is_cave_from_every_question() {
 #[test]
 fn every_level_stands_in_an_open_wall() {
     let canyon = fixture_with_layers(Kind::Wide);
-    let gen = canyon.gen().with_cracks();
+    let gen = canyon.gen();
     let (mut lower, mut walls) = ([0; 3], 0);
     for (seen, [x, z]) in open_walls(&gen, canyon.wall_points(96)).enumerate() {
         // Six, and then on until a passage has lowered a cell of every level.
@@ -641,40 +632,62 @@ fn every_level_stands_in_an_open_wall() {
 }
 
 /// **A coarse node draws no cave** (§8.6): under its tops it is all rock, where the
-/// blocks have caves right under the ground.
+/// blocks have caves.
 #[test]
 fn no_coarse_node_draws_a_cave() {
     let blocks = blocks();
-    let mut under = [0; 2];
+    // The open cells under the tops of the node that holds a place, right under it.
+    let open = |gen: &WorldGen, [x, z]: [i32; 2], level: u32| {
+        let chunk = cubara_voxel::ChunkCoord::from_block(x, gen.surface_height(x, z) - 9, z);
+        let node = NodeKey::containing(chunk, level);
+        let (origin, w) = (node.world_origin(), node.extent_chunks());
+        let rows = node.cell_height_blocks();
+        let tops = gen.node_ground(origin[0], origin[2], w).tops;
+        let drawn = gen.generate_aniso(origin, w, rows, blocks);
+        let [wide, high, _] = drawn.dims();
+        let is_open = |(cell, top): (usize, i32)| {
+            let whole = (top + 1 - origin[1]).div_euclid(rows).clamp(0, high as i32) as usize;
+            let is_air = |row: &usize| drawn.get(cell % wide, *row, cell / wide) == BlockId::AIR;
+            (0..whole).filter(is_air).count()
+        };
+        tops.into_iter().enumerate().map(is_open).sum::<usize>()
+    };
     for (name, gen) in worlds() {
-        let places: Vec<_> = on_land(&gen).into_iter().step_by(3).collect();
-        // The noise's caves in the first of them, which show that the count sees one.
-        let noise = (under[1] == 0).then(|| gen.clone());
-        let gen: Vec<_> = [gen.with_cracks()].into_iter().chain(noise).collect();
-        for [x, z] in places {
-            let ground = gen[0].surface_height(x, z);
+        for at in on_land(&gen).into_iter().step_by(3) {
             for level in 1..=3 {
-                let chunk = cubara_voxel::ChunkCoord::from_block(x, ground - 9, z);
-                let node = NodeKey::containing(chunk, level);
-                let (origin, w) = (node.world_origin(), node.extent_chunks());
-                let rows = node.cell_height_blocks();
-                for (which, gen) in gen.iter().enumerate() {
-                    let tops = gen.node_ground(origin[0], origin[2], w).tops;
-                    let drawn = gen.generate_aniso(origin, w, rows, blocks);
-                    let [wide, high, _] = drawn.dims();
-                    for (cell, top) in tops.iter().enumerate() {
-                        let whole = (top + 1 - origin[1]).div_euclid(rows).clamp(0, high as i32);
-                        for row in 0..whole as usize {
-                            let block = drawn.get(cell % wide, row, cell / wide);
-                            under[which] += u32::from(block == BlockId::AIR);
-                        }
-                    }
-                }
-                assert_eq!(under[0], 0, "{name}: {node:?}");
+                assert_eq!(open(&gen, at, level), 0, "{name}: {at:?}, level {level}");
             }
         }
     }
-    assert!(under[1] > 0, "{under:?}");
+    // The picture tests' land has some, so the count does see one.
+    #[cfg(feature = "test-land")]
+    {
+        let old = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+        let mut places = (0..256).map(|k| [k % 16 * 32, k / 16 * 32]);
+        assert!(places.any(|at| open(&old, at, 1) > 0));
+    }
+}
+
+/// **The picture tests' land keeps the caves it had** (`test_caves.rs`), to the block:
+/// two hundred of its chunks are what they were while the game had those caves too.
+#[cfg(feature = "test-land")]
+#[test]
+fn the_test_land_keeps_its_caves_bit_identical() {
+    let gen = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+    let (mut hollow, mut sum) = (0, 0);
+    for k in 0..200 {
+        let origin = [k * 37 % 64 - 32, k % 5 - 3, k * 23 % 61 - 30].map(|v| v * 16);
+        let chunk = gen.generate(origin, 1, blocks());
+        for (x, z) in (0..256).map(|c| (c % 16, c / 16)) {
+            let ground = gen.surface_height(origin[0] + x as i32, origin[2] + z as i32);
+            for y in 0..16 {
+                let block = chunk.get(x, y, z);
+                hollow += u32::from(block == BlockId::AIR && origin[1] + y as i32 <= ground);
+                sum = crate::noise::hash(sum, i32::from(block.0), 0, 0);
+            }
+        }
+    }
+    assert_eq!((hollow, sum), (0, 0), "{hollow}, {sum:#x}");
 }
 
 /// **The valleys that are made ready are all that a job reads**, wherever it lies: for
@@ -715,7 +728,7 @@ fn a_prepared_job_finds_its_valleys_made() {
     // valleys beyond: on either side of it, along x and along z.
     for (level, [x, z]) in [(0, [9, -10]), (1, [-6, 5])] {
         let node = NodeKey::new(level, [x, -2 >> level, z]);
-        let world = World::with_seed(21).with_cracks();
+        let world = World::with_seed(21);
         world.prepare_node(node);
         assert_eq!(world.maps().made_by_others(), 0);
         let job = world.snapshot().tiled_for(node);
@@ -723,7 +736,7 @@ fn a_prepared_job_finds_its_valleys_made() {
         assert_eq!(world.maps().made_by_others(), 0, "{node:?}");
     }
     // Not prepared, the same job does make them.
-    let cold = World::with_seed(21).with_cracks();
+    let cold = World::with_seed(21);
     let node = NodeKey::new(0, [0, -2, 0]);
     cold.snapshot().tiled_for(node).node_at(node, blocks);
     assert!(cold.maps().made_by_others() > 0, "nothing had to be made");
@@ -734,7 +747,7 @@ fn a_prepared_job_finds_its_valleys_made() {
 #[test]
 fn a_canyons_wall_brings_the_valleys_round_it() {
     let canyon = fixture_with_layers(Kind::Wide);
-    let maps = Maps::with_layers(canyon.gen().maps().seed()).with_cracks();
+    let maps = Maps::with_layers(canyon.gen().maps().seed());
     let region = |at: [i32; 2]| at.map(|v| v.div_euclid(2_048));
     let mut beyond = 0;
     for at in canyon.wall_points(24) {
@@ -750,44 +763,6 @@ fn a_canyons_wall_brings_the_valleys_round_it() {
     }
     println!("{beyond} valleys in another region than the wall");
     assert!(beyond > 20, "{beyond}");
-}
-
-/// **The maps of a world with the cracks are those of the land without them**, with
-/// everything that land has; and every generator made over them has the caves.
-#[test]
-fn the_maps_say_whether_a_world_has_cracks() {
-    // (And whether the rock shapes its heights.)
-    let kinds = [
-        (Maps::new(9), false),
-        (Maps::with_lakes(9), false),
-        (Maps::with_canyons(9), false),
-        (Maps::with_layers(9), true),
-        (Maps::with_rock(9), true),
-    ];
-    for (maps, has_rock) in kinds {
-        let with = maps.with_cracks();
-        assert!(with.has_cracks() && !maps.has_cracks());
-        let lands = |maps: &Maps| {
-            let layers = maps.layers().is_some();
-            (maps.seed(), maps.has_lakes(), maps.has_canyons(), layers)
-        };
-        assert_eq!(lands(&with), lands(&maps));
-        // In one region of the finest maps, which is all this has to make.
-        let heights = |maps: &Maps| {
-            let along = (0..200).map(|k| maps.ground(100 + k * 9, 1_900 - k * 9));
-            let heights: Vec<_> = along.collect();
-            (maps.surface_bound([100; 2], [1_900; 2]), heights)
-        };
-        if has_rock {
-            assert_eq!(heights(&with), heights(&maps));
-        }
-        let seed = 9 ^ maps_seed(0);
-        let gen = WorldGen::with_maps(seed, with.clone());
-        assert!(gen.cracks.is_some() && gen.lod(64, [0; 2], [64; 2]).cracks.is_some());
-        assert!(WorldGen::with_maps(seed, maps).cracks.is_none());
-        // Asked twice it is still that world.
-        assert!(gen.with_cracks().maps().has_cracks());
-    }
 }
 
 /// The passages of an area, joined into caves: what one can walk through without digging.
@@ -888,12 +863,12 @@ impl Systems {
 #[test]
 fn systems_are_as_long_as_the_sum_says() {
     const HALF: i32 = 2_048;
-    let gen = WorldGen::new(DEFAULT_TEST_SEED).with_cracks();
+    let gen = WorldGen::new(DEFAULT_TEST_SEED);
     let net = &gen.cracks.as_ref().expect("a world with cracks").net;
     let valley = |square: [i32; 2]| gen.valley_level(square);
     let cracks = net.over(&valley, [-HALF, -200, -HALF], [HALF - 1, 900, HALF - 1]);
     // (Without the beds of its rivers, which are narrow.)
-    let land = WorldGen::new(DEFAULT_TEST_SEED);
+    let land = gen.without_caves();
     let top = |[x, z]: [i32; 2]| land.height_without_rivers(x, z);
     let mut caves = Systems::default();
     for (_, piece) in cracks.pieces() {

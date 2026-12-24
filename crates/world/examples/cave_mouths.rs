@@ -510,8 +510,7 @@ fn inside(gen: &WorldGen, [x, z]: [i32; 2]) {
     }
 }
 
-/// What the blocks of a node on a steep wall take with the noise's caves and with those
-/// of the cracks. On a shared machine only the one beside the other says something.
+/// What the blocks of a node on a steep wall take.
 fn costs(land: &Land) {
     let blocks = TerrainBlocks {
         oak: None,
@@ -535,8 +534,7 @@ fn costs(land: &Land) {
         .map(|at| [0, 1].map(|a| land.min[a] + at[a] * 32 + 16))
         .filter(|&at| steep(at));
     let places: Vec<_> = places.collect();
-    let whole = || World::with_seed(DEFAULT_SEED);
-    let worlds = [whole(), whole().with_cracks()];
+    let world = World::with_seed(DEFAULT_SEED);
     for level in 0..=3 {
         let node = |&[x, z]: &[i32; 2]| {
             let top = land.top(x, z).expect("a place in the square");
@@ -544,26 +542,23 @@ fn costs(land: &Land) {
         };
         let nodes: BTreeSet<NodeKey> = places.iter().map(node).collect();
         let nodes: Vec<NodeKey> = nodes.into_iter().take(400).collect();
-        let mut took = [Duration::ZERO; 2];
-        for (world, took) in worlds.iter().zip(&mut took) {
-            nodes.iter().for_each(|&node| world.prepare_node(node));
-            for &node in &nodes {
-                let at = Instant::now();
-                std::hint::black_box(world.snapshot().tiled_for(node).node_at(node, blocks));
-                *took += at.elapsed();
-            }
+        nodes.iter().for_each(|&node| world.prepare_node(node));
+        let mut took = Duration::ZERO;
+        for &node in &nodes {
+            let at = Instant::now();
+            std::hint::black_box(world.snapshot().tiled_for(node).node_at(node, blocks));
+            took += at.elapsed();
         }
-        let [noise, cracks] = took.map(|t| t.as_secs_f64() * 1e6 / nodes.len() as f64);
+        let each = took.as_secs_f64() * 1e6 / nodes.len() as f64;
         println!(
-            "  level {level}, {} nodes on a wall: {noise:.0} us each with the noise's caves, \
-             {cracks:.0} with these",
+            "  level {level}, {} nodes on a wall: {each:.0} us each",
             nodes.len()
         );
     }
 }
 
 fn main() {
-    let gen = WorldGen::new(DEFAULT_SEED).with_cracks();
+    let gen = WorldGen::new(DEFAULT_SEED);
     let l = eyes::resolve(&gen);
     let gate = [
         ("valley", [l.valley.x, l.valley.z]),

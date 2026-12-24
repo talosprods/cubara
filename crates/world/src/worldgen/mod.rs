@@ -2193,7 +2193,7 @@ impl WorldGen {
     ///
     /// **A cave does not flood** (`docs/CAVES.md` §4.7): the water of a column stands
     /// over its bed and nowhere else, and under a sea lie eight blocks of rock and then a
-    /// dry cave. (Those of the picture tests' land do, up to the sea's level.)
+    /// dry cave. (The picture tests' land's own do, up to the sea's level.)
     fn level0(
         &self,
         x: i32,
@@ -2218,7 +2218,7 @@ impl WorldGen {
         if self.sealed_by_a_river(y, own, beside) {
             return Level0::Ground;
         }
-        let floods = self.on_test_land();
+        let floods = self.cracks.is_none();
         if floods && wet(own) {
             return Level0::Water;
         }

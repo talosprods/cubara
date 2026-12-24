@@ -6651,8 +6651,8 @@ fn cave_gallery() {
 /// on the rim. (The old land has no wall that is steep enough for one.)
 #[test]
 fn cave_mouth_in_a_wall() {
-    let world = World::new().with_cracks();
-    let gen = cubara_world::WorldGen::new(world.seed()).with_cracks();
+    let world = World::new();
+    let gen = cubara_world::WorldGen::new(world.seed());
     let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
     let ([x, y, z], out) = mouth.expect("a cave opens within 300 blocks");
     eprintln!("cave_mouth_in_a_wall: at ({x}, {y}, {z}), open towards {out:?}");

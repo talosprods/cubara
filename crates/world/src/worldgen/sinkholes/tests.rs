@@ -13,9 +13,9 @@ use crate::World;
 /// The land that most of these look at: so many blocks a side, round the origin.
 const SIDE: i32 = 4_096;
 
-/// The game's land with the caves along the cracks, and the sinkholes in it.
+/// The game's land, and the sinkholes in it.
 fn land() -> (WorldGen, Vec<Sinkhole>) {
-    let gen = WorldGen::new(DEFAULT_TEST_SEED).with_cracks();
+    let gen = WorldGen::new(DEFAULT_TEST_SEED);
     let holes = gen.sinkholes([-SIDE / 2; 2], [SIDE / 2 - 1; 2]);
     (gen, holes)
 }
@@ -365,7 +365,7 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
     let near = |hole: &&Sinkhole| column_of(hole.mouth).iter().any(|v| v.abs() < 440);
     let (mut sunk, mut beyond) = ([0; 5], 0);
     for (k, hole) in holes.iter().filter(near).enumerate() {
-        let world = World::with_seed(DEFAULT_TEST_SEED).with_cracks();
+        let world = World::with_seed(DEFAULT_TEST_SEED);
         let [x, z] = column_of(hole.mouth);
         let (gen, first, side) = if k % 5 < 4 {
             let chunk = cubara_voxel::ChunkCoord::from_block(x, hole.floor, z);

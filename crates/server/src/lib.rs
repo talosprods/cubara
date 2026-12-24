@@ -562,13 +562,8 @@ impl Server {
     /// point; [`set_assets`](Self::set_assets) is what stands them on the
     /// ground once it does.
     pub fn new() -> Self {
-        Self::over(World::new())
-    }
-
-    /// [`new`](Self::new) over an unedited world made elsewhere.
-    pub fn over(world: World) -> Self {
         let mut server = Self {
-            world: Arc::new(world),
+            world: Arc::new(World::new()),
             sim: Sim::new(
                 0,
                 Player::new(

@@ -87,6 +87,15 @@ impl WorldGen {
         self
     }
 
+    /// This land with none of its caves: what the tests hold the game's against.
+    #[cfg(test)]
+    pub(super) fn without_caves(&self) -> Self {
+        Self {
+            cracks: None,
+            ..self.clone()
+        }
+    }
+
     /// **Whether a block of the ground is cave**, by the column it stands in: the one
     /// rule for what is hollow. One along a crack with the roof over it, or in a bare
     /// wall, where a passage opens.

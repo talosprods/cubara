@@ -261,11 +261,10 @@ pub fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
     None
 }
 
-/// A gallery of a world with the caves along the cracks
-/// ([`WorldGen::with_cracks`]), found by rule: the first in the kilometre round
-/// the origin that lies well under the sea's level, has a common size, climbs
-/// three blocks or more and goes on at both its ends. Its floor a fifth of the
-/// way along its line, and four fifths.
+/// A gallery along a crack in the rock (`docs/CAVES.md`), found by rule: the first in
+/// the kilometre round the origin that lies well under the sea's level, has a common
+/// size, climbs three blocks or more and goes on at both its ends. Its floor a fifth of
+/// the way along its line, and four fifths.
 pub fn gallery(gen: &WorldGen) -> Option<[[f64; 3]; 2]> {
     let (min, max) = ([-500, SEA_LEVEL - 100, -500], [500, SEA_LEVEL - 40, 500]);
     let pieces = gen.cracks_over(gen.cracks.as_ref()?, min, max);
@@ -288,10 +287,9 @@ pub fn gallery(gen: &WorldGen) -> Option<[[f64; 3]; 2]> {
     }))
 }
 
-/// Where a cave opens in a wall, in a world with the caves along the cracks
-/// ([`WorldGen::with_cracks`]), found by rule: the nearest column to `(x, z)`,
-/// within `reach` blocks, with two rows of a cave open to the air beside it.
-/// The lowest of its open blocks, and the way out.
+/// Where a cave opens in a wall, found by rule: the nearest column to `(x, z)`, within
+/// `reach` blocks, with two rows of a cave open to the air beside it. The lowest of its
+/// open blocks, and the way out.
 pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
     let far = reach + 1;
     let gen = gen.tiled([x - far, z - far], [x + far, z + far]);
@@ -306,9 +304,8 @@ pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], 
     })
 }
 
-/// Where the land has sunk into a cave, in a world with the caves along the cracks
-/// ([`WorldGen::with_cracks`]), found by rule: the nearest to the origin, of those in
-/// the four kilometres round it.
+/// Where the land has sunk into a cave, found by rule: the nearest to the origin, of
+/// those in the four kilometres round it.
 pub fn sinkhole(gen: &WorldGen) -> Option<Sinkhole> {
     let holes = gen.sinkholes([-2_048; 2], [2_047; 2]).into_iter();
     holes.min_by_key(|hole| apart2([0; 2], hole.mouth))
