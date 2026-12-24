@@ -481,8 +481,10 @@ impl Game {
                 soil: cubara_voxel::BlockId::AIR,
                 stone: cubara_voxel::BlockId::AIR,
                 rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+                ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
                 plant: cubara_voxel::BlockId::AIR,
                 water: cubara_voxel::BlockId::AIR,
+                moving_water: TerrainBlocks::STILL_WATER,
             })
     }
 
@@ -1280,15 +1282,20 @@ impl Game {
     /// as a snapshot.
     fn apply_effects(&mut self, effects: Vec<Effect>) -> Vec<ChunkCoord> {
         let mut dirty = Vec::new();
+        let mut named = std::collections::BTreeSet::new();
         for e in effects {
             match e {
-                Effect::Edit { pos, block } => {
-                    Arc::make_mut(&mut self.world).set_block(pos[0], pos[1], pos[2], block);
-                    // Its neighbours too: a chunk hides border faces its
-                    // neighbour covers, so a change on the border changes both.
-                    for cc in cubara_world::mesh::chunks_affected_by_edit(pos) {
-                        if !dirty.contains(&cc) {
-                            dirty.push(cc);
+                Effect::Edit { .. } | Effect::Edits { .. } => {
+                    let world = Arc::make_mut(&mut self.world);
+                    for (pos, block) in e.edits() {
+                        world.set_block(pos[0], pos[1], pos[2], block);
+                        // Its neighbours too: a chunk hides border faces its
+                        // neighbour covers, so a change on the border changes
+                        // both. Each chunk once, however many of its blocks did.
+                        for cc in cubara_world::mesh::chunks_affected_by_edit(pos) {
+                            if named.insert(cc) {
+                                dirty.push(cc);
+                            }
                         }
                     }
                 }
@@ -4465,10 +4472,10 @@ mod tests {
             game.server_mut().drain_effects_for(who)
         };
         assert!(
-            !effects.iter().any(|e| matches!(
-                e,
-                cubara_server::Effect::Edit { pos, .. } if *pos == deep
-            )),
+            !effects
+                .iter()
+                .flat_map(|e| e.edits())
+                .any(|(pos, _)| pos == deep),
             "an edit two thousand blocks below the player was sent to them anyway"
         );
 
@@ -4484,10 +4491,10 @@ mod tests {
             game.server_mut().drain_effects_for(who)
         };
         assert!(
-            effects.iter().any(|e| matches!(
-                e,
-                cubara_server::Effect::Edit { pos, .. } if *pos == near
-            )),
+            effects
+                .iter()
+                .flat_map(|e| e.edits())
+                .any(|(pos, _)| pos == near),
             "an edit at the player's feet did not reach them"
         );
     }
@@ -5183,6 +5190,37 @@ mod tests {
             expected.len(),
             "four edits, each chunk once: {dirty:?}"
         );
+    }
+
+    /// A batch of one chunk's blocks (`docs/WATER_FLOW.md` D21) lands whole in the
+    /// replica, and names every chunk whose mesh it can change once: its own, and
+    /// those across the borders its blocks lie on.
+    #[test]
+    fn a_batch_of_edits_reaches_the_replica_and_names_each_chunk_once() {
+        let (mut game, ground) = game_looking_at_ground();
+        let chunk = ChunkCoord::from_block(ground[0], ground[1] - 40, ground[2]);
+        let [x, y, z] = chunk.world_block();
+        // The whole layer at the bottom of the chunk, and one block in its middle.
+        let layer = (0..256).map(|n| [x + n % 16, y, z + n / 16]);
+        let blocks: Vec<[i32; 3]> = layer.chain([[x + 7, y + 7, z + 7]]).collect();
+        let cell = |&pos: &[i32; 3]| (ChunkCoord::local_index(pos), BlockId::STONE);
+        let batch = Effect::Edits {
+            chunk,
+            cells: blocks.iter().map(cell).collect(),
+        };
+        let dirty = game.apply_effects(vec![batch]);
+
+        let terrain = game.server().terrain.expect("assets are set");
+        for [x, y, z] in blocks {
+            let block = game.world().block_at(x, y, z, terrain);
+            assert_eq!(block, BlockId::STONE, "{x} {y} {z}");
+        }
+        // Beside it and below it: nine in its own layer of chunks, nine under it.
+        let named: std::collections::BTreeSet<ChunkCoord> = dirty.iter().copied().collect();
+        assert_eq!((dirty.len(), named.len()), (18, 18), "{dirty:?}");
+        assert!(named.contains(&chunk));
+        let above = ChunkCoord::new(chunk.x, chunk.y + 1, chunk.z);
+        assert!(!named.contains(&above), "nothing touches the chunk above");
     }
 
     /// The furnace screen is drawn from the **replica**, so a furnace smelting

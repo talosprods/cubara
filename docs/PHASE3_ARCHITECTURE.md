@@ -309,12 +309,16 @@ empty world's.
    the `FluidQueue` #346 adds -- nothing that meshes reads them. One
    snapshot per request batch (`NodeStreaming::follow_visibility`,
    `invalidate`), shared by its jobs.
-2. **Edits are filed by region behind `Arc`s** (`EditMap`: save/load's
-   32-chunk region as the key, each region's `BTreeMap` behind its own
-   `Arc`). `set_block` does `Arc::make_mut` on the outer map and on the one
-   region it lands in. So an edit while a snapshot is held copies one entry
-   per edited region plus that one region's edits, never the whole set; with
-   no snapshot held it copies nothing.
+2. **Edits are filed by region and by chunk behind `Arc`s** (`EditMap`:
+   save/load's 32-chunk region as the key, each region a `BTreeMap` of its
+   edited chunks, each chunk's edits a sorted list; every region and every
+   chunk behind its own `Arc`). `set_block` does `Arc::make_mut` on the outer
+   map, on the one region and on the one chunk it lands in. So an edit while a
+   snapshot is held copies one entry per edited region, one per edited chunk of
+   that region, and that chunk's edits, never the whole set; with no snapshot
+   held it copies nothing. (Until flowing water a region's edits were one map.
+   One flood puts 100,000 of them in a region, and each step of the water
+   copied them all: `docs/WATER_FLOW.md` §6.5.)
 3. `World` **derefs to** `WorldSnapshot`: every read of terrain and edits is
    the snapshot's, once (Rule 5). `World` adds what only the simulation owns.
 4. **Nothing holds an `Arc<World>` across a tick.** `World::clone_generation`
@@ -325,12 +329,12 @@ empty world's.
 **For #346.** The `FluidQueue` lives on `World` beside the edits (its decision
 1 is unchanged) but is not part of `WorldSnapshot`, so a held mesh snapshot
 never copies it; a flood step edits through `set_block` and so touches only
-its own regions' maps. #346's PR keeps `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
+its own chunks' edits. #346's PR keeps `a_held_mesh_snapshot_does_not_make_the_tick_clone_the_edits`
 green and adds its own variant with the queue populated.
 
 Iteration order over the edits is still total and fixed by the contents
-(Rule 1) -- regions ascending, positions within each -- but no longer plain
-position order; nothing depended on that (`dirty_chunks` sorts, the hash
+(Rule 1) -- regions ascending, chunks within each, cells within each -- but no
+longer plain position order; nothing depended on that (`dirty_chunks` sorts, the hash
 reads chunks, a client applies a snapshot's edits in any order), and the
 cross-platform fixture hashes are unchanged.
 
@@ -7147,13 +7151,24 @@ there is none, the column's ground (`WorldGen::ground_at`); a cave is asked
 only for a cell under the ground's surface. Not measured on this branch: the
 benchmark rows are the lead's, taken with no agent running.
 
-**Not built, and the owner's.** With the four rules as written a swimmer
-walks out onto a bank that is level with the water, and cannot climb one
-that stands a block over it: the feet come hardly higher than the water's
-top, and there is no jump in water. The classic voxel game lifts a swimmer who
-pushes against such a bank. The issue does not ask for it, so it is not
-here. Currents, boats, diving equipment and floating items are out of scope
-(the issue's list).
+**Climbing out** (filled in by us; the owner's word replaces it). The four
+rules left a swimmer unable to leave over a bank a block above the water. The
+classic voxel game lifts a swimmer who pushes against such a bank, so
+`physics::step` does: when a swimmer's horizontal move is blocked, and the
+block its feet are in is the top block of its water column (the surface is
+that block's top, `y + 1`; the feet are less than a block under it), the box
+is lifted to stand `CLIMB_BANK` = 1 block over the surface and the same
+horizontal move is made again. The lift stands only if the lifted box is
+blocked by nothing, on the way up or on the move after it. So a bank whose top
+is one block over the surface is climbed, a bank two blocks over is a wall,
+and a one-block bank with a block on it is a wall (the box needs the room).
+The lift is one step of the tick, not a rise over several: the velocity's
+vertical part is zeroed and gravity settles the box on the bank the next
+tick. Only water lifts; on land there is still no step-up. It is in `step`,
+so the server and the client's prediction cannot differ
+(`a_swimmer_climbs_onto_a_one_block_bank_and_prediction_agrees` in
+`crates/server/tests/prediction.rs`). Currents, boats, diving equipment and
+floating items are out of scope (the issue's list).
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

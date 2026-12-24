@@ -69,6 +69,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -86,6 +88,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -103,6 +107,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -120,6 +126,8 @@ fn test_registry() -> BlockRegistry {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
     ])
@@ -280,6 +288,44 @@ fn a_placed_block_keeps_its_own_material_across_a_round_trip() {
         blocks.grass,
         "a placed block must come back as itself, not as the terrain's material"
     );
+}
+
+/// **A world saved before water could flow reads its water as before** (issue
+/// #345). Its save names `cubara:water` and none of the forms water has had
+/// since; what stood there is that block still, and it is a source. Saved with
+/// a registry whose water is one block, loaded with the game's own.
+#[test]
+fn a_save_from_before_flowing_water_reads_its_water_as_before() {
+    let then = test_registry();
+    let blocks_then = TerrainBlocks::from_registry(&then);
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+    let now = BlockRegistry::load(&assets).expect("assets/blocks");
+    let blocks = TerrainBlocks::from_registry(&now);
+
+    let seed = 0x0011_2233_4455_6677;
+    let mut world = World::with_seed(seed);
+    // Deep in the rock, where no water is but this.
+    world.set_block(4, -60, 2, blocks_then.water);
+    let sim = Sim::new(
+        seed,
+        Player::new(
+            cubara_voxel::FixedVec3::from_f32([0.5, 40.0, 0.5]),
+            Angle::ZERO,
+            Angle::ZERO,
+        ),
+    );
+    let dir = scratch_dir("water-of-one-block");
+    save_world(&dir, &sim, &world, &then, &test_items(), blocks_then).expect("save");
+    let (_, loaded) = load_world(&dir, &now, &test_items(), blocks).expect("load");
+    std::fs::remove_dir_all(&dir).ok();
+
+    let block = loaded.block_at(4, -60, 2, blocks);
+    assert_eq!(now.name_of(block), Some("cubara:water"));
+    assert_eq!(
+        now.fluid_state(block),
+        Some(cubara_voxel::FluidState::Source)
+    );
+    assert_eq!(block, blocks.water, "what the generator's own water is");
 }
 
 #[test]
@@ -552,6 +598,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -569,6 +617,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -586,6 +636,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 interact: Interact::None,
                 wood: cubara_voxel::Wood::None,
                 sapling_of: None,
+                light: None,
+                emits: 0,
             },
         ),
     ])

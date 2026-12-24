@@ -204,10 +204,10 @@ pub fn run(
                 water: cubara_render::WaterView {
                     under_water: crate::streaming::eye_under_water(
                         glam::DVec3::from(eye),
-                        |[x, y, z]| world.block_at(x, y, z, blocks) == blocks.water,
+                        |[x, y, z]| world.is_water_at(x, y, z, blocks),
                     ),
                     depth: crate::streaming::eye_water_depth(glam::DVec3::from(eye), |[x, y, z]| {
-                        world.block_at(x, y, z, blocks) == blocks.water
+                        world.is_water_at(x, y, z, blocks)
                     }),
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
                     clock: 0.0,

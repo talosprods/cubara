@@ -13,8 +13,10 @@ use std::sync::Arc;
 
 use cubara_voxel::rock::{DECK, ROCKS};
 
+use super::winding::Corner;
 use super::{Bed, NUMBERS};
-use crate::worldgen::canyon::keep::Keep;
+use crate::keep::Keep;
+use crate::worldgen::canyon::calm::WHOLE;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::rock::{Stack, THICKNESS};
 use crate::worldgen::salts::{BED_ROCK, LENS_COUNT, LENS_PLACE, LENS_ROCK, PAGE_ORDER, WEIGHTS};
@@ -69,12 +71,14 @@ pub(super) struct Boundary {
 }
 
 impl Boundary {
-    /// Its height in the stack where the three noises are `shifts` (1/1024).
+    /// Its height in the stack at `corner`.
     #[inline]
-    pub(super) fn edge(&self, shifts: &[i32; 3]) -> i64 {
+    pub(super) fn edge(&self, corner: &Corner) -> i64 {
         let [a, b, c] = self.weights;
+        let shifts = &corner.shifts;
         let sum = a * shifts[0] + b * shifts[1] + c * shifts[2];
-        self.at + self.open + i64::from(((sum >> 10) * MOVE) >> 10)
+        let open = (self.open * i64::from(corner.open)) >> WHOLE.trailing_zeros();
+        self.at + open + i64::from(((sum >> 10) * MOVE) >> 10)
     }
 }
 
@@ -401,8 +405,15 @@ mod tests {
     fn the_farthest_a_boundary_reaches_is_pinned() {
         let beds = Beds::new(&Stack::new(1000, false), 1000);
         let far = |b: &Boundary| {
-            let shifts = |sign: i32| b.weights.map(|w| sign * 1024 * w.signum());
-            let moved = [-1, 1].map(|sign| (b.edge(&shifts(sign)) - b.at).abs());
+            let moved = [-1, 1].map(|sign: i32| {
+                let corner = Corner {
+                    drop: 0,
+                    shifts: b.weights.map(|w| sign * 1024 * w.signum()),
+                    open: WHOLE,
+                    calm: false,
+                };
+                (b.edge(&corner) - b.at).abs()
+            });
             moved[0].max(moved[1])
         };
         let all = beds.down_from(20_000 * 256).take(40_000);

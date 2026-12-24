@@ -25,6 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::keep;
 use crate::worldgen::hydro::{segment_distance, Hydro, Near};
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
@@ -34,14 +35,16 @@ use crate::worldgen::map::node::{flag, wet_state, DX, DZ};
 use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
+pub mod calm;
 pub mod ground;
-pub(crate) mod keep;
 pub mod lift;
 mod most;
 pub mod walls;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_calm;
 #[cfg(test)]
 mod tests_far;
 #[cfg(test)]
@@ -762,6 +765,9 @@ const KEEP_WALLS: usize = 8;
 pub struct Store {
     cells: keep::Keep<(i64, i64), CellPlan>,
     walls: keep::Keep<(i64, i64, usize), walls::Walls>,
+    /// What the walls make of the winding of the rock round them; made only where
+    /// the rock winds, in a world with rock layers.
+    calms: keep::Keep<(i64, i64, usize), calm::Calm>,
     /// The climb every canyon's walls take: the stack of the maps' seed, made
     /// with the first record.
     climb: std::sync::OnceLock<Arc<walls::Climb>>,
@@ -772,6 +778,7 @@ impl Default for Store {
         Self {
             cells: keep::Keep::new(KEEP_CELLS),
             walls: keep::Keep::new(KEEP_WALLS),
+            calms: keep::Keep::new(KEEP_WALLS),
             climb: std::sync::OnceLock::new(),
         }
     }
@@ -825,6 +832,26 @@ impl Store {
     /// The walls of canyon `k` of cell `(ci, cj)` if they are made.
     pub(crate) fn peek_walls(&self, ci: i64, cj: i64, k: usize) -> Option<Arc<walls::Walls>> {
         self.walls.peek((ci, cj, k))
+    }
+
+    /// What the walls of canyon `k` of `plan` make of the winding round them, made
+    /// if it is not yet from the walls that `walls` gives; and whether this call made
+    /// it.
+    pub(crate) fn calm(
+        &self,
+        plan: &CellPlan,
+        k: usize,
+        maps: &Maps,
+        walls: impl FnOnce() -> Arc<walls::Walls>,
+    ) -> (Arc<calm::Calm>, bool) {
+        let (ci, cj) = plan.cell;
+        self.calms
+            .get((ci, cj, k), || calm::Calm::new(maps, walls()))
+    }
+
+    /// Whether that is made for canyon `k` of cell `(ci, cj)`.
+    pub(crate) fn has_calm(&self, ci: i64, cj: i64, k: usize) -> bool {
+        self.calms.peek((ci, cj, k)).is_some()
     }
 }
 

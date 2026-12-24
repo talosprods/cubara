@@ -541,10 +541,13 @@ the same day:
 #### Not in phase 3
 
 - The underground (caves at scale) is a later, larger phase.
-- Boats, villages and routes along the rivers, climbing aids, shadows, light
-  sources, weather events, and the game-rules screen. *(2026-12-23: the owner
-  asked for a light engine now, and for a design of structures and villages; see
-  "Recorded, 2026-12-23".)*
+- Boats, villages and routes along the rivers, climbing aids, weather events,
+  and the game-rules screen. *(2026-12-23: the owner asked for a design of
+  structures and villages; see "Recorded, 2026-12-23".)*
+- Shadows and light sources stood in this list until 2026-12-23, when the owner
+  asked for them: *"een light engine en goede fluid simulation voor het water
+  zouden nice zijn"*. They are in this phase now, step by step as
+  [`docs/LIGHT.md`](docs/LIGHT.md) §11 has them.
 - Crops, until the owner shapes them.
 - **2.9b (hunger, food, the first hostile mobs): later.** The owner decided
   this on 2026-11-09 (*"die kunnen later. we zijn toch nog bezig met de
