@@ -369,6 +369,12 @@ word 3:  as today
   - Between the parent's corners the parent draws a straight line of *curve values*. So take that line's value and store **the level whose curve value is nearest**, not the mean level:
     half way between 15 and 11 the mean level is 34% too dark, the nearest one 7% too bright [M]. The same for vertices the watertight pass inserts.
   - Level 3 has no parent level: it repeats `sky`.
+  - **As built (step 7), simpler, and weaker under the ground.** At level 0 `parent_sky` is 15 for a cell over the bare land's top (its ground or its water, with no trees and no edits) and the cell's own
+    `sky` at or under it. Over the land that *is* what the level above shows: it draws neither a tree's shade on the ground nor anything a player built, so the shade under a wood and the dark inside a house
+    fade out over level 0's band and nothing changes at the swap. Under the land the level above shows `coarse_sky`, its guess at the same solve, and here a vertex keeps its own level to the end of the band:
+    the swap shows the difference between the two, 0.2 of a level in the mean and four or more in one cell of sixty (§5.4's count). The rows above, the line of curve values between the parent's corners and
+    the tops of the level above are **not built**: they cost more than the rest of the job (step 7's text) for a difference that was not seen in the pictures. Coarse levels repeat `sky`.
+    *If a cave's floor is seen to jump where the levels meet below the player:* this bullet's rule for cells under the land, with the tops kept a chunk column at a time.
 - **`morph_level` is stamped on every vertex**, also on faces that do not move. Today those hold 0 and would read level 0's band on a level-1 node.
 - **Water** uses the same words 0 and 1. Its light is one value a face, from the front cell, and is in `WaterCell`'s merge key.
 - **`CoverVertex`** builds its words through `Vertex::new` today, with the face's *extent* in the tile fields. It gets a packer of its own, which keeps today's bits. Its rise needs 10 of 16, so its sky goes in the 6 left over.
@@ -598,7 +604,7 @@ Effect::SkyTop { x: i32, z: i32, y: i32 }        // 12 bytes and the tag
 - **On entering:** when a chunk column comes into a player's view, one for **every column in it that holds an edit**, in order of (x, z), *also when its top is the land's again*. `EditMap` never forgets a position, so a roof that went
   while he was away is told too. Leaving out the equal ones would leave him in its shade for ever.
 - **On a change:** the server marks the chunk column of an edit dirty: one insert in a set. Once every 15 ticks a worker takes the dirty columns and one snapshot, works out `sky_tops`, and compares with what it said last. What differs is sent.
-  It keeps the land's part of a chunk column's tops, 1 KB, so 4,096 changed cells in known columns cost at most 1.8 ms of a worker [C from ¹³⁹], and none of the tick.
+  It keeps the land's part of a chunk column's tops, 2 KB (with its trees, and bare: step 7's `parent_sky` asks the second), so 4,096 changed cells in known columns cost at most 1.8 ms of a worker [C from ¹³⁹], and none of the tick.
 - **On the client:** `told: HashMap<[i32; 2], i32>`. An edit the client applies moves its own entry by §5.1's rule at once: something not Clear above the top raises it, Clear at the top walks down. So light reacts the moment he digs; the server's next value corrects it.
 - It is no part of the simulation, so when it arrives may differ from run to run. The hash does not see it.
 - `VIEW_VERTICAL` goes from 8 to **10**: level 0 reaches 9 chunks up or down from the eye's own [C from `node.rs` `select_nodes`], and one more for a lamp just outside. A `const` assertion ties it to the schedule.
@@ -671,7 +677,7 @@ So it fits in the likely case and takes most of the room. That is why step 7 cou
 | A level-0 mesh job | 0.03 ms a channel that needs a solve [M]; while a view loads 0.08 to 0.2 ms a chunk [M], nearly all of it the land's facts; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
 | A coarse mesh job | +10% at most, with what the light does to the mesh; the light itself is under 1% [M] (§5.4) |
 | Cold start | +10%, measured with `node_burst_report` and the flight's first load |
-| `FactsCache` | at most 12,288 chunks: 6 MB, and 1,024 chunk columns of tops: 1 MB [C] |
+| `FactsCache` | at most 12,288 chunks: 6 MB, and 1,024 chunk columns of tops: 2 MB [C] |
 | Solver's work space | the box and two planes of 18 KB, 80 KB a worker, and 18 KB for each level of lamp in reach [C], used again |
 | GPU memory | 0 extra bytes a vertex; mountains 1.2 MB [C] |
 | Saved for light | nothing. The date, a lit furnace and a torch are saved, as data and blocks |
@@ -798,8 +804,30 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - **First commit: count.** Light in `MaskCell`, and `geometry_census` on the game's own land: valley, pass, peak, a river, a canyon, a cave country, with a switch for the merge key. No GPU needed. More than +3%: §10.1's lever.
 - Then corner light, the diagonal, `parent_sky` and the morph level on every vertex, §6.3's shader lines, the light in the tree models, the relight jobs.
 - A level-0 job gives the chunk it generated, before the edits, to `FactsCache`. Without that the land is generated once for its blocks and once for its light.
+  **Not built**: counted first, the whole of the light costs a level-0 job 1 to 11% with a cold cache (below), inside the 20% this would have bought room in.
 - `parent_sky` asks for the tops of the level above as far as light goes: 484 cells two blocks wide round a level-0 chunk, of which its job knows a hundred. Worked out for one chunk alone they take 0.3 to 0.6 ms on
   ordinary land and 3.4 ms on a steep flank [M, GitHub's machine], more than the rest of the job. So they are kept as the land's tops are, a chunk column at a time: 64 cells, once for all who ask.
+  **Not built**: §6.2's "as built" says what `parent_sky` is instead, and what that gives up.
+- **The count, as built** [M, GitHub's Linux machine, `CENSUS_LIGHT=1 cargo run --release -p cubara-world --example geometry_census`: the 567 level-0 and 175 level-1 nodes round each place, light in the
+  merge key against light out of it]:
+
+  | Place | Quads, level 0 | Quads, level 1 | Job, level 0 (cold cache, warm) | Job, level 1 |
+  |---|---|---|---|---|
+  | valley | +1.6% | +0.7% | -3%, -7% | +10%, +10% |
+  | pass | +1.1% | +1.2% | +4%, +3% | +8%, +8% |
+  | peak | +1.2% | +0.6% | +11%, +5% | +14%, +13% |
+  | river | +0.7% | +0.6% | +3%, +1% | +7%, +7% |
+  | canyon | +0.8% | +0.9% | +2%, 0% | +2%, +2% |
+  | cave country | +1.6% | +1.2% | +3%, +2% | +7%, +8% |
+
+  Quads stay under the 3% at which §10.1's lever (merging on light in steps of two levels) would have been pulled, so light is in the merge key whole. Level 0 is inside its 20%. **Level 1 is over its 10% at
+  the peak and on it in the valley**, on one run each on a shared machine whose runs differ by several percent (the valley's level 0 came out faster with light than without). What it pays for is the top of
+  each of its cells, asked of the land a second time after the job made them for its blocks; handing the job's own tops to the light is the lever, and is not built.
+- **Trees' models keep their own shade**, and no light is baked into them: a tree's blocks at level 0 turn to daylight over the band as the ground under them does (§6.2), which is the tree the model draws.
+  §6.3's "Trees too" waits for the day the shade under a wood is wanted at every distance.
+- **An edit's relight is a plain re-mesh**: the game names `chunks_lit_by_edit`'s chunks after `chunks_affected_by_edit`'s and each is meshed again and uploaded. §5.5's `shown_light` and its "unchanged" answer
+  are not built, so nothing has to be sticky; what it would save is the upload of a chunk whose light an edit could have changed and did not.
+- **The late cover is drawn in full daylight**, as it was: it lies on the tops of the land, which the level it covers for shows in daylight too.
 - Files: `voxel/src/{voxel,parent,watertight,late_cover}.rs`, `world/src/mesh.rs`, `shaders/{light (new),mesh,water,cover,trees,far,far_trees}.wgsl`, `render/src/{trees,far_trees}.rs`, `app/src/{game,streaming,arena_capacity}.rs`.
 - A flag `--light off` (level 15 everywhere, light out of the merge key) stays in the build, so one build can be measured against itself.
 - After 4, 5, 6. Costs: §10.1 and §10.2; the arena must still hold the worst selection. Goldens with caves, trees or lakes change; the PR lists each and says why the new one is right.
@@ -896,8 +924,9 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 
 1. **Step 1 on the M3 is an argument, not a number.** Same inputs, less work a pixel. But paper has been wrong on that machine before. There is a rule for it.
 2. **Quad counts come from made-up land**, and the two differ by a factor of four. Step 7 counts first.
-3. **The coarse formula** has no trees, and is wrong both ways inside bent cave mouths. `a_level_swap_changes_no_light` tests the swap, not the slope of the band.
-4. **Nine bits for the seasons** are fewer than the thirteen #371 wanted.
-5. **Rounded light.** Between two parent corners the blend can still be 11% too dark or 7% too bright, and 20% off in the worst corner [C]. The swap test holds that bound; nobody has seen it on a screen.
-6. **Relight = remesh** is counted for running water, not tried. The fluid design should be laid beside §9.3 before either is built.
-7. **The table's dusk colours** are written by reason, not by eye. The pictures of step 1 will change them.
+3. **Under the land a level swap shows the coarse formula's error** (§6.2, as built): a cave floor far below the player may change by a level or more where level 0 ends, and nothing tests that it does not.
+4. **The coarse formula** has no trees, and is wrong both ways inside bent cave mouths. `a_level_swap_changes_no_light` tests the swap, not the slope of the band.
+5. **Nine bits for the seasons** are fewer than the thirteen #371 wanted.
+6. **Rounded light.** Between two parent corners the blend can still be 11% too dark or 7% too bright, and 20% off in the worst corner [C]. The swap test holds that bound; nobody has seen it on a screen.
+7. **Relight = remesh** is counted for running water, not tried. The fluid design should be laid beside §9.3 before either is built.
+8. **The table's dusk colours** are written by reason, not by eye. The pictures of step 1 will change them.
