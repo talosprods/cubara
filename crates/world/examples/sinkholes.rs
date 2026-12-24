@@ -6,9 +6,10 @@
 //! ```
 //!
 //! First how many there are to a square kilometre round each of the gate's four eyes, and
-//! what it costs to decide them and to ask for them (§7). Then the nearest to the origin, each with six views as
-//! `--screenshot` wants to know them: over the ground on the side of the slope, half way
-//! down it, from the rim beside it, out of the cave, from the air, and from high up.
+//! what it costs to decide them and to ask for them (§7). Then the nearest to the origin,
+//! each with seven views as `--screenshot` wants to know them: from the slope's upper end,
+//! from the rim beside it, half way down, out of the cave, from the air, and from so far
+//! that the levels 1 and 2 draw it.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -78,10 +79,10 @@ fn views(gen: &WorldGen, hole: &Sinkhole) {
         "    air    {}",
         view(from(ends + 25 * BLOCK, 20 * BLOCK, 38.0), sunk)
     );
-    println!(
-        "    high   {}",
-        view(from(ends + 110 * BLOCK, 60 * BLOCK, 110.0), sunk)
-    );
+    for (name, blocks, up) in [("one", 110, 110.0), ("two", 300, 160.0)] {
+        let eye = from(ends + blocks * BLOCK, 60 * BLOCK, up);
+        println!("    {name}    {}", view(eye, sunk));
+    }
 }
 
 /// What the sinkholes cost once the maps are made: a node of the cracks, decided once,
@@ -98,7 +99,7 @@ fn costs(gen: &WorldGen) {
     let nodes = f64::from(SIDE).powi(2) / (a * a + b * b);
     let from = Instant::now();
     let reached = (0..CHUNKS).filter(|k| {
-        let min = [k * 389, k * 683].map(|v| v % SIDE - SIDE / 2 & !15);
+        let min = [k * 389, k * 683].map(|v| (v % SIDE - SIDE / 2) & !15);
         !black_box(gen.sinkholes(min, min.map(|v| v + 15))).is_empty()
     });
     let reached = reached.count();

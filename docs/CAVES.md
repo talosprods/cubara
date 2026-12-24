@@ -204,7 +204,7 @@ next leave no way round.
   - None where the slope could not be walked, where water is near (64 blocks), on a canyon's own ground, where the floor would lie under the sea's level, or where the
     land would sink by more than `DISTANT_CAVE_DEPTH` (24), which is what the far land allows for. Of nodes beside each other that are all fit, the one with the lowest
     number has it. So no two meet.
-  - That makes about two a square kilometre of land, as many round each of the four eyes of the gate [M]: 1.8 to 2.1.
+  - That makes about two a square kilometre of land, as many round each of the four eyes of the gate [M]: 1.6 to 1.8, and 1.9 on the tests' land.
   - It is decided once for each node, from the maps alone, and kept. No draw stands before it: the land is choosy enough.
   - *This design first had* a piece without a roof: a ramp 3 wide from the node up to the ground, which leaves a hole of 3 by 8 in the grass. From the ground that is a
     hole that somebody drilled, and every level of detail would have had to draw it as a pit. What was asked for is land that sank.
@@ -443,7 +443,7 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 | A column | less than today | no cave sample; the pit walk only in an open wall. A test of the distance to a sinkhole, in the jobs that one reaches |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
-| A node, for its sinkhole | **@NODE@**, once | one read of the ground; for one in seven some twenty more, and for the few that are left a look over 128 by 128 blocks. The last 4,096 are kept |
+| A node, for its sinkhole | **0.05 ms**, once [M, GitHub's Linux] | one read of the ground; for one in seven some twenty more, and for the few that are left a look over 128 by 128 blocks. The last 4,096 are kept |
 | A drowned node | **36 µs**, once | one node in 20: one read of its column, and eight hashes more for a node that passes. A block in its cell: three compares, and the four columns beside, which the seal reads already [E] |
 | A volcano's pipe | one compare a job outside its reach | within 500 blocks of an axis the price is `VOLCANOES.md`'s (its PR 3 measures a chunk with a pipe) |
 | `valley_level` | **1 µs** a square, once | a few reads of the minima kept per region [R: `Maps::node_range_in`]. It may make a level-3 region the tile needs anyway |

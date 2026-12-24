@@ -174,7 +174,9 @@ fn a_sinkhole_lies_well_on_the_land() {
             let [x, z] = at(-k);
             gen.ground_at(x, z).cover == Cover::Bare
         };
-        assert!((1..=8).any(is_rock), "no wall: {hole:?}");
+        // (Where the outline waves in, the wall stands before the mouth, on the floor.)
+        let foot = 1 - hole.shape.floor / BLOCK;
+        assert!((foot..=8).any(is_rock), "no wall: {hole:?}");
         // The land before it sank, over the cave's floor.
         let over = |[x, z]: [i32; 2]| before.ground_at(x, z).surface + 1 - hole.floor;
         let [left, right] = hole.sides().map(|at| over(column_of(at)));
@@ -411,5 +413,5 @@ fn the_sinkholes_are_the_same_on_every_system() {
             sum = hash(sum, ground.surface.into(), is_rock);
         }
     }
-    assert_eq!((holes.len(), sum), (0, 0), "{sum:#x}");
+    assert_eq!((holes.len(), sum), (32, 0xbe19_7124_6eac_1b83), "{sum:#x}");
 }
