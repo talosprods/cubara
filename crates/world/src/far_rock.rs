@@ -368,3 +368,18 @@ impl<'a> Ask<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::climb;
+
+    /// **A quad climbs as the gentler side of it**, and on the edge of a cliff, a ridge or
+    /// in a hollow not at all.
+    #[test]
+    fn a_far_quad_climbs_as_its_gentler_side() {
+        assert_eq!(climb(10, 20, 26), 6);
+        assert_eq!(climb(26, 20, 10), -6);
+        assert_eq!(climb(20, 20, 90), 0);
+        assert_eq!(climb(10, 20, 10), 0);
+    }
+}
