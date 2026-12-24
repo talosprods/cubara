@@ -6788,10 +6788,12 @@ fn maps_mountains() {
     maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
 }
 
-/// **`rock_layers_far`**: the same valley and slopes with the rock in layers
-/// (`docs/ROCK_LAYERS.md` §7, PR 5), behind the switch the game does not turn yet. The
-/// stone that the slopes' steps show wears the mean colour of the beds in each wall:
-/// bands near by, and hardly more than the one mean of all rock farther off.
+/// **`rock_layers_far`**: a valley before a summit with the rock in layers
+/// (`docs/ROCK_LAYERS.md` §7, PR 5), behind the switch the game does not turn yet, on the
+/// land as it was before the decided one. Grass covers these slopes, so no beds show:
+/// what the picture holds is the stone in the sides of the quads, which has its share of
+/// the mean of all rock, and a few quads that are rock from above. Beds come into view
+/// where steep land is bare (#359).
 #[test]
 fn rock_layers_far() {
     use cubara_world::map::maps::Maps;
@@ -6802,7 +6804,7 @@ fn rock_layers_far() {
     maps_far_picture("rock_layers_far", &gen, eye, look, 20_000.0);
 }
 
-/// The eye and the look of the two above.
+/// The eye and the look of `maps_mountains` and `rock_layers_far`.
 fn valley_before_a_summit(gen: &cubara_world::WorldGen) -> (glam::DVec3, glam::Vec3) {
     let (px, pz) = cubara_world::places::peaks(gen, 1)[0];
     let summit = f64::from(gen.surface_height(px, pz));
