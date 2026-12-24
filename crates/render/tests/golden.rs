@@ -7111,6 +7111,56 @@ fn sky_at_hours(
     Some(frames)
 }
 
+/// **The land answers the sky** (design §7.1): an hour before sunset a wall that
+/// looks to the sun, one that looks away, the top of the ground and its underside
+/// each have the light `aggregate::face_light` says. All of one stone, so what
+/// differs in the pictures is the light.
+#[test]
+fn a_face_has_the_light_of_the_side_of_the_sky_it_looks_to() {
+    let registry = real_registry();
+    let stone = registry.id_of("cubara:stone").expect("stone");
+    let chunks = [(ChunkCoord::new(0, 0, 0), Chunk::from_fn(|_, _, _| stone))];
+    let lighting = cubara_render::Sky::at(19.25 / 24.0);
+    // The mean colour of a face that fills the picture, linear.
+    let seen = |n: glam::Vec3| {
+        // Not straight down: a camera has no upper side then.
+        let look = glam::Vec3::new(0.0, 0.0, 0.05) - n;
+        let shot = Shot {
+            width: 64,
+            height: 64,
+            camera: Some((glam::DVec3::splat(16.0) + n.as_dvec3() * 26.0, look)),
+            lighting,
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        let frame = headless::render_chunks(&chunks, shot)?;
+        let mut sum = glam::Vec3::ZERO;
+        for p in frame.pixels.as_chunks::<4>().0 {
+            sum += glam::Vec3::new(linear_of(p[0]), linear_of(p[1]), linear_of(p[2]));
+        }
+        Some(sum / (frame.width * frame.height) as f32)
+    };
+    let up = glam::Vec3::Y;
+    let sides = [-glam::Vec3::X, glam::Vec3::X, up, -up];
+    let Some(pictures) = sides.map(seen).into_iter().collect::<Option<Vec<_>>>() else {
+        headless::skip_or_require_gpu("a_face_has_the_light_of_the_side_of_the_sky_it_looks_to");
+        return;
+    };
+    let light = sides.map(|n| cubara_render::aggregate::face_light(n, &lighting));
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        let (drawn, told) = (pictures[i] / pictures[next], light[i] / light[next]);
+        eprintln!(
+            "{} against {}: {drawn}, by the CPU {told}",
+            sides[i], sides[next]
+        );
+        assert!(
+            ((drawn / told) - 1.0).abs().max_element() < 0.05,
+            "{drawn} {told}"
+        );
+    }
+}
+
 /// The hour `t` with one colour for the whole sky.
 fn flat_sky(t: f32) -> Lighting {
     cubara_render::Sky::at(t).with_sky_gradient(false)
