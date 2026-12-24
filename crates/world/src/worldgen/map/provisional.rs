@@ -68,7 +68,7 @@ pub const SIGHT_SLOPE: f64 = 0.006;
 /// `a_world_of_continents_and_seas` holds it (`docs/LAND.md` §3.2).
 ///
 /// PROVISIONAL: filled in by us (#569): 27.5% within his 25 to 30.
-pub const SEA_BIAS_DECIDED: f64 = 0.351;
+pub const SEA_BIAS_DECIDED: f64 = 0.324;
 
 /// How deep an arm of the sea cuts into the land field at its core. The field
 /// rises by about 1 in 130 km inland, so 0.9 lets an arm reach about 100 km
