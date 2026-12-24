@@ -101,7 +101,7 @@ pub struct LandRules {
 
 /// What steep land wears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Steep {
+pub enum SteepLand {
     /// Grass and soil, as level land does.
     Grown,
     /// Bare rock where the ground steps 3 blocks to one of the four beside it.
@@ -120,7 +120,7 @@ impl LandRules {
         climate: false,
         pans: false,
         ranges: false,
-        steep: Steep::Grown,
+        steep: SteepLand::Grown,
     };
     /// The land as the owner decided it, as far as it is built.
     pub const DECIDED: Self = Self {
@@ -129,7 +129,7 @@ impl LandRules {
         climate: false,
         pans: false,
         ranges: false,
-        steep: Steep::Steps,
+        steep: SteepLand::Steps,
     };
 }
 

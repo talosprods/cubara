@@ -1,4 +1,4 @@
-//! **Steep land is bare rock** (`docs/BIOMES.md` §7.2, rule 3; issue #359): no grass, no
+//! **SteepLand land is bare rock** (`docs/BIOMES.md` §7.2, rule 3; issue #359): no grass, no
 //! soil and no tree where the ground climbs too fast to hold them.
 //!
 //! The answer is a field of the column record ([`Cover::Steep`]), so a block, a coarse
@@ -6,12 +6,12 @@
 //! a rule of their own ([`Cover::Bare`], [`Cover::Bench`]) and keep it.
 
 use super::{Cover, Ground, WorldGen, APRON, GROUND_DIRECTIONS, SEA_LEVEL, SOIL_DEPTH};
-use crate::worldgen::map::land::Steep;
+use crate::worldgen::map::land::SteepLand;
 use cubara_voxel::Chunk;
 
-/// The step to a column beside it that bares the ground, in blocks ([`Steep::Steps`]).
+/// The step to a column beside it that bares the ground, in blocks ([`SteepLand::Steps`]).
 const STEP: i64 = 3;
-/// How far the ground climbs over one block where [`Steep::Climbs`] bares it, 1/256
+/// How far the ground climbs over one block where [`SteepLand::Climbs`] bares it, 1/256
 /// block. PROVISIONAL.
 const CLIMB: i64 = 640;
 
@@ -25,18 +25,18 @@ impl Ground {
 
     /// **This ground as the land beside it leaves it**: bare rock where that is steep.
     /// `beside(d)` are the four grounds round it ([`GROUND_DIRECTIONS`]).
-    pub(super) fn among(self, rule: Steep, beside: impl Fn(usize) -> Ground) -> Self {
+    pub(super) fn among(self, rule: SteepLand, beside: impl Fn(usize) -> Ground) -> Self {
         if self.cover != Cover::Land || self.water.is_some() {
             return self;
         }
         let own = self.stands();
         let steep = match rule {
-            Steep::Grown => false,
-            Steep::Steps => (0..4).any(|d| {
+            SteepLand::Grown => false,
+            SteepLand::Steps => (0..4).any(|d| {
                 let step = beside(d).stands().div_euclid(256) - own.div_euclid(256);
                 step.abs() >= STEP
             }),
-            Steep::Climbs => {
+            SteepLand::Climbs => {
                 // Along each axis the steeper of its two sides: a crest falls both ways.
                 let climb = |d: usize| (beside(d).stands() - own).abs();
                 let [x, z] = [climb(0).max(climb(1)), climb(2).max(climb(3))];
@@ -57,9 +57,9 @@ impl Ground {
 impl WorldGen {
     /// What steep land wears in this world.
     #[inline]
-    pub(super) fn steep_rule(&self) -> Steep {
+    pub(super) fn steep_rule(&self) -> SteepLand {
         if self.on_test_land() {
-            Steep::Grown
+            SteepLand::Grown
         } else {
             self.maps.steep_rule()
         }
@@ -81,7 +81,7 @@ impl WorldGen {
             g.surface >= origin[1] && g.surface - SOIL_DEPTH < origin[1] + Chunk::SIZE as i32
         };
         let mut own = columns[1..LAST].iter().flat_map(|row| &row[1..LAST]);
-        if rule == Steep::Grown || !own.any(holds_soil) {
+        if rule == SteepLand::Grown || !own.any(holds_soil) {
             return;
         }
         if !ringed {
@@ -128,12 +128,12 @@ mod tests {
             let beside = |d: usize| dry(if d == side { 90 + step } else { 90 });
             let wears = |rule| dry(90).among(rule, beside).cover;
             let at = format!("side {side}, a step of {step}");
-            assert_eq!(wears(Steep::Steps) == Cover::Steep, bare, "{at}");
-            assert_eq!(wears(Steep::Grown), Cover::Land, "{at}");
+            assert_eq!(wears(SteepLand::Steps) == Cover::Steep, bare, "{at}");
+            assert_eq!(wears(SteepLand::Grown), Cover::Land, "{at}");
         }
         // Water counts as high as it stands, and what lies under it is not bared.
         let sea = Ground::dry_or_sea(70, Some(88), 0);
-        let steps = |own: Ground, beside: Ground| own.among(Steep::Steps, |_| beside).cover;
+        let steps = |own: Ground, beside: Ground| own.among(SteepLand::Steps, |_| beside).cover;
         assert_eq!(steps(dry(90), sea), Cover::Land, "a low bank");
         assert_eq!(steps(dry(91), sea), Cover::Steep, "a cliff over the water");
         assert_eq!(steps(sea, dry(99)), Cover::Land, "a bed");
@@ -155,7 +155,7 @@ mod tests {
                 let [dx, dz] = GROUND_DIRECTIONS[d];
                 at_height(own + dx * along + dz * across)
             };
-            at_height(own).among(Steep::Climbs, beside).cover
+            at_height(own).among(SteepLand::Climbs, beside).cover
         };
         for climb in [[639, 0], [0, -639], [450, 450]] {
             assert_eq!(wears(climb), Cover::Land, "{climb:?}");
@@ -232,7 +232,7 @@ mod tests {
             let [dx, dz] = GROUND_DIRECTIONS[d];
             (k as i32 + dz * WIDE + dx) as usize
         };
-        for rule in [Steep::Steps, Steep::Climbs] {
+        for rule in [SteepLand::Steps, SteepLand::Climbs] {
             let bare: Vec<bool> = (0..grounds.len())
                 .map(|k| {
                     let around = |d: usize| grounds[beside(k, d)];

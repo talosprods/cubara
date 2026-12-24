@@ -539,6 +539,8 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // before): the whole land is other ground, the fixture's region with it, and
 // what the region regenerates to is folded. The fixture's own files (its
 // edits and its player) are otherwise untouched.
+// Issue #359, `WORLDGEN_VERSION` 13 (steep land is bare rock): the same hand edit,
+// 9 to 13.
 const FIXTURE_HASH: u64 = 0xfe7c_42f0_1a8d_24c8;
 
 fn fixture_dir() -> PathBuf {
