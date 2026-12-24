@@ -1125,7 +1125,11 @@ mod tests {
 
     /// Blocks that are for the hand, whatever one holds (`ORES_AND_TOOLS.md`
     /// §4.2): leaves and torches. Water has no hardness and cannot be broken.
-    const FOR_THE_HAND: &[&str] = &["cubara:oak_leaves"];
+    const FOR_THE_HAND: &[&str] = &[
+        "cubara:oak_leaves",
+        "cubara:oak_leaves_placed",
+        "cubara:oak_sapling",
+    ];
 
     #[test]
     fn every_block_that_can_break_names_its_tool() {

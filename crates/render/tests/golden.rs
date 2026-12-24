@@ -1746,8 +1746,8 @@ fn a_sapling_stands_in_the_grass() {
         above[1] as f32 + 0.4,
         above[2] as f32 + 0.5,
     ];
-    let eye = glam::vec3(at[0] - 1.5, above[1] as f32 + 1.2, at[2] - 1.5);
-    let target = glam::vec3(at[0], at[1], at[2]);
+    let eye = glam::vec3(at[0] - 0.9, above[1] as f32 + 1.3, at[2] - 0.9);
+    let target = glam::vec3(at[0] + 0.2, above[1] as f32 - 0.2, at[2] + 0.2);
     let shot = Shot {
         water: Default::default(),
         morph: None,
