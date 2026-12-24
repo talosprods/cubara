@@ -720,11 +720,10 @@ fn the_full_thousand_pairs_have_identical_borders() {
 }
 
 /// A column inside a lake's outline where the column record says water stands at the
-/// lake's top: the nearest to its middle on a grid of a sixteenth of its radius.
+/// lake's top: the deepest on a grid of a sixteenth of its radius.
 fn lake_water_column(gen: &WorldGen, l: &Lake) -> Option<(i32, i32, i32)> {
     let top = SEA_LEVEL + super::hydro::lake_top(l)?.div_euclid(256);
     let step = ((l.r / 16.0) as i32).max(1);
-    // The deepest of them: in the middle a lake may be a wade deep.
     let mut best: Option<(i32, i32, i32)> = None;
     for k in -8..=8 {
         for j in -8..=8 {
@@ -751,67 +750,86 @@ fn lake_water_column(gen: &WorldGen, l: &Lake) -> Option<(i32, i32, i32)> {
 /// lake test's.)
 #[test]
 fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
-    // The lakes of the seeds by the height of their water, highest first; the first
-    // that has a column the record gives water to is the one.
+    let gens = SEEDS.map(|seed| (seed, WorldGen::new(seed)));
     let mut all: Vec<(i32, u64, Lake)> = Vec::new();
-    for seed in SEEDS {
-        for l in wet_lakes(&WorldGen::new(seed)) {
+    for (seed, gen) in &gens {
+        for l in wet_lakes(gen) {
             if let Some(top) = super::hydro::lake_top(&l) {
-                all.push((top.div_euclid(256), seed, l));
+                all.push((top.div_euclid(256), *seed, l));
             }
         }
     }
     all.sort_by_key(|&(top, seed, l)| (std::cmp::Reverse(top), seed, l.id));
-    let (over_sea, seed, lake) = all
-        .into_iter()
-        .take(12)
-        .find(|&(_, seed, l)| lake_water_column(&WorldGen::new(seed), &l).is_some())
-        .expect("a high lake that holds water");
-    println!("the highest lake: seed {seed}, water {over_sea} blocks over the sea");
-    assert!(
-        over_sea >= 50,
-        "the highest lake is {over_sea} over the sea"
-    );
-    let gen = WorldGen::new(seed);
-    let (x, z, top) = lake_water_column(&gen, &lake).expect("water in the middle");
-    let [cx, cz] = [x.div_euclid(16), z.div_euclid(16)];
-    let tile = gen.tiled([cx * 16 - 1, cz * 16 - 1], [cx * 16 + 16, cz * 16 + 16]);
-    assert!(
-        tile.water_bound() >= top,
-        "the bound on water ({}) is under the lake's water {top}",
-        tile.water_bound()
-    );
     let blocks = blocks();
-    let cell = |y: i32| {
-        let chunk = gen.generate([cx * 16, y.div_euclid(16) * 16, cz * 16], 1, blocks);
-        chunk.get(
-            x.rem_euclid(16) as usize,
-            y.rem_euclid(16) as usize,
-            z.rem_euclid(16) as usize,
-        )
-    };
-    assert_eq!(
-        cell(top),
-        blocks.water,
-        "water at the lake's top ({x}, {top}, {z})"
-    );
-    assert_eq!(cell(top + 1), BlockId::AIR, "air over it");
-    assert_eq!(cell(top - 3), blocks.water, "water under its top");
-    // The shore.
+    // From the highest lake down, until their shores held enough to tell: a tarn has few
+    // cells of water, and seldom a cave beside it.
     let mut seen = Seen::default();
-    for (sx, sz) in chunk_columns(&shore(&lake, 48)) {
-        let Some(rows) = rows_of_water(&gen, sx * 16 + 8, sz * 16 + 8) else {
+    let mut lakes = 0;
+    for (over_sea, seed, lake) in all.into_iter().take(12) {
+        let gen = &gens.iter().find(|(s, _)| *s == seed).expect("its seed").1;
+        // (A lake under a canyon's lift holds none.)
+        let Some((x, z, top)) = lake_water_column(gen, &lake) else {
             continue;
         };
-        for cy in rows {
-            walls(&gen, seed, [sx, cy, sz], &mut seen, false);
+        lakes += 1;
+        println!(
+            "seed {seed}: a lake of radius {:.0}, its water {over_sea} blocks over the sea",
+            lake.r
+        );
+        assert!(over_sea >= 50, "a high lake is {over_sea} over the sea");
+        let [cx, cz] = [x.div_euclid(16), z.div_euclid(16)];
+        let tile = gen.tiled([cx * 16 - 1, cz * 16 - 1], [cx * 16 + 16, cz * 16 + 16]);
+        assert!(
+            tile.water_bound() >= top,
+            "the bound on water ({}) is under the lake's water {top}",
+            tile.water_bound()
+        );
+        let cell = |y: i32| {
+            let chunk = gen.generate([cx * 16, y.div_euclid(16) * 16, cz * 16], 1, blocks);
+            chunk.get(
+                x.rem_euclid(16) as usize,
+                y.rem_euclid(16) as usize,
+                z.rem_euclid(16) as usize,
+            )
+        };
+        // Water from its floor up to its top, however deep it is there, ground under it
+        // and air over it.
+        let floor = gen.column(x, z).surface;
+        assert!(top - floor >= 2, "{} deep at its deepest", top - floor);
+        for y in floor + 1..=top {
+            assert_eq!(
+                cell(y),
+                blocks.water,
+                "({x}, {y}, {z}) in a lake of top {top}"
+            );
+        }
+        assert_eq!(cell(top + 1), BlockId::AIR, "air over it");
+        assert!(
+            ![blocks.water, BlockId::AIR].contains(&cell(floor)),
+            "ground under it"
+        );
+        // The shore.
+        for (sx, sz) in chunk_columns(&shore(&lake, 48)) {
+            let Some(rows) = rows_of_water(gen, sx * 16 + 8, sz * 16 + 8) else {
+                continue;
+            };
+            for cy in rows {
+                walls(gen, seed, [sx, cy, sz], &mut seen, false);
+            }
+        }
+        if seen.water >= 500 && seen.sealed >= 1 {
+            break;
         }
     }
-    eprintln!("the shore: {seen:?}");
-    assert!(seen.water >= 500, "{} water cells at the shore", seen.water);
+    eprintln!("{lakes} lakes, their shores: {seen:?}");
+    assert!(
+        seen.water >= 500,
+        "{} water cells at the shores",
+        seen.water
+    );
     assert!(
         seen.sealed >= 1,
-        "no cave cell beside the lake was sealed: nothing tested"
+        "no cave cell beside a lake was sealed: nothing tested"
     );
 }
 
