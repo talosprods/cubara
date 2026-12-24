@@ -1,0 +1,288 @@
+//! Where to look at a canyon from (`docs/PHASE3_ARCHITECTURE.md` §12.21): the
+//! canyons nearest the middle of the world, each with what it is and three view
+//! points in it, ready to give to `--eye` and `--look`: from the rim, from the
+//! floor at a player's eye, and from the air.
+//!
+//! ```text
+//! cargo run --release -p cubara-world --example canyon_views -- [cells round the middle] [how many]
+//! ```
+//!
+//! A view point is found by looking: from places along the canyon rays are
+//! walked over the ground the world has there, and the place whose picture shows
+//! most of the canyon is printed.
+
+use cubara_world::canyon::{Canyon, CellPlan, Kind};
+use cubara_world::climate::climate;
+use cubara_world::{WorldGen, DEFAULT_SEED};
+
+/// A player's eye over the top of the block they stand on, blocks.
+const EYE: f64 = 1.0 + 1.62;
+
+type V3 = [f64; 3];
+
+fn unit(v: V3) -> V3 {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    [v[0] / l, v[1] / l, v[2] / l]
+}
+
+fn ground(gen: &WorldGen, x: f64, z: f64) -> f64 {
+    f64::from(gen.surface_height(x.floor() as i32, z.floor() as i32))
+}
+
+/// What a ray met: how far, and how high the ground there is.
+fn ray(gen: &WorldGen, eye: V3, dir: V3) -> Option<(f64, f64)> {
+    let mut t = 1.0;
+    while t < 3000.0 {
+        let p = [
+            eye[0] + dir[0] * t,
+            eye[1] + dir[1] * t,
+            eye[2] + dir[2] * t,
+        ];
+        let g = ground(gen, p[0], p[2]);
+        if p[1] <= g + 1.0 {
+            return Some((t, g));
+        }
+        if dir[1] > 0.0 && p[1] > eye[1] + 600.0 {
+            return None;
+        }
+        t += (t * 0.03).max(1.0);
+    }
+    None
+}
+
+/// How good the picture from `eye` along `look` is: the share of its rays that
+/// meet the canyon (the floor counts most), less those that meet the ground at
+/// one's feet and, over a third of them, the sky.
+fn score(gen: &WorldGen, eye: V3, look: V3, low: f64, high: f64) -> f64 {
+    let f = unit(look);
+    let r = unit([-f[2], 0.0, f[0]]);
+    let u = [
+        r[1] * f[2] - r[2] * f[1],
+        r[2] * f[0] - r[0] * f[2],
+        r[0] * f[1] - r[1] * f[0],
+    ];
+    let (nx, ny) = (16, 9);
+    let (mut good, mut sky) = (0.0, 0.0);
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = (f64::from(i) + 0.5) / f64::from(nx) * 2.0 - 1.0;
+            let b = 1.0 - (f64::from(j) + 0.5) / f64::from(ny) * 2.0;
+            let d = unit([
+                f[0] + r[0] * a * 1.03 - u[0] * b * 0.58,
+                f[1] + r[1] * a * 1.03 - u[1] * b * 0.58,
+                f[2] + r[2] * a * 1.03 - u[2] * b * 0.58,
+            ]);
+            match ray(gen, eye, d) {
+                None => sky += 1.0,
+                Some((t, _)) if t < 25.0 => good -= 1.0,
+                Some((t, g)) => {
+                    let deep = ((high - g) / (high - low)).clamp(0.0, 1.0);
+                    good += (0.4 + 0.6 * deep) * (t / 150.0).min(1.0);
+                }
+            }
+        }
+    }
+    let n = f64::from(nx * ny);
+    good / n - ((sky / n - 0.33f64).max(0.0)) * 2.0
+}
+
+fn show(v: V3) -> String {
+    format!("{:.1},{:.1},{:.1}", v[0], v[1], v[2])
+}
+
+fn look(v: V3) -> String {
+    let v = unit(v);
+    format!("{:.3},{:.3},{:.3}", v[0], v[1], v[2])
+}
+
+fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
+    let c: &Canyon = &plan.canyons[k];
+    let walls = gen.maps().canyon_walls(plan, k);
+    // The river's own line in the canyon, point by point.
+    let trunk: Vec<[f64; 2]> = walls
+        .pieces()
+        .iter()
+        .filter(|p| p.trunk && p.umax == 0.0)
+        .flat_map(|p| walls.points_of(p).iter().map(|q| [q.x, q.z]))
+        .collect();
+    let nearest = |p: [f64; 2]| {
+        trunk
+            .iter()
+            .copied()
+            .min_by(|a, b| {
+                let d = |q: &[f64; 2]| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+                d(a).total_cmp(&d(b))
+            })
+            .expect("a river")
+    };
+    let mut run = vec![0.0f64];
+    for w in c.stretch.windows(2) {
+        let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+        run.push(run[run.len() - 1] + d);
+    }
+    let length = run[run.len() - 1];
+    let at = |s: f64| {
+        let i = run.partition_point(|r| *r < s).min(run.len() - 1);
+        c.stretch[i]
+    };
+    let mid = nearest(at(length / 2.0));
+    let (mx, mz) = (mid[0] as i32, mid[1] as i32);
+    let cl = climate(gen.maps(), mx, mz);
+    println!(
+        "\n== cell {:?} {k}: {:?}, the middle at {mx} {mz}, {:.1} km from 0 0, {:.1} km long, lifted {} blocks, steep {:.2}, floor {:.0} either side, wetness {} of 1000, {:.1} degrees at sea level, a river of {:.0} km2",
+        plan.cell,
+        c.kind,
+        (mid[0].powi(2) + mid[1].powi(2)).sqrt() / 1000.0,
+        length / 1000.0,
+        c.lift / 256,
+        c.steep,
+        c.floor,
+        cl.wet,
+        f64::from(cl.t_sl) / 100.0,
+        c.area as f64 / 976.5625,
+    );
+    let mut best: [Option<(f64, V3, V3)>; 3] = [None; 3];
+    let keep = |slot: &mut Option<(f64, V3, V3)>, s: f64, e: V3, l: V3| {
+        if slot.is_none_or(|(b, _, _)| s > b) {
+            *slot = Some((s, e, l));
+        }
+    };
+    let mut widths = Vec::new();
+    for n in 0..=16 {
+        let s = length * (0.25 + 0.5 * f64::from(n) / 16.0);
+        let m = nearest(at(s));
+        let lift = f64::from(c.lift_at(m[0] as i32, m[1] as i32)) / 256.0;
+        if lift < 0.8 * f64::from(c.lift) / 256.0 {
+            continue;
+        }
+        let (a, b) = (nearest(at(s - 400.0)), nearest(at(s + 400.0)));
+        let along = unit([b[0] - a[0], 0.0, b[1] - a[1]]);
+        let across = [-along[2], 0.0, along[0]];
+        let low = ground(gen, m[0], m[1]);
+        let high = low + 0.92 * lift;
+        // Out to both sides: where the floor ends, and the rim.
+        let mut foot = [0.0; 2];
+        let mut rim = [0.0; 2];
+        for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
+            let mut d = 0.0;
+            while d < 3000.0 {
+                let g = ground(
+                    gen,
+                    m[0] + across[0] * d * sign,
+                    m[1] + across[2] * d * sign,
+                );
+                if foot[side] == 0.0 && g > low + 0.15 * lift {
+                    foot[side] = d;
+                }
+                if g >= high {
+                    rim[side] = d;
+                    break;
+                }
+                d += 2.0;
+            }
+        }
+        if rim[0] == 0.0 || rim[1] == 0.0 {
+            continue;
+        }
+        widths.push((s, foot[0] + foot[1], rim[0] + rim[1], lift));
+        for sign in [1.0, -1.0] {
+            let way = [along[0] * sign, 0.0, along[2] * sign];
+            // The air: over the canyon, looking along it.
+            let back = 500.0 + (rim[0] + rim[1]) * 0.4;
+            let mid = (rim[0] - rim[1]) / 2.0;
+            let e = [
+                m[0] + across[0] * mid - way[0] * back,
+                high + 90.0 + (rim[0] + rim[1]) * 0.12,
+                m[1] + across[2] * mid - way[2] * back,
+            ];
+            if e[1] > ground(gen, e[0], e[2]) + 40.0 {
+                let l = [way[0], -0.42, way[2]];
+                keep(&mut best[2], score(gen, e, l, low, high), e, l);
+            }
+            // The rim, either side: at the edge, looking along and across.
+            for (side, out) in [1.0, -1.0].into_iter().enumerate() {
+                for d in [2.0, 6.0] {
+                    let d = rim[side] + d;
+                    let (x, z) = (m[0] + across[0] * d * out, m[1] + across[2] * d * out);
+                    let e = [x, ground(gen, x, z) + EYE, z];
+                    let l = [
+                        way[0] - across[0] * out * 0.6,
+                        -0.30,
+                        way[2] - across[2] * out * 0.6,
+                    ];
+                    keep(&mut best[0], score(gen, e, l, low, high), e, l);
+                }
+            }
+            // The floor: on a dry column, looking along the canyon.
+            for d in [-0.6, -0.4, -0.25, 0.25, 0.4, 0.6] {
+                let d = if d > 0.0 { d * foot[0] } else { d * foot[1] };
+                let (x, z) = (m[0] + across[0] * d, m[1] + across[2] * d);
+                let col = gen.column(x.floor() as i32, z.floor() as i32);
+                if col.water_top.is_some() || col.top != col.surface {
+                    continue;
+                }
+                let e = [x, f64::from(col.top) + EYE, z];
+                let turn = if d > 0.0 { -0.25 } else { 0.25 };
+                let l = [way[0] + across[0] * turn, 0.12, way[2] + across[2] * turn];
+                keep(&mut best[1], score(gen, e, l, low, high), e, l);
+            }
+        }
+    }
+    for (s, floor, rim, lift) in widths.iter().step_by(4) {
+        println!(
+            "   {:.1} km down: the floor {floor:.0} wide, rim to rim {rim:.0}, {lift:.0} deep",
+            s / 1000.0
+        );
+    }
+    for (name, b) in ["rim", "floor", "air"].iter().zip(best) {
+        if let Some((s, e, l)) = b {
+            println!("   {name}: --eye {} --look {}   ({s:.2})", show(e), look(l));
+        }
+    }
+}
+
+fn main() {
+    let a: Vec<i64> = std::env::args()
+        .skip(1)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    let (round, many) = (
+        a.first().copied().unwrap_or(2),
+        a.get(1).copied().unwrap_or(8),
+    );
+    let gen = WorldGen::new(DEFAULT_SEED);
+    let mut found = Vec::new();
+    for cj in -round..=round {
+        for ci in -round..=round {
+            let plan = gen.maps().canyon_cell(ci, cj).expect("maps with canyons");
+            for k in 0..plan.canyons.len() {
+                let c = &plan.canyons[k];
+                let m = c.stretch[c.stretch.len() / 2];
+                let d = (m[0] * m[0] + m[1] * m[1]).sqrt();
+                let cl = climate(gen.maps(), m[0] as i32, m[1] as i32);
+                println!(
+                    "cell {:?} {k}: {:?}, middle {:.0} {:.0}, {:.1} km away, lift {}, floor {:.0}, wetness {}, {:.1} degrees",
+                    plan.cell,
+                    c.kind,
+                    m[0],
+                    m[1],
+                    d / 1000.0,
+                    c.lift / 256,
+                    c.floor,
+                    cl.wet,
+                    f64::from(cl.t_sl) / 100.0
+                );
+                found.push((d as i64, plan.clone(), k, c.kind == Kind::Wide));
+            }
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    println!(
+        "{} canyons in {} cells",
+        found.len(),
+        (2 * round + 1).pow(2)
+    );
+    for (_, plan, k, _) in found.iter().take(many as usize) {
+        views(&gen, plan, *k);
+    }
+}
