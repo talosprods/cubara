@@ -74,7 +74,7 @@ impl Flood {
         }
         match tick {
             200 => s.install_shard(&self.shard),
-            240 => s.save_to(&self.saved).expect("saved"),
+            240 => drop(s.save_to(&self.saved).expect("saved")),
             330 => {
                 assert!(s.load_from(&self.saved), "it loads");
                 std::fs::remove_dir_all(&self.saved).ok();

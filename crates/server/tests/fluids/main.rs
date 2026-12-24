@@ -40,7 +40,8 @@ impl Rig {
         rig
     }
 
-    /// Puts somebody's feet in the block `at`. Nobody falls: these tests move nobody.
+    /// Puts somebody's feet in the block `at`. Nobody falls: these tests move nobody. What
+    /// waited for him there is woken by the next tick.
     fn stand(&mut self, who: PlayerId, at: Cell) {
         self.s.sim.player_mut(who).pos = FixedVec3::from_blocks(at[0], at[1], at[2]);
     }
@@ -186,19 +187,21 @@ fn water_poured_on_a_floor_spreads_and_drains() {
 #[test]
 fn a_drained_flood_is_the_generated_world_again() {
     let mut rig = Rig::new();
-    // Off a small ledge, so that it falls to the land or the sea far below.
-    rig.floor(HIGH, [0, 0], [2, 2]);
-    rig.stand(rig.who, [0, HIGH - 100, 0]);
+    // Off a small ledge, so that it falls to the land or the sea below.
+    let land = rig.s.world.column(0, 0);
+    let ledge = land.water_top.unwrap_or(land.top) + 24;
+    rig.stand(rig.who, [0, ledge, 0]);
+    rig.floor(ledge, [0, 0], [2, 2]);
     let before = rig.s.world.edit_count();
-    rig.put([1, HIGH, 1], rig.blocks.water);
+    rig.put([1, ledge, 1], rig.blocks.water);
     rig.run(40 * FLUID_TICK);
     let most = rig.poured().len();
     assert!(most > 100, "only {most} blocks ran");
-    rig.put([1, HIGH, 1], BlockId::AIR);
+    rig.put([1, ledge, 1], BlockId::AIR);
     rig.settle();
-    assert!(rig.s.world.fluids().is_empty());
+    assert!(rig.s.world.fluids().is_empty(), "some of it waits");
     let untouched = World::with_seed(rig.s.world.seed());
-    let floor = |p: Cell| p[1] == HIGH - 1;
+    let floor = |p: Cell| p[1] == ledge - 1;
     for (p, block) in rig.s.world.edits().filter(|&(p, _)| !floor(p)) {
         let made = untouched.block_at(p[0], p[1], p[2], rig.blocks);
         assert_eq!(block, made, "{p:?} is not as it was");
@@ -225,7 +228,8 @@ fn half_way() -> Rig {
     let edge = 16 * FLUID_RADIUS_H;
     rig.floor(HIGH, [edge - 4, -9], [edge + 24, 9]);
     rig.put([edge + 12, HIGH, 0], rig.blocks.water);
-    rig.put([edge + 12, HIGH, 2], rig.blocks.water);
+    // On the last column where it runs: what stands beside it waits as well.
+    rig.put([edge + 15, HIGH, 2], rig.blocks.water);
     rig.run(5 * FLUID_TICK + 7);
     rig
 }
@@ -435,6 +439,7 @@ fn a_column_falling_out_of_the_region_parks_and_resumes() {
         assert_eq!(lowest(&rig), is);
         feet = is;
         rig.stand(rig.who, [x, feet, z]);
+        rig.run(1);
     }
     assert!(stops.len() >= 2, "it stopped at {stops:?} only");
     let ground = rig.s.world.column(x, z);
@@ -584,6 +589,7 @@ fn water_waits_for_somebody() {
     let mut rig = Rig::new();
     pour(&mut rig);
     let who = rig.who;
+    rig.s.close_view(who);
     rig.s.sim.leave(who);
     rig.run(200);
     assert_eq!(rig.poured().len(), 36);
@@ -594,6 +600,7 @@ fn water_waits_for_somebody() {
     let edits = |told: Vec<Effect>| told.iter().map(|e| e.edits().count()).sum::<usize>();
     let other = rig.join([5, HIGH, 5]);
     rig.s.drain_effects_for(other);
+    rig.run(1);
     rig.settle();
     let mut watched = Rig::new();
     pour(&mut watched);

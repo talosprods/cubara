@@ -109,6 +109,10 @@ fn run(script: &Script, ticks: usize) -> FluidCost {
         ..FluidCost::default()
     };
     let [x, y, z] = script.walks_from;
+    // Whoever is there sees the land, so the maps have it already.
+    for (dx, dz) in (0..40 * 40).map(|k| (k % 40 - 16, k / 40 - 20)) {
+        std::hint::black_box(client.column(x + 16 * dx, z + 16 * dz));
+    }
     let feet = FixedVec3::from_blocks(x, y, z);
     server.sim.player_mut(who).pos = feet;
     server.refresh_views();
