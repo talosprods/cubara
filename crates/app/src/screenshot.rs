@@ -149,11 +149,23 @@ pub fn run(
                 .then(|| cubara_world::light::FactsCache::new(blocks, &registry));
             let built =
                 mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
+            // Nothing morphs, and the shade under a wood is gone by the
+            // finest ring's edge: as the game draws it.
+            let (drawn, rings_bands) = crate::streaming::lod_bands(
+                rings.schedule(),
+                VERTICAL_LOD_SQUASH,
+                false,
+                cubara_render::Transition::Dither,
+            );
             let shot = Shot {
                 width: v.size.0,
                 height: v.size.1,
                 region_radius: v.radius,
                 camera: Some((glam::Vec3::from(v.eye).as_dvec3(), glam::Vec3::from(v.look))),
+                morph: Some(cubara_render::late::LateBands {
+                    drawn,
+                    schedule: rings_bands,
+                }),
                 ..Shot::default()
             };
             let (min, max) = cubara_world::node::covered_box_3d(centre, &schedule);

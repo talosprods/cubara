@@ -1309,7 +1309,7 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
         width,
         height,
         camera: Some((eye, look)),
-        morph: Some(game_morph()),
+        morph: Some(cubara_render::late::LateBands::drawn(game_morph())),
         ..Shot::default()
     };
     let Some(sky) = sky_of(shot.clone()) else {

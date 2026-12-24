@@ -502,7 +502,9 @@ pub struct FrameUniform {
     /// The eye each level's morph metric is measured from, relative to the
     /// anchor -- the camera's, except in a measurement that moves one
     /// level's morph on its own. `[0].w` is the metric's vertical squash,
-    /// `[1].w` its vertical shift ([`MorphParams::shift`]).
+    /// `[1].w` its vertical shift ([`MorphParams::shift`]); `[2].w` and
+    /// `[3].w` the start and the end of the band the daylight turns over
+    /// ([`LateBands::light`](crate::late::LateBands::light)).
     morph_eye: [[f32; 4]; 4],
     /// [`crate::water::frame_uniform`]: the distances between which the
     /// voxel water turns opaque toward the far terrain (issue #341), and the
@@ -599,7 +601,7 @@ impl FrameUniform {
             haze: lighting.haze.uniform(),
             anchor: anchor::anchor_f32(anchor),
             morph_band: MorphParams::OFF.band_uniform(),
-            morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
+            morph_eye: [1.0, 0.0, MORPH_NEVER, MORPH_NEVER].map(|w| [eye.x, eye.y, eye.z, w]),
             water: [0.0; 4],
             ambient_color: [
                 lighting.ambient_color.x,
@@ -644,15 +646,19 @@ impl FrameUniform {
         [start, end, 0.0, 1.0]
     }
 
-    /// This frame with the distance morph `params` on, each level's metric
-    /// measured from `eyes` (relative to the anchor).
-    pub fn with_morph(mut self, params: &MorphParams, eyes: [glam::Vec3; 4]) -> Self {
-        self.morph_band = params.band_uniform();
-        for (slot, eye) in self.morph_eye.iter_mut().zip(eyes) {
-            *slot = [eye.x, eye.y, eye.z, 0.0];
-        }
-        self.morph_eye[0][3] = params.squash;
-        self.morph_eye[1][3] = params.shift;
+    /// This frame with the distance morph `bands.drawn` on, each level's
+    /// metric measured from `eyes` (relative to the anchor), and the finest
+    /// level's daylight turning into the level above's over
+    /// [`LateBands::light`](crate::late::LateBands::light). One squash and
+    /// one shift for both: they are the band's the light turns over, and
+    /// where that is not the drawn morph's no height reads them.
+    pub fn with_morph(mut self, bands: &crate::late::LateBands, eyes: [glam::Vec3; 4]) -> Self {
+        self.morph_band = bands.drawn.band_uniform();
+        let ((start, end), by) = bands
+            .light()
+            .unwrap_or(((MORPH_NEVER, MORPH_NEVER), &bands.drawn));
+        let w = [by.squash, by.shift, start, end];
+        self.morph_eye = std::array::from_fn(|i| [eyes[i].x, eyes[i].y, eyes[i].z, w[i]]);
         self
     }
 }
@@ -2348,7 +2354,15 @@ impl Renderer {
                 fog_end,
                 ..self.hour.unwrap_or_default()
             },
-            Some((self.morph, eyes)),
+            // The finest level's shade is gone by its ring's edge, whatever
+            // the frame morphs: the swap there may dissolve (#492).
+            Some((
+                crate::late::LateBands {
+                    drawn: self.morph,
+                    schedule: self.late_bands,
+                },
+                eyes,
+            )),
         );
     }
 
@@ -5565,7 +5579,7 @@ mod tests {
             for line in [
                 "let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));",
                 "let parent_sky = sky_curve(f32(in.packed0 >> 28u));",
-                "let sky = own_sky + (parent_sky - own_sky) * ",
+                "let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);",
             ] {
                 assert_eq!(wgsl.matches(line).count(), 1, "{name}: {line}");
             }
@@ -5669,6 +5683,56 @@ mod tests {
                     "{face:?}, latent {latent}, moving {delta}"
                 );
             }
+        }
+    }
+
+    /// **The daylight turns over the rings' band whatever is morphed**
+    /// (`LateBands::light`, `docs/LIGHT.md` §6.2): where a swap dissolves the
+    /// heights have no band, and the light has the schedule's, with the
+    /// metric it is measured by. Told of no rings, a vertex keeps its own.
+    #[test]
+    fn the_light_has_the_rings_band_also_where_nothing_morphs() {
+        use crate::late::LateBands;
+        let rings = MorphParams {
+            bands: [Some((96.0, 128.0)), Some((192.0, 240.0)), None, None],
+            squash: 2.0,
+            shift: 48.0,
+        };
+        let eyes = [1.0, 2.0, 3.0, 4.0].map(|x| glam::vec3(x, 5.0, 6.0));
+        let plain = FrameUniform::new(
+            glam::Mat4::IDENTITY,
+            glam::Vec3::ZERO,
+            anchor::ORIGIN,
+            Lighting::default(),
+        );
+        let w = |f: &FrameUniform| f.morph_eye.map(|e| e[3]);
+        let off = MorphParams::OFF.band_uniform();
+        let dissolving = plain.with_morph(
+            &LateBands {
+                drawn: MorphParams::OFF,
+                schedule: rings,
+            },
+            eyes,
+        );
+        assert_eq!(dissolving.morph_band, off, "a height moves");
+        assert_eq!(w(&dissolving), [2.0, 48.0, 96.0, 128.0]);
+        assert_eq!(dissolving.morph_eye.map(|e| e[0]), [1.0, 2.0, 3.0, 4.0]);
+        // The band that is drawn is the light's too, with or without a
+        // schedule beside it.
+        for schedule in [MorphParams::OFF, rings] {
+            let drawn = plain.with_morph(
+                &LateBands {
+                    drawn: rings,
+                    schedule,
+                },
+                eyes,
+            );
+            assert_eq!(drawn.morph_band, rings.band_uniform());
+            assert_eq!(w(&drawn), w(&dissolving));
+        }
+        for none in [plain, plain.with_morph(&LateBands::OFF, eyes)] {
+            assert_eq!(none.morph_band, off);
+            assert_eq!(w(&none), [1.0, 0.0, MORPH_NEVER, MORPH_NEVER]);
         }
     }
 

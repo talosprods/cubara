@@ -8,8 +8,9 @@
 //! nodes say the same of a cell they both read: no seam where they meet.
 //!
 //! **What the level above shows** (`parent_sky`) is what a face's light turns
-//! into over its level's morph band, so that the swap at the end of the band
-//! changes no light. It is one question with a short answer:
+//! into over its level's band in the ring schedule, so that the swap past the
+//! end of the band changes no light -- also a swap that dissolves, where no
+//! height moves over that band. It is one question with a short answer:
 //!
 //! - Over the bare land -- its ground, or its water -- the level above shows
 //!   daylight. That is where the two levels differ: level 0 has the shade of

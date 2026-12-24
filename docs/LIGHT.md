@@ -396,6 +396,9 @@ word 3:  as today
     the swap shows the difference between the two, 0.2 of a level in the mean and four or more in one cell of sixty (§5.4's count). The rows above, the line of curve values between the parent's corners and
     the tops of the level above are **not built**: they cost more than the rest of the job (step 7's text) for a difference that was not seen in the pictures. Coarse levels repeat `sky`.
     *If a cave's floor is seen to jump where the levels meet below the player:* this bullet's rule for cells under the land, with the tops kept a chunk column at a time.
+  - **The band is the rings', not the morph's** (as built, on top of #492). Where a swap dissolves, every level stands at its own heights and no vertex has a morph factor: a light that turned by that factor would never turn, and the shade
+    under a wood would stand whole at the ring's edge and dissolve into daylight in 0.4 s. `light_turned` (`morph.wgsl`) takes level 0's band from the ring schedule whatever is drawn (`LateBands::light`), so both kinds of swap find
+    the two levels lit alike. A node that is drawn again in other light is no swap and dissolves nothing.
 - **`morph_level` is stamped on every vertex**, also on faces that do not move. Today those hold 0 and would read level 0's band on a level-1 node.
 - **Water** uses the same words 0 and 1. Its light is one value a face, from the front cell, and is in `WaterCell`'s merge key.
 - **`CoverVertex`** builds its words through `Vertex::new` today, with the face's *extent* in the tile fields. It gets a packer of its own, which keeps today's bits. Its rise needs 10 of 16, so its sky goes in the 6 left over.
@@ -431,7 +434,7 @@ out.ao_haze.x = lit_ao * seen;
 out.ao_haze.y = max(haze * sky, moving_fog);        // or a black cave wall glows blue; the moving edge fog and the under-water branch stay as they are
 ```
 
-`morph` here is `morph_factor` of the place itself, **not** the colour morph's factor, which is 0 on faces without a parent.
+`morph` here is the factor of the place itself, **not** the colour morph's factor, which is 0 on faces without a parent. As built it is `light_turned`: the rings' band, also where nothing morphs (§6.2).
 
 - **Nothing is added between the stages and nothing per pixel.** About 20 operations a vertex are added. On the quiet M3 an extra compare, select and multiply in this very
   vertex stage read -0.1 and -0.2% (¹²⁸), a test per node -0.3 to -0.4% (¹²⁶ [R]). So budget 0.004 ms for this step and for step 4 each, and measure them apart (§11.3).

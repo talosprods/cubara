@@ -166,7 +166,12 @@ pub struct Shot {
     /// The distance morph's bands (issue #380), or `None` for none: every
     /// vertex is then drawn where it was meshed, as before the morph. `Some`
     /// measures each level's metric from the shot's own eye.
-    pub morph: Option<crate::render::MorphParams>,
+    ///
+    /// What is drawn morphed, and the rings' own bands, over which the
+    /// finest level's shade goes also where nothing is
+    /// ([`LateBands::light`](crate::late::LateBands::light)): the game's
+    /// picture, whose swaps dissolve, is the second without the first.
+    pub morph: Option<crate::late::LateBands>,
     /// The shot's view of the water (issue #341): whether its eye is in
     /// water, and where the far terrain joins. Explicit, like everything
     /// else a shot shows: a headless shot has no world to ask whether its
@@ -684,8 +689,8 @@ fn render_arena(
     let eye_rel = pose.relative_eye(anchor);
     let vp = pose.view_proj(width as f32 / height as f32, anchor);
     let frustum = Frustum::from_view_proj(vp);
-    if let Some(params) = &morph {
-        arena.set_morph(params, [eye_rel; 4]);
+    if let Some(bands) = &morph {
+        arena.set_morph(&bands.drawn, [eye_rel; 4]);
     }
     let draw_count = arena.prepare(&queue, &frustum);
     trees.prepare(&device, &queue, &frustum, arena.late());
@@ -756,7 +761,7 @@ fn render_arena(
         eye_rel,
         anchor,
         lighting,
-        morph.map(|params| (params, [eye_rel; 4])),
+        morph.map(|bands| (bands, [eye_rel; 4])),
     );
     // A one-shot capture (headless render/golden/`--screenshot`): the mesh
     // pipeline must match `lighting` in this exact frame, not a frame or two

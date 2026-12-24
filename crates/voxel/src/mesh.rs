@@ -606,7 +606,7 @@ impl Vertex {
     /// Returns a copy of this vertex in daylight of level `sky`
     /// (0..=[`MAX_LIGHT`]), where the parent level shows `parent_sky`
     /// (`docs/LIGHT.md` §6.2): `mesh.wgsl` goes from the one to the other
-    /// with the morph factor of the vertex's place.
+    /// over the finest level's band (`light_turned`).
     pub fn with_sky(self, sky: u32, parent_sky: u32) -> Self {
         debug_assert!(
             sky <= LIGHT_MASK && parent_sky <= LIGHT_MASK,

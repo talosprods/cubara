@@ -176,8 +176,8 @@ fn vs_main(in: VsIn) -> WaterOut {
     // does not jump when the levels swap. A coarse level's two are the same.
     let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
     let parent_sky = sky_curve(f32(in.packed0 >> 28u));
-    let turned = morph_factor(on_lattice, node_floor(origin.y), 0u);
-    let sky = own_sky + (parent_sky - own_sky) * turned;
+    let metric = morph_metric(on_lattice, node_floor(origin.y), 0u);
+    let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);
     let light = hour_light * (frame.zenith.w * seen_light(sky, hour_light));
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.

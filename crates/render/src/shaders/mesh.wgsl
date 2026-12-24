@@ -124,7 +124,8 @@ fn vs_main(in: VsIn) -> VsOut {
     // lowers the origin (`node_floor`, issue #380).
     let morph_level = (in.packed2 >> 20u) & 3u;
     let morph_delta = f32(bitcast<i32>(in.packed2) >> 22u) * 0.25;
-    let morph = morph_factor(on_lattice, node_floor(node_origin.y), morph_level);
+    let metric = morph_metric(on_lattice, node_floor(node_origin.y), morph_level);
+    let morph = morph_over(metric, morph_level);
     let on_grid = on_lattice + vec3<f32>(0.0, morph_delta * morph, 0.0);
     // Seal the cracks a greedy mesh's T-junctions leave: where a long quad's
     // edge passes a corner of the shorter quads beside it, the corner lands a
@@ -246,14 +247,14 @@ fn vs_main(in: VsIn) -> VsOut {
     let light = face_light(FACE_NORMALS[face]);
     // Daylight (`light.wgsl`, `docs/LIGHT.md` §6.3): the level at this corner
     // (word 0, bits 24-27), turning into what the level above shows here
-    // (bits 28-31) by the factor that moves the vertex -- of its place and
-    // its level, not the colour morph's, which is 0 on a face without a
-    // parent's look. It goes into the shade, so the pixel does nothing new.
+    // (bits 28-31) over the rings' band (`light_turned`), whether or not the
+    // vertex moves over it, and whether or not its face has a parent's look.
+    // It goes into the shade, so the pixel does nothing new.
     // The haze is light scattered on the way to the eye, and in a cave there
     // is none to scatter: without `* sky` a black wall glows blue.
     let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
     let parent_sky = sky_curve(f32(in.packed0 >> 28u));
-    let sky = own_sky + (parent_sky - own_sky) * morph;
+    let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     out.ao_haze = vec3<f32>(lit_ao * seen_light(sky, light), max(haze * sky, moving_fog), blend);

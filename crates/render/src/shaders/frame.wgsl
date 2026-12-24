@@ -27,7 +27,9 @@ struct Frame {
     // end) of levels 0 and 1 in [0], of 2 and 3 in [1]; a level that does
     // not morph has a band no metric reaches -- and the eye each level's
     // metric is measured from (the camera's but in a measurement), relative
-    // to the anchor. morph_eye[0].w is the metric's vertical squash.
+    // to the anchor. morph_eye[0].w is the metric's vertical squash, [1].w
+    // its shift; [2].w and [3].w are where the daylight's own band starts and
+    // ends (`light_turned`).
     morph_band: array<vec4<f32>, 2>,
     morph_eye: array<vec4<f32>, 4>,
     // Where the voxels' water turns opaque toward the far terrain: x, y the
