@@ -247,10 +247,12 @@ fn low_shores(maps: &Maps, pick: &dyn Fn(f64, f64) -> bool) -> (usize, usize) {
     for k in 0..6000i64 {
         let mut x = (hash(seed + 5, k, 0) % 800_000) as f64 - 400_000.0;
         let z = (hash(seed + 5, k, 1) % 800_000) as f64 - 400_000.0;
-        if maps.land_field(x, z).0 >= 0.0 || !pick(x, z) {
+        // The shore of the land, not of an island that stands off it.
+        let sea = |x: f64| maps.land().seas(x, z).0 < 0.0;
+        if !sea(x) || !pick(x, z) {
             continue;
         }
-        while maps.land_field(x, z).0 < 0.0 {
+        while sea(x) {
             x += 1000.0;
         }
         land += 1;
