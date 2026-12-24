@@ -6,7 +6,7 @@
 //! version: the first rivers of a seed in a fixed order, the lakes by their size, the
 //! basins by theirs. Each test says what it was seen red with in the pull request.
 
-use super::hydro::{self, Hydro, Near, PiecePoint};
+use super::hydro::{Hydro, Near, PiecePoint};
 use super::map::basin::Basin;
 use super::map::cache::RegionKey;
 use super::map::lakes::Lake;
