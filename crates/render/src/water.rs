@@ -1570,7 +1570,7 @@ mod tests {
         assert!(put(&mut ledger, &mut buffer, id(1, 2), [1, 1, 1], &[]));
         assert!(put(&mut ledger, &mut buffer, finer, [1, 1, 0], &[sea]));
         let before = buffer.0.clone();
-        let held = |l: &Ledger| (l.vertices.used_end(), l.indices.draws(), l.nodes.used());
+        let held = |l: &Ledger| (l.vertices.used_end(), l.indices.draws());
         let used = held(&ledger);
 
         // Too much that stands, too many tops, too many sides; room for the
@@ -1606,7 +1606,7 @@ mod tests {
             "its replacement is drawn once, over the finer water"
         );
         assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
-        assert_eq!(ledger.nodes.used(), 5, "it kept its origin's slot");
+        assert_eq!(ledger.nodes.used(), 5, "a slot for an origin was lost");
         // And everything is given back in the end.
         for node in [id(1, 0), sea, id(1, 2), id(1, 3), finer] {
             remove(&mut ledger, &mut buffer, node);

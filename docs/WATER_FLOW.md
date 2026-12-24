@@ -1,8 +1,9 @@
 # Flowing water
 
-Status: design, 2026-12-23, on main `09861ae`. Nothing in this document is built. It is
-the design of block 3.2 (#344 to #347) and of what the generated rivers, lakes and falls
-need so that they take part. It was merged from three designs written apart from each
+Status: design, 2026-12-23, on main `09861ae`. Steps L1 and L2 of section 10 are built
+(2026-12-24); where the code came out differently, the text below says what is built.
+The rest is not. It is the design of block 3.2 (#344 to #347) and of what the generated
+rivers, lakes and falls need so that they take part. It was merged from three designs written apart from each
 other (the classic rules; whether a better fluid is worth it; what the player sees), each
 with a prototype, and then read by two critics who ran the prototypes again and counted
 the real world's rivers. Section 14 lists where the three designs disagreed and how each
@@ -1177,7 +1178,7 @@ labelled so; the engine's own price is measured in the step named.
 | Foam interpolated (rejected) | 0.136 to 0.137 ms, +14% | measured, same |
 | Two-phase flow (rejected) | 0.160 to 0.161 ms, +34% | measured, same |
 | Water vertex | 0.2 to 0.3 ns, no difference between variants | measured: a million vertices, 8 instances |
-| Second `draw_indexed` | 0.07 to 0.09 microseconds | measured, encode and GPU together |
+| Each `draw_indexed` past the first (two, where water runs) | 0.07 to 0.09 microseconds | measured, encode and GPU together |
 | Fragment interpolants | 9 components, as many as main | from the shaders: two flat words, seven floats; how a face runs rides in the light's (D15) |
 | A river view: water over 30% of 1080p, 1.5 layers | 0.055 ms of fragments, of which this design adds 0.0014 | estimated from the measured line |
 | A wide river in level 0's ring (24 wide, 320 long, a quad a cell) | 30,720 vertices, 0.49 MB | estimated |
