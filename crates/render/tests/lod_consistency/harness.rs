@@ -88,7 +88,7 @@ use glam::Vec3;
 
 #[path = "../common/far_faces.rs"]
 mod far_faces_of;
-use far_faces_of::far_faces;
+pub use far_faces_of::far_faces;
 
 /// The side of a footprint, in blocks: eight level-3 cells, and one
 /// level-2 node. **Chosen, not derived**: large enough that a level-3
@@ -952,7 +952,7 @@ pub fn measure_far(setup: &Setup, fp: Footprint, level: u32) -> Measure {
             let d = face.dir as usize;
             let normal = face.dir.normal();
             debug_assert_eq!(Vec3::from(DIRECTIONS[d].normal()), normal);
-            let lit = face_colour(&setup.far_materials, &face)
+            let lit = face_colour(&setup.far_materials, &face, 0.0)
                 * face_open(&face, setup.lighting.ao_floor)
                 * face_light(normal, &setup.lighting);
             // What the face is made of: stone, soil, the surface block (a

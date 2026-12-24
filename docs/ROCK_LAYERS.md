@@ -118,7 +118,7 @@ A block is ore if it is **in the same bed** and
 Those heights are the ground **without the rivers' cut**: the maps' ground with the canyons, walls and floor, at the lattice's own places, kept per square of 256 x 256. They never come from whatever tile is at hand, so every question gets the same answer.
 A canyon is open, so its walls show small clusters however far they lie under the land's top. A river's bed and banks are left out because of what they cost (§1.5). Beside a river the open is so taken to be farther than it is, by 14 blocks at most as found and 16 as the bound (§1.5), and clusters there are that much larger.
 **A lake counts as its water's height.** The maps' ground runs with the water across a lake, within 1 block at 80% of the places and 15 at most in 1,052 lakes of three worlds [M]; its floor, up to 40.5 blocks under the water (`hydro::lake_ground`, `PHASE3_ARCHITECTURE.md` §12.18), is not in it. So rock under a lake's floor, and beside it, is taken to be farther from the open than the floor is, by up to the lake's depth.
-Today no world shows this: the maps with layers have no lakes yet (`Maps::with_layers`).
+The maps with layers have the game's lakes too (`Maps::with_layers`), so this shows as soon as the layers are on.
 The 72 places are 8 directions on the circles of 32, 64 and 112 blocks and 16 on the wider ones, each taken at the nearest place of the lattice. A circle that lies wholly farther than what is found already is not asked.
 "Straight up", the ground of the middle's own column, goes by the same height. It is worked out from the job's tile, which gives the maps' ground to the bit; a far quad's ground is another, so there the column is asked alone.
 It is not read through the job's own patch of a canyon: that keeps the first ground each column is asked with, and would hand the uncut one to the terrain.
@@ -215,8 +215,9 @@ When #569 comes, a range is treated as a canyon is: `f = 0` at its walls.
 | Level 0 | The block, ore too | |
 | Levels 1 to 3 | The rock of the real block whose face the cell stands for, at that block's own column, **never ore** | A speck of ore would become a cube of 2, 4 or 8 blocks. Ore is 0.02 to 0.12% of a bare face [M1] |
 | A coarse cell inside the ground that no face can show | Plain `stone`, without asking | Only its sides cost anything. A face can show a cell beside a cave, one above ground beside it that the morph may lower, and one at the node's side as deep as a cave can open beyond it at its own level (24 blocks, `DISTANT_CAVE_DEPTH`). **What is left**: where a deeper cave of level 0 runs into the side of a coarse node, that side is plain stone |
-| A far wall (`mesh_rock`) | Cut into beds as today at a canyon. In winding rock one bed every 8 blocks of height, from the quad's middle column | |
-| A far top of bare rock | The bed at its middle column | |
+| A far wall (`mesh_rock`) | The beds under the middle of the lower of its two quads, the land it stands on. Where they lie straight, at a canyon, cut at their edges, as today. Where they wind, one bed every 8 blocks of height, 16 at quads of 64 and 32 at quads of 128 | A far quad is wider than a bed is thick: where in it an edge lies says nothing. More bands than that would be faces nobody can tell apart |
+| A far wall of a quad 256 blocks wide and more, in winding rock | One bed, whole | These are drawn beyond the fade, where every rock has the one colour |
+| A far top of bare rock | What a wall on it would show at its foot | |
 
 Cost of the coarse levels: about 0.08, 0.24 and 0.8 ms a node at levels 1, 2 and 3 [E], beside 0.73 ms at level 2 and 3.1 to 3.9 ms at level 3 [R]. That is the largest cost of the whole design in share, and PR 4 measures it first.
 The lever is to keep corners per node; they are asked along the surface only.
@@ -228,7 +229,7 @@ A top wears the rock of the top block of the column its colour already comes fro
 1. Levels 0 to 3 show the same rule at the same places. A swap makes bed edges coarser, never another rock.
 2. Straight beds at a canyon are long and level. Far walls keep them at every distance, as they do now.
 3. Winding beds are 11 blocks thick in the middle [M], thinner than a far quad (16 blocks and more). There a quad's one colour is a lottery, and each swap draws again.
-   So winding rock **fades to the mean colour of all rock** by its distance to the camera, whole at 300 blocks and gone at 1,200 [E, set by eye].
+   So winding rock **fades to the mean colour of all rock** by its distance to the camera, whole up to 512 blocks and gone at 1,600 [E, set by eye]. It was to be 300 and 1,200, but the voxels go on to 512 and show their rock whole: a fade that has begun there draws a line round the player.
    Two levels of the same place are at the same distance and get the same share of the mean, so the step at a swap shrinks as quads grow.
    The mean, weighted by the cards in linear light, is (189, 148, 120) for the bright look [C].
 
@@ -461,7 +462,7 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 
 **PR 6. Looking.** The game with the switch on, in a world of its own: a canyon, a bare mountain, a tunnel along a bed, a shaft. Bright beside calmer. What is wrong becomes a test first. Numbers of §8 may change here.
 
-**PR 7. On.** Waits for steps 1, 2, 5 and 6 of `ORES_AND_TOOLS.md` (§4.2). The game calls `with_layers`, which by then takes every switch the game's maps have (`the_layers_come_with_all_that_the_game_has`: the lakes are the first it lacks); `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
+**PR 7. On.** Waits for steps 1, 2, 5 and 6 of `ORES_AND_TOOLS.md` (§4.2). The game calls `with_layers`, which by then takes every switch the game's maps have (`the_layers_come_with_all_that_the_game_has`: a switch the game gets and the layers do not); `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
 
 - *Tests*: `a_save_of_the_version_before_is_set_aside_untouched` (the number was not raised); the simulation's pinned hash moves, and the PR says why.
 - *Goldens*: every picture with bare stone: `iron_ore`, `cave_mouth`, `terrain`, `materials`, the `mountain_*`, `maps_mountains`, `far_mountain_range`, `far_terrain_to_the_horizon`, `lod_boundary`, `morph_level_1`, `ring_edge_288m`. Each is looked at, and the PR explains what changed.

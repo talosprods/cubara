@@ -860,11 +860,11 @@ impl Maps {
         }))
     }
 
-    /// Whether a job over cells `q` wide shows the layers: the voxels, near and
-    /// coarse. (The far terrain does not know them yet, `docs/ROCK_LAYERS.md` §7,
-    /// PR 5.)
+    /// Whether a job over cells or quads `q` wide reads how the canyons still the
+    /// layers ([`calms`](Self::calms)): the voxels, and the far terrain as far as it
+    /// reads the canyons' walls ([`reads_walls`]).
     fn shows_layers(&self, q: i32) -> bool {
-        self.layers.is_some() && q <= VOXELS
+        self.layers.is_some() && reads_walls(q)
     }
 
     /// **The canyons that still the rock** of a job over `[min, max]` (blocks,

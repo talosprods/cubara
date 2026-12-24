@@ -17,9 +17,12 @@
 mod beds;
 mod cell;
 mod clusters;
+mod column;
 mod open;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_far;
 #[cfg(test)]
 mod tests_ore;
 mod winding;
@@ -28,6 +31,7 @@ use cubara_voxel::Chunk;
 
 use self::beds::Beds;
 pub(crate) use self::cell::Corners;
+pub(crate) use self::column::Band;
 pub use self::open::{Open, Squares};
 use crate::worldgen::map::rock::Stack;
 

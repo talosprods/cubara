@@ -27,6 +27,7 @@ mod far_rows;
 mod far_study;
 mod harness;
 mod pit_study;
+mod rock_layers;
 mod study;
 mod trees;
 
