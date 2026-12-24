@@ -2814,6 +2814,18 @@ pub fn build_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     })
 }
 
+/// The lamp's shader module (`docs/LIGHT.md` §6.4; `lamp.wgsl`,
+/// [`crate::haze::lamp_wgsl`]): `mesh.wgsl` with the lamp's light handed to
+/// the pixel. Its pipeline is [`build_mesh_pipeline_from_module`]'s with
+/// `mesh.wgsl`'s own layout: the same vertices, groups, targets, depth test
+/// and constants.
+pub(crate) fn build_lamp_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("lamp-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::lamp_wgsl().into()),
+    })
+}
+
 /// `mesh.wgsl`'s pipeline layout -- fixed by the bind group layouts, not by
 /// lighting, so this is built once and reused the same way the shader module
 /// is.

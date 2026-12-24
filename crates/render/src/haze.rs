@@ -86,6 +86,44 @@ const DISSOLVE_EDITS: [(&str, &str); 5] = [
         "@location(3) @interpolate(flat) layers: u32, @location(4) @interpolate(flat) cover: vec2<f32>,",
     ),
 ];
+/// The lamp's shader (`docs/LIGHT.md` §6.4; `lamp.wgsl`): [`MESH_WGSL`] with
+/// one value more from the vertex stage to the pixel, the lamp light at a
+/// corner, and that light added to what the pixel shows. Made from
+/// `mesh.wgsl`'s text as the dissolve's is ([`dissolve_wgsl`]), and for the
+/// same reason: only the nodes a lamp lights are drawn by it, and the
+/// pipeline every other node is drawn with stays byte for byte what it was,
+/// so a frame without a lamp pays nothing. Each edit must find its line
+/// exactly once (`the_lamp_shader_is_mesh_wgsl_with_its_three_edits`).
+pub(crate) fn lamp_wgsl() -> String {
+    let mut source = MESH_WGSL.to_string();
+    for (from, to) in LAMP_EDITS {
+        assert_eq!(
+            source.matches(from).count(),
+            1,
+            "mesh.wgsl no longer has exactly one `{from}`"
+        );
+        source = source.replacen(from, to, 1);
+    }
+    source + include_str!("shaders/lamp.wgsl")
+}
+
+/// [`lamp_wgsl`]'s edits of [`MESH_WGSL`]: what to find, once, and what to
+/// put there. The value is smooth, not flat: it falls a level a block from
+/// the lamp, and a quad shows that slope.
+const LAMP_EDITS: [(&str, &str); 3] = [
+    (
+        "@location(3) @interpolate(flat) layers: u32,",
+        "@location(3) @interpolate(flat) layers: u32, @location(4) lamp: f32,",
+    ),
+    (
+        "    out.layers = tex_layer | (parent_layer << 16u);",
+        "    out.layers = tex_layer | (parent_layer << 16u);\n    out.lamp = lamp_light(in.packed1, light, sky, lit_ao, morph);",
+    ),
+    (
+        "    let lit = tex.rgb * light * ao;",
+        "    let lit = tex.rgb * (light * ao + LAMP_COLOUR * in.lamp);",
+    ),
+];
 /// `haze.wgsl`, `face.wgsl` and the far trees' fade by screen size
 /// (`fade.wgsl`, the tint's, issue #433 item 1) prepended to `far.wgsl`.
 pub(crate) const FAR_WGSL: &str = concat!(
@@ -287,5 +325,32 @@ mod tests {
         assert!(source.contains("let color = mesh_colour(in);"));
         // And the frame's own shader is untouched by any of it.
         assert!(!MESH_WGSL.contains("node_covers"));
+    }
+
+    /// The lamp's shader is `mesh.wgsl` with the lamp's value handed on and
+    /// added: every edit found its line (it panics if not), the entry
+    /// points are `mesh.wgsl`'s own, and the frame's own shader knows of no
+    /// lamp.
+    #[test]
+    fn the_lamp_shader_is_mesh_wgsl_with_its_three_edits() {
+        let source = lamp_wgsl();
+        for once in [
+            "@vertex",
+            "@fragment",
+            "fn vs_main(",
+            "fn fs_main(",
+            "@location(4) lamp: f32,",
+            "out.lamp = lamp_light(in.packed1, light, sky, lit_ao, morph);",
+            "let lit = tex.rgb * (light * ao + LAMP_COLOUR * in.lamp);",
+            "fn lamp_light(",
+            // The colour of fire (`docs/LIGHT.md` §6.4).
+            "const LAMP_COLOUR: vec3<f32> = vec3<f32>(1.0, 0.72, 0.42);",
+        ] {
+            assert_eq!(source.matches(once).count(), 1, "`{once}`");
+        }
+        assert!(!source.contains("let lit = tex.rgb * light * ao;"));
+        for word in ["lamp_light", "LAMP_COLOUR", "lamp: f32"] {
+            assert!(!MESH_WGSL.contains(word), "mesh.wgsl knows of `{word}`");
+        }
     }
 }

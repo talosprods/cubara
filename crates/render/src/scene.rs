@@ -41,6 +41,11 @@ pub struct Encoded {
     /// (issue #492) -- or, with none made, the nodes' own: what
     /// [`ChunkArena::dissolving_draws`] listed, when their block ran.
     pub dissolving: u32,
+    /// Draws of the nodes a lamp lights, encoded through the lamp's
+    /// pipeline (`docs/LIGHT.md` §6.4): what [`ChunkArena::lamp_draws`]
+    /// listed. None for a frame with no lamp in view, which binds no second
+    /// pipeline.
+    pub lamps: u32,
     /// Far trees drawn (handed to the GPU, which drops those off screen or
     /// faded out): none when their block was skipped.
     pub far_trees: u32,
@@ -415,6 +420,8 @@ fn build_uw_pipelines(
 struct Rebuilt {
     lighting: Lighting,
     mesh: wgpu::RenderPipeline,
+    /// The lamp's, built with the same constants.
+    lamp: wgpu::RenderPipeline,
     water: [wgpu::RenderPipeline; 2],
     /// The pipelines of the eye in water, per fragment.
     mesh_uw: wgpu::RenderPipeline,
@@ -440,6 +447,15 @@ pub struct SceneRenderer {
     /// (the WGSL source; the bind group layouts).
     mesh_shader: wgpu::ShaderModule,
     mesh_layout: wgpu::PipelineLayout,
+    /// The lamp's shader and pipeline (`docs/LIGHT.md` §6.4; `lamp.wgsl`):
+    /// `pipeline` with one value more handed to the pixel, the lamp light
+    /// at a corner, for the nodes a lamp lights
+    /// ([`ChunkArena::encode_lamps`]). Built always, since a lamp is lit in
+    /// the middle of play and a pipeline is not made in a frame; bound by
+    /// no frame without a lamp in view, so those pay nothing. Rebuilt
+    /// wherever `pipeline` is, with the same constants.
+    lamp_shader: wgpu::ShaderModule,
+    lamp: wgpu::RenderPipeline,
     /// The dissolve's shader, layout and pipeline (issue #492;
     /// `dissolve.wgsl`): `None` until [`enable_dissolve`](Self::enable_dissolve)
     /// -- only a renderer asked to dissolve its swaps builds them. The
@@ -454,7 +470,10 @@ pub struct SceneRenderer {
     /// The mesh and water pipelines of the eye in water, per fragment
     /// (`mesh_uw`, `water_uw`): built always, chosen once a frame by whether
     /// the eye is in water ([`water::with_haze`]) and used by no frame whose
-    /// eye is in the air, so those pay nothing.
+    /// eye is in the air, so those pay nothing. `mesh_uw` is built from the
+    /// lamp's shader and draws every node, lit by a lamp or not: no frame
+    /// that is measured has its eye in water, and one pipeline is less to
+    /// build than two.
     mesh_uw: wgpu::RenderPipeline,
     water_uw: wgpu::RenderPipeline,
     water_shader: wgpu::ShaderModule,
@@ -663,6 +682,9 @@ impl SceneRenderer {
             &textures_bgl,
             &constants,
         );
+        let lamp_shader = crate::render::build_lamp_shader(device);
+        let lamp =
+            build_mesh_pipeline_from_module(device, format, &lamp_shader, &mesh_layout, &constants);
         let depth_bgl = water::depth_bind_group_layout(device);
         let depth_view = create_depth_view(device, width, height);
         let depth_bind_group = water::depth_bind_group(device, &depth_bgl, &depth_view);
@@ -684,7 +706,7 @@ impl SceneRenderer {
         let (mesh_uw, water_uw) = build_uw_pipelines(
             device,
             format,
-            (&mesh_shader, &mesh_layout),
+            (&lamp_shader, &mesh_layout),
             (&water_shader, &water_layout),
             &constants,
             water_paint,
@@ -697,6 +719,8 @@ impl SceneRenderer {
             pipeline_lighting,
             mesh_shader,
             mesh_layout,
+            lamp_shader,
+            lamp,
             dissolve: None,
             water_pipelines,
             water_shader,
@@ -869,6 +893,13 @@ impl SceneRenderer {
                 &self.mesh_layout,
                 &constants,
             );
+            self.lamp = build_mesh_pipeline_from_module(
+                device,
+                self.format,
+                &self.lamp_shader,
+                &self.mesh_layout,
+                &constants,
+            );
             if let Some(d) = &mut self.dissolve {
                 d.pipelines = DissolvePipelines::build(
                     device,
@@ -895,7 +926,7 @@ impl SceneRenderer {
         let (mesh_uw, water_uw) = build_uw_pipelines(
             device,
             self.format,
-            (&self.mesh_shader, &self.mesh_layout),
+            (&self.lamp_shader, &self.mesh_layout),
             (&self.water_shader, &self.water_layout),
             constants,
             self.water_paint,
@@ -972,6 +1003,7 @@ impl SceneRenderer {
         let format = self.format;
         let shader = self.mesh_shader.clone();
         let layout = self.mesh_layout.clone();
+        let lamp_shader = self.lamp_shader.clone();
         let dissolve = self
             .dissolve
             .as_ref()
@@ -984,6 +1016,8 @@ impl SceneRenderer {
             let constants = mesh_pipeline_constants(&lighting, width, height);
             let mesh =
                 build_mesh_pipeline_from_module(&device, format, &shader, &layout, &constants);
+            let lamp =
+                build_mesh_pipeline_from_module(&device, format, &lamp_shader, &layout, &constants);
             let water = water::build_water_pipelines(
                 &device,
                 format,
@@ -994,7 +1028,7 @@ impl SceneRenderer {
             let (mesh_uw, water_uw) = build_uw_pipelines(
                 &device,
                 format,
-                (&shader, &layout),
+                (&lamp_shader, &layout),
                 (&water_shader, &water_layout),
                 &constants,
                 water_paint,
@@ -1011,6 +1045,7 @@ impl SceneRenderer {
             let _ = tx.send(Rebuilt {
                 lighting,
                 mesh,
+                lamp,
                 water,
                 mesh_uw,
                 water_uw,
@@ -1075,6 +1110,7 @@ impl SceneRenderer {
     /// their neighbours, nor the water by another than its shore.
     fn land(&mut self, rebuilt: Rebuilt) {
         self.pipeline = rebuilt.mesh;
+        self.lamp = rebuilt.lamp;
         self.water_pipelines = rebuilt.water;
         self.mesh_uw = rebuilt.mesh_uw;
         self.water_uw = rebuilt.water_uw;
@@ -1392,7 +1428,8 @@ impl SceneRenderer {
             // whose only nodes in view are dissolving binds them all the
             // same.
             let dissolving = arena.dissolving_draws();
-            if draw_count > 0 || dissolving > 0 {
+            let lamps = arena.lamp_draws();
+            if draw_count > 0 || dissolving > 0 || lamps > 0 {
                 pass.set_pipeline(if in_water {
                     &self.mesh_uw
                 } else {
@@ -1403,6 +1440,19 @@ impl SceneRenderer {
                 pass.set_bind_group(2, &self.texture_bind_group, &[]);
                 arena.encode(&mut pass, draw_count);
                 encoded.voxels = true;
+                // The nodes a lamp lights (`docs/LIGHT.md` §6.4), through
+                // the lamp's pipeline: the same vertices and the same three
+                // groups, with the lamp's light handed to the pixel. No
+                // state change, and no draw, on a frame with no lamp in
+                // view. Under water the pipeline bound already is the
+                // lamp's (`mesh_uw`).
+                if lamps > 0 {
+                    if !in_water {
+                        pass.set_pipeline(&self.lamp);
+                    }
+                    arena.encode_lamps(&mut pass);
+                    encoded.lamps = lamps;
+                }
                 // The nodes of a swap that dissolves (issue #492), after
                 // every other node: the same vertices through
                 // `dissolve.wgsl`, which draws a fragment where the pixel
