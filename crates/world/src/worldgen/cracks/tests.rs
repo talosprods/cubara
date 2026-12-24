@@ -643,6 +643,35 @@ fn a_shaft_ends_in_open_cave() {
     assert!(seen > 100, "{seen} shafts");
 }
 
+/// **No area asks far away**: the valleys it reads lie in the squares of the land that
+/// come within [`READS`] blocks of it, and one of them does lie that far out.
+#[test]
+fn no_valley_far_away_is_read() {
+    let net = Network::new(16);
+    let mut farthest = 0;
+    for i in 0..4_000 {
+        let h = hash(16, i, 1);
+        let place = blocks([-4_000, -300, -4_000], [8_000, 500, 8_000]);
+        let size = [1, 16, 34][i as usize % 3];
+        let area = blocks(within(&place, h), [size; 3]);
+        let far = Cell::new(0);
+        let valley = |square: [i32; 2]| {
+            // How far the square's nearest block lies from the area.
+            for (a, b) in [(0, 0), (1, 2)] {
+                let first = square[a] * VALLEY_SQUARE;
+                let last = first + VALLEY_SQUARE - 1;
+                let off = (first - area.max[b]).max(area.min[b] - last);
+                far.set(far.get().max(off));
+            }
+            50
+        };
+        net.over(&valley, area.min, area.max);
+        assert!(far.get() <= READS, "{area:?}: {} blocks", far.get());
+        farthest = farthest.max(far.get());
+    }
+    assert!(farthest > READS / 2, "{farthest} blocks at the farthest");
+}
+
 /// **A chunk asks some dozens of draws**, and none of them far away: on the main
 /// levels, where every storey has caves.
 #[test]
