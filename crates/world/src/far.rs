@@ -3831,6 +3831,13 @@ mod block_tests {
                 for lz in 0..Chunk::SIZE as i32 {
                     for lx in 0..Chunk::SIZE as i32 {
                         let (x0, z0) = (ox + lx * step, oz + lz * step);
+                        // A river's cell is under water whichever of its columns is
+                        // picked, and the far land draws its water over it.
+                        if gen.touches_a_river(x0, z0, step)
+                            || gen.river_cell(x0, z0, step).is_some()
+                        {
+                            continue;
+                        }
                         let top = gen.cell_top(x0, z0, step);
                         let oy = top.div_euclid(size) * size;
                         let node = nodes

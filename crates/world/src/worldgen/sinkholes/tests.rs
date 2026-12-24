@@ -9,7 +9,7 @@ use crate::node::NodeKey;
 use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
 use crate::worldgen::map::hashing::hash;
-use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::maps::{Maps, VALLEY_SQUARE};
 use crate::worldgen::tests::{tree_blocks, DEFAULT_TEST_SEED};
 use crate::World;
 
@@ -102,6 +102,25 @@ fn a_sinkhole_keeps_to_its_reach() {
     }
     println!("the farthest that one reaches: {farthest} blocks of {REACH}");
     assert!((reach - 12..reach).contains(&farthest), "{farthest}");
+}
+
+/// **What asks for those that reach a column gets it**, from its farthest column too.
+#[test]
+fn a_sinkhole_is_found_from_its_farthest_column() {
+    let (gen, holes) = land();
+    let mut farthest = 0;
+    for hole in &holes {
+        let mouth = column_of(hole.mouth);
+        let far = |[x, z]: [i32; 2]| (x - mouth[0]).abs().max((z - mouth[1]).abs());
+        let in_it = columns(round(hole, 0)).filter(|&[x, z]| hole.left(middle(x, z)) < UNIT);
+        let end = in_it.max_by_key(|&at| far(at)).expect("a column of it");
+        farthest = farthest.max(far(end));
+        let found = gen.sinkholes(end, end);
+        let is_found = found.iter().any(|one| one.mouth == hole.mouth);
+        assert!(is_found, "not from {end:?}: {hole:?}");
+    }
+    println!("the farthest column of one lies {farthest} blocks from its mouth");
+    assert!(farthest > REACH / 2 + 4, "{farthest}");
 }
 
 /// **The land is the same land, but where it sank**: there it lies lower and nowhere
@@ -201,7 +220,7 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
     let net = &gen.cracks.as_ref().expect("a world with cracks").net;
     let land = gen.unsunk();
     let ways = TURNS.map(|(up, _)| [up, up.map(|v| -v)]).concat();
-    let (mut asked, mut taken) = (0, 0);
+    let (mut asked, mut taken, mut too_deep) = (0, 0, 0);
     for (node, mouth) in net.nodes_near([-SIDE / 2; 2], [SIDE / 2 - 1; 2], 0) {
         let floor = land.top_at(mouth) + 1 - (DEPTH[0] + DEPTH[1]) / 2;
         let shape = Shape::of(net, node, floor);
@@ -224,10 +243,21 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
             assert!((left - right).abs() <= TILT, "one side is high, {}", what());
             assert!(left.max(right) <= wall + TILT, "a low wall, {}", what());
             assert!((WALL[0]..=WALL[1]).contains(&wall), "{}", what());
+            // And nowhere in it may the land sink deeper than the far land allows for.
+            let is_deep = |[x, z]: [i32; 2]| {
+                let at = middle(8 * x + 4, 8 * z + 4);
+                hole.left(at) < UNIT && land.top_at(at) > floor - 1 + DEEPEST
+            };
+            let squares = round(&hole, 0).map(|at| at.map(|v| v.div_euclid(8)));
+            if too_deep < 40 && columns(squares).any(is_deep) {
+                too_deep += 1;
+                assert!(!land.sinks_well(&hole), "too deep, {}", what());
+            }
         }
     }
-    println!("{taken} of {asked} lie well");
+    println!("{taken} of {asked} lie well, {too_deep} of them too deep");
     assert!(taken.min(asked - taken) > 1_000, "{taken} of {asked}");
+    assert!(too_deep >= 10, "{too_deep}");
 }
 
 /// **Its floor is dry land**: over the sea's level, however low the land lies, and as far
@@ -325,6 +355,25 @@ fn a_sinkhole_can_be_walked_in_and_out() {
         for [x, z] in columns([at.map(|v| v - 3), at.map(|v| v + 3)]) {
             let is_floor = gen.is_solid(x, hole.floor - 1, z);
             assert!(is_floor, "a shaft at ({x}, {z}): {hole:?}");
+        }
+    }
+}
+
+/// **And there is room under its wall**, whatever passages meet there: four blocks to
+/// every side of the mouth he can stand.
+#[test]
+fn there_is_room_under_the_wall_of_a_sinkhole() {
+    let (gen, holes) = land();
+    for hole in holes {
+        let [min, max] = round(&hole, 0);
+        let gen = gen.tiled(min, max);
+        let [i, j] = column_of(hole.mouth);
+        for [x, z] in columns([[i - 4, j - 4], [i + 4, j + 4]]) {
+            let is_near = (x - i).pow(2) + (z - j).pow(2) <= 16;
+            for y in [hole.floor, hole.floor + 1] {
+                let is_open = !gen.is_solid(x, y, z);
+                assert!(is_open || !is_near, "rock at ({x}, {y}, {z}): {hole:?}");
+            }
         }
     }
 }
@@ -472,17 +521,32 @@ fn a_job_finds_its_sinkholes_decided_after_others() {
 }
 
 /// **With the valleys that those near it go by**, whose level is read in the middle of a
-/// square of the land: beside a canyon, which lifts the land with its valleys, that has
-/// the canyon made there too, farther off than any land that a node looks at.
+/// square of the land, farther off than any land that a node looks at. So a canyon can
+/// lift none of that land and yet such a middle, and has to be made for it.
 #[test]
 fn the_valleys_of_a_jobs_sinkholes_are_made_ready() {
-    let canyon = fixture_with_layers(Kind::Wide);
-    let maps = Maps::with_layers(canyon.gen().maps().seed());
-    let gen = WorldGen::with_maps(canyon.gen().seed(), maps);
-    for at in canyon.wall_points(6) {
-        gen.prepare_sinkholes(at, at);
+    let fixture = fixture_with_layers(Kind::Wide);
+    let (canyon, seed) = (fixture.canyon(), fixture.gen().seed());
+    let valleys = |at: [i32; 2]| {
         let (min, max) = (at.map(|v| v - DECIDES), at.map(|v| v + DECIDES));
-        for square in columns(caves::valleys_round(min, max)) {
+        columns(caves::valleys_round(min, max))
+    };
+    let goes_by_it = |at: &[i32; 2]| {
+        valleys(*at).any(|square| {
+            let [x, z] = square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
+            canyon.lift_at(x, z) != 0
+        })
+    };
+    // Places whose land ends one block before that which the canyon can lift.
+    let (lo, hi) = canyon.lifted_area();
+    let west = (lo[1]..hi[1]).step_by(64);
+    let west = west.map(|z| [lo[0] - DECIDES - 1, z]).find(goes_by_it);
+    let north = (lo[0]..hi[0]).step_by(64);
+    let north = north.map(|x| [x, lo[1] - DECIDES - 1]).find(goes_by_it);
+    for at in [west, north].map(|at| at.expect("a place beside the canyon")) {
+        let gen = WorldGen::with_maps(seed, Maps::with_layers(fixture.gen().maps().seed()));
+        gen.prepare_sinkholes(at, at);
+        for square in valleys(at) {
             gen.valley_level(square);
             let late = gen.maps().made_by_others();
             assert_eq!(late, 0, "{at:?}: the valley {square:?}");

@@ -29,7 +29,7 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    pub(super) fn canyon(&self) -> &Canyon {
+    pub(crate) fn canyon(&self) -> &Canyon {
         &self.plan.canyons[self.k]
     }
 
