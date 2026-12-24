@@ -10060,7 +10060,7 @@ weighing in:
 
 On all three, fallen rock slopes up against the walls' feet in fans, never into the river's
 channel and never across the mouth of a side canyon. Sand, gravel, red sand, rubble and cracked
-mud are blocks of their own (`cubara_voxel::rock::LOOSE`), three deep over the canyon's rock.
+mud are blocks of their own (`cubara_voxel::rock::LOOSE`), as deep as soil over the canyon's rock.
 
 **Another ground for the walls' rule to start from, and nothing more.** That rule takes a
 column's ground without canyons, `g`. Between the walls the floor hands it its own instead, with

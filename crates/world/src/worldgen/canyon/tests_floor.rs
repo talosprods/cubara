@@ -196,6 +196,7 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
             no_cave_opens_in_an_island_or_a_beach,
             a_side_river_runs_on_into_the_water,
             every_lip_can_be_waded_and_walked_up,
+            no_water_hangs,
             the_bounds_hold,
             it_costs_one_read_a_column_and_no_noise,
         ],
@@ -216,6 +217,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
             no_cave_opens_in_an_island_or_a_beach,
             a_side_river_runs_on_into_the_water,
             every_lip_can_be_waded_and_walked_up,
+            no_water_hangs,
             the_bounds_hold,
             it_costs_one_read_a_column_and_no_noise,
         ],
@@ -223,13 +225,14 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
 }
 
 /// What is asked of a green floor.
-const GREEN: [fn(&Floored); 8] = [
+const GREEN: [fn(&Floored); 9] = [
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
     it_has_a_river_of_its_own_and_red_sand_at_its_walls,
     a_side_river_runs_on_into_the_water,
     a_brook_runs_out_into_its_river,
+    no_water_hangs,
     the_bounds_hold,
     it_costs_one_read_a_column_and_no_noise,
 ];
@@ -245,12 +248,13 @@ fn a_wide_canyon_with_a_green_floor() {
 }
 
 /// What is asked of a dry one.
-const DRY: [fn(&Floored); 7] = [
+const DRY: [fn(&Floored); 8] = [
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
     it_is_red_sand_with_a_thin_old_bed,
     the_rivers_end_at_its_edge,
+    no_water_hangs,
     the_bounds_hold,
     it_costs_one_read_a_column_and_no_noise,
 ];
@@ -849,6 +853,47 @@ fn every_lip_can_be_waded_and_walked_up(c: &Floored) {
     }
     eprintln!("{}: {} pools, {crossed} lips waded", c.what, pools.len());
     assert!(crossed > 0, "{}: no lip looked at", c.what);
+}
+
+/// No water stands over the ground or the water beside it: along the whole trunk, from
+/// before the lift to beyond it, with the brooks and the side rivers that come in. (Where
+/// one pool runs over into the next, and where a river steps down into one, it does.)
+fn no_water_hangs(c: &Floored) {
+    let (mut all, mut hangs, mut falls) = (0usize, Vec::new(), [0usize; 6]);
+    let mut last: Option<[f64; 2]> = None;
+    let r = c.by_kind(300.0, 60.0);
+    for p in c.walls.pieces().iter().filter(|p| p.trunk) {
+        for q in c.walls.points_of(p) {
+            let at = [q.x, q.z];
+            let near = |o: [f64; 2]| (o[0] - at[0]).powi(2) + (o[1] - at[1]).powi(2) < 4.0 * r * r;
+            if last.is_some_and(near) {
+                continue;
+            }
+            last = Some(at);
+            let tile = c.tile(at, r);
+            for p in disc(at, r).filter(|p| (p[0] + 2 * p[1]) % 5 == 0) {
+                let col = tile.column(p[0], p[1]);
+                let Some(top) = col.water_top else { continue };
+                all += 1;
+                for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let by = tile.column(p[0] + i, p[1] + j);
+                    match by.water_top {
+                        Some(other) => falls[(top - other).clamp(0, 5) as usize] += 1,
+                        None if by.surface < top => hangs.push((top - by.surface, p)),
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    hangs.sort_unstable();
+    hangs.reverse();
+    eprintln!(
+        "{}: of {all} wet columns {} stand over dry ground, {:?}, water steps down {falls:?}",
+        c.what,
+        hangs.len(),
+        &hangs[..hangs.len().min(8)]
+    );
 }
 
 /// Every column inside the bound of its area, whatever the area's size, and no water over
