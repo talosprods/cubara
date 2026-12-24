@@ -54,11 +54,9 @@ fn vs_main(in: VertexIn) -> VertexOut {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let tex = textureSample(tiles, tile_sampler, in.uv, in.layer);
-    // As a block's face in that light is (`mesh.wgsl`): never under the
-    // cave's floor, and exactly as before under the open sky, where both
-    // factors are 1.
-    let light = face_light(in.normal);
-    let lit = tex.rgb * light * seen_light(in.sky, light);
+    // As a block's face in that light is (`mesh.wgsl`): never less than the
+    // dark, and under the open sky the hour's light and nothing else.
+    let lit = tex.rgb * seen_light(in.sky, face_light(in.normal));
     let dist = distance(in.world_pos, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     // The haze is daylight scattered on the way to the eye: none in the dark.

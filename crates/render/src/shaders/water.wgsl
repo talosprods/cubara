@@ -168,7 +168,6 @@ fn vs_main(in: VsIn) -> WaterOut {
     // The daylight of the cell the face looks into (`light.wgsl`; word 0,
     // bits 24-27): one level for the whole face, so it goes into the face's
     // light here. Water under a roof of rock is as dark as the rock.
-    let hour_light = water_light(face);
     // And it turns into what the level above shows there (bits 28-31) over
     // level 0's band, as the land beside it does (`mesh.wgsl`): a pond in a
     // tree's shade fades into the open water the level above draws, and
@@ -177,7 +176,7 @@ fn vs_main(in: VsIn) -> WaterOut {
     let parent_sky = sky_curve(f32(in.packed0 >> 28u));
     let metric = morph_metric(on_lattice, node_floor(origin.y), 0u);
     let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);
-    let light = hour_light * seen_light(sky, hour_light);
+    let light = seen_light(sky, water_light(face));
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.
     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;

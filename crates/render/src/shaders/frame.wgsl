@@ -59,6 +59,8 @@ struct Frame {
     // the z of the way over the ground to the sun, one long.
     sky_low: array<vec4<f32>, 2>,
     sky_middle: array<vec4<f32>, 2>,
+    // .rgb what is seen of a face that no daylight reaches (`light.wgsl`).
+    dark: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

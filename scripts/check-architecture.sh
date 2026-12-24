@@ -248,16 +248,16 @@ for shader in crates/render/src/shaders/*.wgsl; do
         | sed "s|^|$shader:|" \
         | report "Rule 5" "a second struct Frame -- frame.wgsl declares it once"
     # One curve from a level of light to brightness (`docs/LIGHT.md` §6.3):
-    # `light.wgsl`'s `sky_curve` and the floor a cave keeps. A shader with a
-    # curve or a floor of its own shows the same cave wall brighter in one
-    # pass than in the next.
+    # `light.wgsl`'s `sky_curve`, and its `seen_light` for where the dark comes
+    # in. A shader with a curve or a dark of its own shows the same cave wall
+    # brighter in one pass than in the next.
     case "$shader" in
         */light.wgsl) ;;
         *)
             sed 's|//.*||' "$shader" \
-                | grep -n -E "fn +sky_curve\b|const +CAVE_FLOOR\b|0\.70823" \
+                | grep -n -E "fn +sky_curve\b|const +CAVE_FLOOR\b|0\.70823|frame\.dark\b" \
                 | sed "s|^|$shader:|" \
-                | report "Rule 5" "sky_curve written twice -- light.wgsl holds the one curve and the cave's floor"
+                | report "Rule 5" "sky_curve or seen_light written twice -- light.wgsl holds the one curve and the dark"
             ;;
     esac
 done

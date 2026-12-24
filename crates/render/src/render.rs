@@ -573,6 +573,9 @@ pub struct FrameUniform {
     /// At the horizon and some way up: on the sun's side, on the other.
     sky_low: [[f32; 4]; 2],
     sky_middle: [[f32; 4]; 2],
+    /// What is seen of a face that no daylight reaches ([`crate::sky::dark`]):
+    /// `light.wgsl`'s.
+    dark: [f32; 4],
 }
 
 /// A morph band no metric reaches: the level does not morph.
@@ -687,6 +690,7 @@ impl FrameUniform {
                 [r, g, b, level[side]]
             }),
             sky_middle: [0, 1].map(|side| of_air(&|air| air.middle[side])),
+            dark: crate::sky::dark(&lighting).extend(0.0).to_array(),
         }
     }
 
@@ -6248,7 +6252,7 @@ mod tests {
         // Eight vec4-sized fields after the matrix, then the morph's six, the
         // water's one (issue #341), the shade's four, the faces' twelve and the
         // sky's seven: what `frame.wgsl` declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 38 * 16);
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 39 * 16);
         assert_eq!(
             f.shade.map(|side| side[0]),
             [0.42, 0.28, 0.35, 0.35],

@@ -7310,86 +7310,122 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
     );
 }
 
-/// **The darkest cave is one brightness at noon and at midnight** (design
-/// §6.3, §10.3): the floor the eye keeps in the dark is divided by the hour's
-/// light, so that the hour does not take it away again. The dark is a share
-/// of the hour's light and so has its colour, the moon's blue by night and
-/// the sun's white at noon; what is one at every hour is the brightest of
-/// its three colours. And the floor lifts nothing over the light it has:
-/// under a light fainter than the floor a face is as faint as that light, in
-/// the open and in a cave alike.
-#[test]
-fn the_darkest_cave_is_one_at_noon_and_midnight() {
-    // The floor's three colours in the middle of the picture, and all of
-    // them together.
-    let light = |sky: u32, lighting: Lighting| {
-        let frame = daylight_picture(false, sky, lighting)?;
-        Some(middle_light(&frame, 32))
+/// A wall of one hand-made face at the plane x = 0, 16 blocks square, that
+/// looks to `face` (`PosX` or `NegX`), with the daylight `sky` on every corner,
+/// seen from straight before it.
+fn side_picture(face: cubara_voxel::Face, sky: u32, lighting: Lighting) -> Option<Frame> {
+    use cubara_voxel::{Face, Mesh, Vertex};
+    let at = |y: u32, z: u32, u_max, v_max| {
+        Vertex::new(0, y, z, 3, face, 0)
+            .with_corner(u_max, v_max)
+            .with_sky(sky, sky)
     };
-    let all = |c: [f32; 3]| c[0] + c[1] + c[2];
-    // The brightest colour of the light a cave shows at an hour: the share
-    // of the hour's light that is seen in the dark (one share for all three
-    // colours, so the floor's own colour falls out of it), times the
-    // brightest colour of that light on a face that looks up.
-    let darkest = |lighting: Lighting| {
-        let hour = cubara_render::aggregate::face_light(glam::Vec3::Y, &lighting).max_element();
-        let cave = all(light(0, lighting)?);
-        let open = all(light(15, lighting).expect("a GPU"));
-        Some((cave / open, hour))
-    };
-    let Some((seen_at_noon, noon)) = darkest(clear_hour(Some(0.5))) else {
-        headless::skip_or_require_gpu("the_darkest_cave_is_one_at_noon_and_midnight");
-        return;
-    };
-    let floor = seen_at_noon * noon;
-    for (name, t) in HOURS {
-        let (seen, hour) = darkest(clear_hour(Some(t))).expect("a GPU");
-        eprintln!(
-            "{name}: {seen} of the hour's light is seen in the dark, its brightest colour {hour}: \
-             the cave's is {}, at noon {floor}",
-            seen * hour
-        );
-        assert!(
-            (0.87..1.15).contains(&(seen * hour / floor)),
-            "{name}: the darkest cave's brightest colour is {}, at noon {floor}",
-            seen * hour
-        );
-        assert!(seen < 0.5, "{name}: the dark is {seen} of the open");
-    }
-    // What makes that bound tell something: the hour's light at midnight is
-    // a fraction of noon's, so a floor that was not divided by it would be.
-    let (_, midnight) = darkest(clear_hour(Some(0.0))).expect("a GPU");
-    assert!(
-        midnight < 0.4 * noon,
-        "midnight's light is {midnight}, noon's {noon}"
-    );
-
-    // A light fainter than the floor, which no hour of the day is (the
-    // faintest of the day is on a ceiling at midnight, just over it), and
-    // white as noon's is. The open is as much fainter than at noon as its
-    // light is, not lifted to the floor, and a cave is the same.
-    let faint = Lighting {
-        shade: cubara_render::Shade {
-            up: glam::Vec3::splat(0.5 * floor),
-            ..cubara_render::Shade::NONE
+    let east = face == Face::PosX;
+    let mut mesh = Mesh {
+        vertices: vec![
+            at(0, 0, false, false),
+            at(16, 0, true, false),
+            at(16, 16, true, true),
+            at(0, 16, false, true),
+        ],
+        indices: if east {
+            vec![0, 1, 2, 0, 2, 3]
+        } else {
+            vec![0, 2, 1, 0, 3, 2]
         },
-        diffuse_weight: 0.0,
-        ..clear_hour(None)
+        ..Default::default()
     };
-    let (seen, hour) = darkest(faint).expect("a GPU");
+    mesh.group_by_face();
+    let before = if east { 1.0 } else { -1.0 };
+    let shot = Shot {
+        width: 128,
+        height: 128,
+        camera: Some((
+            glam::DVec3::new(f64::from(before) * 20.0, 8.0, 8.0),
+            glam::Vec3::new(-before, 0.0, 0.0),
+        )),
+        lighting,
+        ..Shot::default()
+    };
+    let node = MeshedNode {
+        mesh,
+        ..hour_node(false, false, false)
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render([node], shot)
+}
+
+/// **No hour shines into the dark** (design §6.3): where no daylight reaches,
+/// the ground, a wall that looks to the sunset, one that looks away from it and
+/// water are each their own colour in one and the same dark (`sky::dark`), at
+/// noon, at dusk and at midnight. Drawn as a share of the hour's light on them,
+/// a cave is gold on one side and blue on the other while the sun sets over the
+/// mountain. And the other way round: under the open sky each is in the hour's
+/// light and in nothing else, also at midnight, when a wall has less light than
+/// the dark.
+#[test]
+fn no_hour_shines_into_the_dark() {
+    use cubara_render::aggregate::{face_light, water_light};
+    use cubara_voxel::Face;
+    let water = cubara_render::materials::mean_color("water").expect("a texture");
+    let surfaces = [
+        "the ground",
+        "a wall to the west",
+        "one to the east",
+        "water",
+    ];
+    let picture = |what: &str, sky: u32, lighting: Lighting| match what {
+        "the ground" => daylight_picture(false, sky, lighting),
+        "water" => daylight_picture(true, sky, lighting),
+        "a wall to the west" => side_picture(Face::NegX, sky, lighting),
+        _ => side_picture(Face::PosX, sky, lighting),
+    };
+    let hours_light = |what: &str, now: &Lighting| match what {
+        "the ground" => face_light(glam::Vec3::Y, now),
+        "water" => {
+            water_light(glam::Vec3::Y, now) * cubara_render::sky::water_share(now, water.into())
+        }
+        "a wall to the west" => face_light(glam::Vec3::NEG_X, now),
+        _ => face_light(glam::Vec3::X, now),
+    };
+    let noon = clear_hour(Some(0.5));
+    let mut red_at_dusk = Vec::new();
+    for what in surfaces {
+        let Some(open) = picture(what, 15, noon) else {
+            headless::skip_or_require_gpu("no_hour_shines_into_the_dark");
+            return;
+        };
+        // Its own colour: what noon shows of it, without noon's light.
+        let own = glam::Vec3::from(middle_light(&open, 32)) / hours_light(what, &noon);
+        for (name, t) in HOURS {
+            let now = clear_hour(Some(t));
+            for (sky, light) in [
+                (0, cubara_render::sky::dark(&now)),
+                (15, hours_light(what, &now)),
+            ] {
+                let frame = picture(what, sky, now).expect("a GPU");
+                let seen = middle_light(&frame, 32);
+                let want = own * light;
+                let off = |c: usize| (srgb_of(seen[c]) - srgb_of(want[c])).abs();
+                eprintln!("{what} at {name}, level {sky}: {seen:?}, for {want}");
+                // Chosen, not derived: a step and a half of the screen's 255.
+                for c in 0..3 {
+                    assert!(
+                        off(c) <= 1.5,
+                        "{what} at {name}, level {sky}, channel {c}: {} of 255 off",
+                        off(c)
+                    );
+                }
+                if name == "dusk" && sky == 15 {
+                    red_at_dusk.push(seen[0] / seen[2]);
+                }
+            }
+        }
+    }
+    // What makes that tell something: in the open the sunset has a side.
     assert!(
-        hour < 0.6 * floor,
-        "the faint light is {hour}, the floor {floor}"
-    );
-    assert!(
-        (0.9..1.1).contains(&seen),
-        "in a light under the floor a cave is {seen} of the open"
-    );
-    let open = |lighting: Lighting| all(light(15, lighting).expect("a GPU"));
-    let lifted = (open(faint) / open(clear_hour(Some(0.5)))) / (hour / noon);
-    assert!(
-        (0.85..1.2).contains(&lifted),
-        "under a light of {hour} the open is drawn {lifted} times as bright as that light"
+        red_at_dusk[1] > 2.0 * red_at_dusk[2],
+        "a wall to the west and one to the east are as red at dusk: {red_at_dusk:?}"
     );
 }
 

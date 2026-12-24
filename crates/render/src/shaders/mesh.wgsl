@@ -7,8 +7,8 @@
 // the node's own lattice step) here, not a CPU-side translate.
 
 // What moves with the hour -- the sun, the ambient and the haze's colour -- is
-// read from the frame in the vertex stage and handed on in flat words
-// (`light`, `haze_color`), so the fragment stage reads no uniform: one merely
+// read from the frame in the vertex stage and handed on (`light`,
+// `haze_color`), so the fragment stage reads no uniform: one merely
 // configured to be seen there cost Apple's tile-based GPU an occupancy cliff
 // (BENCHMARKS.md's package-4 footnote), and a pipeline rebuilt for each hour
 // would stutter. What stays a constant changes rarely, not every frame:
@@ -19,7 +19,7 @@
 // The vertex stage also reads `eye`, `haze` (the height haze, `haze.wgsl`),
 // `fog` (only while the edge fog moves, issue #491: see `moving_fog` below)
 // and `anchor` (the render anchor, issue #379), per vertex; the haze's amount
-// reaches the fragment stage packed with AO in `ao_haze`.
+// reaches the fragment stage in `haze_blend`.
 override ao_floor: f32 = 0.4;
 // The haze of the eye in water per fragment (`haze.wgsl`): the density, or 0
 // for the vertex stage's haze as it always was. A constant of a second
@@ -68,16 +68,15 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    // The face's light (`face.wgsl`'s `block_light`), three half floats,
-    // resolved once per *vertex* rather than once per *fragment*:
-    // greedy-meshed faces never bend across a triangle, so there is nothing
-    // to interpolate, and the fragment stage reads no uniform for it.
-    // `fs_main` unpacks it.
-    @location(0) @interpolate(flat) light: vec2<u32>,
-    // x: baked AO (0..1), y: height haze (0..1), z: how far the colour
-    // has blended to the parent layer's (the colour morph, 0 where the two
-    // layers are one), all per vertex.
-    @location(1) ao_haze: vec3<f32>,
+    // The light at this corner: the hour's on the face (`face.wgsl`'s
+    // `block_light`) as far as daylight reaches it (`light.wgsl`), times the
+    // baked AO. Three numbers and not one beside a flat colour: the dark has
+    // not the colour of the hour's light, so it changes over a face that goes
+    // from the one into the other.
+    @location(0) light: vec3<f32>,
+    // x: height haze (0..1), y: how far the colour has blended to the parent
+    // layer's (the colour morph, 0 where the two layers are one).
+    @location(1) haze_blend: vec2<f32>,
     @location(2) uv: vec2<f32>,
     // The texture layer (low 16 bits) and the parent level's layer here
     // (high 16; the colour morph, the layer itself where there is none),
@@ -244,20 +243,18 @@ fn vs_main(in: VsIn) -> VsOut {
         select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),
         clip.w,
     );
-    let light = block_light(face);
     // Daylight (`light.wgsl`, `docs/LIGHT.md` §6.3): the level at this corner
     // (word 0, bits 24-27), turning into what the level above shows here
     // (bits 28-31) over the rings' band (`light_turned`), whether or not the
     // vertex moves over it, and whether or not its face has a parent's look.
-    // It goes into the shade, so the pixel does nothing new.
     // The haze is light scattered on the way to the eye, and in a cave there
     // is none to scatter: without `* sky` a black wall glows blue.
     let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
     let parent_sky = sky_curve(f32(in.packed0 >> 28u));
     let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);
-    out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
+    out.light = seen_light(sky, block_light(face)) * lit_ao;
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
-    out.ao_haze = vec3<f32>(lit_ao * seen_light(sky, light), max(haze * sky, moving_fog), blend);
+    out.haze_blend = vec2<f32>(max(haze * sky, moving_fog), blend);
     // The tile of where the corner was meshed, not of where the morph has
     // taken it -- but a latent riser was meshed with no rows at all, so its
     // tile counts the rows it has at full morph, one a block.
@@ -271,14 +268,6 @@ fn vs_main(in: VsIn) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // The face's light, as `vs_main` packed it.
-    let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
-
-    // Baked ambient occlusion darkens crevices; already resolved in vs_main
-    // (R1c scales its floor by the corner's own cell width before this stage
-    // ever sees it -- see vs_main's `ao_floor_scaled`).
-    let ao = in.ao_haze.x;
-
     // The texture's screen-space gradients, taken here in uniform control
     // flow, so the parent layer can be sampled at the same mip under a
     // branch that most fragments skip (`textureSampleGrad`).
@@ -286,11 +275,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let uv_dy = dpdy(in.uv);
     let layer = in.layers & 0xFFFFu;
     var tex = textureSample(block_textures, block_sampler, in.uv, layer);
-    if (in.ao_haze.z > 0.0) {
+    if (in.haze_blend.y > 0.0) {
         let parent = textureSampleGrad(block_textures, block_sampler, in.uv, in.layers >> 16u, uv_dx, uv_dy);
-        tex = mix(tex, parent, in.ao_haze.z);
+        tex = mix(tex, parent, in.haze_blend.y);
     }
-    let lit = tex.rgb * light * ao;
+    let lit = tex.rgb * in.light;
 
     // Radial distance fog, fading toward the frame's haze colour (the sky's,
     // and the water's under water) rather than a hard render-radius edge.
@@ -334,7 +323,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let radial = view_depth * sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
     let edge = select(0.0, smoothstep(fog_start, fog_end, radial), fog_end > fog_start);
     let uw = 1.0 - exp(-uw_haze * radial);
-    let fog_amount = select(max(edge, in.ao_haze.y), max(edge, uw), uw_haze > 0.0);
+    let fog_amount = select(max(edge, in.haze_blend.x), max(edge, uw), uw_haze > 0.0);
     let color = mix(lit, in.haze_color, fog_amount);
     return vec4<f32>(color, 1.0);
 }
