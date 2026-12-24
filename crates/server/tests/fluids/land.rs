@@ -436,12 +436,13 @@ impl Rig {
     /// Digs a dozen boxes out or walls them up round `shore`, wherever the dice say: the
     /// water comes to rest, every cell of it is what the rule says, and once it is all put
     /// back the land is the generator's, but for the cells of still water that this gives.
+    /// Gives also how many cells of water were walled up.
     fn dig_anywhere(
         &mut self,
         name: &str,
         shore: &Shore,
         dice: &mut Dice,
-    ) -> Vec<(Cell, Option<FluidState>)> {
+    ) -> (usize, Vec<(Cell, Option<FluidState>)>) {
         let (mut holes, mut walls) = (BTreeSet::new(), BTreeSet::new());
         for _ in 0..12 {
             let [x, y, z] = shore.cell(dice.below(12) - 4, dice.below(10) - 3);
@@ -469,8 +470,10 @@ impl Rig {
         let holes = holes.into_iter().filter(|p| solid(p) && !of_a_tree(p));
         let holes: Vec<Cell> = holes.collect();
         let walls: Vec<Cell> = walls.into_iter().filter(|p| !solid(p)).collect();
+        let wet = walls.iter().filter(|&&p| self.blocks.is_water(self.at(p)));
+        let wet = wet.count();
         self.dig(name, &holes, &walls);
-        self.put_back(name, &holes, &walls)
+        (wet, self.put_back(name, &holes, &walls))
     }
 }
 
@@ -482,11 +485,17 @@ fn digging_anywhere_near_water_leaves_no_mark() {
         let mut rig = Rig::of_seed(seed);
         let shores = rig.shores_with(1, of, 4);
         assert_eq!(shores.len(), 4, "too few shores");
-        for shore in shores {
-            let name = format!("seed {seed}, digging at {shore:?}");
-            let away = rig.dig_anywhere(&name, &shore, &mut dice);
-            println!("{name}: {} cells of still water stay away", away.len());
+        let mut walled_up = 0;
+        for (shore, time) in shores.iter().flat_map(|s| (0..6).map(move |k| (s, k))) {
+            let name = format!("seed {seed}, dig {time} at {shore:?}");
+            let (wet, away) = rig.dig_anywhere(&name, shore, &mut dice);
+            println!("{name}: {wet} wet, {} stay away", away.len());
+            walled_up += wet;
         }
+        assert!(
+            walled_up >= 10,
+            "by the {of:?}: {walled_up} cells of water walled up are too few to tell"
+        );
     }
 }
 
@@ -505,7 +514,7 @@ fn hunt_for_a_mark() {
             println!("seed {seed}: {} places of {of:?}", shores.len());
             for shore in shores {
                 let name = format!("seed {seed}, digging at {shore:?} of {of:?}");
-                let away = rig.dig_anywhere(&name, &shore, &mut dice);
+                let (_, away) = rig.dig_anywhere(&name, &shore, &mut dice);
                 if !away.is_empty() {
                     println!("{name}: still water stays away: {away:?}");
                 }
