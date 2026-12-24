@@ -137,6 +137,10 @@ fn vs_late(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return tree_colour(in);
+}
+
+fn tree_colour(in: VsOut) -> vec4<f32> {
     // Negative `layer` (the silhouette) reads `color`; a non-negative one
     // (the oak model) samples the block texture array. `select` evaluates
     // both arguments, so the layer is clamped to a valid index regardless of

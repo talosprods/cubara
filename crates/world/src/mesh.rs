@@ -203,25 +203,34 @@ pub fn build_node(
     blocks: TerrainBlocks,
 ) -> BuiltNode {
     let parents = |parent| parent_faces(world, registry, layer_of, parent, blocks);
-    build_node_with(world, registry, layer_of, node, blocks, &parents)
+    build_node_with(world, registry, layer_of, node, blocks, Some(&parents))
 }
 
-/// [`build_node`], with its parent's faces (the colour morph) from a
-/// [`ParentCache`] its siblings share: what the [`MeshPool`]'s workers do.
+/// [`build_node`], with what other jobs have worked out already from `cache`:
+/// what the [`MeshPool`]'s workers do. Without `morph`, the mesh has nothing
+/// of the morph in it, for a renderer that draws every level at its own
+/// heights (issue #492): no parent to generate and mesh, and no quad cut
+/// where the parent's cells end.
 pub fn build_node_shared(
     world: &Arc<WorldSnapshot>,
     registry: &BlockRegistry,
     layer_of: &dyn Fn(&str) -> u32,
     node: NodeKey,
     blocks: TerrainBlocks,
-    cache: &ParentCache,
+    cache: &JobCache,
+    morph: bool,
 ) -> BuiltNode {
     let parents = |parent| {
-        cache.get(world, parent, || {
+        cache.parents.get(world, parent, || {
             parent_faces(world, registry, layer_of, parent, blocks)
         })
     };
-    build_node_with(world, registry, layer_of, node, blocks, &parents)
+    let parents = morph.then_some(&parents as &Parents);
+    if world.is_certainly_sky(node, blocks) {
+        return build_node_in(world, registry, layer_of, node, blocks, parents);
+    }
+    let over = world.over_ground(cache.grounds.get(world, node), node);
+    build_node_in(&over, registry, layer_of, node, blocks, parents)
 }
 
 /// The faces of a parent node, indexed, for the colour morph: made by
@@ -234,7 +243,7 @@ fn build_node_with(
     layer_of: &dyn Fn(&str) -> u32,
     node: NodeKey,
     blocks: TerrainBlocks,
-    parents: &Parents,
+    parents: Option<&Parents>,
 ) -> BuiltNode {
     // **One tile for the whole job** (the cold start of the maps' world): the
     // columns the node, its morph, its borders and its parent read are fitted
@@ -257,14 +266,14 @@ fn build_node_in(
     layer_of: &dyn Fn(&str) -> u32,
     node: NodeKey,
     blocks: TerrainBlocks,
-    parents: &Parents,
+    parents: Option<&Parents>,
 ) -> BuiltNode {
     let chunk = world.node_at(node, blocks);
     let links = crate::visibility::node_links(chunk.as_ref(), registry);
     // Worked out once: the mesh bakes them, and the trees ride them.
     let columns = chunk
         .as_ref()
-        .and_then(|_| morph_columns(world, node, blocks, parents));
+        .and_then(|_| morph_columns(world, node, blocks, parents?));
     let (geometry, water) = chunk.as_ref().map_or((None, None), |c| {
         mesh_chunk_with(world, registry, layer_of, node, blocks, c, columns.as_ref())
     });
@@ -833,6 +842,89 @@ impl ParentCache {
     }
 }
 
+/// How many columns the grounds a [`GroundCache`] keeps may have together, 8
+/// bytes each: 32 MiB. Chosen: the level-0 grounds under a ring of 16 chunks
+/// are 3 million columns, and the queue goes through them nearest first.
+const GROUND_COLUMNS: usize = 4 << 20;
+
+/// The ground under the nodes being meshed ([`WorldSnapshot::ground_for`]),
+/// shared by the nodes of one level over the same columns and beside them:
+/// along a canyon eleven level-0 nodes stand over one another, and each
+/// worked out the same columns again -- a node of air as many as one of rock
+/// -- and so did its neighbours, for the ring round it that each reads.
+///
+/// **An accelerator only**, like [`ParentCache`]: a ground is a pure function
+/// of the maps and the place, and each of its columns is filled in by whoever
+/// asks first. An edit is not in it.
+#[derive(Default)]
+pub struct GroundCache {
+    grounds: Mutex<Grounds>,
+}
+
+type GroundEntry = ((u32, i32, i32), Arc<std::sync::OnceLock<crate::WorldGen>>);
+
+#[derive(Default)]
+struct Grounds {
+    /// Whose ground it is: another world's is thrown away.
+    maps: Option<Arc<crate::map::maps::Maps>>,
+    /// Oldest first, by level and place.
+    kept: std::collections::VecDeque<GroundEntry>,
+    columns: usize,
+}
+
+impl GroundCache {
+    fn get(&self, world: &WorldSnapshot, node: NodeKey) -> crate::WorldGen {
+        let share = ground_share(node.level);
+        let key = (node.level, node.pos[0] >> share, node.pos[2] >> share);
+        let slot = {
+            let mut g = self.grounds.lock().expect("ground cache lock");
+            let maps = world.ground_maps();
+            if !g.maps.as_ref().is_some_and(|m| Arc::ptr_eq(m, maps)) {
+                *g = Grounds {
+                    maps: Some(Arc::clone(maps)),
+                    ..Grounds::default()
+                };
+            }
+            match g.kept.iter().rposition(|(k, _)| *k == key) {
+                Some(at) => Arc::clone(&g.kept[at].1),
+                None => {
+                    let slot = Arc::new(std::sync::OnceLock::new());
+                    g.kept.push_back((key, Arc::clone(&slot)));
+                    g.columns += ground_columns(node.level);
+                    while g.columns > GROUND_COLUMNS && g.kept.len() > 1 {
+                        let ((level, ..), _) = g.kept.pop_front().expect("more than one");
+                        g.columns -= ground_columns(level);
+                    }
+                    slot
+                }
+            }
+        };
+        // Outside the lock: only the workers that want this very ground wait.
+        slot.get_or_init(|| world.ground_for(node, share)).clone()
+    }
+}
+
+/// How many nodes on a side share a ground, as a power of two: four at level
+/// 0, where the ring round a node is five times the node. Chosen: about as
+/// many columns a ground at every level but the last, whose ring is as wide
+/// again and whose nodes are few.
+fn ground_share(level: u32) -> u32 {
+    2u32.saturating_sub(level)
+}
+
+/// How many columns a level's ground has, near enough for a budget.
+fn ground_columns(level: u32) -> usize {
+    let cells = (16 << ground_share(level)) + 2 * (crate::morph::PAD as usize + 3);
+    ((cells << level) + 32).pow(2)
+}
+
+/// What the jobs of one pool have worked out for each other.
+#[derive(Default)]
+pub struct JobCache {
+    parents: ParentCache,
+    grounds: GroundCache,
+}
+
 /// Every chunk whose mesh can change when the block at `pos` changes: its own,
 /// and -- since a chunk leaves out border faces its neighbour covers, and
 /// shades its faces by the blocks across the border (issue #430) -- every
@@ -1301,6 +1393,22 @@ pub fn mesh_nodes(
         .collect()
 }
 
+/// [`mesh_nodes`] with nothing of the morph in them, as the game draws its
+/// nodes at rest (issue #492; [`MeshPool::set_morph`]).
+pub fn mesh_nodes_at_rest(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    mut nodes: Vec<NodeKey>,
+    blocks: TerrainBlocks,
+) -> Vec<BuiltNode> {
+    nodes.sort();
+    nodes
+        .into_iter()
+        .map(|node| build_node_with(world, registry, layer_of, node, blocks, None))
+        .collect()
+}
+
 /// One meshing job: what to mesh, the world snapshot to mesh it from, and the
 /// registry + texture-layer resolver to resolve solidity and texturing
 /// against.
@@ -1327,16 +1435,59 @@ struct MeshJob {
     /// The drawn node that stays until this one is meshed, if there is one
     /// ([`job_order`]).
     waits: Option<NodeKey>,
+    /// Whether the morph is baked in ([`MeshPool::set_morph`]).
+    morph: bool,
     /// Which request this is -- see `MeshPool::in_flight`.
     ticket: u64,
 }
 
-/// **The order mesh jobs are worked in**, for an eye in chunk `eye`: ground
+/// **Where the mesh jobs are worked from**: the chunk the eye is in, and the
+/// way it looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    pub chunk: ChunkCoord,
+    /// Of length 1; `None`: nobody said, and nothing is in view or out of it.
+    pub look: Option<[f32; 3]>,
+}
+
+impl Eye {
+    /// The half-angle of what counts as in view, as its cosine: 60 degrees.
+    /// Chosen: past the corner of a wide window (50 degrees at 16:9 and the
+    /// game's field of view), with room for a turn begun.
+    const IN_VIEW: f32 = 0.5;
+
+    pub const fn at(chunk: ChunkCoord) -> Self {
+        Self { chunk, look: None }
+    }
+
+    /// Whether some of `node` may be in view: the ball round it reaches into
+    /// the cone.
+    pub fn may_see(&self, node: NodeKey) -> bool {
+        let Some(look) = self.look else {
+            return true;
+        };
+        let half = 8.0 * node.extent_chunks() as f32;
+        let (o, c) = (node.world_origin(), self.chunk);
+        let e = [c.x * 16, c.y * 16, c.z * 16];
+        let to = [0, 1, 2].map(|a| (o[a] - e[a]) as f32 + half - 8.0);
+        // The eye is anywhere in its chunk.
+        let radius = 1.7321 * (half + 8.0);
+        let far = to.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let along: f32 = (0..3).map(|a| to[a] * look[a]).sum();
+        let aside = (far * far - along * along).max(0.0).sqrt();
+        let sine = (1.0 - Self::IN_VIEW * Self::IN_VIEW).sqrt();
+        // How far the ball's middle is outside the cone's side.
+        far <= radius || aside * Self::IN_VIEW - along * sine <= radius
+    }
+}
+
+/// **The order mesh jobs are worked in**, for an eye at `eye`: ground
 /// nothing is drawn of first, nearest first; then what replaces a drawn node
 /// -- its parent or its own place, drawn at another level (`waits`) -- one
-/// such swap after another, the nearest first. The one place it is decided
-/// (Rule 5): the pool takes its jobs by it ([`MeshPool`]), and a measurement
-/// asks it what the game would do.
+/// such swap after another: finer ground before coarser, and of the finer what
+/// is in view before what is not, each nearest first. The one place it is
+/// decided (Rule 5): the pool takes its jobs by it ([`MeshPool`]), and a
+/// measurement asks it what the game would do.
 ///
 /// `waits` is the drawn node that cannot go before `node` is there: the one
 /// it replaces, or one beside it, which stays until there is ground to see
@@ -1351,14 +1502,34 @@ struct MeshJob {
 /// What is left is little -- in a flight at 125 blocks a second a fifth of
 /// the work -- and behind the swaps it did not come at all: the row of nodes
 /// ahead was still waiting when the eye flew over it (2026-12-16).
-pub fn job_order(node: NodeKey, waits: Option<NodeKey>, eye: ChunkCoord) -> impl Ord {
+///
+/// **Why finer ground comes before coarser** (issue #492): finer ground that
+/// is late is a coarse block close to the eye; coarser ground that is late is
+/// more detail than was asked for, which nobody sees and only costs memory.
+/// In that same canyon flight a third of the queue was the latter, and it was
+/// the dearer part.
+///
+/// **Why what is in view comes first among the finer, and among them only**
+/// (issue #492): along a canyon at 73 blocks a second 116 nodes near the eye
+/// were too coarse at a time and 27 of them in view, so three in four jobs
+/// were for nobody to see. New ground out of view is not put back: there is
+/// little of it, and a hole behind the eye is one turn of the head away,
+/// where a coarse node is only coarse.
+pub fn job_order(node: NodeKey, waits: Option<NodeKey>, eye: Eye) -> impl Ord {
     let swap = waits.unwrap_or(node);
-    let replaces = waits.is_some_and(|w| w == node || w == node.parent());
+    // Of what replaces a drawn node: finer ground, then coarser. A level-0
+    // node in its own place replaces nothing finer: it is an edit's.
+    let kind = match waits {
+        Some(w) if w == node.parent() => 1,
+        Some(w) if w == node && node.level > 0 => 2,
+        _ => 0,
+    };
     (
-        replaces,
-        node_dist_sq(swap, eye),
+        kind,
+        kind == 1 && !eye.may_see(swap),
+        node_dist_sq(swap, eye.chunk),
         swap,
-        node_dist_sq(node, eye),
+        node_dist_sq(node, eye.chunk),
         node,
     )
 }
@@ -1377,8 +1548,8 @@ struct WaitingState {
     jobs: Vec<MeshJob>,
     /// Whether `jobs` is in order for where the eye is now.
     sorted: bool,
-    /// The chunk the eye is in, as [`MeshPool::set_eye`] last said.
-    eye: Option<ChunkCoord>,
+    /// Where the eye is, as [`MeshPool::set_eye`] last said.
+    eye: Option<Eye>,
     /// The background work offered, kept in one place that all workers read:
     /// the hook worked before all others, and the others.
     hooks: (Option<HelpHook>, Vec<HelpHook>),
@@ -1399,7 +1570,7 @@ impl WaitingState {
     /// the frame only says where the eye is, and adds and takes away.
     fn take(&mut self) -> Option<MeshJob> {
         if !self.sorted {
-            let eye = self.eye.unwrap_or(ChunkCoord::new(0, 0, 0));
+            let eye = self.eye.unwrap_or(Eye::at(ChunkCoord::new(0, 0, 0)));
             self.jobs
                 .sort_by_cached_key(|j| std::cmp::Reverse(job_order(j.node, j.waits, eye)));
             self.sorted = true;
@@ -1506,6 +1677,7 @@ pub struct MeshPool {
     /// its replacement.
     in_flight: HashMap<NodeKey, u64>,
     next_ticket: u64,
+    morph: bool,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -1536,7 +1708,7 @@ impl MeshPool {
         let (result_tx, result_rx) = std::sync::mpsc::channel::<(u64, BuiltNode)>();
         let waiting = Arc::new(Waiting::default());
 
-        let cache = Arc::new(ParentCache::default());
+        let cache = Arc::new(JobCache::default());
         let workers = (0..workers)
             .map(|_| {
                 let waiting = Arc::clone(&waiting);
@@ -1587,6 +1759,7 @@ impl MeshPool {
                                 layer_of,
                                 node,
                                 blocks,
+                                morph,
                                 ticket,
                                 waits: _,
                             } = job;
@@ -1594,11 +1767,11 @@ impl MeshPool {
                             // the node's own area (the eye's list goes on after).
                             world.prepare_node(node);
                             let mut built = build_node_shared(
-                                &world, &registry, &*layer_of, node, blocks, &cache,
+                                &world, &registry, &*layer_of, node, blocks, &cache, morph,
                             );
                             for _ in 1..slow {
                                 built = build_node_shared(
-                                    &world, &registry, &*layer_of, node, blocks, &cache,
+                                    &world, &registry, &*layer_of, node, blocks, &cache, morph,
                                 );
                             }
                             if results.send((ticket, built)).is_err() {
@@ -1615,8 +1788,16 @@ impl MeshPool {
             result_rx,
             in_flight: HashMap::new(),
             next_ticket: 0,
+            morph: true,
             workers,
         }
+    }
+
+    /// Whether the meshes asked for from now on carry the distance morph (the
+    /// default). Off for a renderer that never morphs them: a mesh is then a
+    /// good deal cheaper to make, and has fewer quads.
+    pub fn set_morph(&mut self, morph: bool) {
+        self.morph = morph;
     }
 
     /// How many worker threads the pool runs: what it was made with.
@@ -1624,9 +1805,9 @@ impl MeshPool {
         self.workers.len()
     }
 
-    /// The chunk the eye is in: the waiting jobs are worked from there
+    /// Where the eye is and looks: the waiting jobs are worked from there
     /// ([`job_order`]). It wakes nobody.
-    pub fn set_eye(&self, eye: ChunkCoord) {
+    pub fn set_eye(&self, eye: Eye) {
         let mut w = self.waiting.lock();
         w.sorted &= w.eye == Some(eye);
         w.eye = Some(eye);
@@ -1675,6 +1856,7 @@ impl MeshPool {
                     node,
                     blocks,
                     waits,
+                    morph: self.morph,
                     ticket,
                 });
             }
@@ -1726,6 +1908,12 @@ impl MeshPool {
     /// Whether `node` is currently being meshed.
     pub fn is_in_flight(&self, node: NodeKey) -> bool {
         self.in_flight.contains_key(&node)
+    }
+
+    /// The nodes in flight that no worker has taken yet: what a measurement
+    /// tells a full queue from a slow mesh by (issue #492).
+    pub fn queued(&self) -> std::collections::HashSet<NodeKey> {
+        self.waiting.lock().jobs.iter().map(|j| j.node).collect()
     }
 
     /// The nodes currently being meshed (so the caller can unload ones that
@@ -2448,7 +2636,7 @@ mod tests {
             );
             // The reference: the same job over the world as it is, read a column at a time.
             let parents = |p| parent_faces(&snap, &registry, &layer_of, p, blocks);
-            let plain = build_node_in(&snap, &registry, &layer_of, node, blocks, &parents);
+            let plain = build_node_in(&snap, &registry, &layer_of, node, blocks, Some(&parents));
             let (a, b) = (
                 plain.geometry.as_ref().map(|g| &g.mesh),
                 tiled_build.geometry.as_ref().map(|g| &g.mesh),
@@ -2500,6 +2688,97 @@ mod tests {
                 "level {level}: the border worked out {more} columns beside the node's {own}"
             );
         }
+    }
+
+    /// **A ground shared between jobs changes no node** (issue #492): meshed
+    /// one after another from one [`JobCache`], every node of a column and of
+    /// its neighbours is what it is by itself -- at every level, with blocks
+    /// broken after the ground was worked out, and after another world's nodes
+    /// over the same places.
+    #[test]
+    fn a_shared_ground_builds_the_nodes_a_job_of_its_own_builds() {
+        let registry = test_registry();
+        let layer_of = |_: &str| 0;
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let same = |a: &BuiltNode, b: &BuiltNode, what: &str| {
+            let at = format!("{:?}, {what}", a.node);
+            let of = |b: &BuiltNode| {
+                b.geometry
+                    .as_ref()
+                    .map(|g| (g.mesh.vertices.clone(), g.mesh.indices.clone()))
+            };
+            assert_eq!(of(a), of(b), "{at}: the mesh");
+            let water = |b: &BuiltNode| b.water.as_ref().map(|w| w.indices.len());
+            assert_eq!(water(a), water(b), "{at}: the water");
+            assert_eq!(a.trees.len(), b.trees.len(), "{at}: the trees");
+            assert!(a.links == b.links, "{at}: the links");
+        };
+        let cache = JobCache::default();
+        let mut drawn = 0;
+        for seed in [3, 4] {
+            let mut world = World::with_seed(seed);
+            let y = world.surface_height(40, -25);
+            for round in 0..2 {
+                let snap = Arc::new(world.snapshot());
+                for level in 0..=3u32 {
+                    let foot = NodeKey::containing(ChunkCoord::new(2, y.div_euclid(16), -2), level);
+                    for [dx, dy, dz] in [[0, 0, 0], [0, -1, 0], [0, 1, 0], [1, 0, 0], [-3, 0, 1]] {
+                        let [x, y, z] = foot.pos;
+                        let node = NodeKey::new(level, [x + dx, y + dy, z + dz]);
+                        let own = build_node_with(&snap, &registry, &layer_of, node, blocks, None);
+                        let shared = build_node_shared(
+                            &snap, &registry, &layer_of, node, blocks, &cache, false,
+                        );
+                        same(&shared, &own, &format!("seed {seed}, round {round}"));
+                        drawn += u32::from(own.geometry.is_some());
+                    }
+                }
+                for k in 0..6 {
+                    world.set_block(40, y - k, -25, cubara_voxel::BlockId::AIR);
+                }
+            }
+        }
+        assert!(drawn > 40, "{drawn} nodes with something in them");
+    }
+
+    /// **The ground under a column of nodes is worked out once**: the node over
+    /// one that is meshed, and the one beside it, find it there; another level
+    /// has its own, and what is kept stays within its budget.
+    #[test]
+    fn the_ground_under_a_column_of_nodes_is_worked_out_once() {
+        let blocks = TerrainBlocks::from_registry(&test_registry());
+        let snap = World::with_seed(3).snapshot();
+        let cache = GroundCache::default();
+        let node = NodeKey::new(1, [2, snap.surface_height(70, 70).div_euclid(32), 2]);
+        let of = |n: NodeKey| cache.get(&snap, n);
+        let count = |g: &crate::WorldGen| g.columns_worked_out().expect("it remembers");
+        assert_eq!(count(&of(node)), 0);
+        snap.over_ground(of(node), node)
+            .node_at(node, blocks)
+            .expect("ground");
+        let worked_out = count(&of(node));
+        assert!(worked_out >= 1024, "{worked_out} columns under a node");
+        for beside in [[2, 9, 2], [3, 0, 2]] {
+            assert_eq!(
+                count(&of(NodeKey::new(1, beside))),
+                worked_out,
+                "{beside:?}"
+            );
+        }
+        assert_eq!(count(&of(NodeKey::new(2, [1, 0, 1]))), 0, "a level's own");
+        assert_eq!(count(&of(NodeKey::new(1, [4, 0, 2]))), 0, "further on");
+        for k in 0..400 {
+            of(NodeKey::new(0, [40 + 4 * k, 0, 0]));
+        }
+        let kept = cache.grounds.lock().unwrap();
+        assert!(kept.columns <= GROUND_COLUMNS, "{} columns", kept.columns);
+        let each: usize = kept
+            .kept
+            .iter()
+            .map(|((l, ..), _)| ground_columns(*l))
+            .sum();
+        assert_eq!(kept.columns, each);
+        assert!(kept.kept.len() > 100 && kept.kept.len() < 400);
     }
 
     /// **What a border is judged by, one cell at a time and nothing
@@ -3793,7 +4072,7 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry);
         let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
         let (mut pool, go) = pool_at_rest();
-        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        pool.set_eye(Eye::at(ChunkCoord::new(0, 300, 0)));
         let row = [at(0), at(20), at(5), at(15), at(10)];
         pool.request_all(
             &world,
@@ -3802,7 +4081,7 @@ mod tests {
             row.map(|n| (n, None)),
             blocks,
         );
-        pool.set_eye(ChunkCoord::new(21, 300, 0));
+        pool.set_eye(Eye::at(ChunkCoord::new(21, 300, 0)));
         go.store(true, Ordering::SeqCst);
         assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5), at(0)]);
     }
@@ -3819,7 +4098,7 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry);
         let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
         let (mut pool, go) = pool_at_rest();
-        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        pool.set_eye(Eye::at(ChunkCoord::new(0, 300, 0)));
         let row = [at(0), at(20), at(5), at(15), at(10)];
         pool.request_all(
             &world,
@@ -3833,7 +4112,7 @@ mod tests {
         let first = pool.waiting.lock().take().map(|job| job.node);
         assert_eq!(first, Some(at(0)));
         pool.cancel([at(0)]);
-        pool.set_eye(ChunkCoord::new(21, 300, 0));
+        pool.set_eye(Eye::at(ChunkCoord::new(21, 300, 0)));
         go.store(true, Ordering::SeqCst);
         assert_eq!(all_of(&mut pool), [at(20), at(15), at(10), at(5)]);
     }
@@ -3847,18 +4126,94 @@ mod tests {
         let registry = test_registry();
         let blocks = TerrainBlocks::from_registry(&registry);
         let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
+        let merged = at(0).parent();
         let (mut pool, go) = pool_at_rest();
-        pool.set_eye(ChunkCoord::new(0, 300, 0));
+        pool.set_eye(Eye::at(ChunkCoord::new(0, 300, 0)));
         let asked = [
             (at(1), Some(at(1).parent())), // it split
             (at(12), None),
-            (at(2), Some(at(2))), // its children merged
-            (at(9), Some(at(8))), // beside one that waits for it
+            (merged, Some(merged)), // its children merged
+            (at(9), Some(at(8))),   // beside one that waits for it
             (at(11), None),
+            (at(3), Some(at(3))), // edited
         ];
         pool.request_all(&world, &registry, &zero_layer(), asked, blocks);
         go.store(true, Ordering::SeqCst);
-        assert_eq!(all_of(&mut pool), [at(9), at(11), at(12), at(1), at(2)]);
+        // The coarser one last, although the eye is in it.
+        assert_eq!(
+            all_of(&mut pool),
+            [at(3), at(9), at(11), at(12), at(1), merged]
+        );
+    }
+
+    /// **Of the ground that gets finer, what is in view comes first**, however
+    /// near the rest is (issue #492) -- and only of that: ground nothing is
+    /// drawn of comes first behind the eye as well.
+    #[test]
+    fn finer_ground_in_view_is_worked_before_what_is_behind_the_eye() {
+        let at = |x: i32| NodeKey::new(0, [x, 300, 0]);
+        let eye = Eye {
+            chunk: ChunkCoord::new(0, 300, 0),
+            look: Some([1.0, 0.0, 0.0]),
+        };
+        let split = |x: i32| (at(x), Some(at(x).parent()));
+        let mut order = [
+            split(-20),
+            (at(-30), None),
+            split(8),
+            split(-9),
+            split(30),
+            (at(40), None),
+        ];
+        order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, eye));
+        let order: Vec<i32> = order.iter().map(|(n, _)| n.pos[0]).collect();
+        assert_eq!(order, [-30, 40, 8, 30, -9, -20]);
+    }
+
+    /// **What may be in view is never called out of it**: every node with a
+    /// corner within the cone, seen from anywhere in the eye's chunk, at every
+    /// level and in random directions -- and well behind the eye none is.
+    #[test]
+    fn nothing_in_the_cone_is_called_out_of_view() {
+        let mut state = 1u32;
+        let mut random = move |n: i32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as i32 % n
+        };
+        let (mut inside, mut outside) = (0, 0);
+        for _ in 0..20_000 {
+            let look = [0; 3].map(|_| (random(201) - 100) as f32);
+            let len = look.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if len < 1.0 {
+                continue;
+            }
+            let look = look.map(|v| v / len);
+            let chunk = ChunkCoord::new(random(9) - 4, random(9) - 4, random(9) - 4);
+            let eye = Eye {
+                chunk,
+                look: Some(look),
+            };
+            let node = NodeKey::new(random(4) as u32, [0; 3].map(|_| random(21) - 10));
+            let from = [chunk.x, chunk.y, chunk.z].map(|c| (c * 16 + random(17)) as f32);
+            let size = 16 * node.extent_chunks();
+            let along = |k: usize| {
+                let to: Vec<f32> = (0..3)
+                    .map(|a| {
+                        (node.world_origin()[a] + ((k >> a & 1) as i32) * size) as f32 - from[a]
+                    })
+                    .collect();
+                let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.01);
+                (0..3).map(|a| to[a] * look[a]).sum::<f32>() / far
+            };
+            let corners: Vec<f32> = (0..8).map(along).collect();
+            if corners.iter().any(|&c| c > Eye::IN_VIEW) {
+                inside += 1;
+                assert!(eye.may_see(node), "{node:?} from {from:?} along {look:?}");
+            } else if !eye.may_see(node) {
+                outside += 1;
+            }
+        }
+        assert!(inside > 2_000 && outside > 2_000, "{inside}, {outside}");
     }
 
     /// Cancel a node, then ask for it again against a newer world: what comes
@@ -3987,7 +4342,8 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry);
         let world = Arc::new(World::new().snapshot());
         let layer = |_: &str| 0u32;
-        let cache = ParentCache::default();
+        let jobs = JobCache::default();
+        let cache = &jobs.parents;
         // The level-0 nodes under a level-1 node holding the surface.
         let y = world.surface_height(8, 8);
         let parent = NodeKey::new(1, [0, y.div_euclid(32), 0]);
@@ -4003,7 +4359,7 @@ mod tests {
             );
             assert_eq!(child.parent(), parent);
             let alone = build_node(&world, &registry, &layer, child, blocks);
-            let shared = build_node_shared(&world, &registry, &layer, child, blocks, &cache);
+            let shared = build_node_shared(&world, &registry, &layer, child, blocks, &jobs, true);
             let vertices = |b: &BuiltNode| b.geometry.as_ref().map(|g| g.mesh.vertices.clone());
             assert_eq!(vertices(&alone), vertices(&shared), "{child:?}");
             built += alone.geometry.is_some() as usize;

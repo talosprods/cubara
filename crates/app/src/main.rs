@@ -47,6 +47,7 @@ mod game;
 mod gpu_lifecycle;
 #[cfg(test)]
 mod late_cover;
+mod late_nodes;
 mod lod_motion;
 #[cfg(test)]
 mod lod_probe;
@@ -59,6 +60,8 @@ mod reload;
 mod ring_schedule;
 mod screenshot;
 mod settings;
+#[cfg(test)]
+mod still_ground;
 mod streaming;
 #[cfg(test)]
 mod strip_standin;
@@ -179,8 +182,6 @@ struct App {
     /// The hour the frames are lit by (`--time`, `--day-seconds`); `None`
     /// only for a measuring window without either.
     hour: Option<day::Hour>,
-    /// `--sky`, over the settings' own choice.
-    sky: Option<settings::SkyDetail>,
     /// `--no-tune`: never start the start-up `--bench tune` child.
     no_tune: bool,
     /// The far terrain's quads this many times as wide on screen as its
@@ -191,18 +192,18 @@ struct App {
     /// swap as it was before the distance morph (issue #380's study), for
     /// looking at the two side by side.
     no_morph: bool,
-    /// `--transition dither`: a detail swap dissolves instead of morphing
-    /// and sliding (issue #492's A/B); `morph`, the default, is the game's.
+    /// How a detail swap is shown: it dissolves (issue #492), or with
+    /// `--transition morph` morphs and slides, as before.
     transition: cubara_render::Transition,
     /// How long a detail swap slides (issue #380, R6) or dissolves (#492):
     /// the game's `cubara_render::FADE` (`DITHER_FADE` dissolving), or
     /// `--swap-fade-ms N` (0: every swap at once, as before -- to see the
     /// two side by side, and the flights' A/B).
     swap_fade: std::time::Duration,
-    /// The voxel rings streamed by: the game's, or `--ring-schedule`'s
-    /// (issue #492) -- a diagnostic, for seeing and measuring where the
-    /// levels of detail change.
-    rings: ring_schedule::Rings,
+    /// `--ring-schedule`'s voxel rings (issue #492) -- a diagnostic, for
+    /// seeing and measuring where the levels of detail change. `None`: the
+    /// quality's (`ring_schedule::Rings::at`).
+    rings: Option<ring_schedule::Rings>,
     /// `--far-trees off`: bare far ground, as before issue #433 item 1 --
     /// the same binary drawn both ways, to look at or measure.
     no_far_trees: bool,
@@ -512,8 +513,19 @@ impl App {
     /// Draw the far terrain at `quality` from now on, and give the frame watch
     /// time to settle before it judges the new quality.
     fn set_far_quality(&mut self, quality: far_streaming::FarQuality) {
+        let rings = ring_schedule::Rings::at(quality, self.rings);
         if let (Some(far), Some(renderer)) = (self.far.as_mut(), self.renderer.as_mut()) {
             far.set_quality(quality, renderer);
+            if let Some(streaming) = self.streaming.as_mut() {
+                streaming.set_rings(renderer, rings);
+                streaming::set_lod_bands(
+                    renderer,
+                    rings.schedule(),
+                    streaming::VERTICAL_LOD_SQUASH,
+                    !self.no_morph,
+                    self.transition,
+                );
+            }
         }
         self.follow_monitor();
         if let Some(w) = self.frame_watch.as_mut() {
@@ -711,8 +723,12 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // Before the surface is configured: the frame cap decides its present
         // mode (issue #425).
-        self.settings = settings::load(&self.paths.settings).unwrap_or_default();
+        self.settings = settings::Settings {
+            sky_asked: self.settings.sky_asked,
+            ..settings::load(&self.paths.settings).unwrap_or_default()
+        };
         let (cap, window_use, wanted) = (self.settings.frame_cap, self.window_use(), self.present);
+        let rings = ring_schedule::Rings::at(self.settings.far, self.rings);
         let (mut renderer, mesh_assets) = Renderer::new(
             window.clone(),
             self.game.camera_pose(),
@@ -721,8 +737,7 @@ impl ApplicationHandler for App {
             // exactly what it drew before (issue #425: bench behaviour is
             // out of scope).
             window_use == present::WindowUse::Play,
-            // The game's rings give `game_capacity` exactly.
-            arena_capacity::capacity_for(self.rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
+            arena_capacity::capacity_for(rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
@@ -742,14 +757,12 @@ impl ApplicationHandler for App {
         // late nodes are picked by the schedule's bands either way (#423).
         streaming::set_lod_bands(
             &mut renderer,
-            self.rings.schedule(),
+            rings.schedule(),
             streaming::VERTICAL_LOD_SQUASH,
             !self.no_morph,
             self.transition,
         );
-        if self.rings != ring_schedule::Rings::GAME {
-            log::info!("--ring-schedule {}: not the game's rings", self.rings);
-        }
+        log::info!("voxel rings {rings}");
         renderer.set_transition(self.transition);
         renderer.set_swap_fade(self.swap_fade);
         renderer.set_water_look(self.water_look);
@@ -788,7 +801,8 @@ impl ApplicationHandler for App {
             move |name: &str| layers.layer_of(name),
             threads,
         )
-        .with_rings(self.rings);
+        .with_rings(rings)
+        .with_transition(self.transition);
         let mut far = far_streaming::FarStreaming::new(
             self.game.world().seed(),
             Arc::clone(self.game.world().maps()),
@@ -1154,6 +1168,7 @@ impl ApplicationHandler for App {
                 // Streaming is chunk-granular, so the `f32` eye is enough for
                 // it (issue #379 decision 3); only the renderer needs `f64`.
                 let eye = camera.eye.as_vec3().to_array();
+                streaming.look(camera.look_dir);
                 streaming.update(renderer, self.game.world(), eye);
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --
@@ -1194,7 +1209,7 @@ impl ApplicationHandler for App {
                     let moment = day::Moment {
                         days: hour.days(self.game.clock_ticks()),
                         seed: self.game.world().seed(),
-                        sky: self.sky.or(self.settings.sky),
+                        sky: self.settings.sky_shown(),
                     };
                     moment.set(renderer, self.settings.far);
                 }
@@ -1468,9 +1483,10 @@ fn main() {
             .map(|i| args.get(i + 1).map(String::as_str).unwrap_or(""))
     };
     // `--sky flat|clear|clouds`: what the sky shows wherever there is an hour,
-    // in place of the settings' choice; without either it goes with the far
-    // terrain's quality, and has clouds from Medium up. `--day N`: which day of
-    // the world a `--time` is in, 0 the first: each has its own clouds.
+    // in place of the settings' choice, until `[S]` makes another; without
+    // either it goes with the far terrain's quality, and has clouds from Medium
+    // up. `--day N`: which day of the world a `--time` is in, 0 the first: each
+    // has its own clouds.
     let sky = time_flag("--sky").map(|text| {
         settings::SkyDetail::parse(text).unwrap_or_else(|| {
             eprintln!("--sky needs flat, clear or clouds");
@@ -1513,8 +1529,8 @@ fn main() {
         })
     });
     // `--ring-schedule 0:10,1:18,2:32,3:64`: the voxel rings' radii, for the
-    // window, a benchmark or a flight (issue #492). The game's without the
-    // flag; refused rather than defaulted, like `--size`.
+    // window, a benchmark or a flight (issue #492). The quality's without the
+    // flag (`Rings::at`); refused rather than defaulted, like `--size`.
     let rings = ring_schedule::Rings::of_args(&args).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
@@ -1629,7 +1645,10 @@ fn main() {
         }
     });
 
-    if args.iter().any(|a| a == "--bench") && !full_speed::ask() {
+    // A video is no measurement: its clock goes by its frames, so it may take the
+    // slow cores and leave the machine quiet.
+    let asked = |a: &str| args.iter().any(|b| b == a);
+    if asked("--bench") && !asked("--frames-every") && !full_speed::ask() {
         log::warn!("the system may run this measurement on its slow cores");
     }
 
@@ -1759,8 +1778,8 @@ fn main() {
             // holds this PC's frame-rate target -- by default a 60 Hz monitor's
             // -- written to its settings. What the game runs on its own, with
             // its monitor's refresh rate and its window's size.
-            // `--bench flight [--path low|high|down|peak] [--eye X,Y,Z] [--look DX,DY,DZ] [--seconds S]
-            // [--speed B] [--fps F] [--frames DIR [--frames-every N]]`: how much of the screen is
+            // `--bench flight [--path low|high|down|peak|canyon] [--eye X,Y,Z] [--look DX,DY,DZ] [--seconds S]
+            // [--speed B] [--fps F] [--every S] [--frames DIR [--frames-every N]]`: how much of the screen is
             // still loading while flying at the game's speed.
             // `--bench walk [--seconds S] [--fps F] [--fly]`: the whole frame's
             // time while a scripted player walks (or, with `--fly`, spectates
@@ -1863,7 +1882,7 @@ fn main() {
                         morph: !args.iter().any(|a| a == "--no-morph"),
                         transition: transition_of(&args),
                         swap_fade: swap_fade_of(&args),
-                        rings,
+                        rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                     },
                     away: number("--away", 5000.0),
                     overlap: args.iter().any(|a| a == "--overlap"),
@@ -1903,7 +1922,7 @@ fn main() {
                     flag("--path").map_or("low", |s| s.as_str())
                 };
                 let Some((_, start, toward, seconds)) = flight::gate_flight_named(path) else {
-                    eprintln!("--path is low, high, down or peak, not {path}");
+                    eprintln!("--path is low, high, down, peak or canyon, not {path}");
                     std::process::exit(2);
                 };
                 let look = flag("--look").map_or(toward, |text| {
@@ -1927,7 +1946,7 @@ fn main() {
                     morph: !args.iter().any(|a| a == "--no-morph"),
                     transition: transition_of(&args),
                     swap_fade: swap_fade_of(&args),
-                    rings,
+                    rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 };
                 // `--frames-every N`: also write every Nth rendered frame to
                 // the `--frames` directory, numbered, for a video.
@@ -1990,9 +2009,9 @@ fn main() {
                     gpu_timing,
                     fog,
                     (far_quad_scale, far_trees, false),
-                    // What is written to the settings is for the game's
+                    // What is written to the settings is for each quality's own
                     // rings, whatever `--ring-schedule` says.
-                    ring_schedule::Rings::GAME,
+                    None,
                     &bench::GATE_EYES,
                     // What is written to the settings is chosen as ever.
                     None,
@@ -2047,7 +2066,8 @@ fn main() {
                     .then_some(far_streaming::FarQuality::High)),
                 far_quad_scale,
                 far_trees,
-                rings,
+                // Without `--far` too: the near ground the game draws.
+                rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 hour,
                 cracks,
                 water_look,
@@ -2191,7 +2211,10 @@ fn main() {
         present,
         frame_latency,
         pace: args.iter().any(|a| a == "--pace").then(Pace::new),
-        sky,
+        settings: settings::Settings {
+            sky_asked: sky,
+            ..settings::Settings::default()
+        },
         hour: day::Hour::of_flags(hour.map(|m| m.days), day_seconds, window_walk),
         ..App::default()
     };
@@ -2202,11 +2225,11 @@ fn main() {
     event_loop.run_app(&mut app).expect("run app");
 }
 
-/// How a detail swap is shown (issue #492's A/B): `--transition morph`,
-/// the game's distance morph and slide and what no flag means, or
-/// `--transition dither`, a dithered cross-fade of the two levels, each at
-/// its own heights. Anything else stops the run rather than falling back,
-/// like `--size`.
+/// How a detail swap is shown (issue #492): `--transition dither`, the
+/// game's and what no flag means, a dithered cross-fade of the two levels,
+/// each at its own heights; or `--transition morph`, the distance morph and
+/// slide the game had before. Anything else stops the run rather than
+/// falling back, like `--size`.
 fn transition_of(args: &[String]) -> cubara_render::Transition {
     match parse_transition(args) {
         Ok(transition) => transition,
@@ -2236,7 +2259,7 @@ fn far_quality_of(args: &[String]) -> Option<far_streaming::FarQuality> {
 /// [`transition_of`], without the exit.
 fn parse_transition(args: &[String]) -> Result<cubara_render::Transition, String> {
     let Some(i) = args.iter().position(|a| a == "--transition") else {
-        return Ok(cubara_render::Transition::Morph);
+        return Ok(cubara_render::Transition::default());
     };
     match args.get(i + 1).map(String::as_str) {
         Some("morph") => Ok(cubara_render::Transition::Morph),
@@ -2249,16 +2272,13 @@ fn parse_transition(args: &[String]) -> Result<cubara_render::Transition, String
 }
 
 /// How long a detail swap slides (issue #380, R6) or dissolves (#492):
-/// `--swap-fade-ms N`, or the game's -- [`cubara_render::FADE`] sliding,
-/// [`cubara_render::DITHER_FADE`] with `--transition dither`. 0 swaps at
+/// `--swap-fade-ms N`, or the transition's own
+/// ([`cubara_render::Transition::fade`]). 0 swaps at
 /// once, as before R6. A value that is not a whole number of milliseconds
 /// stops the run rather than falling back, like `--size`.
 fn swap_fade_of(args: &[String]) -> std::time::Duration {
     let Some(i) = args.iter().position(|a| a == "--swap-fade-ms") else {
-        return match parse_transition(args) {
-            Ok(cubara_render::Transition::Dither) => cubara_render::DITHER_FADE,
-            _ => cubara_render::FADE,
-        };
+        return parse_transition(args).unwrap_or_default().fade();
     };
     match args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
         Some(ms) => std::time::Duration::from_millis(ms),
@@ -2273,12 +2293,12 @@ fn swap_fade_of(args: &[String]) -> std::time::Duration {
 mod tests {
     use super::*;
 
-    /// `--swap-fade-ms N` sets how long a detail swap slides (#380); with
+    /// `--swap-fade-ms N` sets how long a detail swap takes (#380); with
     /// none the game's fade, and 0 is every swap at once.
     #[test]
     fn the_swap_fade_is_the_games_unless_asked_otherwise() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(swap_fade_of(&args(&["cubara"])), cubara_render::FADE);
+        assert_eq!(swap_fade_of(&args(&["cubara"])), cubara_render::DITHER_FADE);
         assert_eq!(
             swap_fade_of(&args(&["cubara", "--swap-fade-ms", "0"])),
             std::time::Duration::ZERO
@@ -2295,14 +2315,14 @@ mod tests {
         );
     }
 
-    /// `--transition dither` dissolves the swaps over its own 400 ms
-    /// (#492); no flag, or `morph`, is the game's morph and 250 ms slide;
-    /// `--swap-fade-ms` sets either; anything else is refused.
+    /// **The game dissolves its swaps**, over 400 ms (#492), with no flag or
+    /// with `--transition dither`; `morph` is the morph and 250 ms slide it
+    /// had; `--swap-fade-ms` sets either; anything else is refused.
     #[test]
-    fn the_transition_is_the_morph_unless_dither_is_asked_for() {
+    fn the_swaps_dissolve_unless_the_morph_is_asked_for() {
         use cubara_render::Transition::{Dither, Morph};
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_transition(&args(&["cubara"])), Ok(Morph));
+        assert_eq!(parse_transition(&args(&["cubara"])), Ok(Dither));
         assert_eq!(
             parse_transition(&args(&["cubara", "--transition", "morph"])),
             Ok(Morph)
