@@ -40,6 +40,10 @@ use winit::keyboard::KeyCode;
 /// locking up trying to chase it.
 pub(crate) const MAX_TICKS_PER_FRAME: u32 = 5;
 
+/// Further than this in one tick, in blocks, nobody walks or falls: the eye
+/// is put there, not glided there. Chosen, not derived.
+const GLIDE_LIMIT: f64 = 8.0;
+
 /// How long a command's answer stays on screen: five seconds of ticks.
 const REPLY_TICKS: u32 = (5.0 / TICK_DT) as u32;
 
@@ -663,7 +667,12 @@ impl Game {
     /// fraction. Render-side only (§9) -- never read back into the sim.
     pub fn camera_pose(&self) -> CameraPose {
         let alpha = (self.accumulator / TICK_DT as f64).clamp(0.0, 1.0) as f32;
-        let player = self.prev_player.lerp(self.me.player(), alpha);
+        // A death or `/tp` is a jump: gliding there would draw from inside the
+        // ground on the way.
+        let (from, to) = (self.prev_player, self.me.player());
+        let [a, b] = [from, *to].map(|p| p.view_pos().to_f64());
+        let jumped = (0..3).any(|i| (a[i] - b[i]).abs() > GLIDE_LIMIT);
+        let player = if jumped { *to } else { from.lerp(to, alpha) };
         CameraPose {
             // The renderer works in floats, and that is the correct side of the
             // seam for it: a wrong last bit in a camera matrix is a sub-pixel
