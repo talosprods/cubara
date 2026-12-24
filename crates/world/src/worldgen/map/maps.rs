@@ -706,19 +706,6 @@ impl Maps {
     /// the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         self.prepare_ground(min, max, q);
-        // A river line of the area looks down its river for the lake it runs into
-        // (§12.30): the regions whose river lists that walk reads.
-        if self.lakes {
-            let level = lod_level(q);
-            let grow = lake_walk_grow(level);
-            for k in regions_for_area(
-                level,
-                [min[0] - grow, min[1] - grow],
-                [max[0] + grow, max[1] + grow],
-            ) {
-                self.make_with_parents(k);
-            }
-        }
         let ore = self.ore_area(min, max, q);
         if let Some((min, max)) = ore {
             for k in regions_for_area(lod_level(q), min, max) {
@@ -953,7 +940,9 @@ impl Maps {
     }
 
     /// The query a canyon is decided from: no lake is left out of it (`Hydro::lifted`
-    /// reads the plans, and a plan reads a river's water that a guard must not have changed).
+    /// reads the plans, and a plan reads a river's water that a guard must not have changed),
+    /// and its lines are the maps' own, without the level of the lake ahead (§12.30): a
+    /// canyon is where it was before that rule, and a plan reads no further than it did.
     fn hydro(&self) -> Hydro {
         Hydro::unguarded(self.me.upgrade().expect("the maps are alive while asked"))
     }
@@ -1110,8 +1099,7 @@ impl Maps {
         // and whose square reaches up to 1.6 radii from it: the plans of the cells that
         // area meets are made here too, on the worker, not by the thread that asks.
         if self.lakes {
-            // The lakes a line's walk down its river meets lie that much further out.
-            let grow = LAKE_GUARD_GROW + lake_walk_grow(lod_level(q));
+            let grow = LAKE_GUARD_GROW;
             for (ci, cj) in cells_meeting(
                 [min[0] - grow, min[1] - grow],
                 [max[0] + grow, max[1] + grow],
@@ -1202,15 +1190,6 @@ impl Maps {
 /// biggest lake: 0.13 of a spacing of 16,384 is 2,130 radius, 1.6 of it 3,408, and the
 /// gather's pad of half a spacing, 8,192, is more than the middle can lie outside).
 const LAKE_GUARD_GROW: i32 = 8_192 + 3_500;
-
-/// How far past a job's area, in blocks, a river line's walk for the lake ahead reads on
-/// map level `level` (`Hydro::lake_ahead`, §12.30): a node whose line reaches the area
-/// lies within the query's reach of it, the walk passes at most `LAKE_WALK` nodes, each
-/// one node index on, and two more hold the jitter of the nodes' places.
-fn lake_walk_grow(level: usize) -> i32 {
-    use crate::worldgen::hydro::{LAKE_WALK, REACH as LINE_REACH};
-    ((LINE_REACH + LAKE_WALK as f64 + 2.0) * SPACING[level]) as i32
-}
 
 /// The map-level-1 regions part 1 of cell `(ci, cj)` reads: the cell and 32 km
 /// round it (its lines' query reaches three node spacings out, and a

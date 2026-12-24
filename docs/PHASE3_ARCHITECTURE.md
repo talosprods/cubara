@@ -10463,23 +10463,29 @@ blocks.
      bed. A lake stands at most so far over the bed of the river that enters it (the deepest seen is
      9.4 blocks), so no lake further down stands over the line. This ends the walk after a few nodes
      wherever the land slopes.
-   - `LAKE_WALK`, 64 nodes: on flat land the river does not fall and the walk would go on. Round a
+   - `LAKE_WALK`, 32 nodes: on flat land the river does not fall and the walk would go on. Round a
      lake the rivers of the finer levels lie flat, a few blocks under the lake's level, and wind along
-     the shore before they enter: with a walk of 8 nodes 11 of 558 lakes still stepped by more than a
-     block, with 16 nodes 4, with 32 and with 64 none.
+     the shore before they enter: with a walk of 8 nodes 11 of 557 small lakes still stepped by more
+     than a block, with 16 nodes 4, with 32 and with 64 none.
    - What the bounds leave (`a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed`, which walks
-     four times as far and as deep): of 185,480 river nodes round lakes, 7,334 lie under the lake
-     ahead; 157 more have their lake past the 64 nodes, the deepest 0.54 block under it. Those keep
-     a step of under a block where the walk ends, on flat land, more than 64 nodes up the river.
+     four times as far and as deep): of 185,480 river nodes round lakes, 7,213 lie under a lake the
+     walk finds; 278 more have their lake past the 32 nodes, the deepest 0.54 block under it. Those
+     keep a step of under a block where the walk ends, on flat land, more than 32 nodes up the river.
    - The steps of the walk are remembered in the caller's own scratch (`Near`, as its lines are): a
      walk along a river reads each node once.
-5. **What it reads beyond a question's area.** The walk reads the river lists of the regions down the
-   river, up to 64 nodes on (one region of its level), and asks the canyons' guard about the lakes it
-   meets there. `Maps::prepare` makes the regions of a job's own area and the canyon plans 11,692
-   blocks round it; a walk that leaves those makes the region where it is asked. Under the blocks
-   (map level 3) the eye's list has made them long before; at the cold start a tile on flat land can
-   make a neighbouring region in place. Not grown here: growing `prepare` by 64 nodes would have every
-   job wait for nine regions.
+5. **What it reads beyond a question's area, and the canyons.** The walk reads the river lists of
+   the regions down the river, up to 32 nodes on (half a region of its level), and asks the canyons'
+   guard about the lakes it meets there.
+   - `Maps::prepare` is not grown by it (tried: every job then makes the regions 37 nodes round its
+     area, and a job that shows no ore had made the ore's land). Under the blocks the eye's list has
+     made those regions long before; at a cold start a tile on flat land can make a neighbouring
+     region where it is asked, and it is counted (`Maps::made_by_others`).
+   - **A canyon is decided from lines that do not look for the lake ahead** (`Hydro::unguarded`,
+     the query of part 1): a plan reads the rivers of map level 1 as the maps have them, no further
+     than it did, and no canyon moves by this rule.
+   - **A canyon's walls are made from the lines the columns read**, with the rule
+     (`Maps::walls_hydro`), so the wall stands where the column's river is; the regions part 3 is
+     made from are 32 nodes wider (`canyon::walls::regions`).
 6. **Not in it: a line held down after it leaves a lake** (§12.29 item 2) is still held only to its
    own end. Where a river crosses a lobe of an outline well over the lake's water, the next line
    starts at its own bed again. Seen on map level 2 round lakes of map level 1 (up to 12 blocks);
@@ -10502,9 +10508,8 @@ blocks.
 8. **What it moves in the world.** The beds of river lines that run into a lake and lay under its
    level: they stand at the lake's level now, up to 9.4 blocks higher, so the river's channel and its
    water there are higher, and the bank with them. Nothing else of a line moves (no point, no width,
-   no water), no lake moves, and the maps (the regions' pins) do not change by a bit. The canyons read
-   the same lines (map level 1), so a canyon whose river runs into a lake can move with its bed. It
-   goes into the game with the lakes, as world version 8.
+   no water), no lake moves, no canyon moves, and the maps (the regions' pins) do not change by a bit.
+   It goes into the game with the lakes, as world version 8.
 
 ### 12.27 The designs of 23 December 2026, and what they share
 
