@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use cubara_server::{FluidTick, Server};
 use cubara_voxel::{BlockId, ChunkCoord, FixedVec3};
-use cubara_world::eyes::{self, Spot};
+use cubara_world::eyes::{self, Landscape, Spot};
 use cubara_world::fluid::FLUID_TICK;
 use cubara_world::{World, WorldGen, SEA_LEVEL};
 
@@ -183,14 +183,15 @@ fn of_a_river(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
     gen.column(x, z).water_top.filter(|&top| top > SEA_LEVEL)
 }
 
-/// The three runs over the land of the game's own seed.
-fn scripts() -> Vec<Script> {
+/// The three runs over the land of the game's own seed, at the places `find` names: a pass
+/// for the flood, a valley with a river near it, and a peak where it is dry.
+fn scripts(find: impl FnOnce(&WorldGen) -> Landscape) -> Vec<Script> {
     let server = a_server();
     let blocks = server.terrain();
     let gen = WorldGen::with_maps(server.world.seed(), Arc::clone(server.world.maps()));
     let top = |x: i32, z: i32| gen.column(x, z).surface;
 
-    let land = eyes::resolve(&gen);
+    let land = find(&gen);
 
     let Spot { x, z, .. } = land.pass;
     let springs = (0..100).map(|k| [x + k % 10 * 4 - 20, z + k / 10 * 4 - 20]);
@@ -259,7 +260,7 @@ fn codes(scripts: &[Script]) -> String {
 
 /// The line of every run, `ticks` ticks each, and that of a chunk's codes.
 pub fn measure(ticks: usize) -> Vec<String> {
-    let scripts = scripts();
+    let scripts = scripts(eyes::resolve);
     let best = |script: &Script| {
         let rounds = (0..ROUNDS).map(|_| run(script, ticks));
         rounds.min_by_key(FluidCost::took).expect("a round").line()
@@ -273,11 +274,32 @@ pub fn measure(ticks: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Places within half a kilometre of the origin. The gate's own are looked for over 32
+    /// kilometres, and a test need not wait for the maps of all that.
+    fn close_by(gen: &WorldGen) -> Landscape {
+        let lattice = (0..33 * 33).map(|k| [(k % 33 - 16) * 32, (k / 33 - 16) * 32]);
+        let spots = lattice.map(|[x, z]| {
+            let surface = gen.column(x, z).surface;
+            Spot { x, z, surface }
+        });
+        let spots: Vec<Spot> = spots.collect();
+        let highest = spots.iter().max_by_key(|s| s.surface).expect("land");
+        let lowest = spots.iter().min_by_key(|s| s.surface).expect("land");
+        Landscape {
+            peak: *highest,
+            second_peak: *highest,
+            valley: *lowest,
+            pass: spots[spots.len() / 2],
+            flight_y: 0,
+        }
+    }
+
     /// The runs measure what they say: the flood fills the budget and changes blocks, the
     /// river's bank lets water in, and on dry ground nothing is asked.
     #[test]
     fn each_run_does_what_it_is_named_for() {
-        let [flood, river, dry]: [Script; 3] = scripts().try_into().ok().expect("three");
+        let runs: Result<[Script; 3], _> = scripts(close_by).try_into();
+        let [flood, river, dry] = runs.ok().expect("three");
         let flood = run(&flood, 60);
         assert_eq!(flood.most.asked_moving, cubara_world::fluid::FLUID_BUDGET);
         assert!(flood.changed > 500, "{}", flood.line());
