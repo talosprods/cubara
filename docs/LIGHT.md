@@ -441,7 +441,7 @@ Its top is **73.3 degrees** at noon. At `REFERENCE` the sun is 63.4 degrees up, 
 **The table.** One row a moment; the afternoon is its mirror (`t` and `1 - t` have the same row). Straight lines between the rows, except the haze, which goes in a straight line on *screen* brightness (sRGB). In linear light the sky
 jumps at dusk. All numbers PROVISIONAL; the moon and the night's ambient are from #368.
 
-| t | Clock | Light | Its colour (linear) | Strength | Ambient low / high | Ambient colour | Haze and sky (linear) |
+| t | Clock | Light | Its colour (linear) | Strength | Ambient low / high | Ambient colour | Haze where the sky is one colour (linear) |
 |---|---|---|---|---|---|---|---|
 | 0 | 00:00 | moon | (0.21, 0.38, 0.825) | 0.12 | 0.065 / 0.091 | (0.275, 0.59, 1.50) | (0.008, 0.024, 0.084) |
 | 0.125 | 03:00 | moon | the same | 0.12 | the same | the same | the same |
@@ -454,7 +454,7 @@ jumps at dusk. All numbers PROVISIONAL; the moon and the night's ambient are fro
 first's, so the difference is the colour. In the darker one the land disappeared. The moon and the night's ambient were #368's before.
 
 So it is really dark for a quarter of the day and twilight for a sixteenth on each side, as #367 says. The direction jumps from moon to sun at 0.15625, where both have strength 0, so nobody sees it.
-With a day of 50 minutes the largest change in one second is **1.97 of 255**, over the sky in seven directions, the sun's disc, water and six mid-grey faces [M]. On the screen a grey top is 199 at noon, 105 at the start of daylight and (43, 62, 95) at midnight; the night's sky is (22, 43, 82) at the horizon [M].
+With a day of 50 minutes the largest change in one second is **1.97 of 255**, over the sky in seven directions, the sun's disc, water and six mid-grey faces [M]. On the screen a grey top is 199 at noon, 105 at the start of daylight and (43, 62, 95) at midnight; the night's sky is (24, 45, 84) at the horizon [C].
 
 **Three sentences of #368 and #366 change, in the PR of step 1:**
 - *"Noon is today's light"* and *"60 degrees at noon"* cannot both hold: a path from +x to -x has no lean to the east at its top, and today's sun leans east. New: late morning is today's light, noon stands at 73.3. Rejected: turning the path until its
@@ -498,7 +498,7 @@ fn face_light(n: vec3<f32>) -> vec3<f32> {
 
   With white ambient that is today's sum.
   **Water keeps less of it in the dark** (`sky.rs`'s `water_share`): no more than leaves it as bright as the sky straight up, half of it at midnight and all of it from 03:45 on. Lit as the land is, a lake stood out as if lit from below. `water.wgsl`, `far.wgsl`, `trees.wgsl`, `far_trees.wgsl`, `cover.wgsl` and `figure.wgsl` call it too; `trees.wgsl` and `figure.wgsl` have a formula of their own today.
-- **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. `ambient_color` and the sky's three go last, so no offset moves.
+- **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. `ambient_color` and the sky's seven go last, so no offset moves.
 - **The haze's colour is the sky's colour behind what it covers** (`sky_colour.wgsl`, one function; `Lighting::sky_in` on the CPU). `sky.wgsl` paints the sky with it, and every scene shader hazes with it, so land in full haze is gone at every height and on both sides of a low sun. With the horizon's one colour for all haze a dull band lay between the glow and the land, and a hill five degrees up stood 46 of 255 off its sky. Without a gradient it is `frame.fog_color`.
 - `encode_scene` replaces `frame.fog_color` under water (and with it the gradient's switch), so the mix of the two water colours in the pixel stage goes. That colour is multiplied by `Sky::over_daylight`, or the sea glows at night, and so is the tint laid over the screen (as its pass's blend constant): with the haze alone the sea kept half its daylight brightness at midnight.
 - **The cracks of a block being mined** are drawn by the figures' pipeline, so they take the hour with the face under them. Their colour is halved, so that by day they look as they did.
@@ -514,9 +514,22 @@ are built on the thread that exists, while the present one is shown; each set is
 - **The sun and the moon are two square quads at the far plane, the stars 2,400 small ones over the whole sphere** (`sky_pass.rs`, `sky.wgsl`), their directions a hash of their number in whole numbers, so every graphics card has the same stars.
   They go round the axis the sun and the moon go round, once a day. By day none is drawn. Sun 8 degrees across, moon 6, a star three pixels at 1080p: a smaller one blinks as the view turns. What is under the horizon is not drawn, also where the
   land ends before the horizon does. An eye in water sees none of it, and a picture without an hour has none: `Lighting::default()` has no sky, so no golden from before moves.
-- **A colour gradient over the whole sky**, on unless `--sky-gradient off`: the haze's colour at the horizon, a deeper one straight up, and an orange glow round a low sun, down to the land. It touches every sky pixel: 0.010 to 0.015 ms on the Windows laptop
-  [M], and giving every haze its colour up to another 0.02 (`BENCHMARKS.md` ¹⁴¹). Every gate eye stays far over 1,000 FPS, so it is on
-  (the lead, 2026-12-23). The M3 is not measured (step 12); there the switch is the way back.
+- **The sky has the air's colours, by height and by side** (`air.rs`; on unless `--sky-gradient off`). For each of eight moments between midnight and noon there are seven: straight up; some way up and at the horizon, each on the sun's side and on the other;
+  and the glow round the sun, with its share. `up` is the sine of the height, `side` runs from 0 across from the sun to 1 under it, and `near` is the cosine of the angle to the sun:
+
+```
+colour = zenith + (middle - zenith) * exp(-2.8 up) + (low - middle) * exp(-8.5 up)      // middle and low mixed by side
+colour = mix(colour, glow, share * near^8)
+```
+
+  *Why so.* One colour at the horizon, one overhead and a glow left the sky across from a sunset as pink as the sunset. What makes a dusk deep is that the sides differ: gold and then red under the sun, a band of rose over the land's own blue shadow
+  across from it, blue overhead, and after that an hour of blue. Two exponentials end nowhere, so no line shows where one colour stops. The colours are chosen, by the ones that one scattering in air with haze and ozone gives for a sun from 73 to -9 degrees
+  [M, a sketch outside the game], made stronger toward a low sun. The scattering itself is not worked out in the game: that is a march a pixel, or a table made anew every hour, and a row of numbers can be judged by a picture and changed.
+  *Its own table*, beside §7.1's: the land's light has done with the dusk at 21:00, and the last light leaves the west at 21:45. The largest change in one second is 1.4 of 255 [C].
+- **Close round the sun there is a halo**, the sky's alone and not the haze's: before a low sun the land stands dark against it.
+- **No bands of colour**: every sky pixel is moved by up to half a step of the screen's 256, by an even noise of its place. A night sky goes from one step to the next over some forty rows of pixels, and the edges of those showed.
+- **What it costs:** two exponentials a sky pixel and a haze-carrying corner, 64 bytes more in the frame's uniform, no sample and no draw. The gradient before it took 0.010 to 0.015 ms on the Windows laptop [M] and giving every haze its colour up to
+  another 0.02 (`BENCHMARKS.md` ¹⁴¹); this one is to be measured there again. The M3 is not measured (step 12); there the switch is the way back.
 - **The sun keeps its own colours** while the moon has the land's light: its upper half is still up for 48 seconds then.
 - **The outline of the aimed-at block** is black by day and paler than the ground once black would not show on it (`sky.rs`'s `outline_colour`): a contrast of at least 2 on the top of grass and of soil at every minute.
 - Drawn after all that is opaque and before the water, in the one scene path (`check-single-render-path.sh`).
@@ -655,6 +668,7 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `reference_is_todays_light` (`Sky::at(REFERENCE)` against the default, 1e-4) | the table or the path drifted |
 | `the_sky_changes_smoothly` (every second of a 50-minute day: the sky and six grey faces, 2 of 255) | a jump from sun to moon; the haze in linear light |
 | `the_sun_is_down_exactly_in_the_dark` (#368) | the path and #367's shares do not fit |
+| `the_sky_is_the_hazes_colour_in_every_direction` (eight hours, three views, every pixel but those round the sun, 2 of 255) | the sky and the haze drift apart, in the shader or on the CPU; a colour in bands |
 | `a_new_hour_builds_no_pipeline` (a day in 100 frames; counts pipelines) | a colour went back into a constant |
 | `every_scene_shader_shows_one_hour` (white voxel, far face, tree, cover, figure, water in one picture, at noon, dusk, midnight) | one shader keeps a formula or a colour of its own |
 | `night_is_dark_but_readable`, `dusk_at_the_valley_eye` (goldens; ridge edges above a bound, red without the moon) | night is black, or grey |
