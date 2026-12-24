@@ -514,7 +514,7 @@ are built on the thread that exists, while the present one is shown; each set is
 - **The sun and the moon are two square quads at the far plane, the stars 2,400 small ones over the whole sphere** (`sky_pass.rs`, `sky.wgsl`), their directions a hash of their number in whole numbers, so every graphics card has the same stars.
   They go round the axis the sun and the moon go round, once a day. By day none is drawn. Sun 8 degrees across, moon 6, a star three pixels at 1080p: a smaller one blinks as the view turns. What is under the horizon is not drawn, also where the
   land ends before the horizon does. An eye in water sees none of it, and a picture without an hour has none: `Lighting::default()` has no sky, so no golden from before moves.
-- **The sky has the air's colours, by height and by side** (`air.rs`; on unless `--sky-gradient off`). For each of eight moments between midnight and noon there are seven: straight up; some way up and at the horizon, each on the sun's side and on the other;
+- **The sky has the air's colours, by height and by side** (`air.rs`; on unless `--sky flat`). For each of eight moments between midnight and noon there are seven: straight up; some way up and at the horizon, each on the sun's side and on the other;
   and the glow round the sun, with its share. `up` is the sine of the height, `side` runs from 0 across from the sun to 1 under it, and `near` is the cosine of the angle to the sun:
 
 ```
@@ -533,6 +533,42 @@ colour = mix(colour, glow, share * near^8)
 - **The sun keeps its own colours** while the moon has the land's light: its upper half is still up for 48 seconds then.
 - **The outline of the aimed-at block** is black by day and paler than the ground once black would not show on it (`sky.rs`'s `outline_colour`): a contrast of at least 2 on the top of grass and of soil at every minute.
 - Drawn after all that is opaque and before the water, in the one scene path (`check-single-render-path.sh`).
+
+### 7.4 The clouds
+
+The owner, on a canyon under a bare sky: a sky with clouds, *"dan heb je iets om naar te kijken in de lucht"*, and he named the skies of games known for them. So the sky is painted anew by the game itself, with the light it has at that hour (`clouds.rs`).
+
+**What there is.** Low **heaps**, flat under and round above, in groups with open sky between, and thin **veils** 3.6 times as high. Both reach the horizon in perspective and sink into the haze there. They stand as far off as the stars: walking does not move them.
+
+**What they are follows from the world's seed and its clock**, `Clouds { seed, days }`, by a pure function: how much of the sky they take, where the wind has carried them, how far they have grown into others.
+Every player sees the same ones, and nothing of them is saved, sent or known to the simulation. Three times a day the sky is on its way to another amount: over many worlds a fifth of the time next to nothing, two fifths about half, one hour in sixteen heavy, never shut.
+No rain, and no rule asks about them: nobody decided that.
+
+**Their light.** The map (below) holds four *shares* and no colour: how much of the light shows on the heaps, how much of their shade, and how much veils and heaps cover. The colours are a row of numbers an hour (`COLOURS`), as the air's are, so they glide in every frame. Two things make them look lit:
+- **A low sun lights them from a little below itself**, 8 degrees when it stands on the horizon. From the sun's own place the land saw only their dark undersides at dusk; from 14 degrees below they are red all over, and lose their shape.
+- **They shine toward the light**: a cloud sends most of what falls on it on nearly the same way, so before a low sun its edge burns, and the moon gives one an edge.
+
+**How they are drawn.** A cloud with a lit side and a dark one has to be looked through in steps, 110 to 430 samples of noise a ray [C, by how much cloud there is]. A pixel cannot pay that, but clouds hardly change in a second, so a few of those rays go out a frame, in a compute shader:
+
+| | What | How much |
+|---|---|---|
+| The noise | A block that repeats on every side, once, at the start (`cloud_noise.wgsl`) | 96³ texels of 4 bytes, 4 layers a frame for 24 frames |
+| A map | The whole dome laid flat as half an octahedron, 0.14 degrees a texel (`cloud_map.wgsl`, `dome.wgsl`) | 1,024² texels of 4 bytes, three of them |
+| A tile | What is drawn at a time | 32² texels. A map is 1,024 tiles and takes 4 s: at 1,000 frames a second a tile in every fourth frame, at 60 five a frame, never more than 16 |
+| A pixel of sky | Two maps, one going over into the next, each carried on by the wind since its moment | 2 samples; without clouds none |
+| Memory | | 16 MB |
+
+A third map is drawn while two show: the clouds of the moment at which it will have taken over whole. So nothing jumps when the maps change places. After a jump of the clock (a night slept through) one is drawn in a hurry, in 64 frames, and the old ones show until it is there.
+With the clock standing still nothing is drawn after the first map. A picture (`--screenshot`, a golden) draws the whole map of its moment first.
+
+**The wind's way starts again** after 32 lengths of the noise, and every part of the shape is made to come round in that length. Without it the numbers grow with the world's age, and the clouds of an old world would step instead of glide.
+
+**Rejected.** *Looking through the clouds in every pixel*: some 200 samples where 2 do. *A painted sky, or a few*: one sun, one hour, and the same clouds every day. *Flat pictures that slide by*: no lit side and no dark one, and smeared at the horizon. *The whole map in one frame*: 200 million samples every 4 s is a stutter.
+*Tiles of 16²*: as even at 1,000 frames a second, but then every frame has a pass of its own, and starting that costs more than what it draws. *Flat blocks, as the classic game has, and the same clouds in large pixels*: both were made and laid beside this one, and the owner's words point here.
+
+**The setting** is the sky's (`--sky flat|clear|clouds`, `[S]` among the options): flat is the haze's one colour behind the sun, the moon and the stars, clear is all of §7.3, and clouds is what a player gets. The first two draw no map and read none.
+
+**Left out:** their shadows on the land, which every scene shader would pay for at every corner, and their picture in water, which classic water does not have (`LIGHT_MODERN.md`).
 
 ## 8. Shade from the sun
 
@@ -670,6 +706,12 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `the_sun_is_down_exactly_in_the_dark` (#368) | the path and #367's shares do not fit |
 | `the_sky_is_the_hazes_colour_in_every_direction` (eight hours, three views, every pixel but those round the sun, 2 of 255) | the sky and the haze drift apart, in the shader or on the CPU; a colour in bands |
 | `the_nights_sky_has_no_bands` (how much of a row is one value) | every pixel rounded alike |
+| `the_clouds_by_day_at_sunset_and_by_the_moon` (goldens) | their shape, or the side the light is on |
+| `the_same_world_and_clock_show_the_same_clouds` | something of them comes from the machine, the frame or the player |
+| `the_clouds_stand_before_the_stars_and_behind_the_land` | stars shine through them; clouds under the horizon |
+| `a_frame_draws_little_of_the_clouds`, `a_map_is_drawn_evenly_and_turns_unseen` | a frame that draws a whole map; a jump where maps change places; work with the clock standing still |
+| `the_winds_way_starts_again_unseen` | a part of the noise that has not come round when the wind's way starts again |
+| `some_days_are_clear_and_few_are_heavy`, `the_colours_change_smoothly`, `the_light_changes_sides_in_the_dark` | the weather's shares; a jump of colour; the moon's side seen in the sun's light |
 | `a_new_hour_builds_no_pipeline` (a day in 100 frames; counts pipelines) | a colour went back into a constant |
 | `every_scene_shader_shows_one_hour` (white voxel, far face, tree, cover, figure, water in one picture, at noon, dusk, midnight) | one shader keeps a formula or a colour of its own |
 | `night_is_dark_but_readable`, `dusk_at_the_valley_eye` (goldens; ridge edges above a bound, red without the moon) | night is black, or grey |
@@ -821,7 +863,7 @@ Each step is compared with the commit just before it, or with its own switch. Ne
 | Step 1: a dusk with `--day-seconds 120`, p99 against a still hour | keep it | it must be something else than light, since nothing is built: find it |
 | Step 4 with the commit before it | keep it | stored tiles come back and light goes in a fifth word, measured in the same session. If that loses too: whichever loses less, and the report says so |
 | Step 7, `--light on` with `off` | keep it | merge on light in steps of two levels; then no corner shade where all is dark (§12). If neither helps: the report, with what it costs, and the gate is the owner's |
-| A sky gradient | on | off at the qualities where it loses; the flat haze colour there |
+| A sky gradient, and clouds | on | the sky's setting one lower at the qualities where it loses |
 | The horizon texture, read by all levels | build step 13 | try levels 2, 3 and the far land only; then one sample. If both lose: a setting, off on that machine |
 
 An eye that is under the gate before light may not get lower, by the same 0.5%. Light does not repair it and must not hide it.
@@ -850,6 +892,7 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 | When | Day and night first, then caves, lamps, the torch, mountain shadows | He asked for the light engine; the first step shows something within a day | §11 |
 | How the day looks | §7.1's table | His words on the night; #368's moon; pictures decide | `DAY` in `sky.rs` |
 | How the sky looks | §7.3's colours: gold, red, rose and an hour of blue | He asked for something to look at up there, and named the skies of a well-known maker of open worlds | `AIR` in `air.rs` |
+| Which clouds, and how many | Heaps and veils; some of a day's sky, now and then most of it; no rain | §7.4; he judges them by pictures | `COLOURS`, `Clouds::weather` in `clouds.rs`; the shape in `cloud_map.wgsl` |
 | Where the sun stands at noon | 73.3 degrees; today's light is 10:04 | The only even path through the sun he knows | `LEAN`, `RISE` in `sky.rs` |
 | Length of a day | 50 minutes | The middle of his 40 to 60; #367 | `day_ticks` (`DAY_TICKS` until step 2) |
 | The hour a new world starts | 04:30, first daylight | He starts with a whole day before him; #367 | `START_TICKS` |

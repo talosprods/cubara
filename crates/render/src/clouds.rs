@@ -218,9 +218,14 @@ const COLOURS: [(f32, Colours); 9] = [
     ),
 ];
 
+/// How far under a sun on the horizon the light on the clouds seems to come
+/// from: 8 degrees. From the sun itself their dark undersides would be all the
+/// land sees of them at dusk; from much lower they are lit all over, and lose
+/// their shape. Chosen by pictures of 4, 8 and 14 degrees.
+const LOWERED: f32 = 0.14;
+
 /// Toward what lights the clouds, and toward where the light on them comes
-/// from: a low sun's from a little under it, or their dark undersides would
-/// be all the land sees of them at dusk.
+/// from, which is under a low sun ([`LOWERED`]).
 pub(crate) fn lit_by(sky: &Heavens) -> (Vec3, Vec3) {
     if !(BY_SUN..=1.0 - BY_SUN).contains(&sky.hour) {
         return (sky.moon, sky.moon);
@@ -228,9 +233,9 @@ pub(crate) fn lit_by(sky: &Heavens) -> (Vec3, Vec3) {
     let mut light = sky.sun;
     let k = (sky.sun.y / 0.35).clamp(0.0, 1.0);
     light.y = if sky.sun.y > 0.0 {
-        sky.sun.y - 0.24 * (1.0 - k * k * (3.0 - 2.0 * k))
+        sky.sun.y - LOWERED * (1.0 - k * k * (3.0 - 2.0 * k))
     } else {
-        0.3 * sky.sun.y - 0.24
+        0.3 * sky.sun.y - LOWERED
     };
     (sky.sun, light.normalize())
 }
