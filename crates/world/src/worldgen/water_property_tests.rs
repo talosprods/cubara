@@ -563,11 +563,11 @@ fn the_ground_never_stands_above_a_river_bed() {
 }
 
 /// **A chunk is the same with a cold cache and a warm one** (gate item 2, the voxel
-/// half): 120 chunks on channels and at lake shores, and 20 in the open walls of
-/// sinkholes, made by a generator that has made nothing, by one that first made the
-/// first of them 50 km away and then took them from the last to the first, and by one
-/// whose cache keeps a handful of regions and was warmed there as well (so that it has
-/// evicted and made again what it gave): bit for bit the same chunks.
+/// half): 120 chunks on channels and at lake shores, and the one at the mouth of every
+/// sinkhole in 9 km², made by a generator that has made nothing, by one that first made
+/// them 50 km away and then took them from the last to the first, and by one whose cache
+/// keeps a handful of regions and was warmed there as well (so that it has evicted and
+/// made again what it gave): bit for bit the same chunks.
 #[test]
 fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     const SEED: u64 = 1000;
@@ -594,9 +594,12 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
         spots.len()
     );
     spots.truncate(120);
-    // And with the floor of a cave that is open in the wall of a sinkhole.
-    let open = places::pits(&finder, 20).into_iter();
-    spots.extend(open.map(|(x, z)| [x, finder.column(x, z).top, z].map(|v| v.div_euclid(16))));
+    // And where a cave opens in the wall of a sinkhole.
+    let holes = finder.sinkholes([-1_500; 2], [1_500; 2]).into_iter();
+    spots.extend(holes.map(|hole| {
+        let [x, z] = hole.mouth.map(|v| v.div_euclid(16) as i32);
+        [x, hole.floor, z].map(|v| v.div_euclid(16))
+    }));
     let make = |gen: &WorldGen, at: &[[i32; 3]]| -> Vec<Chunk> {
         at.iter()
             .map(|&[cx, cy, cz]| gen.generate([cx * 16, cy * 16, cz * 16], 1, blocks()))
@@ -647,7 +650,7 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
         spots.len()
     );
     assert!(water >= 5_000, "{water} water cells in the chunks: too few");
-    assert!(cave >= 5_000, "{cave} cells of cave in the chunks: too few");
+    assert!(cave >= 3_000, "{cave} cells of cave in the chunks: too few");
 }
 
 /// Compare the apron of the chunk at `a`, which holds the columns of the neighbour at

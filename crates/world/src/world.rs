@@ -1936,6 +1936,9 @@ mod tests {
         // few, and they are what the tree's rule is judged on: each is one
         // `is_water_at` says "water" of once that rule is gone.
         let [bare, on_grass, on_the_bed] = counted;
+        println!(
+            "{bare:?}, on grass {on_grass:?}, on the bed {on_the_bed:?}, in caves {flooded:?}"
+        );
         // (731 cells of water on the land of world version 9: the shore the
         // rule finds there is steeper. Over 500 is still a shore.)
         assert!(
