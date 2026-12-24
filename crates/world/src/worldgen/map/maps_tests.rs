@@ -1724,21 +1724,36 @@ fn a_valleys_level_is_the_lowest_node_of_its_square() {
 
 /// **Land that a canyon lifts carries its valley's level up with it**, so that its
 /// caves lie as far under it as they would have; and where a canyon lifts nothing
-/// the level stays.
+/// the level stays. Made ready first, it is read without making anything, the
+/// canyon's walls neither.
 #[test]
 fn a_canyon_lifts_the_valleys_level_with_its_land() {
     let (maps, plain) = (Maps::with_canyons(4000), Maps::new(4000));
     let plan = maps.canyon_cell(0, -2).expect("maps with canyons");
+    let middle = |square: [i32; 2]| square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
     let (mut lifted, mut level) = (0, 0);
     for canyon in &plan.canyons {
         let (min, max) = canyon.lifted_area();
-        for i in 0..400 {
-            let square = [0, 1].map(|a| {
+        let squares = (0..400).map(|i| {
+            [0, 1].map(|a| {
                 let wide = (max[a] - min[a]) as u64;
                 let at = min[a] + (hash(3, i, a as i64) % wide) as i32;
                 at.div_euclid(VALLEY_SQUARE)
-            });
-            let [x, z] = square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
+            })
+        });
+        let is_lifted = |square: &[i32; 2]| {
+            let [x, z] = middle(*square);
+            canyon.lift_at(x, z) > 0
+        };
+        let first = squares.clone().find(is_lifted).expect("lifted land");
+        maps.prepare_valleys(first, first.map(|v| v + 1));
+        let before = maps.made_by_others();
+        for k in 0..4 {
+            maps.valley_level([first[0] + k % 2, first[1] + k / 2]);
+        }
+        assert_eq!(maps.made_by_others(), before, "from {first:?}");
+        for square in squares {
+            let [x, z] = middle(square);
             let ground = maps.ground(x, z);
             let lift = maps.canyon_ground(ground, x, z) - ground;
             let up = maps.valley_level(square) - plain.valley_level(square);

@@ -553,11 +553,12 @@ fn a_lone_block_of_a_prepared_node_makes_no_region() {
             waited += 1;
         }
         // Not prepared, the same block does make them: the check can fail.
+        // (No `surface_height` before it: the lakes' guard asks for the canyon plans with it,
+        // and the walls' regions come with them, so the block after it would make none.)
         let cold = make();
-        cold.surface_height(x, z);
-        let ground = cold.maps().made_by_others();
+        assert_eq!(cold.maps().made_by_others(), 0);
         cold.block_at(x, y - 60, z, blocks);
-        assert!(cold.maps().made_by_others() > ground, "{x} {y} {z}");
+        assert!(cold.maps().made_by_others() > 0, "{x} {y} {z}");
     }
     assert!(waited >= 4, "{waited} places near walls");
 }
