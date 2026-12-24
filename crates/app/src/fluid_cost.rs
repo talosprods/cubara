@@ -118,7 +118,7 @@ fn run(script: &Script, ticks: usize) -> FluidCost {
     }
     let mut then = script.then.iter();
     for tick in 0..ticks {
-        if tick as u64 % FLUID_TICK == 0 {
+        if (tick as u64).is_multiple_of(FLUID_TICK) {
             if let Some(&(p, block)) = then.next() {
                 let started = Instant::now();
                 server.set_block(p, block);

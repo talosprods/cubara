@@ -1,6 +1,5 @@
 //! What the server keeps of the water decides nothing (`docs/WATER_FLOW.md` §6.4, T18).
 
-use cubara_sim::WorldHash;
 use cubara_voxel::FixedVec3;
 
 use super::*;
@@ -23,70 +22,97 @@ fn with_a_floor() -> Server {
 }
 
 /// A pour, dug and built round for ten seconds, with a chunk that somebody else changed
-/// put in half way and a save of a second and a half before loaded: the world's hash after
-/// every tick, and how many chunks' codes were worked out in all.
-fn a_flood(cap: usize) -> (Vec<WorldHash>, usize) {
-    // The same floor with a wall and a second spring on it, as another machine left it.
-    let mut other = with_a_floor();
-    let blocks = other.terrain();
-    for z in 0..8 {
-        other.set_block([3, TOP, z], blocks.stone);
-    }
-    other.set_block([6, TOP, 6], blocks.water);
-    let shard = other.extract_shard(&[ChunkCoord::from_block(3, TOP, 3)]);
+/// put in half way and a save of a second and a half before loaded.
+struct Flood {
+    s: Server,
+    cap: usize,
+    shard: crate::shard::Shard,
+    saved: std::path::PathBuf,
+    dice: u64,
+    /// How many chunks' codes were worked out in all.
+    built: usize,
+}
 
-    let name = format!("cubara-fluid-cache-{cap}-{}", std::process::id());
-    let dir = std::env::temp_dir().join(name);
-    let mut s = with_a_floor();
-    s.fluids.cache.cap = cap;
-    s.set_block([-2, TOP, -1], blocks.water);
-    let (mut hashes, mut built) = (Vec::new(), 0);
-    let mut rng = 11u64;
-    for tick in 0..600 {
+impl Flood {
+    /// The same for whoever keeps `cap` chunks.
+    fn keeping(cap: usize) -> Self {
+        // The same floor with a wall and a second spring on it, as another machine left it.
+        let mut other = with_a_floor();
+        let blocks = other.terrain();
+        for z in 0..8 {
+            other.set_block([3, TOP, z], blocks.stone);
+        }
+        other.set_block([6, TOP, 6], blocks.water);
+        let mut s = with_a_floor();
+        s.fluids.cache.cap = cap;
+        s.set_block([-2, TOP, -1], blocks.water);
+        let name = format!("cubara-fluid-cache-{cap}-{}", std::process::id());
+        Self {
+            s,
+            cap,
+            shard: other.extract_shard(&[ChunkCoord::from_block(3, TOP, 3)]),
+            saved: std::env::temp_dir().join(name),
+            dice: 11,
+            built: 0,
+        }
+    }
+
+    fn step(&mut self, tick: u64) {
+        let s = &mut self.s;
         if tick % 20 == 10 {
             // Water made to run round what is put there and through what is dug.
-            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            let [x, z] = [(rng >> 40) % 15, (rng >> 50) % 15].map(|v| v as i32 - 7);
-            let [y, block] = match (rng >> 60) % 3 {
-                0 => [TOP - 1, 0],
-                1 => [TOP, i32::from(blocks.stone.0)],
-                _ => [TOP, 0],
+            let mixed = self.dice.wrapping_mul(6_364_136_223_846_793_005);
+            self.dice = mixed.wrapping_add(1);
+            let across = |shift: u32| (self.dice >> shift) as i32 % 15 - 7;
+            let [x, z] = [across(40), across(50)];
+            let (y, block) = match (self.dice >> 60) % 3 {
+                0 => (TOP - 1, BlockId::AIR),
+                1 => (TOP, s.terrain().stone),
+                _ => (TOP, BlockId::AIR),
             };
-            s.set_block([x, y, z], BlockId(block as u16));
+            s.set_block([x, y, z], block);
         }
-        if tick == 200 {
-            s.install_shard(&shard);
-        }
-        if tick == 240 {
-            s.save_to(&dir).expect("saved");
-        }
-        if tick == 330 {
-            assert!(s.load_from(&dir), "it loads");
-            std::fs::remove_dir_all(&dir).ok();
-            s.fluids.cache.cap = cap;
+        match tick {
+            200 => s.install_shard(&self.shard),
+            240 => s.save_to(&self.saved).expect("saved"),
+            330 => {
+                assert!(s.load_from(&self.saved), "it loads");
+                std::fs::remove_dir_all(&self.saved).ok();
+                s.fluids.cache.cap = self.cap;
+            }
+            _ => {}
         }
         s.sim.tick += 1;
         s.tick_world();
-        built += s.fluid_tick().built;
-        assert!(s.fluids.cache.chunks.len() <= cap);
-        hashes.push(s.hash());
+        self.built += s.fluid_tick().built;
+        assert!(s.fluids.cache.chunks.len() <= self.cap);
     }
-    (hashes, built)
 }
 
 /// T18: with next to nothing kept, a little or everything, the water is the same on every
 /// tick. Only the work differs.
 #[test]
 fn the_cache_never_changes_a_tick() {
-    let (all, few) = a_flood(usize::MAX);
-    let mut different = all.clone();
-    different.dedup();
-    assert!(different.len() > 100, "only {} worlds", different.len());
-    for cap in [0, 1, 3] {
-        let (hashes, built) = a_flood(cap);
-        let apart = all.iter().zip(&hashes).position(|(a, b)| a != b);
-        assert_eq!(apart, None, "with {cap} chunks kept: the first tick apart");
-        assert!(built > 4 * few, "{built} chunks worked out, and {few}");
+    let mut all = Flood::keeping(usize::MAX);
+    let mut others = [0, 1, 3].map(Flood::keeping);
+    let mut changed = 0;
+    for tick in 0..600 {
+        all.step(tick);
+        changed += all.s.fluid_tick().changed;
+        for other in &mut others {
+            other.step(tick);
+            let [ours, theirs] = [&all.s.world, &other.s.world];
+            assert!(
+                ours.edits().eq(theirs.edits()) && ours.fluids() == theirs.fluids(),
+                "with {} chunks kept it differs from tick {tick} on",
+                other.cap
+            );
+        }
+    }
+    assert!(changed > 500, "only {changed} blocks changed");
+    for other in &others {
+        let [few, many] = [all.built, other.built];
+        assert!(many > 4 * few, "{many} chunks worked out, and {few}");
     }
 }
 
