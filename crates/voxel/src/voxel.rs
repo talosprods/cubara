@@ -2411,6 +2411,63 @@ mod tests {
         assert_eq!(q.iter().map(|v| v.z()).max(), Some(4), "full z run, end");
     }
 
+    /// **A quad is cut along the diagonal its light asks for**, not its
+    /// shade alone (`docs/LIGHT.md` §6.1): a block alone in the air has a top
+    /// with no shade at all, cut the way every flat quad is. With light that
+    /// brightens two opposite corners it is cut through those, as a shaded
+    /// quad is cut through its two open corners; brightening the other two
+    /// leaves the cut where it was. A triangle interpolates along its edges:
+    /// cut the other way, a bright corner bleeds a ridge across the face.
+    #[test]
+    fn a_quad_is_cut_by_its_light_as_by_its_shade() {
+        let registry = registry();
+        let c = ctx(&registry);
+        let mut chunk = empty();
+        set(&mut chunk, 5, 5, 5);
+        // The first of the top face's six indices, counted from its first
+        // corner: 0 as every flat quad is cut, 1 cut the other way.
+        let cut = |light: MeshLight| {
+            let mesh = chunk
+                .build_mesh_lit(
+                    &c,
+                    |_, _, _| false,
+                    |_, _, _| true,
+                    |_, _, _| false,
+                    |_, _, _| Beside::Open,
+                    None,
+                    light,
+                )
+                .opaque;
+            let top = mesh
+                .quads()
+                .position(|quad| quad[0].face() == Face::PosY)
+                .expect("a top") as u32;
+            let first = mesh
+                .indices
+                .iter()
+                .find(|&&i| i / 4 == top)
+                .expect("its triangles");
+            (*first - 4 * top, mesh.vertices[4 * top as usize].sky())
+        };
+        // Level 3 everywhere, and 15 in two cells that touch the top's
+        // corners diagonally: the two at opposite corners, or the other two.
+        let lit = |same: bool| {
+            move |x: i32, y: i32, z: i32| {
+                let bright = y == 6 && (x - 5).abs() == 1 && ((x - 5) == (z - 5)) == same;
+                let sky = if bright && (z - 5).abs() == 1 { 15 } else { 3 };
+                Some(CellLight {
+                    sky,
+                    parent_sky: sky,
+                    block: 0,
+                })
+            }
+        };
+        assert_eq!(cut(MeshLight::FULL), (0, 15), "in full light");
+        // The mean of three cells at 3 and one at 15 is 6.
+        assert_eq!(cut(MeshLight::Cells(&lit(true))), (1, 6), "bright ends");
+        assert_eq!(cut(MeshLight::Cells(&lit(false))), (0, 3), "bright sides");
+    }
+
     fn empty() -> Chunk {
         Chunk {
             storage: ChunkStorage::Uniform(BlockId::AIR),
