@@ -5581,12 +5581,6 @@ mod tests {
             for _ in 0..260 {
                 game.advance(TICK_DT);
             }
-            let players: Vec<_> = game
-                .server()
-                .sim
-                .players()
-                .map(|(id, p)| (id, p.pos.to_f32()))
-                .collect();
             let f = *game.server().world.furnace_at(pos).unwrap();
             f.output.is_some()
         };
@@ -5700,7 +5694,6 @@ mod tests {
         assert_eq!(sees(&a).len(), 1, "they stand side by side");
         s.server.sim.player_mut(b.me_id).take_damage(255);
         go(&mut a, &mut b, &mut s, 300);
-        let real = s.server.sim.player(b.me_id).pos.to_f32();
         assert!(sees(&a).is_empty(), "the dead is still standing there");
         // And seen again when they are back.
         command(&mut b, "tp 4000 330 1792");

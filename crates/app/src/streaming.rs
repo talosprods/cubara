@@ -8327,8 +8327,6 @@ mod tests {
         for _ in 0..30 {
             broken = draw(&mut renderer);
         }
-        let differ =
-            |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
         assert_ne!(placed, sky, "a block placed is not drawn");
         assert_eq!(broken, sky, "a block broken is still on screen");
     }

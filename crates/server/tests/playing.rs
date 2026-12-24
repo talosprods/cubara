@@ -96,7 +96,6 @@ fn walking_over_what_a_furnace_spilt_picks_it_up() {
     for _ in 0..120 {
         tick(&mut s, &idle);
     }
-    for (_, d) in s.sim.entities.sorted() {}
     // Walk over it, to well beyond, and back.
     let ahead = PlayerInputs::one(
         who,
