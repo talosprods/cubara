@@ -1,0 +1,368 @@
+//! The rule over the land the generator makes, through the window the game reads it by
+//! (`docs/WATER_FLOW.md` §9: T1, and what an edit asks).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cubara_voxel::{BlockId, Chunk, FluidState};
+
+use super::*;
+use crate::worldgen::canyon::tests_walls::floor_of_a_canyon;
+use crate::worldgen::tests::tree_blocks;
+use crate::{TerrainBlocks, World, WorldGen, SEA_LEVEL};
+
+/// The test's blocks, trees and all, with the water that moves among them.
+fn blocks() -> TerrainBlocks {
+    TerrainBlocks {
+        moving_water: std::array::from_fn(|i| BlockId(200 + i as u16)),
+        ..tree_blocks()
+    }
+}
+
+/// A world with the codes of the chunks somebody asked for.
+struct Land {
+    world: World,
+    blocks: TerrainBlocks,
+    kept: BTreeMap<ChunkCoord, Box<FluidCells>>,
+}
+
+/// What a walk over some land found.
+#[derive(Clone, Debug, Default)]
+struct Walked {
+    chunks: usize,
+    /// Cells of water: standing, a river's top, a river's under it, and in a cave.
+    still: usize,
+    river_tops: usize,
+    river_under: usize,
+    in_caves: usize,
+    /// Sides of a river's top cell over the river one block lower.
+    steps: usize,
+    /// Cells that would change: where, what they are, what they would be.
+    unrest: Vec<(Cell, u8, u8)>,
+}
+
+impl Land {
+    fn new(world: World) -> Self {
+        Self {
+            world,
+            blocks: blocks(),
+            kept: BTreeMap::new(),
+        }
+    }
+
+    /// The chunks the rule reads for the cells of `chunk`.
+    fn window(&mut self, chunk: ChunkCoord, cells: &[(ChunkCoord, Cell)]) -> Window<'_> {
+        for near in chunks_read(chunk, cells) {
+            if !self.kept.contains_key(&near) {
+                let cells = self.world.fluid_cells(near, self.blocks);
+                self.kept.insert(near, cells);
+            }
+        }
+        Window::round(chunk, |c| self.kept.get(&c).map(|cells| &**cells))
+    }
+
+    /// Asks every cell of these chunk columns, from three chunks under the lowest bed to
+    /// over the highest water in them.
+    fn walk(&mut self, columns: &BTreeSet<(i32, i32)>) -> Walked {
+        let mut walked = Walked::default();
+        for &(cx, cz) in columns {
+            let gen = self.columns(cx, cz);
+            let columns = (0..256).map(|k| gen.ground_at(cx * 16 + k % 16, cz * 16 + k / 16));
+            let columns: Vec<_> = columns.collect();
+            let Some(top) = columns.iter().filter_map(|c| c.water).max() else {
+                continue;
+            };
+            let bed = columns.iter().map(|c| c.surface).min().unwrap();
+            for cy in (bed.div_euclid(16) - 3)..=(top + 1).div_euclid(16) {
+                self.ask(ChunkCoord::new(cx, cy, cz), &gen, &mut walked);
+            }
+            // What lies more than two columns back is not read again.
+            self.kept.retain(|c, _| c.x >= cx - 2);
+        }
+        walked
+    }
+
+    /// The generator over the columns of one chunk.
+    fn columns(&self, cx: i32, cz: i32) -> WorldGen {
+        let at = [cx * 16, cz * 16];
+        self.world.worldgen.tiled(at, at.map(|v| v + 15))
+    }
+
+    /// Asks every cell of one chunk, `gen` the generator over its columns.
+    fn ask(&mut self, chunk: ChunkCoord, gen: &WorldGen, walked: &mut Walked) {
+        let all: Vec<(ChunkCoord, Cell)> = (0..Chunk::VOLUME)
+            .map(|i| (chunk, chunk.block_at_index(i as u16)))
+            .collect();
+        let view = self.window(chunk, &all);
+        walked.chunks += 1;
+        for (_, p) in all {
+            let is = view.cell(p);
+            let becomes = next(&view, p);
+            if becomes != is {
+                walked.unrest.push((p, is, becomes));
+            }
+            if !water(is) {
+                continue;
+            }
+            let own = gen.ground_at(p[0], p[2]);
+            if p[1] <= own.surface {
+                walked.in_caves += 1;
+            } else if is == STILL {
+                walked.still += 1;
+            } else if own.water == Some(p[1]) {
+                walked.river_tops += 1;
+                let over_water = |[dx, dz]: &[i32; 2]| {
+                    let beside = add(p, [*dx, 0, *dz]);
+                    view.cell(beside) == OPEN && is_river(view.cell(add(beside, [0, -1, 0])))
+                };
+                walked.steps += DIRECTIONS.iter().filter(|d| over_water(d)).count();
+            } else {
+                walked.river_under += 1;
+            }
+        }
+    }
+
+    /// What lies round `p`, in the three layers the rule reads, `p` in the middle.
+    fn drawn_round(&mut self, p: Cell) -> String {
+        const FAR: i32 = 7;
+        let chunk = chunk_of(p);
+        let corner = |s| (chunk, add(p, [s, 0, s]));
+        let view = self.window(chunk, &[corner(-1), corner(1), (chunk, p)]);
+        let mut lines = vec![format!(
+            "{:<18}{:<18}{:<18}",
+            "over it", "its layer", "under it"
+        )];
+        for dz in -FAR..=FAR {
+            let layer = |dy| {
+                let cells = (-FAR..=FAR).map(|dx| {
+                    let q = add(p, [dx, dy, dz]);
+                    let near = (q[0] - p[0]).abs() + (q[2] - p[2]).abs() <= READS;
+                    if near {
+                        drawn(view.cell(q))
+                    } else {
+                        ' '
+                    }
+                });
+                cells.collect::<String>()
+            };
+            lines.push(format!("{:<18}{:<18}{:<18}", layer(1), layer(0), layer(-1)));
+        }
+        lines.join("\n")
+    }
+
+    /// The places of `walked` that would change, by what they are and would be, each
+    /// kind with a drawing or two.
+    fn report(&mut self, name: &str, walked: &Walked) -> String {
+        let mut kinds: BTreeMap<(u8, u8), Vec<Cell>> = BTreeMap::new();
+        for &(p, is, becomes) in &walked.unrest {
+            kinds.entry((is, becomes)).or_default().push(p);
+        }
+        let mut out = format!(
+            "{name}: {} cells of {} chunks would change\n",
+            walked.unrest.len(),
+            walked.chunks
+        );
+        for ((is, becomes), cells) in kinds {
+            out += &format!(
+                "{} -> {}: {} cells\n",
+                drawn(is),
+                drawn(becomes),
+                cells.len()
+            );
+            // Two far apart say more than two beside each other.
+            for &p in [cells.first(), cells.get(cells.len() / 2)]
+                .into_iter()
+                .flatten()
+            {
+                let own = self.world.column(p[0], p[2]);
+                out += &format!("at {p:?}, in {own:?}\n{}\n", self.drawn_round(p));
+            }
+        }
+        out
+    }
+}
+
+/// The chunk columns of the square of `side` chunks from chunk `(x, z)` with water in one
+/// of sixteen of their columns.
+fn wet_columns(world: &World, [x, z]: [i32; 2], side: i32) -> BTreeSet<(i32, i32)> {
+    let gen = world
+        .worldgen
+        .tiled([x * 16, z * 16], [(x + side) * 16 - 1, (z + side) * 16 - 1]);
+    let every_fourth = |k: i32| (k % 4 * 4 + 2, k / 4 * 4 + 2);
+    (0..side * side)
+        .map(|k| (x + k % side, z + k / side))
+        .filter(|&(cx, cz)| {
+            (0..16)
+                .map(every_fourth)
+                .any(|(dx, dz)| gen.ground_at(cx * 16 + dx, cz * 16 + dz).water.is_some())
+        })
+        .collect()
+}
+
+/// **T1, by hand and far**: whole squares of land, 32 chunks a side, on five seeds.
+/// `CUBARA_LAND_SQUARES=40 cargo test -p cubara-world -- --ignored hunt_for_unrest`.
+#[test]
+#[ignore = "minutes to an hour: a hunt, by hand"]
+fn hunt_for_unrest() {
+    let squares: usize = std::env::var("CUBARA_LAND_SQUARES").map_or(8, |n| n.parse().unwrap());
+    let mut failed = String::new();
+    for seed in [crate::DEFAULT_SEED, 1, 99, 0xCAFE, 639] {
+        let mut land = Land::new(World::with_seed(seed));
+        let (mut done, mut all) = (0, Walked::default());
+        // Squares a few kilometres apart, outward from the origin; those of open sea and
+        // of dry land teach nothing.
+        for (x, z) in crate::worldgen::places::rings(160, 40) {
+            let columns = wet_columns(&land.world, [x, z], 32);
+            if columns.len() < 40 || columns.len() > 900 {
+                continue;
+            }
+            let walked = land.walk(&columns);
+            land.kept.clear();
+            let name = format!("seed {seed}, chunks from ({x}, {z})");
+            println!(
+                "{name}: {} chunks, {} still, {} river tops, {} under them, {} in caves, {} steps, \
+                 {} would change",
+                walked.chunks,
+                walked.still,
+                walked.river_tops,
+                walked.river_under,
+                walked.in_caves,
+                walked.steps,
+                walked.unrest.len()
+            );
+            if !walked.unrest.is_empty() {
+                let report = land.report(&name, &walked);
+                println!("{report}");
+                failed += &format!("{name}: {}\n", walked.unrest.len());
+            }
+            all.chunks += walked.chunks;
+            done += 1;
+            if done == squares {
+                break;
+            }
+        }
+        println!("seed {seed}: {done} squares, {} chunks", all.chunks);
+    }
+    assert!(failed.is_empty(), "not at rest:\n{failed}");
+}
+
+/// **T1: nothing the generator makes is about to move.** Along the rivers nearest the
+/// origin, on the coast and on the floor of a giant canyon, on three seeds: the rule
+/// gives every cell back as it is.
+#[test]
+fn what_is_generated_is_at_rest() {
+    let mut all = Walked::default();
+    let mut check = |name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>| {
+        let walked = land.walk(columns);
+        println!("{name}: {} chunk columns, {walked:?}", columns.len());
+        assert!(walked.unrest.is_empty(), "{}", land.report(name, &walked));
+        all.chunks += walked.chunks;
+        all.still += walked.still;
+        all.river_tops += walked.river_tops;
+        all.river_under += walked.river_under;
+        all.in_caves += walked.in_caves;
+        all.steps += walked.steps;
+    };
+    for seed in [1, 99, 0xCAFE] {
+        let mut land = Land::new(World::with_seed(seed));
+        let gen = land.world.worldgen.clone();
+        let (x, z) = crate::worldgen::places::river(&gen, 8.0).expect("a river by rule");
+        let chunk = chunk_of([x, 0, z]);
+        let rivers = wet_columns(&land.world, [chunk.x - 10, chunk.z - 10], 20);
+        check(&format!("seed {seed}, a river"), &mut land, &rivers);
+        land.kept.clear();
+        let (x, z) = gen.shore_chunk();
+        let coast = wet_columns(&land.world, [x - 4, z - 4], 8);
+        check(&format!("seed {seed}, the coast"), &mut land, &coast);
+    }
+    let (seed, maps, floor) = floor_of_a_canyon(12);
+    let mut land = Land::new(World::with_maps(seed, maps));
+    let floor = floor.into_iter().map(|[x, z]| chunk_of([x, 0, z]));
+    let columns: BTreeSet<_> = floor
+        .flat_map(|c| (0..9).map(move |k| (c.x + k % 3 - 1, c.z + k / 3 - 1)))
+        .collect();
+    check("a canyon's floor", &mut land, &columns);
+    println!("{all:?}");
+    assert!(
+        all.still > 10_000
+            && all.river_tops > 1_000
+            && all.river_under > 100
+            && all.in_caves > 500
+            && all.steps > 50,
+        "too little water of one kind to tell: {all:?}"
+    );
+}
+
+/// A chunk's codes are its blocks, one by one: solid, open, a player's water and the
+/// generator's, along a river and on a coast, among trees and edits.
+#[test]
+fn the_codes_of_a_chunk_are_its_blocks() {
+    let world = World::with_seed(1);
+    let blocks = blocks();
+    let gen = world.worldgen.clone();
+    let (x, z) = crate::worldgen::places::river(&gen, 2.0).expect("a river by rule");
+    let river = [
+        x,
+        gen.column(x, z)
+            .water_top
+            .unwrap_or(gen.surface_height(x, z)),
+        z,
+    ];
+    let (cx, cz) = gen.shore_chunk();
+    let mut rng = Rng(7);
+    let (mut pinned_cells, mut poured) = (0, 0);
+    for at in [river, [cx * 16, SEA_LEVEL, cz * 16]] {
+        let mut world = world.clone();
+        let chunk = chunk_of(at);
+        // Something of every kind on what is there.
+        let puts: Vec<BlockId> = [BlockId::AIR, blocks.stone, blocks.water]
+            .into_iter()
+            .chain(blocks.moving_water)
+            .collect();
+        for _ in 0..400 {
+            let [x, y, z] = chunk.block_at_index(rng.below(Chunk::VOLUME) as u16);
+            world.set_block(x, y, z, puts[rng.below(puts.len())]);
+        }
+        for c in [chunk, ChunkCoord::new(chunk.x, chunk.y - 1, chunk.z)] {
+            let codes = world.fluid_cells(c, blocks);
+            for i in 0..Chunk::VOLUME as u16 {
+                let p = c.block_at_index(i);
+                let block = world.block_at(p[0], p[1], p[2], blocks);
+                let made = gen.generated_water(p, blocks);
+                let is_the_generators = made.is_some() && block == blocks.water;
+                let expected = match () {
+                    _ if block == BlockId::AIR => OPEN,
+                    _ if is_the_generators => generated(made.unwrap(), p[1]),
+                    _ if block == blocks.water => SOURCE,
+                    _ => match blocks.moving_water.iter().position(|&b| b == block) {
+                        Some(k) => match FluidState::ALL[k + 1] {
+                            FluidState::Flowing(level) => flowing(level),
+                            FluidState::Falling => FALLING,
+                            FluidState::Source => unreachable!("the first of them"),
+                        },
+                        None => SOLID,
+                    },
+                };
+                assert_eq!(
+                    codes.cell(p),
+                    expected,
+                    "{p:?} holds {block:?}, made {made:?}"
+                );
+                if codes.cell(p) != SOLID {
+                    assert_eq!(block_of(codes.cell(p), &blocks), block, "{p:?}");
+                }
+                let made = match gen.block_at(p[0], p[1], p[2], blocks) {
+                    None => OPEN,
+                    Some(b) if b == blocks.water => generated(made.unwrap(), p[1]),
+                    Some(_) => SOLID,
+                };
+                assert_eq!(codes.gen(p), made, "{p:?} as it was generated");
+                pinned_cells += pinned(expected) as u32;
+                poured += (expected == SOURCE) as u32;
+            }
+        }
+    }
+    assert!(
+        pinned_cells > 200 && poured > 10,
+        "{pinned_cells} of the generator's own and {poured} poured: too few to tell"
+    );
+}

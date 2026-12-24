@@ -21,6 +21,7 @@ use cubara_voxel::{BlockId, Chunk, ChunkCoord, NodeChunk};
 use crate::block_entity::{BlockEntities, Furnace};
 use crate::chunk_state::{ChunkStates, Woken};
 use crate::due::DueList;
+use crate::fluid::{self, FluidQueue};
 use crate::node::NodeKey;
 use crate::region::region_of;
 use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
@@ -289,6 +290,9 @@ pub struct World {
     /// What will happen, and when (`docs/SEASONS.md` §8.1): the world's own
     /// list, not a chunk's. See [`crate::due`].
     due: DueList,
+    /// The cells the water's rule still has to ask (`docs/WATER_FLOW.md` §6.1).
+    /// Behind an `Arc`, as the edits are: a flood has tens of thousands.
+    fluids: Arc<FluidQueue>,
     /// Where each chunk is in its simulation lifecycle
     /// (`PHASE2_ARCHITECTURE.md` §11). Sparse: a chunk with no entry is
     /// `Generated`, which is what an untouched chunk is.
@@ -307,6 +311,7 @@ impl Clone for World {
             terrain: self.terrain.clone(),
             block_entities: self.block_entities.clone(),
             due: self.due.clone(),
+            fluids: self.fluids.clone(),
             chunk_states: self.chunk_states.clone(),
             clone_generation: self.clone_generation + 1,
         }
@@ -320,6 +325,7 @@ impl PartialEq for World {
         self.terrain == other.terrain
             && self.block_entities == other.block_entities
             && self.due == other.due
+            && self.fluids == other.fluids
             && self.chunk_states == other.chunk_states
     }
 }
@@ -372,6 +378,7 @@ impl World {
             },
             block_entities: BlockEntities::new(),
             due: DueList::new(),
+            fluids: Arc::default(),
             chunk_states: ChunkStates::new(),
             clone_generation: 0,
         }
@@ -423,6 +430,31 @@ impl World {
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, block: BlockId) -> ChunkCoord {
         Arc::make_mut(&mut self.terrain.edits).insert([x, y, z], block);
         ChunkCoord::from_block(x, y, z)
+    }
+
+    /// **An edit from outside the water's rule**: a block broken, placed, grown or
+    /// commanded on tick `now`. Writes it as [`set_block`](Self::set_block) does, and
+    /// has the water round it asked a step later whether it still stands and runs as it
+    /// did (`docs/WATER_FLOW.md` §6.3).
+    ///
+    /// The rule itself writes with `set_block`, and so do loading and a client that is
+    /// told of a change: what still waited comes with the world they copy.
+    pub fn edit(
+        &mut self,
+        pos: [i32; 3],
+        block: BlockId,
+        now: u64,
+        blocks: TerrainBlocks,
+    ) -> ChunkCoord {
+        let [x, y, z] = pos;
+        if blocks.water_moves()
+            && (blocks.is_water(block)
+                || self.is_water_at(x, y, z, blocks)
+                || self.water_may_be_near(pos, blocks))
+        {
+            self.fluids_mut().changed(pos, true, now);
+        }
+        self.set_block(x, y, z, block)
     }
 
     /// Turn every edit that is `from` into `to`; how many. For a save from
@@ -498,6 +530,16 @@ impl World {
     /// The list, for mutation: the server is the only writer.
     pub fn due_mut(&mut self) -> &mut DueList {
         &mut self.due
+    }
+
+    /// The cells the water's rule still has to ask.
+    pub fn fluids(&self) -> &FluidQueue {
+        &self.fluids
+    }
+
+    /// Those cells, for mutation: the server is the only one that runs the water.
+    pub fn fluids_mut(&mut self) -> &mut FluidQueue {
+        Arc::make_mut(&mut self.fluids)
     }
 
     /// The chunk lifecycle table (§11).
@@ -750,8 +792,30 @@ impl WorldSnapshot {
     pub fn is_water_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
         match self.edits.get(&[x, y, z]) {
             Some(&block) => blocks.is_water(block),
-            None => self.worldgen.is_water_with_trees(x, y, z, blocks),
+            None => self.worldgen.generated_water([x, y, z], blocks).is_some(),
         }
+    }
+
+    /// Whether there may be water, a player's or the generator's own, in a block that an
+    /// edit of the block `pos` can matter to. What the rule makes of a cell that reads
+    /// `pos` comes from water beside that cell, and so from no farther off than the rule
+    /// reads. **Asked before anything is scheduled**, so that digging in a desert costs
+    /// the columns of these few blocks and nothing more.
+    pub(crate) fn water_may_be_near(&self, pos: [i32; 3], blocks: TerrainBlocks) -> bool {
+        const FAR: i32 = fluid::READS;
+        let [x, y, z] = pos;
+        let lo = [x - FAR, y - 1, z - FAR];
+        let past = [x + FAR + 1, y + 2, z + FAR + 1];
+        let poured = || self.edits.in_box(lo, past, |block| blocks.is_water(block));
+        poured().next().is_some()
+            || self
+                .worldgen
+                .has_water_over([lo[0], lo[2]], [past[0] - 1, past[2] - 1], lo[1])
+    }
+
+    /// The edits of `chunk`, or none.
+    pub(crate) fn chunk_edits(&self, chunk: ChunkCoord) -> &[(u16, BlockId)] {
+        self.edits.chunk(chunk)
     }
 
     /// [`WorldGen::cell_ground`]: the level-0 columns a coarse cell covers and
@@ -1705,7 +1769,7 @@ mod tests {
     /// The third case is for the rule that a tree wins over the water it
     /// stands in. The game's oak grows on grass and none stands in the sea,
     /// so with only that one the rule could be taken out of
-    /// `is_water_with_trees` and nothing here noticed (it was, and nothing
+    /// `generated_water` and nothing here noticed (it was, and nothing
     /// did). An oak that grows on soil stands on the seabed, its trunk and
     /// leaves in cells that are water without it. Both oaks are as dense as
     /// an oak can be, one in every chunk column that lets it grow: at the

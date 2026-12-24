@@ -29,8 +29,9 @@
 //! standing water has a queue of its own, worked off whole every tick, and only
 //! moving water has a budget ([`step`]).
 //!
-//! This module knows no block, no chunk's contents and no server (`ARCHITECTURE.md`
-//! Rules 3 and 4): it reads codes through a [`FluidView`].
+//! The rule knows no block, no chunk's contents and no server (`ARCHITECTURE.md`
+//! Rules 3 and 4): it reads codes through a [`FluidView`]. What a block is to it, and the
+//! codes of the world's own chunks, are in `cells`.
 
 use std::collections::BTreeSet;
 use std::ops::Bound;
@@ -39,8 +40,12 @@ use cubara_voxel::{ChunkCoord, FLUID_REACH};
 
 use crate::worldgen::GROUND_DIRECTIONS as DIRECTIONS;
 
+mod cells;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use cells::generated;
+pub use cells::{block_of, chunks_read, code_of, that_read, FluidCells, Window};
 
 /// Ticks between a change and what follows from it: a quarter of a second, so
 /// water runs four blocks a second, sideways and down.
@@ -79,7 +84,7 @@ const SEARCH: i32 = 4;
 /// How far across the rule reads from the cell it is asked of: a neighbour, the
 /// cell that neighbour would run into, and the search from there. Up and down it
 /// reads one layer.
-const READS: i32 = 1 + 1 + SEARCH;
+pub(crate) const READS: i32 = 1 + 1 + SEARCH;
 
 // The codes below hold seven levels, and a cell's level is its last three bits.
 const _: () = assert!(FLUID_REACH == 7);

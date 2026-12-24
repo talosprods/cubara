@@ -10,6 +10,8 @@ use std::cell::RefCell;
 
 use super::*;
 
+mod land;
+
 type Cell = [i32; 3];
 /// Blocks placed or taken on one tick.
 type Edits = Vec<(Cell, u8)>;
