@@ -44,6 +44,8 @@ pub(super) const CRACK_OPEN: [u64; 2] = [743, 744];
 /// What stands where cracks meet, and how large the room there is.
 pub(super) const CRACK_MEET: u64 = 745;
 pub(super) const CRACK_ROOM: u64 = 746;
+/// How high the floor lies where they meet.
+pub(super) const CRACK_FLOOR: u64 = 747;
 
 /// The salts held by streams that keep theirs where they are used, whole ranges
 /// where a salt counts on by map level, by octave or by edge.
@@ -94,7 +96,14 @@ mod tests {
         ];
         let [bend, open] = [CRACK_BEND, CRACK_OPEN];
         let cracks = [
-            CRACK_NODE, bend[0], bend[1], open[0], open[1], CRACK_MEET, CRACK_ROOM,
+            CRACK_NODE,
+            bend[0],
+            bend[1],
+            open[0],
+            open[1],
+            CRACK_MEET,
+            CRACK_ROOM,
+            CRACK_FLOOR,
         ];
         let mut all: Vec<_> = own.map(|salt| (salt..=salt, "the rock's")).to_vec();
         all.extend(cracks.map(|salt| (salt..=salt, "the cracks'")));

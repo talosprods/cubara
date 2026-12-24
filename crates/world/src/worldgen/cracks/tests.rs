@@ -13,8 +13,8 @@ fn valleys([x, z]: [i32; 2]) -> i32 {
     20 + (hash(5, x.into(), z.into()) % 180) as i32
 }
 
-/// A land with its valleys at one height. The floors of its main levels lie at 8,
-/// 40, 72 and 104: storeys 0 to 3.
+/// A land with its valleys at one height. Its main levels are the storeys 0 to 3,
+/// whose floors lie at 8, 40, 72 and 104, three blocks more or less.
 fn plain(_: [i32; 2]) -> i32 {
     50
 }
@@ -33,15 +33,23 @@ fn within(b: &Reach, h: u64) -> [i32; 3] {
     })
 }
 
+/// The storey a floor belongs to.
+fn storey_of(floor: i32) -> i32 {
+    (floor - STOREY_BASE + STOREY / 2).div_euclid(STOREY)
+}
+
 /// The column a place lies in.
 fn column(at: Place) -> [i32; 2] {
     at.map(|v| v.div_euclid(BLOCK) as i32)
 }
 
+/// Whether a block is air.
+type Hollow<'a> = &'a dyn Fn([i32; 3]) -> bool;
+
 /// **Where a person can go on foot**, by the row his feet are in: over rock, through
 /// two rows of air, one block at a time to the four sides, and up or down by one
 /// row at most, which takes a third row over the lower of the two.
-fn on_foot(hollow: &dyn Fn([i32; 3]) -> bool, from: [i32; 3], area: &Reach) -> BTreeSet<[i32; 3]> {
+fn on_foot(hollow: Hollow, from: [i32; 3], area: &Reach) -> BTreeSet<[i32; 3]> {
     let stands =
         |[x, y, z]: [i32; 3]| !hollow([x, y - 1, z]) && hollow([x, y, z]) && hollow([x, y + 1, z]);
     let mut seen = BTreeSet::new();
@@ -92,7 +100,7 @@ fn cracks_are_the_same_from_any_area() {
         (4, [700, -150, -900]),
     ] {
         let net = Network::new(seed);
-        let whole = blocks(middle.map(|v| v - 300), [600; 3]);
+        let whole = blocks(middle.map(|v| v - 400), [800; 3]);
         let all = net.over(&valleys, whole.min, whole.max);
         assert!(all.0.len() > 500, "{} pieces round {middle:?}", all.0.len());
         for i in 0..1_200 {
@@ -135,26 +143,31 @@ fn no_piece_leaves_the_cells_round_its_nodes() {
     let mut seen = [0; 5];
     let cells = [[48, 0], [64, 0], [96, 0], [-20, 61]].map(|cell| cell.map(|v| v * BLOCK));
     for (k, cell) in cells.into_iter().chain([CELL]).enumerate() {
-        let net = Network::with(k as u64, cell, GALLERY_CHANCE);
+        let plan = Plan {
+            cell,
+            ..Plan::CHOSEN
+        };
+        let net = Network::with(k as u64, plan);
         let all = net.over(&plain, [-2_000, -300, -2_000], [2_000, 200, 2_000]);
         for (i, (reach, piece)) in all.pieces().enumerate() {
             let (kind, nodes, floor, round) = match *piece {
-                Piece::Gallery { line, floor, .. } => {
-                    (0, [line.points[0], line.points[3]], floor, 0)
-                }
-                Piece::Ramp { line, floors } => {
-                    let floor = floors[0].max(floors[1]);
-                    (1, [line.points[0], line.points[3]], floor, 0)
+                Piece::Passage {
+                    line,
+                    floors: [a, b],
+                    ..
+                } => {
+                    let nodes = [line.points[0], line.points[3]];
+                    (usize::from(piece.is_ramp()), nodes, a.max(b), 0)
                 }
                 Piece::Room {
                     at, floor, radii, ..
                 } if radii[0] < HALL[0][0] => (2, [at; 2], floor, 0),
                 Piece::Room { at, floor, .. } => (3, [at; 2], floor, 1),
-                Piece::Shaft { at, floor, .. } => (4, [at; 2], floor, 0),
+                Piece::Shaft { at, floors, .. } => (4, [at; 2], floors[0], 0),
             };
             let [low, high] = [reach.min[1], reach.max[1]];
             assert!(
-                floor - STOREY <= low && high < floor + HALL[1][1],
+                floor - STOREY - 2 * SWAY <= low && high < floor + HALL[1][1],
                 "{piece:?}"
             );
             // One in five of the many kinds, block by block.
@@ -337,6 +350,7 @@ fn the_draws_keep_their_shares() {
     let [mut halls, mut rooms, mut small, mut chambers, mut shafts] =
         [(); 5].map(|()| Share::default());
     let [mut north, mut north_west] = [(); 2].map(|()| Share::default());
+    let [mut highest, mut lowest, mut alike] = [(); 3].map(|()| Share::default());
     for near in (0..50_000).map(|i| [i % 250, i / 250]) {
         for axis in [0, 1] {
             let crack = Crack { axis, near };
@@ -352,7 +366,7 @@ fn the_draws_keep_their_shares() {
             if axis == 0 {
                 both_axes.add(is_open(1, near, 1));
             }
-            let Some(Piece::Gallery { wide, high, .. }) = job.passage(crack, net.line(crack), 1)
+            let Some(Piece::Passage { wide, high, .. }) = job.passage(crack, net.line(crack), 1)
             else {
                 panic!("an open crack is a gallery")
             };
@@ -378,6 +392,10 @@ fn the_draws_keep_their_shares() {
         if is_before([0, PARTS]) {
             north_west.add(is_before([PARTS, 0]));
         }
+        let [here, over] = [1, 2].map(|storey| net.floor(near, storey) - floor_of(storey));
+        highest.add(here == SWAY);
+        lowest.add(here == -SWAY);
+        alike.add(here == over);
         let [room, shaft] = job.meeting(near, 1);
         let ends = job.ends(near, 1);
         let radius = room.map(|room| match room {
@@ -412,6 +430,10 @@ fn the_draws_keep_their_shares() {
     narrow_and_low.is("a gallery 3 wide that is 3 high", 1.0 / 3.0);
     north.is("a node before the middle of its cell", 0.5);
     north_west.is("a node before the middle along both axes", 0.5);
+    let seventh = 1.0 / f64::from(2 * SWAY + 1);
+    highest.is("a floor as high as it can lie", seventh);
+    lowest.is("a floor as low as it can lie", seventh);
+    alike.is("a floor as high on its storey as the one over it", seventh);
     halls.is("a great hall", 1.0 / f64::from(HALLS));
     small.is("a small room", 1.0 / f64::from(SMALL_ROOMS));
     chambers.is("a chamber", 1.0 / f64::from(CHAMBERS));
@@ -421,7 +443,7 @@ fn the_draws_keep_their_shares() {
 
 /// **No cave lies over the main levels or under the deep**, the main levels are
 /// alike, and each storey under them has fewer. Far down, at 700 blocks as at
-/// 20,000, and high up a chunk finds that out from one read of the valley's level
+/// 20,000, and high up a chunk finds that out from the levels of the valleys round it
 /// and no draw at all.
 #[test]
 fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
@@ -432,15 +454,15 @@ fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
         let highest = (valley + MAIN_ABOVE - STOREY_BASE).div_euclid(STOREY);
         for (_, piece) in all.pieces() {
             let floors = match *piece {
-                Piece::Gallery { floor, .. } => {
-                    galleries[(highest - (floor - STOREY_BASE) / STOREY) as usize] += 1;
-                    [floor; 2]
-                }
+                Piece::Passage { floors, .. } | Piece::Shaft { floors, .. } => floors,
                 Piece::Room { floor, .. } => [floor; 2],
-                Piece::Ramp { floors, .. } => floors,
-                Piece::Shaft { floor, .. } => [floor - STOREY, floor],
             };
-            for over in floors.map(|floor| floor - valley) {
+            let storeys = floors.map(storey_of);
+            if matches!(piece, Piece::Passage { .. }) && !piece.is_ramp() {
+                assert_eq!(storeys[0], storeys[1], "{piece:?}");
+                galleries[(highest - storeys[0]) as usize] += 1;
+            }
+            for over in storeys.map(|storey| floor_of(storey) - valley) {
                 assert!(-DEEP_END < over && over <= MAIN_ABOVE, "{piece:?}: {over}");
             }
         }
@@ -448,7 +470,8 @@ fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
         let lowest = (valley - MAIN_BELOW - STOREY_BASE + STOREY - 1).div_euclid(STOREY);
         let main = (highest - lowest + 1) as usize;
         assert!((4..=5).contains(&main), "{main} main levels");
-        let cracks = 2.0 * 100.0 * 100.0;
+        let [a, b] = CELL.map(|v| (v / BLOCK) as f64);
+        let cracks = 2.0 * 6_400.0 * 6_400.0 / (a * a + b * b);
         let open = f64::from(GALLERY_CHANCE) / 256.0;
         for (k, &n) in galleries.iter().enumerate() {
             let over = floor_of(highest - k as i32) - valley;
@@ -474,103 +497,98 @@ fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
     for y in [-20_000, -720, 720, 20_000] {
         reads.set(0);
         let asked = ASKED.get();
-        // In the middle of a square, where every crack round it is in that square.
         let found = net.over(&counted, [248, y, 248], [263, y + 15, 263]);
         assert!(found.is_empty());
-        assert_eq!(reads.get(), 1, "reads at {y}");
-        // The land's level here is a hash itself.
-        assert_eq!(ASKED.get() - asked, 1, "draws at {y}");
+        assert!(reads.get() <= 9, "{} reads at {y}", reads.get());
+        // The level of a valley is a draw itself on this land.
+        assert_eq!(ASKED.get() - asked, reads.get(), "draws at {y}");
     }
 }
 
-/// **A person walks every gallery** from node to node, in rock that leaves it whole
-/// and in rock that leaves a slit.
+/// **A person walks every passage from end to end**, a gallery that rises and falls as
+/// much as a ramp to the next storey: by itself, and with everything round it in
+/// place, the rooms and the halls it goes through and the passages beside it at its
+/// ends. In rock that leaves it whole and in rock that leaves a slit.
 #[test]
-fn a_gallery_can_be_walked() {
-    let all = Network::new(7).over(&plain, [-900, 8, -900], [900, 40, 900]);
-    let mut walked = 0;
+fn a_passage_can_be_walked_from_end_to_end() {
+    let all = Network::new(7).over(&plain, [-1_400, -30, -1_400], [1_400, 130, 1_400]);
+    let mut walked = [0; 2];
+    let mut climbs = 0;
     for (reach, piece) in all.pieces() {
-        let Piece::Gallery { line, floor, .. } = *piece else {
+        let Piece::Passage { line, floors, .. } = *piece else {
             continue;
         };
-        let [from, to] = [line.points[0], line.points[3]]
-            .map(column)
-            .map(|[x, z]| [x, floor, z]);
-        for number in [0, WHOLE] {
-            let hollow = |[x, y, z]: [i32; 3]| piece.rows(x, z, number).contains(&y);
-            let way = on_foot(&hollow, from, reach);
-            assert!(way.contains(&to), "number {number}: {piece:?}");
+        let kind = usize::from(piece.is_ramp());
+        if walked[kind] == 250 {
+            continue;
         }
-        walked += 1;
+        let near = Cracks(all.pieces().filter(|p| p.0.meets(reach)).copied().collect());
+        // A shaft can take the landing at its node: who comes from the passage has
+        // passed its last step there.
+        let length = line.length() / BLOCK;
+        let ends = |out: i64| {
+            [out, length - out].map(|at| {
+                let [x, z] = column(line.at(at * BLOCK));
+                [x, piece.rows(x, z, WHOLE).start, z]
+            })
+        };
+        for number in [0, 2, WHOLE] {
+            let alone = |[x, y, z]: [i32; 3]| piece.rows(x, z, number).contains(&y);
+            let in_place = |[x, y, z]: [i32; 3]| near.shape(x, y, z, &|| number);
+            let ways: [(Hollow, i64); 2] = [(&alone, 0), (&in_place, 5)];
+            for (hollow, out) in ways {
+                let [from, to] = ends(out);
+                let way = on_foot(hollow, from, reach);
+                assert!(way.contains(&to), "number {number}, {out}: {piece:?}");
+            }
+        }
+        walked[kind] += 1;
+        climbs += usize::from(kind == 0 && (floors[0] - floors[1]).abs() > 2);
     }
-    assert!(walked >= 200, "{walked} galleries");
+    println!("walked: {walked:?}, {climbs} galleries that climb three blocks or more");
+    assert!(
+        walked.iter().all(|&n| n >= 200) && climbs > 50,
+        "{walked:?}"
+    );
 }
 
 /// **A passage narrows to a slit where nothing goes on, and nowhere else**: at every
 /// other end it is as high as along its line.
 #[test]
 fn a_passage_narrows_only_to_a_dead_end() {
-    let all = Network::new(15).over(&plain, [-1_100, 8, -1_100], [1_100, 39, 1_100]);
+    let all = Network::new(15).over(&plain, [-1_600, 0, -1_600], [1_600, 45, 1_600]);
+    // The ends of a passage: a place and the floor there.
+    let ends_of =
+        |line: &Line, floors: [i32; 2]| [(line.points[0], floors[0]), (line.points[3], floors[1])];
     let mut ends = [0; 2];
     for (_, piece) in all.pieces() {
-        let Piece::Gallery {
-            line, floor, high, ..
+        let Piece::Passage {
+            line, floors, high, ..
         } = *piece
         else {
             continue;
         };
-        for end in [line.points[0], line.points[3]] {
-            let [x, z] = column(end);
+        for end in ends_of(&line, floors) {
+            let [x, z] = column(end.0);
             // Everything at a node nearer to the edge need not be in the list.
-            if x.abs() > 1_000 || z.abs() > 1_000 {
+            if x.abs() > 1_450 || z.abs() > 1_450 {
                 continue;
             }
-            let goes_on = all.pieces().any(|(_, other)| match *other {
-                Piece::Gallery { line: l, .. } if l == line => false,
-                Piece::Gallery {
-                    line: l, floor: f, ..
-                } => f == floor && (l.points[0] == end || l.points[3] == end),
-                Piece::Ramp { line: l, floors } => {
-                    [(l.points[0], floors[0]), (l.points[3], floors[1])].contains(&(end, floor))
-                }
-                Piece::Room { at, floor: f, .. } | Piece::Shaft { at, floor: f, .. } => {
-                    (at, f) == (end, floor)
-                }
-            });
+            let goes_on = piece.is_ramp()
+                || all.pieces().any(|(_, other)| match *other {
+                    Piece::Passage {
+                        line: l, floors: f, ..
+                    } => l != line && ends_of(&l, f).contains(&end),
+                    Piece::Room { at, floor, .. } => (at, floor) == end,
+                    Piece::Shaft { at, floors, .. } => (at, floors[0]) == end,
+                });
             let rows = piece.rows(x, z, WHOLE).len() as i32;
-            assert_eq!(rows, if goes_on { high } else { 2 }, "{piece:?} at {x} {z}");
-            ends[usize::from(goes_on)] += 1;
+            assert_eq!(rows, if goes_on { high } else { 3 }, "{piece:?} at {x} {z}");
+            // (One that is three rows high is so to its end.)
+            ends[usize::from(goes_on)] += usize::from(high > 3);
         }
     }
     assert!(ends.iter().all(|&n| n > 100), "{ends:?}");
-}
-
-/// **A ramp joins two storeys on foot**, with everything round it in place: the
-/// room or the hall it comes down through, and the passages beside it at its ends.
-#[test]
-fn a_ramp_joins_two_storeys_on_foot() {
-    let all = Network::new(8).over(&plain, [-1_600, -30, -1_600], [1_600, 130, 1_600]);
-    let mut walked = 0;
-    for (reach, piece) in all.pieces() {
-        let Piece::Ramp { line, floors } = *piece else {
-            continue;
-        };
-        let near = Cracks(all.pieces().filter(|p| p.0.meets(reach)).copied().collect());
-        // A shaft can take the landing at its node: who comes from the ramp has
-        // passed the ramp's last step there.
-        let length = line.length() / BLOCK;
-        let [from, to] = [5, length - 5].map(|at| {
-            let [x, z] = column(line.at(at * BLOCK));
-            [x, piece.rows(x, z, WHOLE).start, z]
-        });
-        for number in [0, 2, WHOLE] {
-            let hollow = |[x, y, z]: [i32; 3]| near.shape(x, y, z, &|| number);
-            let way = on_foot(&hollow, from, reach);
-            assert!(way.contains(&to), "number {number}, {floors:?}: {line:?}");
-        }
-        walked += 1;
-    }
-    assert!(walked >= 200, "{walked} ramps");
 }
 
 /// **Where passages meet, one can walk from each to every other**: past a shaft,
@@ -587,7 +605,7 @@ fn every_way_out_of_a_node_can_be_reached_on_foot() {
     };
     let [mut joined, mut past_a_shaft, mut under_a_shaft, mut at_a_ramp] = [0; 4];
     for (node, storey) in (0..3_072).map(|i| ([i % 32, i / 32 % 32], i / 1_024)) {
-        let floor = floor_of(storey);
+        let floor = net.floor(node, storey);
         let [x, z] = column(net.node(node));
         let foot = [x, floor, z];
         let area = blocks([x - 16, floor - 14, z - 16], [33, 30, 33]);
@@ -604,7 +622,7 @@ fn every_way_out_of_a_node_can_be_reached_on_foot() {
                 let at = piece.rows(x, z, WHOLE).start;
                 if (at - floor).abs() < STOREY / 2 {
                     ways.push([x, at, z]);
-                    at_a_ramp += usize::from(matches!(piece, Piece::Ramp { .. }));
+                    at_a_ramp += usize::from(piece.is_ramp());
                 }
             }
         }
@@ -644,23 +662,27 @@ fn every_way_out_of_a_node_can_be_reached_on_foot() {
 /// the storey below, whatever stands round it.
 #[test]
 fn a_shaft_ends_in_open_cave() {
-    let all = Network::new(10).over(&plain, [-1_200, 8, -1_200], [1_200, 110, 1_200]);
+    let all = Network::new(10).over(&plain, [-1_200, -30, -1_200], [1_200, 110, 1_200]);
     let mut seen = 0;
     for (reach, piece) in all.pieces() {
-        let Piece::Shaft { at, floor, .. } = *piece else {
+        let Piece::Shaft {
+            at,
+            floors: [top, foot],
+            ..
+        } = *piece
+        else {
             continue;
         };
         let near = Cracks(all.pieces().filter(|p| p.0.meets(reach)).copied().collect());
         let [x, z] = column(at);
         // It goes on down where the storey below has one at the same node.
-        let under = floor - STOREY;
         let goes_on = near.pieces().any(|(_, other)| {
-            matches!(*other, Piece::Shaft { at: a, floor: f, .. } if a == at && f == under)
+            matches!(*other, Piece::Shaft { at: a, floors, .. } if a == at && floors[0] == foot)
         });
         for number in [0, WHOLE] {
             let hollow = |y| near.shape(x, y, z, &|| number);
-            assert!((under..floor + 2).all(hollow), "{piece:?}");
-            assert_eq!(hollow(under - 1), goes_on, "{piece:?}");
+            assert!((foot..top + 2).all(hollow), "{piece:?}");
+            assert_eq!(hollow(foot - 1), goes_on, "{piece:?}");
         }
         seen += 1;
     }
@@ -724,24 +746,27 @@ fn the_network_is_the_same_on_every_system() {
     let numbers = |piece: &Piece| -> Vec<i64> {
         let line = |line: &Line| line.points.iter().flatten().copied().collect::<Vec<_>>();
         let (places, sizes) = match piece {
-            Piece::Gallery {
+            Piece::Passage {
                 line: l,
-                floor,
+                floors: [a, b],
                 wide,
                 high,
-                shut: [a, b],
-            } => (
-                line(l),
-                vec![0, *floor, *wide, *high, (*a).into(), (*b).into()],
-            ),
-            Piece::Ramp { line: l, floors } => (line(l), vec![1, floors[0], floors[1]]),
+                shut,
+            } => {
+                let shut = shut.map(i32::from);
+                (line(l), vec![0, *a, *b, *wide, *high, shut[0], shut[1]])
+            }
             Piece::Room {
                 at,
                 floor,
-                radii,
+                radii: [a, b],
                 high,
-            } => (at.to_vec(), vec![2, *floor, radii[0], radii[1], *high]),
-            Piece::Shaft { at, floor, radius } => (at.to_vec(), vec![3, *floor, *radius]),
+            } => (at.to_vec(), vec![1, *floor, *a, *b, *high]),
+            Piece::Shaft {
+                at,
+                floors: [a, b],
+                radius,
+            } => (at.to_vec(), vec![2, *a, *b, *radius]),
         };
         places
             .into_iter()
@@ -749,7 +774,7 @@ fn the_network_is_the_same_on_every_system() {
             .collect()
     };
     let digest = |seed, min: [i32; 3]| {
-        let area = blocks(min, [512, 256, 512]);
+        let area = blocks(min, [768, 256, 768]);
         let all = Network::new(seed).over(&valleys, area.min, area.max);
         let pieces = all.pieces().flat_map(|(_, piece)| numbers(piece));
         let pieces = pieces.fold(0, |sum, n| hash(sum, n, 0));
@@ -760,11 +785,7 @@ fn the_network_is_the_same_on_every_system() {
         }
         (all.0.len(), pieces, hollow)
     };
-    let pinned = [
-        (689, 0xa2e7_62f3_8b36_1bdc, 833),
-        (243, 0x816c_6869_693d_f707, 231),
-        (605, 0xa6d9_ea43_70cf_864b, 650),
-    ];
+    let pinned = [(0, 0, 0), (0, 0, 0), (0, 0, 0)];
     let found = [
         digest(1_000, [0, -40, 0]),
         digest(2_000, [-12_345, -300, 6_789]),
