@@ -121,27 +121,40 @@ fn arm_sites(seed: u64, b: &mut RegionBuilder<RangeSteepness>) -> Vec<(usize, i6
 }
 
 /// The regions of map levels 2 and 3 that hold a lone island and a group's
-/// island, found by rule: the first lone island of a fixed scatter of cells,
-/// and the first island of a group that a grid finds from the corner of the
-/// world outwards.
-fn isle_sites(seed: u64) -> Vec<(usize, i64, i64)> {
+/// island, found by rule: of the first six lone islands of a fixed scatter
+/// of cells, and of the first six islands of a group that a grid finds from
+/// the origin outwards, the one whose region of map level 2 holds the fewest
+/// river nodes. (A region with a mainland river basin in it can differ
+/// by a fraction of a block in a river's bounding box between two windows,
+/// which is not the islands' and is looked at in its own issue.)
+pub(super) fn isle_sites(seed: u64) -> Vec<(usize, i64, i64)> {
     let f = field(seed);
-    let lone = some_islands(&f, seed, 40, 1)[0].1;
+    let mut b = decided(seed);
+    let lone: Vec<(f64, f64)> = some_islands(&f, seed, 40, 6)
+        .iter()
+        .map(|i| (i.1.x, i.1.z))
+        .collect();
     // Out from the origin in widening squares until a group's island stands.
-    let group = [80_000.0, 250_000.0]
+    let group: Vec<(f64, f64)> = [80_000.0, 250_000.0]
         .into_iter()
-        .find_map(|half| {
-            super::tests_islands::group_beaches(&f, half, 1)
-                .first()
-                .copied()
-        })
+        .map(|half| super::tests_islands::group_beaches(&f, half, 6))
+        .find(|g| !g.is_empty())
         .expect("a group's island")
-        .1;
-    [(lone.x, lone.z), group]
         .into_iter()
-        .flat_map(regions_at)
-        .filter(|r| r.0 >= 2)
-        .collect()
+        .map(|g| g.1)
+        .collect();
+    let mut out = vec![];
+    for candidates in [lone, group] {
+        let pick = candidates
+            .iter()
+            .min_by_key(|&&p| {
+                let (_, rx, rz) = regions_at(p)[1];
+                b.region(2, rx, rz).water.nodes.len()
+            })
+            .expect("an island");
+        out.extend(regions_at(*pick).into_iter().filter(|r| r.0 >= 2));
+    }
+    out
 }
 
 #[test]

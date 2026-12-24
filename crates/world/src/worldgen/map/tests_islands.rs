@@ -404,3 +404,24 @@ fn a_chunk_column_at_a_beach_decides_a_few_cells() {
     eprintln!("a column decides at most {worst} cells");
     assert!((1..=4).contains(&worst), "{worst} cells decided");
 }
+
+#[test]
+#[ignore = "a diagnosis"]
+fn diag_two_windows() {
+    for seed in [1000u64, 2000, 3000] {
+        let mut b = super::tests_land::decided(seed);
+        for (level, rx, rz) in super::tests_land::isle_sites(seed) {
+            let a = b.region(level, rx, rz);
+            let c = b.build(level, rx, rz, MARGIN[level] + 8);
+            let bad = a
+                .water
+                .nodes
+                .iter()
+                .zip(c.water.nodes.iter())
+                .filter(|(p, q)| p != q)
+                .count();
+            let node_bad = a.to_bytes() != c.to_bytes();
+            eprintln!("DIAG seed {seed} level {level} region {rx} {rz}: {} water nodes differ of {}, nodes differ {node_bad}", bad, a.water.nodes.len());
+        }
+    }
+}
