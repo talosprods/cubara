@@ -683,7 +683,11 @@ fn a_level_bank_is_walked_onto_without_a_hop_and_prediction_agrees() {
             h.checked = 0;
         }
         h.tick(*frame);
-        highest = highest.max(-h.depth_below_the_lane());
+        // From the settled ticks on: the client starts above the lane and
+        // lands on it first.
+        if i >= 40 {
+            highest = highest.max(-h.depth_below_the_lane());
+        }
     }
     h.settle();
     assert!(
