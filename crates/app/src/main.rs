@@ -1724,6 +1724,7 @@ fn main() {
                     rings,
                     &eyes,
                     hour,
+                    far_quality_of(&args),
                 );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
@@ -1964,6 +1965,7 @@ fn main() {
                     &bench::GATE_EYES,
                     // What is written to the settings is chosen as ever.
                     None,
+                    None,
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
@@ -2007,10 +2009,10 @@ fn main() {
             bench::View {
                 eye,
                 squash,
-                far: args
+                far: far_quality_of(&args).or(args
                     .iter()
                     .any(|a| a == "--far")
-                    .then_some(far_streaming::FarQuality::High),
+                    .then_some(far_streaming::FarQuality::High)),
                 far_quad_scale,
                 far_trees,
                 rings,
@@ -2169,6 +2171,22 @@ fn transition_of(args: &[String]) -> cubara_render::Transition {
             std::process::exit(2);
         }
     }
+}
+
+/// `--far-quality off|low|medium|high`: the far terrain's quality, held. For
+/// `--bench gate`, which else goes from the best down until one meets the
+/// target, and for `--bench N`, which else has no far terrain. A name it does
+/// not know stops the run rather than falling back, like `--size`.
+fn far_quality_of(args: &[String]) -> Option<far_streaming::FarQuality> {
+    let i = args.iter().position(|a| a == "--far-quality")?;
+    let named = args
+        .get(i + 1)
+        .and_then(|name| far_streaming::FarQuality::parse(name));
+    if named.is_none() {
+        eprintln!("--far-quality needs off, low, medium or high");
+        std::process::exit(2);
+    }
+    named
 }
 
 /// [`transition_of`], without the exit.

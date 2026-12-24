@@ -973,7 +973,7 @@ pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) 
 /// each at every gate eye -- stopping at the first that holds it everywhere.
 /// What `--bench gate` (at 1,000) and `--bench tune` (at the monitor's
 /// refresh rate) both run, at the far quad scale given (the game's unless
-/// `--far-quad-scale` asked for another).
+/// `--far-quad-scale` asked for another). With `held`, that quality alone.
 #[allow(clippy::too_many_arguments)]
 pub fn try_qualities(
     target_fps: f64,
@@ -985,10 +985,14 @@ pub fn try_qualities(
     rings: crate::ring_schedule::Rings,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
+    held: Option<crate::far_streaming::FarQuality>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
     let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
+        if held.is_some_and(|held| held != quality) {
+            continue;
+        }
         let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {
