@@ -1509,6 +1509,22 @@ pub(crate) fn to_meshed_node(built: BuiltNode) -> Option<MeshedNode> {
     })
 }
 
+/// A node with nothing left to draw, in place of what was drawn of it.
+fn nothing_at(node: NodeKey) -> MeshedNode {
+    MeshedNode {
+        id: to_node_id(node),
+        origin: node.world_origin(),
+        scale: (1u32 << node.level) as f32,
+        mesh: cubara_voxel::Mesh::default(),
+        late_cover: Default::default(),
+        local_aabb: cubara_render::Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO),
+        trees: Vec::new(),
+        tree_model: tree_model_for(node.level),
+        rise: 0.0,
+        water: None,
+    }
+}
+
 /// Whether an eye at `eye` is under water as it is drawn (issue #341,
 /// decision 5): its cell is water -- `is_water` of a block position, the
 /// world's to answer -- and it is not above the surface, which is drawn
@@ -3163,7 +3179,9 @@ impl NodeStreaming {
                 }
                 let node = built.node;
                 let new = self.resident.insert(node);
-                let meshed = to_meshed_node(built);
+                // Drawn before and nothing in it now: the renderer takes what
+                // it had away.
+                let meshed = to_meshed_node(built).or_else(|| (!new).then(|| nothing_at(node)));
                 // Beyond the frontier of a box still opening, it is
                 // uploaded and not drawn (#465). An empty node has nothing
                 // to hide.
