@@ -3879,7 +3879,7 @@ mod block_tests {
         /// standard deviations of a count that size.
         const WITHIN: [(u32, f64); 3] = [(3, 0.1), (4, 0.2), (5, 0.35)];
         const SPAN: i32 = 1024;
-        let gen = WorldGen::new(SEED);
+        let gen = WorldGen::over_test_land(SEED);
         let (x_lo, z_lo) = (
             PITS.0.div_euclid(SPAN) * SPAN - SPAN / 2,
             PITS.1.div_euclid(SPAN) * SPAN - SPAN / 2,

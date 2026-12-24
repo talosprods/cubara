@@ -6224,7 +6224,7 @@ pub(crate) mod tests {
         /// a sample of the expectation; a few hundred cells land within a
         /// fifth of it.
         const PIT_SHARE: f64 = 0.25;
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let gen = WorldGen::over_test_land(DEFAULT_TEST_SEED);
         let blocks = test_blocks();
         let (mx, mz): (i32, i32) = (-848, 4832);
         for (step, v) in [(4, 1), (8, 4)] {
@@ -6285,11 +6285,11 @@ pub(crate) mod tests {
     /// none where the surface block stands. And what shows from above there
     /// ([`WorldGen::from_above`], the voxels' form; [`WorldGen::top_layer`]
     /// reads the same floor) is what level 0's block at the floor is. Over
-    /// the pitted mountains; soil floors and stone floors must both turn up,
+    /// the picture tests' land, which is full of pits; soil floors and stone floors must both turn up,
     /// or a floor always one block down would pass.
     #[test]
     fn a_pits_floor_is_the_first_ground_under_the_carved_surface() {
-        let gen = WorldGen::new(DEFAULT_TEST_SEED);
+        let gen = WorldGen::over_test_land(DEFAULT_TEST_SEED);
         let blocks = test_blocks();
         let (mx, mz): (i32, i32) = (-848, 4832);
         let (mut whole, mut soil, mut stone) = (0, 0, 0);
@@ -6704,7 +6704,7 @@ pub(crate) mod tests {
     /// [`cave_opens_only_where_level_0_does`]: WorldGen::cave_opens_only_where_level_0_does
     #[test]
     fn a_coarse_cell_is_cave_only_where_all_its_ground_is() {
-        let worlds = worlds();
+        let worlds = [("old", WorldGen::over_test_land(DEFAULT_TEST_SEED))];
         let blocks = test_blocks();
         let mut kept_for_what_is_beside = 0u32;
         for (step, v) in [(2i32, 1i32), (4, 1), (8, 4)] {
@@ -6864,6 +6864,15 @@ pub(crate) mod tests {
     // ---- Water (block 3.1b, issue #340) ----
 
     const WATER_SEEDS: [u64; 3] = [1, 99, 0xCAFE];
+
+    /// The game's land of those seeds, and the picture tests': its caves are a noise's,
+    /// which flood and are sealed by the hundred beside a sea. (How the game's own meet
+    /// water has tests of its own, at places found for it: `caves/tests.rs`.)
+    fn watery_worlds() -> impl Iterator<Item = (u64, WorldGen)> {
+        let game = WATER_SEEDS.map(|seed| (seed, WorldGen::new(seed)));
+        let old = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+        game.into_iter().chain([(DEFAULT_TEST_SEED, old)])
+    }
 
     /// Chunk columns `(cx, cz)` in which the sea meets the land: some of
     /// nine sampled columns are below [`SEA_LEVEL`] and some are not. Walked
@@ -7047,8 +7056,7 @@ pub(crate) mod tests {
         let blocks = test_blocks();
         let (mut chunks, mut water, mut flooded, mut sealed) = (0u32, 0u64, 0u64, 0u64);
         let mut steps = 0u64;
-        for seed in WATER_SEEDS {
-            let gen = WorldGen::new(seed);
+        for (seed, gen) in watery_worlds() {
             for (cx, cz) in coast_chunks(&gen, 25) {
                 // Four chunks down the column: y = -32 to 31.
                 for cy in -2..2 {
@@ -7134,7 +7142,7 @@ pub(crate) mod tests {
             "{chunks} chunks: {water} water cells, {flooded} in flooded caves, {sealed} cave cells \
              sealed, {steps} faces of a river's top cell over the next column's step"
         );
-        assert_eq!(chunks, 300);
+        assert_eq!(chunks, 400);
         assert!(
             flooded >= 100 && sealed >= 100,
             "{flooded} flooded cave cells and {sealed} sealed ones: too few to tell"
@@ -7149,8 +7157,7 @@ pub(crate) mod tests {
     fn generate_agrees_with_block_at_on_water() {
         let blocks = test_blocks();
         let (mut water, mut sealed) = (0u64, 0u64);
-        for seed in WATER_SEEDS {
-            let gen = WorldGen::new(seed);
+        for (seed, gen) in watery_worlds() {
             for (cx, cz) in coast_chunks(&gen, 8) {
                 for cy in -1..2 {
                     let origin = [cx * 16, cy * 16, cz * 16];
@@ -7195,8 +7202,7 @@ pub(crate) mod tests {
     #[test]
     fn a_columns_top_is_its_highest_solid_block_the_seals_included() {
         let mut sealed_tops = 0u32;
-        for seed in WATER_SEEDS {
-            let gen = WorldGen::new(seed);
+        for (seed, gen) in watery_worlds() {
             for (cx, cz) in coast_chunks(&gen, 40) {
                 for k in 0..256 {
                     let (x, z) = (cx * 16 + k % 16, cz * 16 + k / 16);

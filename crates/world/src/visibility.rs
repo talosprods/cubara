@@ -1485,7 +1485,11 @@ mod tests {
     fn the_node_under_a_pits_floor_is_asked_for_when_its_parent_splits() {
         let registry = registry();
         let blocks = TerrainBlocks::from_registry(&registry);
-        for (world, gen) in worlds() {
+        // (Its five columns in a row are the picture tests' land's: the game's caves open
+        // no pit so wide.)
+        let seed = crate::DEFAULT_SEED;
+        let old = crate::WorldGen::over_test_land(seed);
+        for (world, gen) in [(World::over_test_land(seed), old)] {
             let (x0, y, z) = crate::worldgen::places::pit_floor(&gen)
                 .expect("a pit with a flat floor at the top row of a node");
             let at = ChunkCoord::new(x0.div_euclid(16), y.div_euclid(16), z.div_euclid(16));

@@ -15,7 +15,7 @@
 //! the surface), an eye's height, a river's place. A test then reads the real
 //! ground at the place it is given.
 
-use super::cracks::{apart2, Piece, WHOLE};
+use super::cracks::{apart2, Piece, BLOCK, WHOLE};
 use super::sinkholes::Sinkhole;
 use super::{WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
@@ -151,10 +151,22 @@ pub fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     found.into_iter().take(n).map(|(_, x, z)| (x, z)).collect()
 }
 
-/// The first `n` wide pits, nearest the origin on a lattice of 16: a column
-/// whose sky sees a floor under its surface, with the eight round it at 4
-/// blocks the same. What the tests of a pit's walls and floors stand on.
+/// The first `n` places nearest the origin where the sky sees a floor under a column's
+/// surface. What the tests of a pit's walls and floors stand on. In the game the
+/// sinkholes have them, one place to each: a cave opens columns in its wall. The picture
+/// tests' land has the wide pits of its own caves, on a lattice of 16: such a column with
+/// the eight round it at 4 blocks the same.
 pub fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+    if gen.cracks.is_some() {
+        let opened = |far| {
+            let holes = sinkholes_within(gen, far).into_iter();
+            holes.filter_map(move |hole| opened_the_deepest(gen, &hole))
+        };
+        let few = [1_024, 2_048]
+            .into_iter()
+            .find(|&far| opened(far).count() >= n);
+        return opened(few.unwrap_or(4_096)).take(n).collect();
+    }
     let pit = |x: i32, z: i32| {
         let c = gen.column(x, z);
         c.top < c.surface
@@ -226,7 +238,7 @@ pub fn tour_eyes(gen: &WorldGen) -> [[f32; 3]; 2] {
     [eye((px, pz)), eye(foot)]
 }
 
-/// A pit floor at the top row of a level-0 node whose chunk row is even (so
+/// On the picture tests' land, a pit floor at the top row of a level-0 node whose chunk row is even (so
 /// that its level-1 parent has it in its lower half, as the low flight's
 /// does): five columns in a row along x at one `z`, whose floor is `y`
 /// with `y % 32 == 15` and whose sky sees that floor (a pit under an open
@@ -304,11 +316,31 @@ pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], 
     })
 }
 
-/// Where the land has sunk into a cave, found by rule: the nearest to the origin, of
-/// those in the four kilometres round it.
+/// Where the land has sunk into a cave, found by rule: the nearest to the origin.
 pub fn sinkhole(gen: &WorldGen) -> Option<Sinkhole> {
-    let holes = gen.sinkholes([-2_048; 2], [2_047; 2]).into_iter();
-    holes.min_by_key(|hole| apart2([0; 2], hole.mouth))
+    let nearest = |far| sinkholes_within(gen, far).into_iter().next();
+    [1_024, 2_048, 4_096].into_iter().find_map(nearest)
+}
+
+/// Those within so many blocks of the origin, the nearest first.
+fn sinkholes_within(gen: &WorldGen, far: i32) -> Vec<Sinkhole> {
+    let way = |hole: &Sinkhole| apart2([0; 2], hole.mouth);
+    let mut holes = gen.sinkholes([-far; 2], [far; 2]);
+    holes.retain(|hole| way(hole) <= (i64::from(far) * BLOCK).pow(2));
+    holes.sort_by_key(way);
+    holes
+}
+
+/// The column in the wall of a sinkhole that its cave opens the deepest, if it opens one.
+fn opened_the_deepest(gen: &WorldGen, hole: &Sinkhole) -> Option<(i32, i32)> {
+    let [x, z] = hole.mouth.map(|v| v.div_euclid(BLOCK) as i32);
+    let gen = gen.tiled([x - 24, z - 24], [x + 24, z + 24]);
+    let depth = |&(x, z): &(i32, i32)| {
+        let column = gen.column(x, z);
+        column.surface - column.top
+    };
+    let columns = (0..49 * 49).map(|k| (x - 24 + k % 49, z - 24 + k / 49));
+    columns.max_by_key(depth).filter(|at| depth(at) > 0)
 }
 
 /// A stretch of river at least `2 * min_half_width` across, found by rule: the
