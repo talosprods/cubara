@@ -3645,40 +3645,12 @@ impl WorldGen {
 
 #[cfg(test)]
 impl WorldGen {
-    /// The chunk column of the nearest shore to the origin (#350: the sea may
-    /// be tens of kilometres away, or the origin itself under it; the land
-    /// field alone finds the shore, with no region made): the first place on
-    /// square rings of 512 blocks whose field has the other sign than the
-    /// origin's, then the boundary between the two found by bisection along
-    /// the segment.
+    /// The chunk column of the coast nearest the origin ([`places::coasts`]).
     pub(crate) fn shore_chunk(&self) -> (i32, i32) {
-        let sea = |x: i32, z: i32| self.maps().land_field(x as f64, z as f64).0 < 0.0;
-        let origin_is_sea = sea(0, 0);
-        for ring in 1..=160i32 {
-            for lz in -ring..=ring {
-                for lx in -ring..=ring {
-                    if lx.abs().max(lz.abs()) != ring {
-                        continue;
-                    }
-                    let (ox, oz) = (lx * 512, lz * 512);
-                    if sea(ox, oz) == origin_is_sea {
-                        continue;
-                    }
-                    // (0, 0) has the origin's sign, (ox, oz) the other: bisect.
-                    let (mut near, mut far) = ((0i32, 0i32), (ox, oz));
-                    for _ in 0..12 {
-                        let mid = ((near.0 + far.0) / 2, (near.1 + far.1) / 2);
-                        if sea(mid.0, mid.1) == origin_is_sea {
-                            near = mid;
-                        } else {
-                            far = mid;
-                        }
-                    }
-                    return (far.0.div_euclid(16), far.1.div_euclid(16));
-                }
-            }
-        }
-        panic!("no shore within 82 km of the origin");
+        let (x, z) = places::coasts(self)
+            .next()
+            .expect("no shore within 82 km of the origin");
+        (x.div_euclid(16), z.div_euclid(16))
     }
 }
 

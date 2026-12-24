@@ -16,7 +16,10 @@
 //! ground at the place it is given.
 
 use super::cracks::{Piece, WHOLE};
-use super::{WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
+use super::hydro::{Hydro, Near};
+use super::map::lakes::{Lake, LAKE_REACH};
+use super::map::node::wet_state;
+use super::{Column, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
 /// The height a search compares at `(x, z)`: the land before the rivers.
 fn height(gen: &WorldGen, x: i32, z: i32) -> i32 {
@@ -95,6 +98,115 @@ pub fn coast(gen: &WorldGen, reach: i32) -> (i32, i32) {
                 })
         })
         .expect("the seed has a coast")
+}
+
+/// Where the land field changes its sign on the way from the origin to each place that has
+/// the other one, the nearest first (square rings of 512 blocks, then a bisection): the
+/// coasts to within a node or two. No region is made for it: the sea may be tens of
+/// kilometres away, or the origin itself under it (#350).
+pub(crate) fn coasts(gen: &WorldGen) -> impl Iterator<Item = (i32, i32)> + '_ {
+    let sea = move |x: i32, z: i32| gen.maps().land_field(f64::from(x), f64::from(z)).0 < 0.0;
+    let origin_is_sea = sea(0, 0);
+    let ring = |r: i32| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (r, x, z)));
+    (1..=160)
+        .flat_map(ring)
+        .filter(|&(r, x, z)| x.abs().max(z.abs()) == r)
+        .map(|(_, x, z)| (x * 512, z * 512))
+        .filter(move |&(x, z)| sea(x, z) != origin_is_sea)
+        .map(move |mut far| {
+            // (0, 0) has the origin's sign, `far` the other: bisect.
+            let mut near = (0, 0);
+            for _ in 0..12 {
+                let mid = ((near.0 + far.0) / 2, (near.1 + far.1) / 2);
+                if sea(mid.0, mid.1) == origin_is_sea {
+                    near = mid;
+                } else {
+                    far = mid;
+                }
+            }
+            far
+        })
+}
+
+/// Which of the generator's waters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Water {
+    Sea,
+    Lake,
+    River,
+}
+
+impl Water {
+    /// What stands or runs in `column`, if it is not dry.
+    pub fn of(column: Column) -> Option<Self> {
+        Some(match (column.flow, column.water_top?) {
+            (0, SEA_LEVEL) => Self::Sea,
+            (0, _) => Self::Lake,
+            _ => Self::River,
+        })
+    }
+}
+
+/// **Where the tests of water stand**: the sea, the lake or the river nearest the origin,
+/// as the last column of it with dry land beside. The maps say where to look, from a map
+/// level coarse enough that it takes well under two seconds a seed however far that is,
+/// and the columns there whether it is so.
+///
+/// A lake is one of map level 1 or 0 (360 blocks across and more) and a river one that map
+/// level 2 has: a pond or a brook may lie nearer, and has no room for what a test digs. The
+/// river's bed lies four blocks over the sea or more, off the flat before its mouth.
+pub fn shore(gen: &WorldGen, of: Water) -> [i32; 2] {
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
+    let from_origin = |[x, z]: [f64; 2]| x * x + z * z;
+    // Points of the rivers of one map level in a square, the nearest to the origin first.
+    let wet = |level: usize, [x, z]: [f64; 2], far: f64| {
+        let mut near = Near::default();
+        let (min, max) = ([x - far, z - far], [x + far, z + far]);
+        hydro.near_area_of_level(min, max, level, &mut near);
+        let points = near.pieces().flat_map(|(_, points)| points);
+        let wet = points.filter(|p| p.state == wet_state::WET && p.bed >= 4 * 256);
+        let mut wet: Vec<[f64; 2]> = wet.map(|p| [p.x, p.z]).collect();
+        wet.sort_by(|&a, &b| from_origin(a).total_cmp(&from_origin(b)));
+        wet
+    };
+    let found = match of {
+        Water::Sea => coasts(gen).find_map(|(x, z)| {
+            let mut round = rings(8, 12).map(|(dx, dz)| [x + dx, z + dz]);
+            round.find_map(|at| last_of(gen, of, at, 128))
+        }),
+        Water::Lake => {
+            hydro.lakes_area([-65_536.0; 2], [65_536.0; 2], 2_048, &mut near);
+            let mut lakes: Vec<&Lake> = near.lakes().iter().filter(|l| !l.dry).collect();
+            lakes.sort_by(|a, b| from_origin([a.x, a.z]).total_cmp(&from_origin([b.x, b.z])));
+            let mut lakes = lakes.into_iter();
+            lakes.find_map(|l| last_of(gen, of, block([l.x, l.z]), (LAKE_REACH * l.r) as i32))
+        }
+        Water::River => rings(16_384, 4)
+            .flat_map(|(x, z)| wet(2, [f64::from(x), f64::from(z)], 8_192.0))
+            .flat_map(|at| wet(3, at, 512.0))
+            .find_map(|at| last_of(gen, of, block(at), 64)),
+    };
+    found.unwrap_or_else(|| panic!("no {of:?} round the origin of seed {}", gen.seed()))
+}
+
+/// The column a place lies in.
+fn block(at: [f64; 2]) -> [i32; 2] {
+    at.map(|v| v.floor() as i32)
+}
+
+/// The last column of the water `of` on a way straight from `at`, if one of the four comes
+/// from that water onto dry land within `reach` blocks.
+fn last_of(gen: &WorldGen, of: Water, [x, z]: [i32; 2], reach: i32) -> Option<[i32; 2]> {
+    GROUND_DIRECTIONS.into_iter().find_map(|[dx, dz]| {
+        let along = |k: i32| [x + dx * k, z + dz * k];
+        let water = |k: i32| {
+            let [x, z] = along(k);
+            Water::of(gen.column(x, z))
+        };
+        let wet = (0..reach).take_while(|&k| water(k) == Some(of)).count() as i32;
+        (wet > 0 && water(wet).is_none()).then(|| along(wet - 1))
+    })
 }
 
 /// A line of `columns` columns along z, at an `x` that is a multiple of 16,
@@ -315,7 +427,6 @@ pub(crate) fn wide_river(
     min_half_width: f32,
     rings_out: i32,
 ) -> Option<Vec<[f64; 2]>> {
-    use super::hydro::{Hydro, Near};
     let hydro = Hydro::new(gen.maps().clone());
     let mut near = Near::default();
     for (x, z) in rings(1024, rings_out) {
@@ -344,12 +455,35 @@ pub(crate) fn wide_river(
 /// bed is at least 4 blocks over the sea. Where a test of rivers stands.
 #[cfg(test)]
 pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
-    let hydro = super::hydro::Hydro::new(gen.maps().clone());
-    let mut near = super::hydro::Near::default();
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
     rings(128, 80).find(|&(x, z)| {
         hydro
             .nearest_river(f64::from(x), f64::from(z), reach, &mut near)
             .is_some()
             && gen.surface_height(x, z) >= SEA_LEVEL + 4
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tests of water stand on what [`shore`] finds, so it must be what it says: a
+    /// column of that water, with dry land beside it. On all seeds they use and some more.
+    #[test]
+    fn a_shore_is_water_beside_dry_land() {
+        for seed in [crate::DEFAULT_SEED, 1, 2, 99, 0xCAFE, 639] {
+            let gen = WorldGen::new(seed);
+            for of in [Water::Sea, Water::Lake, Water::River] {
+                let started = std::time::Instant::now();
+                let [x, z] = shore(&gen, of);
+                println!("seed {seed}: {of:?} at [{x}, {z}], {:?}", started.elapsed());
+                let water = |x: i32, z: i32| Water::of(gen.column(x, z));
+                assert_eq!(water(x, z), Some(of), "seed {seed}: [{x}, {z}]");
+                let beside = GROUND_DIRECTIONS.map(|[dx, dz]| water(x + dx, z + dz));
+                assert!(beside.contains(&None), "seed {seed}: no land by [{x}, {z}]");
+            }
+        }
+    }
 }
