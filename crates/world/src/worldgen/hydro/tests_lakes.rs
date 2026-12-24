@@ -563,20 +563,20 @@ fn river_nodes(
     all
 }
 
-/// **What the bound of the walk leaves** (§12.30): a line looks [`LAKE_WALK`] nodes down
-/// its river for the lake it runs into; the rule itself has no bound. From every river node
-/// round lakes of the game's maps, on the three map levels the game asks, a walk four times
-/// as long finds the lakes the short one stops short of, and how far each stands over the
-/// node's lowest bed: the step that is left at the joint where the walk ends. It is under a
-/// block everywhere looked at (flat land, where a river lies a fraction of a block under its
-/// lake for kilometres), and the deep dips, which the issue is about, lie in the first nodes.
-/// Prints, per number of nodes down, the lines under their lake and the deepest dip.
+/// **What the bounds of the walk leave** (§12.30): a line looks down its river for the lake
+/// it runs into until the river has fallen [`LAKE_DIP`] below its own lowest bed, at most
+/// [`LAKE_WALK`] nodes; the rule itself has no bound. From every river node round lakes of
+/// the game's maps, on the three map levels the game asks, a walk four times as far and as
+/// deep finds the lakes the walk stopped short of that stand over the node's bed: they lie
+/// on flat land, where a river runs a fraction of a block under its lake for more than 64
+/// nodes, and none stands a block over the bed (the step left where the walk ends). No bed
+/// lies as deep under its lake as the walk allows for. Prints how many nodes down the lakes
+/// that raise a bed lie, and how deep the bed lies under them.
 #[test]
 fn a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed() {
-    const FAR: usize = 4 * LAKE_WALK;
-    let mut count = [0usize; FAR + 1];
-    let mut deepest = [0i32; FAR + 1];
-    let mut nodes = 0usize;
+    // Nodes down: 1, 2 to 8, 9 to 32, 33 to the walk's end.
+    let (mut count, mut deepest) = ([0usize; 4], [0i32; 4]);
+    let (mut nodes, mut left, mut worst) = (0usize, 0usize, 0i32);
     for seed in [1000u64, 2000, 3000] {
         let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
         let mut out = Near::default();
@@ -589,17 +589,28 @@ fn a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed() {
                         (LAKE_REACH * l.r + 12.0 * SPACING[level]).min(6000.0 * (4 - level) as f64);
                     for (n, at, corner) in river_nodes(&h, level, [l.x, l.z], half) {
                         nodes += 1;
-                        let near = h.lake_ahead(&mut out, level, at, &n, corner, LAKE_WALK);
-                        let far = h.lake_ahead(&mut out, level, at, &n, corner, FAR);
-                        assert!(
-                            near.is_none() || far == near,
-                            "the first lake down the river is one lake"
+                        let walk = (LAKE_WALK, LAKE_DIP);
+                        let near = h.lake_ahead(&mut out, level, at, &n, corner, walk);
+                        let far = h.lake_ahead(
+                            &mut out,
+                            level,
+                            at,
+                            &n,
+                            corner,
+                            (4 * LAKE_WALK, 4 * LAKE_DIP),
                         );
                         // The lowest bed of the node's lines: the end they share.
                         let low = bed_height(n.h_mid as i64);
-                        if let Some((top, hop)) = far.filter(|(top, _)| *top > low) {
-                            count[hop] += 1;
-                            deepest[hop] = deepest[hop].max(top - low);
+                        if let Some((top, hop)) = near {
+                            assert_eq!(far, near, "the first lake down the river is one lake");
+                            if top > low {
+                                let k = [1, 8, 32].iter().filter(|&&e| hop > e).count();
+                                count[k] += 1;
+                                deepest[k] = deepest[k].max(top - low);
+                            }
+                        } else if let Some((top, _)) = far.filter(|(top, _)| *top > low) {
+                            left += 1;
+                            worst = worst.max(top - low);
                         }
                     }
                 }
@@ -607,21 +618,16 @@ fn a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed() {
         }
     }
     println!(
-        "{nodes} river nodes; lines under the lake ahead, by nodes down (count, deepest/256):"
+        "{nodes} river nodes; lines under the lake ahead, 1 / 2 to 8 / 9 to 32 / 33 and more nodes down: {count:?}, the deepest {deepest:?} / 256; {left} past the walk, the deepest {worst} / 256"
     );
-    for hop in 1..=FAR {
-        println!("  {hop}: {} {}", count[hop], deepest[hop]);
-    }
-    let (held, left): (usize, usize) = (
-        count[..=LAKE_WALK].iter().sum(),
-        count[LAKE_WALK + 1..].iter().sum(),
+    assert!(nodes > 1000 && count[0] > 0, "{nodes} nodes, {count:?}");
+    assert!(
+        deepest.iter().all(|d| *d < LAKE_DIP),
+        "a bed lies deeper under its lake than the walk allows for"
     );
-    let worst = deepest[LAKE_WALK + 1..].iter().copied().max().unwrap_or(0);
-    println!("{held} held by the walk, {left} past it, the deepest of those {worst}/256");
-    assert!(nodes > 1000 && held > 0, "{nodes} nodes, {held} held");
     assert!(
         worst < 256,
-        "a lake past the walk stands {worst}/256 over a line's bed"
+        "a lake past the walk stands {worst} / 256 over a line's bed"
     );
 }
 
@@ -679,52 +685,4 @@ fn a_line_held_by_the_lake_ahead_is_the_same_from_any_place() {
     }
     println!("{held} lines stand at the level of a lake ahead, {compared} asked alone");
     assert!(compared >= 10, "{compared}");
-}
-
-#[test]
-#[ignore]
-fn dbg_joint() {
-    let mut shown = 0;
-    for seed in [2000u64, 1000] {
-        let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
-        let old = h.clone().walking(0);
-        let mut lakes = small_lakes(&h, 1);
-        lakes.extend(small_lakes(&h, 2));
-        for l in lakes.iter().filter(|l| !l.dry && l.r <= 300.0 && !h.lifted(l)) {
-            let top = bed_height(l.h);
-            let e = LAKE_REACH * l.r + 400.0;
-            let (mut a, mut b) = (Near::default(), Near::default());
-            h.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut a);
-            old.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut b);
-            let ps: Vec<_> = a.pieces().collect();
-            let os: Vec<_> = b.pieces().collect();
-            let sd = |q: &PiecePoint| a.lakes().iter().map(|m| m.sdf(q.x, q.z)).fold(f64::MAX, f64::min);
-            for i in 0..ps.len() {
-                for k in 0..ps.len() {
-                    let (pa, pb) = (ps[i].1, ps[k].1);
-                    if pa.len() < 2 || pb.len() < 2 {
-                        continue;
-                    }
-                    let (end, start) = (pa[pa.len() - 1], pb[0]);
-                    let d = l.sdf(end.x, end.z);
-                    if (end.x - start.x).abs() > 0.01 || (end.z - start.z).abs() > 0.01 || !(0.0..=400.0).contains(&d) {
-                        continue;
-                    }
-                    let rise = start.bed - end.bed;
-                    if rise <= 256 || shown >= 40 {
-                        continue;
-                    }
-                    shown += 1;
-                    let (oa, ob) = (os[i].1, os[k].1);
-                    println!(
-                        "seed {seed} lake {:x} lvl {} r {:.0} top {top} rise {rise} d {:.0} | A ({},{}) arm {} n {} bed {}..{} was {}..{} sdf {:.0}..{:.0} | B ({},{}) arm {} n {} bed {}..{} was {}..{} sdf {:.0}..{:.0} | lakes {:?}",
-                        l.id, l.level, l.r, d,
-                        ps[i].0.gx, ps[i].0.gz, ps[i].0.arm, pa.len(), pa[0].bed, end.bed, oa[0].bed, oa[oa.len() - 1].bed, sd(&pa[0]), sd(&end),
-                        ps[k].0.gx, ps[k].0.gz, ps[k].0.arm, pb.len(), start.bed, pb[pb.len() - 1].bed, ob[0].bed, ob[ob.len() - 1].bed, sd(&start), sd(&pb[pb.len() - 1]),
-                        a.lakes().iter().map(|m| (m.level, m.r as i32, bed_height(m.h))).collect::<Vec<_>>()
-                    );
-                }
-            }
-        }
-    }
 }

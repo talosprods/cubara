@@ -8589,7 +8589,7 @@ byte (the 11 old tests of `hydro::`, run unchanged). Basin levels
    beyond the lake starts on the shore at that level. Nothing of a river lies inside a lake.
    Where the climb has the line dip under the lake's level before the shore, the bed stands
    at the lake's level there, so a river never rises into its lake and there is no step at
-   either end. Out of a lake the climb's beds never rose above the lake's level; that is
+   either end. The lines upstream of the one at the shore take that level too (§12.30). Out of a lake the climb's beds never rose above the lake's level; that is
    asserted, not forced (an injected clamp there never fired and was taken out). The cut
    is in the line of the node, drawn once from the lakes the line's box touches, so a piece is
    the same from every place that asks (`a_piece_cut_at_a_lake_is_the_same_from_any_place`).
@@ -10422,6 +10422,89 @@ near the shore, and the lake stood behind a dam past the first 14 blocks of shor
    line (`covered`) used the last, the highest and the first found.
 5. **A lake's floor is written once**, `hydro::lake_ground`; `lakes_step` calls it. A far quad over a
    lake counts inland water only where half of its samples hold it (section 12.25).
+
+### 12.30 A line knows the lake its river runs into (#599; in the game with the lakes, world version 8)
+
+Found by the second reading of #583. §12.19 item 3 raises the bed of a line to the lake's level where
+the climb has it dip under that level before the shore. The raise reached only the line that ends on
+the shore. The line upstream of it ends at its own, lower bed, so the bed stepped up at the joint
+between the two: round the small lakes (up to 300 blocks in radius) on the lines a column reads (map
+level 3), 45 of 866 lakes of five seeds by more than a block and 7 by more than three, the worst 9.4
+blocks.
+
+1. **The rule.** Every line knows the lake its river runs into: the first lake a line further down
+   the same river enters. Where the line's own bed lies under that lake's level it stands at the
+   level, as the line at the shore does, up to the point where its own bed is higher. No distance to
+   a lake and no heading are in it. A rule by distance and heading was tried first (a line that heads
+   for a lake and ends within four spacings of its outline) and made it worse, 14 joints and the worst
+   52 blocks: a river in a valley beside a perched lake heads for the lake too, and was raised.
+2. **How it is found** (`Hydro::lake_ahead`). The river tree says which node is next (`RiverNode::down`).
+   The line from a node to the next is laid where `river_line` lays it (`river_line::line_place`: the
+   place of a line reads no height and no land) and asked point by point for the lake that holds it
+   (`hydro::lake_over`, from the lakes its box touches, with the canyons' guard). That is the lake
+   `Hydro::remember` cuts that same line at, so the line upstream and the line at the shore name one
+   lake.
+3. **Carried on `Job`, not a pass over the lines after they are made: the choice, and why.** The
+   coordinator left two ways open: walk the tree after the lines of a question are drawn, or carry the
+   lake on the line's `Job`. A pass afterwards can only see the lines the question drew, which are
+   those of the nodes near the area asked for and of the nodes the caller's scratch still remembers.
+   The line at the shore may lie outside the area, so the same line would stand at the lake's level
+   in a tile that holds the shore and at its own bed in the next tile, in a far quad, in the single
+   column of the spawn, or in the same tile asked in another order: a seam, and the end of §12.17's
+   "a piece is a function of (seed, map level, node, arm)". The walk on `Job` reads only the regions'
+   river lists and the lakes' records, from the node itself, so it gives one answer to the column,
+   the tile, the far quads, the spawn, every region and any order
+   (`a_line_held_by_the_lake_ahead_is_the_same_from_any_place`: 80 lines asked alone, each equal to
+   the line in the large answer). All lines of a node share their way down, so the walk is made once
+   a node and every arm takes its answer.
+4. **Where the walk ends.** The rule has no bound; the walk has two, and they are what a line may
+   cost, not what it means.
+   - `LAKE_DIP`, 16 blocks: the walk ends once the river has fallen that far below the line's lowest
+     bed. A lake stands at most so far over the bed of the river that enters it (the deepest seen is
+     9.4 blocks), so no lake further down stands over the line. This ends the walk after a few nodes
+     wherever the land slopes.
+   - `LAKE_WALK`, 64 nodes: on flat land the river does not fall and the walk would go on. Round a
+     lake the rivers of the finer levels lie flat, a few blocks under the lake's level, and wind along
+     the shore before they enter: with a walk of 8 nodes 11 of 558 lakes still stepped by more than a
+     block, with 16 nodes 4, with 32 and with 64 none.
+   - What the bounds leave (`a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed`, which walks
+     four times as far and as deep): of 185,480 river nodes round lakes, 7,334 lie under the lake
+     ahead; 157 more have their lake past the 64 nodes, the deepest 0.54 block under it. Those keep
+     a step of under a block where the walk ends, on flat land, kilometres from the lake.
+   - The steps of the walk are remembered in the caller's own scratch (`Near`, as its lines are): a
+     walk along a river reads each node once.
+5. **What it reads beyond a question's area.** The walk reads the river lists of the regions down the
+   river, up to 64 nodes on (one region of its level), and asks the canyons' guard about the lakes it
+   meets there. `Maps::prepare` makes the regions of a job's own area and the canyon plans 11,692
+   blocks round it; a walk that leaves those makes the region where it is asked. Under the blocks
+   (map level 3) the eye's list has made them long before; at the cold start a tile on flat land can
+   make a neighbouring region in place. Not grown here: growing `prepare` by 64 nodes would have every
+   job wait for nine regions.
+6. **Not in it: a line held down after it leaves a lake** (§12.29 item 2) is still held only to its
+   own end. Where a river crosses a lobe of an outline well over the lake's water, the next line
+   starts at its own bed again. Seen on map level 2 round lakes of map level 1 (up to 12 blocks);
+   round the small lakes on map level 3 no joint steps by more than a block after this rule. It
+   needs the lake a line comes from, which is a walk up a tree that branches, and is left for #569.
+7. **Measured** (`no_river_rises_downstream_across_a_joint_near_a_lake`: wet lakes the guard leaves, up
+   to 300 blocks in radius, lines of map level 3, joints within 400 blocks of the outline; a lake
+   counts by its worst joint):
+
+   | Seed | Lakes with a joint | Before: over 1 block | Before: over 3 | Before: worst | After: over 1/4 block | After: over 1 | After: over 3 | After: worst |
+   |---|---|---|---|---|---|---|---|---|
+   | 1000 | 175 | 10 | 2 | 6.13 | 0 | 0 | 0 | 0.00 |
+   | 2000 | 224 | 18 | 2 | 9.42 | 0 | 0 | 0 | 0.07 |
+   | 3000 | 158 | 5 | 0 | 2.71 | 2 | 0 | 0 | 0.75 |
+   | 4000 | 213 | 5 | 0 | 2.43 | 1 | 0 | 0 | 0.31 |
+   | 5000 | 96 | 7 | 3 | 6.43 | 0 | 0 | 0 | 0.00 |
+   | all | 866 | 45 (5.2%) | 7 (0.8%) | 9.42 | 3 | 0 | 0 | 0.75 |
+
+   Before the rule 150 of the 866 stepped by more than a quarter block.
+8. **What it moves in the world.** The beds of river lines that run into a lake and lay under its
+   level: they stand at the lake's level now, up to 9.4 blocks higher, so the river's channel and its
+   water there are higher, and the bank with them. Nothing else of a line moves (no point, no width,
+   no water), no lake moves, and the maps (the regions' pins) do not change by a bit. The canyons read
+   the same lines (map level 1), so a canyon whose river runs into a lake can move with its bed. It
+   goes into the game with the lakes, as world version 8.
 
 ### 12.27 The designs of 23 December 2026, and what they share
 
