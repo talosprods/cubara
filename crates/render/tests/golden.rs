@@ -4452,8 +4452,8 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
 
 /// **The mean in a rock's colour is drawn as the reference says**
 /// (`cubara_render::far::face_colour`, `docs/ROCK_LAYERS.md` §3): a wall of bare rock
-/// in its own colour, with some of the mean of all rock in it and in the mean whole;
-/// a top in its own and in the mean.
+/// and a top, in its own colour, with some of the mean of all rock in it and in the
+/// mean whole.
 #[test]
 fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
     use cubara_render::aggregate::face_light;
@@ -4482,6 +4482,7 @@ fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
         (FarDir::NegZ, 11),
         (FarDir::NegZ, MEAN_WHOLE),
         (FarDir::Top, 0),
+        (FarDir::Top, 19),
         (FarDir::Top, MEAN_WHOLE),
     ] {
         let wall = dir != FarDir::Top;
@@ -4549,7 +4550,7 @@ fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
         }
         seen.insert((wall, want));
     }
-    assert_eq!(seen.len(), 5, "{seen:?} tell nothing apart");
+    assert_eq!(seen.len(), 6, "{seen:?} tell nothing apart");
 }
 
 /// **The far terrain is behind the same haze as everything else** (F5): a

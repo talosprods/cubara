@@ -1179,7 +1179,7 @@ pub struct Face {
     /// [`MEAN_WHOLE`](crate::far_rock::MEAN_WHOLE) (`docs/ROCK_LAYERS.md` §3); the rest
     /// is the rock's own. A far face in rock that winds covers more beds than one, and
     /// this is how it shows their mean colour. 0 at a canyon, whose beds lie straight
-    /// and are drawn one by one. A top has room for all of it or nothing.
+    /// and are drawn one by one.
     pub mean: u8,
 }
 
@@ -1309,16 +1309,12 @@ pub(crate) fn shows_stone(mix: [u8; 2]) -> bool {
 }
 
 /// [`mesh`] in a world with the giant canyons' rock (§12.21.9), or with its rock in
-/// layers (`docs/ROCK_LAYERS.md` §3). Where a quad's [`Rock`] is known and it shows
-/// stone, **a top wears its top block's
-/// colour, and a wall is cut at the bands' edges** into one face a band,
-/// each in that band's colour -- those level 0's blocks show there. **A wall
-/// is cut as the lower of its two quads is banded**: that is the land the
-/// wall stands on. The middle of the higher one can lie behind the rim, where
-/// no piece of the canyon reaches and the tilt is 0 (`Walls::tilt`), while the
-/// wall itself is tilted. Only the lowest of a cut wall's faces keeps
-/// `border`: the skirt hangs from the wall's foot. With `rock` `None`, or
-/// where no quad has rock, the faces are [`mesh`]'s to the bit.
+/// layers (`docs/ROCK_LAYERS.md` §3). Where the [`Rock`] is known and a face shows
+/// stone, **a top wears what its top block shows, and a wall is cut at the bands'
+/// edges** into one face a band, each in that band's colour. Which rock stands behind a
+/// wall `Rock::wall` says: not always that of the quad it hangs from. Only the lowest of
+/// a cut wall's faces keeps `border`: the skirt hangs from the wall's foot. With `rock`
+/// `None`, or where no quad has rock, the faces are [`mesh`]'s to the bit.
 ///
 /// **Never more than [`PATCH_MAX_FACES`]**: a patch whose cut walls would go
 /// over it draws each wall whole, in the colour of its top block. No land of

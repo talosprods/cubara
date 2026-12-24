@@ -130,7 +130,7 @@ pub struct FarFace {
     pub rock: u8,
     /// How much of the mean of all rock is in that colour, of [`MEAN_WHOLE`]
     /// (`cubara_world::far::Face::mean`; `docs/ROCK_LAYERS.md` §3): the rest is the
-    /// rock's own. All of it or nothing for a top; 0 for a face without rock.
+    /// rock's own. 0 for a face without rock.
     pub mean: u8,
 }
 
@@ -239,21 +239,19 @@ impl FarFace {
     /// soil:8 open:8 trees:8`. `kind` is what the face is made of: 0 ground
     /// whose stone is plain stone, 1 water, and 2 to 12 ground whose stone is
     /// the rock of colour `kind - 2` ([`rock`](Self::rock) plus one). How much of the
-    /// [`mean`](Self::mean) is in it is, for a wall, in the low five bits of `trees`,
-    /// which only a top has, and for a top in `border`, which only a wall has. A
-    /// height or a step beyond what fits is clamped -- the
-    /// terrain's own range is a small part of either (the app asserts it,
-    /// `far_streaming`).
+    /// [`mean`](Self::mean) is in it stands, for a wall, in the low five bits of
+    /// `trees`, which only a top has, and for a top in those of `rise`, which only a
+    /// wall has. A height or a step beyond what fits is clamped -- the terrain's own
+    /// range is a small part of either (the app asserts it, `far_streaming`).
     pub fn pack(&self) -> [u32; 3] {
         let top = self.top.clamp(*FAR_TOP_RANGE.start(), *FAR_TOP_RANGE.end());
-        let rise = self.rise.min(FAR_MAX_RISE);
         debug_assert!(self.mean <= MEAN_WHOLE && (self.rock != 0 || self.mean == 0));
-        let (flag, byte) = if self.dir == FarDir::Top {
-            debug_assert!([0, MEAN_WHOLE].contains(&self.mean) && !self.border);
-            (self.mean != 0, self.trees)
+        let (rise, byte) = if self.dir == FarDir::Top {
+            debug_assert_eq!(self.rise, 0, "a top has no rise");
+            (u32::from(self.mean), self.trees)
         } else {
             debug_assert_eq!(self.trees, 0, "a wall has no trees");
-            (self.border, self.mean)
+            (self.rise.min(FAR_MAX_RISE), self.mean)
         };
         [
             self.i0 as u32
@@ -261,7 +259,7 @@ impl FarFace {
                 | (self.i1 as u32) << 12
                 | (self.j1 as u32) << 18
                 | (self.dir as u32) << 24
-                | (flag as u32) << 27
+                | (self.border as u32) << 27
                 | self.kind() << 28,
             (top - FAR_TOP_RANGE.start()) as u32 | rise << 18,
             self.mix[0] as u32
@@ -288,10 +286,10 @@ impl FarFace {
     pub fn unpack([w0, w1, w2]: [u32; 3]) -> Self {
         let six = |shift: u32| ((w0 >> shift) & 0x3F) as u8;
         let dir = FarDir::ALL[((w0 >> 24) & 0x7) as usize];
-        let (flag, byte) = ((w0 >> 27) & 1 != 0, (w2 >> 24) as u8);
-        let (border, trees, mean) = match dir {
-            FarDir::Top => (false, byte, if flag { MEAN_WHOLE } else { 0 }),
-            _ => (flag, 0, byte & MEAN_WHOLE),
+        let (high, byte) = (w1 >> 18, (w2 >> 24) as u8);
+        let (rise, trees, mean) = match dir {
+            FarDir::Top => (0, byte, high as u8),
+            _ => (high, 0, byte),
         };
         Self {
             i0: six(0),
@@ -299,15 +297,15 @@ impl FarFace {
             i1: six(12),
             j1: six(18),
             dir,
-            border,
+            border: (w0 >> 27) & 1 != 0,
             water: w0 >> 28 == 1,
             rock: (w0 >> 28).saturating_sub(1) as u8,
             top: (w1 & 0x3_FFFF) as i32 + FAR_TOP_RANGE.start(),
-            rise: w1 >> 18,
+            rise,
             mix: [(w2 & 0xFF) as u8, ((w2 >> 8) & 0xFF) as u8],
             open: ((w2 >> 16) & 0xFF) as u8,
             trees,
-            mean,
+            mean: mean & MEAN_WHOLE,
         }
     }
 
@@ -2333,14 +2331,12 @@ mod tests {
         };
         let water = next(4) == 0;
         // A third of the ground's faces are coloured rock, of every kind, with any
-        // share of the mean in it: a top all of it or nothing.
+        // share of the mean in it.
         let rocks = cubara_voxel::rock::ROCKS.len() as u32;
         let (rock, mean) = if water || next(3) > 0 {
             (0, 0)
-        } else if wall {
-            (1 + next(rocks) as u8, next(32) as u8)
         } else {
-            (1 + next(rocks) as u8, MEAN_WHOLE * next(2) as u8)
+            (1 + next(rocks) as u8, next(32) as u8)
         };
         FarFace {
             dir,
@@ -2371,8 +2367,7 @@ mod tests {
             let wall = dir != FarDir::Top;
             for (rock, water) in (0..=rocks).map(|rock| (rock, false)).chain([(0, true)]) {
                 for mean in 0..=MEAN_WHOLE {
-                    let has_room = rock != 0 && (wall || mean == MEAN_WHOLE);
-                    if mean != 0 && !has_room {
+                    if mean != 0 && rock == 0 {
                         continue;
                     }
                     for flag in [false, true] {
@@ -2449,7 +2444,7 @@ mod tests {
         let shader = include_str!("shaders/far.wgsl");
         for line in [
             "rock_mean: vec4<f32>,",
-            "let mean = select(f32((word0 >> 27u) & 1u), f32((word2 >> 24u) & 31u) / 31.0, wall);",
+            "let mean = f32(select(word1 >> 18u, word2 >> 24u, wall) & 31u) / 31.0;",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }

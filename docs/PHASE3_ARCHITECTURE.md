@@ -10546,8 +10546,8 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 
 | Word | Bits | |
 |---|---|---|
-| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, which has none: the rock of the top shows the mean of all rock (`ROCK_LAYERS.md` §3) |
-| 1 | `top:18 rise:14` | From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
+| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, which has none, is free |
+| 1 | `top:18 rise:14` | The low 5 bits of `rise` on a top, which has none: `mean:5`, as in word 2 of a wall. From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
 | 2 | by what the face is, below | |
 
 | Word 2 | 0 to 7 | 8 to 15 | 16 to 23 | 24 to 31 |
