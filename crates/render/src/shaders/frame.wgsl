@@ -34,7 +34,9 @@ struct Frame {
     // distances from the eye, in blocks, between which it goes from
     // `water_alpha` to opaque -- half the far terrain's join distance, and
     // the join distance (issue #341, decision 4). y <= x: there is no join to
-    // meet, and the water is `water_alpha` at any distance.
+    // meet, and the water is `water_alpha` at any distance. .z the clock of
+    // the water that runs, in seconds, 0 to 256 (`water.rs`'s
+    // `frame_uniform`).
     water: vec4<f32>,
     // .rgb the colour of the ambient term: the shade's own.
     ambient_color: vec4<f32>,

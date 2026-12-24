@@ -32,6 +32,10 @@ fn registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )
     };
@@ -63,6 +67,7 @@ fn items(max_stack: u8) -> ItemRegistry {
             tool: None,
             burn_ticks: None,
             rarity: Rarity::Common,
+            places: None,
         },
     )])
     .expect("fixture items are valid")

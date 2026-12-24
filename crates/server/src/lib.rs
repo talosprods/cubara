@@ -30,6 +30,7 @@
 pub mod assets;
 pub mod clock;
 pub mod coordinator;
+mod growth;
 pub mod headless;
 mod homes;
 pub mod join;
@@ -58,7 +59,10 @@ use cubara_sim::REACH;
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
-use cubara_world::{ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World, SEA_LEVEL};
+use cubara_world::{
+    placed_edits, ChunkEdits, ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World,
+    SEA_LEVEL,
+};
 
 /// Everything the simulation is authoritative about.
 ///
@@ -373,6 +377,14 @@ pub enum Screen {
 pub enum Effect {
     /// A block changed. The client applies it to its replica.
     Edit { pos: [i32; 3], block: BlockId },
+    /// Blocks of one chunk that changed or that the client has not heard of yet:
+    /// a chunk that comes into its view, or that it joins beside
+    /// (`docs/WATER_FLOW.md` D21). Each block by its number in the chunk
+    /// ([`ChunkCoord::local_index`]), 4 bytes where an [`Edit`](Self::Edit) is 15.
+    Edits {
+        chunk: ChunkCoord,
+        cells: ChunkEdits,
+    },
     /// A block entity appeared, changed, or (`None`) was removed.
     ///
     /// The whole value, not a delta. A furnace is three item slots and two
@@ -1121,6 +1133,9 @@ impl Server {
         self.refresh_views();
         self.publish_player_states();
         self.tick_furnaces();
+        // Leaves that lost their trunk go, when their moment comes (SEASONS.md
+        // §8.1): one look at the first entry when nothing is due.
+        self.tick_due();
         // Dropped items fall, age out, and get picked up -- on the same fixed
         // clock as everything else (§10.4, Rule 1).
         if let Some(items) = self.items.as_ref() {
@@ -1501,19 +1516,15 @@ impl Server {
         };
         let view = view.clone();
 
-        // **Walk the edits, not the chunks.** At the replication radius the view
-        // holds tens of thousands of chunks and the world holds a handful of
-        // edits; iterating the sparse side is the difference between a scan that
-        // costs nothing and one that costs more than the tick.
+        // **Look the edits up, do not walk them.** The world held a handful of
+        // edits once; one flood is a hundred thousand of them, and a player crosses
+        // into another chunk several times a second. They are filed by place, so
+        // what has come into sight is fetched from where it lies and the rest is
+        // not touched (`docs/WATER_FLOW.md` §6.5).
         //
         // Edits before block entities, so a client applies the block before
         // whatever state hangs off it -- the same order `snapshot` uses.
-        let mut owed: Vec<Effect> = Vec::new();
-        for (pos, block) in self.world.edits() {
-            if view.newly_visible(previous, pos) {
-                owed.push(Effect::Edit { pos, block });
-            }
-        }
+        let mut owed = self.edits_in(&view.newly_visible_boxes(previous));
         for (pos, f) in self.world.block_entities() {
             if view.newly_visible(previous, *pos) {
                 owed.push(Effect::BlockEntity {
@@ -1582,6 +1593,14 @@ impl Server {
         for who in watchers {
             self.refresh_view(who);
         }
+    }
+
+    /// Every edited chunk in these boxes of chunks, each as one batch.
+    fn edits_in(&self, boxes: &[(ChunkCoord, ChunkCoord)]) -> Vec<Effect> {
+        let chunks = boxes
+            .iter()
+            .flat_map(|&(lo, hi)| self.world.edited_chunks_in(lo, hi));
+        chunks.map(batch).collect()
     }
 
     /// Queue an effect for every client that can perceive `pos`.
@@ -1922,11 +1941,10 @@ impl Server {
             Some(v) => v.perceives(pos),
             None => true,
         };
-        let edits = self
-            .world
-            .edits()
-            .filter(|(pos, _)| visible(*pos))
-            .map(|(pos, block)| Effect::Edit { pos, block });
+        let edits = match view {
+            Some(v) => self.edits_in(&v.newly_visible_boxes(None)),
+            None => self.world.edited_chunks().map(batch).collect(),
+        };
         let entities = self
             .world
             .block_entities()
@@ -1935,7 +1953,7 @@ impl Server {
                 pos: *pos,
                 furnace: Some(*f),
             });
-        edits.chain(entities).collect()
+        edits.into_iter().chain(entities).collect()
     }
 
     /// Tell the client to close whatever screen is showing the block at `pos`.
@@ -1959,8 +1977,14 @@ impl Server {
     /// told about, and will then fail for a reason that has nothing to do with
     /// what it was testing.
     pub fn set_block(&mut self, pos: [i32; 3], block: BlockId) -> ChunkCoord {
+        let old = self
+            .terrain
+            .map(|t| self.world.block_at(pos[0], pos[1], pos[2], t));
         let cc = Arc::make_mut(&mut self.world).set_block(pos[0], pos[1], pos[2], block);
         self.publish_at(pos, Effect::Edit { pos, block });
+        if let Some(old) = old {
+            self.after_edit(pos, old, block);
+        }
         cc
     }
 
@@ -2055,7 +2079,10 @@ impl Server {
             soil: cubara_voxel::BlockId::AIR,
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId::AIR,
+            moving_water: TerrainBlocks::STILL_WATER,
         })
     }
     /// Break the block at `block`, applying §4's drop and durability rules.
@@ -2148,6 +2175,15 @@ impl Server {
                         .and_then(|name| items.id_of(name))
                         .map(|item| (item, 1u8)),
                     DropRule::Item(d) => items.id_of(&d.item).map(|item| (item, d.count)),
+                    // The world's own dice, rolled only when something could
+                    // come of it (SEASONS.md §8.2).
+                    DropRule::Chance { item, one_in } => {
+                        if self.sim.roll() * (one_in.max(1) as f32) < 1.0 {
+                            items.id_of(&item.item).map(|id| (id, item.count))
+                        } else {
+                            None
+                        }
+                    }
                 }
             };
 
@@ -2504,7 +2540,13 @@ impl Server {
         let registry = self.blocks_registry.as_deref()?;
         let items = self.items.as_ref()?;
         let held = self.sim.player_mut(who).inventory.selected_stack()?;
-        let block = registry.id_of(items.name_of(held.item())?)?;
+        // The block an item puts down is the one of its name, unless its file
+        // names another (the leaf a player places never falls).
+        let block = registry.id_of(
+            items
+                .places(held.item())
+                .or_else(|| items.name_of(held.item()))?,
+        )?;
 
         let origin = self.sim.player_mut(who).pos.to_f32();
         let dir = self.sim.player_mut(who).look_dir_f32().to_array();
@@ -2514,6 +2556,24 @@ impl Server {
             hit.block[1] + hit.normal[1],
             hit.block[2] + hit.normal[2],
         ];
+
+        // A sapling goes on the ground its species grows on, from above, into
+        // air; anywhere else the click does nothing and spends nothing
+        // (SEASONS.md §8.2).
+        if registry.sapling_of(block).is_some() {
+            let terrain = self.terrain?;
+            let ground = self
+                .world
+                .block_at(hit.block[0], hit.block[1], hit.block[2], terrain);
+            let grows_on = terrain.oak.map(|o| o.grows_on)?;
+            let free = self
+                .world
+                .block_at(target[0], target[1], target[2], terrain)
+                == BlockId::AIR;
+            if hit.normal != [0, 1, 0] || ground != grows_on || !free {
+                return None;
+            }
+        }
 
         // Only now that the placement is certain to happen. Creative doesn't
         // spend it -- `held` above already proved the slot isn't empty, which
@@ -2596,6 +2656,30 @@ fn advance_furnace(
 /// affordable; expected to grow once block 2.7 makes a dormant chunk nearly
 /// free.
 pub(crate) const SIM_RADIUS_CHUNKS: i32 = 4;
+
+impl Effect {
+    /// The blocks this changes, one or a batch of them: what a replica writes.
+    /// None for an effect that is not about blocks.
+    pub fn edits(&self) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
+        let one = match self {
+            Effect::Edit { pos, block } => Some((*pos, *block)),
+            _ => None,
+        };
+        let many = match self {
+            Effect::Edits { chunk, cells } => Some(placed_edits(*chunk, cells)),
+            _ => None,
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+}
+
+/// The edits of one chunk, whole.
+fn batch((chunk, edits): (ChunkCoord, &Arc<ChunkEdits>)) -> Effect {
+    Effect::Edits {
+        chunk,
+        cells: edits.to_vec(),
+    }
+}
 
 /// The vertical half-height of [`Server::hash`]'s region, in chunks.
 ///

@@ -9,7 +9,7 @@
 use std::array::from_fn;
 use std::sync::Arc;
 
-use crate::worldgen::canyon::keep::Keep;
+use crate::keep::Keep;
 
 /// Beyond this many blocks from the open nothing changes any more.
 pub(super) const FAR: i64 = 512;

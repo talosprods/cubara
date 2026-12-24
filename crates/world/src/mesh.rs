@@ -500,7 +500,7 @@ impl<'a> NeighbourBlocks<'a> {
         if level > 0 {
             return self.ground.borrow_mut().beside(self.world, p, level);
         }
-        let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
+        let block = self.world.unnamed_block_at(p, self.blocks);
         if self.registry.is_solid(block) {
             Beside::Solid
         } else if self.registry.is_water(block) {
@@ -1693,6 +1693,10 @@ mod tests {
                     hardness: Some(1),
                     tool: None,
                     interact: Interact::None,
+                    wood: cubara_voxel::Wood::None,
+                    sapling_of: None,
+                    light: None,
+                    emits: 0,
                 },
             )
         };
@@ -2176,6 +2180,7 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 2,
+                leaf_reach: 6,
             }),
             ..ground
         };

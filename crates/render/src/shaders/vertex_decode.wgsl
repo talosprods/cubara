@@ -6,8 +6,8 @@
 //
 // Only what both read is here. What the opaque mesh alone packs -- its shade,
 // its corner bits, the distance morph, the parent's look (word 3) -- is read
-// in `mesh.wgsl`, and a water vertex's drop in `water.wgsl`: word 2's bits
-// 20-23 are the one's morph and the other's drop.
+// in `mesh.wgsl`, and a water vertex's drop and how its face runs in
+// `water.wgsl`: above the node index word 2 is the one's or the other's.
 struct VsIn {
     @location(0) packed0: u32,
     @location(1) packed1: u32,

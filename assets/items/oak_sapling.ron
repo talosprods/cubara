@@ -1,0 +1,6 @@
+// What a leaf sometimes leaves (docs/SEASONS.md 8.2). Planted, it is a sapling.
+ItemDef(
+    name:       "cubara:oak_sapling",
+    max_stack:  64,
+    durability: None,
+)

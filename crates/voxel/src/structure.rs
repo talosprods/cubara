@@ -41,6 +41,19 @@ pub struct StructureDef {
     /// across platforms (§8.5), and an integer comparison is the cheapest way
     /// to guarantee that. Lower is denser.
     pub density: u32,
+    /// How many leaves away from a trunk a leaf may be and still hold
+    /// (`docs/SEASONS.md` §8.4). Absent: [`DEFAULT_LEAF_REACH`]. A species with
+    /// a wide crown names a longer one; a test holds every shipped tree
+    /// together.
+    #[serde(default = "default_leaf_reach")]
+    pub leaf_reach: u32,
+}
+
+/// The reach of a leaf, in leaves, when a structure's file says nothing.
+pub const DEFAULT_LEAF_REACH: u32 = 6;
+
+fn default_leaf_reach() -> u32 {
+    DEFAULT_LEAF_REACH
 }
 
 /// A trunk: which block, and how tall it may grow.
@@ -208,6 +221,7 @@ mod tests {
                 },
                 grows_on: "cubara:grass".to_string(),
                 density,
+                leaf_reach: DEFAULT_LEAF_REACH,
             },
         )
     }

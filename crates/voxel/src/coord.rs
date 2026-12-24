@@ -68,11 +68,53 @@ impl ChunkCoord {
         let size = Chunk::SIZE as i32;
         Self::new(x.div_euclid(size), y.div_euclid(size), z.div_euclid(size))
     }
+
+    /// Where in its chunk the block at `pos` lies, as one number from 0 to 4095:
+    /// x first, then y, then z, the order a [`Chunk`] keeps its blocks in.
+    pub fn local_index(pos: [i32; 3]) -> u16 {
+        let size = Chunk::SIZE as i32;
+        let [x, y, z] = pos.map(|v| v.rem_euclid(size));
+        ((z * size + y) * size + x) as u16
+    }
+
+    /// The block of this chunk at `index`: the way back from
+    /// [`local_index`](Self::local_index).
+    pub fn block_at_index(self, index: u16) -> [i32; 3] {
+        let size = Chunk::SIZE as i32;
+        let index = i32::from(index);
+        let [x, y, z] = self.world_block();
+        [
+            x + index % size,
+            y + index / size % size,
+            z + index / size / size,
+        ]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every block of a chunk has a number of its own, in the order the chunk
+    /// keeps them, and the number leads back to it -- left of the origin too.
+    #[test]
+    fn a_block_and_its_index_in_its_chunk_are_one_to_one() {
+        for chunk in [ChunkCoord::new(0, 0, 0), ChunkCoord::new(-3, 7, -1)] {
+            let o = chunk.world_block();
+            let mut wanted = 0;
+            for z in 0..16 {
+                for y in 0..16 {
+                    for x in 0..16 {
+                        let pos = [o[0] + x, o[1] + y, o[2] + z];
+                        assert_eq!(ChunkCoord::local_index(pos), wanted, "{pos:?}");
+                        assert_eq!(chunk.block_at_index(wanted), pos);
+                        wanted += 1;
+                    }
+                }
+            }
+            assert_eq!(usize::from(wanted), Chunk::SIZE.pow(3));
+        }
+    }
 
     #[test]
     fn world_offset_scales_by_chunk_size() {
