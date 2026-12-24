@@ -810,8 +810,18 @@ impl Maps {
         self.canyons.as_ref().expect("maps with canyons")
     }
 
+    /// The query a canyon is decided from: no lake is left out of it (`Hydro::lifted`
+    /// reads the plans, and a plan reads a river's water that a guard must not have changed).
     fn hydro(&self) -> Hydro {
         Hydro::unguarded(self.me.upgrade().expect("the maps are alive while asked"))
+    }
+
+    /// The query a canyon's walls are made from: the one the columns are made from, with
+    /// the guard. Where a lake under the lift is dropped the river runs through, so the
+    /// walls have its course there; made from `hydro` they would cut every line at the
+    /// lake's shore, hold no course inside the outline and lift all of it.
+    fn walls_hydro(&self) -> Hydro {
+        Hydro::new(self.me.upgrade().expect("the maps are alive while asked"))
     }
 
     /// The canyons of cell `(ci, cj)` (§12.21.3), decided if they are not yet
@@ -838,7 +848,7 @@ impl Maps {
     }
 
     fn canyon_walls_by(&self, plan: &CellPlan, k: usize, worker: bool) -> Arc<Walls> {
-        let (walls, made) = self.store().walls(plan, k, || self.hydro());
+        let (walls, made) = self.store().walls(plan, k, || self.walls_hydro());
         if made && !worker {
             self.made_by_others.fetch_add(1, Ordering::Relaxed);
         }

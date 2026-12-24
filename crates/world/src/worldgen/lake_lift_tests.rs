@@ -164,3 +164,59 @@ fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
     println!("{lakes_looked_at} lakes left beside a lift, {compared} wet columns compared");
     assert!(lakes_looked_at > 0 && compared > 0);
 }
+
+/// **The river runs through a dropped lake in its bed** (the player's question, not the
+/// cause's): in every lake the rule drops, the wet river-line points inside the outline
+/// have water at their bed and no ground standing 8 blocks or more over it. A canyon's
+/// walls made from a query that cut every line at the dropped lake's shore had no course
+/// inside the outline and lifted all of it: 9,208 of 9,308 points dry, a plateau across the
+/// canyon. Seen red with the walls made from the unguarded query.
+#[test]
+fn the_river_under_a_dropped_lake_runs_in_its_bed() {
+    use super::hydro::Near;
+    let (mut points, mut dry, mut plateau, mut lakes_looked_at) = (0usize, 0usize, 0usize, 0);
+    for seed in [1000u64, 2000] {
+        let gen = WorldGen::new(seed);
+        let hy = hydro::Hydro::new(gen.maps().clone());
+        let mut near = Near::default();
+        for l in wet_lakes(&gen).iter().filter(|l| meets(&gen, l, 0.0)) {
+            let e = LAKE_REACH * l.r;
+            hy.near_area_of_level(
+                [l.x - e, l.z - e],
+                [l.x + e, l.z + e],
+                l.level as usize,
+                &mut near,
+            );
+            let mut here = 0;
+            for (_, pts) in near.pieces() {
+                for p in pts
+                    .iter()
+                    .filter(|p| p.q > 0 && p.state == crate::worldgen::map::node::wet_state::WET)
+                {
+                    if l.sdf(p.x, p.z) >= 0.0 {
+                        continue;
+                    }
+                    here += 1;
+                    let (x, z) = (p.x as i32, p.z as i32);
+                    let c = gen.column(x, z);
+                    points += 1;
+                    if c.water_top.is_none() {
+                        dry += 1;
+                    }
+                    if c.surface - (SEA_LEVEL + p.bed.div_euclid(256)) >= 8 {
+                        plateau += 1;
+                    }
+                }
+            }
+            lakes_looked_at += i32::from(here > 0);
+        }
+    }
+    println!(
+        "{lakes_looked_at} dropped lakes with a river through them: {points} river points inside the outlines, {dry} dry, {plateau} standing 8 blocks or more over the bed"
+    );
+    assert!(points > 0, "no river runs through a dropped lake");
+    assert!(
+        dry * 50 <= points && plateau * 50 <= points,
+        "the river is dry or under a plateau under dropped lakes"
+    );
+}
