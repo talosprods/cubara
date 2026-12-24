@@ -182,12 +182,35 @@ pub(crate) fn corner_light(
 /// Whole numbers, so the cut is the same on every machine. With one light at
 /// all four corners the choice is the shade's, as it was before light.
 pub(crate) fn seen(ao: u8, light: CellLight) -> u32 {
-    // 0.8 of the brightness a level, the curve the shader draws
-    // (`light.wgsl`), times 1024.
-    const CURVE: [u32; MAX_LIGHT as usize + 1] = [
-        36, 45, 56, 70, 88, 110, 137, 172, 215, 268, 336, 419, 524, 655, 819, 1024,
-    ];
     (2 + ao as u32) * CURVE[light.sky.max(light.block) as usize]
+}
+
+/// 0.8 of the brightness a level, the curve the shader draws (`light.wgsl`),
+/// times 1024.
+const CURVE: [u32; MAX_LIGHT as usize + 1] = [
+    36, 45, 56, 70, 88, 110, 137, 172, 215, 268, 336, 419, 524, 655, 819, 1024,
+];
+
+/// The light of a level as the shader adds it up (`light.wgsl`'s
+/// `sky_curve`, 0.8^2.2 a level), times 65536: [`CURVE`] is what that looks
+/// like on screen.
+const LINEAR: [u32; MAX_LIGHT as usize + 1] = [
+    42, 68, 111, 181, 296, 484, 790, 1291, 2109, 3446, 5630, 9198, 15027, 24552, 40113, 65536,
+];
+
+/// The level a vertex put `t` of the way along an edge carries, from a
+/// corner of level `from` to one of level `to` (`docs/LIGHT.md` §6.2): the
+/// one whose light is nearest to what is drawn there. Between two corners
+/// the light is a straight line, not the level: half way from 15 to 11 the
+/// mean level, 13, is a third too dark, and 14 is 7% too bright. From a
+/// table and not a power, so it is the same level on every machine.
+pub(crate) fn level_between(from: u32, to: u32, t: f32) -> u32 {
+    let light = |level: u32| LINEAR[level as usize] as f32;
+    let drawn = light(from) + (light(to) - light(from)) * t;
+    let off = |level: &u32| (light(*level) - drawn).abs();
+    (0..=u32::from(MAX_LIGHT))
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .unwrap_or(from)
 }
 
 #[cfg(test)]
@@ -342,5 +365,30 @@ mod tests {
             block: 12,
         };
         assert_eq!(seen(3, lamp), seen(3, lit(12)));
+    }
+
+    /// A vertex on an edge has the level whose brightness is nearest the
+    /// line's there: the corner's own at either end and between two alike,
+    /// and half way from 15 to 11 not the mean, 13, but 14.
+    #[test]
+    fn a_point_on_an_edge_has_the_level_nearest_what_is_drawn() {
+        for level in 0..=15 {
+            assert_eq!(level_between(level, level, 0.3), level);
+            assert_eq!(level_between(level, 4, 0.0), level);
+            assert_eq!(level_between(4, level, 1.0), level);
+        }
+        assert_eq!(level_between(15, 11, 0.5), 14);
+        assert_eq!(level_between(11, 15, 0.5), 14);
+        assert_eq!(level_between(15, 0, 0.5), 14);
+        assert_eq!(level_between(0, 15, 0.25), 12);
+        // The table is the shader's curve: `exp2(-0.70823)` of the light a
+        // level, which is this factor, from all of it at 15 down.
+        let mut curve = 65536.0f64;
+        for level in (0..15).rev() {
+            curve *= 0.6120706097674897;
+            let light = f64::from(LINEAR[level]);
+            assert!((light - curve).abs() <= 0.5, "level {level}");
+        }
+        assert_eq!(LINEAR[15], 65536);
     }
 }

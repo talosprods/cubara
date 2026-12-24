@@ -317,6 +317,16 @@ upload. Else it meshes as always. The client keeps 8 bytes a level-0 node. The o
 From 0.9 to 1.2 ms a level-0 job (the **M3**, in a test beside other work, `PHASE3` §12.21.7 [R]; the slowest laptop has no number yet) and 0.11 ms a channel.
 Never on the main thread. A torch's light may reach neighbouring chunks a few milliseconds apart. Nobody sees that, so there is no all-at-once commit.
 
+**As built (step 7): a batch is asked about once, not once a block.** A server sends a chunk's blocks a layer at a time, and sends them again when a player
+comes back to chunks the replica still holds. Asking `sky_top` before and after each block worked the tops of all 256 columns out twice a block, each time from
+every edit of the chunk column: about N^2 for N blocks of one chunk, for a layer that changes nothing. `light::EditLight` notes each edit before it is made
+and names the chunks when the batch is: nothing for a block that stays what it was to light, no top for one that changes but not whether daylight falls
+through it (a stone for a furnace), and for the rest the chunk column's tops once before the batch and once after. The tops of before and after the *batch*
+are enough: daylight changed in the rows between those two and in no other, wherever a top stood in between, and each block that begins or ends to stop
+light is still named from its own place. `FactsCache::edit_walks` counts the walks, and the tests hold the count: 0 for a layer that changes nothing, 2 for a
+layer into the air. And `Streaming::invalidate` asks for no mesh of a chunk that is neither drawn nor selected (most of what an edit's light names is rock
+or sky): it only forgets what was in flight for it.
+
 ## 6. From a cell to the pixel
 
 ### 6.1 The light of a corner
@@ -376,6 +386,8 @@ word 3:  as today
   - The row it is asked at: `y`, but at least the parent's drawn top + 1 where the face's front cell stands above its own column's ground. Else level ground beside a tree would be asked for *inside* the parent's hill.
   - Between the parent's corners the parent draws a straight line of *curve values*. So take that line's value and store **the level whose curve value is nearest**, not the mean level:
     half way between 15 and 11 the mean level is 34% too dark, the nearest one 7% too bright [M]. The same for vertices the watertight pass inserts.
+    As built: `face_light::level_between`, from a table of the shader's curve so that it is the same level on every machine; `watertight::inserted` gives
+    it to `sky` and to `parent_sky`. (Until a reviewer found it, an inserted vertex stayed at 15 and 15: a bright fan on every dark wall of levels 1 to 3.)
   - Level 3 has no parent level: it repeats `sky`.
   - **As built (step 7), simpler, and weaker under the ground.** At level 0 `parent_sky` is 15 for a cell over the bare land's top (its ground or its water, with no trees and no edits) and the cell's own
     `sky` at or under it. Over the land that *is* what the level above shows: it draws neither a tree's shade on the ground nor anything a player built, so the shade under a wood and the dark inside a house
@@ -629,6 +641,8 @@ Effect::SkyTop { x: i32, z: i32, y: i32 }        // 12 bytes and the tag
 - Near and far agree: `15 - depth` is what the solver gives under open water and what `fall` gives (§5.4).
 - A level-0 chunk with a sea bed in it is not skipped by §5.3: it takes a solve, 0.11 ms. If a wide lake shows in the cold start, the lever is `15 - depth` by row where all the columns of the box have open water and no roof.
 - Water's own surface: one level a face, 15 in the open. So a wide sea stays one quad a node. An underground lake is dark.
+- As built (step 7): water's vertex carries `parent_sky` as the land's does, and `water.wgsl` goes from `sky` to it over level 0's band: a pond in a tree's shade fades into the open water of the level above instead of jumping at the swap.
+- Not built: the cover a late node stands on (`cover.wgsl`, `PHASE3` §9.25) draws its tops in full daylight, so a bed under water is too bright for the moments its node is late. Its vertex has a layout of its own, with no room given to light yet.
 - From step 14 the haze under water is also multiplied by `sky_curve` of the eye's own cell.
 
 ### 9.3 Running water

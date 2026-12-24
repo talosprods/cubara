@@ -1483,8 +1483,15 @@ impl Game {
                 Effect::Edit { .. } | Effect::Edits { .. } => {
                     let world = Arc::make_mut(&mut self.world);
                     let land = self.light.as_deref();
+                    // What the batch changes of light, asked once for the
+                    // batch and not for each block of it: a server sends a
+                    // chunk a layer at a time, and most of what it sends is
+                    // what the replica has.
+                    let mut relit = light::EditLight::default();
                     for (pos, block) in e.edits() {
-                        let before = land.map(|land| light::edit_facts(world, land, pos));
+                        if let Some(land) = land {
+                            relit.note(world, land, pos, block);
+                        }
                         world.set_block(pos[0], pos[1], pos[2], block);
                         // Its neighbours too: a chunk hides border faces its
                         // neighbour covers, so a change on the border changes
@@ -1494,16 +1501,15 @@ impl Game {
                                 dirty.push(cc);
                             }
                         }
-                        // And every chunk the edit's light reaches: a wall
-                        // fifteen blocks from a hole in the roof is a chunk
-                        // further on, and it is lit by that hole
-                        // (`docs/LIGHT.md` §5.5).
-                        if let (Some(land), Some((was, top_was))) = (land, before) {
-                            let (is, top_is) = light::edit_facts(world, land, pos);
-                            for cc in light::chunks_lit_by_edit(was, is, pos, (top_was, top_is)) {
-                                if named.insert(cc) {
-                                    dirty.push(cc);
-                                }
+                    }
+                    // And every chunk the edits' light reaches: a wall
+                    // fifteen blocks from a hole in the roof is a chunk
+                    // further on, and it is lit by that hole
+                    // (`docs/LIGHT.md` §5.5).
+                    if let Some(land) = land {
+                        for cc in relit.chunks(world, land) {
+                            if named.insert(cc) {
+                                dirty.push(cc);
                             }
                         }
                     }
@@ -5641,6 +5647,47 @@ mod tests {
         assert!(named.contains(&chunk));
         let above = ChunkCoord::new(chunk.x, chunk.y + 1, chunk.z);
         assert!(!named.contains(&above), "nothing touches the chunk above");
+    }
+
+    /// **A batch that changes nothing asks where no daylight falls**
+    /// (`docs/LIGHT.md` §5.5; `light::EditLight`). A server sends a chunk's
+    /// blocks again when a player comes back to it, a layer at a time, and
+    /// the replica has them already: that names the chunks its blocks touch
+    /// and none for its light, and works out no column's tops. A layer that
+    /// does change is asked about once before and once after, not twice a
+    /// block.
+    #[test]
+    fn a_batch_that_changes_nothing_asks_for_no_tops() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let land = Arc::new(light::FactsCache::new(terrain, &registry));
+        game.light_by(Some(Arc::clone(&land)));
+        // A whole layer of a chunk in the air over the ground.
+        let chunk = ChunkCoord::from_block(ground[0], ground[1] + 40, ground[2]);
+        let [x, y, z] = chunk.world_block();
+        let layer = || Effect::Edits {
+            chunk,
+            cells: (0..256)
+                .map(|n| [x + n % 16, y + 5, z + n / 16])
+                .map(|pos| (ChunkCoord::local_index(pos), terrain.stone))
+                .collect(),
+        };
+
+        let first = game.apply_effects(vec![layer()]);
+        assert_eq!(
+            land.edit_walks(),
+            2,
+            "a layer into the air: its chunk column's tops before, and after"
+        );
+        let again = game.apply_effects(vec![layer()]);
+        assert_eq!(land.edit_walks(), 2, "the same layer again asked for tops");
+        // Its own chunk and the eight beside it, whose borders it lies on.
+        assert_eq!(again.len(), 9, "{again:?}");
+        assert!(
+            first.len() > again.len(),
+            "the layer shades more chunks than it touches: {first:?}"
+        );
     }
 
     /// The furnace screen is drawn from the **replica**, so a furnace smelting

@@ -2245,6 +2245,15 @@ impl NodeStreaming {
     pub fn invalidate(&mut self, world: &World, cc: ChunkCoord) {
         let node = NodeKey::containing(cc, 0);
         self.mesh_pool.cancel([node]);
+        // Neither drawn nor selected: its mesh would be thrown away when it
+        // came (`take_meshes`). An edit names every chunk its light reaches
+        // (`docs/LIGHT.md` §5.5), and most of those are rock or sky that
+        // nobody draws. What was in flight for it is forgotten above all the
+        // same, so no mesh of before the edit lands later; selected again,
+        // it is meshed from the world as it is then.
+        if !self.resident.contains(&node) && !self.selection.contains(&node) {
+            return;
+        }
         let snapshot = Arc::new(world.snapshot());
         // Its own earlier mesh waits for it: what was just broken or placed
         // is what the player looks at.
@@ -8366,6 +8375,42 @@ mod tests {
         }
         assert_ne!(placed, sky, "a block placed is not drawn");
         assert_eq!(broken, sky, "a block broken is still on screen");
+    }
+
+    /// An edit names every chunk its light reaches (`docs/LIGHT.md` §5.5),
+    /// and most of those are neither drawn nor selected: no mesh is asked
+    /// for such a chunk, which would be thrown away when it came, and one
+    /// in flight for it from before the edit is forgotten. A chunk that is
+    /// selected, or drawn, is asked for as ever.
+    #[test]
+    fn a_change_to_a_chunk_nobody_draws_asks_for_no_mesh() {
+        let mut s = real_streaming();
+        let world = World::new();
+        let changed = ChunkCoord::new(5, 4, -2);
+        let there = NodeKey::containing(changed, 0);
+        s.invalidate(&world, changed);
+        assert!(!s.mesh_pool.is_in_flight(there), "a mesh nobody would take");
+
+        // Asked for before the edit, by a selection that has moved on since.
+        let before = Arc::new(world.snapshot());
+        s.mesh_pool
+            .request_all(&before, &s.registry, &s.layer_of, [(there, None)], s.blocks);
+        assert!(s.mesh_pool.is_in_flight(there));
+        s.invalidate(&world, changed);
+        assert!(
+            !s.mesh_pool.is_in_flight(there),
+            "the mesh of before the edit"
+        );
+
+        s.selection = Selection::of([there]);
+        s.invalidate(&world, changed);
+        assert!(s.mesh_pool.is_in_flight(there), "a selected chunk");
+
+        s.mesh_pool.cancel([there]);
+        s.selection = Selection::of(std::iter::empty());
+        s.resident.insert(there);
+        s.invalidate(&world, changed);
+        assert!(s.mesh_pool.is_in_flight(there), "a drawn chunk");
     }
 
     /// a block changed in a chunk that is drawn and not in sight just

@@ -10,8 +10,9 @@
 //!
 //! The rule itself, and the solver, are `cubara_voxel::light`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use cubara_voxel::light::{ChunkRows, Work, CELLS};
@@ -190,6 +191,10 @@ pub struct FactsCache {
     land_has_lamps: bool,
     facts: Keep<ChunkCoord, LightFacts>,
     tops: Keep<[i32; 2], LandTops>,
+    /// How often a chunk column's tops were worked out for an edit
+    /// ([`EditLight`]). Counted so that a test can hold a batch to the few
+    /// it needs; nothing is decided by it.
+    edit_walks: AtomicU64,
 }
 
 /// The top of a column's ground. That is [`Column::top`], but for a pit deeper
@@ -250,7 +255,14 @@ impl FactsCache {
             land_has_lamps: land.any(|id| registry.light(id).1 > 0),
             facts: Keep::new(facts),
             tops: Keep::new(tops),
+            edit_walks: AtomicU64::new(0),
         }
+    }
+
+    /// How often a chunk column's tops were worked out for an edit since
+    /// this cache was made ([`EditLight`]).
+    pub fn edit_walks(&self) -> u64 {
+        self.edit_walks.load(Ordering::Relaxed)
     }
 
     /// What `block` does to light, and what it gives. An id the registry does
@@ -258,6 +270,12 @@ impl FactsCache {
     fn class(&self, block: BlockId) -> (LightPass, u8) {
         let class = self.classes.get(block.0 as usize);
         class.copied().unwrap_or((LightPass::Clear, 0))
+    }
+
+    /// [`sky_tops`] for an edit, counted ([`edit_walks`](Self::edit_walks)).
+    fn edit_tops(&self, world: &WorldSnapshot, column: [i32; 2]) -> SkyTops {
+        self.edit_walks.fetch_add(1, Ordering::Relaxed);
+        sky_tops(world, self, column)
     }
 
     /// The tops of the land in the chunk column `[x, z]`: of its ground as the
@@ -403,6 +421,83 @@ pub fn edit_facts(
 ) -> ((LightPass, u8), i32) {
     let block = world.block_at(x, y, z, land.blocks);
     (land.class(block), sky_top(world, land, x, z))
+}
+
+/// **The chunks a batch of edits changes the light of** (`docs/LIGHT.md`
+/// §5.5): [`note`](Self::note) each edit before it is made, then ask for the
+/// [`chunks`](Self::chunks) when all are.
+///
+/// What [`chunks_lit_by_edit`] names for each, without working a column's
+/// tops out twice a block. A server sends a chunk's blocks a layer at a time,
+/// and most of them are what the replica has already: an edit that leaves its
+/// block what it was to light costs nothing here. One that changes what the
+/// block is to light, but not whether daylight falls through it, asks no top
+/// either. Only an edit that begins or ends a clear cell can move a top, and
+/// then its chunk column's tops are worked out once before the batch and once
+/// after it, however many of its edits are there.
+///
+/// The tops of before and after the whole batch, not of each edit in turn:
+/// daylight changed in the rows between those two and in no other, wherever
+/// the top stood in between, and every block that began or ended to stop
+/// light is named from its own place as ever.
+#[derive(Default)]
+pub struct EditLight {
+    /// Where daylight fell to in a chunk column before the first edit of the
+    /// batch that can move a top there.
+    before: BTreeMap<[i32; 2], SkyTops>,
+    /// The edits that change what their block is to light: where, what it
+    /// was, and what it is.
+    changed: Vec<([i32; 3], (LightPass, u8), (LightPass, u8))>,
+}
+
+impl EditLight {
+    /// The block at `pos` is about to become `block`: asked of `world` as it
+    /// is before that.
+    pub fn note(
+        &mut self,
+        world: &WorldSnapshot,
+        land: &FactsCache,
+        pos: [i32; 3],
+        block: BlockId,
+    ) {
+        let [x, y, z] = pos;
+        let was = land.class(world.block_at(x, y, z, land.blocks));
+        let is = land.class(block);
+        if was == is {
+            return;
+        }
+        let clear = |(pass, _): (LightPass, u8)| pass == LightPass::Clear;
+        if clear(was) != clear(is) {
+            let column = [x, z].map(|c| c.div_euclid(SIZE));
+            self.before
+                .entry(column)
+                .or_insert_with(|| land.edit_tops(world, column));
+        }
+        self.changed.push((pos, was, is));
+    }
+
+    /// The chunks whose light can differ now that every edit noted is made,
+    /// in ascending order and each once.
+    pub fn chunks(self, world: &WorldSnapshot, land: &FactsCache) -> Vec<ChunkCoord> {
+        let after: BTreeMap<[i32; 2], SkyTops> = self
+            .before
+            .keys()
+            .map(|&column| (column, land.edit_tops(world, column)))
+            .collect();
+        let mut lit = BTreeSet::new();
+        for (pos, was, is) in self.changed {
+            let column = [pos[0], pos[2]].map(|c| c.div_euclid(SIZE));
+            let [x, z] = [pos[0], pos[2]].map(|c| c.rem_euclid(SIZE) as usize);
+            // No top was asked for in a chunk column none of whose edits can
+            // move one.
+            let tops = match (self.before.get(&column), after.get(&column)) {
+                (Some(before), Some(after)) => (before.at(x, z), after.at(x, z)),
+                _ => (0, 0),
+            };
+            lit.extend(chunks_lit_by_edit(was, is, pos, tops));
+        }
+        lit.into_iter().collect()
+    }
 }
 
 /// The room one thread works light out in: 80 KB, made once and used for every

@@ -8091,6 +8091,17 @@ fn things_lie_on_the_grass() {
         cubara_world::light::light_at(&world, &land, cell, &mut room).sky
     };
     let shot = things_on_the_grass(&world, &sky);
+    // What the picture should show, said beside it: the light each lies in,
+    // and what stands over the middle one.
+    let lying: Vec<([f64; 3], u8)> = shot.floor.items.iter().map(|i| (i.pos, i.sky)).collect();
+    let [x, y, z] = lying[1].0.map(|c| c.floor() as i32);
+    let registry = real_registry();
+    let over: Vec<&str> = (y..y + 24)
+        .map(|y| world.block_at(x, y, z, real_blocks()))
+        .filter_map(|block| registry.name_of(block))
+        .filter(|name| *name != "cubara:air")
+        .collect();
+    eprintln!("things_on_the_grass: {lying:?}; over the middle one: {over:?}");
     assert_golden("things_on_the_grass", &world, shot);
 }
 
@@ -8109,7 +8120,10 @@ fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
         headless::skip_or_require_gpu("a_thing_on_the_floor_is_as_dark_as_where_it_lies");
         return;
     };
-    let lumas = |f: &Frame| -> Vec<u32> { f.pixels.chunks_exact(4).map(luma).collect() };
+    let lumas = |f: &Frame| -> Vec<u32> {
+        let pixels = f.pixels.as_chunks::<4>().0;
+        pixels.iter().map(|p| luma(&p[..])).collect()
+    };
     let (day, dim, dark) = (lumas(&day), lumas(&dim), lumas(&dark));
     let things: Vec<usize> = (0..day.len())
         .filter(|&i| day[i].abs_diff(dark[i]) > u32::from(TOLERANCE))

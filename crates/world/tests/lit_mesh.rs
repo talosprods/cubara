@@ -490,6 +490,225 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
     }
 }
 
+/// The level whose light is nearest what is drawn `t` of the way from a
+/// corner of level `from` to one of level `to`: between two corners the
+/// light is a straight line, by the shader's curve (§6.2, §6.3).
+fn level_between(from: u32, to: u32, t: f64) -> u32 {
+    let light = |level: u32| 2f64.powf(-0.70823 * (15.0 - f64::from(level)));
+    let drawn = light(from) + (light(to) - light(from)) * t;
+    let off = |level: &u32| (light(*level) - drawn).abs();
+    (0..=15)
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .expect("sixteen levels")
+}
+
+/// What [`a_coarse_node_is_lit_by_the_tops_of_its_cells`] held of one node:
+/// corners of its tops, those of them not in full daylight, the vertices put
+/// on its quads' edges, and those of them on an edge that is not in full
+/// daylight from end to end.
+#[derive(Default, Clone, Copy, Debug)]
+struct CoarseHeld {
+    corners: usize,
+    dim: usize,
+    put: usize,
+    put_dim: usize,
+}
+
+/// One coarse node held to its light (see the test under it).
+fn coarse_held(
+    world: &World,
+    registry: &BlockRegistry,
+    blocks: TerrainBlocks,
+    built: &BuiltNode,
+) -> CoarseHeld {
+    use cubara_world::coarse_light::{coarse_sky, CellTop};
+    let mut held = CoarseHeld::default();
+    let Some(geometry) = &built.geometry else {
+        return held;
+    };
+    let snapshot = world.snapshot();
+    let w = built.node.extent_chunks();
+    let origin = built.node.world_origin();
+    let chunk = snapshot
+        .node_at(built.node, blocks)
+        .expect("a node with a mesh has blocks");
+    let dims = chunk.mesh_dims().map(|n| n as i32);
+    // Whether light passes the cell of the node's lattice that holds the
+    // block `p`, read off what the node draws; not known outside the node.
+    let passes = |p: [i32; 3]| -> Option<bool> {
+        let cell = [
+            (p[0] - origin[0]).div_euclid(w),
+            p[1] - origin[1],
+            (p[2] - origin[2]).div_euclid(w),
+        ];
+        (0..3).all(|k| (0..dims[k]).contains(&cell[k])).then(|| {
+            let block = chunk.drawn(cell[0] as usize, cell[1] as usize, cell[2] as usize);
+            registry.light(block).0 != LightPass::Opaque
+        })
+    };
+    // The daylight of the open cell whose corner block is `p`, from the tops
+    // of the cells of the world there; not known where it needs a row
+    // outside the node.
+    let sky = |p: [i32; 3]| -> Option<u32> {
+        let outside = std::cell::Cell::new(false);
+        let light = coarse_sky(
+            w,
+            p[1],
+            |[dx, dz]| CellTop::from(&snapshot.cell_ground(p[0] + dx * w, p[2] + dz * w, w)),
+            |row| {
+                passes([p[0], row, p[2]]).unwrap_or_else(|| {
+                    outside.set(true);
+                    false
+                })
+            },
+        );
+        (!outside.get()).then_some(u32::from(light))
+    };
+
+    for quad in geometry.mesh.quads() {
+        if quad[0].face() != Face::PosY || quad[0].is_latent() {
+            continue;
+        }
+        let at: Vec<[i32; 3]> = quad.iter().map(|&v| place(built, v)).collect();
+        let sum = [0, 2].map(|k| at.iter().map(|p| p[k]).sum::<i32>());
+        for (&v, p) in quad.iter().zip(&at) {
+            // The cell of the quad at this corner, over the block the face is
+            // of, and the cells beside it away from the quad's middle.
+            let out = [0, 1].map(|k| if 4 * p[2 * k] > sum[k] { 1 } else { -1 });
+            let front = [
+                p[0] - w * i32::from(out[0] > 0),
+                p[1],
+                p[2] - w * i32::from(out[1] > 0),
+            ];
+            let a = [front[0] + w * out[0], front[1], front[2]];
+            let b = [front[0], front[1], front[2] + w * out[1]];
+            let between = [a[0], front[1], b[2]];
+            let (Some(true), Some(first)) = (passes(front), sky(front)) else {
+                continue;
+            };
+            let (Some(open_a), Some(open_b), Some(open_between)) =
+                (passes(a), passes(b), passes(between))
+            else {
+                continue;
+            };
+            // §6.1: the front cell, a side light passes, and the cell
+            // between them if light passes it and at least one side.
+            let mut cells = Vec::new();
+            cells.extend([(a, open_a), (b, open_b)].into_iter().filter(|c| c.1));
+            if open_between && !cells.is_empty() {
+                cells.push((between, true));
+            }
+            let lights: Option<Vec<u32>> = cells.iter().map(|&(cell, _)| sky(cell)).collect();
+            let Some(lights) = lights else {
+                continue;
+            };
+            let n = lights.len() as u32 + 1;
+            let want = (2 * (first + lights.iter().sum::<u32>()) + n) / (2 * n);
+            assert_eq!(
+                v.sky(),
+                want,
+                "{:?}: the corner at {p:?} of a top",
+                built.node
+            );
+            // A coarse level turns into nothing brighter or darker: the
+            // level above is asked the same question a cell wider.
+            assert_eq!(v.parent_sky(), want, "{:?}: {p:?}", built.node);
+            held.corners += 1;
+            held.dim += usize::from(want < 15);
+        }
+    }
+
+    // What the watertight pass put on an edge has the light drawn there:
+    // of the edges it lies on, one gives exactly its two levels.
+    for &v in geometry.mesh.vertices.iter().filter(|v| v.is_inserted()) {
+        let p = place(built, v);
+        let mut drawn = Vec::new();
+        for quad in geometry.mesh.quads().filter(|q| q[0].face() == v.face()) {
+            for i in 0..4 {
+                let (from, to) = (quad[i], quad[(i + 1) % 4]);
+                let (f, t) = (place(built, from), place(built, to));
+                let along: Vec<usize> = (0..3).filter(|&k| f[k] != t[k]).collect();
+                let &[k] = along.as_slice() else {
+                    continue;
+                };
+                let on_it =
+                    (0..3).all(|j| j == k || f[j] == p[j]) && (p[k] - f[k]) * (p[k] - t[k]) < 0;
+                if on_it {
+                    let part = f64::from(p[k] - f[k]) / f64::from(t[k] - f[k]);
+                    drawn.push((
+                        level_between(from.sky(), to.sky(), part),
+                        level_between(from.parent_sky(), to.parent_sky(), part),
+                        from.sky().min(to.sky()),
+                    ));
+                }
+            }
+        }
+        assert!(
+            drawn
+                .iter()
+                .any(|d| (d.0, d.1) == (v.sky(), v.parent_sky())),
+            "{:?}: the vertex put at {p:?} has {} and {}; its edges draw {drawn:?}",
+            built.node,
+            v.sky(),
+            v.parent_sky()
+        );
+        held.put += 1;
+        held.put_dim += usize::from(drawn.iter().any(|d| d.2 < 15));
+    }
+    held
+}
+
+/// **A coarse node is lit by the tops of its cells** (§6.2, §9.4), at
+/// levels 1 to 3, on a shore and on a mountain of the game's own land. A
+/// corner of a top face is the mean of the open cells round it (§6.1), and
+/// a cell's light is asked of the tops of the world's cells where it
+/// stands: all of it over its own ground, a level less for each block of
+/// water over it, so a bed darkens with its depth, step by step. Read from
+/// the wrong cell, a cell or a row off, the bed's steps are in the wrong
+/// places and this fails.
+///
+/// **And a vertex the watertight pass puts on an edge has the light drawn
+/// there** (§6.2): not full daylight, which on a wall in the dark is a
+/// bright fan at every place the wall is split.
+#[test]
+fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    let land = FactsCache::new(blocks, &registry);
+    let spots = [
+        ("shore", places::coast(&gen, 32)),
+        ("mountain", places::mountain(&gen)),
+    ];
+    for (name, (x, z)) in spots {
+        let at = ChunkCoord::from_block(x, world.column(x, z).surface, z);
+        for level in 1..=3u32 {
+            let mid = NodeKey::containing(at, level);
+            let nodes: Vec<NodeKey> = (-1..=1)
+                .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+                .map(|(dx, dz)| NodeKey::new(level, [mid.pos[0] + dx, mid.pos[1], mid.pos[2] + dz]))
+                .collect();
+            let mut sum = CoarseHeld::default();
+            for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+                let held = coarse_held(&world, &registry, blocks, &built);
+                sum.corners += held.corners;
+                sum.dim += held.dim;
+                sum.put += held.put;
+                sum.put_dim += held.put_dim;
+            }
+            println!("{name} at {x} {z}, level {level}: {sum:?}");
+            assert!(sum.corners > 0, "{name}, level {level}: no corner held");
+            assert!(sum.put > 0, "{name}, level {level}: no vertex on an edge");
+            if name == "shore" {
+                assert!(sum.dim > 0, "level {level}: no corner under water");
+            }
+            assert!(
+                sum.put_dim > 0,
+                "{name}, level {level}: no vertex on an edge that is not in daylight"
+            );
+        }
+    }
+}
+
 /// **The order of the jobs changes no vertex**, nor what the cache of the
 /// land's facts holds when a job starts (§10.3): the nodes round a pit meshed
 /// one after another with one cache, the other way round with another, and

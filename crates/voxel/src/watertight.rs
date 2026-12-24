@@ -731,7 +731,14 @@ fn inserted(q: &Quad, from: Vertex, to: Vertex, p: [i32; 2], push: Option<(bool,
     if let (Some((layer, a)), Some((_, b))) = (from.parent(), to.parent()) {
         v = v.with_parent(layer, lerp(a, b));
     }
-    v.with_own_openness(openness)
+    // Its daylight, and the level above's: without it the vertex is in full
+    // daylight, and a dark wall shows a bright fan at every point it is
+    // split at.
+    let between = |from: u32, to: u32| crate::face_light::level_between(from, to, t);
+    v.with_own_openness(openness).with_sky(
+        between(from.sky(), to.sky()),
+        between(from.parent_sky(), to.parent_sky()),
+    )
 }
 
 /// One of a quad's two triangles (`tri`, three of its six indices `six`),
@@ -892,6 +899,44 @@ mod tests {
         // A +z wall's tile: along x, and down.
         assert_eq!(v.tile(), (2, -1));
         assert_eq!((v.tex_layer(), v.face()), (3, Face::PosZ));
+    }
+
+    /// **A point on a lit edge carries the edge's light** (`docs/LIGHT.md`
+    /// §6.2): `A`'s right edge runs from daylight 3 at its foot to 11 at its
+    /// top, and from 5 to 15 in the level above's; the vertex put half way
+    /// has the levels whose light is nearest the line's there, 10 and
+    /// 14, not full daylight -- which on a dark wall is a bright fan at
+    /// every split. On a wall of one light it has that light.
+    #[test]
+    fn a_point_on_a_lit_edge_carries_the_edges_light() {
+        let lit = |foot: (u32, u32), top: (u32, u32)| {
+            let mut m = a_t();
+            for v in &mut m.vertices {
+                let (sky, parent) = if v.y() == 0 { foot } else { top };
+                *v = v.with_sky(sky, parent);
+            }
+            let w = watertight(&m, Split::Always);
+            let put: Vec<Vertex> = w
+                .vertices
+                .iter()
+                .copied()
+                .filter(|v| v.is_inserted())
+                .collect();
+            assert_eq!(put.len(), 1, "one point is put on `A`'s edge");
+            // And no corner the mesher made has another light than it had.
+            for v in w.vertices.iter().filter(|v| !v.is_inserted()) {
+                let was = if v.y() == 0 { foot } else { top };
+                assert!(
+                    v.y() == 1 || (v.sky(), v.parent_sky()) == was,
+                    "a corner at {:?} changed its light",
+                    at(*v)
+                );
+            }
+            (put[0].sky(), put[0].parent_sky())
+        };
+        assert_eq!(lit((3, 5), (11, 15)), (10, 14));
+        assert_eq!(lit((2, 2), (2, 2)), (2, 2));
+        assert_eq!(lit((0, 15), (0, 15)), (0, 15));
     }
 
     /// The pieces of a split quad cover it once, each with the quad's
