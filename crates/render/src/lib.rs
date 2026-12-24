@@ -50,6 +50,7 @@ mod uploads;
 mod veil;
 pub mod water;
 
+pub use air::Air;
 pub use anchor::Anchor;
 pub use arena::{
     faces_facing, node_floor, node_lifted, ArenaCapacity, ArenaUsage, ChunkArena, LiftFlush,
@@ -83,7 +84,6 @@ pub use scene::{
     Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
     SceneRenderer, TreeDraw, WaterFrame,
 };
-pub use air::Air;
 pub use sky::{Heavens, Sky};
 pub use text::TextRenderer;
 pub use trees::{
