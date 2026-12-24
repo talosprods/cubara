@@ -7108,16 +7108,16 @@ fn sky_at_hours(look: glam::Vec3, hours: &[Lighting]) -> Option<Vec<Frame>> {
 }
 
 /// **The land answers the sky** (design §7.1): an hour before sunset a wall that
-/// looks to the sun, one that looks away and the top of the ground each have the
-/// light `aggregate::face_light` says, which are gold and blue. All of one
-/// stone, so what differs in the pictures is the light.
+/// looks to the sun, one that looks away, the top of the ground and its underside
+/// each have the light `aggregate::face_light` says. All of one stone, so what
+/// differs in the pictures is the light.
 #[test]
 fn a_face_has_the_light_of_the_side_of_the_sky_it_looks_to() {
     let registry = real_registry();
     let stone = registry.id_of("cubara:stone").expect("stone");
     let chunks = [(ChunkCoord::new(0, 0, 0), Chunk::from_fn(|_, _, _| stone))];
     let lighting = cubara_render::Sky::at(19.25 / 24.0);
-    // The picture's middle colour of a face that fills it, linear.
+    // The mean colour of a face that fills the picture, linear.
     let seen = |n: glam::Vec3| {
         // Not straight down: a camera has no upper side then.
         let look = glam::Vec3::new(0.0, 0.0, 0.05) - n;
@@ -7136,14 +7136,15 @@ fn a_face_has_the_light_of_the_side_of_the_sky_it_looks_to() {
         }
         Some(sum / (frame.width * frame.height) as f32)
     };
-    let sides = [-glam::Vec3::X, glam::Vec3::X, glam::Vec3::Y];
+    let up = glam::Vec3::Y;
+    let sides = [-glam::Vec3::X, glam::Vec3::X, up, -up];
     let Some(pictures) = sides.map(seen).into_iter().collect::<Option<Vec<_>>>() else {
         headless::skip_or_require_gpu("a_face_has_the_light_of_the_side_of_the_sky_it_looks_to");
         return;
     };
     let light = sides.map(|n| cubara_render::aggregate::face_light(n, &lighting));
-    for i in 0..3 {
-        let next = (i + 1) % 3;
+    for i in 0..4 {
+        let next = (i + 1) % 4;
         let (drawn, told) = (pictures[i] / pictures[next], light[i] / light[next]);
         eprintln!(
             "{} against {}: {drawn}, by the CPU {told}",
