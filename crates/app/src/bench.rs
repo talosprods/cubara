@@ -274,6 +274,8 @@ fn floor_heap(n: usize, pose: &CameraPose, items: &[u16]) -> Vec<cubara_render::
                 kind: items[i % items.len()],
                 count: 3,
                 pos: at.to_array(),
+                // A heap to time the drawing of, wherever it hangs.
+                sky: cubara_voxel::MAX_LIGHT,
             }
         })
         .collect()

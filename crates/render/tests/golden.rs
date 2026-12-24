@@ -8007,12 +8007,11 @@ fn the_low_sun_with_the_gradient() {
     assert_frame_golden("dusk_sky", range_picture(eye, look, light));
 }
 
-/// Three things lying on grass: a block, a tool and a pile of three lumps,
-/// each caught at its own turn.
-#[test]
-fn things_lie_on_the_grass() {
+/// Three things lying on grass in the old land: a block, a tool and a pile of
+/// three lumps, each caught at its own turn, and each in the daylight `sky`
+/// says the place it lies at has.
+fn things_on_the_grass(world: &World, sky: &dyn Fn([f64; 3]) -> u8) -> Shot {
     use cubara_render::{FloorItem, FloorLook, FloorLooks};
-    let world = old_land();
     let blocks = real_blocks();
     let grass = real_registry().id_of("cubara:grass").expect("grass");
     // The top of the ground under a spot.
@@ -8028,15 +8027,19 @@ fn things_lie_on_the_grass() {
         );
         y + 1
     };
-    let lying = |key: u64, kind: u16, count: u8, x: f64, z: f64| FloorItem {
-        key,
-        kind,
-        count,
-        pos: [
+    let lying = |key: u64, kind: u16, count: u8, x: f64, z: f64| {
+        let pos = [
             x,
             ground(x.floor() as i32, z.floor() as i32) as f64 + 0.125,
             z,
-        ],
+        ];
+        FloorItem {
+            key,
+            kind,
+            count,
+            pos,
+            sky: sky(pos),
+        }
     };
     let tile = |name: &str| cubara_render::load_icon(name).expect(name);
     let looks = FloorLooks {
@@ -8071,7 +8074,67 @@ fn things_lie_on_the_grass() {
         ],
         time: 0.4,
     };
+    shot
+}
+
+/// **`things_on_the_grass`**: three things on the floor, each in the daylight
+/// of the block it lies in, read as the game reads it (`Game::floor_sky` in
+/// the app: the light its chunk is meshed in). This grass is in the shade of
+/// a tree, so the things are in it too.
+#[test]
+fn things_lie_on_the_grass() {
+    let world = old_land();
+    let land = cubara_world::light::FactsCache::new(real_blocks(), &real_registry());
+    let sky = |pos: [f64; 3]| {
+        let cell = pos.map(|c| c.floor() as i32);
+        let mut room = cubara_world::light::LightRoom::default();
+        cubara_world::light::light_at(&world, &land, cell, &mut room).sky
+    };
+    let shot = things_on_the_grass(&world, &sky);
     assert_golden("things_on_the_grass", &world, shot);
+}
+
+/// **A thing on the floor is as dark as the block it lies in**
+/// (`docs/LIGHT.md` §9.5): drawn in full daylight whatever stands over it, a
+/// lump of ore glows on the floor of a cave. The same three things in full
+/// daylight, three levels under it and in none; the pixels the three frames
+/// differ in are the things'. Three levels are 0.8 x 0.8 x 0.8 of the
+/// brightness, as on a block's face, and no daylight is the cave's floor:
+/// far darker, and not black.
+#[test]
+fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
+    let world = old_land();
+    let drawn = |sky: u8| render_world(&world, things_on_the_grass(&world, &|_| sky));
+    let (Some(day), Some(dim), Some(dark)) = (drawn(15), drawn(12), drawn(0)) else {
+        headless::skip_or_require_gpu("a_thing_on_the_floor_is_as_dark_as_where_it_lies");
+        return;
+    };
+    let lumas = |f: &Frame| -> Vec<u32> { f.pixels.chunks_exact(4).map(luma).collect() };
+    let (day, dim, dark) = (lumas(&day), lumas(&dim), lumas(&dark));
+    let things: Vec<usize> = (0..day.len())
+        .filter(|&i| day[i].abs_diff(dark[i]) > u32::from(TOLERANCE))
+        .collect();
+    assert!(
+        things.len() > 2000,
+        "the things' light changed {} pixels: they are not drawn in it",
+        things.len()
+    );
+    let mean = |of: &[u32]| things.iter().map(|&i| of[i] as f64).sum::<f64>() / things.len() as f64;
+    let (day, dim, dark) = (mean(&day), mean(&dim), mean(&dark));
+    eprintln!(
+        "things on the floor: {} pixels, mean luma {day:.1} in daylight, {dim:.1} three levels down, {dark:.1} in none",
+        things.len()
+    );
+    assert!(
+        (0.45..0.58).contains(&(dim / day)),
+        "three levels down a thing is {:.3} as bright, not 0.8 x 0.8 x 0.8 = 0.512",
+        dim / day
+    );
+    assert!(
+        dark < 0.45 * day && dark > 0.1 * day,
+        "in no daylight a thing is {:.3} as bright: the cave's floor is far darker and not black",
+        dark / day
+    );
 }
 
 /// A flat bit of grass in the old land.

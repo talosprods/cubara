@@ -140,6 +140,10 @@ pub struct Game {
     others: OtherPlayers,
     /// What lies on the floor in sight, by entity key, as the server told it.
     floor: std::collections::BTreeMap<u64, FloorItem>,
+    /// The light of each chunk a thing on the floor lies in
+    /// ([`Game::floor_sky`]): solved once for all that lie there, and again
+    /// when an edit's light reaches the chunk.
+    floor_light: std::collections::BTreeMap<ChunkCoord, cubara_voxel::ChunkLight>,
     /// The client's own world (`RESEARCH_MULTIPLAYER.md` §8.2).
     ///
     /// **A replica, not a cache, and not the server's.** The instinct is to
@@ -521,6 +525,7 @@ impl Game {
             me: Prediction::new(World::new().seed(), player),
             others: OtherPlayers::new(),
             floor: Default::default(),
+            floor_light: Default::default(),
             host: Some(host),
             link: Some(link),
             cfg,
@@ -559,6 +564,52 @@ impl Game {
     /// as those whose blocks it touches, so that each is meshed again.
     pub fn light_by(&mut self, land: Option<Arc<light::FactsCache>>) {
         self.light = land;
+        // What lies on the floor already was lit by the light there was.
+        self.relight_floor(|_| true);
+    }
+
+    /// The daylight in the block `pos` lies in, for a thing on the floor
+    /// (`docs/LIGHT.md` §9.5): the light its chunk's faces are meshed in, so
+    /// a thing is as dark as the ground under it. Full where nothing is drawn
+    /// in the light of the world.
+    ///
+    /// One solve for a chunk, kept for everything that lies in it: a thing
+    /// that falls or is pulled along asks every tick, and most ticks it has
+    /// only moved inside its chunk.
+    fn floor_sky(&mut self, pos: [f64; 3]) -> u8 {
+        let Some(land) = self.light.as_deref() else {
+            return cubara_voxel::MAX_LIGHT;
+        };
+        let cell = pos.map(|c| c.floor() as i32);
+        let coord = ChunkCoord::from_block(cell[0], cell[1], cell[2]);
+        let world = &self.world;
+        let light = self.floor_light.entry(coord).or_insert_with(|| {
+            light::chunk_light(world, land, coord, &mut light::LightRoom::default())
+        });
+        light
+            .sky
+            .at(cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32)))
+    }
+
+    /// Light the things on the floor anew that lie in a chunk `changed` says
+    /// yes to, and forget the light of every chunk that holds none.
+    fn relight_floor(&mut self, changed: impl Fn(ChunkCoord) -> bool) {
+        let chunk_of = |pos: [f64; 3]| {
+            let [x, y, z] = pos.map(|c| c.floor() as i32);
+            ChunkCoord::from_block(x, y, z)
+        };
+        self.floor_light.retain(|coord, _| !changed(*coord));
+        let lying: Vec<(u64, [f64; 3])> = self.floor.values().map(|i| (i.key, i.pos)).collect();
+        for &(key, pos) in &lying {
+            if changed(chunk_of(pos)) {
+                let sky = self.floor_sky(pos);
+                if let Some(item) = self.floor.get_mut(&key) {
+                    item.sky = sky;
+                }
+            }
+        }
+        self.floor_light
+            .retain(|coord, _| lying.iter().any(|&(_, pos)| chunk_of(pos) == *coord));
     }
 
     /// Which ids the terrain is made of, from the client's own definitions.
@@ -1425,6 +1476,8 @@ impl Game {
     fn apply_effects(&mut self, effects: Vec<Effect>) -> Vec<ChunkCoord> {
         let mut dirty = Vec::new();
         let mut named = std::collections::BTreeSet::new();
+        // Whether a thing on the floor came, moved or went.
+        let mut floor_moved = false;
         for e in effects {
             match e {
                 Effect::Edit { .. } | Effect::Edits { .. } => {
@@ -1528,6 +1581,7 @@ impl Game {
                 } => {
                     let pos = pos.to_f64();
                     let kind = item.0;
+                    let sky = self.floor_sky(pos);
                     self.floor.insert(
                         key,
                         FloorItem {
@@ -1535,11 +1589,14 @@ impl Game {
                             kind,
                             count,
                             pos,
+                            sky,
                         },
                     );
+                    floor_moved = true;
                 }
                 Effect::FloorGone { key } => {
                     self.floor.remove(&key);
+                    floor_moved = true;
                 }
                 Effect::SelfState { seq, state } => {
                     let blocks = self.terrain();
@@ -1547,6 +1604,12 @@ impl Game {
                         .reconcile(seq, state, Arc::make_mut(&mut self.world), blocks);
                 }
             }
+        }
+        // An edit changes the light of every chunk it named, and a thing
+        // that lies in one did not move to hear of it: a roof built over it,
+        // or dug away.
+        if floor_moved || !named.is_empty() {
+            self.relight_floor(|coord| named.contains(&coord));
         }
         dirty
     }
@@ -4120,6 +4183,76 @@ mod tests {
         game.advance(TICK_DT);
         assert_eq!(game.server().sim.entities.len(), 0, "picked up");
         assert!(game.things_on_the_floor().is_empty(), "and gone from sight");
+    }
+
+    /// A thing on the floor has the daylight of the block it lies in
+    /// (`docs/LIGHT.md` §9.5), and hears of a roof built over it though it
+    /// does not move: on a floor of stone in the open air, under a roof whose
+    /// edge is four steps away on every side, and with the roof gone again.
+    #[test]
+    fn a_thing_on_the_floor_has_the_light_of_where_it_lies() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let land = Arc::new(light::FactsCache::new(terrain, &registry));
+        game.light_by(Some(Arc::clone(&land)));
+        // Over everything the land has here, and out of the player's reach.
+        let y = ground[1] + 20;
+        let slab = |game: &mut Game, y: i32, half: i32, block: BlockId| {
+            for z in -half..=half {
+                for x in -half..=half {
+                    game.server_mut().set_block([6 + x, y, z], block);
+                }
+            }
+            game.settle();
+        };
+        let drop_at = |game: &mut Game, x: f32| {
+            let stack = {
+                let items = game.server().items.as_ref().unwrap();
+                items
+                    .new_stack(items.id_of("cubara:cobble").unwrap(), 1)
+                    .unwrap()
+            };
+            let at = FixedVec3::from_f32([x, y as f32 + 1.4, 0.5]);
+            game.server_mut()
+                .sim
+                .entities
+                .spawn_item(stack, at, FixedVec3::ZERO);
+            for _ in 0..30 {
+                game.advance(TICK_DT);
+            }
+        };
+        let skies = |game: &Game| -> Vec<u8> {
+            let lying = game.things_on_the_floor();
+            assert!(
+                lying.iter().all(|i| i.pos[1].floor() as i32 == y + 1),
+                "they lie on the floor of stone: {lying:?}"
+            );
+            lying.iter().map(|i| i.sky).collect()
+        };
+
+        slab(&mut game, y, 4, terrain.stone);
+        drop_at(&mut game, 6.5);
+        assert_eq!(skies(&game), [15], "under the open sky");
+
+        // A roof one block over it, seven across: the nearest place the sky
+        // lights is four steps off.
+        slab(&mut game, y + 2, 3, terrain.stone);
+        assert_eq!(skies(&game), [11], "four steps in under a roof");
+        // One more, a step from the roof's edge: it asks the light its chunk
+        // has already, and reads its own block of it.
+        drop_at(&mut game, 9.5);
+        assert_eq!(skies(&game), [11, 14], "and one step in");
+
+        // Drawn without the light of the world, nothing is darker; with it
+        // again, what lies there is lit anew.
+        game.light_by(None);
+        assert_eq!(skies(&game), [15, 15], "with the light off");
+        game.light_by(Some(land));
+        assert_eq!(skies(&game), [11, 14], "with the light on again");
+
+        slab(&mut game, y + 2, 3, BlockId::AIR);
+        assert_eq!(skies(&game), [15, 15], "the roof is gone");
     }
 
     #[test]
