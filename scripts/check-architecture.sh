@@ -220,8 +220,9 @@ done
 # One light for every scene shader: a face's brightness is `face.wgsl`'s
 # `face_light` (`block_light` and `water_light` on a block's six faces), of the
 # sun and the sky's light in the one `struct Frame` (`frame.wgsl`). A shader that
-# reads them itself is lit by a formula of its own and drifts at the first hour that differs from noon; a second `struct
-# Frame` is a second layout of the same buffer.
+# reads them itself is lit by a formula of its own and drifts at the first hour
+# that differs from noon; a second `struct Frame` is a second layout of the same
+# buffer.
 for shader in crates/render/src/shaders/*.wgsl; do
     [ -f "$shader" ] || continue
     case "$shader" in
