@@ -1000,8 +1000,24 @@ fn an_island_shows() {
 fn mouths(
     b: &mut RegionBuilder<RangeSteepness>,
     level: usize,
-    (x, z): (f64, f64),
+    at: (f64, f64),
 ) -> Vec<((f64, f64), (f64, f64))> {
+    mouths_of(b, level, at, false)
+        .into_iter()
+        .map(|m| (m.0, m.1))
+        .collect()
+}
+
+/// The mouths as [`mouths`] finds them, of the rivers of the land (`isle`
+/// false) or of the streams of the islands (`isle` true), each with the
+/// distance in blocks from the end of its line to the shore.
+#[allow(clippy::type_complexity)]
+pub(super) fn mouths_of(
+    b: &mut RegionBuilder<RangeSteepness>,
+    level: usize,
+    (x, z): (f64, f64),
+    isle: bool,
+) -> Vec<((f64, f64), (f64, f64), f64)> {
     let sp = SPACING[level];
     let (i0, j0) = ((x / sp).floor() as i64 - 6, (z / sp).floor() as i64 - 6);
     let grid = b.patch(level, i0, j0, 13, 13);
@@ -1028,8 +1044,9 @@ fn mouths(
                 continue;
             }
             let to = &grid.nodes[grid.step(v, nd.down)];
-            // A river of the land: an island's own stream ends at its own shore.
-            if !to.is_sea() || b.land().seas(nd.x, nd.z).0 < 0.0 {
+            // A river of the land, or an island's own stream, which ends at its
+            // own shore.
+            if !to.is_sea() || (b.land().seas(nd.x, nd.z).0 < 0.0) != isle {
                 continue;
             }
             let up = grid.ups(v);
@@ -1056,7 +1073,23 @@ fn mouths(
                         dry = mid;
                     }
                 }
-                out.push((sea, (to.x, to.z)));
+                // A line that ends in the water has reached the sea.
+                let end = (nd.x + f64::from(nd.mx), nd.z + f64::from(nd.mz));
+                let gap = if wet(&end) {
+                    0.0
+                } else {
+                    let (mut dry, mut wet_at) = (end, (to.x, to.z));
+                    for _ in 0..16 {
+                        let mid = (0.5 * (dry.0 + wet_at.0), 0.5 * (dry.1 + wet_at.1));
+                        if wet(&mid) {
+                            wet_at = mid;
+                        } else {
+                            dry = mid;
+                        }
+                    }
+                    (end.0 - wet_at.0).hypot(end.1 - wet_at.1)
+                };
+                out.push((sea, (to.x, to.z), gap));
             }
         }
     }

@@ -1118,4 +1118,27 @@ impl<'a> LandSampler<'a> {
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
         self.field.sample_level(Some(self.near), self.level, x, z)
     }
+
+    /// How far along the edge from the land node `l` (field `cl`) to the sea
+    /// node `w` (field `cw`) the shore lies, as a share of the edge. On land
+    /// the field is smooth and its zero is found on the straight line between
+    /// the two values; on an island the field is not (a group's island is a
+    /// blob over a sea), so the edge is halved on the field itself.
+    pub fn shore_along(&self, l: (f64, f64), w: (f64, f64), cl: f64, cw: f64) -> f64 {
+        let straight = cl / (cl - cw);
+        if self.field.seas_near(self.near, l.0, l.1).0 >= 0.0 {
+            return straight;
+        }
+        let (mut dry, mut wet) = (0.0, 1.0);
+        for _ in 0..12 {
+            let mid = 0.5 * (dry + wet);
+            let (x, z) = (l.0 + mid * (w.0 - l.0), l.1 + mid * (w.1 - l.1));
+            if self.sample(x, z).0 >= 0.0 {
+                dry = mid;
+            } else {
+                wet = mid;
+            }
+        }
+        0.5 * (dry + wet)
+    }
 }

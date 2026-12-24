@@ -3,6 +3,7 @@
 
 use super::hashing::{hash, hi01};
 use super::land::{IslandKind, ISLAND_LEVEL};
+use super::tests_land::mouths_of;
 use super::*;
 
 const ISLES: LandRules = LandRules {
@@ -173,6 +174,61 @@ fn the_sea_off_every_kind_of_beach_is_a_shelf() {
             c4.2,
             c8.2,
             c16.2
+        );
+    }
+}
+
+#[test]
+fn every_stream_of_an_island_ends_in_the_sea() {
+    // The end of an island's stream lies on the shore, on every map level that
+    // sees islands: before, the shore was put on a straight line between two
+    // field values, and the field jumps at an island's outline, so the lines
+    // ended 12 blocks inland at the median, and 36 at the worst, on level 3.
+    let found = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|sc| {
+        for seed in [1000u64, 2000, 3000] {
+            let found = &found;
+            sc.spawn(move || {
+                let f = LandField::with_rules(seed, ISLES);
+                let mut places: Vec<(f64, f64)> = group_beaches(&f, 80_000.0, 12)
+                    .into_iter()
+                    .map(|b| b.1)
+                    .collect();
+                places.extend(lone_beaches(&f, 12, 6).into_iter().map(|b| b.1));
+                let mut b = RegionBuilder::new(seed, RangeSteepness::new(seed).with_rules(ISLES))
+                    .with_rules(ISLES);
+                for level in [2usize, 3] {
+                    for &p in &places {
+                        for m in mouths_of(&mut b, level, p, true) {
+                            found.lock().unwrap().push((level, seed, m.0, m.2));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    for level in [2usize, 3] {
+        let mut gaps: Vec<f64> = found.iter().filter(|m| m.0 == level).map(|m| m.3).collect();
+        gaps.sort_by(|a, b| a.total_cmp(b));
+        eprintln!(
+            "map level {level}: {} island streams, gap median {:.1}, worst {:.1}",
+            gaps.len(),
+            gaps.get(gaps.len() / 2).copied().unwrap_or(0.0),
+            gaps.last().copied().unwrap_or(0.0)
+        );
+        let mut worst: Vec<_> = found.iter().filter(|m| m.0 == level).collect();
+        worst.sort_by(|a, b| a.3.total_cmp(&b.3));
+        eprintln!("worst: {:?}", &worst[worst.len().saturating_sub(5)..]);
+        assert!(
+            gaps.len() >= 10,
+            "map level {level}: {} streams",
+            gaps.len()
+        );
+        assert!(
+            gaps.last().is_some_and(|g| *g <= 4.0),
+            "map level {level}: a stream ends {:?} blocks from the sea",
+            gaps.last()
         );
     }
 }

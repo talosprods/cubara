@@ -167,7 +167,15 @@ pub fn edge_costs<S: Steepness>(
                     // Land node next to a sea node: the shore lies where the land
                     // field crosses zero between them.
                     let (l, wt, d) = if wa { (b, a, dir + 4) } else { (a, b, dir) };
-                    let t = (f.coast[l] / (f.coast[l] - f.coast[wt])).max(0.02);
+                    let t = env
+                        .land
+                        .shore_along(
+                            (f.x[l], f.z[l]),
+                            (f.x[wt], f.z[wt]),
+                            f.coast[l],
+                            f.coast[wt],
+                        )
+                        .max(0.02);
                     shore(l, f.steep[l] * t * r, t, d);
                     continue;
                 }
