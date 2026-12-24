@@ -588,8 +588,10 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   land and the rock world. `a_cave_under_the_sea_is_air`. `the_ground_is_whole` (no column's top is under its surface). `no_coarse_node_draws_a_cave`.
   `a_prepared_job_finds_its_valleys_made`. `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens
   `cave_gallery`, on the test land, and `cave_mouth_in_a_wall`, in a canyon: the test land has no wall steep enough.
-- Counts, printed in the PR: mouths per km of canyon wall (maps with canyons) and per km² round each gate eye. Fewer than one per 2 km of
-  wall: the lever is a roof of 2 under any column that stands 6 or more above its lowest neighbour, in the same PR.
+- Counts, by `examples/cave_mouths`: 37 mouths a kilometre of canyon wall, 169 of them in 4 km² of one canyon. 49 are two blocks high or more, and 22
+  of those can be walked into from the ground beside. With the roof of 8 there too it would be 40. None in a square kilometre round each of the four gate
+  eyes, where no canyon is. (Fewer than one per 2 km of wall would have asked for a roof of 2 under any column that stands 6 or more above its
+  lowest neighbour.)
 
 **Step 3. Ramps, shafts and great halls.**
 - Sees: a way down on foot, a shaft into a room, a hall.
@@ -696,9 +698,9 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 
 ## 14. Where this design is weakest
 
-1. **Ways in may be too few.** Until the canyons are on (§12.21.11, step 4) the ways in are natural cliffs and two sinkholes a square kilometre
-   of low land. A player may walk a long time over closed ground. Steps 2 and 4 count the ways in round the gate eyes and the start. The
-   levers: `SINKHOLES`, and a roof of 2 under any steep column. How many are enough is the owner's to see (set 4).
+1. **Ways in may be too few.** A canyon has plenty. Outside one the ways in are natural cliffs, which are so rare that step 2 found no mouth in
+   4 km² round the gate eyes, and two sinkholes a square kilometre of low land. A player may walk a long time over closed ground. Step 4 counts
+   again. The levers: `SINKHOLES`, and a roof of 2 under any steep column. How many are enough is the owner's to see (set 4).
 2. **The grid may still show.** At 25 degrees it no longer looks like streets (§11, set 1), but every crack runs roughly one of two ways, and nodes
    lie some 96 apart. The levers that are left cost little: more jitter, a diagonal in one cell in four.
 3. **Mouths in rows some 32 blocks apart** may still look made in a wall 390 high. A height that differs by square would end galleries at the
