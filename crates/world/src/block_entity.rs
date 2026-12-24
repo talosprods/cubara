@@ -174,7 +174,7 @@ impl TimedProcess for Furnace {
 
             // Run until the nearer of: this item finishing, or the fire going
             // out. Never past `left`.
-            let to_finish = (recipe.ticks - self.progress) as u64;
+            let to_finish = recipe.ticks.saturating_sub(self.progress) as u64;
             let run = to_finish.min(self.burning as u64).min(left);
             self.progress += run as u32;
             self.burning -= run as u32;

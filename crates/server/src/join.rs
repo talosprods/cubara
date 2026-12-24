@@ -6,7 +6,7 @@
 //! finished while doing nothing.
 
 use cubara_sim::PlayerId;
-use cubara_voxel::{BlockRegistry, ItemRegistry};
+use cubara_voxel::{BlockRegistry, ItemRegistry, RecipeBook, SmeltBook};
 
 use crate::wire::ServerMessage;
 
@@ -54,17 +54,31 @@ impl std::fmt::Display for JoinError {
 
 impl std::error::Error for JoinError {}
 
-/// Check a `Welcome` against our own registries.
+/// One number for how a build behaves beyond its names: how it makes the
+/// land from a seed, and its recipes. Two builds that differ here would see
+/// different ground under each other's feet.
+pub fn rules_fingerprint(recipes: &RecipeBook, smelting: &SmeltBook) -> u64 {
+    let all = [
+        cubara_world::WORLDGEN_VERSION.to_string(),
+        recipes.fingerprint().to_string(),
+        smelting.fingerprint().to_string(),
+    ];
+    cubara_voxel::fingerprint::of_names(all.iter().map(String::as_str))
+}
+
+/// Check a `Welcome` against our own registries and rules.
 pub fn accept(
     welcome: &ServerMessage,
     blocks: &BlockRegistry,
     items: &ItemRegistry,
+    rules: u64,
 ) -> Result<Joined, JoinError> {
     let ServerMessage::Welcome {
         seed,
         you,
         blocks: theirs_blocks,
         items: theirs_items,
+        rules: theirs_rules,
         tick,
     } = welcome
     else {
@@ -77,6 +91,7 @@ pub fn accept(
     for (which, ours, theirs) in [
         ("blocks", blocks.fingerprint(), *theirs_blocks),
         ("items", items.fingerprint(), *theirs_items),
+        ("land and recipes", rules, *theirs_rules),
     ] {
         if ours != theirs {
             return Err(JoinError::Mismatch {
@@ -155,12 +170,15 @@ mod tests {
         .expect("valid blocks")
     }
 
+    const RULES: u64 = 7;
+
     fn welcome(blocks: u64, items: u64) -> ServerMessage {
         ServerMessage::Welcome {
             seed: 42,
             you: PlayerId(1),
             blocks,
             items,
+            rules: RULES,
             tick: 9,
         }
     }
@@ -172,7 +190,7 @@ mod tests {
         let i = items_named(&["cubara:stone", "cubara:soil"]);
         let msg = welcome(b.fingerprint(), i.fingerprint());
         assert_eq!(
-            accept(&msg, &b, &i),
+            accept(&msg, &b, &i, RULES),
             Ok(Joined {
                 seed: 42,
                 you: PlayerId(1),
@@ -190,7 +208,7 @@ mod tests {
         let theirs = items_named(&["cubara:stone", "cubara:soil", "cubara:iron"]);
 
         let msg = welcome(b.fingerprint(), theirs.fingerprint());
-        match accept(&msg, &b, &ours) {
+        match accept(&msg, &b, &ours, RULES) {
             Err(JoinError::Mismatch { which, .. }) => assert_eq!(which, "items"),
             other => panic!("a client with different items was let in: {other:?}"),
         }
@@ -205,7 +223,7 @@ mod tests {
         let i = items_named(&["cubara:stone"]);
 
         let msg = welcome(theirs.fingerprint(), i.fingerprint());
-        match accept(&msg, &ours, &i) {
+        match accept(&msg, &ours, &i, RULES) {
             Err(JoinError::Mismatch { which, .. }) => assert_eq!(which, "blocks"),
             other => panic!("a client with different blocks was let in: {other:?}"),
         }
@@ -222,7 +240,10 @@ mod tests {
 
         let msg = welcome(b.fingerprint(), theirs.fingerprint());
         assert!(
-            matches!(accept(&msg, &b, &ours), Err(JoinError::Mismatch { .. })),
+            matches!(
+                accept(&msg, &b, &ours, RULES),
+                Err(JoinError::Mismatch { .. })
+            ),
             "a rename that kept the count was let through"
         );
     }
@@ -239,7 +260,7 @@ mod tests {
 
         let msg = welcome(b.fingerprint(), theirs.fingerprint());
         assert!(
-            accept(&msg, &b, &ours).is_ok(),
+            accept(&msg, &b, &ours, RULES).is_ok(),
             "the same assets in a different file order were refused"
         );
     }
@@ -249,8 +270,24 @@ mod tests {
         let b = blocks_named(&["cubara:stone"]);
         let i = items_named(&["cubara:stone"]);
         assert_eq!(
-            accept(&ServerMessage::Tick(7), &b, &i),
+            accept(&ServerMessage::Tick(7), &b, &i, RULES),
             Err(JoinError::NotAWelcome)
         );
+    }
+
+    /// Same names, other land or other recipes: not the same game.
+    #[test]
+    fn a_build_with_other_rules_is_refused() {
+        let b = blocks_named(&["cubara:stone"]);
+        let i = items_named(&["cubara:stone"]);
+        let msg = welcome(b.fingerprint(), i.fingerprint());
+        assert!(accept(&msg, &b, &i, RULES).is_ok());
+        assert!(matches!(
+            accept(&msg, &b, &i, RULES + 1),
+            Err(JoinError::Mismatch {
+                which: "land and recipes",
+                ..
+            })
+        ));
     }
 }
