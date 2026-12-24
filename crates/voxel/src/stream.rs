@@ -520,6 +520,13 @@ mod tests {
             .filter(|q| q[0].1.face() == Face::PosX)
             .collect();
         assert!(!walls.is_empty());
+        // Over the edge it bends: the lip is lower there than its block.
+        let all = quads(&mesh);
+        for lip in all.iter().filter(|q| q[0].1.face() == Face::PosY) {
+            for (at, _) in &lip[2..] {
+                assert_eq!(at[1].rem_euclid(16), RUNS_16THS[1] - BEND_16THS);
+            }
+        }
         for [low, _, high, _] in &walls {
             assert!(low.0[1] < high.0[1]);
         }
@@ -601,6 +608,50 @@ mod tests {
         }
         let asked = [corners(4, 5).len(), corners(6, 4).len(), foot().count()];
         assert!(asked.iter().all(|n| *n > 1), "{asked:?}");
+    }
+
+    /// A fall into a lake comes down to the lake's surface, which stands
+    /// under the top of its row: no slit between the two.
+    #[test]
+    fn a_fall_into_a_lake_comes_down_to_its_surface() {
+        let mesh = laid(|p| match p {
+            [_, ..=6, _] => "lake",
+            [5, 7..=12, 5] => "falls",
+            _ => "",
+        });
+        let quads = quads(&mesh);
+        let walls = || quads.iter().filter(|q| q[0].1.face() as usize / 2 != 1);
+        assert_eq!(walls().count(), 4 * 6, "four walls of six blocks");
+        let lowest = walls().flatten().map(|c| c.0[1]).min();
+        assert_eq!(lowest, Some(6 * 16 + STANDS_16THS));
+    }
+
+    /// The greedy pass leaves water that runs to this module and says so, and
+    /// keeps all other water.
+    #[test]
+    fn the_greedy_pass_leaves_what_runs() {
+        let registry = registry();
+        let id = |name: &str| registry.id_of(name).expect(name);
+        let (stone, lake) = (id("cubara:stone"), id("cubara:water"));
+        let runs = id("cubara:water_flowing_3");
+        let ctx = crate::MeshContext {
+            registry: &registry,
+            layer_of: &|_| 0,
+        };
+        let mesh = |brook: BlockId| {
+            let chunk = Chunk::from_fn(|x, y, _| match (x, y) {
+                (_, 0) => stone,
+                (..=7, 1) => lake,
+                (_, 1) => brook,
+                _ => BlockId::AIR,
+            });
+            chunk.build_node_mesh(&ctx)
+        };
+        let widest = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.x()).max();
+        let (still, running) = (mesh(lake), mesh(runs));
+        assert!(!still.runs && running.runs);
+        assert_eq!(widest(&still.water), Some(16));
+        assert_eq!(widest(&running.water), Some(8), "the lake's faces alone");
     }
 
     /// The eight ways, and none.
