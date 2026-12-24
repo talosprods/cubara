@@ -189,9 +189,12 @@ fn a_new_world_forgets_the_water_of_the_last() {
         let water = s.terrain().water;
         s.set_block([0, TOP, 0], water);
     };
+    let under = |s: &Server| s.world.block_at(0, TOP - 1, 0, s.terrain());
     pour(&mut s);
     run_out(&mut s);
-    s.new_world(5);
+    // The same land, so that only the floor is not there.
+    s.new_world(s.world.seed());
+    assert_eq!(under(&s), BlockId::AIR, "the floor went with its world");
     let who = s.local.expect("a local client");
     s.sim.player_mut(who).pos = FixedVec3::from_blocks(0, TOP, 0);
     pour(&mut s);
@@ -199,8 +202,7 @@ fn a_new_world_forgets_the_water_of_the_last() {
         s.sim.tick += 1;
         s.tick_world();
     }
-    let under = s.world.block_at(0, TOP - 1, 0, s.terrain());
-    assert_ne!(under, BlockId::AIR, "it lies on a floor that is gone");
+    assert_ne!(under(&s), BlockId::AIR, "it lies on a floor that is gone");
 }
 
 /// Water poured where eight chunks meet needs all eight a step later. Each is worked out
