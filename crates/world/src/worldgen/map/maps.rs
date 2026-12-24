@@ -963,6 +963,22 @@ impl Maps {
     /// regions they are made from first: part 1 of every cell it meets, and
     /// part 3 of every canyon that lifts it when the job reads the walls.
     fn prepare_canyons(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        // The lake guard (`Hydro::lifted`) asks whether a canyon lifts the square of a
+        // lake the job reads, whose middle lies up to the gather's reach outside the area
+        // and whose square reaches up to 1.6 radii from it: the plans of the cells that
+        // area meets are made here too, on the worker, not by the thread that asks.
+        if self.lakes {
+            let grow = LAKE_GUARD_GROW;
+            for (ci, cj) in cells_meeting(
+                [min[0] - grow, min[1] - grow],
+                [max[0] + grow, max[1] + grow],
+            ) {
+                for k in part1_regions(ci, cj) {
+                    self.make_with_parents(k);
+                }
+                self.canyon_cell_by(ci, cj, true);
+            }
+        }
         for (ci, cj) in cells_meeting(min, max) {
             for k in part1_regions(ci, cj) {
                 self.make_with_parents(k);
@@ -1025,6 +1041,11 @@ impl Maps {
         Some(top)
     }
 }
+
+/// How far past the area a job reads a lake's square can reach, blocks (chosen, covers the
+/// biggest lake: 0.13 of a spacing of 16,384 is 2,130 radius, 1.6 of it 3,408, and the
+/// gather's pad of half a spacing, 8,192, is more than the middle can lie outside).
+const LAKE_GUARD_GROW: i32 = 8_192 + 3_500;
 
 /// The map-level-1 regions part 1 of cell `(ci, cj)` reads: the cell and 32 km
 /// round it (its lines' query reaches three node spacings out, and a
