@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::*;
 use crate::node::NodeKey;
-use crate::worldgen::canyon::tests_walls::fixture_with_layers;
+use crate::worldgen::canyon::tests_walls::fixture;
 use crate::worldgen::canyon::Kind;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::maps::{Maps, VALLEY_SQUARE};
@@ -221,8 +221,13 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
     let land = gen.unsunk();
     let ways = TURNS.map(|(up, _)| [up, up.map(|v| -v)]).concat();
     let (mut asked, mut taken, mut too_deep) = (0, 0, 0);
-    for (node, mouth) in net.nodes_near([-SIDE / 2; 2], [SIDE / 2 - 1; 2], 0) {
-        let floor = land.top_at(mouth) + 1 - (DEPTH[0] + DEPTH[1]) / 2;
+    let nodes = net.nodes_near([-SIDE / 2; 2], [SIDE / 2 - 1; 2], 0);
+    let depths = [(DEPTH[0] + DEPTH[1]) / 2, DEPTH[1]];
+    for (depth, (node, mouth)) in depths
+        .into_iter()
+        .flat_map(|depth| nodes.iter().map(move |&node| (depth, node)))
+    {
+        let floor = land.top_at(mouth) + 1 - depth;
         let shape = Shape::of(net, node, floor);
         for &up in &ways {
             asked += 1;
@@ -523,10 +528,11 @@ fn a_job_finds_its_sinkholes_decided_after_others() {
 
 /// **With the valleys that those near it go by**, whose level is read in the middle of a
 /// square of the land, farther off than any land that a node looks at. So a canyon can
-/// lift none of that land and yet such a middle, and has to be made for it.
+/// lift none of that land and yet such a middle, and has to be made for it. (On maps
+/// without rock layers: those make the canyons ready over a wider area.)
 #[test]
 fn the_valleys_of_a_jobs_sinkholes_are_made_ready() {
-    let fixture = fixture_with_layers(Kind::Wide);
+    let fixture = fixture(Kind::Wide);
     let (canyon, seed) = (fixture.canyon(), fixture.gen().seed());
     let valleys = |at: [i32; 2]| {
         let (min, max) = (at.map(|v| v - DECIDES), at.map(|v| v + DECIDES));
@@ -545,7 +551,7 @@ fn the_valleys_of_a_jobs_sinkholes_are_made_ready() {
     let north = (lo[0]..hi[0]).step_by(64);
     let north = north.map(|x| [x, lo[1] - DECIDES - 1]).find(goes_by_it);
     for at in [west, north].map(|at| at.expect("a place beside the canyon")) {
-        let gen = WorldGen::with_maps(seed, Maps::with_layers(fixture.gen().maps().seed()));
+        let gen = WorldGen::with_maps(seed, Maps::with_canyons(fixture.gen().maps().seed()));
         gen.prepare_sinkholes(at, at);
         for square in valleys(at) {
             gen.valley_level(square);

@@ -124,7 +124,7 @@ impl Fixture {
 
 /// The test canyon of `kind`: the narrow one lies across a range, the wide
 /// one on plain land.
-pub(super) fn fixture(kind: Kind) -> Fixture {
+pub(crate) fn fixture(kind: Kind) -> Fixture {
     fixture_in(Maps::with_canyons(SEED), kind)
 }
 
