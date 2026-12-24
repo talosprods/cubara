@@ -36,6 +36,7 @@ fn fixture_blocks() -> TerrainBlocks {
         soil: BlockId(2),
         stone: BlockId(3),
         rock: TerrainBlocks::plain_rock(BlockId(3)),
+        ore: TerrainBlocks::plain_rock(BlockId(3)),
         water: cubara_voxel::BlockId(u16::MAX),
     }
 }

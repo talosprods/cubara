@@ -5,6 +5,9 @@
 //! of its cell, **kept as an integer times 512 and never rounded**, so a whole
 //! chunk and a block alone cannot come to two answers.
 //!
+//! **A calm cell**, all of whose corners say that nothing winds, is not mixed: at a
+//! canyon the rock is the walls' own, tilted by each column's tilt.
+//!
 //! > Go down from the highest boundary. The block belongs to the first boundary
 //! > that lies at or below it, and that has at least 3 blocks of room up to the
 //! > lowest of the boundaries above it.
@@ -14,6 +17,7 @@ use cubara_voxel::Chunk;
 use super::beds::{Boundary, REACH};
 use super::winding::Corner;
 use super::{Bed, Layers};
+use crate::worldgen::canyon::calm::{Calms, Wind};
 use crate::worldgen::rock_height;
 
 /// Blocks between two corners of the lattice.
@@ -24,6 +28,8 @@ const PARTS: i32 = CELL * CELL * CELL;
 /// is measured across the stack; in steep rock a bed is thinner than that along
 /// every axis, and a bed near one block thick shows as loose blocks.
 const THIN: i32 = 3 * 256;
+/// A column's tilt that nobody has asked.
+const UNKNOWN: i64 = i64::MIN;
 
 /// What the rule remembers on its way down at one place. `ONE` is how many parts
 /// of 1/256 block the heights it is given count: 1 at a corner, [`PARTS`] inside
@@ -65,8 +71,9 @@ thread_local! {
 type Over = [i32; 8];
 
 /// The corners of the cells a job reads, each made once.
-pub(super) struct Corners<'a> {
+pub(crate) struct Corners<'a> {
     layers: &'a Layers,
+    calms: Calms<'a>,
     /// The first cell and how many corners there are, by axis.
     first: [i32; 3],
     n: [usize; 3],
@@ -74,6 +81,9 @@ pub(super) struct Corners<'a> {
     /// The boundaries a cell can lie on, the highest first: kept here to be
     /// filled again for each cell.
     near: Vec<(Bed, Over)>,
+    /// The canyon's tilt at each column of the cells, x first, [`UNKNOWN`] where
+    /// nobody has asked yet; empty where no cell is calm.
+    tilts: Vec<i64>,
     /// How many cells were one bed whole, and how many boundaries the rows of the
     /// others had to go by.
     #[cfg(test)]
@@ -83,16 +93,23 @@ pub(super) struct Corners<'a> {
 }
 
 impl<'a> Corners<'a> {
-    /// For the blocks `lo` to `hi`, both included.
+    /// For the blocks `lo` to `hi`, both included, far from every canyon.
     pub(super) fn new(layers: &'a Layers, lo: [i32; 3], hi: [i32; 3]) -> Self {
+        Self::over(layers, Calms::default(), lo, hi)
+    }
+
+    /// For the blocks `lo` to `hi`, both included, near the canyons `calms`.
+    pub(crate) fn over(layers: &'a Layers, calms: Calms<'a>, lo: [i32; 3], hi: [i32; 3]) -> Self {
         let first = lo.map(|v| v.div_euclid(CELL));
         let n = std::array::from_fn(|a| (hi[a].div_euclid(CELL) - first[a]) as usize + 2);
         Self {
             layers,
+            calms,
             first,
             n,
             kept: vec![None; n[0] * n[1] * n[2]],
             near: Vec::new(),
+            tilts: Vec::new(),
             #[cfg(test)]
             whole: 0,
             #[cfg(test)]
@@ -100,9 +117,12 @@ impl<'a> Corners<'a> {
         }
     }
 
-    /// For the blocks `lo` to `hi` and the blocks `reach` round them.
-    pub(super) fn round(layers: &'a Layers, lo: [i32; 3], hi: [i32; 3], reach: i32) -> Self {
-        Self::new(layers, lo.map(|v| v - reach), hi.map(|v| v + reach))
+    /// Whether `block` is one of those it is for.
+    pub(crate) fn has(&self, block: [i32; 3]) -> bool {
+        (0..3).all(|a| {
+            let cell = block[a].div_euclid(CELL) - self.first[a];
+            (0..self.n[a] as i32 - 1).contains(&cell)
+        })
     }
 
     pub(super) fn seed(&self) -> u64 {
@@ -118,8 +138,13 @@ impl<'a> Corners<'a> {
             {
                 MADE.with(|made| made.set(made.get() + 1));
             }
+            let wind = if self.calms.is_free() {
+                Wind::FREE
+            } else {
+                self.calms.wind(cell.map(|v| v * CELL))
+            };
             let place = cell.map(|v| i64::from(v) * i64::from(CELL));
-            Corner::at(self.layers.seed, place)
+            Corner::at(self.layers.seed, place, wind)
         })
     }
 
@@ -156,20 +181,16 @@ impl<'a> Corners<'a> {
     /// the cell.
     fn fill(&mut self, cell: [i32; 3], mut put: impl FnMut(usize, usize, usize, Bed)) {
         let (corners, heights) = self.corners_of(cell);
+        if is_calm(&corners) {
+            self.fill_calm(cell, put);
+            return;
+        }
         if let Some(bed) = self.one_bed(&corners, &heights) {
             #[cfg(test)]
             {
                 self.whole += 1;
             }
-            let side = CELL as usize;
-            for block in 0..PARTS as usize {
-                put(
-                    block % side,
-                    block / side % side,
-                    block / (side * side),
-                    bed,
-                );
-            }
+            put_whole(bed, put);
             return;
         }
         for row in 0..(CELL * CELL) as usize {
@@ -202,6 +223,63 @@ impl<'a> Corners<'a> {
             for (x, bed) in found.into_iter().enumerate() {
                 let bed = bed.expect("the list of near boundaries ends under every block");
                 put(x, y as usize, z as usize, bed);
+            }
+        }
+    }
+
+    /// The tilt of a canyon's rock at a column of the cells, worked out once.
+    fn tilt(&mut self, x: i32, z: i32) -> i64 {
+        let across = (self.n[0] - 1) * CELL as usize;
+        if self.tilts.is_empty() {
+            self.tilts = vec![UNKNOWN; across * (self.n[2] - 1) * CELL as usize];
+        }
+        let at = [(x, 0), (z, 2)].map(|(v, a)| (v - self.first[a] * CELL) as usize);
+        let kept = &mut self.tilts[at[0] + across * at[1]];
+        if *kept == UNKNOWN {
+            *kept = self.calms.tilt(x, z);
+        }
+        *kept
+    }
+
+    /// [`fill`](Self::fill) of a calm cell: every boundary lies at its own place,
+    /// and each column at its own tilt.
+    fn fill_calm(&mut self, cell: [i32; 3], mut put: impl FnMut(usize, usize, usize, Bed)) {
+        let low = cell.map(|v| v * CELL);
+        let mut heights = [0; (CELL * CELL) as usize];
+        for (k, height) in heights.iter_mut().enumerate() {
+            let [x, z] = [k as i32 % CELL, k as i32 / CELL];
+            *height = rock_height(low[1]) - self.tilt(low[0] + x, low[2] + z);
+        }
+        let lowest = *heights.iter().min().expect("columns");
+        let highest = heights.iter().max().expect("columns") + i64::from(CELL - 1) * 256;
+        // From the highest boundary that has a say in the cell, down to the first
+        // that lies under it with room to spare.
+        let mut near: Vec<(Bed, i64)> = Vec::new();
+        for boundary in self.layers.near(highest) {
+            if boundary.at > highest + i64::from(THIN) {
+                continue;
+            }
+            near.push((boundary.bed, boundary.at));
+            if boundary.at + i64::from(THIN) <= lowest {
+                break;
+            }
+        }
+        let bed_at = |height: i64| {
+            let mut above = Above::<1>::NOTHING;
+            let found = near
+                .iter()
+                .position(|(_, at)| above.is_in((height - at) as i32));
+            found.expect("the last boundary lies under every block")
+        };
+        let bed = bed_at(lowest);
+        if bed == bed_at(highest) {
+            put_whole(near[bed].0, put);
+            return;
+        }
+        for (k, height) in heights.into_iter().enumerate() {
+            let [x, z] = [k % CELL as usize, k / CELL as usize];
+            for y in 0..CELL as usize {
+                put(x, y, z, near[bed_at(height + 256 * y as i64)].0);
             }
         }
     }
@@ -250,7 +328,8 @@ impl<'a> Corners<'a> {
         for k in cells(2) {
             for j in cells(1) {
                 for i in cells(0) {
-                    let (_, heights) = self.corners_of([i, j, k]);
+                    let (corners, heights) = self.corners_of([i, j, k]);
+                    let calm = is_calm(&corners);
                     let low = [i, j, k].map(|v| v * CELL);
                     let part = |a: usize| {
                         let first = (lo[a] - low[a]).max(0);
@@ -258,6 +337,14 @@ impl<'a> Corners<'a> {
                     };
                     for z in part(2) {
                         for y in part(1) {
+                            if calm {
+                                for x in part(0) {
+                                    let block = [low[0] + x, low[1] + y, low[2] + z];
+                                    let tilt = self.tilt(block[0], block[2]);
+                                    put(block, rock_height(block[1]) - tilt);
+                                }
+                                continue;
+                            }
                             // Along a row the height changes by a fixed step.
                             let end = |x: usize| {
                                 let [y, z] = [y, z].map(i64::from);
@@ -279,8 +366,15 @@ impl<'a> Corners<'a> {
     }
 
     /// The bed of one block, and its height in the stack (1/256 block).
-    pub(super) fn bed_at(&mut self, block: [i32; 3]) -> (Bed, i64) {
+    pub(crate) fn bed_at(&mut self, block: [i32; 3]) -> (Bed, i64) {
         let (corners, heights) = self.corners_of(block.map(|v| v.div_euclid(CELL)));
+        if is_calm(&corners) {
+            let height = rock_height(block[1]) - self.tilt(block[0], block[2]);
+            let mut above = Above::<1>::NOTHING;
+            let holds = |boundary: &Boundary| above.is_in((height - boundary.at) as i32);
+            let found = self.layers.near(height).find(holds);
+            return (found.expect("the boundaries have no end").bed, height);
+        }
         let [x, y, z] = block.map(|v| v.rem_euclid(CELL));
         let parts: [i32; 8] = std::array::from_fn(|q| {
             let part = |far: usize, at: i32| if far == 0 { CELL - at } else { at };
@@ -298,10 +392,29 @@ impl<'a> Corners<'a> {
     }
 }
 
+/// Every block of a cell lies in `bed`.
+fn put_whole(bed: Bed, mut put: impl FnMut(usize, usize, usize, Bed)) {
+    let side = CELL as usize;
+    for block in 0..PARTS as usize {
+        put(
+            block % side,
+            block / side % side,
+            block / (side * side),
+            bed,
+        );
+    }
+}
+
+/// Whether nothing winds anywhere in a cell with these corners.
+#[inline]
+fn is_calm(corners: &[Corner; 8]) -> bool {
+    corners.iter().all(|corner| corner.calm)
+}
+
 /// How far a place at `height` in the stack lies above a boundary, 1/256 block.
 #[inline(always)]
 fn over(boundary: &Boundary, corner: &Corner, height: i64) -> i32 {
-    (height - boundary.edge(&corner.shifts)) as i32
+    (height - boundary.edge(corner)) as i32
 }
 
 /// Whether no block at or above `lowest` can lie in a bed below `boundary`: it is
@@ -323,6 +436,7 @@ impl Layers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worldgen::canyon::calm::WHOLE;
     use crate::worldgen::map::hashing::hash;
     use crate::worldgen::map::rock::Stack;
 
@@ -347,6 +461,8 @@ mod tests {
                 cell.kept[q] = Some(Corner {
                     drop: (drop + near(step, 0, 200)) as i32,
                     shifts: [20, 31, 42].map(|by| (near(h, by, 900) + near(step, by, 100)) as i32),
+                    open: WHOLE,
+                    calm: false,
                 });
             }
             let mut beds = vec![Bed::default(); PARTS as usize];

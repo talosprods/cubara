@@ -321,14 +321,12 @@ impl WorldGen {
             let own = self.ground_at(x, z);
             !carved
                 && !own.in_a_river()
-                && self.material_at(
-                    x,
-                    surface,
-                    z,
+                && self.material_of(
+                    [x, surface, z],
                     surface,
                     own.cover,
                     own.water.is_some(),
-                    blocks,
+                    &Rocks::unnamed(self, blocks),
                 ) == oak.grows_on
         })
     }
