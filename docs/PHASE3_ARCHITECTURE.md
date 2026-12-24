@@ -10487,8 +10487,8 @@ blocks.
    - **A canyon's walls are made from the lines the columns read**, with the rule
      (`Maps::walls_hydro`), so the wall stands where the column's river is; the regions part 3 is
      made from are 32 nodes wider (`canyon::walls::regions`).
-6. **Not in it: a line held down after it leaves a lake** (§12.29 item 2) is still held only to its
-   own end. Where a river crosses a lobe of an outline well over the lake's water, the next line
+6. **Not in it: a line held down after it leaves a lake** (§12.29 item 2) was held only to its
+   own end (repaired by #609, §12.31: the hold lasts across the joint). Where a river crosses a lobe of an outline well over the lake's water, the next line
    starts at its own bed again. Seen on map level 2 round lakes of map level 1 (up to 12 blocks);
    round the small lakes on map level 3 no joint steps by more than a block after this rule. It
    needs the lake a line comes from, which is a walk up a tree that branches, and is left for #569.
@@ -10511,6 +10511,84 @@ blocks.
    water there are higher, and the bank with them. Nothing else of a line moves (no point, no width,
    no water), no lake moves, no canyon moves, and the maps (the regions' pins) do not change by a bit.
    It goes into the game with the lakes, as world version 8.
+
+### 12.31 A line knows the lake that still holds its river (#609)
+
+§12.29 item 2 holds a line that leaves a lake down at the lake's level until its own bed is at or
+under the water. The hold was a variable of that one line (`Hydro::remember`), so it ended where the
+line ended: the next line down the river started at its own bed, which on steep land beside a lake
+is higher, and the bed stepped up at the joint (§12.30 item 6). Seen on this land at one small lake
+of 1,101 of five seeds: seed 2000, the lake of level 1 at (113340, 76152), radius 222, 5.05 blocks;
+with the mountains of #357 two lakes, the worst 11.10 blocks.
+
+1. **The rule.** A hold lasts until the river's own bed is at or under the lake's water, over as many
+   lines as that takes. The line downstream of a held line starts at the level the held line ends
+   at, and stays at it up to the point where its own bed is at or under it. Nothing is raised by it
+   and no fall is made: the rule only moves beds down.
+2. **The arms beside a held river.** All lines of a node end at one point. Where a lake still holds
+   one of them there, every other arm of the node ends at that level too: it slopes down to it in a
+   straight line from its own first point (or from the shore of the lake it left), wherever that is
+   lower than its own bed. So no arm drops onto the held river at the joint and the line downstream
+   starts at one height for all of them. Of two arms held by two lakes the lower level counts.
+3. **How it is found** (`Hydro::hold_out`, the mirror of `Hydro::lake_ahead`). The river tree says
+   which nodes run into a node (`Hydro::arms_of`, the rule `jobs_of` draws the arms by). The line of
+   each arm is laid where `river_line` lays it (`river_line::line_place`) and asked point by point for
+   the lake that holds it (`hydro::lake_over`): it touches no lake, it ends in one, or it leaves one
+   (`hydro::Leave`). A node's lines are held at their end by the lake an arm leaves, or by the hold
+   of the node an arm comes from if that arm touches no lake, and only where the bed at the lines'
+   end (`RiverNode::h_mid`, the lowest of a line) is still over the level. A line's `Job` carries
+   two levels: `held`, the hold of the node its arm comes from (where it starts), and `ends`, the
+   hold of its own node (where all arms end).
+4. **Carried on `Job`**, for the reason of §12.30 item 3: the walk reads the regions' river lists, the
+   lakes' records and the lines' places, never a line a question drew, so a line stays a function of
+   (seed, map level, node, arm) from every place, in any order, with a cold or a warm scratch
+   (`a_line_held_from_above_is_the_same_from_any_place`). The walk's steps are remembered in the
+   caller's own scratch (`Near`), as the steps down are.
+5. **Where the walk ends.** The rule has no bound; the walk has one, which is what a line may cost.
+   - `HOLD_WALK`, 8 lines (`hydro/mod.rs`; chosen, not derived): a line looks at most that many lines
+     up for the lake it is held by. A node's `ends` looks one line further than its arms' `held`, so
+     a line that starts held finds its own hold at its end.
+   - What the bound leaves (`the_holds_past_the_walk_measured`, which walks four times as far): of
+     205,957 river nodes round lakes of three seeds, on map levels 1 to 3, 40 are held at their end;
+     the lake was left 1 line up at 26 of them, 2 lines at 8, 3 or 4 at 5, 5 to 8 at 1, and further
+     up at none. The deepest hold lies 48.9 blocks under the line's own bed one line down, 3.7 blocks
+     two lines down, 0.46 block three or four down, 0.21 block five to eight down. With a walk of 4
+     lines the lake of #609 kept a step of 3.05 blocks where the walk ended (on map level 3, where a
+     line is 32 blocks long); with 8 it keeps none. A hold from further up than the walk looks would
+     leave a step up where the walk ends; none is seen.
+   - **Most nodes are not walked** (`Hydro::no_lake_above`): where the lakes of the square the walk
+     can reach are all in one region's list and none touches it, there is nothing to find. On map
+     level 3, which chooses no lake of its own, the list of the region of map level 2 answers as
+     well. A walk under way is given up the same way once what is left of it has no lake to find.
+     It is a shortcut and not a rule: `a_hold_past_the_walk_is_counted` asserts that the nodes it
+     skips, and every fourth of the others, have the answer of a query that walks everywhere
+     (`Hydro::walking_everywhere`).
+   - **What it costs.** Drawing the lines of a square of 128 nodes a side round the origin of two
+     seeds, in questions of 8 nodes a side from one scratch, against the same lines without the
+     walk (`Hydro::holding(0)`): map level 3, 951 and 1,410 lines, 3.5 to 4.3 ms and 4.9 to 6.1 ms
+     (about a quarter more; of 256 nodes sampled there 157 are not walked); map
+     level 2, 60 to 79 ms and 62 to 82 ms; map level 1, 399 to 455 ms and 300 to 352 ms. Measured
+     once with a test that is not kept; `--bench worldgen` has not been run on it.
+6. **What it reads beyond a question's area.** The river lists of the regions up to 9 nodes up the
+   river and of the nodes beside those, and on map level 3 the lakes of the node's region of map
+   level 2. A canyon is decided from lines without it (`Hydro::unguarded`, as §12.30 item 5): no
+   canyon moves by this rule.
+7. **Measured** (`no_river_rises_downstream_across_a_joint_near_a_lake`, the lakes and joints of
+   §12.30 item 7, on the land of world version 9):
+
+   | | Small lakes | With a joint within 400 blocks | Step over 1/4 block | Over 1 block | Over 3 blocks | Worst |
+   |---|---|---|---|---|---|---|
+   | Before, seeds 1000 to 5000 | 1,101 | 1,092 | 3 | 1 | 1 | 5.05 |
+   | After | 1,101 | 1,092 | 0 | 0 | 0 | 0.06 |
+
+   The test allowed one exception before and allows none now.
+   `the_hold_of_a_lake_lasts_across_the_joint` pins the case by rule at the lake it was seen at.
+8. **What it moves in the world.** The beds of river lines downstream of a lake whose outline the
+   river leaves over land higher than the lake's water: they stay at the lake's level for a few
+   lines more instead of stepping up, so the channel is cut deeper there (it was already cut that
+   deep on the line at the shore), and the arms that join such a river slope down to it. No point,
+   width or water of a line moves, no lake moves, no canyon moves, and the maps (the regions' pins)
+   do not change by a bit.
 
 ### 12.27 The designs of 23 December 2026, and what they share
 
