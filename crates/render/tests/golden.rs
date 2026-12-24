@@ -6872,11 +6872,14 @@ fn every_scene_shader_shows_one_hour() {
         assert!(mask.len() > 60, "{element}: only {} pixels", mask.len());
         for (name, t) in HOURS {
             let lighting = clear_hour(Some(t));
-            let mut over = cubara_render::Sky::over_daylight(&lighting);
-            if element == "water" {
+            let over = if element == "water" {
                 let mean = cubara_render::materials::mean_color("water").expect("a texture");
-                over *= cubara_render::sky::water_share(&lighting, mean.into());
-            }
+                cubara_render::Sky::over_daylight(&lighting)
+                    * cubara_render::sky::water_share(&lighting, mean.into())
+            } else {
+                let up = |light| cubara_render::aggregate::face_light(glam::Vec3::Y, light);
+                up(&lighting) / up(&Lighting::default())
+            };
             let frame = hour_picture(element, true, lighting).expect("a GPU");
             for c in 0..3 {
                 let mut off: Vec<f32> = mask

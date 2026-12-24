@@ -40,10 +40,11 @@ struct Frame {
     // `frame_uniform`).
     water: vec4<f32>,
     // .rgb the light of the sky alone (`render.rs`'s `Shade`): on a face that
-    // looks up, down, to the sun's side of the sky and to the other.
-    shade: array<vec4<f32>, 4>,
-    // .rgb the sky straight up. .w the share of its light that water keeps
+    // looks up, down, to the sun's side of the sky and to the other, and on the
+    // top of water, whose .w is the share of its light that water keeps
     // (`sky.rs`'s `water_share`): below 1 only in the dark.
+    shade: array<vec4<f32>, 5>,
+    // .rgb the sky straight up.
     zenith: vec4<f32>,
     // .xyz toward the sun, also while the moon lights the land; .w how strong
     // the glow round it is.
