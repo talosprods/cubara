@@ -25,6 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::keep;
 use crate::worldgen::hydro::{segment_distance, Hydro, Near};
 use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::ground::Made;
@@ -35,7 +36,6 @@ use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
 pub mod ground;
-pub(crate) mod keep;
 pub mod lift;
 mod most;
 pub mod walls;
