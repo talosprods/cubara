@@ -153,19 +153,19 @@ pub fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
 
 /// The first `n` places nearest the origin where the sky sees a floor under a column's
 /// surface. What the tests of a pit's walls and floors stand on. In the game the
-/// sinkholes have them, one place to each: a cave opens columns in its wall. The picture
-/// tests' land has the wide pits of its own caves, on a lattice of 16: such a column with
-/// the eight round it at 4 blocks the same.
+/// sinkholes have them, one place to each: a cave opens columns in its wall. (Fewer than
+/// `n`, where fewer lie as near as the first: [`NEAR`].) The picture tests' land has the
+/// wide pits of its own caves, on a lattice of 16: such a column with the eight round it
+/// at 4 blocks the same.
 pub fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
     if gen.cracks.is_some() {
-        let opened = |far| {
+        let opened = |far| -> Vec<_> {
             let holes = sinkholes_within(gen, far).into_iter();
-            holes.filter_map(move |hole| opened_the_deepest(gen, &hole))
+            let columns = holes.filter_map(|hole| opened_the_deepest(gen, &hole));
+            columns.take(n).collect()
         };
-        let few = [1_024, 2_048]
-            .into_iter()
-            .find(|&far| opened(far).count() >= n);
-        return opened(few.unwrap_or(4_096)).take(n).collect();
+        let mut found = NEAR.into_iter().map(opened);
+        return found.find(|found| !found.is_empty()).unwrap_or_default();
     }
     let pit = |x: i32, z: i32| {
         let c = gen.column(x, z);
@@ -319,8 +319,13 @@ pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], 
 /// Where the land has sunk into a cave, found by rule: the nearest to the origin.
 pub fn sinkhole(gen: &WorldGen) -> Option<Sinkhole> {
     let nearest = |far| sinkholes_within(gen, far).into_iter().next();
-    [1_024, 2_048, 4_096].into_iter().find_map(nearest)
+    NEAR.into_iter().find_map(nearest)
 }
+
+/// How far from the origin sinkholes are looked for, one after the other until there are
+/// some: the first circle, with all that decides them, lies in the four regions of the
+/// maps that meet at the origin.
+const NEAR: [i32; 3] = [1_024, 2_048, 4_096];
 
 /// Those within so many blocks of the origin, the nearest first.
 fn sinkholes_within(gen: &WorldGen, far: i32) -> Vec<Sinkhole> {
