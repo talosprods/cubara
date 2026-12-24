@@ -4,7 +4,7 @@
 (`PHASE3_ARCHITECTURE.md` §12.22.7 and §12.22.9). So nothing here waits for an answer. A value he did not give is marked **PROVISIONAL**,
 stands in one place in the code, and is in the table of §12. He sees the result, and his word replaces ours.
 
-It replaces the caves of 3D noise (`crates/world/src/worldgen/caves.rs`). It keeps decision 1 of #535, the roof, and adds the few
+It replaced the caves of 3D noise (§9). It keeps decision 1 of #535, the roof, and adds the few
 openings §12.22.9 allows. Decisions 2 to 5 of #535 were replaced by the giant canyons (§12.21) and stay replaced.
 
 **Labels on numbers.** [M] measured for this design with a small stand-alone sum (not the engine). [R] from this repository, with the place.
@@ -61,7 +61,7 @@ Most caves take a few minutes to walk through. One in ten goes on for half an ho
 | Water? | Only what the cave rule places: lakes in bowls, a stream in a closed channel, and the water of a drowned cell. Elsewhere the sea's water stands above its bed and nowhere else (§4.7) | Water that is closed by its shape, or by its cell's own border, needs no look at its neighbours and no simulation |
 | A volcano's pipe? | A piece of the same rule for a hollow, with no roof. The cracks stay out of its neck and out of the cone (§4.9) | One rule for what is hollow: the pit walk, the coarse levels and the light ask one thing |
 | The coarse levels and the far land? | They draw a sinkhole as the land it is, and the open mouths of a bare wall as the pits they are. Nothing else of a cave (§8.6) | The roof: a closed cave is never seen from outside |
-| Today's caves? | Leave the game. They stay, frozen, as the caves of the picture tests' land (§9) | 70 places in the tests build that land and most of the 45 golden pictures are made on it [R]: they guard the drawing, and do not have to move |
+| The caves of the noise? | Left the game in step 5. They stay, frozen, as the caves of the picture tests' land (§9) | 70 places in the tests build that land and most of the 45 golden pictures are made on it [R]: they guard the drawing, and do not have to move |
 
 ## 4. The rules
 
@@ -422,9 +422,8 @@ it reads before it starts: the levels of the squares that come within `READS` bl
 A coarser one reads caves only in a bare wall. What a canyon's is made from has the valleys round it, and what decides a sinkhole reads them. So a job up to
 quads of 16 blocks makes ready the sinkholes near it, with the land that they and their neighbours look at (`WorldGen::prepare_sinkholes`).
 
-**Whether a world has the cracks stands in its maps** (`Maps::with_cracks`), which every reader of one world shares: the server, the client, the
-far land and each worker make their generators over them, and all of these have the same caves. A server's loaded world and its new one get
-the caves of the world it was made over.
+**Every generator over a world's maps has the caves** (`WorldGen::with_maps`): the server, the client, the far land and each worker make theirs over
+the same maps, so all of these have the same caves. (In steps 2 to 4 a switch stood in the maps.)
 
 ## 7. Cost
 
@@ -440,7 +439,7 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 | A chunk with no piece in reach (seven in ten on the main levels, every one elsewhere) | **1 µs** | 42 draws in the middle [M] and a few box tests. Where the chance is 0, one read of `V` |
 | A chunk with a gallery | **15 µs** | 256 columns against three stretches of line, then some 800 blocks: a compare each and the rock's number [E] |
 | The mean chunk of the main levels | **4 µs** | 28% have the box of a piece in reach [M] |
-| A column | less than today | no cave sample; the pit walk only in an open wall. A test of the distance to a sinkhole, in the jobs that one reaches |
+| A column | less than before | no cave sample; the pit walk only in an open wall. A test of the distance to a sinkhole, in the jobs that one reaches. (Asked alone at a place where nothing has been asked before it decides the sinkholes near it first: 2.5 µs a column over the first hundred, against 0.9 [M, GitHub's Linux]) |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
 | A node, for its sinkhole | **0.05 ms**, once [M, GitHub's Linux] | one read of the ground; for one in seven some twenty more [E], and for the few that are left a look over 128 by 128 blocks. The last 4,096 are kept |
@@ -544,23 +543,24 @@ from pits (`pit_near`, as today), and a sinkhole is neither.
 §4.9: the pipe is a piece of `hollow` with no roof, and the cracks stay out of the neck and out of the cone. Whichever design lands first
 asks the pipe where the other will: before `hollow` exists, in front of `cave_at` in `level0`; after it, in `shape`.
 
-## 9. The caves that exist now
+## 9. The caves that were there before
 
-**What goes from the game:** the noise rule (`cave_at`, `CAVE_FREQ`, `CAVE_THRESHOLD`, `CAVE_SEED_MIX`, the cave term of `density_at`), the
-round pits it opens in the ground (#535's complaint), and the flooding of every cave under a wet column.
+**What went from the game in step 5:** the noise rule (`cave_at`, `CAVE_FREQ`, `CAVE_THRESHOLD`, `CAVE_SEED_MIX`, `density_at` with its cave term), the
+round pits it opened in the ground (#535's complaint), and the flooding of every cave under a wet column.
 
 **What stays, unchanged:** the cell rule and the seal (`level0`), `pit_floor` and `Column::top`, the coarse rule and its two guards
 (`row_is_cave`, `cave_opens_only_where_level_0_does`), `DISTANT_CAVE_DEPTH`, the visibility search. That is the machinery that draws a hole
 in the ground right at every distance, and an open wall, a drowned mouth and a crater need all of it.
 
-**Frozen for the tests:** the noise rule moves, to the bit, into `worldgen/test_caves.rs` behind the `test-land` feature, beside
-`test_land.rs`, and is what `WorldGen::over_test_land` answers with. `scripts/check-architecture.sh` gets the same rule for it as for the
+**Frozen for the tests:** the noise rule stands, to the bit, in `worldgen/test_caves.rs` behind the `test-land` feature, beside
+`test_land.rs`, and is what `WorldGen::over_test_land` answers with. `scripts/check-architecture.sh` has the same rule for it as for the
 old land, with a fixture under `scripts/selftest/`. Why: that land exists so that the pictures guard the drawing and not the land (its own
 header says so). 70 places in the tests build it [R]. Its noise opens a pit in about one column in twenty [C from the 5.4%] to test the
 pit machinery on, where the game has an open wall here and there. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
-For new pictures the test land can also be made with the cracks; its `V` is then that land's base height, 24.
+For new pictures the test land can also be made with the cracks (`over_test_land(..).with_cracks()`, behind the same feature: all that is left of the
+switch of steps 2 to 4); its `V` is then that land's base height, 24.
 
-**Worlds that exist.** `WORLDGEN_VERSION` goes up by one in step 5 and again in step 6 (the lead gives the numbers; a step that lands
+**Worlds that exist.** `WORLDGEN_VERSION` is 11 since step 5 and goes up again in step 6 (the lead gives the numbers; a step that lands
 beside another change of the land shares its number). A save of an older version is set aside untouched and a new world starts, as at
 every change of the land (`set_aside_as`; `a_save_of_worldgen_version_4_is_set_aside_untouched`). There is no migration: an old world's
 edits were made round caves that are gone.
@@ -586,8 +586,8 @@ pit shows today; the PR lists each with both pictures and says why the new one i
                                                                                                           '--> 8 mouths from afar (to be designed)
 ```
 
-Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, off in the game, with a flag `--caves cracks` for
-`--screenshot`, `--bench` and `--world <test dir>`. Every new test is seen red once, with a table "injected, caught by" in the PR.
+Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 they stood behind a switch, off in the game, with a flag
+`--caves cracks`. Every new test is seen red once, with a table "injected, caught by" in the PR.
 
 **Step 1. The cracks as data, with pictures and counts.** *Nothing in the game changes.* **Built.**
 - Sees: the plan of a main level and a section through a hill, as pictures (§11, set 1).
@@ -607,7 +607,7 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   and `a_canyon_lifts_the_valleys_level_with_its_land`.
 
 **Step 2. Galleries and rooms in the blocks.** **Built**, with the ramps, shafts and halls of step 3: they are pieces of the same list.
-- Sees, with the flag: a gallery from inside, a room, a mouth in a cliff.
+- Sees: a gallery from inside, a room, a mouth in a cliff.
 - Files: `worldgen/caves.rs` (`is_cave`: the roof and the pieces), `worldgen/mod.rs` (`level0`, the seal's test, `prepare`), `map/maps.rs` (`prepare_valleys`,
   and the switch, which stands in the maps, so whatever makes a generator of a world has its caves), `world.rs`, `sim` and `server` (a loaded world keeps them),
   `app` (the flag). With the switch on, no coarse level draws a cave, and every column's top is its surface but in a canyon's bare wall.
