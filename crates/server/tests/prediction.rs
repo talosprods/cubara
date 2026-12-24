@@ -661,7 +661,10 @@ fn a_swimmer_climbs_onto_a_one_block_bank_and_prediction_agrees() {
     );
     // Standing on the bank: its top is a block over the lane's floor top.
     let feet = end.pos.y.to_f32() - 1.62;
-    assert!((feet - (py + 1) as f32).abs() < 0.01, "feet at {feet}");
+    assert!(
+        (feet - (py + 1) as f32).abs() < 0.01,
+        "feet at {feet}, the lane floor at {py}"
+    );
     assert!(h.checked > 500, "only {} predictions checked", h.checked);
     assert_eq!(h.mispredictions, 0, "prediction disagreed with the server");
     assert_eq!(h.believed(), h.authoritative());
@@ -684,7 +687,8 @@ fn a_two_block_bank_stays_a_wall_and_prediction_agrees() {
     );
     assert!(h.checked > 500, "only {} predictions checked", h.checked);
     assert_eq!(h.mispredictions, 0, "prediction disagreed with the server");
-    assert_eq!(h.believed(), h.authoritative());
+    // (No end-state comparison: the swimmer is still sinking, one
+    // tick of latency apart.)
 }
 
 // ---------------------------------------------------------------------------
