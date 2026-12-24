@@ -6764,7 +6764,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         mix: [255, 0],
         open: 255,
         trees: 0,
-        water: false,
+        water: element == "far water",
         rock: 0,
     };
     let faces = [face];
@@ -6789,7 +6789,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         // With nothing behind it, so that it is whole and nothing shows through.
         "water" => nodes(hour_node(false, with, false), shot),
         "tree" => nodes(hour_node(true, false, with), shot),
-        "far face" => {
+        "far face" | "far water" => {
             let patches: &[_] = if with { &patches } else { &[] };
             headless::render_with_far(Vec::new(), patches, Some(params), shot)
         }
@@ -6849,14 +6849,22 @@ fn srgb_of(c: f32) -> f32 {
 const HAZE_OFF: u8 = 12;
 
 /// **Every scene shader shows one hour** (design §10.3): a voxel, water, a
-/// voxel tree, a far face, a far tree and a figure, seen from above, are each
-/// what they are in the default light times the hour's light on an up face --
-/// and in full fog each is the sky's colour behind it. A shader that keeps a
+/// voxel tree, a far face, far water, a far tree and a figure, seen from above,
+/// are each what they are in the default light times the hour's light on an up
+/// face -- and in full fog each is the sky's colour behind it. A shader that keeps a
 /// formula or a colour of its own fails one of the two. The late cover is
 /// `render.rs`'s `the_late_cover_shows_the_hour`.
 #[test]
 fn every_scene_shader_shows_one_hour() {
-    let elements = ["voxel", "water", "tree", "far face", "far tree", "figure"];
+    let elements = [
+        "voxel",
+        "water",
+        "tree",
+        "far face",
+        "far water",
+        "far tree",
+        "figure",
+    ];
     for element in elements {
         let Some(lit) = hour_picture(element, true, clear_hour(None)) else {
             headless::skip_or_require_gpu("every_scene_shader_shows_one_hour");
@@ -6872,7 +6880,7 @@ fn every_scene_shader_shows_one_hour() {
         assert!(mask.len() > 60, "{element}: only {} pixels", mask.len());
         for (name, t) in HOURS {
             let lighting = clear_hour(Some(t));
-            let over = if element == "water" {
+            let over = if ["water", "far water"].contains(&element) {
                 let mean = cubara_render::materials::mean_color("water").expect("a texture");
                 cubara_render::Sky::over_daylight(&lighting)
                     * cubara_render::sky::water_share(&lighting, mean.into())
