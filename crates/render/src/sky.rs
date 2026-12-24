@@ -9,12 +9,14 @@
 
 use glam::{Mat3, Vec3};
 
-use crate::aggregate::face_light;
-use crate::Lighting;
+use crate::aggregate::{face_light, water_light};
+use crate::air::{clock, Air};
+use crate::clouds::Clouds;
+use crate::{Lighting, Shade};
 
 /// The share of the day at which the sun rises: the middle of the morning
 /// twilight. It sets at `1 - RISE`.
-const RISE: f32 = 0.156_25;
+const RISE: f32 = clock(3, 45);
 
 /// How far the sun's and the moon's path leans toward `+z`, as the tangent of
 /// that angle (16.7 degrees). The top of the path is `90 - 16.7 = 73.3`
@@ -31,15 +33,9 @@ struct SkyRow {
     light_in: Vec3,
     light_out: Vec3,
     strength: f32,
-    ambient_low: f32,
-    ambient_high: f32,
-    ambient_color: Vec3,
-    /// The haze and the sky, linear.
+    shade: Shade,
+    /// The haze and the sky where the sky is one colour, linear.
     haze: Vec3,
-    /// The sky straight up, linear: what the gradient goes to.
-    zenith: Vec3,
-    /// How strongly a low sun's glow shows in the gradient, 0..1.
-    glow: f32,
     /// How bright the stars are, 0..1.
     stars: f32,
 }
@@ -49,10 +45,7 @@ struct SkyRow {
 pub const SUN_HALF: f32 = 0.07;
 pub const MOON_HALF: f32 = 0.052;
 
-/// The glow round a low sun, linear.
-pub const GLOW: Vec3 = Vec3::new(1.00, 0.42, 0.14);
-
-/// Whether the sky has a colour gradient when nobody says so.
+/// Whether the sky has the air's colours (`air.rs`) when nobody says so.
 pub const GRADIENT: bool = true;
 
 /// What stands in the sky at an hour (`sky_pass.rs` draws it).
@@ -63,14 +56,17 @@ pub struct Heavens {
     pub sun: Vec3,
     pub moon: Vec3,
     pub sun_color: Vec3,
-    pub zenith: Vec3,
-    pub glow: f32,
+    pub air: Air,
     pub stars: f32,
     /// How far the stars have turned about the path's axis, in radians.
     pub turned: f32,
     /// The colour gradient over the whole sky; without it the sky is the
     /// haze's one colour.
     pub gradient: bool,
+    /// The share of the day all this is at.
+    pub hour: f32,
+    /// The clouds before it; they are drawn only over the gradient.
+    pub clouds: Option<Clouds>,
 }
 
 impl Heavens {
@@ -84,107 +80,156 @@ impl Heavens {
     }
 }
 
-const MOON: Vec3 = Vec3::new(0.21, 0.38, 0.825);
-const MOONLIT: Vec3 = Vec3::new(0.275, 0.59, 1.50);
+const MOON: Vec3 = Vec3::new(0.36, 0.52, 1.00);
 const NIGHT_HAZE: Vec3 = Vec3::new(0.008, 0.024, 0.084);
-const NIGHT_ZENITH: Vec3 = Vec3::new(0.003, 0.008, 0.034);
-const DUSK: Vec3 = Vec3::new(1.00, 0.55, 0.30);
-const LOW_SUN: Vec3 = Vec3::new(1.00, 0.62, 0.36);
-const MORNING_SUN: Vec3 = Vec3::new(1.00, 0.85, 0.68);
+const DUSK: Vec3 = Vec3::new(1.00, 0.40, 0.14);
 
 /// The sun's own face, half of which its light's colour is mixed into: a low
 /// sun is warm, and still stands out of the glow round it.
 const SUN_DISC: Vec3 = Vec3::new(1.00, 0.95, 0.74);
 
-/// The day from midnight to 06:00; 06:00 to noon is the last row, and the
+const fn shade(up: [f32; 3], down: [f32; 3], to_the_sun: [f32; 3], away: [f32; 3]) -> Shade {
+    Shade {
+        up: Vec3::from_array(up),
+        down: Vec3::from_array(down),
+        walls: [Vec3::from_array(to_the_sun), Vec3::from_array(away)],
+    }
+}
+
+const NIGHT: Shade = shade(
+    [0.010, 0.014, 0.040],
+    [0.004, 0.0055, 0.014],
+    [0.007, 0.0105, 0.028],
+    [0.007, 0.0105, 0.028],
+);
+
+/// The day from midnight to 08:00; 08:00 to noon is the last row, and the
 /// afternoon is the mirror of the morning (`t` and `1 - t` share a row). All
 /// values are provisional; the owner judges them by pictures.
-const DAY: [SkyRow; 6] = [
-    // 00:00
+///
+/// **The land answers the sky.** What the shade's four colours were chosen by:
+/// the mean of the air's colours (`air.rs`) over what a face sees of them,
+/// against the same at noon, made stronger toward a low sun as the air's are.
+/// The top of the land gets more of a low sun than its angle gives a flat
+/// board: grass and soil are rough, and stand up into it.
+const DAY: [SkyRow; 8] = [
     SkyRow {
         t: 0.0,
         light_in: MOON,
         light_out: MOON,
-        strength: 0.12,
-        ambient_low: 0.065,
-        ambient_high: 0.091,
-        ambient_color: MOONLIT,
+        strength: 0.105,
+        shade: NIGHT,
         haze: NIGHT_HAZE,
-        zenith: NIGHT_ZENITH,
-        glow: 0.0,
         stars: 1.0,
     },
-    // 03:00
+    // 02:15 and 21:45: the last of the light in the west is gone.
     SkyRow {
-        t: 0.125,
+        t: clock(2, 15),
         light_in: MOON,
         light_out: MOON,
-        strength: 0.12,
-        ambient_low: 0.065,
-        ambient_high: 0.091,
-        ambient_color: MOONLIT,
+        strength: 0.105,
+        shade: NIGHT,
         haze: NIGHT_HAZE,
-        zenith: NIGHT_ZENITH,
-        glow: 0.0,
         stars: 1.0,
     },
-    // 03:45: the moon hands over to the sun, both at strength 0.
+    // 03:15 and 20:45: the blue hour.
+    SkyRow {
+        t: clock(3, 15),
+        light_in: MOON,
+        light_out: MOON,
+        strength: 0.03,
+        shade: shade(
+            [0.125, 0.058, 0.085],
+            [0.030, 0.020, 0.030],
+            [0.170, 0.070, 0.080],
+            [0.026, 0.032, 0.080],
+        ),
+        haze: Vec3::new(0.028, 0.055, 0.158),
+        stars: 0.8,
+    },
+    // 03:45 and 20:15: the moon hands over to the sun, both at strength 0.
     SkyRow {
         t: RISE,
         light_in: MOON,
         light_out: DUSK,
         strength: 0.0,
-        ambient_low: 0.115,
-        ambient_high: 0.172,
-        ambient_color: Vec3::new(0.48, 0.68, 1.25),
+        shade: shade(
+            [0.600, 0.160, 0.115],
+            [0.140, 0.070, 0.060],
+            [0.620, 0.220, 0.120],
+            [0.085, 0.080, 0.190],
+        ),
         haze: Vec3::new(0.099, 0.156, 0.391),
-        zenith: Vec3::new(0.028, 0.045, 0.170),
-        glow: 0.52,
         stars: 0.45,
     },
-    // 04:30
+    // 04:30 and 19:30
     SkyRow {
-        t: 0.1875,
-        light_in: LOW_SUN,
-        light_out: LOW_SUN,
-        strength: 0.35,
-        ambient_low: 0.18,
-        ambient_high: 0.27,
-        ambient_color: Vec3::new(0.88, 0.88, 1.00),
+        t: clock(4, 30),
+        light_in: Vec3::new(1.00, 0.56, 0.24),
+        light_out: Vec3::new(1.00, 0.56, 0.24),
+        strength: 0.90,
+        shade: shade(
+            [1.320, 0.460, 0.130],
+            [0.220, 0.150, 0.140],
+            [0.600, 0.330, 0.200],
+            [0.170, 0.165, 0.300],
+        ),
         haze: Vec3::new(0.620, 0.380, 0.300),
-        zenith: Vec3::new(0.130, 0.180, 0.420),
-        glow: 1.0,
         stars: 0.0,
     },
-    // 05:15
+    // 05:15 and 18:45
     SkyRow {
-        t: 0.21875,
-        light_in: MORNING_SUN,
-        light_out: MORNING_SUN,
-        strength: 0.60,
-        ambient_low: 0.25,
-        ambient_high: 0.37,
-        ambient_color: Vec3::new(0.96, 0.97, 1.00),
+        t: clock(5, 15),
+        light_in: Vec3::new(1.00, 0.78, 0.50),
+        light_out: Vec3::new(1.00, 0.78, 0.50),
+        strength: 0.95,
+        shade: shade(
+            [1.020, 0.460, 0.190],
+            [0.270, 0.230, 0.210],
+            [0.460, 0.360, 0.280],
+            [0.230, 0.250, 0.360],
+        ),
         haze: Vec3::new(0.540, 0.560, 0.620),
-        zenith: Vec3::new(0.210, 0.360, 0.660),
-        glow: 0.35,
         stars: 0.0,
     },
-    // 06:00 to 12:00: today's light.
+    // 06:30 and 17:30
     SkyRow {
-        t: 0.25,
+        t: clock(6, 30),
+        light_in: Vec3::new(1.00, 0.93, 0.80),
+        light_out: Vec3::new(1.00, 0.93, 0.80),
+        strength: 0.80,
+        shade: shade(
+            [0.560, 0.420, 0.340],
+            [0.280, 0.270, 0.270],
+            [0.370, 0.360, 0.340],
+            [0.310, 0.330, 0.390],
+        ),
+        haze: Vec3::new(0.45, 0.62, 0.80),
+        stars: 0.0,
+    },
+    // 08:00 to 16:00: the light of `Lighting::default`.
+    SkyRow {
+        t: clock(8, 0),
         light_in: Vec3::ONE,
         light_out: Vec3::ONE,
         strength: 0.75,
-        ambient_low: 0.28,
-        ambient_high: 0.42,
-        ambient_color: Vec3::ONE,
+        shade: Shade::DAY,
         haze: Vec3::new(0.45, 0.62, 0.80),
-        zenith: Vec3::new(0.19, 0.38, 0.72),
-        glow: 0.0,
         stars: 0.0,
     },
 ];
+
+impl Shade {
+    /// From `a` to `b` by `k`, straight in screen brightness.
+    fn between(a: &Self, b: &Self, k: f32) -> Self {
+        let mix = |a, b| on_screen_lerp(a, b, k);
+        Self {
+            up: mix(a.up, b.up),
+            down: mix(a.down, b.down),
+            walls: [mix(a.walls[0], b.walls[0]), mix(a.walls[1], b.walls[1])],
+        }
+    }
+}
 
 /// The sky of an hour.
 pub struct Sky;
@@ -213,9 +258,7 @@ impl Sky {
             sun_dir: direction(t),
             sun_color: a.light_out.lerp(b.light_in, k),
             diffuse_weight: mix(a.strength, b.strength),
-            ambient_low: mix(a.ambient_low, b.ambient_low),
-            ambient_high: mix(a.ambient_high, b.ambient_high),
-            ambient_color: a.ambient_color.lerp(b.ambient_color, k),
+            shade: Shade::between(&a.shade, &b.shade, k),
             fog_color: on_screen_lerp(a.haze, b.haze, k),
             heavens: Some(Heavens {
                 sun: on_the_path(sun_angle(t)),
@@ -228,23 +271,22 @@ impl Sky {
                     a.light_out.lerp(b.light_in, k)
                 }
                 .lerp(SUN_DISC, 0.5),
-                zenith: on_screen_lerp(a.zenith, b.zenith, k),
-                // On screen brightness, as the colours it comes up over: in
-                // linear light it jumped out of the dark.
-                glow: decode(mix(encode(a.glow), encode(b.glow))),
+                air: Air::at(mirrored),
                 stars: mix(a.stars, b.stars),
                 turned: std::f32::consts::TAU * t,
                 gradient: GRADIENT,
+                hour: t,
+                clouds: None,
             }),
             ..Lighting::default()
         }
     }
 
-    /// What the hour does to a colour that is written down for daylight (the
-    /// water's haze): a factor a channel, exactly 1 for
-    /// [`Lighting::default`].
+    /// What the hour does to a colour of the water that is written down for
+    /// daylight (its haze, the tint of an eye in it): a factor a channel,
+    /// exactly 1 for [`Lighting::default`].
     pub fn over_daylight(now: &Lighting) -> Vec3 {
-        face_light(Vec3::Y, now) / face_light(Vec3::Y, &Lighting::default())
+        water_light(Vec3::Y, now) / water_light(Vec3::Y, &Lighting::default())
     }
 }
 
@@ -253,17 +295,10 @@ impl Lighting {
     /// haze's over what stands there: `sky_colour.wgsl`'s `sky_colour`, for
     /// the CPU.
     pub fn sky_in(&self, dir: Vec3) -> Vec3 {
-        let level = self.fog_color;
-        let Some(sky) = self.heavens.filter(|sky| sky.gradient) else {
-            return level;
-        };
-        let up = dir.y.max(0.0);
-        let left = 1.0 - up;
-        let base = level + (sky.zenith - level) * (1.0 - left * left);
-        let toward = dir.dot(sky.sun).max(0.0);
-        let k = ((up - 0.10) / 0.60).clamp(0.0, 1.0);
-        let glow = sky.glow * toward.powi(3) * (1.0 - k * k * (3.0 - 2.0 * k));
-        base + (GLOW - base) * glow
+        match self.heavens.filter(|sky| sky.gradient) {
+            Some(sky) => sky.air.colour(dir, sky.sun),
+            None => self.fog_color,
+        }
     }
 }
 
@@ -277,7 +312,7 @@ fn luminance(c: Vec3) -> f32 {
 /// up. What a lake shows is mostly the sky; lit as the land is, it stood out
 /// at night as if lit from below.
 pub fn water_share(now: &Lighting, water: Vec3) -> f32 {
-    let lit = luminance(water * face_light(Vec3::Y, now));
+    let lit = luminance(water * water_light(Vec3::Y, now));
     match now.heavens {
         Some(_) if lit > 0.0 => (luminance(now.sky_in(Vec3::Y)) / lit).min(1.0),
         _ => 1.0,
@@ -341,7 +376,7 @@ fn on_the_path(a: f32) -> Vec3 {
 
 /// From `a` to `b` by `k` in a straight line on screen brightness (sRGB), in
 /// and out in linear light. In linear light the sky jumps at dusk.
-fn on_screen_lerp(a: Vec3, b: Vec3, k: f32) -> Vec3 {
+pub(crate) fn on_screen_lerp(a: Vec3, b: Vec3, k: f32) -> Vec3 {
     if k <= 0.0 {
         return a;
     }
@@ -349,7 +384,7 @@ fn on_screen_lerp(a: Vec3, b: Vec3, k: f32) -> Vec3 {
     Vec3::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.z, b.z))
 }
 
-fn encode(linear: f32) -> f32 {
+pub(crate) fn encode(linear: f32) -> f32 {
     if linear <= 0.003_130_8 {
         linear * 12.92
     } else {
@@ -357,7 +392,7 @@ fn encode(linear: f32) -> f32 {
     }
 }
 
-fn decode(screen: f32) -> f32 {
+pub(crate) fn decode(screen: f32) -> f32 {
     if screen <= 0.040_45 {
         screen / 12.92
     } else {
@@ -388,9 +423,7 @@ mod tests {
         close3(now.sun_dir, today.sun_dir, "sun_dir");
         close3(now.sun_color, today.sun_color, "sun_color");
         close(now.diffuse_weight, today.diffuse_weight, "diffuse_weight");
-        close(now.ambient_low, today.ambient_low, "ambient_low");
-        close(now.ambient_high, today.ambient_high, "ambient_high");
-        close3(now.ambient_color, today.ambient_color, "ambient_color");
+        assert_eq!(now.shade, today.shade);
         close(now.ao_floor, today.ao_floor, "ao_floor");
         close3(now.fog_color, today.fog_color, "fog_color");
         assert_eq!(now.fog_start, today.fog_start);
@@ -414,7 +447,7 @@ mod tests {
                 .chain([disc.unwrap_or(Vec3::ZERO)])
                 .chain(faces.map(|n| light.sky_in(n)))
                 .chain([light.sky_in(Vec3::new(-0.96, 0.28, 0.0))])
-                .chain([water * face_light(Vec3::Y, &light) * water_share(&light, water)])
+                .chain([water * water_light(Vec3::Y, &light) * water_share(&light, water)])
                 .chain(faces.map(|n| 0.5 * face_light(n, &light)))
                 .flat_map(|c| c.to_array())
                 .map(screen)
@@ -497,7 +530,7 @@ mod tests {
             let sky = [0.0, 0.3, 0.7, 1.0]
                 .map(|up: f32| luminance(now.sky_in(Vec3::new(0.0, up, (1.0 - up * up).sqrt()))));
             for s in sky {
-                let lake = luminance(water * light) * share;
+                let lake = luminance(water * water_light(Vec3::Y, &now)) * share;
                 assert!(lake <= s * 1.0001, "minute {minute}: water {lake}, sky {s}");
             }
             let line = luminance(outline_colour(&now));
@@ -506,7 +539,7 @@ mod tests {
                 assert!(seen >= 2.0, "minute {minute}: {seen} on {name}");
             }
         }
-        assert!(kept[0] < 0.7, "the night's water keeps {}", kept[0]);
+        assert!(kept[0] < 0.95, "the night's water keeps {}", kept[0]);
         // By day it is as it always was, and so is the line.
         assert!(kept[4 * 60..20 * 60].iter().all(|&s| s == 1.0));
         assert_eq!(outline_colour(&Sky::at(0.5)), Vec3::ZERO);
@@ -534,10 +567,98 @@ mod tests {
         for t in [0.0, 0.07, 0.14, 0.17, 0.2, 0.23, 0.4] {
             let (am, pm) = (Sky::at(t), Sky::at(1.0 - t));
             assert!((am.fog_color - pm.fog_color).length() < 1e-5, "{t}");
-            assert!((am.ambient_color - pm.ambient_color).length() < 1e-5);
+            assert!((am.shade.up - pm.shade.up).length() < 1e-5);
+            assert!((am.shade.walls[0] - pm.shade.walls[0]).length() < 1e-5);
             assert!((am.diffuse_weight - pm.diffuse_weight).abs() < 1e-5);
             assert!((Sky::at(t + 3.0).fog_color - am.fog_color).length() < 1e-4);
         }
+    }
+
+    /// What a face of normal `n` gets of the whole sky: the air's colours over
+    /// all it sees, each by how squarely it comes in.
+    fn sky_on(light: &Lighting, n: Vec3) -> Vec3 {
+        let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
+        // A spiral over the upper half of the sphere, even in area.
+        for i in 0..400 {
+            let up = (i as f32 + 0.5) / 400.0;
+            let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
+            let dir = Vec3::new(cos, 0.0, sin) * (1.0 - up * up).sqrt() + Vec3::Y * up;
+            let square = dir.dot(n).max(0.0);
+            sum += light.sky_in(dir) * square;
+            weight += square;
+        }
+        sum / weight
+    }
+
+    /// **The land answers the sky.** Where the sky is warmer than it is by day,
+    /// so is the light of the shade on what looks there, and the wall on the
+    /// side of the low sun is warmer than the one across from it. By day the
+    /// shade has no colour and no side.
+    #[test]
+    fn the_shade_has_the_colour_of_the_sky_it_looks_at() {
+        // Red over blue: how warm a colour is, 0 for a grey one.
+        let warm = |c: Vec3| (c.x / c.z).ln();
+        let noon = Sky::at(0.5);
+        let mut apart: f32 = 0.0;
+        for minute in 0..720 {
+            let now = Sky::at(minute as f32 / 1440.0);
+            let side = now.sun_side();
+            let toward = Vec3::new(side.x, 0.0, side.y);
+            let [up, to, away] =
+                [Vec3::Y, toward, -toward].map(|n| warm(sky_on(&now, n)) - warm(sky_on(&noon, n)));
+            let shade = &now.shade;
+            let [lit_up, lit_to, lit_away] = [shade.up, shade.walls[0], shade.walls[1]].map(warm);
+            for (sky, lit, what) in [
+                (up, lit_up, "up"),
+                (to, lit_to, "to"),
+                (away, lit_away, "away"),
+            ] {
+                // The moon's night is a cold one whatever the sky's own colour.
+                if sky.abs() > 0.6 && minute > 180 {
+                    assert!(
+                        sky * lit > 0.0,
+                        "minute {minute}, {what}: sky {sky}, shade {lit}"
+                    );
+                }
+            }
+            if to - away > 0.6 {
+                assert!(
+                    lit_to - lit_away > 0.3,
+                    "minute {minute}: {lit_to}, {lit_away}"
+                );
+            }
+            apart = apart.max(lit_to - lit_away);
+        }
+        assert!(apart > 1.5, "the walls differ by {apart} at most");
+        assert_eq!(noon.shade, Shade::DAY);
+    }
+
+    /// An hour before sunset, in numbers: gold on what the sun reaches, the top
+    /// of the grass with it, and blue on what it does not. At night all of it
+    /// is cold, and a wall without the moon next to black.
+    #[test]
+    fn a_low_sun_gilds_the_land_and_the_night_is_cold() {
+        let evening = Sky::at(clock(19, 15));
+        let side = evening.sun_side();
+        let toward = Vec3::new(side.x, 0.0, side.y);
+        let lit = |n: Vec3| face_light(n, &evening);
+        let (sunny, shady, top) = (lit(toward), lit(-toward), lit(Vec3::Y));
+        assert!(
+            sunny.x > 1.4 * sunny.y && sunny.y > 1.4 * sunny.z,
+            "{sunny}"
+        );
+        assert!(shady.z > 1.4 * shady.x, "{shady}");
+        assert!(top.x > 1.3 * top.y && top.x > 1.4 * top.z, "{top}");
+        // As light as by day on the one side and much darker on the other.
+        let by_day = face_light(Vec3::Y, &Lighting::default());
+        assert!(luminance(sunny) > 0.7 * by_day.y && luminance(shady) < 0.25 * by_day.y);
+
+        let night = Sky::at(0.0);
+        for n in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z] {
+            let c = face_light(n, &night);
+            assert!(c.z > 1.8 * c.x && c.z > 1.3 * c.y, "{n}: {c}");
+        }
+        assert!(luminance(face_light(Vec3::X, &night)) < 0.02);
     }
 
     #[test]

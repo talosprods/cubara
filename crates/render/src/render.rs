@@ -17,8 +17,9 @@ use std::time::Instant;
 
 use winit::window::{CursorGrabMode, Window};
 
-use cubara_voxel::{BlockRegistry, ChunkCoord, Vertex};
+use cubara_voxel::{BlockRegistry, ChunkCoord, Face, Vertex};
 
+use crate::aggregate::{face_light, water_light};
 use crate::anchor::{self, Anchor};
 use crate::arena::{ArenaCapacity, ChunkArena, MeshedNode, NodeId};
 use crate::culling::{Aabb, Frustum};
@@ -332,11 +333,7 @@ pub struct Lighting {
     /// separate from `sun_color` so a coloured sun and a dim sun are two
     /// different knobs.
     pub diffuse_weight: f32,
-    /// Hemispheric ambient floor/ceiling: ground-facing / sky-facing.
-    pub ambient_low: f32,
-    pub ambient_high: f32,
-    /// The colour of the ambient term, the shade's own: white by default.
-    pub ambient_color: glam::Vec3,
+    pub shade: Shade,
     /// Baked ambient occlusion never darkens a surface past this.
     pub ao_floor: f32,
     pub fog_color: glam::Vec3,
@@ -358,9 +355,7 @@ impl Default for Lighting {
             sun_dir: glam::vec3(0.4, 1.0, 0.3).normalize(),
             sun_color: glam::Vec3::ONE,
             diffuse_weight: 0.75,
-            ambient_low: 0.28,
-            ambient_high: 0.42,
-            ambient_color: glam::Vec3::ONE,
+            shade: Shade::DAY,
             ao_floor: 0.4,
             // The sky: a frame clears to it (`scene.rs`) -- fog fading into
             // anything else would draw a visible ring where geometry gives
@@ -374,11 +369,60 @@ impl Default for Lighting {
     }
 }
 
+/// **The light of the sky alone on a face**, by what the face looks at. By day
+/// it is white and nearly the same on every side. Under a low sun the sky is
+/// gold on one side and blue on the other, and so are the walls that look
+/// there: the land answers the sky by this (light design §7.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub up: glam::Vec3,
+    pub down: glam::Vec3,
+    /// A wall that looks to the sun's side of the sky, and one to the other.
+    pub walls: [glam::Vec3; 2],
+}
+
+impl Shade {
+    pub const DAY: Self = Self {
+        up: glam::Vec3::splat(0.42),
+        down: glam::Vec3::splat(0.28),
+        walls: [glam::Vec3::splat(0.35); 2],
+    };
+    pub const NONE: Self = Self {
+        up: glam::Vec3::ZERO,
+        down: glam::Vec3::ZERO,
+        walls: [glam::Vec3::ZERO; 2],
+    };
+
+    /// On the top of water. `up` is that of the land: grass and soil are rough
+    /// and stand up into a low sun, so they turn golden with it. Water is
+    /// smooth, and shows the sky of all sides alike; gilded as the land it would
+    /// be mud.
+    pub fn on_water(&self) -> glam::Vec3 {
+        (self.walls[0] + self.walls[1]) * 0.5 / Self::DAY.walls[0] * Self::DAY.up
+    }
+}
+
 impl Lighting {
+    /// The level direction toward the sun's side of the sky, as x and z; zero
+    /// without an hour, when no side differs.
+    pub fn sun_side(&self) -> glam::Vec2 {
+        self.heavens.map_or(glam::Vec2::ZERO, |sky| {
+            glam::Vec2::new(sky.sun.x, sky.sun.z).normalize_or_zero()
+        })
+    }
+
     /// This light with the sky's colour gradient on or off.
     pub fn with_sky_gradient(mut self, on: bool) -> Self {
         if let Some(heavens) = &mut self.heavens {
             heavens.gradient = on;
+        }
+        self
+    }
+
+    /// This light with these clouds in its sky, or with none.
+    pub fn with_clouds(mut self, clouds: Option<crate::Clouds>) -> Self {
+        if let Some(heavens) = &mut self.heavens {
+            heavens.clouds = clouds;
         }
         self
     }
@@ -481,7 +525,7 @@ pub struct FrameUniform {
     sun_dir: [f32; 4],
     /// `.w` is [`Lighting::diffuse_weight`].
     sun_color: [f32; 4],
-    /// `.x` [`Lighting::ambient_low`], `.y` `ambient_high`, `.z` `ao_floor`.
+    /// `.xy` [`Lighting::sun_side`], `.z` `ao_floor`.
     ambient: [f32; 4],
     fog_color: [f32; 4],
     /// `.x` [`Lighting::fog_start`], `.y` `fog_end`.
@@ -510,16 +554,23 @@ pub struct FrameUniform {
     /// "no join" and the clock at its start, until a frame with water writes
     /// it ([`crate::scene::WaterFrame`]).
     water: [f32; 4],
-    /// [`Lighting::ambient_color`].
-    ambient_color: [f32; 4],
-    /// The sky straight up; `.w` what water keeps of its light
-    /// ([`with_water_share`](Self::with_water_share)). This and the two after
-    /// it are what `sky_colour.wgsl` reads, last, so no offset before them
-    /// moves.
+    /// [`Lighting::shade`]: up, down, the walls on the sun's side and on the
+    /// other.
+    shade: [[f32; 4]; 4],
+    /// The light on each face of a block (`aggregate::face_light`), then on
+    /// each of water's, of which it keeps a share
+    /// ([`with_water_share`](Self::with_water_share)); in
+    /// [`cubara_voxel::Face`]'s order.
+    faces: [[f32; 4]; 12],
+    /// The sky straight up. This and what follows is what `sky_colour.wgsl`
+    /// reads ([`crate::air::Air`]), last, so no offset before it moves.
     zenith: [f32; 4],
     /// Toward the sun; `.w` the glow's strength.
     sky_sun: [f32; 4],
     glow: [f32; 4],
+    /// At the horizon and some way up: on the sun's side, on the other.
+    sky_low: [[f32; 4]; 2],
+    sky_middle: [[f32; 4]; 2],
 }
 
 /// A morph band no metric reaches: the level does not morph.
@@ -564,10 +615,27 @@ impl MorphParams {
     }
 }
 
+/// A block's faces, each at its own number ([`Face`]): the order in which a
+/// frame hands over their light, and `vertex_decode.wgsl`'s.
+pub(crate) const BLOCK_FACES: [Face; 6] = [
+    Face::PosX,
+    Face::NegX,
+    Face::PosY,
+    Face::NegY,
+    Face::PosZ,
+    Face::NegZ,
+];
+
 impl FrameUniform {
     /// `eye` is already relative to `anchor` ([`crate::anchor::relative_eye`]).
     pub fn new(view_proj: glam::Mat4, eye: glam::Vec3, anchor: Anchor, lighting: Lighting) -> Self {
         let sky = lighting.heavens;
+        let (shade, side) = (lighting.shade, lighting.sun_side());
+        let of_air = |colour: &dyn Fn(&crate::air::Air) -> glam::Vec3| {
+            sky.map_or(glam::Vec3::ZERO, |h| colour(&h.air))
+                .extend(0.0)
+                .to_array()
+        };
         Self {
             view_proj: view_proj.to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, 0.0],
@@ -583,12 +651,7 @@ impl FrameUniform {
                 lighting.sun_color.z,
                 lighting.diffuse_weight,
             ],
-            ambient: [
-                lighting.ambient_low,
-                lighting.ambient_high,
-                lighting.ao_floor,
-                0.0,
-            ],
+            ambient: [side.x, side.y, lighting.ao_floor, 0.0],
             fog_color: [
                 lighting.fog_color.x,
                 lighting.fog_color.y,
@@ -601,26 +664,35 @@ impl FrameUniform {
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
             water: [0.0; 4],
-            ambient_color: [
-                lighting.ambient_color.x,
-                lighting.ambient_color.y,
-                lighting.ambient_color.z,
-                0.0,
-            ],
+            shade: [shade.up, shade.down, shade.walls[0], shade.walls[1]]
+                .map(|c| c.extend(1.0).to_array()),
+            faces: std::array::from_fn(|i| {
+                let n = BLOCK_FACES[i % 6].normal().into();
+                let light = if i < 6 { face_light } else { water_light };
+                light(n, &lighting).extend(1.0).to_array()
+            }),
             zenith: sky
-                .map_or(lighting.fog_color, |h| h.zenith)
-                .extend(1.0)
+                .map_or(lighting.fog_color, |h| h.air.zenith)
+                .extend(0.0)
                 .to_array(),
             sky_sun: sky
-                .map_or(glam::Vec4::ZERO, |h| h.sun.extend(h.glow))
+                .map_or(glam::Vec4::ZERO, |h| h.sun.extend(h.air.glow_share))
                 .to_array(),
-            glow: crate::sky::GLOW.extend(0.0).to_array(),
+            glow: of_air(&|air| air.glow),
+            sky_low: [0, 1].map(|side| {
+                let [r, g, b, _] = of_air(&|air| air.low[side]);
+                let level = sky.map_or(glam::Vec2::ZERO, |h| crate::air::level(h.sun));
+                [r, g, b, level[side]]
+            }),
+            sky_middle: [0, 1].map(|side| of_air(&|air| air.middle[side])),
         }
     }
 
     /// Water keeps `share` of its light ([`crate::sky::water_share`]).
     pub(crate) fn with_water_share(mut self, share: f32) -> Self {
-        self.zenith[3] = share;
+        for light in &mut self.faces[6..] {
+            light[..3].iter_mut().for_each(|c| *c *= share);
+        }
         self
     }
 
@@ -1006,6 +1078,8 @@ pub struct Renderer {
     /// [`Lighting::default`].
     hour: Option<Lighting>,
     sky_gradient: bool,
+    /// The sky's clouds ([`Self::set_clouds`]).
+    clouds: Option<crate::Clouds>,
     /// The distance morph's bands (issue #380's study), the caller's
     /// ([`set_morph`](Self::set_morph)); off until it says otherwise.
     morph: MorphParams,
@@ -1322,6 +1396,7 @@ impl Renderer {
             fog_reach: FogReach::at_rest(0.0),
             hour: None,
             sky_gradient: crate::sky::GRADIENT,
+            clouds: None,
             morph: MorphParams::OFF,
             late_bands: MorphParams::OFF,
             morph_eyes: None,
@@ -1712,13 +1787,22 @@ impl Renderer {
     /// uniform: no pipeline is built. Never called, the light is
     /// [`Lighting::default`].
     pub fn set_hour(&mut self, t: f32) {
-        self.hour = Some(crate::sky::Sky::at(t).with_sky_gradient(self.sky_gradient));
+        self.hour = Some(
+            crate::sky::Sky::at(t)
+                .with_sky_gradient(self.sky_gradient)
+                .with_clouds(self.clouds),
+        );
     }
 
     /// Whether the hours set from now on have the sky's colour gradient
     /// ([`crate::sky::GRADIENT`] unless told).
     pub fn set_sky_gradient(&mut self, on: bool) {
         self.sky_gradient = on;
+    }
+
+    /// The clouds of the hours set from now on; none unless told.
+    pub fn set_clouds(&mut self, clouds: Option<crate::Clouds>) {
+        self.clouds = clouds;
     }
 
     /// What the frames from now on are told of their view of the water
@@ -2552,8 +2636,9 @@ pub fn camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout 
             // `figure.wgsl`'s fragment stages now read the sun/ambient/fog
             // fields too. `outline.wgsl`'s fragment stage still doesn't
             // touch this group at all, which is fine -- a pipeline is never
-            // required to use every stage a layout makes visible.
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            // required to use every stage a layout makes visible. A compute
+            // shader reads it too: the finished sky's (`sky.wgsl`, `cs_sky`).
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -4286,6 +4371,7 @@ mod tests {
     /// its daylight self times the hour's light on an up face.
     #[test]
     fn the_late_cover_shows_the_hour() {
+        let up = |light: &Lighting| crate::aggregate::face_light(glam::Vec3::Y, light);
         let _gpu = crate::gpu_lifecycle::lock();
         let pose = OVER_THE_COVER;
         let Some(mut r) = late_cover_renderer(pose) else {
@@ -4314,7 +4400,7 @@ mod tests {
         for t in [0.5, 0.8125, 0.0] {
             r.set_hour(t);
             let frame = hour_frame(&mut r, pose);
-            let over = crate::sky::Sky::over_daylight(&crate::sky::Sky::at(t));
+            let over = up(&crate::sky::Sky::at(t)) / up(&Lighting::default());
             for c in 0..3 {
                 let want = srgb(linear(day.pixels[centre + c]) * over[c]);
                 let got = f32::from(frame.pixels[centre + c]);
@@ -4365,6 +4451,264 @@ mod tests {
             },
         );
         assert!(r.scene.pipeline_builds() > built, "the count sees nothing");
+    }
+
+    /// **A frame draws a few tiles of the clouds at most, and most frames
+    /// none** (design §7.4). First the noise and one whole map, at the most a
+    /// frame may do; then a map every 4 s; with the clock standing still,
+    /// nothing; and without clouds nothing ever. Of the finished sky a quarter
+    /// at a time is drawn, a map in 0.3 s, and all of it when the first clouds
+    /// are there. What the frames made of the last moment is the picture that
+    /// is drawn of it at once.
+    #[test]
+    fn a_frame_draws_little_of_the_clouds() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(-0.93, 0.36, 0.25).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("a_frame_draws_little_of_the_clouds");
+            return;
+        };
+        let mut frame = |clouds: Option<crate::Clouds>| {
+            r.set_clouds(clouds);
+            r.set_hour(clouds.map_or(0.5, |c| c.days.rem_euclid(1.0) as f32));
+            let picture = hour_frame(&mut r, pose);
+            let work = r.last_work().encoded;
+            ((work.cloud_tiles, work.sky_strips), picture)
+        };
+        let at = |days| Some(crate::Clouds { seed: 7, days });
+        let clear: Vec<_> = (0..3).map(|_| frame(None).0).collect();
+        assert_eq!(clear, [(0, 4), (0, 0), (0, 0)], "without clouds");
+        // 96 layers of noise, 4 a frame; 1,024 tiles, 16 a frame.
+        let first: Vec<_> = (0..88).map(|_| frame(at(4.5)).0).collect();
+        assert_eq!(first[..24], [(0, 0); 24]);
+        assert_eq!(first[24..87], [(16, 0); 63]);
+        assert_eq!(first[87], (16, 4), "the first map of the clouds is there");
+        let (work, whole) = frame(at(4.5));
+        assert_eq!(work, (0, 0), "a clock that stands still");
+        let alone = crate::headless::render(
+            Vec::<crate::MeshedNode>::new(),
+            crate::Shot {
+                width: 64,
+                height: 48,
+                camera: Some((pose.eye, pose.look_dir)),
+                lighting: crate::Sky::at(0.5).with_clouds(at(4.5)),
+                ..crate::Shot::default()
+            },
+        )
+        .expect("a GPU");
+        let off = whole.pixels.iter().zip(&alone.pixels);
+        let off = off.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(off <= 1, "{off} of 255 off the picture drawn at once");
+        // Half a second at 60 frames a second of the game's day.
+        let mut clock = 4.5;
+        let running: Vec<_> = (0..30)
+            .map(|_| {
+                clock += 1.0 / 60.0 / 3000.0;
+                frame(at(clock)).0
+            })
+            .collect();
+        // 128 tiles in it, 16 to a frame that draws any, and 6.7 quarters.
+        assert!(
+            running
+                .iter()
+                .all(|(tiles, strips)| [0, 16].contains(tiles) && *strips <= 1),
+            "{running:?}"
+        );
+        let tiles: u32 = running.iter().map(|w| w.0).sum();
+        let strips: u32 = running.iter().map(|w| w.1).sum();
+        assert!((96..=128).contains(&tiles), "{running:?}");
+        assert!((5..=7).contains(&strips), "{running:?}");
+    }
+
+    /// **The wind carries the clouds on between two maps**: a picture made with
+    /// a map of a while ago is the picture of now, and not of then. Seen with a
+    /// clock of a quarter of a second a frame, at which the first map is 22 s
+    /// old when it comes to show, and 41 s when the next has taken over most of
+    /// the way: the wind moves the clouds straight up 4 and 7 degrees in that.
+    /// Without it they would stand still, and jump at every new map. Not all of
+    /// the difference goes: in that time the clouds have grown as well, and the
+    /// veils and the heaps' tops stand higher than the base the wind is for.
+    /// Two pictures of a moment each, the first moved by hand, leave 0.65 to
+    /// 0.71 of it.
+    #[test]
+    fn the_wind_carries_the_clouds_on_between_two_maps() {
+        const SECOND: f64 = 1.0 / 3000.0;
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(-0.6, 0.8, -0.2).normalize(),
+        };
+        let (width, height) = (200, 150);
+        let Some((mut r, _assets)) = Renderer::offscreen(width, height, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("the_wind_carries_the_clouds_on_between_two_maps");
+            return;
+        };
+        // A noon with many clouds.
+        let start = 5.5;
+        let at = |days: f64| crate::Clouds {
+            seed: 0x005E_ED00_00C0_FFEE,
+            days,
+        };
+        let exact = |days: f64| {
+            let shot = crate::Shot {
+                width,
+                height,
+                camera: Some((pose.eye, pose.look_dir)),
+                lighting: crate::Sky::at(days.rem_euclid(1.0) as f32).with_clouds(Some(at(days))),
+                ..crate::Shot::default()
+            };
+            crate::headless::render(Vec::<crate::MeshedNode>::new(), shot).expect("a GPU")
+        };
+        let mut clock = start;
+        let mut run = |frames: u32| {
+            let mut last = None;
+            for _ in 0..frames {
+                clock += 0.25 * SECOND;
+                r.set_clouds(Some(at(clock)));
+                r.set_hour(clock.rem_euclid(1.0) as f32);
+                last = Some(hour_frame(&mut r, pose));
+            }
+            (clock, last.expect("a frame"))
+        };
+        let off = |a: &crate::Frame, b: &crate::Frame| -> u32 {
+            let bytes = a.pixels.iter().zip(&b.pixels);
+            bytes.map(|(a, b)| u32::from(a.abs_diff(*b))).sum()
+        };
+        // The first map is of the first frame's moment, and there after 88: 24
+        // frames of noise, 64 of the map. It shows alone for a hundred more.
+        let then = exact(start + 0.25 * SECOND);
+        for frames in [90, 74] {
+            let (days, shown) = run(frames);
+            let now = exact(days);
+            let (from_now, still) = (off(&shown, &now), off(&then, &now));
+            eprintln!(
+                "{:.0} s on: {from_now} off the picture of now, which is {still} off the map's",
+                (days - start) / SECOND
+            );
+            assert!(still > 500_000, "nothing moves: {still}");
+            assert!(from_now * 5 < still * 4, "{from_now} of {still} off");
+        }
+    }
+
+    /// **The wind carries the finished sky on between two maps of it**: one kept
+    /// for 20 s shows every cloud where the wind has it by then.
+    #[test]
+    fn the_wind_carries_the_finished_sky_on() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        // Up, and away from the noon's sun.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.25, 0.9, -0.35).normalize(),
+        };
+        let (width, height) = (200u32, 150u32);
+        let Some((mut r, _assets)) = Renderer::offscreen(width, height, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("the_wind_carries_the_finished_sky_on");
+            return;
+        };
+        let at = |days: f64| crate::Clouds {
+            seed: 0x005E_ED00_00C0_FFEE,
+            days,
+        };
+        let hour = |days: f64| days.rem_euclid(1.0) as f32;
+        let frame = |r: &mut Renderer, days: f64| {
+            r.set_clouds(Some(at(days)));
+            r.set_hour(hour(days));
+            hour_frame(r, pose)
+        };
+        let (then, now) = (5.5, 5.5 + 20.0 / 3000.0);
+        // The noise and the first map of the clouds.
+        (0..88).for_each(|_| drop(frame(&mut r, then)));
+        let before = frame(&mut r, then);
+        r.scene.hold_the_sky(hour(now));
+        let after = frame(&mut r, now);
+        assert_eq!(r.last_work().encoded.sky_strips, 0, "it was drawn anew");
+
+        let vp = pose.view_proj(
+            width as f32 / height as f32,
+            crate::anchor::Anchor::default(),
+        );
+        let size = glam::vec2(width as f32, height as f32);
+        let back = vp.inverse();
+        let way = (at(now).way() - at(then).way()).as_vec2();
+        let near = |a: &crate::Frame, x: u32, y: u32| {
+            let i = (y * width + x) as usize * 4;
+            glam::Vec3::from_array([0, 1, 2].map(|c| f32::from(a.pixels[i + c])))
+        };
+        let between = |a: &crate::Frame, p: glam::Vec2| {
+            let (low, k) = (p.floor(), p - p.floor());
+            let (x, y) = (low.x as u32, low.y as u32);
+            let row = |y| near(a, x, y).lerp(near(a, x + 1, y), k.x);
+            row(y).lerp(row(y + 1), k.y)
+        };
+        let (mut moved, mut still, mut pixels) = (0.0, 0.0, 0);
+        for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+            let middle = (glam::vec2(x as f32, y as f32) + 0.5) / size * 2.0 - 1.0;
+            let ends =
+                [0.1f32, 0.9].map(|z| back.project_point3(glam::vec3(middle.x, -middle.y, z)));
+            let dir = (ends[0] - ends[1]).normalize();
+            // Where the wind has carried it from.
+            let from = dir + glam::vec3(way.x, 0.0, way.y) * dir.y;
+            let clip = vp * from.extend(0.0);
+            let there = clip.truncate().truncate() / clip.w;
+            let there = (glam::vec2(there.x, -there.y) + 1.0) / 2.0 * size - 0.5;
+            if there.min_element() < 0.0 || (size - there).min_element() < 2.0 {
+                continue;
+            }
+            pixels += 1;
+            let seen = near(&after, x, y);
+            moved += (seen - between(&before, there)).abs().element_sum();
+            still += (seen - near(&before, x, y)).abs().element_sum();
+        }
+        eprintln!(
+            "{pixels} pixels: {moved:.0} off where the wind has it, {still:.0} off where it was"
+        );
+        assert!(pixels > 20_000, "{pixels} pixels");
+        assert!(still > 3.0 * pixels as f32, "nothing moves: {still}");
+        assert!(moved * 6.0 < still, "{moved} of {still} off");
+    }
+
+    /// **After a jump of the clock the sky is the new moment's, all of it**: the
+    /// frame is the picture that is made of that moment alone. With the colours
+    /// of a noon, or the stars of one, a night that is slept through would begin
+    /// under an empty sky.
+    #[test]
+    fn a_jump_of_the_clock_shows_the_picture_of_the_new_moment() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        // The evening's sun, the midnight's moon and stars stand in it by turns.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(-0.9, 0.4, 0.3).normalize(),
+        };
+        let (width, height) = (320, 240);
+        let Some((mut r, _assets)) = Renderer::offscreen(width, height, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_jump_of_the_clock_shows_the_picture_of_the_new_moment",
+            );
+            return;
+        };
+        for hour in [12.0, 0.0, 19.0, 3.0] {
+            let hour = hour / 24.0;
+            r.set_hour(hour);
+            let shown = hour_frame(&mut r, pose);
+            let shot = crate::Shot {
+                width,
+                height,
+                camera: Some((pose.eye, pose.look_dir)),
+                lighting: crate::Sky::at(hour),
+                ..crate::Shot::default()
+            };
+            let alone = crate::headless::render(Vec::<crate::MeshedNode>::new(), shot);
+            let alone = alone.expect("a GPU");
+            let off = shown.pixels.iter().zip(&alone.pixels);
+            let off = off.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(off <= 1, "at {hour}: {off} of 255 off");
+        }
     }
 
     #[test]
@@ -5487,10 +5831,11 @@ mod tests {
         assert_eq!(l.sun_dir, glam::vec3(0.4, 1.0, 0.3).normalize());
         assert_eq!(l.sun_color, glam::Vec3::ONE);
         assert_eq!(l.diffuse_weight, 0.75);
-        assert_eq!(l.ambient_low, 0.28);
-        assert_eq!(l.ambient_high, 0.42);
+        assert_eq!(l.shade.down, glam::Vec3::splat(0.28));
+        assert_eq!(l.shade.up, glam::Vec3::splat(0.42));
+        assert_eq!(l.shade.walls, [glam::Vec3::splat(0.35); 2]);
+        assert_eq!(l.sun_side(), glam::Vec2::ZERO, "no side differs");
         assert_eq!(l.ao_floor, 0.4);
-        assert_eq!(l.ambient_color, glam::Vec3::ONE);
         // The colour a frame clears to: the sky.
         assert_eq!(l.fog_color, glam::vec3(0.45, 0.62, 0.80));
         assert!(
@@ -5509,20 +5854,28 @@ mod tests {
         );
         assert_eq!(f.eye, [1.0, 2.0, 3.0, 0.0]);
         assert_eq!(f.sun_color[3], 0.75, "diffuse weight lives in sun_color.w");
-        assert_eq!(f.ambient, [0.28, 0.42, 0.4, 0.0]);
+        assert_eq!(f.ambient, [0.0, 0.0, 0.4, 0.0]);
         assert_eq!(f.fog[0], 0.0, "fog_start");
         assert_eq!(f.fog[1], 0.0, "fog_end");
         assert_eq!(f.haze, Lighting::default().haze.uniform());
         assert_eq!(f.anchor, [4096.0, -8192.0, 1_048_576.0, 0.0]);
         // Eight vec4-sized fields after the matrix, then the morph's six, the
-        // water's one (issue #341), the shade's colour and the sky's three:
-        // what `frame.wgsl` declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 19 * 16);
-        assert_eq!(f.ambient_color, [1.0, 1.0, 1.0, 0.0]);
+        // water's one (issue #341), the shade's four, the faces' twelve and the
+        // sky's seven: what `frame.wgsl` declares, in this order.
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 38 * 16);
         assert_eq!(
-            std::mem::offset_of!(FrameUniform, ambient_color),
-            64 + 15 * 16
+            f.shade.map(|side| side[0]),
+            [0.42, 0.28, 0.35, 0.35],
+            "up, down, the walls"
         );
+        assert_eq!(std::mem::offset_of!(FrameUniform, shade), 64 + 15 * 16);
+        assert_eq!(std::mem::offset_of!(FrameUniform, faces), 64 + 19 * 16);
+        // A share of its light is taken from water alone, and from all of it.
+        let dim = f.with_water_share(0.25);
+        assert_eq!(dim.faces[..6], f.faces[..6]);
+        for (dim, light) in dim.faces[6..].iter().zip(&f.faces[6..]) {
+            assert_eq!(dim[..3], [0, 1, 2].map(|c| light[c] * 0.25));
+        }
         assert_eq!(f.water, [0.0; 4], "no join until a frame with water says");
         // The two fields a frame with water writes alone are where
         // `water.wgsl`'s `Frame` reads them: the seventh vec4 after the
@@ -5580,7 +5933,7 @@ mod tests {
                 .1
         };
         assert_eq!(get("ao_floor"), lighting.ao_floor as f64);
-        for gone in ["sun_dir_x", "sun_color_r", "ambient_low", "fog_color_b"] {
+        for gone in ["sun_dir_x", "sun_color_r", "shade_up_r", "fog_color_b"] {
             assert!(
                 c.iter().all(|(k, _)| *k != gone),
                 "{gone} moves with the hour"

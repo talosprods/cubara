@@ -34,6 +34,55 @@ impl FrameCap {
     }
 }
 
+/// What this machine shows in the sky, the cheapest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkyDetail {
+    /// One colour, the haze's, that goes with the hour.
+    Flat,
+    /// The air's colours by height and side, without clouds.
+    Clear,
+    Clouds,
+}
+
+impl SkyDetail {
+    /// **What a sky that nobody chose shows beside a far terrain at `far`**: the
+    /// clouds come with Medium. Low is for a machine that has nothing to spare
+    /// (on the Mac a hundredth of a millisecond a frame), so its sky takes no
+    /// longer than the sky did before there were clouds.
+    pub fn of(far: FarQuality) -> Self {
+        match far {
+            FarQuality::Off | FarQuality::Low => Self::Clear,
+            FarQuality::Medium | FarQuality::High => Self::Clouds,
+        }
+    }
+
+    /// Its name on the options screen and after `--sky`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Clear => "clear",
+            Self::Clouds => "clouds",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Flat, Self::Clear, Self::Clouds]
+            .into_iter()
+            .find(|sky| sky.name() == name)
+    }
+
+    /// The next choice, from none ([`SkyDetail::of`] decides) up to the clouds
+    /// and round again: the options screen's key.
+    pub fn next(chosen: Option<Self>) -> Option<Self> {
+        match chosen {
+            None => Some(Self::Flat),
+            Some(Self::Flat) => Some(Self::Clear),
+            Some(Self::Clear) => Some(Self::Clouds),
+            Some(Self::Clouds) => None,
+        }
+    }
+}
+
 /// Everything that is this machine's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -49,6 +98,10 @@ pub struct Settings {
     /// a file written before the setting existed: capped.
     #[serde(default)]
     pub frame_cap: FrameCap,
+    /// The sky the player chose, or `None` while it goes with `far`
+    /// ([`SkyDetail::of`]). Absent in a file written before there were clouds.
+    #[serde(default)]
+    pub sky: Option<SkyDetail>,
 }
 
 /// The conditions a benchmark chose the settings under. A different monitor
@@ -83,14 +136,15 @@ impl Settings {
 /// so no benchmark or step-down overrules it", `PROPOSAL_FAR_VIEW.md` 6c).
 /// Used by the game when the child ends and by the child before it writes.
 ///
-/// A benchmark decides the far quality and nothing else: the frame cap stays
-/// what it is in `current`, whatever the answer carries.
+/// A benchmark decides the far quality and nothing else: the frame cap and the
+/// sky stay what they are in `current`, whatever the answer carries.
 pub fn accept_tuned(current: &Settings, tuned: Settings) -> Option<Settings> {
     if current.by_hand {
         None
     } else {
         Some(Settings {
             frame_cap: current.frame_cap,
+            sky: current.sky,
             ..tuned
         })
     }
@@ -131,7 +185,7 @@ mod tests {
                 gpu: gpu.to_string(),
             }),
             by_hand: false,
-            frame_cap: FrameCap::default(),
+            ..Settings::default()
         }
     }
 
@@ -222,41 +276,50 @@ mod tests {
     /// Both values, because a cap that is not written reads back as the
     /// default and only the other one shows it.
     #[test]
-    fn the_frame_cap_survives_a_round_trip() {
+    fn the_frame_cap_and_the_sky_survive_a_round_trip() {
         let (dir, path) = temp_settings("cap");
-        for frame_cap in [FrameCap::Unlimited, FrameCap::Vsync] {
+        for (frame_cap, sky) in [
+            (FrameCap::Unlimited, Some(SkyDetail::Flat)),
+            (FrameCap::Vsync, Some(SkyDetail::Clear)),
+            (FrameCap::Vsync, Some(SkyDetail::Clouds)),
+            (FrameCap::Vsync, None),
+        ] {
             let s = Settings {
                 frame_cap,
+                sky,
                 ..tuned(60, "gpu")
             };
             save(&path, &s).unwrap();
-            assert_eq!(load(&path), Some(s), "{frame_cap:?}");
+            assert_eq!(load(&path), Some(s), "{frame_cap:?}, {sky:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A settings file from before the cap existed still reads, as capped.
+    /// A settings file from before the cap and the clouds existed still reads:
+    /// capped, and with the sky of its quality.
     #[test]
     fn settings_written_before_the_frame_cap_read_as_vsync() {
         let (dir, path) = temp_settings("old");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "(far: Medium, tuned: None, by_hand: true)").unwrap();
         let s = load(&path).expect("an old file reads");
-        assert_eq!(s.frame_cap, FrameCap::Vsync);
+        assert_eq!((s.frame_cap, s.sky), (FrameCap::Vsync, None));
         assert!(s.by_hand);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The benchmark's answer is a far quality; a cap the player lifted
-    /// while it ran is still lifted afterwards.
+    /// The benchmark's answer is a far quality; a cap the player lifted and a
+    /// sky he chose while it ran are still his afterwards.
     #[test]
-    fn a_benchmark_result_leaves_the_frame_cap_alone() {
+    fn a_benchmark_result_leaves_the_frame_cap_and_the_sky_alone() {
         let current = Settings {
             frame_cap: FrameCap::Unlimited,
+            sky: Some(SkyDetail::Flat),
             ..Settings::default()
         };
         let taken = accept_tuned(&current, tuned(60, "gpu")).expect("not by hand");
         assert_eq!(taken.frame_cap, FrameCap::Unlimited);
+        assert_eq!(taken.sky, Some(SkyDetail::Flat));
         assert_eq!(taken.far, FarQuality::Medium);
     }
 }
