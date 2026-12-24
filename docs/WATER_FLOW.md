@@ -840,13 +840,14 @@ All run in the classic prototype unless marked.
 - **A cave opened under the sea.** The opened cell has water above: `Falling`. The
   column lands, spreads up to 7 toward the nearest drop, falls again (measured: six
   breaches, 52 flowing and 63 falling cells, each settled within 23 steps). The sea
-  loses nothing.
+  loses nothing. With the caves along the cracks every cave under a river, a lake or the
+  sea is dry (`CAVES.md` §4.7), with eight blocks of rock over it: the water stands on
+  its bed until somebody digs through (T13).
 - **Waterfalls.** Generated: D8, after step G0, where `MOUNTAINS.md` ("Where a river
   falls") puts them. A player's: any water led over an edge. The same cells.
-- **Lakes** are not in the blocks on main; they come with #575 and #577. Everything
-  said of a lake here is said of the rule on the prototype's lake, and the tests that
-  need a real one (T1's lake shores, T13, T24's trench from a lake) are ordered after
-  #575.
+- **Lakes** are in the blocks since world version 8 (#353), each at its own level, a
+  closed basin's under the sea's too. To the rule they are the sea: `Still`, whatever
+  their level. T1 walks land with lakes, T42 digs a trench from two.
 - **Underground rivers and flooded caves** are generated water like any other: pinned,
   at rest if the generator seals or floods what faces them (test T1 names the place if
   it does not). Their class and their direction come from `WorldGen::generated_water`,
@@ -1273,7 +1274,7 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T1 | `what_is_generated_is_at_rest`: every cell of four squares of 512 blocks with rivers, coast and flooded caves, on three seeds: `next == cell`. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
+| T1 | `what_is_generated_is_at_rest`: every cell of five squares of 512 blocks with rivers, coast, lakes and flooded caves, on four seeds: `next == cell`. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `a_dry_cave_under_water_is_at_rest`: the same with the caves along the cracks, and no water under a bed. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
 | T2 | `a_source_on_flat_ground_spreads_seven_blocks`: 113 cells, levels by distance | an off-by-one in `feed` |
 | T3 | `water_goes_to_a_pit_within_reach_and_nowhere_else` | rule (b) missing, or its tie rule |
 | T4 | `a_pit_dug_beside_a_stream_turns_it` | dependents too narrow |
@@ -1297,19 +1298,19 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with room for no chunk, for two and for all; `water_turns_to_a_hole_in_the_chunk_beside_it`, dug while that chunk is not kept, or sent by another machine | work put off because of the cache; a stale cache cell or mask, also in the chunks beside |
+| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with room for no chunk, for two and for all; `water_turns_to_a_hole_in_the_chunk_beside_it`, dug while that chunk is not kept, or sent by another machine; `a_new_world_forgets_the_water_of_the_last` | work put off because of the cache; a stale cache cell or mask, also in the chunks beside; the last world's codes in a new one |
 | T19 | `a_flow_saved_mid_way_is_the_same_tick_for_tick` | a queue not saved whole; parked cells not saved |
 | T20 | `every_edit_path_schedules_the_reach`; `a_hole_dug_on_dry_ground_turns_a_stream`, up to five blocks away; `an_edit_far_from_water_asks_nothing` | an edit path that bypasses `World::edit`; water looked for nearer than the rule reads; a desert that pays |
 | T21 | `a_drained_flood_is_the_generated_world_again`: chunk contents equal the generator's, and after a save and a load the overlay holds no entry for it | a drained cell left as water; an entry equal to the generator that survives a load |
 | T41 | `the_replica_shows_running_water_and_runs_none` (the app); `a_client_out_of_view_while_a_flood_drained_sees_it_gone` (he saw the pool, left, it drained, he comes back) | a client scheduling; a drained cell that needs a road of its own (red today by construction if entries were removed) |
 | T43 | `no_water_moves_where_a_near_client_is_not_told`: for every awake chunk, a client at the player's place perceives it | the fluid region taller than the view |
 | T44 | `water_runs_in_every_chunk_level_0_draws` (the app): every level-0 node of the selection round an eye is awake, also when the body is a chunk lower | a parked front inside what is drawn |
-| T12, T13, T42 again, on the game's land | `a_trench_dug_in_a_rivers_bank_fills_and_drains`, `a_trench_from_the_sea_takes_seven_blocks`, `a_shaft_under_the_water_fills_and_drains_when_plugged`, `a_dam_across_a_river_leaves_no_mark`, `digging_anywhere_near_water_leaves_no_mark`; `hunt_for_a_mark`, by hand | what the generator makes that the shapes of the rule's own tests do not have |
+| T12, T13, T42 again, on the game's land | `a_trench_dug_in_a_rivers_bank_fills_and_drains`, `a_trench_from_the_sea_or_a_lake_takes_seven_blocks`, `a_shaft_under_the_water_fills_and_drains_when_plugged`, `a_cave_under_a_river_is_dry_until_it_is_dug_open`, `a_dam_across_a_river_leaves_no_mark`, `digging_anywhere_near_water_leaves_no_mark`; `hunt_for_a_mark`, by hand | what the generator makes that the shapes of the rule's own tests do not have |
 | D7 | `a_flood_beside_a_walking_player_keeps_to_its_budget`, `water_waits_for_somebody` | more than a tick's share worked out in one tick; water that runs where nobody is, or is forgotten there |
 | D11 | `a_changed_chunk_is_meshed_again_only_where_level_0_is_drawn`, `a_drawn_chunk_that_changed_is_never_given_up` (the app) | a flood that meshes chunks nobody draws; a flood behind the player whose mesh is thrown away |
 | T22 | `a_column_falling_out_of_the_region_parks_and_resumes` | unbounded work under a shaft; water lost at the edge |
 | T23 | `a_region_flowing_elsewhere_lands_where_it_would_have_locally`; two clients see the same flood; `a_shards_install_replaces_a_chunks_entries`; `water_crosses_a_shard_seam_in_both_directions` (written in S6, ignored until S7) | a queue not carried by shards; batches out of order; a stale entry kept by the receiver; water stopping for good at a seam |
-| T24 | gate item 4, `cubara-server --test fluids`: a scripted player stands at a fixed place and keeps the region awake; a dam on a real river, a breach under the real sea (and a trench from a lake once #575 is in); the number of cells changed is not zero; hash equal at 1 and 6 workers every 100 ticks; `ready` empty and `parked` empty inside the region at the end; the overlay over the fluid region compared | the gate passing while water outside the furnaces' radius differs; the gate passing because nothing was awake (seen red by removing the player) |
+| T24 | gate item 4, `cubara-server --test fluids`: a scripted player stands at a fixed place and keeps the region awake; a dam on a real river, a breach under the real sea and a trench from a lake; the number of cells changed is not zero; hash equal at 1 and 6 workers every 100 ticks; `ready` empty and `parked` empty inside the region at the end; the overlay over the fluid region compared | the gate passing while water outside the furnaces' radius differs; the gate passing because nothing was awake (seen red by removing the player) |
 | T38 | `every_water_id_has_one_light_class`; T39 `a_settled_flow_moves_no_column_top` (a settled fall and sheet, 600 ticks: no `Effect::Edits`, no column's top changed) | a state given a light of its own; a rule that flickers at rest and relights for ever (6.8) |
 | T25 | bench, not a test: cells asked a tick, ms a fluid tick (p99 under 0.5), CPU per frame p99 while a flood runs, cache builds a tick, overlay bytes copied a frame on a client, the most standing cells due on a tick | the copy of 6.5; a budget that no longer fits the tick |
 
@@ -1595,9 +1596,7 @@ river, and pours a spring wherever he likes; it spreads, falls and drains
 by the same rules as all water.
 
 Not in these steps, and named so nobody thinks it forgotten: a player's water beyond
-level 0 (D19); currents that push; lava as a fluid (to water it is rock, 4.1); a lake's level that can be lowered;
-lakes in the blocks (#575, #577), on which T1's lake shores, T13 and T24's lake part
-wait.
+level 0 (D19); currents that push; lava as a fluid (to water it is rock, 4.1); a lake's level that can be lowered.
 
 ## 11. What changes in the issues
 
@@ -1612,8 +1611,7 @@ wait.
 - Scope gains the steps of section 10 that no sub-issue holds. New issues: "the
   generated world's water is at rest and drawn as recorded" (L3, L6), "rivers and falls
   drawn" (L1, L2, L4, L5, L7), "water crosses a shard's edge" (S7), "the bucket" (B1). #354's decision 5
-  (falls) is named as what L6 and L7 wait for (G0), and #575 and #577 (lakes) as what
-  the lake tests wait for.
+  (falls) is named as what L6 and L7 wait for (G0).
 - Done-when gains: T1 green on three seeds.
 
 **#345**
@@ -1765,8 +1763,7 @@ judged after step G0's census, on falls that exist.
   the lava under it sinks away, until something beside it changes. What asks those
   cells (the level's own passing, at most a layer in 60 ticks) is not designed here,
   nor in `VOLCANOES.md` (its §11).
-- T1 on the engine's real rivers runs first in step L6, and there is no generated fall
-  or lake in the blocks to run it on today.
+- There is no generated fall in the blocks to run T1 on today.
 - The shard seam (S7) is specified from the repository's pattern for items; nothing of
   it was run.
 - The picture's surface, foam and fall rules are specified and costed per pixel; no
