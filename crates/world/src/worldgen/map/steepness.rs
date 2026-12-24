@@ -382,6 +382,25 @@ fn horn_weight(seed: u64, x: f64, z: f64) -> f64 {
     smooth((1.0 - d) / (1.0 - HORN[7]))
 }
 
+/// PROTOTYPE: size km, where the noise starts to count and where it counts whole,
+/// steepness of map levels 2 and 3.
+static CRAG: std::sync::LazyLock<[f64; 5]> = std::sync::LazyLock::new(|| {
+    [
+        env("K_KM", 6.0),
+        env("K_FROM", 9.0),
+        env("K_TO", 9.1),
+        env("K2", 0.15),
+        env("K3", 0.6),
+    ]
+});
+
+/// How far a place lies in a patch of steep hills, 0 to 1.
+pub fn crag_weight(seed: u64, x: f64, z: f64) -> f64 {
+    let c = &*CRAG;
+    let n = gradient_noise(seed + 115, x / (c[0] * 1000.0), z / (c[0] * 1000.0));
+    smooth((n - c[1]) / (c[2] - c[1]))
+}
+
 impl RangeSteepness {
     fn horned(&self, level: usize, x: f64, z: f64, coast: f64, s: f64) -> f64 {
         if level == 0 {
@@ -389,7 +408,12 @@ impl RangeSteepness {
         }
         let w = horn_weight(self.seed, x, z);
         let shore = 0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]);
-        s + w * (HORN[3 + level] * shore - s).max(0.0)
+        let s = s + w * (HORN[3 + level] * shore - s).max(0.0);
+        if level < 2 {
+            return s;
+        }
+        let k = crag_weight(self.seed, x, z);
+        s + k * (CRAG[1 + level] * shore - s).max(0.0)
     }
 
     /// The steepness from a place's relief `(m, age, band, hill, v)`.

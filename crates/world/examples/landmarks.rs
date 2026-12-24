@@ -169,6 +169,45 @@ fn main() {
         let v: Vec<i32> = at.split(',').map(|s| s.parse().unwrap()).collect();
         return println!("{}", WorldGen::new(seed).surface_height(v[0], v[1]).max(0));
     }
+    if std::env::var("CRAGS").is_ok() {
+        use cubara_world::map::steepness::crag_weight;
+        let (maps, mut n) = (WorldGen::new(seed).maps().clone(), [0; 3]);
+        let mut spots: Vec<(i64, i64, i64)> = Vec::new();
+        for i in -200i64..200 {
+            for j in -200i64..200 {
+                let (x, z) = (i * 400, j * 400);
+                let w = crag_weight(seed, x as f64, z as f64);
+                n[0] += 1;
+                n[1] += (w > 0.1) as i32;
+                n[2] += (w > 0.9) as i32;
+                if w > 0.95 {
+                    spots.push((x * x + z * z, x, z));
+                }
+            }
+        }
+        spots.sort();
+        println!("share of the land over 0.1 / 0.9: {:.3} / {:.3}", n[1] as f64 / n[0] as f64, n[2] as f64 / n[0] as f64);
+        let mut kept: Vec<(i64, i64)> = Vec::new();
+        for (_, x, z) in spots {
+            if kept.iter().any(|k| (k.0 - x).abs() + (k.1 - z).abs() < 8000) || kept.len() > 11 {
+                continue;
+            }
+            kept.push((x, z));
+            let h = |x: i64, z: i64| maps.ground(x as i32, z as i32) as f64 / 256.0;
+            let (mut hs, mut sl) = (Vec::new(), Vec::new());
+            for a in -20..20 {
+                for b in -20..20 {
+                    let (x, z) = (x + a * 60, z + b * 60);
+                    hs.push(h(x, z));
+                    sl.push((h(x + 16, z) - h(x, z)).hypot(h(x, z + 16) - h(x, z)).atan2(16.0).to_degrees());
+                }
+            }
+            hs.sort_by(f64::total_cmp);
+            sl.sort_by(f64::total_cmp);
+            println!("at {x},{z}: ground {:.0} / {:.0} / {:.0}, slope {:.0} / {:.0} / {:.0} deg", hs[80], hs[800], hs[1520], sl[160], sl[800], sl[1440]);
+        }
+        return;
+    }
     if std::env::var("HORNS").is_ok() {
         return horns(seed);
     }
