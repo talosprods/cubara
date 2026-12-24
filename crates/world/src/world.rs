@@ -744,27 +744,52 @@ impl WorldSnapshot {
     /// ever, so the area is a speed and never a result; a job's inner readers
     /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
-        let [x, y, z] = node.world_origin();
+        self.over_ground(self.ground_for(node, 0), node)
+    }
+
+    /// The generator a job for `node` works with ([`tiled_for`](Self::tiled_for)),
+    /// good for every node of its level over the same `2^share` by `2^share`
+    /// nodes of columns. It knows nothing of a node's height or of an edit, so
+    /// they may all work with one ([`crate::mesh::JobCache`]).
+    pub(crate) fn ground_for(&self, node: crate::node::NodeKey, share: u32) -> crate::WorldGen {
         let w = node.extent_chunks();
-        let side = 16 * w;
+        let side = (16 * w) << share;
+        let [x, z] = [node.pos[0], node.pos[2]].map(|p| (p >> share) * side);
         let around = (crate::morph::PAD + 3) * w + 16;
-        let mut worldgen = self
-            .worldgen
+        self.worldgen
             .tiled(
                 [x - around, z - around],
                 [x + side + around, z + side + around],
             )
-            .remembering();
+            .remembering()
+    }
+
+    /// This snapshot for `node`'s job over `ground`: one of its own
+    /// generator's ([`ground_for`](Self::ground_for)).
+    pub(crate) fn over_ground(
+        &self,
+        ground: crate::WorldGen,
+        node: crate::node::NodeKey,
+    ) -> WorldSnapshot {
+        debug_assert!(Arc::ptr_eq(ground.maps(), self.worldgen.maps()));
         // The blocks of level 0 that such a job looks at: a node's own, and those
         // round it where a neighbour may be drawn at that level
         // (`mesh::border_samples`).
-        if node.level <= 1 {
-            worldgen = worldgen.over_caves([x, y, z].map(|v| v - 1), [x, y, z].map(|v| v + side));
-        }
+        let worldgen = if node.level <= 1 {
+            let (o, side) = (node.world_origin(), 16 * node.extent_chunks());
+            ground.over_caves(o.map(|v| v - 1), o.map(|v| v + side))
+        } else {
+            ground
+        };
         WorldSnapshot {
             worldgen,
             edits: Arc::clone(&self.edits),
         }
+    }
+
+    /// The maps the ground comes from.
+    pub(crate) fn ground_maps(&self) -> &Arc<crate::map::maps::Maps> {
+        self.worldgen.maps()
     }
 
     /// How many columns a job's snapshot ([`tiled_for`](Self::tiled_for)) has
@@ -1104,14 +1129,19 @@ impl WorldSnapshot {
         blocks: TerrainBlocks,
         bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
     ) -> bool {
-        let o = node.world_origin();
-        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        let floor = node.world_origin()[1];
         let land = self.land_under(node, blocks, bound);
-        if land.is_none_or(|(_, top)| o[1] <= top) {
+        if land.is_none_or(|(_, top)| floor <= top) {
             return false;
         }
-        !self
-            .edits
+        !self.is_edited(node)
+    }
+
+    /// Whether anything in the space of `node` is not as the generator made it.
+    pub fn is_edited(&self, node: NodeKey) -> bool {
+        let o = node.world_origin();
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        self.edits
             .any_in_box(o, [o[0] + size, o[1] + size, o[2] + size])
     }
 
@@ -1650,7 +1680,7 @@ mod tests {
         // soil and steps, and solid ones: a box wholly under the ground pins
         // only caves.
         // The chunk row the surface at the origin lies in.
-        const MIDDLE_LAYER: i32 = 8;
+        const MIDDLE_LAYER: i32 = 14;
         let ground = world.surface_height(0, 0);
         assert_eq!(
             ground.div_euclid(16),
@@ -1679,10 +1709,12 @@ mod tests {
         println!(
             "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
         );
-        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
-        // under open sky and 8 are solid.
-        assert_eq!((with_sky, solid), (32, 8));
-        assert_eq!((chunks, tris), (40, 11844));
+        // 75 chunks in the box: 36 are all air (not counted), 38 hold ground
+        // under open sky and 1 is solid. (On the land of world version 9, #569:
+        // the origin stands at 226 on a slope. Before it: 35, 32 and 8, with
+        // 40 chunks and 11,844 triangles, round a surface in layer 8.)
+        assert_eq!((with_sky, solid), (38, 1));
+        assert_eq!((chunks, tris), (39, 15370));
     }
 
     #[test]
@@ -1891,15 +1923,18 @@ mod tests {
         // few, and they are what the tree's rule is judged on: each is one
         // `is_water_at` says "water" of once that rule is gone.
         let [bare, on_grass, on_the_bed] = counted;
+        // (731 cells of water on the land of world version 9: the shore the
+        // rule finds there is steeper. Over 500 is still a shore.)
         assert!(
-            bare[0] > 1000 && bare[1] > 1000,
+            bare[0] > 500 && bare[1] > 1000,
             "{bare:?}: too little water, or too little of anything else"
         );
         assert_eq!(bare[2], 0, "no oak, no tree");
         assert!(on_grass[2] > 100, "{on_grass:?}: hardly a tree on the land");
         assert_eq!(on_grass[3], 0, "{on_grass:?}: an oak on grass in the sea");
+        // (2 on the shore of the land of world version 9, 4 before it.)
         assert!(
-            on_the_bed[3] >= 4,
+            on_the_bed[3] >= 2,
             "{on_the_bed:?}: no block of a tree stands in the sea, so nothing here \
              tells that a tree wins over the water"
         );

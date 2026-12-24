@@ -15,12 +15,14 @@ use cubara_world::fluid::{
     dependents, near_a_player, Stratum, FLUID_BUDGET, FLUID_RADIUS_H, FLUID_RADIUS_V, FLUID_TICK,
     PARK_CAP, STANDING_CAP,
 };
-use cubara_world::{TerrainBlocks, World};
+use cubara_world::places::{self, Water};
+use cubara_world::{TerrainBlocks, World, WorldGen, SEA_LEVEL};
 
 type Cell = [i32; 3];
 
-/// High over any land, where the only water is what a test pours.
-const HIGH: i32 = 400;
+/// High over any land the generator can make ([`Rig::over`] holds it to that), where the
+/// only water is what a test pours.
+const HIGH: i32 = 4_160;
 
 /// A world with the game's own blocks and somebody in it.
 struct Rig {
@@ -35,6 +37,7 @@ impl Rig {
     }
 
     fn over(world: World) -> Self {
+        assert!(HIGH > WorldGen::surface_range().1, "land at {HIGH}");
         let mut s = Server::over(world);
         s.open(std::path::Path::new("cubara-nonexistent-fluids-fixture"));
         let who = s.local.expect("a local client");
@@ -42,6 +45,13 @@ impl Rig {
         let mut rig = Rig { s, who, blocks };
         rig.stand(rig.who, [0, HIGH, 0]);
         rig
+    }
+
+    /// The nearest place to the origin that has this water, at its shore: where the tests of
+    /// the generator's own water stand, for no place is written down in them.
+    fn by_the(&self, of: Water) -> [i32; 2] {
+        let maps = Arc::clone(self.s.world.maps());
+        places::shore(&WorldGen::with_maps(self.s.world.seed(), maps), of)
     }
 
     /// Puts somebody's feet in the block `at`. Nobody falls: these tests move nobody. What
@@ -191,17 +201,19 @@ fn water_poured_on_a_floor_spreads_and_drains() {
 #[test]
 fn a_drained_flood_is_the_generated_world_again() {
     let mut rig = Rig::new();
-    // Off a small ledge, so that it falls to the land or the sea below.
-    let land = rig.s.world.column(0, 0);
-    let ledge = land.water_top.unwrap_or(land.top) + 24;
-    rig.stand(rig.who, [0, ledge, 0]);
-    rig.floor(ledge, [0, 0], [2, 2]);
+    // Off a small ledge over a shore, so that it falls to the sea and to the land, and runs
+    // down that to the sea: on a slope far from any water it would run out of where it runs.
+    let [x, z] = rig.by_the(Water::Sea);
+    let ledge = SEA_LEVEL + 24;
+    let source = [x + 1, ledge, z + 1];
+    rig.stand(rig.who, [x, ledge, z]);
+    rig.floor(ledge, [x, z], [x + 2, z + 2]);
     let before = rig.s.world.edit_count();
-    rig.put([1, ledge, 1], rig.blocks.water);
+    rig.put(source, rig.blocks.water);
     rig.run(40 * FLUID_TICK);
     let most = rig.poured().len();
     assert!(most > 100, "only {most} blocks ran");
-    rig.put([1, ledge, 1], BlockId::AIR);
+    rig.put(source, BlockId::AIR);
     rig.settle();
     assert!(rig.s.world.fluids().is_empty(), "some of it waits");
     let untouched = World::with_seed(rig.s.world.seed());
@@ -435,12 +447,13 @@ impl Rig {
 }
 
 /// T22: water that falls out of where water runs stops there and costs nothing, and goes
-/// on when he comes nearer, to the ground.
+/// on when he comes nearer, to the ground: a floor, for on a slope it would run on.
 #[test]
 fn a_column_falling_out_of_the_region_parks_and_resumes() {
     let mut rig = Rig::new();
-    let top = 640;
+    let top = HIGH + 480;
     let (x, z) = (0, 0);
+    rig.floor(HIGH, [-9, -9], [9, 9]);
     rig.stand(rig.who, [x, top, z]);
     rig.put([x, top, z], rig.blocks.water);
     let lowest = |rig: &Rig| rig.poured().keys().map(|p| p[1]).min().expect("water");
@@ -468,13 +481,13 @@ fn a_column_falling_out_of_the_region_parks_and_resumes() {
         rig.run(1);
     }
     assert!(stops.len() >= 2, "it stopped at {stops:?} only");
-    // To the ground, and from there on down the slope.
-    let ground = rig.s.world.column(x, z);
-    let stands_on = ground.water_top.unwrap_or(ground.top);
-    assert!(lowest(&rig) <= stands_on + 1, "over {ground:?}");
-    for y in stands_on + 1..top {
+    // To the ground, and over it to every side: seven blocks from the outermost of the five
+    // pillars, for at the top it ran a block to every side before it fell.
+    assert_eq!(lowest(&rig), HIGH);
+    for y in HIGH..top {
         assert_eq!(rig.state([x, y, z]), Some(FluidState::Falling), "at {y}");
     }
+    assert_eq!(rig.state([8, HIGH, z]), Some(FluidState::Flowing(7)));
 }
 
 /// T39: water at rest is at rest: a fall, its pool and a sheet, looked at for ten seconds.

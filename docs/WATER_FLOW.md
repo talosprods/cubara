@@ -829,7 +829,10 @@ All run in the classic prototype unless marked.
   standing neighbour and the rule asks two. A dug cell in a corner of the shore has two
   and becomes a source, and a bay grows from there. In 85% of river columns there is no
   layer under the top to dig beside (D7's count); the trench then runs by the top
-  block alone.
+  block alone. **Right beside a step of the river nothing comes into the trench**: water
+  runs to the nearest drop (4.3), and for that column it is the river's own step. The
+  same trench a few blocks on fills. (On the land of world version 9: [12, -492] and
+  [364, -219] of seed 26719232079233006.)
 - **A river dammed.** The dam's blocks replace pinned cells and nothing else moves
   (measured: after 15 dam blocks, 15 cells differ from the generator). Taken out, every
   cell heals (measured: 0 differ, on a level stretch; at a step and at a corner of a
@@ -1274,7 +1277,7 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T1 | `what_is_generated_is_at_rest`: every cell of five squares of 512 blocks with rivers, coast, lakes and flooded caves, on four seeds: `next == cell`. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `a_dry_cave_under_water_is_at_rest`: the same with the caves along the cracks, and no water under a bed. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
+| T1 | `what_is_generated_is_at_rest`: every cell round the river, the coast and the lake nearest the origin and in the caves under them, on three seeds: `next == cell`. They are found by rule (`places::shore`, which the server's tests of digging use too), so that a change of the land takes the tests along. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `a_dry_cave_under_water_is_at_rest`: the same with the caves along the cracks, and no water under a bed. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
 | T2 | `a_source_on_flat_ground_spreads_seven_blocks`: 113 cells, levels by distance | an off-by-one in `feed` |
 | T3 | `water_goes_to_a_pit_within_reach_and_nowhere_else` | rule (b) missing, or its tie rule |
 | T4 | `a_pit_dug_beside_a_stream_turns_it` | dependents too narrow |
@@ -1688,7 +1691,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 | 6 | A cave opened under the sea | A falling column and up to seven blocks of stream at each landing. The cave beside it stays dry for ever | a cave that fills to the ceiling (needs volume) | D1 |
 | 7 | Water taken out of the sea or a lake | Comes back with two standing neighbours, the classic rule; a leak into an underwater room goes when plugged | from one neighbour on any face (the sea returns faster, and an underwater room is lost at the first leak); never | `HEAL_STILL` |
 | 8 | Water taken out of a river | Comes back with one neighbour, also one a step up or down, and over a corner that a brook turns: a dam taken out leaves no scar | two, as for the sea (a dam two thick leaves flowing cells for good) | `HEAL_RIVER` |
-| 9 | How far a trench from a river runs | From the top layer, by how full the top block is: 1 to 7 blocks. Two trenches five blocks apart on one brook can run 7 and 2, by a number he cannot see. Where the river is two deep, a trench one layer down runs 7 | always 7, with the trench's water drawn no higher than the brook's (section 15, W3: to be drawn beside this once L8 exists); always 7 as it is (water standing higher in the trench than in the brook) | `REACH` |
+| 9 | How far a trench from a river runs | From the top layer, by how full the top block is: 1 to 7 blocks. Two trenches five blocks apart on one brook can run 7 and 2, by a number he cannot see. Right beside a step of the river none (6.7). Where the river is two deep, a trench one layer down runs 7 | always 7, with the trench's water drawn no higher than the brook's (section 15, W3: to be drawn beside this once L8 exists); always 7 as it is (water standing higher in the trench than in the brook) | `REACH` |
 | 10 | Does a trench from water fill with still water? | From a river, never. From the sea or a lake, a straight trench is a stream 7 long; a dug corner of the shore fills, and a bay grows from it. As the classic game: the player makes still water with two sources from his bucket | a dug cell beside one source becomes a source (a trench of any shape fills; a mine that breaks into water could not be drained again) | `source_like` and the count of 2 in `standing_next` |
 | 11 | How fast water runs | One block per 0.25 s, sideways and falling. A very large flood runs slower: beyond 3,840 cells on the move in a quarter second, the rest wait their turn | 0.1 s (livelier, 2.5 times the work a second); slower. A larger budget (smoother floods, more of the frame) | `FLUID_TICK`, `FLUID_BUDGET` |
 | 12 | How far from a player water keeps running | 192 blocks across and 160 up and down: a little more than where flowing water is drawn. Beyond, it waits and goes on when someone comes | 64 blocks (a 40-block fall hangs in mid-air); everywhere (no bottom to the world) | `FLUID_RADIUS_H`, `FLUID_RADIUS_V` |

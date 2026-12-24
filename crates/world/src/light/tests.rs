@@ -879,7 +879,10 @@ fn an_edit_of_the_land_names_every_chunk_whose_light_changed() {
     let mut world = World::new();
     let area = on_the_land(&world, places::pits(&world.worldgen, 1)[0]);
     let beside = edits_and_hold(&mut world, &blocks, area, 22);
-    assert!(beside > 10, "only {beside} chunks beside the edits'");
+    // 8 on the first pit of the land of world version 9 (more than 10 on the
+    // pit of the land before it): a count that shows the edits reach beyond
+    // their own chunk, not a measure.
+    assert!(beside > 5, "only {beside} chunks beside the edits'");
 }
 
 /// Down a whole column too: a lid over a lake twenty deep is opened, and the

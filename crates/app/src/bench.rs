@@ -33,7 +33,7 @@ use cubara_render::{
     TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
-use cubara_world::mesh::mesh_nodes_in;
+use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
 use crate::streaming::to_meshed_node;
@@ -355,7 +355,7 @@ pub fn run(
     let land = view
         .light
         .then(|| cubara_world::light::FactsCache::new(blocks, &mesh_assets.registry));
-    let meshed = mesh_nodes_in(
+    let meshed = mesh_nodes_at_rest(
         &world,
         &mesh_assets.registry,
         &layer_of,
@@ -1038,13 +1038,15 @@ pub fn try_qualities(
     gpu_timing: GpuTimingMode,
     fog: bool,
     (far_quad_scale, far_trees, light, cracks): (f64, bool, bool, bool),
-    rings: crate::ring_schedule::Rings,
+    asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
+        // As the game would stream at this quality, unless `asked` otherwise.
+        let rings = crate::ring_schedule::Rings::at(quality, asked);
+        let view_radius = rings.reach_chunks();
         let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {
@@ -1576,10 +1578,12 @@ mod tests {
         use cubara_world::eyes::{Landscape, Spot};
         let spot = |x, z, surface| Spot { x, z, surface };
         let recorded = Landscape {
-            peak: spot(-16384, 448, 981),
-            second_peak: spot(-16256, -2624, 929),
-            valley: spot(-12416, -3648, 413),
-            pass: spot(-16320, 512, 955),
+            // World version 9 (#569, the decided land): the range of the gate
+            // seed stands elsewhere and higher, and the rules found these.
+            peak: spot(-15936, -2688, 1100),
+            second_peak: spot(-16320, -6080, 1068),
+            valley: spot(-11783, -6648, 511),
+            pass: spot(-16000, -2624, 1073),
             flight_y: 3000,
         };
         let (eyes, found) = landscape_eyes();

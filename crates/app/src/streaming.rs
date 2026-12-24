@@ -15,7 +15,7 @@ use std::sync::Arc;
 use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
 use cubara_world::light::FactsCache;
-use cubara_world::mesh::{job_order, sort_batch, BuiltNode, MeshPool};
+use cubara_world::mesh::{job_order, sort_batch, BuiltNode, Eye, MeshPool};
 use cubara_world::node::{self, node_box, ChunkBox, FastHash, NodeKey, NodeSet};
 use cubara_world::visibility;
 use cubara_world::TerrainBlocks;
@@ -23,6 +23,7 @@ use cubara_world::{World, WorldSnapshot};
 
 use crate::far_streaming::{hole_in_blocks, VoxelBox};
 use crate::frame_work::{Count, Laps, Phase};
+use crate::late_nodes::Waits;
 use crate::threads::{ThreadBudget, SEARCH_THREADS};
 
 /// How many times sooner detail coarsens with height and depth than with
@@ -694,7 +695,7 @@ fn request_order<S: BuildHasher>(
     };
     let mut order: Vec<(NodeKey, Option<NodeKey>)> =
         to_load.into_iter().map(|n| (n, swap_of(n))).collect();
-    order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, center));
+    order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, Eye::at(center)));
     order
 }
 
@@ -1727,6 +1728,9 @@ pub struct NodeStreaming {
     /// Where the eye is going, and how long an answer takes to come: what a
     /// search is started for.
     course: Course,
+    /// The way the eye looks, as the mesh pool was last told
+    /// ([`look`](Self::look)).
+    look: Option<glam::Vec3>,
     search_takes: u64,
     /// This streamer's own [`update`](Self::update) calls, counted rather
     /// than timed (rule 2: no clock inside `NodeStreaming`). The only frame
@@ -1815,6 +1819,17 @@ struct SearchDone {
     /// was a dozen nodes.
     behind: Vec<NodeKey>,
     open_to_sky: bool,
+}
+
+impl SearchDone {
+    /// Take out of [`sky`](Self::sky) what is no longer empty. The search
+    /// worked on the world as it was when it began; what somebody built in the
+    /// air since, or water that ran through it, is meshed like any ground.
+    /// [`NodeStreaming::invalidate`] does not ask for it: it asks for what is
+    /// selected or drawn, and this node may become both with this very answer.
+    fn drop_sky_built_in(&mut self, world: &World) {
+        self.sky.retain(|&n| !world.is_edited(n));
+    }
 }
 
 /// The answer to the search `(generation, frame, cameras)`: the render
@@ -2128,6 +2143,7 @@ impl NodeStreaming {
             searching: false,
             asked_from: Vec::new(),
             course: Course::default(),
+            look: None,
             search_takes: 0,
             frame: 0,
             swap_pending: HashMap::default(),
@@ -2167,6 +2183,80 @@ impl NodeStreaming {
     /// one after [`reset`](Self::reset).
     pub fn land(&self) -> Option<Arc<FactsCache>> {
         self.mesh_pool.land().cloned()
+    }
+
+    /// **Stream by `rings` from now on, in play** (the quality changed,
+    /// [`Rings::at`]): the next search picks by them, and what is drawn stays
+    /// until what replaces it is there, as for any swap -- a machine that
+    /// steps down because it is slow must not show the sky for it. Only where
+    /// the arena is too small for them is everything streamed anew.
+    pub fn set_rings(&mut self, renderer: &mut Renderer, rings: Rings) {
+        let has = renderer.arena_usage();
+        if let Some(needed) = self.take_rings(rings, (has.vertices_capacity, has.indices_capacity))
+        {
+            self.forget_nodes();
+            renderer.clear_nodes();
+            renderer.set_arena_capacity(needed);
+        }
+    }
+
+    /// [`forget_world`](Self::forget_world), to stream **the same world**
+    /// anew: what its land is to light stays, and stays the one the game asks
+    /// ([`land`](Self::land)).
+    fn forget_nodes(&mut self) -> Vec<NodeId> {
+        let land = self.land();
+        let unload = self.forget_world();
+        self.mesh_pool.light(land);
+        unload
+    }
+
+    /// [`set_rings`](Self::set_rings)'s bookkeeping, apart from the GPU, for
+    /// an arena of `(vertices, indices)`: the size it has to be made first,
+    /// if it is too small.
+    fn take_rings(
+        &mut self,
+        rings: Rings,
+        (vertices, indices): (u32, u32),
+    ) -> Option<cubara_render::ArenaCapacity> {
+        if rings == self.rings {
+            return None;
+        }
+        self.rings = rings;
+        self.visibility_stale = true;
+        let needed = crate::arena_capacity::capacity_for(rings.schedule(), VERTICAL_LOD_SQUASH);
+        (needed.vertices > vertices || needed.indices > indices).then_some(needed)
+    }
+
+    /// How this streaming's renderer shows a swap (the morph by default):
+    /// dissolved, no level ever leaves its own heights, and the meshes are
+    /// made without the morph (issue #492, [`MeshPool::set_morph`]). Set
+    /// before the first [`update`](Self::update).
+    pub fn with_transition(mut self, transition: cubara_render::Transition) -> Self {
+        self.mesh_pool
+            .set_morph(transition == cubara_render::Transition::Morph);
+        self
+    }
+
+    /// The way the eye looks: what is in view is meshed first
+    /// ([`job_order`]). Told to the pool once it has turned by
+    /// [`TURNED`](Self::TURNED).
+    pub fn look(&mut self, look: glam::Vec3) {
+        let look = look.normalize_or_zero();
+        if look != glam::Vec3::ZERO && self.look.is_none_or(|l| l.dot(look) < Self::TURNED) {
+            self.look = Some(look);
+            self.tell_pool();
+        }
+    }
+
+    /// The cosine of ten degrees: what the cone of [`Eye`] is wider than the
+    /// view.
+    const TURNED: f32 = 0.985;
+
+    fn tell_pool(&self) {
+        if let Some(chunk) = self.center {
+            let look = self.look.map(|l| l.to_array());
+            self.mesh_pool.set_eye(Eye { chunk, look });
+        }
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -2214,7 +2304,7 @@ impl NodeStreaming {
         self.frames_since_visibility += 1;
         if self.center != Some(center) {
             self.center = Some(center);
-            self.mesh_pool.set_eye(center);
+            self.tell_pool();
         }
         while let Ok(done) = self.searcher.done.try_recv() {
             if self.answer_holds(&done, center) {
@@ -2420,9 +2510,10 @@ impl NodeStreaming {
         &mut self,
         renderer: &mut Renderer,
         world: &World,
-        done: SearchDone,
+        mut done: SearchDone,
         laps: &mut impl Laps,
     ) {
+        done.drop_sky_built_in(world);
         let Answered { unload, load } = self.take_answer(done);
         renderer.apply_node_updates(leaving(unload, &self.selection), std::iter::empty());
         laps.count(Count::Asked, load.len() as u64);
@@ -3394,6 +3485,59 @@ impl NodeStreaming {
         boxes_in_blocks(nodes)
     }
 
+    /// **The drawn nodes near `eye` that are coarser than their ring says**,
+    /// and what each one waits for (issue #492, [`crate::late_nodes`]): of
+    /// what `renderer` has in its arena, not of `resident` -- a node let go
+    /// here is drawn until its replacements are uploaded. One whose
+    /// replacements are drawn and that is only fading out is not late.
+    /// Nothing in a frame of the game asks.
+    pub fn late_near(
+        &self,
+        renderer: &Renderer,
+        eye: [f32; 3],
+        within: f32,
+    ) -> Vec<(NodeKey, Waits)> {
+        let center = ChunkCoord::from_world_pos(eye);
+        let late: Vec<NodeKey> = renderer
+            .resident_nodes()
+            .filter(|&(id, leaving)| id.level > 0 && !leaving)
+            .map(|(id, _)| NodeKey::new(id.level, id.pos))
+            .filter(|&n| crate::late_nodes::blocks_to(n, eye) < within)
+            .filter(|&n| {
+                let rings = self.rings.schedule();
+                node::coarser_than_its_ring(n, center, VERTICAL_LOD_SQUASH, rings)
+            })
+            .collect();
+        if late.is_empty() {
+            return Vec::new();
+        }
+        let queued = self.mesh_pool.queued();
+        let mut tiling = Vec::new();
+        let waits = |n: NodeKey, tiling: &mut Vec<NodeKey>| {
+            if !self.resident.contains(&n) {
+                return Waits::Upload;
+            }
+            if self.selection.contains(&n) {
+                return Waits::Search;
+            }
+            tiling.clear();
+            self.selection.tiling(n, tiling);
+            tiling.retain(|r| !self.resident.contains(r) && !self.sure.hidden(*r, &self.visible));
+            if tiling.is_empty() {
+                Waits::Beside
+            } else if tiling.iter().any(|&r| !self.mesh_pool.is_in_flight(r)) {
+                Waits::Unasked
+            } else if tiling.iter().any(|r| queued.contains(r)) {
+                Waits::Queue
+            } else {
+                Waits::Worker
+            }
+        };
+        late.into_iter()
+            .map(|n| (n, waits(n, &mut tiling)))
+            .collect()
+    }
+
     /// Whether the search for the camera's current chunk has not been applied
     /// yet: the visible set is still the previous chunk's, so a node the new
     /// chunk wants and the old did not is in nobody's list (issue #398, the
@@ -3825,7 +3969,7 @@ mod tests {
     #[ignore = "builds every node three flights ask for: cargo test -p cubara --release streaming_work_report -- --ignored --nocapture"]
     fn streaming_work_report() {
         use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
-        use cubara_world::mesh::{build_node_shared, ParentCache};
+        use cubara_world::mesh::{build_node_shared, JobCache};
         use std::time::Instant;
 
         /// The pool the model runs: the mesh workers the thread budget
@@ -3975,12 +4119,12 @@ mod tests {
                 let mut nearest = to_load;
                 node::sort_nearest_first(&mut nearest, center);
                 let snapshot = Arc::new(world.snapshot());
-                let cache = ParentCache::default();
+                let cache = JobCache::default();
                 let mut cost = HashMap::new();
                 for &node in &asked {
                     let began = Instant::now();
                     let built = build_node_shared(
-                        &snapshot, &registry, &layer_of, node, blocks, &cache, None,
+                        &snapshot, &registry, &layer_of, node, blocks, &cache, true, None,
                     );
                     let took = began.elapsed().as_secs_f64() * 1000.0;
                     cost.insert(node, took);
@@ -4423,6 +4567,34 @@ mod tests {
         assert_eq!(s.links.get(&over), Some(&visibility::OPEN));
         assert_eq!(s.links.get(&built_in), Some(&closed), "what a mesh found");
         assert!(!s.links.contains_key(&under));
+    }
+
+    /// **Air that somebody built in while the search ran is meshed**: the
+    /// search began when it was empty and says it is sky, and nobody else asks
+    /// for it, for it was neither selected nor drawn when the block came.
+    #[test]
+    fn a_block_put_in_the_sky_while_the_search_ran_is_meshed() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let here = NodeKey::containing(center, 0);
+        let built_in = NodeKey::containing(ChunkCoord::new(3, 5, -2), 0);
+        let mut done = SearchDone {
+            sky: vec![here, built_in],
+            ..answer_of(&s, center, selected.iter().copied(), [here, built_in])
+        };
+
+        let mut world = World::new();
+        world.set_block(
+            3 * 16 + 15,
+            5 * 16,
+            -2 * 16 + 7,
+            cubara_voxel::BlockId::STONE,
+        );
+        done.drop_sky_built_in(&world);
+        let answered = s.take_answer(done);
+        assert_eq!(answered.load, [(built_in, None)], "only what was built in");
+        assert!(s.resident.contains(&here) && !s.resident.contains(&built_in));
     }
 
     /// **A drawn node leaves only once all that draws its space at the
@@ -6937,6 +7109,46 @@ mod tests {
         );
     }
 
+    /// **A machine that steps down to Low keeps the ground it draws** (issue
+    /// #492): the narrower rings are searched by at once, nothing resident is
+    /// let go for them, and the arena that held the wide ones is kept. Up from
+    /// Low the arena is too small, and says what it has to be.
+    #[test]
+    fn stepping_down_to_the_narrow_rings_drops_nothing() {
+        use crate::arena_capacity::capacity_for;
+        let of = |rings: Rings| capacity_for(rings.schedule(), VERTICAL_LOD_SQUASH);
+        let size = |c: cubara_render::ArenaCapacity| (c.vertices, c.indices);
+        let mut s = real_streaming().with_rings(Rings::WIDE);
+        s.resident.insert(NodeKey::new(0, [12, 3, 0]));
+        assert_eq!(s.take_rings(Rings::WIDE, (0, 0)), None, "no change");
+        assert!(!s.visibility_stale);
+
+        let wide = size(of(Rings::WIDE));
+        assert_eq!(s.take_rings(Rings::GAME, wide), None);
+        assert_eq!(s.rings, Rings::GAME);
+        assert!(s.visibility_stale, "nobody searches by the new rings");
+        assert_eq!(s.resident.len(), 1, "what is drawn was let go");
+
+        let needed = s.take_rings(Rings::WIDE, size(of(Rings::GAME)));
+        assert_eq!(needed.map(size), Some(wide));
+    }
+
+    /// **Streamed anew for wider rings, the world is the same one**: every
+    /// node goes, and what the land is to light stays the very one the game
+    /// asks what an edit changed (`Game::light_by`). Another world has
+    /// another.
+    #[test]
+    fn the_same_world_streamed_anew_keeps_what_its_land_is_to_light() {
+        let mut s = real_streaming();
+        let land = s.land().expect("lit, as the game is");
+        s.resident.insert(NodeKey::new(0, [12, 3, 0]));
+        assert_eq!(s.forget_nodes().len(), 1);
+        assert!(s.resident.is_empty());
+        assert!(Arc::ptr_eq(&land, &s.land().expect("still lit")));
+        s.forget_world();
+        assert!(!Arc::ptr_eq(&land, &s.land().expect("still lit")));
+    }
+
     const VOXEL_EDGE: f32 = 1024.0;
     const FAR_REACH: f32 = crate::far_streaming::FAR_VIEW_RADIUS as f32;
 
@@ -7757,7 +7969,7 @@ mod tests {
     #[ignore = "builds every node four flights ask for: cargo test -p cubara --release node_burst_report -- --ignored --nocapture"]
     fn node_burst_report() {
         use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
-        use cubara_world::mesh::{build_node_shared, ParentCache};
+        use cubara_world::mesh::{build_node_shared, JobCache};
         use std::time::Instant;
 
         const FRAME_MS: f64 = 1000.0 / 60.0;
@@ -7882,7 +8094,7 @@ mod tests {
             .with_ores(&cubara_server::assets::load_ore_registry(), &registry);
         let layer_of = |_: &str| 0u32;
         let world = World::new();
-        let cache = ParentCache::default();
+        let cache = JobCache::default();
         let mut jobs: HashMap<NodeKey, Job> = HashMap::new();
         let flights = gate_flights(&cubara_world::WorldGen::new(world.seed()));
         // Every flight once for each pool size.
@@ -8103,7 +8315,7 @@ mod tests {
                         let job = *jobs.entry(n).or_insert_with(|| {
                             let began = Instant::now();
                             let built = build_node_shared(
-                                &snapshot, &registry, &layer_of, n, blocks, &cache, None,
+                                &snapshot, &registry, &layer_of, n, blocks, &cache, true, None,
                             );
                             let ms = began.elapsed().as_secs_f64() * 1000.0;
                             let bytes = built.geometry.as_ref().map_or(0, |g| {

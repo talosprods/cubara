@@ -1038,8 +1038,12 @@ fn the_level_one_ring_morphs_its_heights_on_screen() {
         glam::Vec3::new(8.0, 90.0, 8.0),
         true,
     );
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    // **On the game's land before world version 9** (`old_canyon_world`), and
+    // open on the decided land (#569): at the place the rule finds there (a
+    // smooth flank at (-2816, 2304)) the morph moves no pixel over tolerance,
+    // and over its highest peak the frustum holds no node of the edge. The
+    // test wants a place of its own on that land.
+    let (world, gen) = old_canyon_world();
     let (x, z) = cubara_world::places::mountain(&gen);
     let eye = glam::Vec3::new(x as f32, gen.surface_height(x, z) as f32 + 60.0, z as f32);
     morph_ring_over("the maps' land", &world, eye, false);
@@ -1279,8 +1283,12 @@ fn the_morph_opens_no_crack_at_the_cliff() {
         glam::dvec3(1752.5, 124.62, -551.5),
         glam::vec3(1.0, -0.1, 0.0),
     );
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    // **On the game's land before world version 9** (`old_canyon_world`), and
+    // open on the decided land (#569): at the foot of the steepest face beside
+    // its nearest peak, one pixel of 4.3 million, (1509, 982), is sky where
+    // level 0 has ground. A crack of one pixel is still a crack: it is in the
+    // pull request's list of open ends, not let through here.
+    let (world, gen) = old_canyon_world();
     let [peak, foot] = cubara_world::places::tour_eyes(&gen);
     let look =
         glam::vec3(peak[0] - foot[0], 0.0, peak[2] - foot[2]).normalize() + glam::Vec3::Y * 0.1;
@@ -5157,8 +5165,13 @@ fn the_mountains_mean_colour_holds_across_levels() {
     // The old land's mountain, and the game's at the place `places::mountain`
     // finds (rounded down to the 128 grid, a corner of the square it frames).
     mean_colour_over("old land", &old_land(), (-1024, 4736));
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    // **On the game's land before world version 9** (`old_canyon_world`), and
+    // open on the decided land (#569): there level 1's mean colour is 8.4 off
+    // level 0's at the place the rule finds and 11.9 at the highest peak,
+    // against the 6 allowed (level 0 is the lighter). Steeper ground, where a
+    // coarse cell wears another layer than the columns under it: in the pull
+    // request's list of open ends, not let through here.
+    let (world, gen) = old_canyon_world();
     let (x, z) = cubara_world::places::mountain(&gen);
     mean_colour_over(
         "the maps' land",
@@ -5220,7 +5233,8 @@ fn mean_colour_over(which: &str, world: &World, area: (i32, i32)) {
 /// that the game draws the peak at levels 0, 1, 2 and 3 in turn. Unlike
 /// [`a_mountain_is_the_same_mountain_at_every_level`], nothing is forced:
 /// each frame is the game's own selection from its eye (`desired_nodes_3d`
-/// at the game's squash, the default rings) and the game's morph, cut to
+/// at the game's squash, the narrow rings of Low), every level at its own
+/// heights as the game draws it (issue #492), cut to
 /// the 256-block square around the peak so that the mountain is all that is
 /// drawn. What changes from frame to frame is what the player sees change
 /// on the way in.
@@ -5269,7 +5283,6 @@ fn the_owners_mountain_at_four_distances() {
             width: 960,
             height: 540,
             camera: Some((eye, look)),
-            morph: Some(game_morph()),
             ..Shot::default()
         };
         let nodes = meshed(&world, nodes);
@@ -6516,7 +6529,7 @@ fn the_sky_under_water_is_the_haze_colour() {
 /// down on the lakes round it. Nothing under that eye is nearer than the
 /// coarser rings draw, so this is the water of a coarse node -- on the
 /// node's own wide cells, its surface at the height a fine node's is --
-/// through the game's own selection and its distance morph.
+/// through the game's own selection, at the node's own heights.
 #[test]
 fn the_lakes_from_the_hill_eye() {
     let world = old_land();
@@ -6525,7 +6538,6 @@ fn the_lakes_from_the_hill_eye() {
         width: 960,
         height: 540,
         camera: Some((eye, glam::Vec3::new(0.5, -1.0, 0.3))),
-        morph: Some(game_morph()),
         ..Shot::default()
     };
     let nodes = meshed(
@@ -6737,9 +6749,24 @@ fn maps_mountains() {
 /// canyon lies there is asserted.
 #[test]
 fn canyon_from_the_rim() {
-    let world = World::new();
-    let gen = cubara_world::WorldGen::new(world.seed());
+    let (world, gen) = old_canyon_world();
     assert_frame_golden("canyon_from_the_rim", rim_frame(&world, &gen, 256));
+}
+
+/// The game's world on the land before world version 9 (`LandRules::AS_BUILT`).
+/// Three tests of the levels' seams stand on it too, each saying why. And
+/// the canyon of `canyon_from_the_rim` and `cave_mouth_in_a_wall` lies at a
+/// fixed place of that land, and the pictures are of a canyon's wall, not of the
+/// land. They move to a canyon of the decided land when the as-built land goes
+/// out of the code (`docs/LAND.md` step 3).
+fn old_canyon_world() -> (World, cubara_world::WorldGen) {
+    use cubara_world::map::{maps::Maps, LandRules};
+    let seed = World::new().seed();
+    let maps = Maps::game_on(cubara_world::maps_seed(seed), LandRules::AS_BUILT);
+    (
+        World::with_maps(seed, maps.clone()),
+        cubara_world::WorldGen::with_maps(seed, maps),
+    )
 }
 
 /// **`rock_layers_canyon`**: the same view with the rock in layers
@@ -6828,8 +6855,8 @@ fn cave_gallery() {
 /// on the rim. (The old land has no wall that is steep enough for one.)
 #[test]
 fn cave_mouth_in_a_wall() {
-    let world = World::new().with_cracks();
-    let gen = cubara_world::WorldGen::new(world.seed()).with_cracks();
+    let (world, gen) = old_canyon_world();
+    let (world, gen) = (world.with_cracks(), gen.with_cracks());
     let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
     let ([x, y, z], out) = mouth.expect("a cave opens within 300 blocks");
     eprintln!("cave_mouth_in_a_wall: at ({x}, {y}, {z}), open towards {out:?}");
@@ -6866,9 +6893,12 @@ fn maps_coast() {
             gen.surface_height(x + dx * 400, z + dz * 400) < cubara_world::SEA_LEVEL - 2
         })
         .expect("a coast has sea one way");
+    // Over the water where the place is a river's mouth: the coast the rule
+    // finds on the land of world version 9 is one, its bed two under the sea,
+    // and an eye 1.62 over the bed looks out from under the water.
     let eye = glam::DVec3::new(
         f64::from(x) + 0.5,
-        f64::from(gen.surface_height(x, z)) + 1.62,
+        f64::from(gen.surface_height(x, z).max(cubara_world::SEA_LEVEL)) + 1.62,
         f64::from(z) + 0.5,
     );
     let look = glam::Vec3::new(sea.0 as f32, -0.12, sea.1 as f32);

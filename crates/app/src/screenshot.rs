@@ -17,7 +17,7 @@ use cubara_render::materials::TextureLayers;
 use cubara_render::{headless, load_registry, Lighting, Shot};
 use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
-use cubara_world::mesh::{mesh_nodes_in, mesh_region};
+use cubara_world::mesh::{mesh_nodes_at_rest, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
 use cubara_world::WorldGen;
 
@@ -137,36 +137,30 @@ pub fn run(
         // The nodes the game streams around a player standing at `eye`.
         Some(v) => {
             let centre = ChunkCoord::from_world_pos(v.eye);
-            let nodes =
-                desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule_for_radius(v.radius));
+            // This PC's quality, as the game would draw it.
+            let quality = crate::settings::load(&paths.settings)
+                .unwrap_or_default()
+                .far;
+            let rings = crate::ring_schedule::Rings::at(quality, None);
+            let schedule = cubara_world::node::schedule_within(rings.schedule(), v.radius);
+            let nodes = desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule);
             let land = v
                 .light
                 .then(|| cubara_world::light::FactsCache::new(blocks, &registry));
-            let built = mesh_nodes_in(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
+            let built =
+                mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
             let shot = Shot {
                 width: v.size.0,
                 height: v.size.1,
                 region_radius: v.radius,
                 camera: Some((glam::Vec3::from(v.eye).as_dvec3(), glam::Vec3::from(v.look))),
-                // The distance morph, as the game draws it (without it a
-                // shot showed every node at its own heights and could not
-                // show what the morph does near the player, #380).
-                morph: Some(crate::streaming::morph_params_for(
-                    &schedule_for_radius(v.radius),
-                    VERTICAL_LOD_SQUASH,
-                )),
                 ..Shot::default()
             };
-            let (min, max) =
-                cubara_world::node::covered_box_3d(centre, &schedule_for_radius(v.radius));
+            let (min, max) = cubara_world::node::covered_box_3d(centre, &schedule);
             let hole = cubara_world::far::Hole {
                 min: min.map(|c| (c * 16) as f64),
                 max: max.map(|c| (c * 16) as f64),
             };
-            // This PC's quality, as the game would draw it.
-            let quality = crate::settings::load(&paths.settings)
-                .unwrap_or_default()
-                .far;
             let eye = v.eye.map(|c| c as f64);
             if let Some(view) = crate::far_streaming::far_view_scaled(
                 eye,

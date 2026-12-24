@@ -12,48 +12,60 @@
 //! node's `shown` is the outgoing node's `hidden` -- they began on one
 //! frame -- every pixel picks exactly one of the two.
 //!
-//! **Land over a hole** (the owner's rule of 2026-11-29, no see-through
-//! pixel at any loading speed, and his preference of 2026-12-05: "beter ...
-//! dat er een soort detaillaag over blokken voor komt, dan dat er blokken
-//! verdwijnen"). A dissolving node is drawn twice: where it is picked, at
-//! its own depth (`dissolve.wgsl`); and whole, [`PUSH_BACK`] times as deep
-//! (**the backstop**: `mesh.wgsl` itself through a viewport whose depth
-//! range is that narrow) -- behind everything the frame draws at its own
-//! depth, in front of the sky only. So:
+//! **One swap, one clock** (issue #492, part two). The nodes that change
+//! places over one piece of ground -- a coarse node and all that lies over
+//! it -- are a **group**, and a group changes as one:
 //!
-//! - where both levels have land, the pixel shows the picked one: the
-//!   dissolve;
-//! - where only one has, and other land lies behind it, the pixel dissolves
-//!   between that level and the land behind;
-//! - where only one has, and nothing lies behind it, the pixel shows that
-//!   level for as long as its node is drawn. **No pixel shows the sky where
-//!   either level has land**, whatever the two covers are -- so nothing
-//!   here depends on the two fades being in step, on a mesh landing in
-//!   time, or on a node being wanted back half-way. What that costs: a
-//!   skyline that differs between the levels changes on one frame (the new
-//!   one's higher parts on the first frame, the old one's on the last),
-//!   where everything in front of land dissolves.
+//! - a node that arrives in the place of drawn ones is **staged**: uploaded
+//!   and not drawn ([`HIDDEN`]), while what it replaces is drawn as before;
+//! - once every drawn node of the group may leave, the group **commits**:
+//!   on one frame all its staged nodes begin to come in and all its leaving
+//!   ones to go out, and they finish on one frame too;
+//! - whatever changes meanwhile waits for that end.
 //!
-//! **One node's dissolve is a pure function of the steps it was handed**
-//! ([`Dissolve::step`]): no clock is read here (`Renderer::advance_fades`).
+//! So on every frame, at every pixel, one group shows its old nodes or its
+//! new ones, whole and never both or neither. Each of the two is a set the
+//! streaming could have drawn by itself: it covers the ground, and its steps
+//! are sealed (§9.20). So the mask never opens a hole, however late a mesh
+//! is, and a skyline dissolves like the rest: a pixel shows the sky only
+//! where one of the two levels has sky.
 //!
-//! **Overlaps resolve without a jump**: `shown` only rises; `hidden` rises
-//! while the node is leaving and falls back while it is not, at the same
-//! rate. A node asked to leave while it comes in does both; one wanted back
-//! while it goes out comes back from where it is.
+//! Before this each node had its own clock. The first children of a swap
+//! were then drawn in and over their parent for as long as the last one took
+//! to arrive -- seconds, along a canyon -- and every dissolving node had to
+//! be drawn a second time behind everything, because a pixel could pick
+//! neither level. That second drawing is also what changed the skylines on
+//! one frame.
+//!
+//! **A dissolve is a pure function of the steps it was handed**
+//! ([`Dissolves::advance`]): no clock is read here
+//! (`Renderer::advance_fades`).
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-/// How a detail swap is shown (issue #492's A/B).
+use crate::arena::NodeId;
+
+/// How a detail swap is shown (issue #492).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transition {
     /// The distance morph and the slide (issues #436, #438, #380): the
-    /// game's.
-    #[default]
+    /// game's until 2026-12-24, kept behind `--transition morph`.
     Morph,
     /// The dithered cross-fade of this module; every level at its own
-    /// heights.
+    /// heights. **The game's**: no block shifts and none jumps.
+    #[default]
     Dither,
+}
+
+impl Transition {
+    /// How long the game takes over a swap shown this way.
+    pub const fn fade(self) -> Duration {
+        match self {
+            Self::Morph => crate::fade::FADE,
+            Self::Dither => DITHER_FADE,
+        }
+    }
 }
 
 /// How long a detail swap dissolves (issue #492: "about 400 ms").
@@ -62,32 +74,22 @@ pub const DITHER_FADE: Duration = Duration::from_millis(400);
 /// A node drawn everywhere: not dissolving.
 pub const FULL: [f32; 2] = [1.0, 0.0];
 
-/// How many times as deep the backstop draws a dissolving node: the far
-/// end of its viewport's depth range, whose near end is 0. Depth is
+/// A node drawn nowhere: staged, waiting for the rest of its swap.
+pub const HIDDEN: [f32; 2] = [0.0, 0.0];
+
+/// How many times as deep the late covers are drawn while swaps dissolve
+/// (`scene.rs`): the far end of their viewport's depth range, whose near end
+/// is 0. They then show against the sky alone. Depth is
 /// reversed (`render::reverse_z`): about `NEAR_PLANE / distance`, 0 at the
 /// far plane. Land 100 km off is at 1e-6; a fragment pushed back from the
 /// near plane itself is at 2^-20, under that. A power of two, so the order
 /// of the pushed fragments among themselves is kept exactly.
 pub const PUSH_BACK: f32 = 1.0 / 1_048_576.0;
 
-/// `mesh.wgsl`'s constants for the backstop: `constants` with the two that
-/// turn a fragment's depth back into its distance (`depth_a`, `depth_b`:
-/// `distance = a / (depth + b)`) scaled as the viewport scales the depth,
-/// so the fog of a pushed-back fragment is the fog of where it really is.
-pub(crate) fn backstop_constants<'a>(constants: &[(&'a str, f64)]) -> Vec<(&'a str, f64)> {
-    constants
-        .iter()
-        .map(|&(name, value)| match name {
-            "depth_a" | "depth_b" => (name, value * PUSH_BACK as f64),
-            _ => (name, value),
-        })
-        .collect()
-}
-
 /// The 8 x 8 Bayer matrix at pixel `(x, y)`: 0 to 63, each once in every
 /// 8 x 8 tile, and spread so that any run of them is as even over the tile
 /// as 64 pixels can be. Bit-reversed interleaving of `x ^ y` and `y`;
-/// `dissolve.wgsl`'s `bayer` is this line for line.
+/// `dither.wgsl`'s `bayer` is this line for line.
 pub fn bayer(x: u32, y: u32) -> u32 {
     let q = x ^ y;
     ((q & 1) << 5)
@@ -109,93 +111,292 @@ pub fn picked(cover: [f32; 2], threshold: f32) -> bool {
     cover[1] <= threshold && threshold < cover[0]
 }
 
-/// One node's dissolve, in time: its cover is these over the fade, so a
-/// fade is over after exactly the fade, however many steps it took.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Dissolve {
-    /// How long it has been coming in: the whole fade once it is in.
-    pub shown: Duration,
-    /// How far out it is: nothing while it stays, the whole fade once out.
-    pub hidden: Duration,
-    /// Its Remove is ready: `hidden` rises. Not leaving: it falls back.
-    pub leaving: bool,
-    /// Whether its trees are drawn: from the step it is all the way in
-    /// until it leaves the arena. Its replacements were in no later than it
-    /// is out, so the same oak is drawn by one of the two throughout.
-    pub trees: bool,
+/// The highest level a node's ancestors are looked for at. Above every ring
+/// schedule's last level (3 today), and small: it is a few lookups a node.
+const TOP_LEVEL: u32 = 7;
+
+/// Every coarser node that covers `id`'s ground, nearest level first.
+fn ancestors(id: NodeId) -> impl Iterator<Item = NodeId> {
+    (id.level + 1..=TOP_LEVEL).map(move |level| {
+        let by = level - id.level;
+        NodeId {
+            level,
+            pos: id.pos.map(|p| p >> by),
+        }
+    })
 }
 
-impl Dissolve {
-    /// A node that replaces drawn ones, on the frame it lands.
-    pub const ARRIVING: Self = Self {
-        shown: Duration::ZERO,
-        hidden: Duration::ZERO,
-        leaving: false,
-        trees: false,
-    };
+/// Where one node of a swap is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    /// Uploaded, and not drawn yet.
+    Staged,
+    /// Coming in, for so long.
+    In(Duration),
+    /// Drawn everywhere, and asked to leave: it waits for its group.
+    Waits,
+    /// Going out, for so long.
+    Out(Duration),
+}
 
-    /// A node drawn everywhere, about to be asked to leave, of a dissolve
-    /// that takes `fade`.
-    pub fn standing(fade: Duration) -> Self {
-        Self {
-            shown: fade,
-            hidden: Duration::ZERO,
-            leaving: false,
-            trees: true,
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    phase: Phase,
+    /// Its Remove has not come, or it was handed over again since.
+    wanted: bool,
+}
+
+/// Every swap that is dissolving or waiting to, in `NodeId` order, and which
+/// nodes the arena holds -- what says whether a swap is complete. A node
+/// that is drawn everywhere and stays has no entry.
+#[derive(Debug, Default)]
+pub(crate) struct Dissolves {
+    entries: BTreeMap<NodeId, Entry>,
+    /// Every node placed and not gone. Looked up, never iterated.
+    resident: HashSet<NodeId>,
+    /// How many resident nodes lie under each coarser one.
+    under: HashMap<NodeId, u32>,
+    /// Trees to put in at the next step ([`stand_all`](Self::stand_all)).
+    trees: Vec<NodeId>,
+    /// Something came, left or finished: a group may be complete now.
+    changed: bool,
+}
+
+/// What one [`Dissolves::advance`] changed, in the lists it is handed.
+pub(crate) struct Changed<'a> {
+    pub covers: &'a mut Vec<(NodeId, [f32; 2])>,
+    pub trees_in: &'a mut Vec<NodeId>,
+    pub gone: &'a mut Vec<NodeId>,
+}
+
+impl Dissolves {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.trees.is_empty()
+    }
+
+    /// Nodes asked to leave and still held.
+    pub fn leaving_count(&self) -> usize {
+        self.entries.values().filter(|e| !e.wanted).count()
+    }
+
+    pub fn leaving(&self, id: NodeId) -> bool {
+        self.entries.get(&id).is_some_and(|e| !e.wanted)
+    }
+
+    /// Where `id` shows now, of dissolves that take `fade`.
+    pub fn cover_of(&self, id: NodeId, fade: Duration) -> [f32; 2] {
+        let along = |t: Duration| {
+            if t >= fade {
+                1.0
+            } else {
+                (t.as_secs_f64() / fade.as_secs_f64()) as f32
+            }
+        };
+        match self.entries.get(&id).map(|e| e.phase) {
+            None | Some(Phase::Waits) => FULL,
+            Some(Phase::Staged) => HIDDEN,
+            Some(Phase::In(t)) => [along(t), 0.0],
+            Some(Phase::Out(t)) => [1.0, along(t)],
         }
     }
 
-    /// Where it shows, of a dissolve that takes `fade`. A node not asked to
-    /// leave is hidden nowhere whatever `fade` is -- zero too, which a fade
-    /// set to nothing mid-swap makes it.
-    pub fn cover(&self, fade: Duration) -> [f32; 2] {
-        let along = |t: Duration| (t.as_secs_f64() / fade.as_secs_f64()) as f32;
-        let shown = if self.shown >= fade {
-            1.0
-        } else {
-            along(self.shown)
-        };
-        let hidden = if self.hidden.is_zero() {
-            0.0
-        } else if self.hidden >= fade {
-            1.0
-        } else {
-            along(self.hidden)
-        };
-        [shown, hidden]
+    /// Whether `id`'s trees are in the tree arena: not while it is staged.
+    /// From the frame its swap commits they are drawn with its cover.
+    pub fn trees_drawn(&self, id: NodeId) -> bool {
+        self.entries
+            .get(&id)
+            .is_none_or(|e| e.phase != Phase::Staged)
     }
 
-    /// `step` on, of a dissolve that takes `fade`.
-    pub fn step(&mut self, step: Duration, fade: Duration) {
-        self.shown = (self.shown + step).min(fade);
-        self.hidden = if self.leaving {
-            (self.hidden + step).min(fade)
-        } else {
-            self.hidden.saturating_sub(step)
-        };
+    fn hold(&mut self, id: NodeId) {
+        if self.resident.insert(id) {
+            for a in ancestors(id) {
+                *self.under.entry(a).or_insert(0) += 1;
+            }
+        }
+        self.changed = true;
     }
 
-    /// All the way in.
-    pub fn is_in(&self, fade: Duration) -> bool {
-        self.shown >= fade
+    /// `id` is gone from the arena.
+    pub fn forget(&mut self, id: NodeId) {
+        self.entries.remove(&id);
+        if self.resident.remove(&id) {
+            for a in ancestors(id) {
+                if let Some(n) = self.under.get_mut(&a) {
+                    *n -= 1;
+                    if *n == 0 {
+                        self.under.remove(&a);
+                    }
+                }
+            }
+        }
+        self.changed = true;
     }
 
-    /// All the way out: it leaves the arena.
-    pub fn is_out(&self, fade: Duration) -> bool {
-        self.leaving && self.hidden >= fade
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 
-    /// Drawn everywhere and staying: nothing left to do.
-    pub fn settled(&self, fade: Duration) -> bool {
-        !self.leaving && self.is_in(fade) && self.hidden.is_zero() && self.trees
+    /// `id` was placed; `stage`: it is new and replaces drawn nodes. A node
+    /// already in a swap goes on as it was, wanted again: one going out goes
+    /// out, and is then staged to come back.
+    pub fn arrive(&mut self, id: NodeId, stage: bool) {
+        self.hold(id);
+        match self.entries.get_mut(&id) {
+            Some(e) if e.phase == Phase::Waits => {
+                self.entries.remove(&id);
+            }
+            Some(e) => e.wanted = true,
+            None if stage => {
+                self.entries.insert(
+                    id,
+                    Entry {
+                        phase: Phase::Staged,
+                        wanted: true,
+                    },
+                );
+            }
+            None => {}
+        }
+    }
+
+    /// `id`'s Remove is ready, and something replaces it. Returns true when
+    /// it can go now: it was staged, so nobody saw it.
+    pub fn leave(&mut self, id: NodeId) -> bool {
+        self.changed = true;
+        let e = self.entries.entry(id).or_insert(Entry {
+            phase: Phase::Waits,
+            wanted: true,
+        });
+        e.wanted = false;
+        if e.phase == Phase::Staged {
+            self.forget(id);
+            return true;
+        }
+        false
+    }
+
+    /// Every node staged or coming in is drawn everywhere now (a full
+    /// arena, which lets the nodes under them go at once), and which they
+    /// are. Their trees go in at the next step.
+    pub fn stand_all(&mut self) -> Vec<NodeId> {
+        let mut moved = Vec::new();
+        for (&id, e) in self.entries.iter_mut() {
+            if matches!(e.phase, Phase::Staged | Phase::In(_)) {
+                e.phase = Phase::Waits;
+                moved.push(id);
+            }
+        }
+        self.entries
+            .retain(|_, e| !(e.phase == Phase::Waits && e.wanted));
+        self.trees.extend(&moved);
+        self.changed = true;
+        moved
+    }
+
+    /// Begin the dissolve of every group that is complete.
+    fn commit(&mut self, trees_in: &mut Vec<NodeId>) {
+        // A group is named by the coarsest resident node over it.
+        let mut groups: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for &id in self.entries.keys() {
+            let over = ancestors(id).filter(|a| self.resident.contains(a)).last();
+            groups.entry(over.unwrap_or(id)).or_default().push(id);
+        }
+        let mut below: HashMap<NodeId, u32> = HashMap::new();
+        for group in groups.values() {
+            let phase = |id: &NodeId| self.entries[id].phase;
+            if group
+                .iter()
+                .any(|id| matches!(phase(id), Phase::In(_) | Phase::Out(_)))
+            {
+                continue;
+            }
+            // Every node over or under a staged one has to be waiting to
+            // leave: one that is not has no entry, or is staged itself.
+            below.clear();
+            for a in group.iter().flat_map(|&id| ancestors(id)) {
+                *below.entry(a).or_insert(0) += 1;
+            }
+            let complete = group
+                .iter()
+                .filter(|id| phase(id) == Phase::Staged)
+                .all(|&id| {
+                    let free = |n: &u32| *n == below.get(&id).copied().unwrap_or(0);
+                    self.under.get(&id).is_none_or(free)
+                        && ancestors(id)
+                            .filter(|a| self.resident.contains(a))
+                            .all(|a| {
+                                self.entries
+                                    .get(&a)
+                                    .is_some_and(|e| e.phase == Phase::Waits)
+                            })
+                });
+            if !complete {
+                continue;
+            }
+            for id in group {
+                let e = self.entries.get_mut(id).expect("a node of the group");
+                e.phase = match e.phase {
+                    Phase::Staged => {
+                        trees_in.push(*id);
+                        Phase::In(Duration::ZERO)
+                    }
+                    _ => Phase::Out(Duration::ZERO),
+                };
+            }
+        }
+    }
+
+    /// Commit what is complete, then move every dissolve on by `step`.
+    /// `resend`: say every cover again, changed or not.
+    pub fn advance(&mut self, step: Duration, fade: Duration, resend: bool, out: Changed<'_>) {
+        out.trees_in.append(&mut self.trees);
+        if std::mem::take(&mut self.changed) {
+            self.commit(out.trees_in);
+        }
+        let mut done = Vec::new();
+        for (&id, e) in self.entries.iter_mut() {
+            match &mut e.phase {
+                Phase::In(t) | Phase::Out(t) => {
+                    *t += step;
+                    if *t >= fade {
+                        done.push(id);
+                    }
+                }
+                _ if resend => {}
+                _ => continue,
+            }
+            out.covers.push((id, HIDDEN));
+        }
+        for id in done {
+            self.changed = true;
+            let e = self.entries.get_mut(&id).expect("a node just stepped");
+            match (e.phase, e.wanted) {
+                (Phase::In(_), true) => {
+                    self.entries.remove(&id);
+                }
+                (Phase::In(_), false) => e.phase = Phase::Waits,
+                (_, true) => e.phase = Phase::Staged,
+                (_, false) => {
+                    self.forget(id);
+                    out.gone.push(id);
+                }
+            }
+        }
+        for (id, cover) in out.covers.iter_mut() {
+            *cover = self.cover_of(*id, fade);
+        }
+        out.covers.retain(|(id, _)| !out.gone.contains(id));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const FRAME: Duration = Duration::from_nanos(16_666_667);
 
     /// Every pixel of a tile, as thresholds.
     fn tile() -> Vec<f32> {
@@ -248,73 +449,6 @@ mod tests {
         assert!(tile().iter().all(|&t| !picked([1.0, 1.0], t)));
     }
 
-    /// The fade is time: 400 ms of steps, whatever their length, and a node
-    /// is in (or out) exactly then.
-    #[test]
-    fn a_dissolve_takes_the_fade_whatever_the_frames_are() {
-        for frame_ms in [1u64, 7, 16, 40, 100, 400, 900] {
-            let frame = Duration::from_millis(frame_ms);
-            let fade = DITHER_FADE;
-            let (mut coming, mut going) = (Dissolve::ARRIVING, Dissolve::standing(fade));
-            going.leaving = true;
-            assert_eq!((coming.cover(fade), going.cover(fade)), ([0.0, 0.0], FULL));
-            let mut t = Duration::ZERO;
-            while t + frame < fade {
-                coming.step(frame, fade);
-                going.step(frame, fade);
-                t += frame;
-                let along = t.as_secs_f32() / fade.as_secs_f32();
-                assert!((coming.cover(fade)[0] - along).abs() < 1e-6);
-                assert!((going.cover(fade)[1] - along).abs() < 1e-6);
-                assert!(
-                    !coming.is_in(fade) && !going.is_out(fade),
-                    "{frame_ms} ms frames: done at {t:?}"
-                );
-            }
-            coming.step(frame, fade);
-            going.step(frame, fade);
-            assert!(
-                coming.is_in(fade) && going.is_out(fade),
-                "{frame_ms} ms frames: not done at {:?}",
-                t + frame
-            );
-            assert_eq!((coming.cover(fade), going.cover(fade)), (FULL, [1.0, 1.0]));
-        }
-    }
-
-    /// A node wanted back half-way comes back from where it is, at the rate
-    /// it went; one asked to leave while it comes in does both. Neither
-    /// cover ever steps by more than the frame's share.
-    #[test]
-    fn an_overlap_never_jumps() {
-        let share = FRAME.as_secs_f32() / DITHER_FADE.as_secs_f32();
-        let mut d = Dissolve::ARRIVING;
-        let mut before = d.cover(DITHER_FADE);
-        for frame in 0..120 {
-            // Leave at 5, wanted back at 15, leave again at 20.
-            d.leaving = matches!(frame, 5..15 | 20..);
-            d.step(FRAME, DITHER_FADE);
-            let now = d.cover(DITHER_FADE);
-            assert!(now[0] >= before[0], "shown fell");
-            for i in 0..2 {
-                assert!(
-                    (now[i] - before[i]).abs() <= share + 1e-6,
-                    "frame {frame}: cover {i} went from {} to {}",
-                    before[i],
-                    now[i]
-                );
-            }
-            if frame == 14 {
-                assert!(now[1] > 0.3, "it had not begun to go");
-            }
-            if frame == 19 {
-                assert!(now[1] > 0.1 && now[1] < 0.3, "it did not come back");
-            }
-            before = now;
-        }
-        assert!(d.is_out(DITHER_FADE));
-    }
-
     /// The pushed-back depth is behind land at any distance the frame draws
     /// and keeps the order of what it pushes.
     #[test]
@@ -334,34 +468,17 @@ mod tests {
         assert_eq!(PUSH_BACK.to_bits() & 0x007f_ffff, 0);
     }
 
-    /// `dissolve.wgsl` is this module's twin.
+    /// `dither.wgsl` is this module's twin.
     #[test]
-    fn the_shader_reads_the_same_matrix_cover_and_depth() {
-        let wgsl = include_str!("shaders/dissolve.wgsl");
+    fn the_shader_reads_the_same_matrix_and_cover() {
+        let wgsl = include_str!("shaders/dither.wgsl");
         for line in [
             "let q = x ^ y;",
             "return ((q & 1u) << 5u) | ((y & 1u) << 4u) | ((q & 2u) << 2u) | ((y & 2u) << 1u) | ((q & 4u) >> 1u) | ((y & 4u) >> 2u);",
             "let threshold = (f32(bayer(px.x & 7u, px.y & 7u)) + 0.5) / 64.0;",
-            "let picked = in.cover.y <= threshold && threshold < in.cover.x;",
+            "return cover.y <= threshold && threshold < cover.x;",
         ] {
-            assert!(wgsl.contains(line), "dissolve.wgsl lost: {line}");
-        }
-    }
-
-    /// The backstop's fog is the fog of where the fragment is: with its
-    /// constants, the pushed-back depth gives the distance the real depth
-    /// gives with the frame's -- and nothing else is changed.
-    #[test]
-    fn the_backstop_reads_a_pushed_depth_as_the_distance_it_was_pushed_from() {
-        let constants = [("fog_end", 300.0), ("depth_a", 0.1), ("depth_b", 1.0e-8)];
-        let pushed = backstop_constants(&constants);
-        assert_eq!(pushed[0], ("fog_end", 300.0));
-        let distance = |c: &[(&str, f64)], depth: f64| c[1].1 / (depth + c[2].1);
-        for d in [0.5, 12.0, 160.0, 1024.0, 20_000.0] {
-            let depth = 0.1 / d - 1.0e-8;
-            let seen = distance(&pushed, depth * PUSH_BACK as f64);
-            assert!((seen - d).abs() < d * 1e-9, "{d} blocks reads as {seen}");
-            assert!((distance(&constants, depth) - d).abs() < d * 1e-9);
+            assert!(wgsl.contains(line), "dither.wgsl lost: {line}");
         }
     }
 }
