@@ -2042,6 +2042,11 @@ mod tests {
                 still.with_beside(0xA5),
                 0xA5,
             ),
+            (
+                "let thin = f32((in.packed3 >> 28u) & 0xFu) / 15.0;",
+                still.with_thin(9),
+                9,
+            ),
         ] {
             assert_eq!(source.matches(read).count(), 1, "{read}");
             let number = |after: &str| {

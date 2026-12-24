@@ -166,6 +166,8 @@ const LANE_SHIFT: u32 = 16;
 const LANE_MASK: u32 = 0b1111;
 const BESIDE_SHIFT: u32 = 20;
 const BESIDE_MASK: u32 = 0xFF;
+const THIN_SHIFT: u32 = 28;
+const THIN_MASK: u32 = crate::water::MAX_THIN;
 /// The furthest [`Vertex::with_shift`] can draw a vertex beside its lattice
 /// point either way, in sixteenths of a block.
 pub const MAX_SHIFT_16THS: i32 = 15;
@@ -220,7 +222,7 @@ pub const MAX_MORPH_DELTA: f32 = ((1i32 << (MORPH_DELTA_BITS - 1)) - 1) as f32 *
 /// word 2:  node_index:16  corner_u:1  corner_v:1  ao_width_log2:2  morph_level:2  morph_delta:10
 ///   (water)  node_index:16  (2 unused)  speed:2  drop_16ths:4  flow_dir:4  (4 unused)
 /// word 3:  parent_layer:12  parent_open:8  has_parent:1  own_open:8  has_own_open:1  rest_flip:2
-///   (water)  foam:4  shift_x:5  shift_z:5  sheet:2  lane:4  beside:8  (4 unused)
+///   (water)  foam:4  shift_x:5  shift_z:5  sheet:2  lane:4  beside:8  thin:4
 /// ```
 ///
 /// A vertex of a node's **water** mesh ([`NodeMesh`]) is the same sixteen
@@ -597,6 +599,19 @@ impl Vertex {
         self.with_run_bits(BESIDE_SHIFT, BESIDE_MASK, u32::from(beside))
     }
 
+    /// Returns a copy of this **water** vertex where the water is `thin`, 0
+    /// (not at all) to [`MAX_THIN`](crate::water::MAX_THIN): the thinner the
+    /// clearer. Each corner has its own, so a sheet fades out to its rim.
+    pub fn with_thin(self, thin: u32) -> Self {
+        debug_assert!(thin <= crate::water::MAX_THIN, "thin out of range");
+        self.with_run_bits(THIN_SHIFT, THIN_MASK, thin)
+    }
+
+    /// The thinness [`with_thin`](Self::with_thin) set.
+    pub fn thin(self) -> u32 {
+        (self.packed3 >> THIN_SHIFT) & THIN_MASK
+    }
+
     /// What [`with_beside`](Self::with_beside) set.
     pub fn beside(self) -> u8 {
         (self.packed3 >> BESIDE_SHIFT) as u8
@@ -824,6 +839,9 @@ pub struct NodeMesh {
     /// Faces of water cells toward cells that are neither water nor solid.
     /// Its vertices are water vertices ([`Vertex::with_drop`]).
     pub water: Mesh,
+    /// Whether the node holds water that runs, at the finest level: its faces
+    /// are not in `water` yet, [`crate::stream::lay`] adds them.
+    pub runs: bool,
 }
 
 impl NodeMesh {

@@ -24,6 +24,7 @@ pub mod registry;
 pub mod rock;
 pub mod smelt;
 pub mod storage;
+pub mod stream;
 pub mod structure;
 pub mod tree_shape;
 pub mod voxel;

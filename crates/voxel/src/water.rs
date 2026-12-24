@@ -27,6 +27,11 @@ pub const MAX_FOAM: u32 = 15;
 ///
 /// [`Vertex::with_run`]: crate::Vertex::with_run
 pub const MAX_RUN: u32 = 15;
+/// The thinnest water can be at a corner ([`Vertex::with_thin`]); 0 is as
+/// thick as a lake at its shore.
+///
+/// [`Vertex::with_thin`]: crate::Vertex::with_thin
+pub const MAX_THIN: u32 = 15;
 /// How many lanes there are for a fall's columns ([`Vertex::with_lane`]).
 ///
 /// [`Vertex::with_lane`]: crate::Vertex::with_lane

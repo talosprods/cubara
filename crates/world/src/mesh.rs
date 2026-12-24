@@ -684,7 +684,19 @@ fn mesh_faces_with(
         scale,
         late_cover: LateCover::default(),
     });
-    (geometry, built.water)
+    let mut water = built.water;
+    if built.runs {
+        let size = cubara_voxel::Chunk::SIZE as i32;
+        cubara_voxel::stream::lay(water.get_or_insert_default(), registry, |p| {
+            if p.iter().all(|v| (0..size).contains(v)) {
+                let [x, y, z] = p.map(|v| v as usize);
+                return chunk.get(x, y, z);
+            }
+            let at: [i32; 3] = std::array::from_fn(|k| origin[k] + p[k]);
+            world.unnamed_block_at(at, blocks)
+        });
+    }
+    (geometry, water.filter(|w| !w.indices.is_empty()))
 }
 
 /// The faces of `parent`, indexed for the colour morph of its children
