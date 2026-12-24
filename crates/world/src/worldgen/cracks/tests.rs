@@ -38,15 +38,6 @@ fn column(at: Place) -> [i32; 2] {
     at.map(|v| v.div_euclid(BLOCK) as i32)
 }
 
-/// Where a line is so far along it.
-fn along(line: &Line, blocks: i64) -> Place {
-    let at = blocks * BLOCK;
-    let k = (0..2).find(|&k| at <= line.along[k + 1]).unwrap_or(2);
-    let (from, to) = (line.points[k], line.points[k + 1]);
-    let (part, whole) = (at - line.along[k], line.along[k + 1] - line.along[k]);
-    [0, 1].map(|a| from[a] + (to[a] - from[a]) * part / whole)
-}
-
 /// **Where a person can go on foot**, by the row his feet are in: over rock, through
 /// two rows of air, one block at a time to the four sides, and up or down by one
 /// row at most, which takes a third row over the lower of the two.
@@ -447,7 +438,7 @@ fn a_ramp_joins_two_storeys_on_foot() {
         // passed the ramp's last step there.
         let length = line.length() / BLOCK;
         let [from, to] = [5, length - 5].map(|at| {
-            let [x, z] = column(along(&line, at));
+            let [x, z] = column(line.at(at * BLOCK));
             [x, piece.rows(x, z, WHOLE).start, z]
         });
         for number in [0, 2, WHOLE] {
@@ -483,7 +474,7 @@ fn every_way_out_of_a_node_can_be_reached_on_foot() {
         for (crack, end) in Crack::of(node) {
             let line = net.line(crack);
             let out = [12, line.length() / BLOCK - 12][end];
-            let [x, z] = column(along(&line, out));
+            let [x, z] = column(line.at(out * BLOCK));
             for storey in [storey, storey + 1] {
                 let Some(piece) = job.passage(crack, line, storey) else {
                     continue;

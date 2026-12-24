@@ -175,6 +175,15 @@ impl Line {
         self.along[3]
     }
 
+    /// The place so far along it, in sixteenths of a block from its first node.
+    pub fn at(&self, along: i64) -> Place {
+        let k = (0..2).find(|&k| along <= self.along[k + 1]).unwrap_or(2);
+        let (from, to) = (self.points[k], self.points[k + 1]);
+        let stretch = self.along[k + 1] - self.along[k];
+        let part = (along - self.along[k]).clamp(0, stretch);
+        [0, 1].map(|a| from[a] + (to[a] - from[a]) * part / stretch)
+    }
+
     /// The lowest and the highest place of the box round it.
     fn ends(&self) -> [Place; 2] {
         let over = |pick: fn(i64, i64) -> i64| {
