@@ -593,13 +593,16 @@ fn two_walks(cracks: &Cracks, storey: i32, [x, z]: [i32; 2]) -> [Piece; 2] {
 fn three_halls(cracks: &Cracks, [x, z]: [i32; 2]) -> Vec<([f64; 3], [f64; 2])> {
     let mut near: Vec<(i64, [f64; 3])> = Vec::new();
     for (_, piece) in cracks.pieces() {
-        if let Piece::Room {
+        let Piece::Room {
             at,
             floor,
-            radii: [a @ 20.., 20..],
+            radii: [a, b],
             ..
         } = *piece
-        {
+        else {
+            continue;
+        };
+        if a.min(b) >= 20 {
             let [px, pz] = block(at);
             let off = i64::from(px - x).pow(2) + i64::from(pz - z).pow(2);
             let [hx, hz] = at.map(|v| v as f64 / 16.0);
