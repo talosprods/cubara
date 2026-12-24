@@ -1,0 +1,178 @@
+//! The islands of the decided land: the shelf off their beaches, their
+//! streams, their size, and what asking for them costs (#614).
+
+use super::hashing::{hash, hi01};
+use super::land::{IslandKind, ISLAND_LEVEL};
+use super::*;
+
+const ISLES: LandRules = LandRules {
+    islands: true,
+    ..LandRules::DECIDED
+};
+
+/// Blocks of sea floor in one unit of the field.
+const PER_FIELD: f64 = 130.0 * 1000.0 * 0.04;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Coast {
+    Mainland,
+    Lone,
+    Group,
+}
+
+/// Beaches facing east, each a land place and the sea one step east of it,
+/// found along rows of `half` blocks round the origin, by kind of coast.
+fn beaches(f: &LandField, half: f64, rows: u64, seed: u64) -> Vec<(Coast, (f64, f64))> {
+    let mut out = vec![];
+    for r in 0..rows {
+        let z = -half + (hi01(hash(seed, r as i64, 7)) * 2.0 * half).floor();
+        let mut x = -half;
+        let mut prev = f.sample(x, z).0 >= 0.0;
+        while x < half {
+            x += 29.0;
+            let land = f.sample(x, z).0 >= 0.0;
+            if prev && !land {
+                // The shore between the last dry place and the first wet one.
+                let (mut dry, mut wet) = (x - 29.0, x);
+                for _ in 0..12 {
+                    let mid = 0.5 * (dry + wet);
+                    if f.sample(mid, z).0 >= 0.0 {
+                        dry = mid;
+                    } else {
+                        wet = mid;
+                    }
+                }
+                let kind = if f.seas(dry, z).0 >= 0.0 {
+                    Coast::Mainland
+                } else {
+                    match f.on_island(ISLAND_LEVEL, dry - 0.5, z) {
+                        Some(IslandKind::Lone) => Coast::Lone,
+                        _ => Coast::Group,
+                    }
+                };
+                // The sea must go on for 16 blocks, or the beach is a spit.
+                if (1..=16).all(|d| f.sample(wet + f64::from(d), z).0 < 0.0) {
+                    out.push((kind, (wet, z)));
+                }
+            }
+            prev = land;
+        }
+    }
+    out
+}
+
+/// The east beaches of lone islands: from the middle of each island of the
+/// cells round the origin, east to the first wet place.
+fn lone_beaches(f: &LandField, cells: i64, count: usize) -> Vec<(Coast, (f64, f64))> {
+    let mut out = vec![];
+    for j in -cells..cells {
+        for i in -cells..cells {
+            let Some(isle) = f.island(i, j) else { continue };
+            let mut x = isle.x;
+            while f.sample(x, isle.z).0 >= 0.0 && x < isle.x + 4.0 * isle.radius {
+                x += 1.0;
+            }
+            if f.sample(x, isle.z).0 < 0.0
+                && (1..=16).all(|d| f.sample(x + f64::from(d), isle.z).0 < 0.0)
+            {
+                out.push((Coast::Lone, (x, isle.z)));
+            }
+            if out.len() >= count {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// The east beaches of the islands of groups: a grid of places looked at for
+/// one on such an island, and from it east to the first wet place.
+fn group_beaches(f: &LandField, half: f64, count: usize) -> Vec<(Coast, (f64, f64))> {
+    let mut out: Vec<(Coast, (f64, f64))> = vec![];
+    let mut z = -half;
+    while z < half {
+        let mut x = -half;
+        while x < half {
+            if f.on_island(ISLAND_LEVEL, x, z) == Some(IslandKind::Group)
+                && out
+                    .last()
+                    .is_none_or(|l| (l.1 .0 - x).abs() + (l.1 .1 - z).abs() > 1500.0)
+            {
+                let mut e = x;
+                while f.sample(e, z).0 >= 0.0 && e < x + 3000.0 {
+                    e += 1.0;
+                }
+                if f.sample(e, z).0 < 0.0 && (1..=16).all(|d| f.sample(e + f64::from(d), z).0 < 0.0)
+                {
+                    out.push((Coast::Group, (e, z)));
+                }
+            }
+            x += 200.0;
+        }
+        if out.len() >= count {
+            break;
+        }
+        z += 200.0;
+    }
+    out
+}
+
+fn depth(f: &LandField, x: f64, z: f64) -> f64 {
+    -f.sample(x, z).0 * PER_FIELD
+}
+
+#[test]
+fn the_sea_off_every_kind_of_beach_is_a_shelf() {
+    // Four, eight and sixteen blocks off a beach the floor lies as on a
+    // mainland coast, where the median is under a block at four: a swimmer
+    // walks down. Before, a group island's beach fell 75 to 98 blocks at four.
+    let found = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|sc| {
+        for seed in [1000u64, 2000, 3000] {
+            let found = &found;
+            sc.spawn(move || {
+                let f = LandField::with_rules(seed, ISLES);
+                let mut all = beaches(&f, 20_000.0, 400, seed);
+                all.extend(lone_beaches(&f, 12, 20));
+                all.extend(group_beaches(&f, 80_000.0, 25));
+                for (kind, (x, z)) in all {
+                    let d = [4.0, 8.0, 16.0].map(|d| depth(&f, x + d - 1.0, z));
+                    found.lock().unwrap().push((kind, seed, x, z, d));
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    for kind in [Coast::Mainland, Coast::Lone, Coast::Group] {
+        let mut mine: Vec<_> = found.iter().filter(|b| b.0 == kind).collect();
+        mine.sort_by(|a, b| a.4[0].total_cmp(&b.4[0]));
+        eprintln!(
+            "{kind:?}: {} beaches; at 4 blocks median {:.2}, worst {:?}",
+            mine.len(),
+            mine.get(mine.len() / 2).map_or(0.0, |b| b.4[0]),
+            mine.last()
+        );
+        assert!(mine.len() >= 15, "{kind:?}: only {} beaches", mine.len());
+        let col = |k: usize| {
+            let mut v: Vec<f64> = mine.iter().map(|b| b.4[k]).collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            (v[v.len() / 2], v[v.len() * 9 / 10], v[v.len() - 1])
+        };
+        let (c4, c8, c16) = (col(0), col(1), col(2));
+        eprintln!("{kind:?}: (median, p90, max) at 4 {c4:?}, 8 {c8:?}, 16 {c16:?}");
+        // A lone island's shelf is the steepest of the coasts that were
+        // right: 55 at the worst, at four blocks. A fall of 95 is not a shelf.
+        assert!(
+            c4.0 < 20.0,
+            "{kind:?}: median {:.1} blocks down at 4 off",
+            c4.0
+        );
+        assert!(
+            c4.2 < 60.0 && c8.2 < 125.0 && c16.2 < 260.0,
+            "{kind:?}: the deepest at 4, 8 and 16 off: {:.0}, {:.0}, {:.0}",
+            c4.2,
+            c8.2,
+            c16.2
+        );
+    }
+}

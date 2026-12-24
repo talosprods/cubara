@@ -929,7 +929,7 @@ impl LandField {
         if v > -0.1 {
             // A shelf: the sea floor comes up towards the island. Where the
             // island itself may not stand, too near the land, a shoal is left.
-            c *= (-v / 0.1).clamp(0.2, 1.0);
+            c *= (-v / 0.1).clamp(0.01, 1.0);
         }
         if level >= ISLAND_LEVEL {
             return self.islands_in(x, z, (c, inland));
