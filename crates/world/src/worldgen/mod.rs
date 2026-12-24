@@ -488,7 +488,7 @@ impl Column {
             None => 0,
         };
         debug_assert!(self.flow < 16, "a flow of {}", self.flow);
-        // Bits 49..=53 the water's fill (0..=16), 54..=57 its flow (0..=8),
+        // Bits 49..=53 the water's fill (0..=16), 54..=57 its flow (0..=8, or [`SHORE`]),
         // 58..=61 what the surface wears.
         1 << 63
             | (self.cover as u64) << 58
@@ -513,8 +513,8 @@ impl Column {
     }
 }
 
-// Every cover fits the 3 bits a column packs it in.
-const _: () = assert!((Cover::Lush as u64) < 8);
+// Every cover fits the 4 bits a column packs it in.
+const _: () = assert!((Cover::Mud as u64) < 16);
 
 // Every height a column can hold fits the 16 bits it is packed in.
 const _: () = assert!(

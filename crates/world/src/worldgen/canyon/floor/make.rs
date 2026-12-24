@@ -655,6 +655,8 @@ struct Seg {
     reach: f64,
     /// Of a line itself, and not of a short way into it.
     main: bool,
+    /// Of a side river that carries its water down to the floor.
+    wet: bool,
 }
 
 /// What a segment gives at a place.
@@ -671,6 +673,7 @@ struct Place {
     line: u32,
     reach: f64,
     main: bool,
+    wet: bool,
 }
 
 impl Place {
@@ -707,6 +710,7 @@ impl Seg {
             line: 0,
             reach: 0.0,
             main: false,
+            wet: false,
         }
     }
 
@@ -732,6 +736,7 @@ impl Seg {
             line: self.line,
             reach: self.reach,
             main: self.main,
+            wet: self.wet,
         }
     }
 }
@@ -759,18 +764,21 @@ fn close(all: &[Seg], c: [f64; 2], r: f64) -> Vec<u32> {
 }
 
 /// The segments of the other lines that cut the lifted land: where they come in no
-/// rock lies. Their level is the lifted one.
+/// rock lies. Their level is the lifted one. A line that keeps the river's own level all
+/// the way comes from outside the lifted land and brings its water; a lifted one is dry.
 fn sides(canyon: &Canyon, courses: &[Course], lifts: &Lifts) -> Vec<Seg> {
     let full = i64::from(canyon.lift);
     let cuts = |(c, u): &(&Course, &Vec<i64>)| !c.trunk && u.iter().any(|u| *u < full);
     let mut out = Vec::new();
     for (c, u) in courses.iter().zip(&lifts.u).filter(cuts) {
+        let wet = u.iter().all(|u| *u == 0);
         for (k, w) in c.pts.windows(2).enumerate() {
             let level = |i: usize| (w[i].l + u[k + i] as f64) / 256.0;
             out.push(Seg {
                 level: [level(0), level(1)],
                 floor: [w[0].f, w[1].f],
                 channel: [c.hw[k], c.hw[k + 1]],
+                wet,
                 ..Seg::new([w[0].x, w[0].z], [w[1].x, w[1].z])
             });
         }
@@ -1327,22 +1335,28 @@ fn node(
             let tongue = p.within(seed + salts::FLOOR_GRAVEL, &shape.tongues);
             let e = (half - p.d).max(pan * shape.pans.wide);
             let deep = lerp((-1.2, 0.8), smoothstep((open - 0.2) / 0.3));
-            let bed = p.level + profile(e, (deep, 0.6 * half), (0.3, 1.5));
+            let mut bed = p.level + profile(e, (deep, 0.6 * half), (0.3, 1.5));
             let mut share = clamp01(1.0 - (-e - 3.0) / shape.blend.1).min(clamp01(4.0 * open));
-            let (mut bed, mut level) = (bed, p.level);
+            let mut level = (open < 0.5).then_some(p.level);
             // The same bar where a side river comes in at the wall's foot.
             if let Some(s) = spot.side {
                 let over = clamp01((s.channel + 12.0 - s.d) / 8.0);
-                let off = (beyond - 6.0) / 16.0;
+                let off = (beyond - 0.2 * shape.beyond) / (0.5 * shape.beyond);
                 let bar = over * clamp01(1.5 - if off < 0.0 { -off } else { off });
                 if bar > share {
-                    (share, bed, level) = (bar, s.level + 1.2, s.level);
+                    (share, bed) = (bar, s.level + 1.2);
+                }
+                let along_it = s.d < s.channel + 2.0 * f64::from(shape.step);
+                if s.wet && along_it && off > 0.0 {
+                    level = Some(s.level);
                 }
             }
+            let share = share.min(within);
             out.bed = (bed * 16.0).clamp(-32_000.0, 32_000.0).floor() as i16;
             // (Half a block lower: it stands still and full where the river ran in part.)
-            let over = (level - 0.5 - f64::from(LOW)) * 16.0;
-            out.along = over.clamp(0.0, f64::from(u16::MAX)).floor() as u16;
+            let still = |level: f64| (level - 0.5 - f64::from(LOW)) * 16.0;
+            let still = level.map_or(0.0, |v| still(v).clamp(1.0, f64::from(u16::MAX)));
+            out.along = still.floor() as u16;
             out.cut = percent(share);
             // Gravel over 0 and cracked mud under a half; red sand between.
             out.growth = signed(tongue.max(-0.45).min(-0.5 - 0.5 * pan));

@@ -134,7 +134,7 @@ const DEEP: f64 = 8.0;
 pub(crate) const NEVER: i32 = i16::MIN as i32;
 
 /// What [`Node::along`] counts from on a dry floor, where it holds the level of the river
-/// that ends there, 1/16 block: blocks above the sea.
+/// that ends there, 1/16 block, and 0 where no water ever stands: blocks above the sea.
 const LOW: i32 = -1_024;
 
 /// How much more along one node than the next says that they lie beside two rivers, in
@@ -346,13 +346,12 @@ impl Floor {
                 };
             }
             out.ground = share(n.bed);
-            match n.cut.max(n.own) {
-                0 => {}
-                // Where the river ends: still, and as high as it ran in.
-                1..250 => {
-                    out.level = Some((n.along / (2 * ALONG)).div_euclid(16) + LOW);
-                }
-                _ => out.level = Some(NEVER),
+            if n.cut.max(n.own) > 0 {
+                // Where a river ends: still, and as high as it ran in.
+                out.level = Some(match n.along / (2 * ALONG) {
+                    0 => NEVER,
+                    still => still.div_euclid(16) + LOW,
+                });
             }
         } else if n.cut > 0 {
             let (level, least) = self.pool(n.along);
