@@ -4373,6 +4373,63 @@ mod tests {
         assert!(r.scene.pipeline_builds() > built, "the count sees nothing");
     }
 
+    /// **A frame draws a few tiles of the clouds at most, and most frames
+    /// none** (design §7.4). First the noise and one whole map, at the most a
+    /// frame may do; then a map every 4 s, evenly; with the clock standing
+    /// still, nothing; and without clouds nothing ever. What the frames made
+    /// of the last moment is the picture that is drawn of it at once.
+    #[test]
+    fn a_frame_draws_little_of_the_clouds() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(-0.93, 0.36, 0.25).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("a_frame_draws_little_of_the_clouds");
+            return;
+        };
+        let mut frame = |clouds: Option<crate::Clouds>| {
+            r.set_clouds(clouds);
+            r.set_hour(clouds.map_or(0.5, |c| c.days.rem_euclid(1.0) as f32));
+            let picture = hour_frame(&mut r, pose);
+            (r.last_work().encoded.cloud_tiles, picture)
+        };
+        let at = |days| Some(crate::Clouds { seed: 7, days });
+        for _ in 0..3 {
+            assert_eq!(frame(None).0, 0, "tiles without clouds");
+        }
+        // 96 layers of noise, 4 a frame; 1,024 tiles, 16 a frame.
+        let first: Vec<u32> = (0..88).map(|_| frame(at(4.5)).0).collect();
+        assert_eq!(first[..24], [0; 24]);
+        assert_eq!(first[24..], [16; 64]);
+        let (tiles, whole) = frame(at(4.5));
+        assert_eq!(tiles, 0, "a clock that stands still");
+        let alone = crate::headless::render(
+            Vec::<crate::MeshedNode>::new(),
+            crate::Shot {
+                width: 64,
+                height: 48,
+                camera: Some((pose.eye, pose.look_dir)),
+                lighting: crate::Sky::at(0.5).with_clouds(at(4.5)),
+                ..crate::Shot::default()
+            },
+        )
+        .expect("a GPU");
+        let off = whole.pixels.iter().zip(&alone.pixels);
+        let off = off.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(off <= 1, "{off} of 255 off the picture drawn at once");
+        // Half a second at 60 frames a second of the game's day.
+        let mut clock = 4.5;
+        let running: Vec<u32> = (0..30)
+            .map(|_| {
+                clock += 1.0 / 60.0 / 3000.0;
+                frame(at(clock)).0
+            })
+            .collect();
+        assert!(running.iter().all(|n| (4..=5).contains(n)), "{running:?}");
+    }
+
     #[test]
     fn a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest() {
         // First, so it drops last -- after the device it protects.

@@ -799,6 +799,63 @@ mod tests {
         assert!(heaps.iter().all(|h| *h < 0.67));
     }
 
+    /// **Nothing shows of the wind's way starting again**: the moment before a
+    /// map's numbers go round and the moment after give the same picture. A
+    /// part of the noise that has not come round then would put all its clouds
+    /// somewhere else at once.
+    #[test]
+    fn the_winds_way_starts_again_unseen() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let picture = |days: f64| {
+            let shot = crate::Shot {
+                width: 192,
+                height: 128,
+                camera: Some((
+                    glam::DVec3::new(8.0, 40.0, 8.0),
+                    Vec3::new(-0.5, 0.8, 0.3).normalize(),
+                )),
+                lighting: Sky::at(0.5).with_clouds(Some(Clouds { seed: 7, days })),
+                ..crate::Shot::default()
+            };
+            crate::headless::render(Vec::<crate::MeshedNode>::new(), shot)
+        };
+        type Part = fn(&WeatherUniform) -> f32;
+        let parts: [(&str, Part); 6] = [
+            ("heaps, x", |w| w.heaps[0]),
+            ("heaps, z", |w| w.heaps[1]),
+            ("growth", |w| w.heaps[2]),
+            ("veils, x", |w| w.veils[0]),
+            ("veils, z", |w| w.veils[1]),
+            ("groups", |w| w.veils[2]),
+        ];
+        for (name, part) in parts {
+            let at = |days| part(&WeatherUniform::new(Clouds { seed: 7, days }, 0));
+            // The first time it goes round, by halves.
+            let turned = |a: f64, b: f64| (at(a) - at(b)).abs() > 0.4;
+            let mut day = 1.0;
+            while !turned(day, day + 0.01) {
+                day += 0.01;
+            }
+            let (mut before, mut after) = (day, day + 0.01);
+            for _ in 0..24 {
+                let middle = 0.5 * (before + after);
+                if turned(before, middle) {
+                    after = middle;
+                } else {
+                    before = middle;
+                }
+            }
+            let Some(a) = picture(before) else {
+                crate::headless::skip_or_require_gpu("the_winds_way_starts_again_unseen");
+                return;
+            };
+            let b = picture(after).expect("a GPU");
+            let off = |(a, b): (&u8, &u8)| a.abs_diff(*b);
+            let worst = a.pixels.iter().zip(&b.pixels).map(off).max().unwrap();
+            assert!(worst <= 24, "{name}, day {day:.2}: {worst} of 255 off");
+        }
+    }
+
     /// The light on the clouds goes from the sun's side to the moon's while
     /// there is next to none of it.
     #[test]
