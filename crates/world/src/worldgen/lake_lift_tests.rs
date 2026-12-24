@@ -295,3 +295,62 @@ fn no_river_rises_downstream_across_a_joint_near_a_lake() {
         "a river's bed steps up downstream across a joint near a lake"
     );
 }
+
+/// The joint steps counted per lake (a finder, ignored): of the lakes the guard leaves with a
+/// joint within 400 blocks of their outline, the share where the bed steps up by more than
+/// 1 block and more than 3 blocks, for two sets of joints. The reader's: lakes up to 300
+/// blocks in radius, the lines of the finest level (the ones the game's columns read).
+/// Mine: lakes of map level 1 and 2, the lines of the lake's own level.
+#[test]
+#[ignore = "a finder; prints numbers"]
+fn the_joint_steps_per_lake() {
+    use super::hydro::Near;
+    for (name, finest) in [
+        ("reader's (level 3 lines, lakes up to 300 blocks)", true),
+        ("mine (lake's own level lines, levels 1 and 2)", false),
+    ] {
+        for seed in [1000u64, 2000, 3000] {
+            let gen = WorldGen::new(seed);
+            let hy = hydro::Hydro::new(gen.maps().clone());
+            let mut near = Near::default();
+            let (mut lakes, mut with_joint, mut over1, mut over3, mut worst) = (0, 0, 0, 0, 0i32);
+            for l in wet_lakes(&gen).iter().filter(|l| {
+                !meets(&gen, l, 0.0) && if finest { l.r <= 300.0 } else { l.level >= 1 }
+            }) {
+                lakes += 1;
+                let e = LAKE_REACH * l.r + 400.0;
+                let level = if finest { 3 } else { l.level as usize };
+                hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], level, &mut near);
+                let ends: Vec<_> = near
+                    .pieces()
+                    .filter(|(_, p)| p.len() >= 2)
+                    .map(|(_, p)| (p[0], p[p.len() - 1]))
+                    .collect();
+                let (mut joints, mut step) = (0, 0i32);
+                for a in &ends {
+                    for b in &ends {
+                        let (p, q) = (a.1, b.0);
+                        if (p.x - q.x).abs() > 0.01 || (p.z - q.z).abs() > 0.01 {
+                            continue;
+                        }
+                        let d = l.sdf(p.x, p.z);
+                        if !(0.0..=400.0).contains(&d) {
+                            continue;
+                        }
+                        joints += 1;
+                        step = step.max(q.bed - p.bed);
+                    }
+                }
+                if joints > 0 {
+                    with_joint += 1;
+                    over1 += i32::from(step > 256);
+                    over3 += i32::from(step > 768);
+                    worst = worst.max(step);
+                }
+            }
+            println!(
+                "{name}, seed {seed}: {lakes} lakes, {with_joint} with a joint within 400 blocks, steps up over 1 block: {over1}, over 3 blocks: {over3}, worst {worst}/256"
+            );
+        }
+    }
+}
