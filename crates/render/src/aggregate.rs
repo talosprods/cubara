@@ -468,7 +468,8 @@ pub fn water_light(n: Vec3, lighting: &Lighting) -> Vec3 {
 
 fn light_on(n: Vec3, up: Vec3, lighting: &Lighting) -> Vec3 {
     let shade = &lighting.shade;
-    let to_the_sun = 0.5 + 0.5 * Vec2::new(n.x, n.z).dot(lighting.sun_side());
+    let side = 0.5 + 0.5 * Vec2::new(n.x, n.z).dot(lighting.sun_side());
+    let to_the_sun = side * (2.0 - side);
     let wall = shade.walls[1].lerp(shade.walls[0], to_the_sun);
     let level = if n.y > 0.0 { up } else { shade.down };
     let diffuse = n.dot(lighting.sun_dir).max(0.0) * lighting.diffuse_weight;
