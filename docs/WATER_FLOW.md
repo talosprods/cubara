@@ -1284,7 +1284,7 @@ ported as fixtures)
 | T9 | `the_settled_state_is_a_fixed_point`: after every settle, every cell asked: nothing changes | any missing dependent |
 | T10 | `the_dependents_cover_what_next_reads`: a counting view records every cell `next(p)` reads; each has `p` among its dependents | the same, found without luck; the first to fail when the rule changes |
 | T11 | `every_disturbance_settles_within_the_bound`: the stated bound, in ticks, with the budget on | an oscillation; a counterexample is reported, not hidden by a larger bound |
-| T12 | `a_dam_built_and_taken_out_leaves_the_river_as_generated`, on a level stretch and on a brook one block deep with a step every column; `a_brook_takes_its_bed_back_over_steps_and_corners`, every stretch of one of the generator's; `a_pit_walled_off_in_a_river_stays_dry` | healing wrong; a step up, a step down or a corner not counted; a corner counted that the river goes round |
+| T12 | `a_dam_built_and_taken_out_leaves_the_river_as_generated`, on a level stretch and on a brook one block deep with a step every column; `a_brook_takes_its_bed_back_over_steps_and_corners`, every stretch of one of the generator's; `a_pit_walled_off_in_a_river_stays_dry` and `a_pit_walled_off_on_a_step_stays_dry`; `a_river_runs_as_far_as_it_is_full` | healing wrong; a step up, a step down or a corner not counted; a corner counted that the river goes round, or a river that runs on under a wall; a brook that runs 7 whatever it is drawn at |
 | T13 | `a_lake_cannot_be_emptied_by_a_breach`; `a_cell_taken_from_the_sea_comes_back`; `a_leak_into_an_underwater_room_goes_when_plugged` | pinned water changed; the heal thresholds |
 | T14 | `a_river_never_makes_a_source` | the two-source creep (21 sources measured) |
 | T15 | `a_fall_into_a_lake_ends_at_its_surface` | "supported: solid or source": a diamond of film on the lake |
@@ -1297,9 +1297,9 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with room for no chunk, for two and for all | work put off because of the cache; a stale cache cell or mask |
+| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with room for no chunk, for two and for all; `water_turns_to_a_hole_in_the_chunk_beside_it`, dug while that chunk is not kept, or sent by another machine | work put off because of the cache; a stale cache cell or mask, also in the chunks beside |
 | T19 | `a_flow_saved_mid_way_is_the_same_tick_for_tick` | a queue not saved whole; parked cells not saved |
-| T20 | `every_edit_path_schedules_the_reach` | an edit path that bypasses `World::edit` |
+| T20 | `every_edit_path_schedules_the_reach`; `a_hole_dug_on_dry_ground_turns_a_stream`, up to five blocks away; `an_edit_far_from_water_asks_nothing` | an edit path that bypasses `World::edit`; water looked for nearer than the rule reads; a desert that pays |
 | T21 | `a_drained_flood_is_the_generated_world_again`: chunk contents equal the generator's, and after a save and a load the overlay holds no entry for it | a drained cell left as water; an entry equal to the generator that survives a load |
 | T41 | `the_replica_shows_running_water_and_runs_none` (the app); `a_client_out_of_view_while_a_flood_drained_sees_it_gone` (he saw the pool, left, it drained, he comes back) | a client scheduling; a drained cell that needs a road of its own (red today by construction if entries were removed) |
 | T43 | `no_water_moves_where_a_near_client_is_not_told`: for every awake chunk, a client at the player's place perceives it | the fluid region taller than the view |
