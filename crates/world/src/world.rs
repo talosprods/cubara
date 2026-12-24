@@ -1192,6 +1192,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         )])
         .expect("fixture registry is valid")

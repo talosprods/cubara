@@ -66,6 +66,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -81,6 +83,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -96,6 +100,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -111,6 +117,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         ),
     ])
@@ -541,6 +549,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -556,6 +566,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         ),
         (
@@ -571,6 +583,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                light: None,
+                emits: 0,
             },
         ),
     ])

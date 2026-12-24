@@ -188,9 +188,11 @@ Light goes at most 14 steps. A face reads one cell past its chunk. So a chunk ne
 pub const BOX: usize = 48;
 pub type Rows = [u64; BOX * BOX];                 // row [y * 48 + z], bit x
 
-pub struct LightInput { pub open: Rows, pub sky: Rows, pub emitters: Vec<(u32 /* cell */, u8)> }
+/// The box one chunk is solved in: which cells are open, which the sky lights, and the lamps by level. Filled chunk by chunk (`add_opaque`, `add_lamps`),
+/// then edit by edit (`set_cell`), then `set_tops`.
+pub struct LightInput { /* open: Rows, sky: Rows, lamps: Vec<(u8, Rows)> */ }
 
-/// The chunk and one cell round it: 18^3, cells from -1 to 16. It speaks of open cells only.
+/// The chunk and one cell round it: 18^3, cells from -1 to 16. It speaks of open cells only, and holds 0 in the others.
 pub enum Channel { Uniform(u8), Cells(Box<[u8; 18 * 18 * 18]>) }
 pub struct ChunkLight { pub sky: Channel, pub block: Channel }
 
@@ -202,20 +204,23 @@ pub fn solve(open: &Rows, sources: impl Fn(u8) -> Option<&Rows>, work: &mut Work
 ```
 P = sources of 15 or more
 for l in 15, 14 .. 1:
-    add P into four bit planes            // how many rounds a cell is in = its light
+    the open cells of the 18^3 that are in P and were not before: their light is l
+    stop if all of them have their light, or if P stands still and no source is left
     S = P<<1 | P>>1 | P[z-1] | P[z+1] | P[y-1] | P[y+1]
     P = P | (S & open) | sources of l - 1
 ```
 
 `open` = not `Opaque`. An opaque lamp (the furnace) is a source although it is not open. A row at the box's `z` edge touches the next layer's
-first row by accident. That is 15 steps from what is read, so it adds 0.
+first row by accident. That is 15 steps from what is read, so it adds 0. A round only steps the rows from which light can still come to the 18^3 in the rounds that are left: 14,364 rows in all
+instead of 34,560 [C].
 
-**Skipped, decided before any neighbour is generated:**
-1. Every open cell of the 18^3 is above its `sky_top`: sky is `Uniform(15)`.
-2. No column of the 48 x 48 has its `sky_top` below the box's top: sky is `Uniform(0)`.
-3. No lamp in the 27 chunks: block is `Uniform(0)`.
+**Skipped, decided before any neighbour is generated.** Light is seen for 14 steps, so only sources that near count:
+1. Every cell of the 18^3 is above its `sky_top`: sky is `Uniform(15)`.
+2. The lowest cell the sky lights itself is more than 14 steps off in every column: sky is `Uniform(0)`.
+3. No block of the land is a lamp, and no lamp somebody put down is in reach: block is `Uniform(0)`.
 
-A `Uniform` says nothing about rock, where a solved channel holds 0. So tests compare open cells only.
+A channel is `Uniform` whenever all its open cells hold one level, solved or skipped, so equal light is an equal value (§5.5 compares it). It says nothing about rock, where a solved channel holds 0.
+So tests compare open cells only.
 
 | [M] | Result |
 |---|---|
@@ -224,8 +229,10 @@ A `Uniform` says nothing about rock, where a solved channel holds 0. So tests co
 | A queue flood on the same boxes | 61 to 819 us median: it has a bad case, the bits do not |
 | Cells that differ from a queue flood | 0 of 27.6 million, 0 of 37 million |
 | Chunks with faces that need a flood | hills with caves 130 of 308; steep 209 of 530; no caves 10 of 150 |
+| The solver as it was built (step 3), GitHub's machine, two runs | a torch 16 and 28 us, daylight in a cave 7 and 13 us |
+| A chunk's light with the land's facts at hand (step 5), the same machine | 6 to 14 us in the mean, 55 at p99 |
 
-The two bit solvers differ by a factor of two and nobody has found out why; the budget uses the slow one.
+The first two bit solvers differ by a factor of two and nobody has found out why; the budget uses the slow one. The third does less: it stops when every cell has its light, and steps no row light cannot come from.
 
 ### 5.4 Coarse levels: a formula, not a solve
 
