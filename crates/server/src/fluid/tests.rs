@@ -1,5 +1,6 @@
 //! What the server keeps of the water decides nothing (`docs/WATER_FLOW.md` §6.4, T18).
 
+use cubara_sim::WorldHash;
 use cubara_voxel::FixedVec3;
 
 use super::*;
@@ -24,7 +25,7 @@ fn with_a_floor() -> Server {
 /// A pour, dug and built round for ten seconds, with a chunk that somebody else changed
 /// put in half way and a save of a second and a half before loaded: the world's hash after
 /// every tick, and how many chunks' codes were worked out in all.
-fn a_flood(cap: usize) -> (Vec<u64>, usize) {
+fn a_flood(cap: usize) -> (Vec<WorldHash>, usize) {
     // The same floor with a wall and a second spring on it, as another machine left it.
     let mut other = with_a_floor();
     let blocks = other.terrain();

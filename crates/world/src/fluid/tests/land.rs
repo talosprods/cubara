@@ -204,12 +204,24 @@ fn wet_columns(world: &World, [x, z]: [i32; 2], side: i32) -> BTreeSet<(i32, i32
         .collect()
 }
 
-/// **T1, by hand and far**: whole squares of land, 32 chunks a side, on five seeds.
+/// Whether a lake lies in the square: water over the sea that stands.
+fn has_a_lake(world: &World, columns: &BTreeSet<(i32, i32)>) -> bool {
+    let stands = |&(cx, cz): &(i32, i32)| {
+        let gen = &world.worldgen;
+        let own = gen.ground_at(cx * 16 + 8, cz * 16 + 8);
+        own.flow == 0 && own.water.is_some_and(|top| top > SEA_LEVEL)
+    };
+    columns.iter().any(stands)
+}
+
+/// **T1, by hand and far**: whole squares of land, 32 chunks a side, on five seeds; with
+/// `CUBARA_LAND_LAKES=1` only those with a lake.
 /// `CUBARA_LAND_SQUARES=40 cargo test -p cubara-world -- --ignored hunt_for_unrest`.
 #[test]
 #[ignore = "minutes to an hour: a hunt, by hand"]
 fn hunt_for_unrest() {
     let squares: usize = std::env::var("CUBARA_LAND_SQUARES").map_or(8, |n| n.parse().unwrap());
+    let lakes_only = std::env::var("CUBARA_LAND_LAKES").is_ok();
     let mut failed = String::new();
     for seed in [crate::DEFAULT_SEED, 1, 99, 0xCAFE, 639] {
         let mut land = Land::new(World::with_seed(seed));
@@ -223,6 +235,9 @@ fn hunt_for_unrest() {
             }
             let columns = wet_columns(&land.world, [x, z], 32);
             if columns.len() < 40 || columns.len() > 900 {
+                continue;
+            }
+            if lakes_only && !has_a_lake(&land.world, &columns) {
                 continue;
             }
             let walked = land.walk(&columns);
@@ -264,43 +279,48 @@ const WET: [(u64, [i32; 2]); 4] = [
     (99, [-320, 0]),
 ];
 
-/// **T1: nothing the generator makes is about to move.** Along rivers, on coasts, in the
-/// caves under them and on the floor of a giant canyon, on three seeds: the rule gives
-/// every cell back as it is.
+/// Walks these chunk columns and holds that nothing there is about to move.
+fn walk_at_rest(name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>) -> Walked {
+    let walked = land.walk(columns);
+    println!("{name}: {} chunk columns, {walked:?}", columns.len());
+    assert!(walked.unrest.is_empty(), "{}", land.report(name, &walked));
+    walked
+}
+
+/// **T1: nothing the generator makes is about to move.** Along rivers, on coasts and in the
+/// caves under them, on three seeds: the rule gives every cell back as it is.
 #[test]
 fn what_is_generated_is_at_rest() {
-    let mut all = Walked::default();
-    let mut check = |name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>| {
-        let walked = land.walk(columns);
-        println!("{name}: {} chunk columns, {walked:?}", columns.len());
-        assert!(walked.unrest.is_empty(), "{}", land.report(name, &walked));
-        all.chunks += walked.chunks;
-        all.still += walked.still;
-        all.river_tops += walked.river_tops;
-        all.river_under += walked.river_under;
-        all.in_caves += walked.in_caves;
-        all.steps += walked.steps;
-    };
+    let (mut still, mut tops, mut in_caves, mut steps) = (0, 0, 0, 0);
     for (seed, from) in WET {
         let mut land = Land::new(World::with_seed(seed));
         let columns = wet_columns(&land.world, from, 32);
-        check(&format!("seed {seed}, {from:?}"), &mut land, &columns);
+        let walked = walk_at_rest(&format!("seed {seed}, {from:?}"), &mut land, &columns);
+        still += walked.still;
+        tops += walked.river_tops;
+        in_caves += walked.in_caves;
+        steps += walked.steps;
     }
+    let all = format!("{still} still, {tops} river tops, {in_caves} in caves, {steps} steps");
+    assert!(
+        still > 10_000 && tops > 1_000 && in_caves > 500 && steps > 50,
+        "too little water of one kind to tell: {all}"
+    );
+}
+
+/// The same on the floor of a giant canyon, where the rivers are wide and deep.
+#[test]
+fn the_river_in_a_canyon_is_at_rest() {
     let (seed, maps, floor) = floor_of_a_canyon(12);
     let mut land = Land::new(World::with_maps(seed, maps));
     let floor = floor.into_iter().map(|[x, z]| chunk_of([x, 0, z]));
     let columns: BTreeSet<_> = floor
         .flat_map(|c| (0..9).map(move |k| (c.x + k % 3 - 1, c.z + k / 3 - 1)))
         .collect();
-    check("a canyon's floor", &mut land, &columns);
-    println!("{all:?}");
+    let walked = walk_at_rest("a canyon's floor", &mut land, &columns);
     assert!(
-        all.still > 10_000
-            && all.river_tops > 1_000
-            && all.river_under > 100
-            && all.in_caves > 500
-            && all.steps > 50,
-        "too little water of one kind to tell: {all:?}"
+        walked.river_tops > 1_000 && walked.river_under > 100 && walked.steps > 10,
+        "too little water to tell: {walked:?}"
     );
 }
 

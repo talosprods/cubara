@@ -532,8 +532,9 @@ fn a_flood_beside_a_walking_player_keeps_to_its_budget() {
         rig.floor(HIGH, [-40, -12], [40, 12]);
         // His path lies apart: what runs off the floor falls beside it.
         rig.floor(HIGH, [-40, 16], [40, 18]);
-        rig.stand(rig.who, [-38, HIGH + 2, 17]);
-        rig.s.sim.player_mut(rig.who).yaw = Angle::ZERO;
+        // Looking along it.
+        let start = FixedVec3::from_blocks(-38, HIGH + 2, 17);
+        *rig.s.sim.player_mut(rig.who) = Player::new(start, Angle::ZERO, Angle::ZERO);
         for k in 0..if flood { 27 * 3 } else { 0 } {
             rig.put([k % 27 * 3 - 39, HIGH, k / 27 * 8 - 8], rig.blocks.water);
         }
