@@ -1,0 +1,7 @@
+// Eight planks in a ring. Five minutes on the floor, like the planks.
+ItemDef(
+    name:       "cubara:chest",
+    max_stack:  64,
+    durability: None,
+    rarity:     Common,
+)
