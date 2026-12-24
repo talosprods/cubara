@@ -133,6 +133,10 @@ const DEEP: f64 = 8.0;
 /// The level of a floor without water ([`Under::level`]): no ground lies under it.
 const NEVER: i32 = i16::MIN as i32;
 
+/// How much more along one node than the next says that they lie beside two rivers, in
+/// steps of [`Node::along`].
+const TWO_RIVERS: i32 = 512;
+
 /// The blocks a step of [`Node::along`] stands for.
 const ALONG: i32 = 2;
 
@@ -268,8 +272,20 @@ impl Floor {
             n.iter().zip(share).map(|(n, w)| f(n) * w).sum::<i32>()
         };
         let all = s * s;
+        // (Two rivers of one record are counted far apart: where they meet a column goes
+        // with the nearest node.)
+        let along = n.map(|n| i32::from(n.along));
+        let (lo, hi) = along
+            .iter()
+            .fold((i32::MAX, 0), |(a, b), v| (a.min(*v), b.max(*v)));
+        let along = if hi - lo < TWO_RIVERS {
+            mix(|n| i32::from(n.along)) * 2 * ALONG / all
+        } else {
+            let near = (0..4).max_by_key(|i| share[*i]).expect("four nodes");
+            along[near] * 2 * ALONG
+        };
         Some(Mixed {
-            along: mix(|n| i32::from(n.along)) * 2 * ALONG / all,
+            along,
             bed: (mix(|n| i32::from(n.bed)) * 16).div_euclid(all),
             scree: (mix(|n| i32::from(n.scree)) * 16).div_euclid(all),
             growth: mix(|n| i32::from(n.growth)).div_euclid(all),

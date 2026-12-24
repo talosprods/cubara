@@ -39,6 +39,10 @@ struct Shape {
     green: f64,
     /// Half an island's length and half its width, as shares of the floor's half width.
     isle: ((f64, f64), (f64, f64)),
+    /// The least half length and half width of an island, blocks, and from how wide a
+    /// floor there are any: its half width, blocks.
+    isle_least: (f64, f64),
+    isles_from: f64,
     /// How long the waves of the shore are, blocks.
     shore: f64,
     /// The river of a green floor: its half width, its depth and the sand beside it.
@@ -88,6 +92,8 @@ impl Shape {
                 top: 2.4,
                 green: 5.0,
                 isle: ((0.9, 1.4), (0.16, 0.2)),
+                isle_least: (44.0, 8.0),
+                isles_from: 48.0,
                 shore: 46.0,
                 stream: (6.0, 2.6, 2.4),
                 wash: 5.5,
@@ -122,6 +128,8 @@ impl Shape {
                 top: 3.6,
                 green: 32.0,
                 isle: ((0.36, 0.66), (0.075, 0.125)),
+                isle_least: (120.0, 30.0),
+                isles_from: 200.0,
                 shore: 150.0,
                 stream: (13.0, 3.6, 5.5),
                 wash: 11.0,
@@ -167,9 +175,7 @@ const EVEN: f64 = 0.6;
 /// ways over a half width before and after.
 const BEND: f64 = 0.1;
 
-/// The narrowest half width of a floor with islands, blocks, and the chance of one in
-/// a bend that has room for it. PROVISIONAL.
-const ISLES_FROM: f64 = 48.0;
+/// The chance of an island in a bend that has room for it. PROVISIONAL.
 const ISLE_CHANCE: f64 = 0.9;
 
 /// One point of a river's own line.
@@ -201,9 +207,8 @@ struct Line {
     /// The canyon's middle, a point every `step` blocks of the line.
     mid: Vec<Mid>,
     step: f64,
-    /// The river it is part of, by the place in the lines of the one that leaves the
-    /// canyon last.
-    river: usize,
+    /// The line it runs into, by its place among them, and how far up that is.
+    into: Option<(usize, f64)>,
     /// How far up the canyon other lines run into it, blocks.
     met: Vec<f64>,
 }
@@ -229,7 +234,7 @@ fn between(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
 impl Line {
     /// The line over `pts`, each `arc` blocks down it, whose last lies `up` blocks up
     /// the canyon.
-    fn new(pts: Vec<Pt>, arc: Vec<f64>, step: f64, up: f64, river: usize) -> Line {
+    fn new(pts: Vec<Pt>, arc: Vec<f64>, step: f64, up: f64, into: Option<(usize, f64)>) -> Line {
         let all = arc[arc.len() - 1];
         let n = (all / step).floor() as usize + 1;
         let mut mid = Vec::with_capacity(n);
@@ -257,7 +262,7 @@ impl Line {
         let mut line = Line {
             mid,
             step,
-            river,
+            into,
             met: Vec::new(),
         };
         line.even_out();
@@ -452,16 +457,8 @@ struct Taken {
     on: f64,
 }
 
-/// How far apart two rivers of one record lie in what they are counted by, blocks.
-const APART: f64 = 4_096.0;
-
-/// The trunk of `courses`; `lifted` says where the canyon lifts the land.
-fn trunk(
-    courses: &[Course],
-    down: &[Option<(usize, usize)>],
-    step: f64,
-    lifted: impl Fn(&Mid) -> bool,
-) -> Trunk {
+/// The trunk of `courses`.
+fn trunk(courses: &[Course], down: &[Option<(usize, usize)>], step: f64) -> Trunk {
     let down = onward(courses, down);
     let mut fed = vec![false; courses.len()];
     for (j, _) in down.iter().flatten() {
@@ -560,34 +557,79 @@ fn trunk(
         if short.is_some() || pts.len() < 2 {
             continue;
         }
-        let own = out.lines.len();
-        let (up, river) = into.map_or((0.0, own), |(line, arc)| {
+        let into = into.map(|(line, arc)| {
             let on = &mut out.lines[line];
             let up = on.up_at(arc);
             on.met.push(up);
-            (up, on.river)
+            (line, up)
         });
-        out.lines.push(Line::new(pts, arc, step, up, river));
-    }
-    // Each river is counted from where it leaves the lifted land, and beyond the last.
-    let mut from = 0.0;
-    for of in 0..out.lines.len() {
-        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-        for line in out.lines.iter().filter(|line| line.river == of) {
-            for m in line.mid.iter().filter(|m| lifted(m)) {
-                (lo, hi) = (lo.min(m.up), hi.max(m.up));
-            }
-        }
-        if lo > hi {
-            continue;
-        }
-        for line in out.lines.iter_mut().filter(|line| line.river == of) {
-            line.mid.iter_mut().for_each(|m| m.up += from - lo);
-            line.met.iter_mut().for_each(|up| *up += from - lo);
-        }
-        from += hi - lo + APART;
+        let up = into.map_or(0.0, |(_, up)| up);
+        out.lines.push(Line::new(pts, arc, step, up, into));
     }
     out
+}
+
+/// How the lines are counted: how far up each a place is, every line beyond the last, so
+/// that each has pools of its own. A branch is counted with the line it runs into until
+/// it is clear of it, for till there the two are one water.
+struct Count(Vec<Own>);
+
+struct Own {
+    /// From how far up its own count begins, and the count there.
+    up: f64,
+    count: f64,
+    into: Option<usize>,
+}
+
+/// How far a branch is counted with the line it runs into, in half widths of the floor.
+const MOUTH: f64 = 3.0;
+
+/// How far apart the counts of two lines lie, blocks: more than one shoal reaches.
+const APART: f64 = 2_048.0;
+
+impl Count {
+    /// The count of `lines` over the land that is `lifted`.
+    fn of(lines: &[Line], lifted: impl Fn(&Mid) -> bool) -> Count {
+        let mut out: Vec<Own> = Vec::with_capacity(lines.len());
+        let mut next = 0.0;
+        for line in lines {
+            let ups = || line.mid.iter().filter(|m| lifted(m)).map(|m| m.up);
+            // (A line beside the lifted land has no count, nor has what runs into it.)
+            let into = line.into.filter(|(on, _)| out[*on].up < f64::MAX);
+            let clear = MOUTH * line.mid[line.mid.len() - 1].floor;
+            let up = match into {
+                Some((_, foot)) => foot + clear,
+                None => ups().fold(f64::MAX, f64::min),
+            };
+            out.push(Own {
+                up,
+                count: next,
+                into: into.map(|(on, _)| on),
+            });
+            let far = ups().fold(f64::MIN, f64::max);
+            if far > up {
+                next += far - up + APART;
+            }
+        }
+        Count(out)
+    }
+
+    /// With which line a place `up` blocks up line `k` is counted, and its count.
+    fn at(&self, mut k: usize, up: f64) -> (usize, f64) {
+        loop {
+            let own = &self.0[k];
+            match own.into {
+                Some(on) if up < own.up => k = on,
+                _ => return (k, own.count + (up - own.up)),
+            }
+        }
+    }
+
+    /// The count, on the line it runs into, of where the own count of line `k` begins.
+    fn mouth(&self, k: usize) -> Option<f64> {
+        let own = &self.0[k];
+        own.into.map(|on| self.at(on, own.up).1)
+    }
 }
 
 /// A segment of a line, from upstream down.
@@ -765,12 +807,12 @@ impl Isle {
 /// another river as large runs in.
 fn isles(seed: u64, canyon: &Canyon, shape: &Shape, of: u32, line: &Line) -> Vec<Isle> {
     let foot = line.mid[line.mid.len() - 1].up;
-    let runs_in = line.river != of as usize;
+    let runs_in = line.into.is_some();
     let whole = |m: &Mid| {
         let at = [m.at[0].floor() as i32, m.at[1].floor() as i32];
         let mouth = |up: &f64| (-1.5..3.0).contains(&((m.up - up) / m.floor));
         canyon.lift_at(at[0], at[1]) >= canyon.lift / 100 * 95
-            && m.floor >= ISLES_FROM
+            && m.floor >= shape.isles_from
             && !line.met.iter().any(mouth)
             && !(runs_in && mouth(&foot))
     };
@@ -822,8 +864,8 @@ fn isles(seed: u64, canyon: &Canyon, shape: &Shape, of: u32, line: &Line) -> Vec
             line: of,
             up: m.up,
             aside: turned * m.floor * lerp((0.34, 0.46), lo01(g)),
-            long: m.floor * lerp(shape.isle.0, hi01(g)),
-            wide: m.floor * lerp(shape.isle.1, hi01(h)),
+            long: (m.floor * lerp(shape.isle.0, hi01(g))).max(shape.isle_least.0),
+            wide: (m.floor * lerp(shape.isle.1, hi01(h))).max(shape.isle_least.1),
         };
         let free = |o: &Isle| o.up - isle.up > o.long + isle.long + 0.3 * m.floor;
         if out.last().is_none_or(free) {
@@ -968,12 +1010,12 @@ fn lattice(canyon: &Canyon, shape: &Shape, trunk: &[Seg]) -> Option<Lattice> {
     Some(out)
 }
 
-/// The pools of a river by its points `river` as `(how far up, blocks; the river's
-/// level, blocks)`: one a block under the next, each from where the river has risen to
-/// it and at least `least` blocks after the one below. So the water never stands over
-/// the river's own, and under it only where the river falls faster than that. The
-/// lowest begins `under` blocks below the river's end.
-fn pools(mut river: Vec<(f64, f64)>, least: f64, under: f64) -> Vec<Pool> {
+/// The pools of a river by its points `river` as `(its count, blocks; the river's level,
+/// blocks)`: one a block over the next, each from where the river has risen to it and at
+/// least `least` blocks after the one below. So the water never stands over the river's
+/// own, and under it only where the river falls faster than that. The lowest is `start`,
+/// or as high as the river there.
+fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>) -> Vec<Pool> {
     river.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
     // From the top down: the lowest the river is from here up.
     let mut low = f64::MAX;
@@ -982,16 +1024,22 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, under: f64) -> Vec<Pool> {
         p.1 = low;
     }
     let mut out: Vec<Pool> = Vec::new();
-    for &(up, level) in river.iter().rev() {
-        let (lip, level) = ((2.0 * up).floor() as i32, level.floor() as i32);
-        let Some(last) = out.last() else {
-            let lip = lip - (2.0 * under) as i32;
-            out.push(Pool { lip, level });
+    let mut last = 0;
+    for &(count, level) in river.iter().rev() {
+        let (lip, level) = ((2.0 * count).floor() as i32, level.floor() as i32);
+        let Some(below) = out.last().map(|p| p.level) else {
+            // Its lip lies out of the way, under its end.
+            out.push(Pool {
+                lip: lip - (0.5 * APART) as i32,
+                level: start.map_or(level, |start| start.min(level)),
+            });
+            last = lip;
             continue;
         };
-        if level > last.level && f64::from(lip - last.lip) >= 2.0 * least {
-            let level = last.level + 1;
+        if level > below && f64::from(lip - last) >= 2.0 * least {
+            let level = below + 1;
             out.push(Pool { lip, level });
+            last = lip;
         }
     }
     // A river that never falls has no lip, so no way across: one in its middle.
@@ -1013,22 +1061,29 @@ pub(crate) fn make(
 ) -> Option<Floor> {
     let shape = Shape::of(canyon);
     let lifted = |m: &Mid| canyon.lift_at(m.at[0].floor() as i32, m.at[1].floor() as i32) > 0;
-    let Trunk { lines, segs } = trunk(courses, &lifts.down, f64::from(shape.step), lifted);
+    let Trunk { lines, segs } = trunk(courses, &lifts.down, f64::from(shape.step));
+    let count = Count::of(&lines, lifted);
     let lat = lattice(canyon, &shape, &segs)?;
     let sides = sides(canyon, courses, lifts);
     let share = |x: i32, z: i32| f64::from(canyon.lift_at(x, z)) / f64::from(canyon.lift);
 
-    let mut pool = Vec::new();
+    let mut pool: Vec<Pool> = Vec::new();
     let mut islands = Vec::new();
     if kind != FloorKind::Dry {
-        for of in 0..lines.len() {
-            let river: Vec<(f64, f64)> = lines
-                .iter()
-                .filter(|line| line.river == of)
-                .flat_map(|line| line.mid.iter().filter(|m| lifted(m)))
-                .map(|m| (m.up, m.level))
-                .collect();
-            pool.extend(pools(river, shape.pool, 0.25 * APART));
+        let mut rivers = vec![Vec::new(); lines.len()];
+        for (k, line) in lines.iter().enumerate() {
+            for m in line.mid.iter().filter(|m| lifted(m)) {
+                let (of, at) = count.at(k, m.up);
+                rivers[of].push((at, m.level));
+            }
+        }
+        for (k, river) in rivers.into_iter().enumerate() {
+            // A branch begins as high as the water it runs into stands there.
+            let start = count.mouth(k).and_then(|at| {
+                let above = pool.partition_point(|p| f64::from(p.lip) <= 2.0 * at);
+                pool[..above].last().map(|p| p.level)
+            });
+            pool.extend(pools(river, shape.pool, start));
         }
         if pool.is_empty() {
             return None;
@@ -1091,7 +1146,7 @@ pub(crate) fn make(
                     mid: line.beside(place.arc, place.reach, c),
                     side,
                 };
-                let mut node = node(seed, &shape, kind, &islands, &spot);
+                let mut node = node(seed, &shape, kind, &islands, &count, &spot);
                 if node.cut > 0 && !floor.pools.is_empty() {
                     // Where the river falls faster than its pools it keeps its own.
                     let along = i32::from(node.along) * 2 * ALONG;
@@ -1159,7 +1214,14 @@ fn wave_of(shape: &Shape) -> f64 {
 }
 
 /// One node of a floor of `kind`.
-fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) -> Node {
+fn node(
+    seed: u64,
+    shape: &Shape,
+    kind: FloorKind,
+    isles: &[Isle],
+    count: &Count,
+    spot: &Spot,
+) -> Node {
     let noise =
         |salt: u64, wave: f64| gradient_noise(seed + salt, spot.c[0] / wave, spot.c[1] / wave);
     let (p, m) = (&spot.line, &spot.mid);
@@ -1175,12 +1237,12 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
     if kind != FloorKind::Dry {
         // A pool runs over along a line that winds a little.
         let long = 0.5 * p.floor;
-        let along = m.up
+        let up = m.up
             + 0.09 * p.floor * noise(salts::FLOOR_BEND, long)
             + 0.12 * wave_of(shape) * noise(salts::FLOOR_BEND, wave_of(shape));
-        out.along = (along.max(0.0) / f64::from(ALONG))
-            .floor()
-            .min(f64::from(u16::MAX)) as u16;
+        let (_, at) = count.at(p.line as usize, up);
+        let steps = (at.max(0.0) / f64::from(ALONG)).floor();
+        out.along = steps.min(f64::from(u16::MAX)) as u16;
     }
     // The river that runs in and out of the canyon.
     let own = p.channel + 2.0;
