@@ -1425,8 +1425,13 @@ impl ChunkArena {
     /// draw args: for each node in view, one draw per run of face directions
     /// that can face the camera ([`faces_facing`]). Returns the number of draws
     /// of the nodes drawn everywhere, [`encode`](Self::encode)'s; the nodes
-    /// a swap is dissolving (issue #492) are listed after them, for
-    /// [`encode_dissolving`](Self::encode_dissolving).
+    /// a lamp lights (`docs/LIGHT.md` §6.4) are listed after them, for
+    /// [`encode_lamps`](Self::encode_lamps), and after those the nodes a
+    /// swap is dissolving (issue #492), for
+    /// [`encode_dissolving`](Self::encode_dissolving). A node a lamp lights
+    /// that is dissolving is with the dissolving ones: for the quarter of a
+    /// second of its swap it is drawn without the lamp's light, rather than
+    /// by a fourth pipeline.
     /// Call once per frame, before beginning the render pass; then
     /// [`encode`](Self::encode). `frustum` must be built from the same
     /// anchor-relative `view_proj` the frame draws with (issue #379 decision

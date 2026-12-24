@@ -5196,6 +5196,122 @@ mod tests {
         );
     }
 
+    /// **No lamp, no second draw** (`docs/LIGHT.md` §6.4, §11.1): a frame
+    /// with no node a lamp lights lists none for the lamp's pipeline and
+    /// binds it for none, so it costs what it did. One lit corner puts its
+    /// node, and only its node, on the lamp's list, and the frame draws
+    /// that list; a frame whose only node in view is lit by a lamp still
+    /// binds what the voxel block reads. A lit node that dissolves is drawn
+    /// by the dissolve, and with the lamp gone the list is empty again.
+    #[test]
+    fn no_lamp_no_second_draw() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 40.0),
+            look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("no_lamp_no_second_draw");
+            return;
+        };
+        r.set_transition(crate::Transition::Dither);
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    breath: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            r.last_work()
+        };
+        // Two nodes side by side, a quad each: `lit` blocks of lamp light on
+        // one corner of it.
+        let node = |x: i32, lit: u32| {
+            let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
+            let mut vertices = vec![v; 4];
+            vertices[2] = v.with_block_light(lit, false);
+            MeshedNode {
+                id: NodeId {
+                    level: 0,
+                    pos: [x, 0, 0],
+                },
+                origin: [16 * x, 0, 0],
+                scale: 1.0,
+                mesh: cubara_voxel::Mesh {
+                    vertices,
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    ..Default::default()
+                },
+                late_cover: cubara_voxel::LateCover::default(),
+                local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+                trees: Vec::new(),
+                tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
+                water: None,
+            }
+        };
+        let (plain, lamp) = (node(0, 0), node(-1, 9));
+        let (plain_id, lamp_id) = (plain.id, lamp.id);
+
+        // No lamp: nothing listed, nothing drawn by the lamp's pipeline.
+        r.apply_node_updates(Vec::new(), [plain]);
+        let work = frame(&mut r);
+        let alone = r.arena.usage().visible_draws;
+        assert_eq!((work.drawn_nodes, r.arena.lamp_draws()), (1, 0));
+        assert_eq!(work.encoded.lamps, 0, "a lamp's draw with no lamp");
+        assert!(work.encoded.voxels && alone > 0);
+
+        // A lamp lights the node beside it: that node's draws, and no other,
+        // go through the lamp's pipeline. The plain node's stay what they were.
+        r.apply_node_updates(Vec::new(), [lamp]);
+        let work = frame(&mut r);
+        let listed = r.arena.lamp_draws();
+        assert_eq!(work.drawn_nodes, 2);
+        assert!(listed > 0, "a node a lamp lights is not listed for it");
+        assert_eq!(work.encoded.lamps, listed, "listed and not drawn");
+        assert_eq!(
+            r.arena.usage().visible_draws,
+            alone + listed,
+            "the plain node's draws moved"
+        );
+
+        // Dissolving, it is the dissolve's to draw.
+        r.arena.set_cover(lamp_id, [0.5, 0.0]);
+        let work = frame(&mut r);
+        assert_eq!((r.arena.lamp_draws(), work.encoded.lamps), (0, 0));
+        assert_eq!(work.encoded.dissolving, listed);
+        r.arena.set_cover(lamp_id, crate::dissolve::FULL);
+
+        // The only node in view is lit by a lamp: the block still binds.
+        r.apply_node_updates([Leaving::from(plain_id)], Vec::new());
+        let work = frame(&mut r);
+        assert_eq!(work.drawn_nodes, 1);
+        assert!(
+            work.encoded.voxels,
+            "nothing bound for a frame of lit nodes"
+        );
+        assert_eq!(
+            (work.encoded.lamps, r.arena.usage().visible_draws),
+            (listed, listed)
+        );
+
+        // And with the lamp gone the list is empty again.
+        r.apply_node_updates([Leaving::from(lamp_id)], [node(0, 0)]);
+        let work = frame(&mut r);
+        assert_eq!((r.arena.lamp_draws(), work.encoded.lamps), (0, 0));
+        assert_eq!(r.arena.usage().visible_draws, alone);
+    }
+
     /// **A frame whose only nodes in view are dissolving still draws them**
     /// (#477 on #492): `prepare` counts a dissolving node's draws apart from
     /// the others', so the gate of the voxel block is on both counts -- the
