@@ -6929,7 +6929,7 @@ fn every_scene_shader_shows_one_hour() {
 
 /// The mean colour, in linear light, of the `side` pixels square in the
 /// middle of `frame`.
-fn middle_of(frame: &Frame, side: u32) -> [f32; 3] {
+fn middle_light(frame: &Frame, side: u32) -> [f32; 3] {
     let (x0, y0) = ((frame.width - side) / 2, (frame.height - side) / 2);
     let mut sum = [0.0f32; 3];
     for y in y0..y0 + side {
@@ -6981,9 +6981,9 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
         headless::skip_or_require_gpu("a_level_of_daylight_is_four_fifths_of_the_brightness");
         return;
     };
-    let full = middle_of(&full, 32);
+    let full = middle_light(&full, 32);
     for level in [14u32, 13, 12] {
-        let seen = middle_of(&picture(false, level).expect("a GPU"), 32);
+        let seen = middle_light(&picture(false, level).expect("a GPU"), 32);
         let want = 0.8f32.powf(2.2 * (15 - level) as f32);
         for c in 0..3 {
             let got = seen[c] / full[c];
@@ -6994,8 +6994,8 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
         }
     }
     let (five, none) = (
-        middle_of(&picture(false, 5).expect("a GPU"), 32),
-        middle_of(&picture(false, 0).expect("a GPU"), 32),
+        middle_light(&picture(false, 5).expect("a GPU"), 32),
+        middle_light(&picture(false, 0).expect("a GPU"), 32),
     );
     for c in 0..3 {
         assert!(
@@ -7010,8 +7010,8 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
         );
     }
     let (open, shaded) = (
-        middle_of(&picture(true, 15).expect("a GPU"), 32),
-        middle_of(&picture(true, 12).expect("a GPU"), 32),
+        middle_light(&picture(true, 15).expect("a GPU"), 32),
+        middle_light(&picture(true, 12).expect("a GPU"), 32),
     );
     eprintln!("water at 15: {open:?}, at 12: {shaded:?}");
     assert!(
@@ -7029,7 +7029,7 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
 fn the_darkest_cave_is_one_at_noon_and_midnight() {
     let brightest = |sky: u32, t: f32| {
         let frame = daylight_picture(false, sky, clear_hour(Some(t)))?;
-        Some(middle_of(&frame, 32).into_iter().fold(0.0f32, f32::max))
+        Some(middle_light(&frame, 32).into_iter().fold(0.0f32, f32::max))
     };
     let Some(noon) = brightest(0, 0.5) else {
         headless::skip_or_require_gpu("the_darkest_cave_is_one_at_noon_and_midnight");
@@ -7078,7 +7078,7 @@ fn a_dark_wall_takes_no_haze() {
             ..Shot::default()
         };
         let _gpu = gpu_lifecycle::lock();
-        Some(middle_of(&headless::render([node], shot)?, 8))
+        Some(middle_light(&headless::render([node], shot)?, 8))
     };
     let Some(clear) = picture(15, false) else {
         headless::skip_or_require_gpu("a_dark_wall_takes_no_haze");
@@ -7210,10 +7210,10 @@ fn a_cave_is_dark_and_its_mouth_is_not() {
         without > dark + 40.0,
         "without light the end is {without:.1}, with it {dark:.1}"
     );
-    assert_frame_golden("cave_mouth", Some(outside));
-    assert_frame_golden("cave_ten_in", Some(ten_in));
-    assert_frame_golden("cave_deep", Some(deep));
-    assert_frame_golden("cave_looking_out", Some(back));
+    assert_frame_golden("tunnel_mouth", Some(outside));
+    assert_frame_golden("tunnel_ten_in", Some(ten_in));
+    assert_frame_golden("tunnel_end", Some(deep));
+    assert_frame_golden("tunnel_looking_out", Some(back));
 }
 
 /// The old land with a house of stone on it, seven blocks square inside and
