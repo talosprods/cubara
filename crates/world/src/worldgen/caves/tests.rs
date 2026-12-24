@@ -687,7 +687,9 @@ fn the_test_land_keeps_its_caves_bit_identical() {
             }
         }
     }
-    assert_eq!((hollow, sum), (0, 0), "{hollow}, {sum:#x}");
+    // (What the generator gave when those caves were still the game's, at cbc320ac.)
+    let before = (51_506, 0xbb18_0ecc_5a72_eeb6);
+    assert_eq!((hollow, sum), before, "{hollow}, {sum:#x}");
 }
 
 /// **The valleys that are made ready are all that a job reads**, wherever it lies: for
