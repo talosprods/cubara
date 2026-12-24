@@ -137,7 +137,7 @@ impl WorldGen {
     }
 
     /// The pieces of the cracks that reach a box of blocks.
-    fn cracks_over(&self, cracks: &CrackCaves, min: [i32; 3], max: [i32; 3]) -> Cracks {
+    pub(super) fn cracks_over(&self, cracks: &CrackCaves, min: [i32; 3], max: [i32; 3]) -> Cracks {
         let valley = |square| {
             #[cfg(feature = "test-land")]
             if self.test_land {

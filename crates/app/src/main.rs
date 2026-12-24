@@ -2065,7 +2065,7 @@ fn main() {
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
-        game: Game::hosting(
+        game: Game::over(
             paths.clone(),
             cubara_server::Server::over(caves::world(cracks)),
         ),

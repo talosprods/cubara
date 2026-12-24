@@ -377,11 +377,11 @@ impl Game {
 
     /// A game that saves to, and loads from, `paths`.
     pub fn with_paths(paths: crate::paths::SavePaths) -> Self {
-        Self::hosting(paths, Server::new())
+        Self::over(paths, Server::new())
     }
 
     /// [`with_paths`](Self::with_paths), around a server made elsewhere.
-    pub fn hosting(paths: crate::paths::SavePaths, server: Server) -> Self {
+    pub fn over(paths: crate::paths::SavePaths, server: Server) -> Self {
         // **No server yet, and no world.** A client is constructed before the
         // window exists, and a world cannot open until assets are loaded --
         // which happens once the renderer has validated its textures. Until

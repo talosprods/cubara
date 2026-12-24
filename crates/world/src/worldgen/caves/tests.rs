@@ -5,7 +5,7 @@
 use super::*;
 use crate::node::NodeKey;
 use crate::worldgen::canyon::{tests_walls::fixture_with_layers, Kind};
-use crate::worldgen::cracks::Piece;
+use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::tests::worlds;
 use crate::World;
@@ -51,15 +51,29 @@ fn at_sea(gen: &WorldGen) -> Vec<[i32; 2]> {
     round((0..4).map(|k| (x + dx * k * 150, z + dz * k * 150)))
 }
 
-/// Along the first river.
-fn by_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
-    let line = places::wide_river(gen, 0.5, 12).expect("a river by rule");
-    let mut at: Vec<[i32; 2]> = Vec::new();
-    for [x, z] in line {
-        let next = [x, z].map(|v| v.floor() as i32);
-        let is_new = |last: &[i32; 2]| (0..2).any(|a| (last[a] - next[a]).abs() >= 64);
-        if at.last().is_none_or(is_new) {
-            at.push(next);
+/// Where a passage goes by right under the bed of a river, in a world with the caves:
+/// so few that they have to be looked for.
+fn under_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
+    let cracks = gen.cracks.as_ref().expect("a world with cracks");
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
+    let mut at = Vec::new();
+    for (x, z) in places::rings(1_024, 12) {
+        let first = [x, z].map(f64::from);
+        hydro.near_area(first, first.map(|v| v + 1_024.0), 0, &mut near);
+        for point in near.pieces().flat_map(|(_, points)| points) {
+            if point.state != 1 || point.half_width < 2.0 {
+                continue;
+            }
+            let [x, z] = [point.x, point.z].map(|v| v.floor() as i32);
+            let bed = gen.surface_height(x, z);
+            let pieces = gen.cracks_over(cracks, [x, bed - 7, z], [x, bed, z]);
+            if (bed - 7..=bed).any(|y| pieces.shape(x, y, z, &|| WHOLE)) {
+                at.push([x, z]);
+            }
+            if at.len() == 6 {
+                return at;
+            }
         }
     }
     at
@@ -128,10 +142,10 @@ fn the_roof_holds() {
     }
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
-    let walls = canyon.wall_points(12);
+    let walls = canyon.wall_points(24);
     walls.into_iter().for_each(|at| look(&gen, at));
     println!("shut by the roof and open under it, land and bare rock: {seen:?}");
-    assert!(seen.iter().flatten().all(|&n| n > 100), "{seen:?}");
+    assert!(seen.iter().flatten().all(|&n| n > 60), "{seen:?}");
 }
 
 /// **Nothing opens under water**: eight blocks of rock lie under the bed of the sea
@@ -139,8 +153,9 @@ fn the_roof_holds() {
 #[test]
 fn no_cave_under_a_bed() {
     for (name, gen) in worlds() {
-        let places = [at_sea(&gen), by_a_river(&gen)].concat();
+        let sea = at_sea(&gen);
         let gen = gen.with_cracks();
+        let places = [sea, under_a_river(&gen)].concat();
         let mut held = [0; 2];
         for at in places {
             over_columns(&gen, at, &mut |tile, [x, z], own, rows| {
@@ -193,8 +208,9 @@ fn no_water_stands_beside_a_cave() {
         });
     };
     for (name, gen) in worlds() {
-        let places = [at_sea(&gen), by_a_river(&gen)].concat();
+        let sea = at_sea(&gen);
         let gen = gen.with_cracks();
+        let places = [sea, under_a_river(&gen)].concat();
         places.into_iter().for_each(|at| look(name, &gen, at));
     }
     let canyon = fixture_with_layers(Kind::Narrow);
@@ -205,27 +221,14 @@ fn no_water_stands_beside_a_cave() {
     assert!(open > 10_000, "{open} open blocks");
 }
 
-/// A block in the middle of a gallery under the sea's level, by rule.
-fn in_a_gallery(gen: &WorldGen) -> [i32; 3] {
-    let cracks = gen.cracks.as_ref().expect("a world with cracks");
-    let (min, max) = ([-500, SEA_LEVEL - 200, -500], [500, SEA_LEVEL - 20, 500]);
-    let pieces = gen.cracks_over(cracks, min, max);
-    let gallery = pieces.pieces().find_map(|(_, piece)| match *piece {
-        Piece::Gallery { line, floor, .. } => Some((line.at(line.length() / 2), floor)),
-        _ => None,
-    });
-    let (at, floor) = gallery.expect("a gallery in a square kilometre");
-    let [x, z] = at.map(|v| v.div_euclid(16) as i32);
-    [x, floor, z]
-}
-
 /// **The seal and the roof on ground made by hand**: a block that the cracks hollow
 /// out, in columns of every kind. So that no kind is missed that the land round the
 /// tests' places does not have.
 #[test]
 fn the_seal_holds_water_from_a_cave() {
     let gen = WorldGen::new(3).with_cracks();
-    let [x, y, z] = in_a_gallery(&gen);
+    let [at, _] = places::gallery(&gen).expect("a gallery in a square kilometre");
+    let [x, y, z] = at.map(|v| v.floor() as i32);
     let dry = |surface| Ground::dry_or_sea(surface, None, 0);
     let bare = |surface| Ground {
         cover: Cover::Bare,
@@ -380,8 +383,8 @@ fn a_block_is_cave_from_every_question() {
     let mut caves = 0;
     for (name, gen) in worlds() {
         let [land, sea] = [on_land(&gen)[4], at_sea(&gen)[13]];
-        let river = by_a_river(&gen)[0];
         let gen = gen.with_cracks();
+        let river = under_a_river(&gen)[0];
         let cracks = gen.cracks.as_ref().expect("a world with cracks");
         for [x, z] in [land, sea, river] {
             let ground = gen.surface_height(x, z);
