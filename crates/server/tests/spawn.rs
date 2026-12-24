@@ -47,9 +47,9 @@ fn assert_on_surface(s: &Server, seed: u64) {
 /// (#350) a seed's origin may be under the sea.
 fn old_spawn_feet(s: &Server) -> Option<i32> {
     let hit = s.world.raycast(
-        [0.5, 200.0, 0.5],
+        [0.5, 600.0, 0.5],
         [0.0, -1.0, 0.0],
-        400.0,
+        800.0,
         s.terrain.unwrap(),
     )?;
     Some(hit.block[1] + 2)
@@ -148,7 +148,8 @@ fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
 /// **A world whose origin is far out at sea does not make every region out to
 /// the coast to find its start** (#350): the search goes over the coarse
 /// ground and asks the fine ground only where that is not clearly under the
-/// sea. Seed 10's origin is about 15 km from land; every column asked about
+/// sea. Seed 24's origin is about 15 km from land (on the land of world version 9;
+/// seed 10's was on the land before it); every column asked about
 /// on the fine ground makes its level-3 region (2,048 blocks), and the rings
 /// out to the coast ask about thousands: the level-3 regions held after the
 /// search are the cache's 256 (its limit) with the fine ground alone, 17 with
@@ -159,7 +160,7 @@ fn a_world_far_out_at_sea_makes_few_regions_to_find_its_start() {
     const BOUND: usize = 40;
     let mut s = Server::new();
     s.open(std::path::Path::new("cubara-nonexistent-spawn-fixture"));
-    s.new_world(10);
+    s.new_world(24);
     assert!(
         s.world.surface_height(0, 0) < cubara_world::SEA_LEVEL,
         "the origin is not at sea"

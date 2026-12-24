@@ -277,7 +277,14 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // line taken out, the water rules and the breath in place, the old value
 // 0x395f_8492_472b_8c3d still came out (run on the branch, 2026-12-22). So
 // the script's player ends where and as it did before the water had rules.
-const KNOWN_FIXTURE_HASH: u64 = 0x36b2_b94f_fc89_d668;
+//
+// Updated for #569 (`WORLDGEN_VERSION` 9): **the world changed, on purpose**:
+// the land as the owner decided it, as far as it is built (the sea's share
+// and arms, the islands; `docs/LAND.md` steps 1 and 2). The fixture's region
+// at the origin is other ground (the surface there stands at 226 now), so the
+// same script walks other blocks. No tick, input or damage rule changed. Old
+// value 0x36b2_b94f_fc89_d668.
+const KNOWN_FIXTURE_HASH: u64 = 0xbaee_fe7f_191b_8920;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {

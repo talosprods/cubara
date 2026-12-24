@@ -1800,7 +1800,7 @@ pub fn walk(
     renderer.set_transition(transition);
     renderer.set_swap_fade(transition.fade());
     if let Some(moment) = hour {
-        moment.set(&mut renderer);
+        moment.set(&mut renderer, FarQuality::High);
     }
     let layers = assets.layers;
     let registry = Arc::new(assets.registry);
@@ -2005,7 +2005,7 @@ impl Streamed {
         renderer.set_transition(flight.transition);
         renderer.set_swap_fade(flight.swap_fade);
         if let Some(moment) = flight.hour {
-            moment.set(&mut renderer);
+            moment.set(&mut renderer, flight.quality);
         }
         let layers = assets.layers;
         let registry = Arc::new(assets.registry);
