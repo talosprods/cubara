@@ -1147,8 +1147,9 @@ fn a_brook_takes_its_bed_back_over_steps_and_corners() {
     }
 }
 
-/// And what a player walls off in a river stays dry, though he leaves the corners open. By
-/// healing over a corner that the river has a way round.
+/// And what a player walls off in a river stays dry, though he leaves the corners open and
+/// goes no deeper than the top. By healing over a corner that the river has a way round, or
+/// from the river that runs on under a wall or under the pit itself.
 #[test]
 fn a_pit_walled_off_in_a_river_stays_dry() {
     let mut wide = Tank::ground([11, 6, 11], 1);
@@ -1158,11 +1159,11 @@ fn a_pit_walled_off_in_a_river_stays_dry() {
         3 => river(2),
         _ => OPEN,
     });
-    for side in 1..=3 {
+    for (side, low) in (0..9).map(|k| (1 + k % 3, 1 + k / 3)) {
         let inside = 4..4 + side;
         let mut walls = Edits::new();
         let mut pit = Edits::new();
-        for p in wide.cells().filter(|p| (1..=3).contains(&p[1])) {
+        for p in wide.cells().filter(|p| (low..=3).contains(&p[1])) {
             let [a, b] = [p[0], p[2]].map(|v| inside.contains(&v));
             let beside = |v: i32| v == 3 || v == 4 + side;
             if a && b {
@@ -1178,14 +1179,13 @@ fn a_pit_walled_off_in_a_river_stays_dry() {
             assert_eq!(
                 emptied.cell(*p),
                 OPEN,
-                "{side} wide:\n{}",
+                "{side} wide down to {low}:\n{}",
                 emptied.plan(p[1])
             );
         }
         // A gap in the wall and it is river again.
-        let gap = [([3, 2, 4], OPEN)];
-        let leaked = settled(&emptied, &gap);
-        assert!(is_river(leaked.cell([4, 2, 4])), "\n{}", leaked.plan(2));
+        let leaked = settled(&emptied, &[([3, low, 4], OPEN)]);
+        assert!(is_river(leaked.cell([4, low, 4])), "\n{}", leaked.plan(low));
     }
 }
 
