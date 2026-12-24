@@ -13,6 +13,7 @@ use super::beds::Boundary;
 use super::cell::Corners;
 use super::winding::Corner;
 use super::{Bed, Layers, NUMBERS};
+use crate::worldgen::canyon::calm::Wind;
 use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::rock::Stack;
 use crate::worldgen::rock_height;
@@ -59,7 +60,7 @@ const PAGE: i64 = 383_901;
 #[test]
 fn the_places_the_design_names_are_the_same_on_every_system() {
     let l = layers(1000);
-    let corner = Corner::at(1000, [96, 64, -200]);
+    let corner = Corner::at(1000, [96, 64, -200], Wind::FREE);
     assert_eq!((corner.drop, corner.shifts), (17_117, [-34, -551, 517]));
     for (block, rock) in [
         ([100, 64, -200], "cubara:rock_1"),
@@ -168,13 +169,17 @@ fn the_beds_keep_the_canyons_band_edges_on_every_system() {
         assert_eq!(all, pinned, "seed {seed}: {all:#x}");
         let laid = beds(&boundaries(&l, bottom, top - 1));
         assert_eq!(laid.len(), count);
+        let unmoved = Corner {
+            shifts: [0; 3],
+            ..Corner::at(seed, [0; 3], Wind::FREE)
+        };
         for (k, bed) in laid.iter().enumerate() {
             assert_eq!(bed.bed.boundary, NUMBERS * k as i32);
             let (from, to, _) = stack.band_at(bed.at);
             assert_eq!((from, to), (edges[k], edges[k + 1]));
             assert_eq!(bed.at, from, "seed {seed}, bed {k}");
             assert_eq!(
-                bed.edge(&[0; 3]),
+                bed.edge(&unmoved),
                 from,
                 "a bed's own boundary is not opened"
             );
@@ -257,7 +262,9 @@ fn layers_run_every_way() {
             let h = hash(seed, i, 80);
             let (x, z) = ((h & 0xffff) as i64, (h >> 32 & 0xffff) as i64);
             let y = -((h >> 16 & 0x7ff) as i64);
-            let height = |x, y, z| y as f64 - f64::from(Corner::at(seed, [x, y, z]).drop) / 256.0;
+            let height = |x, y, z| {
+                y as f64 - f64::from(Corner::at(seed, [x, y, z], Wind::FREE).drop) / 256.0
+            };
             let slope = [
                 (height(x + 4, y, z) - height(x - 4, y, z)) / 8.0,
                 (height(x, y + 4, z) - height(x, y - 4, z)) / 8.0,
@@ -353,7 +360,7 @@ fn a_bed_has_three_blocks_of_room_under_every_boundary_above_it() {
             let (x, z) = columns(h);
             let y = -((h >> 16 & 0x3fff) as i32);
             let block = [x & !7, y & !7, z & !7];
-            let corner = Corner::at(seed, block.map(i64::from));
+            let corner = Corner::at(seed, block.map(i64::from), Wind::FREE);
             let height = rock_height(block[1]) - i64::from(corner.drop);
             let (bed, asked) = l.bed_at(block[0], block[1], block[2]);
             assert_eq!(asked, height, "{block:?}");
@@ -362,7 +369,7 @@ fn a_bed_has_three_blocks_of_room_under_every_boundary_above_it() {
             let over: Vec<(i32, i64)> = near
                 .iter()
                 .rev()
-                .map(|b| (b.bed.boundary, height - b.edge(&corner.shifts)))
+                .map(|b| (b.bed.boundary, height - b.edge(&corner)))
                 .collect();
             let mut first = None;
             for (k, &(boundary, own)) in over.iter().enumerate() {

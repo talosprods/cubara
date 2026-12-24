@@ -34,11 +34,12 @@ use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
 use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
+use crate::worldgen::canyon::calm::{self, Calm, Calms};
 use crate::worldgen::canyon::ground::{ground_alone, Patch};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
 use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
 use crate::worldgen::hydro::Hydro;
-use crate::worldgen::layers::Squares;
+use crate::worldgen::layers::{Layers, Squares};
 use crate::worldgen::SEA_LEVEL;
 
 /// The steepness of the land the maps are made with. #351 changes this one line
@@ -100,9 +101,9 @@ pub struct Maps {
     /// last pull request.
     canyons: Option<Store>,
     /// Whether the rock lies in layers with ore ([`with_layers`](Maps::with_layers)):
-    /// then the ground's heights that say how far rock is from the open. Off in
-    /// the game, and then no job reads or prepares more than without.
-    layers: Option<Squares>,
+    /// then those layers, and the ground's heights that say how far rock is from the
+    /// open. Off in the game, and then no job reads or prepares more than without.
+    layers: Option<Layered>,
     /// Whether the worlds over these maps have the caves along the cracks
     /// ([`with_cracks`](Maps::with_cracks)). The maps read nothing of it: it stands
     /// here because they are what every reader of one world shares.
@@ -110,6 +111,14 @@ pub struct Maps {
     /// These maps themselves, for what makes a canyon's record: the river query
     /// takes a share of the maps. Weak, so the maps do not keep themselves.
     me: Weak<Maps>,
+}
+
+/// What the maps of a world with rock layers keep of them.
+#[derive(Default)]
+struct Layered {
+    /// Made with the first question: they are laid round the canyons' stack.
+    layers: OnceLock<Layers>,
+    squares: Squares,
 }
 
 impl Maps {
@@ -193,7 +202,8 @@ impl Maps {
     /// The maps of a land with the giant canyons whose rock lies in layers
     /// (`docs/ROCK_LAYERS.md`): the one switch the layers are turned on with. The
     /// ground is that of [`with_canyons`](Self::with_canyons) to the bit; a job
-    /// over voxels prepares the land the ore in them reads besides its own.
+    /// over voxels prepares the land the ore in them reads besides its own, and the
+    /// canyons that still the rock round it.
     ///
     /// It passes no lakes, as the game's maps have none. Before the game calls it
     /// (`docs/ROCK_LAYERS.md` §7, PR 7) it must take the game's own switches, or the
@@ -234,7 +244,7 @@ impl Maps {
             reach,
             lakes,
             canyons: canyons.then(Store::default),
-            layers: layers.then(Squares::default),
+            layers: layers.then(Layered::default),
             cracks,
             me: me.clone(),
         })
@@ -667,6 +677,9 @@ impl Maps {
             let (min, max) = ore.unwrap_or((min, max));
             self.prepare_canyons(min, max, q);
         }
+        if self.shows_layers(q) {
+            self.prepare_calms(min, max);
+        }
         // And what the bound of the area reads (`surface_bound`: the sky test
         // of a node, the box of a patch), which may be another map level.
         if self.surface_bound_known(min, max).is_none() {
@@ -714,8 +727,16 @@ impl Maps {
     /// Whether `ground_lod` at width `q` over the area needs nothing that is not
     /// made yet.
     pub fn ready(&self, min: [i32; 2], max: [i32; 2], q: i32) -> bool {
-        let level = lod_level(q);
+        if self.shows_layers(q) && !self.calms_ready(min, max) {
+            return false;
+        }
         let (min, max) = self.ore_area(min, max, q).unwrap_or((min, max));
+        self.land_ready(min, max, q)
+    }
+
+    /// Whether the ground itself is made over the area, at width `q`.
+    pub(crate) fn land_ready(&self, min: [i32; 2], max: [i32; 2], q: i32) -> bool {
+        let level = lod_level(q);
         regions_for_area(level, min, max)
             .into_iter()
             .all(|k| self.cache.state(k) == Some(true))
@@ -729,7 +750,81 @@ impl Maps {
     /// The ground's heights the ore reads, for maps whose rock lies in layers
     /// ([`with_layers`](Self::with_layers)).
     pub(crate) fn layers(&self) -> Option<&Squares> {
-        self.layers.as_ref()
+        self.layers.as_ref().map(|layered| &layered.squares)
+    }
+
+    /// The layers the rock lies in, laid round the stack the canyons' walls climb;
+    /// `None` for maps without them.
+    pub(crate) fn rock_layers(&self) -> Option<&Layers> {
+        let layered = self.layers.as_ref()?;
+        Some(layered.layers.get_or_init(|| {
+            let climb = self.store().climb(self.seed);
+            Layers::new(climb.stack(), self.seed)
+        }))
+    }
+
+    /// Whether a job over cells `q` wide shows the layers: the voxels, near and
+    /// coarse. (The far terrain does not know them yet, `docs/ROCK_LAYERS.md` §7,
+    /// PR 5.)
+    fn shows_layers(&self, q: i32) -> bool {
+        self.layers.is_some() && q <= VOXELS
+    }
+
+    /// **The canyons that still the rock** of a job over `[min, max]` (blocks,
+    /// inclusive), as far as the rock's folds and its roll are not whole there
+    /// (`docs/ROCK_LAYERS.md` §2). Whatever of them is not made yet is made here,
+    /// and counted as made by others: a worker's [`prepare`](Self::prepare) makes
+    /// it first.
+    pub(crate) fn calms(&self, min: [i32; 2], max: [i32; 2]) -> Calms<'_> {
+        let mut calms = Calms::new(self);
+        let (lo, hi) = calm::roll_area(min, max);
+        for (plan, k) in self.canyons_meeting(lo, hi, false) {
+            let near = Self::folds_near(&plan, k, min, max);
+            let calm = near.then(|| self.canyon_calm_by(&plan, k, false));
+            calms.add(&plan.canyons[k], calm);
+        }
+        calms
+    }
+
+    /// Whether canyon `k` of `plan` may still the folds of a job over `[min, max]`.
+    fn folds_near(plan: &CellPlan, k: usize, min: [i32; 2], max: [i32; 2]) -> bool {
+        let (lo, hi) = calm::fold_area(min, max);
+        lifts(&plan.canyons[k], lo, hi)
+    }
+
+    fn canyon_calm_by(&self, plan: &CellPlan, k: usize, worker: bool) -> Arc<Calm> {
+        let walls = || self.canyon_walls_by(plan, k, worker);
+        let (calm, made) = self.store().calm(plan, k, self, walls);
+        if made && !worker {
+            self.made_by_others.fetch_add(1, Ordering::Relaxed);
+        }
+        calm
+    }
+
+    /// Make what [`calms`](Self::calms) reads, the regions it is made from first.
+    fn prepare_calms(&self, min: [i32; 2], max: [i32; 2]) {
+        let (lo, hi) = calm::roll_area(min, max);
+        for (ci, cj) in cells_meeting(lo, hi) {
+            let plan = self.prepare_cell(ci, cj);
+            for k in 0..plan.canyons.len() {
+                if Self::folds_near(&plan, k, min, max) {
+                    self.prepare_walls(&plan, k);
+                    self.canyon_calm_by(&plan, k, true);
+                }
+            }
+        }
+    }
+
+    /// Whether everything [`calms`](Self::calms) reads is made.
+    fn calms_ready(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        let (lo, hi) = calm::roll_area(min, max);
+        cells_meeting(lo, hi).all(|(ci, cj)| {
+            let Some(plan) = self.store().peek_cell(ci, cj) else {
+                return false;
+            };
+            (0..plan.canyons.len())
+                .all(|k| !Self::folds_near(&plan, k, min, max) || self.store().has_calm(ci, cj, k))
+        })
     }
 
     /// The land that the ore in a job over `[min, max]` at width `q` reads: how
@@ -772,6 +867,9 @@ impl Maps {
 }
 
 // ------------------------------------------------------------------ canyons
+
+/// The widest cells of the voxels, blocks: those of level 3.
+const VOXELS: i32 = 8;
 
 /// The widest far quad whose ground is read column by column from a tile
 /// (`WorldGen::lod`).
@@ -938,28 +1036,41 @@ impl Maps {
     /// part 3 of every canyon that lifts it when the job reads the walls.
     fn prepare_canyons(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         for (ci, cj) in cells_meeting(min, max) {
-            for k in part1_regions(ci, cj) {
-                self.make_with_parents(k);
-            }
-            let plan = self.canyon_cell_by(ci, cj, true);
+            let plan = self.prepare_cell(ci, cj);
             if !reads_walls(q) {
                 continue;
             }
             for k in 0..plan.canyons.len() {
-                let canyon = &plan.canyons[k];
-                if !lifts(canyon, min, max) || self.store().peek_walls(ci, cj, k).is_some() {
-                    continue;
+                if lifts(&plan.canyons[k], min, max) {
+                    self.prepare_walls(&plan, k);
                 }
-                let (lo, hi) = canyon_walls::relief_area(canyon);
-                let _ = self.node_range_in(lo, hi, &|key| Some(self.made_for(key, true)));
-                let climb = self.store().climb(self.seed);
-                let m = canyon_walls::margin(self, canyon, &climb);
-                for key in canyon_walls::regions(canyon, m) {
-                    self.make_with_parents(key);
-                }
-                self.canyon_walls_by(&plan, k, true);
             }
         }
+    }
+
+    /// Part 1 of cell `(ci, cj)`, by a worker: the regions it is made from first.
+    fn prepare_cell(&self, ci: i64, cj: i64) -> Arc<CellPlan> {
+        for k in part1_regions(ci, cj) {
+            self.make_with_parents(k);
+        }
+        self.canyon_cell_by(ci, cj, true)
+    }
+
+    /// Part 3 of canyon `k` of `plan`, by a worker: the regions it is made from
+    /// first.
+    fn prepare_walls(&self, plan: &CellPlan, k: usize) {
+        let ((ci, cj), canyon) = (plan.cell, &plan.canyons[k]);
+        if self.store().peek_walls(ci, cj, k).is_some() {
+            return;
+        }
+        let (lo, hi) = canyon_walls::relief_area(canyon);
+        let _ = self.node_range_in(lo, hi, &|key| Some(self.made_for(key, true)));
+        let climb = self.store().climb(self.seed);
+        let m = canyon_walls::margin(self, canyon, &climb);
+        for key in canyon_walls::regions(canyon, m) {
+            self.make_with_parents(key);
+        }
+        self.canyon_walls_by(plan, k, true);
     }
 
     /// Whether every canyon part a job over `[min, max]` at width `q` reads is
