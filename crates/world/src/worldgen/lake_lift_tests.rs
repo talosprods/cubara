@@ -651,6 +651,9 @@ fn the_joint_steps_by_the_walk() {
             steps_of_seed(seed, |gen| {
                 hydro::Hydro::new(gen.maps().clone()).walking(walk)
             });
+        }
+    }
+}
 
 /// The wet lakes nearest to three canyon places of the game's seed (a finder, for pictures).
 #[test]
