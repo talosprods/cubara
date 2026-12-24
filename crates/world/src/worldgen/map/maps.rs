@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
-use super::land::{LandField, LandRules, LandSampler, NearSeas, ISLAND_LEVEL};
+use super::land::{Field, LandField, LandRules, LandSampler, NearSeas, ISLAND_LEVEL};
 use super::level::compute_window;
 use super::provisional::{ISLAND_RADIUS, ISLAND_WOBBLE};
 use super::region::{assemble_patch, cut_region, Region};
@@ -1401,7 +1401,7 @@ impl View<'_> {
         let k = self.land_mix(cell, x, z);
         // Near a coast the field is slow (a few 1e-5 a block) and a mix that is
         // out by 1e-4 puts the shore tens of blocks off: there it is read exactly.
-        if k.abs() < LAND_ZONE[self.level] {
+        if k.abs() < land_zone(self.maps.land.rules(), self.level) {
             return self.land_exact(x, z);
         }
         k
@@ -1586,6 +1586,19 @@ pub const LAND_CELL: [Option<i32>; LEVELS] = [None, Some(2048), Some(256), None]
 /// (`the_sea_floor_error_of_the_lattice_is_known`); deeper, beyond the join the
 /// far terrain's water is opaque.
 pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.02, 0.015, 0.0];
+
+/// [`LAND_ZONE`] on the decided land: the side of an arm is steeper in the
+/// field than an open coast, and an inland sea's edge is pulled at harder, so
+/// the mix is out by more (`tests_land::the_land_lattice_is_out_by_less_than_its_zone`).
+pub const LAND_ZONE_ARMS: [f64; LEVELS] = [0.0, 0.08, 0.03, 0.0];
+
+/// The zone of the lattice of a map level under `rules`.
+pub fn land_zone(rules: LandRules, level: usize) -> f64 {
+    match rules.field {
+        Field::AsBuilt => LAND_ZONE[level],
+        Field::Arms => LAND_ZONE_ARMS[level],
+    }
+}
 
 /// The land field at the corners of a lattice of cells, over an area, each
 /// made when first read.

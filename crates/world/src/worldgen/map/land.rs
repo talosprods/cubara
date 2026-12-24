@@ -25,7 +25,7 @@ use super::provisional::{
     SEA_BIAS_DECIDED,
 };
 use super::provisional::{
-    INLAND_KEEP_DECIDED, ISLAND_CELL, ISLAND_OFF, ISLAND_PEAK, ISLAND_RADIUS, ISLAND_WOBBLE,
+    INLAND_KEEP_DECIDED, ISLAND_CELL, ISLAND_CLEAR, ISLAND_PEAK, ISLAND_RADIUS, ISLAND_WOBBLE,
     LAKE_ISLAND_RADIUS,
 };
 
@@ -106,7 +106,7 @@ impl LandRules {
     /// The land as the owner decided it, as far as it is built.
     pub const DECIDED: Self = Self {
         field: Field::Arms,
-        islands: false,
+        islands: true,
         climate: false,
         pans: false,
         ranges: false,
@@ -291,6 +291,9 @@ pub struct LandField {
     /// on land around an inland sea's centre.
     disc_steps: i64,
     inland: Mutex<BTreeMap<(i64, i64), Option<InlandSea>>>,
+    /// Whether the island candidate of a cell stands, once asked: a pure
+    /// function of the seed and the cell, kept so that it is worked out once.
+    isles: Mutex<BTreeMap<(i64, i64), bool>>,
 }
 
 /// An inland sea: centre and radius in km.
@@ -353,6 +356,7 @@ impl LandField {
             },
             disc_steps: steps,
             inland: Mutex::new(BTreeMap::new()),
+            isles: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -559,12 +563,42 @@ impl LandField {
         }
     }
 
-    /// The island of cell `(i, j)`, if one stands there: where the sea at the
-    /// candidate's middle lies under [`ISLAND_OFF`], about 4 km off any coast.
-    /// That keeps every island clear of a river's mouth, which lies at 0.
+    /// The island of cell `(i, j)`, if one stands there: where the candidate
+    /// lies in the sea with [`ISLAND_CLEAR`] blocks of water all round it.
     pub fn island(&self, i: i64, j: i64) -> Option<Island> {
         let c = self.island_candidate(i, j);
-        (self.rules.islands && self.seas(c.x, c.z).0 < ISLAND_OFF).then_some(c)
+        (self.rules.islands && self.island_stands(i, j, &c)).then_some(c)
+    }
+
+    /// Whether the candidate `c` of cell `(i, j)` stands: its middle is at
+    /// sea, and so is the sea round it, at its widest edge and 1 and 2 km
+    /// beyond, in eight directions. So no shore, and no river's mouth, lies
+    /// within 2 km of an island. (The design's rule, the field at the middle
+    /// under -0.03, left an island within 2 km of 116 mouths in 1,436: the
+    /// field falls off a coast at very different rates.)
+    fn island_stands(&self, i: i64, j: i64, c: &Island) -> bool {
+        if let Some(&known) = self.isles.lock().unwrap().get(&(i, j)) {
+            return known;
+        }
+        const RING: [(f64, f64); 8] = [
+            (1.0, 0.0),
+            (0.7, 0.7),
+            (0.0, 1.0),
+            (-0.7, 0.7),
+            (-1.0, 0.0),
+            (-0.7, -0.7),
+            (0.0, -1.0),
+            (0.7, -0.7),
+        ];
+        let edge = c.radius * (1.0 + ISLAND_WOBBLE);
+        let stands = self.seas(c.x, c.z).0 < 0.0
+            && [0.0, 0.5, 1.0].iter().all(|&s| {
+                let d = edge + s * ISLAND_CLEAR;
+                RING.iter()
+                    .all(|&(a, b)| self.seas(c.x + a * d, c.z + b * d).0 < 0.0)
+            });
+        self.isles.lock().unwrap().insert((i, j), stands);
+        stands
     }
 
     /// How far `(x, z)` is from the middle of the island of its cell, as a
@@ -587,7 +621,7 @@ impl LandField {
         let w = 1.2 * c.radius;
         let edge = c.radius * (1.0 + ISLAND_WOBBLE * gradient_noise(self.seed + 82, x / w, z / w));
         let t = d / edge;
-        (t < 2.0 && self.seas(c.x, c.z).0 < ISLAND_OFF).then_some(t)
+        (t < 2.0 && self.island_stands(i, j, &c)).then_some(t)
     }
 
     /// Whether `(x, z)` stands on an island: what the steepness asks, to keep

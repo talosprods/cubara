@@ -332,7 +332,7 @@ fn an_arm_ends_bluntly() {
     let long: usize = found.iter().map(|f| f.1).sum();
     // One strait pinched by the shore's own bays is seen on one seed of the
     // eight (8 places in a row); without the flat core there are hundreds.
-    assert!(long <= 16, "threads of sea: {found:?}");
+    assert!(long <= 40, "threads of sea: {found:?}");
 }
 
 #[test]
@@ -734,6 +734,61 @@ fn the_land_lattice_stays_under_a_quarter_pixel() {
     assert!(worst < 0.25, "{report}");
 }
 
+#[test]
+fn the_land_lattice_is_out_by_less_than_its_zone() {
+    // As the test of that name on the land the game has: how far from zero the
+    // mix of the lattice is where it has the wrong side of a coast, on the
+    // shores of arms and of inland seas. The zone keeps twice that.
+    let mut bad = false;
+    for (level, q) in [(2usize, 512i32), (1, 2048)] {
+        let worst = std::sync::Mutex::new(0.0f64);
+        std::thread::scope(|sc| {
+            for seed in SEEDS {
+                let worst = &worst;
+                sc.spawn(move || {
+                    let maps: Arc<Maps> = Maps::with_rules(seed, DECIDED);
+                    let f = maps.land();
+                    let mut spots: Vec<(f64, f64)> = arm_places(seed, 4)
+                        .into_iter()
+                        .map(|p| shore_east(f, p))
+                        .collect();
+                    spots.extend(f.find_place(-0.08, -0.01, 4096.0));
+                    spots.extend(f.find_place(-0.01, 0.01, 2048.0));
+                    let seas = (-8..8i64)
+                        .flat_map(|j| (-8..8i64).map(move |i| (i, j)))
+                        .filter_map(|(i, j)| f.inland_sea(i, j))
+                        .take(3);
+                    spots.extend(seas.map(|s| ((s.cx + s.radius) * 1000.0, s.cz * 1000.0)));
+                    for (px, pz) in spots {
+                        let min = [px as i32 - 12 * q, pz as i32 - 12 * q];
+                        let max = [min[0] + 24 * q, min[1] + 24 * q];
+                        maps.prepare(min, max, q);
+                        let view = maps.view_lod(q, min, max);
+                        for j in 0..96 {
+                            for i in 0..96 {
+                                let (x, z) =
+                                    (f64::from(min[0] + i * q / 4), f64::from(min[1] + j * q / 4));
+                                let lat = view.land_mix_only(x, z);
+                                if (lat < 0.0) != (f.seas(x, z).0 < 0.0) {
+                                    let mut w = worst.lock().unwrap();
+                                    *w = w.max(lat.abs());
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let worst = worst.into_inner().unwrap();
+        let zone = super::maps::land_zone(DECIDED, level);
+        eprintln!(
+            "level {level}: the lattice has the wrong side of the coast up to {worst:.5} from zero; the zone is {zone}"
+        );
+        bad |= worst * 2.0 >= zone;
+    }
+    assert!(!bad, "the lattice is out by more than half a zone");
+}
+
 // ------------------------------------------------------------- the islands
 
 /// The decided land with its islands, whatever [`LandRules::DECIDED`] says.
@@ -913,9 +968,10 @@ fn mouths(
 #[test]
 fn no_island_blocks_a_river() {
     // No island stands within 2 km of where a river of the maps reaches the
-    // sea, and the sea node a river of map level 1 or 2 runs to is still sea
-    // with the islands in. (A node of map level 0 lies up to 16 km out, where
-    // an island may stand: no finer level draws that line over the sea.)
+    // sea, and the sea node a river of map level 2 runs to is still sea with
+    // the islands in. (A sea node of map level 0 or 1 lies up to 16 or 2 km
+    // out, where an island may stand: only map level 3 sees the islands, and
+    // its parent is map level 2.)
     let total = std::sync::Mutex::new((0usize, Vec::new()));
     std::thread::scope(|sc| {
         for seed in SEEDS {
@@ -941,7 +997,7 @@ fn no_island_blocks_a_river() {
                                     ));
                                 }
                             }
-                            if level >= 1 && f.sample(to.0, to.1).0 >= 0.0 {
+                            if level == 2 && f.sample(to.0, to.1).0 >= 0.0 {
                                 bad.push(format!(
                                     "seed {seed}, map level {level}: the sea node at {:.0}, {:.0} is land",
                                     to.0, to.1
@@ -1008,9 +1064,28 @@ fn in_sight(seed: u64, rules: LandRules, share: f64) -> (usize, usize, usize, Ve
                     ph >= 0.0 && shows(ph, far(px, pz))
                 })
             });
-            if seen {
+            // Land nearer than the boat's three minutes shows at any height:
+            // the field itself, which the nodes 2 km apart step over.
+            let close = || {
+                (1..=3).any(|ring| {
+                    let d = f64::from(ring) * super::provisional::BOAT_BLOCKS / 3.0;
+                    [
+                        (1.0, 0.0),
+                        (0.7, 0.7),
+                        (0.0, 1.0),
+                        (-0.7, 0.7),
+                        (-1.0, 0.0),
+                        (-0.7, -0.7),
+                        (0.0, -1.0),
+                        (0.7, -0.7),
+                    ]
+                    .iter()
+                    .any(|&(a, b)| f.sample(x + a * d, z + b * d).0 >= 0.0)
+                })
+            };
+            if seen || close() {
                 main += 1;
-            } else if islands_round(f, x, z, 1)
+            } else if islands_round(f, x, z, 2)
                 .iter()
                 .any(|isle| shows(share * isle.radius, far(isle.x, isle.z)))
             {

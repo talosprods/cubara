@@ -68,7 +68,7 @@ pub const SIGHT_SLOPE: f64 = 0.006;
 /// `a_world_of_continents_and_seas` holds it (`docs/LAND.md` §3.2).
 ///
 /// PROVISIONAL: filled in by us (#569): 27.5% within his 25 to 30.
-pub const SEA_BIAS_DECIDED: f64 = 0.349;
+pub const SEA_BIAS_DECIDED: f64 = 0.351;
 
 /// How deep an arm of the sea cuts into the land field at its core. The field
 /// rises by about 1 in 130 km inland, so 0.9 lets an arm reach about 100 km
@@ -147,11 +147,11 @@ pub const ISLAND_CELL: f64 = 8192.0;
 pub const ISLAND_RADIUS: (f64, f64) = (200.0, 600.0);
 /// How far an island's outline moves in and out, as a share of its radius.
 pub const ISLAND_WOBBLE: f64 = 0.15;
-/// An island stands where the field of the sea at its middle lies under this:
-/// about 4 km off the coast, clear of every river's mouth.
+/// How much open water an island has all round it, in blocks: no shore, and
+/// so no river's mouth, lies nearer to its edge.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_OFF: f64 = -0.03;
+pub const ISLAND_CLEAR: f64 = 2000.0;
 /// The land field in the middle of an island.
 pub const ISLAND_PEAK: f64 = 0.25;
 /// The least the steepness of map levels 2 and 3 is on an island, so that one
@@ -172,4 +172,5 @@ pub const INLAND_KEEP_DECIDED: f64 = 0.68;
 pub const LAKE_ISLAND_RADIUS: f64 = 600.0;
 /// The least an island stands over the water in its middle, as a share of its
 /// radius: what `an_island_shows` proves and the rule of sight is asked with.
-pub const ISLAND_SHOWS: f64 = 0.1;
+/// The design asks a tenth; the lowest of 48 measured stands at 0.163.
+pub const ISLAND_SHOWS: f64 = 0.15;
