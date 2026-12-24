@@ -2044,9 +2044,16 @@ impl WorldGen {
                 GroundLayer::Surface => rocks.blocks.grass,
                 GroundLayer::Soil => rocks.blocks.soil,
                 // The rock of the picked column's own top block, which level 0 shows
-                // from above; the cell's top may be another height.
+                // from above; the cell's top may be another height. On a cliff that
+                // block can lie a whole wall higher or lower than the cell is wide:
+                // there the rock of the cell's own height, which level 0's wall shows.
                 GroundLayer::Stone => {
-                    let row = if rocks.in_layers() { c.top } else { top };
+                    let near = (c.top - top).abs() <= covered.len().isqrt() as i32;
+                    let row = if rocks.in_layers() && near {
+                        c.top
+                    } else {
+                        top
+                    };
                     let [x, z] = rocks.column([x, z], c.at);
                     rocks.stone([x, top, z], row)
                 }

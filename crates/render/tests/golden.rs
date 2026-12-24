@@ -4476,7 +4476,8 @@ fn winding_rock_fades_as_the_reference_says() {
         },
         ..Lighting::default()
     };
-    let distances = [ROCK_FADE[0] - 100.0, 1_000.0, ROCK_FADE[1] + 400.0];
+    let middle = (ROCK_FADE[0] + ROCK_FADE[1]) / 2.0;
+    let distances = [ROCK_FADE[0] - 100.0, middle, ROCK_FADE[1] + 400.0];
     let mut seen = std::collections::BTreeSet::new();
     for (dir, winds) in [
         (FarDir::NegZ, 0),

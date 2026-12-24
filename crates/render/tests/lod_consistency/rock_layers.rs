@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use cubara_render::aggregate::face_light;
-use cubara_render::far::{face_colour, ground_materials};
+use cubara_render::far::{face_colour, ground_materials, ROCK_FADE};
 use cubara_render::FarFace;
 use cubara_world::far::{self, FaceDir, PatchKey, PATCH_QUADS};
 use cubara_world::map::maps::Maps;
@@ -18,9 +18,9 @@ use super::harness::{
     measure_far, measure_voxels, Faces, Footprint, Measure, Setup, DIRECTIONS, FOOTPRINT, STONE,
 };
 
-/// Blocks along a side of the squares two levels are compared over: four quads of the
-/// finer, two of the coarser, and one of the widest.
-const TILE: i64 = 64;
+/// Blocks along a side of the squares two levels are compared over: one quad of the
+/// widest.
+const TILE: i64 = 128;
 
 /// The colour of the rock in each tile, `distance` blocks from the eye, of the patch
 /// `whole` drawn with patches of `level`: by the area of the faces and their share of
@@ -73,11 +73,12 @@ fn steps(a: Vec3, b: Vec3) -> f32 {
 fn a_swap_changes_winding_rock_little() {
     let gen = WorldGen::with_maps(1000, Maps::with_layers(maps_seed(1000)));
     let (x, z) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
-    let whole = PatchKey::containing(6, i64::from(x), i64::from(z));
+    let whole = PatchKey::containing(7, i64::from(x), i64::from(z));
     let mean = |c: &BTreeMap<[i64; 2], Vec3>| c.values().sum::<Vec3>() / c.len() as f32;
-    for (fine, coarse) in [(4, 5), (5, 6)] {
+    let [from, to] = ROCK_FADE;
+    for (fine, coarse) in [(5, 6), (6, 7)] {
         let mut near = 0.0;
-        for distance in [300.0, 600.0, 1_200.0, 1_600.0] {
+        for distance in [from, (from + to) / 2.0, to] {
             let [a, b] = [fine, coarse].map(|level| tiles(&gen, whole, level, distance));
             let both: Vec<f32> = a
                 .iter()
@@ -92,14 +93,12 @@ fn a_swap_changes_winding_rock_little() {
                 1 << coarse
             );
             assert!(slope < 6.0, "the slope changes colour: {slope} steps");
-            if distance == 300.0 {
+            if distance == from {
                 near = tile;
-            }
-            if distance == 1_200.0 {
-                assert!(tile < 0.45 * near, "{tile} steps a tile, {near} near by");
-            }
-            if distance == 1_600.0 {
+            } else if distance == to {
                 assert!(tile < 0.01, "{tile} steps where all is the mean");
+            } else {
+                assert!(tile < 0.6 * near, "{tile} steps a tile, {near} near by");
             }
         }
     }

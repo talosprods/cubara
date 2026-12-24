@@ -143,9 +143,11 @@ pub const WINDS_WHOLE: u8 = 31;
 /// blocks from the eye (`docs/ROCK_LAYERS.md` §3; `far.wgsl`'s `ROCK_FADE`). A far
 /// quad is wider than a bed is thick, so the colour of a quad says which bed its
 /// middle hit: a grain that a swap of levels deals anew. **By distance, not by
-/// level**: the two levels of a swap fade alike. It begins where the voxels end, which
-/// show their rock whole. PROVISIONAL, set by eye.
-pub const ROCK_FADE: [f32; 2] = [512.0, 1_600.0];
+/// level**: the two levels of a swap fade alike. It begins where the voxels end
+/// (`cubara_world::node::DEFAULT_RING_SCHEDULE`), which show their rock whole: far
+/// terrain that is fainter there than they are would draw a line round the player.
+/// PROVISIONAL, its end set by eye.
+pub const ROCK_FADE: [f32; 2] = [1_024.0, 2_048.0];
 
 /// How much of winding rock's own colour is gone `distance` blocks from the eye.
 pub fn rock_fade(distance: f32) -> f32 {

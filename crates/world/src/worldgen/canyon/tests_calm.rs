@@ -263,8 +263,11 @@ fn nodes(level: u32) -> Vec<(WorldGen, NodeKey)> {
 }
 
 /// **A coarse cell wears the rock of a real block**: the one that holds the cell's
-/// top wears the rock of the top block of one of its columns; one of a wall wears a
-/// rock that lies in its rows in one of its columns. Never an ore.
+/// top wears the rock of the top block of one of its columns, or, where that lies
+/// farther off than the cell is wide, the rock at its own height: a cell half way down
+/// a cliff once wore the rock of the rim, a speck of another colour in every band of a
+/// canyon's wall. One of a wall wears a rock that lies in its rows in one of its
+/// columns. Never an ore.
 #[test]
 fn a_coarse_cell_wears_the_rock_of_a_real_block() {
     let blocks = blocks();
@@ -300,7 +303,13 @@ fn a_coarse_cell_wears_the_rock_of_a_real_block() {
                     if top < y + v {
                         for (cx, cz) in columns() {
                             let shown = gen.column(cx, cz).top;
-                            real.extend(gen.block_at(cx, shown, cz, blocks).and_then(rock_of));
+                            if (shown - top).abs() <= step {
+                                let block = gen.block_at(cx, shown, cz, blocks);
+                                real.extend(block.and_then(rock_of));
+                            } else {
+                                let (bed, _) = corners.bed_at([cx, top, cz]);
+                                real.push(usize::from(bed.rock));
+                            }
                         }
                         tops += 1;
                     } else {
