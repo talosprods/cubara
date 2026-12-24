@@ -371,6 +371,30 @@ fn every_edit_path_schedules_the_reach() {
     });
 }
 
+/// An edit matters as far off as water looks for a drop: a hole dug on dry ground, up to five
+/// blocks from a stream that runs the other way, turns it.
+#[test]
+fn a_hole_dug_on_dry_ground_turns_a_stream() {
+    let mut rig = Rig::new();
+    rig.floor(HIGH, [-10, -10], [10, 10]);
+    // Every hole has a bottom, or the water would fall to the land far below.
+    rig.floor(HIGH - 1, [-5, 0], [5, 0]);
+    let hole = |x: i32| [x, HIGH - 1, 0];
+    let [west, east] = [-1, 1].map(|x| [x, HIGH, 0]);
+    rig.put(hole(5), BlockId::AIR);
+    rig.put([0, HIGH, 0], rig.blocks.water);
+    for far in 1..=5 {
+        rig.settle();
+        assert_eq!(rig.at(west), BlockId::AIR, "it runs east");
+        rig.put(hole(-far), BlockId::AIR);
+        rig.settle();
+        assert_ne!(rig.at(west), BlockId::AIR, "a hole {far} blocks off");
+        let dry = rig.at(east) == BlockId::AIR;
+        assert_eq!(dry, far < 5, "to both when they are as near: {far}");
+        rig.put(hole(-far), rig.blocks.stone);
+    }
+}
+
 /// Digging where no water is asks nothing and works nothing out: in dry land, high in
 /// the air, and in the rock far from any.
 #[test]
@@ -392,11 +416,9 @@ fn an_edit_far_from_water_asks_nothing() {
     rig.put([x, HIGH + 50, 3], rig.blocks.water);
     assert!(!rig.s.world.fluids().is_empty());
     rig.settle_or_park();
-    rig.put([x, HIGH + 50, 0], rig.blocks.stone);
-    assert!(
-        rig.s.world.fluids().next_due().is_some(),
-        "poured water is near"
-    );
+    let beside = [x, HIGH + 50, 0];
+    rig.put(beside, rig.blocks.stone);
+    assert!(asks_round(&rig, beside), "poured water is near");
 }
 
 impl Rig {
