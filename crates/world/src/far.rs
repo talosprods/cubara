@@ -3798,12 +3798,12 @@ mod block_tests {
     /// the same column, so where the far terrain hands the ground to level 3
     /// no top changes colour -- a pit's floor stays where it was. Held
     /// against the node the game generates, cell by cell, over four level-3
-    /// nodes of the pitted mountains; both kinds of top must turn up.
+    /// nodes of the pitted mountains, and round sinkholes of the game; both
+    /// kinds of top must turn up.
     #[test]
     fn a_far_top_wears_what_the_voxel_cell_wears() {
         use crate::worldgen::{OreSet, TerrainBlocks};
         use cubara_voxel::{BlockId, Chunk};
-        let gen = WorldGen::over_test_land(SEED);
         let blocks = TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,
@@ -3819,52 +3819,66 @@ mod block_tests {
         let (step, v) = (8, 4);
         assert_eq!(1i64 << FINEST_LEVEL, step as i64, "level 3's cell");
         let size = Chunk::SIZE as i32 * step;
-        let (mut surface, mut floors) = (0, 0);
-        let mut nodes = std::collections::BTreeMap::new();
-        for (nx, nz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-            let (ox, oz) = (
-                PITS.0.div_euclid(size) * size + nx * size,
-                PITS.1.div_euclid(size) * size + nz * size,
-            );
-            for lz in 0..Chunk::SIZE as i32 {
-                for lx in 0..Chunk::SIZE as i32 {
-                    let (x0, z0) = (ox + lx * step, oz + lz * step);
-                    let top = gen.cell_top(x0, z0, step);
-                    let oy = top.div_euclid(size) * size;
-                    let node = nodes
-                        .entry((ox, oy, oz))
-                        .or_insert_with(|| gen.generate_aniso([ox, oy, oz], step, v, blocks));
-                    let block = node.get(lx as usize, ((top - oy) / v) as usize, lz as usize);
-                    if !blocks.is_solid(block) {
-                        continue; // every column a pit: level 3 draws the hole
-                    }
-                    let key = PatchKey::containing(FINEST_LEVEL, x0 as i64, z0 as i64);
-                    let [px, pz] = key.origin();
-                    let (i, j) = (
-                        ((x0 as i64 - px) / step as i64) as i32,
-                        ((z0 as i64 - pz) / step as i64) as i32,
-                    );
-                    let far = QuadGround::of(&gen, key, i, j, quad_top(&gen, key, i, j), None).top;
-                    let voxel = match block {
-                        b if b == blocks.grass => [255, 0],
-                        b if b == blocks.soil => [0, 255],
-                        _ => [0, 0],
-                    };
-                    assert_eq!(
-                        far, voxel,
-                        "the cell at ({x0}, {z0}): level 3 wears {block:?} on top"
-                    );
-                    if far == [255, 0] {
-                        surface += 1;
-                    } else {
-                        floors += 1;
+        // How many tops round a place wear the surface block, and how many do not.
+        let worn = |gen: &WorldGen, (mx, mz): (i32, i32)| {
+            let (mut surface, mut others) = (0, 0);
+            let mut nodes = std::collections::BTreeMap::new();
+            for (nx, nz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+                let (ox, oz) = (
+                    mx.div_euclid(size) * size + nx * size,
+                    mz.div_euclid(size) * size + nz * size,
+                );
+                for lz in 0..Chunk::SIZE as i32 {
+                    for lx in 0..Chunk::SIZE as i32 {
+                        let (x0, z0) = (ox + lx * step, oz + lz * step);
+                        let top = gen.cell_top(x0, z0, step);
+                        let oy = top.div_euclid(size) * size;
+                        let node = nodes
+                            .entry((ox, oy, oz))
+                            .or_insert_with(|| gen.generate_aniso([ox, oy, oz], step, v, blocks));
+                        let block = node.get(lx as usize, ((top - oy) / v) as usize, lz as usize);
+                        if !blocks.is_solid(block) {
+                            continue; // every column a pit: level 3 draws the hole
+                        }
+                        let key = PatchKey::containing(FINEST_LEVEL, x0 as i64, z0 as i64);
+                        let [px, pz] = key.origin();
+                        let (i, j) = (
+                            ((x0 as i64 - px) / step as i64) as i32,
+                            ((z0 as i64 - pz) / step as i64) as i32,
+                        );
+                        let far =
+                            QuadGround::of(gen, key, i, j, quad_top(gen, key, i, j), None).top;
+                        let voxel = match block {
+                            b if b == blocks.grass => [255, 0],
+                            b if b == blocks.soil => [0, 255],
+                            _ => [0, 0],
+                        };
+                        assert_eq!(
+                            far, voxel,
+                            "the cell at ({x0}, {z0}): level 3 wears {block:?} on top"
+                        );
+                        if far == [255, 0] {
+                            surface += 1;
+                        } else {
+                            others += 1;
+                        }
                     }
                 }
             }
-        }
+            [surface, others]
+        };
+        let [surface, floors] = worn(&WorldGen::over_test_land(SEED), PITS);
         assert!(
             surface > 500 && floors > 30,
             "{surface} tops wear the surface block, {floors} a pit's floor"
+        );
+        // And in the game, round three sinkholes: grass, and the bare rock of their walls.
+        let game = WorldGen::new(SEED);
+        let round = crate::worldgen::places::pits(&game, 3);
+        let round: Vec<[i32; 2]> = round.into_iter().map(|at| worn(&game, at)).collect();
+        assert!(
+            round.iter().all(|n| n[0] > 500) && round.iter().any(|n| n[1] > 0),
+            "{round:?} tops wear the surface block, and do not"
         );
     }
 
