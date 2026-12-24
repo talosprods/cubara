@@ -631,15 +631,11 @@ impl LandField {
         ];
         let edge = c.radius * (1.0 + ISLAND_WOBBLE);
         let deep = self.seas(c.x, c.z).0;
-        // One cell in four may hold one. Far out each of those does, so that
-        // land stays in sight (a lone island is large, and shows from 16 km);
-        // near the land every other one, and none in the waters of a group.
-        let wanted = i.rem_euclid(2) == 0
-            && j.rem_euclid(2) == 0
-            && (deep < LONE_DEEP || hash(self.seed + 91, i, j).is_multiple_of(2));
+        // One cell in four holds one: a lone island is large and shows from
+        // 16 km, so land stays in sight far out without a dot in every cell.
+        let wanted = i.rem_euclid(2) == 0 && j.rem_euclid(2) == 0;
         let stands = deep < 0.0
             && wanted
-            && self.group_mask(c.x / KM, c.z / KM) <= 0.0
             && [0.0, 0.25, 0.5, 0.75, 1.0, 1.2].iter().all(|&s| {
                 let d = edge + s * ISLAND_CLEAR;
                 RING.iter()

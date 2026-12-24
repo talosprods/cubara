@@ -888,7 +888,7 @@ fn an_island_shows() {
             let found = &found;
             sc.spawn(move || {
                 let maps: Arc<Maps> = Maps::with_rules(seed, ISLES);
-                let isles = some_islands(maps.land(), seed, 12, 16);
+                let isles = some_islands(maps.land(), seed, 40, 16);
                 assert_eq!(isles.len(), 16, "seed {seed}");
                 for (_, isle) in isles {
                     let (x, z) = (isle.x as i32, isle.z as i32);
@@ -955,7 +955,8 @@ fn mouths(
                 continue;
             }
             let to = &grid.nodes[grid.step(v, nd.down)];
-            if !to.is_sea() {
+            // A river of the land: an island's own stream ends at its own shore.
+            if !to.is_sea() || b.land().seas(nd.x, nd.z).0 < 0.0 {
                 continue;
             }
             let up = grid.ups(v);
@@ -1315,7 +1316,7 @@ fn a_region_of_the_decided_land_is_the_same_on_every_system() {
             (level, (x / side).floor() as i64, (z / side).floor() as i64)
         })
         .collect();
-    let isle = some_islands(&f, seed, 12, 1)[0].1;
+    let isle = some_islands(&f, seed, 40, 1)[0].1;
     let side = SPACING[3] * REGION_NODES as f64;
     places.push((
         3,

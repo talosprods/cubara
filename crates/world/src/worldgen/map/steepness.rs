@@ -472,7 +472,7 @@ impl RangeSteepness {
                 while d < end {
                     let (qx, qz) = (cx + d * gx, cz + d * gz);
                     let from = if self.shaped {
-                        self.from_centre(&p, qx, qz)
+                        self.ring_distance(&p, qx, qz)
                     } else {
                         d
                     };
@@ -509,7 +509,7 @@ impl RangeSteepness {
     /// How far `(qx, qz)` km is from the centre of `p`, as its ring measures
     /// it: the plain distance, and on the decided land a shorter one along
     /// the plateau's long axis, which a hash of its place turns.
-    fn from_centre(&self, p: &Plateau, qx: f64, qz: f64) -> f64 {
+    fn ring_distance(&self, p: &Plateau, qx: f64, qz: f64) -> f64 {
         let (dx, dz) = (qx - p.cx, qz - p.cz);
         if !self.shaped {
             return (dx * dx + dz * dz).sqrt();
@@ -555,7 +555,7 @@ impl RangeSteepness {
         };
         let (mut band, mut inside) = (0.0f64, 0.0f64);
         for p in candidates.iter().flatten() {
-            let d = self.from_centre(p, qx, qz);
+            let d = self.ring_distance(p, qx, qz);
             if d > RING_REACH * p.radius * if self.shaped { 1.12 } else { 1.0 } + 10.0 {
                 continue;
             }

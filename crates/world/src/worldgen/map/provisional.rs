@@ -185,8 +185,3 @@ pub const GROUP_KM: f64 = 90.0;
 ///
 /// PROVISIONAL: filled in by us (#569).
 pub const GROUP_LEVEL: f64 = 0.62;
-/// The land field under which the sea is far out: there a lone island stands
-/// in every cell, nearer the land in one cell of three.
-///
-/// PROVISIONAL: filled in by us (#569).
-pub const LONE_DEEP: f64 = -0.25;
