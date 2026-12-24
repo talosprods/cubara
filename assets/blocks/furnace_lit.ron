@@ -1,0 +1,17 @@
+// A furnace while it burns (LIGHT.md 4.3 and step 9): the same furnace, as
+// another block so that it can glow. The server swaps the two as the fire
+// starts and dies; what is in it stays where it is, by its position.
+Material(
+    name:   "cubara:furnace_lit",
+    solid:  true,
+    faces:  Sided(top: "furnace_top", side: "furnace_side_lit", bottom: "furnace_top"),
+    shapes: [Full],
+    // As the furnace it is.
+    hardness: Some(135),
+    tool: Some(Pick),
+    interact: Furnace,
+    // As bright as the classic voxel game's burning furnace, one under a torch.
+    emits: 13,
+    // It breaks and drops as a furnace: nobody carries a burning one.
+    drops: Item((item: "cubara:furnace", count: 1)),
+)

@@ -1376,6 +1376,46 @@ mod tests {
     }
 
     #[test]
+    fn a_burning_furnace_is_its_furnace_in_all_but_light_and_look() {
+        // `docs/LIGHT.md` step 9, over the shipped files: the server swaps a
+        // furnace for its lit twin while it burns. A twin that differed in
+        // anything but its light and its picture would make a furnace another
+        // thing for as long as it burns: softer, or a plain furnace where it
+        // was a blast furnace, or dropping a block nobody can hold.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let blocks = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
+        let id = |n: &str| blocks.id_of(n).unwrap_or_else(|| panic!("no {n}"));
+        for plain in ["cubara:furnace", "cubara:blast_furnace"] {
+            let (cold, lit) = (id(plain), id(&format!("{plain}_lit")));
+            assert_eq!(blocks.light(cold), (LightPass::Opaque, 0), "{plain}");
+            // 13, the classic voxel game's burning furnace (§4.3).
+            assert_eq!(blocks.light(lit), (LightPass::Opaque, 13), "{plain}");
+            assert_eq!(blocks.interact(lit), blocks.interact(cold), "{plain}");
+            assert_eq!(blocks.hardness(lit), blocks.hardness(cold), "{plain}");
+            assert_eq!(blocks.tool(lit), blocks.tool(cold), "{plain}");
+            assert_eq!(
+                blocks.requires_tier(lit),
+                blocks.requires_tier(cold),
+                "{plain}"
+            );
+            assert_eq!(blocks.is_solid(lit), blocks.is_solid(cold), "{plain}");
+            assert_eq!(
+                blocks.drops(lit),
+                DropRule::Item(ItemDrop {
+                    item: plain.to_string(),
+                    count: 1
+                }),
+                "{plain}: it drops as the furnace it is"
+            );
+            assert_ne!(
+                blocks.texture_for_face(lit, Face::PosX),
+                blocks.texture_for_face(cold, Face::PosX),
+                "{plain}: the fire shows on its side"
+            );
+        }
+    }
+
+    #[test]
     fn rock_wood_and_soil_name_the_pick_the_axe_and_the_shovel() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let blocks = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
