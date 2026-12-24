@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use cubara_render::CameraPose;
 use cubara_render::{swatch_color, HotbarSlot, InventoryPanel, PanelSlotKind};
-use cubara_sim::{InputFrame, Player, PlayerId, SENSITIVITY_PER_PIXEL, TICK_DT};
+use cubara_sim::{
+    fly_speed, InputFrame, Player, PlayerId, MAX_FLY_NOTCH, SENSITIVITY_PER_PIXEL, TICK_DT,
+};
 use cubara_sim::{SlotRef, HOTBAR_WIDTH};
 use cubara_voxel::{Angle, BlockRegistry, ChunkCoord, FixedVec3, ItemRegistry, RecipeBook};
 use cubara_world::{Furnace, TerrainBlocks, World};
@@ -235,8 +237,11 @@ pub struct Game {
     /// wire is a float. Sensitivity is a setting on the machine holding the
     /// mouse, so this is also where it belongs.
     look_delta: (Angle, Angle),
-    /// Wheel notches not yet turned into a hotbar step (see `scroll_hotbar`).
+    /// Wheel notches not yet turned into a step (see `scroll`).
     scroll_pending: f32,
+    /// How many notches faster than its slowest the Spectator camera flies. Kept
+    /// when F4 is pressed again, for as long as the game is open.
+    fly_notch: u8,
 }
 
 /// The definitions a client needs, held by the client.
@@ -368,6 +373,9 @@ pub fn display_name(id: &str) -> String {
         .join(" ")
 }
 
+/// The most the console holds, bytes: a clipboard may hold a book.
+const MAX_CONSOLE: usize = 256;
+
 /// The hotbar slot `steps` to the right of `current` (negative is left),
 /// wrapping around the ends.
 fn scrolled_slot(current: u8, steps: i32) -> u8 {
@@ -462,6 +470,7 @@ impl Game {
             spectate_toggle_pending: false,
             look_delta: (Angle::ZERO, Angle::ZERO),
             scroll_pending: 0.0,
+            fly_notch: 0,
         }
     }
 
@@ -866,6 +875,7 @@ impl Game {
             jump: self.jump_pending,
             toggle_spectate: self.spectate_toggle_pending,
             breaking: self.breaking,
+            fly_notch: self.fly_notch,
         };
         // A tick below will consume these, so it's safe to clear them now.
         self.look_delta = (Angle::ZERO, Angle::ZERO);
@@ -1728,19 +1738,27 @@ impl Game {
     }
 
     /// Turn the mouse wheel by `lines` notches: positive is away from you
-    /// (winit's "up"), which moves the selection **left**; toward you moves it
-    /// right. Wraps at both ends.
+    /// (winit's "up"). It moves the hotbar's selection **left**, and toward you
+    /// moves it right, wrapping at both ends. While spectating there is no hotbar,
+    /// and away from you flies faster (owner, 2026-12-24).
     ///
     /// Fractions are kept rather than rounded: a touchpad reports a flick as
     /// many small deltas, and rounding each one would either never move or
     /// move once per event.
-    pub fn scroll_hotbar(&mut self, lines: f32) {
+    pub fn scroll(&mut self, lines: f32) {
         self.scroll_pending += lines;
         let steps = self.scroll_pending.trunc();
         if steps == 0.0 {
             return;
         }
         self.scroll_pending -= steps;
+        if self.is_spectating() {
+            let notch = i32::from(self.fly_notch).saturating_add(steps as i32);
+            self.fly_notch = notch.clamp(0, i32::from(MAX_FLY_NOTCH)) as u8;
+            let speed = fly_speed(self.fly_notch);
+            self.console_reply = Some((format!("fly speed: {speed:.0} blocks/s"), REPLY_TICKS));
+            return;
+        }
         let next = scrolled_slot(self.selected_hotbar_slot(), -(steps as i32));
         self.select_hotbar(next);
     }
@@ -1791,10 +1809,12 @@ impl Game {
 
     /// Append one character while the console is open. Control characters
     /// (`Enter`, `Backspace`, ...) arrive as their own key events, not as
-    /// text, so this only ever sees what belongs on screen.
+    /// text, so this only ever sees what belongs on screen. A `/` typed or pasted
+    /// in front is the one that stands there already.
     pub fn console_push(&mut self, c: char) {
         if let Some(text) = self.console.as_mut() {
-            if !c.is_control() {
+            let again = c == '/' && text == "/";
+            if !c.is_control() && !again && text.len() < MAX_CONSOLE {
                 text.push(c);
             }
         }
@@ -2353,10 +2373,10 @@ mod tests {
         let mut game = game_with_assets();
         assert_eq!(game.selected_hotbar_slot(), 0);
         // One notch toward you (winit reports it as negative).
-        game.scroll_hotbar(-1.0);
+        game.scroll(-1.0);
         assert_eq!(game.selected_hotbar_slot(), 1);
-        game.scroll_hotbar(1.0);
-        game.scroll_hotbar(1.0);
+        game.scroll(1.0);
+        game.scroll(1.0);
         assert_eq!(game.selected_hotbar_slot(), HOTBAR_WIDTH as u8 - 1);
         // The server hears about it, not only the client's own copy.
         game.settle();
@@ -2370,17 +2390,56 @@ mod tests {
     fn a_touchpad_scroll_steps_only_once_it_adds_up_to_a_notch() {
         // Quarters, so the arithmetic is exact and the test is about the rule.
         let mut game = game_with_assets();
-        game.scroll_hotbar(-0.75);
+        game.scroll(-0.75);
         assert_eq!(game.selected_hotbar_slot(), 0, "3/4 of a notch moved it");
-        game.scroll_hotbar(-0.75);
+        game.scroll(-0.75);
         assert_eq!(game.selected_hotbar_slot(), 1, "1.5 notches did not");
         // The half left over counts toward the next one.
-        game.scroll_hotbar(-0.5);
+        game.scroll(-0.5);
         assert_eq!(
             game.selected_hotbar_slot(),
             2,
             "the remainder was thrown away"
         );
+    }
+
+    /// The owner asked for it (2026-12-24): in F4 the wheel sets how fast you fly,
+    /// from the speed it always had upward.
+    #[test]
+    fn the_wheel_sets_the_flight_speed_while_spectating() {
+        let mut game = game_with_assets();
+        let flown = |game: &mut Game| {
+            let from = game.camera_pose().eye;
+            for _ in 0..60 {
+                game.advance(TICK_DT);
+            }
+            (game.camera_pose().eye - from).length()
+        };
+        game.key_input(KeyCode::F4, true);
+        game.advance(TICK_DT);
+        game.key_input(KeyCode::Space, true);
+        game.advance(TICK_DT);
+        let slowest = flown(&mut game);
+        // Toward you at the slowest: no slower.
+        game.scroll(-3.0);
+        assert!((flown(&mut game) - slowest).abs() < 0.1, "slower than ever");
+        game.scroll(10.0);
+        assert_eq!(game.console_reply(), Some("fly speed: 224 blocks/s"));
+        game.advance(TICK_DT);
+        let fast = flown(&mut game);
+        assert!((fast / slowest - 9.31).abs() < 0.05, "{slowest}, {fast}");
+        assert_eq!(game.selected_hotbar_slot(), 0, "the hotbar moved too");
+        // The server flew the same way, not only this client's copy.
+        game.key_input(KeyCode::Space, false);
+        game.settle();
+        let (here, there) = (game.me.player().view_pos(), game.host_player().view_pos());
+        assert_eq!(here, there, "the server's camera is elsewhere");
+        // Back on foot the wheel is the hotbar's again.
+        game.key_input(KeyCode::F4, false);
+        game.key_input(KeyCode::F4, true);
+        game.advance(TICK_DT);
+        game.scroll(-1.0);
+        assert_eq!(game.selected_hotbar_slot(), 1);
     }
 
     /// The owner asked for it: digging grass gives soil, not grass.
@@ -5412,6 +5471,20 @@ mod tests {
             None,
             "typing a command over the inventory would fight its own keys"
         );
+    }
+
+    #[test]
+    fn a_command_pasted_with_its_slash_has_one() {
+        let mut game = Game::new();
+        game.open_console();
+        "/tp 1 2 3\r\n".chars().for_each(|c| game.console_push(c));
+        assert_eq!(game.console(), Some("/tp 1 2 3"));
+        "/x".chars().for_each(|c| game.console_push(c));
+        assert_eq!(game.console(), Some("/tp 1 2 3/x"), "a later slash is text");
+        "é".repeat(9_999).chars().for_each(|c| game.console_push(c));
+        assert!(game
+            .console()
+            .is_some_and(|text| text.len() <= MAX_CONSOLE + 1));
     }
 
     #[test]
