@@ -46,6 +46,10 @@ struct Frame {
     sky_sun: vec4<f32>,
     // .rgb the glow's colour.
     glow: vec4<f32>,
+    // .rgb the sky at the horizon and some way up (`air.rs`), each on the
+    // sun's side in [0] and on the other in [1].
+    sky_low: array<vec4<f32>, 2>,
+    sky_middle: array<vec4<f32>, 2>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

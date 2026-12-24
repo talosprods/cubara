@@ -10,6 +10,7 @@
 use glam::{Mat3, Vec3};
 
 use crate::aggregate::face_light;
+use crate::air::Air;
 use crate::Lighting;
 
 /// The share of the day at which the sun rises: the middle of the morning
@@ -34,12 +35,8 @@ struct SkyRow {
     ambient_low: f32,
     ambient_high: f32,
     ambient_color: Vec3,
-    /// The haze and the sky, linear.
+    /// The haze and the sky where the sky is one colour, linear.
     haze: Vec3,
-    /// The sky straight up, linear: what the gradient goes to.
-    zenith: Vec3,
-    /// How strongly a low sun's glow shows in the gradient, 0..1.
-    glow: f32,
     /// How bright the stars are, 0..1.
     stars: f32,
 }
@@ -49,10 +46,7 @@ struct SkyRow {
 pub const SUN_HALF: f32 = 0.07;
 pub const MOON_HALF: f32 = 0.052;
 
-/// The glow round a low sun, linear.
-pub const GLOW: Vec3 = Vec3::new(1.00, 0.42, 0.14);
-
-/// Whether the sky has a colour gradient when nobody says so.
+/// Whether the sky has the air's colours (`air.rs`) when nobody says so.
 pub const GRADIENT: bool = true;
 
 /// What stands in the sky at an hour (`sky_pass.rs` draws it).
@@ -63,8 +57,7 @@ pub struct Heavens {
     pub sun: Vec3,
     pub moon: Vec3,
     pub sun_color: Vec3,
-    pub zenith: Vec3,
-    pub glow: f32,
+    pub air: Air,
     pub stars: f32,
     /// How far the stars have turned about the path's axis, in radians.
     pub turned: f32,
@@ -87,7 +80,6 @@ impl Heavens {
 const MOON: Vec3 = Vec3::new(0.21, 0.38, 0.825);
 const MOONLIT: Vec3 = Vec3::new(0.275, 0.59, 1.50);
 const NIGHT_HAZE: Vec3 = Vec3::new(0.008, 0.024, 0.084);
-const NIGHT_ZENITH: Vec3 = Vec3::new(0.003, 0.008, 0.034);
 const DUSK: Vec3 = Vec3::new(1.00, 0.55, 0.30);
 const LOW_SUN: Vec3 = Vec3::new(1.00, 0.62, 0.36);
 const MORNING_SUN: Vec3 = Vec3::new(1.00, 0.85, 0.68);
@@ -110,8 +102,6 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.091,
         ambient_color: MOONLIT,
         haze: NIGHT_HAZE,
-        zenith: NIGHT_ZENITH,
-        glow: 0.0,
         stars: 1.0,
     },
     // 03:00
@@ -124,8 +114,6 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.091,
         ambient_color: MOONLIT,
         haze: NIGHT_HAZE,
-        zenith: NIGHT_ZENITH,
-        glow: 0.0,
         stars: 1.0,
     },
     // 03:45: the moon hands over to the sun, both at strength 0.
@@ -138,8 +126,6 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.172,
         ambient_color: Vec3::new(0.48, 0.68, 1.25),
         haze: Vec3::new(0.099, 0.156, 0.391),
-        zenith: Vec3::new(0.028, 0.045, 0.170),
-        glow: 0.52,
         stars: 0.45,
     },
     // 04:30
@@ -152,8 +138,6 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.27,
         ambient_color: Vec3::new(0.88, 0.88, 1.00),
         haze: Vec3::new(0.620, 0.380, 0.300),
-        zenith: Vec3::new(0.130, 0.180, 0.420),
-        glow: 1.0,
         stars: 0.0,
     },
     // 05:15
@@ -166,8 +150,6 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.37,
         ambient_color: Vec3::new(0.96, 0.97, 1.00),
         haze: Vec3::new(0.540, 0.560, 0.620),
-        zenith: Vec3::new(0.210, 0.360, 0.660),
-        glow: 0.35,
         stars: 0.0,
     },
     // 06:00 to 12:00: today's light.
@@ -180,8 +162,6 @@ const DAY: [SkyRow; 6] = [
         ambient_high: 0.42,
         ambient_color: Vec3::ONE,
         haze: Vec3::new(0.45, 0.62, 0.80),
-        zenith: Vec3::new(0.19, 0.38, 0.72),
-        glow: 0.0,
         stars: 0.0,
     },
 ];
@@ -228,10 +208,7 @@ impl Sky {
                     a.light_out.lerp(b.light_in, k)
                 }
                 .lerp(SUN_DISC, 0.5),
-                zenith: on_screen_lerp(a.zenith, b.zenith, k),
-                // On screen brightness, as the colours it comes up over: in
-                // linear light it jumped out of the dark.
-                glow: decode(mix(encode(a.glow), encode(b.glow))),
+                air: Air::at(mirrored),
                 stars: mix(a.stars, b.stars),
                 turned: std::f32::consts::TAU * t,
                 gradient: GRADIENT,
@@ -253,17 +230,10 @@ impl Lighting {
     /// haze's over what stands there: `sky_colour.wgsl`'s `sky_colour`, for
     /// the CPU.
     pub fn sky_in(&self, dir: Vec3) -> Vec3 {
-        let level = self.fog_color;
-        let Some(sky) = self.heavens.filter(|sky| sky.gradient) else {
-            return level;
-        };
-        let up = dir.y.max(0.0);
-        let left = 1.0 - up;
-        let base = level + (sky.zenith - level) * (1.0 - left * left);
-        let toward = dir.dot(sky.sun).max(0.0);
-        let k = ((up - 0.10) / 0.60).clamp(0.0, 1.0);
-        let glow = sky.glow * toward.powi(3) * (1.0 - k * k * (3.0 - 2.0 * k));
-        base + (GLOW - base) * glow
+        match self.heavens.filter(|sky| sky.gradient) {
+            Some(sky) => sky.air.colour(dir, sky.sun),
+            None => self.fog_color,
+        }
     }
 }
 
@@ -341,7 +311,7 @@ fn on_the_path(a: f32) -> Vec3 {
 
 /// From `a` to `b` by `k` in a straight line on screen brightness (sRGB), in
 /// and out in linear light. In linear light the sky jumps at dusk.
-fn on_screen_lerp(a: Vec3, b: Vec3, k: f32) -> Vec3 {
+pub(crate) fn on_screen_lerp(a: Vec3, b: Vec3, k: f32) -> Vec3 {
     if k <= 0.0 {
         return a;
     }
@@ -349,7 +319,7 @@ fn on_screen_lerp(a: Vec3, b: Vec3, k: f32) -> Vec3 {
     Vec3::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.z, b.z))
 }
 
-fn encode(linear: f32) -> f32 {
+pub(crate) fn encode(linear: f32) -> f32 {
     if linear <= 0.003_130_8 {
         linear * 12.92
     } else {
@@ -357,7 +327,7 @@ fn encode(linear: f32) -> f32 {
     }
 }
 
-fn decode(screen: f32) -> f32 {
+pub(crate) fn decode(screen: f32) -> f32 {
     if screen <= 0.040_45 {
         screen / 12.92
     } else {

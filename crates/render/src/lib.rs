@@ -13,6 +13,7 @@
 //! block 1.6).
 
 pub mod aggregate;
+mod air;
 pub mod anchor;
 mod arena;
 pub mod crack;
@@ -81,6 +82,7 @@ pub use scene::{
     Encoded, FurnaceGauges, GpuTimestamps, HotbarSlot, HotbarView, Hud, PanelView, SceneFrame,
     SceneRenderer, TreeDraw, WaterFrame,
 };
+pub use air::Air;
 pub use sky::{Heavens, Sky};
 pub use text::TextRenderer;
 pub use trees::{

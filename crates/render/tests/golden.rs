@@ -6778,7 +6778,8 @@ fn every_scene_shader_shows_one_hour() {
             // that would pass.
             let sky = fogged.heavens.as_mut().expect("an hour has a sky");
             sky.sun = glam::Vec3::new(1.0, -1.0, 0.0).normalize();
-            sky.glow = 1.0;
+            // As strong as it gets at any hour.
+            sky.air.glow_share = 0.6;
             let frame = hour_picture(element, true, fogged).expect("a GPU");
             let mut worst = 0;
             for &i in &mask {
@@ -7217,7 +7218,7 @@ fn nothing_in_the_sky_shows_below_the_horizon_or_through_the_land() {
     let heavens = everywhere.heavens.as_mut().unwrap();
     heavens.gradient = true;
     // A sky unlike anything else, so that one pixel of it over the floor tells.
-    heavens.zenith = glam::Vec3::X;
+    heavens.air.zenith = glam::Vec3::X;
     let (with, without) = (
         below(everywhere),
         below(Lighting {
@@ -7263,48 +7264,45 @@ fn without_an_hour_and_under_water_the_sky_is_empty() {
     );
 }
 
-/// **The gradient is the haze's colour at the horizon**, which is what far
-/// land fades to, and its own colour overhead.
+/// **The sky is the haze's colour in every direction**, which is what far
+/// land fades to: at the horizon all round, up the sky and overhead. The
+/// light close round the sun is the sky's own, so none of the views holds it.
 #[test]
-fn the_gradient_meets_the_haze_at_the_horizon() {
-    for t in [0.0, 0.17, 0.1875, 0.3, 0.5, 0.8125] {
-        let light = starless(t).with_sky_gradient(true);
-        // Away from the sun, whose glow and disc are something else.
-        let look = glam::Vec3::new(-light.sun_dir.x.signum(), 0.0, -0.6);
-        let Some(level) = sky_picture(look, light) else {
-            headless::skip_or_require_gpu("the_gradient_meets_the_haze_at_the_horizon");
-            return;
-        };
-        let haze = screen_colour(light.fog_color);
-        let rows = |f: &Frame, y: u32| {
-            (0..f.width)
-                .map(|x| {
-                    let i = ((y * f.width + x) * 4) as usize;
-                    (0..3)
-                        .map(|c| f.pixels[i + c].abs_diff(haze[c]))
-                        .max()
-                        .unwrap()
-                })
-                .max()
-                .unwrap()
-        };
-        assert!(rows(&level, 65) <= 1, "{t}: under the horizon");
-        assert!(rows(&level, 62) <= 6, "{t}: {} over it", rows(&level, 62));
-        let up = sky_picture(glam::Vec3::new(0.001, 1.0, 0.0), {
-            let mut light = light;
-            // The disc is not what is asked about.
-            light.heavens.as_mut().unwrap().sun = -glam::Vec3::Y;
-            light.heavens.as_mut().unwrap().moon = -glam::Vec3::Y;
-            light
-        })
-        .expect("a GPU");
-        let zenith = screen_colour(light.heavens.unwrap().zenith);
-        let middle = ((64 * up.width + 96) * 4) as usize;
-        for c in 0..3 {
+fn the_sky_is_the_hazes_colour_in_every_direction() {
+    for t in [0.0, 0.14, 0.17, 0.1875, 0.3, 0.5, 0.8125, 0.86] {
+        let mut light = starless(t).with_sky_gradient(true);
+        let heavens = light.heavens.as_mut().unwrap();
+        // The discs are not what is asked about.
+        heavens.moon = -glam::Vec3::Y;
+        let sun = heavens.sun;
+        let beside = glam::Vec3::new(sun.z, 0.0, -sun.x);
+        let looks = [
+            glam::Vec3::new(-sun.x, 0.0, -sun.z),
+            beside,
+            glam::Vec3::new(-sun.x, 1.2, -sun.z),
+        ];
+        for look in looks {
+            let look = look.normalize();
+            let Some(frame) = sky_picture(look, light) else {
+                headless::skip_or_require_gpu("the_sky_is_the_hazes_colour_in_every_direction");
+                return;
+            };
+            let mut worst = (0, 0, 0);
+            for i in 0..frame.width * frame.height {
+                let at = (i % frame.width, i / frame.width);
+                let want = light.sky_in(pixel_ray(look, (frame.width, frame.height), at));
+                let px = &frame.pixels[i as usize * 4..][..3];
+                let off = (0..3)
+                    .map(|c| (f32::from(px[c]) - srgb_of(want[c])).abs() as u32)
+                    .max()
+                    .unwrap();
+                worst = worst.max((off, at.0, at.1));
+            }
             assert!(
-                up.pixels[middle + c].abs_diff(zenith[c]) <= 2,
-                "{t}: overhead {:?}, not {zenith:?}",
-                &up.pixels[middle..middle + 3]
+                worst.0 <= 2,
+                "{t}, looking {look}: {} of 255 off at {:?}",
+                worst.0,
+                (worst.1, worst.2)
             );
         }
     }

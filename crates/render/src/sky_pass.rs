@@ -1,8 +1,8 @@
 //! What stands in the sky, drawn (light design §7.3, step 11): the sun, the
-//! moon, the stars, and behind a switch a colour gradient. `scene.rs` encodes
-//! it into its one pass, after everything opaque; where the depth is not the
-//! far plane's nothing of it is shaded. What there is to draw is
-//! [`Heavens`]'s, worked out from the hour (`sky.rs`); a frame without an hour
+//! moon, the stars, and behind them the air's colours unless they are off.
+//! `scene.rs` encodes it into its one pass, after everything opaque; where the
+//! depth is not the far plane's nothing of it is shaded. What there is to draw
+//! is [`Heavens`]'s, worked out from the hour (`sky.rs`); a frame without an hour
 //! has none, and then nothing is bound or drawn.
 
 use glam::{Mat3, Mat4, Vec3};
@@ -55,7 +55,7 @@ impl SkyUniform {
             ray: [ray.x_axis, ray.y_axis, ray.z_axis].map(|c| vec4(c, 0.0)),
             sun: vec4(h.sun, crate::sky::SUN_HALF),
             moon: vec4(h.moon, crate::sky::MOON_HALF),
-            sun_color: vec4(h.sun_color, 1.0),
+            sun_color: vec4(h.sun_color, h.air.glow_share),
             turn: [
                 vec4(turn.x_axis, h.stars),
                 vec4(turn.y_axis, 0.0),

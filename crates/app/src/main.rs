@@ -1405,16 +1405,28 @@ fn main() {
             std::process::exit(2);
         })
     });
-    let hour = time_flag("--time").map(|text| {
-        let share = day::parse_time(text).unwrap_or_else(|| {
-            eprintln!("--time needs a share of the day (0 to under 1) or HH:MM, e.g. 19:30");
+    // Several of them for `--screenshot` (`day::parse_times`).
+    let hours: Vec<day::Moment> = time_flag("--time").map_or(Vec::new(), |text| {
+        let shares = day::parse_times(text).unwrap_or_else(|| {
+            eprintln!(
+                "--time needs a share of the day (0 to under 1) or HH:MM, e.g. 19:30; \
+                 --screenshot also takes several (06:30,12:00) or a film (17:00..21:30/200)"
+            );
             std::process::exit(2);
         });
-        day::Moment {
-            share,
-            gradient: sky_gradient,
-        }
+        shares
+            .into_iter()
+            .map(|share| day::Moment {
+                share,
+                gradient: sky_gradient,
+            })
+            .collect()
     });
+    if hours.len() > 1 && !args.iter().any(|a| a == "--screenshot") {
+        eprintln!("only --screenshot shows several times: give --time one");
+        std::process::exit(2);
+    }
+    let hour = hours.first().copied();
     let day_seconds = time_flag("--day-seconds").map(|text| {
         day::parse_day_seconds(text).unwrap_or_else(|| {
             eprintln!("--day-seconds needs a number of seconds above 0, e.g. 120");
@@ -2013,7 +2025,7 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, hour);
+        screenshot::run(path, view, menu, &paths, &hours);
         return;
     }
 

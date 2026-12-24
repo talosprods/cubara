@@ -10,6 +10,7 @@ struct SkyThings {
     // .xyz toward it, .w half its side, as the tangent of the angle.
     sun: vec4<f32>,
     moon: vec4<f32>,
+    // .w how bright the light round it is (`halo`).
     sun_color: vec4<f32>,
     // The stars' turn about the path's axis, as three columns; [0].w how
     // bright they are, 0 by day.
@@ -129,8 +130,29 @@ fn vs_gradient(@builtin(vertex_index) v: u32) -> GradientOut {
     return out;
 }
 
+// The light close round the sun. The sky's alone, and not the haze's: before a
+// low sun land stands dark against it.
+fn halo(dir: vec3<f32>) -> vec3<f32> {
+    let near = max(dot(dir, sky.sun.xyz), 0.0);
+    let near8 = near * near * near * near * near * near * near * near;
+    let near32 = near8 * near8 * near8 * near8;
+    let near512 = pow(near32, 16.0);
+    return sky.sun_color.rgb
+        * (sky.sun_color.w * (0.32 * near32 + 0.40 * near512) * smoothstep(-0.03, 0.0, dir.y));
+}
+
+// Half a step of the screen's 256 up or down, by the pixel's place: a colour
+// that runs slowly over the sky then has no edges between its steps. `noise`
+// is Jimenez's gradient noise, even over every few pixels.
+fn between_steps(colour: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
+    let noise = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
+    // One step on the screen in linear light: twice the root, near enough.
+    return max(colour + (noise - 0.5) * (2.1 / 255.0) * sqrt(max(colour, vec3(1e-6))), vec3(0.0));
+}
+
 // What far land fades to (`sky_colour.wgsl`), so its end does not show.
 @fragment
 fn fs_gradient(in: GradientOut) -> @location(0) vec4<f32> {
-    return vec4(sky_colour(normalize(in.dir)), 1.0);
+    let dir = normalize(in.dir);
+    return vec4(between_steps(sky_colour(dir) + halo(dir), in.pos.xy), 1.0);
 }

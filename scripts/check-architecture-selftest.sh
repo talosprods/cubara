@@ -146,6 +146,7 @@ check_fixture rule5_face_light "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgs
 check_fixture rule5_face_light_divided "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without face_light"
 check_fixture rule5_face_light_letters "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without face_light"
 check_fixture rule5_haze_colour "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without sky_colour"
+check_fixture rule5_sky_low "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "without sky_colour"
 check_fixture rule5_second_frame "$ARCH_SCRIPT" crates/render/src/shaders/mesh.wgsl offending.wgsl "a second struct Frame"
 check_fixture rule3_sim_names_light "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "a simulation crate names the renderer's Sky or Lighting"
 check_fixture rule5_thread_budget "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "available_parallelism read outside crates/app/src/threads.rs"

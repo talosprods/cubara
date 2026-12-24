@@ -512,13 +512,16 @@ pub struct FrameUniform {
     /// [`Lighting::ambient_color`].
     ambient_color: [f32; 4],
     /// The sky straight up; `.w` what water keeps of its light
-    /// ([`with_water_share`](Self::with_water_share)). This and the two after
-    /// it are what `sky_colour.wgsl` reads, last, so no offset before them
-    /// moves.
+    /// ([`with_water_share`](Self::with_water_share)). This and what follows
+    /// is what `sky_colour.wgsl` reads ([`crate::air::Air`]), last, so no
+    /// offset before it moves.
     zenith: [f32; 4],
     /// Toward the sun; `.w` the glow's strength.
     sky_sun: [f32; 4],
     glow: [f32; 4],
+    /// At the horizon and some way up: on the sun's side, on the other.
+    sky_low: [[f32; 4]; 2],
+    sky_middle: [[f32; 4]; 2],
 }
 
 /// A morph band no metric reaches: the level does not morph.
@@ -567,6 +570,11 @@ impl FrameUniform {
     /// `eye` is already relative to `anchor` ([`crate::anchor::relative_eye`]).
     pub fn new(view_proj: glam::Mat4, eye: glam::Vec3, anchor: Anchor, lighting: Lighting) -> Self {
         let sky = lighting.heavens;
+        let of_air = |colour: &dyn Fn(&crate::air::Air) -> glam::Vec3| {
+            sky.map_or(glam::Vec3::ZERO, |h| colour(&h.air))
+                .extend(0.0)
+                .to_array()
+        };
         Self {
             view_proj: view_proj.to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, 0.0],
@@ -607,13 +615,15 @@ impl FrameUniform {
                 0.0,
             ],
             zenith: sky
-                .map_or(lighting.fog_color, |h| h.zenith)
+                .map_or(lighting.fog_color, |h| h.air.zenith)
                 .extend(1.0)
                 .to_array(),
             sky_sun: sky
-                .map_or(glam::Vec4::ZERO, |h| h.sun.extend(h.glow))
+                .map_or(glam::Vec4::ZERO, |h| h.sun.extend(h.air.glow_share))
                 .to_array(),
-            glow: crate::sky::GLOW.extend(0.0).to_array(),
+            glow: of_air(&|air| air.glow),
+            sky_low: [0, 1].map(|side| of_air(&|air| air.low[side])),
+            sky_middle: [0, 1].map(|side| of_air(&|air| air.middle[side])),
         }
     }
 
@@ -5491,9 +5501,9 @@ mod tests {
         assert_eq!(f.haze, Lighting::default().haze.uniform());
         assert_eq!(f.anchor, [4096.0, -8192.0, 1_048_576.0, 0.0]);
         // Eight vec4-sized fields after the matrix, then the morph's six, the
-        // water's one (issue #341), the shade's colour and the sky's three:
+        // water's one (issue #341), the shade's colour and the sky's seven:
         // what `frame.wgsl` declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 19 * 16);
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 23 * 16);
         assert_eq!(f.ambient_color, [1.0, 1.0, 1.0, 0.0]);
         assert_eq!(
             std::mem::offset_of!(FrameUniform, ambient_color),

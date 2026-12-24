@@ -38,6 +38,24 @@ pub fn parse_time(text: &str) -> Option<f32> {
     (0.0..1.0).contains(&t).then_some(t)
 }
 
+/// `--time` for `--screenshot`, which can show several moments of one place:
+/// one, a list (`06:30,12:00`), or a film of so many pictures from one moment
+/// on to another (`17:00..21:30/200`), past midnight if that comes first.
+pub fn parse_times(text: &str) -> Option<Vec<f32>> {
+    let Some((span, pictures)) = text.split_once('/') else {
+        return text.split(',').map(parse_time).collect();
+    };
+    let (from, to) = span.split_once("..")?;
+    let (from, to) = (parse_time(from)?, parse_time(to)?);
+    let long = (to - from).rem_euclid(1.0);
+    let pictures: u16 = pictures.parse().ok().filter(|n| *n >= 2)?;
+    Some(
+        (0..pictures)
+            .map(|i| (from + long * f32::from(i) / f32::from(pictures - 1)).rem_euclid(1.0))
+            .collect(),
+    )
+}
+
 /// `--day-seconds`: how long a day takes, a number above 0.
 pub fn parse_day_seconds(text: &str) -> Option<f64> {
     let s: f64 = text.parse().ok()?;
@@ -152,6 +170,21 @@ mod tests {
         assert_eq!(parse_day_seconds("120"), Some(120.0));
         for bad in ["0", "-1", "inf", "x"] {
             assert_eq!(parse_day_seconds(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn several_times_are_a_list_or_a_film() {
+        assert_eq!(parse_times("19:30"), Some(vec![0.8125]));
+        assert_eq!(parse_times("06:00,0.5"), Some(vec![0.25, 0.5]));
+        assert_eq!(
+            parse_times("06:00..18:00/3"),
+            Some(vec![0.25, 0.5, 0.75]),
+            "both ends are in the film"
+        );
+        assert_eq!(parse_times("18:00..06:00/3"), Some(vec![0.75, 0.0, 0.25]));
+        for bad in ["", "06:00,", "06:00..18:00/1", "06:00/3", "06:00..18:00"] {
+            assert_eq!(parse_times(bad), None, "{bad:?}");
         }
     }
 

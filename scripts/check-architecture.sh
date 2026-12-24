@@ -238,7 +238,7 @@ for shader in crates/render/src/shaders/*.wgsl; do
         */sky_colour.wgsl) ;;
         *)
             sed 's|//.*||' "$shader" \
-                | grep -n -E "frame\.(fog_color|zenith\.[xyrg]|sky_sun|glow)" \
+                | grep -n -E "frame\.(fog_color|zenith\.[xyrg]|sky_(sun|low|middle)|glow)" \
                 | sed "s|^|$shader:|" \
                 | report "Rule 5" "a scene shader works out the sky's or the haze's colour without sky_colour"
             ;;
