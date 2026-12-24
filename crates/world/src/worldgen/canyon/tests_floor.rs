@@ -355,11 +355,10 @@ fn the_islands_of_a_river_are_few_long_and_green() {
                 patch.len() * 4
             );
             let of = |cover| {
-                patch
-                    .iter()
-                    .filter(|p| tile.column(p[0], p[1]).cover == cover)
+                let wears = |p: &&[i32; 2]| tile.column(p[0], p[1]).cover == cover;
+                patch.iter().filter(wears).count()
             };
-            let (sand, green) = (of(Cover::Sand).count(), of(Cover::Lush).count());
+            let (sand, green) = (of(Cover::Sand), of(Cover::Lush));
             assert_eq!(sand + green, patch.len(), "of sand and green at {start:?}");
             assert!(green > patch.len() / 3, "{green} of {} green", patch.len());
         }

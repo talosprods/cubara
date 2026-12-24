@@ -1062,7 +1062,6 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
     let signed = |v: f64| (v * 127.0).clamp(-127.0, 127.0) as i8;
 
     let mut out = Node::default();
-    let room;
     if kind != FloorKind::Dry {
         // A pool runs over along a line that winds a little.
         let long = 0.5 * p.floor;
@@ -1075,7 +1074,8 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
     }
     // The river that runs in and out of the canyon.
     let own = p.channel + 2.0;
-    match kind {
+    // How much of the floor is free for what falls from the walls, blocks.
+    let room = match kind {
         FloorKind::River => {
             // As wide as the floor where the land is lifted, its own channel at the
             // canyon's ends.
@@ -1112,7 +1112,7 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
                 out.cut = percent(share);
                 out.own = out.cut;
             }
-            room = 0.45 * wide;
+            0.45 * wide
         }
         FloorKind::Green => {
             let patches = noise(
@@ -1138,7 +1138,7 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
             let strip = 0.5 * (p.floor - wide).max(0.0) * (1.0 + 0.8 * patches);
             out.growth = signed((strip + wide - p.d) / 24.0);
             out.own = percent((open * 1.5 - 0.25 + 0.5 * patches).min(within));
-            room = p.floor - wide - 8.0;
+            p.floor - wide - 8.0
         }
         FloorKind::Dry => {
             let patches = noise(
@@ -1149,9 +1149,9 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
             // Gravel along the stream, in tongues.
             out.growth = signed((1.0 - off / 9.0) + patches);
             out.own = percent((open * 1.5 - 0.25 + 0.5 * patches).min(within));
-            room = p.floor - p.channel - 5.0;
+            p.floor - p.channel - 5.0
         }
-    }
+    };
 
     // Fallen rock against the wall, in fans: the higher the wall the more, never
     // into the river's channel, and none where a side river comes in.
