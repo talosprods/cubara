@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use super::canyon::keep::Keep;
-use super::cracks::{Carved, Cracks, Network, Reach, STOREY, STOREY_BASE, WHOLE};
+use super::cracks::{Carved, Cracks, Network, Reach, READS, STOREY, STOREY_BASE, WHOLE};
+use super::map::maps::VALLEY_SQUARE;
 use super::*;
 
 #[cfg(test)]
@@ -169,6 +170,16 @@ impl WorldGen {
         });
         self
     }
+}
+
+/// The first and the last square of the land whose valley the caves of a job over
+/// `[min, max]` may go by.
+pub(super) fn valleys_round(min: [i32; 2], max: [i32; 2]) -> [[i32; 2]; 2] {
+    let square = |v: i32| v.div_euclid(VALLEY_SQUARE);
+    [
+        min.map(|v| square(v - READS)),
+        max.map(|v| square(v + READS)),
+    ]
 }
 
 /// How much of a cave the rock of a block leaves ([`cracks::WHOLE`] to 0,

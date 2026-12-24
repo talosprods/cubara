@@ -1073,15 +1073,12 @@ impl WorldGen {
         if self.on_test_land() {
             return;
         }
-        // The caves of its blocks go by the levels of the valleys round it, one for
-        // each square of the land.
-        if self.cracks.is_some() && q <= 2 {
-            let square = map::maps::VALLEY_SQUARE;
-            let first = min.map(|v| (v - cracks::READS).div_euclid(square) * square);
-            let last = max.map(|v| (v + cracks::READS).div_euclid(square) * square + square - 1);
-            return self.maps.prepare(first, last, q);
-        }
         self.maps.prepare(min, max, q);
+        // The caves of its blocks go by the levels of the valleys round it.
+        if self.cracks.is_some() && q <= 2 {
+            let [first, last] = caves::valleys_round(min, max);
+            self.maps.prepare_valleys(first, last);
+        }
     }
 
     /// **Which far quad widths are drawn from the carved ground** (the tile path,

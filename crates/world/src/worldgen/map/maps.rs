@@ -861,9 +861,27 @@ impl Maps {
         let (lowest, highest, _) = made.ground.square(VALLEY_NODES - 1, i, j);
         // (A square that the climb never came to has no node to read.)
         let lowest = if lowest <= highest { lowest } else { 0 };
-        let [x, z] = square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
+        let [x, z] = middle(square);
         SEA_LEVEL + self.canyon_ground(lowest, x, z).div_euclid(256)
     }
+
+    /// Make what [`valley_level`](Self::valley_level) reads in the squares from
+    /// `first` to `last`, as [`prepare`](Self::prepare) does for the land of a job.
+    pub fn prepare_valleys(&self, first: [i32; 2], last: [i32; 2]) {
+        let node = |v: i32| i64::from(v) << VALLEY_NODES;
+        let [w, h] = [0, 1].map(|a| node(last[a] - first[a] + 1));
+        for key in regions_of(3, node(first[0]), node(first[1]), w, h) {
+            self.make_with_parents(key);
+        }
+        if self.canyons.is_some() {
+            self.prepare_canyons(middle(first), middle(last), 1);
+        }
+    }
+}
+
+/// The block in the middle of a valley's square.
+fn middle(square: [i32; 2]) -> [i32; 2] {
+    square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2)
 }
 
 // ------------------------------------------------------------------ canyons

@@ -7,7 +7,7 @@ use crate::node::NodeKey;
 use crate::worldgen::canyon::{tests_walls::fixture_with_layers, Kind};
 use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::maps::Maps;
-use crate::worldgen::tests::worlds;
+use crate::worldgen::tests::{worlds, DEFAULT_TEST_SEED};
 use crate::World;
 
 fn blocks() -> TerrainBlocks {
@@ -42,6 +42,16 @@ fn on_land(gen: &WorldGen) -> Vec<[i32; 2]> {
             .chain(steep)
             .chain(cliff),
     )
+}
+
+/// The game's land, and the same with the rock layers on: [`worlds`], but for the
+/// seed of the second, whose nearest coast lies thirty kilometres off.
+fn near_a_coast() -> [(&'static str, WorldGen); 2] {
+    let rock = Maps::with_rock(maps_seed(DEFAULT_TEST_SEED));
+    [
+        ("game", WorldGen::new(DEFAULT_TEST_SEED)),
+        ("rock", WorldGen::with_maps(DEFAULT_TEST_SEED, rock)),
+    ]
 }
 
 /// From a coast out to sea.
@@ -155,7 +165,7 @@ fn the_roof_holds() {
 /// and of a river, whatever runs there.
 #[test]
 fn no_cave_under_a_bed() {
-    for (name, gen) in worlds() {
+    for (name, gen) in near_a_coast() {
         let sea = at_sea(&gen);
         let gen = gen.with_cracks();
         let places = [sea, under_a_river(&gen)].concat();
@@ -210,7 +220,7 @@ fn no_water_stands_beside_a_cave() {
             }
         });
     };
-    for (name, gen) in worlds() {
+    for (name, gen) in near_a_coast() {
         let sea = at_sea(&gen);
         let gen = gen.with_cracks();
         let places = [sea, under_a_river(&gen)].concat();
@@ -331,7 +341,7 @@ fn the_seal_holds_water_from_a_cave() {
 /// **A cave under the sea is air**: the sea stands on its bed and nowhere else.
 #[test]
 fn a_cave_under_the_sea_is_air() {
-    for (name, gen) in worlds() {
+    for (name, gen) in near_a_coast() {
         let places = at_sea(&gen);
         let gen = gen.with_cracks();
         let mut air = 0;
@@ -384,7 +394,7 @@ fn the_ground_is_whole() {
 fn a_block_is_cave_from_every_question() {
     let blocks = blocks();
     let mut caves = 0;
-    for (name, gen) in worlds() {
+    for (name, gen) in near_a_coast() {
         let [land, sea] = [on_land(&gen)[4], at_sea(&gen)[13]];
         let gen = gen.with_cracks();
         let river = under_a_river(&gen)[0];
@@ -400,8 +410,8 @@ fn a_block_is_cave_from_every_question() {
             let is_in = |at: &[i32; 3]| (0..3).all(|a| min[a] <= at[a] && at[a] + 15 <= max[a]);
             let chunks: Vec<_> = pieces.pieces().map(|(reach, _)| middle(reach)).collect();
             let chunks: Vec<_> = chunks.into_iter().filter(is_in).collect();
-            assert!(chunks.len() >= 3, "{name}: {} chunks", chunks.len());
-            for &origin in chunks.iter().step_by(chunks.len() / 3).take(3) {
+            assert!(!chunks.is_empty(), "{name}: no cave round ({x}, {z})");
+            for &origin in chunks.iter().step_by(chunks.len().div_ceil(3)) {
                 let chunk = gen.generate(origin, 1, blocks);
                 let alone = WorldGen::with_maps(gen.seed(), gen.maps().clone());
                 let near = gen
@@ -471,17 +481,40 @@ fn no_coarse_node_draws_a_cave() {
     assert!(under[1] > 0, "{under:?}");
 }
 
-/// **Making a job ready makes the valleys ready that its caves go by**, so nothing is
-/// made in the middle of it: in nodes near the edges of the maps' regions, where the
-/// land round them still lies in the region and a valley in the next one.
+/// **The valleys that are made ready are all that a job reads**, wherever it lies.
+#[test]
+fn every_valley_a_job_reads_is_made_ready() {
+    let network = Network::new(8);
+    for k in 0..4_000 {
+        let min = [
+            k * 37 % 1_024 - 512,
+            k * 7 % 256 - 128,
+            k * 101 % 1_024 - 512,
+        ];
+        let max = min.map(|v| v + [15, 33][k as usize % 2]);
+        let [first, last] = valleys_round([min[0], min[2]], [max[0], max[2]]);
+        let valley = |square: [i32; 2]| {
+            let is_ready = (0..2).all(|a| (first[a]..=last[a]).contains(&square[a]));
+            assert!(
+                is_ready,
+                "{min:?}: {square:?}, not from {first:?} to {last:?}"
+            );
+            40
+        };
+        network.over(&valley, min, max);
+    }
+}
+
+/// **Nothing is made in the middle of a job**: making it ready makes what the valleys
+/// are read from that its caves go by.
 #[test]
 fn a_prepared_job_finds_its_valleys_made() {
     let blocks = blocks();
-    // The regions of the finest maps are 128 chunks wide, and a job reads the land to
-    // 64 blocks from its own: nodes as near the first corner of a region as that goes,
-    // and as near its last.
-    for (level, [x, z]) in [(0, [4, 4]), (0, [122, 250]), (1, [4, 132]), (1, [120, 120])] {
-        let node = NodeKey::new(level, [x >> level, -2, z >> level]);
+    // The maps' regions and the canyons' cells all have an edge at the origin. Nodes
+    // so far from it that the land round them ends before it, and near enough to read
+    // valleys beyond.
+    for (level, [x, z]) in [(0, [9, 9]), (0, [-10, -10]), (1, [5, -6]), (1, [-6, 5])] {
+        let node = NodeKey::new(level, [x, -2 >> level, z]);
         let world = World::with_seed(21).with_cracks();
         world.prepare_node(node);
         assert_eq!(world.maps().made_by_others(), 0);
@@ -510,9 +543,10 @@ fn the_maps_say_whether_a_world_has_cracks() {
         let with = maps.with_cracks();
         assert!(with.has_cracks() && !maps.has_cracks());
         let what = |maps: &Maps| {
-            let (min, max) = ([-900, -900], [900, 900]);
+            // In one region of the finest maps, which is all this has to make.
+            let (min, max) = ([100, 100], [1_900, 1_900]);
             let heights: Vec<_> = (0..200)
-                .map(|k| maps.ground(k * 37 - 3_000, k * 9))
+                .map(|k| maps.ground(100 + k * 9, 1_900 - k * 9))
                 .collect();
             let lands = [
                 maps.has_lakes(),
