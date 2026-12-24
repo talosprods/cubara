@@ -13,7 +13,7 @@ use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs};
 use cubara_voxel::{Angle, BlockId, ChunkCoord, FixedVec3, FluidState, ItemStack, ItemState};
 use cubara_world::fluid::{
     dependents, near_a_player, Stratum, FLUID_BUDGET, FLUID_RADIUS_H, FLUID_RADIUS_V, FLUID_TICK,
-    STANDING_CAP,
+    PARK_CAP, STANDING_CAP,
 };
 use cubara_world::{TerrainBlocks, World};
 
@@ -567,22 +567,39 @@ fn a_flood_beside_a_walking_player_keeps_to_its_budget() {
     );
 }
 
-/// A server with nobody on it moves no water, and loses none of what was to move: the
-/// first who comes sets it going.
+/// A server with nobody on it moves no water, and loses none of what was to move, though it
+/// is more than is woken in a tick: the first who comes sets all of it going.
 #[test]
 fn water_waits_for_somebody() {
+    let pour = |rig: &mut Rig| {
+        rig.floor(HIGH, [-32, -32], [32, 32]);
+        for k in 0..36 {
+            let [x, z] = [k % 6 * 10 - 25, k / 6 * 10 - 25];
+            rig.put([x, HIGH, z], rig.blocks.water);
+        }
+    };
     let mut rig = Rig::new();
-    rig.floor(HIGH, [-9, -9], [9, 9]);
-    rig.put([0, HIGH, 0], rig.blocks.water);
+    pour(&mut rig);
     let who = rig.who;
     rig.s.sim.leave(who);
     rig.run(200);
-    assert_eq!(rig.poured().len(), 1);
-    assert!(rig.s.world.fluids().next_due().is_none(), "all of it waits");
+    assert_eq!(rig.poured().len(), 36);
+    let fluids = rig.s.world.fluids();
+    assert!(fluids.next_due().is_none(), "all of it waits");
+    assert!(fluids.waiting().count() > PARK_CAP, "too little to tell");
+
     let edits = |told: Vec<Effect>| told.iter().map(|e| e.edits().count()).sum::<usize>();
     let other = rig.join([5, HIGH, 5]);
     rig.s.drain_effects_for(other);
     rig.settle();
-    assert_eq!(rig.poured().len(), 113);
-    assert_eq!(edits(rig.s.drain_effects_for(other)), 112);
+    let mut watched = Rig::new();
+    pour(&mut watched);
+    watched.settle();
+    let water = rig.poured();
+    assert!(
+        water == watched.poured(),
+        "not what somebody would have seen"
+    );
+    assert!(water.len() > 2_000, "{} blocks", water.len());
+    assert!(edits(rig.s.drain_effects_for(other)) >= water.len() - 36);
 }

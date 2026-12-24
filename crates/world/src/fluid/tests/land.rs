@@ -106,6 +106,9 @@ impl Land {
                 continue;
             }
             let own = gen.ground_at(p[0], p[2]);
+            // A drowned cave's water stands, whatever runs over it.
+            let runs = own.flow != 0 && p[1] > own.surface;
+            assert_eq!(is_river(is), runs, "{p:?} in {own:?}");
             if p[1] <= own.surface {
                 walked.in_caves += 1;
             } else if is == STILL {

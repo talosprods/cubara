@@ -22,8 +22,8 @@ fn with_a_floor() -> Server {
 }
 
 /// A pour, dug and built round for ten seconds, with a chunk that somebody else changed
-/// put in and a save loaded half way: the world's hash after every tick, and how many
-/// chunks' codes were worked out in all.
+/// put in half way and a save of a second and a half before loaded: the world's hash after
+/// every tick, and how many chunks' codes were worked out in all.
 fn a_flood(cap: usize) -> (Vec<u64>, usize) {
     // The same floor with a wall and a second spring on it, as another machine left it.
     let mut other = with_a_floor();
@@ -34,6 +34,8 @@ fn a_flood(cap: usize) -> (Vec<u64>, usize) {
     other.set_block([6, TOP, 6], blocks.water);
     let shard = other.extract_shard(&[ChunkCoord::from_block(3, TOP, 3)]);
 
+    let name = format!("cubara-fluid-cache-{cap}-{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
     let mut s = with_a_floor();
     s.fluids.cache.cap = cap;
     s.set_block([-2, TOP, -1], blocks.water);
@@ -54,10 +56,10 @@ fn a_flood(cap: usize) -> (Vec<u64>, usize) {
         if tick == 200 {
             s.install_shard(&shard);
         }
-        if tick == 330 {
-            let name = format!("cubara-fluid-cache-{cap}-{}", std::process::id());
-            let dir = std::env::temp_dir().join(name);
+        if tick == 240 {
             s.save_to(&dir).expect("saved");
+        }
+        if tick == 330 {
             assert!(s.load_from(&dir), "it loads");
             std::fs::remove_dir_all(&dir).ok();
             s.fluids.cache.cap = cap;
