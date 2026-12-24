@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::basin::Basin;
-use super::land::{LandField, LandSampler, NearSeas};
+use super::land::{LandField, LandRules, LandSampler, NearSeas};
 use super::level::compute_window;
 use super::node::{wet_state, MapNode, NodeGrid, NodeWater};
 use super::river_line::LineEnv;
@@ -145,6 +145,17 @@ impl<S: Steepness> RegionBuilder<S> {
         }
     }
 
+    /// The regions of the land of `rules` (`docs/LAND.md` §7). The steepness
+    /// must have been given the same rules.
+    pub fn with_rules(mut self, rules: LandRules) -> Self {
+        assert!(
+            self.made.is_empty(),
+            "the rules come before the first region"
+        );
+        self.land = LandField::with_rules(self.seed, rules);
+        self
+    }
+
     /// The humidity raised by `per_mille` everywhere (see
     /// [`WaterEnv::wet_shift`](super::water::WaterEnv::wet_shift)).
     pub fn with_wet_shift(mut self, per_mille: i32) -> Self {
@@ -259,7 +270,7 @@ impl<S: Steepness> RegionBuilder<S> {
         let near = self.steep.near(lo, hi);
         let (slo, shi) = window.blocks();
         let seas = NearSeas::over(slo, shi);
-        let sampler = LandSampler::new(&self.land, &seas);
+        let sampler = LandSampler::new(&self.land, &seas).for_level(window.level);
         let env = LineEnv {
             seed: self.seed,
             land: &sampler,

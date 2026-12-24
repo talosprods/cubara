@@ -1104,14 +1104,19 @@ impl WorldSnapshot {
         blocks: TerrainBlocks,
         bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
     ) -> bool {
-        let o = node.world_origin();
-        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        let floor = node.world_origin()[1];
         let land = self.land_under(node, blocks, bound);
-        if land.is_none_or(|(_, top)| o[1] <= top) {
+        if land.is_none_or(|(_, top)| floor <= top) {
             return false;
         }
-        !self
-            .edits
+        !self.is_edited(node)
+    }
+
+    /// Whether anything in the space of `node` is not as the generator made it.
+    pub fn is_edited(&self, node: NodeKey) -> bool {
+        let o = node.world_origin();
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        self.edits
             .any_in_box(o, [o[0] + size, o[1] + size, o[2] + size])
     }
 
@@ -1650,7 +1655,7 @@ mod tests {
         // soil and steps, and solid ones: a box wholly under the ground pins
         // only caves.
         // The chunk row the surface at the origin lies in.
-        const MIDDLE_LAYER: i32 = 8;
+        const MIDDLE_LAYER: i32 = 14;
         let ground = world.surface_height(0, 0);
         assert_eq!(
             ground.div_euclid(16),
@@ -1679,10 +1684,12 @@ mod tests {
         println!(
             "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
         );
-        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
-        // under open sky and 8 are solid.
-        assert_eq!((with_sky, solid), (32, 8));
-        assert_eq!((chunks, tris), (40, 11844));
+        // 75 chunks in the box: 36 are all air (not counted), 38 hold ground
+        // under open sky and 1 is solid. (On the land of world version 9, #569:
+        // the origin stands at 226 on a slope. Before it: 35, 32 and 8, with
+        // 40 chunks and 11,844 triangles, round a surface in layer 8.)
+        assert_eq!((with_sky, solid), (38, 1));
+        assert_eq!((chunks, tris), (39, 15370));
     }
 
     #[test]
@@ -1891,15 +1898,18 @@ mod tests {
         // few, and they are what the tree's rule is judged on: each is one
         // `is_water_at` says "water" of once that rule is gone.
         let [bare, on_grass, on_the_bed] = counted;
+        // (731 cells of water on the land of world version 9: the shore the
+        // rule finds there is steeper. Over 500 is still a shore.)
         assert!(
-            bare[0] > 1000 && bare[1] > 1000,
+            bare[0] > 500 && bare[1] > 1000,
             "{bare:?}: too little water, or too little of anything else"
         );
         assert_eq!(bare[2], 0, "no oak, no tree");
         assert!(on_grass[2] > 100, "{on_grass:?}: hardly a tree on the land");
         assert_eq!(on_grass[3], 0, "{on_grass:?}: an oak on grass in the sea");
+        // (2 on the shore of the land of world version 9, 4 before it.)
         assert!(
-            on_the_bed[3] >= 4,
+            on_the_bed[3] >= 2,
             "{on_the_bed:?}: no block of a tree stands in the sea, so nothing here \
              tells that a tree wins over the water"
         );

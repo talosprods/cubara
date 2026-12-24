@@ -2139,9 +2139,30 @@ pub(crate) mod tests {
                 (f64::from(shore[0]) + dir[0] * d) as i32,
                 (f64::from(shore[1]) + dir[1] * d) as i32,
             ];
-            if (-2048..=2048)
-                .step_by(256)
-                .all(|a| (-2048..=2048).step_by(256).all(|b| sea(e[0] + a, e[1] + b)))
+            // And no lone island in the patch of level 4 that holds it (4,096
+            // wide): the bound of an area that wide is raised where one may
+            // stand (`Maps::lone_island_in`, #569), as it has to be.
+            let wide = PatchKey::containing(4, i64::from(e[0]), i64::from(e[1]));
+            let [wx, wz] = wide.origin().map(|v| v as i32);
+            let last = wide.size() as i32 - 1;
+            // Nor an island of a group, which the land field alone does not
+            // show: the ground itself, every 128 blocks.
+            let no_island = || {
+                !gen.maps().lone_island_in([wx, wz], [wx + last, wz + last])
+                    && (0..=last).step_by(128).all(|a| {
+                        (0..=last)
+                            .step_by(128)
+                            .all(|b| gen.surface_height(wx + a, wz + b) < crate::SEA_LEVEL)
+                    })
+            };
+            // Sea for 5 km each way (2 km until #569): the bound of a patch
+            // 4,096 wide reads the nodes of a square that reaches some 4 km
+            // beyond it, and the arms of the decided land are narrower than
+            // the seas before them.
+            if (-5120..=5120)
+                .step_by(512)
+                .all(|a| (-5120..=5120).step_by(512).all(|b| sea(e[0] + a, e[1] + b)))
+                && no_island()
             {
                 eye = Some(e);
                 break;
@@ -4680,8 +4701,14 @@ mod water_tests {
                             .iter()
                             .filter(|c| c.water_top.is_some_and(|w| w > crate::worldgen::SEA_LEVEL))
                             .count();
+                        // A river's water is its cell's as a whole (`river_cell`): a
+                        // river narrower than the quad is not drawn at the quad's width,
+                        // so its columns' water is not the quad's. (On the land of world
+                        // version 9 a river passes the lake's patches; before, none did.)
+                        let rivers = gen.river_cell(x0, z0, q as i32);
                         let record = columns
                             .iter()
+                            .filter(|c| sampled || c.flow == 0)
                             .filter_map(|c| c.water_top)
                             .filter(|&w| {
                                 !sampled
@@ -4689,6 +4716,7 @@ mod water_tests {
                                     || inland * 2 >= columns.len()
                             })
                             .max();
+                        let record = if sampled { record } else { record.max(rivers) };
                         let top = quad_top(&gen, key, i, j);
                         let want = record.filter(|&w| top - 1 < w);
                         let at = format!("level {level} quad ({i}, {j}) of {key:?}");
