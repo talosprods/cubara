@@ -576,13 +576,16 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   `a_chunk_asks_some_dozens_of_draws`. `the_network_is_the_same_on_every_system`. In `maps_tests.rs`: `a_valleys_level_is_the_lowest_node_of_its_square`
   and `a_canyon_lifts_the_valleys_level_with_its_land`.
 
-**Step 2. Galleries and rooms in the blocks.**
+**Step 2. Galleries and rooms in the blocks.** **Built**, with the ramps, shafts and halls of step 3: they are pieces of the same list.
 - Sees, with the flag: a gallery from inside, a room, a mouth in a cliff.
-- Files: `worldgen/caves.rs` (`hollow`, the roof), `worldgen/mod.rs` (`level0`, the seal's test, `over_tile`, the scratch's memo, `with_cracks`),
+- Files: `worldgen/caves.rs` (`is_cave`: the roof and the pieces), `worldgen/mod.rs` (`level0`, the seal's test, `prepare`), `map/maps.rs` (the switch
+  stands in the maps, so whatever makes a generator of a world has its caves), `world.rs`, `sim` and `server` (a loaded world keeps them),
   `app` (the flag). With the switch on, no coarse level draws a cave and every column's top is its surface.
-- Tests: `a_block_is_cave_from_every_question` (a chunk, a lone block, `is_solid`, a cold and a warm memo). `the_roof_holds` (8, and 2
-  under bare rock). `no_cave_under_a_bed` and `no_water_stands_beside_a_cave`, on the game's land and the rock world. `a_cave_under_the_sea_is_air`.
-  `the_ground_is_whole` (no column's top is under its surface). Goldens `cave_gallery` and `cave_mouth_in_a_wall`, on the test land made with cracks.
+- Tests: `a_block_is_cave_from_every_question` (a chunk, a lone block, `is_solid`, a cold and a warm memo; and nothing is hollow but along a crack).
+  `the_roof_holds` (8, and 2 under bare rock). `no_cave_under_a_bed`, `no_water_stands_beside_a_cave` and `the_seal_holds_water_from_a_cave`, on the game's
+  land and the rock world. `a_cave_under_the_sea_is_air`. `the_ground_is_whole` (no column's top is under its surface). `no_coarse_node_draws_a_cave`.
+  `a_prepared_job_finds_its_valleys_made`. `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens
+  `cave_gallery`, on the test land, and `cave_mouth_in_a_wall`, in a canyon: the test land has no wall steep enough.
 - Counts, printed in the PR: mouths per km of canyon wall (maps with canyons) and per km² round each gate eye. Fewer than one per 2 km of
   wall: the lever is a roof of 2 under any column that stands 6 or more above its lowest neighbour, in the same PR.
 

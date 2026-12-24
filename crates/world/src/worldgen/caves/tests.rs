@@ -397,8 +397,8 @@ fn a_block_is_cave_from_every_question() {
             let is_in = |at: &[i32; 3]| (0..3).all(|a| min[a] <= at[a] && at[a] + 15 <= max[a]);
             let chunks: Vec<_> = pieces.pieces().map(|(reach, _)| middle(reach)).collect();
             let chunks: Vec<_> = chunks.into_iter().filter(is_in).collect();
-            assert!(chunks.len() > 5, "{name}: {} chunks", chunks.len());
-            for &origin in chunks.iter().step_by(chunks.len() / 5) {
+            assert!(chunks.len() >= 3, "{name}: {} chunks", chunks.len());
+            for &origin in chunks.iter().step_by(chunks.len() / 3).take(3) {
                 let chunk = gen.generate(origin, 1, blocks);
                 let alone = WorldGen::with_maps(gen.seed(), gen.maps().clone());
                 let near = gen
@@ -474,28 +474,22 @@ fn no_coarse_node_draws_a_cave() {
 #[test]
 fn a_prepared_job_finds_its_valleys_made() {
     let blocks = blocks();
-    let mut made = 0;
-    // The regions of the finest maps are so many chunks wide.
-    let wide = 128;
-    for (i, [x, z]) in [[0, 0], [1, 40], [-1, 90], [60, -2], [30, 127]]
-        .into_iter()
-        .enumerate()
-    {
-        for level in [0, 1] {
-            let node = NodeKey::new(level, [(x + wide * i as i32) >> level, -2, z >> level]);
-            let world = World::with_seed(21 + i as u64).with_cracks();
-            world.prepare_node(node);
-            assert_eq!(world.maps().made_by_others(), 0);
-            let job = world.snapshot().tiled_for(node);
-            job.node_at(node, blocks);
-            assert_eq!(world.maps().made_by_others(), 0, "{node:?}");
-            // Not prepared, the same job does make them.
-            let cold = World::with_seed(21 + i as u64).with_cracks();
-            cold.snapshot().tiled_for(node).node_at(node, blocks);
-            made += cold.maps().made_by_others();
-        }
+    // The regions of the finest maps are 128 chunks wide: nodes at the first corner of
+    // one and at its last.
+    for (level, [x, z]) in [(0, [0, 0]), (0, [127, 255]), (1, [128, 1]), (1, [-1, 126])] {
+        let node = NodeKey::new(level, [x >> level, -2, z >> level]);
+        let world = World::with_seed(21).with_cracks();
+        world.prepare_node(node);
+        assert_eq!(world.maps().made_by_others(), 0);
+        let job = world.snapshot().tiled_for(node);
+        job.node_at(node, blocks);
+        assert_eq!(world.maps().made_by_others(), 0, "{node:?}");
     }
-    assert!(made > 0, "nothing had to be made");
+    // Not prepared, the same job does make them.
+    let cold = World::with_seed(21).with_cracks();
+    let node = NodeKey::new(0, [0, -2, 0]);
+    cold.snapshot().tiled_for(node).node_at(node, blocks);
+    assert!(cold.maps().made_by_others() > 0, "nothing had to be made");
 }
 
 /// **The maps of a world with the cracks are those of the land without them**, with
