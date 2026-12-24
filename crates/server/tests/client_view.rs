@@ -744,7 +744,7 @@ fn a_thing_on_the_floor_is_told_when_it_changes() {
 
     // Out of the player's reach, or it is picked up at once.
     let mut away = home;
-    away.x = away.x + Fixed::from_blocks(6);
+    away.x += Fixed::from_blocks(6);
     let key = s.sim.entities.spawn_item(stack, away, FixedVec3::ZERO);
     tick(&mut s, &PlayerInputs::default());
     let there = |pos| Effect::FloorItem {
@@ -755,17 +755,24 @@ fn a_thing_on_the_floor_is_told_when_it_changes() {
     };
     let lies = s.sim.entities.sorted()[0].1.pos;
     assert_eq!(floor_news(&mut s, local), [there(lies)]);
+    // Once it has come to rest it costs nothing.
+    for _ in 0..200 {
+        tick(&mut s, &PlayerInputs::default());
+    }
+    floor_news(&mut s, local);
     tick(&mut s, &PlayerInputs::default());
-    let now = s.sim.entities.sorted()[0].1.pos;
-    let expected = if now == lies {
-        vec![]
-    } else {
-        vec![there(now)]
-    };
-    assert_eq!(floor_news(&mut s, local), expected, "only what changed");
+    assert!(
+        floor_news(&mut s, local).is_empty(),
+        "only what changed is told"
+    );
 
     // Somebody who arrives is told what already lies there.
-    let second = add_player(&mut s, [home.x.floor_block(), home.y.floor_block(), 0]);
+    let near = [
+        home.x.floor_block() - 6,
+        home.y.floor_block(),
+        home.z.floor_block(),
+    ];
+    let second = add_player(&mut s, near);
     tick(&mut s, &PlayerInputs::default());
     assert_eq!(floor_news(&mut s, second).len(), 1);
     floor_news(&mut s, local);

@@ -7557,7 +7557,11 @@ fn things_lie_on_the_grass() {
     };
     let tile = |name: &str| cubara_render::load_icon(name).expect(name);
     let looks = FloorLooks {
-        tiles: vec![tile("cobble"), tile("item_wooden_pick"), tile("item_coal")],
+        tiles: vec![
+            tile("cobble"),
+            tile("item_wooden_pick"),
+            tile("item_raw_copper"),
+        ],
         looks: vec![
             None,
             Some(FloorLook::Cube([0; 6])),
@@ -7566,19 +7570,7 @@ fn things_lie_on_the_grass() {
         ],
     };
     let (x, z) = (THINGS_AT.0 as f64, THINGS_AT.1 as f64);
-    for dz in -2..10 {
-        let row: Vec<i32> = (-2..5)
-            .map(|dx| {
-                (0..96)
-                    .rev()
-                    .find(|&y| world.is_solid_at(THINGS_AT.0 + dx, y, THINGS_AT.1 + dz, blocks))
-                    .unwrap_or(-1)
-            })
-            .collect();
-        eprintln!("PROBE z{dz}: {row:?} r{}", Shot::default().region_radius);
-    }
-    let y = ground(THINGS_AT.0, THINGS_AT.1) as f32;
-    let eye = glam::vec3(x as f32 + 0.5, y + 0.9, z as f32 + 2.1);
+    let eye = glam::vec3(x as f32 + 0.5, y + 1.4, z as f32 + 2.2);
     let target = glam::vec3(x as f32 + 0.5, y + 0.1, z as f32 + 0.5);
     let mut shot = Shot {
         width: 960,
@@ -7599,4 +7591,4 @@ fn things_lie_on_the_grass() {
 }
 
 /// A flat bit of grass in the old land.
-const THINGS_AT: (i32, i32) = (8, 8);
+const THINGS_AT: (i32, i32) = (8, 9);

@@ -66,7 +66,7 @@ const PHASE: f64 = 2.399_963;
 /// pile turns. Cubes: one beside, one half on top. Pictures: sheets one behind
 /// the other. PROVISIONAL.
 const CUBE_PILE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.17, 0.02, 0.11], [0.02, 0.19, -0.07]];
-const FLAT_PILE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.13, 0.04, 0.1], [-0.12, 0.09, -0.1]];
+const FLAT_PILE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.16, 0.03, 0.1], [-0.15, 0.07, -0.1]];
 
 /// One or more of the same thing in one block's space.
 #[derive(Clone, Copy, Debug, PartialEq)]
