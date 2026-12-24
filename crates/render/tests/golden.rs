@@ -6958,10 +6958,14 @@ fn sky_picture_of(
 }
 
 /// The empty sky along `look` at each of `hours`, drawn by one scene.
-fn sky_at_hours(look: glam::Vec3, hours: &[Lighting]) -> Option<Vec<Frame>> {
+fn sky_at_hours(
+    (width, height): (u32, u32),
+    look: glam::Vec3,
+    hours: &[Lighting],
+) -> Option<Vec<Frame>> {
     let shot = Shot {
-        width: 192,
-        height: 128,
+        width,
+        height,
         camera: Some((SKY_EYE, look)),
         ..Shot::default()
     };
@@ -7301,7 +7305,7 @@ fn the_sky_is_the_hazes_colour_in_every_direction() {
     // Across from the evening's sun, beside it, and up.
     for look in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 1.2, 0.3]] {
         let look = glam::Vec3::from(look).normalize();
-        let Some(pictures) = sky_at_hours(look, &hours) else {
+        let Some(pictures) = sky_at_hours((192, 128), look, &hours) else {
             headless::skip_or_require_gpu("the_sky_is_the_hazes_colour_in_every_direction");
             return;
         };
@@ -7424,7 +7428,8 @@ fn the_clouds_stand_before_the_stars_and_behind_the_land() {
     // The horizon a little over the picture's lower edge.
     let look = glam::Vec3::new(0.3, 0.45, -0.9);
     let hours = [open, starless(open), shut, starless(shut)];
-    let Some(pictures) = sky_at_hours(look, &hours) else {
+    let size = (480, 270);
+    let Some(pictures) = sky_at_hours(size, look, &hours) else {
         headless::skip_or_require_gpu("the_clouds_stand_before_the_stars_and_behind_the_land");
         return;
     };
@@ -7441,10 +7446,10 @@ fn the_clouds_stand_before_the_stars_and_behind_the_land() {
     assert!(through * 2 < seen, "{through} of {seen} shine through");
 
     let (mut under, mut over) = (0, 0);
-    for y in 0..128 {
-        for x in 0..192 {
-            let ray = pixel_ray(look, (192, 128), (x, y));
-            let at = ((y * 192 + x) * 4) as usize;
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let ray = pixel_ray(look, size, (x, y));
+            let at = ((y * size.0 + x) * 4) as usize;
             let same = pictures[1].pixels[at..at + 4] == pictures[3].pixels[at..at + 4];
             if ray.y < -0.005 {
                 under += 1;
@@ -7454,7 +7459,10 @@ fn the_clouds_stand_before_the_stars_and_behind_the_land() {
             }
         }
     }
-    assert!(under > 500 && over > 5000, "{under} under, {over} clouded");
+    assert!(
+        under > 2000 && over > 20_000,
+        "{under} under, {over} clouded"
+    );
 }
 
 /// A midnight at which the world of seed 7 has heavy clouds.

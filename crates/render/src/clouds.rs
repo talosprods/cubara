@@ -279,7 +279,14 @@ struct Plan {
     frames: u32,
     /// Drawn as fast as goes: the first one, or the first after a jump.
     hurry: bool,
+    /// The clock at the last look.
+    seen: f64,
 }
+
+/// More than this between two frames is a jump of the clock, in days: a quarter
+/// of an hour on it. A running one goes on by less, however fast a day is made
+/// to pass for a look at it.
+const JUMP: f64 = 1.0 / 96.0;
 
 /// What a frame draws: tiles of the next map, from this one on, so many.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -299,6 +306,7 @@ impl Plan {
             done: 0,
             frames: 0,
             hurry: true,
+            seen: now,
         }
     }
 
@@ -311,13 +319,13 @@ impl Plan {
     /// window that stood still -- the map being drawn is of no use, and one of
     /// this moment is drawn in a hurry; the old ones show until it is there.
     fn look(&mut self, now: f64) {
-        let ahead = (self.next - now) / self.every;
-        if !(-2.0..=3.0).contains(&ahead) {
+        if (now - self.seen).abs() > JUMP {
             *self = Self {
                 shown: self.shown,
                 ..Self::new(now, self.tiles)
             };
         }
+        self.seen = now;
     }
 
     /// What this frame draws.
