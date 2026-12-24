@@ -54,7 +54,7 @@ Most caves take a few minutes to walk through. One in ten goes on for half an ho
 | Where does a crack become a cave? | On storeys some 32 blocks apart. One draw per crack and storey: a gallery, a sloping passage, or nothing (§4.3, §4.4) | No water is simulated; every piece is a distance to a line, so every level of detail can ask it |
 | Are floors flat? | From side to side. Where cracks meet the floor lies up to 3 blocks over or under its storey's height, and a gallery goes from the one to the other in steps of a block (§4.4) | The pictures of set 1: with every floor of a storey at one height the section was that of a building |
 | Which storeys? | The valley's level nearby decides: full chance from 80 above it to 48 under it, thinning to nothing 336 under it (§4.3) | §12.22.9: the river nearby, if the cost allows. It costs one read of the maps per square of 512 blocks |
-| How much? | A third of the cracks is a gallery on a main level: chance 0.34. Fewer, and most caves are a passage of a minute; more, and they grow together (§5) | Counted on the game's land |
+| How much? | A third of the cracks is a gallery on a main level: chance 0.33. Fewer, and most caves are a passage of a minute; more, and they grow together (§5) | Counted on the game's land |
 | What does the rock do? | One number per kind of rock, 0 to 4: the share of a gallery's width and height it keeps. Never closed (§4.5) | His words: through every layer, and no rules per rock |
 | Where does it open? | Where a gallery meets a cliff; at sinkholes, pieces with no roof; and under water at a drowned mouth (§4.6, §4.7) | #535 decision 1 and §12.22.9; his words of 2026-11-09 |
 | Water? | Only what the cave rule places: lakes in bowls, a stream in a closed channel, and the water of a drowned cell. Elsewhere the sea's water stands above its bed and nowhere else (§4.7) | Water that is closed by its shape, or by its cell's own border, needs no look at its neighbours and no simulation |
@@ -91,7 +91,7 @@ to 48) inside the node's cell and the eight round it. That is a test, `no_piece_
 
 So an area asks the nodes of the cells it touches and of the cells beside those: **9 nodes for a chunk in the middle of a cell, 16 at a corner**,
 and for each the draws of the one or two storeys its heights touch, but only for the cracks and the nodes whose reach comes near it. That is
-50 draws for a chunk of the main levels in the middle and 154 at most [M], and no valley farther than 288 blocks away is read (`READS`).
+42 draws for a chunk of the main levels in the middle and 142 at most [M], and no valley farther than 288 blocks away is read (`READS`).
 Where the chance is 0 for every storey a chunk's heights touch, it stops after one read of `V`.
 The result is a short list of pieces, each with its box, in a fixed order (cell, storey, kind): `Network::over(valley, min, max)`.
 
@@ -117,8 +117,8 @@ The result is a short list of pieces, each with its box, in a fixed order (cell,
 | `d` | Chance | |
 |---|---|---|
 | over 80 | 0 | mountains above the valleys are solid rock |
-| from -48 up to 80 | 86 (0.34) | **the four main levels** |
-| -336 to -48 | `86 * (336 + d) / 288` | **the deep**: thinner with every storey, eight or nine of them |
+| from -48 up to 80 | 84 (0.33) | **the four main levels** |
+| -336 to -48 | `84 * (336 + d) / 288` | **the deep**: thinner with every storey, eight or nine of them |
 | under -336 | 0 | no caves, to any depth |
 
 `V` jumps at the edge of a square. That is harmless: it changes a chance, never a shape.
@@ -148,7 +148,7 @@ At a node, per storey, with `a` the number of galleries and ramps that end there
 | `a >= 3` | **Room**: half an ellipsoid on the floor, 5 to 11 blocks in radius each way, 4 to 9 high |
 | `a = 2` | one in four a small room, radius and height 4 to 6; else the galleries simply meet |
 | `a = 1` | **A dead end**: one in two ends in a chamber, radius and height 3 to 5; in the others the last third of the gallery narrows to a slot |
-| `a >= 2`, one draw in 96 | **Great hall** instead of the room: radius 20 to 44, 14 to 24 high. About one per 500 by 500 blocks where all four main levels are there [M] |
+| `a >= 2`, one draw in 48 | **Great hall** instead of the room: radius 20 to 44, 14 to 24 high. About one per 500 by 500 blocks where all four main levels are there [M] |
 | `a >= 1` here and on the storey below, one draw in 4 | **Shaft**: a well of radius 2 or 3 from this floor down into the room or gallery below. Round its mouth lies a rim of floor 2 wide with 3 high of air over it: a well alone would cut every passage that meets there |
 
 **The cross-section of a gallery.** Row `t` counts up from the floor row, 0 to `h - 1`. A block is in the gallery when its row is one of those and its
@@ -279,24 +279,25 @@ under a cone, over 100 pipes; catches a crack that is asked before the volcano).
 
 The lengths and shares below were counted in step 1 by `examples/cave_plan`, from the real rule on the game's own land: 64 km² round the
 four eyes of the gate. The design began with a sum on an endless lattice with no land over it. Real caves came out shorter, since the ground
-cuts the two highest storeys off in every valley, so the chance went up from 0.30 to 0.34.
+cuts the two highest storeys off in every valley, so the chance went up from 0.30 to 0.33.
 
 | | |
 |---|---|
 | **Headroom** | A gallery is 3 to 5 high and 3 to 6 wide in rock of number 4. Never under 2 high and 1 wide: the player is 1.8 by 0.6 [R: `physics.rs`]. Nobody crawls |
 | **The floor** | Level along a whole storey. A ramp takes one step in two blocks; a jump clears 1.27 [C from `JUMP_SPEED` and gravity] |
 | **A shaft** | A drop of some 25 blocks into the level below. A way down for who builds or brings water; a way up for who stacks blocks |
-| **How much cave** | 13 km of passage per km² on each of the two lower main levels, 10 and 5 on the two over them, which come out of the ground in places. 62 km in the deep, all its storeys together. Open space is some 0.7% of the rock of the main levels [C], against 5.4% of all rock today [M] |
-| **Meeting a cave by digging** | A level tunnel at a main level's height meets a gallery every 120 blocks on average [C]. One shaft in four dug straight down through all four main levels falls into one [C] |
-| **How long a cave is**, walking every passage once at 5 blocks a second | On the main levels a quarter of all passage lies in caves under 300 blocks (a minute), half under 1,000 (3 minutes), a quarter over 3,300 (11 minutes), a tenth over 7,800 (26 minutes). The longest in 64 km²: 27 km |
-| **For who climbs down shafts** | Nearly all of it is one cave. One place in four that can have a shaft has one (`SHAFTS`), and that joins every storey to the next. Fewer of them part the caves only slowly: at one in 32 half of the passage still lies in caves over 5 km [M, no land over it]. Stepping off the edge kills him: a fall of 32 blocks |
-| **In the deep** | Half of the passage lies in pieces under 310 blocks, a tenth in caves over 2,900. Short lone passages, found by digging |
-| **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 43% are dead ends, 38% lead on, and at 18% three or four ways meet in a room. 38% of all passage lies in a cave with a loop |
-| **Where he must dig** | Inside a system: only where the roof cuts a gallery short under rising ground. Between systems: always. From a dead end, 67 blocks on along the same line stands the next node, and four times in five it has a cave [C] |
-| **Why 0.34** | At 0.25, 0.30, 0.34 and 0.35 half of the passage lies in caves under 330, 560, 990 and 1,400 blocks, and a tenth in caves over 1,300, 3,000, 7,800 and 18,900. 0.34 gives the minutes §2 promises; at 0.35 one in ten goes on for an hour |
+| **How much cave** | 8.5 km of passage per km² on each of the two lower main levels, 6.8 and 3.5 on the two over them, which come out of the ground in places. 41 km in the deep, all its storeys together. Open space is some 0.7% of the rock of the main levels [C], against 5.4% of all rock today [M] |
+| **Meeting a cave by digging** | A level tunnel at a main level's height meets a gallery every 240 blocks on average [C]. One shaft in five or six dug straight down through all four main levels falls into a cave [C] |
+| **How long a cave is**, walking every passage once at 5 blocks a second | On the main levels a quarter of all passage lies in caves under 360 blocks (a minute), half under 1,030 (3½ minutes), a quarter over 3,200 (11 minutes), a tenth over 7,700 (26 minutes). The longest in 64 km²: 26 km |
+| **For who climbs down shafts** | Nearly all of it is one cave. One place in four that can have a shaft has one (`SHAFTS`), and that joins every storey to the next. Fewer of them keep the caves apart for him too: at one in 16 half of the passage lies in caves under 2.3 km and a tenth over 25 [M, no land over it]. Stepping off the edge kills him: a fall of 32 blocks |
+| **In the deep** | Half of the passage lies in pieces under 440 blocks, a tenth in caves over 3,800. Short lone passages, found by digging |
+| **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 44% are dead ends, 38% lead on, and at 17% three or four ways meet in a room. 32% of all passage lies in a cave with a loop |
+| **Seeing ahead** | A crack bends every 33 blocks. At half of the places in a gallery one sees no farther on than 28 blocks, at one in ten over 54, and nowhere more than 120 |
+| **Where he must dig** | Inside a system: only where the roof cuts a gallery short under rising ground. Between systems: always. From a dead end, 100 blocks on along the same line stands the next node, and three times in four it has a cave [C] |
+| **Why 0.33** | At 0.25, 0.30, 0.33 and 0.35 half of the passage lies in caves under 450, 740, 1,030 and 1,570 blocks, and a tenth in caves over 1,900, 3,900, 7,700 and 17,500. 0.33 gives the minutes §2 promises; at 0.35 one in ten goes on for an hour |
 
 **What the walls show.** A cave adds nothing to the rock's rules; it cuts the rock open.
-- The bands of colour of the layers it runs through (#570 decision 6). A gallery of 67 blocks under folded land crosses several.
+- The bands of colour of the layers it runs through (#570 decision 6). A gallery of 100 blocks under folded land crosses several.
 - The layer's ore where a cluster is cut. #570 measures a cluster's size by the distance to the open land, and a cave's wall is not land.
   So a mouth shows the small clusters of the surface, and a gallery 200 blocks in shows what 200 blocks of digging would have shown.
 - Wide and narrow: he reads the rock's number from the cave's shape before he knows the rock.
@@ -309,7 +310,7 @@ pub const CELL: [i64; 2] = [87 * 16, 41 * 16];   // from a cell to the next alon
 pub const STOREY: i32 = 32;          // blocks between storeys
 pub const STOREY_BASE: i32 = 8;      // storey k lies at STOREY_BASE + STOREY * k
 pub const SWAY: i32 = 3;             // a node's floor lies up to so many blocks over or under that
-pub const GALLERY_CHANCE: i32 = 86;  // of 256, on a main level
+pub const GALLERY_CHANCE: i32 = 84;  // of 256, on a main level
 const MAIN_ABOVE: i32 = 80;          // the main levels: storeys from MAIN_BELOW under V up to MAIN_ABOVE over it
 const MAIN_BELOW: i32 = 48;
 const DEEP_END: i32 = 336;           // no chance from here under V
@@ -409,9 +410,9 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 
 | Work | Budget | How estimated |
 |---|---|---|
-| A chunk with no piece in reach (two in three on the main levels, every one elsewhere) | **1 µs** | 50 draws in the middle [M] and a few box tests. Where the chance is 0, one read of `V` |
+| A chunk with no piece in reach (seven in ten on the main levels, every one elsewhere) | **1 µs** | 42 draws in the middle [M] and a few box tests. Where the chance is 0, one read of `V` |
 | A chunk with a gallery | **15 µs** | 256 columns against three stretches of line, then some 800 blocks: a compare each and the rock's number [E] |
-| The mean chunk of the main levels | **4 µs** | one in three has the box of a piece in reach [M] |
+| The mean chunk of the main levels | **4 µs** | 28% have the box of a piece in reach [M] |
 | A column | less than today | no cave sample; the pit walk only under a sinkhole |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
@@ -423,8 +424,8 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 
 **The budget in one line:** generation of a level-0 chunk gets no slower at the median or at p99 of `--bench worldgen`, and the cave's share of it stays under 4 µs.
 **Step 1 measured it first**, on 1,000 chunks of the main levels round the four gate eyes (`examples/cave_plan`). GitHub's Linux, a shared and slower
-machine, gave 1.3 µs for a chunk with nothing in reach; 1.9 µs and 4.6 µs for one with pieces (the pieces, and its 4,096 blocks); 3.1 µs for the
-mean chunk; 1.0 µs for the pieces of a block asked alone; 0.08 µs for a valley's level. A laptop's numbers are pending, and they are the ones
+machine, gave in two runs 0.9 and 1.3 µs for a chunk with nothing in reach; 5.2 and 8.2 µs for one with pieces, its 4,096 blocks included; 2.1 and
+3.2 µs for the mean chunk; 0.8 and 1.0 µs for the pieces of a block asked alone; 0.1 µs for a valley's level. A laptop's numbers are pending, and they are the ones
 that count. Step 5 adds the `--bench worldgen` and gate rows.
 
 **Triangles.** Cave walls were 23.3% of the quads of a scene in September [R: `BENCHMARKS.md` ⁴⁷]. With an eighth of the open space, and none
@@ -631,11 +632,11 @@ a wall is rock at every coarse level. Showing it needs a limit that still nests 
 ## 11. Pictures before building
 
 Made by the step named, shown to the owner before the next step starts. No text in a picture. Every set from the ground and from the
-air, but for set 1, which is a plan and a section made outside the game.
+air, but for set 1, which is made outside the game.
 
 | Set | Step | What is compared | Views |
 |---|---|---|---|
-| 1. The network | 1 | The chance: 0.25, 0.30, 0.35. The cell: 48, 64, 96. The grid along the map's axes, and at 25 degrees to them (chosen) | A plan of one main level over 2 km. A section through a hill and its valley, all storeys |
+| 1. The network | 1 | The chance: 0.25, 0.30, 0.33 (chosen), 0.35. The cell: 48, 64, 96 (chosen), 128. The grid along the map's axes, and at 25 degrees to them (chosen). Floors all at one height, and up to 3 higher or lower (chosen) | A plan of one main level over 2 km. A section through a hill and its valley, all storeys. From inside a gallery and a hall |
 | 2. A gallery | 2 | Width and height: 2 to 4, 3 to 6 (chosen), 4 to 8 | From inside at eye height, lit as today. A cliff with mouths, from its foot and from the air |
 | 3. A canyon wall | 2 | The roof under bare rock: 8, 2 (chosen). Storeys 24, 32 (chosen), 40 apart | From the canyon's floor and from the far rim (maps with canyons) |
 | 4. A sinkhole | 4 | A sloping hole 3 wide (chosen), the same 5 wide, an open shaft straight down | From ten blocks away on the ground, and from the air over a square kilometre |
@@ -656,7 +657,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 | 6 | High mountains are solid. Their caves are in their feet | Levels that follow the ground up: caves in every peak, and more to draw where the gate is tightest | the same window |
 | 7 | Under the main levels the caves thin out and stop some 340 blocks under the valley | Stop at 200. Or never stop: a thin deep without end | `DEEP_END` |
 | 8 | You walk upright everywhere: at least 3 high and 1 wide, mostly 3 to 5 high and 3 to 6 wide | The real sizes (most passages under 2.4 m [S]) with places to crawl. The game has no crawling | the sizes in `cracks.rs` |
-| 9 | A gallery climbs or falls by up to 6 blocks along its way, in steps of one. Sloping passages join the levels on foot; shafts are drops, which join nearly all caves into one for who climbs down | Every floor flat, like a building's. One shaft in 32 places, or none: the caves stay apart for him too, more or less (§5) | `SWAY`, `RAMP_SHARE`, `SHAFTS` |
+| 9 | A gallery climbs or falls by up to 6 blocks along its way, in steps of one. Sloping passages join the levels on foot; shafts are drops, which join nearly all caves into one for who climbs down | Every floor flat, like a building's. One shaft in 16 places, or none: the caves stay apart for him too (§5) | `SWAY`, `RAMP_SHARE`, `SHAFTS` |
 | 10 | Where three or more passages meet there is a room, and now and then a great hall, one per 500 by 500 blocks | No halls. Or halls as a place of their own, with their own rules | `ROOM`, `HALL`, `HALLS` |
 | 11 | The rock decides how wide a cave is, and never closes it. A third of the rocks leaves it whole, a third halves it, a third leaves a slot | A rock that closes caves: he said a cave goes through every layer. Or no effect at all | `cave` in `rock::ROCKS` |
 | 12 | The ground has no holes, but for a sloping one you can walk into, about two a square kilometre of low land | None: the only ways in are cliffs and digging. Or twice as many. Or open shafts you can fall into | `SINKHOLES`, `SINKHOLE_DEPTH` |
@@ -695,7 +696,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
    square's edge; a larger `SWAY` makes galleries steeper.
 4. **The cost is measured on GitHub's machine only** (§7). The block asked alone gets slower (30 ns against some 10)
    if the memo misses often; the mesher's looks across a chunk's border are the case to measure.
-5. **How much cave is a balance on an edge.** From 0.30 to 0.35 one cave in ten grows from ten minutes to an hour, and every rule that joins or parts
+5. **How much cave is a balance on an edge.** From 0.30 to 0.35 one cave in ten grows from a quarter of an hour to an hour, and every rule that joins or parts
    two passages moves it too. §5 is counted anew with each of them.
 6. **An underground river that is level water** may not be what he pictured. It is what the flow rules of #345 can hold today.
 7. **Ore in cave walls** (choice 17): a cave 200 blocks into a hill is 200 blocks of digging for free. Whether that takes too much from
