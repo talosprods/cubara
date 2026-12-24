@@ -1104,14 +1104,19 @@ impl WorldSnapshot {
         blocks: TerrainBlocks,
         bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
     ) -> bool {
-        let o = node.world_origin();
-        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        let floor = node.world_origin()[1];
         let land = self.land_under(node, blocks, bound);
-        if land.is_none_or(|(_, top)| o[1] <= top) {
+        if land.is_none_or(|(_, top)| floor <= top) {
             return false;
         }
-        !self
-            .edits
+        !self.is_edited(node)
+    }
+
+    /// Whether anything in the space of `node` is not as the generator made it.
+    pub fn is_edited(&self, node: NodeKey) -> bool {
+        let o = node.world_origin();
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        self.edits
             .any_in_box(o, [o[0] + size, o[1] + size, o[2] + size])
     }
 

@@ -1816,6 +1816,17 @@ struct SearchDone {
     open_to_sky: bool,
 }
 
+impl SearchDone {
+    /// Take out of [`sky`](Self::sky) what is no longer empty. The search
+    /// worked on the world as it was when it began; what somebody built in the
+    /// air since, or water that ran through it, is meshed like any ground.
+    /// [`NodeStreaming::invalidate`] does not ask for it: it asks for what is
+    /// selected or drawn, and this node may become both with this very answer.
+    fn drop_sky_built_in(&mut self, world: &World) {
+        self.sky.retain(|&n| !world.is_edited(n));
+    }
+}
+
 /// The answer to the search `(generation, frame, cameras)`: the render
 /// distance of `rings` round the first of `cameras`, and what of it can be
 /// seen from any of them by the
@@ -2378,9 +2389,10 @@ impl NodeStreaming {
         &mut self,
         renderer: &mut Renderer,
         world: &World,
-        done: SearchDone,
+        mut done: SearchDone,
         laps: &mut impl Laps,
     ) {
+        done.drop_sky_built_in(world);
         let Answered { unload, load } = self.take_answer(done);
         renderer.apply_node_updates(leaving(unload, &self.selection), std::iter::empty());
         laps.count(Count::Asked, load.len() as u64);
@@ -4380,6 +4392,34 @@ mod tests {
         assert_eq!(s.links.get(&over), Some(&visibility::OPEN));
         assert_eq!(s.links.get(&built_in), Some(&closed), "what a mesh found");
         assert!(!s.links.contains_key(&under));
+    }
+
+    /// **Air that somebody built in while the search ran is meshed**: the
+    /// search began when it was empty and says it is sky, and nobody else asks
+    /// for it, for it was neither selected nor drawn when the block came.
+    #[test]
+    fn a_block_put_in_the_sky_while_the_search_ran_is_meshed() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let here = NodeKey::containing(center, 0);
+        let built_in = NodeKey::containing(ChunkCoord::new(3, 5, -2), 0);
+        let mut done = SearchDone {
+            sky: vec![here, built_in],
+            ..answer_of(&s, center, selected.iter().copied(), [here, built_in])
+        };
+
+        let mut world = World::new();
+        world.set_block(
+            3 * 16 + 15,
+            5 * 16,
+            -2 * 16 + 7,
+            cubara_voxel::BlockId::STONE,
+        );
+        done.drop_sky_built_in(&world);
+        let answered = s.take_answer(done);
+        assert_eq!(answered.load, [(built_in, None)], "only what was built in");
+        assert!(s.resident.contains(&here) && !s.resident.contains(&built_in));
     }
 
     /// **A drawn node leaves only once all that draws its space at the
