@@ -26,14 +26,15 @@ use crate::item::ToolKind;
 use crate::light::MAX_LIGHT;
 use crate::mesh::Face;
 
-/// The physical shape a material comes in. Phase 1 has only `Full`; a
-/// material with more (`Stair`, `Slab`, …) would expand to one id per shape
-/// (§3.2). The one-element match in [`Shape::expand`] is written this way now
-/// because it costs nothing and is the actual current data — not a slot
-/// reserved for a shape that doesn't exist yet.
+/// The physical shape a material comes in. A material with more (`Stair`,
+/// `Slab`, …) would expand to one id per shape (§3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Shape {
     Full,
+    /// Every form a fluid takes: one id for each [`FluidState`]
+    /// (`docs/WATER_FLOW.md` §4.1). A state is a shape here because the two
+    /// are one problem (§3.5): what flows lower is a lower block.
+    Fluid,
     /// Two crossed pictures, not solid: a plant (`docs/SEASONS.md` §8.2). The
     /// terrain's mesher draws nothing for it; the props pass does
     /// (`cubara_render::props`). A material's one shape names the block, as
@@ -42,19 +43,64 @@ pub enum Shape {
 }
 
 impl Shape {
-    /// The expanded block name for this material+shape pair. `Full` is a
-    /// material's base form, so it takes the material's own name; a future
-    /// shape would append a suffix (e.g. a stairs variant).
-    fn expand(self, material_name: &str) -> String {
+    /// The blocks this material+shape pair becomes: the name of each, and what
+    /// it is of a fluid. `Full` and a fluid's source are a material's base
+    /// form, so they take the material's own name; the others append a suffix.
+    fn expand(self, material_name: &str) -> Vec<(String, Option<FluidState>)> {
         match self {
-            Shape::Full | Shape::Cross => material_name.to_string(),
+            Shape::Full | Shape::Cross => vec![(material_name.to_string(), None)],
+            Shape::Fluid => FluidState::ALL
+                .iter()
+                .map(|&state| (state.name_of(material_name), Some(state)))
+                .collect(),
+        }
+    }
+}
+
+/// How far a fluid flows over level ground from what feeds it, in blocks: as
+/// many flowing levels as there are.
+pub const FLUID_REACH: u8 = 7;
+
+/// What one cell of a fluid is (`docs/WATER_FLOW.md` §4.1; issue #345
+/// decision 1). Which block it is follows from the fluid's name
+/// ([`BlockRegistry::fluid_block`]), as names are what a block is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FluidState {
+    /// It stands: what generation places, and what a player pours.
+    Source,
+    /// It moves, this many blocks from what feeds it: 1 to [`FLUID_REACH`],
+    /// and 1 is the thickest.
+    Flowing(u8),
+    /// It moves, and there is more of it above.
+    Falling,
+}
+
+impl FluidState {
+    /// Every state: the source, the levels it flows in, and falling.
+    pub const ALL: [FluidState; FLUID_REACH as usize + 2] = {
+        let mut all = [FluidState::Source; FLUID_REACH as usize + 2];
+        let mut level = 1;
+        while level <= FLUID_REACH {
+            all[level as usize] = FluidState::Flowing(level);
+            level += 1;
+        }
+        all[level as usize] = FluidState::Falling;
+        all
+    };
+
+    /// The name of the block that is `material` in this state.
+    fn name_of(self, material: &str) -> String {
+        match self {
+            FluidState::Source => material.to_string(),
+            FluidState::Flowing(level) => format!("{material}_flowing_{level}"),
+            FluidState::Falling => format!("{material}_falling"),
         }
     }
 }
 
 /// Which texture each face of a block samples, by name — resolved to a
 /// texture-array layer by `cubara-render`, not here (§3.2).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub enum Faces {
     /// Every face uses the same texture.
     All(String),
@@ -353,9 +399,11 @@ impl fmt::Display for RegistryError {
 impl std::error::Error for RegistryError {}
 
 /// A block's runtime entry: everything the registry knows about one id.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 struct Entry {
     name: String,
+    /// What this block is of a fluid; `None` for a block that is none.
+    fluid: Option<FluidState>,
     solid: bool,
     /// `None` only for air, which isn't authored as a [`Material`].
     faces: Option<Faces>,
@@ -427,6 +475,7 @@ impl BlockRegistry {
     pub fn from_materials(materials: Vec<(PathBuf, Material)>) -> Result<Self, RegistryError> {
         struct Expanded {
             name: String,
+            fluid: Option<FluidState>,
             solid: bool,
             faces: Faces,
             file: PathBuf,
@@ -459,8 +508,11 @@ impl BlockRegistry {
                     file: file.clone(),
                 });
             }
-            for &shape in &material.shapes {
-                let name = shape.expand(&material.name);
+            let blocks = material.shapes.iter().flat_map(|&shape| {
+                let blocks = shape.expand(&material.name).into_iter();
+                blocks.map(move |(name, fluid)| (shape, name, fluid))
+            });
+            for (shape, name, fluid) in blocks {
                 if let Some(first) = first_seen.get(&name) {
                     return Err(RegistryError::DuplicateName {
                         name,
@@ -471,6 +523,7 @@ impl BlockRegistry {
                 first_seen.insert(name.clone(), file.clone());
                 expanded.push(Expanded {
                     name,
+                    fluid,
                     solid: material.solid,
                     faces: material.faces.clone(),
                     file: file.clone(),
@@ -495,6 +548,7 @@ impl BlockRegistry {
 
         let mut entries = vec![Entry {
             name: "cubara:air".to_string(),
+            fluid: None,
             solid: false,
             faces: None,
             file: PathBuf::new(),
@@ -520,6 +574,7 @@ impl BlockRegistry {
             by_name.insert(e.name.clone(), id);
             entries.push(Entry {
                 name: e.name,
+                fluid: e.fluid,
                 solid: e.solid,
                 faces: Some(e.faces),
                 file: e.file,
@@ -607,6 +662,18 @@ impl BlockRegistry {
     /// Whether `id` is water: a block of the water pass (#340 decision 1).
     pub fn is_water(&self, id: BlockId) -> bool {
         self.render_pass(id) == RenderPass::Water
+    }
+
+    /// What `id` is of a fluid, or `None` for a block that is none (#345).
+    pub fn fluid_state(&self, id: BlockId) -> Option<FluidState> {
+        self.entries.get(id.0 as usize).and_then(|e| e.fluid)
+    }
+
+    /// The block that is the fluid `material` in `state`: the way back from
+    /// [`fluid_state`](Self::fluid_state). `None` where `material` is no fluid.
+    pub fn fluid_block(&self, material: &str, state: FluidState) -> Option<BlockId> {
+        self.id_of(&state.name_of(material))
+            .filter(|&id| self.fluid_state(id) == Some(state))
     }
 
     /// How much work breaking `id` takes, or `None` if it cannot be broken
@@ -781,6 +848,74 @@ mod tests {
             !registry.is_water(BlockId(999)),
             "an unknown id is not water"
         );
+    }
+
+    /// The game's own blocks.
+    fn shipped() -> BlockRegistry {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+        BlockRegistry::load(&dir).expect("assets/blocks must parse and validate")
+    }
+
+    /// Issue #345 decision 1: the game's water is nine blocks, each named for
+    /// its state, and the way from a state to its block and back ends where it
+    /// began. No other block is of a fluid.
+    #[test]
+    fn water_is_nine_blocks_and_each_state_finds_its_own() {
+        let registry = shipped();
+        let names: Vec<&str> = registry
+            .ids()
+            .filter(|&id| registry.fluid_state(id).is_some())
+            .map(|id| registry.name_of(id).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "cubara:water",
+                "cubara:water_falling",
+                "cubara:water_flowing_1",
+                "cubara:water_flowing_2",
+                "cubara:water_flowing_3",
+                "cubara:water_flowing_4",
+                "cubara:water_flowing_5",
+                "cubara:water_flowing_6",
+                "cubara:water_flowing_7",
+            ]
+        );
+        for state in FluidState::ALL {
+            let id = registry
+                .fluid_block("cubara:water", state)
+                .unwrap_or_else(|| panic!("no block for {state:?}"));
+            assert_eq!(registry.fluid_state(id), Some(state));
+        }
+        let source = registry.fluid_block("cubara:water", FluidState::Source);
+        assert_eq!(source, registry.id_of("cubara:water"), "a source is water");
+        assert_eq!(
+            registry.fluid_block("cubara:stone", FluidState::Source),
+            None,
+            "stone does not flow"
+        );
+        assert_eq!(registry.fluid_state(BlockId(999)), None);
+    }
+
+    /// Everything the light, the mesher and a player ask of water has one
+    /// answer for all nine of its blocks (`docs/WATER_FLOW.md` §6.8): a cell
+    /// that changes level changes no light. Compared whole, so a field a block
+    /// gains later is held to it too.
+    #[test]
+    fn every_water_id_has_one_light_class() {
+        let registry = shipped();
+        let but_its_form = |id: BlockId| Entry {
+            name: String::new(),
+            fluid: None,
+            ..registry.entries[id.0 as usize].clone()
+        };
+        let water = registry.id_of("cubara:water").expect("water");
+        assert!(registry.is_water(water) && !registry.is_solid(water));
+        assert_eq!(registry.light(water), (LightPass::Dim, 0));
+        for state in FluidState::ALL {
+            let id = registry.fluid_block("cubara:water", state).unwrap();
+            assert_eq!(but_its_form(id), but_its_form(water), "{state:?}");
+        }
     }
 
     fn grass() -> (PathBuf, Material) {

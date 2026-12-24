@@ -11,6 +11,8 @@
 //! - *The server never sends terrain.*
 //! - *Bandwidth per client does not grow with player count.*
 
+use std::collections::BTreeSet;
+
 use cubara_server::view::VIEW_RADIUS;
 use cubara_server::{Effect, Server};
 use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs};
@@ -244,14 +246,14 @@ fn the_join_handshake_carries_no_terrain() {
     for effect in &handshake {
         match effect {
             // The only two things a handshake may contain.
-            Effect::Edit { .. } | Effect::BlockEntity { .. } => {}
+            Effect::Edits { .. } | Effect::BlockEntity { .. } => {}
             other => panic!("the join handshake carried something that is not an edit: {other:?}"),
         }
     }
 
     // And its size is bounded by what has been edited, not by the world.
     assert_eq!(
-        handshake.len(),
+        handshake.iter().flat_map(|e| e.edits()).count(),
         s.world.edit_count(),
         "the handshake is not exactly the edits in view"
     );
@@ -278,10 +280,8 @@ fn the_handshake_is_filtered_to_what_the_joiner_can_see() {
     let handshake = s.snapshot_for(local);
     let carried: Vec<[i32; 3]> = handshake
         .iter()
-        .filter_map(|e| match e {
-            Effect::Edit { pos, .. } => Some(*pos),
-            _ => None,
-        })
+        .flat_map(|e| e.edits())
+        .map(|(pos, _)| pos)
         .collect();
 
     assert!(carried.contains(&near), "the nearby edit was left out");
@@ -289,6 +289,88 @@ fn the_handshake_is_filtered_to_what_the_joiner_can_see() {
         !carried.contains(&far),
         "an edit {} chunks away was sent to a joiner who cannot see it",
         VIEW_RADIUS + 8
+    );
+}
+
+/// Puts the local player `chunks` chunks east of `from` and lets the views notice.
+fn walk_to(s: &mut Server, from: FixedVec3, chunks: i32) {
+    let east = cubara_voxel::Fixed::from_blocks(chunks * Chunk::SIZE as i32);
+    let local = s.local.expect("a local client");
+    s.sim.player_mut(local).pos = FixedVec3::new(from.x + east, from.y, from.z);
+    s.refresh_views();
+}
+
+/// `docs/WATER_FLOW.md` D21: a chunk that comes into view brings its edits as one
+/// batch, all of them, and only once.
+#[test]
+fn a_flood_that_comes_into_view_arrives_by_the_chunk() {
+    let mut s = server();
+    let local = s.local.expect("a local client");
+    let home = s.sim.player(local).pos;
+    let size = Chunk::SIZE as i32;
+    // A sheet of 40 by 40 blocks that begins two chunks past what he sees.
+    let x0 = (home.x.floor_block().div_euclid(size) + VIEW_RADIUS + 2) * size;
+    let z0 = home.z.floor_block().div_euclid(size) * size;
+    let sheet = |n: i32| [x0 + n % 40, home.y.floor_block(), z0 + n / 40];
+    let flood: BTreeSet<[i32; 3]> = (0..1600).map(sheet).collect();
+    for &pos in &flood {
+        s.set_block(pos, BlockId::STONE);
+    }
+    s.drain_effects_for(local);
+
+    let (mut told, mut chunks) = (BTreeSet::new(), BTreeSet::new());
+    for step in 1..=6 {
+        walk_to(&mut s, home, step);
+        for e in s.drain_effects_for(local) {
+            let Effect::Edits { chunk, cells } = &e else {
+                assert_eq!(e.edits().count(), 0, "a single edit: {e:?}");
+                continue;
+            };
+            assert!(chunks.insert(*chunk), "{chunk:?} was sent twice");
+            assert_eq!(cells.len(), e.edits().count());
+            for (pos, block) in e.edits() {
+                assert_eq!(block, BlockId::STONE);
+                assert!(told.insert(pos), "{pos:?} was sent twice");
+            }
+        }
+    }
+    assert_eq!(chunks.len(), 9);
+    assert!(told == flood, "{} of 1600 blocks", told.len());
+}
+
+/// `docs/WATER_FLOW.md` §6.5: what comes into sight is looked up where it lies. The
+/// hundred thousand blocks of a flood in another region are not walked through
+/// each time a player crosses into the next chunk.
+#[test]
+fn a_flood_out_of_sight_costs_a_walking_player_nothing() {
+    let mut s = server();
+    let local = s.local.expect("a local client");
+    let home = s.sim.player(local).pos;
+    let far = home.x.floor_block() + 4096;
+    for n in 0..100_000 {
+        s.set_block([far + n % 316, -100, n / 316], BlockId::STONE);
+    }
+    let shortest = |work: &mut dyn FnMut()| {
+        let tries = (0..20).map(|_| {
+            let start = std::time::Instant::now();
+            work();
+            start.elapsed()
+        });
+        tries.min().expect("twenty tries")
+    };
+    let world = s.world.clone();
+    let walk = shortest(&mut || {
+        let near = world.edits().filter(|(pos, _)| pos[0] < far).count();
+        assert_eq!(near, 0);
+    });
+    let mut step = 0;
+    let crossing = shortest(&mut || {
+        step = 1 - step;
+        walk_to(&mut s, home, step);
+    });
+    assert!(
+        crossing * 10 < walk,
+        "a crossing took {crossing:?}, and a walk over the whole flood {walk:?}"
     );
 }
 

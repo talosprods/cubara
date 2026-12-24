@@ -1,10 +1,12 @@
 // Water (block 3.1). Not solid: walked and looked through. Drawn in its own
 // translucent pass (3.1c). No hardness: it cannot be mined (no bucket).
+// Fluid: nine blocks of one material (docs/WATER_FLOW.md 4.1), a source, seven
+// levels of it flowing, and it falling. What is said here holds for all nine.
 Material(
     name:   "cubara:water",
     solid:  false,
     faces:  All("water"),
-    shapes: [Full],
+    shapes: [Fluid],
     pass:   Water,
     drops:  Nothing,
     // Daylight stops falling here: a level darker each block down

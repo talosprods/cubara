@@ -311,6 +311,7 @@ mod tests {
             ore: TerrainBlocks::plain_rock(BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
