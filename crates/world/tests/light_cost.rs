@@ -237,7 +237,7 @@ fn the_light_of_a_coarse_node() {
             let w = 1 << level;
             let own = [x, world.column(x, z).top, z].map(|c| c.div_euclid(16 * w));
             let (mut jobs, mut lights) = (Times::default(), Times::default());
-            let (mut cells, mut more) = (0, 0);
+            let (mut cells, mut under, mut more) = (0, 0, 0);
             for i in 0..27 {
                 let step = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
                 let node = NodeKey::new(level, std::array::from_fn(|k| own[k] + step[k]));
@@ -296,8 +296,15 @@ fn the_light_of_a_coarse_node() {
                     }
                 });
                 more += asked.get();
+                let tops = tops.borrow();
+                let ground = |x, z| tops[at([x, z])].map(|top| top.ground);
+                let is_under = |&&[x, y, z]: &&[i32; 3]| ground(x, z) >= Some(corner[1] + y);
+                under += shown.iter().filter(is_under).count();
             }
-            println!("{name}, level {level}: {cells} cells show a face, {more} more tops asked");
+            println!(
+                "{name}, level {level}: {cells} cells show a face, {under} of them under a top, \
+                 {more} more tops asked"
+            );
             jobs.say("  the job");
             lights.say("  its light");
         }

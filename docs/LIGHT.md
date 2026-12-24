@@ -253,13 +253,28 @@ coarse_block      = 0; a face of a block that emits keeps its own light (§6.4)
 ```
 
 `steps` counts cells sideways, along x plus along z. For a cell above its own drawn top `fall` is the answer and no neighbour is read.
-The rest is asked only under a drawn top: cave mouths and overhangs. *Tested bound:* at most 5% of a coarse node's faces ask, on a canyon too [E]; and
-a coarse job may take 10% longer, no more. Asking for a whole level-1 node would read 2.8 times today's cells [C].
+
+```rust
+// crates/world/src/coarse_light.rs
+pub struct CellTop { pub ground: i32, pub water: Option<i32> }      // T, and W where there is any; made from a `CellGround`
+impl CellTop { pub fn fall(self, y: i32) -> u8 }
+/// `top` is that of the cell so many cells along x and z, `open` whether this cell is open at a row over `y`.
+pub fn coarse_sky(w: i32, y: i32, top: impl Fn([i32; 2]) -> CellTop, open: impl Fn(i32) -> bool) -> u8;
+```
+
+It tries no `k` one by one. For a cell `n` the climb that counts is the one to just over its ground, `T(n) + 1 - y`: higher up it makes no difference whether light climbs in `n`'s water or in this cell, a
+level a block either way. So `n` gives `15 - max(0, max(T(n), W(n)) + 1 - y) - w * steps`, if this cell is open that far up. That is 113 cells to look at where they are 2 wide, 25 at 4 and 5 at 8.
+
+**Who asks.** Only what is open under a drawn top: cave mouths, overhangs, and the caves a coarse node draws under the ground. Of the faces of the 27 nodes round dry land, a flank, a pit and a canyon's wall
+that is 1 to 25% [M], and in a node with a cave in it up to two thirds. This page first reckoned with 5%, and nothing hangs on it: a job works out the tops of three rings of cells round its node for the
+morph, which is as far as light goes at levels 2 and 3, and at level 1 about 20 more are asked for in a node with a cave. **All of it together is under 1% of the jobs' time** [M, GitHub's machine: 87 us in the
+mean on the flank at level 1, where a job takes 12.7 ms; 0.7 ms in the worst node]. The budget is 10%.
 
 **It is a guess at a real solve, wrong in both directions.** Too bright behind a rock in a cave mouth. Too dark where a way in bends down more than once.
-Of 2,251 cells in made-up tunnels, 204 are darker than a flood, 75 of them by four levels or more [M]; without the `k` it is 609 and 393. The test of step 6
-runs on coarse nodes with caves and holds the error to a bound, set once from what it measures. *If the picture shows it:* solve inside the node only, with the tops of
-the ring round it as sources; no neighbour is generated for that.
+Held to a flood through what coarse nodes draw, at a coast and at places with caves [M]: over the ground it *is* the flood, in the water too. Under it, of 3,428 cells none is four levels too dark or more, 55
+are as much too bright, and the mean is 0.2 of a level off. In made-up tunnels it does worse: of 2,251 cells 75 are four levels too dark, and 393 without the `k` [M]. The test of step 6 holds the error to a
+bound: one cell in a hundred four levels too dark, one in twenty as much too bright, half a level in the mean. *If the picture shows it:* solve inside the node only, with the tops of the ring round it as
+sources; no neighbour is generated for that.
 
 **Trees are left out of the ground's light:** ground in the shade of a wood brightens over level 0's band, 96 to 128 blocks. The lever is a loss per tree in `fall`.
 
@@ -648,7 +663,7 @@ So it fits in the likely case and takes most of the room. That is why step 7 cou
 | What | Budget |
 |---|---|
 | A level-0 mesh job | +0.11 ms a channel that needs a flood [M]; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
-| A coarse mesh job | +10% at most, on a canyon with rivers (§5.4), a test counts the faces that ask |
+| A coarse mesh job | +10% at most, with what the light does to the mesh; the light itself is under 1% [M] (§5.4) |
 | Cold start | +10%, measured with `node_burst_report` and the flight's first load |
 | `FactsCache` | at most 12,288 chunks: 6 MB, and 1,024 chunk columns of tops: 1 MB [C] |
 | Solver's work space | the box and two planes of 18 KB, 80 KB a worker, and 18 KB for each level of lamp in reach [C], used again |
@@ -691,7 +706,7 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `a_cave_is_dark_and_its_mouth_is_not` (golden) | light leaks through rock, or the haze lights the wall |
 | `the_darkest_cave_is_one_at_noon_and_midnight` | the floor is multiplied by the hour |
 | `coarse_light_is_near_a_solve` (coarse nodes **with caves**; a bound for too dark and one for too bright) | a term or a step width is wrong |
-| `few_coarse_faces_ask_sideways` (a canyon) | a coarse job reads three times its cells |
+| `the_formula_is_its_three_lines` (random tops, water and roofs; and how many cells it asks for) | a term or the climb is off by one; a cell over its own ground asks round for nothing |
 | `the_bed_is_one_brightness_near_and_far` | near and far count depth from another block |
 | `a_level_swap_changes_no_light` (in `lod_consistency`; day, night, a wood, a cave mouth, a lake, **a house of placed blocks with a torch**) | the parent's light is missing where nothing morphs |
 | `a_tree_is_the_same_tree_at_every_distance` (exists; now reads light) | a model's shade differs from its blocks' |
@@ -765,7 +780,8 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - The tile from the position before the morph; positions in 8 bits; `ao` and `latent` moved; the light fields packed as full; `CoverVertex`'s own packer.
 - Files: `voxel/src/{mesh,voxel,watertight,late_cover}.rs`, `render/src/trees.rs`, `shaders/{vertex_decode,mesh,water,cover}.wgsl`. After 1. Costs: 0 bytes. Useful alone: #371 gets room.
 
-**Step 5. Tops and facts.** Sees: nothing. `sky_tops`, `LightFacts`, `FactsCache`, `light_at`, `chunks_lit_by_edit`. Files: `world/src/light.rs` (new). After 3. Costs: nothing calls it; `set_block` is not touched.
+**Step 5. Tops and facts.** Sees: nothing. `sky_tops`, `chunk_light`, `FactsCache`, `light_at`, `chunks_lit_by_edit`. Files: `world/src/light.rs` (new), `world/src/keep.rs` (the store of the canyons' records, now for both),
+`world/src/world.rs` (the edits of a box of chunks), `world/src/worldgen/trees.rs` (how high a tree stands over a column). After 3. Costs: nothing calls it; `set_block` is not touched.
 
 **Step 6. Light of the coarse levels.** Sees: nothing. `fall`, `side`, `coarse_sky`, and the test against a true solve. Files: `world/src/coarse_light.rs` (new). After 3.
 

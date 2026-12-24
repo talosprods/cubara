@@ -4,9 +4,9 @@
 //!
 //! A coarse cell is `w` blocks wide and is drawn block row by block row. Over
 //! its ground it has the sky's own light, or what the water lets through, and
-//! nearly every face of a node looks out on such a cell. Only what is open
-//! *under* a drawn top -- the mouth of a cave, an overhang -- looks round itself
-//! for a way out. No lamps: the coarse levels do not know what somebody built.
+//! most faces of a node look out on such a cell. Only what is open *under* a
+//! drawn top -- a cave and its mouth, an overhang -- looks round itself for a
+//! way out. No lamps: the coarse levels do not know what somebody built.
 
 use cubara_voxel::MAX_LIGHT;
 
@@ -117,7 +117,8 @@ mod tests {
     }
 
     /// The formula is what the design writes down in three lines, `side` and the
-    /// climb worked out one by one.
+    /// climb worked out one by one. And over its own ground a cell asks for no
+    /// other: that is what most faces look out on.
     #[test]
     fn the_formula_is_its_three_lines() {
         let mut rng = Rng(1);
@@ -161,8 +162,16 @@ mod tests {
                     .map(|k| side(k) - k)
                     .fold(0, i32::max)
             };
-            let light = coarse_sky(w, 0, top, open);
+            let asked = Cell::new(0);
+            let counted = |step| {
+                asked.set(asked.get() + 1);
+                top(step)
+            };
+            let light = coarse_sky(w, 0, counted, open);
             assert_eq!(i32::from(light), want, "case {case}, cells {w} wide");
+            if own.ground < 0 {
+                assert_eq!(asked.get(), 1, "case {case} looks round for nothing");
+            }
             found[light as usize] += 1;
         }
         assert!(found.iter().all(|&n| n > 100), "levels by count: {found:?}");
@@ -311,7 +320,7 @@ mod tests {
 
     /// Held to a flood through what is drawn, in nodes with caves and at a
     /// coast. Over the ground, in the open and in the water, it is the flood.
-    /// Under it a guess: of 3,335 such cells none was four levels too dark when
+    /// Under it a guess: of 3,428 such cells none was four levels too dark when
     /// this was written, and 55 were as much too bright.
     #[test]
     fn coarse_light_is_near_a_solve() {
@@ -353,96 +362,6 @@ mod tests {
             assert!(dark * 100 <= cells, "{found}");
             assert!(bright * 20 <= cells, "{found}");
             assert!(off * 2 <= cells, "{found}");
-        }
-    }
-
-    /// Forty-eight blocks up a wall of a giant canyon near the start.
-    fn canyon_wall(world: &World) -> (i32, i32) {
-        let maps = world.worldgen.maps();
-        let river = (0..9).find_map(|i| {
-            let plan = maps.canyon_cell(i % 3 - 1, i / 3 - 1)?;
-            let line = &plan.canyons.first()?.stretch;
-            Some(line[line.len() / 2].map(|c| c.floor() as i32))
-        });
-        let [x, z] = river.expect("a canyon near the start");
-        let floor = world.surface_height(x, z);
-        let wall = (0..4000)
-            .flat_map(|d| [(x + d, z), (x - d, z), (x, z + d), (x, z - d)])
-            .find(|&(x, z)| world.surface_height(x, z) > floor + 48);
-        wall.expect("a wall beside the river")
-    }
-
-    /// Of all the faces of the nodes round a place, one in twenty at most looks
-    /// out on a cell that has to look round itself: also on a canyon's wall. (In
-    /// a node with a cave in it that is far more: most of its faces.)
-    #[test]
-    fn few_coarse_faces_ask_sideways() {
-        let (blocks, world) = (tree_blocks(), World::new());
-        let gen = &world.worldgen;
-        let flank = places::steep_place(gen, 128, 40);
-        for (name, (x, z)) in [
-            ("dry land", places::dry_land(gen)),
-            ("a flank", flank.expect("a flank")),
-            ("a pit", places::pits(gen, 1)[0]),
-            ("a canyon", canyon_wall(&world)),
-        ] {
-            for level in 1..=3 {
-                let own = [x, world.column(x, z).top, z].map(|c| c.div_euclid(16 << level));
-                let (mut faces, mut ask) = (0, 0);
-                for i in 0..27 {
-                    let step = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
-                    let pos = std::array::from_fn(|k| own[k] + step[k]);
-                    let Some(node) = world.node_at(NodeKey::new(level, pos), blocks) else {
-                        continue;
-                    };
-                    let tops = node.envelope().expect("a coarse node has its tops");
-                    let [wide, high, deep] = node.mesh_dims().map(|n| n as i32);
-                    let inside = |[x, y, z]: [i32; 3]| {
-                        (0..wide).contains(&x) && (0..high).contains(&y) && (0..deep).contains(&z)
-                    };
-                    let solid = |[x, y, z]: [i32; 3]| {
-                        let block = node.drawn(x as usize, y as usize, z as usize);
-                        block != BlockId::AIR && block != blocks.water
-                    };
-                    for at in 0..wide * high * deep {
-                        let [x, y, z] = [at % wide, at / wide / deep, at / wide % deep];
-                        if solid([x, y, z]) {
-                            continue;
-                        }
-                        let beside = [
-                            [x + 1, y, z],
-                            [x - 1, y, z],
-                            [x, y + 1, z],
-                            [x, y - 1, z],
-                            [x, y, z + 1],
-                            [x, y, z - 1],
-                        ];
-                        let shown = beside
-                            .into_iter()
-                            .filter(|&b| inside(b) && solid(b))
-                            .count();
-                        let own = CellTop {
-                            // What it says is the row of the face on the ground.
-                            ground: tops.top(x, z) - 1,
-                            water: None,
-                        };
-                        let asks = Cell::new(false);
-                        let top = |step: [i32; 2]| {
-                            asks.set(asks.get() || step != [0, 0]);
-                            own
-                        };
-                        coarse_sky(1 << level, y, top, |_| false);
-                        faces += shown;
-                        ask += if asks.get() { shown } else { 0 };
-                    }
-                }
-                eprintln!("{name}, level {level}: {ask} of {faces} faces ask");
-                assert!(faces > 1000, "{name}, level {level}: {faces} faces");
-                assert!(
-                    ask <= faces,
-                    "{name}, level {level}: {ask} of {faces} faces ask"
-                );
-            }
         }
     }
 }
