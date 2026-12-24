@@ -466,7 +466,7 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 | `still_rock_keeps_its_beds` | A canyon's far wall read by rows of 8 |
 | `a_band_is_the_mean_of_the_blocks_in_it` | A band that is the mean of other blocks than those it is drawn over |
 | `the_nearest_colour_is_near` | A mean written as a rock and a share that stand for another colour |
-| `a_far_patch_wears_its_beds` (every face against the blocks behind it) | A canyon's wall that is not block for block that of its beds; a wall or top in winding rock that shows one bed, or a mean of other blocks than its own |
+| `a_far_patch_wears_a_canyons_beds`, `a_far_patch_wears_the_mean_of_winding_beds` (every face against the blocks behind it) | A canyon's wall that is not block for block that of its beds; a wall or top in winding rock that shows one bed, or a mean of other blocks than its own |
 | `a_far_quad_climbs_as_its_gentler_side` | A slope read into a quad that lies level on the edge of a cliff |
 | `a_patch_that_stands_in_shows_no_plain_stone` | Rock asked only for the heights the patch itself stands at, while its coarser stand-in stands higher |
 | `a_far_patch_of_layers_is_prepared_whole` | A job that has to work out canyons by itself |
