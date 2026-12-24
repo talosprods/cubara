@@ -7232,10 +7232,16 @@ fn a_face_has_the_light_of_the_side_of_the_sky_it_looks_to() {
         headless::skip_or_require_gpu("a_face_has_the_light_of_the_side_of_the_sky_it_looks_to");
         return;
     };
-    let light = sides.map(|n| cubara_render::aggregate::face_light(n, &lighting));
+    assert_lit_by_the_sky(&lighting, &sides, &pictures);
+}
+
+/// `pictures`, the mean linear colour of one thing seen from each of `sides`,
+/// have the light that `aggregate::face_light` gives those: each against the next.
+fn assert_lit_by_the_sky(lighting: &Lighting, sides: &[glam::Vec3], pictures: &[glam::Vec3]) {
+    let told = |i: usize| cubara_render::aggregate::face_light(sides[i], lighting);
     for i in 0..sides.len() {
         let next = (i + 1) % sides.len();
-        let (drawn, told) = (pictures[i] / pictures[next], light[i] / light[next]);
+        let (drawn, told) = (pictures[i] / pictures[next], told(i) / told(next));
         eprintln!(
             "{} against {}: {drawn}, by the CPU {told}",
             sides[i], sides[next]
@@ -7245,6 +7251,43 @@ fn a_face_has_the_light_of_the_side_of_the_sky_it_looks_to() {
             "{drawn} {told}"
         );
     }
+}
+
+/// **And so does a body**, which turns: its light is worked out by the shader
+/// (`face.wgsl`'s `face_light`), a block's by the CPU, once for each face.
+#[test]
+fn a_body_has_the_light_of_the_side_of_the_sky_it_looks_to() {
+    let lighting = cubara_render::Sky::at(19.25 / 24.0);
+    // Somebody who looks along -z; the chest and both arms are of one shirt.
+    let chest = glam::DVec3::new(8.0, 40.0, 8.0);
+    let player = cubara_render::PlayerView {
+        eye: (chest + glam::DVec3::Y * 0.61).to_array(),
+        yaw: 0.0,
+        shirt: [0.6; 3],
+    };
+    let seen = |n: glam::Vec3| {
+        let shot = Shot {
+            width: 64,
+            height: 64,
+            camera: Some((chest + n.as_dvec3() * 1.2, -n)),
+            lighting,
+            players: vec![player],
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        let frame = headless::render(Vec::<MeshedNode>::new(), shot)?;
+        let middle = (30..34).flat_map(|y| (30..34).map(move |x| (y * 64 + x) * 4));
+        let sum: glam::Vec3 = middle
+            .map(|i| glam::Vec3::from_array([0, 1, 2].map(|c| linear_of(frame.pixels[i + c]))))
+            .sum();
+        Some(sum / 16.0)
+    };
+    let sides = [-glam::Vec3::X, glam::Vec3::X, glam::Vec3::Z, -glam::Vec3::Z];
+    let Some(pictures) = sides.map(seen).into_iter().collect::<Option<Vec<_>>>() else {
+        headless::skip_or_require_gpu("a_body_has_the_light_of_the_side_of_the_sky_it_looks_to");
+        return;
+    };
+    assert_lit_by_the_sky(&lighting, &sides, &pictures);
 }
 
 /// The hour `t` with one colour for the whole sky.
@@ -7730,6 +7773,38 @@ fn the_clouds_by_day_at_sunset_and_by_the_moon() {
     ] {
         assert_frame_golden(name, sky_picture_of((480, 270), look, clouded(7, days)));
     }
+}
+
+/// **A low sun gilds the clouds on its own side**: over against it they are
+/// rose. How red they are is told by what they add to the clear sky.
+#[test]
+fn a_low_sun_gilds_the_clouds_on_its_own_side() {
+    let days = 4.0 + 19.5 / 24.0;
+    let hours = [cubara_render::Sky::at(19.5 / 24.0), clouded(7, days)];
+    let red_over_blue = |look: glam::Vec3| {
+        let pictures = sky_at_hours((240, 135), look, &hours)?;
+        let (mut lit, mut red, mut blue) = (0, 0.0, 0.0);
+        let [clear, clouds] = [0, 1].map(|i| pictures[i].pixels.as_chunks::<4>().0);
+        for (clear, cloud) in clear.iter().zip(clouds) {
+            if cloud[0] > clear[0].saturating_add(30) {
+                lit += 1;
+                red += linear_of(cloud[0]);
+                blue += linear_of(cloud[2]);
+            }
+        }
+        eprintln!(
+            "toward {look}: {lit} pixels of lit cloud, red over blue {}",
+            red / blue
+        );
+        assert!(lit > 1_000, "toward {look}: {lit} pixels of lit cloud");
+        Some(red / blue)
+    };
+    let away = glam::Vec3::new(-WEST.x, WEST.y, -WEST.z);
+    let (Some(near), Some(far)) = (red_over_blue(WEST), red_over_blue(away)) else {
+        headless::skip_or_require_gpu("a_low_sun_gilds_the_clouds_on_its_own_side");
+        return;
+    };
+    assert!(near > 1.5 * far, "{near} by the sun, {far} over against it");
 }
 
 /// **What the clouds cover does not shine through them**, and they cover the

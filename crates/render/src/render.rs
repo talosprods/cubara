@@ -4615,7 +4615,7 @@ mod tests {
             days,
         };
         let hour = |days: f64| days.rem_euclid(1.0) as f32;
-        let mut frame = |r: &mut Renderer, days: f64| {
+        let frame = |r: &mut Renderer, days: f64| {
             r.set_clouds(Some(at(days)));
             r.set_hour(hour(days));
             hour_frame(r, pose)
@@ -4670,6 +4670,44 @@ mod tests {
         assert!(pixels > 20_000, "{pixels} pixels");
         assert!(still > 3.0 * pixels as f32, "nothing moves: {still}");
         assert!(moved * 6.0 < still, "{moved} of {still} off");
+    }
+
+    /// **After a jump of the clock the sky is the new moment's, all of it**: the
+    /// frame is the picture that is made of that moment alone. With the colours
+    /// of a noon, or the stars of one, a night that is slept through would begin
+    /// under an empty sky.
+    #[test]
+    fn a_jump_of_the_clock_shows_the_picture_of_the_new_moment() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        // The evening's sun, the midnight's moon and stars stand in it by turns.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(-0.9, 0.4, 0.3).normalize(),
+        };
+        let (width, height) = (320, 240);
+        let Some((mut r, _assets)) = Renderer::offscreen(width, height, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu(
+                "a_jump_of_the_clock_shows_the_picture_of_the_new_moment",
+            );
+            return;
+        };
+        for hour in [12.0, 0.0, 19.0, 3.0] {
+            let hour = hour / 24.0;
+            r.set_hour(hour);
+            let shown = hour_frame(&mut r, pose);
+            let shot = crate::Shot {
+                width,
+                height,
+                camera: Some((pose.eye, pose.look_dir)),
+                lighting: crate::Sky::at(hour),
+                ..crate::Shot::default()
+            };
+            let alone = crate::headless::render(Vec::<crate::MeshedNode>::new(), shot);
+            let off = shown.pixels.iter().zip(&alone.expect("a GPU").pixels);
+            let off = off.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(off <= 1, "at {hour}: {off} of 255 off");
+        }
     }
 
     #[test]
