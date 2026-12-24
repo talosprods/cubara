@@ -984,8 +984,24 @@ impl Server {
     /// expressed in terms of it, rather than a second path (Rule 5).
     pub fn tick_sim_all(&mut self, inputs: &PlayerInputs) {
         let terrain = self.terrain();
+        let before: Vec<(PlayerId, FixedVec3)> =
+            self.sim.players().map(|(id, p)| (id, p.pos)).collect();
         self.sim
             .tick(Arc::make_mut(&mut self.world), inputs, terrain);
+        // Whoever is at the start all at once died. The start may have been
+        // dug away or built over since, so they wake where there is room, and
+        // that is their start from now on.
+        for (who, was) in before {
+            let back = |p: &&Player| p.pos == p.spawn && was != p.spawn;
+            let Some(spawn) = self.sim.get(who).filter(back).map(|p| p.spawn) else {
+                continue;
+            };
+            let [x, _, z] = spawn.floor_block();
+            if let Some(at) = self.open_surface_near(x, z, terrain, false) {
+                let p = self.sim.player_mut(who);
+                (p.pos, p.spawn) = (at, at);
+            }
+        }
     }
 
     /// One tick of every player's break-in-progress (block 2.14).
