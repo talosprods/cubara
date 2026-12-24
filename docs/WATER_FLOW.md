@@ -1,8 +1,9 @@
 # Flowing water
 
-Status: design, 2026-12-23, on main `09861ae`. Nothing in this document is built. It is
-the design of block 3.2 (#344 to #347) and of what the generated rivers, lakes and falls
-need so that they take part. It was merged from three designs written apart from each
+Status: design, 2026-12-23, on main `09861ae`. Steps L1 and L2 of section 10 are built
+(2026-12-24); where the code came out differently, the text below says what is built.
+The rest is not. It is the design of block 3.2 (#344 to #347) and of what the generated
+rivers, lakes and falls need so that they take part. It was merged from three designs written apart from each
 other (the classic rules; whether a better fluid is worth it; what the player sees), each
 with a prototype, and then read by two critics who ran the prototypes again and counted
 the real world's rivers. Section 14 lists where the three designs disagreed and how each
@@ -269,9 +270,10 @@ that corner the heights 10, 16 and 21, a hole in the surface.
 
 **D15. Flow and foam are per face, in bits the water vertex has spare.** Direction,
 speed and foam go in word 2; the vertex stage turns and scrolls the tile coordinate;
-face, foam and texture layer reach the fragment stage as one flat `u32` in place of
-today's flat normal. No new texture sample, no new varying, no uniform in the fragment
-stage, a vertex of 16 bytes. *Rejected, measured* (section 8): foam interpolated
+foam, the texture layer and whether the face is a fall's side reach the fragment stage
+in the sixteen bits that a face's light, three half floats in two flat words, leaves
+free. No new texture sample, no new varying, no uniform in the fragment stage, a vertex
+of 16 bytes. *Rejected, measured* (section 8): foam interpolated
 (+14% fragment time on the GTX 1060, and two more live values where the M3 is known to
 mind them); a two-phase flow map (+34%).
 
@@ -291,11 +293,26 @@ aan watervallen", and at a kilometre only white reads. *Rejected:* foam on every
 between wet coarse cells (the first draft: a river sloping 1 in 8 steps a block every
 level-3 cell and would be a flight of white stairs from 160 blocks).
 
-**D18. The translucent pass stays one pass and one pipeline, and draws tops before
-sides.** Two index ranges, two `draw_indexed` calls. *Reason:* a fall stands in front
-of deep water by design; deep water has alpha 1, so when its node happens to be drawn
-later it erases the fall. The pass cannot write depth (it reads depth as a texture).
-*Rejected, measured:* one range with a gap of zeros (0.015 ms a frame against 0.00007).
+**D18. The translucent pass stays one pass and one shader, and draws water that
+stands, then the tops of water that runs from the lowest up, then its sides; water that
+runs from its outside only.** What stands is one `draw_indexed` and the sides are one; the
+tops are one a node, in the order of their height. What runs has the same pipeline with
+its back faces culled, so a running face's winding counts. *Reason:* a fall stands in
+front of deep water by design; deep water has alpha 1, so when its node happens to be
+drawn later it erases the fall, and from upstream the river's last blocks, through which
+one sees the pool and the river below it. The pass cannot write depth (it reads depth as
+a texture). Of two tops an eye sees from above, the higher is the nearer. From outside a
+side is in front of every other face of its own water. From inside a face is always
+behind another one of the same water: a fall's back is seen through the river above it,
+and the top of the river past a bend in its slope is seen from below, through the slope
+before it. Drawn later, the first lay over the river as a patch of falling streaks, and
+the second by the order the nodes came in. (All of these were seen in step L2's
+pictures.) An eye in the water sees every face. A fall's foot is water that stands,
+though its foam drifts. *Rejected, measured:* one range with a gap of zeros (0.015 ms a
+frame against 0.00007). *Rejected, seen:* every top before every side, still water's too
+(the first draft): the lakes of the generated world do have walls, where a cave or a
+cliff cuts them, one looks at those through the lake's top as often as from the cave, and
+five goldens of still water changed.
 
 **D19. Flowing water made by a player is drawn at level 0 only.** Coarse nodes and the
 far terrain are made from the generator alone and do not read the edit overlay
@@ -823,9 +840,9 @@ light's pull request takes them over.
 **3. Both designs rewrite the water vertex and its shader.** The light gives water one
 light value a face and works tile coordinates out from the position; this design puts
 flow, speed and foam in word 2 and a flat word in the fragment stage (7.3). They fit
-together: the light's 4 + 4 bits ride in the same flat word as face, foam and layer,
-so the count of interpolants does not rise; foam is mixed into the colour *before* the
-light multiplies it, at every level and in the far terrain's per-vertex colour, so an
+together: the light a face gets is worked out in the vertex stage, and its flat words
+have room for foam and layer (D15), so the count of interpolants does not rise; foam is
+mixed into the colour *before* the light multiplies it, at every level and in the far terrain's per-vertex colour, so an
 underground river's foam is as dark as its water. Step L2 and the light's "free the
 bits" step both edit `crates/voxel/src/mesh.rs`, `vertex_decode.wgsl`, `water.wgsl` and
 P3 §5's table: they are not built at the same time, and whichever lands second rebases.
@@ -997,6 +1014,10 @@ f  = FLOW[flow_dir]                                   // a table of 10 unit vect
 uv = (dot(p.xz, f), dot(p.xz, perp(f))) - (clock * (speed + 1), 0)      // flow_dir 1..=8
 ```
 
+A diagonal of `FLOW` is 181/256 along each axis and not the root of a half, one part in
+nine thousand short: 4,096 blocks of it, the steps the render anchor moves in, are then
+a whole number of tiles, and a diagonal river does not jump when the anchor moves.
+
 The coordinate comes from the place, not the quad, so neighbouring cells with one
 direction show one unbroken pattern. `flow_dir` 9 takes the tile coordinate its
 position gives, turned so the streaks stand upright, and scrolls down. `flow_dir` 0
@@ -1005,18 +1026,26 @@ stage as today. The clock is `FrameUniform::water.z`,
 seconds wrapped at 256 (a whole number of tiles at every speed), render time outside
 the simulation; a headless shot gives 0.
 
-Moving faces wear a second tile, `water_flow.png`: streaks along `+u`, its mean colour
-within 1/255 of `water.png`'s (measured: `water.png`'s four colours lie within 16 steps
-of brightness, so scrolling it shows nothing), and **its alpha channel is the foam
-mask**. A face wears it when `flow_dir != 0` or `foam != 0`.
+Moving faces wear a second tile: streaks along `+u`, its mean colour within 1/255 of
+`water.png`'s (measured: `water.png`'s four colours lie within 16 steps of brightness, so
+scrolling it shows nothing), and **its alpha channel is where foam lies**. It is there
+once for each foam, `water_flow_1.png` to `water_flow_3.png`: the same streaks, with foam
+on 0.13, 0.36 and 0.74 of the tile, always where it lay with less. A face wears the one
+its foam names when `flow_dir != 0` or `foam != 0`; without foam the first, and its alpha
+is not asked.
 
 ```
-foam   = (bits.foam / 3) * tex.a
-colour = mix(tex.rgb, FOAM_COLOUR, foam * 0.85) * brightness
+foam   = (bits.foam != 0) * tex.a
+colour = mix(tex.rgb, FOAM_COLOUR, foam * 0.6) * light
 alpha  = max(alpha, foam * 0.9)
 ```
 
-Linear in the mask on purpose: a mip is a mean, so the share of white is the same at
+More foam covers more and is not whiter. The first draft had one mask, as white as the
+level (`bits.foam / 3`): in the pictures of step L2 a rapid then turned pale all over
+behind a straight edge where it began, and a fall's foot was a third as white as snow.
+With a texture a level, a few streaks turn white where the rapid begins, and they grow.
+
+Linear in the alpha on purpose: a mip is a mean, so the share of white is the same at
 every distance and the far terrain's per-vertex colour is the exact mean of what the
 voxels draw.
 
@@ -1024,7 +1053,7 @@ voxels draw.
 |---|---|
 | 3 | every still top cell within one block of a fall's foot |
 | 2 | every side face of a fall, at level 0, at coarse levels and in the far terrain alike; a river top with `rapid` 2; a `Flowing` top a player's water made whose next cell downstream is solid in its row; a river top whose next cell downstream is solid *by an edit* (a dam, a pier) |
-| 1 | a river top with `rapid` 1; a fall's lip; every still top cell two blocks from a foot |
+| 1 | a river top with `rapid` 1; a fall's lip, unless the river there has more; every still top cell two blocks from a foot |
 | 0 | everything else: all other still water, a sloping river's risers at coarse levels, a river's banks |
 
 A coarse or far riser between two wet cells is a fall's side, foam 2, only where the
@@ -1045,9 +1074,11 @@ cell) at speed 0: the foam drifts outward at a block a second.
 scene *behind* the fragment (`water.wgsl:168-173`): right for the sea, whose bed is
 behind it; wrong for a sheet one block thick, which would be solid against the sky and
 change pixel by pixel with what stands behind it. A side face of moving water
-(`flow_dir` 9, already in the flat word) skips that term and takes `fall_alpha`, 0.41 by
-default: the pass culls nothing, so front and back face blend to 1 - 0.59 x 0.59 = 0.65,
-the shore's own alpha, before foam.
+(`flow_dir` 9, one bit of the flat word) skips that term and takes `fall_alpha`, 0.65 by
+default: the shore's own alpha, before foam. One face of a sheet is all that is drawn of
+it (D18), so that is what the player sees, whether the sheet hangs free or runs down
+rock. (The first draft counted on a front and a back face of 0.41 each; against rock
+there is no back face, and the soil behind turned the fall mauve.)
 
 ### 7.4 Falls by distance
 
@@ -1152,8 +1183,8 @@ labelled so; the engine's own price is measured in the step named.
 | Foam interpolated (rejected) | 0.136 to 0.137 ms, +14% | measured, same |
 | Two-phase flow (rejected) | 0.160 to 0.161 ms, +34% | measured, same |
 | Water vertex | 0.2 to 0.3 ns, no difference between variants | measured: a million vertices, 8 instances |
-| Second `draw_indexed` | 0.07 to 0.09 microseconds | measured, encode and GPU together |
-| Fragment interpolants | 5 components where main has 7 | from the shaders; the light's bits ride in the flat word (6.8) |
+| Each `draw_indexed` past the first: one a node with running water, and one | 0.07 to 0.09 microseconds; step L4 measures a river view | measured, encode and GPU together |
+| Fragment interpolants | 9 components, as many as main | from the shaders: two flat words, seven floats; how a face runs rides in the light's (D15) |
 | A river view: water over 30% of 1080p, 1.5 layers | 0.055 ms of fragments, of which this design adds 0.0014 | estimated from the measured line |
 | A wide river in level 0's ring (24 wide, 320 long, a quad a cell) | 30,720 vertices, 0.49 MB | estimated |
 | A large flood's moving cells | 118,000 top quads, 472,000 vertices | estimated from the measured flood |
@@ -1223,7 +1254,7 @@ ported as fixtures)
 | T29 | `a_flat_quad_never_meets_a_sloped_one_at_another_height`; T29b `every_cell_round_a_corner_agrees_or_has_a_wall_between` (1,000 random height fields, with tops at 0, 16, 16, 32 round one corner as a fixture); T29c the same at levels 1 to 3 and `a_river_has_no_slit_across_a_level_border` | a crack or a hole in the surface (the first draft's rule gave 10, 16 and 21 at one corner); a slit between coarse cells |
 | T30 | `a_corner_on_a_nodes_border_is_the_neighbours_too`; `a_change_on_a_chunks_corner_remeshes_all_that_read_it` | a cell outside the lattice read without its level; a step in a flood's surface along chunk borders |
 | T31 | `a_coarse_fall_is_a_pale_wall`; `a_coarse_slope_is_not_a_fall` (a river of `rapid` 0 to 2 at levels 1 to 3 and at far quads of 4 to 16: no riser with a fall's foam); `a_coarse_fall_is_the_near_falls_mean` | a fall drawn as a cliff; every sloping river a flight of white stairs; a fall changing colour where levels swap |
-| T32 | `tops_are_drawn_before_sides`; golden `a_fall_before_the_sea` with the two nodes inserted in either order | one index range: the fall erased by the sea behind it |
+| T32 | `water_that_runs_is_drawn_after_all_that_stands_and_its_sides_last`; `a_face_is_drawn_in_its_waters_turn`; `running_water_is_drawn_over_the_sea_behind_it_whichever_came_first`; `water_that_runs_is_drawn_from_its_outside_only`; golden `a_fall_before_the_sea` with the nodes inserted in either order | one index range: the fall, or the river over its lip, erased by the sea behind it; a lake's wall drawn over the lake; a fall's inside drawn over the river |
 | T33 | `the_scroll_wraps_without_a_step`; `the_flow_tile_is_the_water_tiles_colour`; `the_far_foam_is_the_near_foams_mean` | a jump every 256 s; a river changing colour where it starts to move; a seam at the join |
 | T34 | R1 `still_water_is_drawn_at_fourteen`; R2 `a_river_meets_still_water_within_a_sixteenth`; R3 `a_generated_fall_is_the_rules_cells`; R4 `rapid_is_the_same_from_a_column_a_cell_and_a_quad`; `a_far_river_stands_where_the_voxels_does` | each requirement of 7.1 |
 | T35 | `the_eye_is_under_water_below_the_surface_it_sees`; `the_breath_and_the_picture_agree_on_a_sloped_river`; `a_film_of_water_does_not_slow_a_walk` | the fixed 14/16; drowning with the head out of a river; ankle-deep water as deep water |
@@ -1247,7 +1278,7 @@ be built at the same time on another machine.
 | S5 | the server: cache and window, tick, region, batches; the bench | S4 | L5, L8, G0 |
 | S6 | gate item 4; shards carry the queue and replace on install | S5 | L7, L8 |
 | S7 | water crosses a shard's edge | S6 | L7, L8 |
-| L1 | tops before sides; the arena's size and its refusal | nothing | all of S, L3, G0 |
+| L1 | running water after what stands; the arena's size and its refusal | nothing | all of S, L3, G0 |
 | L2 | the vertex bits and the shader | nothing; not at the same time as the light's "free the bits" step | all of S, L1, L3, G0 |
 | L3 | the column record (R1, R2, R4) | nothing | all of S, L1, L2 |
 | L4 | generated rivers slope and run, at every level | L2, L3 | S2 to S4, L1, G0 |
@@ -1362,8 +1393,8 @@ refreshed at each hand-off (6.6). The ignored test of S6 is un-ignored and green
 both directions, with a fall and a spreading sheet over the seam.
 *The player sees:* water runs across a shard's edge as across any chunk border.
 
-**L1. Tops before sides; an arena that cannot lose a sea.** `crates/render/src/water.rs`
-(the ledger's two index regions, two draws; 1,048,576 vertices; a mesh that does not fit
+**L1. Running water after what stands; an arena that cannot lose a sea.** `crates/render/src/water.rs`
+(the ledger's three index regions and the order of the draws; 1,048,576 vertices; a mesh that does not fit
 leaves the node's previous water drawn), `scene.rs`. Tests T32, T45's first.
 *The player sees:* nothing yet.
 
@@ -1372,9 +1403,9 @@ leaves the node's previous water drawn), `scene.rs`. Tests T32, T45's first.
 `crates/render/src/shaders/water.wgsl` (the scroll, the foam, a fall's own alpha),
 `vertex_decode.wgsl`, `haze.rs`, `water.rs` (`WaterView::clock`, the flow layer),
 `render.rs` (`FrameUniform::water.z`), `materials.rs`,
-`assets/textures/water_flow.png`, P3 §5's bit table. `WaterLook` (12.1) is introduced
-here in `crates/voxel/src/water.rs` with its foam and tile fields, and `--water-look`
-in `crates/app/src/main.rs`; later steps add their fields. The fragment cost is measured
+`assets/textures/water_flow_1.png` to `_3`, P3 §5's bit table. `WaterLook` (12.1) is introduced
+here in `crates/voxel/src/water.rs` with its foam, tile, speed and fall fields, and
+`--water-look` in `crates/app/src/main.rs`; later steps add their fields. The fragment cost is measured
 again with the fall's alpha in. Tests T33's first two, and every golden that holds only
 still water byte for byte the same.
 *The player sees:* nothing in the world.
@@ -1625,11 +1656,11 @@ not built as variants.
 | L-a | The edge of a sheet of flowing water | tapers to the ground: an open cell on a solid floor counts as height 0 at the corner (the classic look) | B: a small vertical edge (open cells left out of the mean, #347 as written) | `edge_taper: bool`; L8, from the eye of `water_flows_down_a_slope` |
 | L-b | Foam at a fall's foot | every still top cell within one block of a foot cell at foam 3, within two at foam 1, drifting outward | B: the inner ring only; C: no drift (the foam stands still); D: none on the pool | `foot_foam: [u8; 2]` (inner, ring), `foot_drift: bool`; L6, from the eye of `a_fall_near` |
 | L-c | How white a fall's sheet is | foam 2 all the way down, the same at every level of detail | B: foam 1 (bluer, near and far alike); C: foam 0 near and far (the classic blue sheet, lost against rock from afar) | `fall_foam: u8`, one value for level 0, the coarse wall and the far wall; L6 and L7 |
-| L-c2 | How see-through a fall's sheet is | its own alpha, 0.41 a face: front and back together 0.65, whatever stands behind | B: 0.65 a face (0.88 together: little rock shows); C: the sea's rule kept (solid against the sky, changing with the background) | `fall_alpha`; L2 and L6, `a_fall_against_the_sky` |
-| L-d | The lip of a fall | the rule's flowing lip, drawn as a slope from the river into the fall, foam 1 | B: the lip drawn full height (a square shoulder) | `lip_full: bool`; L6, `a_fall_near` |
+| L-c2 | How see-through a fall's sheet is | its own alpha, 0.65, whatever stands behind | B: 0.41 (the rock shows through, and brown soil turns the water mauve); C: the sea's rule kept (solid against the sky, changing with the background) | `fall_alpha`; L2 and L6, `a_fall_against_the_sky` |
+| L-d | The lip of a fall | the rule's flowing lip, drawn as a slope from the river into the fall, as white as the river there and at least foam 1 | B: the lip drawn full height (a square shoulder) | `lip_full: bool`; L6, `a_fall_near` |
 | L-e | Foam on rapids and against blocks | `rapid` 1 and 2 give foam 1 and 2; a player's flowing water piling against a block, and a river against a block a player put in it, foam 2; a river's own banks none | B: rapids only; C: none (foam at falls only) | `rapid_foam: [u8; 3]`, `pile_foam: u8`; L4, `a_river_runs` |
-| L-f | How white foam is | `FOAM_COLOUR` (0.92, 0.96, 1.0), mixed at 0.85, alpha lifted to 0.9 | B: mixed at 0.6 (bluer); C: mixed at 1.0, alpha 1 (solid white) | `foam_mix`, `foam_alpha`; L2, a hand-built mesh |
-| L-g | How the flow reads | a second tile with streaks, `water_flow.png` | B: the still tile scrolled (measured contrast: it shows almost nothing); C: a tile with stronger streaks | `flow_layer` and the tile; L2 and L4, `a_river_runs` at clock 0 and 0.5 |
+| L-f | How white foam is | `FOAM_COLOUR` (0.92, 0.96, 1.0), mixed at 0.6, alpha lifted to 0.9 | B: mixed at 0.85 (the first default: too white for the owner, who saw it run on 2026-12-24); C: mixed at 1.0, alpha 1 (solid white) | `foam_mix`, `foam_alpha`; L2, a hand-built mesh |
+| L-g | How the flow reads | a second tile with streaks, `water_flow_*.png` | B: the still tile scrolled (measured contrast: it shows almost nothing); C: a tile with stronger streaks | `tile`; L2 and L4, `a_river_runs` at clock 0 and 0.5 |
 | L-h | How fast it scrolls | 1 block a second for a player's water, 2 and 3 on rapids, 4 on falls | B: 1 everywhere (#347 as written); C: 2 for a player's water | `speeds: [u8; 4]`; L4 and L8 |
 | L-i | A river's rim | drawn at its `fill16`; the bank's own lift gives a quarter block | B: every river lowered 2/16 like the sea (a nearly empty top block sinks into its bed) | `river_drop_16ths: u8`; L4, `a_river_runs` |
 | L-j | A coarse fall, 160 to 1,024 blocks and beyond | the riser between wet columns at a recorded fall is water with the sheet's own foam (L-c); a sloping river's risers are plain water | B: no wall (today: a cliff with a lip of water) | `fall_foam`; L6 and L7, `a_fall_at_300`, `a_fall_at_1500` |
@@ -1692,8 +1723,8 @@ Found by the two critics, not blocking, each with what would be done.
 
 | # | what | what would be done, and when |
 |---|---|---|
-| W1 | Tops before sides fixes sides over tops. It does not order two tops: a fall's flowing lip seen from upstream and above has the pool far below behind it, and a deep pool drawn later replaces the lip. One row of cells | three index ranges (still tops, moving tops, sides): one more `draw_indexed` at the measured 0.08 microseconds; when it is seen |
-| W2 | A diagonal river's streaks jump 0.15 of a tile when the render anchor moves (4,096 x 0.7071 is not a whole tile; `crates/render/src/anchor.rs:45`) | the diagonal entries of `FLOW` become (1, 1); T33's wrap test gains a rebase; in L2 if cheap |
+| W1 | Nothing orders the sides of two falls over one pixel, nor a low top of one node against a higher one of a node whose highest is lower. (Of two tops the lower was drawn over the higher: seen in L2's pictures, and in D18 since) | an order by distance; when it is seen |
+| W2 | A diagonal river's streaks jump 0.15 of a tile when the render anchor moves (4,096 x 0.7071 is not a whole tile; `crates/render/src/anchor.rs:45`) | done in L2: a diagonal of `FLOW` is 181/256 along each axis (7.3), T33's wrap test asks a rebase, and `the_water_does_not_jump_when_the_anchor_moves` asks it of a frame |
 | W3 | A trench from a brook runs 1 to 7 blocks by a number the player cannot see: 17.7% of river columns give 7, 25% give 1 (7.6) | the variant of choice 9: reach always 0 and the fed cell's *drawn* height capped at its feeder's surface, a rule in `water::cell` only; drawn beside the default once L8 exists |
 | W4 | A fluid batch for a chunk whose level-0 node is not selected asks for a mesh nobody draws, and each batch cancels the chunk's mesh job in flight (`crates/app/src/streaming.rs:2187-2213`): a chunk touched four times a second whose job waits longer than 0.25 s shows no new mesh until the flood stops | 6.3 skips unselected chunks; S5 also takes one snapshot a batch, not a chunk, and does not cancel a job whose snapshot is at most one batch old; L8's bench row records the longest wait |
 | W5 | Every client whose view holds a chunk is sent its water, 64 chunks across, though it is drawn to 10 | an interest radius for water. It would be a second rule for who is told what, so it waits until the ceiling of 62 kB/s is seen to matter |

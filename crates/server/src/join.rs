@@ -116,6 +116,7 @@ mod tests {
                             tool: None,
                             burn_ticks: None,
                             rarity: Rarity::Common,
+                            places: None,
                         },
                     )
                 })
@@ -142,6 +143,8 @@ mod tests {
                             hardness: Some(1),
                             tool: None,
                             interact: Interact::None,
+                            wood: cubara_voxel::Wood::None,
+                            sapling_of: None,
                         },
                     )
                 })

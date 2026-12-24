@@ -10,21 +10,40 @@
 //! swap is on its way and clears when it lands. So water has its own arena,
 //! and its own rule for what is drawn.
 //!
-//! ## One draw
+//! ## The draws: water that stands, then what runs
 //!
 //! Every node's water is in one vertex buffer and one index buffer, and the
-//! frame draws the used range of the indices with one **direct**
-//! `draw_indexed` (decision 3): not a draw per node, which on the machine
-//! where draws are the binding constraint is hundreds along a coast. A vertex
-//! finds its node's origin by the index it carries, as a block's does, so
-//! nothing per node is needed at draw time; the indices are written already
-//! offset by where their node's vertices are. What is not drawn is not left
-//! out of the range but written as zeros: three times vertex 0 is a triangle
-//! with no area, which no pixel is in. A freed allocation is zeros, and so is
-//! a node's water that is resident and not shown.
+//! frame draws the used ranges of the indices with **direct** `draw_indexed`s
+//! (decision 3): not a draw per node, which on the machine where draws are
+//! the binding constraint is hundreds along a coast. A vertex finds its
+//! node's origin by the index it carries, as a block's does, so nothing per
+//! node is needed at draw time; the indices are written already offset by
+//! where their node's vertices are. What is not drawn is not left out of the
+//! range but written as zeros: three times vertex 0 is a triangle with no
+//! area, which no pixel is in. A freed allocation is zeros, and so is a
+//! node's water that is resident and not shown.
 //!
-//! Not sorted, and not culled: water's surfaces rarely overlap on screen, and
-//! the GPU clips what is out of view.
+//! Not sorted by distance, and not culled: the GPU clips what is out of view.
+//! But water writes no depth, so of two water faces over one pixel the later
+//! draw is on top, and deep water is opaque: a fall in front of the sea is
+//! gone wherever the sea's node comes later in the buffer, and so is the
+//! river over its lip, through which one sees the pool and the river below.
+//! So **water that stands is drawn first, then the tops of water that runs
+//! from the lowest up, then its sides**, whichever order the nodes came in
+//! (`docs/WATER_FLOW.md` D18): of two tops an eye sees from above, the
+//! higher is the nearer. The index buffer is three regions for it
+//! ([`IndexRegions`]). What stands is one draw and the sides are one; the
+//! tops are one a node, so that they can be in that order. A world where
+//! nothing runs has one draw.
+//!
+//! Water that runs is drawn from its outside only, by its winding
+//! ([`build_water_pipelines`]). Where a fall or a river's bend is seen from
+//! inside, it is seen through a nearer face of the same water, and drawn
+//! later it would lie over that one. An eye in the water sees every face.
+//!
+//! Water that stands keeps the order its mesh has, walls and all: where a
+//! cave cuts a lake its wall is as often seen through the lake's top as from
+//! the cave, so no one order is right for it.
 //!
 //! ## Which water is drawn
 //!
@@ -42,8 +61,10 @@
 //! ([`WaterMesh::coarser`]), and this module only keeps the rule.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
-use cubara_voxel::{Mesh, Vertex};
+use cubara_voxel::water::{FlowTile, WaterLook, CLOCK_SECONDS, MAX_FOAM, STILL};
+use cubara_voxel::{Face, Mesh, Vertex};
 
 use crate::anchor::{self, Anchor};
 use crate::arena::{NodeId, NodeIndexAllocator, SlabAllocator};
@@ -184,22 +205,62 @@ pub fn alpha_through(distance: f32, join: Option<f32>, path: Option<f32>) -> f32
     }
 }
 
+/// The layers of water's textures in the block texture array
+/// ([`crate::MeshAssets::water_paint`]): the water block's own, and of each
+/// tile water can run in the first of its three, which are in the array one
+/// after the other ([`FlowTile::textures`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaterLayers {
+    pub still: u32,
+    pub streaks: u32,
+    pub strong: u32,
+}
+
+/// What the water's pipelines are built with beside the scene's constants:
+/// the layers of its textures, and how moving water looks. Fixed for as long
+/// as a renderer draws with it, like the light's fog and unlike the clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterPaint {
+    pub layers: WaterLayers,
+    pub look: WaterLook,
+}
+
 /// `water.wgsl`'s pipeline constants: `mesh` is the mesh pipeline's
 /// ([`crate::render::mesh_pipeline_constants`]) -- the same light, fog and
 /// viewport -- less the ambient-occlusion floor, which water has none of,
-/// and with the water's own: its texture layer and its alpha.
+/// and with the water's own: its texture layers, its alpha, and how it looks
+/// where it runs.
 pub fn pipeline_constants(
     mesh: &[(&'static str, f64)],
-    water_layer: u32,
+    WaterPaint { layers, look }: WaterPaint,
 ) -> Vec<(&'static str, f64)> {
+    // The still tile does not say where foam lies: beside it foam is on the
+    // streaks.
+    let (flow_layer, foam_layer) = match look.tile {
+        FlowTile::Streaks => (layers.streaks, layers.streaks),
+        FlowTile::Strong => (layers.strong, layers.strong),
+        FlowTile::Still => (layers.still, layers.streaks),
+    };
+    // Four bits a speed, the slowest lowest.
+    let speeds = look.speeds.iter().rev().fold(0u32, |all, s| {
+        debug_assert!(*s < 16, "a speed is four bits");
+        (all << 4) | u32::from(*s)
+    });
     mesh.iter()
         .copied()
         .filter(|(name, _)| *name != "ao_floor")
         .chain([
-            ("water_layer", water_layer as f64),
+            ("water_layer", layers.still as f64),
             ("water_alpha", WATER_ALPHA as f64),
             ("water_sight", UNDER_WATER_SIGHT as f64),
             ("uw_haze", 0.0),
+            ("flow_layer", flow_layer as f64),
+            ("foam_layer", foam_layer as f64),
+            ("flow_speeds", speeds as f64),
+            ("foam_mix", look.foam_mix as f64),
+            ("foam_alpha", look.foam_alpha as f64),
+            // 0 asks for the sea's rule: no sheet of water is that clear.
+            ("fall_alpha", look.fall_alpha.unwrap_or(0.0) as f64),
         ])
         .collect()
 }
@@ -219,6 +280,20 @@ pub struct WaterView {
     /// blocks, or `None` for a frame with no far terrain to meet: the water
     /// is opaque from there on, as the far terrain's is ([`join_uniform`]).
     pub join: Option<f32>,
+    /// How long the water has been running, in seconds, from any moment on:
+    /// what moves the tiles of water that runs. The caller's own time on
+    /// screen, no part of the world: two frames with one clock are the same
+    /// frame, and a picture without a clock is drawn at 0.
+    pub clock: f64,
+}
+
+/// `FrameUniform::water` for a frame that sees the water as `view` says: the
+/// far terrain's join ([`join_uniform`]) and the clock of the running water,
+/// which starts again every [`CLOCK_SECONDS`] so that an `f32` still counts
+/// it in parts of a texel after a day.
+pub fn frame_uniform(view: &WaterView) -> [f32; 4] {
+    let [start, end, ..] = join_uniform(view.join);
+    [start, end, view.clock.rem_euclid(CLOCK_SECONDS) as f32, 0.0]
 }
 
 /// A node's water, as the mesher made it, and what the arena needs to know
@@ -285,21 +360,151 @@ impl Cover {
     }
 }
 
+/// Which of the frame's draws a face is in, in the order they are drawn, and
+/// so which region of the index buffer its indices are in (the module's
+/// header): water that stands, the tops of water that runs, its other faces.
+const STANDS: usize = 0;
+const TOPS: usize = 1;
+const SIDES: usize = 2;
+const DRAWS: usize = 3;
+
+/// The draw a face with this vertex is in.
+fn draw_of(vertex: &Vertex) -> usize {
+    let top = vertex.face() == Face::PosY;
+    // A fall's foot is water that stands, though its foam drifts over it.
+    let foot = top && vertex.foam() == MAX_FOAM;
+    if vertex.flow().0 == STILL || foot {
+        STANDS
+    } else if top {
+        TOPS
+    } else {
+        SIDES
+    }
+}
+
+/// `mesh`'s triangles by the draw they are in, each in the mesh's own order
+/// but the tops that run, which are from the lowest up. By what a triangle's
+/// first vertex says and not by [`Mesh::face_indices`], which a mesh nobody
+/// grouped has not.
+fn by_draw(mesh: &Mesh) -> [Vec<u32>; DRAWS] {
+    let mut draws: [Vec<[u32; 3]>; DRAWS] = Default::default();
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let draw = draw_of(&mesh.vertices[triangle[0] as usize]);
+        draws[draw].push(*triangle);
+    }
+    draws[TOPS].sort_by_key(|triangle| highest(mesh, triangle));
+    draws.map(Vec::into_flattened)
+}
+
+/// How high the highest corner of these `indices` of `mesh` stands over the
+/// node's own, in sixteenths of a block.
+fn highest(mesh: &Mesh, indices: &[u32]) -> i32 {
+    let corners = indices.iter().map(|&i| &mesh.vertices[i as usize]);
+    corners
+        .map(|corner| corner.y() as i32 * 16 - corner.drop_16ths() as i32)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The index buffer as one region for each draw. Water that stands has the
+/// front of the buffer. What runs has the rest, its tops from the front of
+/// that and its sides from the back, growing toward each other: how much of
+/// a flood is sides is anything from none to most of it.
+#[derive(Clone)]
+struct IndexRegions {
+    /// Where the part of the water that runs begins.
+    runs_at: u32,
+    capacity: u32,
+    /// What is taken in each region, counted from the end it grows from. The
+    /// tops and the sides could each fill the part they share; that they
+    /// never meet is [`alloc`](Self::alloc)'s to hold.
+    regions: [SlabAllocator; DRAWS],
+}
+
+impl IndexRegions {
+    fn new([stands, runs]: [u32; 2]) -> Self {
+        Self {
+            runs_at: stands,
+            capacity: stands + runs,
+            regions: [stands, runs, runs].map(SlabAllocator::new),
+        }
+    }
+
+    /// Room for `n` indices of `draw`: where they go in the buffer, or
+    /// `None` when there is none.
+    fn alloc(&mut self, draw: usize, n: u32) -> Option<u32> {
+        let off = self.regions[draw].alloc(n)?;
+        if self.used_end(TOPS) + self.used_end(SIDES) > self.capacity - self.runs_at {
+            self.regions[draw].free(off, n);
+            return None;
+        }
+        Some(match draw {
+            STANDS => off,
+            TOPS => self.runs_at + off,
+            _ => self.capacity - off - n,
+        })
+    }
+
+    fn free(&mut self, draw: usize, at: u32, n: u32) {
+        let off = match draw {
+            STANDS => at,
+            TOPS => at - self.runs_at,
+            _ => self.capacity - at - n,
+        };
+        self.regions[draw].free(off, n);
+    }
+
+    fn used_end(&self, draw: usize) -> u32 {
+        self.regions[draw].used_end()
+    }
+
+    /// What is taken of the buffer, region by region.
+    fn used(&self) -> [Range<u32>; DRAWS] {
+        [
+            0..self.used_end(STANDS),
+            self.runs_at..self.runs_at + self.used_end(TOPS),
+            self.capacity - self.used_end(SIDES)..self.capacity,
+        ]
+    }
+}
+
 /// Where a node's water is in the arena.
 struct Slot {
     base_vertex: u32,
     vertex_len: u32,
-    first_index: u32,
-    /// The node's indices as the index buffer holds them while it is drawn:
-    /// offset by `base_vertex`. Kept, so that water hidden under a coarser
-    /// node's can be shown again without its mesh.
-    indices: Vec<u32>,
+    /// The node's indices as the index buffer holds them while it is drawn,
+    /// and where: each draw's, offset by `base_vertex`. Kept, so that water
+    /// hidden under a coarser node's can be shown again without its mesh.
+    runs: [IndexWrite; DRAWS],
     /// The node's entry in the arena's origins.
     node_index: u32,
     /// The node's corner, in world blocks: what a rebase re-expresses.
     origin: [i32; 3],
-    /// Whether the index buffer holds `indices` (drawn) or zeros (not).
+    /// How high the highest of its tops that run stands in the world, in
+    /// sixteenths of a block: when they are drawn.
+    height: i32,
+    /// Whether the index buffer holds `runs` (drawn) or zeros (not).
     drawn: bool,
+}
+
+impl Slot {
+    /// The writes that put the node's indices in the index buffer, or zeros
+    /// in their place.
+    fn writes(&self, drawn: bool) -> impl Iterator<Item = IndexWrite> + '_ {
+        let runs = self.runs.iter().filter(|run| !run.indices.is_empty());
+        runs.map(move |run| IndexWrite {
+            at: run.at,
+            indices: if drawn {
+                run.indices.clone()
+            } else {
+                vec![0; run.indices.len()]
+            },
+        })
+    }
+
+    fn index_len(&self) -> u32 {
+        self.runs.iter().map(|run| run.indices.len() as u32).sum()
+    }
 }
 
 /// Something to write to the index buffer: `indices` at index `at`.
@@ -307,6 +512,12 @@ struct Slot {
 struct IndexWrite {
     at: u32,
     indices: Vec<u32>,
+}
+
+impl IndexWrite {
+    fn range(&self) -> Range<u32> {
+        self.at..self.at + self.indices.len() as u32
+    }
 }
 
 /// What a node's water was given, for the arena to upload its vertices by.
@@ -325,9 +536,12 @@ struct Placed {
 /// nothing else is written.
 struct Ledger {
     vertices: SlabAllocator,
-    indices: SlabAllocator,
+    indices: IndexRegions,
     nodes: NodeIndexAllocator,
     slots: BTreeMap<NodeId, Slot>,
+    /// Where the tops that run are of each node that is drawn and has any,
+    /// by their height: from the lowest up, the order they are drawn in.
+    tops: BTreeMap<(i32, NodeId), Range<u32>>,
     cover: Cover,
     /// Nodes whose water is uploaded and not drawn: the veil's (issue #465,
     /// [`crate::veil`]), which hides a node's blocks, trees and water alike.
@@ -335,63 +549,92 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn new(vertices: u32, indices: u32) -> Self {
+    /// Room for `vertices`, and for the indices of water that stands and of
+    /// water that runs.
+    fn new(vertices: u32, indices: [u32; 2]) -> Self {
         Self {
             vertices: SlabAllocator::new(vertices),
-            indices: SlabAllocator::new(indices),
+            indices: IndexRegions::new(indices),
             nodes: NodeIndexAllocator::new(),
             slots: BTreeMap::new(),
+            tops: BTreeMap::new(),
             cover: Cover::default(),
             veiled: std::collections::HashSet::new(),
         }
     }
 
-    /// Take room for a node's water -- `vertex_len` vertices, and `indices`
-    /// counted from its own first vertex -- or `None` when there is none.
-    /// `id` must not be resident.
+    /// Take room for a node's water -- `vertex_len` vertices, and the
+    /// indices of each draw ([`by_draw`]), counted from its own first
+    /// vertex, its tops that run at `height` ([`Slot::height`]) -- in place
+    /// of any it had. `None` when there is no room, and
+    /// then nothing has changed: water the node had is still held, and still
+    /// drawn if it was. A sea whose shore a flood re-meshes in a full arena
+    /// is the sea it was a moment ago, not a hole.
+    ///
+    /// A veiled node stays veiled.
     fn place(
         &mut self,
         id: NodeId,
-        origin: [i32; 3],
+        (origin, height): ([i32; 3], i32),
         vertex_len: u32,
-        indices: &[u32],
+        draws: [Vec<u32>; DRAWS],
         coarser: Vec<NodeId>,
     ) -> Option<Placed> {
-        debug_assert!(!self.slots.contains_key(&id), "placed twice");
-        let index_count = indices.len() as u32;
-        let base_vertex = self.vertices.alloc(vertex_len);
-        let first_index = self.indices.alloc(index_count);
-        let node_index = self.nodes.alloc();
-        let (Some(base_vertex), Some(first_index), Some(node_index)) =
-            (base_vertex, first_index, node_index)
-        else {
-            if let Some(v) = base_vertex {
-                self.vertices.free(v, vertex_len);
-            }
-            if let Some(i) = first_index {
-                self.indices.free(i, index_count);
-            }
-            if let Some(n) = node_index {
-                self.nodes.free(n);
+        // The room of the water it replaces counts, so that is given back
+        // before any is asked for -- and taken back as it was, by what the
+        // allocators held before, if the asking fails.
+        let old = self.slots.remove(&id).map(|old| {
+            let held = (self.vertices.clone(), self.indices.clone());
+            self.release(&old);
+            (old, held)
+        });
+        let lens = draws.each_ref().map(|indices| indices.len() as u32);
+        let node_index = match &old {
+            Some((old, _)) => Some(old.node_index),
+            None => self.nodes.alloc(),
+        };
+        let room = node_index.and_then(|n| Some((n, self.room(vertex_len, lens)?)));
+        let Some((node_index, (base_vertex, at))) = room else {
+            match (old, node_index) {
+                (Some((old, (vertices, indices))), _) => {
+                    self.vertices = vertices;
+                    self.indices = indices;
+                    self.slots.insert(id, old);
+                }
+                (None, Some(n)) => self.nodes.free(n),
+                (None, None) => {}
             }
             return None;
         };
+        // What it had is wiped before what it has is written: the two may
+        // share room.
+        let mut writes = Vec::new();
+        if let Some((old, _)) = &old {
+            if old.drawn {
+                writes.extend(old.writes(false));
+            }
+            self.tops.remove(&(old.height, id));
+            self.cover.leave(id);
+        }
+        let runs = std::array::from_fn(|draw| IndexWrite {
+            at: at[draw],
+            indices: draws[draw].iter().map(|i| i + base_vertex).collect(),
+        });
         self.slots.insert(
             id,
             Slot {
                 base_vertex,
                 vertex_len,
-                first_index,
-                indices: indices.iter().map(|i| i + base_vertex).collect(),
+                runs,
                 node_index,
                 origin,
-                // Its range of the buffer is zeros: nothing of it is drawn
+                height,
+                // Its room in the buffer is zeros: nothing of it is drawn
                 // until `show` says so below.
                 drawn: false,
             },
         );
         let covers = self.cover.arrive(id, coarser);
-        let mut writes = Vec::new();
         for node in std::iter::once(id).chain(covers) {
             writes.extend(self.show(node));
         }
@@ -402,20 +645,42 @@ impl Ledger {
         })
     }
 
+    /// Room for `vertices` and for the indices of each draw, all of it or
+    /// none: the first vertex, and where each draw's indices go.
+    fn room(&mut self, vertices: u32, indices: [u32; DRAWS]) -> Option<(u32, [u32; DRAWS])> {
+        let base_vertex = self.vertices.alloc(vertices)?;
+        let mut at = [0; DRAWS];
+        for (draw, n) in indices.into_iter().enumerate() {
+            let Some(room) = self.indices.alloc(draw, n) else {
+                self.vertices.free(base_vertex, vertices);
+                for (taken, (at, n)) in at.into_iter().zip(indices).enumerate().take(draw) {
+                    self.indices.free(taken, at, n);
+                }
+                return None;
+            };
+            at[draw] = room;
+        }
+        Some((base_vertex, at))
+    }
+
+    /// Give back the room `slot`'s vertices and indices are in.
+    fn release(&mut self, slot: &Slot) {
+        self.vertices.free(slot.base_vertex, slot.vertex_len);
+        for (draw, run) in slot.runs.iter().enumerate() {
+            self.indices.free(draw, run.at, run.indices.len() as u32);
+        }
+    }
+
     /// Free `id`'s water. `None` if it holds none.
     fn remove(&mut self, id: NodeId) -> Option<Vec<IndexWrite>> {
         let slot = self.slots.remove(&id)?;
         self.veiled.remove(&id);
         let mut writes = Vec::new();
         if slot.drawn {
-            writes.push(IndexWrite {
-                at: slot.first_index,
-                indices: vec![0; slot.indices.len()],
-            });
+            writes.extend(slot.writes(false));
         }
-        self.vertices.free(slot.base_vertex, slot.vertex_len);
-        self.indices
-            .free(slot.first_index, slot.indices.len() as u32);
+        self.tops.remove(&(slot.height, id));
+        self.release(&slot);
         self.nodes.free(slot.node_index);
         for node in self.cover.leave(id) {
             writes.extend(self.show(node));
@@ -424,28 +689,38 @@ impl Ledger {
     }
 
     /// Make the index buffer hold what the rule says of `id`: its indices
-    /// if no coarser node is resident, zeros if one is. The write that does
-    /// it, or `None` when the buffer already does.
-    fn show(&mut self, id: NodeId) -> Option<IndexWrite> {
+    /// if no coarser node is resident, zeros if one is. The writes that do
+    /// it, none when the buffer already does.
+    fn show(&mut self, id: NodeId) -> Vec<IndexWrite> {
         let drawn = !self.cover.covered(id) && !self.veiled.contains(&id);
-        let slot = self.slots.get_mut(&id)?;
-        if slot.drawn == drawn {
-            return None;
-        }
+        let slot = self.slots.get_mut(&id);
+        let Some(slot) = slot.filter(|slot| slot.drawn != drawn) else {
+            return Vec::new();
+        };
         slot.drawn = drawn;
-        Some(IndexWrite {
-            at: slot.first_index,
-            indices: if drawn {
-                slot.indices.clone()
-            } else {
-                vec![0; slot.indices.len()]
-            },
-        })
+        let tops = slot.runs[TOPS].range();
+        if drawn && !tops.is_empty() {
+            self.tops.insert((slot.height, id), tops);
+        } else {
+            self.tops.remove(&(slot.height, id));
+        }
+        slot.writes(drawn).collect()
     }
 
-    /// One past the last index in use: what the frame's draw covers.
-    fn index_end(&self) -> u32 {
-        self.indices.used_end()
+    /// What the frame draws, in the order it is drawn in: each a range of the
+    /// index buffer, and whether its water runs.
+    fn draws(&self) -> impl Iterator<Item = (Range<u32>, bool)> + '_ {
+        let [stands, _, sides] = self.indices.used();
+        let tops = self.tops.values().map(|tops| (tops.clone(), true));
+        std::iter::once((stands, false))
+            .chain(tops)
+            .chain([(sides, true)])
+            .filter(|(range, _)| !range.is_empty())
+    }
+
+    /// How many indices the frame's draws cover together.
+    fn drawn_indices(&self) -> u32 {
+        self.draws().map(|(range, _)| range.len() as u32).sum()
     }
 }
 
@@ -458,15 +733,16 @@ pub struct WaterUsage {
     pub vertices_capacity: u32,
     pub indices_used: u32,
     pub indices_capacity: u32,
-    /// The index range the frame's one draw covers.
+    /// The indices the frame's draws cover.
     pub drawn_indices: u32,
     /// Inserts refused because the arena was full, over its whole life:
-    /// each one is a node whose water is not drawn.
+    /// each one is a node drawn with the water it had before, or with none
+    /// if it had none.
     pub refused: u64,
 }
 
 /// Every resident node's water in one vertex and one index buffer, drawn
-/// with one direct `draw_indexed` (the module's header).
+/// with two direct `draw_indexed`s (the module's header).
 pub struct WaterArena {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -490,28 +766,34 @@ pub struct WaterArena {
 
 impl WaterArena {
     /// How many vertices and indices the streamed world's water may take.
-    /// Chosen, not derived: a calm sea is one quad a node (its surface
-    /// merges whole), so the 1,600 nodes resident at radius 64 need 6,400
-    /// vertices of it; this is forty times that, for shores, for water under
-    /// overhangs and in open caves. 4 MiB and 1.5 MiB. An insert past it is
-    /// refused, counted ([`WaterUsage::refused`]) and warned about.
-    pub const VERTICES: u32 = 262_144;
-    pub const INDICES: u32 = 393_216;
+    /// Chosen, not derived. A calm sea is one quad a node (its surface merges
+    /// whole), 6,400 vertices of it at radius 64; water that runs is a quad a
+    /// cell, and a large flood has 118,000 cells running at once (measured on
+    /// a prototype, `docs/WATER_FLOW.md` section 8), 472,000 vertices. This
+    /// is twice that: 16 MiB and 6 MiB. An insert past it is refused, counted
+    /// ([`WaterUsage::refused`]) and warned about, and the node keeps the
+    /// water it had.
+    ///
+    /// A quarter of the indices is for water that stands: as much as all
+    /// water had before any of it ran, 40 times a calm sea at radius 64.
+    pub const VERTICES: u32 = 1_048_576;
+    pub const INDICES: [u32; 2] = [Self::VERTICES / 8 * 3, Self::VERTICES / 8 * 9];
 
     /// An empty arena of the streamed world's size.
     pub fn new(device: &wgpu::Device, anchor: Anchor) -> Self {
         Self::with_capacity(device, anchor, Self::VERTICES, Self::INDICES)
     }
 
-    /// An empty arena holding at most `vertices` and `indices`.
+    /// An empty arena holding at most `vertices`, and so many indices of
+    /// water that stands and of water that runs.
     pub fn with_capacity(
         device: &wgpu::Device,
         anchor: Anchor,
         vertices: u32,
-        indices: u32,
+        [stands, runs]: [u32; 2],
     ) -> Self {
         // Never zero-sized: a buffer of no bytes cannot be bound.
-        let (vertices, indices) = (vertices.max(4), indices.max(6));
+        let (vertices, stands) = (vertices.max(4), stands.max(6));
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("water-arena-vertices"),
             size: vertices as u64 * std::mem::size_of::<Vertex>() as u64,
@@ -522,7 +804,7 @@ impl WaterArena {
         // what an index nothing draws has to be.
         let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("water-arena-indices"),
-            size: indices as u64 * std::mem::size_of::<u32>() as u64,
+            size: (stands + runs) as u64 * std::mem::size_of::<u32>() as u64,
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -563,7 +845,7 @@ impl WaterArena {
             origins_bind_group,
             origins: vec![[0.0; 4]; crate::arena::MAX_NODES as usize],
             anchor,
-            ledger: Ledger::new(vertices, indices),
+            ledger: Ledger::new(vertices, [stands, runs]),
             stamped: Vec::new(),
             refused: 0,
             warned_full: false,
@@ -579,13 +861,14 @@ impl WaterArena {
         nodes: impl IntoIterator<Item = (NodeId, [i32; 3], &'a WaterMesh)>,
     ) -> Self {
         let nodes: Vec<_> = nodes.into_iter().collect();
-        let (vertices, indices) = nodes.iter().fold((0u32, 0u32), |(v, i), (_, _, w)| {
-            (
-                v + w.mesh.vertices.len() as u32,
-                i + w.mesh.indices.len() as u32,
-            )
-        });
-        let mut arena = Self::with_capacity(device, anchor, vertices, indices);
+        let (mut vertices, mut stands, mut runs) = (0, 0, 0);
+        for (_, _, water) in &nodes {
+            let draws = by_draw(&water.mesh).map(|indices| indices.len() as u32);
+            vertices += water.mesh.vertices.len() as u32;
+            stands += draws[STANDS];
+            runs += draws[TOPS] + draws[SIDES];
+        }
+        let mut arena = Self::with_capacity(device, anchor, vertices, [stands, runs]);
         for (id, origin, water) in nodes {
             arena.insert(queue, id, origin, water);
         }
@@ -593,17 +876,18 @@ impl WaterArena {
         // (`ChunkArena::from_meshed`): the measure the streamed arena's
         // fixed size ([`Self::VERTICES`]) is to be read against.
         log::info!(
-            "{} nodes with water, {vertices} vertices and {indices} indices of it",
-            arena.usage().nodes
+            "{} nodes with water, {vertices} vertices and {} indices of it",
+            arena.usage().nodes,
+            stands + runs
         );
         arena
     }
 
     /// Take `water`, the water of the node `id` whose corner is the block
     /// `origin`, in place of any the node had. Returns whether it was taken:
-    /// not when it is empty, and not when the arena is full, which is
-    /// counted. Whether it is drawn is the rule's
-    /// ([`is_drawn`](Self::is_drawn)).
+    /// not when it is empty (the node then has none), and not when the arena
+    /// is full, which is counted, and the node keeps what it had. Whether it
+    /// is drawn is the rule's ([`is_drawn`](Self::is_drawn)).
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
@@ -611,23 +895,25 @@ impl WaterArena {
         origin: [i32; 3],
         water: &WaterMesh,
     ) -> bool {
-        self.remove(queue, id);
         if water.mesh.indices.is_empty() {
+            self.remove(queue, id);
             return false;
         }
+        let draws = by_draw(&water.mesh);
+        let height = origin[1] * 16 + highest(&water.mesh, &draws[TOPS]);
         let Some(placed) = self.ledger.place(
             id,
-            origin,
+            (origin, height),
             water.mesh.vertices.len() as u32,
-            &water.mesh.indices,
+            draws,
             water.coarser.clone(),
         ) else {
             self.refused += 1;
             if !self.warned_full {
                 let usage = self.usage();
                 log::warn!(
-                    "water arena full (v {}/{}, i {}/{}, nodes {}) -- a node's water is not \
-                     drawn; WaterArena::VERTICES and INDICES are chosen, not derived",
+                    "water arena full (v {}/{}, i {}/{}, nodes {}) -- a node keeps the water it \
+                     had, or has none; WaterArena::VERTICES and INDICES are chosen, not derived",
                     usage.vertices_used,
                     usage.vertices_capacity,
                     usage.indices_used,
@@ -677,9 +963,8 @@ impl WaterArena {
         } else if !self.ledger.veiled.remove(&id) {
             return;
         }
-        if let Some(write) = self.ledger.show(id) {
-            self.write(queue, &[write]);
-        }
+        let writes = self.ledger.show(id);
+        self.write(queue, &writes);
     }
 
     /// Stop holding `id`'s water. Returns whether it held any.
@@ -753,17 +1038,17 @@ impl WaterArena {
             nodes: self.ledger.slots.len() as u32,
             vertices_used: slots().map(|s| s.vertex_len).sum(),
             vertices_capacity: self.ledger.vertices.capacity(),
-            indices_used: slots().map(|s| s.indices.len() as u32).sum(),
-            indices_capacity: self.ledger.indices.capacity(),
-            drawn_indices: self.ledger.index_end(),
+            indices_used: slots().map(Slot::index_len).sum(),
+            indices_capacity: self.ledger.indices.capacity,
+            drawn_indices: self.ledger.drawn_indices(),
             refused: self.refused,
         }
     }
 
-    /// The index range the frame's draw covers: 0 when no water is resident,
+    /// How many indices the frame's draws cover: 0 when no water is resident,
     /// and the frame then binds nothing for it.
     pub fn drawn_indices(&self) -> u32 {
-        self.ledger.index_end()
+        self.ledger.drawn_indices()
     }
 
     /// `@group(1)` of `water.wgsl`: this arena's origins.
@@ -771,12 +1056,23 @@ impl WaterArena {
         &self.origins_bind_group
     }
 
-    /// The one draw: every index in use, directly. The pipeline and its
-    /// bind groups are the caller's (`scene.rs`).
-    pub(crate) fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// Every index in use, directly, and no draw where there is nothing to
+    /// draw. The bind groups are the caller's (`scene.rs`), and the pipelines:
+    /// of water that `stands`, and of water that `runs`.
+    pub(crate) fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        [stands, runs]: [&wgpu::RenderPipeline; 2],
+    ) {
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.ledger.index_end(), 0, 0..1);
+        let mut set = None;
+        for (range, running) in self.ledger.draws() {
+            if set.replace(running) != Some(running) {
+                pass.set_pipeline(if running { runs } else { stands });
+            }
+            pass.draw_indexed(range, 0, 0..1);
+        }
     }
 }
 
@@ -843,16 +1139,31 @@ pub(crate) fn build_water_shader_and_layout(
     (shader, layout)
 }
 
+/// The two water pipelines of an eye in the air: of water that stands, whose
+/// surface is seen from below too (issue #341, decision 4), and of water that
+/// runs, which is seen from its outside only (the module's header).
+pub(crate) fn build_water_pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    constants: &[(&str, f64)],
+) -> [wgpu::RenderPipeline; 2] {
+    [None, Some(wgpu::Face::Back)].map(|cull| {
+        build_water_pipeline_from_module(device, format, shader, layout, constants, cull)
+    })
+}
+
 /// The water pipeline for `constants` ([`pipeline_constants`]): the packed
 /// vertex of the mesh pipeline, blended over what is drawn already, tested
-/// against its depth and writing none, and not culled -- the surface is seen
-/// from below too (issue #341, decision 4).
+/// against its depth and writing none.
 pub(crate) fn build_water_pipeline_from_module(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     constants: &[(&str, f64)],
+    cull_mode: Option<wgpu::Face>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("water-pipeline"),
@@ -882,7 +1193,7 @@ pub(crate) fn build_water_pipeline_from_module(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None,
+            cull_mode,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -977,6 +1288,7 @@ pub(crate) fn build_tint_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubara_voxel::water::FALLING;
 
     fn id(level: u32, x: i32) -> NodeId {
         NodeId {
@@ -1003,24 +1315,58 @@ mod tests {
             }
         }
 
-        /// How many triangles with any area the frame's draw holds: the
-        /// ones whose three indices are not one vertex.
+        /// The triangles with any area the frame's draws hold, in the order
+        /// they are drawn in: the ones whose three indices are not one
+        /// vertex.
+        fn drawn(&self, ledger: &Ledger) -> Vec<[u32; 3]> {
+            let draws = ledger.draws();
+            let indices = draws.flat_map(|(r, _)| &self.0[r.start as usize..r.end as usize]);
+            let indices: Vec<u32> = indices.copied().collect();
+            let mut triangles = indices.as_chunks::<3>().0.to_vec();
+            triangles.retain(|t| !(t[0] == t[1] && t[1] == t[2]));
+            triangles
+        }
+
         fn triangles(&self, ledger: &Ledger) -> usize {
-            self.0[..ledger.index_end() as usize]
-                .chunks(3)
-                .filter(|t| !(t[0] == t[1] && t[1] == t[2]))
-                .count()
+            self.drawn(ledger).len()
         }
     }
 
-    fn place(ledger: &mut Ledger, buffer: &mut Buffer, id: NodeId, coarser: &[NodeId]) -> bool {
-        match ledger.place(id, [0; 3], 4, &QUAD, coarser.to_vec()) {
+    /// Put water with so many `quads` for each draw in the ledger as `id`'s,
+    /// the vertices of the first draw's before the next's, and all of it as
+    /// high as `id` is.
+    fn put(
+        ledger: &mut Ledger,
+        buffer: &mut Buffer,
+        id: NodeId,
+        quads: [u32; DRAWS],
+        coarser: &[NodeId],
+    ) -> bool {
+        let mut next = 0u32..;
+        let draws = quads.map(|n| {
+            let quads = next.by_ref().take(n as usize);
+            quads.flat_map(|q| QUAD.map(|i| i + 4 * q)).collect()
+        });
+        let vertices = 4 * quads.iter().sum::<u32>();
+        let origin = [0, id.pos[1], 0];
+        match ledger.place(
+            id,
+            (origin, 16 * origin[1]),
+            vertices,
+            draws,
+            coarser.to_vec(),
+        ) {
             Some(placed) => {
                 buffer.apply(&placed.writes);
                 true
             }
             None => false,
         }
+    }
+
+    /// One quad of sea.
+    fn place(ledger: &mut Ledger, buffer: &mut Buffer, id: NodeId, coarser: &[NodeId]) -> bool {
+        put(ledger, buffer, id, [1, 0, 0], coarser)
     }
 
     fn remove(ledger: &mut Ledger, buffer: &mut Buffer, id: NodeId) {
@@ -1042,23 +1388,31 @@ mod tests {
     fn assert_buffer_is_the_drawn_nodes(ledger: &Ledger, buffer: &Buffer) {
         let mut expected = vec![0u32; buffer.0.len()];
         for slot in ledger.slots.values().filter(|s| s.drawn) {
-            for (k, i) in QUAD.iter().enumerate() {
-                expected[slot.first_index as usize + k] = i + slot.base_vertex;
+            // Its quads one after the other, draw by draw.
+            let vertices = slot.base_vertex..slot.base_vertex + slot.vertex_len;
+            let mut quads = vertices.step_by(4).flat_map(|v| QUAD.map(|i| i + v));
+            for run in &slot.runs {
+                let at = run.at as usize;
+                for cell in &mut expected[at..at + run.indices.len()] {
+                    assert_eq!(*cell, 0, "two nodes share room");
+                    *cell = quads.next().expect("no more indices than quads");
+                }
             }
+            assert_eq!(quads.next(), None, "a quad is in no draw");
         }
         assert_eq!(buffer.0, expected);
     }
 
     #[test]
     fn a_nodes_indices_are_offset_by_where_its_vertices_are() {
-        let mut ledger = Ledger::new(64, 96);
+        let mut ledger = Ledger::new(64, [96, 0]);
         let mut buffer = Buffer::new(96);
         assert!(place(&mut ledger, &mut buffer, id(0, 0), &[]));
         assert!(place(&mut ledger, &mut buffer, id(0, 1), &[]));
         // The second node's vertices are after the first's four: a direct
         // draw has no base vertex to add, so the indices carry it.
         assert_eq!(&buffer.0[..12], &[0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]);
-        assert_eq!(ledger.index_end(), 12);
+        assert_eq!(ledger.drawn_indices(), 12);
         assert_eq!(buffer.triangles(&ledger), 4);
     }
 
@@ -1066,24 +1420,137 @@ mod tests {
     /// the frame still draws is triangles with no area.
     #[test]
     fn a_freed_allocation_is_zeros_in_the_range_still_drawn() {
-        let mut ledger = Ledger::new(64, 96);
+        let mut ledger = Ledger::new(64, [96, 0]);
         let mut buffer = Buffer::new(96);
         for x in 0..3 {
             assert!(place(&mut ledger, &mut buffer, id(0, x), &[]));
         }
         remove(&mut ledger, &mut buffer, id(0, 1));
         // The middle node's range is inside what is drawn, and holds zeros.
-        assert_eq!(ledger.index_end(), 18);
+        assert_eq!(ledger.drawn_indices(), 18);
         assert_eq!(&buffer.0[6..12], &[0; 6]);
         assert_eq!(buffer.triangles(&ledger), 4);
         assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
         // The last one freed: the range drawn ends where the first ends.
         remove(&mut ledger, &mut buffer, id(0, 2));
-        assert_eq!(ledger.index_end(), 6);
+        assert_eq!(ledger.drawn_indices(), 6);
         // And its room is taken again by the next to come.
         assert!(place(&mut ledger, &mut buffer, id(0, 7), &[]));
-        assert_eq!(ledger.index_end(), 12);
+        assert_eq!(ledger.drawn_indices(), 12);
         assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+    }
+
+    /// `docs/WATER_FLOW.md` T32: whichever order the nodes come in, water
+    /// that stands is drawn first, then the tops of water that runs from the
+    /// lowest up, then its sides: a fall is not under the sea it falls into,
+    /// nor a river's lip under the pool and the river below it. The tops and
+    /// the sides share their part of the buffer to its last index and never
+    /// each other's room.
+    #[test]
+    fn water_that_runs_is_drawn_after_all_that_stands_and_its_sides_last() {
+        let (sea, river, fall) = ([1, 0, 0], [1, 2, 0], [0, 2, 3]);
+        for nodes in [
+            [sea, river, fall],
+            [fall, river, sea],
+            [river, fall, river],
+            [fall, sea, fall],
+        ] {
+            let quads: u32 = nodes.iter().flatten().sum();
+            let stands = nodes.iter().map(|n| n[STANDS]).sum::<u32>();
+            let mut ledger = Ledger::new(4 * quads + 4, [6 * stands, 6 * (quads - stands)]);
+            let mut buffer = Buffer::new(6 * quads);
+            // When the quad each vertex is the first of is drawn: its draw,
+            // and for a top that runs how high it is.
+            let mut when = BTreeMap::new();
+            for ((x, y), quads) in [(0, 2), (1, 3), (2, 1)].into_iter().zip(nodes) {
+                let id = NodeId {
+                    level: 0,
+                    pos: [x, y, 0],
+                };
+                assert!(put(&mut ledger, &mut buffer, id, quads, &[]));
+                let mut vertex = ledger.slots[&id].base_vertex;
+                for (draw, n) in quads.into_iter().enumerate() {
+                    for _ in 0..n {
+                        when.insert(vertex, (draw, if draw == TOPS { y } else { 0 }));
+                        vertex += 4;
+                    }
+                }
+            }
+            assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+            let drawn = buffer.drawn(&ledger);
+            assert_eq!(drawn.len() as u32, 2 * quads, "all of it is drawn");
+            let order: Vec<_> = drawn.iter().map(|t| when[&(t[0] / 4 * 4)]).collect();
+            assert!(order.is_sorted(), "{nodes:?} are drawn in turn {order:?}");
+            // The buffer is full to its last index: no region grows into
+            // another, though there are vertices left.
+            for more in [[1, 0, 0], [0, 1, 0], [0, 0, 1]] {
+                assert!(!put(&mut ledger, &mut buffer, id(0, 9), more, &[]));
+            }
+            assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+        }
+    }
+
+    /// A river made anew at another height is drawn once, and in its new turn.
+    #[test]
+    fn a_river_made_anew_is_drawn_once() {
+        let mut ledger = Ledger::new(8, [0, 12]);
+        for height in [40, 24, 32] {
+            let draws = [vec![], QUAD.to_vec(), vec![]];
+            let placed = ledger.place(id(0, 0), ([0; 3], height), 4, draws, Vec::new());
+            assert!(placed.is_some());
+            assert_eq!(ledger.drawn_indices(), 6, "at {height}");
+        }
+    }
+
+    /// Water that stands is in the first draw whole, in the order its mesh
+    /// has: that is the picture every sea and lake had with one draw. So is a
+    /// fall's foot, which stands. Of water that runs, whichever way, the tops
+    /// are in the second and every other face in the third. A mesh is split
+    /// alike whether it was grouped or not.
+    #[test]
+    fn a_face_is_drawn_in_its_waters_turn() {
+        let faces = [Face::NegX, Face::PosY, Face::NegY, Face::PosZ, Face::PosY];
+        let water = |way, foam| {
+            let mut mesh = Mesh::default();
+            for (q, face) in (0..).zip(faces) {
+                let vertex = Vertex::new(0, 0, 0, 3, face, 0, 0, 0);
+                mesh.vertices
+                    .extend([vertex.with_flow(way, 0).with_foam(foam); 4]);
+                mesh.indices.extend(QUAD.map(|i| i + 4 * q));
+            }
+            mesh
+        };
+        let quads = |mesh: &Mesh| {
+            by_draw(mesh).map(|draw| draw.chunks(6).map(|q| q[0] / 4).collect::<Vec<_>>())
+        };
+        for foam in 0..=MAX_FOAM {
+            let still = [vec![0u32, 1, 2, 3, 4], vec![], vec![]];
+            assert_eq!(quads(&water(STILL, foam)), still, "foam {foam}");
+        }
+        let (tops, sides) = (vec![1u32, 4], vec![0u32, 2, 3]);
+        for way in 1..=FALLING {
+            for foam in 0..MAX_FOAM {
+                let mut mesh = water(way, foam);
+                let runs = [vec![], tops.clone(), sides.clone()];
+                assert_eq!(quads(&mesh), runs, "way {way}, foam {foam}");
+                mesh.group_by_face();
+                let grouped = quads(&mesh).map(|quads| quads.len());
+                assert_eq!(grouped, [0, 2, 3], "way {way}, foam {foam}, grouped");
+            }
+            let foot = [tops.clone(), vec![], sides.clone()];
+            assert_eq!(quads(&water(way, MAX_FOAM)), foot, "way {way}, a foot");
+        }
+        // Of one node's tops that run the lowest is first: a river and the
+        // one it falls into can be in one node.
+        let mut stairs = Mesh::default();
+        for (q, (y, drop)) in (0..).zip([(9, 0), (2, 5), (5, 9), (5, 2), (2, 7)]) {
+            let vertex = Vertex::new(0, y, 0, 3, Face::PosY, 0, 0, 0).with_drop(drop);
+            stairs.vertices.extend([vertex.with_flow(1, 0); 4]);
+            stairs.indices.extend(QUAD.map(|i| i + 4 * q));
+        }
+        assert_eq!(quads(&stairs), [vec![], vec![4, 1, 2, 3, 0], vec![]]);
+        assert_eq!(highest(&stairs, &stairs.indices), 9 * 16);
+        assert_eq!(highest(&stairs, &QUAD.map(|i| i + 4)), 2 * 16 - 5);
     }
 
     /// A coarse node held while its finer replacements arrive: the coarse
@@ -1091,7 +1558,7 @@ mod tests {
     /// it -- never both, never neither.
     #[test]
     fn finer_water_waits_for_the_coarser_node_over_it_to_leave() {
-        let mut ledger = Ledger::new(64, 96);
+        let mut ledger = Ledger::new(64, [96, 0]);
         let mut buffer = Buffer::new(96);
         let parent = id(1, 0);
         assert!(place(&mut ledger, &mut buffer, parent, &[]));
@@ -1110,7 +1577,7 @@ mod tests {
     /// arrives, and the finer nodes' is hidden from then on.
     #[test]
     fn coarser_water_hides_the_finer_under_it_when_it_arrives() {
-        let mut ledger = Ledger::new(64, 96);
+        let mut ledger = Ledger::new(64, [96, 0]);
         let mut buffer = Buffer::new(96);
         let parent = id(1, 0);
         for x in 0..4 {
@@ -1139,7 +1606,7 @@ mod tests {
     /// gone.
     #[test]
     fn water_stays_hidden_until_every_coarser_node_over_it_has_left() {
-        let mut ledger = Ledger::new(64, 96);
+        let mut ledger = Ledger::new(64, [96, 0]);
         let mut buffer = Buffer::new(96);
         let (fine, parent, grandparent) = (id(0, 0), id(1, 0), id(2, 0));
         assert!(place(
@@ -1175,14 +1642,14 @@ mod tests {
     fn a_full_arena_refuses_and_keeps_what_it_has() {
         // Room for two quads' vertices and three quads' indices: the third
         // quad fails on the vertices, and its indices must come back.
-        let mut ledger = Ledger::new(8, 18);
+        let mut ledger = Ledger::new(8, [18, 0]);
         let mut buffer = Buffer::new(18);
         assert!(place(&mut ledger, &mut buffer, id(0, 0), &[]));
         assert!(place(&mut ledger, &mut buffer, id(0, 1), &[]));
         assert!(!place(&mut ledger, &mut buffer, id(0, 2), &[]));
         assert_eq!(drawn(&ledger), vec![id(0, 0), id(0, 1)]);
         assert_eq!(
-            ledger.index_end(),
+            ledger.drawn_indices(),
             12,
             "the refused node's indices were given back"
         );
@@ -1195,6 +1662,67 @@ mod tests {
         remove(&mut ledger, &mut buffer, id(0, 0));
         assert!(place(&mut ledger, &mut buffer, id(0, 2), &[]));
         assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+    }
+
+    /// `docs/WATER_FLOW.md` T45: a node re-meshed in a full arena keeps the
+    /// water it had, drawn as it was and holding what it held. A sea must not
+    /// go because a flood along its shore made its mesh too big.
+    #[test]
+    fn a_full_arena_keeps_the_water_it_had() {
+        // Room for the vertices of sixteen quads and the indices of twelve,
+        // four of them of water that stands. The sea is between two others,
+        // so what is free and what it holds itself are not one stretch.
+        let mut ledger = Ledger::new(64, [24, 48]);
+        let mut buffer = Buffer::new(72);
+        let (sea, finer) = (id(1, 1), id(0, 5));
+        assert!(put(&mut ledger, &mut buffer, id(1, 0), [1, 1, 1], &[]));
+        assert!(put(&mut ledger, &mut buffer, sea, [1, 1, 1], &[]));
+        assert!(put(&mut ledger, &mut buffer, id(1, 2), [1, 1, 1], &[]));
+        assert!(put(&mut ledger, &mut buffer, finer, [1, 1, 0], &[sea]));
+        let before = buffer.0.clone();
+        let held = |l: &Ledger| (l.vertices.used_end(), l.indices.used());
+        let used = held(&ledger);
+
+        // Too much that stands, too many tops, too many sides; room for the
+        // tops and not for the sides after them; and too many vertices.
+        for flooded in [[3, 0, 0], [0, 4, 0], [0, 0, 4], [1, 1, 2], [1, 2, 9]] {
+            assert!(!put(&mut ledger, &mut buffer, sea, flooded, &[]));
+            assert_eq!(drawn(&ledger), vec![id(1, 0), sea, id(1, 2)], "{flooded:?}");
+            assert_eq!(buffer.0, before, "{flooded:?}: the buffer changed");
+            assert_eq!(held(&ledger), used, "{flooded:?}: room was lost");
+            assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+        }
+        // One that had no water is refused without a trace too: there is
+        // room for its top, and none for the side after it.
+        assert!(!put(&mut ledger, &mut buffer, id(1, 9), [0, 1, 1], &[]));
+        assert_eq!(held(&ledger), used, "room was lost");
+        // Behind the veil it is held as it was too, not shown by the refusal.
+        ledger.veiled.insert(sea);
+        buffer.apply(&ledger.show(sea));
+        assert!(!put(&mut ledger, &mut buffer, sea, [9, 9, 9], &[]));
+        assert_eq!(drawn(&ledger), vec![id(1, 0), id(1, 2)]);
+        ledger.veiled.remove(&sea);
+        buffer.apply(&ledger.show(sea));
+        assert_eq!(buffer.0, before);
+
+        // With the buffer full, one that fits only where its own water was is
+        // taken, and the finer water under it stays hidden through it.
+        assert!(put(&mut ledger, &mut buffer, id(1, 3), [0, 0, 1], &[]));
+        assert_eq!(ledger.indices.used(), [0..24, 24..48, 48..72]);
+        assert!(put(&mut ledger, &mut buffer, sea, [1, 1, 1], &[]));
+        assert_eq!(
+            drawn(&ledger),
+            vec![id(1, 0), sea, id(1, 2), id(1, 3)],
+            "its replacement is drawn once, over the finer water"
+        );
+        assert_buffer_is_the_drawn_nodes(&ledger, &buffer);
+        assert_eq!(ledger.nodes.used(), 5, "a slot for an origin was lost");
+        // And everything is given back in the end.
+        for node in [id(1, 0), sea, id(1, 2), id(1, 3), finer] {
+            remove(&mut ledger, &mut buffer, node);
+        }
+        assert_eq!((ledger.vertices.used_end(), ledger.drawn_indices()), (0, 0));
+        assert!(buffer.0.iter().all(|i| *i == 0));
     }
 
     #[test]
@@ -1282,7 +1810,8 @@ mod tests {
     fn the_water_shader_declares_the_constants_its_pipeline_is_given() {
         let lighting = crate::render::Lighting::default();
         let mesh = crate::render::mesh_pipeline_constants(&lighting, 1280, 720);
-        let given: BTreeSet<&str> = pipeline_constants(&mesh, 3).iter().map(|c| c.0).collect();
+        let constants = pipeline_constants(&mesh, PAINT);
+        let given: BTreeSet<&str> = constants.iter().map(|c| c.0).collect();
         let declared: BTreeSet<&str> = crate::haze::WATER_WGSL
             .lines()
             .filter_map(|line| line.strip_prefix("override "))
@@ -1290,11 +1819,129 @@ mod tests {
             .collect();
         assert_eq!(given, declared);
         assert!(!given.contains("ao_floor"));
-        let layer = pipeline_constants(&mesh, 3)
-            .iter()
-            .find(|c| c.0 == "water_layer")
-            .map(|c| c.1);
-        assert_eq!(layer, Some(3.0));
+    }
+
+    const PAINT: WaterPaint = WaterPaint {
+        layers: WaterLayers {
+            still: 3,
+            streaks: 5,
+            strong: 8,
+        },
+        look: WaterLook::GAME,
+    };
+
+    /// Each field of the look reaches the constant the shader reads it from,
+    /// and the shader's own defaults are the game's look.
+    #[test]
+    fn a_waters_look_reaches_its_pipeline() {
+        let constant = |look: WaterLook, name: &str| {
+            let constants = pipeline_constants(&[], WaterPaint { look, ..PAINT });
+            let found: Vec<f64> = constants
+                .iter()
+                .filter(|c| c.0 == name)
+                .map(|c| c.1)
+                .collect();
+            assert_eq!(found.len(), 1, "{name}");
+            found[0]
+        };
+        let game = WaterLook::GAME;
+        assert_eq!(constant(game, "water_layer"), 3.0);
+        for (tile, flow, foam) in [
+            (FlowTile::Streaks, 5.0, 5.0),
+            (FlowTile::Strong, 8.0, 8.0),
+            (FlowTile::Still, 3.0, 5.0),
+        ] {
+            let look = WaterLook { tile, ..game };
+            assert_eq!(constant(look, "flow_layer"), flow, "{tile:?}");
+            assert_eq!(constant(look, "foam_layer"), foam, "{tile:?}");
+        }
+        let look = WaterLook {
+            speeds: [1, 2, 3, 15],
+            foam_mix: 0.25,
+            foam_alpha: 0.5,
+            fall_alpha: None,
+            ..game
+        };
+        assert_eq!(constant(look, "flow_speeds"), f64::from(0xF321));
+        assert_eq!(constant(look, "foam_mix"), 0.25);
+        assert_eq!(constant(look, "foam_alpha"), 0.5);
+        assert_eq!(constant(look, "fall_alpha"), 0.0);
+
+        let source = include_str!("shaders/water.wgsl");
+        for (name, written) in [
+            ("flow_speeds", "0x4321u"),
+            ("foam_mix", "0.6"),
+            ("foam_alpha", "0.9"),
+            ("fall_alpha", "0.65"),
+        ] {
+            let value = match written.strip_prefix("0x") {
+                Some(hex) => i64::from_str_radix(hex.trim_end_matches('u'), 16).unwrap() as f64,
+                None => f64::from(written.parse::<f32>().unwrap()),
+            };
+            assert_eq!(constant(game, name), value, "{name}");
+            let line = source
+                .lines()
+                .find(|l| l.starts_with(&format!("override {name}:")));
+            assert!(
+                line.is_some_and(|l| l.ends_with(&format!("= {written};"))),
+                "{name}"
+            );
+        }
+    }
+
+    /// The shader's table of the ways water runs is the one the mesher picks
+    /// from, number for number.
+    #[test]
+    fn the_shader_runs_the_ways_the_mesher_names() {
+        let source = include_str!("shaders/water.wgsl");
+        let table = source.split("const FLOW = ").nth(1).expect("the table");
+        let table = table.split(");\n").next().expect("its end");
+        let numbers: Vec<f32> = table
+            .split(['(', ')', ',', '<', '>', ' ', '\n'])
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        // The first number is the array's length.
+        assert_eq!(numbers[0], 10.0);
+        let ways = numbers[1..].as_chunks::<2>().0;
+        assert_eq!(ways, cubara_voxel::water::FLOW);
+        assert!(source.contains(&format!("const FALLING: u32 = {FALLING}u;")));
+    }
+
+    /// `docs/WATER_FLOW.md` T33, the renderer's half: the clock a frame is
+    /// given is the caller's, started again where no tile is halfway, and it
+    /// goes beside the join without moving it.
+    #[test]
+    fn the_clock_starts_again_where_no_tile_is_halfway() {
+        let view = |clock| WaterView {
+            join: Some(1024.0),
+            clock,
+            ..WaterView::default()
+        };
+        assert_eq!(frame_uniform(&view(0.0)), join_uniform(Some(1024.0)));
+        assert_eq!(frame_uniform(&WaterView::default()), [0.0; 4]);
+        // A day in, the water is where it is in the first minutes.
+        let day = 24.0 * 3600.0;
+        for seconds in [0.25, 3.5, 255.75] {
+            let first = frame_uniform(&view(seconds));
+            assert_eq!(first, [512.0, 1024.0, seconds as f32, 0.0]);
+            let wraps = (day / CLOCK_SECONDS).ceil() * CLOCK_SECONDS;
+            assert_eq!(frame_uniform(&view(wraps + seconds)), first);
+        }
+        // The frames on either side of the start again: at every speed the
+        // tile is as far on as the time between them says, whole tiles left
+        // out.
+        let frame = 1.0 / 128.0;
+        let [before, after] =
+            [0.0, frame].map(|t| frame_uniform(&view(CLOCK_SECONDS - frame / 2.0 + t))[2]);
+        assert!(after < before, "it started again between the two");
+        for speed in 1..16 {
+            let ran = f64::from(after - before) * f64::from(speed);
+            let step = f64::from(speed) * frame;
+            assert!(
+                (ran - step).rem_euclid(1.0).abs() < 1.0e-6,
+                "{speed}: {ran}"
+            );
+        }
     }
 
     /// The water's haze goes from the surface's colour to the deep one, as
@@ -1335,29 +1982,65 @@ mod tests {
             assert_eq!(source.matches("struct VsIn").count(), 1, "{name}");
             assert_eq!(source.matches("fn vertex_local_pos(").count(), 1, "{name}");
         }
-        // And the drop is read where `Vertex::with_drop` packs it.
-        let v = Vertex::new(1, 2, 3, 3, cubara_voxel::Face::PosY, 0, 0, 0).with_drop(5);
-        let words: [u32; 4] = bytemuck::cast(v);
-        assert_eq!((words[2] >> 20) & 0xF, 5);
-        assert!(include_str!("shaders/water.wgsl").contains("(in.packed2 >> 20u) & 0xFu"));
+        // And what only a water vertex carries is read where `Vertex` packs
+        // it: the drop, the way and the speed it runs, its foam, its push.
+        let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0, 0, 0);
+        for (read, v, value) in [
+            (
+                "let drop = f32((in.packed2 >> 20u) & 0xFu) / 16.0;",
+                still.with_drop(5),
+                5,
+            ),
+            (
+                "let flow_dir = (in.packed2 >> 24u) & 0xFu;",
+                still.with_flow(9, 0),
+                9,
+            ),
+            (
+                "let speed = (in.packed2 >> 18u) & 0x3u;",
+                still.with_flow(0, 2),
+                2,
+            ),
+            (
+                "let foam = (in.packed2 >> 16u) & 0x3u;",
+                still.with_foam(3),
+                3,
+            ),
+            (
+                "let push = f32((in.packed2 >> 28u) & 0x1u) / 16.0;",
+                still.with_push(true),
+                1,
+            ),
+        ] {
+            let source = include_str!("shaders/water.wgsl");
+            assert_eq!(source.matches(read).count(), 1, "{read}");
+            let number = |after: &str| {
+                let text = read.split(after).nth(1).expect("written as the others");
+                let text = text.trim_start_matches("0x");
+                let end = text.find('u').expect("a u32");
+                u32::from_str_radix(&text[..end], if after == ">> " { 10 } else { 16 }).unwrap()
+            };
+            let words: [u32; 4] = bytemuck::cast(v);
+            assert_eq!((words[2] >> number(">> ")) & number("& "), value, "{read}");
+        }
     }
 
     /// Issue #465 (the merge with the veil): a veiled node's water is
     /// uploaded and not drawn, and drawn again the frame the veil lifts.
     #[test]
     fn a_veiled_nodes_water_is_held_and_not_drawn_until_the_veil_lifts() {
-        let mut ledger = Ledger::new(64, 64);
+        let mut ledger = Ledger::new(64, [64, 0]);
         let mut buffer = Buffer::new(64);
         assert!(place(&mut ledger, &mut buffer, id(0, 0), &[]));
         assert_eq!(buffer.triangles(&ledger), 2);
 
         ledger.veiled.insert(id(0, 0));
-        buffer.apply(&ledger.show(id(0, 0)).into_iter().collect::<Vec<_>>());
+        buffer.apply(&ledger.show(id(0, 0)));
         assert_eq!(buffer.triangles(&ledger), 0, "veiled water is drawn");
         assert_eq!(ledger.slots.len(), 1, "veiled water is not held");
 
         ledger.veiled.remove(&id(0, 0));
-        buffer.apply(&ledger.show(id(0, 0)).into_iter().collect::<Vec<_>>());
+        buffer.apply(&ledger.show(id(0, 0)));
         assert_eq!(buffer.triangles(&ledger), 2, "unveiled water is not drawn");
     }
 }

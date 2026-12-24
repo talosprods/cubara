@@ -40,6 +40,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         )
     };
@@ -448,6 +450,137 @@ fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
     );
 }
 
+/// `docs/WATER_FLOW.md` T32: water writes no depth, so of two water faces
+/// over one pixel the later draw is on top, and deep water is opaque. Water
+/// that runs is drawn over the sea behind it whichever of their nodes came
+/// first -- a step's side, and a river's top where it comes over the lip of a
+/// fall: with one index range the sea erased either when it came later. And a
+/// river's top is drawn over the river it falls into.
+#[test]
+fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
+    let _gpu = gpu_lifecycle::lock();
+    // Level with the wall's upper edge and down on the sea behind it.
+    let camera = cubara_render::CameraPose {
+        eye: glam::DVec3::new(8.0, 20.0, -12.0),
+        look_dir: glam::Vec3::new(0.0, -0.4, 1.0),
+    };
+    let Some((mut renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "running_water_is_drawn_over_the_sea_behind_it_whichever_came_first",
+        );
+        return;
+    };
+    let id = |x: i32| cubara_render::NodeId {
+        level: 0,
+        pos: [x, 0, 0],
+    };
+    // Neither falls: a fall has an opacity of its own and would show the sea.
+    let running = |mut water: cubara_render::WaterMesh, foam| {
+        for v in &mut water.mesh.vertices {
+            *v = v.with_flow(7, 0).with_foam(foam);
+        }
+        water
+    };
+    // The nodes in the arena in this order: each is there before the next.
+    let mut frame = |nodes: Vec<cubara_render::MeshedNode>| {
+        renderer.clear_nodes();
+        let mut pixels = sea_frame(&mut renderer, camera);
+        for node in nodes {
+            renderer.apply_node_updates([], [node]);
+            pixels = sea_frame(&mut renderer, camera);
+        }
+        pixels
+    };
+    let sky = frame(vec![]);
+    type Water = fn() -> cubara_render::WaterMesh;
+    let still: Water = || sea_quad(Vec::new());
+    let wall: Water = || water_wall(16, 0);
+    let top: Water = || sea_quad_at(9, Vec::new());
+    for (what, water, sea_runs) in [
+        ("a side", wall, false),
+        ("a top", top, false),
+        ("a top, of a river below it", top, true),
+    ] {
+        let river = || sea_node(id(0), [0, 0, 0], running(water(), 2));
+        let sea = || {
+            let water = if sea_runs {
+                running(still(), 0)
+            } else {
+                still()
+            };
+            sea_node(id(1), [0, 0, 0], water)
+        };
+        let (alone, sea_alone) = (frame(vec![river()]), frame(vec![sea()]));
+        let orders = [vec![river(), sea()], vec![sea(), river()]].map(&mut frame);
+
+        let pixels = |frame: &[u8]| frame.as_chunks::<4>().0.to_vec();
+        let [sky, sea_alone, alone] = [&sky, &sea_alone, &alone].map(|f| pixels(f));
+        let orders = orders.each_ref().map(|f| pixels(f));
+        let mut shared = 0;
+        for i in (0..sky.len()).filter(|&i| alone[i] != sky[i]) {
+            // Nothing stands behind either, so both are whole: the pixel is
+            // the colour of the one drawn last.
+            let seen = orders.each_ref().map(|order| order[i]);
+            assert_eq!(seen, [alone[i]; 2], "{what}, pixel {i}: the sea is over it");
+            shared += usize::from(sea_alone[i] != sky[i] && sea_alone[i] != alone[i]);
+        }
+        assert!(
+            shared > 300,
+            "{what} is in front of the sea in {shared} pixels of 3,072: this \
+             would not be testing which is on top"
+        );
+    }
+}
+
+/// `docs/WATER_FLOW.md` T45, of the arena itself: water that does not fit
+/// leaves the node with the water it had, in the arena and drawn, and is
+/// counted; water that is empty takes it away.
+#[test]
+fn a_refused_insert_leaves_the_node_the_water_it_had() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some((renderer, _assets)) =
+        cubara_render::Renderer::offscreen(64, 48, SEA_CAMERA, cubara_render::ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu(
+            "a_refused_insert_leaves_the_node_the_water_it_had",
+        );
+        return;
+    };
+    let (device, queue) = (renderer.device(), renderer.queue());
+    let anchor = cubara_render::anchor::anchor_for(SEA_CAMERA.eye);
+    let mut arena = cubara_render::WaterArena::with_capacity(device, anchor, 4, [6, 0]);
+    let id = cubara_render::NodeId {
+        level: 0,
+        pos: [0, 0, 0],
+    };
+    assert!(arena.insert(queue, id, [0; 3], &sea_quad(Vec::new())));
+    let one = arena.usage();
+    let mut flooded = sea_quad(Vec::new());
+    let more = sea_quad_at(9, Vec::new()).mesh;
+    flooded.mesh.vertices.extend(more.vertices);
+    flooded
+        .mesh
+        .indices
+        .extend(more.indices.iter().map(|i| i + 4));
+    for refused in 1..=2 {
+        assert!(!arena.insert(queue, id, [0; 3], &flooded));
+        assert!(
+            arena.is_drawn(id),
+            "the sea went when its new mesh did not fit"
+        );
+        assert_eq!(arena.usage(), cubara_render::WaterUsage { refused, ..one });
+    }
+    // The same size again fits: in the place of the one it replaces.
+    assert!(arena.insert(queue, id, [0; 3], &sea_quad(Vec::new())));
+    assert!(!arena.insert(queue, id, [0; 3], &cubara_render::WaterMesh::default()));
+    assert!(
+        !arena.contains(id),
+        "a node drained is a node without water"
+    );
+}
+
 /// A node's water is placed with its blocks and replaced with them: a node
 /// that has both shows both, and when it is meshed again with no water (an
 /// edit drained it) the water it had is gone and its blocks are as they
@@ -633,24 +766,7 @@ fn the_water_is_drawn_lower_by_its_drop() {
         pos: [0, 0, 0],
     };
     // The water's side toward -z: sixteen blocks wide, eight high.
-    let wall = |drop: u32| {
-        let corner = |x: u32, y: u32| {
-            let v = cubara_voxel::Vertex::new(x, y, 0, 3, cubara_voxel::Face::NegZ, 0, x, y);
-            if y == 8 {
-                v.with_drop(drop)
-            } else {
-                v
-            }
-        };
-        cubara_render::WaterMesh {
-            mesh: cubara_voxel::Mesh {
-                vertices: vec![corner(0, 0), corner(16, 0), corner(16, 8), corner(0, 8)],
-                indices: vec![0, 1, 2, 2, 3, 0],
-                ..Default::default()
-            },
-            coarser: Vec::new(),
-        }
-    };
+    let wall = |drop: u32| water_wall(8, drop);
 
     let sky = sea_frame(&mut renderer, camera);
     renderer.apply_node_updates([], [sea_node(id, [0, 0, 0], wall(0))]);
@@ -743,6 +859,7 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
         under_water: false,
         depth: 0.0,
         join: Some(8.0),
+        clock: 0.0,
     });
 
     let sky = sea_frame(&mut renderer, camera);
@@ -891,6 +1008,7 @@ fn the_water_is_opaque_by_the_join_on_screen() {
         under_water: false,
         depth: 0.0,
         join,
+        clock: 0.0,
     };
     // Every corner of the sheet is under 26 blocks from the eye and over
     // 10: nearer than half of 64, and past a join of 8.
@@ -997,6 +1115,7 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
         under_water,
         depth: 0.0,
         join: None,
+        clock: 0.0,
     };
 
     let air = sea_frame(&mut renderer, camera);
@@ -1182,6 +1301,7 @@ fn seen_from_under_the_water_the_surface_keeps_its_opacity() {
         under_water: true,
         depth: 1.0,
         join,
+        clock: 0.0,
     };
     let none = pool.frame(8, None, false, under(None));
     let alone = pool.frame(8, None, true, under(None));

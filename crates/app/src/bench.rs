@@ -106,6 +106,9 @@ pub struct View {
     pub rings: crate::ring_schedule::Rings,
     /// `--time`: the hour measured, or `None` for `Lighting::default()`.
     pub hour: Option<crate::day::Moment>,
+    /// How water that runs looks: the game's, or `--water-look`'s, to measure
+    /// what another costs.
+    pub water_look: cubara_voxel::WaterLook,
 }
 
 /// `--gpu-timing off|auto|on`. Found necessary on Metal: attaching
@@ -447,6 +450,7 @@ pub fn run(
         under_water: false,
         depth: 0.0,
         join: hole.is_some().then(|| (radius * 16) as f32),
+        clock: 0.0,
     };
     // The trees on it (issue #433 item 1), as the game draws them -- or none,
     // for `--far-trees off`.
@@ -557,7 +561,7 @@ pub fn run(
         &tex_view,
         &tex_sampler,
         tree_models,
-        mesh_assets.water_layer(),
+        mesh_assets.water_paint(view.water_look),
     );
 
     // Offscreen colour target (the window's equivalent is the surface texture).
@@ -1002,6 +1006,8 @@ pub fn try_qualities(
                     far_trees,
                     rings,
                     hour,
+                    // The gate and the tuning judge the game.
+                    water_look: cubara_voxel::WaterLook::GAME,
                 };
                 (
                     *gate_eye,
