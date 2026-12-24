@@ -1428,7 +1428,8 @@ fn main() {
     // `--light on|off`: the world in the light of the sky and of lamps, or
     // as it was before there was light -- level 15 on every face, and light
     // no reason to keep two faces apart (`docs/LIGHT.md` step 7). For the
-    // window and a benchmark; a flight and a screenshot draw the game's.
+    // window, a benchmark and a screenshot from an eye; a flight draws the
+    // game's.
     let light = time_flag("--light").is_none_or(|text| {
         day::parse_on_off(text).unwrap_or_else(|| {
             eprintln!("--light needs on or off");
@@ -2052,6 +2053,7 @@ fn main() {
             far_trees,
             palette,
             water_look,
+            light,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png

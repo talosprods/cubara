@@ -17,7 +17,7 @@ use cubara_render::materials::TextureLayers;
 use cubara_render::{headless, load_registry, Lighting, Shot};
 use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
-use cubara_world::mesh::{mesh_nodes, mesh_region};
+use cubara_world::mesh::{mesh_nodes_in, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
 use cubara_world::{World, WorldGen};
 
@@ -46,6 +46,10 @@ pub struct View {
     pub palette: cubara_render::materials::Palette,
     /// How water that runs looks: the game's, or `--water-look`'s.
     pub water_look: cubara_voxel::WaterLook,
+    /// Whether the picture is meshed in the light of the world: yes, unless
+    /// `--light off` asks for the same build's world as it was before there
+    /// was light, to lay the two side by side.
+    pub light: bool,
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -134,7 +138,10 @@ pub fn run(
             let centre = ChunkCoord::from_world_pos(v.eye);
             let nodes =
                 desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule_for_radius(v.radius));
-            let built = mesh_nodes(&world, &registry, &layer_of, nodes, blocks);
+            let land = v
+                .light
+                .then(|| cubara_world::light::FactsCache::new(blocks, &registry));
+            let built = mesh_nodes_in(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
             let shot = Shot {
                 width: v.size.0,
                 height: v.size.1,
