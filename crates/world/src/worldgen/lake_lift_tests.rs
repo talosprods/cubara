@@ -929,3 +929,58 @@ fn the_pits_on_flat_low_land_counted() {
         depths.last().copied().unwrap_or(0)
     );
 }
+
+/// The one wall of the surface's own that `the_walls_on_flat_low_land_counted` met, at
+/// (93986, 174853): what stands there.
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_wall_of_the_surface_at_one_place() {
+    let seed = crate::DEFAULT_SEED;
+    let game = WorldGen::new(seed);
+    let plain = WorldGen::with_maps(seed, Maps::with_lakes(super::maps_seed(seed)));
+    let (x0, z0) = (93986, 174853);
+    let hy = hydro::Hydro::new(game.maps().clone());
+    let mut near = hydro::Near::default();
+    let (fx, fz) = (f64::from(x0), f64::from(z0));
+    hy.near_area(
+        [fx - 600.0, fz - 600.0],
+        [fx + 600.0, fz + 600.0],
+        0,
+        &mut near,
+    );
+    for l in near.lakes() {
+        println!(
+            "LAKE {l:?} top {}",
+            f64::from(hydro::bed_height(l.h)) / 256.0
+        );
+    }
+    println!("POOLS {}", near.pools().len());
+    for (piece, pts) in near.pieces() {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        if (a.x - fx).abs() < 150.0 && (a.z - fz).abs() < 150.0 {
+            println!(
+                "LINE level {} arm {}: ({:.0}, {:.0}) bed {:.1} state {} hw {:.1} -> ({:.0}, {:.0}) bed {:.1}",
+                piece.level, piece.arm, a.x, a.z, f64::from(a.bed) / 256.0, a.state, a.half_width,
+                b.x, b.z, f64::from(b.bed) / 256.0
+            );
+        }
+    }
+    for x in x0 - 40..x0 + 48 {
+        let g = game.ground_at(x, z0);
+        println!(
+            "COL {x}: surface {} water {:?} flow {} dry {} cover {:?} before rivers {} carved {} lifted {} | no canyons {}",
+            g.surface, g.water, g.flow, g.dry_bed, g.cover,
+            game.height_without_rivers(x, z0),
+            game.carved_at(x, z0).0.div_euclid(256),
+            game.lifted_at(x, z0),
+            plain.ground_at(x, z0).surface
+        );
+    }
+    for z in (z0 - 96..z0 + 100).step_by(8) {
+        let row: Vec<String> = (x0 - 96..x0 + 100)
+            .step_by(8)
+            .map(|x| format!("{:3}", game.ground_at(x, z).surface))
+            .collect();
+        println!("MAP z {z}: {}", row.join(" "));
+    }
+}
