@@ -631,9 +631,11 @@ impl LandField {
         ];
         let edge = c.radius * (1.0 + ISLAND_WOBBLE);
         let deep = self.seas(c.x, c.z).0;
-        // One cell in four holds one: a lone island is large and shows from
+        // One cell in four holds one, and a hash says which of each four, so
+        // that they stand in no rows: a lone island is large and shows from
         // 16 km, so land stays in sight far out without a dot in every cell.
-        let wanted = i.rem_euclid(2) == 0 && j.rem_euclid(2) == 0;
+        let pick = hash(self.seed + 91, i.div_euclid(2), j.div_euclid(2)) % 4;
+        let wanted = pick == (i.rem_euclid(2) + 2 * j.rem_euclid(2)) as u64;
         let stands = deep < 0.0
             && wanted
             && [0.0, 0.25, 0.5, 0.75, 1.0, 1.2].iter().all(|&s| {
