@@ -3986,11 +3986,13 @@ pub(crate) mod tests {
             use map::steepness::Steepness as _;
             let steep = maps.steepness();
             let near = steep.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
+            let game = gen.maps().steepness();
+            let by = game.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
             let mut places: Vec<(f64, i32)> = vec![];
             for (x, z) in (-40..=40).flat_map(|i| (-40..=40).map(move |k| (i * 512, k * 512))) {
-                let at = (maps.seed(), f64::from(x), f64::from(z));
-                if map::summits::summit_weight(at.0, at.1, at.2) > 0.0
-                    || map::summits::hills_weight(at.0, at.1, at.2) > 0.0
+                let at = (f64::from(x), f64::from(z));
+                if game.summit_weight(&by, at.0, at.1) > 0.0
+                    || map::summits::hills_weight(maps.seed(), at.0, at.1) > 0.0
                 {
                     continue;
                 }

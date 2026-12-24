@@ -417,7 +417,7 @@ fn no_face_of_a_coarse_node_is_plain_stone() {
 fn no_ore_lies_in_the_soil() {
     let blocks = blocks();
     let layered = WorldGen::with_maps(1000, Maps::with_layers(maps_seed(1000)));
-    let plain = WorldGen::new(1000);
+    let plain = WorldGen::with_maps(1000, Maps::with_canyons(maps_seed(1000)));
     let layers = layered.maps().rock_layers().expect("layers");
     let (mut ores, mut lost, mut stones) = (0, 0, 0);
     for k in 0..150 {

@@ -15,7 +15,7 @@ use super::land::{Field, IslandKind};
 use super::land::{LandField, LandRules};
 use super::provisional::{GROUP_STEEP, ISLAND_STEEP};
 use super::rock::{fault, fold_tilt, Stack};
-use super::summits::{self, SUMMIT};
+use super::summits::{self, Summit, HILLS, SUMMIT};
 use super::{LEVELS, SPACING};
 
 /// What the climb asks of the land. A pure function of the seed it was made
@@ -301,25 +301,67 @@ pub struct Plateau {
     pub radius: f64,
 }
 
-/// What a computation remembers of the plateau cells round an area: for each
-/// cell the area touches, the candidates of the nine cells around it, decided the
-/// first time a sample asks. A place outside the area takes the shared path
-/// ([`RangeSteepness::nine`]); the answer is the same bit for bit.
+/// What a computation remembers of what stands round an area. A place outside the area
+/// takes the shared path; the answer is the same bit for bit.
 pub struct RangeNear {
+    /// Per plateau cell the area touches, the candidates of the nine cells around it
+    /// ([`RangeSteepness::nine`]).
+    plateaus: Slots<[Option<Plateau>; 9]>,
+    /// The summits that can cover a place of the area ([`RangeSteepness::summit`]).
+    summits: Slots<Option<Summit>>,
+}
+
+/// One slot per cell round an area, filled the first time a sample asks.
+struct Slots<T> {
     /// The cell of the first slot, and the slots across and down.
     first: (i64, i64),
     size: (i64, i64),
-    slots: Vec<OnceLock<[Option<Plateau>; 9]>>,
+    slots: Vec<OnceLock<T>>,
 }
 
-/// The most cells one [`RangeNear`] covers; a larger area is left to the shared path.
+/// The most cells one area's [`Slots`] cover; a larger area is left to the shared path.
 const NEAR_CELLS: i64 = 4096;
 
-/// What the plateau decisions share between workers: the land field they read
-/// and the cells decided so far.
+impl<T: Copy> Slots<T> {
+    /// The cells from `first` to `last`, both in; none if this land has no such thing.
+    fn over(on: bool, first: (i64, i64), last: (i64, i64)) -> Self {
+        let size = (last.0 - first.0 + 1, last.1 - first.1 + 1);
+        let covered = on && size.0 > 0 && size.1 > 0 && size.0 * size.1 <= NEAR_CELLS;
+        let size = if covered { size } else { (0, 0) };
+        Self {
+            first,
+            size,
+            slots: (0..size.0 * size.1).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// What cell `(i, j)` holds, which `make` finds.
+    fn get(&self, i: i64, j: i64, make: impl FnOnce() -> T) -> T {
+        let (di, dj) = (i - self.first.0, j - self.first.1);
+        if di >= 0 && dj >= 0 && di < self.size.0 && dj < self.size.1 {
+            *self.slots[(dj * self.size.0 + di) as usize].get_or_init(make)
+        } else {
+            make()
+        }
+    }
+}
+
+/// What the decisions share between workers: the land field they read and the cells
+/// decided so far, of the plateaus and of the summits.
 struct Shared {
     land: LandField,
     known: BTreeMap<(i64, i64), Option<Plateau>>,
+    summits: BTreeMap<(i64, i64), Option<Summit>>,
+}
+
+impl Shared {
+    fn on(land: LandField) -> Self {
+        Self {
+            land,
+            known: BTreeMap::new(),
+            summits: BTreeMap::new(),
+        }
+    }
 }
 
 /// Ranges, plateau rings and plain land: the prototype's `relief` and `steep`.
@@ -331,9 +373,10 @@ struct Shared {
 ///   candidate per 230 km cell; it is a plateau only if the whole ring lies on
 ///   land. Its height is what the climb reaches over the ring, not a number.
 ///
-/// Shared between workers: the only thing behind a lock is the decided plateau
-/// cells (a few thousand samples of the land field each), taken when a cell is
-/// new to a [`RangeNear`]; a sample takes no lock.
+/// Shared between workers: the only thing behind a lock is the decided cells of the
+/// plateaus and the summits (a few thousand samples of the land field for a plateau, at
+/// most four for a summit), taken when a cell is new to a [`RangeNear`]; a sample takes
+/// no lock.
 pub struct RangeSteepness {
     seed: u64,
     plateaus: bool,
@@ -358,6 +401,7 @@ impl RangeSteepness {
     /// rings and plain land, and the summits and steep hills if this land has them.
     fn steep_at(
         &self,
+        near: &RangeNear,
         level: usize,
         x: f64,
         z: f64,
@@ -368,7 +412,51 @@ impl RangeSteepness {
         if !self.summits {
             return s;
         }
-        summits::raised(self.seed, level, x, z, shore(level, coast), s)
+        let peak = if SUMMIT[level] > 0.0 {
+            self.summit_weight(near, x, z)
+        } else {
+            0.0
+        };
+        let hills = if HILLS[level] > 0.0 {
+            summits::hills_weight(self.seed, x, z)
+        } else {
+            0.0
+        };
+        summits::raised(level, shore(level, coast), s, peak, hills)
+    }
+
+    /// The summit of cell `(i, j)` of [`summits::CELL`]: the first of those it may have that
+    /// has room there. A function of the seed, the cell and the land.
+    pub fn summit(&self, i: i64, j: i64) -> Option<Summit> {
+        if let Some(found) = self.shared.lock().unwrap().summits.get(&(i, j)) {
+            return *found;
+        }
+        let found = Summit::tried(self.seed, i, j).find(|s| self.has_room(s));
+        self.shared.lock().unwrap().summits.insert((i, j), found);
+        found
+    }
+
+    /// Whether a summit may stand where `s` has its middle: on land, off the ranges and the
+    /// plateaus, and not where a world starts.
+    fn has_room(&self, s: &Summit) -> bool {
+        let (x, z) = (s.x, s.z);
+        let near = self.near([x, z], [x, z]);
+        (x * x + z * z).sqrt() >= summits::OFF_THE_START
+            && self.relief(&near, x, z).0 <= summits::OFF_RANGES
+            && self.ring(&near, x / 1000.0, z / 1000.0) == (0.0, 0.0)
+            && self.shared.lock().unwrap().land.seas(x, z).0 >= summits::ON_LAND
+    }
+
+    /// How far a place lies up a summit, 0 off it to 1 in the middle of a steepest one.
+    pub fn summit_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        let (i0, j0) = (summits::first_cell(x), summits::first_cell(z));
+        let mut most = 0.0f64;
+        for (i, j) in [(i0, j0), (i0 + 1, j0), (i0, j0 + 1), (i0 + 1, j0 + 1)] {
+            if let Some(s) = near.summits.get(i, j, || self.summit(i, j)) {
+                most = most.max(s.weight(self.seed, x, z));
+            }
+        }
+        most
     }
 
     /// The steepness from a place's relief `(m, age, band, hill, v)`.
@@ -395,10 +483,7 @@ impl RangeSteepness {
     /// The same relief on the land of `rules`: the plateaus ask that land
     /// whether their ring stands dry.
     pub fn with_rules(mut self, rules: LandRules) -> Self {
-        *self.shared.lock().unwrap() = Shared {
-            land: LandField::with_rules(self.seed, rules),
-            known: BTreeMap::new(),
-        };
+        *self.shared.lock().unwrap() = Shared::on(LandField::with_rules(self.seed, rules));
         self.shaped = rules.field == Field::Arms;
         self.isles = rules
             .islands
@@ -484,10 +569,7 @@ impl RangeSteepness {
             summits: false,
             isles: None,
             shaped: false,
-            shared: Mutex::new(Shared {
-                land: LandField::new(seed),
-                known: BTreeMap::new(),
-            }),
+            shared: Mutex::new(Shared::on(LandField::new(seed))),
         }
     }
 
@@ -604,12 +686,7 @@ impl RangeSteepness {
             (qx / PLATEAU_CELL_KM).floor() as i64,
             (qz / PLATEAU_CELL_KM).floor() as i64,
         );
-        let (di, dj) = (i - near.first.0, j - near.first.1);
-        let candidates = if di >= 0 && dj >= 0 && di < near.size.0 && dj < near.size.1 {
-            *near.slots[(dj * near.size.0 + di) as usize].get_or_init(|| self.nine(i, j))
-        } else {
-            self.nine(i, j)
-        };
+        let candidates = near.plateaus.get(i, j, || self.nine(i, j));
         let (mut band, mut inside) = (0.0f64, 0.0f64);
         for p in candidates.iter().flatten() {
             let d = self.ring_distance(p, qx, qz);
@@ -679,32 +756,28 @@ impl Steepness for RangeSteepness {
     type Near = RangeNear;
 
     fn near(&self, min: [f64; 2], max: [f64; 2]) -> RangeNear {
-        let cell = |v: f64| (v / 1000.0 / PLATEAU_CELL_KM).floor() as i64;
-        let first = (cell(min[0]), cell(min[1]));
-        let size = (cell(max[0]) - first.0 + 1, cell(max[1]) - first.1 + 1);
-        let covered = if self.plateaus && size.0 > 0 && size.1 > 0 && size.0 * size.1 <= NEAR_CELLS
-        {
-            size
-        } else {
-            (0, 0)
+        let plateau = |at: [f64; 2]| {
+            let cell = |v: f64| (v / 1000.0 / PLATEAU_CELL_KM).floor() as i64;
+            (cell(at[0]), cell(at[1]))
+        };
+        let summit = |at: [f64; 2], by: i64| {
+            let cell = |v: f64| summits::first_cell(v) + by;
+            (cell(at[0]), cell(at[1]))
         };
         RangeNear {
-            first,
-            size: covered,
-            slots: (0..covered.0 * covered.1)
-                .map(|_| OnceLock::new())
-                .collect(),
+            plateaus: Slots::over(self.plateaus, plateau(min), plateau(max)),
+            summits: Slots::over(self.summits, summit(min, 0), summit(max, 1)),
         }
     }
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let r = self.relief(near, x, z);
-        self.on_an_island(level, x, z, self.steep_at(level, x, z, coast, r))
+        self.on_an_island(level, x, z, self.steep_at(near, level, x, z, coast, r))
     }
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
         let r = self.relief(near, x, z);
-        let steep = self.on_an_island(level, x, z, self.steep_at(level, x, z, coast, r));
+        let steep = self.on_an_island(level, x, z, self.steep_at(near, level, x, z, coast, r));
         match self.rock {
             Some(ref stack) if level >= 2 => {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
@@ -759,7 +832,7 @@ impl Steepness for RangeSteepness {
 
     fn allows_basin(&self, near: &RangeNear, x: f64, z: f64) -> bool {
         let (m, _, band, _, _) = self.relief(near, x, z);
-        let summit = self.summits && summits::summit_weight(self.seed, x, z) > 0.0;
+        let summit = self.summits && self.summit_weight(near, x, z) > 0.0;
         m <= 0.12 && band <= 0.05 && !summit
     }
 }

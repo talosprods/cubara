@@ -3,7 +3,7 @@
 //!
 //! ```bash
 //! run="cargo run --release -p cubara-world --example landmarks --"
-//! $run [seed] [places] [walks]  # how often a summit stands clear, how far to the next one
+//! $run [seed] [places] [walks]  # how often a peak stands clear, how long it is in sight
 //! $run summits [seed]           # each lone summit: how high, over what land, how steep
 //! $run hills [seed]             # the patches of steep hills: how much of the land, how steep
 //! $run views [seed]             # where to stand for a picture of either
@@ -12,20 +12,22 @@
 //! From each place, at eye height, the skyline is taken every half degree out to 40
 //! km. **A summit stands clear** when the skyline falls 2 degrees or more on both
 //! sides of it, within 15 degrees, before anything higher; and it is a landmark when
-//! it is 2 km off or more. Trees are left out, and so is the haze (at 20 km half of
-//! what lies along the ground, a third of a high summit).
+//! it is 2 km off or more. That may be the top of a near hill, so the share that sees
+//! one of the summits that stand alone is given beside it. Trees are left out, and so
+//! is the haze (at 20 km half of what lies along the ground, a third of a high summit).
 
 use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use cubara_world::map::maps::Maps;
-use cubara_world::map::summits::{hills_weight, summit, summit_weight, Summit};
+use cubara_world::map::steepness::Steepness;
+use cubara_world::map::summits::{hills_weight, Summit, CELL};
 use cubara_world::WorldGen;
 
 const BEARINGS: usize = 720;
 const REACH: f64 = 40_000.0;
-/// From here on the skyline is read from the map level a far quad of 512 reads.
+/// From here on the skyline is read from the map level a far quad of 512 reads ([`Far`]).
 const COARSE_FROM: f64 = 4_000.0;
 const STEP: f64 = 1.02;
 /// What the walks count, degrees; the table starts at half of it.
@@ -53,6 +55,24 @@ struct Seen {
     summits: Vec<Clear>,
 }
 
+impl Clear {
+    /// A peak to walk to, and not the top of the hill one stands on.
+    fn landmark(&self) -> bool {
+        self.away >= 2e3 && self.by >= CLEAR
+    }
+
+    /// The top is that of a summit that stands alone.
+    fn alone(&self, maps: &Maps) -> bool {
+        peak(maps, self.at[0], self.at[1]) > 0.0
+    }
+}
+
+/// How far up a summit that stands alone a place lies, 0 to 1.
+fn peak(maps: &Maps, x: f64, z: f64) -> f64 {
+    let steep = maps.steepness();
+    steep.summit_weight(&steep.near([x, z], [x, z]), x, z)
+}
+
 impl Seen {
     /// Hills or mountains, not plain land.
     fn hilly(&self) -> bool {
@@ -75,8 +95,58 @@ fn blocks(ground: i32) -> f64 {
     f64::from(ground) / 256.0
 }
 
+/// The ground every 256 blocks as a far quad of 512 reads it, blocks, on a square round
+/// the middle of the map: made once, for thousands of eyes.
+struct Far {
+    ground: Vec<f32>,
+}
+
+impl Far {
+    const STEP: i32 = 256;
+    /// Half the square's side: ten regions of map level 2.
+    const HALF: i32 = 163_840;
+    const SIDE: usize = (2 * Self::HALF / Self::STEP) as usize + 1;
+    /// The rows and columns one worker reads at a time: a region's.
+    const TILE: usize = 64;
+
+    fn new(maps: &Maps) -> Self {
+        let at = |k: usize| k as i32 * Self::STEP - Self::HALF;
+        let tiles = |from: usize| from..(from + Self::TILE).min(Self::SIDE);
+        let rows = each(Self::SIDE.div_ceil(Self::TILE), |k| {
+            let rows = tiles(k * Self::TILE);
+            let mut out = vec![0.0; rows.len() * Self::SIDE];
+            for first in (0..Self::SIDE).step_by(Self::TILE) {
+                let columns = tiles(first);
+                let min = [at(columns.start), at(rows.start)];
+                let max = [at(columns.end), at(rows.end)];
+                let view = maps.view_lod(512, min, max);
+                for (r, j) in rows.clone().enumerate() {
+                    for i in columns.clone() {
+                        out[r * Self::SIDE + i] = blocks(view.ground_lod(at(i), at(j))) as f32;
+                    }
+                }
+            }
+            out
+        });
+        Self {
+            ground: rows.concat(),
+        }
+    }
+
+    /// The ground at a place, straight between the four corners round it.
+    fn at(&self, x: f64, z: f64) -> f64 {
+        let place = |v: f64| (v + f64::from(Self::HALF)) / f64::from(Self::STEP);
+        let (u, w) = (place(x), place(z));
+        let (i, j) = (u.floor() as usize, w.floor() as usize);
+        let (a, b) = (u - u.floor(), w - w.floor());
+        let g = |i: usize, j: usize| f64::from(self.ground[j * Self::SIDE + i]);
+        let row = |j: usize| g(i, j) + (g(i + 1, j) - g(i, j)) * a;
+        row(j) + (row(j + 1) - row(j)) * b
+    }
+}
+
 /// What an eye at `(x, z)` sees; `None` in the sea.
-fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
+fn look(maps: &Maps, far: &Far, x: f64, z: f64) -> Option<Seen> {
     let around = |r: f64| {
         (
             [(x - r) as i32, (z - r) as i32],
@@ -89,8 +159,6 @@ fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
     }
     let (min, max) = around(COARSE_FROM);
     let near = maps.view_lod(8, min, max);
-    let (min, max) = around(REACH);
-    let far = maps.view_lod(512, min, max);
     let (mut low, mut high) = (ground, ground);
     for k in 0..128 {
         let ((c, s), d) = (turn(k as f64 / 32.0), 250.0 * f64::from(k / 32 + 1));
@@ -103,13 +171,13 @@ fn look(maps: &Maps, x: f64, z: f64) -> Option<Seen> {
             let (c, s) = turn(b as f64 / BEARINGS as f64);
             let (mut best, mut d) = ((-90.0f64, 0.0, 0.0), 24.0);
             while d < REACH - 8.0 {
-                let (px, pz) = ((x + d * c) as i32, (z + d * s) as i32);
+                let (px, pz) = (x + d * c, z + d * s);
                 let g = if d < COARSE_FROM - 8.0 {
-                    near.ground_lod(px, pz)
+                    blocks(near.ground_lod(px as i32, pz as i32))
                 } else {
-                    far.ground_lod(px, pz)
+                    far.at(px, pz)
                 };
-                let over = blocks(g).max(0.0) - eye;
+                let over = g.max(0.0) - eye;
                 let up = over.atan2(d).to_degrees();
                 if up > best.0 {
                     best = (up, d, over);
@@ -216,15 +284,17 @@ fn main() {
 
 /// From how many places a summit stands clear, and how long a walk it is to a new one.
 fn sight(maps: &Maps, seed: u64, places: usize, walks: usize) {
+    let far = &Far::new(maps);
     // Places anywhere on the land within 100 km of the middle of the map.
-    let seen: Vec<Seen> = each(places * 2, |i| {
-        let at = |k: u64| (draw(seed, 2 * i as u64 + k) - 0.5) * 200_000.0;
-        look(maps, at(0), at(1))
-    })
-    .into_iter()
-    .flatten()
-    .take(places)
-    .collect();
+    let mut at: Vec<[f64; 2]> = (0..places as u64 * 2)
+        .map(|i| [0, 1].map(|k| (draw(seed, 2 * i + k) - 0.5) * 200_000.0))
+        .collect();
+    // Beside each other in the order they are looked from: they share their regions.
+    at.sort_by_key(|[x, z]| ((z / 16_384.0).floor() as i64, *x as i64));
+    let seen: Vec<Seen> = each(at.len(), |i| look(maps, far, at[i][0], at[i][1]))
+        .into_iter()
+        .flatten()
+        .collect();
     println!(
         "seed {seed}: {} places on the land within 100 km of the middle",
         seen.len()
@@ -244,7 +314,12 @@ fn sight(maps: &Maps, seed: u64, places: usize, walks: usize) {
     ];
     for (name, kind) in kinds {
         let some: Vec<&Seen> = seen.iter().filter(|s| kind(s)).collect();
-        println!("  {name}: {}", some.len());
+        let alone = |s: &&&Seen| (s.summits.iter()).any(|c| c.landmark() && c.alone(maps));
+        println!(
+            "  {name}: {}, and {:.1}% sees one that stands alone",
+            some.len(),
+            100.0 * some.iter().filter(alone).count() as f64 / some.len().max(1) as f64
+        );
         println!("    by       2-5    5-10   10-20   20-40    2-20    2-40");
         for by in [1.0, 2.0, 3.0, 5.0] {
             let share = |lo: f64, hi: f64| {
@@ -267,7 +342,7 @@ fn sight(maps: &Maps, seed: u64, places: usize, walks: usize) {
     let all = || {
         seen.iter()
             .flat_map(|s| &s.summits)
-            .filter(|c| c.away >= 2e3 && c.by >= CLEAR)
+            .filter(|c| c.landmark())
     };
     println!(
         "those summits: {} km off, {} blocks over the eye",
@@ -281,19 +356,28 @@ fn sight(maps: &Maps, seed: u64, places: usize, walks: usize) {
         let (w, k) = ((i / eyes) as u64, (i % eyes) as f64);
         let at = |k: u64| (draw(seed + 1, 3 * w + k) - 0.5) * 140_000.0;
         let (c, s) = turn(draw(seed + 1, 3 * w + 2));
-        look(maps, at(0) + k * 500.0 * c, at(1) + k * 500.0 * s)
+        look(maps, far, at(0) + k * 500.0 * c, at(1) + k * 500.0 * s)
     });
     let (mut gaps, mut without, mut on_land) = (Vec::new(), 0, 0);
-    for walk in legs.chunks(eyes) {
+    for (w, walk) in legs.chunks(eyes).enumerate() {
+        let seen = walk.iter().flatten();
+        let sees = |alone: bool| {
+            let good = |c: &Clear| c.landmark() && (!alone || c.alone(maps));
+            (seen.clone())
+                .filter(|s| s.summits.iter().any(good))
+                .count()
+        };
+        println!(
+            "walk {w}: {} looks on land, a landmark in sight from {}, one that stands alone from {}",
+            seen.clone().count(),
+            sees(false),
+            sees(true)
+        );
         let (mut known, mut last): (Vec<[f64; 2]>, usize) = (Vec::new(), 0);
         for (k, seen) in walk.iter().enumerate() {
             let Some(seen) = seen else { continue };
             on_land += 1;
-            let marks: Vec<_> = seen
-                .summits
-                .iter()
-                .filter(|c| c.away >= 2e3 && c.by >= CLEAR)
-                .collect();
+            let marks: Vec<_> = seen.summits.iter().filter(|c| c.landmark()).collect();
             without += usize::from(marks.is_empty());
             for m in marks {
                 let far = |p: &[f64; 2]| (p[0] - m.at[0]).hypot(p[1] - m.at[1]) > 1_500.0;
@@ -315,25 +399,27 @@ fn sight(maps: &Maps, seed: u64, places: usize, walks: usize) {
     );
 }
 
-/// The lone summits whose cells lie within `cells` of the middle of the map and that
-/// stand on land.
-fn lone(maps: &Maps, cells: i64) -> Vec<Summit> {
-    (-cells..cells)
+/// The summits that stand alone and have their middle within `reach` of the middle of the
+/// map along both axes, the nearest first.
+fn lone(maps: &Maps, reach: f64) -> Vec<Summit> {
+    let cells = (reach / CELL).ceil() as i64;
+    let mut out: Vec<Summit> = (-cells..cells)
         .flat_map(|j| (-cells..cells).map(move |i| (i, j)))
-        .filter_map(|(i, j)| summit(maps.seed(), i, j))
-        .filter(|s| maps.land().sample(s.x, s.z).0 > 0.0)
-        .collect()
+        .filter_map(|(i, j)| maps.steepness().summit(i, j))
+        .filter(|s| s.x.abs().max(s.z.abs()) < reach)
+        .collect();
+    out.sort_by(|a, b| a.x.hypot(a.z).total_cmp(&b.x.hypot(b.z)));
+    out
 }
 
 /// Each lone summit within 100 km: how high, over what, how steep.
 fn summits(maps: &Maps) {
-    let found = lone(maps, 4);
+    let found = lone(maps, 100_000.0);
     let rows = each(found.len(), |k| {
         let Summit {
-            x: cx,
-            z: cz,
-            radius: r,
+            x: cx, z: cz, kind, ..
         } = found[k];
+        let r = kind.radius;
         let m = 1.6 * r;
         let v = maps.view_lod(
             8,
@@ -390,8 +476,8 @@ fn summits(maps: &Maps) {
             .map(|d| format!("{:.0}", top.0 - ring(*d)))
             .collect();
         format!(
-            "summit at {cx:.0},{cz:.0} r {r:.0}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, most in 1152: {most:.0}, falls {}",
-            top.0, top.1, top.2, middle(rim), middle(slopes), falls.join(" ")
+            "summit at {cx:.0},{cz:.0} r {r:.0} long {} steep {}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, most in 1152: {most:.0}, falls {}",
+            kind.long, kind.steep, top.0, top.1, top.2, middle(rim), middle(slopes), falls.join(" ")
         )
     });
     for r in rows {
@@ -426,7 +512,7 @@ fn patches(maps: &Maps, half: i64, count: usize) -> Vec<[f64; 2]> {
         .filter(|&[x, z]| {
             let (x, z) = (x as f64, z as f64);
             hills_weight(maps.seed(), x, z) > 0.95
-                && summit_weight(maps.seed(), x, z) == 0.0
+                && peak(maps, x, z) == 0.0
                 && maps.land().sample(x, z).0 > 0.05
         })
         .collect();
@@ -456,7 +542,7 @@ fn hills(maps: &Maps) {
         land += 1;
         some += usize::from(weight > 0.0);
         half += usize::from(weight > 0.5);
-        if summit_weight(seed, x, z) == 0.0 {
+        if peak(maps, x, z) == 0.0 {
             if weight > 0.95 && inside.len() < 300 {
                 inside.push([x, z]);
             } else if weight == 0.0 && outside.len() < 300 {
@@ -494,15 +580,15 @@ fn views(gen: &WorldGen) {
             z.floor()
         )
     };
-    let lone = lone(maps, 3);
+    let (lone, far) = (lone(maps, 80_000.0), &Far::new(maps));
     println!("A lone summit from hilly land with a view, the clearest first:");
     let mut best: Vec<(f64, String)> = each(lone.len() * 48, |k| {
         let s = lone[k / 48];
         let (c, r) = (turn((k % 16) as f64 / 16.0), k % 48 / 16);
-        let away = [1.7, 2.3, 3.2][r] * s.radius;
+        let away = [1.7, 2.3, 3.2][r] * s.kind.radius;
         let (x, z) = (s.x + away * c.0, s.z + away * c.1);
-        let seen = look(maps, x, z).filter(|seen| seen.hilly() && seen.open() && dry(x, z))?;
-        let on_it = |c: &&Clear| (c.at[0] - s.x).hypot(c.at[1] - s.z) < s.radius;
+        let seen = look(maps, far, x, z).filter(|seen| seen.hilly() && seen.open() && dry(x, z))?;
+        let on_it = |c: &&Clear| (c.at[0] - s.x).hypot(c.at[1] - s.z) < s.kind.radius;
         let by = |a: &&Clear, b: &&Clear| a.by.total_cmp(&b.by);
         let c = (seen.summits.iter()).filter(on_it).max_by(by)?;
         let to = [
@@ -541,7 +627,7 @@ fn views(gen: &WorldGen) {
             d += 50.0;
         }
         let (x, z) = (mx + (d + 100.0) * c, mz + (d + 100.0) * s);
-        if !dry(x, z) || summit_weight(seed, x, z) > 0.0 {
+        if !dry(x, z) || peak(maps, x, z) > 0.0 {
             return None;
         }
         let eye = blocks(maps.ground(x as i32, z as i32)) + 2.6;
@@ -577,7 +663,7 @@ fn views(gen: &WorldGen) {
 
     println!("From a summit, towards another one or the lowest skyline:");
     for s in lone.iter().take(6) {
-        let half = s.radius as i32 / 2;
+        let half = s.kind.radius as i32 / 2;
         let (x0, z0) = (s.x as i32 - half, s.z as i32 - half);
         let view = maps.view_lod(1, [x0, z0], [x0 + 2 * half, z0 + 2 * half]);
         let place = |k: i32| (x0 + k % 100 * half / 50, z0 + k / 100 * half / 50);
@@ -586,7 +672,7 @@ fn views(gen: &WorldGen) {
             continue;
         };
         let (x, z) = (f64::from(place(k).0), f64::from(place(k).1));
-        let Some(seen) = look(maps, x, z) else {
+        let Some(seen) = look(maps, far, x, z) else {
             continue;
         };
         let next = (seen.summits.iter())
