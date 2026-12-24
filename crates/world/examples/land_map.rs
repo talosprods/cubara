@@ -5,11 +5,14 @@
 //! cargo run --release -p cubara-world --example land_map -- map <rules> <seed> <cx km> <cz km> <km> <px> <file.png>
 //! cargo run --release -p cubara-world --example land_map -- shape <rules> [km] [step km]
 //! cargo run --release -p cubara-world --example land_map -- sight <rules>
-//! cargo run --release -p cubara-world --example land_map -- inland <rules>
+//! cargo run --release -p cubara-world --example land_map -- inland <rules> [disc steps]
+//! cargo run --release -p cubara-world --example land_map -- slope <rules>
+//! cargo run --release -p cubara-world --example land_map -- bias <rules> [share] [km] [step km]
 //! cargo run --release -p cubara-world --example land_map -- way <rules>
 //! ```
 //!
-//! `<rules>` is `as-built` (the land the game has). `map` draws a square of
+//! `<rules>` is `as-built` (the land the game has) or `decided` (the owner's
+//! division, as far as it is built). `map` draws a square of
 //! `<km>` round a centre, with no text in the picture: the sea by its depth, the
 //! land by its height with the light from the north-west. It reads map level 1
 //! for a square over 200 km, map level 2 down to 20 km and map level 3 under
@@ -24,6 +27,7 @@ mod png;
 use std::sync::Arc;
 
 use cubara_world::map::check;
+use cubara_world::map::land::{LandField, LandRules};
 use cubara_world::map::maps::Maps;
 use cubara_world::map::provisional::BOAT_BLOCKS;
 use cubara_world::map::Steepness;
@@ -38,7 +42,8 @@ fn arg<T: std::str::FromStr>(a: &[String], i: usize, default: T) -> T {
 fn maps_for(rules: &str, seed: u64) -> Arc<Maps> {
     match rules {
         "as-built" => Maps::new(seed),
-        other => panic!("rules are as-built, not {other}"),
+        "decided" => Maps::with_rules(seed, LandRules::DECIDED),
+        other => panic!("rules are as-built or decided, not {other}"),
     }
 }
 
@@ -247,14 +252,20 @@ fn sight(rules: &str) {
     }
 }
 
-fn inland(rules: &str) {
+fn inland(rules: &str, steps: i64) {
+    let decided = rules == "decided";
     for seed in SEEDS {
-        let maps = maps_for(rules, seed);
+        let field = match (decided, steps) {
+            (false, 0) => LandField::new(seed),
+            (true, 0) => LandField::with_rules(seed, LandRules::DECIDED),
+            (false, _) => LandField::with_inland_disc(seed, steps),
+            (true, _) => LandField::with_rules_and_disc(seed, LandRules::DECIDED, steps),
+        };
         let n = (-24..24)
             .flat_map(|j| (-24..24).map(move |i| (i, j)))
-            .filter(|&(i, j)| maps.land().inland_sea(i, j).is_some())
+            .filter(|&(i, j)| field.inland_sea(i, j).is_some())
             .count();
-        println!("{rules} seed {seed}: {n} inland seas in 2,304 cells of 196 km");
+        println!("{rules} seed {seed}, disc {steps} (0: the rules' own): {n} inland seas in 2,304 cells of 196 km");
     }
 }
 
@@ -309,6 +320,83 @@ fn way(rules: &str) {
     }
 }
 
+/// How fast the field rises at its shores, per km: an open coast rises by
+/// about 1 in 130 km, and an arm's shore is meant to be no steeper.
+fn slope(rules: &str) {
+    for seed in &SEEDS[..3] {
+        let maps = maps_for(rules, *seed);
+        let f = |x: f64, z: f64| maps.land_field(x, z).0;
+        let mut g = vec![];
+        let n = 1024;
+        for j in 0..n {
+            for i in 0..n {
+                let (x, z) = ((i as f64 - 512.0) * 500.0, (j as f64 - 512.0) * 500.0);
+                let c = f(x, z);
+                if (c < 0.0) != (f(x + 500.0, z) < 0.0) {
+                    let (dx, dz) = (
+                        (f(x + 350.0, z) - f(x + 150.0, z)) / 0.2,
+                        (f(x + 250.0, z + 100.0) - f(x + 250.0, z - 100.0)) / 0.2,
+                    );
+                    g.push((dx * dx + dz * dz).sqrt());
+                }
+            }
+        }
+        g.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p = |q: f64| 1.0 / g[((g.len() - 1) as f64 * q) as usize];
+        println!(
+            "{rules} seed {seed}: {} shore crossings; the field rises by 1 in p10 {:.0} / p50 {:.0} / p90 {:.0} / p99 {:.0} km",
+            g.len(), p(0.1), p(0.5), p(0.9), p(0.99)
+        );
+    }
+}
+
+/// The sea's share over the eight seeds at an offset of the field, and the
+/// offset that gives `want`, by bisection.
+fn bias(rules: &str, want: f64, km: f64, step: f64) {
+    let rules = match rules {
+        "decided" => LandRules::DECIDED,
+        _ => LandRules::AS_BUILT,
+    };
+    let n = (km / step) as usize;
+    let share = |bias: f64| -> (f64, f64, f64) {
+        let shares: Vec<f64> = std::thread::scope(|s| {
+            let hands: Vec<_> = SEEDS
+                .iter()
+                .map(|&seed| {
+                    s.spawn(move || {
+                        let f = LandField::with_rules(seed, rules).with_bias(bias);
+                        let at = |v: usize| (v as f64 * step - km / 2.0) * 1000.0;
+                        let sea = (0..n * n)
+                            .filter(|q| f.sample(at(q % n), at(q / n)).0 < 0.0)
+                            .count();
+                        sea as f64 / (n * n) as f64
+                    })
+                })
+                .collect();
+            hands.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let lo = shares.iter().copied().fold(1.0, f64::min);
+        let hi = shares.iter().copied().fold(0.0, f64::max);
+        (shares.iter().sum::<f64>() / 8.0, lo, hi)
+    };
+    let (mut lo, mut hi) = (0.0, 0.8);
+    for _ in 0..9 {
+        let mid = (lo + hi) / 2.0;
+        let (mean, a, b) = share(mid);
+        println!(
+            "offset {mid:.4}: sea {:.2}% ({:.1} to {:.1})",
+            mean * 100.0,
+            a * 100.0,
+            b * 100.0
+        );
+        if mean > want {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let rules = a.get(2).map_or("as-built", String::as_str);
@@ -324,8 +412,15 @@ fn main() {
         ),
         Some("shape") => shape(rules, arg(&a, 3, 2048.0), arg(&a, 4, 4.0)),
         Some("sight") => sight(rules),
-        Some("inland") => inland(rules),
+        Some("inland") => inland(rules, arg(&a, 3, 0)),
         Some("way") => way(rules),
+        Some("slope") => slope(rules),
+        Some("bias") => bias(
+            rules,
+            arg(&a, 3, 0.275),
+            arg(&a, 4, 2048.0),
+            arg(&a, 5, 4.0),
+        ),
         _ => eprintln!("see the top of this file"),
     }
 }

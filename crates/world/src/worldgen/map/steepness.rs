@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
-use super::land::LandField;
+use super::land::{LandField, LandRules};
 use super::rock::{fault, fold_tilt, Stack};
 use super::{LEVELS, SPACING};
 
@@ -349,6 +349,16 @@ impl RangeSteepness {
     /// are a function of their cell here and a table there.
     pub fn ranges_only(seed: u64) -> Self {
         Self::build(seed, false)
+    }
+
+    /// The same relief on the land of `rules`: the plateaus ask that land
+    /// whether their ring stands dry.
+    pub fn with_rules(self, rules: LandRules) -> Self {
+        *self.shared.lock().unwrap() = Shared {
+            land: LandField::with_rules(self.seed, rules),
+            known: BTreeMap::new(),
+        };
+        self
     }
 
     /// The same land with rock layers (§12.15). Nothing in the game asks for

@@ -61,3 +61,55 @@ pub const BOAT_BLOCKS: f64 = 1440.0;
 ///
 /// PROVISIONAL: filled in by us (#569).
 pub const SIGHT_SLOPE: f64 = 0.006;
+
+/// [`SEA_BIAS`] of the land as the owner decided it (#569): 25 to 30% of the
+/// world is open sea, and this is the constant for 27.5%, the middle, with the
+/// arms in. Found once by bisection over 8 seeds of 2,048 km and written down;
+/// `a_world_of_continents_and_seas` holds it (`docs/LAND.md` §3.2).
+///
+/// PROVISIONAL: filled in by us (#569): 27.5% within his 25 to 30.
+pub const SEA_BIAS_DECIDED: f64 = 0.403;
+
+/// How deep an arm of the sea cuts into the land field at its core. The field
+/// rises by about 1 in 130 km inland, so 0.9 lets an arm reach about 100 km
+/// into a continent and no further (`docs/LAND.md` §3.1).
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ARM_DEPTH: f64 = 0.9;
+/// The wavelength of the noise whose zero line an arm follows, km: how long an
+/// arm's bends are.
+///
+/// PROVISIONAL: filled in by us (#569); 160 gives more and shorter arms.
+pub const ARM_KM: f64 = 220.0;
+/// An arm's half width in the noise's units, before [`ARM_FLOOR`] and the
+/// noise that makes it a strait in one place and a basin in another.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ARM_WIDTH: f64 = 0.24;
+/// The narrowest an arm gets, as a share of [`ARM_WIDTH`]: raised until
+/// `no_river_crosses_an_arm` counts none (`docs/LAND.md` §3.3: no arm narrower
+/// than 2 km).
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ARM_FLOOR: f64 = 0.25;
+/// How fast the field rises from an arm's shore, per unit of the arm's noise:
+/// chosen so that an arm's shore is as gentle as an open coast's, where the
+/// field rises by 1 in 130 km. The noise changes by about `ARM_SLOPE` over its
+/// wavelength where it crosses zero, so this is `ARM_KM / (ARM_SLOPE * 130)`.
+///
+/// PROVISIONAL: filled in by us (#569); smaller is a gentler shore.
+pub const ARM_SHORE: f64 = 1.1;
+
+/// How ragged an arm's shore is: the share of the base field's fine octaves
+/// (16 km and under) that moves it. 1 is as ragged as an open coast, 0 the
+/// smooth curve of the arm's own noise.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ARM_ROUGH: f64 = 1.0;
+
+/// [`INLAND_DISC_STEPS`] of the land as the owner decided it: with more land
+/// the rule fires more often, and the disc is raised until inland seas are as
+/// rare as they were, 50 to 80 in 2,304 cells (`docs/LAND.md` §3.2).
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const INLAND_DISC_STEPS_DECIDED: i64 = 7;

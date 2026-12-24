@@ -73,6 +73,8 @@ mod tests;
 #[cfg(test)]
 mod tests_lakes;
 #[cfg(test)]
+mod tests_land;
+#[cfg(test)]
 mod tests_ranges;
 #[cfg(test)]
 mod tests_rock;
@@ -80,7 +82,7 @@ mod tests_rock;
 mod tests_water;
 
 pub use basin::Basin;
-pub use land::LandField;
+pub use land::{LandField, LandRules};
 pub use node::{flag, wet_state, MapNode, NodeGrid, NodeWater};
 pub use region::{Region, RegionBuilder};
 pub use steepness::{PlainSteepness, RangeSteepness, Steepness};

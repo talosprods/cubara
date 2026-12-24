@@ -16,9 +16,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
-use super::gradient::gradient_noise;
+use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
-use super::provisional::{INLAND_DISC_STEPS, SEA_BIAS};
+use super::provisional::{
+    ARM_DEPTH, ARM_FLOOR, ARM_KM, ARM_ROUGH, ARM_SHORE, ARM_WIDTH, INLAND_DISC_STEPS,
+    INLAND_DISC_STEPS_DECIDED, SEA_BIAS, SEA_BIAS_DECIDED,
+};
 
 /// Blocks per kilometre: positions are in blocks, the field is written in km.
 const KM: f64 = 1000.0;
@@ -27,6 +30,181 @@ const CELL_KM: f64 = 196.0;
 /// Octave gain of the base field.
 const GAIN: f64 = 0.48;
 
+/// How far from zero the field is always the exact sum of its octaves, and so
+/// continuous: beyond it a sample may stop early ([`LandField::base`]). The
+/// ramp from a shore, the lattice's coast zone and the edges that are sampled
+/// for a coast all read the field under this.
+const EXACT: f64 = 0.12;
+/// The most the octaves an early stop leaves out can add up to.
+const REST: f64 = GAIN / (1.0 - GAIN);
+/// How much of an arm's half width is its flat core (`docs/LAND.md` §3.1): the
+/// arm is at its full depth over the inner 45%, so its head is blunt.
+const ARM_CORE: f64 = 0.45;
+
+/// The octaves of the base field that are its broad shape; the rest is the
+/// fine part a coast is ragged by, 16 km and under.
+const BROAD_OCTAVES: u64 = 4;
+/// The most the fine octaves can add up to.
+const FINE_MOST: f64 = 0.11;
+
+/// A sum of the base field.
+#[derive(Clone, Copy, Debug)]
+struct Base {
+    sum: f64,
+    /// The fine octaves' part of it, if the sum is the whole one.
+    fine: Option<f64>,
+}
+
+/// Which field says land or sea (`docs/LAND.md` §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// The field the game has: 45% sea, closed continents.
+    AsBuilt,
+    /// The owner's division (#569): 25 to 30% sea, with arms of the sea that
+    /// wind into the land.
+    Arms,
+}
+
+/// **The one switch that says which land** (`docs/LAND.md` §7, issue #569).
+/// [`AS_BUILT`](Self::AS_BUILT) is the land the game has and stays so until
+/// the design's last step; each step fills in a part of
+/// [`DECIDED`](Self::DECIDED), which is tried through
+/// [`Maps::with_rules`](super::maps::Maps::with_rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LandRules {
+    /// The sea's share and its arms (step 1).
+    pub field: Field,
+    /// An island in every cell of open sea and in a large lake (step 2).
+    pub islands: bool,
+    /// The climate at half its scale (step 3, `docs/BIOMES.md`); not built yet.
+    pub climate: bool,
+    /// Many pans that the climate fills (step 4); not built yet.
+    pub pans: bool,
+    /// The rock in the climb, passes, hills and deltas (step 5); not built yet.
+    pub ranges: bool,
+}
+
+impl LandRules {
+    /// The land as the game has it.
+    pub const AS_BUILT: Self = Self {
+        field: Field::AsBuilt,
+        islands: false,
+        climate: false,
+        pans: false,
+        ranges: false,
+    };
+    /// The land as the owner decided it, as far as it is built.
+    pub const DECIDED: Self = Self {
+        field: Field::Arms,
+        islands: false,
+        climate: false,
+        pans: false,
+        ranges: false,
+    };
+}
+
+/// An arm of the sea at a place (`docs/LAND.md` §3.1): a band along the zero
+/// line of a slow noise, which winds.
+#[derive(Clone, Copy, Debug)]
+struct Arm {
+    /// How deep the arm cuts into the field at its core here: `ARM_DEPTH`
+    /// times the mask that leaves a third of the world without arms.
+    depth: f64,
+    /// How far the place is from the arm's middle line, in the noise's own
+    /// units, and the arm's half width there in the same units.
+    off: f64,
+    width: f64,
+}
+
+/// The ease of an arm's side, 0 to 1 on 0 to 1: two parabolas, so that its
+/// inverse is a square root and the shore can be found exactly.
+fn ease(c: f64) -> f64 {
+    if c < 0.5 {
+        2.0 * c * c
+    } else {
+        1.0 - 2.0 * (1.0 - c) * (1.0 - c)
+    }
+}
+
+/// The inverse of [`ease`].
+fn ease_inverse(y: f64) -> f64 {
+    if y < 0.5 {
+        (y / 2.0).sqrt()
+    } else {
+        1.0 - ((1.0 - y) / 2.0).sqrt()
+    }
+}
+
+impl Arm {
+    /// The arm at `(qx, qz)` km, or `None` where the mask leaves the world
+    /// without arms. Six noise reads, one where there is none.
+    fn at(seed: u64, qx: f64, qz: f64) -> Option<Self> {
+        let k = ARM_KM;
+        let mask = clamp01(1.5 * gradient_noise(seed + 76, qx / (2.2 * k), qz / (2.2 * k)) + 0.55);
+        if mask <= 0.0 {
+            return None;
+        }
+        let wx = qx + 0.35 * k * gradient_noise(seed + 71, qx / (0.9 * k), qz / (0.9 * k));
+        let wz = qz + 0.35 * k * gradient_noise(seed + 72, qx / (0.9 * k), qz / (0.9 * k));
+        let n = gradient_noise(seed + 73, wx / k, wz / k)
+            + 0.35 * gradient_noise(seed + 74, wx / (0.37 * k) + 5.3, wz / (0.37 * k) - 2.1);
+        let u = 0.5 + 0.5 * gradient_noise(seed + 75, qx / (0.8 * k) + 1.7, qz / (0.8 * k) - 4.2);
+        Some(Self {
+            depth: ARM_DEPTH * mask,
+            off: n.abs(),
+            width: ARM_WIDTH * (ARM_FLOOR + 2.0 * u * u),
+        })
+    }
+
+    /// How much the arm takes off the field here: its depth in the core, easing
+    /// to nothing at its edge.
+    fn cut(&self) -> f64 {
+        self.depth * ease(clamp01((1.0 - self.off / self.width) / (1.0 - ARM_CORE)))
+    }
+
+    /// Whether the place is so far from the arm that the field there is over
+    /// [`EXACT`] whenever the base field is: the arm need not be looked at.
+    /// Before the base's fine octaves have moved the arm's edge: they move it
+    /// by [`FINE_MOST`] at most.
+    fn far(&self) -> bool {
+        (self.off - self.width) * ARM_SHORE - ARM_ROUGH * FINE_MOST >= EXACT
+    }
+
+    /// The field at a place whose base field is `base`, with the arm in.
+    ///
+    /// The arm takes its [`cut`](Self::cut) off the base, and that says where
+    /// the shore is. But an arm's side is some eight times as steep in the
+    /// field as an open coast, and everything that reads the field as a
+    /// distance from the shore (the gentle ramp of a coast, the sea floor, the
+    /// edges sampled for a coast, the far terrain's lattice) would see a fjord.
+    /// So beside the shore the field is the arm's own distance from it, at an
+    /// open coast's rate, where that is nearer zero: an arm has the shore of
+    /// any other sea (`docs/LAND.md` §3.5).
+    fn carve(&self, base: f64) -> f64 {
+        let raw = base - self.cut();
+        if base <= 0.0 {
+            // Already sea: the arm deepens it a little way out and no further.
+            let own = (self.off - self.width).min(0.0) * ARM_SHORE + base;
+            return base + clamp01((base + EXACT) / EXACT) * (raw.max(own) - base);
+        }
+        let floor = base - self.depth;
+        if floor >= 0.0 {
+            // Too high for the arm to reach the sea: a valley that goes on
+            // from its head.
+            let own = (self.off - ARM_CORE * self.width).max(0.0) * ARM_SHORE + floor;
+            return raw.min(own);
+        }
+        // The shore lies where the cut equals the base.
+        let shore = 1.0 - (1.0 - ARM_CORE) * ease_inverse(base / self.depth);
+        let own = (self.off - shore * self.width) * ARM_SHORE;
+        if raw >= 0.0 {
+            raw.min(own.max(0.0))
+        } else {
+            raw.max(own.min(0.0))
+        }
+    }
+}
+
 /// The land field of one seed, with the inland-sea cells it has decided so far.
 ///
 /// The remembered cells are a private accelerator behind a mutex (§3): it could
@@ -34,6 +212,9 @@ const GAIN: f64 = 0.48;
 /// threads may share one field.
 pub struct LandField {
     seed: u64,
+    rules: LandRules,
+    /// The offset the field starts from: the sea's share.
+    bias: f64,
     /// The rule's disc: how many 16.4 km steps (a circle of this many) must lie
     /// on land around an inland sea's centre.
     disc_steps: i64,
@@ -49,19 +230,51 @@ pub struct InlandSea {
 }
 
 impl LandField {
+    /// The field the game has ([`LandRules::AS_BUILT`]).
     pub fn new(seed: u64) -> Self {
-        Self::with_inland_disc(seed, INLAND_DISC_STEPS)
+        Self::with_rules(seed, LandRules::AS_BUILT)
+    }
+
+    /// The field of `rules`.
+    pub fn with_rules(seed: u64, rules: LandRules) -> Self {
+        let steps = match rules.field {
+            Field::AsBuilt => INLAND_DISC_STEPS,
+            Field::Arms => INLAND_DISC_STEPS_DECIDED,
+        };
+        Self::with_rules_and_disc(seed, rules, steps)
     }
 
     /// A field whose inland-sea rule asks for a disc of `steps` steps of 16.4 km
     /// instead of [`INLAND_DISC_STEPS`]; a test uses it to see how the rule
     /// reacts to the disc.
     pub fn with_inland_disc(seed: u64, steps: i64) -> Self {
+        Self::with_rules_and_disc(seed, LandRules::AS_BUILT, steps)
+    }
+
+    /// The field of `rules` with a disc of `steps` steps.
+    pub fn with_rules_and_disc(seed: u64, rules: LandRules, steps: i64) -> Self {
         Self {
             seed,
+            rules,
+            bias: match rules.field {
+                Field::AsBuilt => SEA_BIAS,
+                Field::Arms => SEA_BIAS_DECIDED,
+            },
             disc_steps: steps,
             inland: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// This field with another offset than its rules give: how the constant for
+    /// a share of sea is found (the `land_map` example, `bias`).
+    pub fn with_bias(mut self, bias: f64) -> Self {
+        self.bias = bias;
+        self
+    }
+
+    /// The rules this field was made for.
+    pub fn rules(&self) -> LandRules {
+        self.rules
     }
 
     /// The base field at `(qx, qz)` km, summed over `octaves`.
@@ -70,6 +283,15 @@ impl LandField {
     /// longer change its sign by more than a margin: far from a coast the
     /// field is cheap.
     pub fn base(&self, qx: f64, qz: f64, octaves: u64, cut: bool) -> f64 {
+        let top = if cut { 0.0 } else { f64::INFINITY };
+        self.base_up_to(qx, qz, octaves, top).sum
+    }
+
+    /// The base field, summed until it can no longer come within [`EXACT`] of
+    /// the span from zero to `top`: under zero by more than that, or over `top`
+    /// by more than that. Inside the span, and that far round it, the sum is the
+    /// whole one. `top` 0 is the early stop the field always had.
+    fn base_up_to(&self, qx: f64, qz: f64, octaves: u64, top: f64) -> Base {
         let s = self.seed;
         let wx = qx
             + 75.0 * gradient_noise(s + 1, qx / 310.0, qz / 310.0)
@@ -77,19 +299,30 @@ impl LandField {
         let wz = qz
             + 75.0 * gradient_noise(s + 3, qx / 310.0, qz / 310.0)
             + 16.0 * gradient_noise(s + 4, qx / 75.0, qz / 75.0);
-        let (mut u, mut v, mut a, mut c) = (wx / 260.0, wz / 260.0, 1.0, SEA_BIAS);
+        let (mut u, mut v, mut a, mut c) = (wx / 260.0, wz / 260.0, 1.0, self.bias);
+        let mut broad = c;
         for i in 0..octaves {
             c += a * gradient_noise(s + 10 + i, u, v);
             a *= GAIN;
-            if cut && c.abs() > a / (1.0 - GAIN) + 0.12 {
-                break;
+            if i < BROAD_OCTAVES {
+                broad = c;
+            }
+            let rest = a / (1.0 - GAIN) + EXACT;
+            if c < -rest || c > top + rest {
+                return Base {
+                    sum: c,
+                    fine: (i + 1 == octaves).then_some(c - broad),
+                };
             }
             // Each octave is the last one, turned and doubled.
             let t = (0.8 * u - 0.6 * v) * 2.0 + 17.3;
             v = (0.6 * u + 0.8 * v) * 2.0 - 9.1;
             u = t;
         }
-        c
+        Base {
+            sum: c,
+            fine: Some(c - broad),
+        }
     }
 
     /// The inland sea of cell `(i, j)`, if the rule puts one there.
@@ -110,7 +343,7 @@ impl LandField {
         'disc: for a in -steps..=steps {
             for b in -steps..=steps {
                 if a * a + b * b <= steps * steps
-                    && self.base(cx + a as f64 * 16.4, cz + b as f64 * 16.4, 5, true) < 0.0
+                    && self.coarse(cx + a as f64 * 16.4, cz + b as f64 * 16.4) < 0.0
                 {
                     whole_disc_is_land = false;
                     break 'disc;
@@ -124,6 +357,49 @@ impl LandField {
         });
         self.inland.lock().unwrap().insert((i, j), found);
         found
+    }
+
+    /// The field as the inland-sea rule asks it: five octaves, with the arms in,
+    /// right in its sign and rough in its size.
+    fn coarse(&self, qx: f64, qz: f64) -> f64 {
+        let c = self.base(qx, qz, 5, true);
+        if self.rules.field == Field::AsBuilt || c <= 0.0 {
+            return c;
+        }
+        c - Arm::at(self.seed, qx, qz).map_or(0.0, |arm| arm.cut())
+    }
+
+    /// The base field with the arms of the sea in (`docs/LAND.md` §3.1): what
+    /// the inland seas are then cut into. Exact, and so continuous, wherever it
+    /// lies within [`EXACT`] of zero.
+    fn with_arms(&self, qx: f64, qz: f64) -> f64 {
+        let first = self.base_up_to(qx, qz, 11, 0.0);
+        let c = first.sum;
+        // Sea too deep for an arm to change, or land too high for one to come
+        // near, whatever the octaves an early stop left out.
+        if c <= -EXACT || c >= ARM_DEPTH + REST + 2.0 * EXACT {
+            return c;
+        }
+        let Some(mut arm) = Arm::at(self.seed, qx, qz) else {
+            return c;
+        };
+        // Far from the arm the field is the base, and over `EXACT` where the
+        // base is.
+        if arm.far() {
+            return c;
+        }
+        // The arm is near: the base has to be whole wherever the arm can bring
+        // the field to within `EXACT` of zero, which is up to its depth.
+        let base = match first.fine {
+            Some(_) => first,
+            None => self.base_up_to(qx, qz, 11, arm.depth),
+        };
+        // The arm's shore takes the fine octaves of the base field, so that it
+        // is as ragged as an open coast and not the smooth curve of its noise.
+        if let Some(fine) = base.fine {
+            arm.off = (arm.off + ARM_ROUGH * fine / ARM_SHORE).max(0.0);
+        }
+        arm.carve(base.sum)
     }
 
     /// The place nearest the origin, on a lattice of `step` blocks, whose field
@@ -183,7 +459,10 @@ impl LandField {
         near: impl FnOnce(i64, i64) -> NearList<'s>,
     ) -> (f64, bool) {
         let (qx, qz) = (x / KM, z / KM);
-        let c = self.base(qx, qz, 11, true);
+        let c = match self.rules.field {
+            Field::AsBuilt => self.base(qx, qz, 11, true),
+            Field::Arms => self.with_arms(qx, qz),
+        };
         // Far enough inland that no inland sea can reach: skip the cells.
         if c < 0.12 {
             return (c, false);

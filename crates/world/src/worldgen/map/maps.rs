@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
-use super::land::{LandField, LandSampler, NearSeas};
+use super::land::{LandField, LandRules, LandSampler, NearSeas};
 use super::level::compute_window;
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
@@ -193,6 +193,21 @@ impl Maps {
         Self::build_with(seed, Steep::new(seed), KEEP, REACH, [false, true, true])
     }
 
+    /// The maps of the land of `rules` (`docs/LAND.md` §7, #569): with
+    /// [`LandRules::AS_BUILT`] the maps of [`new`](Self::new) to the bit, with
+    /// [`LandRules::DECIDED`] the land as the owner decided it, as far as it is
+    /// built. Nothing in the game calls it before the design's last step.
+    pub fn with_rules(seed: u64, rules: LandRules) -> Arc<Self> {
+        Self::build_on(
+            seed,
+            Steep::new(seed).with_rules(rules),
+            KEEP,
+            REACH,
+            [false, false, false],
+            rules,
+        )
+    }
+
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
         Self::build_with(seed, steep, keep, reach, [lakes, false, false])
@@ -203,12 +218,23 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
+        switches: [bool; 3],
+    ) -> Arc<Self> {
+        Self::build_on(seed, steep, keep, reach, switches, LandRules::AS_BUILT)
+    }
+
+    fn build_on(
+        seed: u64,
+        steep: Steep,
+        keep: [usize; LEVELS],
+        reach: f64,
         [lakes, canyons, layers]: [bool; 3],
+        rules: LandRules,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             seed,
             steep,
-            land: LandField::new(seed),
+            land: LandField::with_rules(seed, rules),
             cache: Cache::new(keep),
             made_by_others: AtomicU64::new(0),
             single_reads: AtomicU64::new(0),

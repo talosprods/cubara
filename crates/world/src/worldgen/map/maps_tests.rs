@@ -1186,6 +1186,18 @@ fn land_stands_at_most_1024_above_any_place_within_1152_blocks() {
 /// a quarter pixel, the share of one pixel the selection allows a patch.
 #[test]
 fn the_land_lattice_stays_under_a_quarter_pixel() {
+    let (report, worst) = lattice_against_exact(&Maps::new, &|_| vec![]);
+    eprintln!("{report}");
+    assert!(worst < 0.25, "{report}");
+}
+
+/// What [`the_land_lattice_stays_under_a_quarter_pixel`] measures, on the maps
+/// `make` gives for a seed, at the test's places and at `more`: the report, and
+/// the worst height error or coast shift in pixels.
+pub(super) fn lattice_against_exact(
+    make: &dyn Fn(u64) -> std::sync::Arc<Maps>,
+    more: &dyn Fn(&Maps) -> Vec<(f64, f64)>,
+) -> (String, f64) {
     use maps::LAND_CELL;
     assert!(LAND_CELL[1].is_some() && LAND_CELL[2].is_some());
     let (mut report, mut worst) = (String::new(), 0.0f64);
@@ -1193,8 +1205,9 @@ fn the_land_lattice_stays_under_a_quarter_pixel() {
         let pixel = f64::from(q) / 32.0;
         let (mut height, mut shift) = (vec![], vec![]);
         for seed in [1000u64, 2000, 3000] {
-            let maps = Maps::new(seed);
+            let maps = make(seed);
             let mut spots = places(&maps);
+            spots.extend(more(&maps));
             spots.extend(maps.land().find_place(-0.08, -0.01, 4096.0));
             spots.extend(maps.land().find_place(-0.01, 0.01, 2048.0));
             for (px, pz) in spots {
@@ -1265,8 +1278,7 @@ fn the_land_lattice_stays_under_a_quarter_pixel() {
         assert!(!shift.is_empty(), "q {q}: no coast to measure on");
         worst = worst.max(p(&height, 1.0)).max(p(&shift, 1.0));
     }
-    eprintln!("{report}");
-    assert!(worst < 0.25, "{report}");
+    (report, worst)
 }
 
 /// How far from zero the lattice's land field can be and still be on the wrong
