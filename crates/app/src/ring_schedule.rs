@@ -7,9 +7,9 @@
 //! measurement (`crate::lod_motion`), and a measurement needs the rings to
 //! move without a rebuild. This is a **diagnostic**: without the flag the
 //! rings are those of the machine's quality ([`Rings::at`]): level 0 reaches
-//! 16 chunks at High and Medium ([`Rings::WIDE`]) and 10 at Low and Off
-//! ([`Rings::GAME`], `cubara_world::node::DEFAULT_RING_SCHEDULE`), where a
-//! machine has no frames to spare for it (`docs/PHASE3_ARCHITECTURE.md` §9.33).
+//! 10 chunks ([`Rings::GAME`], `cubara_world::node::DEFAULT_RING_SCHEDULE`), and 16
+//! at High and Medium ([`Rings::WIDE`]) once the game can pay for it
+//! ([`Rings::WIDE_IN_THE_GAME`], `docs/PHASE3_ARCHITECTURE.md` §9.33).
 //!
 //! **State, not a global** (`ARCHITECTURE.md` Rule 2): a [`Rings`] is a
 //! small `Copy` value. `main` parses it once and hands it to whatever
@@ -97,6 +97,12 @@ impl Rings {
     /// edge is the same.
     pub const WIDE: Self = Self([(0, 16), (1, 24), (2, 38), (3, 64)]);
 
+    /// Whether the game streams by [`WIDE`](Self::WIDE) at High and Medium. **Not
+    /// yet**: between a canyon's walls at 73 blocks a second they cost a fifth more
+    /// CPU a frame than the narrow ones, most of it where a search's answer is
+    /// taken in (`docs/PHASE3_ARCHITECTURE.md` §9.33). `--ring-schedule` shows them.
+    pub const WIDE_IN_THE_GAME: bool = false;
+
     /// The rings to stream by at `quality`: `asked`'s where
     /// `--ring-schedule` names some, else what the quality can pay for. The
     /// one place it is decided (Rule 5).
@@ -106,8 +112,8 @@ impl Rings {
     /// near detail, which is most of what a frame then costs less.
     pub fn at(quality: FarQuality, asked: Option<Self>) -> Self {
         asked.unwrap_or(match quality {
-            FarQuality::High | FarQuality::Medium => Self::WIDE,
-            FarQuality::Low | FarQuality::Off => Self::GAME,
+            FarQuality::High | FarQuality::Medium if Self::WIDE_IN_THE_GAME => Self::WIDE,
+            _ => Self::GAME,
         })
     }
 
@@ -261,7 +267,8 @@ mod tests {
         assert_eq!(none, None);
         let named = Rings::parse("0:12,1:20,2:34,3:64").unwrap();
         for quality in FarQuality::BEST_FIRST {
-            let wide = matches!(quality, FarQuality::High | FarQuality::Medium);
+            let wide =
+                Rings::WIDE_IN_THE_GAME && matches!(quality, FarQuality::High | FarQuality::Medium);
             let expected = if wide { Rings::WIDE } else { Rings::GAME };
             assert_eq!(Rings::at(quality, none), expected, "{quality:?}");
             assert_eq!(Rings::at(quality, Some(named)), named, "{quality:?}");

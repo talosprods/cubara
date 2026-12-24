@@ -7173,7 +7173,7 @@ so the server and the client's prediction cannot differ
 `crates/server/tests/prediction.rs`). Currents, boats, diving equipment and
 floating items are out of scope (the issue's list).
 
-### 9.33 The game dissolves its swaps, with level 0 farther out ([#492](../../issues/492))
+### 9.33 The game dissolves its swaps; level 0 farther out is made and off ([#492](../../issues/492))
 
 **What the owner saw** (2026-12-23, playing with the scroll wheel's speeds):
 blocks that morph into each other as if two want the same space, colours that
@@ -7181,8 +7181,9 @@ keep shifting, holes in rock walls that appear late, and at times very coarse
 blocks close to the camera. **What he asked**, unchanged since December: a
 transition is good, but no block may shift and none may jump, and the step from
 blocks of 1 to blocks of 2 is too close to the eye. So the dissolve of §9.20 is
-the default, `--transition morph` is the game as it was, and level 0 reaches
-farther where the machine carries it.
+the default, and `--transition morph` is the game as it was. Level 0 farther out is
+made and measured, and **off** (`Rings::WIDE_IN_THE_GAME`): it costs too much in a
+fast flight, as below.
 
 **One swap, one clock** (`crates/render/src/dissolve.rs`). In §9.20 each node
 came in when it landed and left when it was told, so the two covers of a swap
@@ -7244,8 +7245,8 @@ node first:
 empty on the flight that is late; a node asked for ahead of time would push back
 one that is late now.
 
-**Level 0 farther out** (`Rings::at`). The rings follow the quality, which the
-start-up benchmark picks for the machine:
+**Level 0 farther out** (`Rings::at`), off for now. The rings would follow the
+quality, which the start-up benchmark picks for the machine:
 
 | quality | rings (chunks) | from 1 to 2 at | arena |
 |---|---|---|---|
@@ -7262,7 +7263,23 @@ makes the arena new and streams the world in again.
 
 It also answers the first fault of §9.20: without the morph the ground from 160
 blocks out stood at level 1's own heights, coarser than the morph had it.
-At High and Medium that ground is level 0 now, to 256 blocks. At Low it is not.
+With the wide rings that ground is level 0 to 256 blocks. Without them it is not.
+
+**Why it is off** (canyon, 73 blocks/s, 12 s, one run each, RTX 4060 laptop, quiet):
+
+| | CPU a frame, mean / p99 | frames over 16.7 ms |
+|---|---|---|
+| main (#606) | 7.95 / 30.1 ms | 52 of 367 |
+| dissolve alone, **the game** | 7.00 / 28.7 | 41 of 445 |
+| wide rings alone | 10.87 / 54.3 | 57 of 381 |
+| both | 9.53 / 43.2 | 49 of 396 |
+
+Runs differ by up to a third (both also read 10.67 and 12.97), so this says which of
+the two costs it and not how much to the percent. The time is in the search's lap,
+where an answer is taken in: of 20.7 ms on average in the 56 answers over 8 ms, 7.3
+went to deciding which nodes may leave (`leave_or_hold`, over 7,000 held nodes) and
+5.5 to the order of the requests. That is what has to get cheaper first; the slow
+flight, at 24 blocks/s, already has no late node in view with both on.
 
 **Pinned by** `no_ground_shifts_or_jumps_when_the_detail_changes`
 (`still_ground.rs`): the camera stands still and only the eye the detail is
@@ -7274,7 +7291,7 @@ picked by moves, so a pixel changes for a change of detail and nothing else.
 | morph and slide, the default on main | 86.6% | 35.4% |
 | cut (`--swap-fade-ms 0`) | 0.0% | 100% |
 
-**What it does on the two flights** (RTX 4060 laptop, a quiet machine, 12 s;
+**What it does on the two flights, with the wide rings on too** (RTX 4060 laptop, a quiet machine, 12 s;
 indicative, no `BENCHMARKS.md` row). Before is the morph with the old rings; the
 late nodes' "before" is a binary from before main's #606, over slightly older land.
 
@@ -7309,8 +7326,8 @@ stands or goes at once where a late node meets the open sky (§9.25); and the fa
 terrain (its patches among each other, and the hand-over at a kilometre). The
 test above has no water and no late node in it.
 
-**Filled in by us**, the owner's word replaces it: the rings per quality, and
-that Medium has the wide ones; the 400 ms; finer ground before coarser.
+**Filled in by us**, the owner's word replaces it: the 400 ms; finer ground before
+coarser.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 
