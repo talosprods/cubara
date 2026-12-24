@@ -10,13 +10,13 @@
 use glam::{Mat3, Vec3};
 
 use crate::aggregate::face_light;
-use crate::air::Air;
+use crate::air::{clock, Air};
 use crate::clouds::Clouds;
-use crate::Lighting;
+use crate::{Lighting, Shade};
 
 /// The share of the day at which the sun rises: the middle of the morning
 /// twilight. It sets at `1 - RISE`.
-const RISE: f32 = 0.156_25;
+const RISE: f32 = clock(3, 45);
 
 /// How far the sun's and the moon's path leans toward `+z`, as the tangent of
 /// that angle (16.7 degrees). The top of the path is `90 - 16.7 = 73.3`
@@ -33,9 +33,7 @@ struct SkyRow {
     light_in: Vec3,
     light_out: Vec3,
     strength: f32,
-    ambient_low: f32,
-    ambient_high: f32,
-    ambient_color: Vec3,
+    shade: Shade,
     /// The haze and the sky where the sky is one colour, linear.
     haze: Vec3,
     /// How bright the stars are, 0..1.
@@ -82,94 +80,156 @@ impl Heavens {
     }
 }
 
-const MOON: Vec3 = Vec3::new(0.21, 0.38, 0.825);
-const MOONLIT: Vec3 = Vec3::new(0.275, 0.59, 1.50);
+const MOON: Vec3 = Vec3::new(0.40, 0.62, 1.00);
 const NIGHT_HAZE: Vec3 = Vec3::new(0.008, 0.024, 0.084);
-const DUSK: Vec3 = Vec3::new(1.00, 0.55, 0.30);
-const LOW_SUN: Vec3 = Vec3::new(1.00, 0.62, 0.36);
-const MORNING_SUN: Vec3 = Vec3::new(1.00, 0.85, 0.68);
+const DUSK: Vec3 = Vec3::new(1.00, 0.40, 0.14);
 
 /// The sun's own face, half of which its light's colour is mixed into: a low
 /// sun is warm, and still stands out of the glow round it.
 const SUN_DISC: Vec3 = Vec3::new(1.00, 0.95, 0.74);
 
-/// The day from midnight to 06:00; 06:00 to noon is the last row, and the
+const fn shade(up: [f32; 3], down: [f32; 3], to_the_sun: [f32; 3], away: [f32; 3]) -> Shade {
+    Shade {
+        up: Vec3::from_array(up),
+        down: Vec3::from_array(down),
+        walls: [Vec3::from_array(to_the_sun), Vec3::from_array(away)],
+    }
+}
+
+const NIGHT: Shade = shade(
+    [0.010, 0.017, 0.036],
+    [0.004, 0.006, 0.014],
+    [0.0075, 0.012, 0.028],
+    [0.0075, 0.012, 0.028],
+);
+
+/// The day from midnight to 08:00; 08:00 to noon is the last row, and the
 /// afternoon is the mirror of the morning (`t` and `1 - t` share a row). All
 /// values are provisional; the owner judges them by pictures.
-const DAY: [SkyRow; 6] = [
-    // 00:00
+///
+/// **The land answers the sky.** What the shade's four colours were chosen by:
+/// the mean of the air's colours (`air.rs`) over what a face sees of them,
+/// against the same at noon, made stronger toward a low sun as the air's are.
+/// The top of the land gets more of a low sun than its angle gives a flat
+/// board: grass and soil are rough, and stand up into it.
+const DAY: [SkyRow; 8] = [
     SkyRow {
         t: 0.0,
         light_in: MOON,
         light_out: MOON,
-        strength: 0.12,
-        ambient_low: 0.065,
-        ambient_high: 0.091,
-        ambient_color: MOONLIT,
+        strength: 0.10,
+        shade: NIGHT,
         haze: NIGHT_HAZE,
         stars: 1.0,
     },
-    // 03:00
+    // 02:15 and 21:45: the last of the light in the west is gone.
     SkyRow {
-        t: 0.125,
+        t: clock(2, 15),
         light_in: MOON,
         light_out: MOON,
-        strength: 0.12,
-        ambient_low: 0.065,
-        ambient_high: 0.091,
-        ambient_color: MOONLIT,
+        strength: 0.10,
+        shade: NIGHT,
         haze: NIGHT_HAZE,
         stars: 1.0,
     },
-    // 03:45: the moon hands over to the sun, both at strength 0.
+    // 03:15 and 20:45: the blue hour.
+    SkyRow {
+        t: clock(3, 15),
+        light_in: MOON,
+        light_out: MOON,
+        strength: 0.03,
+        shade: shade(
+            [0.065, 0.067, 0.125],
+            [0.025, 0.022, 0.034],
+            [0.120, 0.065, 0.085],
+            [0.028, 0.036, 0.085],
+        ),
+        haze: Vec3::new(0.028, 0.055, 0.158),
+        stars: 0.8,
+    },
+    // 03:45 and 20:15: the moon hands over to the sun, both at strength 0.
     SkyRow {
         t: RISE,
         light_in: MOON,
         light_out: DUSK,
         strength: 0.0,
-        ambient_low: 0.115,
-        ambient_high: 0.172,
-        ambient_color: Vec3::new(0.48, 0.68, 1.25),
+        shade: shade(
+            [0.240, 0.165, 0.240],
+            [0.110, 0.070, 0.075],
+            [0.440, 0.200, 0.150],
+            [0.085, 0.085, 0.190],
+        ),
         haze: Vec3::new(0.099, 0.156, 0.391),
         stars: 0.45,
     },
-    // 04:30
+    // 04:30 and 19:30
     SkyRow {
-        t: 0.1875,
-        light_in: LOW_SUN,
-        light_out: LOW_SUN,
-        strength: 0.35,
-        ambient_low: 0.18,
-        ambient_high: 0.27,
-        ambient_color: Vec3::new(0.88, 0.88, 1.00),
+        t: clock(4, 30),
+        light_in: Vec3::new(1.00, 0.56, 0.24),
+        light_out: Vec3::new(1.00, 0.56, 0.24),
+        strength: 0.90,
+        shade: shade(
+            [0.560, 0.370, 0.360],
+            [0.220, 0.150, 0.140],
+            [0.500, 0.300, 0.220],
+            [0.170, 0.165, 0.300],
+        ),
         haze: Vec3::new(0.620, 0.380, 0.300),
         stars: 0.0,
     },
-    // 05:15
+    // 05:15 and 18:45
     SkyRow {
-        t: 0.21875,
-        light_in: MORNING_SUN,
-        light_out: MORNING_SUN,
-        strength: 0.60,
-        ambient_low: 0.25,
-        ambient_high: 0.37,
-        ambient_color: Vec3::new(0.96, 0.97, 1.00),
+        t: clock(5, 15),
+        light_in: Vec3::new(1.00, 0.78, 0.50),
+        light_out: Vec3::new(1.00, 0.78, 0.50),
+        strength: 0.95,
+        shade: shade(
+            [0.500, 0.430, 0.420],
+            [0.270, 0.230, 0.210],
+            [0.460, 0.360, 0.280],
+            [0.230, 0.250, 0.360],
+        ),
         haze: Vec3::new(0.540, 0.560, 0.620),
         stars: 0.0,
     },
-    // 06:00 to 12:00: today's light.
+    // 06:30 and 17:30
     SkyRow {
-        t: 0.25,
+        t: clock(6, 30),
+        light_in: Vec3::new(1.00, 0.93, 0.80),
+        light_out: Vec3::new(1.00, 0.93, 0.80),
+        strength: 0.80,
+        shade: shade(
+            [0.410, 0.420, 0.450],
+            [0.280, 0.270, 0.270],
+            [0.370, 0.360, 0.340],
+            [0.310, 0.330, 0.390],
+        ),
+        haze: Vec3::new(0.45, 0.62, 0.80),
+        stars: 0.0,
+    },
+    // 08:00 to 16:00: the light of `Lighting::default`.
+    SkyRow {
+        t: clock(8, 0),
         light_in: Vec3::ONE,
         light_out: Vec3::ONE,
         strength: 0.75,
-        ambient_low: 0.28,
-        ambient_high: 0.42,
-        ambient_color: Vec3::ONE,
+        shade: Shade::DAY,
         haze: Vec3::new(0.45, 0.62, 0.80),
         stars: 0.0,
     },
 ];
+
+impl Shade {
+    /// From `a` to `b` by `k`, straight in screen brightness.
+    fn between(a: &Self, b: &Self, k: f32) -> Self {
+        let mix = |a, b| on_screen_lerp(a, b, k);
+        Self {
+            up: mix(a.up, b.up),
+            down: mix(a.down, b.down),
+            walls: [mix(a.walls[0], b.walls[0]), mix(a.walls[1], b.walls[1])],
+        }
+    }
+}
 
 /// The sky of an hour.
 pub struct Sky;
@@ -198,9 +258,7 @@ impl Sky {
             sun_dir: direction(t),
             sun_color: a.light_out.lerp(b.light_in, k),
             diffuse_weight: mix(a.strength, b.strength),
-            ambient_low: mix(a.ambient_low, b.ambient_low),
-            ambient_high: mix(a.ambient_high, b.ambient_high),
-            ambient_color: a.ambient_color.lerp(b.ambient_color, k),
+            shade: Shade::between(&a.shade, &b.shade, k),
             fog_color: on_screen_lerp(a.haze, b.haze, k),
             heavens: Some(Heavens {
                 sun: on_the_path(sun_angle(t)),
@@ -365,9 +423,7 @@ mod tests {
         close3(now.sun_dir, today.sun_dir, "sun_dir");
         close3(now.sun_color, today.sun_color, "sun_color");
         close(now.diffuse_weight, today.diffuse_weight, "diffuse_weight");
-        close(now.ambient_low, today.ambient_low, "ambient_low");
-        close(now.ambient_high, today.ambient_high, "ambient_high");
-        close3(now.ambient_color, today.ambient_color, "ambient_color");
+        assert_eq!(now.shade, today.shade);
         close(now.ao_floor, today.ao_floor, "ao_floor");
         close3(now.fog_color, today.fog_color, "fog_color");
         assert_eq!(now.fog_start, today.fog_start);
@@ -511,7 +567,8 @@ mod tests {
         for t in [0.0, 0.07, 0.14, 0.17, 0.2, 0.23, 0.4] {
             let (am, pm) = (Sky::at(t), Sky::at(1.0 - t));
             assert!((am.fog_color - pm.fog_color).length() < 1e-5, "{t}");
-            assert!((am.ambient_color - pm.ambient_color).length() < 1e-5);
+            assert!((am.shade.up - pm.shade.up).length() < 1e-5);
+            assert!((am.shade.walls[0] - pm.shade.walls[0]).length() < 1e-5);
             assert!((am.diffuse_weight - pm.diffuse_weight).abs() < 1e-5);
             assert!((Sky::at(t + 3.0).fog_color - am.fog_color).length() < 1e-4);
         }

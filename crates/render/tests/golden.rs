@@ -5822,7 +5822,7 @@ fn distance_bands(
             eye,
             Lighting {
                 sun_color: glam::Vec3::ZERO,
-                ambient_color: glam::Vec3::ZERO,
+                shade: cubara_render::Shade::NONE,
                 fog_color: glam::Vec3::new(1.0, 0.0, 1.0),
                 fog_start: 0.0,
                 fog_end: FAR_WOOD_RAMP,

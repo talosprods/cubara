@@ -332,11 +332,7 @@ pub struct Lighting {
     /// separate from `sun_color` so a coloured sun and a dim sun are two
     /// different knobs.
     pub diffuse_weight: f32,
-    /// Hemispheric ambient floor/ceiling: ground-facing / sky-facing.
-    pub ambient_low: f32,
-    pub ambient_high: f32,
-    /// The colour of the ambient term, the shade's own: white by default.
-    pub ambient_color: glam::Vec3,
+    pub shade: Shade,
     /// Baked ambient occlusion never darkens a surface past this.
     pub ao_floor: f32,
     pub fog_color: glam::Vec3,
@@ -358,9 +354,7 @@ impl Default for Lighting {
             sun_dir: glam::vec3(0.4, 1.0, 0.3).normalize(),
             sun_color: glam::Vec3::ONE,
             diffuse_weight: 0.75,
-            ambient_low: 0.28,
-            ambient_high: 0.42,
-            ambient_color: glam::Vec3::ONE,
+            shade: Shade::DAY,
             ao_floor: 0.4,
             // The sky: a frame clears to it (`scene.rs`) -- fog fading into
             // anything else would draw a visible ring where geometry gives
@@ -374,7 +368,40 @@ impl Default for Lighting {
     }
 }
 
+/// **The light of the sky alone on a face**, by what the face looks at. By day
+/// it is white and nearly the same on every side. Under a low sun the sky is
+/// gold on one side and blue on the other, and so are the walls that look
+/// there: the land answers the sky by this (light design §7.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub up: glam::Vec3,
+    pub down: glam::Vec3,
+    /// A wall that looks to the sun's side of the sky, and one to the other.
+    pub walls: [glam::Vec3; 2],
+}
+
+impl Shade {
+    pub const DAY: Self = Self {
+        up: glam::Vec3::splat(0.42),
+        down: glam::Vec3::splat(0.28),
+        walls: [glam::Vec3::splat(0.35); 2],
+    };
+    pub const NONE: Self = Self {
+        up: glam::Vec3::ZERO,
+        down: glam::Vec3::ZERO,
+        walls: [glam::Vec3::ZERO; 2],
+    };
+}
+
 impl Lighting {
+    /// The level direction toward the sun's side of the sky, as x and z; zero
+    /// without an hour, when no side differs.
+    pub fn sun_side(&self) -> glam::Vec2 {
+        self.heavens.map_or(glam::Vec2::ZERO, |sky| {
+            glam::Vec2::new(sky.sun.x, sky.sun.z).normalize_or_zero()
+        })
+    }
+
     /// This light with the sky's colour gradient on or off.
     pub fn with_sky_gradient(mut self, on: bool) -> Self {
         if let Some(heavens) = &mut self.heavens {
@@ -489,7 +516,7 @@ pub struct FrameUniform {
     sun_dir: [f32; 4],
     /// `.w` is [`Lighting::diffuse_weight`].
     sun_color: [f32; 4],
-    /// `.x` [`Lighting::ambient_low`], `.y` `ambient_high`, `.z` `ao_floor`.
+    /// `.xy` [`Lighting::sun_side`], `.z` `ao_floor`.
     ambient: [f32; 4],
     fog_color: [f32; 4],
     /// `.x` [`Lighting::fog_start`], `.y` `fog_end`.
@@ -518,8 +545,9 @@ pub struct FrameUniform {
     /// "no join" and the clock at its start, until a frame with water writes
     /// it ([`crate::scene::WaterFrame`]).
     water: [f32; 4],
-    /// [`Lighting::ambient_color`].
-    ambient_color: [f32; 4],
+    /// [`Lighting::shade`]: up, down, the walls on the sun's side and on the
+    /// other.
+    shade: [[f32; 4]; 4],
     /// The sky straight up; `.w` what water keeps of its light
     /// ([`with_water_share`](Self::with_water_share)). This and what follows
     /// is what `sky_colour.wgsl` reads ([`crate::air::Air`]), last, so no
@@ -579,6 +607,7 @@ impl FrameUniform {
     /// `eye` is already relative to `anchor` ([`crate::anchor::relative_eye`]).
     pub fn new(view_proj: glam::Mat4, eye: glam::Vec3, anchor: Anchor, lighting: Lighting) -> Self {
         let sky = lighting.heavens;
+        let (shade, side) = (lighting.shade, lighting.sun_side());
         let of_air = |colour: &dyn Fn(&crate::air::Air) -> glam::Vec3| {
             sky.map_or(glam::Vec3::ZERO, |h| colour(&h.air))
                 .extend(0.0)
@@ -599,12 +628,7 @@ impl FrameUniform {
                 lighting.sun_color.z,
                 lighting.diffuse_weight,
             ],
-            ambient: [
-                lighting.ambient_low,
-                lighting.ambient_high,
-                lighting.ao_floor,
-                0.0,
-            ],
+            ambient: [side.x, side.y, lighting.ao_floor, 0.0],
             fog_color: [
                 lighting.fog_color.x,
                 lighting.fog_color.y,
@@ -617,12 +641,8 @@ impl FrameUniform {
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
             water: [0.0; 4],
-            ambient_color: [
-                lighting.ambient_color.x,
-                lighting.ambient_color.y,
-                lighting.ambient_color.z,
-                0.0,
-            ],
+            shade: [shade.up, shade.down, shade.walls[0], shade.walls[1]]
+                .map(|c| c.extend(0.0).to_array()),
             zenith: sky
                 .map_or(lighting.fog_color, |h| h.air.zenith)
                 .extend(1.0)
@@ -5563,10 +5583,11 @@ mod tests {
         assert_eq!(l.sun_dir, glam::vec3(0.4, 1.0, 0.3).normalize());
         assert_eq!(l.sun_color, glam::Vec3::ONE);
         assert_eq!(l.diffuse_weight, 0.75);
-        assert_eq!(l.ambient_low, 0.28);
-        assert_eq!(l.ambient_high, 0.42);
+        assert_eq!(l.shade.down, glam::Vec3::splat(0.28));
+        assert_eq!(l.shade.up, glam::Vec3::splat(0.42));
+        assert_eq!(l.shade.walls, [glam::Vec3::splat(0.35); 2]);
+        assert_eq!(l.sun_side(), glam::Vec2::ZERO, "no side differs");
         assert_eq!(l.ao_floor, 0.4);
-        assert_eq!(l.ambient_color, glam::Vec3::ONE);
         // The colour a frame clears to: the sky.
         assert_eq!(l.fog_color, glam::vec3(0.45, 0.62, 0.80));
         assert!(
@@ -5585,20 +5606,21 @@ mod tests {
         );
         assert_eq!(f.eye, [1.0, 2.0, 3.0, 0.0]);
         assert_eq!(f.sun_color[3], 0.75, "diffuse weight lives in sun_color.w");
-        assert_eq!(f.ambient, [0.28, 0.42, 0.4, 0.0]);
+        assert_eq!(f.ambient, [0.0, 0.0, 0.4, 0.0]);
         assert_eq!(f.fog[0], 0.0, "fog_start");
         assert_eq!(f.fog[1], 0.0, "fog_end");
         assert_eq!(f.haze, Lighting::default().haze.uniform());
         assert_eq!(f.anchor, [4096.0, -8192.0, 1_048_576.0, 0.0]);
         // Eight vec4-sized fields after the matrix, then the morph's six, the
-        // water's one (issue #341), the shade's colour and the sky's seven:
-        // what `frame.wgsl` declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 23 * 16);
-        assert_eq!(f.ambient_color, [1.0, 1.0, 1.0, 0.0]);
+        // water's one (issue #341), the shade's four and the sky's seven: what
+        // `frame.wgsl` declares, in this order.
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 26 * 16);
         assert_eq!(
-            std::mem::offset_of!(FrameUniform, ambient_color),
-            64 + 15 * 16
+            f.shade.map(|side| side[0]),
+            [0.42, 0.28, 0.35, 0.35],
+            "up, down, the walls"
         );
+        assert_eq!(std::mem::offset_of!(FrameUniform, shade), 64 + 15 * 16);
         assert_eq!(f.water, [0.0; 4], "no join until a frame with water says");
         // The two fields a frame with water writes alone are where
         // `water.wgsl`'s `Frame` reads them: the seventh vec4 after the
@@ -5656,7 +5678,7 @@ mod tests {
                 .1
         };
         assert_eq!(get("ao_floor"), lighting.ao_floor as f64);
-        for gone in ["sun_dir_x", "sun_color_r", "ambient_low", "fog_color_b"] {
+        for gone in ["sun_dir_x", "sun_color_r", "shade_up_r", "fog_color_b"] {
             assert!(
                 c.iter().all(|(k, _)| *k != gone),
                 "{gone} moves with the hour"
