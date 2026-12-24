@@ -19,6 +19,9 @@ use super::cracks::{apart2, between, middle, one_of, Cracks, Piece, Place, WayOn
 use super::*;
 use crate::keep::Keep;
 
+#[cfg(test)]
+mod tests;
+
 /// One, in shares and in directions.
 const UNIT: i64 = 1_024;
 
@@ -28,6 +31,9 @@ const DEPTH: [i32; 2] = [11, 18];
 /// wall. A slope that climbs less is no way down, and a longer one is a valley.
 const SLOPE_END: [i32; 2] = [5, 17];
 const WALL: [i32; 2] = [10, 22];
+/// The land on one side of the slope may stand so much higher than on the other: on a
+/// hillside that falls to one side a sinkhole is a scar and no hollow.
+const TILT: i32 = 5;
 /// Nowhere in a sinkhole has the land sunk by more than this.
 const DEEPEST: i32 = DISTANT_CAVE_DEPTH;
 
@@ -45,8 +51,12 @@ const ROUNDED: i64 = UNIT / 4;
 /// Land that climbs so much on a block is too steep for grass, and bare rock.
 const STEEP: i64 = 3 * UNIT / 2;
 /// By how much the outline goes in and out: twice round, three times, and along the
-/// wall alone seven times.
-const WAVES: [i64; 3] = [UNIT / 9, UNIT / 9, UNIT / 6];
+/// wall alone five times.
+const WAVES: [i64; 3] = [UNIT / 9, UNIT / 9, UNIT / 7];
+/// The slope lies across from the passage that leads on, so that who comes down looks
+/// in, or it is turned from there by 30 or 60 degrees where the land lies better so:
+/// the cosine and the sine of each.
+const TURNS: [[i64; 2]; 5] = [[UNIT, 0], [887, 512], [887, -512], [512, 887], [512, -887]];
 
 /// The room under the wall: its radius and its height.
 const PORCH: [[i32; 2]; 2] = [[6, 8], [5, 7]];
@@ -54,17 +64,21 @@ const PORCH: [[i32; 2]; 2] = [[6, 8], [5, 7]];
 /// along it: the roof, and three rows to walk through under it.
 const OVER_PASSAGE: i32 = 11;
 /// No passage ends farther from its node than this, blocks: a cell and a half along
-/// the grid and half a cell across it are 152.
+/// the grid and half a cell across it are 152. And no node beside another lies farther
+/// from it than this: a cell and a half along both.
 const PASSAGE: i32 = 160;
+const BESIDE: i32 = 205;
 
 /// How far a sinkhole reaches from its node, blocks: the floor lies to one side of
 /// that, and the slope beyond it, as far as the waves take it.
 pub(super) const REACH: i32 = 64;
+/// The farthest that the rim lies from the middle of the floor, as a share of where it
+/// would lie without the waves. (Two waves of one length, a quarter turn apart, are at
+/// most 1.42 of one.)
+const WIDEST: i64 = UNIT + (WAVES[0] + WAVES[1]) * 142 / 100;
 const _: () = {
-    // (Two waves of one length, a quarter turn apart, are at most 1.42 of one.)
-    let waves = UNIT + (WAVES[0] + WAVES[1]) * 142 / 100;
     let floor = FLOOR[1] as i64 * BLOCK;
-    assert!((floor + SLOPE_RUN[1]) * waves / UNIT + floor < REACH as i64 * BLOCK);
+    assert!((floor + SLOPE_RUN[1]) * WIDEST / UNIT + floor < REACH as i64 * BLOCK);
 };
 
 /// The square of the land whose sinkholes are kept for a column asked alone, how many
@@ -114,13 +128,27 @@ impl Sinkhole {
         2 * self.shape.floor + self.shape.slope
     }
 
+    /// The rim on either side of the floor.
+    fn sides(&self) -> [Place; 2] {
+        let Shape {
+            floor, slope, wall, ..
+        } = self.shape;
+        let aside = floor + wall + (slope - wall) / 4;
+        [aside, -aside].map(|aside| self.place(floor, aside))
+    }
+
     /// How much of the land's height over the floor is left at a place: none on the
     /// floor, and all of it ([`UNIT`]) from the rim on.
     fn left(&self, at: Place) -> i64 {
         let shape = &self.shape;
         let middle = self.place(shape.floor, 0);
         let [x, z] = [at[0] - middle[0], at[1] - middle[1]];
-        let far = apart2(middle, at).isqrt();
+        let far2 = apart2(middle, at);
+        let widest = (shape.floor + shape.slope) * WIDEST / UNIT;
+        if far2 >= widest * widest {
+            return UNIT;
+        }
+        let far = far2.isqrt();
         if far == 0 {
             return 0;
         }
@@ -131,13 +159,13 @@ impl Sinkhole {
         ];
         let twice = times(turn, turn);
         let thrice = times(twice, turn);
-        let seven = times(times(thrice, thrice), turn);
+        let five = times(twice, thrice);
         // Long on the slope's side, short on the wall's.
         let half = (UNIT + turn[0]) / 2;
         let slope = half * half / UNIT;
         let w = &shape.waves;
         let round = w[0] * twice[0] + w[1] * twice[1] + w[2] * thrice[0] + w[3] * thrice[1];
-        let crags = (w[4] * seven[0] + w[5] * seven[1]) / UNIT * (UNIT - slope);
+        let crags = (w[4] * five[0] + w[5] * five[1]) / UNIT * (UNIT - slope);
         let wave = UNIT + (round + crags) / UNIT;
         let run = shape.wall + (shape.slope - shape.wall) * slope / UNIT;
         let past = far * UNIT / wave - shape.floor;
@@ -346,18 +374,13 @@ impl WorldGen {
                 high: between(sizes, 3, PORCH[1]),
             },
         };
-        let over = |way: &WayOn| {
-            let is_under = |k: usize| {
-                let [from, to] = way.floors;
-                top(way.points[k]) >= from + (to - from) * k as i32 / 3 + OVER_PASSAGE
-            };
-            if !way.goes_on || !(1..4).all(is_under) {
-                return None;
-            }
-            // The slope lies across from the passage: who comes down it looks in.
-            let [from, to] = [way.points[1], way.points[0]];
-            let far = apart2(from, to).isqrt();
-            let up = [0, 1].map(|a| (to[a] - from[a]) * UNIT / far);
+        let leads_in = |way: &&WayOn| {
+            let [from, to] = way.floors;
+            let floor = |k: usize| from + (to - from) * k as i32 / 3;
+            way.goes_on && (1..4).all(|k| top(way.points[k]) >= floor(k) + OVER_PASSAGE)
+        };
+        // How well the land lies for a slope that climbs that way, if it does at all.
+        let lies = |up: [i64; 2]| {
             let hole = |climb: i32| {
                 let slope = (i64::from(climb) * SLOPE).clamp(SLOPE_RUN[0], SLOPE_RUN[1]);
                 Sinkhole {
@@ -369,16 +392,30 @@ impl WorldGen {
             };
             let first = hole(own - low);
             let end = top(first.place(first.slope_ends(), 0)) - low;
-            let wall = top(first.place(-6 * BLOCK, 0)) - low;
+            let wall = top(first.place(-shape.wall - 3 * BLOCK, 0)) - low;
+            let hole = hole(end);
+            let sides = hole.sides().map(|at| top(at) - low);
             let fits = |v: i32, [least, most]: [i32; 2]| (least..=most).contains(&v);
-            let is_fit = fits(end, SLOPE_END) && fits(wall, WALL);
-            is_fit.then(|| (wall - end, hole(end)))
+            let tilt = (sides[0] - sides[1]).abs();
+            let is_fit = fits(end, SLOPE_END)
+                && fits(wall, WALL)
+                && tilt <= TILT
+                && sides.iter().all(|&side| side >= SLOPE_END[0]);
+            // The best has a high wall, a short way down, and land as high on its
+            // one side as on the other.
+            is_fit.then_some((end + 2 * tilt - wall, hole))
         };
-        // Of its passages the one with the highest wall over the lowest slope.
-        let best = ways.iter().filter_map(over);
-        let (_, hole) = best.reduce(|a, b| if b.0 > a.0 { b } else { a })?;
-        let fit = land.sinks_well(&hole);
-        fit.then_some(hole)
+        let slopes = |way: &WayOn| {
+            let [from, to] = [way.points[1], way.points[0]];
+            let far = apart2(from, to).isqrt();
+            let across = [0, 1].map(|a| (to[a] - from[a]) * UNIT / far);
+            TURNS.map(|turn| times(across, turn))
+        };
+        let ways = ways.iter().filter(leads_in).flat_map(slopes);
+        let mut holes: Vec<_> = ways.filter_map(lies).collect();
+        holes.sort_by_key(|&(order, _)| order);
+        let mut holes = holes.into_iter().map(|(_, hole)| hole);
+        holes.find(|hole| land.sinks_well(hole))
     }
 
     /// Whether the land, `self` before it sank, can lie as a sinkhole has it: the slope
@@ -398,27 +435,37 @@ impl WorldGen {
         }
         let at = column_of(hole.mouth);
         let (min, max) = (at.map(|v| v - REACH), at.map(|v| v + REACH));
+        let columns = || (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| [x, z]));
+        let sunk: Vec<bool> = columns()
+            .map(|[x, z]| hole.left(middle(x, z)) < UNIT)
+            .collect();
+        let has_sunk = |x: i32, z: i32| {
+            let [i, j] = [x - min[0], z - min[1]];
+            sunk[(j * (max[0] - min[0] + 1) + i) as usize]
+        };
         let land = self.tiled(min, max);
         let low = hole.floor - 1;
-        for z in min[1]..=max[1] {
-            for x in min[0]..=max[0] {
-                let is_sunk = hole.left(middle(x, z)) < UNIT;
-                // Round it no water either, near by: a look here and there.
-                if !is_sunk && (x % 4 != 0 || z % 4 != 0) {
-                    continue;
-                }
-                let own = land.ground_at(x, z);
-                if own.water.is_some() || own.in_a_river() {
-                    return false;
-                }
-                let is_fit =
-                    own.cover == Cover::Land && (low + 3..=low + DEEPEST).contains(&own.surface);
-                if is_sunk && !is_fit {
-                    return false;
-                }
+        columns().zip(&sunk).all(|([x, z], &is_sunk)| {
+            // Round it no water either: right beside it nowhere, and farther off a look
+            // here and there. (It does not reach the edge of these.)
+            let is_beside = || {
+                GROUND_DIRECTIONS.iter().any(|[dx, dz]| {
+                    let [x, z] = [
+                        (x + dx).clamp(min[0], max[0]),
+                        (z + dz).clamp(min[1], max[1]),
+                    ];
+                    has_sunk(x, z)
+                })
+            };
+            if !is_sunk && (x % 4 != 0 || z % 4 != 0) && !is_beside() {
+                return true;
             }
-        }
-        true
+            let own = land.ground_at(x, z);
+            let is_dry = own.water.is_none() && !own.in_a_river();
+            let is_fit =
+                own.cover == Cover::Land && (low + 3..=low + DEEPEST).contains(&own.surface);
+            is_dry && (is_fit || !is_sunk)
+        })
     }
 
     /// Make what the sinkholes near a job read, and decide them, before it starts.
@@ -427,13 +474,13 @@ impl WorldGen {
             return;
         };
         let nodes = cracks.net.nodes_near(min, max, REACH);
-        let asked = |&&(node, _): &&([i32; 2], Place)| cracks.sunk.nodes.peek(node).is_none();
-        if nodes.iter().filter(asked).count() == 0 {
+        let is_known = |&(node, _): &([i32; 2], Place)| cracks.sunk.nodes.peek(node).is_some();
+        if nodes.iter().all(is_known) {
             return;
         }
-        // The far end of a passage is the farthest that a node looks, and a node that
-        // is fit asks the eight round it.
-        let far = REACH + 2 * PASSAGE;
+        // A node that is fit asks the eight round it, and the far end of a passage is
+        // the farthest that a node looks.
+        let far = REACH + BESIDE + PASSAGE;
         let (min, max) = (min.map(|v| v - far), max.map(|v| v + far));
         self.maps.prepare(min, max, 2);
         let [first, last] = caves::valleys_round(min, max);

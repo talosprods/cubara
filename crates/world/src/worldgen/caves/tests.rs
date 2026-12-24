@@ -2,11 +2,16 @@
 //! 2). Each test has been seen to fail with the code it guards broken on purpose; the
 //! pull request lists what was injected and what caught it.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::node::NodeKey;
 use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
+use crate::worldgen::cracks::{Line, Piece};
 use crate::worldgen::hydro::{Hydro, Near};
+use crate::worldgen::map::cache::RegionKey;
+use crate::worldgen::map::lakes::Lake;
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::tests::{worlds, DEFAULT_TEST_SEED};
 use crate::World;
@@ -93,6 +98,39 @@ fn under_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
     at
 }
 
+/// Where a passage goes by right under the bed of a lake that stands over the sea, in a
+/// world with the caves.
+fn under_a_lake(gen: &WorldGen) -> Vec<[i32; 2]> {
+    let cracks = gen.cracks.as_ref().expect("a world with cracks");
+    let regions = places::rings(1, 1).map(|(x, z)| gen.maps().made(RegionKey::new(0, x, z)));
+    let lakes: Vec<Lake> = regions.flat_map(|region| region.lakes.to_vec()).collect();
+    let mut at = Vec::new();
+    for (k, lake) in lakes.iter().enumerate() {
+        // (A lake stands in the list of every region that it reaches.)
+        if lake.dry || lakes[..k].iter().any(|other| other.id == lake.id) {
+            continue;
+        }
+        let far = (lake.r / 16.0) as i32;
+        for (dx, dz) in places::rings(16, far) {
+            let (x, z) = (lake.x as i32 + dx, lake.z as i32 + dz);
+            let own = gen.ground_at(x, z);
+            if own.flow != 0 || own.water <= Some(SEA_LEVEL) {
+                continue;
+            }
+            let bed = own.surface;
+            let pieces = gen.cracks_over(cracks, [x, bed - 7, z], [x, bed, z]);
+            if (bed - 7..=bed).any(|y| pieces.shape(x, y, z, &|| WHOLE)) {
+                at.push([x, z]);
+                break;
+            }
+        }
+        if at.len() == 6 {
+            break;
+        }
+    }
+    at
+}
+
 /// In a world with the cracks, columns of a canyon's walls that a passage opens to the
 /// sky: the first in each square of 64 blocks round some points of the walls that has
 /// one, looked for as they are asked.
@@ -106,6 +144,15 @@ fn open_walls(gen: &WorldGen, points: Vec<[i32; 2]>) -> impl Iterator<Item = [i3
         })
     };
     points.into_iter().filter_map(near)
+}
+
+/// What water a wet column has: the sea's (0), a river's (1) or a lake's (2).
+fn water_of(own: Ground) -> usize {
+    match own.flow {
+        0 if own.water > Some(SEA_LEVEL) => 2,
+        0 => 0,
+        _ => 1,
+    }
 }
 
 /// What is done with a column: the generator of a job over its square, the column, its
@@ -187,15 +234,15 @@ fn the_roof_holds() {
     assert!(seen.iter().flatten().all(|&n| n > 60), "{seen:?}");
 }
 
-/// **Nothing opens under water**: eight blocks of rock lie under the bed of the sea
-/// and of a river, whatever runs there.
+/// **Nothing opens under water**: eight blocks of rock lie under the bed of the sea,
+/// of a river and of a lake, whatever runs there.
 #[test]
 fn no_cave_under_a_bed() {
     for (name, gen) in near_a_coast() {
         let sea = at_sea(&gen);
         let gen = gen.with_cracks();
-        let places = [sea, under_a_river(&gen)].concat();
-        let mut held = [0; 2];
+        let places = [sea, under_a_river(&gen), under_a_lake(&gen)].concat();
+        let mut held = [0; 3];
         for at in places {
             over_columns(&gen, at, &mut |tile, [x, z], own, rows| {
                 if own.water.is_none() {
@@ -205,18 +252,20 @@ fn no_cave_under_a_bed() {
                 for &y in rows.iter().filter(|&&y| own.surface - y < 8) {
                     let cell = tile.level0(x, y, z, own, &beside);
                     assert_eq!(cell, Level0::Ground, "{name}: ({x}, {y}, {z})");
-                    held[usize::from(own.flow != 0)] += 1;
+                    held[water_of(own)] += 1;
                 }
             });
         }
-        println!("{name}: kept shut under the sea and under a river: {held:?}");
-        assert!(held.iter().all(|&n| n > 50), "{name}: {held:?}");
+        println!("{name}: kept shut under the sea, a river and a lake: {held:?}");
+        // (Only the game's own land has lakes.)
+        let kinds = if gen.maps().has_lakes() { 3 } else { 2 };
+        assert!(held[..kinds].iter().all(|&n| n > 50), "{name}: {held:?}");
     }
 }
 
 /// **No water stands beside a cave, over it or under it**: what the shape hollows out
-/// next to a sea's or a river's water at its own height stays rock. On the land beside
-/// them, and on the floor of a canyon.
+/// next to a sea's, a river's or a lake's water at its own height stays rock. On the land
+/// beside them, and on the floor of a canyon.
 #[test]
 fn no_water_stands_beside_a_cave() {
     let mut open = 0;
@@ -249,7 +298,7 @@ fn no_water_stands_beside_a_cave() {
     for (name, gen) in near_a_coast() {
         let sea: Vec<_> = at_sea(&gen).into_iter().step_by(3).collect();
         let gen = gen.with_cracks();
-        let places = [sea, under_a_river(&gen)].concat();
+        let places = [sea, under_a_river(&gen), under_a_lake(&gen)].concat();
         places.into_iter().for_each(|at| look(name, &gen, at));
     }
     let canyon = fixture_with_layers(Kind::Narrow);
@@ -368,14 +417,15 @@ fn the_seal_holds_water_from_a_cave() {
     }
 }
 
-/// **A cave under the sea is air**: the sea stands on its bed and nowhere else.
+/// **A cave under the sea or a lake is air**: their water stands on its bed and nowhere
+/// else.
 #[test]
 fn a_cave_under_the_sea_is_air() {
     for (name, gen) in near_a_coast() {
-        let places = at_sea(&gen);
+        let sea = at_sea(&gen);
         let gen = gen.with_cracks();
-        let mut air = 0;
-        for at in places {
+        let mut air = [0; 3];
+        for at in [sea, under_a_lake(&gen)].concat() {
             over_columns(&gen, at, &mut |tile, [x, z], own, rows| {
                 if own.water.is_none() || own.flow != 0 {
                     return;
@@ -383,17 +433,20 @@ fn a_cave_under_the_sea_is_air() {
                 for y in rows.iter().copied().filter(|y| own.surface - y >= 8) {
                     let block = tile.block_at(x, y, z, blocks());
                     assert_ne!(block, Some(blocks().water), "{name}: ({x}, {y}, {z})");
-                    air += u32::from(block.is_none());
+                    air[water_of(own)] += u32::from(block.is_none());
                 }
             });
         }
-        assert!(air > 1_000, "{name}: {air} blocks of cave under the sea");
+        println!("{name}: blocks of cave under the sea, a river and a lake: {air:?}");
+        assert!(air[0] > 1_000, "{name}: {air:?}");
+        assert!(air[2] > 1_000 || !gen.maps().has_lakes(), "{name}: {air:?}");
     }
 }
 
 /// **The ground is whole, and it is the same ground**: with the caves along the
 /// cracks every column's top is its surface, and that is where it is without them.
-/// Only in a canyon's bare wall a passage opens columns, down to its floor.
+/// Only in a canyon's bare wall a passage opens columns, down to its floor. (Where the
+/// land sank into a cave is another test's: `the_ground_is_whole_but_for_sinkholes`.)
 #[test]
 fn the_ground_is_whole() {
     let (mut pits, mut opened) = (0, 0);
@@ -402,6 +455,9 @@ fn the_ground_is_whole() {
         let [without, with] = [without, with].map(|gen| gen.tiled(first, last));
         for k in 0..64 * 64 {
             let [x, z] = [first[0] + k % 64, first[1] + k / 64];
+            if with.has_sunk(x, z) {
+                continue;
+            }
             let [a, b] = [&without, &with].map(|gen| gen.column(x, z));
             assert_eq!((b.surface, b.cover), (a.surface, a.cover), "({x}, {z})");
             pits += u32::from(a.top != a.surface);
@@ -505,8 +561,20 @@ fn a_block_is_cave_from_every_question() {
             opened += look("canyon", &gen, [x, y, z].map(|v| v & !15));
         }
     }
-    println!("{caves} blocks of cave, and {opened} at two mouths");
-    assert!(caves > 400 && opened > 100, "{caves}, {opened}");
+    // And where the land sank into one: its floor, and up its wall.
+    let gen = WorldGen::new(DEFAULT_TEST_SEED).with_cracks();
+    let mut sunk = 0;
+    for hole in gen.sinkholes([-1_024; 2], [1_023; 2]).iter().take(3) {
+        let [x, z] = hole.mouth.map(|v| v.div_euclid(16) as i32);
+        for y in [hole.floor, hole.floor + 16] {
+            sunk += look("a sinkhole", &gen, [x, y, z].map(|v| v & !15));
+        }
+    }
+    println!("{caves} blocks of cave, {opened} at two mouths and {sunk} in three sinkholes");
+    assert!(
+        caves > 400 && opened > 100 && sunk > 100,
+        "{caves}, {opened}, {sunk}"
+    );
 }
 
 /// **Every level stands where the blocks do**: over a wall that a passage opens, the
@@ -701,4 +769,169 @@ fn the_maps_say_whether_a_world_has_cracks() {
         // Asked twice it is still that world.
         assert!(gen.with_cracks().maps().has_cracks());
     }
+}
+
+/// The passages of an area, joined into caves: what one can walk through without digging.
+#[derive(Default)]
+struct Systems {
+    /// The nodes with a passage, by place and floor.
+    nodes: BTreeMap<[i64; 3], usize>,
+    /// Of each node, and of each stretch that the land cuts off at both its ends: the one
+    /// it hangs under, itself for the first of a cave.
+    parent: Vec<usize>,
+    /// Of a cave's first: its blocks of passage, and its passages less its nodes (0 and
+    /// more: it has a loop).
+    long: Vec<f64>,
+    loops: Vec<i32>,
+    /// How many passages end at a node.
+    ends: Vec<usize>,
+    /// The stretches of passage under the land: what each hangs under, and its length.
+    stretches: Vec<(usize, f64)>,
+}
+
+impl Systems {
+    fn add(&mut self) -> usize {
+        self.parent.push(self.parent.len());
+        self.long.push(0.0);
+        self.loops.push(-1);
+        self.ends.push(0);
+        self.parent.len() - 1
+    }
+
+    fn cave(&self, mut id: usize) -> usize {
+        while self.parent[id] != id {
+            id = self.parent[id];
+        }
+        id
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.cave(a), self.cave(b));
+        self.loops[a] += 1;
+        if a != b {
+            // The longer one takes the other in, so that no way up gets long.
+            let (a, b) = if self.long[a] < self.long[b] {
+                (b, a)
+            } else {
+                (a, b)
+            };
+            self.parent[b] = a;
+            self.long[a] += self.long[b];
+            self.loops[a] += self.loops[b];
+        }
+    }
+
+    /// Lays a passage under the land: each stretch of it that has its roof.
+    fn lay(&mut self, line: &Line, floors: [i32; 2], top: &dyn Fn([i32; 2]) -> i32) {
+        let blocks = line.length() as f64 / 16.0;
+        let steps = (blocks / 4.0) as i64;
+        let each = blocks / (steps + 1) as f64;
+        let ends = [0, 1].map(|end| {
+            let [x, z] = line.points[3 * end];
+            let key = [x, z, floors[end].into()];
+            if !self.nodes.contains_key(&key) {
+                let id = self.add();
+                self.nodes.insert(key, id);
+            }
+            self.nodes[&key]
+        });
+        let mut here = None;
+        for k in 0..=steps {
+            let at = line.at(line.length() * k / steps);
+            let floor = floors[0] + ((floors[1] - floors[0]) as i64 * k / steps) as i32;
+            if floor + 1 + CAVE_ROOF > top(at.map(|v| v.div_euclid(16) as i32)) {
+                here = None;
+                continue;
+            }
+            let id = here.unwrap_or_else(|| {
+                let id = if k == 0 { ends[0] } else { self.add() };
+                self.ends[id] += 1;
+                self.stretches.push((id, 0.0));
+                id
+            });
+            here = Some(id);
+            self.stretches.last_mut().expect("this one").1 += each;
+            let cave = self.cave(id);
+            self.long[cave] += each;
+        }
+        if let Some(id) = here {
+            self.ends[ends[1]] += 1;
+            self.join(id, ends[1]);
+        }
+    }
+}
+
+/// **A cave is as long as the design promises** (`docs/CAVES.md` §5): the passages of the
+/// main levels that lie under the land, joined where they meet, in the sixteen square
+/// kilometres round the origin. Most of them are a walk of minutes, a few go on for far
+/// longer, and some have a loop.
+#[test]
+fn systems_are_as_long_as_the_sum_says() {
+    const HALF: i32 = 2_048;
+    let gen = WorldGen::new(DEFAULT_TEST_SEED).with_cracks();
+    let net = &gen.cracks.as_ref().expect("a world with cracks").net;
+    let valley = |square: [i32; 2]| gen.valley_level(square);
+    let cracks = net.over(&valley, [-HALF, -200, -HALF], [HALF - 1, 900, HALF - 1]);
+    // (Without the beds of its rivers, which are narrow.)
+    let land = WorldGen::new(DEFAULT_TEST_SEED);
+    let top = |[x, z]: [i32; 2]| land.height_without_rivers(x, z);
+    let mut caves = Systems::default();
+    for (_, piece) in cracks.pieces() {
+        let Piece::Passage { line, floors, .. } = piece else {
+            continue;
+        };
+        let middle = line.at(line.length() / 2);
+        let square = middle.map(|v| v.div_euclid(16 * i64::from(VALLEY_SQUARE)) as i32);
+        // (A floor lies up to three blocks over or under its storey's.)
+        let floor = floors[0].max(floors[1]) - STOREY_BASE + STOREY / 2;
+        let storey = STOREY_BASE + floor.div_euclid(STOREY) * STOREY;
+        if storey >= valley(square) - 48 {
+            caves.lay(line, *floors, &top);
+        }
+    }
+    let km2 = (2.0 * f64::from(HALF) / 1_000.0).powi(2);
+    let mut passage: Vec<(f64, f64, bool)> = Vec::new();
+    for &(id, long) in &caves.stretches {
+        let cave = caves.cave(id);
+        passage.push((caves.long[cave], long, caves.loops[cave] >= 0));
+    }
+    passage.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let all: f64 = passage.iter().map(|p| p.1).sum();
+    // Of how long a cave so great a part of all passage lies at the most.
+    let part = |share: f64| {
+        let mut seen = 0.0;
+        let last = passage.iter().find(|p| {
+            seen += p.1;
+            seen >= share * all
+        });
+        last.expect("a cave").0
+    };
+    let lengths = [0.25, 0.5, 0.75, 0.9].map(part);
+    let looped: f64 = passage.iter().filter(|p| p.2).map(|p| p.1).sum();
+    let ends = |is_one: &dyn Fn(usize) -> bool| {
+        let nodes = caves.nodes.values().map(|&id| caves.ends[id]);
+        let with = nodes.clone().filter(|&n| n > 0).count();
+        nodes.filter(|&n| is_one(n)).count() as f64 / with as f64
+    };
+    let shares = [
+        ends(&|n| n == 1),
+        ends(&|n| n == 2),
+        ends(&|n| n > 2),
+        looped / all,
+    ];
+    let each = all / 1_000.0 / km2;
+    println!("{each:.1} km of passage a km2, in caves of {lengths:.0?}");
+    println!("dead ends, nodes that lead on, where more meet, and with a loop: {shares:.2?}");
+    for (is, [least, most]) in lengths.into_iter().zip([
+        [270.0, 450.0],
+        [770.0, 1_300.0],
+        [2_400.0, 4_000.0],
+        [5_800.0, 9_600.0],
+    ]) {
+        assert!((least..most).contains(&is), "{lengths:.0?}");
+    }
+    for (is, sum) in shares.into_iter().zip([0.44, 0.38, 0.17, 0.32]) {
+        assert!((is - sum).abs() < 0.08, "{shares:.2?}");
+    }
+    assert!((22.0..33.0).contains(&each), "{each:.1}");
 }

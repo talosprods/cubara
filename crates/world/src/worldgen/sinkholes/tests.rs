@@ -1,0 +1,374 @@
+//! The sinkholes (`docs/CAVES.md` §4.6, step 4). Each test has been seen to fail with the
+//! code it guards broken on purpose; the pull request lists what was injected and what
+//! caught it.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use super::*;
+use crate::node::NodeKey;
+use crate::worldgen::tests::{tree_blocks, DEFAULT_TEST_SEED};
+use crate::World;
+
+/// The land that most of these look at: so many blocks a side, round the origin.
+const SIDE: i32 = 4_096;
+
+/// The game's land with the caves along the cracks, and the sinkholes in it.
+fn land() -> (WorldGen, Vec<Sinkhole>) {
+    let gen = WorldGen::new(DEFAULT_TEST_SEED).with_cracks();
+    let holes = gen.sinkholes([-SIDE / 2; 2], [SIDE / 2 - 1; 2]);
+    (gen, holes)
+}
+
+/// The columns that a sinkhole may reach, and so many more on every side.
+fn round(hole: &Sinkhole, more: i32) -> [[i32; 2]; 2] {
+    let at = column_of(hole.mouth);
+    [at.map(|v| v - REACH - more), at.map(|v| v + REACH + more)]
+}
+
+fn columns([min, max]: [[i32; 2]; 2]) -> impl Iterator<Item = [i32; 2]> {
+    (min[1]..=max[1]).flat_map(move |z| (min[0]..=max[0]).map(move |x| [x, z]))
+}
+
+/// **They are few, and no two of them meet**: some two to a square kilometre of land.
+#[test]
+fn sinkholes_are_few() {
+    let (gen, holes) = land();
+    let step = SIDE / 64;
+    let is_dry = |k: &i32| {
+        let [x, z] = [k % 64, k / 64].map(|v| v * step - SIDE / 2);
+        gen.land_at(x, z).water.is_none()
+    };
+    let km2 = (0..64 * 64).filter(is_dry).count() as f64 * f64::from(step * step) / 1e6;
+    let each = holes.len() as f64 / km2;
+    println!(
+        "{} sinkholes, {each:.2} to a square kilometre of land",
+        holes.len()
+    );
+    assert!((1.5..2.5).contains(&each), "{each:.2}");
+    for (k, hole) in holes.iter().enumerate() {
+        for other in &holes[..k] {
+            let far = apart2(hole.mouth, other.mouth).isqrt() / BLOCK;
+            let what = || format!("{:?} and {:?}", hole.mouth, other.mouth);
+            assert!(
+                far > 2 * i64::from(REACH),
+                "{far} blocks between {}",
+                what()
+            );
+        }
+    }
+}
+
+/// **None reaches farther than it says**, whatever its size and its waves: what asks for
+/// the sinkholes of an area would miss it there.
+#[test]
+fn a_sinkhole_keeps_to_its_reach() {
+    let (_, holes) = land();
+    let mut farthest = 0;
+    for (k, hole) in (0..).zip(holes.iter().cycle().take(400)) {
+        // The largest there can be, with waves of every kind.
+        let h = hash(7, k, 0);
+        let wave = |field: u32, most: i64| [-most, 0, most][one_of(h, field, 3) as usize];
+        let [a, b, c] = WAVES;
+        let waves = [
+            wave(0, a),
+            wave(1, a),
+            wave(2, b),
+            wave(3, b),
+            wave(4, c),
+            wave(5, c),
+        ];
+        let shape = Shape {
+            floor: i64::from(FLOOR[1]) * BLOCK,
+            slope: SLOPE_RUN[1],
+            wall: i64::from(WALL_RUN[1]) * BLOCK,
+            waves,
+            ..hole.shape
+        };
+        let hole = Sinkhole { shape, ..*hole };
+        for turn in 0..256 {
+            let angle = f64::from(turn) * std::f64::consts::TAU / 256.0;
+            let at = |blocks: i64| {
+                let [along, aside] = [angle.cos(), angle.sin()];
+                let far = (blocks * BLOCK) as f64;
+                hole.place((along * far) as i64, (aside * far) as i64)
+            };
+            let reach = i64::from(REACH);
+            assert_eq!(hole.left(at(reach)), UNIT, "{hole:?}: {turn}");
+            let last = (0..reach)
+                .rev()
+                .find(|&blocks| hole.left(at(blocks)) < UNIT);
+            farthest = farthest.max(last.unwrap_or(0));
+        }
+    }
+    println!("the farthest that one reaches: {farthest} blocks of {REACH}");
+    assert!(farthest > i64::from(REACH) - 12, "{farthest}");
+}
+
+/// **The land is the same land, but where it sank**: there it lies lower and nowhere
+/// deeper than the far land allows for, with the land's grass on it or as bare rock, and
+/// only in that rock a cave opens columns.
+#[test]
+fn the_ground_is_whole_but_for_sinkholes() {
+    let (gen, holes) = land();
+    let before = WorldGen::new(DEFAULT_TEST_SEED);
+    let (mut grass, mut rock, mut opened) = (0, 0, 0);
+    for hole in &holes {
+        let [min, max] = round(hole, 8);
+        let [before, gen] = [&before, &gen].map(|gen| gen.tiled(min, max));
+        let low = hole.floor - 1;
+        for [x, z] in columns([min, max]) {
+            let (was, is) = (before.ground_at(x, z), gen.ground_at(x, z));
+            let column = gen.column(x, z);
+            assert_eq!(gen.has_sunk(x, z), is.sunk);
+            if !is.sunk {
+                assert_eq!(is, was, "({x}, {z})");
+                assert_eq!(column.top, is.surface, "({x}, {z}) has a hole in it");
+                continue;
+            }
+            assert!(is.surface <= was.surface, "({x}, {z}) rose");
+            assert!(is.surface >= low, "({x}, {z}) lies under the cave's floor");
+            assert!(was.surface - is.surface <= DEEPEST, "({x}, {z})");
+            let as_it_was = Ground {
+                surface: was.surface,
+                cover: was.cover,
+                sunk: false,
+                ..is
+            };
+            assert_eq!(as_it_was, was, "({x}, {z})");
+            match is.cover {
+                Cover::Land => {
+                    assert_eq!(column.top, is.surface, "({x}, {z}) has a hole in it");
+                    grass += 1;
+                }
+                Cover::Bare => rock += 1,
+                cover => panic!("({x}, {z}) wears {cover:?}"),
+            }
+            if column.top < is.surface {
+                assert_eq!(column.top, low, "({x}, {z}) is no way in");
+                opened += 1;
+            }
+        }
+    }
+    println!("sunk with its grass on {grass}, as bare rock {rock}, and of that open {opened}");
+    assert!(grass > 20 * holes.len() && rock > 20 * holes.len());
+    assert!(opened > 5 * holes.len(), "{opened}");
+}
+
+/// **It is dry**: its floor lies over the sea's level, and no water stands or runs in it
+/// or right beside it.
+#[test]
+fn a_sinkhole_is_dry() {
+    let (gen, holes) = land();
+    for hole in holes {
+        assert!(hole.floor > SEA_LEVEL, "{hole:?}");
+        let [min, max] = round(&hole, 1);
+        let gen = gen.tiled(min, max);
+        for [x, z] in columns(round(&hole, 0)) {
+            if !gen.has_sunk(x, z) {
+                continue;
+            }
+            for [dx, dz] in GROUND_DIRECTIONS {
+                let there = gen.ground_at(x + dx, z + dz);
+                let is_wet = there.water.is_some() || there.in_a_river();
+                assert!(!is_wet, "({x}, {z})");
+            }
+        }
+    }
+}
+
+/// **A person walks down into it, on into the cave, and out again**: from the land at the
+/// end of the slope, and a hundred blocks of way under the ground. No step up or down is
+/// more than one block, so whatever he walks he can walk back.
+#[test]
+fn a_sinkhole_can_be_walked_in_and_out() {
+    let (gen, holes) = land();
+    for hole in holes {
+        let gen = gen.tiled(round(&hole, PASSAGE)[0], round(&hole, PASSAGE)[1]);
+        let start = column_of(hole.place(hole.slope_ends() + 2 * BLOCK, 0));
+        let ground = |x: i32, z: i32| gen.surface_height(x, z);
+        assert!(!gen.has_sunk(start[0], start[1]), "{hole:?}");
+        // He keeps to the sinkhole and the cave.
+        let is_near = |[x, _, z]: [i32; 3]| {
+            let far = (x - start[0]).abs().max((z - start[1]).abs());
+            far <= 4 || gen.has_sunk(x, z)
+        };
+        let is_open = |[x, y, z]: [i32; 3]| !gen.is_solid(x, y, z);
+        let stands = |[x, y, z]: [i32; 3]| {
+            !is_open([x, y - 1, z]) && is_open([x, y, z]) && is_open([x, y + 1, z])
+        };
+        let step = |[x, y, z]: [i32; 3], [dx, dz]: [i32; 2]| {
+            [0, 1, -1].into_iter().find_map(|dy| {
+                let to = [x + dx, y + dy, z + dz];
+                let head = y.max(y + dy) + 1;
+                let is_clear = is_open([x, head, z]) && is_open([to[0], head, to[2]]);
+                (is_clear && stands(to)).then_some(to)
+            })
+        };
+        let first = [start[0], ground(start[0], start[1]) + 1, start[1]];
+        let mut under = BTreeMap::from([(first, 0)]);
+        let mut next = VecDeque::from([first]);
+        let mut longest = 0;
+        while let Some(at) = next.pop_front() {
+            let way = under[&at];
+            longest = longest.max(way);
+            if longest >= 100 {
+                break;
+            }
+            for to in GROUND_DIRECTIONS.into_iter().filter_map(|d| step(at, d)) {
+                let is_under = to[1] <= ground(to[0], to[2]);
+                if (is_under || is_near(to)) && !under.contains_key(&to) {
+                    under.insert(to, if is_under { way + 1 } else { 0 });
+                    next.push_back(to);
+                }
+            }
+        }
+        assert!(
+            longest >= 100,
+            "{longest} blocks under the ground: {hole:?}"
+        );
+    }
+}
+
+/// **The land has sunk for whoever asks**: a job over all of it and one whose edge runs
+/// through it, one column alone, and the far land as long as its ground is the blocks'.
+/// A coarse level's cells stand by the same rule over the blocks' tops as everywhere.
+#[test]
+fn every_level_stands_in_a_sinkhole() {
+    let (gen, holes) = land();
+    let mut lower = [0; 3];
+    for hole in holes.iter().step_by(3) {
+        let [min, max] = round(hole, 16);
+        let whole = gen.tiled(min, max);
+        let at = column_of(hole.place(hole.slope_ends() / 2, 0));
+        // Four jobs with a corner in it.
+        let quarters = [
+            [min, at],
+            [[at[0] + 1, min[1]], [max[0], at[1]]],
+            [[min[0], at[1] + 1], [at[0], max[1]]],
+            [at.map(|v| v + 1), max],
+        ];
+        for [first, last] in quarters {
+            let job = gen.tiled(first, last);
+            for [x, z] in columns([first, last]) {
+                assert_eq!(job.column(x, z), whole.column(x, z), "({x}, {z})");
+            }
+        }
+        let alone = WorldGen::with_maps(gen.seed(), gen.maps().clone());
+        let quads = [8, 16].map(|quad| gen.lod(quad, min, max));
+        let wide = gen.lod(32, min, max);
+        for [x, z] in columns([min, max]) {
+            let column = whole.column(x, z);
+            if (x + 3 * z) % 7 == 0 {
+                assert_eq!(alone.column(x, z), column, "({x}, {z}) alone");
+            }
+            for far in &quads {
+                assert_eq!(far.column(x, z).top, column.top, "({x}, {z}) from afar");
+            }
+            assert!(!wide.has_sunk(x, z), "({x}, {z}) from very far");
+        }
+        let was = |x: i32, z: i32| whole.land_at(x, z).surface;
+        let top = |x: i32, z: i32| whole.column(x, z).top;
+        for (level, lower) in (1..).zip(&mut lower) {
+            let w = 1 << level;
+            let side = 16 * w;
+            let node = at.map(|v| v.div_euclid(side) * side);
+            let tops = gen.node_ground(node[0], node[1], w).tops;
+            for (k, &is) in (0..).zip(tops.iter()) {
+                let cell = [node[0] + k % 16 * w, node[1] + k / 16 * w];
+                if (0..2).any(|a| cell[a] < min[a] || cell[a] + w - 1 > max[a]) {
+                    continue;
+                }
+                let of = |height: &dyn Fn(i32, i32) -> i32| {
+                    WorldGen::top_over(&|x, z| height(x, z), cell[0], cell[1], w, w)
+                };
+                assert_eq!(is, of(&top), "level {level}: the cell at {cell:?}");
+                *lower += u32::from(is < of(&was));
+            }
+        }
+    }
+    println!("cells of 2, 4 and 8 that lie lower in them: {lower:?}");
+    assert!(lower.iter().all(|&n| n > 100), "{lower:?}");
+}
+
+/// **No tree stands in one**, in the way of who walks down and in front of the cave.
+#[test]
+fn no_tree_stands_in_a_sinkhole() {
+    let (gen, holes) = land();
+    let before = WorldGen::new(DEFAULT_TEST_SEED);
+    let mut none = 0;
+    for hole in &holes {
+        let [min, max] = round(hole, 0).map(|at| at.map(|v| v.div_euclid(16)));
+        for [cx, cz] in columns([min, max]) {
+            let site = |gen: &WorldGen| gen.tree_site(cx, cz, tree_blocks());
+            if let Some(tree) = site(&gen) {
+                assert!(!gen.has_sunk(tree.x, tree.z), "({}, {})", tree.x, tree.z);
+            }
+            let was = site(&before);
+            none += u32::from(was.is_some_and(|tree| gen.has_sunk(tree.x, tree.z)));
+        }
+    }
+    println!("{none} trees stood where the land sank");
+    assert!(none > 5, "{none}");
+}
+
+/// **Nothing is made in the middle of a job**: making it ready decides the sinkholes that
+/// can reach it and those beside them, with all the land that they look at. For a node of
+/// every level and for a patch of the far land.
+#[test]
+fn a_prepared_job_finds_its_sinkholes_decided() {
+    let (_, holes) = land();
+    // The maps are made in regions of 2,048 blocks, one of whose corners is the origin.
+    // Sinkholes so near an edge of theirs that what one looks at can lie beyond it.
+    let near = |hole: &&Sinkhole| column_of(hole.mouth).iter().any(|v| v.abs() < 440);
+    let (mut sunk, mut beyond) = ([0; 5], 0);
+    for (k, hole) in holes.iter().filter(near).enumerate() {
+        let world = World::with_seed(DEFAULT_TEST_SEED).with_cracks();
+        let [x, z] = column_of(hole.mouth);
+        let (gen, first, side) = if k % 5 < 4 {
+            let chunk = cubara_voxel::ChunkCoord::from_block(x, hole.floor, z);
+            let node = NodeKey::containing(chunk, (k % 5) as u8);
+            world.prepare_node(node);
+            let [x, _, z] = node.world_origin();
+            let gen = world.snapshot().tiled_for(node).worldgen;
+            (gen, [x, z], 16 * node.extent_chunks())
+        } else {
+            let first = [x, z].map(|v| v.div_euclid(256) * 256);
+            let last = first.map(|v| v + 255);
+            let gen = world.snapshot().worldgen;
+            gen.prepare(first, last, 16);
+            (gen.lod(16, first, last), first, 256)
+        };
+        for [x, z] in columns([first, first.map(|v| v + side - 1)]) {
+            sunk[k % 5] += u32::from(gen.has_sunk(x, z));
+        }
+        assert_eq!(world.maps().made_by_others(), 0, "{k}: {hole:?}");
+        beyond += 1;
+    }
+    println!("{beyond} jobs, by their kind so many columns that sank: {sunk:?}");
+    assert!(sunk.iter().all(|&n| n > 0), "{sunk:?}");
+}
+
+/// The sinkholes and the land in them, bit for bit.
+#[test]
+fn the_sinkholes_are_the_same_on_every_system() {
+    let (gen, holes) = land();
+    let mut sum = 0;
+    for hole in &holes {
+        let shape = &hole.shape;
+        let numbers = [hole.floor.into(), shape.floor, shape.slope, shape.wall];
+        let numbers = numbers.iter().chain(&hole.mouth).chain(&hole.up);
+        sum = numbers
+            .chain(&shape.waves)
+            .fold(sum, |sum, &n| hash(sum, n, 1));
+    }
+    for hole in holes.iter().step_by(7) {
+        let [min, max] = round(hole, 0);
+        let gen = gen.tiled(min, max);
+        for [x, z] in columns([min, max]) {
+            let ground = gen.ground_at(x, z);
+            let is_rock = i64::from(ground.cover == Cover::Bare);
+            sum = hash(sum, ground.surface.into(), is_rock);
+        }
+    }
+    assert_eq!((holes.len(), sum), (0, 0), "{sum:#x}");
+}

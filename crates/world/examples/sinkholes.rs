@@ -6,9 +6,9 @@
 //! ```
 //!
 //! First how many there are to a square kilometre round each of the gate's four eyes,
-//! and what deciding them cost. Then the nearest to the origin, each with four views as
-//! `--screenshot` wants to know them: over the ground on the side of the slope, from the
-//! rim, from the air, and from high up.
+//! and what deciding them cost. Then the nearest to the origin, each with six views as
+//! `--screenshot` wants to know them: over the ground on the side of the slope, half way
+//! down it, from the rim beside it, out of the cave, from the air, and from high up.
 
 use std::time::Instant;
 
@@ -65,12 +65,14 @@ fn views(gen: &WorldGen, hole: &Sinkhole) {
         hole.floor,
         ends / BLOCK
     );
-    println!(
-        "    ground {}",
-        view(from(ends + 10 * BLOCK, 0, EYE), mouth)
-    );
+    println!("    ground {}", view(from(ends - 2 * BLOCK, 0, EYE), mouth));
     println!("    edge   {}", view(from(ends / 3, rim(1), EYE), mouth));
-    println!("    back   {}", view(from(-6 * BLOCK, 0, EYE), sunk));
+    println!("    down   {}", view(from(ends * 2 / 3, 0, EYE), mouth));
+    // (In the cave's mouth, where the ground over it is not the floor.)
+    let [x, z] = column(hole.place(-3 * BLOCK, 0));
+    let inside = [x, hole.floor, z].map(f64::from);
+    let inside = [inside[0] + 0.5, inside[1] + EYE, inside[2] + 0.5];
+    println!("    out    {}", view(inside, from(ends, 0, 0.0)));
     println!(
         "    air    {}",
         view(from(ends + 25 * BLOCK, 20 * BLOCK, 38.0), sunk)
