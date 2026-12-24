@@ -836,7 +836,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 ///
 /// **7** (block 3.3, issue #348): the giant canyons. The land round a chosen
 /// river is lifted and cut by walls of rock, in its layers' colours.
-pub const WORLDGEN_VERSION: u32 = 7;
+///
+/// **8** (issue #353): the lakes. A node of map levels 0 to 2 may have a lake (the climb
+/// across it is cheaper, a river's line falls only outside it), its water and floor
+/// are in the columns, and a closed basin holds water at its own level. Every map
+/// level's heights near a lake move, so every column near one changes.
+pub const WORLDGEN_VERSION: u32 = 8;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -987,7 +992,7 @@ pub const fn maps_seed(seed: u64) -> u64 {
 
 impl WorldGen {
     pub fn new(seed: u64) -> Self {
-        Self::with_maps(seed, map::maps::Maps::with_canyons(maps_seed(seed)))
+        Self::with_maps(seed, map::maps::Maps::for_the_game(maps_seed(seed)))
     }
 
     /// This seed's generator over `maps` made by someone else: **one set of
@@ -1112,12 +1117,18 @@ impl WorldGen {
             return self.over_tile(min, max, |maps| maps.view(3, min, max).tile(min, max));
         }
         let view = self.maps.view_shared(map::maps::lod_level(q), min, max);
+        // The lakes of the patch's map level, asked once for the whole patch (a wide
+        // quad draws no river line until #355, but it draws a lake: water at the
+        // lake's top and the ground under it as far as its columns show it).
+        let lakes = self.maps.has_lakes().then(|| {
+            self.with_near(|near| river_ground::Rivers::over_lakes(&self.maps, near, min, max, q))
+        });
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
             lod: Some(std::sync::Arc::new(LodGround { q, view })),
             tile: None,
-            rivers: None,
+            rivers: lakes.filter(|l| !l.is_empty()).map(std::sync::Arc::new),
             scratch: self.scratch.clone(),
             // A far quad of map level 3 reads the canyons' walls at its
             // samples, a line's term only where its canyon is at least half a
@@ -1340,11 +1351,19 @@ impl WorldGen {
         let (plane, in_tile) = self.plane_at(x, z);
         let river = if self.lod.is_some() {
             // (The far quads wider than a tile's lattice: the river is theirs to
-            // draw, #355; the join at q <= 16 is the tile's.)
-            None
+            // draw, #355; the join at q <= 16 is the tile's. Their lakes are drawn:
+            // `rivers` holds the lakes alone, asked once for the patch.)
+            self.rivers
+                .as_ref()
+                .filter(|r| r.contains(x, z))
+                .and_then(|r| r.column(x, z, plane))
         } else if let Some(r) = self.rivers.as_ref().filter(|r| in_tile && r.contains(x, z)) {
             r.column(x, z, plane)
-        } else if plane < 0 {
+        } else if plane < 0
+            && !(self.maps.has_lakes() && self.maps.land_field(f64::from(x), f64::from(z)).0 >= 0.0)
+        {
+            // Under the sea no river is worked out; inland under the sea level (a
+            // closed basin's floor, §12.26) the lakes' and basins' water is.
             None
         } else {
             self.lone_rivers(x, z).column(x, z, plane)
@@ -2806,15 +2825,32 @@ impl WorldGen {
     ) -> (i32, Option<i32>) {
         let side = w.max(1);
         let water = std::cell::Cell::new(None);
+        // Inland water (over the sea) in a sampled cell: how many of the cell's samples
+        // hold it, of how many, and the highest. A cell wider than the voxels' own
+        // draws it only where it covers half of the samples: a lake 50 blocks across
+        // under a quad of 512 is not a square of water that size (the coordinator's
+        // review of #577, point 3). The sea keeps the rule of any sample.
+        let (inland, inland_top, inside) = (
+            std::cell::Cell::new(0u32),
+            std::cell::Cell::new(None),
+            std::cell::Cell::new(0u32),
+        );
         let top = Self::top_over(
             &|x, z| {
                 let column = self.column(x, z);
                 // The cells around are asked too, where this one may hold a
                 // summit: their water is theirs.
                 if (x0..x0 + side).contains(&x) && (z0..z0 + side).contains(&z) {
+                    inside.set(inside.get() + 1);
                     // A river's water is the cell's as a whole, below.
                     if side == 1 || column.flow == 0 || n < w {
-                        water.set(water.get().max(column.water_top));
+                        match column.water_top {
+                            Some(t) if n < w && t > SEA_WATER => {
+                                inland.set(inland.get() + 1);
+                                inland_top.set(inland_top.get().max(Some(t)));
+                            }
+                            t => water.set(water.get().max(t)),
+                        }
                     }
                 }
                 column.top
@@ -2824,6 +2860,9 @@ impl WorldGen {
             w,
             n,
         );
+        if inland.get() * 2 >= inside.get().max(1) {
+            water.set(water.get().max(inland_top.get()));
+        }
         if n >= w {
             return self.river_cell_top(x0, z0, w, top, water.get());
         }
@@ -3622,6 +3661,15 @@ impl WorldGen {
 
 #[cfg(test)]
 mod climate_tests;
+
+#[cfg(test)]
+mod basin_water_tests;
+#[cfg(test)]
+mod lake_block_tests;
+#[cfg(test)]
+mod lake_edges_tests;
+#[cfg(test)]
+mod lake_lift_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

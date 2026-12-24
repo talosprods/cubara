@@ -124,6 +124,18 @@ pub fn evaporation(hum: f64, t0: f64) -> u16 {
     ((1.3 * pet - hum).max(0.05) * 1000.0) as u16
 }
 
+/// What open water at a height loses to the air, per 32 x 32 cell, in millionths
+/// (the prototype's third value of `water` at that height: `max(1.3 pet - p,
+/// 0.05)`, with the rain and the cold of the height). [`evaporation`] is this at the
+/// sea's level, in thousandths. What a closed basin's level reads (section 12.23).
+#[inline]
+pub fn evaporation_ppm(hum: f64, t0: f64, h: f64) -> i64 {
+    let up = clamp01(h / 1500.0);
+    let p = hum * (1.0 + 0.5 * up) + 0.12 * up;
+    let pet = clamp01((t0 - 0.0065 * h + 4.0) / 34.0);
+    ((1.3 * pet - p).max(0.05) * 1_000_000.0) as i64
+}
+
 /// The water a node passes on: `water` (what flows in and what falls on the
 /// node) less what dry land takes along `len` blocks of river, `KAPPA x aridity`
 /// of `sqrt(water)` for every kilometre: `(sqrt(water) - KAPPA x aridity x len / 1
@@ -362,6 +374,15 @@ pub struct WaterIn<'a> {
     pub land: &'a (dyn Fn(f64, f64) -> f64 + Sync),
 }
 
+/// What flows into a closed basin's starting node and what open water there would
+/// lose (the prototype's `b.q` and `b.e`, section 12.23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkWater {
+    pub node: usize,
+    pub inflow: i64,
+    pub evap_ppm: i64,
+}
+
 /// The water of every node of a window, in the order of its nodes.
 ///
 /// The prototype's accumulation (`docs/worldgen/worldmap.rs`, `compute`, "water:
@@ -371,6 +392,7 @@ pub fn make_water<S: Steepness>(
     lenv: &LineEnv<S>,
     inp: &WaterIn,
     env: &WaterEnv,
+    sinks: &mut Vec<SinkWater>,
 ) -> Vec<NodeWater> {
     let w = inp.window;
     let (lv, n) = (w.level, w.n);
@@ -642,6 +664,11 @@ pub fn make_water<S: Steepness>(
             }
         }
         if sink {
+            sinks.push(SinkWater {
+                node: v,
+                inflow: qi[v],
+                evap_ppm: evaporation_ppm(hum, t0, h),
+            });
             continue;
         }
         if down_v < 8 {
