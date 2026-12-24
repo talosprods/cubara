@@ -157,7 +157,8 @@ fn a_canyon_is_pinned_at_1000_places() {
         let maps = Maps::with_canyons(seed);
         let (ci, cj) = cells_of(&maps)[0];
         let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
-        let gen = WorldGen::with_maps(seed ^ CONTINENT_SEED_MIX, maps.clone());
+        // (The canyon alone: the caves have pins of their own.)
+        let gen = WorldGen::with_maps(seed ^ CONTINENT_SEED_MIX, maps.clone()).without_caves();
         let walls = maps.canyon_walls(&plan, 0);
         let (min, max) = plan.canyons[0].lifted_area();
         let (mut h, mut lifted, mut cut) = (0, 0, 0);
@@ -901,7 +902,8 @@ fn a_column_reads_at_most_five_winners() {
     let mut reads = [0usize; 8];
     for kind in [Kind::Narrow, Kind::Wide] {
         let f = fixture(kind);
-        let gen = f.gen();
+        // (Not what decides the sinkholes near it, once a world.)
+        let gen = f.gen().without_caves();
         for [x, z] in f.wall_points(4) {
             let (min, max) = ([x - 32, z - 32], [x + 31, z + 31]);
             let tile = gen.tiled(min, max);

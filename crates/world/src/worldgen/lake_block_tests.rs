@@ -102,7 +102,8 @@ fn a_dry_lake_is_bare_flat_ground_without_water() {
                         }
                         seen += 1;
                         let top = hydro::bed_height(l.h).div_euclid(256);
-                        for (x, z) in cols {
+                        // (But where its floor has sunk into a cave.)
+                        for (x, z) in cols.into_iter().filter(|&(x, z)| !gen.has_sunk(x, z)) {
                             let c = gen.column(x, z);
                             assert_eq!(c.water_top, None, "seed {seed}: a dry lake holds no water");
                             assert_eq!(

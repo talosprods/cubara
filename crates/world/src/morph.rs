@@ -672,7 +672,14 @@ mod tests {
     /// nothing of a pit moves).
     #[test]
     fn a_morphed_pit_is_closed_and_stands_on_its_parent() {
-        for (world, _, pit) in worlds() {
+        // The pits of the pictures' land, and in the game the open walls of sinkholes,
+        // where fewer cells hold one: what it asks there is that they are closed.
+        let old = crate::World::over_test_land(crate::DEFAULT_SEED);
+        let pit = crate::worldgen::places::pits(&old.worldgen, 1)[0];
+        let game = worlds()
+            .into_iter()
+            .map(|(world, _, pit)| (world, pit, false));
+        for (world, pit, is_old) in [(old, pit, true)].into_iter().chain(game) {
             let snapshot = world.snapshot();
             let nodes = MORPH_LEVELS
                 .flat_map(|level| pit_nodes(&snapshot, level, 6, pit))
@@ -711,8 +718,9 @@ mod tests {
             // 90 and 180, only there so that the test cannot pass on nothing: they were
             // 100 and 200 before rivers, whose beds and banks seal the caves (and so
             // the pits) beside them (#354: 98 and 195 were checked).
+            let least = if is_old { [90, 180] } else { [10, 20] };
             assert!(
-                pit_tops >= 90 && pit_risers >= 180,
+                pit_tops >= least[0] && pit_risers >= least[1],
                 "only {pit_tops} moving tops and {pit_risers} moving risers of pits were checked"
             );
             // Measured: 64, 51 and 71% of the cells that hold a pit morph at
@@ -721,7 +729,7 @@ mod tests {
             // still, and so does every column beside it (#436's limit).
             for (level, (held, morphing)) in pit_cells.into_iter().enumerate() {
                 assert!(
-                    held >= 50 && 5 * morphing >= 2 * held,
+                    !is_old || held >= 50 && 5 * morphing >= 2 * held,
                     "level {level}: {morphing} of {held} cells that hold a pit morph"
                 );
             }

@@ -1561,10 +1561,12 @@ mod tests {
         println!(
             "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
         );
-        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
-        // under open sky and 8 are solid.
-        assert_eq!((with_sky, solid), (32, 8));
-        assert_eq!((chunks, tris), (40, 11844));
+        // 75 chunks in the box: 35 are all air (not counted), 30 hold ground
+        // under open sky or a cave and 10 are solid. (32, 8 and 11,844
+        // triangles before `WORLDGEN_VERSION` 11, #535: the caves lie along
+        // cracks, fewer of them and none open to the sky here.)
+        assert_eq!((with_sky, solid), (30, 10));
+        assert_eq!((chunks, tris), (40, 9350));
     }
 
     #[test]

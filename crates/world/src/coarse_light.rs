@@ -328,13 +328,17 @@ mod tests {
     /// this was written, and 55 were as much too bright.
     #[test]
     fn coarse_light_is_near_a_solve() {
-        let world = World::new();
+        // (The caves that a coarse node draws are the pictures' land's.)
+        let worlds = [World::over_test_land(crate::DEFAULT_SEED), World::new()];
         for level in 1..=3 {
             let (mut cells, mut dark, mut bright, mut off) = (0, 0, 0, 0);
-            let mut places = ground_corners(&world.worldgen);
-            places.push(places::coast(&world.worldgen, 32));
-            for place in places {
-                let drawn = Drawn::at(&world, level, place);
+            let places = worlds.iter().flat_map(|world| {
+                let corners = ground_corners(&world.worldgen).into_iter();
+                let coast = places::coast(&world.worldgen, 32);
+                corners.chain([coast]).map(move |place| (world, place))
+            });
+            for (world, place) in places {
+                let drawn = Drawn::at(world, level, place);
                 for cell in (0..256).map(|i| drawn.cell([i % 16, i / 16])) {
                     let ground = drawn.top(cell).ground;
                     assert!(

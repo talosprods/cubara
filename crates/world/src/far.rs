@@ -4678,12 +4678,11 @@ mod water_tests {
                         let (x0, z0) = ((ox + i as i64 * q) as i32, (oz + j as i64 * q) as i32);
                         // A wide quad is drawn from the plain ground, the columns are
                         // the carved ground: they differ where a river is in reach, until
-                        // #355 draws rivers on wide quads.
+                        // #355 draws rivers on wide quads, and where a sinkhole is.
+                        let max = [x0, z0].map(|v| v + q as i32 - 1);
                         if !WorldGen::far_quad_is_carved(q as i32)
-                            && gen.has_a_river_in_reach(
-                                [x0, z0],
-                                [x0 + q as i32 - 1, z0 + q as i32 - 1],
-                            )
+                            && (gen.has_a_river_in_reach([x0, z0], max)
+                                || !gen.sinkholes([x0, z0], max).is_empty())
                         {
                             continue;
                         }

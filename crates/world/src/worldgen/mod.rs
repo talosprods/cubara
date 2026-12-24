@@ -3661,9 +3661,14 @@ pub(crate) mod tests {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let maps = gen.maps();
         let (mut pits, mut summits) = (0, 0);
+        // The open walls of the sinkholes near the origin, and places all over the land.
+        let open = places::pits(&gen, 30);
         for k in 0..600 {
             let w = [2, 4, 8][k as usize % 3];
-            let (x0, z0) = ((k * 37 % 900 - 450) * 8, (k * 101 % 900 - 450) * 8);
+            let (x0, z0) = match open.get(k as usize) {
+                Some((x, z)) => (x.div_euclid(w) * w, z.div_euclid(w) * w),
+                None => ((k * 37 % 900 - 450) * 8, (k * 101 % 900 - 450) * 8),
+            };
             let of = |x: i32, z: i32| gen.column_top(x, z);
             let columns = (0..w * w).map(|i| (x0 + i % w, z0 + i / w));
             let tops: Vec<i32> = columns.clone().map(|(x, z)| of(x, z)).collect();
@@ -3683,7 +3688,9 @@ pub(crate) mod tests {
             // a region of map level 1 or 2 the columns' squares did not, and making
             // one opens a view (the water's climate reads map level 0). A region is
             // made once a world, not once a cell.
+            // And so are the sinkholes that can reach the tile decided once a world.
             gen.has_a_river_in_reach([x0 - w - 1, z0 - w - 1], [x0 + 2 * w, z0 + 2 * w]);
+            gen.sinkholes([x0 - 64, z0 - 64], [x0 + w + 64, z0 + w + 64]);
             let before = (maps.views_opened(), maps.single_reads(), fits());
             let cell_top = gen.cell_top(x0, z0, w);
             // The patches of fits its top made: the envelope and the floor stand
@@ -3755,6 +3762,8 @@ pub(crate) mod tests {
         let maps = gen.maps();
         let tiled = gen.tiled([0, 0], [63, 63]);
         for (x0, z0, w) in [(1000, 1000, 8), (-640, 96, 4), (60, 60, 8)] {
+            // (The sinkholes that can reach it are decided once a world.)
+            gen.sinkholes([x0 - 64, z0 - 64], [x0 + w + 64, z0 + w + 64]);
             let before = maps.single_reads();
             let ours = [
                 tiled.cell_top(x0, z0, w),
@@ -5943,13 +5952,19 @@ pub(crate) mod tests {
                 for z in z0..z0 + w {
                     for x in x0..x0 + w {
                         let Column {
-                            surface, top: h, ..
+                            surface,
+                            top: h,
+                            cover,
+                            ..
                         } = gen.column(x, z);
                         for (d, [dx, dz]) in GROUND_DIRECTIONS.into_iter().enumerate() {
                             let beside = gen.column(x + dx, z + dz);
                             for y in (beside.top + 1)..=h {
                                 any_step = true;
-                                let layer = if y == surface {
+                                // (The steep side of a sinkhole is bare rock.)
+                                let layer = if cover == Cover::Bare {
+                                    2
+                                } else if y == surface {
                                     0
                                 } else if surface - y <= SOIL_DEPTH {
                                     1
@@ -6086,9 +6101,18 @@ pub(crate) mod tests {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let blocks = test_blocks();
         let mut deep_air = 0;
-        for (ox, oz) in [(0, 0), (-304, 176), (1200, 896)] {
+        // Three places of the land, and either end of a gallery under it.
+        let gallery = places::gallery(&gen).expect("a gallery by the origin");
+        let gallery = gallery.map(|at| {
+            let [x, y, z] = at.map(|v| v.floor() as i32);
+            (x & !15, z & !15, vec![y - 16, y, y + 16])
+        });
+        let places = [(0, 0), (-304, 176), (1200, 896)].map(|(ox, oz)| {
             let surface = gen.surface_height(ox, oz);
-            for oy in [surface - 96, surface - 64, surface - 16] {
+            (ox, oz, vec![surface - 96, surface - 64, surface - 16])
+        });
+        for (ox, oz, rows) in places.into_iter().chain(gallery) {
+            for oy in rows {
                 let origin = [ox, oy.div_euclid(16) * 16, oz];
                 let chunk = gen.generate(origin, 1, blocks);
                 for lz in 0..Chunk::SIZE {
@@ -6389,7 +6413,9 @@ pub(crate) mod tests {
         // holds on both; the counts that tell the rules apart (steep faces,
         // soil) are of both worlds together, the rock world's cliffs giving
         // what the game's smooth slopes cannot.
-        let mountains: Vec<(i32, i32)> = worlds()
+        let old = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+        let lands: Vec<_> = worlds().into_iter().chain([("old", old)]).collect();
+        let mountains: Vec<(i32, i32)> = lands
             .iter()
             .map(|(name, gen)| {
                 let (mx, mz) = places::mountain(gen);
@@ -6407,7 +6433,7 @@ pub(crate) mod tests {
             let (mut level0, mut coarse) = ([0u64; 3], [0u64; 3]);
             let (mut bare, mut reach, mut tops, mut walls) = (0u32, 0u32, 0u32, 0u32);
             let mut seals = 0u32;
-            for ((_, gen), &(mx, mz)) in worlds().into_iter().zip(&mountains) {
+            for ((_, gen), &(mx, mz)) in lands.iter().zip(&mountains) {
                 let (ox, oz) = (mx.div_euclid(size) * size, mz.div_euclid(size) * size);
                 // The node's columns and a cell round them from one tile, worked
                 // out once: a column asked alone asks the river lines each time
@@ -6732,10 +6758,13 @@ pub(crate) mod tests {
             // carved row that level 0 seals a block of stays ground.)
             for (_, gen) in &worlds {
                 let (bx, bz) = places::dry_land(gen);
-                let columns: &[(i32, i32)] =
-                    &[(0, 0), (-384, 256), (512, 128), (-768, -640), (1024, -128)];
-                for &(ox, oz) in columns {
-                    let (ox, oz): (i32, i32) = ((bx + ox) / size * size, (bz + oz) / size * size);
+                let columns = [(0, 0), (-384, 256), (512, 128), (-768, -640), (1024, -128)]
+                    .map(|(x, z)| (bx + x, bz + z));
+                // And nodes of its mountains, which are full of pits.
+                let pitted = (0..8).map(|k| (-976 + k % 4 * 128, 4_704 + k / 4 * 128));
+                for (ox, oz) in columns.into_iter().chain(pitted) {
+                    let (ox, oz): (i32, i32) =
+                        (ox.div_euclid(size) * size, oz.div_euclid(size) * size);
                     let ground = gen.surface_height(ox, oz).div_euclid(size) * size;
                     for oy in [ground - size, ground] {
                         // The generator of this case reads a tile over the node
@@ -7308,25 +7337,32 @@ pub(crate) mod tests {
     #[test]
     fn a_coarse_cell_holds_water_from_its_top_to_its_columns_water() {
         let blocks = test_blocks();
-        let gen = WorldGen::new(99);
         let mut water = [0u64; 3];
         // Carved rows under a top, in the node and in the cubes: flooded,
         // and dry (a cave above its cell's water).
         let mut flooded = [[0u64; 2]; 3];
         let mut dry_caves = [[0u64; 2]; 3];
         let mut cut_columns = 0u64;
-        for (which, (step, v)) in [(2i32, 1i32), (4, 1), (8, 4)].into_iter().enumerate() {
+        // The pictures' land, whose caves flood, and the game's, whose caves are dry and
+        // drawn at level 0 alone.
+        let old = WorldGen::over_test_land(DEFAULT_TEST_SEED);
+        let lands = [(true, old), (false, WorldGen::new(99))];
+        let steps = [(2i32, 1i32), (4, 1), (8, 4)];
+        for ((is_old, gen), (which, (step, v))) in lands
+            .iter()
+            .flat_map(|land| steps.into_iter().enumerate().map(move |step| (land, step)))
+        {
             let size = 16 * step;
-            // Sixty coast chunks, and for each the node the sea's surface
+            // Thirty coast chunks of either land, and for each the node the sea's surface
             // is in and the one under it: a cave under the sea is flooded
             // at any depth a coarse level draws caves to.
             // (Level 3's flooded and dry cave rows are rare, so there it takes
-            // every coast chunk within 120 of the shore, not sixty: the nodes
+            // every coast chunk within 120 of the pictures' shore: the nodes
             // are 128 wide and share them.)
-            let chunks = if step == 8 {
-                all_coast_chunks(&gen, 120)
+            let chunks = if *is_old && step == 8 {
+                all_coast_chunks(gen, 120)
             } else {
-                coast_chunks(&gen, 60)
+                coast_chunks(gen, 30)
             };
             let mut seen = std::collections::HashSet::new();
             for ((cx, cz), oy) in chunks.into_iter().flat_map(|at| [(at, 0), (at, -size)]) {
@@ -7494,7 +7530,8 @@ pub(crate) mod tests {
         }
         assert!(water > 100, "only {water} water cells in the pinned chunks");
         // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
-        assert_eq!(hash, 0x80be_c620_ad93_3d8e, "the water pin: {hash:#018x}");
+        // 0x80be_c620_ad93_3d8e before `WORLDGEN_VERSION` 11 (#535): no cave floods now.
+        assert_eq!(hash, 0xed5c_dadb_5606_4ce7, "the water pin: {hash:#018x}");
     }
 
     #[test]

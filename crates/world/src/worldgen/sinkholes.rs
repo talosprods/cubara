@@ -252,6 +252,25 @@ impl Sinkhole {
     }
 }
 
+/// The sinkhole at a node, by which the land is fit for at each: `None` where `fit` does
+/// not know that yet of a node that decides it.
+fn sinkhole_by(
+    net: &Network,
+    node @ [i, j]: [i32; 2],
+    fit: impl Fn([i32; 2]) -> Option<Option<Sinkhole>>,
+) -> Option<Option<Sinkhole>> {
+    let Some(hole) = fit(node)? else {
+        return Some(None);
+    };
+    let number = |node| net.sinking(node, 0);
+    for beside in (0..9).map(|k| [i + k % 3 - 1, j + k / 3 - 1]) {
+        if number(beside) < number(node) && fit(beside)?.is_some() {
+            return Some(None);
+        }
+    }
+    Some(Some(hole))
+}
+
 /// The rows that a sinkhole's floor may have under land so high: as deep as one is, and
 /// dry land, over the sea's level.
 fn floors_under(land: i32) -> std::ops::Range<i32> {
@@ -357,19 +376,15 @@ impl WorldGen {
 
     /// The sinkhole at a node: where the land is fit for one, and is not at a node
     /// beside it that has the lower number. So no two of them meet.
-    fn sinkhole(&self, cracks: &CrackCaves, node @ [i, j]: [i32; 2]) -> Option<Sinkhole> {
+    fn sinkhole(&self, cracks: &CrackCaves, node: [i32; 2]) -> Option<Sinkhole> {
         let fit = |node| {
-            *cracks
+            let (fit, _) = cracks
                 .sunk
                 .nodes
-                .get(node, || self.fits_sinkhole(cracks, node))
-                .0
+                .get(node, || self.fits_sinkhole(cracks, node));
+            Some(*fit)
         };
-        let hole = fit(node)?;
-        let number = |node| cracks.net.sinking(node, 0);
-        let mut beside = (0..9).map(|k| [i + k % 3 - 1, j + k / 3 - 1]);
-        let is_first = beside.all(|b| number(b) >= number(node) || fit(b).is_none());
-        is_first.then_some(hole)
+        sinkhole_by(&cracks.net, node, fit).flatten()
     }
 
     /// The land before any of it sank, asked of the maps alone: what every question
@@ -526,8 +541,12 @@ impl WorldGen {
             return;
         };
         let nodes = cracks.net.nodes_near(min, max, REACH);
-        let is_known = |&(node, _): &([i32; 2], Place)| cracks.sunk.nodes.peek(node).is_some();
-        if nodes.iter().all(is_known) {
+        // (Decided, and not only looked at for a node beside it: that leaves those beside
+        // it to be looked at.)
+        let known = |node| cracks.sunk.nodes.peek(node).map(|fit| *fit);
+        let is_decided =
+            |&(node, _): &([i32; 2], Place)| sinkhole_by(&cracks.net, node, known).is_some();
+        if nodes.iter().all(is_decided) {
             return;
         }
         let (min, max) = (min.map(|v| v - DECIDES), max.map(|v| v + DECIDES));

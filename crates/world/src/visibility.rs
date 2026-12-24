@@ -1613,14 +1613,11 @@ mod tests {
         let blocks = TerrainBlocks::from_registry(&registry);
         let world = World::new();
         let surface = world.surface_height(8, 8);
-        // A cave: the first air below the surface near the origin.
-        let cave = (0..400)
-            .flat_map(|i| {
-                let (x, z) = (i % 20, i / 20);
-                (surface - 60..surface - 4).map(move |y| [x, y, z])
-            })
-            .find(|p| !world.is_solid_at(p[0], p[1], p[2], blocks))
-            .expect("a cave below the origin");
+        // A cave: one end of the gallery nearest the origin, at the height of an eye.
+        let gen = crate::WorldGen::new(world.seed());
+        let [cave, _] = crate::worldgen::places::gallery(&gen).expect("a gallery");
+        let cave = [cave[0], cave[1] + 1.0, cave[2]].map(|v| v.floor() as i32);
+        assert!(!world.is_solid_at(cave[0], cave[1], cave[2], blocks));
         // Each camera with the centre of the region it looks at. The last is
         // far outside its region, the way the bench's orbit is.
         let cases = [

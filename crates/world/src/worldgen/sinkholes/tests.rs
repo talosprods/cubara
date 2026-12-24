@@ -456,6 +456,21 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
     assert!(sunk.iter().all(|&n| n > 0), "{sunk:?}");
 }
 
+/// **Whatever jobs came before it**: one of them may have looked at a node for one beside
+/// it alone, and what lies beside that node is not looked at yet.
+#[test]
+fn a_job_finds_its_sinkholes_decided_after_others() {
+    let gen = WorldGen::new(DEFAULT_TEST_SEED);
+    for at in columns([[-12; 2], [12; 2]]) {
+        let min = at.map(|v| 64 * v);
+        let max = min.map(|v| v + 15);
+        gen.prepare_sinkholes(min, max);
+        let before = gen.maps().single_reads();
+        gen.sinkholes(min, max);
+        assert_eq!(gen.maps().single_reads(), before, "{min:?}");
+    }
+}
+
 /// **With the valleys that those near it go by**, whose level is read in the middle of a
 /// square of the land: beside a canyon, which lifts the land with its valleys, that has
 /// the canyon made there too, farther off than any land that a node looks at.
