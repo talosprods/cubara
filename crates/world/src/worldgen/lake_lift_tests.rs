@@ -684,3 +684,154 @@ fn the_lakes_near_three_canyons() {
         }
     }
 }
+
+/// A wall on flat land along one line of surface heights: a rise or fall of 6 blocks or
+/// more within 4 columns, with less than 3 blocks between the lowest and the highest of the
+/// 48 columns on either side. Returns the index before the wall and its width.
+fn walls_on(h: &[i32]) -> Vec<(usize, usize)> {
+    let flat = |s: &[i32]| s.iter().max().unwrap() - s.iter().min().unwrap() < 3;
+    let mut found = Vec::new();
+    let mut i = 48;
+    while i + 4 + 48 < h.len() {
+        let hit = (1..=4).find(|w| (h[i + w] - h[i]).abs() >= 6);
+        match hit {
+            Some(w) if flat(&h[i - 47..=i]) && flat(&h[i + w..i + w + 48]) => {
+                found.push((i, w));
+                i += w + 48;
+            }
+            _ => i += 1,
+        }
+    }
+    found
+}
+
+/// The cliff of `ordinary-near-500` (#602's pictures): the columns north of the stand, in
+/// the game's world and in the same world without lakes, and what lies round them.
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_wall_north_of_a_stand() {
+    let seed = crate::DEFAULT_SEED;
+    let game = WorldGen::new(seed);
+    let bare = WorldGen::with_maps(seed, Maps::with_canyons(seed));
+    let hy = hydro::Hydro::new(game.maps().clone());
+    let mut near = hydro::Near::default();
+    hy.near_area([117500.0, 47300.0], [118700.0, 48100.0], 0, &mut near);
+    for l in near.lakes() {
+        println!("LAKE {l:?} top {}", hydro::bed_height(l.h) as f64 / 256.0);
+    }
+    println!("POOLS {}", near.pools().len());
+    for p in near.pools().iter().take(40) {
+        println!("POOL {p:?}");
+    }
+    for (piece, pts) in near.pieces() {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        if (a.x - 118133.0).abs() < 400.0 && (a.z - 47700.0).abs() < 400.0 {
+            println!(
+                "LINE level {} node ({}, {}) arm {}: ({:.0}, {:.0}) bed {:.1} state {} hw {:.1} -> ({:.0}, {:.0}) bed {:.1} state {} hw {:.1}; {} points",
+                piece.level, piece.gx, piece.gz, piece.arm,
+                a.x, a.z, f64::from(a.bed) / 256.0, a.state, a.half_width,
+                b.x, b.z, f64::from(b.bed) / 256.0, b.state, b.half_width,
+                pts.len()
+            );
+        }
+    }
+    for x in [118053, 118133, 118213] {
+        for z in (47452..47960).step_by(2) {
+            let (g, b) = (game.ground_at(x, z), bare.ground_at(x, z));
+            println!(
+                "COL {x} {z}: game {} water {:?} flow {} dry {} plain {} | no lakes {} water {:?} flow {} dry {}",
+                g.surface, g.water, g.flow, g.dry_bed, game.height_without_rivers(x, z),
+                b.surface, b.water, b.flow, b.dry_bed
+            );
+        }
+    }
+}
+
+/// How often a wall stands on flat low land (`walls_on`): over 100 places of 1 km x 1 km
+/// of the game's seed, on lines 16 blocks apart both ways, with what lies at its foot and
+/// whether the world without lakes has it too.
+#[test]
+#[ignore = "a measurement; prints its table"]
+fn the_walls_on_flat_low_land_counted() {
+    let seed = crate::DEFAULT_SEED;
+    let game = WorldGen::new(seed);
+    let bare = WorldGen::with_maps(seed, Maps::with_canyons(seed));
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((s >> 33) % 400_000) as i32 - 200_000
+    };
+    // [any wall, water at the foot, a dry bed at the foot, none of the two, also without lakes]
+    let mut places = [0usize; 5];
+    let mut walls = [0usize; 5];
+    let mut done = 0;
+    while done < 100 {
+        let (x0, z0) = (next(), next());
+        let mid = game.maps().ground(x0 + 500, z0 + 500) / 256;
+        if !(2..=80).contains(&mid) {
+            continue;
+        }
+        done += 1;
+        let mut here = [0usize; 5];
+        let mut first: Option<(i32, i32, i32)> = None;
+        for along_x in [true, false] {
+            for line in (0..1000).step_by(16) {
+                let at = |i: usize| {
+                    if along_x {
+                        (x0 + i as i32, z0 + line)
+                    } else {
+                        (x0 + line, z0 + i as i32)
+                    }
+                };
+                let g: Vec<_> = (0..1000)
+                    .map(|i| game.ground_at(at(i).0, at(i).1))
+                    .collect();
+                let h: Vec<i32> = g.iter().map(|g| g.surface).collect();
+                for (i, w) in walls_on(&h) {
+                    // The low side's eight columns from the wall's foot.
+                    let low = if h[i] < h[i + w] {
+                        i - 7..i + 1
+                    } else {
+                        i + w..i + w + 8
+                    };
+                    let wet = g[low.clone()].iter().any(|g| g.water.is_some());
+                    let dry = g[low].iter().any(|g| g.dry_bed);
+                    let (a, b) = (at(i), at(i + w));
+                    let too = (bare.ground_at(a.0, a.1).surface - bare.ground_at(b.0, b.1).surface)
+                        .abs()
+                        >= 6;
+                    here[0] += 1;
+                    here[1] += usize::from(wet);
+                    here[2] += usize::from(dry && !wet);
+                    here[3] += usize::from(!dry && !wet);
+                    here[4] += usize::from(too);
+                    if !wet && first.is_none() {
+                        first = Some((a.0, a.1, h[i + w] - h[i]));
+                    }
+                }
+            }
+        }
+        for k in 0..5 {
+            walls[k] += here[k];
+            places[k] += usize::from(here[k] > 0);
+        }
+        println!(
+            "PLACE ({x0}, {z0}) ground {mid}: walls {} wet foot {} dry bed {} neither {} also without lakes {}; first dry {first:?}",
+            here[0], here[1], here[2], here[3], here[4]
+        );
+    }
+    println!(
+        "| | Any wall | Water at the foot | A dry bed at the foot | Neither | Also without lakes |"
+    );
+    println!("|---|---|---|---|---|---|");
+    println!(
+        "| Places of 100 | {} | {} | {} | {} | {} |",
+        places[0], places[1], places[2], places[3], places[4]
+    );
+    println!(
+        "| Walls met on the lines | {} | {} | {} | {} | {} |",
+        walls[0], walls[1], walls[2], walls[3], walls[4]
+    );
+}
