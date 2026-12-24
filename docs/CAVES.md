@@ -399,8 +399,9 @@ What reads it:
 | `WorldGen::over_caves` (new) | | the blocks of a job worked out in one go, a bit each: a chunk's 4,096, or a node's of level 0 or 1 and the row of blocks round it |
 | A block asked alone | the noise | the pieces round it, kept for the last 16 boxes of 64 by 32 by 64 blocks. All generators of one world share them |
 
-`valley_level(square)` is a function of `Maps` (`map/maps.rs`), cheap enough to be worked out anew each time it is asked. A job makes the regions
-it reads ready before it starts (`WorldGen::prepare`, `READS` blocks round the job): nothing is made in the middle of one.
+`valley_level(square)` is a function of `Maps` (`map/maps.rs`), cheap enough to be worked out anew each time it is asked. A job makes ready what
+it reads before it starts: the levels of the squares that come within `READS` blocks of it (`Maps::prepare_valleys`, from `WorldGen::prepare`),
+and nothing more of the land there. So nothing is made in the middle of one.
 
 **Whether a world has the cracks stands in its maps** (`Maps::with_cracks`), which every reader of one world shares: the server, the client, the
 far land and each worker make their generators over them, and all of these have the same caves. A server's loaded world and its new one get
@@ -580,13 +581,13 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
 
 **Step 2. Galleries and rooms in the blocks.** **Built**, with the ramps, shafts and halls of step 3: they are pieces of the same list.
 - Sees, with the flag: a gallery from inside, a room, a mouth in a cliff.
-- Files: `worldgen/caves.rs` (`is_cave`: the roof and the pieces), `worldgen/mod.rs` (`level0`, the seal's test, `prepare`), `map/maps.rs` (the switch
-  stands in the maps, so whatever makes a generator of a world has its caves), `world.rs`, `sim` and `server` (a loaded world keeps them),
+- Files: `worldgen/caves.rs` (`is_cave`: the roof and the pieces), `worldgen/mod.rs` (`level0`, the seal's test, `prepare`), `map/maps.rs` (`prepare_valleys`,
+  and the switch, which stands in the maps, so whatever makes a generator of a world has its caves), `world.rs`, `sim` and `server` (a loaded world keeps them),
   `app` (the flag). With the switch on, no coarse level draws a cave and every column's top is its surface.
 - Tests: `a_block_is_cave_from_every_question` (a chunk, a lone block, `is_solid`, a cold and a warm memo; and nothing is hollow but along a crack).
   `the_roof_holds` (8, and 2 under bare rock). `no_cave_under_a_bed`, `no_water_stands_beside_a_cave` and `the_seal_holds_water_from_a_cave`, on the game's
   land and the rock world. `a_cave_under_the_sea_is_air`. `the_ground_is_whole` (no column's top is under its surface). `no_coarse_node_draws_a_cave`.
-  `a_prepared_job_finds_its_valleys_made`. `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens
+  `every_valley_a_job_reads_is_made_ready` and `a_prepared_job_finds_its_valleys_made`. `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens
   `cave_gallery`, on the test land, and `cave_mouth_in_a_wall`, in a canyon: the test land has no wall steep enough.
 - Counts, by `examples/cave_mouths`: 37 mouths a kilometre of canyon wall, 169 of them in 4 km² of one canyon. 49 are two blocks high or more, and 22
   of those can be walked into from the ground beside. With the roof of 8 there too it would be 40. None in a square kilometre round each of the four gate
