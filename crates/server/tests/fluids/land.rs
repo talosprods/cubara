@@ -356,7 +356,8 @@ impl Rig {
         let world = &self.s.world;
         let from = self.by_the(Water::River);
         let mut found: Vec<Vec<Cell>> = Vec::new();
-        for (dx, dz) in rings(8, 120) {
+        // Out to 1,920 blocks: where the land is steep a river has few caves under it.
+        for (dx, dz) in rings(8, 240) {
             let [x, z] = [from[0] + dx, from[1] + dz];
             let far = |s: &Vec<Cell>| (s[0][0] - x).abs().max((s[0][2] - z).abs()) > 100;
             let own = world.column(x, z);

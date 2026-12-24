@@ -92,7 +92,7 @@ fn spawn_is_deterministic() {
 /// (#350 decision 9, `CONTINENT_SEED_MIX` provisional): the start `world_spawn`
 /// picks is dry, its relief over 9 x 9 columns 32 apart (+-128 blocks) is
 /// what the gentlest of the first 64 land points gives (measured 50, room to
-/// 60), the sea is within 5 km, ground at least 600 above the start lies
+/// 60), the sea is within 8 km, ground at least 600 above the start lies
 /// within 25 km, and trees grow within sight of it.
 ///
 /// **Since #361 the start must be temperate** (decision 5), and the old one was
@@ -100,6 +100,11 @@ fn spawn_is_deterministic() {
 /// land points is 2.1 km away, at (1792, 1792), with relief **60, at the bar**,
 /// the sea 2,250 blocks off and ground 743 over the start. Measured, and the
 /// bar not moved: where the default world starts is #350's open question.
+///
+/// **On the land with mountains** (`WORLDGEN_VERSION` 10, #357) the gentlest is
+/// at (4608, 3328): relief 49, ground 1,337 over it in reach, and the sea 5,750
+/// blocks off. So the sea's bar is 8 km and was 5. How far the coast lies is no
+/// number of ours to promise (#350 decision 1, which proposes 16 km).
 #[test]
 fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
     let mut s = Server::new();
@@ -141,7 +146,7 @@ fn the_default_world_starts_gentle_by_a_coast_with_mountains_in_reach() {
         hi - lo
     );
     assert!(hi - lo <= 60, "relief {} within 128 blocks", hi - lo);
-    assert!(sea <= 5_000, "the sea is {sea} blocks off");
+    assert!(sea <= 8_000, "the sea is {sea} blocks off");
     assert!(up >= 600, "the highest ground is only {up} over the start");
 }
 
