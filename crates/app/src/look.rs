@@ -400,6 +400,71 @@ impl<'a> Look<'a> {
         out
     }
 
+    /// The range where the far terrain draws it: from the ground, the place that shows
+    /// the most bare rock beyond the voxels, and the one where the voxels' rock and the
+    /// far terrain's are beside each other.
+    fn far(&self, ground: &Heights) -> Vec<Place> {
+        const VOXELS: f32 = 512.0;
+        let top = (0..ground.h.len())
+            .max_by_key(|&i| (ground.h[i], std::cmp::Reverse(i)))
+            .expect("ground");
+        let w = ground.w as usize;
+        let summit = [
+            (ground.lo[0] + (top % w) as i32) as f32,
+            ground.h[top] as f32,
+            (ground.lo[1] + (top / w) as i32) as f32,
+        ];
+        log::info!("the summit {summit:?}");
+        const FARS: [f32; 6] = [450.0, 600.0, 750.0, 900.0, 1_150.0, 1_400.0];
+        let views: Vec<Option<(V3, V3, [usize; 2])>> = on_all(48 * FARS.len(), |i| {
+            let turn = (i / FARS.len()) as f32 / 48.0 * std::f32::consts::TAU;
+            let (dz, dx) = turn.sin_cos();
+            let far = FARS[i % FARS.len()];
+            let (x, z) = (summit[0] + dx * far, summit[2] + dz * far);
+            let eye = ground.eye(x as i32, z as i32)?;
+            let look = way(eye, [summit[0], (eye[1] + summit[1]) / 2.0, summit[2]]);
+            let (mut bare, mut near, mut sky) = ([0; 2], 0, 0);
+            let rays = rays(look, 48, 27);
+            for &ray in &rays {
+                match cubara_world::raycast(eye, ray, 2_000.0, |b| ground.holds(b)) {
+                    Some(hit) => {
+                        let [x, y, z] = hit.block;
+                        let deep = ground.at(x, z).is_some_and(|h| h - y >= 4);
+                        bare[usize::from(hit.distance > VOXELS)] += usize::from(deep);
+                        near += usize::from(hit.distance < 24.0);
+                    }
+                    None => sky += 1,
+                }
+            }
+            let n = rays.len();
+            (near * 3 < n && sky * 10 > n).then_some((eye, look, bare))
+        });
+        let best = |score: fn([usize; 2]) -> usize| {
+            views
+                .iter()
+                .flatten()
+                .max_by_key(|(eye, _, bare)| (score(*bare), eye.map(|v| v as i64)))
+        };
+        let mut out = Vec::new();
+        for (name, view) in [
+            ("far-range", best(|[_, beyond]| beyond)),
+            ("far-join", best(|[within, beyond]| within.min(beyond))),
+        ] {
+            let Some(&(eye, look, bare)) = view else {
+                continue;
+            };
+            out.push(Place {
+                name: name.into(),
+                eye,
+                look,
+                only: None,
+                dug: None,
+                note: format!("rays on bare rock within and beyond 512 blocks: {bare:?} of 1296"),
+            });
+        }
+        out
+    }
+
     fn canyon(&self) -> Vec<Place> {
         let maps = self.maps();
         let (plan, k) = places::rings(1, 6)
@@ -915,7 +980,7 @@ pub fn run(
     let look = Look::new(&world, blocks);
     let wants = |name: &str| places.is_none_or(|p| p.split(',').any(|w| w == name));
     let mut found = Vec::new();
-    if wants("cliff") || wants("outcrop") {
+    if wants("cliff") || wants("outcrop") || wants("far") {
         let (x, z) = look.range();
         log::info!("a young range at ({x}, {z})");
         let lo = [x, z].map(|v| v.div_euclid(128) * 128 - 1536);
@@ -925,6 +990,9 @@ pub fn run(
         }
         if wants("outcrop") {
             found.extend(look.outcrop(&ground));
+        }
+        if wants("far") {
+            found.extend(look.far(&ground));
         }
     }
     type Finder<'a> = fn(&Look<'a>) -> Vec<Place>;
