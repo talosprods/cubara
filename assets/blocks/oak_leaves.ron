@@ -1,15 +1,20 @@
-// An oak canopy. Solid, and drops nothing (4's `drops: Nothing`) -- leaf
-// decay and saplings are gameplay decisions the owner has not made
-// (PHASE2_ARCHITECTURE.md 9), so neither is assumed here.
+// An oak canopy. Solid. Leaves fall without a trunk and leave saplings
+// (docs/SEASONS.md 8).
 Material(
     name:   "cubara:oak_leaves",
     solid:  true,
     faces:  All("oak_leaves"),
     shapes: [Full],
-    // Nothing, whatever you hold.
-    drops:  Nothing,
+    // A leaf of a tree: without a trunk within reach it falls (SEASONS.md 8.4).
+    wood:   Leaves,
+    // Broken or fallen, one leaf in twenty leaves a sapling, so a whole tree of
+    // 65 leaves gives about three (SEASONS.md 8.2). The dice are the world's.
+    drops:  Chance(item: (item: "cubara:oak_sapling", count: 1), one_in: 20),
     // Ticks of work at speed 1 (PHASE2_ARCHITECTURE.md 4.3), at 60 tps:
     // 0.2 s bare-handed. Absent would mean unbreakable, so every shipped
     // block declares one.
     hardness: Some(12),
+    // Light comes through leaves, but daylight falls no further for nothing:
+    // that is the shade under a tree (docs/LIGHT.md 4.1).
+    light: Some(Dim),
 )

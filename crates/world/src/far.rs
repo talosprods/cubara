@@ -3746,6 +3746,7 @@ mod block_tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         };
@@ -5040,6 +5041,7 @@ mod join_tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         };

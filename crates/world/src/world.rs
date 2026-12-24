@@ -20,6 +20,7 @@ use cubara_voxel::{BlockId, Chunk, ChunkCoord, NodeChunk};
 
 use crate::block_entity::{BlockEntities, Furnace};
 use crate::chunk_state::{ChunkStates, Woken};
+use crate::due::DueList;
 use crate::node::NodeKey;
 use crate::region::region_of;
 use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
@@ -178,8 +179,9 @@ impl EditMap {
     }
 
     /// Every edited chunk in the box of chunks `lo..hi` (exclusive on every
-    /// axis), in the order of [`chunks`](Self::chunks). Only the regions the box
-    /// overlaps are looked at, however many edits lie in others.
+    /// axis), in the order of [`chunks`](Self::chunks): those of one column from
+    /// the lowest up, which is what daylight falls through. Only the regions the
+    /// box overlaps are looked at, however many edits lie in others.
     pub fn chunks_in(
         &self,
         lo: ChunkCoord,
@@ -208,15 +210,27 @@ impl EditMap {
     /// Whether any edit lies in the box of blocks `lo..hi` (exclusive on every
     /// axis).
     pub fn any_in_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
-        if lo.iter().zip(&hi).any(|(l, h)| l >= h) {
-            return false;
-        }
+        self.in_box(lo, hi, |_| true).next().is_some()
+    }
+
+    /// The edits in that box whose block is `wanted`, chunk by chunk. The block is
+    /// asked before the place: somebody looks for a few plants every frame, and a
+    /// flood may fill the box.
+    pub fn in_box<'a>(
+        &'a self,
+        lo: [i32; 3],
+        hi: [i32; 3],
+        wanted: impl Fn(BlockId) -> bool + Copy + 'a,
+    ) -> impl Iterator<Item = ([i32; 3], BlockId)> + 'a {
         let first = ChunkCoord::from_block(lo[0], lo[1], lo[2]);
         let last = ChunkCoord::from_block(hi[0] - 1, hi[1] - 1, hi[2] - 1);
         let past = ChunkCoord::new(last.x + 1, last.y + 1, last.z + 1);
-        self.chunks_in(first, past).any(|(chunk, edits)| {
-            placed_edits(chunk, edits).any(|(p, _)| (0..3).all(|i| (lo[i]..hi[i]).contains(&p[i])))
-        })
+        self.chunks_in(first, past)
+            .flat_map(move |(chunk, edits)| {
+                let wanted = edits.iter().filter(move |&&(_, block)| wanted(block));
+                wanted.map(move |&(cell, block)| (chunk.block_at_index(cell), block))
+            })
+            .filter(move |(p, _)| (0..3).all(|i| (lo[i]..hi[i]).contains(&p[i])))
     }
 }
 
@@ -272,6 +286,9 @@ pub struct World {
     /// edits are one; see [`crate::block_entity`] for why they live beside
     /// the edits rather than on the chunk.
     block_entities: BlockEntities,
+    /// What will happen, and when (`docs/SEASONS.md` §8.1): the world's own
+    /// list, not a chunk's. See [`crate::due`].
+    due: DueList,
     /// Where each chunk is in its simulation lifecycle
     /// (`PHASE2_ARCHITECTURE.md` §11). Sparse: a chunk with no entry is
     /// `Generated`, which is what an untouched chunk is.
@@ -289,6 +306,7 @@ impl Clone for World {
         Self {
             terrain: self.terrain.clone(),
             block_entities: self.block_entities.clone(),
+            due: self.due.clone(),
             chunk_states: self.chunk_states.clone(),
             clone_generation: self.clone_generation + 1,
         }
@@ -301,6 +319,7 @@ impl PartialEq for World {
     fn eq(&self, other: &Self) -> bool {
         self.terrain == other.terrain
             && self.block_entities == other.block_entities
+            && self.due == other.due
             && self.chunk_states == other.chunk_states
     }
 }
@@ -352,6 +371,7 @@ impl World {
                 edits: Arc::new(EditMap::default()),
             },
             block_entities: BlockEntities::new(),
+            due: DueList::new(),
             chunk_states: ChunkStates::new(),
             clone_generation: 0,
         }
@@ -405,6 +425,20 @@ impl World {
         ChunkCoord::from_block(x, y, z)
     }
 
+    /// Turn every edit that is `from` into `to`; how many. For a save from
+    /// before the two were told apart (`SEASONS.md` §8.4).
+    pub fn rename_edits(&mut self, from: BlockId, to: BlockId) -> usize {
+        let found: Vec<[i32; 3]> = self
+            .edits()
+            .filter(|&(_, block)| block == from)
+            .map(|(pos, _)| pos)
+            .collect();
+        for pos in &found {
+            self.set_block(pos[0], pos[1], pos[2], to);
+        }
+        found.len()
+    }
+
     pub fn furnace_at(&self, pos: [i32; 3]) -> Option<&Furnace> {
         self.block_entities.get(&pos)
     }
@@ -454,6 +488,16 @@ impl World {
     /// can mutate them one at a time without holding a borrow on the map.
     pub fn block_entity_positions(&self) -> Vec<[i32; 3]> {
         self.block_entities.keys().copied().collect()
+    }
+
+    /// The list of what will happen (`SEASONS.md` §8.1).
+    pub fn due(&self) -> &DueList {
+        &self.due
+    }
+
+    /// The list, for mutation: the server is the only writer.
+    pub fn due_mut(&mut self) -> &mut DueList {
+        &mut self.due
     }
 
     /// The chunk lifecycle table (§11).
@@ -668,6 +712,33 @@ impl WorldSnapshot {
         }
     }
 
+    /// The plants within `radius` blocks of `centre` (a cube), by position:
+    /// what the props pass is handed (`SEASONS.md` §8.2).
+    pub fn plants_near(
+        &self,
+        centre: [i32; 3],
+        radius: i32,
+        blocks: TerrainBlocks,
+    ) -> Vec<[i32; 3]> {
+        if blocks.plant == BlockId::AIR {
+            return Vec::new();
+        }
+        let lo = centre.map(|c| c - radius);
+        let hi = centre.map(|c| c + radius + 1);
+        let plants = self.edits.in_box(lo, hi, move |b| blocks.is_plant(b));
+        let mut plants: Vec<[i32; 3]> = plants.map(|(p, _)| p).collect();
+        plants.sort_unstable();
+        plants
+    }
+
+    /// Whether the block at `(x, y, z)` is a plant ([`TerrainBlocks::is_plant`]):
+    /// only ever an edit, since the land makes none.
+    pub fn is_plant_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
+        self.edits
+            .get(&[x, y, z])
+            .is_some_and(|&block| blocks.is_plant(block))
+    }
+
     /// Whether the block at world coordinates `(x, y, z)` is water (issue
     /// #343 decision 1): a player edit if one exists there, otherwise the
     /// terrain -- the same two steps as [`is_solid_at`](Self::is_solid_at),
@@ -762,8 +833,10 @@ impl WorldSnapshot {
         max_dist: f32,
         blocks: TerrainBlocks,
     ) -> Option<crate::RayHit> {
+        // A plant stops the ray, so it can be aimed at and dug; it does not stop
+        // a body (`is_solid_at`).
         crate::raycast(origin, dir, max_dist, |b| {
-            self.is_solid_at(b[0], b[1], b[2], blocks)
+            self.is_solid_at(b[0], b[1], b[2], blocks) || self.is_plant_at(b[0], b[1], b[2], blocks)
         })
     }
 
@@ -1310,6 +1383,10 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
+                light: None,
+                emits: 0,
             },
         )])
         .expect("fixture registry is valid")
@@ -1337,6 +1414,7 @@ mod tests {
             soil: BlockId::STONE,
             stone: BlockId::STONE,
             rock: TerrainBlocks::plain_rock(BlockId::STONE),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
@@ -1413,6 +1491,7 @@ mod tests {
             ores: OreSet::EMPTY,
             grass: stone,
             rock: TerrainBlocks::plain_rock(stone),
+            plant: cubara_voxel::BlockId::AIR,
             soil: stone,
             stone,
             water: BlockId(u16::MAX),
@@ -1480,6 +1559,7 @@ mod tests {
             soil: BlockId(4),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         };
@@ -1628,6 +1708,7 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 1,
+                leaf_reach: 6,
             }),
             ..dry
         };
@@ -1949,12 +2030,14 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
+                leaf_reach: 6,
             }),
             ores: OreSet::EMPTY,
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
@@ -2140,6 +2223,7 @@ mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
@@ -2505,10 +2589,78 @@ mod tests {
             assert_eq!(edits.chunks_in(from, to).collect::<Vec<_>>(), wanted);
             let [a, b] = [from, to].map(|c| c.world_block());
             assert_eq!(edits.any_in_box(a, b), !wanted.is_empty(), "{lo:?} {hi:?}");
+            // And a box whose sides are no chunk's.
+            let [a, b] = [a.map(|c| c + 3), b.map(|c| c - 5)];
+            let inside = |p: [i32; 3]| (0..3).all(|i| (a[i]..b[i]).contains(&p[i]));
+            let cells: Vec<_> = edits.iter().filter(|&(p, _)| inside(p)).collect();
+            assert_eq!(edits.any_in_box(a, b), !cells.is_empty(), "{lo:?} {hi:?}");
+            let threes = cells.into_iter().filter(|&(_, block)| block == BlockId(3));
+            let threes: Vec<_> = threes.collect();
+            let of_threes = edits.in_box(a, b, |block| block == BlockId(3));
+            assert_eq!(of_threes.collect::<Vec<_>>(), threes);
             found += wanted.len();
         }
         assert!(found > 1000, "only {found}: the boxes are empty");
         assert_eq!(edits.iter().count(), edits.len());
+    }
+
+    /// A box may be as high as the world, and then a column's chunks come from the
+    /// lowest up, over the borders of regions too: daylight is followed down along
+    /// them (`docs/LIGHT.md` §5.1).
+    #[test]
+    fn the_chunks_of_a_column_come_from_the_lowest_up() {
+        let mut edits = EditMap::default();
+        for n in 0..60 {
+            let y = n * 37 % 60 * 30 - 900;
+            edits.insert([498 + n % 3 * 16, y, 5], BlockId::AIR);
+        }
+        let lo = ChunkCoord::new(31, i32::MIN, 0);
+        let hi = ChunkCoord::new(34, i32::MAX, 1);
+        let chunks: Vec<_> = edits.chunks_in(lo, hi).map(|(c, _)| c).collect();
+        assert_eq!(chunks.len(), 60);
+        for x in 31..34 {
+            let column: Vec<_> = chunks.iter().filter(|c| c.x == x).map(|c| c.y).collect();
+            assert_eq!(column.len(), 20);
+            assert!(column.is_sorted_by(|a, b| a < b), "{x}: {column:?}");
+        }
+    }
+
+    /// The plants round a place are those in its cube, by position, on both sides of
+    /// a region's border and with a flood between them (`docs/SEASONS.md` §8.2).
+    #[test]
+    fn the_plants_near_are_those_in_the_cube() {
+        let plant = BlockId(77);
+        let blocks = TerrainBlocks {
+            plant,
+            ..stone_blocks()
+        };
+        let mut world = World::new();
+        let near = [
+            [496, 3, -19],
+            [497, 3, -20],
+            [508, 19, 12],
+            [512, -13, -4],
+            [528, 9, 0],
+        ];
+        let outside = [
+            [495, 3, -4],
+            [529, 3, -4],
+            [510, -14, -4],
+            [510, 20, -4],
+            [510, 3, -21],
+            [510, 3, 13],
+        ];
+        for [x, y, z] in near.into_iter().rev().chain(outside) {
+            world.set_block(x, y, z, plant);
+        }
+        for n in 0..900 {
+            world.set_block(495 + n % 30, 5, n / 30 - 20, blocks.water);
+        }
+        assert_eq!(world.plants_near([512, 3, -4], 16, blocks), near);
+        assert_eq!(
+            world.plants_near([512, 3, -4], 16, stone_blocks()),
+            [] as [[i32; 3]; 0]
+        );
     }
 
     /// `docs/WATER_FLOW.md` D13: a chunk that is handed over whole replaces what

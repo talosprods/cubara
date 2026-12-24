@@ -9,4 +9,7 @@ Material(
     shapes: [Fluid],
     pass:   Water,
     drops:  Nothing,
+    // Daylight stops falling here: a level darker each block down
+    // (docs/LIGHT.md 4.1).
+    light:  Some(Dim),
 )

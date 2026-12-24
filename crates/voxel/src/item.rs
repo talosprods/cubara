@@ -200,6 +200,12 @@ pub struct ItemDef {
     /// you can afford to lose.
     #[serde(default)]
     pub rarity: Rarity,
+    /// The block placing this puts down, by name, when it is not the block of
+    /// the item's own name (`docs/SEASONS.md` §8.4: the leaves a player places
+    /// are `cubara:oak_leaves_placed`, so they never fall). Absent: the block
+    /// of the same name.
+    #[serde(default)]
+    pub places: Option<String>,
 }
 
 /// How long a dropped item survives before it despawns (§10.5).
@@ -295,6 +301,7 @@ struct Entry {
     tool: Option<ToolKind>,
     burn_ticks: Option<u32>,
     rarity: Rarity,
+    places: Option<String>,
 }
 
 /// Which items exist, and the runtime ids assigned to them.
@@ -382,6 +389,7 @@ impl ItemRegistry {
             tool: None,
             burn_ticks: None,
             rarity: Rarity::Common,
+            places: None,
         }];
         let mut by_name = HashMap::new();
         by_name.insert("cubara:none".to_string(), ItemId::NONE);
@@ -398,6 +406,7 @@ impl ItemRegistry {
                 tool: def.tool,
                 burn_ticks: def.burn_ticks,
                 rarity: def.rarity,
+                places: def.places,
             });
         }
 
@@ -435,6 +444,14 @@ impl ItemRegistry {
     /// it can only ever cost a drop, never grant one.
     pub fn tier(&self, id: ItemId) -> u8 {
         self.entries.get(id.0 as usize).map(|e| e.tier).unwrap_or(0)
+    }
+
+    /// The block placing `id` puts down, when it is not the one of its own
+    /// name.
+    pub fn places(&self, id: ItemId) -> Option<&str> {
+        self.entries
+            .get(id.0 as usize)
+            .and_then(|e| e.places.as_deref())
     }
 
     /// How replaceable `id` is, which decides its despawn timer (§10.5).
@@ -519,6 +536,7 @@ mod tests {
                 tool: None,
                 burn_ticks: None,
                 rarity: Rarity::Common,
+                places: None,
             },
         )
     }

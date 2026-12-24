@@ -303,6 +303,7 @@ mod tests {
                     tool: None,
                     burn_ticks: None,
                     rarity,
+                    places: None,
                 },
             )
         };

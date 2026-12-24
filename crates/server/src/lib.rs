@@ -30,6 +30,7 @@
 pub mod assets;
 pub mod clock;
 pub mod coordinator;
+mod growth;
 pub mod headless;
 mod homes;
 pub mod join;
@@ -1132,6 +1133,9 @@ impl Server {
         self.refresh_views();
         self.publish_player_states();
         self.tick_furnaces();
+        // Leaves that lost their trunk go, when their moment comes (SEASONS.md
+        // §8.1): one look at the first entry when nothing is due.
+        self.tick_due();
         // Dropped items fall, age out, and get picked up -- on the same fixed
         // clock as everything else (§10.4, Rule 1).
         if let Some(items) = self.items.as_ref() {
@@ -1973,8 +1977,14 @@ impl Server {
     /// told about, and will then fail for a reason that has nothing to do with
     /// what it was testing.
     pub fn set_block(&mut self, pos: [i32; 3], block: BlockId) -> ChunkCoord {
+        let old = self
+            .terrain
+            .map(|t| self.world.block_at(pos[0], pos[1], pos[2], t));
         let cc = Arc::make_mut(&mut self.world).set_block(pos[0], pos[1], pos[2], block);
         self.publish_at(pos, Effect::Edit { pos, block });
+        if let Some(old) = old {
+            self.after_edit(pos, old, block);
+        }
         cc
     }
 
@@ -2069,6 +2079,7 @@ impl Server {
             soil: cubara_voxel::BlockId::AIR,
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId::AIR,
             moving_water: TerrainBlocks::STILL_WATER,
         })
@@ -2163,6 +2174,15 @@ impl Server {
                         .and_then(|name| items.id_of(name))
                         .map(|item| (item, 1u8)),
                     DropRule::Item(d) => items.id_of(&d.item).map(|item| (item, d.count)),
+                    // The world's own dice, rolled only when something could
+                    // come of it (SEASONS.md §8.2).
+                    DropRule::Chance { item, one_in } => {
+                        if self.sim.roll() * (one_in.max(1) as f32) < 1.0 {
+                            items.id_of(&item.item).map(|id| (id, item.count))
+                        } else {
+                            None
+                        }
+                    }
                 }
             };
 
@@ -2519,7 +2539,13 @@ impl Server {
         let registry = self.blocks_registry.as_deref()?;
         let items = self.items.as_ref()?;
         let held = self.sim.player_mut(who).inventory.selected_stack()?;
-        let block = registry.id_of(items.name_of(held.item())?)?;
+        // The block an item puts down is the one of its name, unless its file
+        // names another (the leaf a player places never falls).
+        let block = registry.id_of(
+            items
+                .places(held.item())
+                .or_else(|| items.name_of(held.item()))?,
+        )?;
 
         let origin = self.sim.player_mut(who).pos.to_f32();
         let dir = self.sim.player_mut(who).look_dir_f32().to_array();
@@ -2529,6 +2555,24 @@ impl Server {
             hit.block[1] + hit.normal[1],
             hit.block[2] + hit.normal[2],
         ];
+
+        // A sapling goes on the ground its species grows on, from above, into
+        // air; anywhere else the click does nothing and spends nothing
+        // (SEASONS.md §8.2).
+        if registry.sapling_of(block).is_some() {
+            let terrain = self.terrain?;
+            let ground = self
+                .world
+                .block_at(hit.block[0], hit.block[1], hit.block[2], terrain);
+            let grows_on = terrain.oak.map(|o| o.grows_on)?;
+            let free = self
+                .world
+                .block_at(target[0], target[1], target[2], terrain)
+                == BlockId::AIR;
+            if hit.normal != [0, 1, 0] || ground != grows_on || !free {
+                return None;
+            }
+        }
 
         // Only now that the placement is certain to happen. Creative doesn't
         // spend it -- `held` above already proved the slot isn't empty, which

@@ -22,6 +22,7 @@ fn blocks() -> TerrainBlocks {
         water: BlockId(4),
         moving_water: TerrainBlocks::STILL_WATER,
         rock: std::array::from_fn(|k| BlockId(10 + k as u16)),
+        plant: cubara_voxel::BlockId::AIR,
     }
 }
 
@@ -202,6 +203,7 @@ fn a_canyons_rock_holds_the_ores_of_stone() {
     });
     let stone = TerrainBlocks {
         rock: TerrainBlocks::plain_rock(coloured.stone),
+        plant: cubara_voxel::BlockId::AIR,
         ..coloured
     };
     let f = fixture(Kind::Narrow);
