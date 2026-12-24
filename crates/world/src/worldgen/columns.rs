@@ -89,7 +89,7 @@ mod tests {
                 for water_top in [None, Some(lo), Some(-1), Some(0), Some(SEA_LEVEL), Some(hi)] {
                     // A river's flow is a compass point, 0 to 8, in 4 bits.
                     for (fill16, flow) in [(0u8, 0u8), (16, 0), (7, 8), (16, 15)] {
-                        for cover in (0..8).map(Cover::from_u8) {
+                        for cover in (0..9).map(Cover::from_u8) {
                             let column = Column {
                                 surface,
                                 top,
