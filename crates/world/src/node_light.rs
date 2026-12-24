@@ -88,16 +88,14 @@ impl Around<'_> {
 }
 
 /// The light of `around.node`.
-pub(crate) fn node_light<'a>(
-    around: Around<'a>,
-    land: &FactsCache,
-    room: &mut LightRoom,
-) -> NodeLight<'a> {
+pub(crate) fn node_light<'a>(around: Around<'a>, land: &FactsCache) -> NodeLight<'a> {
     if around.node.level > 0 {
         return NodeLight::Coarse(Coarse::of(around));
     }
     let (world, coord) = (around.world, around.node.chunk_origin());
-    let light = chunk_light(world, land, coord, room);
+    // The room a solve works in is made for this chunk alone: 80 KB to clear,
+    // against a job of a millisecond.
+    let light = chunk_light(world, land, coord, &mut LightRoom::default());
     let uniform = match (&light.sky, &light.block) {
         (Channel::Uniform(sky), Channel::Uniform(block)) => Some((*sky, *block)),
         _ => None,

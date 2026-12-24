@@ -3901,8 +3901,9 @@ mod tests {
                 let mut cost = HashMap::new();
                 for &node in &asked {
                     let began = Instant::now();
-                    let built =
-                        build_node_shared(&snapshot, &registry, &layer_of, node, blocks, &cache);
+                    let built = build_node_shared(
+                        &snapshot, &registry, &layer_of, node, blocks, &cache, None,
+                    );
                     let took = began.elapsed().as_secs_f64() * 1000.0;
                     cost.insert(node, took);
                     let class = if built.geometry.is_some() {
@@ -7949,7 +7950,7 @@ mod tests {
                         let job = *jobs.entry(n).or_insert_with(|| {
                             let began = Instant::now();
                             let built = build_node_shared(
-                                &snapshot, &registry, &layer_of, n, blocks, &cache,
+                                &snapshot, &registry, &layer_of, n, blocks, &cache, None,
                             );
                             let ms = began.elapsed().as_secs_f64() * 1000.0;
                             let bytes = built.geometry.as_ref().map_or(0, |g| {

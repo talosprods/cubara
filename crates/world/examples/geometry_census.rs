@@ -16,13 +16,22 @@
 //!
 //! It measures, it does not change anything, and it is what decides which
 //! optimisation is worth building first.
+//!
+//! **`CENSUS_LIGHT=1` counts what light costs** (`docs/LIGHT.md` §6.1 and
+//! §10.1) and nothing else: faces merge into one quad only where their light
+//! is the same, so every place where light changes -- a cave's mouth, the
+//! shade under a tree, a bank under water -- is cut into more quads. It
+//! meshes the same nodes with and without light on six kinds of the game's
+//! own land and prints the quads and the time of each. `[radius]` is then
+//! how many chunks round each place, 4 if it is not given.
 
 use std::path::Path;
 
 use cubara_voxel::{BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry, StructureRegistry};
-use cubara_world::mesh::mesh_node;
-use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_for_radius};
-use cubara_world::{TerrainBlocks, World};
+use cubara_world::light::FactsCache;
+use cubara_world::mesh::{mesh_node, mesh_node_lit};
+use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_for_radius, NodeKey};
+use cubara_world::{places, TerrainBlocks, World, WorldGen};
 
 #[derive(Default, Debug, Clone, Copy)]
 struct Tally {
@@ -58,6 +67,11 @@ fn main() {
         .with_ores(&ores, &registry);
     let world = World::new();
     let layer_of = |_: &str| 0;
+    if std::env::var_os("CENSUS_LIGHT").is_some() {
+        let radius = args.first().copied().unwrap_or(4);
+        light_census(&world, &registry, blocks, radius);
+        return;
+    }
     let ctx = MeshContext {
         registry: &registry,
         layer_of: &layer_of,
@@ -219,6 +233,75 @@ fn main() {
     }
     println!("  all | {tris:>15} | {verts:>14}");
     let _ = Face::PosX;
+}
+
+/// What light costs in quads and in time: the nodes round six kinds of the
+/// game's own land, meshed without light and with it.
+///
+/// Level 0 is the chunks within `radius` of the place and from four under its
+/// surface to two over it, which is where a player's eye is; level 1 the
+/// nodes over the same ground. Each is meshed twice over, the second time
+/// with the land's light facts warm, as a player who walks finds them.
+fn light_census(world: &World, registry: &BlockRegistry, blocks: TerrainBlocks, radius: i32) {
+    let gen = WorldGen::new(world.seed());
+    let land = cubara_world::eyes::resolve(&gen);
+    let spot = |s: cubara_world::eyes::Spot| (s.x, s.z);
+    let places = [
+        ("valley", spot(land.valley)),
+        ("pass", spot(land.pass)),
+        ("peak", spot(land.peak)),
+        ("river", places::river(&gen, 24.0).expect("a river")),
+        // The canyon of `canyon_from_the_rim` (`crates/render/tests/golden.rs`).
+        ("canyon", (109_006, 29_699)),
+        ("caves", places::pits(&gen, 1)[0]),
+    ];
+    let layer_of = |_: &str| 0;
+    let snapshot = world.snapshot();
+    println!(
+        "place | level | nodes | quads | with light | more | job | with light (cold) | (warm)"
+    );
+    for (name, (x, z)) in places {
+        let surface = world.surface_height(x, z);
+        for level in 0..=1u32 {
+            let side = 16 << level;
+            let at = [x, surface, z].map(|c| c.div_euclid(side));
+            let reach = (radius >> level).max(1);
+            let mut nodes = Vec::new();
+            for dy in -4..=2 {
+                for dz in -reach..=reach {
+                    for dx in -reach..=reach {
+                        nodes.push(NodeKey::new(level, [at[0] + dx, at[1] + dy, at[2] + dz]));
+                    }
+                }
+            }
+            let facts = FactsCache::new(blocks, registry);
+            let count = |land: Option<&FactsCache>| {
+                let started = std::time::Instant::now();
+                let quads: usize = nodes
+                    .iter()
+                    .filter_map(|&node| {
+                        mesh_node_lit(&snapshot, registry, &layer_of, node, blocks, land)
+                    })
+                    .map(|geometry| geometry.mesh.quads().count())
+                    .sum();
+                (
+                    quads,
+                    started.elapsed().as_secs_f64() * 1e3 / nodes.len() as f64,
+                )
+            };
+            // Without light twice as well: the first makes the land's regions.
+            let _ = count(None);
+            let (plain, plain_ms) = count(None);
+            let (lit, cold_ms) = count(Some(&facts));
+            let (again, warm_ms) = count(Some(&facts));
+            assert_eq!(lit, again, "light is a function of the world");
+            println!(
+                "{name} | {level} | {} | {plain} | {lit} | {:+.1}% | {plain_ms:.3} ms | {cold_ms:.3} ms | {warm_ms:.3} ms",
+                nodes.len(),
+                100.0 * (lit as f64 - plain as f64) / plain.max(1) as f64,
+            );
+        }
+    }
 }
 
 fn pct(part: u64, whole: u64) -> f64 {

@@ -2468,7 +2468,7 @@ mod tests {
             );
             // The reference: the same job over the world as it is, read a column at a time.
             let parents = |p| parent_faces(&snap, &registry, &layer_of, p, blocks);
-            let plain = build_node_in(&snap, &registry, &layer_of, node, blocks, &parents);
+            let plain = build_node_in(&snap, &registry, &layer_of, node, blocks, &parents, None);
             let (a, b) = (
                 plain.geometry.as_ref().map(|g| &g.mesh),
                 tiled_build.geometry.as_ref().map(|g| &g.mesh),
@@ -2513,7 +2513,7 @@ mod tests {
                 generated >= own,
                 "level {level}: the generator read {generated} of its {own} columns from the job"
             );
-            mesh_chunk_with(&job, &registry, &layer_of, node, blocks, &chunk, None);
+            mesh_chunk_with(&job, &registry, &layer_of, node, blocks, &chunk, None, None);
             let more = remembered() - generated;
             assert!(
                 more < own,
@@ -3895,7 +3895,7 @@ mod tests {
             );
             assert_eq!(child.parent(), parent);
             let alone = build_node(&world, &registry, &layer, child, blocks);
-            let shared = build_node_shared(&world, &registry, &layer, child, blocks, &cache);
+            let shared = build_node_shared(&world, &registry, &layer, child, blocks, &cache, None);
             let vertices = |b: &BuiltNode| b.geometry.as_ref().map(|g| g.mesh.vertices.clone());
             assert_eq!(vertices(&alone), vertices(&shared), "{child:?}");
             built += alone.geometry.is_some() as usize;
