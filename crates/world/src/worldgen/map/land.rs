@@ -123,6 +123,26 @@ pub const GROUP_LEVEL_SEEN: usize = 2;
 /// stands over the water's edge.
 const GROUP_PEAK: f64 = 0.5;
 
+/// A lone island with its shape: see [`LandField::lone`].
+struct Lone {
+    /// The island: its middle and its half width.
+    isle: Island,
+    /// Its long axis, a unit vector.
+    axis: (f64, f64),
+    /// How many times as long as wide it is.
+    long: f64,
+    /// The smaller ones beside it: middle and radius.
+    beside: [(f64, f64, f64); 2],
+    /// How many of those there are.
+    count: usize,
+    /// How far from its middle its land reaches at most.
+    reach: f64,
+}
+
+/// The land field over which land 9 km off is taken to stand high enough to
+/// be in sight: no lone island is put in front of it.
+const LAND_SEEN: f64 = 0.2;
+
 /// Which kind of island a place stands on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandKind {
@@ -545,8 +565,9 @@ impl LandField {
         // gives way over a short stretch: with its full depth to the last it
         // ends in a trail of pools, one in every hollow of the fine octaves,
         // in a line across the plain.
-        let broad = base.sum - base.fine.unwrap_or(0.0);
-        let tail = clamp01((arm.depth - broad) / ARM_TAIL);
+        // (By the whole field, fine octaves and all: by the broad shape alone
+        // the shore there was one smooth arc, 70 km without an inlet.)
+        let tail = clamp01((arm.depth - base.sum) / ARM_TAIL);
         if tail <= 0.0 {
             return base.sum;
         }
@@ -594,24 +615,23 @@ impl LandField {
 
     /// The island candidate of cell `(i, j)` of [`ISLAND_CELL`] blocks: a pure
     /// function of the seed and the cell, whether or not an island stands there.
-    /// Its middle lies in the middle 60% of the cell, and with its shelf it
+    /// Its middle lies in the middle 40% of the cell, and with its shelf it
     /// never leaves the cell, so a sample looks at one candidate.
     pub fn island_candidate(&self, i: i64, j: i64) -> Island {
         let h = hash(self.seed + 81, i, j);
-        // Weighted to the small.
         let u = lo01(h >> 9);
         Island {
-            x: (i as f64 + 0.2 + 0.6 * lo01(h)) * ISLAND_CELL,
-            z: (j as f64 + 0.2 + 0.6 * hi01(h)) * ISLAND_CELL,
-            radius: ISLAND_RADIUS.0 + (ISLAND_RADIUS.1 - ISLAND_RADIUS.0) * u * u,
+            x: (i as f64 + 0.3 + 0.4 * lo01(h)) * ISLAND_CELL,
+            z: (j as f64 + 0.3 + 0.4 * hi01(h)) * ISLAND_CELL,
+            radius: ISLAND_RADIUS.0 + (ISLAND_RADIUS.1 - ISLAND_RADIUS.0) * u,
         }
     }
 
     /// The island of cell `(i, j)`, if one stands there: where the candidate
     /// lies in the sea with [`ISLAND_CLEAR`] blocks of water all round it.
     pub fn island(&self, i: i64, j: i64) -> Option<Island> {
-        let c = self.island_candidate(i, j);
-        (self.rules.islands && self.island_stands(i, j, &c)).then_some(c)
+        let lone = self.lone(i, j);
+        (self.rules.islands && self.island_stands(i, j, &lone)).then_some(lone.isle)
     }
 
     /// Whether the candidate `c` of cell `(i, j)` stands: its middle is at
@@ -620,7 +640,8 @@ impl LandField {
     /// within 2 km of an island. (The design's rule, the field at the middle
     /// under -0.03, left an island within 2 km of 116 mouths in 1,436: the
     /// field falls off a coast at very different rates.)
-    fn island_stands(&self, i: i64, j: i64, c: &Island) -> bool {
+    fn island_stands(&self, i: i64, j: i64, lone: &Lone) -> bool {
+        let c = &lone.isle;
         if let Some(&known) = self.isles.lock().unwrap().get(&(i, j)) {
             return known;
         }
@@ -644,15 +665,24 @@ impl LandField {
             (0.71, -0.71),
             (0.92, -0.38),
         ];
-        let edge = c.radius * (1.0 + ISLAND_WOBBLE);
+        let edge = lone.reach;
         let deep = self.seas(c.x, c.z).0;
         // One cell in four holds one, and a hash says which of each four, so
         // that they stand in no rows: a lone island is large and shows from
         // 16 km, so land stays in sight far out without a dot in every cell.
         let pick = hash(self.seed + 91, i.div_euclid(2), j.div_euclid(2)) % 4;
         let wanted = pick == (i.rem_euclid(2) + 2 * j.rem_euclid(2)) as u64;
+        // And none where high land is in sight anyway: land within 5 km
+        // whose field stands high 4 km further in.
+        let seen = || {
+            RING.iter().step_by(2).any(|&(a, b)| {
+                self.seas(c.x + a * 5000.0, c.z + b * 5000.0).0 >= 0.0
+                    && self.seas(c.x + a * 9000.0, c.z + b * 9000.0).0 > LAND_SEEN
+            })
+        };
         let stands = deep < 0.0
             && wanted
+            && !seen()
             && [0.0, 0.25, 0.5, 0.75, 1.0, 1.2].iter().all(|&s| {
                 let d = edge + s * ISLAND_CLEAR;
                 RING.iter()
@@ -662,9 +692,50 @@ impl LandField {
         stands
     }
 
+    /// The shape of the island of cell `(i, j)`: its long axis, how many
+    /// times as long as wide it is, and the one or two smaller ones beside it.
+    fn lone(&self, i: i64, j: i64) -> Lone {
+        let isle = self.island_candidate(i, j);
+        let h = hash(self.seed + 94, i, j);
+        let unit = |h: u64| {
+            let (a, b) = (lo01(h) - 0.5, hi01(h) - 0.5);
+            let l = (a * a + b * b).sqrt().max(1e-6);
+            (a / l, b / l)
+        };
+        let axis = unit(h);
+        let long = 1.0 + 0.6 * lo01(h >> 13);
+        // Two cells in five stand alone, two have one beside them, one has two.
+        let count = [0, 0, 1, 1, 2][(h >> 5) as usize % 5];
+        let mut beside = [(0.0, 0.0, 0.0); 2];
+        let mut reach = isle.radius * long * (1.0 + ISLAND_WOBBLE);
+        for (k, slot) in beside.iter_mut().enumerate().take(count) {
+            let g = hash(self.seed + 95, i * 2 + k as i64, j);
+            let (a, b) = unit(g);
+            // Off the main island's own edge, whichever way its axis lies.
+            let away = isle.radius * (1.55 + 0.45 * lo01(g >> 17));
+            let (along, across) = (a * away * long, b * away);
+            let r = isle.radius * (0.25 + 0.25 * lo01(g >> 27));
+            *slot = (
+                isle.x + along * axis.0 - across * axis.1,
+                isle.z + along * axis.1 + across * axis.0,
+                r,
+            );
+            reach = reach.max(away * long + r * (1.0 + ISLAND_WOBBLE));
+        }
+        Lone {
+            isle,
+            axis,
+            long,
+            beside,
+            count,
+            reach,
+        }
+    }
+
     /// How far `(x, z)` is from the middle of the island of its cell, as a
     /// share of the island's edge there (under 1: on the island), if the place
-    /// lies within the island's shelf, which ends at 2.
+    /// lies within the island's shelf, which ends at 2. The nearest of the
+    /// island and the smaller ones beside it.
     fn island_near(&self, x: f64, z: f64) -> Option<f64> {
         if !self.rules.islands {
             return None;
@@ -673,21 +744,31 @@ impl LandField {
             (x / ISLAND_CELL).floor() as i64,
             (z / ISLAND_CELL).floor() as i64,
         );
-        let c = self.island_candidate(i, j);
-        let d = ((x - c.x) * (x - c.x) + (z - c.z) * (z - c.z)).sqrt();
-        if d >= 2.0 * (1.0 + ISLAND_WOBBLE) * c.radius {
+        let lone = self.lone(i, j);
+        let c = &lone.isle;
+        let (dx, dz) = (x - c.x, z - c.z);
+        if (dx * dx + dz * dz).sqrt() >= 2.0 * lone.reach {
             return None;
         }
-        // The outline is pulled at by two noises, of the island's own size
-        // and of a third of it: no island is round.
-        let (w, v) = (1.2 * c.radius, 0.4 * c.radius);
-        let edge = c.radius
-            * (1.0
+        // The outline is pulled at by three noises, from the island's own
+        // size down to a sixth of it: no island is round, and no two alike.
+        let s = self.seed;
+        let pulled = |r: f64| {
+            let (w, v, u) = (1.2 * r, 0.45 * r, 0.17 * r);
+            r * (1.0
                 + ISLAND_WOBBLE
-                    * (0.65 * gradient_noise(self.seed + 82, x / w, z / w)
-                        + 0.35 * gradient_noise(self.seed + 90, x / v, z / v)));
-        let t = d / edge;
-        (t < 2.0 && self.island_stands(i, j, &c)).then_some(t)
+                    * (0.5 * gradient_noise(s + 82, x / w, z / w)
+                        + 0.3 * gradient_noise(s + 90, x / v, z / v)
+                        + 0.2 * gradient_noise(s + 96, x / u, z / u)))
+        };
+        let along = (dx * lone.axis.0 + dz * lone.axis.1) / lone.long;
+        let across = dz * lone.axis.0 - dx * lone.axis.1;
+        let mut t = (along * along + across * across).sqrt() / pulled(c.radius);
+        for &(bx, bz, r) in &lone.beside[..lone.count] {
+            let d = ((x - bx) * (x - bx) + (z - bz) * (z - bz)).sqrt();
+            t = t.min(d / pulled(r));
+        }
+        (t < 2.0 && self.island_stands(i, j, &lone)).then_some(t)
     }
 
     /// Where the groups of islands are, 0 to 1 at a place in km: a slow noise
@@ -709,7 +790,15 @@ impl LandField {
         }
         let s = self.seed;
         // A chain along the zero line of a slow noise: a drowned ridge.
-        let chain = (1.0 - gradient_noise(s + 85, qx / 38.0, qz / 38.0).abs() / 0.10).max(0.0);
+        // The noise's own zero lines like to run along its lattice, so it is
+        // read in a frame turned by 37 degrees, bent by a slower noise, with
+        // a second one in a frame turned by 60: no chain runs along an axis.
+        let (ux, uz) = (0.8 * qx - 0.6 * qz, 0.6 * qx + 0.8 * qz);
+        let (vx, vz) = (0.5 * qx + 0.866 * qz, 0.5 * qz - 0.866 * qx);
+        let bend = 0.4 * gradient_noise(s + 92, vx / 61.0 + 0.19, vz / 61.0 + 0.57);
+        let line = gradient_noise(s + 85, ux / 38.0 + 0.37 + bend, uz / 38.0 + 0.61 - bend)
+            + 0.4 * gradient_noise(s + 93, vx / 17.0 + 0.23, vz / 17.0 + 0.71);
+        let chain = (1.0 - line.abs() / 0.12).max(0.0);
         // The islands themselves: the sizes of a field's octaves, from a rock
         // of tens of blocks to an island of some km, and outlines to match.
         let blob = 0.55 * gradient_noise(s + 86, qx / 5.0, qz / 5.0)

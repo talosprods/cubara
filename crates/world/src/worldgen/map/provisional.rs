@@ -144,7 +144,7 @@ pub const ISLAND_CELL: f64 = 8192.0;
 /// stays inside the 24 nodes a window of map level 3 needs round a region.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_RADIUS: (f64, f64) = (450.0, 550.0);
+pub const ISLAND_RADIUS: (f64, f64) = (330.0, 520.0);
 /// How far an island's outline moves in and out, as a share of its radius.
 pub const ISLAND_WOBBLE: f64 = 0.45;
 /// How much open water an island has all round it, in blocks: no shore, and
