@@ -4196,7 +4196,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
-                winds: 0,
+                mean: 0,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
                 dir,
@@ -4212,7 +4212,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
-                winds: 0,
+                mean: 0,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
                 dir,
@@ -4228,7 +4228,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
-                winds: 0,
+                mean: 0,
             },
         };
         let patch = FarPatch {
@@ -4264,7 +4264,7 @@ fn far_shading_is_the_face_reference() {
         };
         let at = ((32 * frame.width + 32) * 4) as usize;
         let got = &frame.pixels[at..at + 3];
-        let want = (face_colour(&materials, &face, 10.0)
+        let want = (face_colour(&materials, &face)
             * face_open(&face, lighting.ao_floor)
             * face_light(n, &lighting))
         .to_array()
@@ -4326,7 +4326,7 @@ fn a_far_runs_padding_draws_nothing() {
         trees: 0,
         water: false,
         rock: 0,
-        winds: 0,
+        mean: 0,
     };
     // One face in a corner; and fifteen that cover the middle, a hundred
     // kilometres away.
@@ -4406,7 +4406,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         trees: 0,
         water: false,
         rock: 0,
-        winds: 0,
+        mean: 0,
     };
     let faces = [face];
     let patches = [FarPatch {
@@ -4450,14 +4450,14 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
     }
 }
 
-/// **Rock that winds is faded by the shader as by the reference**
-/// (`cubara_render::far::rock_fade`, `docs/ROCK_LAYERS.md` §3): a wall and a top of
-/// bare rock, seen from before the fade, from inside it and from beyond, straight,
-/// winding a little and in full.
+/// **The mean in a rock's colour is drawn as the reference says**
+/// (`cubara_render::far::face_colour`, `docs/ROCK_LAYERS.md` §3): a wall of bare rock
+/// in its own colour, with some of the mean of all rock in it and in the mean whole;
+/// a top in its own and in the mean.
 #[test]
-fn winding_rock_fades_as_the_reference_says() {
+fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
     use cubara_render::aggregate::face_light;
-    use cubara_render::far::{face_colour, face_open, FarParams, FarPatch, ROCK_FADE, WINDS_WHOLE};
+    use cubara_render::far::{face_colour, face_open, FarParams, FarPatch, MEAN_WHOLE};
     use cubara_render::{FarDir, FarFace, Lighting};
 
     let srgb = |c: f32| {
@@ -4476,20 +4476,17 @@ fn winding_rock_fades_as_the_reference_says() {
         },
         ..Lighting::default()
     };
-    let middle = (ROCK_FADE[0] + ROCK_FADE[1]) / 2.0;
-    let distances = [ROCK_FADE[0] - 100.0, middle, ROCK_FADE[1] + 400.0];
     let mut seen = std::collections::BTreeSet::new();
-    for (dir, winds) in [
+    for (dir, mean) in [
         (FarDir::NegZ, 0),
         (FarDir::NegZ, 11),
-        (FarDir::NegZ, WINDS_WHOLE),
+        (FarDir::NegZ, MEAN_WHOLE),
         (FarDir::Top, 0),
-        (FarDir::Top, WINDS_WHOLE),
+        (FarDir::Top, MEAN_WHOLE),
     ] {
         let wall = dir != FarDir::Top;
-        // A quad of 64 blocks a side seen from straight before it: its corners are as
-        // far from the eye as its middle, to a block or two. The darkest rock, the one
-        // farthest from the mean.
+        // A quad of 64 blocks a side seen from straight before it, of the darkest rock,
+        // the one farthest from the mean.
         let face = FarFace {
             dir,
             i0: 16,
@@ -4504,7 +4501,7 @@ fn winding_rock_fades_as_the_reference_says() {
             trees: 0,
             water: false,
             rock: 9,
-            winds,
+            mean,
         };
         let patch = FarPatch {
             origin: [0, 0],
@@ -4518,45 +4515,41 @@ fn winding_rock_fades_as_the_reference_says() {
             glam::vec3(1_056.0, 600.0, 1_056.0)
         };
         let v = (dir.normal() + glam::vec3(0.02, 0.02, 0.01)).normalize();
-        for distance in distances {
-            let shot = Shot {
-                width: 129,
-                height: 129,
-                camera: Some(((centre + v * distance).as_dvec3(), -v)),
-                lighting,
-                ..Shot::default()
-            };
-            let params = FarParams {
-                hole: None,
-                materials,
-            };
-            let frame = {
-                let _gpu = gpu_lifecycle::lock();
-                headless::render_with_far(Vec::new(), &[patch], Some(params), shot)
-            };
-            let Some(frame) = frame else {
-                headless::skip_or_require_gpu("winding_rock_fades_as_the_reference_says");
-                return;
-            };
-            let at = ((64 * frame.width + 64) * 4) as usize;
-            let got = &frame.pixels[at..at + 3];
-            let want = (face_colour(&materials, &face, distance)
-                * face_open(&face, lighting.ao_floor)
-                * face_light(dir.normal(), &lighting))
-            .to_array()
-            .map(srgb);
-            for c in 0..3 {
-                assert!(
-                    (got[c] as i32 - want[c]).abs() <= 2,
-                    "{dir:?}, winding {winds}, from {distance}: {got:?}, reference {want:?}"
-                );
-            }
-            seen.insert((wall, want));
+        let shot = Shot {
+            width: 129,
+            height: 129,
+            camera: Some(((centre + v * 400.0).as_dvec3(), -v)),
+            lighting,
+            ..Shot::default()
+        };
+        let params = FarParams {
+            hole: None,
+            materials,
+        };
+        let frame = {
+            let _gpu = gpu_lifecycle::lock();
+            headless::render_with_far(Vec::new(), &[patch], Some(params), shot)
+        };
+        let Some(frame) = frame else {
+            headless::skip_or_require_gpu("the_mean_in_a_rock_is_drawn_as_the_reference_says");
+            return;
+        };
+        let at = ((64 * frame.width + 64) * 4) as usize;
+        let got = &frame.pixels[at..at + 3];
+        let want = (face_colour(&materials, &face)
+            * face_open(&face, lighting.ao_floor)
+            * face_light(dir.normal(), &lighting))
+        .to_array()
+        .map(srgb);
+        for c in 0..3 {
+            assert!(
+                (got[c] as i32 - want[c]).abs() <= 2,
+                "{dir:?}, {mean} parts of the mean: {got:?}, reference {want:?}"
+            );
         }
+        seen.insert((wall, want));
     }
-    // Of the wall its own colour, two shares of the fade by eleven parts and two by all
-    // of it; of the top its own and two.
-    assert_eq!(seen.len(), 5 + 3, "{seen:?} tell nothing apart");
+    assert_eq!(seen.len(), 5, "{seen:?} tell nothing apart");
 }
 
 /// **The far terrain is behind the same haze as everything else** (F5): a
@@ -4597,7 +4590,7 @@ fn far_faces_are_hazed_by_distance() {
         trees: 0,
         water: false,
         rock: 0,
-        winds: 0,
+        mean: 0,
     };
     let patch = FarPatch {
         origin: [0, 0],
@@ -4629,7 +4622,7 @@ fn far_faces_are_hazed_by_distance() {
     };
     let at = ((32 * frame.width + 32) * 4) as usize;
     let got = &frame.pixels[at..at + 3];
-    let lit = face_colour(&materials, &face, eye.distance(centre))
+    let lit = face_colour(&materials, &face)
         * face_open(&face, lighting.ao_floor)
         * face_light(dir.normal(), &lighting);
     let amount = lighting.haze.amount(eye, centre);
@@ -6783,8 +6776,8 @@ fn maps_mountains() {
 
 /// **`rock_layers_far`**: the same valley and slopes with the rock in layers
 /// (`docs/ROCK_LAYERS.md` §7, PR 5), behind the switch the game does not turn yet. The
-/// stone that the slopes' steps show wears the colours of its beds near by, and goes
-/// over into the one mean of all rock farther off.
+/// stone that the slopes' steps show wears the mean colour of the beds in each wall:
+/// bands near by, and hardly more than the one mean of all rock farther off.
 #[test]
 fn rock_layers_far() {
     use cubara_world::map::maps::Maps;
@@ -7111,7 +7104,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         trees: 0,
         water: false,
         rock: 0,
-        winds: 0,
+        mean: 0,
     };
     let faces = [face];
     let patches = [cubara_render::far::FarPatch {
