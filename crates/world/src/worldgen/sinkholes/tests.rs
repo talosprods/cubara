@@ -230,6 +230,23 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
     assert!(taken.min(asked - taken) > 1_000, "{taken} of {asked}");
 }
 
+/// **Its floor is dry land**: over the sea's level, however low the land lies, and as far
+/// under the land as a sinkhole is deep. (Round the origin no cave lies ready for one so
+/// near the sea, so the rule is asked by itself.)
+#[test]
+fn no_floor_lies_under_the_sea() {
+    let [least, most] = DEPTH;
+    for land in SEA_LEVEL - 20..SEA_LEVEL + 60 {
+        let floors = floors_under(land);
+        let is_right =
+            |floor: i32| floor > SEA_LEVEL && (least..=most).contains(&(land + 1 - floor));
+        assert!(floors.clone().all(is_right), "{land}: {floors:?}");
+        if land > SEA_LEVEL + most {
+            assert_eq!(floors.len() as i32, most - least + 1, "{land}: {floors:?}");
+        }
+    }
+}
+
 /// **It is dry**: its floor lies over the sea's level, and no water stands or runs in it
 /// or right beside it.
 #[test]

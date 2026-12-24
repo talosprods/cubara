@@ -252,6 +252,12 @@ impl Sinkhole {
     }
 }
 
+/// The rows that a sinkhole's floor may have under land so high: as deep as one is, and
+/// dry land, over the sea's level.
+fn floors_under(land: i32) -> std::ops::Range<i32> {
+    (land + 1 - DEPTH[1]).max(SEA_LEVEL + 1)..land + 2 - DEPTH[0]
+}
+
 /// A direction turned on by another.
 fn times([a, b]: [i64; 2], [c, d]: [i64; 2]) -> [i64; 2] {
     [(a * c - b * d) / UNIT, (a * d + b * c) / UNIT]
@@ -386,8 +392,7 @@ impl WorldGen {
         let mouth = net.node(node);
         let land = self.unsunk();
         let own = land.top_at(mouth);
-        // (Its floor is dry land: over the sea's level.)
-        let rows = (own + 1 - DEPTH[1]).max(SEA_LEVEL + 1)..own + 2 - DEPTH[0];
+        let rows = floors_under(own);
         if rows.is_empty() {
             return None;
         }

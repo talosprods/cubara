@@ -508,8 +508,8 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
 - `V` goes through the canyons' ground rule: lifted land has its main levels under its own ground, and the squares on the river keep the
   river's level. A wall 390 high shows the plateau's levels high up and the river's low down, with the thin deep of the plateau between.
 - **A canyon stays an obstacle.** A mouth is a hole in a wall: he climbs or builds to it, or walks in from the terrace beside it. No piece is made to join rim and floor. A chain of
-  ramps and shafts down ten storeys of the deep is possible and rare [E]; step 5 runs `a_canyon_is_an_obstacle` (§12.21.10) with caves on and
-  counts the ways down that pass through a cave.
+  ramps and shafts down ten storeys of the deep is possible and rare [E]; `the_ways_up_a_canyon_through_its_caves` walks
+  the test canyons block by block, into every mouth and out of every other (step 5): @WAYS@
 
 ### 8.5 The sea, rivers and lakes
 
