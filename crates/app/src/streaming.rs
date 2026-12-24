@@ -2869,12 +2869,8 @@ impl NodeStreaming {
         far: bool,
     ) -> cubara_render::WaterView {
         cubara_render::WaterView {
-            under_water: eye_under_water(eye, |[x, y, z]| {
-                world.block_at(x, y, z, blocks) == blocks.water
-            }),
-            depth: eye_water_depth(eye, |[x, y, z]| {
-                world.block_at(x, y, z, blocks) == blocks.water
-            }),
+            under_water: eye_under_water(eye, |[x, y, z]| world.is_water_at(x, y, z, blocks)),
+            depth: eye_water_depth(eye, |[x, y, z]| world.is_water_at(x, y, z, blocks)),
             join: far.then(|| self.voxel_edge_blocks()),
             clock: 0.0,
         }
