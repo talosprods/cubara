@@ -15,7 +15,7 @@
 //! inputs are meshes, origins and a camera, nothing that knows what a `World`
 //! or a `NodeKey` is. See issue #38's tracking arc, sub-issue #110.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
@@ -830,6 +830,38 @@ pub fn chunks_affected_by_edit(pos: [i32; 3]) -> Vec<ChunkCoord> {
         }
     }
     out
+}
+
+/// Every chunk whose running water can change its mesh when the blocks at
+/// `changed` do, in order: a sheet asks for blocks further past its chunk's
+/// border than a block's faces do (`cubara_voxel::stream`'s `ASIDE` and
+/// `ABOVE`), and [`chunks_affected_by_edit`] is of those faces.
+///
+/// How high the water stands at a border is up to the blocks right beside it.
+/// How it foams there and which way it runs is not: left as it was, such a
+/// chunk would show a line along its border in the foam and the streaks.
+pub fn chunks_whose_water_reads(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    changed: impl IntoIterator<Item = [i32; 3]>,
+) -> Vec<ChunkCoord> {
+    use cubara_voxel::stream::{ABOVE, ASIDE};
+    let size = cubara_voxel::Chunk::SIZE as i32;
+    let (mut near, mut last) = (BTreeSet::new(), None);
+    for pos in changed {
+        let span = [(0, ASIDE), (1, ABOVE), (2, ASIDE)]
+            .map(|(k, r)| [pos[k] - r, pos[k] + r].map(|v| v.div_euclid(size)));
+        // Edits come a chunk at a time: most ask what the one before did.
+        if last.replace(span) == Some(span) {
+            continue;
+        }
+        let [xs, ys, zs] = span.map(|[from, to]| from..=to);
+        for (x, y) in xs.flat_map(|x| ys.clone().map(move |y| (x, y))) {
+            near.extend(zs.clone().map(|z| ChunkCoord::new(x, y, z)));
+        }
+    }
+    near.retain(|&chunk| world.water_runs_in(chunk, registry));
+    near.into_iter().collect()
 }
 
 /// How many cells of a node's own level the node and the one step around it
@@ -2861,6 +2893,48 @@ mod tests {
         assert_eq!(west, east);
         // Five corners of the surface, and the foot of either rim.
         assert_eq!(west.len(), 5 + 2, "{west:?}");
+    }
+
+    /// **A change is seen by all the water that reads it** (`WATER_FLOW.md`
+    /// T30): two blocks past the side of a sheet's chunk, and two under its
+    /// floor, where no block's face looks.
+    #[test]
+    fn a_change_past_a_chunks_border_remeshes_the_water_that_reads_it() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
+        let registry = BlockRegistry::load(&dir).expect("the game's own blocks");
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let named = |name: &str| registry.id_of(name).expect("a block of the game's");
+        let (stone, thick) = (named("cubara:stone"), named("cubara:water_flowing_1"));
+        let falls = named("cubara:water_falling");
+        // High over the land. A floor with water on it, from one chunk into
+        // the next, where a fall comes down two blocks past the border.
+        let mut beside = World::new();
+        for x in 12..20 {
+            beside.set_block(x, 407, 8, stone);
+            beside.set_block(x, 408, 8, thick);
+        }
+        beside.set_block(17, 409, 8, falls);
+        // A fall down through a chunk's floor, that will land beside it.
+        let mut under = World::new();
+        for y in 396..403 {
+            under.set_block(8, y, 8, falls);
+        }
+        let reads = ChunkCoord::new(0, 25, 0);
+        for (mut world, pos, now) in [(beside, [17, 410, 8], falls), (under, [9, 398, 8], stone)] {
+            let sheet = |world: &World| {
+                let node = NodeKey::new(0, [reads.x, reads.y, reads.z]);
+                let water = build_node(world, &registry, &|_| 0, node, blocks).water;
+                water.expect("water runs there").vertices
+            };
+            let before = sheet(&world);
+            world.set_block(pos[0], pos[1], pos[2], now);
+            assert_ne!(before, sheet(&world), "{pos:?} is read");
+            assert!(!chunks_affected_by_edit(pos).contains(&reads), "{pos:?}");
+            let anew = chunks_whose_water_reads(&world, &registry, [pos]);
+            assert!(anew.contains(&reads), "{pos:?}: {anew:?}");
+            let dry = |c: &ChunkCoord| !world.water_runs_in(*c, &registry);
+            assert!(!anew.iter().any(dry), "{pos:?}: {anew:?}");
+        }
     }
 
     /// **What a node reads beside its water is what the neighbour holds**

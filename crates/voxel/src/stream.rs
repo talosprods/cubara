@@ -18,10 +18,10 @@ use crate::voxel::WATER_SURFACE_DROP_16THS;
 use crate::{BlockId, Chunk};
 
 const SIZE: i32 = Chunk::SIZE as i32;
-/// How far round the chunk a corner looks, in blocks: beside it, and up and
-/// down.
-const ASIDE: i32 = 2;
-const ABOVE: i32 = 5;
+/// How far past its chunk's sides, and over and under it, a sheet asks for
+/// blocks. A change there is a change of the sheet.
+pub const ASIDE: i32 = 2;
+pub const ABOVE: i32 = 5;
 
 /// How full a block that runs is, in sixteenths: falling, then from the
 /// thickest (`FluidState::Flowing`'s 1) to the thinnest.
@@ -237,17 +237,39 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
     }
 
     /// Which way the water in `p` runs over the ground, 1 to 8 as
-    /// [`FLOW`](crate::water::FLOW) counts them: from the higher water to the
-    /// lower, and over an edge.
+    /// [`FLOW`](crate::water::FLOW) counts them: where it and the surfaces
+    /// round it pull together ([`pull`](Self::pull)), each no further up or
+    /// down than a block for every block aside. By its own pull alone, on
+    /// steps that kink, a block turned another way than the next one, and the
+    /// streaks were a herringbone.
+    fn way(&self, p: [i32; 3]) -> u32 {
+        let Some(own) = self.top(p) else {
+            return compass(self.pull(p));
+        };
+        let round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| [dx, dz]));
+        let pulls = round.filter_map(|[dx, dz]: [i32; 2]| {
+            let far = dx.abs() + dz.abs();
+            (0..=far)
+                .flat_map(|up| [p[1] - up, p[1] + up])
+                .map(|y| [p[0] + dx, y, p[2] + dz])
+                .find(|&q| self.top(q).is_some_and(|t| (t - own).abs() <= 16 * far))
+                .filter(|&q| matches!(self.at(q), Is::Water { runs: true, .. }))
+                .map(|q| self.pull(q))
+        });
+        compass(pulls.fold([0; 2], |all, pull| [all[0] + pull[0], all[1] + pull[1]]))
+    }
+
+    /// How hard the water in `p` is pulled along x and z: from the higher
+    /// water to the lower, and over an edge.
     ///
     /// Where rock stands on one side, or ground the water has not come over,
     /// the side across from it counts for both. So the blocks along a wall run
     /// as those beside them do, and water that spreads is a fan: counted as
     /// level, each turned by 45 degrees from the next, and its streaks were
     /// parquet.
-    fn way(&self, [x, y, z]: [i32; 3]) -> u32 {
+    fn pull(&self, [x, y, z]: [i32; 3]) -> [i32; 2] {
         let Is::Water { full: own, .. } = self.at([x, y, z]) else {
-            return 1;
+            return [0; 2];
         };
         let less = |dx: i32, dz: i32| {
             let n = [x + dx, y, z + dz];
@@ -263,10 +285,10 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             (None, Some(back)) => -2 * back,
             (None, None) => 0,
         };
-        compass([
+        [
             along(less(1, 0), less(-1, 0)),
             along(less(0, 1), less(0, -1)),
-        ])
+        ]
     }
 
     /// Lay the faces of the water in `p`.
@@ -524,6 +546,29 @@ mod tests {
         for x in 2..12 {
             assert_eq!(at(x) - at(x + 1), 16, "it slants as the steps do");
         }
+    }
+
+    /// Down open steps the blocks at its sides run as those in its middle do,
+    /// though each of them has an edge to go over sideways: no herringbone.
+    #[test]
+    fn down_open_steps_all_of_it_runs_one_way() {
+        // Treads two blocks long, the water three wide on them, as the rule
+        // makes it.
+        let mesh = laid(|[x, y, z]| {
+            let up = y - (10 - x.div_euclid(2));
+            match (up, x.rem_euclid(2)) {
+                (..=0, _) => "stone",
+                _ if (z - 5).abs() > 1 => "",
+                (1, 0) => "falls",
+                (2, 0) => "2",
+                (1, 1) => "1",
+                _ => "",
+            }
+        });
+        let quads = quads(&mesh);
+        let tops = quads.iter().filter(|q| q[0].1.face() == Face::PosY);
+        let ways: Vec<u32> = tops.map(|q| q[0].1.flow().0).collect();
+        assert_eq!(ways, [1; 3 * SIZE as usize]);
     }
 
     /// Down higher steps it falls: a wall from each lip to the next step, that

@@ -1203,17 +1203,18 @@ mod tests {
     /// what they were, and taken back leaves the vertex it was.
     #[test]
     fn what_a_water_vertex_carries_does_not_overlap() {
-        use crate::water::{FALLING, LANES, MAX_FOAM, MAX_SPEED};
+        use crate::water::{FALLING, LANES, MAX_FOAM, MAX_SPEED, MAX_THIN};
         let still = Vertex::new(1, 2, 3, 3, Face::PosZ, 0, 4, 5);
         let read = |v: Vertex| {
             let ((way, speed), [x, z]) = (v.flow(), v.shift());
-            let run = [v.foam() as i32, x, z, v.sheet() as i32, v.lane() as i32];
+            let (sheet, lane, thin) = (v.sheet() as i32, v.lane() as i32, v.thin() as i32);
+            let run = [v.foam() as i32, x, z, sheet, lane, thin];
             let place = [v.node_index(), v.drop_16ths(), way, speed].map(|v| v as i32);
             (place, run, v.beside())
         };
         // In the order they are read; the drop before the flow, as it asks.
         type Set = fn(Vertex, bool) -> Vertex;
-        let sets: [Set; 9] = [
+        let sets: [Set; 10] = [
             |v, on| v.with_node_index(if on { NODE_INDEX_MASK } else { 0 }),
             |v, on| v.with_drop(if on { MAX_DROP_16THS } else { 0 }),
             |v, on| v.with_flow(if on { FALLING } else { 0 }, if on { MAX_SPEED } else { 0 }),
@@ -1223,10 +1224,11 @@ mod tests {
             |v, on| v.with_sheet(if on { Sheet::Mist } else { Sheet::Water }),
             |v, on| v.with_lane(if on { LANES - 1 } else { 0 }),
             |v, on| v.with_beside(if on { u8::MAX } else { 0 }),
+            |v, on| v.with_thin(if on { MAX_THIN } else { 0 }),
         ];
-        let nothing = ([0; 4], [0; 5], 0);
+        let nothing = ([0; 4], [0; 6], 0);
         assert_eq!(read(still), nothing);
-        let most = [MAX_FOAM as i32, 15, -15, 3, 15];
+        let most = [MAX_FOAM as i32, 15, -15, 3, 15, MAX_THIN as i32];
         let place = [NODE_INDEX_MASK, MAX_DROP_16THS, FALLING, MAX_SPEED].map(|v| v as i32);
         let mut all = still;
         for (i, set) in sets.into_iter().enumerate() {
