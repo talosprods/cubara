@@ -396,7 +396,6 @@ impl Game {
         // is the same moment the old code stood the player on the ground.
         let cfg = Config {
             world: paths.world.clone(),
-            autosave_ticks: 0,
             ..Config::default()
         };
         // **Hosted, but not yet joined.** A server with no assets has no
@@ -937,6 +936,11 @@ impl Game {
         // the server did, and reports what needs re-meshing. A catch-up of five
         // ticks that broke the same chunk five times is one re-mesh.
         self.sync()
+    }
+
+    /// Keep this game off the disk while it runs.
+    pub fn no_autosave(&mut self) {
+        self.cfg.autosave_ticks = 0;
     }
 
     /// Write the world to disk (#179). The server owns the world, so it owns

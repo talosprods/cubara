@@ -807,6 +807,16 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// Every way out saves: the red button, and also Cmd+Q, Quit in the menu
+    /// bar, logging out and shutting down, which tell no window anything.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if self.bench.is_none() {
+            self.game.save();
+        }
+        // The benchmark child is ours: it must not outlive the window.
+        self.stop_tuning();
+    }
+
     /// The wait after a skipped frame is over: ask for the next one.
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if let (StartCause::ResumeTimeReached { .. }, Some(renderer)) = (cause, &self.renderer) {
@@ -828,9 +838,6 @@ impl ApplicationHandler for App {
                 // phase 1 delivers a world that "is still there after you close
                 // it", and until now closing it was exactly when it stopped
                 // being there.
-                self.game.save();
-                // The benchmark child is ours: it must not outlive the window.
-                self.stop_tuning();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
@@ -2081,6 +2088,10 @@ fn main() {
         hour: day::Hour::of_flags(hour.map(|m| m.share), day_seconds, window_walk),
         ..App::default()
     };
+    // A benchmark is not somebody's game: it keeps nothing.
+    if app.bench.is_some() {
+        app.game.no_autosave();
+    }
     event_loop.run_app(&mut app).expect("run app");
 }
 
