@@ -650,8 +650,8 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
   more under their surface, and none. What is left are the sinkholes, @SUNK@ in those places, each with a slope to walk down (`a_sinkhole_can_be_walked_in_and_out`).
 - A test that needs many pits, or caves in a coarse cell, stands on the picture tests' land (§9's group A). A test that needs one place where the sky sees a floor under a
   column's surface asks `places::pits`, which gives a sinkhole's open wall in the game.
-- Tests: `the_test_land_keeps_its_caves_bit_identical` (the value from before they were frozen). `land_that_lies_ill_is_refused_whatever_lies_under_it` and
-  `the_valleys_of_a_jobs_sinkholes_are_made_ready`, for two faults of step 4 that nothing had caught.
+- Tests: `the_test_land_keeps_its_caves_bit_identical` (the value from before they were frozen). For three faults of step 4 that nothing had caught:
+  `land_that_lies_ill_is_refused_whatever_lies_under_it`, `the_valleys_of_a_jobs_sinkholes_are_made_ready`, `no_floor_lies_under_the_sea`.
 - Triangles, and the chunks that have both a cave's face and the open air's (for LIGHT's step 7): @CENSUS@
 
 **Step 6. Lakes, streams and drowned caves.** A new `WORLDGEN_VERSION`.
