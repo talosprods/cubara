@@ -1693,6 +1693,8 @@ mod tests {
                     hardness: Some(1),
                     tool: None,
                     interact: Interact::None,
+                    wood: cubara_voxel::Wood::None,
+                    sapling_of: None,
                 },
             )
         };
@@ -2176,6 +2178,7 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 2,
+                leaf_reach: 6,
             }),
             ..ground
         };

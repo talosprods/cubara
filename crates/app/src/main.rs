@@ -1200,6 +1200,7 @@ impl ApplicationHandler for App {
                 } else {
                     menu_text(&self.game)
                 };
+                renderer.set_props(self.game.plants_in_sight());
                 let presented = renderer.render(
                     camera,
                     self.game.selected_block(),

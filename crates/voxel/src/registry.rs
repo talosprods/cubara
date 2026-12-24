@@ -33,6 +33,11 @@ use crate::mesh::Face;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Shape {
     Full,
+    /// Two crossed pictures, not solid: a plant (`docs/SEASONS.md` §8.2). The
+    /// terrain's mesher draws nothing for it; the props pass does
+    /// (`cubara_render::props`). A material's one shape names the block, as
+    /// `Full` does.
+    Cross,
 }
 
 impl Shape {
@@ -41,7 +46,7 @@ impl Shape {
     /// shape would append a suffix (e.g. a stairs variant).
     fn expand(self, material_name: &str) -> String {
         match self {
-            Shape::Full => material_name.to_string(),
+            Shape::Full | Shape::Cross => material_name.to_string(),
         }
     }
 }
@@ -120,6 +125,14 @@ pub struct Material {
     /// block is for the hand, which no tool beats.
     #[serde(default)]
     pub tool: Option<ToolKind>,
+    /// What this block is in a tree (`docs/SEASONS.md` §8.4). Absent: nothing.
+    #[serde(default)]
+    pub wood: Wood,
+    /// The structure this block is the sapling of, by name (`cubara:oak`): it
+    /// is planted on the ground that structure's `grows_on` names, with air
+    /// above (`SEASONS.md` §8.2). Absent: not a sapling.
+    #[serde(default)]
+    pub sapling_of: Option<String>,
     /// What right-clicking this block does, if anything.
     #[serde(default)]
     pub interact: Interact,
@@ -197,6 +210,9 @@ pub enum DropRule {
     Nothing,
     /// Yield exactly this.
     Item(ItemDrop),
+    /// Yield this, one time in `one_in`, rolled with the world's own dice
+    /// (leaves and their sapling, `docs/SEASONS.md` §8.2). Otherwise nothing.
+    Chance { item: ItemDrop, one_in: u32 },
 }
 
 /// A specific drop: which item, and how many.
@@ -204,6 +220,20 @@ pub enum DropRule {
 pub struct ItemDrop {
     pub item: String,
     pub count: u8,
+}
+
+/// What a block is in a tree: the one thing the fall of leaves reads
+/// (`docs/SEASONS.md` §8.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum Wood {
+    #[default]
+    None,
+    /// A trunk: what leaves hold on to.
+    Log,
+    /// A leaf of a tree. Without a trunk within its species' reach it falls.
+    Leaves,
+    /// A leaf somebody placed: it holds nothing and stays for ever.
+    PlacedLeaves,
 }
 
 /// A validation failure while building a [`BlockRegistry`]. Every variant
@@ -288,6 +318,9 @@ struct Entry {
     requires_tier: u8,
     hardness: Option<u32>,
     tool: Option<ToolKind>,
+    wood: Wood,
+    sapling_of: Option<String>,
+    cross: bool,
     interact: Interact,
     pass: RenderPass,
 }
@@ -351,6 +384,9 @@ impl BlockRegistry {
             requires_tier: u8,
             hardness: Option<u32>,
             tool: Option<ToolKind>,
+            wood: Wood,
+            sapling_of: Option<String>,
+            cross: bool,
             interact: Interact,
             pass: RenderPass,
         }
@@ -384,6 +420,9 @@ impl BlockRegistry {
                     requires_tier: material.requires_tier,
                     hardness: material.hardness,
                     tool: material.tool,
+                    wood: material.wood,
+                    sapling_of: material.sapling_of.clone(),
+                    cross: shape == Shape::Cross,
                     interact: material.interact,
                     pass: material.pass,
                 });
@@ -407,6 +446,9 @@ impl BlockRegistry {
             requires_tier: 0,
             hardness: None,
             tool: None,
+            wood: Wood::None,
+            sapling_of: None,
+            cross: false,
             interact: Interact::None,
             pass: RenderPass::Opaque,
         }];
@@ -425,6 +467,9 @@ impl BlockRegistry {
                 requires_tier: e.requires_tier,
                 hardness: e.hardness,
                 tool: e.tool,
+                wood: e.wood,
+                sapling_of: e.sapling_of,
+                cross: e.cross,
                 interact: e.interact,
                 pass: e.pass,
             });
@@ -458,6 +503,26 @@ impl BlockRegistry {
     /// Which tool `id` is for, if it names one (§4.2).
     pub fn tool(&self, id: BlockId) -> Option<ToolKind> {
         self.entries.get(id.0 as usize).and_then(|e| e.tool)
+    }
+
+    /// What `id` is in a tree: a log, a leaf, a placed leaf, or nothing.
+    pub fn wood(&self, id: BlockId) -> Wood {
+        self.entries
+            .get(id.0 as usize)
+            .map(|e| e.wood)
+            .unwrap_or_default()
+    }
+
+    /// The structure `id` is the sapling of, if it is one.
+    pub fn sapling_of(&self, id: BlockId) -> Option<&str> {
+        self.entries
+            .get(id.0 as usize)
+            .and_then(|e| e.sapling_of.as_deref())
+    }
+
+    /// Whether `id` is drawn as two crossed pictures ([`Shape::Cross`]).
+    pub fn is_cross(&self, id: BlockId) -> bool {
+        self.entries.get(id.0 as usize).is_some_and(|e| e.cross)
     }
 
     /// What right-clicking `id` does.
@@ -609,6 +674,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         )
     }
@@ -663,6 +730,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         )
     }
@@ -681,6 +750,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         )
     }
@@ -807,6 +878,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         );
         let b = (
@@ -822,6 +895,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         );
         let err = BlockRegistry::from_materials(vec![a, b]).unwrap_err();
@@ -850,6 +925,8 @@ mod tests {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         )])
         .expect("valid");
@@ -873,6 +950,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: crate::Wood::None,
+                sapling_of: None,
             },
         );
         let err = BlockRegistry::from_materials(vec![material]).unwrap_err();
@@ -1046,7 +1125,11 @@ mod tests {
 
     /// Blocks that are for the hand, whatever one holds (`ORES_AND_TOOLS.md`
     /// §4.2): leaves and torches. Water has no hardness and cannot be broken.
-    const FOR_THE_HAND: &[&str] = &["cubara:oak_leaves"];
+    const FOR_THE_HAND: &[&str] = &[
+        "cubara:oak_leaves",
+        "cubara:oak_leaves_placed",
+        "cubara:oak_sapling",
+    ];
 
     #[test]
     fn every_block_that_can_break_names_its_tool() {

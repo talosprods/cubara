@@ -20,6 +20,7 @@ use cubara_voxel::{BlockId, Chunk, ChunkCoord, NodeChunk};
 
 use crate::block_entity::{BlockEntities, Furnace};
 use crate::chunk_state::{ChunkStates, Woken};
+use crate::due::DueList;
 use crate::node::NodeKey;
 use crate::region::region_of;
 use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
@@ -112,6 +113,29 @@ impl EditMap {
         self.regions.iter().map(|(k, r)| (*k, r))
     }
 
+    /// Every edit in the box `lo..hi` (exclusive on every axis), ascending.
+    /// Same scan as [`any_in_box`](Self::any_in_box).
+    pub fn in_box(&self, lo: [i32; 3], hi: [i32; 3]) -> Vec<([i32; 3], BlockId)> {
+        if lo.iter().zip(&hi).any(|(l, h)| l >= h) {
+            return Vec::new();
+        }
+        let first = Self::region_key(lo);
+        let last = Self::region_key([hi[0] - 1, hi[1] - 1, hi[2] - 1]);
+        let mut out = Vec::new();
+        for (_, region) in self
+            .regions
+            .range((first.0, i32::MIN, i32::MIN)..=(last.0, i32::MAX, i32::MAX))
+            .filter(|(k, _)| (first.1..=last.1).contains(&k.1) && (first.2..=last.2).contains(&k.2))
+        {
+            for (p, b) in region.range([lo[0], i32::MIN, i32::MIN]..[hi[0], i32::MIN, i32::MIN]) {
+                if (lo[1]..hi[1]).contains(&p[1]) && (lo[2]..hi[2]).contains(&p[2]) {
+                    out.push((*p, *b));
+                }
+            }
+        }
+        out
+    }
+
     /// Whether any edit lies in the box `lo..hi` (exclusive on every axis).
     /// Only the regions the box overlaps are looked at, and within each, only
     /// the x span -- edits are ordered by x first, so that is one range scan.
@@ -175,6 +199,9 @@ pub struct World {
     /// edits are one; see [`crate::block_entity`] for why they live beside
     /// the edits rather than on the chunk.
     block_entities: BlockEntities,
+    /// What will happen, and when (`docs/SEASONS.md` §8.1): the world's own
+    /// list, not a chunk's. See [`crate::due`].
+    due: DueList,
     /// Where each chunk is in its simulation lifecycle
     /// (`PHASE2_ARCHITECTURE.md` §11). Sparse: a chunk with no entry is
     /// `Generated`, which is what an untouched chunk is.
@@ -192,6 +219,7 @@ impl Clone for World {
         Self {
             terrain: self.terrain.clone(),
             block_entities: self.block_entities.clone(),
+            due: self.due.clone(),
             chunk_states: self.chunk_states.clone(),
             clone_generation: self.clone_generation + 1,
         }
@@ -204,6 +232,7 @@ impl PartialEq for World {
     fn eq(&self, other: &Self) -> bool {
         self.terrain == other.terrain
             && self.block_entities == other.block_entities
+            && self.due == other.due
             && self.chunk_states == other.chunk_states
     }
 }
@@ -264,6 +293,7 @@ impl World {
                 edits: Arc::new(EditMap::default()),
             },
             block_entities: BlockEntities::new(),
+            due: DueList::new(),
             chunk_states: ChunkStates::new(),
             clone_generation: 0,
         }
@@ -317,6 +347,20 @@ impl World {
         ChunkCoord::from_block(x, y, z)
     }
 
+    /// Turn every edit that is `from` into `to`; how many. For a save from
+    /// before the two were told apart (`SEASONS.md` §8.4).
+    pub fn rename_edits(&mut self, from: BlockId, to: BlockId) -> usize {
+        let found: Vec<[i32; 3]> = self
+            .edits()
+            .filter(|&(_, block)| block == from)
+            .map(|(pos, _)| pos)
+            .collect();
+        for pos in &found {
+            self.set_block(pos[0], pos[1], pos[2], to);
+        }
+        found.len()
+    }
+
     pub fn furnace_at(&self, pos: [i32; 3]) -> Option<&Furnace> {
         self.block_entities.get(&pos)
     }
@@ -366,6 +410,16 @@ impl World {
     /// can mutate them one at a time without holding a borrow on the map.
     pub fn block_entity_positions(&self) -> Vec<[i32; 3]> {
         self.block_entities.keys().copied().collect()
+    }
+
+    /// The list of what will happen (`SEASONS.md` §8.1).
+    pub fn due(&self) -> &DueList {
+        &self.due
+    }
+
+    /// The list, for mutation: the server is the only writer.
+    pub fn due_mut(&mut self) -> &mut DueList {
+        &mut self.due
     }
 
     /// The chunk lifecycle table (§11).
@@ -573,6 +627,35 @@ impl WorldSnapshot {
         }
     }
 
+    /// The plants within `radius` blocks of `centre` (a cube), by position:
+    /// what the props pass is handed (`SEASONS.md` §8.2).
+    pub fn plants_near(
+        &self,
+        centre: [i32; 3],
+        radius: i32,
+        blocks: TerrainBlocks,
+    ) -> Vec<[i32; 3]> {
+        if blocks.plant == BlockId::AIR {
+            return Vec::new();
+        }
+        let lo = centre.map(|c| c - radius);
+        let hi = centre.map(|c| c + radius + 1);
+        self.edits
+            .in_box(lo, hi)
+            .into_iter()
+            .filter(|&(_, b)| blocks.is_plant(b))
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// Whether the block at `(x, y, z)` is a plant ([`TerrainBlocks::is_plant`]):
+    /// only ever an edit, since the land makes none.
+    pub fn is_plant_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
+        self.edits
+            .get(&[x, y, z])
+            .is_some_and(|&block| blocks.is_plant(block))
+    }
+
     /// Whether the block at world coordinates `(x, y, z)` is water (issue
     /// #343 decision 1): a player edit if one exists there, otherwise the
     /// terrain -- the same two steps as [`is_solid_at`](Self::is_solid_at),
@@ -667,8 +750,10 @@ impl WorldSnapshot {
         max_dist: f32,
         blocks: TerrainBlocks,
     ) -> Option<crate::RayHit> {
+        // A plant stops the ray, so it can be aimed at and dug; it does not stop
+        // a body (`is_solid_at`).
         crate::raycast(origin, dir, max_dist, |b| {
-            self.is_solid_at(b[0], b[1], b[2], blocks)
+            self.is_solid_at(b[0], b[1], b[2], blocks) || self.is_plant_at(b[0], b[1], b[2], blocks)
         })
     }
 
@@ -1208,6 +1293,8 @@ mod tests {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         )])
         .expect("fixture registry is valid")
@@ -1235,6 +1322,7 @@ mod tests {
             soil: BlockId::STONE,
             stone: BlockId::STONE,
             rock: TerrainBlocks::plain_rock(BlockId::STONE),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }
@@ -1310,6 +1398,7 @@ mod tests {
             ores: OreSet::EMPTY,
             grass: stone,
             rock: TerrainBlocks::plain_rock(stone),
+            plant: cubara_voxel::BlockId::AIR,
             soil: stone,
             stone,
             water: BlockId(u16::MAX),
@@ -1376,6 +1465,7 @@ mod tests {
             soil: BlockId(4),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         };
         // Deliberately none of the three above: an edit is not drawn from the
@@ -1523,6 +1613,7 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 1,
+                leaf_reach: 6,
             }),
             ..dry
         };
@@ -1818,12 +1909,14 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
+                leaf_reach: 6,
             }),
             ores: OreSet::EMPTY,
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }
@@ -2008,6 +2101,7 @@ mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }
