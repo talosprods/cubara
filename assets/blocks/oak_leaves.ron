@@ -14,4 +14,7 @@ Material(
     // 0.2 s bare-handed. Absent would mean unbreakable, so every shipped
     // block declares one.
     hardness: Some(12),
+    // Light comes through leaves, but daylight falls no further for nothing:
+    // that is the shade under a tree (docs/LIGHT.md 4.1).
+    light: Some(Dim),
 )
