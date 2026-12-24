@@ -119,7 +119,7 @@ fn a_far_patch_wears_its_beds() {
     eprintln!("{met:?}");
     let gen = WorldGen::with_maps(1000, Maps::with_layers(maps_seed(1000)));
     let (x, z) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
-    for level in [3, 4, 5, 7] {
+    for level in [0, 2, 3, 4, 5, 7] {
         let key = PatchKey::containing(level, i64::from(x), i64::from(z));
         let patch = patch(&gen, key);
         check(&gen, &patch, &patch.faces, &mut met);

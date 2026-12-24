@@ -142,7 +142,8 @@ impl Beds {
             return Some(beds);
         }
         let q = key.quad() as i32;
-        let middle = |o: i64, k: usize| (o + k as i64 * i64::from(q)) as i32 - q / 2;
+        // The column at the middle of quad `k - 1`: the ring begins one quad out.
+        let middle = |o: i64, k: usize| (o + k as i64 * i64::from(q)) as i32 - q + q / 2;
         let [ox, oz] = key.origin();
         let ends = |o: i64| [middle(o, 0), middle(o, TOPS_SIDE - 1)];
         let ([x0, x1], [z0, z1]) = (ends(ox), ends(oz));
