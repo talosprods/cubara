@@ -4641,14 +4641,14 @@ mod tests {
 
     /// **The wind carries the clouds on between two maps**: a picture made with
     /// a map of a while ago is the picture of now, and not of then. Seen with a
-    /// clock of a quarter of a second a frame, at which the first map is 22 s
-    /// old when it comes to show, and 41 s when the next has taken over most of
-    /// the way: the wind moves the clouds straight up 4 and 7 degrees in that.
-    /// Without it they would stand still, and jump at every new map. Not all of
-    /// the difference goes: in that time the clouds have grown as well, and the
-    /// veils and the heaps' tops stand higher than the base the wind is for.
-    /// Two pictures of a moment each, the first moved by hand, leave 0.65 to
-    /// 0.71 of it.
+    /// clock of a quarter of a second a frame, at which the first map is 42 s
+    /// old when it has come up: the wind moves the clouds straight up 7 degrees
+    /// in that. That map is the second of the two that show until then, and the
+    /// first of them from the next frame on: a picture of each. Without the wind
+    /// the clouds would stand still, and jump at every new map. Not all of the
+    /// difference goes: in that time they have grown as well, and the veils and
+    /// the heaps' tops stand higher than the base the wind is for. Two pictures
+    /// of a moment each, the first moved by hand, leave 0.65 to 0.71 of it.
     #[test]
     fn the_wind_carries_the_clouds_on_between_two_maps() {
         const SECOND: f64 = 1.0 / 3000.0;
@@ -4695,9 +4695,10 @@ mod tests {
             bytes.map(|(a, b)| u32::from(a.abs_diff(*b))).sum()
         };
         // The first map is of the first frame's moment, and there after 88: 24
-        // frames of noise, 64 of the map. It shows alone for a hundred more.
+        // frames of noise, 64 of the map. It comes up in 80 more, and then the
+        // second begins to take over.
         let then = exact(start + 0.25 * SECOND);
-        for frames in [90, 74] {
+        for frames in [167, 3] {
             let (days, shown) = run(frames);
             let now = exact(days);
             let (from_now, still) = (off(&shown, &now), off(&then, &now));

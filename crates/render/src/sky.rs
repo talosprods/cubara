@@ -539,7 +539,7 @@ mod tests {
                 assert!(seen >= 2.0, "minute {minute}: {seen} on {name}");
             }
         }
-        assert!(kept[0] < 0.95, "the night's water keeps {}", kept[0]);
+        assert!(kept[0] < 0.85, "the night's water keeps {}", kept[0]);
         // By day it is as it always was, and so is the line.
         assert!(kept[4 * 60..20 * 60].iter().all(|&s| s == 1.0));
         assert_eq!(outline_colour(&Sky::at(0.5)), Vec3::ZERO);
