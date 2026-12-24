@@ -1930,28 +1930,27 @@ mod tests {
         let squares = (0..81).map(|k| [cx * 16 - 64 + k % 9 * 16, cz * 16 - 64 + k / 9 * 16]);
         let at = squares.max_by_key(even).expect("a square");
         let counted = [0, 1, 2].map(|case| compared(&world, at, case));
-        // Counted on the branch, 2026-12-23: 1,483 of the 92,160 cells are
-        // water with no oak (a shallow shore); the oak on the seabed has 211
-        // blocks here, 4 of them where the sea is without it. Four cells are
-        // few, and they are what the tree's rule is judged on: each is one
+        // Of the 92,160 cells 1,712 are water with no oak; the oak on the
+        // seabed has 235 blocks here, 9 of them where the sea is without it.
+        // They are what the tree's rule is judged on: each is one
         // `is_water_at` says "water" of once that rule is gone.
         let [bare, on_grass, on_the_bed] = counted;
         println!(
             "{bare:?}, on grass {on_grass:?}, on the bed {on_the_bed:?}, in caves {flooded:?}"
         );
-        // (731 cells of water on the land of world version 9: the shore the
-        // rule finds there is steeper. Over 500 is still a shore.)
+        // (Asked round the shore chunk itself until the caves lay along cracks:
+        // 731 cells of water there on the land of world version 9, 459 of them
+        // the sea's and 272 in flooded caves, which the game has no more.)
         assert!(
-            bare[0] > 500 && bare[1] > 1000,
+            bare[0] > 1000 && bare[1] > 1000,
             "{bare:?}: too little water, or too little of anything else"
         );
         assert_eq!(bare[2], 0, "no oak, no tree");
         assert_eq!(bare[4], 0, "{bare:?}: water in a cave of the game");
         assert!(on_grass[2] > 100, "{on_grass:?}: hardly a tree on the land");
         assert_eq!(on_grass[3], 0, "{on_grass:?}: an oak on grass in the sea");
-        // (2 on the shore of the land of world version 9, 4 before it.)
         assert!(
-            on_the_bed[3] >= 2,
+            on_the_bed[3] >= 4,
             "{on_the_bed:?}: no block of a tree stands in the sea, so nothing here \
              tells that a tree wins over the water"
         );

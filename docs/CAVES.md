@@ -289,8 +289,8 @@ under a cone, over 100 pipes; catches a crack that is asked before the volcano).
 
 ## 5. How it is to be in one
 
-The lengths and shares below were counted in step 1 by `examples/cave_plan`, from the real rule on the game's own land: 64 km² round the
-four eyes of the gate. The design began with a sum on an endless lattice with no land over it. Real caves came out shorter, since the ground
+The lengths and shares below were counted by `examples/cave_plan`, from the real rule on the game's own land: 64 km² round the
+four eyes of the gate, in step 1 and again in step 5, on the land of world version 9 (these numbers). The design began with a sum on an endless lattice with no land over it. Real caves came out shorter, since the ground
 cuts the two highest storeys off in every valley, so the chance went up from 0.30 to 0.33.
 
 | | |
@@ -298,16 +298,16 @@ cuts the two highest storeys off in every valley, so the chance went up from 0.3
 | **Headroom** | A gallery is 3 to 5 high and 3 to 6 wide in rock of number 4. Never under 2 high and 1 wide: the player is 1.8 by 0.6 [R: `physics.rs`]. Nobody crawls |
 | **The floor** | Level along a whole storey. A ramp takes one step in two blocks; a jump clears 1.27 [C from `JUMP_SPEED` and gravity] |
 | **A shaft** | A drop of some 25 blocks into the level below. A way down for who builds or brings water; a way up for who stacks blocks |
-| **How much cave** | 8.5 km of passage per km² on each of the two lower main levels, 6.8 and 3.5 on the two over them, which come out of the ground in places. 41 km in the deep, all its storeys together. Open space is some 0.7% of the rock of the main levels [C], against 5.4% of all rock today [M] |
+| **How much cave** | 9.0 and 8.6 km of passage per km² on the two lower main levels, 6.6 and 3.7 on the two over them, which come out of the ground in places. 41 km in the deep, all its storeys together. Open space is some 0.7% of the rock of the main levels [C], against 5.4% of all rock today [M] |
 | **Meeting a cave by digging** | A level tunnel at a main level's height meets a gallery every 240 blocks on average [C]. One shaft in five or six dug straight down through all four main levels falls into a cave [C] |
-| **How long a cave is**, walking every passage once at 5 blocks a second | On the main levels a quarter of all passage lies in caves under 360 blocks (a minute), half under 1,030 (3½ minutes), a quarter over 3,200 (11 minutes), a tenth over 7,700 (26 minutes). The longest in 64 km²: 26 km |
+| **How long a cave is**, walking every passage once at 5 blocks a second | On the main levels a quarter of all passage lies in caves under 370 blocks (a minute), half under 1,160 (4 minutes), a quarter over 4,200 (14 minutes), a tenth over 10,300 (34 minutes). The longest in 64 km²: 29 km. (In step 1, on the land of before: 360, 1,030, 3,200, 7,700 and 26 km) |
 | **For who climbs down shafts** | Nearly all of it is one cave. One place in four that can have a shaft has one (`SHAFTS`), and that joins every storey to the next. Fewer of them keep the caves apart for him too: at one in 16 half of the passage lies in caves under 2.3 km and a tenth over 25 [M, no land over it]. Stepping off the edge kills him: a fall of 32 blocks |
-| **In the deep** | Half of the passage lies in pieces under 440 blocks, a tenth in caves over 3,800. Short lone passages, found by digging |
-| **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 44% are dead ends, 38% lead on, and at 17% three or four ways meet in a room. 32% of all passage lies in a cave with a loop |
-| **Seeing ahead** | A crack bends every 33 blocks. At half of the places in a gallery one sees no farther on than 28 blocks, at one in ten over 54, and nowhere more than 120 |
-| **Ways in** | The mouths of a canyon's wall (22 a kilometre of wall, §10 step 2) and about two sinkholes a square kilometre of land. Each leads on under the ground for a hundred blocks and more |
+| **In the deep** | Half of the passage lies in pieces under 420 blocks, a tenth in caves over 3,900. Short lone passages, found by digging |
+| **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 44% are dead ends, 38% lead on, and at 18% three or four ways meet in a room. 34% of all passage lies in a cave with a loop |
+| **Seeing ahead** | A crack bends every 33 blocks. At half of the places in a gallery one sees no farther on than 27 blocks, at one in ten over 52, and nowhere more than 127 |
+| **Ways in** | The mouths of a canyon's wall (15 a kilometre of wall, §10 step 2) and one or two sinkholes a square kilometre of land (2.0 round the origin, 1.6 round the gate's valley, 1.0 and 0.9 in its mountains). Each leads on under the ground for a hundred blocks and more |
 | **Where he must dig** | Inside a system: only where the roof cuts a gallery short under rising ground. Between systems: always. From a dead end, 100 blocks on along the same line stands the next node, and three times in four it has a cave [C] |
-| **Why 0.33** | At 0.25, 0.30, 0.33 and 0.35 half of the passage lies in caves under 450, 740, 1,030 and 1,570 blocks, and a tenth in caves over 1,900, 3,900, 7,700 and 17,500. 0.33 gives the minutes §2 promises; at 0.35 one in ten goes on for an hour |
+| **Why 0.33** | At 0.25, 0.30, 0.33 and 0.35 half of the passage lies in caves under 470, 750, 1,160 and 1,920 blocks, and a tenth in caves over 1,800, 4,200, 10,300 and 24,900. 0.33 gives the minutes §2 promises; at 0.35 one in ten goes on for over an hour |
 
 **What the walls show.** A cave adds nothing to the rock's rules; it cuts the rock open.
 - The bands of colour of the layers it runs through (#570 decision 6). A gallery of 100 blocks under folded land crosses several.
@@ -621,14 +621,16 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
 - Counts, by `examples/cave_mouths`: 22 mouths a kilometre of canyon wall, 99 of them in 4 km² of one canyon. 93 are two blocks high or more, and
   66 of those can be walked into from the ground beside. Two of the 66 lead on foot to a great hall, the nearer one after 223 blocks. (With
   a roof there of 2: 169, 49 and 22. Of 1: 103, 82 and 55. Of 8: 40 and 38.) None in a square kilometre round each of the four gate eyes, where no
-  canyon is. Fewer than one per 2 km of wall would have asked for the open wall under any column that stands 6 or more above its
+  canyon is. On the land of world version 9 the canyon nearest the origin is another: 15 a kilometre, 143 in 4 km², 129 of them two high or more and 103 on foot.
+  Five of those lead on foot to a great hall, one of them after 7 blocks. Fewer than one per 2 km of wall would have asked for the open wall under any column that stands 6 or more above its
   lowest neighbour.
 
 **Step 3. Ramps, shafts and great halls.** **Built.**
 - Sees: a way down on foot, a shaft into a room, a hall.
 - They are in the data since step 1, with their walks, and in the blocks since step 2: one list of pieces, one rule for a block. What was left is
   `systems_are_as_long_as_the_sum_says`, the pieces joined into systems over 17 km² round the origin. A quarter of the passage lies in caves under
-  306 blocks there, half under 887, a quarter over 1,981 and a tenth over 5,120, and the shares of §5 hold within 4 in 100. The bounds are those lengths, a sixth more or less.
+  314 blocks there, half under 945, a quarter over 2,160 and a tenth over 3,893, and the shares of §5 hold within 4 in 100. The bounds are those lengths, a sixth more or less.
+  (Before world version 9: 306, 887, 1,981 and 5,120. A dozen caves at the most decide the last.)
 
 **Step 4. Sinkholes, and every level of detail.** **Built.**
 - Sees: a sinkhole from the ground and from the air, near and far (§11, set 4).
