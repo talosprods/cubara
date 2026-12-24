@@ -10032,6 +10032,78 @@ ledges at `s` 3 to 4 in both kinds, a ledge on every hard layer, `T / (s * H)` b
 asked for a combination of A and B, then approved C from the rim and the floor of the wide test
 canyon, beside A and B (12.21.2).
 
+#### 12.21.13 The floors
+
+*Built, behind a switch (`Maps::with_canyon_floors`) until the world's number goes up.* The rule
+of 12.21.2 lifts the land and leaves the river where it was, so what lay between the walls was
+the valley's own ground: the plain's grass from wall to wall, with the plain's trees. The owner
+saw it in the pictures and asked for something else:
+
+> *"denk zeker dat de binnenkant van de canyon eigenlijk een andere soort biome kan hebben, of
+> een brede rivier die vaak de binnenkant vult"*
+
+In English: the inside of a canyon can be a biome of its own, or a wide river that often fills
+it. "Often" is his; how often, and what the biomes are, is ours, and PROVISIONAL.
+
+**Three floors, one to a canyon** (`floor::draw`), from the seed, with the climate's wetness
+weighing in:
+
+- a **river** from wall to wall, still, up to 8 blocks deep in the wide kind and 5 in the
+  narrow: sand along the walls' feet, a broad bar of it inside each bend, and a few long
+  islands, green on top with a sandy edge. The chance of it goes from 1 in 10 in the driest
+  land to 19 in 20 in the wettest, which makes about half of all canyons;
+- a **green** floor: a river of its own of 20 to 30 blocks wide (9 to 16 in the narrow kind; as
+  wide as the one that runs in where that is wider), sand at its edge, a lush strip with trees
+  along it, and red sand from there to the walls;
+- a **dry** one, in dry land only: red sand, and along the bed the river left thin tongues of
+  gravel and here and there a patch of cracked mud. No water stands on it.
+
+On all three, fallen rock slopes up against the walls' feet in fans, never into the river's
+channel and never across the mouth of a side canyon. Sand, gravel, red sand, rubble and cracked
+mud are blocks of their own (`cubara_voxel::rock::LOOSE`), three deep over the canyon's rock.
+
+**Another ground for the walls' rule to start from, and nothing more.** That rule takes a
+column's ground without canyons, `g`. Between the walls the floor hands it its own instead, with
+what it wears and how high its water stands (`Floor::under`); the walls, the plateau and the
+lifted side canyons still start from `g` and are what they were
+(`a_floor_leaves_the_walls_and_the_land_as_they_were`). On the trunk's own floor the trunk's
+floor always goes first, also where the line of a side canyon runs on over it.
+
+**One record, four nodes a column.** The worker that makes a canyon's walls works the floor out
+once, on a lattice of 8 blocks (4 in the narrow kind), only in the cells it reaches. A node
+holds ten bytes: how far up the canyon it lies, the bed, the fallen rock, how green it is, and
+how much of the floor is the canyon's own there. A column mixes the four nodes round it in whole
+numbers. It asks no noise and no line, so a tile, a coarse cell, a far quad and a lone column
+have one answer (`a_canyons_floor_is_the_same_from_every_question`,
+`a_floor_costs_one_read_a_column_and_no_noise`).
+
+**Two lines.** Where the floor ends follows the river's own line, with its small bends: that is
+where the wall's foot is. What lies on it follows the canyon's middle, the same line without the
+small bends, so a bar of sand fills the inside of a whole bend and an island lies along the
+stream. The islands are a list, a few to a canyon, not a noise with a threshold: a noise makes
+many small ones and never says how many.
+
+**The water stands in pools,** each a block under the next one up. The rivers of 12.20 flow, and
+a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
+lake is. Where one runs over into the next the bed rises to a block under the surface from wall
+to wall, so whoever has no boat can wade across there and walk on up
+(`every_lip_of_a_river_can_be_waded_and_walked_up`). Where the river falls faster than its pools
+can follow, it keeps its own channel. A side river that comes in from outside the lifted land
+runs on into the pool (`a_side_river_runs_on_into_the_water_of_the_floor`); on a dry floor it
+ends in still water behind a bar at the canyon's edge, as the river itself does at both ends of
+the canyon. A side canyon that begins on the lifted land brings no water.
+
+**Caves and trees.** No cave opens in the sand, the islands or the bed of such a river
+(`no_cave_opens_in_an_island_or_a_beach`). Trees stand on the land's grass and closer together
+where the floor is lush; nothing grows on the loose ground.
+
+**Far away** the same record gives the ground, and the far terrain wears the same blocks' mean
+colours (`far::LUSH` and the loose covers in the quad's surface byte), so a floor does not change
+colour where the voxels end.
+
+**The bounds** go down by the deepest bed (`FloorKind::deepest`) in canyons that have a floor of
+their own and nowhere else (`the_bounds_hold_over_a_canyons_own_floor`).
+
 ### 12.22 What the owner decided on 21 and 22 December 2026
 
 His answers on the world, in his own words, with what follows for the land. Where an older

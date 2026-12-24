@@ -166,6 +166,8 @@ struct Node {
     own: u8,
     /// The share of the canyon's own bed in the ground against the valley's, 0 to 255.
     cut: u8,
+    /// How far inside the floor's edge it lies, blocks: under 0 beyond it.
+    edge: i8,
 }
 
 /// A pool of the river: from its lip on, up to the lip of the next.
@@ -204,22 +206,28 @@ const NO_CELL: u32 = u32::MAX;
 /// The land under a canyon's walls at one column, for the walls' rule to start from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Under {
-    /// The ground, 1/256 block above the sea.
+    /// The ground without canyons, 1/256 block above the sea.
+    pub land: i32,
+    /// The ground of the floor, the same.
     pub ground: i32,
     /// What it wears.
     pub cover: Cover,
     /// The highest block of the canyon's own water, blocks above the sea, where the
     /// canyon decides the water: the river's own is then not drawn.
     pub level: Option<i32>,
+    /// The column lies on the trunk's own floor, whole blocks inside its edge.
+    pub inside: bool,
 }
 
 impl Under {
     /// The valley's own ground.
     pub fn valley(g: i32) -> Under {
         Under {
+            land: g,
             ground: g,
             cover: Cover::Land,
             level: None,
+            inside: false,
         }
     }
 }
@@ -233,6 +241,7 @@ struct Mixed {
     growth: i32,
     own: i32,
     cut: i32,
+    edge: i32,
 }
 
 #[cfg(test)]
@@ -295,6 +304,7 @@ impl Floor {
             growth: mix(|n| i32::from(n.growth)).div_euclid(all),
             own: mix(|n| i32::from(n.own)) / all,
             cut: mix(|n| i32::from(n.cut)) / all,
+            edge: mix(|n| i32::from(n.edge)).div_euclid(all),
         })
     }
 
@@ -324,6 +334,9 @@ impl Floor {
         let Some(n) = self.mixed(x, z) else {
             return out;
         };
+        // (Inside a sharp bend of the line the mix lies nearer to it than the column, a
+        // quarter of a step at most: so much is left to the walls' rule.)
+        out.inside = n.edge >= self.step / 4;
         let share = |own: i32| {
             let all = (i64::from(own) - i64::from(g)) * i64::from(n.cut);
             (i64::from(g) + all.div_euclid(255)) as i32

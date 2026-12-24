@@ -1094,18 +1094,29 @@ fn a_tie_with_the_land_wears_the_lands_cover() {
         ([-256, -256], [256, 256]),
     );
     let wall = G0 + 3_072;
-    assert_eq!(walls.term_of(0, G0, 50, 5, 0), (wall, false), "the wall");
-    assert_eq!(walls.term_of(1, G0, 50, 5, 0), (wall, true), "the floor");
+    assert_eq!(
+        walls.term_of(0, [G0; 2], 50, 5, 0),
+        (wall, false),
+        "the wall"
+    );
+    assert_eq!(
+        walls.term_of(1, [G0; 2], 50, 5, 0),
+        (wall, true),
+        "the floor"
+    );
     let cover = walls.cover(wall, 0);
     assert_ne!(cover, Cover::Land);
-    assert_eq!(lowest(&walls, &[0], G0, wall + 1, 50, 5, 0), (wall, cover));
     assert_eq!(
-        lowest(&walls, &[0], G0, wall, 50, 5, 0),
+        lowest(&walls, &[0], [G0; 2], wall + 1, 50, 5, 0),
+        (wall, cover)
+    );
+    assert_eq!(
+        lowest(&walls, &[0], [G0; 2], wall, 50, 5, 0),
         (wall, Cover::Land)
     );
     for wins in [[0, 1], [1, 0]] {
         assert_eq!(
-            lowest(&walls, &wins, G0, i32::MAX, 50, 5, 0),
+            lowest(&walls, &wins, [G0; 2], i32::MAX, 50, 5, 0),
             (wall, Cover::Land),
             "{wins:?}"
         );

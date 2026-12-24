@@ -105,7 +105,8 @@ impl Shaped {
 
 /// The lowest of the terms of pieces `wins` and the lifted land `plateau` at a
 /// column of tilt `t` over a floor `under`: the floor where a term of the land gives
-/// it, and else the wall.
+/// it, and else the wall. On the trunk's own floor that floor goes first, whichever
+/// line won the column's square: a side canyon's line runs on over it to the river.
 fn settle(
     walls: &Walls,
     wins: &[u32],
@@ -115,7 +116,10 @@ fn settle(
     z: i32,
     t: i64,
 ) -> Shaped {
-    let (ground, cover) = lowest(walls, wins, under.ground, plateau, x, z, t);
+    if under.inside {
+        return Shaped::floor(under, plateau);
+    }
+    let (ground, cover) = lowest(walls, wins, [under.land, under.ground], plateau, x, z, t);
     // A lifted side canyon's floor stands over the land's: it is not the trunk's.
     if ground == under.ground && cover == Cover::Land {
         return Shaped::floor(under, plateau);
@@ -126,15 +130,15 @@ fn settle(
     }
 }
 
-/// The ground and cover of a column of tilt `t` whose ground without canyons is
-/// `g` and whose lifted land is `plateau`, from the terms of pieces `wins`: the
-/// lowest, and the land's own cover where the lifted land or a term of the
-/// land (a floor, lifted by its `u`) gives it, else the wall's
-/// ([`Walls::cover`]).
+/// The ground and cover of a column of tilt `t` whose ground is `g`, without canyons
+/// and on the trunk's floor ([`Walls::term_of`]), and whose lifted land is `plateau`,
+/// from the terms of pieces `wins`: the lowest, and the land's own cover where the
+/// lifted land or a term of the land (a floor, lifted by its `u`) gives it, else the
+/// wall's ([`Walls::cover`]).
 pub(super) fn lowest(
     walls: &Walls,
     wins: &[u32],
-    g: i32,
+    g: [i32; 2],
     plateau: i32,
     x: i32,
     z: i32,

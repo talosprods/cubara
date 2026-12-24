@@ -648,17 +648,21 @@ impl Walls {
     /// canyons is `g` (1/256 block): `g + u` on the floor, else the higher of
     /// that and the wall (§12.21.2).
     pub fn term(&self, i: u32, g: i32, x: i32, z: i32, t: i64) -> i32 {
-        self.term_of(i, g, x, z, t).0
+        self.term_of(i, [g; 2], x, z, t).0
     }
 
     /// [`term`](Self::term), and whether it is the land's own ground lifted by
     /// `u` (on the floor, or where the wall stands under it) rather than the
-    /// wall: what the column wears then (§12.21.2, "What covers it").
-    pub fn term_of(&self, i: u32, g: i32, x: i32, z: i32, t: i64) -> (i32, bool) {
+    /// wall: what the column wears then (§12.21.2, "What covers it"). Where the canyon
+    /// has a floor of its own `own` is the ground that floor makes of `g` (§12.21.13):
+    /// only a line at the trunk's level stands on it. A lifted line is a side canyon's
+    /// and climbs from the land, or the trunk's floor would come up inside it.
+    pub fn term_of(&self, i: u32, [g, own]: [i32; 2], x: i32, z: i32, t: i64) -> (i32, bool) {
         #[cfg(test)]
         TERMS.with(|c| c.set(c.get() + 1));
         let n = self.near(i, f64::from(x), f64::from(z));
-        let land = (i64::from(g) + n.u.floor() as i64).min(i64::from(i32::MAX));
+        let from = if n.u > 0.0 { g } else { own };
+        let land = (i64::from(from) + n.u.floor() as i64).min(i64::from(i32::MAX));
         if n.d <= n.f {
             return (land as i32, true);
         }

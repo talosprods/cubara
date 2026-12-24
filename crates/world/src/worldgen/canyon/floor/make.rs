@@ -1246,7 +1246,10 @@ fn node(
     let percent = |share: f64| (clamp01(share) * 255.0).floor() as u8;
     let signed = |v: f64| (v * 127.0).clamp(-127.0, 127.0) as i8;
 
-    let mut out = Node::default();
+    let mut out = Node {
+        edge: (-beyond).floor().clamp(-127.0, 127.0) as i8,
+        ..Node::default()
+    };
     if kind != FloorKind::Dry {
         // A pool runs over along a line that winds a little.
         let long = 0.5 * p.floor;
