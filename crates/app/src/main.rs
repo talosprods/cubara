@@ -1987,9 +1987,13 @@ fn main() {
             eprintln!("--stand and --eye both place the eye: give one of them");
             std::process::exit(2);
         }
+        // `--land-decided`: the land as the owner decided it (issue #569), as
+        // far as it is built. Diagnostic: the game stays on its own land.
+        let land_decided = args.iter().any(|a| a == "--land-decided");
         let eye = match stand {
             Some((x, z)) => {
-                let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
+                let world = screenshot::world_of(land_decided);
+                let gen = cubara_world::WorldGen::with_maps(world.seed(), world.maps().clone());
                 let eye = screenshot::standing_eye(&gen, x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
@@ -2034,6 +2038,7 @@ fn main() {
             far_trees,
             palette,
             water_look,
+            land_decided,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png

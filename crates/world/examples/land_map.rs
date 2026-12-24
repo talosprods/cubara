@@ -9,14 +9,17 @@
 //! cargo run --release -p cubara-world --example land_map -- slope <rules>
 //! cargo run --release -p cubara-world --example land_map -- bias <rules> [share] [km] [step km]
 //! cargo run --release -p cubara-world --example land_map -- way <rules>
+//! cargo run --release -p cubara-world --example land_map -- islands <rules> <seed> <cx km> <cz km> <km>
 //! ```
 //!
 //! `<rules>` is `as-built` (the land the game has) or `decided` (the owner's
 //! division, as far as it is built). `map` draws a square of
 //! `<km>` round a centre, with no text in the picture: the sea by its depth, the
 //! land by its height with the light from the north-west. It reads map level 1
-//! for a square over 200 km, map level 2 down to 20 km and map level 3 under
-//! that, and the land field itself for where the shore is. `shape` prints the
+//! for a square over 200 km, map level 2 down to 100 km and map level 3 under
+//! that (the islands stand on map level 3 only), and the land field itself
+//! for where the shore is. `islands` lists the islands of a square with the
+//! height of each; a seed of 0 there is the game's own world. `shape` prints the
 //! sea's share and how the sea lies against the land on eight seeds; `sight`
 //! how much of the sea has land in sight (§4.1); `inland` the inland seas of
 //! 2,304 cells; `way` what a young and an old range cost to climb (§6.1).
@@ -81,7 +84,7 @@ fn map(rules: &str, seed: u64, cx: f64, cz: f64, km: f64, px: usize, file: &str)
     let maps = maps_for(rules, seed);
     let level = if km > 200.0 {
         1
-    } else if km > 20.0 {
+    } else if km > 100.0 {
         2
     } else {
         3
@@ -150,6 +153,34 @@ fn map(rules: &str, seed: u64, cx: f64, cz: f64, km: f64, px: usize, file: &str)
         "{file}: seed {seed}, {km} km round ({cx}, {cz}) km, map level {level}, sea {:.1}%",
         sea * 100.0
     );
+}
+
+/// The islands of a square of `km` round a centre: the middle of each, its
+/// radius and how high the ground stands there, and how far the nearest other
+/// land of a ring of 2 to 8 km is. Seed 0 is the game's own world.
+fn islands(rules: &str, seed: u64, cx: f64, cz: f64, km: f64) {
+    let seed = if seed == 0 {
+        cubara_world::maps_seed(cubara_world::DEFAULT_SEED)
+    } else {
+        seed
+    };
+    let maps = maps_for(rules, seed);
+    let f = maps.land();
+    let cell = cubara_world::map::provisional::ISLAND_CELL;
+    let at = |v: f64| (v * 1000.0 / cell).floor() as i64;
+    let mut count = 0;
+    for j in at(cz - km / 2.0)..=at(cz + km / 2.0) {
+        for i in at(cx - km / 2.0)..=at(cx + km / 2.0) {
+            let Some(isle) = f.island(i, j) else { continue };
+            count += 1;
+            let top = maps.ground(isle.x as i32, isle.z as i32) / 256;
+            println!(
+                "island at {:.0}, {:.0}: radius {:.0}, {top} blocks high",
+                isle.x, isle.z, isle.radius
+            );
+        }
+    }
+    println!("{rules} seed {seed}: {count} islands in {km} km round ({cx}, {cz}) km");
 }
 
 /// The sea of a square of `km` round the origin, sampled every `step` km.
@@ -484,6 +515,13 @@ fn main() {
         Some("slope") => slope(rules),
         Some("probe") => probe(rules, arg(&a, 3, 1000), arg(&a, 4, 0.0), arg(&a, 5, 0.0)),
         Some("basins") => basins(rules),
+        Some("islands") => islands(
+            rules,
+            arg(&a, 3, 0),
+            arg(&a, 4, 0.0),
+            arg(&a, 5, 0.0),
+            arg(&a, 6, 32.0),
+        ),
         Some("bias") => bias(
             rules,
             arg(&a, 3, 0.275),

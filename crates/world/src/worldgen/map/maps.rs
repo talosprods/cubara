@@ -209,6 +209,20 @@ impl Maps {
         )
     }
 
+    /// The game's maps ([`with_canyons`](Self::with_canyons)) over the land of
+    /// `rules`: what a picture of the decided land is drawn from before the
+    /// game is on it (`--screenshot --land-decided`, `docs/LAND.md` step 6).
+    pub fn with_canyons_on(seed: u64, rules: LandRules) -> Arc<Self> {
+        Self::build_on(
+            seed,
+            Steep::new(seed).with_rules(rules),
+            KEEP,
+            REACH,
+            [false, true, false],
+            rules,
+        )
+    }
+
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
         Self::build_with(seed, steep, keep, reach, [lakes, false, false])
