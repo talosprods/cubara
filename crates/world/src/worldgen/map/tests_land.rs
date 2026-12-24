@@ -1013,7 +1013,30 @@ fn no_island_blocks_a_river() {
                                     ));
                                 }
                             }
-                            if level == 2 && f.sample(to.0, to.1).0 >= 0.0 {
+                            // Nor an island of a group: no land the sea
+                            // without islands does not have.
+                            let isle = (1..=4).any(|ring| {
+                                let d = 500.0 * f64::from(ring);
+                                (0..16).any(|k| {
+                                    let (a, b) =
+                                        [(1.0, 0.0), (0.92, 0.38), (0.71, 0.71), (0.38, 0.92)][k % 4];
+                                    let (a, b) = match k / 4 {
+                                        0 => (a, b),
+                                        1 => (-b, a),
+                                        2 => (-a, -b),
+                                        _ => (b, -a),
+                                    };
+                                    let (px, pz) = (m.0 + a * d, m.1 + b * d);
+                                    f.seas(px, pz).0 < 0.0 && f.sample(px, pz).0 >= 0.0
+                                })
+                            });
+                            if isle {
+                                bad.push(format!(
+                                    "seed {seed}, map level {level}: an island of a group within 2 km of the mouth at {:.0}, {:.0}",
+                                    m.0, m.1
+                                ));
+                            }
+                            if level == 2 && f.seas(to.0, to.1).0 < 0.0 && f.sample(to.0, to.1).0 >= 0.0 {
                                 bad.push(format!(
                                     "seed {seed}, map level {level}: the sea node at {:.0}, {:.0} is land",
                                     to.0, to.1

@@ -618,9 +618,12 @@ impl LandField {
         ];
         let edge = c.radius * (1.0 + ISLAND_WOBBLE);
         let deep = self.seas(c.x, c.z).0;
-        // Far out one stands in every cell, so that land stays in sight; near
-        // the land one in three, and none in the waters of a group.
-        let wanted = deep < LONE_DEEP || hash(self.seed + 91, i, j).is_multiple_of(3);
+        // One cell in four may hold one. Far out each of those does, so that
+        // land stays in sight (a lone island is large, and shows from 16 km);
+        // near the land every other one, and none in the waters of a group.
+        let wanted = i.rem_euclid(2) == 0
+            && j.rem_euclid(2) == 0
+            && (deep < LONE_DEEP || hash(self.seed + 91, i, j).is_multiple_of(2));
         let stands = deep < 0.0
             && wanted
             && self.group_mask(c.x / KM, c.z / KM) <= 0.0
