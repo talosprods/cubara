@@ -229,8 +229,10 @@ fn cs_map(
     let texel = corner + group.xy * 8u + local.xy;
     let dir = dome_direction((vec2<f32>(texel) + 0.5) / vec2<f32>(size));
     // Another start on every texel, the same in every map: it neither shows as
-    // bands nor flickers.
-    let start = fract(52.9829189 * fract(dot(vec2<f32>(texel), vec2(0.06711056, 0.00583715))));
+    // bands nor flickers. A quarter of a step apart is enough for that; a whole
+    // one showed as rows of dots in the thin lit clouds.
+    let even = fract(52.9829189 * fract(dot(vec2<f32>(texel), vec2(0.06711056, 0.00583715))));
+    let start = 0.375 + 0.25 * even;
     var out = vec4(0.0);
     if dir.y > 0.02 {
         let heaps = heaps_in(dir, start);

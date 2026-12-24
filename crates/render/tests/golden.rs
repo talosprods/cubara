@@ -7131,7 +7131,7 @@ fn a_face_has_the_light_of_the_side_of_the_sky_it_looks_to() {
         let shot = Shot {
             width: 64,
             height: 64,
-            camera: Some((glam::DVec3::splat(16.0) + n.as_dvec3() * 26.0, look)),
+            camera: Some((glam::DVec3::splat(8.0) + n.as_dvec3() * 14.0, look)),
             lighting,
             ..Shot::default()
         };
