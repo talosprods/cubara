@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/scene.rs b/crates/render/src/scene.rs
+index 761cc6fb..079b9b91 100644
+--- a/crates/render/src/scene.rs
++++ b/crates/render/src/scene.rs
+@@ -892,7 +892,7 @@ impl SceneRenderer {
+             )
+         };
+         let pipelines = (build(&water), build(&water::with_haze(&water)));
+-        (self.water_pipeline, self.water_uw) = pipelines;
++        drop(pipelines);
+     }
+ 
+     pub fn aspect(&self) -> f32 {

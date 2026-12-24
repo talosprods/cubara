@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..6e607e28 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -1149,7 +1149,7 @@ pub(crate) fn build_water_pipelines(
+     layout: &wgpu::PipelineLayout,
+     constants: &[(&str, f64)],
+ ) -> [wgpu::RenderPipeline; 2] {
+-    [None, Some(wgpu::Face::Back)].map(|cull| {
++    [Some(wgpu::Face::Back); 2].map(|cull| {
+         build_water_pipeline_from_module(device, format, shader, layout, constants, cull)
+     })
+ }

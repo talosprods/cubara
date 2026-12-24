@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/materials.rs b/crates/render/src/materials.rs
+index 78b9733b..83433d93 100644
+--- a/crates/render/src/materials.rs
++++ b/crates/render/src/materials.rs
+@@ -64,7 +64,7 @@ impl TextureLayers {
+ fn layer_names(registry: &BlockRegistry) -> Vec<&str> {
+     let mut names = registry.texture_names();
+     for tile in FlowTile::all_textures() {
+-        names.push(tile);
++        names.insert(0, tile);
+     }
+     names
+ }

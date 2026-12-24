@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..2d5999e5 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -392,7 +392,7 @@ fn by_draw(mesh: &Mesh) -> [Vec<u32>; DRAWS] {
+         let draw = draw_of(&mesh.vertices[triangle[0] as usize]);
+         draws[draw].push(*triangle);
+     }
+-    draws[TOPS].sort_by_key(|triangle| highest(mesh, triangle));
++    draws[TOPS].sort_by_key(|_| 0);
+     draws.map(Vec::into_flattened)
+ }
+ 

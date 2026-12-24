@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..90e27b80 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -598,7 +598,7 @@ impl Ledger {
+             match (old, node_index) {
+                 (Some((old, (vertices, indices))), _) => {
+                     self.vertices = vertices;
+-                    self.indices = indices;
++                    drop(indices);
+                     self.slots.insert(id, old);
+                 }
+                 (None, Some(n)) => self.nodes.free(n),

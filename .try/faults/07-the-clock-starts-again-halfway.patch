@@ -1,0 +1,13 @@
+diff --git a/crates/voxel/src/water.rs b/crates/voxel/src/water.rs
+index ca5b0a50..93454b54 100644
+--- a/crates/voxel/src/water.rs
++++ b/crates/voxel/src/water.rs
+@@ -46,7 +46,7 @@ pub const FLOW: [[f32; 2]; 10] = {
+ /// seconds: at every speed of [`WaterLook::speeds`], a whole number of blocks
+ /// a second, the water has run a whole number of tiles by then, so the start
+ /// again is not seen.
+-pub const CLOCK_SECONDS: f64 = 256.0;
++pub const CLOCK_SECONDS: f64 = 255.5;
+ 
+ /// The tile water that runs is drawn with.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

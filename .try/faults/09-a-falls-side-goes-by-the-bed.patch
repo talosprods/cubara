@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/shaders/water.wgsl b/crates/render/src/shaders/water.wgsl
+index bbf4860e..316f50b3 100644
+--- a/crates/render/src/shaders/water.wgsl
++++ b/crates/render/src/shaders/water.wgsl
+@@ -222,7 +222,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
+     let ray_scale = sqrt(1.0 + off_axis_x * off_axis_x + off_axis_y * off_axis_y);
+     let path = max(behind_depth - view_depth, 0.0) * ray_scale;
+     let deep = mix(water_alpha, 1.0, clamp(path / water_sight, 0.0, 1.0));
+-    let own = uw_haze > 0.0 || (runs >> 13u) != 0u;
++    let own = uw_haze > 0.0 || (runs >> 15u) != 0u;
+     let alpha = select(max(in.haze_alpha.y, deep), in.haze_alpha.y, own);
+     return vec4<f32>(color, max(alpha, foam * foam_alpha));
+ }

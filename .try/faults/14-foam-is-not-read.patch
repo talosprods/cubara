@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/shaders/water.wgsl b/crates/render/src/shaders/water.wgsl
+index bbf4860e..f2c88f7e 100644
+--- a/crates/render/src/shaders/water.wgsl
++++ b/crates/render/src/shaders/water.wgsl
+@@ -133,7 +133,7 @@ fn vs_main(in: VsIn) -> WaterOut {
+     // sea is where the fine one's is.
+     let drop = f32((in.packed2 >> 20u) & 0xFu) / 16.0;
+     // And how its face runs: `Vertex::with_foam`, `with_flow`, `with_push`.
+-    let foam = (in.packed2 >> 16u) & 0x3u;
++    let foam = ((in.packed2 >> 16u) & 0x3u) * 0u;
+     let speed = (in.packed2 >> 18u) & 0x3u;
+     let flow_dir = (in.packed2 >> 24u) & 0xFu;
+     let push = f32((in.packed2 >> 28u) & 0x1u) / 16.0;

@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..838d46ba 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -434,7 +434,7 @@ impl IndexRegions {
+     /// `None` when there is none.
+     fn alloc(&mut self, draw: usize, n: u32) -> Option<u32> {
+         let off = self.regions[draw].alloc(n)?;
+-        if self.used_end(TOPS) + self.used_end(SIDES) > self.capacity - self.runs_at {
++        if self.used_end(TOPS) + self.used_end(SIDES) > 2 * self.capacity {
+             self.regions[draw].free(off, n);
+             return None;
+         }

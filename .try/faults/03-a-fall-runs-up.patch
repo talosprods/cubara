@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/shaders/water.wgsl b/crates/render/src/shaders/water.wgsl
+index bbf4860e..5d6166a2 100644
+--- a/crates/render/src/shaders/water.wgsl
++++ b/crates/render/src/shaders/water.wgsl
+@@ -117,7 +117,7 @@ fn running_tile(p: vec3<f32>, n: vec3<f32>, flow_dir: u32, ran: f32) -> vec2<f32
+         return vec2<f32>(dot(p.xz, way) - ran, dot(p.xz, vec2<f32>(-way.y, way.x)));
+     }
+     if flow_dir == FALLING || abs(dot(n.xz, way)) > 0.5 {
+-        return vec2<f32>(-p.y - ran, dot(p.xz, n.zx));
++        return vec2<f32>(-p.y + ran, dot(p.xz, n.zx));
+     }
+     return vec2<f32>(dot(p.xz, way) - ran, p.y);
+ }

@@ -1,0 +1,12 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..9430e284 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -679,7 +679,6 @@ impl Ledger {
+         if slot.drawn {
+             writes.extend(slot.writes(false));
+         }
+-        self.tops.remove(&(slot.height, id));
+         self.release(&slot);
+         self.nodes.free(slot.node_index);
+         for node in self.cover.leave(id) {

@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/shaders/water.wgsl b/crates/render/src/shaders/water.wgsl
+index bbf4860e..87d6eb7c 100644
+--- a/crates/render/src/shaders/water.wgsl
++++ b/crates/render/src/shaders/water.wgsl
+@@ -170,7 +170,7 @@ fn vs_main(in: VsIn) -> WaterOut {
+     // sides take their own opacity and not the way through to the bed.
+     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;
+     let moving = select(water_layer, flow_layer, flow_dir != 0u);
+-    let layer = select(moving, foam_layer + foam - 1u, foam != 0u);
++    let layer = select(moving, foam_layer + min(foam, 1u) - 1u, foam != 0u);
+     let runs = layer | (u32(foam != 0u) << 12u) | (u32(sheet) << 13u);
+     out.light = vec2<u32>(
+         pack2x16float(light.rg),

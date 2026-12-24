@@ -1,0 +1,12 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..f3abf9e1 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -613,7 +613,6 @@ impl Ledger {
+             if old.drawn {
+                 writes.extend(old.writes(false));
+             }
+-            self.tops.remove(&(old.height, id));
+             self.cover.leave(id);
+         }
+         let runs = std::array::from_fn(|draw| IndexWrite {

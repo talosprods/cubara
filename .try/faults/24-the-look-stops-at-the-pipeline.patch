@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index 1175cf33..4db51881 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -250,7 +250,7 @@ pub fn pipeline_constants(
+             ("flow_layer", flow_layer as f64),
+             ("foam_layer", foam_layer as f64),
+             ("flow_speeds", speeds as f64),
+-            ("foam_mix", look.foam_mix as f64),
++            ("foam_mix", WaterLook::GAME.foam_mix as f64),
+             ("foam_alpha", look.foam_alpha as f64),
+             // 0 asks for the sea's rule: no sheet of water is that clear.
+             ("fall_alpha", look.fall_alpha.unwrap_or(0.0) as f64),

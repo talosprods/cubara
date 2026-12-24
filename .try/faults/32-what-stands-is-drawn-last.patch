@@ -1,0 +1,16 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..84688e52 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -712,9 +712,9 @@ impl Ledger {
+     fn draws(&self) -> impl Iterator<Item = (Range<u32>, bool)> + '_ {
+         let [stands, _, sides] = self.indices.used();
+         let tops = self.tops.values().map(|tops| (tops.clone(), true));
+-        std::iter::once((stands, false))
++        std::iter::once((sides, true))
+             .chain(tops)
+-            .chain([(sides, true)])
++            .chain([(stands, false)])
+             .filter(|(range, _)| !range.is_empty())
+     }
+ 

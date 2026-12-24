@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/shaders/water.wgsl b/crates/render/src/shaders/water.wgsl
+index bbf4860e..3beed8aa 100644
+--- a/crates/render/src/shaders/water.wgsl
++++ b/crates/render/src/shaders/water.wgsl
+@@ -195,7 +195,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
+     let tex = textureSample(block_textures, block_sampler, in.uv, runs & 0xFFFu);
+     // Foam where the tile's alpha says, linear in it: a mip is a mean, so the
+     // share of white is the same from any distance.
+-    let foam = f32((runs >> 12u) & 0x1u) * tex.a;
++    let foam = f32((runs >> 12u) & 0x1u) * step(0.5, tex.a);
+     let lit = mix(tex.rgb, FOAM_COLOUR, foam * foam_mix) * light;
+ 
+     // The radial edge fog, as `mesh.wgsl` works it out (the derivation is

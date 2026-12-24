@@ -1,0 +1,13 @@
+diff --git a/crates/voxel/src/water.rs b/crates/voxel/src/water.rs
+index ca5b0a50..3f6806f3 100644
+--- a/crates/voxel/src/water.rs
++++ b/crates/voxel/src/water.rs
+@@ -68,7 +68,7 @@ impl FlowTile {
+     /// A face without foam wears the first and does not ask.
+     pub fn textures(self) -> Option<[&'static str; MAX_FOAM as usize]> {
+         match self {
+-            Self::Streaks => Some(["water_flow_1", "water_flow_2", "water_flow_3"]),
++            Self::Streaks => Some(["water_flow_1", "water_flow_2", "item_stick"]),
+             Self::Strong => Some([
+                 "water_flow_strong_1",
+                 "water_flow_strong_2",

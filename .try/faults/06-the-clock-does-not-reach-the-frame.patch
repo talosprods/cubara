@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/scene.rs b/crates/render/src/scene.rs
+index e8c926a7..fe071180 100644
+--- a/crates/render/src/scene.rs
++++ b/crates/render/src/scene.rs
+@@ -1233,7 +1233,7 @@ impl SceneRenderer {
+             queue.write_buffer(
+                 &self.camera_buffer,
+                 FrameUniform::WATER_OFFSET,
+-                bytemuck::bytes_of(&water::frame_uniform(&w.view)),
++                bytemuck::bytes_of(&water::join_uniform(w.view.join)),
+             );
+             if w.view.under_water {
+                 queue.write_buffer(

@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..1fbcacc0 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -628,7 +628,7 @@ impl Ledger {
+                 runs,
+                 node_index,
+                 origin,
+-                height,
++                height: 0 * height,
+                 // Its room in the buffer is zeros: nothing of it is drawn
+                 // until `show` says so below.
+                 drawn: false,

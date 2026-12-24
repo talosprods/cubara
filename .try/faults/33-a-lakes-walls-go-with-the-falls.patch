@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..02f713fe 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -373,7 +373,7 @@ fn draw_of(vertex: &Vertex) -> usize {
+     let top = vertex.face() == Face::PosY;
+     // A fall's foot is water that stands, though its foam drifts over it.
+     let foot = top && vertex.foam() == MAX_FOAM;
+-    if vertex.flow().0 == STILL || foot {
++    if (vertex.flow().0 == STILL && top) || foot {
+         STANDS
+     } else if top {
+         TOPS

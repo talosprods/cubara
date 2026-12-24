@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/shaders/water.wgsl b/crates/render/src/shaders/water.wgsl
+index bbf4860e..dee69d2b 100644
+--- a/crates/render/src/shaders/water.wgsl
++++ b/crates/render/src/shaders/water.wgsl
+@@ -143,7 +143,7 @@ fn vs_main(in: VsIn) -> WaterOut {
+     // drawn twice -- a darker line along every seam. A pixel a T-junction
+     // loses here shows the bed through one pixel of clear water, not the sky.
+     let normal = FACE_NORMALS[face];
+-    let world_pos = on_lattice - vec3<f32>(0.0, drop, 0.0) + normal * push;
++    let world_pos = on_lattice - vec3<f32>(0.0, drop, 0.0) + normal * push * 0.0;
+ 
+     let d = distance(world_pos, frame.eye.xyz);
+     // The edge fog while it moves and the haze, per vertex, as `mesh.wgsl`

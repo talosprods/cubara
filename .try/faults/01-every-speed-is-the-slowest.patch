@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/shaders/water.wgsl b/crates/render/src/shaders/water.wgsl
+index bbf4860e..5d338fd4 100644
+--- a/crates/render/src/shaders/water.wgsl
++++ b/crates/render/src/shaders/water.wgsl
+@@ -181,7 +181,7 @@ fn vs_main(in: VsIn) -> WaterOut {
+     out.haze_alpha = vec2<f32>(max(haze, moving_fog), mix(near_alpha, 1.0, toward_join));
+     out.uv = vertex_tile(in);
+     if flow_dir != 0u {
+-        let a_second = f32((flow_speeds >> (4u * speed)) & 0xFu);
++        let a_second = f32(flow_speeds & 0xFu);
+         out.uv = running_tile(world_pos, normal, flow_dir, frame.water.z * a_second);
+     }
+     return out;

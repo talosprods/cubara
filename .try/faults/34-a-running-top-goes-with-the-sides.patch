@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/water.rs b/crates/render/src/water.rs
+index fed3a3e5..890cd5da 100644
+--- a/crates/render/src/water.rs
++++ b/crates/render/src/water.rs
+@@ -375,7 +375,7 @@ fn draw_of(vertex: &Vertex) -> usize {
+     let foot = top && vertex.foam() == MAX_FOAM;
+     if vertex.flow().0 == STILL || foot {
+         STANDS
+-    } else if top {
++    } else if top && foot {
+         TOPS
+     } else {
+         SIDES

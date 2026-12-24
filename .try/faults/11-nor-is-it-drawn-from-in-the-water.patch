@@ -1,0 +1,13 @@
+diff --git a/crates/render/src/scene.rs b/crates/render/src/scene.rs
+index e8c926a7..93640829 100644
+--- a/crates/render/src/scene.rs
++++ b/crates/render/src/scene.rs
+@@ -405,7 +405,7 @@ fn build_uw_pipelines(
+             water.0,
+             water.1,
+             &water::with_haze(&water::pipeline_constants(constants, paint)),
+-            None,
++            Some(wgpu::Face::Back),
+         ),
+     )
+ }
