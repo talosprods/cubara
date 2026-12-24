@@ -943,6 +943,111 @@ fn an_edit_names_no_more_than_its_light_can_reach() {
     assert_eq!(most, (15, 7), "at most in all, and in a layer of a column");
 }
 
+/// **A batch of edits names every chunk whose light changed** (§5.5), noted
+/// and made one after another as the game applies a server's batch: random
+/// walls, leaves, water and lamps in the air, forty at a time, and every
+/// chunk whose light is another after the batch than before it is named. And
+/// it works a chunk column's tops out twice at most, however many of its
+/// blocks changed.
+#[test]
+fn a_batch_of_edits_names_every_chunk_whose_light_changed() {
+    let blocks = Blocks::new();
+    let mut world = World::new();
+    let area = in_the_air(&world, &blocks);
+    with_a_floor(&mut world, &blocks, area);
+    let (land, mut room) = (blocks.land(), LightRoom::default());
+    let mut rng = Rng(0x0BA7_C4ED);
+    let (from, to) = (area[0].world_block(), area[1].world_block());
+    let (mut changed, mut asked) = (0, 0);
+    for _ in 0..8 {
+        let before = world.clone();
+        let walks = land.edit_walks();
+        let mut relit = EditLight::default();
+        let mut columns = BTreeSet::new();
+        for _ in 0..40 {
+            let [x, y, z] = std::array::from_fn(|i| rng.within(from[i], to[i]));
+            let block = match rng.within(0, 5) {
+                0 | 1 => BlockId::AIR,
+                _ => blocks.id(rng.one_of(&BUILT)),
+            };
+            relit.note(&world, &land, [x, y, z], block);
+            world.set_block(x, y, z, block);
+            columns.insert([x, z].map(|c| c.div_euclid(SIZE)));
+        }
+        let named = relit.chunks(&world, &land);
+        let walked = land.edit_walks() - walks;
+        assert!(
+            walked <= 2 * columns.len() as u64,
+            "{walked} times the tops of {} chunk columns",
+            columns.len()
+        );
+        asked += walked;
+        assert!(
+            named.windows(2).all(|two| two[0] < two[1]),
+            "out of order, or twice: {named:?}"
+        );
+        // Light goes a chunk far from where it changed and no further.
+        let lo = ChunkCoord::new(area[0].x - 1, area[0].y - 2, area[0].z - 1);
+        let hi = ChunkCoord::new(area[1].x + 1, area[1].y + 2, area[1].z + 1);
+        for coord in chunks(lo, hi) {
+            let was = chunk_light(&before, &land, coord, &mut room);
+            if was != chunk_light(&world, &land, coord, &mut room) {
+                assert!(
+                    named.contains(&coord),
+                    "the light of {coord:?} changed, and only {named:?} were named"
+                );
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 40, "only {changed} chunks changed their light");
+    assert!(asked > 0, "no top was asked for, so nothing held the count");
+}
+
+/// **A batch asks where daylight falls to once before and once after, and
+/// not at all for what stays** (§5.5). A server sends a chunk a layer at a
+/// time: a layer put into the air asks its chunk column's tops twice, not
+/// twice a block. The same layer sent again, which changes nothing, asks
+/// none and names no chunk; nor does air for air. A lamp of rock for a stone
+/// moves no top and asks none, and is named all the same; a layer broken out
+/// again asks twice.
+#[test]
+fn a_batch_asks_for_tops_once_before_and_once_after() {
+    let blocks = Blocks::new();
+    let mut world = World::new();
+    let land = blocks.land();
+    let [lo, _] = in_the_air(&world, &blocks);
+    let [x, y, z] = lo.world_block();
+    // A batch of `cells` blocks of the layer at `y`, all made `block`: the
+    // chunks it names, and how often it asked for a column's tops.
+    let mut batch = |y: i32, cells: i32, block: BlockId| {
+        let walks = land.edit_walks();
+        let mut relit = EditLight::default();
+        for n in 0..cells {
+            let pos = [x + n % 16, y, z + n / 16];
+            relit.note(&world, &land, pos, block);
+            world.set_block(pos[0], pos[1], pos[2], block);
+        }
+        let named = relit.chunks(&world, &land);
+        (named.len(), land.edit_walks() - walks)
+    };
+    let (stone, lamp) = (blocks.id("stone"), blocks.id("furnace_lit"));
+
+    let (named, walks) = batch(y + 4, 256, stone);
+    assert_eq!(walks, 2, "a layer into the air: once before, once after");
+    assert!(named > 0, "a layer in the air shades what is under it");
+    assert_eq!(batch(y + 4, 256, stone), (0, 0), "the same layer again");
+    assert_eq!(batch(y + 9, 256, BlockId::AIR), (0, 0), "air for air");
+
+    let (named, walks) = batch(y + 4, 1, lamp);
+    assert_eq!(walks, 0, "a lamp of rock for a stone moves no top");
+    assert!(named > 0, "and its light is named");
+
+    let (named, walks) = batch(y + 4, 256, BlockId::AIR);
+    assert_eq!(walks, 2, "the layer broken out again");
+    assert!(named > 0);
+}
+
 /// The game's own blocks: water that flows in under a roof, where no sky is, and
 /// a cobble laid for a stone change no light and name no chunk.
 #[test]
