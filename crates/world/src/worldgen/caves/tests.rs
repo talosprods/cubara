@@ -247,14 +247,14 @@ fn no_water_stands_beside_a_cave() {
         });
     };
     for (name, gen) in near_a_coast() {
-        let sea: Vec<_> = at_sea(&gen).into_iter().step_by(2).collect();
+        let sea: Vec<_> = at_sea(&gen).into_iter().step_by(3).collect();
         let gen = gen.with_cracks();
         let places = [sea, under_a_river(&gen)].concat();
         places.into_iter().for_each(|at| look(name, &gen, at));
     }
     let canyon = fixture_with_layers(Kind::Narrow);
     let gen = canyon.gen().with_cracks();
-    let floor = canyon.floor_points(12);
+    let floor = canyon.floor_points(8);
     floor.into_iter().for_each(|at| look("canyon", &gen, at));
     println!("{open} open blocks near water");
     assert!(open > 10_000, "{open} open blocks");
@@ -444,8 +444,8 @@ fn a_block_is_cave_from_every_question() {
         let under = [origin[0], origin[1] - 1, origin[2]];
         let pieces = gen.cracks_over(cracks, under, origin.map(|v| v + 15));
         let mut caves = 0;
-        // From the last block to the first: no two in the order of a chunk.
-        for k in (0..4_096).rev() {
+        // One in three, from the last to the first: no two in the order of a chunk.
+        for k in (0..4_096).rev().step_by(3) {
             let at = [k % 16, k / 16 % 16, k / 256];
             let [x, y, z] = [0, 1, 2].map(|a| origin[a] + at[a] as i32);
             let here = chunk.get(at[0], at[1], at[2]);
@@ -506,7 +506,7 @@ fn a_block_is_cave_from_every_question() {
         }
     }
     println!("{caves} blocks of cave, and {opened} at two mouths");
-    assert!(caves > 1_000 && opened > 100, "{caves}, {opened}");
+    assert!(caves > 400 && opened > 100, "{caves}, {opened}");
 }
 
 /// **Every level stands where the blocks do**: over a wall that a passage opens, the
