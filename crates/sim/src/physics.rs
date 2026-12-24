@@ -339,8 +339,9 @@ pub(crate) fn step(
     // judge before jumping, speed is a number they cannot see. Accumulate
     // while descending and airborne; spend it on landing.
     let dropped = before_y - aabb.feet().y;
-    if !player.on_ground && dropped > Fixed::ZERO {
-        player.fall_distance += dropped;
+    // A rise takes it back: bobbing in water one block deep is no fall.
+    if !player.on_ground {
+        player.fall_distance = (player.fall_distance + dropped).max(Fixed::ZERO);
     }
     // **No step-up.** Walking into a one-block rise stops you, and you jump
     // onto it. It used to lift the player automatically; the owner asked for

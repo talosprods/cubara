@@ -849,6 +849,13 @@ time of day to set. `Lighting::time_of_day` is plumbing for a day/night cycle
 nobody has designed, and a cycle is a gameplay system, not a side effect of a
 command. `/time` answers with exactly that until the owner shapes one.
 
+**2026-12-24, after playing: easier commands, and flying fast.** *"krijg het met
+veel moeite werkend. dat moet makkeljiker kunnen. ook werkte ctrl v niet"*: T or
+any key that types a `/` opens the console, also from the pause menu, and Ctrl+V
+pastes. And *"kan je toevoegen dat in f4 mode, de scrollmodus een soort
+vliegsnelheid bepaald, het laagste is de huidige stand, en het kan eigenlijk
+oneindig omhoog"*: the wheel does that in Spectator.
+
 ### Recorded, 2026-09-26 — how far the world is drawn
 
 The owner's answer to #264 (*how far should the world be drawn?*):

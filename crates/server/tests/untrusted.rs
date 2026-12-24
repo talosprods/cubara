@@ -215,6 +215,7 @@ fn ordinary_input_survives_cleaning_unchanged() {
         jump: true,
         toggle_spectate: false,
         breaking: true,
+        fly_notch: 12,
     };
     assert_eq!(
         ordinary.sanitized(),
