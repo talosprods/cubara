@@ -16,7 +16,7 @@ use crate::worldgen::map::rock::Stack;
 impl Fixture {
     /// The canyon's record made again, with every line it drew and what the
     /// search of their lift found.
-    fn made(&self) -> walls::Made {
+    pub(super) fn made(&self) -> walls::Made {
         let climb = Arc::new(Climb::new(Stack::new(self.maps.seed(), false)));
         walls::made(&Hydro::new(self.maps.clone()), self.canyon(), climb)
     }

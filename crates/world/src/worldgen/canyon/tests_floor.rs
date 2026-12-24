@@ -10,12 +10,12 @@ use std::collections::{HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use super::floor::{draw, FloorKind, Floors, READS};
+use super::floor::{self, draw, FloorKind, Floors, Under, READS};
 use super::ground::{ground_alone, Shaped};
 use super::tests_walls::{fixture_in, Fixture, SEED};
 use super::walls::Walls;
 use super::*;
-use crate::worldgen::map::hashing::ASKED;
+use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::{Cover, WorldGen, SEA_LEVEL};
 
@@ -993,6 +993,45 @@ fn a_canyon_without_its_floor_is_the_games() {
     }
     assert!(lower > 500, "{lower} columns in the canyon");
 }
+
+/// **A canyon's floor is the same on every system**: 1,000 columns on each of the three
+/// floors and past their edges, in a narrow canyon and in a wide one. It moves with any
+/// change to a floor, and where the game has them such a change is a new
+/// `WORLDGEN_VERSION`.
+#[test]
+fn a_canyons_floor_is_pinned_at_1000_places() {
+    let maps = Maps::with_canyons(SEED);
+    let mut got = Vec::new();
+    for kind in [Kind::Narrow, Kind::Wide] {
+        let f = fixture_in(maps.clone(), kind);
+        let made = f.made();
+        let trunk = made.walls.pieces().iter().filter(|p| p.trunk);
+        let points: Vec<_> = trunk.flat_map(|p| made.walls.points_of(p)).collect();
+        for bottom in [FloorKind::River, FloorKind::Green, FloorKind::Dry] {
+            let floor = floor::make(SEED, f.canyon(), bottom, &made.courses, &made.lifts);
+            let floor = floor.expect("a floor");
+            let (mut h, mut own) = (0, 0);
+            for i in 0..1_000 {
+                let r = |salt: u64, n: i64| (hash(salt, i, 0) >> 20) as i64 % n;
+                let q = points[r(1, points.len() as i64) as usize];
+                let w = q.f as i64 + 40;
+                let x = q.x.floor() as i32 + (r(2, 2 * w + 1) - w) as i32;
+                let z = q.z.floor() as i32 + (r(3, 2 * w + 1) - w) as i32;
+                let g = f.g(x, z);
+                let u = floor.under(g, x, z);
+                own += usize::from(u != Under::valley(g));
+                h = hash(h, i64::from(u.ground), u.cover as i64);
+                h = hash(h, i64::from(u.level.unwrap_or(i32::MAX)), i);
+                h = hash(h, i64::from(u.brooks), i64::from(u.inside));
+            }
+            assert!(own > 300, "{kind:?} {bottom:?}: {own} columns of its own");
+            got.push(h);
+        }
+    }
+    assert_eq!(got, PINNED, "a floor moved: {got:#x?}");
+}
+
+const PINNED: [u64; 6] = [0; 6];
 
 #[test]
 fn half_the_canyons_hold_a_river_and_nearly_all_in_wet_country() {

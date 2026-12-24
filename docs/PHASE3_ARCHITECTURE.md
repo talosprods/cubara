@@ -10066,7 +10066,7 @@ mud are blocks of their own (`cubara_voxel::rock::LOOSE`), as deep as soil over 
 column's ground without canyons, `g`. Between the walls the floor hands it its own instead, with
 what it wears and how high its water stands (`Floor::under`); the walls, the plateau and the
 lifted side canyons still start from `g` and are what they were
-(`a_floor_leaves_the_walls_and_the_land_as_they_were`). On the trunk's own floor the trunk's
+(`the_walls_and_the_land_are_as_they_were`). On the trunk's own floor the trunk's
 floor always goes first, also where the line of a side canyon runs on over it.
 
 **One record, four nodes a column.** The worker that makes a canyon's walls works the floor out
@@ -10074,8 +10074,7 @@ once, on a lattice of 8 blocks (4 in the narrow kind), only in the cells it reac
 holds ten bytes: how far up the canyon it lies, the bed, the fallen rock, how green it is, and
 how much of the floor is the canyon's own there. A column mixes the four nodes round it in whole
 numbers. It asks no noise and no line, so a tile, a coarse cell, a far quad and a lone column
-have one answer (`a_canyons_floor_is_the_same_from_every_question`,
-`a_floor_costs_one_read_a_column_and_no_noise`).
+have one answer (`it_is_the_same_from_every_question`, `it_costs_one_read_a_column_and_no_noise`).
 
 **Two lines.** Where the floor ends follows the river's own line, with its small bends: that is
 where the wall's foot is. What lies on it follows the canyon's middle, the same line without the
@@ -10087,11 +10086,15 @@ many small ones and never says how many.
 a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
 lake is. Where one runs over into the next the bed rises to a block under the surface from wall
 to wall, so whoever has no boat can wade across there and walk on up
-(`every_lip_of_a_river_can_be_waded_and_walked_up`). Where the river falls faster than its pools
-can follow, it keeps its own channel. A side river that comes in from outside the lifted land
-runs on into the pool (`a_side_river_runs_on_into_the_water_of_the_floor`); on a dry floor it
-ends in still water behind a bar at the canyon's edge, as the river itself does at both ends of
-the canyon. A side canyon that begins on the lifted land brings no water.
+(`every_lip_can_be_waded_and_walked_up`). Where the river falls faster than its pools can follow,
+it keeps its own channel.
+
+**What runs into it.** A side river that comes in from outside the lifted land runs on into the
+pool (`a_side_river_runs_on_into_the_water`), and so does every brook of the land that crosses a
+green floor: from where the floor's own river begins to shape the ground, the brook's channel
+holds that river's water (`a_brook_runs_out_into_its_river`). On a dry floor a side river ends in
+still water behind a bar at the canyon's edge, as the river itself does at both ends of the canyon
+(`the_rivers_end_at_its_edge`). A side canyon that begins on the lifted land brings no water.
 
 **Caves and trees.** No cave opens in the sand or in an island of such a river
 (`no_cave_opens_in_an_island_or_a_beach`); one under its bed is flooded, as the sea's are. Trees
@@ -10103,7 +10106,10 @@ colours (`far::LUSH` and the loose covers in the quad's surface byte), so a floo
 colour where the voxels end.
 
 **The bounds** go down by the deepest bed (`FloorKind::deepest`) in canyons that have a floor of
-their own and nowhere else (`the_bounds_hold_over_a_canyons_own_floor`).
+their own and nowhere else (`the_bounds_hold`).
+
+**The tests** (`canyon::tests_floor`) make each test canyon once with each floor, which takes four
+seconds, and ask all of the above of it: the names in this section are those checks.
 
 ### 12.22 What the owner decided on 21 and 22 December 2026
 
