@@ -457,10 +457,20 @@ pub fn visible_weights(
 /// and by the sun or the moon. `face.wgsl`'s `face_light` is the definition,
 /// read by every scene shader; this is the same expression, for the CPU.
 pub fn face_light(n: Vec3, lighting: &Lighting) -> Vec3 {
+    light_on(n, lighting.shade.up, lighting)
+}
+
+/// The same on a face of water, before the share it keeps
+/// ([`crate::sky::water_share`]): `face.wgsl`'s `water_light`.
+pub fn water_light(n: Vec3, lighting: &Lighting) -> Vec3 {
+    light_on(n, lighting.shade.on_water(), lighting)
+}
+
+fn light_on(n: Vec3, up: Vec3, lighting: &Lighting) -> Vec3 {
     let shade = &lighting.shade;
     let to_the_sun = 0.5 + 0.5 * Vec2::new(n.x, n.z).dot(lighting.sun_side());
     let wall = shade.walls[1].lerp(shade.walls[0], to_the_sun);
-    let level = if n.y > 0.0 { shade.up } else { shade.down };
+    let level = if n.y > 0.0 { up } else { shade.down };
     let diffuse = n.dot(lighting.sun_dir).max(0.0) * lighting.diffuse_weight;
     wall.lerp(level, n.y.abs()) + lighting.sun_color * diffuse
 }

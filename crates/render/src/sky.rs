@@ -9,7 +9,7 @@
 
 use glam::{Mat3, Vec3};
 
-use crate::aggregate::face_light;
+use crate::aggregate::{face_light, water_light};
 use crate::air::{clock, Air};
 use crate::{Lighting, Shade};
 
@@ -75,7 +75,7 @@ impl Heavens {
     }
 }
 
-const MOON: Vec3 = Vec3::new(0.40, 0.62, 1.00);
+const MOON: Vec3 = Vec3::new(0.36, 0.52, 1.00);
 const NIGHT_HAZE: Vec3 = Vec3::new(0.008, 0.024, 0.084);
 const DUSK: Vec3 = Vec3::new(1.00, 0.40, 0.14);
 
@@ -92,10 +92,10 @@ const fn shade(up: [f32; 3], down: [f32; 3], to_the_sun: [f32; 3], away: [f32; 3
 }
 
 const NIGHT: Shade = shade(
-    [0.010, 0.017, 0.036],
-    [0.004, 0.006, 0.014],
-    [0.0075, 0.012, 0.028],
-    [0.0075, 0.012, 0.028],
+    [0.010, 0.014, 0.040],
+    [0.004, 0.0055, 0.014],
+    [0.007, 0.0105, 0.028],
+    [0.007, 0.0105, 0.028],
 );
 
 /// The day from midnight to 08:00; 08:00 to noon is the last row, and the
@@ -112,7 +112,7 @@ const DAY: [SkyRow; 8] = [
         t: 0.0,
         light_in: MOON,
         light_out: MOON,
-        strength: 0.10,
+        strength: 0.105,
         shade: NIGHT,
         haze: NIGHT_HAZE,
         stars: 1.0,
@@ -122,7 +122,7 @@ const DAY: [SkyRow; 8] = [
         t: clock(2, 15),
         light_in: MOON,
         light_out: MOON,
-        strength: 0.10,
+        strength: 0.105,
         shade: NIGHT,
         haze: NIGHT_HAZE,
         stars: 1.0,
@@ -134,10 +134,10 @@ const DAY: [SkyRow; 8] = [
         light_out: MOON,
         strength: 0.03,
         shade: shade(
-            [0.065, 0.067, 0.125],
-            [0.025, 0.022, 0.034],
-            [0.120, 0.065, 0.085],
-            [0.028, 0.036, 0.085],
+            [0.125, 0.058, 0.085],
+            [0.030, 0.020, 0.030],
+            [0.170, 0.070, 0.080],
+            [0.026, 0.032, 0.080],
         ),
         haze: Vec3::new(0.028, 0.055, 0.158),
         stars: 0.8,
@@ -149,10 +149,10 @@ const DAY: [SkyRow; 8] = [
         light_out: DUSK,
         strength: 0.0,
         shade: shade(
-            [0.240, 0.165, 0.240],
-            [0.110, 0.070, 0.075],
-            [0.440, 0.200, 0.150],
-            [0.085, 0.085, 0.190],
+            [0.460, 0.170, 0.130],
+            [0.140, 0.070, 0.060],
+            [0.620, 0.220, 0.120],
+            [0.085, 0.080, 0.190],
         ),
         haze: Vec3::new(0.099, 0.156, 0.391),
         stars: 0.45,
@@ -164,7 +164,7 @@ const DAY: [SkyRow; 8] = [
         light_out: Vec3::new(1.00, 0.56, 0.24),
         strength: 0.90,
         shade: shade(
-            [0.560, 0.370, 0.360],
+            [1.200, 0.490, 0.180],
             [0.220, 0.150, 0.140],
             [0.500, 0.300, 0.220],
             [0.170, 0.165, 0.300],
@@ -179,7 +179,7 @@ const DAY: [SkyRow; 8] = [
         light_out: Vec3::new(1.00, 0.78, 0.50),
         strength: 0.95,
         shade: shade(
-            [0.500, 0.430, 0.420],
+            [0.850, 0.470, 0.270],
             [0.270, 0.230, 0.210],
             [0.460, 0.360, 0.280],
             [0.230, 0.250, 0.360],
@@ -194,7 +194,7 @@ const DAY: [SkyRow; 8] = [
         light_out: Vec3::new(1.00, 0.93, 0.80),
         strength: 0.80,
         shade: shade(
-            [0.410, 0.420, 0.450],
+            [0.520, 0.420, 0.360],
             [0.280, 0.270, 0.270],
             [0.370, 0.360, 0.340],
             [0.310, 0.330, 0.390],
@@ -275,11 +275,11 @@ impl Sky {
         }
     }
 
-    /// What the hour does to a colour that is written down for daylight (the
-    /// water's haze): a factor a channel, exactly 1 for
-    /// [`Lighting::default`].
+    /// What the hour does to a colour of the water that is written down for
+    /// daylight (its haze, the tint of an eye in it): a factor a channel,
+    /// exactly 1 for [`Lighting::default`].
     pub fn over_daylight(now: &Lighting) -> Vec3 {
-        face_light(Vec3::Y, now) / face_light(Vec3::Y, &Lighting::default())
+        water_light(Vec3::Y, now) / water_light(Vec3::Y, &Lighting::default())
     }
 }
 
@@ -305,7 +305,7 @@ fn luminance(c: Vec3) -> f32 {
 /// up. What a lake shows is mostly the sky; lit as the land is, it stood out
 /// at night as if lit from below.
 pub fn water_share(now: &Lighting, water: Vec3) -> f32 {
-    let lit = luminance(water * face_light(Vec3::Y, now));
+    let lit = luminance(water * water_light(Vec3::Y, now));
     match now.heavens {
         Some(_) if lit > 0.0 => (luminance(now.sky_in(Vec3::Y)) / lit).min(1.0),
         _ => 1.0,
@@ -440,7 +440,7 @@ mod tests {
                 .chain([disc.unwrap_or(Vec3::ZERO)])
                 .chain(faces.map(|n| light.sky_in(n)))
                 .chain([light.sky_in(Vec3::new(-0.96, 0.28, 0.0))])
-                .chain([water * face_light(Vec3::Y, &light) * water_share(&light, water)])
+                .chain([water * water_light(Vec3::Y, &light) * water_share(&light, water)])
                 .chain(faces.map(|n| 0.5 * face_light(n, &light)))
                 .flat_map(|c| c.to_array())
                 .map(screen)
@@ -523,7 +523,7 @@ mod tests {
             let sky = [0.0, 0.3, 0.7, 1.0]
                 .map(|up: f32| luminance(now.sky_in(Vec3::new(0.0, up, (1.0 - up * up).sqrt()))));
             for s in sky {
-                let lake = luminance(water * light) * share;
+                let lake = luminance(water * water_light(Vec3::Y, &now)) * share;
                 assert!(lake <= s * 1.0001, "minute {minute}: water {lake}, sky {s}");
             }
             let line = luminance(outline_colour(&now));

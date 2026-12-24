@@ -333,8 +333,9 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);
-    out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
+    let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);
+    let n = FACE_NORMALS[dir];
+    out.color = shade(sealed, colour, select(face_light(n), water_light(n), water), tint);
     return out;
 }
 
@@ -466,13 +467,13 @@ fn face_open(word2: u32) -> f32 {
     return mix(frame.ambient.z, 1.0, open);
 }
 
-// A face of colour `colour` and normal `n` at `p`: lit as `mesh.wgsl` lights
-// a block face (`face.wgsl`'s `face_light`), without texture or ambient
-// occlusion; then `tint` over it
+// A face of colour `colour` in the light `light` (`face.wgsl`'s, as `mesh.wgsl`
+// lights a block's face) at `p`, without texture or ambient occlusion; then
+// `tint` over it
 // (`tree_tint`: the trees on a top not drawn one by one, lit colour and
 // share); then the fog.
-fn shade(p: vec3<f32>, colour: vec3<f32>, n: vec3<f32>, tint: vec4<f32>) -> vec3<f32> {
-    let lit = mix(colour * face_light(n), tint.rgb, tint.a);
+fn shade(p: vec3<f32>, colour: vec3<f32>, light: vec3<f32>, tint: vec4<f32>) -> vec3<f32> {
+    let lit = mix(colour * light, tint.rgb, tint.a);
 
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);

@@ -391,6 +391,14 @@ impl Shade {
         down: glam::Vec3::ZERO,
         walls: [glam::Vec3::ZERO; 2],
     };
+
+    /// On the top of water. `up` is that of the land: grass and soil are rough
+    /// and stand up into a low sun, so they turn golden with it. Water is
+    /// smooth, and shows the sky of all sides alike; gilded as the land it would
+    /// be mud.
+    pub fn on_water(&self) -> glam::Vec3 {
+        (self.walls[0] + self.walls[1]) * 0.5 / Self::DAY.walls[0] * Self::DAY.up
+    }
 }
 
 impl Lighting {
@@ -538,12 +546,11 @@ pub struct FrameUniform {
     /// it ([`crate::scene::WaterFrame`]).
     water: [f32; 4],
     /// [`Lighting::shade`]: up, down, the walls on the sun's side and on the
-    /// other.
-    shade: [[f32; 4]; 4],
-    /// The sky straight up; `.w` what water keeps of its light
-    /// ([`with_water_share`](Self::with_water_share)). This and what follows
-    /// is what `sky_colour.wgsl` reads ([`crate::air::Air`]), last, so no
-    /// offset before it moves.
+    /// other, and [`Shade::on_water`], whose `.w` is the share of its light that
+    /// water keeps ([`with_water_share`](Self::with_water_share)).
+    shade: [[f32; 4]; 5],
+    /// The sky straight up. This and what follows is what `sky_colour.wgsl`
+    /// reads ([`crate::air::Air`]), last, so no offset before it moves.
     zenith: [f32; 4],
     /// Toward the sun; `.w` the glow's strength.
     sky_sun: [f32; 4],
@@ -633,11 +640,17 @@ impl FrameUniform {
             morph_band: MorphParams::OFF.band_uniform(),
             morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
             water: [0.0; 4],
-            shade: [shade.up, shade.down, shade.walls[0], shade.walls[1]]
-                .map(|c| c.extend(0.0).to_array()),
+            shade: [
+                shade.up,
+                shade.down,
+                shade.walls[0],
+                shade.walls[1],
+                shade.on_water(),
+            ]
+            .map(|c| c.extend(1.0).to_array()),
             zenith: sky
                 .map_or(lighting.fog_color, |h| h.air.zenith)
-                .extend(1.0)
+                .extend(0.0)
                 .to_array(),
             sky_sun: sky
                 .map_or(glam::Vec4::ZERO, |h| h.sun.extend(h.air.glow_share))
@@ -650,7 +663,7 @@ impl FrameUniform {
 
     /// Water keeps `share` of its light ([`crate::sky::water_share`]).
     pub(crate) fn with_water_share(mut self, share: f32) -> Self {
-        self.zenith[3] = share;
+        self.shade[4][3] = share;
         self
     }
 
@@ -4305,6 +4318,7 @@ mod tests {
     /// its daylight self times the hour's light on an up face.
     #[test]
     fn the_late_cover_shows_the_hour() {
+        let up = |light| crate::aggregate::face_light(glam::Vec3::Y, light);
         let _gpu = crate::gpu_lifecycle::lock();
         let pose = OVER_THE_COVER;
         let Some(mut r) = late_cover_renderer(pose) else {
@@ -4333,7 +4347,7 @@ mod tests {
         for t in [0.5, 0.8125, 0.0] {
             r.set_hour(t);
             let frame = hour_frame(&mut r, pose);
-            let over = crate::sky::Sky::over_daylight(&crate::sky::Sky::at(t));
+            let over = up(&crate::sky::Sky::at(t)) / up(&Lighting::default());
             for c in 0..3 {
                 let want = srgb(linear(day.pixels[centre + c]) * over[c]);
                 let got = f32::from(frame.pixels[centre + c]);
@@ -5535,14 +5549,15 @@ mod tests {
         assert_eq!(f.haze, Lighting::default().haze.uniform());
         assert_eq!(f.anchor, [4096.0, -8192.0, 1_048_576.0, 0.0]);
         // Eight vec4-sized fields after the matrix, then the morph's six, the
-        // water's one (issue #341), the shade's four and the sky's seven: what
+        // water's one (issue #341), the shade's five and the sky's seven: what
         // `frame.wgsl` declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 26 * 16);
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 27 * 16);
         assert_eq!(
             f.shade.map(|side| side[0]),
-            [0.42, 0.28, 0.35, 0.35],
-            "up, down, the walls"
+            [0.42, 0.28, 0.35, 0.35, 0.42],
+            "up, down, the walls, on water"
         );
+        assert_eq!(f.with_water_share(0.25).shade[4], [0.42, 0.42, 0.42, 0.25]);
         assert_eq!(std::mem::offset_of!(FrameUniform, shade), 64 + 15 * 16);
         assert_eq!(f.water, [0.0; 4], "no join until a frame with water says");
         // The two fields a frame with water writes alone are where
