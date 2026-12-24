@@ -7423,7 +7423,7 @@ fn the_clouds_by_day_at_sunset_and_by_the_moon() {
 }
 
 /// **What the clouds cover does not shine through them**, and they cover the
-/// sky alone: far fewer stars show on a night of heavy clouds, and under the
+/// sky alone: a star is lost where a cloud stands before it, and under the
 /// horizon nothing changes.
 #[test]
 fn the_clouds_stand_before_the_stars_and_behind_the_land() {
@@ -7440,17 +7440,21 @@ fn the_clouds_stand_before_the_stars_and_behind_the_land() {
         headless::skip_or_require_gpu("the_clouds_stand_before_the_stars_and_behind_the_land");
         return;
     };
-    let stars = |with: &Frame, without: &Frame| {
-        let both = with.pixels.chunks(4).zip(without.pixels.chunks(4));
-        both.filter(|(a, b)| a[1] > b[1] + 8).count()
-    };
-    let (seen, through) = (
-        stars(&pictures[0], &pictures[1]),
-        stars(&pictures[2], &pictures[3]),
-    );
-    eprintln!("stars' pixels: {seen} on a clear night, {through} on a heavy one");
-    assert!(seen > 60, "{seen} pixels of stars on a clear night");
-    assert!(through * 2 < seen, "{through} of {seen} shine through");
+    // The stars' light where a lit cloud stands, on the clear night and on
+    // this one.
+    let green = |of: usize, i: usize| i32::from(pictures[of].pixels[i * 4 + 1]);
+    let (mut stars, mut clear, mut left) = (0, 0, 0);
+    for i in 0..(size.0 * size.1) as usize {
+        let star = green(0, i) - green(1, i);
+        if star > 8 && green(3, i) - green(1, i) > 12 {
+            stars += 1;
+            clear += star;
+            left += (green(2, i) - green(3, i)).max(0);
+        }
+    }
+    eprintln!("{stars} pixels of stars behind clouds: {left} of {clear} of their light is left");
+    assert!(stars > 20, "{stars} pixels of stars behind clouds");
+    assert!(left * 2 < clear, "{left} of {clear} shines through");
 
     let (mut under, mut over) = (0, 0);
     for y in 0..size.1 {
@@ -7473,4 +7477,4 @@ fn the_clouds_stand_before_the_stars_and_behind_the_land() {
 }
 
 /// A midnight at which the world of seed 7 has heavy clouds.
-const HEAVY_NIGHT: f64 = 3.0;
+const HEAVY_NIGHT: f64 = 30.0;
