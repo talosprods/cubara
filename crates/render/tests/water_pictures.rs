@@ -196,7 +196,7 @@ fn river_pictures() {
             ("game", cubara_voxel::WaterLook::GAME),
             ("streaks-strong", look("tile=strong")),
             ("streaks-none", look("tile=still")),
-            ("foam-bluer", look("foam_mix=0.6")),
+            ("foam-whiter", look("foam_mix=0.85")),
             ("foam-solid", look("foam_mix=1,foam_alpha=1")),
             ("fall-clearer", look("fall_alpha=0.41")),
             ("fall-as-the-sea", look("fall_alpha=sea")),

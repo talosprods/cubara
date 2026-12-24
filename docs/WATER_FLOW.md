@@ -1036,7 +1036,7 @@ is not asked.
 
 ```
 foam   = (bits.foam != 0) * tex.a
-colour = mix(tex.rgb, FOAM_COLOUR, foam * 0.85) * light
+colour = mix(tex.rgb, FOAM_COLOUR, foam * 0.6) * light
 alpha  = max(alpha, foam * 0.9)
 ```
 
@@ -1659,7 +1659,7 @@ not built as variants.
 | L-c2 | How see-through a fall's sheet is | its own alpha, 0.65, whatever stands behind | B: 0.41 (the rock shows through, and brown soil turns the water mauve); C: the sea's rule kept (solid against the sky, changing with the background) | `fall_alpha`; L2 and L6, `a_fall_against_the_sky` |
 | L-d | The lip of a fall | the rule's flowing lip, drawn as a slope from the river into the fall, as white as the river there and at least foam 1 | B: the lip drawn full height (a square shoulder) | `lip_full: bool`; L6, `a_fall_near` |
 | L-e | Foam on rapids and against blocks | `rapid` 1 and 2 give foam 1 and 2; a player's flowing water piling against a block, and a river against a block a player put in it, foam 2; a river's own banks none | B: rapids only; C: none (foam at falls only) | `rapid_foam: [u8; 3]`, `pile_foam: u8`; L4, `a_river_runs` |
-| L-f | How white foam is | `FOAM_COLOUR` (0.92, 0.96, 1.0), mixed at 0.85, alpha lifted to 0.9 | B: mixed at 0.6 (bluer); C: mixed at 1.0, alpha 1 (solid white) | `foam_mix`, `foam_alpha`; L2, a hand-built mesh |
+| L-f | How white foam is | `FOAM_COLOUR` (0.92, 0.96, 1.0), mixed at 0.6, alpha lifted to 0.9 | B: mixed at 0.85 (the first default: too white for the owner, who saw it run on 2026-12-24); C: mixed at 1.0, alpha 1 (solid white) | `foam_mix`, `foam_alpha`; L2, a hand-built mesh |
 | L-g | How the flow reads | a second tile with streaks, `water_flow_*.png` | B: the still tile scrolled (measured contrast: it shows almost nothing); C: a tile with stronger streaks | `tile`; L2 and L4, `a_river_runs` at clock 0 and 0.5 |
 | L-h | How fast it scrolls | 1 block a second for a player's water, 2 and 3 on rapids, 4 on falls | B: 1 everywhere (#347 as written); C: 2 for a player's water | `speeds: [u8; 4]`; L4 and L8 |
 | L-i | A river's rim | drawn at its `fill16`; the bank's own lift gives a quarter block | B: every river lowered 2/16 like the sea (a nearly empty top block sinks into its bed) | `river_drop_16ths: u8`; L4, `a_river_runs` |

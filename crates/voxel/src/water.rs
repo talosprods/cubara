@@ -118,7 +118,8 @@ impl WaterLook {
     pub const GAME: Self = Self {
         speeds: [1, 2, 3, 4],
         tile: FlowTile::Streaks,
-        foam_mix: 0.85,
+        // 0.85 was too white, seen running (the owner).
+        foam_mix: 0.6,
         foam_alpha: 0.9,
         // The sea's at its shore.
         fall_alpha: Some(0.65),
@@ -234,9 +235,9 @@ mod tests {
         assert_eq!(set("tile=streaks"), game);
         assert_eq!(set("fall_alpha=sea").fall_alpha, None);
         assert_eq!(
-            set("foam_mix=0.6,foam_alpha=1,fall_alpha=0.41"),
+            set("foam_mix=0.85,foam_alpha=1,fall_alpha=0.41"),
             WaterLook {
-                foam_mix: 0.6,
+                foam_mix: 0.85,
                 foam_alpha: 1.0,
                 fall_alpha: Some(0.41),
                 ..game

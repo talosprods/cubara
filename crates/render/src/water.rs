@@ -1870,7 +1870,7 @@ mod tests {
         let source = include_str!("shaders/water.wgsl");
         for (name, written) in [
             ("flow_speeds", "0x4321u"),
-            ("foam_mix", "0.85"),
+            ("foam_mix", "0.6"),
             ("foam_alpha", "0.9"),
             ("fall_alpha", "0.65"),
         ] {

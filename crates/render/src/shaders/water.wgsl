@@ -49,7 +49,7 @@ override uw_haze: f32 = 0.0;
 override flow_layer: u32 = 0u;
 override foam_layer: u32 = 0u;
 override flow_speeds: u32 = 0x4321u;
-override foam_mix: f32 = 0.85;
+override foam_mix: f32 = 0.6;
 override foam_alpha: f32 = 0.9;
 override fall_alpha: f32 = 0.65;
 // Foam's own colour, linear: white, a little toward the sky's blue. Chosen.
