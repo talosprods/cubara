@@ -175,7 +175,7 @@ pub const LAKE_ISLAND_RADIUS: f64 = 600.0;
 /// The least an island stands over the water in its middle, as a share of its
 /// radius: what `an_island_shows` proves and the rule of sight is asked with.
 /// The design asks a tenth; the lowest of 48 measured stands at 0.163.
-pub const ISLAND_SHOWS: f64 = 0.2;
+pub const ISLAND_SHOWS: f64 = 0.26;
 /// The width of the waters with groups of islands and of the empty water
 /// between them, in km.
 ///
