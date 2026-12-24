@@ -1206,7 +1206,10 @@ to 7 blocks by a number the player cannot see (section 15, W3).
 ## 8. Budgets
 
 The prototypes are dense arrays. A price measured on one is the array's price, and is
-labelled so; the engine's own price is measured in the step named.
+labelled so; the engine's own price is measured in the step named. *Measured in S5* means
+`--bench edits`, a release build on one of GitHub's Linux machines (2026-12-24, the best of
+three rounds of 600 ticks, the maps of the land made before): what it costs a player's
+machine is still to be taken.
 
 | what | number | label |
 |---|---|---|
@@ -1216,23 +1219,23 @@ labelled so; the engine's own price is measured in the step named.
 | The rule, directions known | 27 to 35 ns a cell | measured: 519 moving cells of a settled flood, one thread |
 | The rule without kept directions | 1,409 to 1,545 ns a cell | measured, both runs |
 | Apply and queue | 94 to 112 ns per cell asked | measured (the prototype's array and `BTreeSet`) |
-| The rule in the engine, through the window | **not measured** | step S5 measures it and puts the number here |
-| `FLUID_BUDGET` | 256 moving cells a tick | chosen to fit the frame: about 0.25 ms at the array's cold price with apply; the bench of S5 must show the fluid tick under 0.5 ms p99 in the flood scenario, or the budget is lowered |
+| The rule in the engine, through the window | at most 0.8 microseconds a moving cell, its write and its batch included | measured in S5: a tick that asks the whole budget, 0.197 ms at the 99th of a hundred |
+| `FLUID_BUDGET` | 256 moving cells a tick | chosen to fit the frame: about 0.25 ms at the array's cold price with apply; the bench of S5 must show the fluid tick under 0.5 ms p99 in the flood scenario, or the budget is lowered. Measured there, a hundred springs on a pass: 0.043 ms a tick, p99 0.197, longest 2.2 (the first ticks, 19 chunks worked out at once) |
 | Throughput at the budget | 3,840 cells a step, 15,360 a second | arithmetic |
 | Cells asked per step, large flood | median 2,392; 131 of 153 steps over 2,048; largest but the first 3,184; the first 25,460 | measured by the first critic on the 792-block lake |
 | What the budget does to that flood | every step but the first fits; the first step's 25,460 take 7 steps (1.7 s) | arithmetic from the two lines above |
-| Standing cells due on one tick | a ring of the closure: tens | estimated; S5's bench records the most seen against `STANDING_CAP` 4,096 |
+| Standing cells due on one tick | 26 for a block dug; 2,600 a step after a hundred springs are put down at once | measured in S5, against `STANDING_CAP` 4,096 |
 | Threads | one | the server has no worker pool, and `crates/app/src/threads.rs` gives every hardware thread but one to pools that exist (#454) |
-| Frame cost of the rule, single player | the fluid tick, inside the host's frame | repository: `crates/app/src/game.rs:787-835`; the M3's CPU per frame at the gate's eyes is 0.46 ms, p99 1.05 (`BENCHMARKS.md:334`); bench row "CPU per frame, p99, while a flood runs" in S5 |
+| Frame cost of the rule, single player | the fluid tick, inside the host's frame | repository: `crates/app/src/game.rs:787-835`; the M3's CPU per frame at the gate's eyes is 0.46 ms, p99 1.05 (`BENCHMARKS.md:334`); the tick's own share is the line above; the frame of a client in a flood is to be taken on a laptop |
 | Cells asked, a cave breach | 2,242 in all over 77 steps | measured: 8 breaches in a cave world of 471,650 open cells |
 | An ordinary disturbance | 64 to 1,160 cells asked, 7 to 187 changed | measured: the fluid prototype's 8 scenes, core rule |
-| An edit where nothing can be wet | the pre-test: up to 169 column records and one `any_in_box` | records at 0.35 to 1.9 microseconds each cold, cached per tile after (repository: P3 §12.20); **not measured**, S5 |
-| An edit near water | 171 + 26 cells scheduled; the codes of up to 8 chunks built if not cached | arithmetic; the build **not measured**, S5 |
-| Cache build | one `chunk_at`, one `unedited_chunk`, 256 column records a chunk | **not measured**; S5's bench row "cache builds a tick, worst", with a limit |
+| An edit where nothing can be wet | the pre-test: up to 169 column records and one `any_in_box` | records at 0.35 to 1.9 microseconds each cold, cached per tile after (repository: P3 §12.20). Measured in S5: the whole edit 0.019 ms, longest 0.25 |
+| An edit near water | 171 + 26 cells scheduled; the codes of up to 8 chunks built if not cached, one a tick (6.4) | measured in S5, a river's bank dug every step: an edit 0.132 ms, longest 0.85; a tick 0.091 ms, p99 1.1, longest 1.4 (before the chunks were spread: 2.8 and 5.4) |
+| Cache build | one walk over a chunk's cells and its 256 column records | measured in S5: 0.36 ms a chunk, p99 1.1. **Limit: one a tick** where a player digs or pours, held by a test (`a_pour_works_out_its_chunks_one_a_tick`) |
 | Settle, worst seen | 52 steps (13 s) without a budget | measured, a lake down a staircase slope |
 | Settle, bound | `S' + 9 L + 1` steps and `ceil(asked / 256)` ticks more, `L <= 336` in one region | section 5 |
 | Fluid region | 25 x 25 x 21 = 13,125 chunks | arithmetic; the cost is the moving front, not the region |
-| Cache | 12 KB a chunk | arithmetic; the cap sized in S5 |
+| Cache | 12 KB a chunk, at most 1,024 chunks: 12 MB | PROVISIONAL. The flood of S5's bench keeps 53; a front 800 blocks long reads some 450 at once (arithmetic) |
 | Sent per changed cell | 4 bytes in a batch, 15 as an `Effect::Edit` | proposed; repository: `wire.rs:409-413` |
 | Sent, large flood | 773 cells a step: 3.1 kB a step, 12 kB/s, to each client that perceives it | measured cells (118,328 over 153 steps), arithmetic bytes |
 | Sent, ceiling | 256 cells a tick: 1 kB a tick, 62 kB/s a client, plus 15 bytes a chunk | arithmetic from the budget |
@@ -1745,11 +1748,11 @@ judged after step G0's census, on falls that exist.
 ## 13. What was not done
 
 - Nothing was measured on the M3. The water pass's GPU time there has never been taken.
-- No price in section 8 is the engine's: the rule's price through the window, the cache
-  build, the pre-test, and on a client the frame that writes a flood's batches and a
-  flooding chunk's re-mesh time are measured in steps S5 and L8, each with a limit that
-  changes the design if it is missed. The overlay's copy was measured in S3, on a
-  machine of GitHub's and not on a player's (6.5).
+- The engine's own prices in section 8 (the rule through the window, the cache build, the
+  pre-test, the overlay's copy of 6.5) were measured in S3 and S5 on machines of GitHub's,
+  and not on a player's. A client's frame while a flood runs, and a flooding chunk's
+  re-mesh time, are not measured: a laptop's, and step L8's, each with a limit that
+  changes the design if it is missed.
 - The classic prototype is a dense array with a made-up river and a made-up lake. It
   holds one queue, not two; the first critic measured why two are needed, and T40 is
   the test. The reach table was run in a copy of the prototype with the table as a
