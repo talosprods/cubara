@@ -2969,6 +2969,9 @@ mod tests {
         };
         world.set_block(15, 401, 5, named("cubara:water"));
         assert_eq!(tops(&world), [[1; 4]], "one top, and it runs east");
+        // A change in its stream, two blocks past the border, is one of it too.
+        let anew = chunks_whose_water_reads(&world, &registry, [[17, 401, 5]]);
+        assert!(anew.contains(&ChunkCoord::new(0, 25, 0)), "{anew:?}");
         for (x, z) in [(14, 5), (14, 6), (15, 6)] {
             world.set_block(x, 401, z, named("cubara:water"));
         }
