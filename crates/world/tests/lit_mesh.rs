@@ -600,7 +600,9 @@ fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
     let land = FactsCache::new(blocks, &registry);
     let spots = [
         ("shore", places::coast(&gen, 32)),
-        ("mountain", places::mountain(&gen)),
+        // The highest summit: `places::mountain` finds a flank so smooth that
+        // its nodes at level 1 hold two vertices put on an edge.
+        ("mountain", places::peaks(&gen, 1)[0]),
     ];
     for (name, (x, z)) in spots {
         let at = ChunkCoord::from_block(x, world.column(x, z).surface, z);
