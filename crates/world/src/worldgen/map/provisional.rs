@@ -151,7 +151,7 @@ pub const ISLAND_WOBBLE: f64 = 0.45;
 /// so no river's mouth, lies nearer to its edge.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_CLEAR: f64 = 2000.0;
+pub const ISLAND_CLEAR: f64 = 2400.0;
 /// The land field in the middle of an island.
 pub const ISLAND_PEAK: f64 = 0.25;
 /// The least the steepness of map levels 2 and 3 is on an island, so that one
@@ -159,7 +159,7 @@ pub const ISLAND_PEAK: f64 = 0.25;
 /// island of 300 blocks would be 10 high and show from 1.5 km.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.32];
+pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.38];
 /// The same for an island of a group, which may be some km wide.
 pub const GROUP_STEEP: [f64; 4] = [0.0, 0.0, 0.10, 0.16];
 /// The share of the inland seas' candidates the decided land keeps: with fewer
@@ -167,7 +167,7 @@ pub const GROUP_STEEP: [f64; 4] = [0.0, 0.0, 0.10, 0.16];
 /// 104 inland seas where the land the game has holds 57 to 79.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const INLAND_KEEP_DECIDED: f64 = 0.68;
+pub const INLAND_KEEP_DECIDED: f64 = 0.9;
 /// A lake wider than this radius, in blocks, may have an island.
 ///
 /// PROVISIONAL: filled in by us (#569).

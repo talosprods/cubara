@@ -1421,7 +1421,7 @@ impl View<'_> {
         }
         // An island of a group is narrower than the lattice and far from zero
         // in it: where one may stand, map level 2 reads the field itself.
-        if k < 0.0 && self.level >= GROUP_LEVEL_SEEN && self.maps.land.near_a_group(x, z) {
+        if self.level >= GROUP_LEVEL_SEEN && self.maps.land.near_a_group(x, z) {
             return self.land_exact(x, z);
         }
         k

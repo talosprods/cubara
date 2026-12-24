@@ -726,22 +726,17 @@ impl LandField {
     }
 
     /// Whether no land but islands lies within [`ISLAND_CLEAR`] of a place:
-    /// eight directions at three distances.
+    /// sixteen directions at four distances.
     fn clear_of_land(&self, x: f64, z: f64) -> bool {
-        const RING: [(f64, f64); 8] = [
-            (1.0, 0.0),
-            (0.71, 0.71),
-            (0.0, 1.0),
-            (-0.71, 0.71),
-            (-1.0, 0.0),
-            (-0.71, -0.71),
-            (0.0, -1.0),
-            (0.71, -0.71),
-        ];
-        [0.35, 0.7, 1.05].iter().all(|&s| {
+        const QUARTER: [(f64, f64); 4] = [(1.0, 0.0), (0.92, 0.38), (0.71, 0.71), (0.38, 0.92)];
+        [0.25, 0.5, 0.75, 1.0].iter().all(|&s| {
             let d = s * ISLAND_CLEAR;
-            RING.iter()
-                .all(|&(a, b)| self.seas(x + a * d, z + b * d).0 < 0.0)
+            QUARTER.iter().all(|&(a, b)| {
+                // The direction and its three quarter turns.
+                [(a, b), (-b, a), (-a, -b), (b, -a)]
+                    .iter()
+                    .all(|&(u, v)| self.seas(x + u * d, z + v * d).0 < 0.0)
+            })
         })
     }
 
