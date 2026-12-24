@@ -13,6 +13,7 @@ use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::LandField;
 use super::rock::{fault, fold_tilt, Stack};
+use super::summits::{self, SUMMIT};
 use super::{LEVELS, SPACING};
 
 /// What the climb asks of the land. A pure function of the seed it was made
@@ -104,7 +105,7 @@ pub const REACH: f64 = 0.85;
 
 /// The steepest a stream can be on any land per map level: the young range or
 /// the ring at its roughest (the local variation reaches 1.28), or plain land
-/// at its hilliest (1.95 times the table).
+/// at its hilliest (1.95 times the table), or the middle of a summit.
 pub const TOP: [f64; 4] = top_table();
 
 const fn top_table() -> [f64; 4] {
@@ -118,6 +119,9 @@ const fn top_table() -> [f64; 4] {
         } * 1.28;
         let p = PLAIN[l] * 1.95;
         out[l] = if r > p { r } else { p };
+        if SUMMIT[l] > out[l] {
+            out[l] = SUMMIT[l];
+        }
         l += 1;
     }
     out
@@ -193,6 +197,12 @@ impl Steepness for PlainSteepness {
     }
 }
 
+/// The part of a steepness the distance to the sea leaves, per map level: a quarter
+/// at the shore, all of it from the end of the ramp ([`COAST_RAMP_KM`]).
+fn shore(level: usize, coast: f64) -> f64 {
+    0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level])
+}
+
 /// The prototype's smoothstep.
 fn smooth(x: f64) -> f64 {
     let t = clamp01(x);
@@ -204,6 +214,10 @@ fn smooth(x: f64) -> f64 {
 pub const OLD: [f64; 4] = [0.012, 0.040, 0.12, 0.30];
 /// The steepness on a plateau's ring per map level.
 pub const BAND: [f64; 4] = [0.050, 0.160, 0.42, 0.88];
+
+/// The hardest layer of the stack the maps climb with (`docs/LAND.md` §6.2): a canyon's
+/// wall keeps 2.8, the prototype's, and a mountain has fewer walls than one.
+pub const CLIMB_TOP: f64 = 2.2;
 
 /// One plateau candidate per cell of this many km (decision 2 of #351).
 pub const PLATEAU_CELL_KM: f64 = 230.0;
@@ -326,17 +340,36 @@ pub struct RangeSteepness {
     /// Which of the rock's tilts are on, for the comparison with the prototype's
     /// modes: the folds, the faults. Both on is the rock.
     parts: (bool, bool),
+    /// Whether summits stand alone and hills are steep in patches (`summits.rs`).
+    summits: bool,
     shared: Mutex<Shared>,
 }
 
 impl RangeSteepness {
+    /// The steepness of map level `level` at a place whose relief is `r`: the ranges,
+    /// rings and plain land, and the summits and steep hills if this land has them.
+    fn steep_at(
+        &self,
+        level: usize,
+        x: f64,
+        z: f64,
+        coast: f64,
+        r: (f64, f64, f64, f64, f64),
+    ) -> f64 {
+        let s = Self::steep_of(level, coast, r);
+        if !self.summits {
+            return s;
+        }
+        summits::raised(self.seed, level, x, z, shore(level, coast), s)
+    }
+
     /// The steepness from a place's relief `(m, age, band, hill, v)`.
     fn steep_of(level: usize, coast: f64, r: (f64, f64, f64, f64, f64)) -> f64 {
         let (m, age, band, hill, v) = r;
         let plain = PLAIN[level] * hill;
         let range = (OLD[level] + age * (YOUNG[level] - OLD[level])) * v;
         let s = (plain + m * (range - plain).max(0.0)).max(band * BAND[level] * v);
-        s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
+        s * shore(level, coast)
     }
 
     /// Ranges and plateaus, for `seed`.
@@ -354,7 +387,13 @@ impl RangeSteepness {
     /// The same land with rock layers (§12.15). Nothing in the game asks for
     /// this yet.
     pub fn with_rock(mut self) -> Self {
-        self.rock = Some(Stack::new(self.seed, false));
+        self.rock = Some(Stack::with_top(self.seed, false, CLIMB_TOP));
+        self
+    }
+
+    /// The same land with summits that stand alone and patches of steep hills.
+    pub fn with_summits(mut self) -> Self {
+        self.summits = true;
         self
     }
 
@@ -378,6 +417,7 @@ impl RangeSteepness {
         Self {
             rock: self.rock.clone(),
             parts: self.parts,
+            summits: self.summits,
             ..Self::build(self.seed, self.plateaus)
         }
     }
@@ -396,6 +436,7 @@ impl RangeSteepness {
             plateaus,
             rock: None,
             parts: (true, true),
+            summits: false,
             shared: Mutex::new(Shared {
                 land: LandField::new(seed),
                 known: BTreeMap::new(),
@@ -569,12 +610,12 @@ impl Steepness for RangeSteepness {
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let r = self.relief(near, x, z);
-        Self::steep_of(level, coast, r)
+        self.steep_at(level, x, z, coast, r)
     }
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
         let r = self.relief(near, x, z);
-        let steep = Self::steep_of(level, coast, r);
+        let steep = self.steep_at(level, x, z, coast, r);
         match self.rock {
             Some(ref stack) if level >= 2 => {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
@@ -629,6 +670,7 @@ impl Steepness for RangeSteepness {
 
     fn allows_basin(&self, near: &RangeNear, x: f64, z: f64) -> bool {
         let (m, _, band, _, _) = self.relief(near, x, z);
-        m <= 0.12 && band <= 0.05
+        let summit = self.summits && summits::summit_weight(self.seed, x, z) > 0.0;
+        m <= 0.12 && band <= 0.05 && !summit
     }
 }

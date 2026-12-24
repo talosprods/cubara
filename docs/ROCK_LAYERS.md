@@ -166,7 +166,7 @@ With the least room of 3 blocks (§1.3), run in turn with the code before it, in
 
 The 12 ms once calculated for plain land, 25 times the median square, was too low: the few dear squares count. The making of a canyon's walls is not in these numbers (§2).
 
-**Rivers cut the ground at most 14 blocks under the height used, as found; the bound is 16.** The deepest cut was looked for among 68 million columns in five worlds and two canyons [M]; 0.06 to 0.2% of a world's columns are cut by 5 or more.
+**Rivers cut the ground at most 14 blocks under the height used, as found; the bound was 16, and is 40 since the mountains of #357: there a river cuts gorges of up to 33 through a hard layer. In the wall of one the clusters of ore are a size larger than so near the open.** The deepest cut was looked for among 68 million columns in five worlds and two canyons [M]; 0.06 to 0.2% of a world's columns are cut by 5 or more.
 It is more than a river's bed: rivers also lower the sides of their valleys. The bound is measured, not derived, and holds for land without lakes: that is all the test looks at. `no_river_lies_far_under_the_height_the_ore_goes_by` holds it, in the deepest place found and in rivers over three worlds. The other way, banks are raised by up to 6 blocks.
 The pinned ore of 100 chunks did not move by this: it lies under hills made for the test, which have no rivers.
 

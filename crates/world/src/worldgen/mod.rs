@@ -910,7 +910,11 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// across it is cheaper, a river's line falls only outside it), its water and floor
 /// are in the columns, and a closed basin holds water at its own level. Every map
 /// level's heights near a lake move, so every column near one changes.
-pub const WORLDGEN_VERSION: u32 = 8;
+///
+/// **10** (issue #357; 9 is kept for the seas and islands of #569): the rock is in the
+/// climb, so mountains have cliffs and ledges; summits stand alone, and hills are steep
+/// in patches (`docs/MOUNTAINS.md` §8). A canyon's narrow ledges are bare rock.
+pub const WORLDGEN_VERSION: u32 = 10;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -3985,7 +3989,8 @@ pub(crate) mod tests {
     /// **The land in a range is steeper than the land between** (§12.4): at
     /// places with a high range weight the relief within 128 blocks (highest
     /// minus lowest over 9 x 9 columns 32 apart) has a larger median than at
-    /// places with a low one. Dry places on a 512 lattice within 20 km.
+    /// places with a low one. Dry places on a 512 lattice within 20 km, off the lone
+    /// summits and the steep hills, which lie in and between the ranges alike.
     #[test]
     fn the_land_in_a_range_is_steeper_than_the_land_between() {
         for seed in [DEFAULT_TEST_SEED, 0x5EED, 119] {
@@ -3999,6 +4004,12 @@ pub(crate) mod tests {
             let near = steep.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
             let mut places: Vec<(f64, i32)> = vec![];
             for (x, z) in (-40..=40).flat_map(|i| (-40..=40).map(move |k| (i * 512, k * 512))) {
+                let at = (maps.seed(), f64::from(x), f64::from(z));
+                if map::summits::summit_weight(at.0, at.1, at.2) > 0.0
+                    || map::summits::hills_weight(at.0, at.1, at.2) > 0.0
+                {
+                    continue;
+                }
                 let (mut lo, mut hi) = (i32::MAX, i32::MIN);
                 for dz in (-128..=128).step_by(32) {
                     for dx in (-128..=128).step_by(32) {
@@ -7512,7 +7523,8 @@ pub(crate) mod tests {
         }
         assert!(water > 100, "only {water} water cells in the pinned chunks");
         // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
-        assert_eq!(hash, 0x80be_c620_ad93_3d8e, "the water pin: {hash:#018x}");
+        // 0x80be_c620_ad93_3d8e before #357: the coast's hills are steeper in patches.
+        assert_eq!(hash, 0xc946_4f2d_1eb5_b0aa, "the water pin: {hash:#018x}");
     }
 
     #[test]

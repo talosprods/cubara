@@ -9320,6 +9320,10 @@ hard layer's cliff. Measured on six nodes of 64 x 64 up each test canyon's walls
 kind's wall columns are 91% bare rock, the wide kind's 85%. With C (2026-12-22) every layer
 that is not hard rises more than a block a block, so the green on a wall is its ledges. With
 B the wide kind's were 49% bare: its soft layers climbed at `s * H` under 1, and were benches.
+**A ledge under 8 blocks wide is bare rock** (`GRASS_LEDGE`, 2026-12-24, PROVISIONAL): the
+owner flew through a canyon and found the green line along the lip of a cliff odd (*"dat randje
+omhoog is beetje vaag"*), and the green at the bottom fine. The width counts from where the
+wall climbs on, so a floor inside a hard layer leaves only the rest of its ledge.
 The rule is not tuned to a share; 12.21.12 has the question. A
 far quad of 32 to 511 reads the walls at its samples, cover included (4a, 12.21.5); one of 512
 or wider reads the lift alone until parts 1 and 2 hold their lines, and so wears the land's

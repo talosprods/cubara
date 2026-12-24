@@ -152,6 +152,13 @@ impl Stack {
     /// The stack of a seed. With `hardness_one` every layer has `H = 1`: the plain
     /// world (a test that proves the machinery adds nothing of its own).
     pub fn new(seed: u64, hardness_one: bool) -> Self {
+        Self::with_top(seed, hardness_one, 2.8)
+    }
+
+    /// The stack with the hardest layers' hardness `top` instead of 2.8. The
+    /// layers, their edges and their classes are the same.
+    pub fn with_top(seed: u64, hardness_one: bool, top: f64) -> Self {
+        let span = ((top - 1.6) * 65_536.0) as i64;
         let layer = |i: i64| -> (i64, i64, bool) {
             let h = hash(seed + 620, i, 5);
             let t = THICKNESS[((h & 0xffff_ffff) >> 26) as usize];
@@ -165,7 +172,7 @@ impl Stack {
             } else if class < 0xAAAA_AAAA {
                 52_429 + ((26_214 * v) >> 32)
             } else {
-                104_858 + ((78_643 * v) >> 32)
+                104_858 + ((span * v) >> 32)
             };
             (t, (ONE << 16) / hh, !hardness_one && class >= 0xAAAA_AAAA)
         };
@@ -417,6 +424,19 @@ impl Stack {
             return None;
         }
         Some(if k == last { ONE } else { self.inv[k] })
+    }
+
+    /// What a climb from `from` pays to cross the hard layer whose top is `h` (both
+    /// within the stack; a cost as [`up`](Self::up) takes it): the run that is its
+    /// ledge ([`up_cliff`](Self::up_cliff)). Less than the whole layer's where the
+    /// climb starts inside it, and 0 where `h` is no hard layer's top.
+    pub fn ledge_run(&self, from: i64, h: i64) -> i64 {
+        match self.b.binary_search(&h) {
+            Ok(k) if k > 0 && self.hard[k - 1] => {
+                (self.r[k] - self.r(from.clamp(self.b[k - 1], h))) >> 16
+            }
+            _ => 0,
+        }
     }
 
     /// The hard layer holding the height `w` within the stack, as `[from, to)`

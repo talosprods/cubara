@@ -64,6 +64,7 @@ pub mod rivers;
 pub mod rock;
 pub mod seeds;
 pub mod steepness;
+pub mod summits;
 pub mod water;
 
 #[cfg(test)]
@@ -78,6 +79,8 @@ mod tests_lakes;
 mod tests_ranges;
 #[cfg(test)]
 mod tests_rock;
+#[cfg(test)]
+mod tests_summits;
 #[cfg(test)]
 mod tests_water;
 

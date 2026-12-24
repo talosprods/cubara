@@ -212,13 +212,14 @@ fn rock_regions_are_the_same_on_every_system() {
             got.push(rocky(seed).region(level, rx, rz).fingerprint());
         }
     }
+    // Pinned anew for #357: the climb's hardest layers went from 2.8 to 2.2.
     let want: [u64; 6] = [
-        0x8c1fec72f924ccbd,
-        0x948f683ef35ef03c,
-        0x8b5f6d9eeef1adeb,
-        0x026a8b9ae045b4c6,
-        0xb417c162ace6c3d0,
-        0x6ba54dfe1272394f,
+        0x7b2a0d8b14b917f3,
+        0x2acb522eb4c0a62a,
+        0x84b93a84a549d70f,
+        0x92afac970e9fe412,
+        0x650b237692d0712a,
+        0xfdde1abf39c3fc3f,
     ];
     assert_eq!(got, want);
 }
