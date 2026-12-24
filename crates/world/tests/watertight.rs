@@ -649,6 +649,156 @@ fn the_low_eyes_top_shows_no_sky_through_it_where_the_band_starts() {
     );
 }
 
+/// The row a corner's tile is counted at: where it stands before the morph,
+/// but for a latent riser, whose rows are the ones the morph opens.
+fn tile_row(v: Vertex) -> i32 {
+    v.y() as i32
+        + if v.is_latent() {
+            v.morph_delta().round() as i32
+        } else {
+            0
+        }
+}
+
+/// The tile coordinate the mesher stored in a vertex before it was worked
+/// out from the position (`docs/LIGHT.md` §6.2), written from the quad's own
+/// extent: on a floor or ceiling along z and x from the quad's low corner;
+/// on a wall to the right of someone who looks at it from outside, and down
+/// from its top row. `v` is a corner of `quad` or a vertex on one of its
+/// edges.
+fn tile_as_it_was(quad: &[Vertex], v: Vertex) -> (i32, i32) {
+    let at = |v: Vertex| [v.x() as i32, tile_row(v), v.z() as i32];
+    let lo = |k: usize| quad.iter().map(|&c| at(c)[k]).min().expect("four corners");
+    let hi = |k: usize| quad.iter().map(|&c| at(c)[k]).max().expect("four corners");
+    let p = at(v);
+    match v.face() {
+        Face::PosX => (hi(2) - p[2], hi(1) - p[1]),
+        Face::NegX => (p[2] - lo(2), hi(1) - p[1]),
+        Face::PosY | Face::NegY => (p[2] - lo(2), p[0] - lo(0)),
+        Face::PosZ => (p[0] - lo(0), hi(1) - p[1]),
+        Face::NegZ => (hi(0) - p[0], hi(1) - p[1]),
+    }
+}
+
+/// Whether a quad faces the way its face says once the morph has opened it:
+/// a latent riser whose foot ends at or above its top never has a front,
+/// and what tile it wears is seen by nobody.
+fn opens_outward(quad: &[Vertex]) -> bool {
+    let at = |v: Vertex| [v.x() as i64, tile_row(v) as i64, v.z() as i64];
+    let (a, b, c) = (at(quad[0]), at(quad[1]), at(quad[2]));
+    let (e, f) = (
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+        [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+    );
+    let n = [
+        e[1] * f[2] - e[2] * f[1],
+        e[2] * f[0] - e[0] * f[2],
+        e[0] * f[1] - e[1] * f[0],
+    ];
+    let out = quad[0].face().normal();
+    (0..3).map(|k| n[k] as f32 * out[k]).sum::<f32>() > 0.0
+}
+
+/// **The tile is the tile it was.** A vertex no longer stores its tile
+/// coordinate: one tile is one block and the sampler repeats, so the tile
+/// follows from where the vertex stands ([`Vertex::tile`], `docs/LIGHT.md`
+/// §6.2). Over nodes of all four levels meshed as the game meshes them,
+/// every corner of every quad and every vertex the watertight pass put on a
+/// quad's edge has the tile it had while it was stored, up to one whole
+/// number of tiles a quad -- which the sampler does not see. Latent risers
+/// too, whose rows are the morph's.
+#[test]
+fn the_tile_is_the_tile_it_was() {
+    let (world, registry, blocks) = setup();
+    let snapshot = world.snapshot();
+    let mut rng = Rng(SEED);
+    let layer_of = |_: &str| 0;
+    let (mut corners, mut latent, mut never_open, mut inserted) = (0usize, 0usize, 0usize, 0usize);
+    for level in 0..=3u32 {
+        let mut quads = 0usize;
+        for node in drawn_nodes(&world, &mut rng, level, 3) {
+            let Some(game) = mesh_node(&snapshot, &registry, &layer_of, node, blocks) else {
+                continue;
+            };
+            let mesh = &game.mesh;
+            // The whole-tile shift of each quad, and the quad of each vertex.
+            let mut shift: Vec<Option<(i32, i32)>> = Vec::new();
+            for quad in mesh.quads() {
+                if !opens_outward(quad) {
+                    assert!(
+                        quad[0].is_latent(),
+                        "{node:?}: a quad with no front: {quad:?}"
+                    );
+                    never_open += 1;
+                    shift.push(None);
+                    continue;
+                }
+                let of = |v: Vertex| {
+                    let (was, is) = ((v.u() as i32, v.v() as i32), v.tile());
+                    assert_eq!(
+                        tile_as_it_was(quad, v),
+                        was,
+                        "{node:?}: the rule written here is not what was stored: {v:?} of {quad:?}"
+                    );
+                    (is.0 - was.0, is.1 - was.1)
+                };
+                let first = of(quad[0]);
+                for &v in quad {
+                    assert_eq!(
+                        of(v),
+                        first,
+                        "{node:?}: one quad's corners are not shifted alike: {quad:?}"
+                    );
+                }
+                corners += 4;
+                latent += usize::from(quad[0].is_latent());
+                quads += 1;
+                shift.push(Some(first));
+            }
+            // A vertex on an edge belongs to the quad whose triangles use it.
+            let n = 4 * shift.len();
+            let mut quad_of: Vec<Option<usize>> = (0..mesh.vertices.len())
+                .map(|i| (i < n).then_some(i / 4))
+                .collect();
+            loop {
+                let mut grew = false;
+                for tri in mesh.indices.chunks(3) {
+                    let Some(q) = tri.iter().find_map(|&i| quad_of[i as usize]) else {
+                        continue;
+                    };
+                    for &i in tri {
+                        if quad_of[i as usize].is_none() {
+                            quad_of[i as usize] = Some(q);
+                            grew = true;
+                        }
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+            for (i, &v) in mesh.vertices.iter().enumerate().skip(n) {
+                let q = quad_of[i].unwrap_or_else(|| panic!("{node:?}: no triangle uses {v:?}"));
+                let Some(want) = shift[q] else { continue };
+                let (was, is) = ((v.u() as i32, v.v() as i32), v.tile());
+                assert_eq!(
+                    (is.0 - was.0, is.1 - was.1),
+                    want,
+                    "{node:?}: a vertex on an edge is not shifted as its quad: {v:?}"
+                );
+                inserted += 1;
+            }
+        }
+        assert!(quads > 0, "level {level}: no quad was read");
+    }
+    println!(
+        "the_tile_is_the_tile_it_was: {corners} corners, {latent} latent risers that open, \
+         {never_open} that never do, {inserted} vertices on edges"
+    );
+    assert!(latent > 0, "no latent riser was read");
+    assert!(inserted > 0, "no vertex on an edge was read");
+}
+
 /// The GPU's rasterization, on the CPU, for one node's mesh from a flight's
 /// eyes (`--bench flight --eye ... --look ...`).
 mod raster {

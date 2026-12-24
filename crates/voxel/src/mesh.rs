@@ -637,6 +637,32 @@ impl Vertex {
         Face::from_bits((self.packed1 >> FACE_SHIFT) & FACE_MASK)
     }
 
+    /// This corner's tile coordinate, worked out from where it stands
+    /// (`docs/LIGHT.md` §6.2): one tile is one block and the sampler
+    /// repeats, so along each of a face's two axes the tile is the position
+    /// with a sign, up to a whole number of tiles. A wall's row 0 is its
+    /// top, so its second coordinate runs down; its first runs to the right
+    /// of someone looking at the face from outside. The position is the one
+    /// before the morph -- but for a latent riser, which has no rows until
+    /// the morph opens it: its tile runs over the rows it has at full morph.
+    /// `vertex_decode.wgsl`'s `vertex_tile` is this, and `mesh.wgsl` adds
+    /// the latent riser's rows.
+    pub fn tile(self) -> (i32, i32) {
+        let (x, z) = (self.x() as i32, self.z() as i32);
+        let y = if self.is_latent() {
+            self.y() as i32 + self.morph_delta().round() as i32
+        } else {
+            self.y() as i32
+        };
+        match self.face() {
+            Face::PosX => (-z, -y),
+            Face::NegX => (z, -y),
+            Face::PosY | Face::NegY => (z, x),
+            Face::PosZ => (x, -y),
+            Face::NegZ => (-x, -y),
+        }
+    }
+
     pub fn u(self) -> u32 {
         (self.packed1 >> U_SHIFT) & EXTENT_MASK
     }
