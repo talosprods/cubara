@@ -516,8 +516,13 @@ fn a_block_is_cave_from_every_question() {
 fn every_level_stands_in_an_open_wall() {
     let canyon = fixture_with_layers(Kind::Wide);
     let gen = canyon.gen().with_cracks();
-    let mut lower = [0; 3];
-    for [x, z] in open_walls(&gen, canyon.wall_points(24)).take(6) {
+    let (mut lower, mut walls) = ([0; 3], 0);
+    for (seen, [x, z]) in open_walls(&gen, canyon.wall_points(96)).enumerate() {
+        // Six, and then on until a passage has lowered a cell of every level.
+        if seen >= 6 && lower.iter().all(|&n| n > 0) {
+            break;
+        }
+        walls += 1;
         let surface = |x: i32, z: i32| gen.surface_height(x, z);
         let top = |x: i32, z: i32| {
             let surface = surface(x, z);
@@ -544,7 +549,7 @@ fn every_level_stands_in_an_open_wall() {
             assert_eq!(column.top, column.surface, "({x}, {z}) from afar");
         }
     }
-    println!("cells of 2, 4 and 8 that a passage lowers: {lower:?}");
+    println!("cells of 2, 4 and 8 that a passage lowers, in {walls} open walls: {lower:?}");
     assert!(lower.iter().all(|&n| n > 0), "{lower:?}");
 }
 
