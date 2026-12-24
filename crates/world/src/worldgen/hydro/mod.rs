@@ -61,10 +61,10 @@ pub const REACH: f64 = 3.0;
 
 /// **How many nodes down its river a line looks for the lake it runs into**
 /// ([`Hydro::lake_ahead`], §12.30). It is the bound of what a line costs and reads, not the
-/// rule: the rule has no distance in it, and a lake farther down than this that stands over
-/// the line's bed would leave a step at the joint where the walk stops short. Chosen, not
-/// derived: `no_lake_past_the_walk_stands_over_a_lines_bed` walks four times as far from
-/// every river node round the lakes it looks at and finds no such lake.
+/// rule: the rule has no distance in it. A lake farther down than this that stands over the
+/// line's bed leaves a step at the joint where the walk stops short; what is left is
+/// measured by `a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed`. Chosen, not
+/// derived.
 pub const LAKE_WALK: usize = 8;
 
 /// The height under which a river is drawn at sea level, 1/256 block (decision 12).
