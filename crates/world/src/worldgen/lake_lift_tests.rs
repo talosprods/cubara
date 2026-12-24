@@ -684,3 +684,104 @@ fn the_lakes_near_three_canyons() {
         }
     }
 }
+
+/// Issue #602 (a), a finder: the lines that start at their own bed again after a line that
+/// left a lake held at its level, with their places, on the three map levels the game asks
+/// (3 round the small lakes), on the game's seed and five more.
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_held_lines_out_found() {
+    use crate::worldgen::map::SPACING;
+    println!(
+        "| Seed | Level | Pairs | With a held line out | Over 1/4 | Over 1 | Over 3 | Worst |"
+    );
+    println!("|---|---|---|---|---|---|---|---|");
+    for seed in [crate::DEFAULT_SEED, 1000, 2000, 3000, 4000, 5000] {
+        let gen = WorldGen::new(seed);
+        let hy = hydro::Hydro::new(gen.maps().clone());
+        let mut near = hydro::Near::default();
+        let mut found: Vec<(i32, usize, Lake, [f64; 2], i32)> = Vec::new();
+        let mut rows = [[0usize; 5]; 4];
+        for l in wet_lakes(&gen) {
+            for level in GAME_LEVELS {
+                if !looked_at(&l, level) || (level == 3 && l.r > 300.0) {
+                    continue;
+                }
+                rows[level][0] += 1;
+                let e = LAKE_REACH * l.r + 8.0 * SPACING[level];
+                hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], level, &mut near);
+                let lines = ends(&near);
+                let top = hydro::bed_height(l.h);
+                let mut out: Option<(i32, [f64; 2], i32)> = None;
+                for (first, last) in &lines {
+                    if first.bed != top || l.sdf(first.x, first.z).abs() >= 1.5 {
+                        continue;
+                    }
+                    for (start, _) in &lines {
+                        if joined(last, start) {
+                            let step = (start.bed - last.bed).max(0);
+                            if out.is_none_or(|o| step > o.0) {
+                                out = Some((step, [start.x, start.z], last.bed));
+                            }
+                        }
+                    }
+                }
+                let Some((step, at, before)) = out else {
+                    continue;
+                };
+                let r = &mut rows[level];
+                r[1] += 1;
+                r[2] += usize::from(step > 64);
+                r[3] += usize::from(step > 256);
+                r[4] += usize::from(step > 768);
+                found.push((step, level, l, at, before));
+            }
+        }
+        for level in GAME_LEVELS {
+            let r = rows[level];
+            let worst = found
+                .iter()
+                .filter(|f| f.1 == level)
+                .map(|f| f.0)
+                .max()
+                .unwrap_or(0);
+            println!(
+                "| {seed} | {level} | {} | {} | {} | {} | {} | {:.2} |",
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                r[4],
+                f64::from(worst) / 256.0
+            );
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        for level in GAME_LEVELS {
+            let of: Vec<_> = found.iter().filter(|f| f.1 == level && f.0 > 256).collect();
+            // The three worst and the one in the middle of those over a block.
+            let mut pick: Vec<usize> = (0..of.len().min(3)).collect();
+            if of.len() > 3 {
+                pick.push(of.len() / 2);
+            }
+            for i in pick {
+                let (step, _, l, at, before) = of[i];
+                println!(
+                    "PLACE seed {seed} level {level} rank {i}/{}: step {:.2} at ({:.0}, {:.0}), bed {:.2} -> {:.2}; lake {:x} of level {} at ({:.0}, {:.0}) r {:.0} top {:.2} ground there {}",
+                    of.len(),
+                    f64::from(*step) / 256.0,
+                    at[0],
+                    at[1],
+                    f64::from(*before) / 256.0,
+                    f64::from(before + step) / 256.0,
+                    l.id,
+                    l.level,
+                    l.x,
+                    l.z,
+                    l.r,
+                    f64::from(hydro::bed_height(l.h)) / 256.0,
+                    gen.maps().ground(at[0] as i32, at[1] as i32) / 256,
+                );
+            }
+        }
+    }
+}
