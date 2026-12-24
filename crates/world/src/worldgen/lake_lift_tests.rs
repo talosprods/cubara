@@ -259,7 +259,7 @@ fn ends(near: &hydro::Near) -> Vec<(hydro::PiecePoint, hydro::PiecePoint)> {
 
 /// Whether line `a` ends where line `b` starts: one point of the maps, drawn twice.
 fn joined(a: &hydro::PiecePoint, b: &hydro::PiecePoint) -> bool {
-    (a.x - b.x).abs() < 0.5 && (a.z - b.z).abs() < 0.5
+    (a.x - b.x).abs() <= 0.01 && (a.z - b.z).abs() <= 0.01
 }
 
 /// **The river into one lake**, on map level `level`: from every wet line that ends on the
@@ -396,7 +396,7 @@ fn worst_step(hy: &hydro::Hydro, near: &mut hydro::Near, l: &Lake, level: usize)
             continue;
         }
         for (start, _) in &all {
-            if (start.x - end.x).abs() <= 0.01 && (start.z - end.z).abs() <= 0.01 {
+            if joined(end, start) {
                 worst = Some(worst.unwrap_or(i32::MIN).max(start.bed - end.bed));
             }
         }
@@ -572,7 +572,20 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
                             .copied()
                     };
                     let mut into = shore(&end, near.lakes());
-                    let mut trace = format!("P n {} start ({:.1},{:.1}) bed {} was {} end bed {} was {} lakes {:?}", pts.len(), start.x, start.z, start.bed, old_pts[0].bed, end.bed, old_end.bed, near.lakes().iter().map(|m| (hydro::bed_height(m.h), m.sdf(end.x, end.z) as i32, m.dry)).collect::<Vec<_>>());
+                    let mut trace = format!(
+                        "P n {} start ({:.1},{:.1}) bed {} was {} end bed {} was {} lakes {:?}",
+                        pts.len(),
+                        start.x,
+                        start.z,
+                        start.bed,
+                        old_pts[0].bed,
+                        end.bed,
+                        old_end.bed,
+                        near.lakes()
+                            .iter()
+                            .map(|m| (hydro::bed_height(m.h), m.sdf(end.x, end.z) as i32, m.dry))
+                            .collect::<Vec<_>>()
+                    );
                     let (mut last, mut fallen) = (end, 0);
                     for _ in 0..hydro::LAKE_WALK {
                         if into.is_some() || fallen > hydro::LAKE_DIP {
@@ -592,7 +605,20 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
                             &mut step,
                         );
                         into = shore(&last, step.lakes());
-                        trace += &format!(" | next n {} ({:.1},{:.1}) bed {}..{} was {}..{} lakes {:?}", next.len(), last.x, last.z, next[0].bed, last.bed, before[0].bed, before[before.len() - 1].bed, step.lakes().iter().map(|m| (hydro::bed_height(m.h), m.sdf(last.x, last.z) as i32)).collect::<Vec<_>>());
+                        trace += &format!(
+                            " | next n {} ({:.1},{:.1}) bed {}..{} was {}..{} lakes {:?}",
+                            next.len(),
+                            last.x,
+                            last.z,
+                            next[0].bed,
+                            last.bed,
+                            before[0].bed,
+                            before[before.len() - 1].bed,
+                            step.lakes()
+                                .iter()
+                                .map(|m| (hydro::bed_height(m.h), m.sdf(last.x, last.z) as i32))
+                                .collect::<Vec<_>>()
+                        );
                         fallen = old_end.bed - before[before.len() - 1].bed;
                     }
                     judged += 1;
