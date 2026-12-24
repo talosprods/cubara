@@ -1068,7 +1068,8 @@ fn morph_ring_over(which: &str, world: &World, eye: glam::Vec3, golden: bool) {
         headless::skip_or_require_gpu("the_level_one_ring_morphs_its_heights_on_screen");
         return;
     };
-    let on = render_frustum_nodes(world, shot(Some(params)), &schedule).expect("a GPU");
+    let morphed = cubara_render::late::LateBands::drawn(params);
+    let on = render_frustum_nodes(world, shot(Some(morphed)), &schedule).expect("a GPU");
     let moved = differing_pixels(&on, &off)
         .iter()
         .filter(|p| p.delta > TOLERANCE)
@@ -1224,7 +1225,8 @@ fn the_near_field_is_level_0_in_every_direction() {
         };
         let reach = edge + 1.0;
         let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
-        let game = render_selection_within(&world, shot(Some(game_morph())), schedule, reach)
+        let morphed = cubara_render::late::LateBands::drawn(game_morph());
+        let game = render_selection_within(&world, shot(Some(morphed)), schedule, reach)
             .expect("the adapter that drew the sky");
         let truth = render_selection_within(&world, shot(None), &[(0, 8)], reach)
             .expect("the adapter that drew the sky");
@@ -5063,7 +5065,7 @@ fn render_mountain_in(
     let eye = glam::DVec3::new((x0 - 70) as f64, (hi + 20) as f64, (z0 - 70) as f64);
     let shot = Shot {
         camera: Some((eye, glam::Vec3::new(1.0, -0.42, 1.0))),
-        morph,
+        morph: morph.map(cubara_render::late::LateBands::drawn),
         ..Shot::default()
     };
     let _gpu = gpu_lifecycle::lock();
@@ -5363,7 +5365,7 @@ fn render_forest(
     let eye = glam::DVec3::new((x0 - 12) as f64, (hi + 22) as f64, (z0 - 12) as f64);
     let shot = Shot {
         camera: Some((eye, glam::Vec3::new(1.0, -0.38, 1.0))),
-        morph,
+        morph: morph.map(cubara_render::late::LateBands::drawn),
         ..Shot::default()
     };
     let _gpu = gpu_lifecycle::lock();
