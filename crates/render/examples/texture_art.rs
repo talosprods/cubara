@@ -173,6 +173,46 @@ fn stick() -> Vec<Rgba> {
     s.outlined()
 }
 
+/// The head of a pick as a closed crescent: three pixels thick in the middle
+/// and two at the points, drawn on one side of the handle and mirrored over it
+/// -- (x, y) goes to (15 - y, 15 - x) -- so that its two arms are the same
+/// shape (the light may differ by side; the shape may not).
+fn pick_head(s: &mut Sprite, head: [u8; 3], light: [u8; 3], dark: [u8; 3]) {
+    let spine: Vec<(i32, i32, i32)> = (0i32..=5)
+        .map(|t| {
+            let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
+            (10 + t - curl, 5 + t + curl, t)
+        })
+        .collect();
+    for (i, &(x, y, t)) in spine.iter().enumerate() {
+        let tip = t >= 4;
+        s.set(x, y, if tip { dark } else { light });
+        s.set(x, y + 1, if tip { dark } else { head });
+        if !tip {
+            s.set(x - 1, y + 1, head);
+            s.set(x - 1, y + 2, dark);
+        }
+        if let Some(&(nx, ny, _)) = spine.get(i + 1) {
+            // The corner between this step and the next.
+            s.set(nx, y, light);
+            s.set(x, ny, head);
+        }
+    }
+    // The other arm: the same pixels, mirrored over the handle's line.
+    let n = N as i32;
+    for y in 0..n {
+        for x in 0..n {
+            if s.opaque(x, y) {
+                let c = s.0[y as usize * N + x as usize];
+                let (mx, my) = (n - 1 - y, n - 1 - x);
+                if !s.opaque(mx, my) {
+                    s.set(mx, my, [c[0], c[1], c[2]]);
+                }
+            }
+        }
+    }
+}
+
 /// A pickaxe: the handle, and a curved head across it whose colour is the
 /// tier -- wood, stone or iron -- lit along its top edge.
 fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
@@ -181,14 +221,13 @@ fn pick(head: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> Vec<Rgba> {
     // The head runs across the handle's top along (1, 1), and its two ends
     // curl back towards the handle -- along (-1, 1) -- which is what makes it
     // a crescent rather than a straight bar.
-    for t in -5i32..=5 {
-        let curl = ((t as f32 / 5.0).powi(2) * 2.5).round() as i32;
-        let (x, y) = (10 + t - curl, 5 + t + curl);
-        let tip = t.abs() >= 4;
-        s.set(x, y, if tip { dark } else { light });
-        s.set(x - 1, y + 1, if tip { dark } else { head });
-        if t.abs() <= 2 {
-            s.set(x - 1, y + 2, dark);
+    // The head on a sprite of its own, so that mirroring it does not mirror the
+    // handle too, then laid over the handle.
+    let mut h = Sprite::new();
+    pick_head(&mut h, head, light, dark);
+    for (dst, src) in s.0.iter_mut().zip(h.0) {
+        if src[3] != 0 {
+            *dst = src;
         }
     }
     s.outlined()
@@ -577,6 +616,39 @@ fn rock(colour: usize) -> Vec<Rgba> {
         .collect()
 }
 
+/// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
+/// The block draws it as two crossed pictures; the item shows it flat.
+fn sapling() -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    const LEAF: [u8; 3] = [76, 140, 52];
+    const LEAF_LIGHT: [u8; 3] = [112, 176, 72];
+    const LEAF_DARK: [u8; 3] = [48, 98, 40];
+    // The trunk, from the ground up.
+    for y in 9..16 {
+        s.set(7, y, WOOD_LIGHT);
+        s.set(8, y, WOOD_DARK);
+    }
+    // The crown: a rough round of leaves, lit at the top, shaded below.
+    for y in 2..10 {
+        let half = match y {
+            2 | 9 => 2,
+            3 | 8 => 4,
+            _ => 5,
+        };
+        for x in (8 - half)..(8 + half) {
+            let c = if y <= 4 && (x + y) % 3 != 0 {
+                LEAF_LIGHT
+            } else if y >= 7 && (x + y) % 2 == 0 {
+                LEAF_DARK
+            } else {
+                LEAF
+            };
+            s.set(x, y, c);
+        }
+    }
+    s.0.to_vec()
+}
+
 /// The colour of each ore's lumps, by the ore's texture, and how far their lit edge
 /// goes to white: coal's farther, or that edge would be its rock's own colour. Iron ore is not among them:
 /// it keeps the texture it has until the world lays it in its rock.
@@ -645,6 +717,7 @@ fn main() {
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
     // block can ever pick one up as a face texture by accident.
+    save(&dir, "oak_sapling", &sapling());
     save(&dir, "item_stick", &stick());
     save(
         &dir,
@@ -707,4 +780,30 @@ fn main() {
         "item_emerald",
         &gem(true, [132, 236, 168], [36, 180, 92], [12, 112, 56]),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pick's head, as a shape, is its own mirror over the handle (the
+    /// regression: one arm was a checkerboard with holes in its outline).
+    #[test]
+    fn a_picks_head_is_its_own_mirror_over_the_handle() {
+        let mut s = Sprite::new();
+        pick_head(&mut s, [1, 2, 3], [4, 5, 6], [7, 8, 9]);
+        let n = N as i32;
+        let mut count = 0;
+        for y in 0..n {
+            for x in 0..n {
+                assert_eq!(
+                    s.opaque(x, y),
+                    s.opaque(n - 1 - y, n - 1 - x),
+                    "({x}, {y}) has no mirror"
+                );
+                count += s.opaque(x, y) as usize;
+            }
+        }
+        assert!(count > 20, "the head is drawn at all");
+    }
 }

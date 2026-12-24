@@ -9525,6 +9525,10 @@ for such a patch and `ready` waits for it, as for a tile.
   `surface_bound_known` answers `None` while a part 1 it needs is not made, as it does for a
   region (the far selection then takes the whole range, as now). `surface_bound` and `prepare`
   make it.
+- **The largest `P` over an area comes from the maxima of its squares** of 2, 4, 8, ... lattice
+  points (`canyon/most.rs`), a third more than the lattice itself. The far plan asks it for every
+  patch of a walk, on the thread that draws: read point by point that was 7 to 8 ms a walk
+  between a canyon's walls, and is 0.24 (`BENCHMARKS.md` ¹⁴²).
 - Everything that reads a bound (the sky test of a node, which chunks of a column stream, the
   box of a far patch, a stand-in's floor) reads these two. None reads the canyon by itself.
 
