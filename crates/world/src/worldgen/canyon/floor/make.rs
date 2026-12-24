@@ -1340,7 +1340,8 @@ fn node(
             let deep = lerp((-1.2, 0.8), smoothstep((open - 0.2) / 0.3));
             let mut bed = p.level + profile(e, (deep, 0.6 * half), (0.3, 1.5));
             let mut share = clamp01(1.0 - (-e - 3.0) / shape.blend.1).min(clamp01(4.0 * open));
-            let mut level = (open < 0.5).then_some(p.level);
+            // The river runs in as far as the top of that bar.
+            let mut level = (open < 0.25).then_some(p.level);
             // The same bar where a side river comes in at the wall's foot.
             if let Some(s) = spot.side {
                 let over = clamp01((s.channel + 12.0 - s.d) / 8.0);

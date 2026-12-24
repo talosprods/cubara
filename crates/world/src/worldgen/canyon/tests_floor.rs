@@ -63,6 +63,19 @@ fn lines(f: &Fixture, at: [f64; 2], r: f64) -> Vec<[[f64; 2]; 2]> {
         .collect()
 }
 
+/// The trunk within `r` blocks of `at`: each segment's ends, the floor's half width there
+/// and the river's level (1/256 block).
+fn river(f: &Fixture, at: [f64; 2], r: f64) -> Vec<([f64; 2], [f64; 2], f64, f64)> {
+    let walls = f.walls();
+    let trunk = walls.pieces().iter().filter(|p| p.trunk);
+    trunk
+        .flat_map(|p| walls.points_of(p).windows(2))
+        .map(|w| ([w[0].x, w[0].z], [w[1].x, w[1].z], w))
+        .filter(|(a, b, _)| segment_distance(at, *a, *b) <= r)
+        .map(|(a, b, w)| (a, b, w[0].f.max(w[1].f), w[0].l.min(w[1].l)))
+        .collect()
+}
+
 /// How far `p` lies from the nearest of `lines`, and on which side of it.
 fn across(lines: &[[[f64; 2]; 2]], p: [i32; 2]) -> (f64, bool) {
     let p = p.map(f64::from);
@@ -128,11 +141,12 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
     // land, only fallen rock, a river's bars and its banks and the sand of a dry bed lie
     // higher than the valley did, and only a river's bed lies lower, with the foot of
     // the wall that now goes down to it: never under the river's own level, so never a
-    // dry hole beside the water.
+    // dry hole beside the water. So a side canyon's floor is what it was as well.
     let plain = Maps::for_the_game(SEED);
     for (what, kind, bottom, f) in each() {
-        let (walls, c) = (f.walls(), f.canyon());
+        let c = f.canyon();
         let (mut same, mut higher, mut lower) = (0, 0, 0);
+        let mut wrong: Vec<String> = Vec::new();
         let mut at = f.wall_points(4);
         at.extend(f.floor_points(2));
         // How far fallen rock can stand up a wall of `s`: it falls at 0.72 a block
@@ -140,50 +154,59 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
         let foot = 0.14 * f64::from(c.lift) / 256.0 / (c.steep * 0.45 - 0.72);
         let reach = foot + if kind == Kind::Narrow { 12.0 } else { 32.0 } + 12.0;
         for [x0, z0] in at {
+            let trunk = river(&f, [f64::from(x0), f64::from(z0)], 1_000.0);
             for z in (z0 - 200..z0 + 200).step_by(3) {
                 for x in (x0 - 200..x0 + 200).step_by(3) {
-                    let g = f.g(x, z);
-                    let own = f.maps.canyon_column(g, x, z);
-                    let was = plain.canyon_column(g, x, z);
-                    assert!(own.ground <= g + c.lift_at(x, z), "{what}: over the land");
+                    let ground = f.g(x, z);
+                    let own = f.maps.canyon_column(ground, x, z);
+                    let was = plain.canyon_column(ground, x, z);
                     if own == was {
                         same += 1;
                         continue;
                     }
-                    let (near, river) = walls
-                        .pieces()
+                    let p = [f64::from(x), f64::from(z)];
+                    let (near, level) = trunk
                         .iter()
-                        .filter(|p| p.trunk)
-                        .flat_map(|p| walls.points_of(p).windows(2))
-                        .map(|w| {
-                            let (a, b) = ([w[0].x, w[0].z], [w[1].x, w[1].z]);
-                            let d = segment_distance([f64::from(x), f64::from(z)], a, b);
-                            (d - w[0].f.max(w[1].f), w[0].l.min(w[1].l))
-                        })
+                        .map(|(a, b, half, l)| (segment_distance(p, *a, *b) - half, *l))
                         .min_by(|a, b| a.0.total_cmp(&b.0))
                         .expect("a trunk");
-                    assert!(near <= reach, "{what}: {near:.0} from the floor at {x} {z}");
-                    if own.ground > was.ground {
-                        higher += 1;
+                    let top = ground + c.lift_at(x, z);
+                    higher += usize::from(own.ground > was.ground);
+                    lower += usize::from(own.ground < was.ground);
+                    let fine = if own.ground > top {
+                        Err("over the land")
+                    } else if near > reach {
+                        Err("far from the floor")
+                    } else if own.ground > was.ground {
                         // (Where the lift ends a floor is no higher than the land there.)
-                        let land = own.ground == g + c.lift_at(x, z);
-                        assert!(
-                            land || own.cover == Cover::Rubble
-                                || own.level.is_some()
-                                || (bottom, own.cover) == (FloorKind::Dry, Cover::RedSand),
-                            "{what}: raised at {x} {z}: {own:?}, was {was:?}"
-                        );
+                        (own.ground == top
+                            || own.cover == Cover::Rubble
+                            || own.level.is_some()
+                            || (bottom, own.cover) == (FloorKind::Dry, Cover::RedSand))
+                            .then_some(())
+                            .ok_or("raised")
                     } else if own.ground < was.ground {
-                        lower += 1;
-                        assert!(
-                            own.level.is_some() || f64::from(own.ground) >= river.floor() - 1.0,
-                            "{what}: cut at {x} {z}: {own:?}, the river at {river}"
-                        );
+                        (own.level.is_some() || f64::from(own.ground) >= level.floor() - 1.0)
+                            .then_some(())
+                            .ok_or("cut")
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(how) = fine {
+                        wrong.push(format!(
+                            "{how} at {x} {z}, {near:.1} from the floor: {own:?}, was {was:?}, the river at {level:.0}"
+                        ));
                     }
                 }
             }
         }
         eprintln!("{what}: same {same}, higher {higher}, lower {lower}");
+        assert!(
+            wrong.is_empty(),
+            "{what}: {} columns, the first {:#?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(6)]
+        );
         assert!(same > 10_000 && higher > 200, "{what}: {same} {higher}");
         assert!(lower > 200, "{what}: {lower}");
     }

@@ -10093,9 +10093,10 @@ runs on into the pool (`a_side_river_runs_on_into_the_water_of_the_floor`); on a
 ends in still water behind a bar at the canyon's edge, as the river itself does at both ends of
 the canyon. A side canyon that begins on the lifted land brings no water.
 
-**Caves and trees.** No cave opens in the sand, the islands or the bed of such a river
-(`no_cave_opens_in_an_island_or_a_beach`). Trees stand on the land's grass and closer together
-where the floor is lush; nothing grows on the loose ground.
+**Caves and trees.** No cave opens in the sand or in an island of such a river
+(`no_cave_opens_in_an_island_or_a_beach`); one under its bed is flooded, as the sea's are. Trees
+stand on the land's grass, and closer together where the floor is lush; nothing grows on the
+loose ground.
 
 **Far away** the same record gives the ground, and the far terrain wears the same blocks' mean
 colours (`far::LUSH` and the loose covers in the quad's surface byte), so a floor does not change
