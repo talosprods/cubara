@@ -4477,6 +4477,73 @@ mod tests {
         assert!(running.iter().all(|n| (4..=5).contains(n)), "{running:?}");
     }
 
+    /// **The wind carries the clouds on between two maps**: a picture made with
+    /// a map of a while ago is the picture of now, and not of then. Seen with a
+    /// clock of a quarter of a second a frame, at which the first map is 22 s
+    /// old when it comes to show, and 41 s when the next has taken over most of
+    /// the way: the wind moves the clouds straight up 4 and 7 degrees in that.
+    /// Without it they would stand still, and jump at every new map.
+    #[test]
+    fn the_wind_carries_the_clouds_on_between_two_maps() {
+        const SECOND: f64 = 1.0 / 3000.0;
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(-0.6, 0.8, -0.2).normalize(),
+        };
+        let (width, height) = (200, 150);
+        let Some((mut r, _assets)) = Renderer::offscreen(width, height, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("the_wind_carries_the_clouds_on_between_two_maps");
+            return;
+        };
+        // A noon with many clouds.
+        let start = 5.5;
+        let at = |days: f64| crate::Clouds {
+            seed: 0x005E_ED00_00C0_FFEE,
+            days,
+        };
+        let exact = |days: f64| {
+            let shot = crate::Shot {
+                width,
+                height,
+                camera: Some((pose.eye, pose.look_dir)),
+                lighting: crate::Sky::at(days.rem_euclid(1.0) as f32).with_clouds(Some(at(days))),
+                ..crate::Shot::default()
+            };
+            crate::headless::render(Vec::<crate::MeshedNode>::new(), shot).expect("a GPU")
+        };
+        let mut clock = start;
+        let mut run = |frames: u32| {
+            let mut last = None;
+            for _ in 0..frames {
+                clock += 0.25 * SECOND;
+                r.set_clouds(Some(at(clock)));
+                r.set_hour(clock.rem_euclid(1.0) as f32);
+                last = Some(hour_frame(&mut r, pose));
+            }
+            (clock, last.expect("a frame"))
+        };
+        let off = |a: &crate::Frame, b: &crate::Frame| -> u32 {
+            let bytes = a.pixels.iter().zip(&b.pixels);
+            bytes.map(|(a, b)| u32::from(a.abs_diff(*b))).sum()
+        };
+        // The first map is of the first frame's moment, and there after 88: 24
+        // frames of noise, 64 of the map. It shows alone for a hundred more.
+        let then = exact(start + 0.25 * SECOND);
+        for frames in [90, 74] {
+            let (days, shown) = run(frames);
+            let now = exact(days);
+            let (from_now, still) = (off(&shown, &now), off(&then, &now));
+            eprintln!(
+                "{:.0} s on: {from_now} off the picture of now, which is {still} off the map's",
+                (days - start) / SECOND
+            );
+            assert!(still > 1_000_000, "nothing moves: {still}");
+            assert!(from_now * 3 < still, "{from_now} of {still} off");
+        }
+    }
+
     #[test]
     fn a_node_stands_late_only_while_it_is_late_and_its_slot_goes_back_to_rest() {
         // First, so it drops last -- after the device it protects.
