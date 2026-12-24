@@ -36,6 +36,7 @@ mod fluid_cost;
 #[cfg(test)]
 mod fog_edge;
 mod frame_work;
+mod full_speed;
 mod game;
 /// One lock around every GPU test's device, from creation to teardown: the
 /// render crate's, the one copy (issues #265, #412, #475). Cargo runs this
@@ -1600,6 +1601,10 @@ fn main() {
             start: None,
         }
     });
+
+    if args.iter().any(|a| a == "--bench") && !full_speed::ask() {
+        log::warn!("the system may run this measurement on its slow cores");
+    }
 
     // A watchdog: an occluded window can stop redrawing, and under Fifo
     // `nextDrawable` blocks inside `render`, so nothing in the loop could end
