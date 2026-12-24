@@ -170,7 +170,14 @@ fn vs_main(in: VsIn) -> WaterOut {
     // bits 24-27): one level for the whole face, so it goes into the face's
     // light here. Water under a roof of rock is as dark as the rock.
     let hour_light = face_light(normal);
-    let sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
+    // And it turns into what the level above shows there (bits 28-31) over
+    // level 0's band, as the land beside it does (`mesh.wgsl`): a pond in a
+    // tree's shade fades into the open water the level above draws, and
+    // does not jump when the levels swap. A coarse level's two are the same.
+    let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
+    let parent_sky = sky_curve(f32(in.packed0 >> 28u));
+    let turned = morph_factor(on_lattice, node_floor(origin.y), 0u);
+    let sky = own_sky + (parent_sky - own_sky) * turned;
     let light = hour_light * (frame.zenith.w * seen_light(sky, hour_light));
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.

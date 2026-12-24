@@ -5507,18 +5507,21 @@ mod tests {
             "let latent = ((in.packed1 >> 15u) & 1u) == 1u;",
             "let ao_raw = (in.packed1 >> 16u) & 0x3u;",
             "local_pos + vec3<f32>(0.0, select(0.0, morph_delta, latent), 0.0),",
-            "let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));",
-            "let parent_sky = sky_curve(f32(in.packed0 >> 28u));",
         ] {
             assert_eq!(mesh.matches(line).count(), 1, "mesh.wgsl: {line}");
         }
-        assert_eq!(
-            water
-                .matches("let sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));")
-                .count(),
-            1,
-            "water.wgsl reads its daylight where a vertex holds it"
-        );
+        // The daylight and the level above's, where a vertex holds them: the
+        // land's and the water's alike, and each goes from the one to the
+        // other, so a pond fades at a swap as its bank does.
+        for (name, wgsl) in [("mesh.wgsl", mesh), ("water.wgsl", water)] {
+            for line in [
+                "let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));",
+                "let parent_sky = sky_curve(f32(in.packed0 >> 28u));",
+                "let sky = own_sky + (parent_sky - own_sky) * ",
+            ] {
+                assert_eq!(wgsl.matches(line).count(), 1, "{name}: {line}");
+            }
+        }
         // One curve for both, and it is the mesher's: 0.8 of the brightness
         // on screen a level, which is 0.8^2.2 in linear light
         // (`cubara_voxel`'s `face_light::seen` cuts a quad by the same).
