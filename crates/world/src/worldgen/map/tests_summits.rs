@@ -161,6 +161,46 @@ fn summits_side_by_side_are_never_alike() {
     assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
 }
 
+/// **A long summit is long**: along its crest it reaches as much further than across it as
+/// its kind says, and a round one the same both ways (the mean of fifty of each: a noise
+/// bends the foot of each its own way).
+#[test]
+fn a_long_summit_is_long() {
+    for kind in KINDS {
+        let (mut along, mut across, mut n) = (0.0, 0.0, 0);
+        for (seed, (i, j)) in (0..4u64).flat_map(|s| {
+            let cells = (-12..12).flat_map(|j| (-12..12).map(move |i| (i, j)));
+            cells.map(move |cell| (1000 * s + 1000, cell))
+        }) {
+            let Some(s) = Summit::tried(seed, i, j).next().filter(|s| s.kind == kind) else {
+                continue;
+            };
+            if n == 50 {
+                break;
+            }
+            n += 1;
+            // How far out it weighs a tenth of what its middle does.
+            let reach = |[a, b]: [f64; 2]| {
+                let at = |d: f64| s.weight(seed, s.x + a * d, s.z + b * d);
+                (1..400)
+                    .map(|k| 50.0 * f64::from(k))
+                    .take_while(|&d| at(d) > 0.1 * kind.steep)
+                    .last()
+                    .unwrap_or(0.0)
+            };
+            let [ax, az] = s.along;
+            along += reach([ax, az]) + reach([-ax, -az]);
+            across += reach([-az, ax]) + reach([az, -ax]);
+        }
+        let long = along / across;
+        eprintln!("{kind:?}: {long:.2} times as long as wide, over {n}");
+        assert!(
+            n == 50 && (long / kind.long - 1.0).abs() < 0.12,
+            "{kind:?}: {long}"
+        );
+    }
+}
+
 /// **A summit stands where it is one**: on land, off the ranges and the plateaus, clear of
 /// where a world starts. And **one is never far**: from nine in ten places of such land.
 #[test]
@@ -208,6 +248,106 @@ fn a_summit_has_room_and_is_never_far() {
     }
     eprintln!("a summit within 20 km of {close} of {all} places");
     assert!(all > 4_000 && close * 10 >= all * 9, "{close} of {all}");
+}
+
+/// **There is a goal in the distance** (the owner: you walk for hours and see "no clear
+/// peak"): from half of the open places in the hills a summit that stands alone is seen
+/// clear against the sky, in every world tried. It stands clear when the skyline falls 2
+/// degrees or more on both sides of its top, within 15 degrees, before anything higher:
+/// what `examples/landmarks.rs` counts over more places and on finer ground.
+#[test]
+fn a_summit_stands_clear_from_the_hills() {
+    const HALF: i32 = 32 * 1024;
+    const SEEN: f64 = 26_000.0;
+    let worlds = [
+        SEEDS[0],
+        SEEDS[1],
+        SEEDS[2],
+        crate::worldgen::maps_seed(crate::DEFAULT_SEED),
+    ];
+    let count = |seed: u64| {
+        let maps = Maps::for_the_game(seed);
+        let far = HALF + SEEN as i32 + 512;
+        let view = maps.view_lod(512, [-far; 2], [far; 2]);
+        let ground = |x: f64, z: f64| f64::from(view.ground_lod(x as i32, z as i32)) / 256.0;
+        // The top of each summit that a place can see.
+        let cells = (f64::from(far) / CELL).ceil() as i64;
+        let tops: Vec<[f64; 3]> = (-cells..cells)
+            .flat_map(|j| (-cells..cells).map(move |i| (i, j)))
+            .filter_map(|(i, j)| maps.steepness().summit(i, j))
+            .filter(|s| s.x.abs().max(s.z.abs()) < f64::from(far) - 2_100.0)
+            .map(|s| {
+                let at = |k: i32| f64::from(k) * 256.0;
+                (-8..=8)
+                    .flat_map(|b| (-8..=8).map(move |a| [s.x + at(a), s.z + at(b)]))
+                    .map(|[x, z]| [x, z, ground(x, z)])
+                    .max_by(|a, b| a[2].total_cmp(&b[2]))
+                    .expect("a grid")
+            })
+            .collect();
+        let (mut hills, mut sees) = (0, 0);
+        for k in 0..400i64 {
+            let h = hash(seed + 9, k, 7);
+            let at = |v: f64| (2.0 * v - 1.0) * f64::from(HALF);
+            let (x, z) = (at(lo01(h)), at(hi01(h)));
+            let eye = ground(x, z) + 2.6;
+            if eye < 6.0 || hills == 60 {
+                continue;
+            }
+            // The highest the ground stands over the eye that way, as a slope.
+            let skyline = |[c, s]: [f64; 2]| {
+                let (mut best, mut d) = (-1.0f64, 128.0);
+                while d < SEEN {
+                    best = best.max((ground(x + d * c, z + d * s).max(0.0) - eye) / d);
+                    d *= 1.05;
+                }
+                best
+            };
+            let round = super::tests_ranges::circle(32);
+            let around = |d: f64| {
+                round
+                    .iter()
+                    .map(move |&(c, s)| ground(x + d * c, z + d * s))
+            };
+            let low = around(1_000.0).chain(around(500.0)).fold(eye, f64::min);
+            let high = around(1_000.0).chain(around(500.0)).fold(eye, f64::max);
+            let mean = round.iter().map(|&(c, s)| skyline([c, s])).sum::<f64>() / 32.0;
+            // Hills, and one sees out: the skyline 5 degrees up at the most.
+            if high - low < 60.0 || mean > 0.0875 {
+                continue;
+            }
+            hills += 1;
+            sees += usize::from(tops.iter().any(|&[tx, tz, top]| {
+                let (dx, dz) = (tx - x, tz - z);
+                let d = dx.hypot(dz);
+                let up = (top - eye) / d;
+                if !(2_000.0..SEEN).contains(&d) || up < skyline([dx / d, dz / d]) - 0.002 {
+                    return false;
+                }
+                // 2 degrees down on both sides, looked for degree by degree.
+                [1.0, -1.0].iter().all(|side| {
+                    let beside = (1..=15).map(|k| {
+                        let (s, c) = (side * f64::from(k)).to_radians().sin_cos();
+                        skyline([(dx * c - dz * s) / d, (dz * c + dx * s) / d])
+                    });
+                    let mut lower = beside.take_while(|&s| s <= up + 0.002);
+                    lower.any(|s| up - s >= 0.035)
+                })
+            }));
+        }
+        (seed, hills, sees)
+    };
+    let counted: Vec<(u64, usize, usize)> = std::thread::scope(|scope| {
+        let all = worlds.map(|seed| scope.spawn(move || count(seed)));
+        all.map(|one| one.join().expect("a count")).into()
+    });
+    eprintln!("seed, open places in the hills, a summit clear from: {counted:?}");
+    for (seed, hills, sees) in counted {
+        assert!(
+            hills >= 40 && sees * 2 >= hills,
+            "seed {seed}: {sees} of {hills}"
+        );
+    }
 }
 
 /// **A world starts gentle**: no steep hills and no summit within 2 km of the middle of the
