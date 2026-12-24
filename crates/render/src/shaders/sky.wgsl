@@ -15,12 +15,17 @@ struct SkyThings {
     // The stars' turn about the path's axis, as three columns; [0].w how
     // bright they are, 0 by day.
     turn: array<vec4<f32>, 3>,
-    // The clouds' colours (`clouds.rs`): of the light on the heaps, .w how far
-    // the second map has taken over from the first; of their shade; of the
-    // veils.
-    heap_light: vec4<f32>,
+    // The clouds' colours (`clouds.rs`): of the light on the heaps and on the
+    // veils, each round what lights them in [0] and far from it in [1], and of
+    // the heaps' shade; heap_light[0].w is how far the second map has taken
+    // over from the first.
+    heap_light: array<vec4<f32>, 2>,
+    veil: array<vec4<f32>, 2>,
     heap_shade: vec4<f32>,
-    veil: vec4<f32>,
+    // How strongly the heaps and the veils shine: .x on every side, .y close
+    // round what lights them, .z wide round it.
+    heaps_shine: vec4<f32>,
+    veils_shine: vec4<f32>,
     // How far the wind has carried them since the first map's moment (.xy) and
     // since the second's (.zw), in heights of their base.
     way: vec4<f32>,
@@ -48,7 +53,7 @@ fn clouds_in(dir: vec3<f32>) -> vec4<f32> {
     return mix(
         textureSampleLevel(clouds_from, clouds_sampler, from_there, 0.0),
         textureSampleLevel(clouds_to, clouds_sampler, to_there, 0.0),
-        sky.heap_light.w,
+        sky.heap_light[0].w,
     );
 }
 
@@ -59,15 +64,30 @@ fn sent_on(toward: f32, g: f32) -> f32 {
     return (1.0 - g * g) / (d * sqrt(d));
 }
 
+// A bright colour made to fit the screen with its hue whole: past three
+// quarters it grows ever slower and never reaches white. Cut off at 1 a cloud
+// before the sun is a white patch without a shape.
+fn gentle(colour: vec3<f32>) -> vec3<f32> {
+    let most = max(max(colour.r, colour.g), colour.b);
+    let past = max(most - 0.75, 0.0) * 4.0;
+    return colour * select(1.0, (0.75 + 0.25 * past / (1.0 + past)) / most, past > 0.0);
+}
+
 // `behind` with the clouds in front of it; `air` is the clear sky's colour in
 // that direction, and some of it stands before them too.
 fn behind_clouds(behind: vec3<f32>, air: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let here = clouds_in(dir);
     let toward = dot(dir, sky.lit_by.xyz);
-    let shine = 0.74 + 0.055 * sent_on(toward, 0.82) + 0.17 * sent_on(toward, 0.25);
-    let veiled = mix(behind, sky.veil.rgb * shine, here.b);
+    let near = smoothstep(-0.35, 0.95, toward);
+    let shine = vec3(1.0, sent_on(toward, 0.84), sent_on(toward, 0.35));
+    let veil = mix(sky.veil[1].rgb, sky.veil[0].rgb, near) * dot(shine, sky.veils_shine.xyz);
+    let veiled = mix(behind, gentle(veil), here.b);
+    let light = mix(sky.heap_light[1].rgb, sky.heap_light[0].rgb, near)
+        * dot(shine, sky.heaps_shine.xyz);
     let shade = mix(sky.heap_shade.rgb, air, 0.25);
-    return veiled * (1.0 - here.a) + sky.heap_light.rgb * (here.r * shine * 1.2) + shade * here.g;
+    // The map's shares hold the cover; what a heap itself shows is without it.
+    let heap = gentle((light * here.r + shade * here.g) / max(here.a, 1e-3));
+    return mix(veiled, heap, here.a);
 }
 
 struct ThingOut {
@@ -121,8 +141,10 @@ fn vs_thing(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> T
         let bright = 0.12 + 0.88 * pow(share(c), 4.0);
         var seen = sky.turn[0].w * bright * smoothstep(0.02, 0.25, dir.y);
         if CLOUDS {
+            // Thinly covered is covered: a star is a point, and shone through
+            // the soft half of every heap.
             let before = clouds_in(dir);
-            seen *= (1.0 - before.a) * (1.0 - before.b);
+            seen *= (1.0 - smoothstep(0.12, 0.60, before.a)) * (1.0 - before.b) * (1.0 - before.b);
         }
         out.color = vec4(mix(vec3(1.0, 0.86, 0.72), vec3(0.75, 0.86, 1.0), share(scramble(c))), seen);
     }

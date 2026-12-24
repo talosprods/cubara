@@ -104,116 +104,154 @@ impl Clouds {
 /// The clouds' colours at one hour, linear.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Colours {
-    /// Of the light on the heaps, of their shade, and of the veils.
-    pub(crate) light: Vec3,
+    /// Of the light on the heaps: round what lights them, and far from it.
+    pub(crate) light: [Vec3; 2],
     pub(crate) shade: Vec3,
-    pub(crate) veil: Vec3,
+    /// Of the veils, in the same two places.
+    pub(crate) veil: [Vec3; 2],
+    /// How strongly the heaps shine, and the veils: on every side, close round
+    /// what lights them, and wide round it.
+    pub(crate) shine: [Vec3; 2],
 }
 
 impl Colours {
     pub(crate) fn at(t: f32) -> Self {
         let (a, b, k) = between(&COLOURS, t.min(1.0 - t));
+        let mix = |a, b| on_screen_lerp(a, b, k);
+        let both = |a: [Vec3; 2], b: [Vec3; 2]| [mix(a[0], b[0]), mix(a[1], b[1])];
         Self {
-            light: on_screen_lerp(a.light, b.light, k),
-            shade: on_screen_lerp(a.shade, b.shade, k),
-            veil: on_screen_lerp(a.veil, b.veil, k),
+            light: both(a.light, b.light),
+            shade: mix(a.shade, b.shade),
+            veil: both(a.veil, b.veil),
+            shine: [0, 1].map(|i| a.shine[i].lerp(b.shine[i], k)),
         }
     }
 }
 
 /// The moon lights the clouds before this share of the day and after its
 /// mirror, the sun between: also a while from under the horizon.
-const BY_SUN: f32 = clock(3, 0);
+const BY_SUN: f32 = clock(2, 40);
 
-const fn colours(light: [f32; 3], shade: [f32; 3], veil: [f32; 3]) -> Colours {
+const fn colours(
+    light: [[f32; 3]; 2],
+    shade: [f32; 3],
+    veil: [[f32; 3]; 2],
+    shine: [[f32; 3]; 2],
+) -> Colours {
     Colours {
-        light: Vec3::from_array(light),
+        light: [Vec3::from_array(light[0]), Vec3::from_array(light[1])],
         shade: Vec3::from_array(shade),
-        veil: Vec3::from_array(veil),
+        veil: [Vec3::from_array(veil[0]), Vec3::from_array(veil[1])],
+        shine: [Vec3::from_array(shine[0]), Vec3::from_array(shine[1])],
     }
 }
 
+/// By the moon the clouds near it have a bright edge and the others are dark
+/// shapes before the stars; by the sun they are lit on every side.
+const BY_MOON: [[f32; 3]; 2] = [[0.50, 0.026, 0.24], [0.50, 0.035, 0.0]];
+const BY_DAY: [[f32; 3]; 2] = [[0.91, 0.054, 0.18], [0.80, 0.024, 0.09]];
+
 /// From midnight to noon, as the air's (`air.rs`); provisional too. The veils
-/// stand higher and keep the sun's light longer.
-const COLOURS: [(f32, Colours); 9] = [
+/// stand higher and keep the sun's light longer. **At [`BY_SUN`] nothing has a
+/// side**: what lights them changes places there, and nothing may show of it.
+const COLOURS: [(f32, Colours); 10] = [
     (
         clock(0, 0),
         colours(
-            [0.050, 0.084, 0.185],
-            [0.006, 0.012, 0.036],
-            [0.010, 0.023, 0.074],
+            [[0.150, 0.200, 0.300], [0.036, 0.056, 0.110]],
+            [0.0026, 0.0050, 0.0145],
+            [[0.030, 0.050, 0.110], [0.007, 0.014, 0.046]],
+            BY_MOON,
         ),
     ),
     // 02:15 and 21:45
     (
         clock(2, 15),
         colours(
-            [0.046, 0.077, 0.172],
-            [0.006, 0.013, 0.038],
-            [0.012, 0.025, 0.077],
+            [[0.145, 0.190, 0.285], [0.034, 0.053, 0.104]],
+            [0.0030, 0.0058, 0.017],
+            [[0.032, 0.052, 0.112], [0.008, 0.016, 0.050]],
+            BY_MOON,
         ),
     ),
-    // 03:00 and 21:00: the sun's last light is gone and the moon's not there
-    // yet, so nothing shows of the light changing sides.
+    // 02:40 and 21:20: the sun's last light is gone and the moon's not there
+    // yet.
     (
         BY_SUN,
         colours(
-            [0.030, 0.012, 0.024],
-            [0.018, 0.025, 0.070],
-            [0.160, 0.060, 0.080],
+            [[0.010, 0.010, 0.014]; 2],
+            [0.0055, 0.0090, 0.0290],
+            [[0.026, 0.026, 0.064]; 2],
+            [[0.70, 0.0, 0.0], [0.65, 0.0, 0.0]],
+        ),
+    ),
+    // 03:00 and 21:00
+    (
+        clock(3, 0),
+        colours(
+            [[0.048, 0.018, 0.028], [0.014, 0.013, 0.030]],
+            [0.010, 0.015, 0.044],
+            [[0.170, 0.058, 0.076], [0.036, 0.030, 0.078]],
+            BY_DAY,
         ),
     ),
     // 03:15 and 20:45
     (
         clock(3, 15),
         colours(
-            [0.150, 0.040, 0.040],
-            [0.035, 0.042, 0.110],
-            [0.420, 0.100, 0.100],
+            [[0.210, 0.050, 0.040], [0.044, 0.028, 0.056]],
+            [0.022, 0.029, 0.080],
+            [[0.420, 0.100, 0.095], [0.095, 0.050, 0.110]],
+            BY_DAY,
         ),
     ),
     // 03:45 and 20:15
     (
         clock(3, 45),
         colours(
-            [0.800, 0.240, 0.100],
-            [0.130, 0.110, 0.220],
-            [1.000, 0.360, 0.200],
+            [[0.900, 0.260, 0.085], [0.300, 0.130, 0.170]],
+            [0.080, 0.085, 0.190],
+            [[1.000, 0.350, 0.170], [0.420, 0.200, 0.270]],
+            BY_DAY,
         ),
     ),
     // 04:30 and 19:30
     (
         clock(4, 30),
         colours(
-            [1.400, 0.680, 0.240],
-            [0.240, 0.220, 0.420],
-            [1.150, 0.700, 0.400],
+            [[1.400, 0.640, 0.200], [0.740, 0.400, 0.330]],
+            [0.190, 0.195, 0.400],
+            [[1.100, 0.640, 0.330], [0.700, 0.460, 0.480]],
+            BY_DAY,
         ),
     ),
     // 05:15 and 18:45
     (
         clock(5, 15),
         colours(
-            [1.250, 0.880, 0.500],
-            [0.340, 0.380, 0.550],
-            [1.000, 0.870, 0.680],
+            [[1.250, 0.850, 0.460], [0.950, 0.720, 0.520]],
+            [0.310, 0.355, 0.540],
+            [[0.960, 0.820, 0.620], [0.800, 0.740, 0.720]],
+            BY_DAY,
         ),
     ),
     // 06:30 and 17:30
     (
         clock(6, 30),
         colours(
-            [1.050, 0.950, 0.800],
-            [0.440, 0.500, 0.620],
-            [0.980, 0.940, 0.880],
+            [[1.050, 0.940, 0.780], [0.980, 0.920, 0.820]],
+            [0.420, 0.485, 0.620],
+            [[0.900, 0.880, 0.840], [0.860, 0.880, 0.900]],
+            BY_DAY,
         ),
     ),
     (
         clock(12, 0),
         colours(
-            [1.000, 0.985, 0.960],
-            [0.500, 0.580, 0.700],
-            [0.950, 0.970, 1.000],
+            [[1.000, 0.985, 0.960]; 2],
+            [0.480, 0.565, 0.700],
+            [[0.900, 0.930, 0.970]; 2],
+            BY_DAY,
         ),
     ),
 ];
@@ -373,6 +411,7 @@ struct WeatherUniform {
     heaps: [f32; 4],
     veils: [f32; 4],
     light: [f32; 4],
+    toward: [f32; 4],
     tiles: [u32; 4],
 }
 
@@ -380,7 +419,7 @@ impl WeatherUniform {
     fn new(clouds: Clouds, first: u32) -> Self {
         let w = clouds.weather();
         let sky = Sky::at(clouds.days.rem_euclid(1.0) as f32).heavens;
-        let (_, light) = lit_by(&sky.expect("an hour has a sky"));
+        let (toward, light) = lit_by(&sky.expect("an hour has a sky"));
         let round = |v: f64| v.rem_euclid(ROUND) as f32;
         let heaps = w.way / PERIOD;
         let veils = w.way * (VEIL_WIND / WIND / VEIL_PERIOD);
@@ -398,6 +437,7 @@ impl WeatherUniform {
                 w.veils,
             ],
             light: light.extend(0.0).to_array(),
+            toward: toward.extend(0.0).to_array(),
             tiles: [first, 0, 0, 0],
         }
     }
@@ -921,12 +961,20 @@ mod tests {
     }
 
     /// The light on the clouds goes from the sun's side to the moon's while
-    /// there is next to none of it.
+    /// there is next to none of it, and no colour of theirs has a side.
     #[test]
     fn the_light_changes_sides_in_the_dark() {
         for t in [BY_SUN, 1.0 - BY_SUN] {
             let now = Colours::at(t);
-            assert!(now.light.max_element() < 0.5 * now.shade.max_element());
+            let same = |[near, far]: [Vec3; 2]| (near - far).length() < 1e-3;
+            assert!(same(now.light) && same(now.veil), "{t}: {now:?}");
+            for shine in now.shine {
+                assert!(
+                    shine.truncate().y + shine.z < 1e-3,
+                    "{t}: {shine} has a side"
+                );
+            }
+            assert!(now.light[0].max_element() < 0.5 * now.shade.max_element());
             let side = |t: f32| lit_by(&Sky::at(t).heavens.unwrap()).1;
             let (night, day) = (if t < 0.5 { -1e-3 } else { 1e-3 }, 0.0);
             assert!(side(t + night).dot(side(t + day)) < 0.0, "{t}: one side");
@@ -940,7 +988,7 @@ mod tests {
         let screen = |c: Vec3| c.to_array().map(|v| crate::sky::encode(v.min(1.0)) * 255.0);
         let at = |i: u32| {
             let c = Colours::at(i as f32 / 3000.0);
-            [c.light, c.shade, c.veil].map(screen)
+            [c.light[0], c.light[1], c.shade, c.veil[0], c.veil[1]].map(screen)
         };
         for i in 0..3000 {
             for (a, b) in at(i).iter().flatten().zip(at(i + 1).iter().flatten()) {

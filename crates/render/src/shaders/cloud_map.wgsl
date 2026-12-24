@@ -18,6 +18,8 @@ struct Weather {
     // Toward the light that falls on them, a little under a low sun: it
     // lights them from below.
     light: vec4<f32>,
+    // Toward the sun or the moon itself.
+    toward: vec4<f32>,
     // .x the first tile to draw.
     tiles: vec4<u32>,
 };
@@ -49,8 +51,14 @@ const SMALL: i32 = 5;
 const MOST_STEPS: i32 = 240;
 const TO_THE_LIGHT: i32 = 6;
 
+// How much of a heap's light follows its lumps: with 0 the flat base over a
+// setting sun is one even red.
+const RELIEF: f32 = 0.9;
+
 const VEILS_AT: f32 = 3.6;
 const VEIL_PERIOD: f32 = 10.0;
+// The most a veil covers. More, and the thick part of one is a white patch.
+const VEIL_MOST: f32 = 0.72;
 
 fn noise_at(p: vec3<f32>) -> vec4<f32> {
     return textureSampleLevel(noise, noise_sampler, p, 0.0);
@@ -93,26 +101,31 @@ fn worn(p: vec3<f32>, whole: vec2<f32>, fine: f32) -> f32 {
     return clamp((whole.x - off) / (1.0 - off), 0.0, 1.0);
 }
 
-// How much of the light reaches `p` through the cloud before it. Light that is
-// scattered on the way still arrives, so a thick cloud is grey and not black.
-fn light_at(p: vec3<f32>, fine: f32) -> f32 {
+// How much of the light reaches `p`, where the cloud is `here` thick, through
+// the cloud before it. Light that is scattered on the way still arrives, so a
+// thick cloud is grey and not black. A slope that rises away from the light is
+// lit, and one that rises toward it is not: that shows the lumps of a base the
+// light only grazes.
+fn light_at(p: vec3<f32>, here: f32, fine: f32) -> f32 {
     var thick = 0.0;
     var piece = 0.03;
     var gone = 0.0;
+    var beside = 0.0;
     for (var i = 0; i < TO_THE_LIGHT; i++) {
         let at = p + weather.light.xyz * (gone + piece * 0.5);
-        let whole = heap(at);
+        var there = heap(at);
         // Its edge matters close by alone.
         if i < 3 {
-            thick += worn(at, whole, fine) * piece;
-        } else {
-            thick += whole.x * piece;
+            there.x = worn(at, there, fine);
+            beside = there.x;
         }
+        thick += there.x * piece;
         gone += piece;
         piece *= 1.9;
     }
     thick *= THICK;
-    return max(exp(-thick), 0.55 * exp(-0.22 * thick));
+    let slope = clamp(0.5 + (here - beside) * 1.6, 0.0, 1.35);
+    return max(exp(-thick), 0.55 * exp(-0.22 * thick)) * mix(1.0, slope, RELIEF);
 }
 
 // The heaps along `dir`: light, shade and cover. Long strides through the open
@@ -123,6 +136,8 @@ fn heaps_in(dir: vec3<f32>, start: f32) -> vec3<f32> {
     let leave = min((1.0 + HIGHEST) / dir.y, enter + REACH);
     let stride = (leave - enter) / STRIDES;
     let small = stride / f32(SMALL);
+    // Close round the light a thin edge sends it on, and burns.
+    let before_it = smoothstep(0.55, 0.97, dot(dir, weather.toward.xyz));
     var t = enter + small * start;
     // How many small steps are left until the next stride.
     var close = 0;
@@ -152,8 +167,8 @@ fn heaps_in(dir: vec3<f32>, start: f32) -> vec3<f32> {
             let thick = here * THICK;
             let held = through * (1.0 - exp(-thick * small));
             // Less light comes back out of the thin edge than out of the body.
-            let body = 1.0 - 0.55 * exp(-thick * 0.12);
-            light += held * light_at(p, fine) * body;
+            let body = 1.0 - 0.55 * exp(-thick * 0.12) * (1.0 - before_it);
+            light += held * light_at(p, here, fine) * body;
             // The base sees the land, the top the open sky.
             shade += held * (0.40 + 0.60 * pow(whole.y, 0.7));
             way += held * t;
@@ -174,8 +189,9 @@ fn wave(turns: f32) -> f32 {
     return sin(6.2831853 * turns);
 }
 
-// The high veils: thin, so one look through them is enough. Their streaks run
-// one way, bent a little.
+// The high veils: thin, so one look through them is enough. Patches of fibres
+// that run one way, bent a little. The fibres are a share of what the patch
+// covers, so they show in the thick of it as well.
 fn veils_in(dir: vec3<f32>) -> f32 {
     let t = VEILS_AT / dir.y;
     let v = dir.xz * t / VEIL_PERIOD + weather.veils.xy;
@@ -185,20 +201,20 @@ fn veils_in(dir: vec3<f32>) -> f32 {
     let across = (2.0 * v.y - v.x) / 32.0;
     // Bent by waves and not by the noise: 1 of 255 of that is more than a texel
     // of the finest streaks, and they would bend in steps.
-    let bend = 0.022 * (0.17 * wave(along * 7.0 + across * 4.0 + 0.10)
+    let bend = 0.016 * (0.17 * wave(along * 7.0 + across * 4.0 + 0.10)
         + 0.14 * wave(across * 9.0 - along * 5.0 + 0.37)
         + 0.10 * wave(along * 11.0 - across * 6.0 + 0.71)
         + 0.07 * wave(along * 3.0 - across * 13.0 + 0.23)
         + 0.05 * wave(along * 17.0 + across * 8.0 + 0.55));
-    let group = noise_at(vec3(along * 4.0 + 0.1, 0.45 + weather.veils.z, across * 4.0)).a - 0.5;
+    let group = noise_at(vec3(along * 5.0 + 0.1, 0.45 + weather.veils.z, across * 5.0)).a - 0.5;
     let fray = (noise_at(vec3(along * 16.0, 0.7, across * 16.0)).a - 0.5) * 0.0056;
     let across_bent = across + bend;
-    let streaks = (noise_at(vec3(along * 5.0, 0.3, across_bent * 22.0)).a - 0.5) * 0.55
-        + (noise_at(vec3(along * 8.0, 0.9, across_bent * 49.0)).a - 0.5) * 0.30
-        + (noise_at(vec3(along * 16.0, 0.6, (across_bent + fray) * 124.0)).a - 0.5) * 0.22;
-    let thin = smoothstep(-0.06, 0.42, streaks + group * 0.62 + (weather.veils.w - 0.5) * 0.6);
+    let streaks = noise_at(vec3(along * 9.0, 0.3, across_bent * 24.0)).a - 0.5;
+    let threads = (noise_at(vec3(along * 16.0, 0.9, across_bent * 56.0)).a - 0.5) * 1.7
+        + (noise_at(vec3(along * 34.0, 0.6, (across_bent + fray) * 136.0)).a - 0.5) * 1.3;
+    let patch_ = smoothstep(-0.05, 0.42, group * 0.95 + (streaks + weather.veils.w - 0.5) * 0.6);
     let seen = exp(-max(1.0 / dir.y - 2.0, 0.0) / 14.0) * smoothstep(0.02, 0.09, dir.y);
-    return pow(thin, 1.3) * seen * 0.8;
+    return patch_ * mix(0.18, 1.0, clamp(0.5 + threads, 0.0, 1.0)) * seen * VEIL_MOST;
 }
 
 @compute @workgroup_size(8, 8, 1)
