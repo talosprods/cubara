@@ -932,7 +932,8 @@ pub fn run(
         log::info!("{line}");
         notes += &line;
         notes.push('\n');
-        std::fs::write(folder.join("places.txt"), &notes).expect("the places");
+        let list = format!("places-{}.txt", places.unwrap_or("all"));
+        std::fs::write(folder.join(list), &notes).expect("the places");
         let view = View {
             eye: place.eye,
             look: place.look,
