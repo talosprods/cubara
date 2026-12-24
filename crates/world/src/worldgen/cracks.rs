@@ -1062,32 +1062,6 @@ impl<'a> Job<'a> {
         [room, shaft]
     }
 
-    /// The passages that lead away from a node on a storey ([`Network::ways_on`]).
-    fn ways_on(&self, node: [i32; 2], storey: i32) -> Vec<WayOn> {
-        let is_well = |storey| self.meeting(node, storey)[1].is_some();
-        if is_well(storey) || is_well(storey + 1) || self.net.may_be_hall(node, storey) {
-            return Vec::new();
-        }
-        let way_on = |(crack, end): (Crack, usize)| {
-            let foot = match self.way(crack, storey) {
-                Way::Gallery => storey,
-                Way::Ramp(foot) if foot != end => storey - 1,
-                _ => return None,
-            };
-            let far = [crack.far(), crack.near][end];
-            let mut points = self.net.points(crack);
-            if end == 1 {
-                points.reverse();
-            }
-            Some(WayOn {
-                points,
-                floors: [self.net.floor(node, storey), self.net.floor(far, foot)],
-                goes_on: self.ends(far, foot) > 1,
-            })
-        };
-        Crack::of(node).into_iter().filter_map(way_on).collect()
-    }
-
     /// Whether a passage comes to nothing at a node: no other ends there, and there
     /// is neither a room nor a shaft.
     fn is_shut(&self, node: [i32; 2], storey: i32) -> bool {
