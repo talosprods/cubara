@@ -7258,7 +7258,14 @@ fn nothing_in_the_sky_shows_below_the_horizon_or_through_the_land() {
             .flat_map(|y: usize| f.pixels[(y * 128 + 40) * 4..(y * 128 + 88) * 4].to_vec())
             .collect()
     };
-    assert_eq!(over_the_floor(&with), over_the_floor(&without));
+    // The floor has a trace of haze, and that is not the flat sky's colour but
+    // the air's: a rounding apart. A pixel of the red sky is 200 off.
+    let (with, without) = (over_the_floor(&with), over_the_floor(&without));
+    let off = with.iter().zip(&without).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(
+        off <= Some(1),
+        "{off:?} of 255 off: the sky shows over a floor"
+    );
 }
 
 /// **A frame without an hour has an empty sky**, as every picture had, and so
