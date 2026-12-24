@@ -211,6 +211,14 @@ pub struct RecipeBook {
 }
 
 impl RecipeBook {
+    /// One number for what these recipes make, whatever order their files
+    /// were read in: two builds that differ in one recipe differ here.
+    pub fn fingerprint(&self) -> u64 {
+        let mut all: Vec<String> = self.recipes.iter().map(|r| format!("{r:?}")).collect();
+        all.sort();
+        crate::fingerprint::of_names(all.iter().map(String::as_str))
+    }
+
     /// Build from every `*.ron` directly inside `dir`, one [`RecipeDef`] per
     /// file, resolving item names through `items`.
     pub fn load(dir: &Path, items: &ItemRegistry) -> Result<Self, RecipeError> {

@@ -761,6 +761,9 @@ pub enum ServerMessage {
         /// a different trade.
         blocks: u64,
         items: u64,
+        /// How the server's build makes the land and its recipes
+        /// ([`rules_fingerprint`](crate::join::rules_fingerprint)).
+        rules: u64,
         /// The server's tick at the join: the hour the first picture is
         /// drawn at, before a [`Tick`](Self::Tick) has come.
         tick: u64,
@@ -814,6 +817,7 @@ impl ServerMessage {
                 you,
                 blocks,
                 items,
+                rules,
                 tick,
             } => {
                 out.push(0);
@@ -821,6 +825,7 @@ impl ServerMessage {
                 out.extend_from_slice(&you.0.to_le_bytes());
                 out.extend_from_slice(&blocks.to_le_bytes());
                 out.extend_from_slice(&items.to_le_bytes());
+                out.extend_from_slice(&rules.to_le_bytes());
                 out.extend_from_slice(&tick.to_le_bytes());
             }
             ServerMessage::Effects(effects) => {
@@ -847,6 +852,7 @@ impl ServerMessage {
                 you: PlayerId(c.u64()?),
                 blocks: c.u64()?,
                 items: c.u64()?,
+                rules: c.u64()?,
                 tick: c.u64()?,
             },
             1 => {
@@ -1106,6 +1112,7 @@ mod tests {
                 you: PlayerId(2),
                 blocks: 0xABCD,
                 items: 0x1234,
+                rules: 0x4242,
                 tick: 0x5678_9ABC_DEF0,
             },
             ServerMessage::Tick(1_234_567),

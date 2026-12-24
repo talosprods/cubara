@@ -44,6 +44,9 @@ pub(crate) const MAX_TICKS_PER_FRAME: u32 = 5;
 /// is put there, not glided there. Chosen, not derived.
 const GLIDE_LIMIT: f64 = 8.0;
 
+/// How long it says that an old world was kept aside: half a minute.
+const KEPT_TICKS: u32 = (30.0 / TICK_DT) as u32;
+
 /// How long a command's answer stays on screen: five seconds of ticks.
 const REPLY_TICKS: u32 = (5.0 / TICK_DT) as u32;
 
@@ -590,7 +593,8 @@ impl Game {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
 
-        let joined = cubara_server::join::accept(&welcome, &assets.blocks, &assets.items)
+        let rules = cubara_server::join::rules_fingerprint(&assets.recipes, &assets.smelting);
+        let joined = cubara_server::join::accept(&welcome, &assets.blocks, &assets.items, rules)
             .map_err(|e| e.to_string())?;
 
         // Terrain is generated here from the seed, never received (§3). Nothing
@@ -982,6 +986,12 @@ impl Game {
     /// [`load`](Self::load) from a specific directory.
     pub fn load_from(&mut self, dir: &std::path::Path) -> bool {
         let loaded = self.server_mut().load_from(dir);
+        if let Some(kept) = self.server_mut().set_aside.take() {
+            let name = kept.file_name().unwrap_or_default().to_string_lossy();
+            let said =
+                format!("Your old world does not open in this version. It is kept as {name}.");
+            self.console_reply = Some((said, KEPT_TICKS));
+        }
         if loaded {
             // A load replaces the server's world wholesale, so the replica is
             // rebuilt rather than patched: there is no edit stream that turns

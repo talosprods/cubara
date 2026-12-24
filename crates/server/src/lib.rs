@@ -197,6 +197,9 @@ pub struct Server {
     /// dedicated server has no business calling them and should use the
     /// `_as`/`_for` variants that name a player.
     pub local: Option<PlayerId>,
+    /// Where the last [`load_from`](Self::load_from) put a world it could not
+    /// open, until somebody has been told.
+    pub set_aside: Option<std::path::PathBuf>,
     /// The players a client is connected for.
     pub(crate) driven: std::collections::BTreeSet<PlayerId>,
     /// Ticks until somebody in Creative who holds the button breaks the next.
@@ -562,6 +565,7 @@ impl Server {
             told: BTreeMap::new(),
             last_items: BTreeMap::new(),
             local: Some(PlayerId::LOCAL),
+            set_aside: None,
             driven: std::collections::BTreeSet::new(),
             creative_wait: std::collections::BTreeMap::new(),
         };
@@ -1365,11 +1369,14 @@ impl Server {
                 // world someone played must never be lost to a generator
                 // change -- it can be loaded again by a build that reads it.
                 match set_aside_as(dir, "unloaded") {
-                    Ok(kept) => log::error!(
-                        "could not load {}: {e} -- kept it as {} and starting a fresh world",
-                        dir.display(),
-                        kept.display()
-                    ),
+                    Ok(kept) => {
+                        log::error!(
+                            "could not load {}: {e} -- kept it as {} and starting a fresh world",
+                            dir.display(),
+                            kept.display()
+                        );
+                        self.set_aside = Some(kept);
+                    }
                     Err(io) => log::error!(
                         "could not load {}: {e}, nor move it aside ({io}) -- starting a fresh \
                          world, which will not be saved over it",

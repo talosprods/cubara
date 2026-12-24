@@ -486,7 +486,12 @@ impl Session {
         self.server.open_view(id);
         self.server.driven.insert(id);
 
+        let rules = match (&self.server.recipes, &self.server.smelting) {
+            (Some(r), Some(s)) => crate::join::rules_fingerprint(r, s),
+            _ => 0,
+        };
         link.send(ServerMessage::Welcome {
+            rules,
             seed: self.server.world.seed(),
             you: id,
             blocks: self
