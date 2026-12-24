@@ -742,7 +742,10 @@ fn a_thing_on_the_floor_is_told_when_it_changes() {
     tick(&mut s, &PlayerInputs::default());
     assert!(floor_news(&mut s, local).is_empty(), "nothing lies there");
 
-    let key = s.sim.entities.spawn_item(stack, home, FixedVec3::ZERO);
+    // Out of the player's reach, or it is picked up at once.
+    let mut away = home;
+    away.x = away.x + Fixed::from_blocks(6);
+    let key = s.sim.entities.spawn_item(stack, away, FixedVec3::ZERO);
     tick(&mut s, &PlayerInputs::default());
     let there = |pos| Effect::FloorItem {
         key: key.0,

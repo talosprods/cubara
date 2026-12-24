@@ -4062,8 +4062,8 @@ mod tests {
         // Out of the player's reach, in the air.
         let player = game.host_player_mut().pos;
         let mut at = player;
-        at.x += cubara_voxel::Fixed::from_int(6);
-        at.y += cubara_voxel::Fixed::from_int(4);
+        at.x += cubara_voxel::Fixed::from_blocks(6);
+        at.y += cubara_voxel::Fixed::from_blocks(4);
         game.server_mut()
             .sim
             .entities
@@ -4083,7 +4083,7 @@ mod tests {
 
         // Put the player where it lies.
         let mut lies = game.server().sim.entities.sorted()[0].1.pos;
-        lies.y += cubara_voxel::Fixed::from_int(1);
+        lies.y += cubara_voxel::Fixed::from_blocks(1);
         game.host_player_mut().pos = lies;
         game.advance(TICK_DT);
         assert_eq!(game.server().sim.entities.len(), 0, "picked up");

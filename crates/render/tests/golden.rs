@@ -7538,7 +7538,11 @@ fn things_lie_on_the_grass() {
             .rev()
             .find(|&y| world.is_solid_at(x, y, z, blocks))
             .expect("there is ground");
-        assert_eq!(world.block_at(x, y, z, blocks), grass, "on grass at {x},{z}");
+        assert_eq!(
+            world.block_at(x, y, z, blocks),
+            grass,
+            "on grass at {x},{z}"
+        );
         y + 1
     };
     let lying = |key: u64, kind: u16, count: u8, x: f64, z: f64| FloorItem {
@@ -7565,7 +7569,11 @@ fn things_lie_on_the_grass() {
     let y = ground(THINGS_AT.0, THINGS_AT.1) as f32;
     let eye = glam::vec3(x as f32 + 0.5, y + 0.9, z as f32 + 2.1);
     let target = glam::vec3(x as f32 + 0.5, y + 0.1, z as f32 + 0.5);
-    let mut shot = Shot::orbit(960, 540, 3, 0.0);
+    let mut shot = Shot {
+        width: 960,
+        height: 540,
+        ..Shot::default()
+    };
     shot.camera = Some((eye.as_dvec3(), target - eye));
     shot.floor = headless::Floor {
         looks,

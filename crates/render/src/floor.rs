@@ -371,7 +371,7 @@ pub fn flat_mesh(tile: &[u8], out: &mut Vec<FloorVertex>) {
 fn bleed(tile: &mut [u8]) {
     let mut sum = [0u32; 3];
     let mut n = 0;
-    for p in tile.chunks_exact(4).filter(|p| p[3] >= 128) {
+    for p in tile.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128) {
         for c in 0..3 {
             sum[c] += p[c] as u32;
         }
@@ -380,7 +380,12 @@ fn bleed(tile: &mut [u8]) {
     if n == 0 {
         return;
     }
-    for p in tile.chunks_exact_mut(4).filter(|p| p[3] < 128) {
+    for p in tile
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .filter(|p| p[3] < 128)
+    {
         for c in 0..3 {
             p[c] = (sum[c] / n) as u8;
         }
