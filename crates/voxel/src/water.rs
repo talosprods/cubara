@@ -180,6 +180,18 @@ impl Default for WaterLook {
     }
 }
 
+/// The generator's own water in a cell (`docs/WATER_FLOW.md` §7.1): one answer for
+/// whoever asks, the rule that moves water as well as what draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GenWater {
+    /// The `y` of the highest block of this water over the cell.
+    pub top: i32,
+    /// How full that block is, in sixteenths: 1 to 16.
+    pub fill16: u8,
+    /// The way it runs, 1 to 8 as [`FLOW`] counts them; 0 where it stands.
+    pub flow: u8,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
