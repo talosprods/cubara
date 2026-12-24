@@ -49,7 +49,7 @@ fn setup() -> (World, BlockRegistry, TerrainBlocks) {
         material("cubara:oak_leaves", Dim, 0),
         material("cubara:torch", Clear, 14),
     ];
-    materials.extend(cubara_voxel::rock::PALETTE.map(|rock| material(rock.block, Opaque, 0)));
+    materials.extend(cubara_voxel::rock::ROCKS.map(|rock| material(rock.block, Opaque, 0)));
     let registry = BlockRegistry::from_materials(materials).expect("fixture registry is valid");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
     let structures = StructureRegistry::load(&root).expect("assets/structures");
