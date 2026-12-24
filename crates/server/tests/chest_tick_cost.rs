@@ -12,7 +12,9 @@ use std::time::Instant;
 
 fn world_with(chests: usize, furnaces: usize) -> Server {
     let mut s = Server::new();
-    s.open(std::path::Path::new("cubara-nonexistent-chest-tick-fixture"));
+    s.open(std::path::Path::new(
+        "cubara-nonexistent-chest-tick-fixture",
+    ));
     let who = s.local.expect("a local client");
     let p = s.sim.player(who).pos;
     let (x0, y, z0) = (p.x.floor_block(), p.y.floor_block(), p.z.floor_block());
