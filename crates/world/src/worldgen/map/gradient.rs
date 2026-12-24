@@ -42,8 +42,6 @@ pub fn gradient_noise(salt: u64, x: f64, z: f64) -> f64 {
         let g = GRADIENTS[(hash(salt, i, j) >> 17) as usize & 15];
         g.0 * dx + g.1 * dz
     };
-    // The quintic fade: continuous in the first and second derivative.
-    let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
     let (u, v) = (fade(fx), fade(fz));
     let a = corner(xi, zi, fx, fz);
     let b = corner(xi + 1, zi, fx - 1.0, fz);
@@ -51,6 +49,12 @@ pub fn gradient_noise(salt: u64, x: f64, z: f64) -> f64 {
     let d = corner(xi + 1, zi + 1, fx - 1.0, fz - 1.0);
     let p = a + u * (b - a);
     1.41 * (p + v * (c + u * (d - c) - p))
+}
+
+/// The quintic fade: continuous in the first and second derivative.
+#[inline]
+pub(crate) fn fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 /// Clamp to `[0, 1]`.

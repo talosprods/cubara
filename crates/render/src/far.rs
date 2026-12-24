@@ -124,7 +124,7 @@ pub struct FarFace {
     pub water: bool,
     /// **The colour of the face's stone** (`cubara_world::far::Face::rock`;
     /// `docs/PHASE3_ARCHITECTURE.md` §12.21.9): 0 for plain stone, else one
-    /// more than the index into `cubara_voxel::rock::PALETTE` of the canyon's
+    /// more than the index into `cubara_voxel::rock::ROCKS` of the canyon's
     /// rock it shows: the stone's share of `mix` is drawn in that colour
     /// ([`face_colour`]). Always 0 for water.
     pub rock: u8,
@@ -510,10 +510,11 @@ pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette)
         stone: mean("stone", p.stone),
         water: mean("water", p.water),
         // A texture that is missing shows the table's own colour.
-        rock: cubara_voxel::rock::PALETTE.map(|colour| {
+        rock: std::array::from_fn(|k| {
+            let rock = cubara_voxel::rock::ROCKS[k];
             mean(
-                colour.texture,
-                Vec3::from(colour.srgb.map(crate::materials::srgb_to_linear)),
+                rock.texture,
+                Vec3::from(rock.srgb.map(crate::materials::srgb_to_linear)),
             )
         }),
         soil_depth,
@@ -2164,7 +2165,8 @@ mod tests {
         // A canyon's rock: each colour the mean of its own texture, as the
         // stone is of its, and no two alike.
         let rock = ground_materials(3.0).rock;
-        for (k, colour) in cubara_voxel::rock::PALETTE.iter().enumerate() {
+        let canyons = &cubara_voxel::rock::ROCKS[..cubara_voxel::rock::COLOURS];
+        for (k, colour) in canyons.iter().enumerate() {
             let mean = crate::materials::mean_color(colour.texture).expect("the rock's texture");
             assert_eq!(rock[k], Vec3::from(mean), "{}", colour.texture);
             assert!(rock[..k].iter().all(|other| other.distance(rock[k]) > 0.02));
