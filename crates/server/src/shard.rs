@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 
 use cubara_sim::{DroppedItem, EntityKey};
 use cubara_voxel::{Chunk, ChunkCoord};
-use cubara_world::Furnace;
+use cubara_world::BlockEntity;
 
 use crate::Server;
 
@@ -64,7 +64,7 @@ pub struct Shard {
     /// always true.
     pub blocks: Vec<(ChunkCoord, Chunk)>,
     /// Block entities inside the shard, in position order.
-    pub block_entities: Vec<([i32; 3], Furnace)>,
+    pub block_entities: Vec<([i32; 3], BlockEntity)>,
     /// Dropped items inside the shard, in `EntityKey` order.
     pub entities: Vec<(EntityKey, DroppedItem)>,
 }
@@ -112,7 +112,7 @@ impl Server {
             .map(|&c| (c, self.world.edited_chunk_at(c, terrain)))
             .collect();
 
-        let mut block_entities: Vec<([i32; 3], Furnace)> = self
+        let mut block_entities: Vec<([i32; 3], BlockEntity)> = self
             .world
             .block_entities()
             .filter(|(pos, _)| inside.contains(&ChunkCoord::from_block(pos[0], pos[1], pos[2])))
@@ -224,8 +224,8 @@ impl Server {
         for pos in stale {
             world.remove_block_entity(pos);
         }
-        for (pos, furnace) in &shard.block_entities {
-            world.put_furnace(*pos, *furnace);
+        for (pos, entity) in &shard.block_entities {
+            world.put_block_entity(*pos, *entity);
         }
 
         // Entities are keyed, so the same item coming back keeps its identity
@@ -250,6 +250,9 @@ impl Server {
         }
         for (key, item) in &shard.entities {
             self.sim.entities.restore_item(*key, *item);
+        }
+        for (coord, _) in &shard.blocks {
+            self.fluids_were_replaced(*coord);
         }
     }
 }

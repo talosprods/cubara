@@ -179,7 +179,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // fells a tree: the leaves it leaves without a trunk go on the world's list,
 // which the hash folds when it is not empty, and whatever has fallen by the end
 // has rolled the world's dice for a sapling.
-const KNOWN_SURVIVAL_HASH: u64 = 0xA607_1D9F_FD2E_BF07;
+//
+// Updated for step 3 of `docs/ORES_AND_TOOLS.md`, the chest (`0xA607_1D9F_FD2E_BF07`
+// before it): **a new name, nothing the script does.** The chest adds the block
+// and the item `cubara:chest`, which sort between `cubara:blast_furnace` and
+// `cubara:coal`, so every id after them moves, and the digest folds ids.
+// The script has no chest in it. Taking the five chest files away again gives
+// the old value back, with every line of code as it is now (run so, 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0x3051_87FA_19B2_7395;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
