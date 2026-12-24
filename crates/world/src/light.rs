@@ -354,7 +354,7 @@ fn edited_in(world: &WorldSnapshot, lo: [i32; 2], hi: [i32; 2]) -> Edited {
     let lo = ChunkCoord::new(lo[0], i32::MIN, lo[1]);
     let hi = ChunkCoord::new(hi[0], i32::MAX, hi[1]);
     let chunks = world.edited_chunks_in(lo, hi);
-    chunks.map(|(c, edits)| (c, Arc::clone(&edits))).collect()
+    chunks.map(|(c, edits)| (c, edits.clone())).collect()
 }
 
 /// Where in its chunk the cell with this number lies ([`ChunkEdits`]).
