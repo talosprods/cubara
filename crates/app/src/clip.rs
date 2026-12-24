@@ -214,7 +214,9 @@ pub fn run(args: &[String]) {
     let breach = number("--breach", 1.0) as i32;
     let reach = number("--reach", 2400.0) as i32;
     let a_hole = args.iter().any(|a| a == "--hole");
-    let found: Vec<Bank> = if a_hole {
+    let found: Vec<Bank> = if args.iter().any(|a| a == "--spring") {
+        stairs(&gen, reach)
+    } else if a_hole {
         let found = flat_banks(&gen, reach);
         for (n, b) in found.iter().take(24).enumerate() {
             log::info!("BANK {n}: a river {} wide, {b:?}", b.drop + 1);
@@ -541,13 +543,26 @@ fn looks(
     let across = glam::Vec3::new(-ahead.z, 0.0, ahead.x);
     server.sim.player_mut(who).pos = FixedVec3::from_f32((hole + glam::Vec3::Y * 4.0).to_array());
     server.refresh_views();
-    let digs = if args.iter().any(|a| a == "--hole") {
+    let spring = args.iter().any(|a| a == "--spring");
+    let digs = if spring {
+        Vec::new()
+    } else if args.iter().any(|a| a == "--hole") {
         self::hole(server, blocks, gen, bank)
     } else {
         digs(server, blocks, gen, bank, breach)
     };
     for &p in &digs {
         server.set_block(p, BlockId::AIR);
+    }
+    if spring {
+        // Three springs beside each other on the top step: a stream.
+        for aside in -1..=1 {
+            let [x, z] = [
+                bank.river[0] + bank.side[1] * aside,
+                bank.river[1] + bank.side[0] * aside,
+            ];
+            server.set_block([x, gen.column(x, z).surface + 1, z], blocks.water);
+        }
     }
     for _ in 0..number("--ran", 30.0) as usize * 60 {
         server.sim.tick += 1;
@@ -605,10 +620,7 @@ fn looks(
         }
         s.world = Arc::new(World::clone(&server.world));
         for frame in 0..frames {
-            s.renderer.set_water_view(cubara_render::WaterView {
-                clock: f64::from(number("--clock", 1.0)) + frame as f64 / f64::from(fps),
-                ..Default::default()
-            });
+            s.water_clock = f64::from(number("--clock", 1.0)) + frame as f64 / f64::from(fps);
             s.settle(&flight, eye.to_array());
             let shot = s.renderer.read_frame().expect("a frame");
             let path = if frames == 1 {
@@ -626,4 +638,49 @@ fn looks(
             .expect("written");
         }
     }
+}
+
+/// Slopes for a stream from a spring on their top: down over sixteen blocks in steps,
+/// most of one block and some higher.
+fn stairs(gen: &WorldGen, reach: i32) -> Vec<Bank> {
+    let mut found: Vec<(i32, Bank)> = Vec::new();
+    for (x, z) in rings(9, reach / 9) {
+        for side in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let ground = |k: i32, aside: i32| {
+                let c = gen.column(
+                    x + side[0] * k + side[1] * aside,
+                    z + side[1] * k + side[0] * aside,
+                );
+                c.water_top.is_none().then_some(c.surface)
+            };
+            let Some(line) = (0..=16).map(|k| ground(k, 0)).collect::<Option<Vec<i32>>>() else {
+                continue;
+            };
+            let steps: Vec<i32> = line.windows(2).map(|w| w[0] - w[1]).collect();
+            if steps.iter().any(|s| !(0..=6).contains(s)) || line[0] <= SEA_LEVEL + 20 {
+                continue;
+            }
+            let ones = steps.iter().filter(|s| **s == 1).count() as i32;
+            let falls = steps.iter().filter(|s| **s >= 2).count() as i32;
+            if ones < 5 || falls < 1 {
+                continue;
+            }
+            let bank = Bank {
+                river: [x, z],
+                side,
+                top: line[0],
+                wide: 0,
+                drop: line[0] - line[16],
+            };
+            let far = |o: &(i32, Bank)| (o.1.river[0] - x).abs().max((o.1.river[1] - z).abs()) > 60;
+            if found.iter().all(far) {
+                found.push((ones + 2 * falls.min(4), bank));
+            }
+        }
+    }
+    found.sort_by_key(|(score, b)| (-score, b.river));
+    for (n, (score, b)) in found.iter().take(8).enumerate() {
+        log::info!("BANK {n}: stairs {score}, {b:?}");
+    }
+    found.into_iter().map(|(_, b)| b).collect()
 }

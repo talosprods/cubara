@@ -1940,6 +1940,8 @@ pub(crate) struct Streamed {
     /// test of [`finish_frame`](Self::finish_frame).
     #[cfg(test)]
     gpu_frames: GpuFrames,
+    /// For a film: how long the water has run.
+    pub(crate) water_clock: f64,
 }
 
 /// The frames a [`Streamed`] drew, as the GPU finished them: how many were
@@ -2027,6 +2029,7 @@ impl Streamed {
             patience: Duration::from_secs(60) * threads.slow.max(1),
             #[cfg(test)]
             gpu_frames: GpuFrames::default(),
+            water_clock: 0.0,
         })
     }
 
@@ -2108,12 +2111,11 @@ impl Streamed {
         // The view of the water, asked as the game's frame asks it (#341):
         // a flight that dips under the sea is hazed and tinted as the game
         // is, and its water is opaque by where the far terrain takes over.
-        self.renderer.set_water_view(self.nodes.water_view(
-            &self.world,
-            self.nodes.blocks(),
-            pose.eye,
-            true,
-        ));
+        let mut view = self
+            .nodes
+            .water_view(&self.world, self.nodes.blocks(), pose.eye, true);
+        view.clock = self.water_clock;
+        self.renderer.set_water_view(view);
         self.renderer.render(
             pose,
             None,
