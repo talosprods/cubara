@@ -169,3 +169,96 @@ pub(crate) fn upload(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
     }
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How much of `values` lies under `height`.
+    fn under(values: &[f32], height: f32) -> f32 {
+        values.iter().filter(|v| **v < height).count() as f32 / values.len() as f32
+    }
+
+    const HEIGHTS: [f32; 5] = [0.125, 0.25, 0.5, 0.75, 0.875];
+
+    /// As much of every pattern lies under any height as the height says, in
+    /// the tile and in its small copies: the share of the water that foam
+    /// covers is the amount of foam, however far off it is.
+    #[test]
+    fn every_pattern_is_even_in_every_copy() {
+        let levels = levels();
+        assert_eq!(levels.len(), 8);
+        for (level, texels) in levels.iter().enumerate() {
+            assert_eq!(texels.len(), (SIZE >> level).pow(2));
+            for channel in 0..4 {
+                let values: Vec<f32> = texels
+                    .iter()
+                    .map(|t| f32::from(t[channel]) / 255.0)
+                    .collect();
+                for height in HEIGHTS {
+                    let share = under(&values, height);
+                    let most = 0.01 + 1.0 / texels.len() as f32;
+                    assert!(
+                        (share - height).abs() < most || texels.len() < 16,
+                        "copy {level}, channel {channel}: {share} under {height}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `water.wgsl` looks at the tile twice, the second time some way beside
+    /// the first and ever further on, and takes the square of the higher: that
+    /// is as even as one look.
+    #[test]
+    fn two_looks_at_the_tile_are_as_even_as_one() {
+        let tile = &levels()[0];
+        let beside = [0.3125, 0.53125].map(|tiles: f32| (tiles * SIZE as f32) as usize);
+        for channel in 0..4 {
+            for on in (0..SIZE).step_by(16) {
+                let pairs: Vec<f32> = (0..SIZE * SIZE)
+                    .map(|i| {
+                        let (s, c) = ((i + beside[0] + on) % SIZE, i / SIZE + beside[1]);
+                        let two = tile[c % SIZE * SIZE + s][channel];
+                        (f32::from(tile[i][channel].max(two)) / 255.0).powi(2)
+                    })
+                    .collect();
+                for height in HEIGHTS {
+                    let share = under(&pairs, height);
+                    assert!(
+                        (share - height).abs() < 0.08,
+                        "channel {channel}, {on} on: {share} under {height}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The tile comes round without a seam, and what is combed is combed
+    /// along the stream.
+    #[test]
+    fn the_tile_comes_round_and_is_combed_along_the_stream() {
+        let tile = &levels()[0];
+        // How far row `at` across the stream, or along it, is from the next.
+        let step = |channel: usize, along: bool, at: usize| {
+            let height = |a: usize, i: usize| {
+                let (s, c) = if along { (a % SIZE, i) } else { (i, a % SIZE) };
+                f32::from(tile[c * SIZE + s][channel])
+            };
+            (0..SIZE)
+                .map(|i| (height(at, i) - height(at + 1, i)).abs())
+                .sum::<f32>()
+                / SIZE as f32
+        };
+        let steps = |channel, along| (0..SIZE).map(move |at| step(channel, along, at));
+        for (channel, along) in [(0, true), (1, true), (2, true), (3, true), (3, false)] {
+            let inside = steps(channel, along).take(SIZE - 1).fold(0.0, f32::max);
+            let seam = step(channel, along, SIZE - 1);
+            assert!(seam <= inside, "channel {channel}: {seam}, not {inside}");
+        }
+        for channel in 0..3 {
+            let [along, across] = [true, false].map(|way| steps(channel, way).sum::<f32>());
+            assert!(along * 2.0 < across, "channel {channel}: {along}, {across}");
+        }
+    }
+}

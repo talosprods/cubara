@@ -143,10 +143,14 @@ fn hazed(lit: vec3<f32>, ray: Ray, haze: f32, haze_color: vec3<f32>) -> vec3<f32
 // sky, depth 0) is the far plane and so a whole way. Seen from under water what
 // is behind the surface is air and says nothing: the vertex's alpha stays
 // (`water.rs`'s `alpha_through`).
-fn alpha_through(clip_pos: vec4<f32>, ray: Ray, alpha: f32) -> f32 {
+//
+// `share` of that way counts: all of it in water that stands. A river is
+// shallow, and where a look along it leaves it again over a fall's lip the way
+// behind says nothing about the water.
+fn alpha_through(clip_pos: vec4<f32>, ray: Ray, alpha: f32, share: f32) -> f32 {
     let behind = textureLoad(scene_depth, vec2<i32>(clip_pos.xy), 0);
     let behind_depth = depth_a / (behind + depth_b);
-    let path = max(behind_depth - ray.depth, 0.0) * ray.stretch;
+    let path = max(behind_depth - ray.depth, 0.0) * ray.stretch * share;
     let deep = mix(water_alpha, 1.0, clamp(path / water_sight, 0.0, 1.0));
     return select(max(alpha, deep), alpha, uw_haze > 0.0);
 }
@@ -182,7 +186,7 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let tex = textureSample(block_textures, block_sampler, in.uv, water_layer);
     let ray = ray_to(in.clip_pos);
     let color = hazed(tex.rgb * light, ray, in.haze_alpha.x, in.haze_color);
-    return vec4<f32>(color, alpha_through(in.clip_pos, ray, in.haze_alpha.y));
+    return vec4<f32>(color, alpha_through(in.clip_pos, ray, in.haze_alpha.y, 1.0));
 }
 
 // --- Water that runs -------------------------------------------------------
@@ -196,10 +200,10 @@ override white_from: f32 = 0.5;
 override edge_foam: f32 = 0.6;
 override edge_wide: f32 = 5.0;
 override streaks: f32 = 0.24;
-override fall_shade: f32 = 0.62;
-override fall_alpha: f32 = 0.82;
+override fall_shade: f32 = 0.6;
+override fall_alpha: f32 = 0.93;
 override strands_alpha: f32 = 0.85;
-override mist_alpha: f32 = 0.35;
+override mist_alpha: f32 = 0.5;
 // The mean colour of the still water's tile, linear: a river is the colour of
 // the lake it runs into.
 override water_r: f32 = 0.03;
@@ -216,9 +220,10 @@ const FOAM_RISE: f32 = 0.28;
 const MIST_RISE: f32 = 0.9;
 
 // Which way over the ground each `flow_dir` runs, x and z: 0 stands, 1 to 8
-// go round the compass from +x toward +z, 9 falls. `cubara_voxel::water::FLOW`
-// is this table, and says why a diagonal is not quite the root of a half.
-const FLOW = array<vec2<f32>, 10>(
+// go round the compass from +x toward +z, 9 falls, and from 10 on it spreads
+// from a fall that looks this way. `cubara_voxel::water::FLOW` is this table,
+// and says why a diagonal is not quite the root of a half.
+const FLOW = array<vec2<f32>, 14>(
     vec2<f32>(0.0, 0.0),
     vec2<f32>(1.0, 0.0),
     vec2<f32>(0.70703125, 0.70703125),
@@ -229,6 +234,10 @@ const FLOW = array<vec2<f32>, 10>(
     vec2<f32>(0.0, -1.0),
     vec2<f32>(0.70703125, -0.70703125),
     vec2<f32>(0.0, 0.0),
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(0.0, 1.0),
+    vec2<f32>(-1.0, 0.0),
+    vec2<f32>(0.0, -1.0),
 );
 const FALLING: u32 = 9u;
 // What a face is a sheet of (`cubara_voxel::water::Sheet`).
@@ -245,8 +254,8 @@ struct RunsOut {
     // w: how much foam lies against each side and each corner of the cell
     // where ground stands, four bytes each.
     @location(0) @interpolate(flat) light: vec4<u32>,
-    // x: the haze over this vertex, y: the water's alpha, z: the foam's,
-    // w: how much foam there is here, 0 to 1.
+    // x: the haze over this vertex, y: the alpha still water has here, z: how
+    // much it runs, w: how much foam there is, both 0 to 1.
     @location(1) haze_alpha: vec4<f32>,
     // Where the point is on the tile, in tiles: x and y along the stream, for
     // the pattern's two looks at two speeds, z across.
@@ -276,38 +285,49 @@ fn along_and_across(p: vec3<f32>, n: vec3<f32>, flow_dir: u32) -> vec2<f32> {
     return vec2<f32>(dot(p.xz, way), p.y);
 }
 
+// How wide a turn round the end of a fall's foot is on the tile, in blocks a
+// radian: a streak is there as wide as elsewhere two blocks out, and wider
+// further on.
+const FAN: f32 = 2.0;
+
+// The same of a point of water that spreads from a fall's foot, `from_foot`
+// away from it: x is how far it has come, y is along the foot and round its
+// ends. Its streaks are the rays the water goes out by.
+fn along_and_across_the_foot(p: vec3<f32>, from_foot: vec2<f32>, looks: vec2<f32>) -> vec2<f32> {
+    let aside = vec2<f32>(-looks.y, looks.x);
+    let turn = atan2(dot(from_foot, aside), dot(from_foot, looks));
+    return vec2<f32>(length(from_foot), dot(p.xz - from_foot, aside) + FAN * turn);
+}
+
 @vertex
 fn vs_runs(in: VsIn) -> RunsOut {
     let origin = node_origins[vertex_node_index(in)];
     let normal = FACE_NORMALS[vertex_face(in)];
     // Word 2: which way and how fast (`Vertex::with_flow`). Word 3: the foam
-    // at this corner, its shift in x and z, and of the whole face its sheet,
-    // its lane and what stands beside it (`Vertex::with_foam` and on).
+    // at this corner, its shift in x and z or its way from a fall's foot, how
+    // much it runs or a fall's lane, and of the whole face its sheet and what
+    // stands beside it (`Vertex::with_foam` and on).
     let speed = (in.packed2 >> 18u) & 0x3u;
     let flow_dir = (in.packed2 >> 24u) & 0xFu;
-    let foam = f32(in.packed3 & 0xFu) / 15.0;
-    let shift = vec2<f32>(vec2<i32>(vec2<u32>(in.packed3 << 23u, in.packed3 << 18u)) >> vec2<u32>(27u)) / 16.0;
+    let foam = f32((in.packed3 >> 0u) & 0xFu) / 15.0;
+    let shift = vec2<f32>(vec2<i32>(vec2<u32>(in.packed3 << 23u, in.packed3 << 18u)) >> vec2<u32>(27u));
     let sheet = (in.packed3 >> 14u) & 0x3u;
-    let lane = f32((in.packed3 >> 16u) & 0xFu);
-    let beside = in.packed3 >> 20u;
+    let lane = (in.packed3 >> 16u) & 0xFu;
+    let beside = (in.packed3 >> 20u) & 0xFFu;
 
-    let world_pos = water_pos(in, origin) + vec3<f32>(shift.x, 0.0, shift.y);
+    let falls = sheet != WATER;
+    let spreads = flow_dir > FALLING;
+    let beside_it = select(shift / 16.0, vec2<f32>(0.0), spreads);
+    let world_pos = water_pos(in, origin) + vec3<f32>(beside_it.x, 0.0, beside_it.y);
     let at = seen(world_pos, normal);
 
     var out: RunsOut;
     out.clip_pos = at.clip_pos;
     out.haze_color = at.haze_color;
-    // Mist and strands are foam and nothing else; a fall is as opaque whatever
-    // stands behind it, and a river goes by its bed (`fs_runs`).
-    var alphas = vec2<f32>(water_alpha, foam_alpha);
-    if sheet == FALL { alphas = vec2<f32>(fall_alpha, 1.0); }
-    if sheet == STRANDS { alphas = vec2<f32>(0.0, strands_alpha); }
-    if sheet == MIST { alphas = vec2<f32>(0.0, mist_alpha); }
-    let own = sheet != WATER;
     out.haze_alpha = vec4<f32>(
         at.haze,
-        select(mix(alphas.x, 1.0, at.toward_join), alphas.x, own),
-        alphas.y,
+        mix(water_alpha, 1.0, at.toward_join),
+        select(f32(lane) / 15.0, 1.0, falls),
         foam,
     );
 
@@ -317,11 +337,17 @@ fn vs_runs(in: VsIn) -> RunsOut {
     // own. Every speed, and three quarters of it, is a whole number of
     // thirty-seconds of a block a second: in `CLOCK_SECONDS` whole tiles.
     var a_second = f32((flow_speeds >> (4u * speed)) & 0xFu);
-    var place = along_and_across(world_pos, normal, flow_dir);
-    if own {
-        place.x += lane * 2.6875 + f32(sheet) * 3.3125;
+    let way = FLOW[flow_dir];
+    var place: vec2<f32>;
+    if spreads {
+        place = along_and_across_the_foot(world_pos, shift / 3.0, way);
+    } else {
+        place = along_and_across(world_pos, normal, flow_dir);
+    }
+    if falls {
+        place.x += f32(lane) * 2.6875 + f32(sheet) * 3.3125;
         place.y += f32(sheet) * 2.5625;
-        a_second += (f32((u32(lane) * 5u) & 7u) - 3.0) * 0.125;
+        a_second += (f32((lane * 5u) & 7u) - 3.0) * 0.125;
     }
     if sheet == MIST {
         // It rises, slowly.
@@ -333,7 +359,6 @@ fn vs_runs(in: VsIn) -> RunsOut {
 
     // How much foam lies along each side where ground stands. The faster the
     // water the more, and most where it runs against it.
-    let way = FLOW[flow_dir];
     let against = max(vec4<f32>(-way.x, way.x, -way.y, way.y), vec4<f32>(0.0));
     let stands = vec4<f32>((vec4<u32>(beside) >> vec4<u32>(0u, 1u, 2u, 3u)) & vec4<u32>(1u));
     let sides = stands * (edge_foam * (0.8 + 0.1 * f32(speed)) + 0.45 * against);
@@ -370,7 +395,8 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let edge = max(max(edges.x, edges.y), max(edges.z, edges.w));
 
     // Where the pattern and the foam together pass one. From so far that a
-    // texel is many times smaller than a pixel, the mean of the same.
+    // texel is many times smaller than a pixel, the mean of the same. Where
+    // there is most it breaks, white, in threads as thin as the streaks.
     let amount = max(in.haze_alpha.w, edge);
     let over = pattern + amount - 1.0;
     let rise = select(FOAM_RISE, MIST_RISE, sheet == MIST);
@@ -379,20 +405,25 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let mean = select(amount - rise * 0.5, amount * amount / (2.0 * rise), amount < rise);
     let foam = mix(clamp(over / rise, 0.0, 1.0), mean, far);
     let white = mix(
-        clamp((over - white_from) * 5.0, 0.0, 1.0),
+        clamp((over + (one.x - 0.5) * 0.5 - white_from) * 6.0, 0.0, 1.0),
         clamp(amount - white_from - 0.1, 0.0, 1.0),
         far,
     );
 
-    let tone = 1.0 + streaks * (mix(one.x, 0.5, far) * 2.0 - 1.0);
-    let shade = select(1.0, fall_shade, sheet == FALL);
-    let water = vec3<f32>(water_r, water_g, water_b) * (tone * shade);
+    // The more it runs the darker it is, and the more opaque; its streaks are
+    // whole as soon as it runs at all.
+    let run = in.haze_alpha.z;
+    let tone = 1.0 + streaks * min(run * 4.0, 1.0) * (mix(one.x, 0.5, far) * 2.0 - 1.0);
+    let water = vec3<f32>(water_r, water_g, water_b) * (tone * mix(1.0, fall_shade, run));
+    // Strands and mist are foam and nothing else.
     let bare = sheet == STRANDS || sheet == MIST;
     let foamy = mix(mix(water, FOAM_COLOUR, select(foam * foam_mix, 1.0, bare)), WHITE, white);
 
     let ray = ray_to(in.clip_pos);
     let color = hazed(foamy * light, ray, in.haze_alpha.x, in.haze_color);
-    let through = alpha_through(in.clip_pos, ray, in.haze_alpha.y);
-    let body = select(in.haze_alpha.y, through, sheet == WATER);
-    return vec4<f32>(color, max(body, foam * in.haze_alpha.z));
+    let through = alpha_through(in.clip_pos, ray, in.haze_alpha.y, 1.0 - run);
+    let body = select(mix(through, max(through, fall_alpha), run), 0.0, bare);
+    var foams = select(foam_alpha, strands_alpha, sheet == STRANDS);
+    foams = select(foams, mist_alpha, sheet == MIST);
+    return vec4<f32>(color, max(body, foam * foams));
 }

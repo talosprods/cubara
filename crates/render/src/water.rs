@@ -1302,6 +1302,7 @@ pub(crate) fn build_tint_pipeline(
 mod tests {
     use super::*;
     use cubara_voxel::water::FALLING;
+    use cubara_voxel::Sheet;
 
     fn id(level: u32, x: i32) -> NodeId {
         NodeId {
@@ -1516,19 +1517,19 @@ mod tests {
     }
 
     /// Water that stands is in the first draw whole, in the order its mesh
-    /// has: that is the picture every sea and lake had with one draw. So is a
-    /// fall's foot, which stands. Of water that runs, whichever way, the tops
-    /// are in the second and every other face in the third. A mesh is split
-    /// alike whether it was grouped or not.
+    /// has: that is the picture every sea and lake had with one draw. Of water
+    /// that runs, whichever way, the tops are in the second and every other
+    /// face in the third, a fall's body before the strands that hang before it
+    /// and the mist before both. A mesh is split alike whether it was grouped
+    /// or not.
     #[test]
     fn a_face_is_drawn_in_its_waters_turn() {
         let faces = [Face::NegX, Face::PosY, Face::NegY, Face::PosZ, Face::PosY];
-        let water = |way, foam| {
+        let water = |way| {
             let mut mesh = Mesh::default();
             for (q, face) in (0..).zip(faces) {
                 let vertex = Vertex::new(0, 0, 0, 3, face, 0, 0, 0);
-                mesh.vertices
-                    .extend([vertex.with_flow(way, 0).with_foam(foam); 4]);
+                mesh.vertices.extend([vertex.with_flow(way, 0); 4]);
                 mesh.indices.extend(QUAD.map(|i| i + 4 * q));
             }
             mesh
@@ -1536,23 +1537,30 @@ mod tests {
         let quads = |mesh: &Mesh| {
             by_draw(mesh).map(|draw| draw.chunks(6).map(|q| q[0] / 4).collect::<Vec<_>>())
         };
-        for foam in 0..=MAX_FOAM {
-            let still = [vec![0u32, 1, 2, 3, 4], vec![], vec![]];
-            assert_eq!(quads(&water(STILL, foam)), still, "foam {foam}");
-        }
-        let (tops, sides) = (vec![1u32, 4], vec![0u32, 2, 3]);
+        let still = [vec![0u32, 1, 2, 3, 4], vec![], vec![]];
+        assert_eq!(quads(&water(STILL)), still);
         for way in 1..=FALLING {
-            for foam in 0..MAX_FOAM {
-                let mut mesh = water(way, foam);
-                let runs = [vec![], tops.clone(), sides.clone()];
-                assert_eq!(quads(&mesh), runs, "way {way}, foam {foam}");
-                mesh.group_by_face();
-                let grouped = quads(&mesh).map(|quads| quads.len());
-                assert_eq!(grouped, [0, 2, 3], "way {way}, foam {foam}, grouped");
-            }
-            let foot = [tops.clone(), vec![], sides.clone()];
-            assert_eq!(quads(&water(way, MAX_FOAM)), foot, "way {way}, a foot");
+            let mut mesh = water(way);
+            let runs = [vec![], vec![1u32, 4], vec![0u32, 2, 3]];
+            assert_eq!(quads(&mesh), runs, "way {way}");
+            mesh.group_by_face();
+            let grouped = quads(&mesh).map(|quads| quads.len());
+            assert_eq!(grouped, [0, 2, 3], "way {way}, grouped");
         }
+        let mut fall = Mesh::default();
+        let sheets = [
+            Sheet::Mist,
+            Sheet::Fall,
+            Sheet::Strands,
+            Sheet::Water,
+            Sheet::Fall,
+        ];
+        for (q, sheet) in (0..).zip(sheets) {
+            let vertex = Vertex::new(0, 0, 0, 3, Face::PosX, 0, 0, 0).with_sheet(sheet);
+            fall.vertices.extend([vertex.with_flow(FALLING, 3); 4]);
+            fall.indices.extend(QUAD.map(|i| i + 4 * q));
+        }
+        assert_eq!(quads(&fall), [vec![], vec![], vec![3, 1, 4, 2, 0]]);
         // Of one node's tops that run the lowest is first: a river and the
         // one it falls into can be in one node.
         let mut stairs = Mesh::default();
@@ -1835,11 +1843,8 @@ mod tests {
     }
 
     const PAINT: WaterPaint = WaterPaint {
-        layers: WaterLayers {
-            still: 3,
-            streaks: 5,
-            strong: 8,
-        },
+        layer: 3,
+        mean: [0.125, 0.25, 0.5],
         look: WaterLook::GAME,
     };
 
@@ -1858,47 +1863,47 @@ mod tests {
             found[0]
         };
         let game = WaterLook::GAME;
-        assert_eq!(constant(game, "water_layer"), 3.0);
-        for (tile, flow, foam) in [
-            (FlowTile::Streaks, 5.0, 5.0),
-            (FlowTile::Strong, 8.0, 8.0),
-            (FlowTile::Still, 3.0, 5.0),
+        for (name, value) in [
+            ("water_layer", 3.0),
+            ("water_r", 0.125),
+            ("water_g", 0.25),
+            ("water_b", 0.5),
+            ("tile_blocks", 8.0),
         ] {
-            let look = WaterLook { tile, ..game };
-            assert_eq!(constant(look, "flow_layer"), flow, "{tile:?}");
-            assert_eq!(constant(look, "foam_layer"), foam, "{tile:?}");
+            assert_eq!(constant(game, name), value, "{name}");
         }
-        let look = WaterLook {
-            speeds: [1, 2, 3, 15],
-            foam_mix: 0.25,
-            foam_alpha: 0.5,
-            fall_alpha: None,
-            ..game
-        };
+        let fields = [
+            ("foam", "foam_mix"),
+            ("foam_alpha", "foam_alpha"),
+            ("white", "white_from"),
+            ("edge", "edge_foam"),
+            ("edge_wide", "edge_wide"),
+            ("streaks", "streaks"),
+            ("fall", "fall_shade"),
+            ("fall_alpha", "fall_alpha"),
+            ("strands", "strands_alpha"),
+            ("mist", "mist_alpha"),
+        ];
+        let look = WaterLook::parse("speeds=1/2/3/15").unwrap();
         assert_eq!(constant(look, "flow_speeds"), f64::from(0xF321));
-        assert_eq!(constant(look, "foam_mix"), 0.25);
-        assert_eq!(constant(look, "foam_alpha"), 0.5);
-        assert_eq!(constant(look, "fall_alpha"), 0.0);
+        for (field, name) in fields {
+            let look = WaterLook::parse(&format!("{field}=0.375")).unwrap();
+            assert_eq!(constant(look, name), 0.375, "{field}");
+        }
 
         let source = include_str!("shaders/water.wgsl");
-        for (name, written) in [
-            ("flow_speeds", "0x4321u"),
-            ("foam_mix", "0.6"),
-            ("foam_alpha", "0.9"),
-            ("fall_alpha", "0.65"),
-        ] {
-            let value = match written.strip_prefix("0x") {
-                Some(hex) => i64::from_str_radix(hex.trim_end_matches('u'), 16).unwrap() as f64,
-                None => f64::from(written.parse::<f32>().unwrap()),
-            };
-            assert_eq!(constant(game, name), value, "{name}");
+        let written = |name: &str| {
             let line = source
                 .lines()
                 .find(|l| l.starts_with(&format!("override {name}:")));
-            assert!(
-                line.is_some_and(|l| l.ends_with(&format!("= {written};"))),
-                "{name}"
-            );
+            let line = line.unwrap_or_else(|| panic!("{name} is declared"));
+            line.rsplit("= ").next().unwrap().trim_end_matches(';')
+        };
+        assert_eq!(written("flow_speeds"), "0x4321u");
+        assert_eq!(constant(game, "flow_speeds"), f64::from(0x4321));
+        for name in fields.iter().map(|f| f.1).chain(["tile_blocks"]) {
+            let value: f32 = written(name).parse().unwrap();
+            assert_eq!(constant(game, name), f64::from(value), "{name}");
         }
     }
 
@@ -1914,10 +1919,11 @@ mod tests {
             .filter_map(|word| word.parse().ok())
             .collect();
         // The first number is the array's length.
-        assert_eq!(numbers[0], 10.0);
+        assert_eq!(numbers[0], 14.0);
         let ways = numbers[1..].as_chunks::<2>().0;
         assert_eq!(ways, cubara_voxel::water::FLOW);
         assert!(source.contains(&format!("const FALLING: u32 = {FALLING}u;")));
+        assert_eq!(cubara_voxel::water::SPREADING, FALLING + 1);
     }
 
     /// `docs/WATER_FLOW.md` T33, the renderer's half: the clock a frame is
@@ -1996,7 +2002,8 @@ mod tests {
             assert_eq!(source.matches("fn vertex_local_pos(").count(), 1, "{name}");
         }
         // And what only a water vertex carries is read where `Vertex` packs
-        // it: the drop, the way and the speed it runs, its foam, its push.
+        // it.
+        let source = include_str!("shaders/water.wgsl");
         let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0, 0, 0);
         for (read, v, value) in [
             (
@@ -2015,17 +2022,26 @@ mod tests {
                 2,
             ),
             (
-                "let foam = (in.packed2 >> 16u) & 0x3u;",
-                still.with_foam(3),
-                3,
+                "let foam = f32((in.packed3 >> 0u) & 0xFu) / 15.0;",
+                still.with_foam(11),
+                11,
             ),
             (
-                "let push = f32((in.packed2 >> 28u) & 0x1u) / 16.0;",
-                still.with_push(true),
-                1,
+                "let sheet = (in.packed3 >> 14u) & 0x3u;",
+                still.with_sheet(Sheet::Strands),
+                2,
+            ),
+            (
+                "let lane = (in.packed3 >> 16u) & 0xFu;",
+                still.with_lane(13),
+                13,
+            ),
+            (
+                "let beside = (in.packed3 >> 20u) & 0xFFu;",
+                still.with_beside(0xA5),
+                0xA5,
             ),
         ] {
-            let source = include_str!("shaders/water.wgsl");
             assert_eq!(source.matches(read).count(), 1, "{read}");
             let number = |after: &str| {
                 let text = read.split(after).nth(1).expect("written as the others");
@@ -2034,7 +2050,21 @@ mod tests {
                 u32::from_str_radix(&text[..end], if after == ">> " { 10 } else { 16 }).unwrap()
             };
             let words: [u32; 4] = bytemuck::cast(v);
-            assert_eq!((words[2] >> number(">> ")) & number("& "), value, "{read}");
+            let word = words[if read.contains("packed3") { 3 } else { 2 }];
+            assert_eq!((word >> number(">> ")) & number("& "), value, "{read}");
+        }
+        // The shift has a sign: its bits go to the top of an i32 and back.
+        let read = "vec2<i32>(vec2<u32>(in.packed3 << 23u, in.packed3 << 18u)) >> vec2<u32>(27u)";
+        assert_eq!(source.matches(read).count(), 1);
+        for shift in [[-15, 7], [3, -1], [15, 15], [0, -15]] {
+            let words: [u32; 4] = bytemuck::cast(still.with_shift(shift));
+            let read = [23, 18].map(|up| ((words[3] << up) as i32) >> 27);
+            assert_eq!(read, shift);
+        }
+        // And the sheets are the numbers the shader tells them apart by.
+        for (sheet, name) in Sheet::ALL.iter().zip(["WATER", "FALL", "STRANDS", "MIST"]) {
+            let named = format!("const {name}: u32 = {}u;", *sheet as u32);
+            assert_eq!(source.matches(&named).count(), 1, "{named}");
         }
     }
 

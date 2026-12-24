@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use cubara_render::materials::TextureLayers;
 use cubara_render::{MeshedNode, NodeId, TreeModel, WaterMesh};
-use cubara_voxel::water::{FALLING, STILL};
+use cubara_voxel::water::{FALLING, MAX_RUN, SPREADING, STILL};
 use cubara_voxel::{Beside, BlockId, BlockRegistry, Chunk, Face, Mesh, MeshContext, Sheet, Vertex};
 
 /// The chunks the valley fills, from and to, x, y and z.
@@ -168,21 +168,51 @@ fn on_line(points: &[[i32; 2]], at: i32) -> i32 {
     from + ((to - from) * (at - a) * 2 + (b - a)).div_euclid((b - a) * 2)
 }
 
-/// How much foam is at the corner (x, z) of the river's surface or the
-/// pool's, 0 to 15.
-fn foam_at(x: i32, z: i32) -> u32 {
-    if (FALL..OUTLET).contains(&x) {
-        // Whole along the line where the fall comes down, and less and less
-        // over the four blocks it drifts from there.
-        let from = (x - FALL - 1).max(z - FOOT.end).max(FOOT.start - z).max(0);
-        return on_line(&[[0, 15], [1, 12], [2, 8], [3, 4], [4, 0]], from) as u32;
-    }
-    // As rapid as the river is in the four columns round this corner.
+/// The way from the foot of the fall to the corner (x, z) of the pool, in
+/// thirds of a block, as [`Vertex::with_from_foot`] has it.
+fn from_foot(x: i32, z: i32) -> [i32; 2] {
+    let [x, z] = [x * 3, z * 3];
+    let line = [FALL * 3 + 1, FALL * 3 + 2];
+    let along = [FOOT.start * 3 + 1, FOOT.end * 3 - 1];
+    [
+        x - x.clamp(line[0], line[1]),
+        z - z.clamp(along[0], along[1]),
+    ]
+}
+
+/// How far that is from the columns the fall comes down in, in thirds.
+fn off_foot(x: i32, z: i32) -> i32 {
+    let [dx, dz] = from_foot(x, z);
+    ((dx * dx + dz * dz) as f32).sqrt().round() as i32 - 1
+}
+
+/// What `of` has for how rapid the river is, evened out over the four columns
+/// round the corners at `x`.
+fn evened(x: i32, of: [i32; 3]) -> i32 {
     let near = |c: i32| if x <= FALL { c.min(FALL - 1) } else { c };
-    let rapid: i32 = (x - 2..x + 2)
-        .map(|c| [0, 5, 8][slope(near(c)).1 as usize])
+    (x - 2..x + 2)
+        .map(|c| of[slope(near(c)).1 as usize])
         .sum::<i32>()
-        / 4;
+        / 4
+}
+
+/// How much the river runs at the corners at `x`, 0 to 15: more the more
+/// rapid it is, like water that falls at the lip, and like the pool where it
+/// comes out of it.
+fn run_at(x: i32) -> u32 {
+    let river = evened(x, [4, 7, 10]);
+    let run = if x <= FALL {
+        river.max(on_line(&[[0, 15], [1, 13], [3, 0]], FALL - x))
+    } else {
+        river.min(on_line(&[[0, 0], [4, 4], [5, 15]], x - OUTLET))
+    };
+    run as u32
+}
+
+/// How much foam is at the corner (x, z) of the river's surface, 0 to 15.
+fn foam_at(x: i32, z: i32) -> u32 {
+    // As much as the river is rapid.
+    let rapid = evened(x, [0, 4, 7]);
     let lip = if x <= FALL {
         on_line(&[[0, 12], [1, 9], [2, 0]], FALL - x)
     } else {
@@ -218,17 +248,25 @@ fn beside(x: i32, z: i32) -> u8 {
     })
 }
 
-/// One face of water: its corners in sixteenths of a block, going round it to
-/// the left as seen from outside, each with its foam; the cell it is of; and
-/// how it runs.
+/// One face of water: its corners, going round it to the left as seen from
+/// outside, the cell it is of, and how it runs.
 struct WaterFace {
-    corners: [([i32; 3], u32); 4],
+    corners: [Corner; 4],
     cell: [i32; 3],
     face: Face,
     flow: (u32, u32),
     sheet: Sheet,
-    lane: u32,
     beside: u8,
+}
+
+/// Where a corner is, in sixteenths; its foam; how much a top runs there or a
+/// fall's lane; and the way there from the fall's foot, in the pool.
+#[derive(Clone, Copy, Default)]
+struct Corner {
+    at: [i32; 3],
+    foam: u32,
+    run: u32,
+    from_foot: [i32; 2],
 }
 
 /// How far the fall stands out from the cliff `down` sixteenths under the
@@ -244,32 +282,53 @@ fn water_faces() -> Vec<WaterFace> {
             continue;
         }
         let [here, on] = surface(x);
-        let flow = if (FALL..OUTLET).contains(&x) {
-            // The pool: foam that drifts out from the fall's foot.
-            let from = [x - FALL, z - z.clamp(FOOT.start, FOOT.end - 1)];
-            let foamy = [0, 1].map(|dx| [0, 1].map(|dz| foam_at(x + dx, z + dz)));
-            let drifts = foamy.as_flattened().iter().any(|foam| *foam > 0);
-            (if drifts { away(from) } else { STILL }, 0)
-        } else {
-            (course(x).1, slope(x).1)
-        };
-        let corner = |dx: i32, dz: i32| {
+        let pool = (FALL..OUTLET).contains(&x);
+        let corners = [[0, 0], [0, 1], [1, 1], [1, 0]].map(|[dx, dz]| {
+            let (cx, cz) = (x + dx, z + dz);
             let high = if dx == 0 { here } else { on };
-            let foam = if flow.0 == STILL {
-                0
-            } else {
-                foam_at(x + dx, z + dz)
-            };
-            ([(x + dx) * 16, high, (z + dz) * 16], foam)
-        };
+            if !pool {
+                return Corner {
+                    at: [cx * 16, high, cz * 16],
+                    foam: foam_at(cx, cz),
+                    run: run_at(cx),
+                    ..Corner::default()
+                };
+            }
+            // Round the fall's foot foam spreads over the pool, whole there
+            // and less and less over four blocks, and the water stands a
+            // little higher where it comes down.
+            let off = off_foot(cx, cz);
+            Corner {
+                at: [
+                    cx * 16,
+                    high + on_line(&[[0, 3], [3, 1], [6, 0]], off),
+                    cz * 16,
+                ],
+                foam: on_line(&[[0, 15], [3, 12], [6, 8], [9, 4], [12, 0]], off) as u32,
+                run: on_line(&[[0, 14], [3, 9], [6, 5], [9, 2], [12, 0]], off) as u32,
+                from_foot: from_foot(cx, cz),
+            }
+        });
+        let spreads = pool && corners.iter().any(|c| c.foam > 0);
+        let still = pool && !spreads;
         faces.push(WaterFace {
-            corners: [corner(0, 0), corner(0, 1), corner(1, 1), corner(1, 0)],
+            corners: if still {
+                corners.map(|c| Corner {
+                    at: c.at,
+                    ..Corner::default()
+                })
+            } else {
+                corners
+            },
             cell: [x, (here - 1).div_euclid(16), z],
             face: Face::PosY,
-            flow,
+            flow: match (still, spreads) {
+                (true, _) => (STILL, 0),
+                (_, true) => (SPREADING, 0),
+                _ => (course(x).1, slope(x).1),
+            },
             sheet: Sheet::Water,
-            lane: 0,
-            beside: if flow.0 == STILL { 0 } else { beside(x, z) },
+            beside: if still { 0 } else { beside(x, z) },
         });
     }
     fall_faces(&mut faces);
@@ -280,11 +339,11 @@ fn water_faces() -> Vec<WaterFace> {
 /// ends, the strands before it, and the mist at its foot.
 fn fall_faces(faces: &mut Vec<WaterFace>) {
     let cliff = FALL * 16;
-    let foot = LIP - POOL_TOP;
+    let foot = LIP - POOL_TOP - 3;
     let bends: Vec<i32> = BEND.iter().map(|b| b[0]).collect();
     // How much foam `down` under the lip: much at the lip and at the foot.
     let body = [
-        [0, 13],
+        [0, 12],
         [8, 9],
         [20, 5],
         [foot - 34, 5],
@@ -304,20 +363,24 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
         cuts
     };
     let cell = |down: i32, z: i32| [FALL, (LIP - down - 1).div_euclid(16), z];
-    let mut push = |corners: [([i32; 3], u32); 4], cell, face, sheet, lane| {
-        let flow = match face {
-            Face::PosY => (1, slope(FALL - 1).1),
-            _ => (FALLING, 3),
-        };
+    let mut push = |corners: [Corner; 4], cell, face, sheet| {
         faces.push(WaterFace {
             corners,
             cell,
             face,
-            flow,
+            flow: match face {
+                Face::PosY => (1, slope(FALL - 1).1),
+                _ => (FALLING, 3),
+            },
             sheet,
-            lane,
             beside: 0,
         });
+    };
+    let corner = |at: [i32; 3], foam: i32, run: u32| Corner {
+        at,
+        foam: foam as u32,
+        run,
+        ..Corner::default()
     };
     let out = |down: i32| on_line(&BEND, down);
     for z in FOOT {
@@ -325,11 +388,11 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
         // Over the lip.
         for [a, b] in [[0, 2], [2, 7]] {
             let at = |down: i32, z: i32| {
-                let foam = on_line(&body, down) as u32;
-                ([cliff + out(down), LIP - down, z * 16], foam)
+                let place = [cliff + out(down), LIP - down, z * 16];
+                corner(place, on_line(&body, down), MAX_RUN)
             };
             let corners = [at(a, z), at(a, z + 1), at(b, z + 1), at(b, z)];
-            push(corners, cell(0, z), Face::PosY, Sheet::Water, lane);
+            push(corners, cell(0, z), Face::PosY, Sheet::Water);
         }
         // Down, the strands of each column a little before the body and not
         // all as far.
@@ -342,8 +405,8 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
             for cut in rows(from).windows(2) {
                 let at = |down: i32, z: i32| {
                     let before = on_line(&[[0, 0], [20, before]], down);
-                    let foam = on_line(foams, down) as u32;
-                    ([cliff + out(down) + before, LIP - down, z * 16], foam)
+                    let place = [cliff + out(down) + before, LIP - down, z * 16];
+                    corner(place, on_line(foams, down), lane + before as u32)
                 };
                 let corners = [
                     at(cut[1], z + 1),
@@ -351,33 +414,24 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
                     at(cut[0], z),
                     at(cut[0], z + 1),
                 ];
-                push(
-                    corners,
-                    cell(cut[0], z),
-                    Face::PosX,
-                    sheet,
-                    lane + before as u32,
-                );
+                // A quad has one lane, that of how far it hangs before.
+                let lane = corners[0].run;
+                let corners = corners.map(|c| Corner { run: lane, ..c });
+                push(corners, cell(cut[0], z), Face::PosX, sheet);
             }
         }
-        // Mist, in two sheets.
-        for (before, high, most) in [(7, 18, 9), (13, 11, 7)] {
+        // Mist, in three sheets, the nearest highest.
+        for (before, high, most) in [(6, 26, 13), (12, 16, 12), (20, 9, 11)] {
             let at = |up: i32, z: i32| {
-                let foam = if up == 0 { most } else { 0 };
-                ([cliff + 18 + before, POOL_TOP + up, z * 16], foam)
+                let place = [cliff + 18 + before, POOL_TOP + up, z * 16];
+                corner(place, if up == 0 { most } else { 0 }, lane + before as u32)
             };
             let corners = [at(0, z + 1), at(0, z), at(high, z), at(high, z + 1)];
-            push(
-                corners,
-                cell(foot - 1, z),
-                Face::PosX,
-                Sheet::Mist,
-                lane + before as u32,
-            );
+            push(corners, cell(foot - 1, z), Face::PosX, Sheet::Mist);
         }
     }
     // The two ends.
-    let misty = [[foot - 18, 0], [foot, 9]];
+    let misty = [[foot - 20, 0], [foot, 12]];
     for (z, face) in [(FOOT.start, Face::NegZ), (FOOT.end, Face::PosZ)] {
         let mut end = |[a, b]: [i32; 2], [low, high]: [[i32; 2]; 2], sheet: Sheet| {
             // From `a` to `b` out from the cliff, `low` and `high` down there.
@@ -387,17 +441,15 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
                 &body[..]
             };
             let at = |out: i32, down: i32| {
-                (
-                    [cliff + out, LIP - down, z * 16],
-                    on_line(foams, down) as u32,
-                )
+                let place = [cliff + out, LIP - down, z * 16];
+                corner(place, on_line(foams, down), 5)
             };
             let mut corners = [at(a, low[0]), at(b, low[1]), at(b, high[1]), at(a, high[0])];
             if face == Face::NegZ {
                 corners.reverse();
             }
             let inside = if face == Face::NegZ { z } else { z - 1 };
-            push(corners, cell(high[0].min(high[1]), inside), face, sheet, 5);
+            push(corners, cell(high[0].min(high[1]), inside), face, sheet);
         };
         for [a, b] in [[0, 2], [2, 7], [7, 16]] {
             end([out(a), out(b)], [[16; 2], [a, b]], Sheet::Fall);
@@ -405,25 +457,9 @@ fn fall_faces(faces: &mut Vec<WaterFace>) {
         for cut in rows(16).windows(2) {
             // The outer edge leans with the bend.
             let [high, low] = [cut[0], cut[1]];
-            let wide = out(low);
-            end([0, wide], [[low; 2], [high; 2]], Sheet::Fall);
+            end([0, out(low)], [[low; 2], [high; 2]], Sheet::Fall);
         }
-        end([8, 30], [[foot; 2], [foot - 18; 2]], Sheet::Mist);
-    }
-}
-
-/// Which of the eight ways points along `[dx, dz]`.
-fn away([dx, dz]: [i32; 2]) -> u32 {
-    match (dx.signum(), dz.signum()) {
-        (1, 0) => 1,
-        (1, 1) => 2,
-        (0, 1) => 3,
-        (-1, 1) => 4,
-        (-1, 0) => 5,
-        (-1, -1) => 6,
-        (0, -1) => 7,
-        (1, -1) => 8,
-        _ => STILL,
+        end([8, 36], [[foot; 2], [foot - 20; 2]], Sheet::Mist);
     }
 }
 
@@ -432,21 +468,27 @@ fn lay(face: &WaterFace, meshes: &mut BTreeMap<[i32; 3], Mesh>) {
     let chunk = face.cell.map(|c| c.div_euclid(16));
     let mesh = meshes.entry(chunk).or_default();
     let start = mesh.vertices.len() as u32;
-    for ([x, high, z], foam) in face.corners {
+    for corner in face.corners {
+        let [x, high, z] = corner.at;
         // The nearest lattice point beside it, and the one over it.
         let beside = |v: i32| (v + 8).div_euclid(16);
         let lattice = [beside(x), (high + 15).div_euclid(16), beside(z)];
         let at = |axis: usize| (lattice[axis] - chunk[axis] * 16) as u32;
-        mesh.vertices.push(
-            Vertex::new(at(0), at(1), at(2), 3, face.face, 0, 0, 0)
-                .with_drop((lattice[1] * 16 - high) as u32)
-                .with_flow(face.flow.0, face.flow.1)
-                .with_foam(foam)
-                .with_shift([x - lattice[0] * 16, z - lattice[2] * 16])
-                .with_sheet(face.sheet)
-                .with_lane(face.lane)
-                .with_beside(face.beside),
-        );
+        let vertex = Vertex::new(at(0), at(1), at(2), 3, face.face, 0, 0, 0)
+            .with_drop((lattice[1] * 16 - high) as u32)
+            .with_flow(face.flow.0, face.flow.1)
+            .with_foam(corner.foam)
+            .with_sheet(face.sheet)
+            .with_beside(face.beside);
+        let vertex = if face.flow.0 == SPREADING {
+            vertex.with_from_foot(corner.from_foot)
+        } else {
+            vertex.with_shift([x - lattice[0] * 16, z - lattice[2] * 16])
+        };
+        mesh.vertices.push(match face.sheet {
+            Sheet::Water => vertex.with_run(corner.run),
+            _ => vertex.with_lane(corner.run),
+        });
     }
     mesh.indices
         .extend([0, 1, 2, 0, 2, 3].map(|corner| start + corner));

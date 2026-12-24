@@ -10,12 +10,23 @@
 pub const STILL: u32 = 0;
 /// The way of water that falls.
 pub const FALLING: u32 = 9;
+/// The first of the four ways of water that spreads from the foot of a fall
+/// ([`Vertex::with_from_foot`]): of a fall that looks toward +x, +z, -x and
+/// -z.
+///
+/// [`Vertex::with_from_foot`]: crate::Vertex::with_from_foot
+pub const SPREADING: u32 = 10;
 /// The fastest of the four speeds a face can have ([`WaterLook::speeds`]).
 pub const MAX_SPEED: u32 = 3;
 /// The most foam a corner of a face can have; 0 is none. It runs evenly over
 /// the face from corner to corner, and as a share of this it is the share of
 /// the water it covers there.
 pub const MAX_FOAM: u32 = 15;
+/// The most a corner of a river's top runs ([`Vertex::with_run`]): as water
+/// that falls. 0 is as still as a lake.
+///
+/// [`Vertex::with_run`]: crate::Vertex::with_run
+pub const MAX_RUN: u32 = 15;
 /// How many lanes there are for a fall's columns ([`Vertex::with_lane`]).
 ///
 /// [`Vertex::with_lane`]: crate::Vertex::with_lane
@@ -24,7 +35,8 @@ pub const LANES: u32 = 16;
 /// Which way each `flow_dir` runs over the ground, as `[x, z]`: 1 is +x, and
 /// they count on toward +z in steps of 45 degrees, the order the river's
 /// record counts in (`river_ground::compass`). [`STILL`] and [`FALLING`] run
-/// no way over it. `water.wgsl` holds the same table
+/// no way over it, and of water that spreads ([`SPREADING`]) it is the way
+/// its fall looks. `water.wgsl` holds the same table
 /// (`the_shader_runs_the_ways_the_mesher_names`).
 ///
 /// A diagonal is 181/256 along each axis and not the root of a half: short by
@@ -32,7 +44,7 @@ pub const LANES: u32 = 16;
 /// the steps the render anchor moves in -- are then a whole number of tiles.
 /// With the root, a diagonal river's streaks would jump by a part of a tile
 /// each time the anchor moved.
-pub const FLOW: [[f32; 2]; 10] = {
+pub const FLOW: [[f32; 2]; 14] = {
     const D: f32 = 181.0 / 256.0;
     [
         [0.0, 0.0],
@@ -45,6 +57,10 @@ pub const FLOW: [[f32; 2]; 10] = {
         [0.0, -1.0],
         [D, -D],
         [0.0, 0.0],
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, -1.0],
     ]
 };
 
@@ -98,8 +114,9 @@ pub struct WaterLook {
     pub edge_wide: f32,
     /// How much the streaks of a river's water differ from each other.
     pub streaks: f32,
-    /// How dark a fall is between its strands, as a share of the river's
-    /// colour, and how opaque.
+    /// How dark water that falls is between its strands, as a share of a
+    /// lake's colour, and how opaque. A river is the nearer to both the more
+    /// it runs ([`Vertex::with_run`](crate::Vertex::with_run)).
     pub fall: f32,
     pub fall_alpha: f32,
     /// How opaque the strands before it are, and the mist at its foot.
@@ -117,10 +134,10 @@ impl WaterLook {
         edge: 0.6,
         edge_wide: 5.0,
         streaks: 0.24,
-        fall: 0.62,
-        fall_alpha: 0.82,
+        fall: 0.6,
+        fall_alpha: 0.93,
         strands: 0.85,
-        mist: 0.35,
+        mist: 0.5,
     };
 
     /// `--water-look`'s `FIELD=VALUE[,FIELD=VALUE...]`: the game's look with
@@ -198,6 +215,8 @@ mod tests {
         for d in [STILL, FALLING] {
             assert_eq!(FLOW[d as usize], [0.0; 2]);
         }
+        // A fall looks along the grid.
+        assert_eq!(FLOW[SPREADING as usize..], [1, 3, 5, 7].map(|d| FLOW[d]));
     }
 
     /// `docs/WATER_FLOW.md` T33: the clock starts again after

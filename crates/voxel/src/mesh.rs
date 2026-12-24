@@ -153,8 +153,9 @@ const FLOW_SHIFT: u32 = DROP_SHIFT + 4;
 const FLOW_MASK: u32 = 0b1111;
 /// The look of water that runs, in word 3, where an opaque vertex has its
 /// parent's: how much foam is at this corner, how far it is drawn beside its
-/// lattice point ([`Vertex::with_shift`], two signed fields), and of the
-/// whole face which sheet of water it is, its lane and what stands beside it.
+/// lattice point ([`Vertex::with_shift`], two signed fields), how much a top
+/// runs there or in which lane a fall's face is, and of the whole face which
+/// sheet of water it is and what stands beside it.
 const FOAM_MASK: u32 = 0b1111;
 const SHIFT_X_SHIFT: u32 = 4;
 const SHIFT_Z_SHIFT: u32 = 9;
@@ -462,11 +463,16 @@ impl Vertex {
 
     /// Returns a copy of this **water** vertex on a face that runs the way
     /// `flow_dir` ([`crate::water::FLOW`]; [`FALLING`](crate::water::FALLING)
-    /// is down) at the speed `speed` ([`crate::water::WaterLook::speeds`]).
+    /// is down, and from [`SPREADING`](crate::water::SPREADING) on it is
+    /// [`with_from_foot`](Self::with_from_foot)'s) at the speed `speed`
+    /// ([`crate::water::WaterLook::speeds`]).
     /// The same on a quad's four vertices: a face runs one way, and the
     /// shader reads its first.
     pub fn with_flow(self, flow_dir: u32, speed: u32) -> Self {
-        debug_assert!(flow_dir <= crate::water::FALLING, "no such way to run");
+        debug_assert!(
+            (flow_dir as usize) < crate::water::FLOW.len(),
+            "no such way to run"
+        );
         debug_assert!(speed <= crate::water::MAX_SPEED, "speed out of range");
         Self {
             packed2: (self.packed2 & !((FLOW_MASK << FLOW_SHIFT) | (SPEED_MASK << SPEED_SHIFT)))
@@ -527,6 +533,20 @@ impl Vertex {
         })
     }
 
+    /// Returns a copy of this **water** vertex `thirds` of a block, `[x, z]`,
+    /// from the foot of a fall, on a face whose water spreads from there
+    /// ([`SPREADING`](crate::water::SPREADING)). Its foam runs straight away
+    /// from the foot, round the foot's ends too. Counted from a line a third
+    /// of a block inside the columns that fall, so never nothing: the way out
+    /// is then known at the foot itself.
+    ///
+    /// In the bits of [`with_shift`](Self::with_shift): a pool lies on its
+    /// lattice.
+    pub fn with_from_foot(self, thirds: [i32; 2]) -> Self {
+        debug_assert!(thirds != [0; 2], "on the line itself");
+        self.with_shift(thirds)
+    }
+
     /// Returns a copy of this **water** vertex on a face that is a sheet of
     /// `sheet`. The same on a quad's four vertices.
     pub fn with_sheet(self, sheet: Sheet) -> Self {
@@ -538,9 +558,27 @@ impl Vertex {
         Sheet::ALL[(self.packed3 >> SHEET_SHIFT & SHEET_MASK) as usize]
     }
 
+    /// Returns a copy of this **water** vertex of a top that runs `run` here,
+    /// from 0, as still as a lake, to [`MAX_RUN`](crate::water::MAX_RUN), as
+    /// water that falls: how much it has of its streaks, its dark and its
+    /// opacity. Each corner has its own, and it runs evenly between them, so
+    /// that nobody sees the line where a lake becomes a river or a river a
+    /// fall.
+    pub fn with_run(self, run: u32) -> Self {
+        debug_assert!(run <= crate::water::MAX_RUN, "run out of range");
+        self.with_run_bits(LANE_SHIFT, LANE_MASK, run)
+    }
+
+    /// The run [`with_run`](Self::with_run) set.
+    pub fn run(self) -> u32 {
+        self.lane()
+    }
+
     /// Returns a copy of this **water** vertex on a face of a fall's column
     /// `lane`, any number: columns of different lanes show other strands and
-    /// fall a little faster or slower. The same on a quad's four vertices.
+    /// fall a little faster or slower. The same on a quad's four vertices. In
+    /// the bits of [`with_run`](Self::with_run): what falls runs as much as
+    /// water can.
     pub fn with_lane(self, lane: u32) -> Self {
         self.with_run_bits(LANE_SHIFT, LANE_MASK, lane)
     }
