@@ -6776,7 +6776,27 @@ fn maps_horizon() {
 #[test]
 fn maps_mountains() {
     let gen = cubara_world::WorldGen::new(old_land().seed());
-    let (px, pz) = cubara_world::places::peaks(&gen, 1)[0];
+    let (eye, look) = valley_before_a_summit(&gen);
+    maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
+}
+
+/// **`rock_layers_far`**: the same valley and slopes with the rock in layers
+/// (`docs/ROCK_LAYERS.md` §7, PR 5), behind the switch the game does not turn yet. The
+/// stone that the slopes' steps show wears the colours of its beds near by, and goes
+/// over into the one mean of all rock farther off.
+#[test]
+fn rock_layers_far() {
+    use cubara_world::map::maps::Maps;
+    let seed = old_land().seed();
+    let maps = Maps::with_layers(cubara_world::maps_seed(seed));
+    let gen = cubara_world::WorldGen::with_maps(seed, maps);
+    let (eye, look) = valley_before_a_summit(&gen);
+    maps_far_picture("rock_layers_far", &gen, eye, look, 20_000.0);
+}
+
+/// The eye and the look of the two above.
+fn valley_before_a_summit(gen: &cubara_world::WorldGen) -> (glam::DVec3, glam::Vec3) {
+    let (px, pz) = cubara_world::places::peaks(gen, 1)[0];
     let summit = f64::from(gen.surface_height(px, pz));
     let (ex, ez) = {
         let mut best: Option<(i32, i32, i32)> = None;
@@ -6796,7 +6816,7 @@ fn maps_mountains() {
         let (_, x, z) = best.expect("dry ground 2 to 3 km from the summit");
         (x, z)
     };
-    eprintln!("maps_mountains: the summit {summit} at ({px}, {pz}); the eye over ({ex}, {ez})");
+    eprintln!("the summit {summit} at ({px}, {pz}); the eye over ({ex}, {ez})");
     let eye = glam::DVec3::new(
         f64::from(ex) + 0.5,
         f64::from(gen.surface_height(ex, ez)) + 30.0,
@@ -6807,7 +6827,7 @@ fn maps_mountains() {
         (summit - eye.y) as f32,
         (f64::from(pz) - eye.z) as f32,
     );
-    maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
+    (eye, look)
 }
 
 /// **`canyon_from_the_rim`**: a wide canyon by day, from just off its wall
@@ -6827,8 +6847,7 @@ fn canyon_from_the_rim() {
 /// The beds of the wall in front lie as straight as in `canyon_from_the_rim`, and
 /// between the same edges, with other rocks in them: black, white-blue and dark red
 /// ones among them. (Ore is 1 block in thousands of a bare wall, and none is in
-/// view.) The far terrain does not know the layers yet (PR 5), so where the voxels
-/// end the old order of the colours goes on.
+/// view.) Where the voxels end the far terrain goes on with the same beds.
 #[test]
 fn rock_layers_canyon() {
     use cubara_world::map::maps::Maps;
