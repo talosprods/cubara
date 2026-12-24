@@ -2803,13 +2803,18 @@ mod tests {
             .collect();
         lakes.sort_by(|a, b| b.r.total_cmp(&a.r).then(a.id.cmp(&b.id)));
         lakes.dedup_by_key(|l| l.id);
+        // A lake under a canyon's lift is dropped by the guard and holds no water: take the
+        // biggest ones whose middle is water in the game.
+        lakes.retain(|l| {
+            server
+                .world
+                .column(l.x as i32, l.z as i32)
+                .water_top
+                .is_some()
+        });
         assert!(lakes.len() >= 3, "{} wet lakes", lakes.len());
         for l in lakes.iter().take(3) {
             let (cx, cz) = (l.x as i32, l.z as i32);
-            assert!(
-                server.world.column(cx, cz).water_top.is_some(),
-                "the middle of the lake is water"
-            );
             // The search reaches `SPAWN_SEARCH_RADIUS`, a big lake is wider: start
             // 20 blocks inside its edge, going east from the middle.
             let mut x = cx;

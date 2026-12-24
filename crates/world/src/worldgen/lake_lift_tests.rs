@@ -175,20 +175,43 @@ fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
 /// unguarded query.
 #[test]
 fn the_river_under_a_dropped_lake_runs_in_its_bed() {
+    let (points, dry, plateau, _) = river_under_dropped(&[1000], 6, Some(0));
+    assert!(points > 0, "no river runs through a dropped lake");
+    assert!(
+        dry * 50 <= points && plateau * 50 <= points,
+        "the river is dry or under a plateau under dropped lakes"
+    );
+}
+
+/// The same on five seeds and the 12 biggest dropped lakes of every level (a hand run).
+#[test]
+#[ignore = "a hand run over five seeds; prints numbers"]
+fn the_river_under_dropped_lakes_on_five_seeds() {
+    let (points, dry, plateau, lakes) =
+        river_under_dropped(&[1000, 2000, 3000, 4000, 5000], 12, None);
+    println!("five seeds: {lakes} lakes, {points} points, {dry} dry, {plateau} plateau");
+    assert!(dry * 50 <= points && plateau * 50 <= points);
+}
+
+fn river_under_dropped(
+    seeds: &[u64],
+    take: usize,
+    level: Option<u8>,
+) -> (usize, usize, usize, i32) {
     use super::canyon::walls::TRUNK_AREA;
     use super::hydro::Near;
     use crate::worldgen::map::node::wet_state;
     let (mut points, mut dry, mut plateau, mut lakes_looked_at) = (0usize, 0usize, 0usize, 0);
-    for seed in [1000u64] {
+    for &seed in seeds {
         let gen = WorldGen::new(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let mut near = Near::default();
         let mut taken: Vec<Lake> = wet_lakes(&gen)
             .into_iter()
-            .filter(|l| l.level == 0 && meets(&gen, l, 0.0))
+            .filter(|l| level.is_none_or(|v| l.level == v) && meets(&gen, l, 0.0))
             .collect();
         taken.sort_by(|a, b| b.r.total_cmp(&a.r));
-        for l in taken.iter().take(6) {
+        for l in taken.iter().take(take) {
             let e = LAKE_REACH * l.r;
             hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut near);
             let mut here = 0;
@@ -232,11 +255,7 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
     println!(
         "{lakes_looked_at} dropped lakes with a river through them: {points} trunk points inside the outlines, {dry} dry, {plateau} standing 8 blocks or more over the bed"
     );
-    assert!(points > 0, "no river runs through a dropped lake");
-    assert!(
-        dry * 50 <= points && plateau * 50 <= points,
-        "the river is dry or under a plateau under dropped lakes"
-    );
+    (points, dry, plateau, lakes_looked_at)
 }
 
 /// The map levels the game asks its rivers at (`lod_level`): 3 under the blocks and the
@@ -572,20 +591,6 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
                             .copied()
                     };
                     let mut into = shore(&end, near.lakes());
-                    let mut trace = format!(
-                        "P n {} start ({:.1},{:.1}) bed {} was {} end bed {} was {} lakes {:?}",
-                        pts.len(),
-                        start.x,
-                        start.z,
-                        start.bed,
-                        old_pts[0].bed,
-                        end.bed,
-                        old_end.bed,
-                        near.lakes()
-                            .iter()
-                            .map(|m| (hydro::bed_height(m.h), m.sdf(end.x, end.z) as i32, m.dry))
-                            .collect::<Vec<_>>()
-                    );
                     let (mut last, mut fallen) = (end, 0);
                     for _ in 0..hydro::LAKE_WALK {
                         if into.is_some() || fallen > hydro::LAKE_DIP {
@@ -605,20 +610,6 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
                             &mut step,
                         );
                         into = shore(&last, step.lakes());
-                        trace += &format!(
-                            " | next n {} ({:.1},{:.1}) bed {}..{} was {}..{} lakes {:?}",
-                            next.len(),
-                            last.x,
-                            last.z,
-                            next[0].bed,
-                            last.bed,
-                            before[0].bed,
-                            before[before.len() - 1].bed,
-                            step.lakes()
-                                .iter()
-                                .map(|m| (hydro::bed_height(m.h), m.sdf(last.x, last.z) as i32))
-                                .collect::<Vec<_>>()
-                        );
                         fallen = old_end.bed - before[before.len() - 1].bed;
                     }
                     judged += 1;
@@ -626,7 +617,7 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
                     for (p, o) in pts.iter().zip(old_pts.iter()) {
                         assert!(
                             (p.x, p.z) == (o.x, o.z) && p.bed == o.bed.max(level_of),
-                            "seed {seed} level {level}: lake {:x}: the line that ends at ({:.0}, {:.0}) has a bed of {} at ({:.0}, {:.0}), its own is {} and the lake its river enters stands at {:?} TRACE {trace}",
+                            "seed {seed} level {level}: lake {:x}: the line that ends at ({:.0}, {:.0}) has a bed of {} at ({:.0}, {:.0}), its own is {} and the lake its river enters stands at {:?}",
                             l.id, end.x, end.z, p.bed, p.x, p.z, o.bed, into.map(|m| hydro::bed_height(m.h))
                         );
                     }
@@ -660,6 +651,30 @@ fn the_joint_steps_by_the_walk() {
             steps_of_seed(seed, |gen| {
                 hydro::Hydro::new(gen.maps().clone()).walking(walk)
             });
+
+/// The wet lakes nearest to three canyon places of the game's seed (a finder, for pictures).
+#[test]
+#[ignore = "a finder; prints places"]
+fn the_lakes_near_three_canyons() {
+    let gen = WorldGen::new(crate::World::new().seed());
+    let all = wet_lakes(&gen);
+    for (name, x, z) in [
+        ("narrow", -23746.0, 25710.0),
+        ("narrow and wet", -89500.0, 51600.0),
+        ("wide", 107606.0, 29991.0),
+    ] {
+        let mut near: Vec<_> = all
+            .iter()
+            .map(|l| ((l.x - x).hypot(l.z - z), l))
+            .filter(|(d, _)| *d < 12_000.0)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (d, l) in near.iter().take(4) {
+            let w = gen.column(l.x as i32, l.z as i32).water_top;
+            println!(
+                "{name}: lake {:x} at ({:.0}, {:.0}) r {:.0} level {} {d:.0} blocks away, kept {}, water at middle {w:?}",
+                l.id, l.x, l.z, l.r, l.level, !meets(&gen, l, 0.0)
+            );
         }
     }
 }
