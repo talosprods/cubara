@@ -203,13 +203,14 @@ impl WorldLight<'_> {
     }
 }
 
-/// How many corners of `built`'s faces were held to §6.1, and how many of
-/// them are not in full daylight. Every one is asserted.
-fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> (usize, usize) {
+/// How many corners of `built`'s faces were held to §6.1, how many of them
+/// are not in full daylight, and how many stand behind rock. Every one of
+/// the first is asserted.
+fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 3] {
     let Some(geometry) = &built.geometry else {
-        return (0, 0);
+        return [0; 3];
     };
-    let (mut held, mut shaded) = (0, 0);
+    let (mut held, mut shaded, mut hidden) = (0, 0, 0);
     for quad in geometry.mesh.quads() {
         // A latent riser has no height until the morph opens it, and takes the
         // light of the cell it looks into whole.
@@ -237,6 +238,13 @@ fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> (usize, usize)
                 step[k] = outward;
                 steps.push(step);
             }
+            // A face on a node's border is drawn wherever the mesher is not
+            // sure its neighbour covers it. Where rock does, nobody sees it
+            // and it has no light to hold to.
+            if !light.open(front) {
+                hidden += 1;
+                continue;
+            }
             let want = light.corner(front, steps[0], steps[1]);
             assert_eq!(
                 v.sky(),
@@ -250,7 +258,7 @@ fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> (usize, usize)
             shaded += usize::from(want < 15);
         }
     }
-    (held, shaded)
+    [held, shaded, hidden]
 }
 
 /// A column of dry land with a tree's leaves over it, near the origin.
@@ -294,13 +302,17 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
             room: LightRoom::default(),
             chunks: HashMap::new(),
         };
-        let (mut held, mut shaded) = (0, 0);
+        let (mut held, mut shaded, mut hidden) = (0, 0, 0);
         for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
-            let (h, s) = held_to_the_rule(&built, &mut light);
+            let [h, s, behind] = held_to_the_rule(&built, &mut light);
             held += h;
             shaded += s;
+            hidden += behind;
         }
-        println!("{name} at {x} {y} {z}: {held} corners, {shaded} not in full daylight");
+        println!(
+            "{name} at {x} {y} {z}: {held} corners, {shaded} not in full daylight, {hidden} behind rock"
+        );
+        assert!(hidden * 10 < held, "{name}: {hidden} corners behind rock");
         assert!(held > 2_000, "{name}: only {held} corners");
         assert!(shaded > 100, "{name}: only {shaded} corners in any shade");
     }

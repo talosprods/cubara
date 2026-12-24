@@ -1429,7 +1429,7 @@ fn main() {
     // as it was before there was light -- level 15 on every face, and light
     // no reason to keep two faces apart (`docs/LIGHT.md` step 7). For the
     // window and a benchmark; a flight and a screenshot draw the game's.
-    let light = time_flag("--light").map_or(true, |text| {
+    let light = time_flag("--light").is_none_or(|text| {
         day::parse_on_off(text).unwrap_or_else(|| {
             eprintln!("--light needs on or off");
             std::process::exit(2);
