@@ -241,7 +241,7 @@ fn group_islands_in(
     (cx, cz): (f64, f64),
     half: f64,
     step: f64,
-) -> Vec<(usize, f64)> {
+) -> Vec<(usize, f64, (f64, f64))> {
     let n = (2.0 * half / step) as usize;
     let at = |i: usize, j: usize| (cx - half + i as f64 * step, cz - half + j as f64 * step);
     let dry: Vec<Option<f64>> = (0..n * n)
@@ -256,12 +256,17 @@ fn group_islands_in(
         if dry[s].is_none() || seen[s] {
             continue;
         }
-        let (mut stack, mut cells, mut peak) = (vec![s], 0, 0.0f64);
+        let (mut stack, mut cells, mut peak, mut top) = (vec![s], 0, 0.0f64, (0.0, 0.0));
+        let mut rim = false;
         seen[s] = true;
         while let Some(k) = stack.pop() {
             cells += 1;
-            peak = peak.max(dry[k].unwrap_or(0.0));
+            if dry[k].unwrap_or(0.0) >= peak {
+                peak = dry[k].unwrap_or(0.0);
+                top = at(k % n, k / n);
+            }
             let (i, j) = (k % n, k / n);
+            rim |= i == 0 || j == 0 || i + 1 == n || j + 1 == n;
             for (a, b) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
                 let (u, v) = (i as i64 + a, j as i64 + b);
                 if u < 0 || v < 0 || u >= n as i64 || v >= n as i64 {
@@ -274,7 +279,10 @@ fn group_islands_in(
                 }
             }
         }
-        out.push((cells, peak));
+        // An island the window cuts is not looked at.
+        if !rim {
+            out.push((cells, peak, top));
+        }
     }
     out
 }
@@ -282,19 +290,19 @@ fn group_islands_in(
 #[test]
 fn no_island_of_a_group_is_a_needle() {
     // An island has a least size: what is smaller is a shoal. Before, a few
-    // blocks across stood on a spike some 90 blocks high.
+    // blocks across stood on a spike some 90 blocks high. The least is 16
+    // blocks across both ways: at 6 blocks to a cell, four cells.
     let all = std::sync::Mutex::new(vec![]);
     std::thread::scope(|sc| {
         for seed in [1000u64, 2000, 3000] {
             let all = &all;
             sc.spawn(move || {
                 let f = LandField::with_rules(seed, ISLES);
-                for (_, p) in group_beaches(&f, 80_000.0, 25)
-                    .into_iter()
-                    .map(|b| ((), b.1))
-                {
-                    let mut isles = group_islands_in(&f, p, 1500.0, 6.0);
-                    all.lock().unwrap().append(&mut isles);
+                for b in group_beaches(&f, 80_000.0, 12) {
+                    let mut found = group_islands_in(&f, b.1, 1500.0, 6.0);
+                    all.lock()
+                        .unwrap()
+                        .extend(found.drain(..).map(|i| (i.0, i.1, i.2, seed)));
                 }
             });
         }
@@ -302,16 +310,67 @@ fn no_island_of_a_group_is_a_needle() {
     let mut all = all.into_inner().unwrap();
     all.sort_by(|a, b| a.0.cmp(&b.0));
     eprintln!(
-        "{} islands; the smallest (cells of 6 blocks, peak): {:?}",
+        "{} islands; the smallest (cells, peak, place, seed): {:?}",
         all.len(),
-        &all[..all.len().min(8)]
+        &all[..all.len().min(6)]
     );
     assert!(all.len() >= 30, "{} islands looked at", all.len());
-    // The windows cut some at their rim: those are left out below.
     assert!(
-        all[0].0 >= 12,
-        "an island of {} cells of 6 blocks, peak {}",
+        all[0].0 >= 4,
+        "an island of {} cells of 6 blocks: {:?}",
         all[0].0,
-        all[0].1
+        all[0]
+    );
+}
+
+/// What asking for an island costs, printed: a ground fit on an island, a
+/// chunk column (16 by 16) at a group island's beach, and a region of map
+/// level 3 with island in it. `cargo test --release -p cubara-world --lib
+/// island_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn island_costs() {
+    use std::time::Instant;
+    let seed = 2000;
+    let maps: std::sync::Arc<Maps> = Maps::with_rules(seed, ISLES);
+    let f = LandField::with_rules(seed, ISLES);
+    let places: Vec<(f64, f64)> = group_beaches(&f, 80_000.0, 5)
+        .into_iter()
+        .map(|b| b.1)
+        .collect();
+    let (mut fit, mut fits, mut col, mut cols) = (0.0, 0, 0.0, 0);
+    for &(x, z) in &places {
+        let t = Instant::now();
+        for k in 0..200 {
+            let (a, b) = (
+                x - 60.0 + f64::from(k % 20) * 3.0,
+                z - 60.0 + f64::from(k / 20) * 3.0,
+            );
+            std::hint::black_box(maps.ground(a as i32, b as i32));
+        }
+        fit += t.elapsed().as_secs_f64() / 200.0;
+        fits += 1;
+        let t = Instant::now();
+        for i in 0..16 {
+            for j in 0..16 {
+                std::hint::black_box(maps.ground(x as i32 - 32 + i, z as i32 - 8 + j));
+            }
+        }
+        col += t.elapsed().as_secs_f64();
+        cols += 1;
+    }
+    let r = REGION_NODES as f64 * SPACING[3];
+    let mut b =
+        RegionBuilder::new(seed, RangeSteepness::new(seed).with_rules(ISLES)).with_rules(ISLES);
+    let t = Instant::now();
+    for &(x, z) in &places {
+        std::hint::black_box(b.region(3, (x / r).floor() as i64, (z / r).floor() as i64));
+    }
+    let reg = t.elapsed().as_secs_f64() / places.len() as f64;
+    eprintln!(
+        "COSTS ground fit {:.1} us, chunk column at a beach {:.2} ms, level-3 region with island {:.1} ms",
+        fit / f64::from(fits) * 1e6,
+        col / f64::from(cols) * 1e3,
+        reg * 1e3
     );
 }

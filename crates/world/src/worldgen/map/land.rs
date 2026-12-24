@@ -126,6 +126,8 @@ const GROUP_PEAK: f64 = 0.5;
 /// of of the field (`group`): what is lower is a shoal, so that no island is a
 /// few blocks on a spike (#614). The field there is zero, so it is continuous.
 const GROUP_LEAST: f64 = 0.01;
+/// Half the least width of an island of a group, in blocks.
+const GROUP_WIDE: f64 = 8.0;
 
 /// A lone island with its shape: see [`LandField::lone`].
 struct Lone {
@@ -876,6 +878,24 @@ impl LandField {
         most - (1.0 - near * far) * GROUP_LEVEL * 0.5
     }
 
+    /// Whether an island of a group is at least [`GROUP_WIDE`] across in both
+    /// directions at `(x, z)`: its least size. A sliver the field lets over
+    /// the water's edge for a few blocks is a shoal; where it is, the field
+    /// there is a few thousandths over zero, so nothing jumps.
+    fn stands_wide(&self, x: f64, z: f64) -> bool {
+        [
+            (GROUP_WIDE, 0.0),
+            (-GROUP_WIDE, 0.0),
+            (0.0, GROUP_WIDE),
+            (0.0, -GROUP_WIDE),
+        ]
+        .iter()
+        .all(|&(a, b)| {
+            let c = self.seas(x + a, z + b).0;
+            c < 0.0 && self.group(x + a, z + b, c) > GROUP_LEAST
+        })
+    }
+
     /// Whether no land but islands lies within [`ISLAND_CLEAR`] of a place:
     /// sixteen directions at eight distances, a
     /// quarter further out than a lone island asks.
@@ -903,7 +923,11 @@ impl LandField {
         }
         if self.group_most(x, z) > 0.0 {
             let c = self.seas(x, z).0;
-            if c < 0.0 && self.group(x, z, c) > GROUP_LEAST && self.clear_of_land(x, z) {
+            if c < 0.0
+                && self.group(x, z, c) > GROUP_LEAST
+                && self.stands_wide(x, z)
+                && self.clear_of_land(x, z)
+            {
                 return Some(IslandKind::Group);
             }
         }
@@ -927,7 +951,7 @@ impl LandField {
             return (c, inland);
         }
         let v = self.group(x, z, c);
-        if v > GROUP_LEAST && self.clear_of_land(x, z) {
+        if v > GROUP_LEAST && self.stands_wide(x, z) && self.clear_of_land(x, z) {
             return (GROUP_PEAK * (v - GROUP_LEAST), false);
         }
         if v > -0.1 {
