@@ -546,7 +546,7 @@ No rain, and no rule asks about them: nobody decided that.
 
 **Their light.** The map (below) holds four *shares* and no colour: how much of the light shows on the heaps, how much of their shade, and how much veils and heaps cover. The colours are a row of numbers an hour (`COLOURS`), as the air's are, so they glide in every frame. Two things make them look lit:
 - **A low sun lights them from a little below itself**, 8 degrees when it stands on the horizon. From the sun's own place the land saw only their dark undersides at dusk; from 14 degrees below they are red all over, and lose their shape.
-- **They shine toward the light**: a cloud sends most of what falls on it on nearly the same way, so before a low sun its edge burns, and the moon gives one an edge.
+- **They shine toward the light**: a cloud sends most of what falls on it on nearly the same way, so before a low sun its edge burns, and the moon gives one an edge. At night the moon has a blue halo of its own (`sky.wgsl`'s `halo`), or its light on the clouds came from nowhere.
 
 **How they are drawn.** A cloud with a lit side and a dark one has to be looked through in steps, 110 to 430 samples of noise a ray [C, by how much cloud there is]. A pixel cannot pay that, but clouds hardly change in a second, so a few of those rays go out a frame, in a compute shader:
 
