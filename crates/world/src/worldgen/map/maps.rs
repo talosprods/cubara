@@ -254,10 +254,14 @@ impl Maps {
     /// land (`WORLDGEN_VERSION` 8), which the proofs that nothing but the rules
     /// changed are kept on.
     pub fn game_on(seed: u64, rules: LandRules) -> Arc<Self> {
+        Self::game_keeping(seed, KEEP, rules)
+    }
+
+    fn game_keeping(seed: u64, keep: [usize; LEVELS], rules: LandRules) -> Arc<Self> {
         Self::build_on(
             seed,
             Steep::new(seed).with_rules(rules),
-            KEEP,
+            keep,
             REACH,
             [true, true, false, false],
             rules,
@@ -283,13 +287,7 @@ impl Maps {
     /// the cache uses small numbers so that eviction happens).
     #[cfg(test)]
     pub(crate) fn for_the_game_keeping(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
-        Self::build_with(
-            seed,
-            Steep::new(seed),
-            keep,
-            REACH,
-            [true, true, false, false],
-        )
+        Self::game_keeping(seed, keep, LandRules::DECIDED)
     }
 
     /// The one place the maps of a seed are put together.

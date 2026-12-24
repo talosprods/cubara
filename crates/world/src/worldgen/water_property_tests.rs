@@ -724,16 +724,18 @@ fn the_full_thousand_pairs_have_identical_borders() {
 fn lake_water_column(gen: &WorldGen, l: &Lake) -> Option<(i32, i32, i32)> {
     let top = SEA_LEVEL + super::hydro::lake_top(l)?.div_euclid(256);
     let step = ((l.r / 16.0) as i32).max(1);
-    let mut best: Option<(f64, i32, i32)> = None;
+    // The deepest of them: in the middle a lake may be a wade deep.
+    let mut best: Option<(i32, i32, i32)> = None;
     for k in -8..=8 {
         for j in -8..=8 {
             let (x, z) = (l.x as i32 + k * step, l.z as i32 + j * step);
             if l.sdf(f64::from(x), f64::from(z)) > -20.0 {
                 continue;
             }
-            let d = f64::from(k * k + j * j);
-            if best.is_none_or(|(bd, _, _)| d < bd) && gen.column(x, z).water_top == Some(top) {
-                best = Some((d, x, z));
+            let c = gen.column(x, z);
+            let deep = top - c.surface;
+            if c.water_top == Some(top) && best.is_none_or(|(deepest, _, _)| deep > deepest) {
+                best = Some((deep, x, z));
             }
         }
     }
