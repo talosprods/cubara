@@ -13,8 +13,10 @@
 //! block 1.6).
 
 pub mod aggregate;
+mod air;
 pub mod anchor;
 mod arena;
+pub mod clouds;
 pub mod crack;
 pub mod culling;
 pub mod dissolve;
@@ -51,11 +53,13 @@ mod uploads;
 mod veil;
 pub mod water;
 
+pub use air::Air;
 pub use anchor::Anchor;
 pub use arena::{
     faces_facing, node_floor, node_lifted, ArenaCapacity, ArenaUsage, ChunkArena, LiftFlush,
     MeshedNode, NodeId,
 };
+pub use clouds::Clouds;
 pub use culling::{Aabb, Frustum};
 pub use dissolve::{Transition, DITHER_FADE};
 pub use fade::{FADE, HOLD_BIAS, MAX_LIFT};
@@ -78,7 +82,7 @@ pub use render::{
     camera_bind_group_layout, create_depth_view, gpu_driven_features, grab_cursor, load_far_trees,
     load_mesh_assets, load_mesh_assets_in, load_registry, load_structures, load_tree_models,
     view_depth, CameraPose, CameraUniform, FogReach, FrameUniform, Lighting, MorphParams,
-    Presented, RebaseReport, RenderWork, Renderer, FOV_Y_DEGREES,
+    Presented, RebaseReport, RenderWork, Renderer, Shade, FOV_Y_DEGREES,
 };
 pub use scene::{BreathView, HealthView};
 pub use scene::{

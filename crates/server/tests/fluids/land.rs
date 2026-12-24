@@ -5,48 +5,17 @@
 
 use cubara_world::fluid::{chunks_read, FluidCells, Window, READS, STILL};
 use cubara_world::places::rings;
-use cubara_world::{Column, DEFAULT_SEED, SEA_LEVEL};
+use cubara_world::DEFAULT_SEED;
 
 use super::*;
 
 const SIDES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-/// Which of the generator's waters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Of {
-    TheSea,
-    ALake,
-    ARiver,
-}
-
-/// The one a wet column has.
-fn water_of(column: Column) -> Of {
-    match (column.flow, column.water_top) {
-        (0, Some(SEA_LEVEL)) => Of::TheSea,
-        (0, _) => Of::ALake,
-        _ => Of::ARiver,
-    }
-}
-
-/// Where a search for shores begins: a seed, and a place with rivers or a coast near it.
-type Land = (u64, [i32; 2]);
-
-const RIVERS: [Land; 2] = [(DEFAULT_SEED, [0, 0]), (1, [-4864, -7424])];
-const COASTS: [Land; 2] = [(1, [-4864, -7424]), (99, [-4864, 256])];
-const LAKES: [Land; 2] = [(1, [-50944, 43776]), (99, [-56064, -58624])];
-/// And for the hunt: rivers, coasts and lakes on five seeds, mountains among them.
-const HUNT: [Land; 10] = [
-    (DEFAULT_SEED, [0, 0]),
-    (DEFAULT_SEED, [-12544, 38656]),
-    (1, [-4864, -7424]),
-    (1, [-17664, 2816]),
-    (2, [0, 0]),
-    (99, [-4864, 256]),
-    (99, [-56064, -58624]),
-    (0xCAFE, [15616, 23296]),
-    (0xCAFE, [56576, 54016]),
-    (639, [-15104, -89344]),
-];
+/// Whose land is dug in, each time by the water nearest its origin ([`Rig::by_the`]): no
+/// place is written down here, or the next change of the land would leave it dry.
+const SEEDS: [u64; 2] = [DEFAULT_SEED, 1];
+/// And for the hunt.
+const HUNT: [u64; 6] = [DEFAULT_SEED, 1, 2, 99, 0xCAFE, 639];
 
 /// A shore: the last column of water, the way to the dry land beside it, and the height
 /// of the water's top block.
@@ -90,33 +59,25 @@ impl Dice {
 impl Rig {
     /// A world of this seed as it was generated.
     fn of_seed(seed: u64) -> Self {
-        let mut rig = Rig::new();
-        rig.s.new_world(seed);
-        rig
-    }
-
-    /// The same land with the caves along the cracks (`docs/CAVES.md`).
-    fn with_cracks(seed: u64) -> Self {
-        let mut rig = Rig::over(World::new().with_cracks());
-        rig.s.new_world(seed);
-        rig
+        Rig::over(World::with_seed(seed))
     }
 
     fn generated(&self) -> World {
         World::with_maps(self.s.world.seed(), Arc::clone(self.s.world.maps()))
     }
 
-    /// Shores with [`GROUND`] blocks of whole ground behind them, outward from `from` and
-    /// 200 blocks apart.
-    fn shores(&self, of: Of, from: [i32; 2], count: usize) -> Vec<Shore> {
-        let found = self.shores_with(GROUND, of, from, count);
-        assert_eq!(found.len(), count, "too few shores round {from:?}");
+    /// Shores with [`GROUND`] blocks of whole ground behind them, outward from the one
+    /// nearest the origin and 200 blocks apart.
+    fn shores(&self, of: Water, count: usize) -> Vec<Shore> {
+        let found = self.shores_with(GROUND, of, count);
+        assert_eq!(found.len(), count, "too few shores of {of:?}");
         found
     }
 
     /// The same with so much ground behind them, or fewer where there are no more.
-    fn shores_with(&self, ground: i32, of: Of, from: [i32; 2], count: usize) -> Vec<Shore> {
+    fn shores_with(&self, ground: i32, of: Water, count: usize) -> Vec<Shore> {
         let world = &self.s.world;
+        let from = self.by_the(of);
         let mut found: Vec<Shore> = Vec::new();
         for (dx, dz) in rings(12, 120) {
             if found.len() == count {
@@ -126,8 +87,8 @@ impl Rig {
             let far = |s: &Shore| (s.at[0] - x).abs().max((s.at[1] - z).abs()) > 200;
             if world.column(x, z).water_top.is_some() && found.iter().all(far) {
                 let shore = |&side| self.shore([x, z], side, ground);
-                let all = SIDES.iter().filter_map(shore);
-                found.extend({ all }.find(|s| water_of(world.column(s.at[0], s.at[1])) == of));
+                let mut all = SIDES.iter().filter_map(shore);
+                found.extend(all.find(|s| Water::of(world.column(s.at[0], s.at[1])) == Some(of)));
             }
         }
         found
@@ -156,6 +117,13 @@ impl Rig {
                 && solid([x - ax, y, z - az])
         });
         whole.then_some(shore)
+    }
+
+    /// Whether the river steps down a block right beside this shore's last column.
+    fn steps_down(&self, shore: &Shore) -> bool {
+        let [x, z] = shore.at;
+        let beside = SIDES.map(|[dx, dz]| self.s.world.column(x + dx, z + dz).water_top);
+        beside.into_iter().flatten().any(|top| top < shore.top)
     }
 
     /// Asks every cell of the chunks near `cells` what the rule makes of it, from the
@@ -218,8 +186,8 @@ impl Rig {
     /// Fills `holes` with what was there and takes `walls` out, lets the water come to
     /// rest, and holds the world against the generator's. Gives the cells of still water
     /// that stay away, and what is there instead: one comes back between two others, by the
-    /// classic rule, and so none in a narrow inlet. Those are filled by hand then, so that
-    /// whoever digs next begins on whole land.
+    /// classic rule, and so none in a narrow inlet. No other cell may stay away. They are
+    /// filled by hand then, so that whoever digs next begins on whole land.
     fn put_back(
         &mut self,
         name: &str,
@@ -244,9 +212,19 @@ impl Rig {
         };
         let mut away = Vec::new();
         for p in differ(&self.s.world) {
-            let chunk = ChunkCoord::from_block(p[0], p[1], p[2]);
+            let [x, y, z] = p;
+            let chunk = ChunkCoord::from_block(x, y, z);
             let still = made.fluid_cells(chunk, blocks).gen(p) == STILL;
             assert!(still, "{name}: {p:?} is not as it was");
+            // Counted here and not asked of the rule, which may be what is wrong.
+            let others = SIDES.map(|[dx, dz]| self.at([x + dx, y, z + dz]));
+            let others = others.iter().filter(|&&b| b == blocks.water).count();
+            let below = self.at([x, y - 1, z]);
+            let runs_off = below == BlockId::AIR || blocks.moving_water.contains(&below);
+            assert!(
+                others < 2 || runs_off,
+                "{name}: {p:?} stays away between {others} others"
+            );
             away.push((p, self.state(p)));
         }
         if !away.is_empty() {
@@ -262,17 +240,25 @@ impl Rig {
 
 /// What the owner is to see: a trench dug from a river's bank fills by itself, block after
 /// block from the river, one to seven of them by how full the river is; and it is dry
-/// again once the bank is closed.
+/// again once the bank is closed. Only right beside a step of the river nothing comes: water
+/// runs to the nearest drop (`docs/WATER_FLOW.md` §4.3), and there that is the river's own.
 #[test]
 fn a_trench_dug_in_a_rivers_bank_fills_and_drains() {
-    for (seed, from) in RIVERS {
+    for seed in SEEDS {
         let mut rig = Rig::of_seed(seed);
-        for shore in rig.shores(Of::ARiver, from, 4) {
+        let shores = rig.shores(Water::River, 6);
+        let level = shores.iter().filter(|shore| !rig.steps_down(shore)).count();
+        assert!(
+            level >= 3,
+            "seed {seed}: {level} banks by a level river only"
+        );
+        for shore in shores {
             let name = format!("seed {seed}, a bank at {shore:?}");
             let trench = shore.trench(GROUND - 1);
             let water = rig.dig(&name, &trench, &[]);
             let filled = trench.iter().take_while(|p| water.contains_key(*p)).count();
-            assert!((1..=7).contains(&filled), "{name}: {filled} blocks filled");
+            let expected = if rig.steps_down(&shore) { 0..=0 } else { 1..=7 };
+            assert!(expected.contains(&filled), "{name}: {filled} blocks filled");
             assert_eq!(filled, water.len(), "{name}: water in {water:?}");
             // Lower with every block, down to the last there is.
             let levels: Vec<_> = trench[..filled].iter().map(|p| water[p]).collect();
@@ -298,12 +284,11 @@ fn a_trench_dug_in_a_rivers_bank_fills_and_drains() {
 /// trench and makes no source in it, however often it is dug.
 #[test]
 fn a_trench_from_the_sea_or_a_lake_takes_seven_blocks() {
-    let seas = COASTS.map(|land| (Of::TheSea, land));
-    let lakes = LAKES.map(|land| (Of::ALake, land));
-    for (of, (seed, from)) in seas.into_iter().chain(lakes) {
+    for seed in SEEDS {
         let mut rig = Rig::of_seed(seed);
-        for shore in rig.shores(of, from, 3) {
-            let name = format!("seed {seed}, {of:?} at {shore:?}");
+        let shores = [Water::Sea, Water::Lake].map(|of| rig.shores(of, 3));
+        for shore in shores.into_iter().flatten() {
+            let name = format!("seed {seed}, {shore:?}");
             let trench = shore.trench(GROUND - 1);
             let water = rig.dig(&name, &trench, &[]);
             let expected: BTreeMap<Cell, FluidState> = trench
@@ -322,9 +307,9 @@ fn a_trench_from_the_sea_or_a_lake_takes_seven_blocks() {
 #[test]
 fn a_shaft_under_the_water_fills_and_drains_when_plugged() {
     let mut dug = 0;
-    for (of, (seed, from)) in [(Of::ARiver, RIVERS[0]), (Of::TheSea, COASTS[0])] {
+    for (of, seed) in [(Water::River, SEEDS[0]), (Water::Sea, SEEDS[1])] {
         let mut rig = Rig::of_seed(seed);
-        for shore in rig.shores(of, from, 5) {
+        for shore in rig.shores(of, 5) {
             let name = format!("seed {seed}, under {shore:?}");
             let [x, z] = shore.at;
             let bed = rig.s.world.column(x, z).surface;
@@ -364,17 +349,18 @@ fn a_shaft_under_the_water_fills_and_drains_when_plugged() {
 }
 
 impl Rig {
-    /// Ways through the bed of a river down to a cave, the nearest to `from` and 100 blocks
-    /// apart: of each the blocks that are to be dug, from the bed on.
-    fn shafts_to_caves(&self, from: [i32; 2], count: usize) -> Vec<Vec<Cell>> {
+    /// Ways through the bed of a river down to a cave, outward from the river nearest the
+    /// origin and 100 blocks apart: of each the blocks that are to be dug, from the bed on.
+    fn shafts_to_caves(&self, count: usize) -> Vec<Vec<Cell>> {
         const DEEPEST: usize = 30;
         let world = &self.s.world;
+        let from = self.by_the(Water::River);
         let mut found: Vec<Vec<Cell>> = Vec::new();
         for (dx, dz) in rings(8, 120) {
             let [x, z] = [from[0] + dx, from[1] + dz];
             let far = |s: &Vec<Cell>| (s[0][0] - x).abs().max((s[0][2] - z).abs()) > 100;
             let own = world.column(x, z);
-            if own.water_top.is_none() || water_of(own) != Of::ARiver || !found.iter().all(far) {
+            if Water::of(own) != Some(Water::River) || !found.iter().all(far) {
                 continue;
             }
             let down = (0..DEEPEST as i32).map(|k| [x, own.surface - k, z]);
@@ -397,9 +383,9 @@ impl Rig {
 /// there. It is dry again once the bed is closed.
 #[test]
 fn a_cave_under_a_river_is_dry_until_it_is_dug_open() {
-    let (seed, from) = RIVERS[0];
-    let mut rig = Rig::with_cracks(seed);
-    for shaft in rig.shafts_to_caves(from, 3) {
+    let seed = SEEDS[0];
+    let mut rig = Rig::over(World::with_seed(seed).with_cracks());
+    for shaft in rig.shafts_to_caves(3) {
         let name = format!("seed {seed}, {} down from {:?}", shaft.len(), shaft[0]);
         let [x, lowest, z] = shaft[shaft.len() - 1];
         let under = (1..).map(|k| [x, lowest - k, z]);
@@ -425,10 +411,9 @@ fn a_cave_under_a_river_is_dry_until_it_is_dug_open() {
 /// it was generated, though nobody pours any water.
 #[test]
 fn a_dam_across_a_river_leaves_no_mark() {
-    let (seed, from) = RIVERS[0];
-    let mut rig = Rig::of_seed(seed);
+    let mut rig = Rig::of_seed(SEEDS[0]);
     let mut built = 0;
-    for shore in rig.shores(Of::ARiver, from, 8) {
+    for shore in rig.shores(Water::River, 8) {
         let name = format!("a dam from {shore:?}");
         let made = rig.generated();
         let mut dam = Vec::new();
@@ -451,12 +436,13 @@ impl Rig {
     /// Digs a dozen boxes out or walls them up round `shore`, wherever the dice say: the
     /// water comes to rest, every cell of it is what the rule says, and once it is all put
     /// back the land is the generator's, but for the cells of still water that this gives.
+    /// Gives also how many cells of water were walled up.
     fn dig_anywhere(
         &mut self,
         name: &str,
         shore: &Shore,
         dice: &mut Dice,
-    ) -> Vec<(Cell, Option<FluidState>)> {
+    ) -> (usize, Vec<(Cell, Option<FluidState>)>) {
         let (mut holes, mut walls) = (BTreeSet::new(), BTreeSet::new());
         for _ in 0..12 {
             let [x, y, z] = shore.cell(dice.below(12) - 4, dice.below(10) - 3);
@@ -484,8 +470,10 @@ impl Rig {
         let holes = holes.into_iter().filter(|p| solid(p) && !of_a_tree(p));
         let holes: Vec<Cell> = holes.collect();
         let walls: Vec<Cell> = walls.into_iter().filter(|p| !solid(p)).collect();
+        let wet = walls.iter().filter(|&&p| self.blocks.is_water(self.at(p)));
+        let wet = wet.count();
         self.dig(name, &holes, &walls);
-        self.put_back(name, &holes, &walls)
+        (wet, self.put_back(name, &holes, &walls))
     }
 }
 
@@ -493,14 +481,21 @@ impl Rig {
 #[test]
 fn digging_anywhere_near_water_leaves_no_mark() {
     let mut dice = Dice(7);
-    for (of, (seed, from)) in [(Of::ARiver, RIVERS[0]), (Of::TheSea, COASTS[0])] {
+    for (of, seed) in [(Water::River, SEEDS[0]), (Water::Sea, SEEDS[1])] {
         let mut rig = Rig::of_seed(seed);
-        let shores = rig.shores_with(1, of, from, 4);
+        let shores = rig.shores_with(1, of, 4);
         assert_eq!(shores.len(), 4, "too few shores");
-        for shore in shores {
-            let name = format!("seed {seed}, digging at {shore:?}");
-            assert_eq!(rig.dig_anywhere(&name, &shore, &mut dice), [], "{name}");
+        let mut walled_up = 0;
+        for (shore, time) in shores.iter().flat_map(|s| (0..6).map(move |k| (s, k))) {
+            let name = format!("seed {seed}, dig {time} at {shore:?}");
+            let (wet, away) = rig.dig_anywhere(&name, shore, &mut dice);
+            println!("{name}: {wet} wet, {} stay away", away.len());
+            walled_up += wet;
         }
+        assert!(
+            walled_up >= 10,
+            "by the {of:?}: {walled_up} cells of water walled up are too few to tell"
+        );
     }
 }
 
@@ -512,17 +507,14 @@ fn digging_anywhere_near_water_leaves_no_mark() {
 fn hunt_for_a_mark() {
     let places = std::env::var("CUBARA_DIG_PLACES").map_or(10, |n| n.parse().expect("a number"));
     let mut dice = Dice(places as u64);
-    for (seed, from) in HUNT {
+    for seed in HUNT {
         let mut rig = Rig::of_seed(seed);
-        for of in [Of::ARiver, Of::ALake, Of::TheSea] {
-            let shores = rig.shores_with(1, of, from, places);
-            println!(
-                "seed {seed}, round {from:?}: {} places of {of:?}",
-                shores.len()
-            );
+        for of in [Water::River, Water::Lake, Water::Sea] {
+            let shores = rig.shores_with(1, of, places);
+            println!("seed {seed}: {} places of {of:?}", shores.len());
             for shore in shores {
                 let name = format!("seed {seed}, digging at {shore:?} of {of:?}");
-                let away = rig.dig_anywhere(&name, &shore, &mut dice);
+                let (_, away) = rig.dig_anywhere(&name, &shore, &mut dice);
                 if !away.is_empty() {
                     println!("{name}: still water stays away: {away:?}");
                 }

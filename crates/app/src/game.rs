@@ -608,10 +608,7 @@ impl Game {
 
     #[cfg(test)]
     fn settle(&mut self) {
-        if let Some(host) = self.host.as_mut() {
-            host.advance(1, &self.cfg);
-        }
-        self.sync();
+        let _ = self.settle_dirty();
     }
 
     /// Leave this client's own world and join somebody else's.
@@ -708,7 +705,8 @@ impl Game {
         if let Some(host) = self.host.as_mut() {
             host.advance(1, &self.cfg);
         }
-        self.sync();
+        // Nothing is drawn yet that could be out of date.
+        let _ = self.sync();
         self.prev_player = *self.me.player();
     }
 
@@ -1355,7 +1353,7 @@ impl Game {
         if let Some(host) = self.host.as_mut() {
             host.advance(1, &self.cfg);
         }
-        self.sync();
+        let _ = self.sync();
         cc
     }
 
@@ -1368,6 +1366,7 @@ impl Game {
     /// hands back is what needs re-meshing. A remote client would have to work
     /// it out exactly this way, because the server has no idea how its chunks
     /// are laid out on screen.
+    #[must_use = "a chunk that changed is drawn as it was until it is meshed again: keep it in `stale`"]
     fn sync(&mut self) -> Vec<ChunkCoord> {
         // Everything the server has said since last time. In-process the host
         // put it there a moment ago; over a socket it arrived on a thread. This
@@ -1750,7 +1749,8 @@ impl Game {
                     slot: index as u8,
                     right,
                 });
-                self.sync();
+                let heard = self.sync();
+                self.stale.extend(heard);
             }
             _ => {}
         }
@@ -2435,7 +2435,7 @@ mod tests {
         let mut game = Game::new();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         // Stand just above the surface, looking down — now it is within reach.
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
@@ -2486,7 +2486,7 @@ mod tests {
         );
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
         *game.host_player_mut() = Player::new(eye, Angle::ZERO, Angle::from_radians(-1.5));
@@ -3125,7 +3125,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no block {block_name}"));
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let b = ground.block;
         game.server_mut().set_block(b, id);
@@ -3913,6 +3913,24 @@ mod tests {
         assert_eq!(f.input, Some((raw, 1)), "nothing consumed either");
     }
 
+    /// **A click in a chest keeps what else it heard.** The click asks the
+    /// server and listens at once, and on a socket other things have come in
+    /// by then: another player's block, water that ran. Those chunks were
+    /// dropped, and stayed drawn as they were until something changed there
+    /// again.
+    #[test]
+    fn a_click_in_a_chest_keeps_the_chunks_it_heard_of() {
+        let (mut game, block) = game_looking_at_ground();
+        let who = game.me_id;
+        let changed = game.server_mut().break_at_as(who, block);
+        if let Some(host) = game.host.as_mut() {
+            host.advance(1, &game.cfg);
+        }
+        assert!(game.stale.is_empty(), "nobody listened yet");
+        game.click_chest([0, 0, 0], PanelSlotKind::Chest, 0, false);
+        assert!(game.stale.contains(&changed), "{:?}", game.stale);
+    }
+
     #[test]
     fn clicking_the_furnace_slots_puts_items_in_and_takes_them_out() {
         let (mut game, _) = game_looking_at_ground();
@@ -4429,7 +4447,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         // Ten blocks: past the 3-block safe distance, but **survivable**.
         // A longer drop would deal more than full health, and death restores
@@ -4464,7 +4482,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let spawn = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.0, 0.5]);
         *game.host_player_mut() = Player::new(spawn, Angle::ZERO, Angle::ZERO);
@@ -4508,7 +4526,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         *game.host_player_mut() = Player::new(
             cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 2.5, 0.5]),
@@ -4553,7 +4571,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         *game.host_player_mut() = Player::new(
             cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 80.0, 0.5]),
@@ -6046,8 +6064,10 @@ mod tests {
         let (mut a, mut b) = (game_with_assets(), game_with_assets());
         a.join_over(s.attach()).expect("a joins");
         b.join_over(s.attach()).expect("b joins");
+        // (The ground there stands at 301 on the land of world version 9; from
+        // 330, as it was, the fall is one nobody walks away from.)
         for g in [&mut a, &mut b] {
-            command(g, "tp 4000 330 1792");
+            command(g, "tp 4000 304 1792");
         }
         let go = |a: &mut Game, b: &mut Game, s: &mut Session, ticks: u32| {
             for _ in 0..ticks {
@@ -6069,7 +6089,7 @@ mod tests {
         go(&mut a, &mut b, &mut s, 300);
         assert!(sees(&a).is_empty(), "the dead is still standing there");
         // And seen again when they are back.
-        command(&mut b, "tp 4000 330 1792");
+        command(&mut b, "tp 4000 304 1792");
         go(&mut a, &mut b, &mut s, 300);
         assert_eq!(sees(&a).len(), 1, "back again and not seen");
     }

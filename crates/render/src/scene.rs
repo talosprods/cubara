@@ -49,6 +49,12 @@ pub struct Encoded {
     pub water: bool,
     /// Draws of the sky (`sky_pass.rs`): none for a frame without an hour.
     pub sky: u32,
+    /// Tiles of the clouds' next map drawn before the pass (`clouds.rs`):
+    /// none without clouds, and in most frames of a fast machine.
+    pub cloud_tiles: u32,
+    /// Strips of the finished sky's next map drawn before the pass
+    /// (`sky_pass.rs`): none while the clock stands still.
+    pub sky_strips: u32,
     /// The under-water tint was drawn: only for a frame whose eye is in
     /// water.
     pub tint: bool,
@@ -1079,6 +1085,19 @@ impl SceneRenderer {
         }
     }
 
+    /// Draw the clouds the next frame shows at once and at exactly its moment:
+    /// for a picture that stands alone. A window draws them a little every
+    /// frame.
+    pub fn finish_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.sky.finish(device, queue);
+    }
+
+    /// The finished sky's map that shows stays for a frame at `hour`.
+    #[cfg(test)]
+    pub(crate) fn hold_the_sky(&mut self, hour: f32) {
+        self.sky.hold(hour);
+    }
+
     /// Swap a finished lighting rebuild in: every pipeline at once, so the
     /// nodes of a dissolving swap are never lit by another lighting than
     /// their neighbours, nor the water by another than its shore.
@@ -1128,7 +1147,8 @@ impl SceneRenderer {
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
         self.eye = eye;
-        self.sky.write(queue, view_proj, lighting.heavens);
+        let under = crate::sky_pass::reaches(eye.y + anchor[1] as f32, lighting.fog_end);
+        self.sky.set(under, lighting.heavens);
         self.set_lighting(device, lighting);
     }
 
@@ -1171,6 +1191,12 @@ impl SceneRenderer {
         // Non-blocking: picks up a set_lighting rebuild if one finished
         // since last frame, otherwise costs one channel check and returns.
         self.poll_lighting_rebuild();
+        // An eye in water has the water's colour in the frame's uniform, and
+        // sees no sky.
+        let in_water = frame.water.as_ref().is_some_and(|w| w.view.under_water);
+        (encoded.cloud_tiles, encoded.sky_strips) =
+            self.sky
+                .prepare(device, queue, encoder, &self.camera_bind_group, !in_water);
 
         let SceneFrame {
             arena,

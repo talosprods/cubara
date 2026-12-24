@@ -385,3 +385,348 @@ pub fn world_shape(
         sea_median_by_count_km: by_size.get(by_size.len() / 2).map_or(0.0, |&z| across(z)),
     }
 }
+
+/// The chamfer distance (5 for a side, 7 for a diagonal, so samples x 5) from
+/// every sample of an `n x n` grid to the nearest one where `t` holds.
+fn chamfer(t: &[bool], n: usize) -> Vec<i32> {
+    let big = i32::MAX / 2;
+    let mut d: Vec<i32> = t.iter().map(|&b| if b { 0 } else { big }).collect();
+    let at = |d: &[i32], i: i64, j: i64| {
+        if i < 0 || j < 0 || i >= n as i64 || j >= n as i64 {
+            big
+        } else {
+            d[j as usize * n + i as usize]
+        }
+    };
+    for j in 0..n as i64 {
+        for i in 0..n as i64 {
+            let q = j as usize * n + i as usize;
+            d[q] = d[q]
+                .min(at(&d, i - 1, j) + 5)
+                .min(at(&d, i, j - 1) + 5)
+                .min(at(&d, i - 1, j - 1) + 7)
+                .min(at(&d, i + 1, j - 1) + 7);
+        }
+    }
+    for j in (0..n as i64).rev() {
+        for i in (0..n as i64).rev() {
+            let q = j as usize * n + i as usize;
+            d[q] = d[q]
+                .min(at(&d, i + 1, j) + 5)
+                .min(at(&d, i, j + 1) + 5)
+                .min(at(&d, i + 1, j + 1) + 7)
+                .min(at(&d, i - 1, j + 1) + 7);
+        }
+    }
+    d
+}
+
+/// How the sea lies against the land in a square (`docs/LAND.md` §3.1): what
+/// "the sea winds deep into the land" is measured by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SeaShape {
+    /// Sea samples as a fraction of all.
+    pub sea: f64,
+    /// Length of the coast in km for every 1,000 km² of land. A grid's staircase
+    /// overstates a smooth line by 4 / pi on average, which is taken out.
+    pub coast_km_per_1000: f64,
+    /// From a land sample to the nearest sea: median and 95th percentile, km.
+    pub land_to_sea_p50: f64,
+    pub land_to_sea_p95: f64,
+    /// From a sea sample to the nearest land: median, 99th percentile, worst, km.
+    pub sea_to_land_p50: f64,
+    pub sea_to_land_p99: f64,
+    pub sea_to_land_max: f64,
+    /// The share of the sea within 10 km of land.
+    pub sea_within_10km: f64,
+}
+
+/// How smooth the shore is in each window of `window` samples of an `n x n`
+/// grid of samples `step` blocks apart round the origin (`sea` true at sea),
+/// one window every half window.
+///
+/// The shore is followed line by line, across and down: where a line of the
+/// grid crosses it once inside the window, the crossing is found to a block.
+/// A shore drawn as one arc moves from line to line by steps that hardly
+/// change (an arc of 30 km radius: 2 blocks of change at lines 250 apart); an
+/// inlet, a headland or a notch changes them by tens of blocks. The measure is
+/// the middle one of those changes, in blocks, and only a window where at
+/// least half the lines give one counts: a shore too broken to follow line by
+/// line is not smooth. Returns `(blocks, x, z)`, the window's corner.
+pub fn shore_smoothness(
+    sea: &(impl Fn(f64, f64) -> bool + Sync),
+    n: usize,
+    step: f64,
+    window: usize,
+) -> Vec<(f64, f64, f64)> {
+    let at = |v: usize| (v as f64 - n as f64 / 2.0) * step;
+    let rows: Vec<Vec<bool>> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..3)
+            .map(|t| {
+                s.spawn(move || {
+                    (t..n)
+                        .step_by(3)
+                        .map(|j| (0..n).map(|i| sea(at(i), at(j))).collect::<Vec<_>>())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let parts: Vec<Vec<Vec<bool>>> = hands.into_iter().map(|h| h.join().unwrap()).collect();
+        (0..n).map(|j| parts[j % 3][j / 3].clone()).collect()
+    });
+    // The one crossing of line `l` between `a` and `a + window`, to a block:
+    // along a row (`across`) or down a column.
+    let crossing = |across: bool, l: usize, a: usize| -> Option<f64> {
+        let wet = |k: usize| if across { rows[l][k] } else { rows[k][l] };
+        let mut found = None;
+        for k in a..a + window - 1 {
+            if wet(k) != wet(k + 1) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(k);
+            }
+        }
+        let k = found?;
+        let (mut lo, mut hi, first) = (at(k), at(k + 1), wet(k));
+        for _ in 0..8 {
+            let mid = 0.5 * (lo + hi);
+            let here = if across {
+                sea(mid, at(l))
+            } else {
+                sea(at(l), mid)
+            };
+            if here == first {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(0.5 * (lo + hi))
+    };
+    let mut out = Vec::new();
+    let mut j0 = 0;
+    while j0 + window <= n {
+        let mut i0 = 0;
+        while i0 + window <= n {
+            let mut best: Option<f64> = None;
+            for across in [true, false] {
+                let (l0, a) = if across { (j0, i0) } else { (i0, j0) };
+                let at_line: Vec<Option<f64>> =
+                    (l0..l0 + window).map(|l| crossing(across, l, a)).collect();
+                let mut changes: Vec<f64> = at_line
+                    .windows(3)
+                    .filter_map(|w| Some((w[0]? - 2.0 * w[1]? + w[2]?).abs()))
+                    .collect();
+                if changes.len() * 2 >= window {
+                    changes.sort_by(f64::total_cmp);
+                    let middle = changes[changes.len() / 2];
+                    best = Some(best.map_or(middle, |b: f64| b.min(middle)));
+                }
+            }
+            if let Some(b) = best {
+                out.push((b, at(i0), at(j0)));
+            }
+            i0 += window / 2;
+        }
+        j0 += window / 2;
+    }
+    out
+}
+
+/// Measure [`SeaShape`] on an `n x n` grid of samples `km` apart, `sea` true at sea.
+pub fn sea_shape(sea: &[bool], n: usize, km: f64) -> SeaShape {
+    assert_eq!(sea.len(), n * n);
+    let ns = sea.iter().filter(|&&b| b).count();
+    let nl = n * n - ns;
+    let mut edges = 0usize;
+    for j in 0..n {
+        for i in 0..n {
+            let q = j * n + i;
+            edges += (i + 1 < n && sea[q] != sea[q + 1]) as usize;
+            edges += (j + 1 < n && sea[q] != sea[q + n]) as usize;
+        }
+    }
+    let to_sea = chamfer(sea, n);
+    let land: Vec<bool> = sea.iter().map(|b| !b).collect();
+    let to_land = chamfer(&land, n);
+    let sorted = |of_sea: bool, d: &[i32]| {
+        let mut v: Vec<i32> = (0..n * n)
+            .filter(|&q| sea[q] == of_sea)
+            .map(|q| d[q])
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    let pick = |v: &[i32], p: f64| {
+        if v.is_empty() {
+            return 0.0;
+        }
+        v[((v.len() - 1) as f64 * p) as usize] as f64 / 5.0 * km
+    };
+    let (dl, ds) = (sorted(false, &to_sea), sorted(true, &to_land));
+    let near = ds.iter().filter(|&&d| d as f64 / 5.0 * km <= 10.0).count();
+    SeaShape {
+        sea: ns as f64 / (n * n) as f64,
+        coast_km_per_1000: edges as f64 * km * 0.785 / (nl.max(1) as f64 * km * km) * 1000.0,
+        land_to_sea_p50: pick(&dl, 0.5),
+        land_to_sea_p95: pick(&dl, 0.95),
+        sea_to_land_p50: pick(&ds, 0.5),
+        sea_to_land_p99: pick(&ds, 0.99),
+        sea_to_land_max: pick(&ds, 1.0),
+        sea_within_10km: near as f64 / ns.max(1) as f64,
+    }
+}
+
+/// Whether land of `height` blocks over the water shows from `distance` blocks
+/// away: the rule of `docs/LAND.md` §4.1. Within the sailing distance any land
+/// counts.
+pub fn shows(height: f64, distance: f64) -> bool {
+    use super::provisional::{BOAT_BLOCKS, SIGHT_SLOPE};
+    distance <= BOAT_BLOCKS || (height > 0.0 && height >= SIGHT_SLOPE * (distance - BOAT_BLOCKS))
+}
+
+/// How much of the sea has land in sight (`docs/LAND.md` §4.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sight {
+    /// Sea samples asked.
+    pub sea: usize,
+    /// Of those, the ones with land in sight by [`shows`].
+    pub seen: usize,
+    /// The ones with any land within `near` blocks, whatever its height.
+    pub near: usize,
+}
+
+/// For every sea sample of the middle of an `n x n` grid of samples `spacing`
+/// blocks apart (those at least `reach` samples from the edge), whether some land
+/// sample within `reach` shows. `height` is the land's height in blocks over the
+/// water, and anything under zero is sea.
+pub fn sight(height: &[f32], n: usize, spacing: f64, reach: usize, near: f64) -> Sight {
+    assert_eq!(height.len(), n * n);
+    let mut out = Sight::default();
+    let r = reach as i64;
+    for j in r..n as i64 - r {
+        for i in r..n as i64 - r {
+            if height[j as usize * n + i as usize] >= 0.0 {
+                continue;
+            }
+            out.sea += 1;
+            let (mut seen, mut close) = (false, false);
+            'find: for b in j - r..=j + r {
+                for a in i - r..=i + r {
+                    let h = height[b as usize * n + a as usize];
+                    if h < 0.0 {
+                        continue;
+                    }
+                    let d = (((a - i) * (a - i) + (b - j) * (b - j)) as f64).sqrt() * spacing;
+                    close |= d <= near;
+                    seen |= shows(f64::from(h), d);
+                    if seen && close {
+                        break 'find;
+                    }
+                }
+            }
+            out.seen += seen as usize;
+            out.near += close as usize;
+        }
+    }
+    out
+}
+
+/// What it takes to climb a square of the game's columns from its foot to its
+/// top (`docs/LAND.md` §6.1): a step to one of the four neighbours is free when
+/// it rises a block or less, and costs `rise - 1` blocks otherwise, the blocks a
+/// player takes away to make the step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WayUp {
+    /// The heights that bound the foot (lowest twentieth) and the ridge (highest
+    /// 0.5%), in blocks.
+    pub foot: i32,
+    pub ridge: i32,
+    /// The fewest blocks to take away on a way from the foot to the ridge.
+    pub cost: u32,
+    /// The same to the highest 0.5% of each strip of `front` columns across x.
+    pub fronts: Vec<u32>,
+    /// The share of columns steeper than 45 and than 60 degrees.
+    pub over_45: f64,
+    pub over_60: f64,
+}
+
+/// Measure [`WayUp`] on `n x n` columns of whole-block heights, row by row.
+pub fn way_up(h: &[i32], n: usize, front: usize) -> WayUp {
+    assert_eq!(h.len(), n * n);
+    let mut sorted = h.to_vec();
+    sorted.sort_unstable();
+    let p = |v: &[i32], q: f64| v[((v.len() - 1) as f64 * q) as usize];
+    let (foot, ridge) = (p(&sorted, 0.05), p(&sorted, 0.995));
+    let mut cost = vec![u32::MAX; n * n];
+    let mut heap = BinaryHeap::new();
+    for q in 0..n * n {
+        if h[q] <= foot {
+            cost[q] = 0;
+            heap.push(Reverse((0u32, q)));
+        }
+    }
+    while let Some(Reverse((c, q))) = heap.pop() {
+        if c > cost[q] {
+            continue;
+        }
+        let (i, j) = (q % n, q / n);
+        let mut go = |u: usize| {
+            let c2 = c + (h[u] - h[q] - 1).max(0) as u32;
+            if c2 < cost[u] {
+                cost[u] = c2;
+                heap.push(Reverse((c2, u)));
+            }
+        };
+        if i > 0 {
+            go(q - 1);
+        }
+        if i + 1 < n {
+            go(q + 1);
+        }
+        if j > 0 {
+            go(q - n);
+        }
+        if j + 1 < n {
+            go(q + n);
+        }
+    }
+    let least = |cols: &mut dyn Iterator<Item = usize>, top: i32| {
+        cols.filter(|&q| h[q] >= top)
+            .map(|q| cost[q])
+            .min()
+            .unwrap_or(u32::MAX)
+    };
+    let mut fronts = vec![];
+    let mut a = 0;
+    while front > 0 && a + front <= n {
+        let strip = || (0..n).flat_map(move |j| (a..a + front).map(move |i| j * n + i));
+        let mut hs: Vec<i32> = strip().map(|q| h[q]).collect();
+        hs.sort_unstable();
+        fronts.push(least(&mut strip(), p(&hs, 0.995)));
+        a += front;
+    }
+    let (mut s45, mut s60) = (0usize, 0usize);
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
+            let q = j * n + i;
+            let (dx, dz) = (
+                f64::from(h[q + 1] - h[q - 1]) / 2.0,
+                f64::from(h[q + n] - h[q - n]) / 2.0,
+            );
+            let s2 = dx * dx + dz * dz;
+            s45 += (s2 > 1.0) as usize;
+            s60 += (s2 > 3.0) as usize;
+        }
+    }
+    let inner = ((n - 2) * (n - 2)).max(1) as f64;
+    WayUp {
+        foot,
+        ridge,
+        cost: least(&mut (0..n * n), ridge),
+        fronts,
+        over_45: s45 as f64 / inner,
+        over_60: s60 as f64 / inner,
+    }
+}

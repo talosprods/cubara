@@ -29,9 +29,12 @@ use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
 use super::lakes::LAKE_REACH;
-use super::land::{LandField, LandSampler, NearSeas};
+use super::land::{
+    Field, LandField, LandRules, LandSampler, NearSeas, GROUP_LEVEL_SEEN, ISLAND_LEVEL,
+};
 use super::level::compute_window;
 use super::node::KEY_SHIFT;
+use super::provisional::{ISLAND_RADIUS, ISLAND_WOBBLE};
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
@@ -207,7 +210,15 @@ impl Maps {
     pub fn with_cracks(&self) -> Arc<Self> {
         let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         let switches = [lakes, canyons, layers, true];
-        Self::build_with(self.seed, self.steep.anew(), KEEP, self.reach, switches)
+        let rules = self.land.rules();
+        Self::build_on(
+            self.seed,
+            self.steep.anew(),
+            KEEP,
+            self.reach,
+            switches,
+            rules,
+        )
     }
 
     /// The maps of a land with the giant canyons whose rock lies in layers
@@ -231,15 +242,52 @@ impl Maps {
     }
 
     /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
-    /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8).
+    /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8), over the land as the
+    /// owner decided it, as far as it is built: the sea's share and arms and the
+    /// islands (`docs/LAND.md` steps 1 and 2; `WORLDGEN_VERSION` 9).
     pub fn for_the_game(seed: u64) -> Arc<Self> {
-        Self::build_with(
+        Self::game_on(seed, LandRules::DECIDED)
+    }
+
+    /// The game's switches over the land of `rules`: with
+    /// [`LandRules::AS_BUILT`] the game's maps as they were before the decided
+    /// land (`WORLDGEN_VERSION` 8), which the proofs that nothing but the rules
+    /// changed are kept on.
+    pub fn game_on(seed: u64, rules: LandRules) -> Arc<Self> {
+        Self::game_keeping(seed, KEEP, rules)
+    }
+
+    fn game_keeping(seed: u64, keep: [usize; LEVELS], rules: LandRules) -> Arc<Self> {
+        Self::build_on(
             seed,
-            Steep::new(seed),
-            KEEP,
+            Steep::new(seed).with_rules(rules),
+            keep,
             REACH,
             [true, true, false, false],
+            rules,
         )
+    }
+
+    /// The maps of the land of `rules` (`docs/LAND.md` §7, #569): with
+    /// [`LandRules::AS_BUILT`] the maps of [`new`](Self::new) to the bit, with
+    /// [`LandRules::DECIDED`] the land as the owner decided it, as far as it is
+    /// built. Nothing in the game calls it before the design's last step.
+    pub fn with_rules(seed: u64, rules: LandRules) -> Arc<Self> {
+        Self::build_on(
+            seed,
+            Steep::new(seed).with_rules(rules),
+            KEEP,
+            REACH,
+            [false, false, false, false],
+            rules,
+        )
+    }
+
+    /// The game's maps with the cache keeping `keep` regions of each level (a test of
+    /// the cache uses small numbers so that eviction happens).
+    #[cfg(test)]
+    pub(crate) fn for_the_game_keeping(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
+        Self::game_keeping(seed, keep, LandRules::DECIDED)
     }
 
     /// The one place the maps of a seed are put together.
@@ -252,12 +300,23 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
+        switches: [bool; 4],
+    ) -> Arc<Self> {
+        Self::build_on(seed, steep, keep, reach, switches, LandRules::AS_BUILT)
+    }
+
+    fn build_on(
+        seed: u64,
+        steep: Steep,
+        keep: [usize; LEVELS],
+        reach: f64,
         [lakes, canyons, layers, cracks]: [bool; 4],
+        rules: LandRules,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             seed,
             steep,
-            land: LandField::new(seed),
+            land: LandField::with_rules(seed, rules),
             cache: Cache::new(keep),
             made_by_others: AtomicU64::new(0),
             single_reads: AtomicU64::new(0),
@@ -430,7 +489,7 @@ impl Maps {
         };
         let (lo, hi) = window.blocks();
         let near = NearSeas::over(lo, hi);
-        let sampler = LandSampler::new(&self.land, &near);
+        let sampler = LandSampler::new(&self.land, &near).for_level(level);
         let spacing = SPACING[level];
         let steep_near = self.steep.near(
             [
@@ -1547,18 +1606,36 @@ impl View<'_> {
     /// corners are made once for a patch ([`LandCorners`]): one definition for
     /// a single sample and for a patch, to the bit.
     pub(crate) fn land_at(&self, x: f64, z: f64) -> f64 {
+        self.land_of(x, z)
+    }
+
+    /// The field itself at a place, as this view's map level sees it: with the
+    /// islands from [`ISLAND_LEVEL`] on.
+    fn land_exact(&self, x: f64, z: f64) -> f64 {
+        self.maps
+            .land
+            .sample_level(Some(&self.near), self.level, x, z)
+            .0
+    }
+
+    fn land_of(&self, x: f64, z: f64) -> f64 {
         let Some(cell) = LAND_CELL[self.level] else {
-            return self.maps.land.sample_near(&self.near, x, z).0;
+            return self.land_exact(x, z);
         };
         #[cfg(test)]
         if self.exact_land {
-            return self.maps.land.sample_near(&self.near, x, z).0;
+            return self.land_exact(x, z);
         }
         let k = self.land_mix(cell, x, z);
         // Near a coast the field is slow (a few 1e-5 a block) and a mix that is
         // out by 1e-4 puts the shore tens of blocks off: there it is read exactly.
-        if k.abs() < LAND_ZONE[self.level] {
-            return self.maps.land.sample_near(&self.near, x, z).0;
+        if k.abs() < land_zone(self.maps.land.rules(), self.level) {
+            return self.land_exact(x, z);
+        }
+        // An island of a group is narrower than the lattice and far from zero
+        // in it: where one may stand, map level 2 reads the field itself.
+        if self.level >= GROUP_LEVEL_SEEN && self.maps.land.near_a_group(x, z) {
+            return self.land_exact(x, z);
         }
         k
     }
@@ -1576,12 +1653,7 @@ impl View<'_> {
         let table = self.land.get_or_init(|| self.land_corners(cell));
         let corner = |di: i64, dj: i64| {
             let (i, j) = (cx as i64 + di, cz as i64 + dj);
-            let at = || {
-                self.maps
-                    .land
-                    .sample_near(&self.near, i as f64 * l, j as f64 * l)
-                    .0
-            };
+            let at = || self.land_exact(i as f64 * l, j as f64 * l);
             table
                 .get(i, j)
                 .map_or_else(at, |slot| *slot.get_or_init(at))
@@ -1747,6 +1819,23 @@ pub const LAND_CELL: [Option<i32>; LEVELS] = [None, Some(2048), Some(256), None]
 /// (`the_sea_floor_error_of_the_lattice_is_known`); deeper, beyond the join the
 /// far terrain's water is opaque.
 pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.02, 0.015, 0.0];
+
+/// How far an island of a group reaches from its shore to its top at most, in
+/// blocks: what a bound of a coarser map level over the sea is raised by.
+const GROUP_REACH: f64 = 3000.0;
+
+/// [`LAND_ZONE`] on the decided land: the side of an arm is steeper in the
+/// field than an open coast, and an inland sea's edge is pulled at harder, so
+/// the mix is out by more (`tests_land::the_land_lattice_is_out_by_less_than_its_zone`).
+pub const LAND_ZONE_ARMS: [f64; LEVELS] = [0.0, 0.15, 0.015, 0.0];
+
+/// The zone of the lattice of a map level under `rules`.
+pub fn land_zone(rules: LandRules, level: usize) -> f64 {
+    match rules.field {
+        Field::AsBuilt => LAND_ZONE[level],
+        Field::Arms => LAND_ZONE_ARMS[level],
+    }
+}
 
 /// The land field at the corners of a lattice of cells, over an area, each
 /// made when first read.
@@ -2016,7 +2105,12 @@ impl Maps {
     /// canyons: what a canyon's record reads of the land round it.
     pub fn ground_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
         let (lo, hi, wet) = self.node_range(min, max);
-        widen(bound_level(min, max), lo, hi, wet, self.reach)
+        self.over_islands(
+            bound_level(min, max),
+            wet,
+            widen(bound_level(min, max), lo, hi, wet, self.reach),
+            [min, max],
+        )
     }
 
     /// The lowest and highest node (1/256 block) of the squares of the bound's map
@@ -2032,10 +2126,59 @@ impl Maps {
     /// waits, so the render thread may call it.
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
-        let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
+        let level = bound_level(min, max);
+        let (lo, hi) = self.over_islands(
+            level,
+            wet,
+            widen(level, lo, hi, wet, self.reach),
+            [min, max],
+        );
         let (lo, hi) = self.lakes_widen(min, max, lo, hi, &|k| self.cache.peek(k))?;
         let lift = self.canyon_lift_bound(min, max, false)?;
         Some((lo, hi.saturating_add(lift)))
+    }
+
+    /// Whether a lone island's land may lie in the blocks `[min, max]`
+    /// ([`LandField::lone_in`]): where the bound of a wide area is raised.
+    pub fn lone_island_in(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        self.land.lone_in(min, max)
+    }
+
+    /// A bound from the nodes of a map level that does not see the islands,
+    /// over an area with sea in it, raised to the highest an island can stand:
+    /// its widest radius at the steepest a stream climbs on the finest level.
+    /// Loose on purpose (some 800 blocks over open sea): an island the bound
+    /// does not know would be culled.
+    fn over_islands(
+        &self,
+        level: usize,
+        wet: bool,
+        (lo, hi): (i32, i32),
+        [min, max]: [[i32; 2]; 2],
+    ) -> (i32, i32) {
+        if !wet || level >= ISLAND_LEVEL || !self.land.rules().islands {
+            return (lo, hi);
+        }
+        let hard = (self.reach / REACH).max(1.0);
+        // Only where a lone island stands in the area: open sea without one
+        // keeps the water's own bound, which is what lets a far patch over
+        // it lie inside the voxels' hole (`far::maps_bound`).
+        let lone = if self.land.lone_in(min, max) {
+            ISLAND_RADIUS.1 * (1.0 + ISLAND_WOBBLE) * TOP[3] * hard
+        } else {
+            0.0
+        };
+        // An island of a group is at most some 3 km from its shore to its top.
+        let group = if level < GROUP_LEVEL_SEEN {
+            GROUP_REACH * TOP[2] * hard
+        } else {
+            0.0
+        };
+        let lift = lone.max(group);
+        if lift <= 0.0 {
+            return (lo, hi);
+        }
+        (lo, hi.max((lift * 256.0).ceil() as i32))
     }
 
     fn node_range_in(

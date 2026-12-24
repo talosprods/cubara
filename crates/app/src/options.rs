@@ -6,7 +6,7 @@
 //! routes keys and spawns the benchmark.
 
 use crate::far_streaming::FarQuality;
-use crate::settings::{FrameCap, Settings};
+use crate::settings::{FrameCap, Settings, SkyDetail};
 
 /// What the options screen says: the far terrain's quality and who chose it,
 /// the frame cap, the keys, and whether a benchmark is running.
@@ -28,6 +28,9 @@ pub fn options_text(settings: &Settings, target_fps: u32, benchmarking: bool) ->
         FrameCap::Vsync => format!("the monitor's {target_fps} FPS (vsync)"),
         FrameCap::Unlimited => "unlimited".to_string(),
     };
+    let sky = settings
+        .sky
+        .map_or("auto, clouds from Medium up", SkyDetail::name);
     format!(
         "-- OPTIONS --\n\
          [Esc] back\n\
@@ -36,6 +39,8 @@ pub fn options_text(settings: &Settings, target_fps: u32, benchmarking: bool) ->
          [A] let the benchmark choose\n\
          Frame rate: {cap}\n\
          [V] vsync or unlimited\n\
+         Sky: {sky}\n\
+         [S] auto, flat, clear or clouds\n\
          {bench}",
         settings.far.name()
     )
@@ -52,6 +57,8 @@ pub enum OptionsKey {
     Benchmark,
     /// Cap the window at the monitor's refresh rate, or lift the cap.
     FrameCap,
+    /// The next sky ([`SkyDetail::next`]).
+    Sky,
 }
 
 /// The options screen's keys, by the character they type.
@@ -64,13 +71,14 @@ pub fn options_key(c: char) -> Option<OptionsKey> {
         'a' => OptionsKey::Auto,
         'b' => OptionsKey::Benchmark,
         'v' => OptionsKey::FrameCap,
+        's' => OptionsKey::Sky,
         _ => return None,
     })
 }
 
 /// Apply `key` to `settings`: a picked quality is the player's, and stays;
 /// `Auto` clears both that and the last benchmark, so one runs again;
-/// `FrameCap` switches between vsync and unlimited.
+/// `FrameCap` switches between vsync and unlimited, `Sky` to the next sky.
 pub fn apply(settings: &mut Settings, key: OptionsKey) {
     match key {
         OptionsKey::Quality(q) => {
@@ -83,6 +91,7 @@ pub fn apply(settings: &mut Settings, key: OptionsKey) {
         }
         OptionsKey::Benchmark => {}
         OptionsKey::FrameCap => settings.frame_cap = settings.frame_cap.toggled(),
+        OptionsKey::Sky => settings.sky = SkyDetail::next(settings.sky),
     }
 }
 
@@ -450,6 +459,28 @@ mod tests {
         assert!(t.contains("Frame rate: unlimited"), "{t}");
         apply(&mut s, OptionsKey::FrameCap);
         assert_eq!(s.frame_cap, FrameCap::Vsync);
+    }
+
+    /// The sky that goes with the quality and the three others in turn, and the
+    /// screen names the one that is on.
+    #[test]
+    fn s_goes_round_the_skies_and_the_screen_says_which() {
+        use crate::settings::SkyDetail::{Clear, Clouds, Flat};
+        assert_eq!(options_key('s'), Some(OptionsKey::Sky));
+        let mut s = Settings::default();
+        for (sky, says) in [
+            (None, "auto, clouds from Medium up"),
+            (Some(Flat), "flat"),
+            (Some(Clear), "clear"),
+            (Some(Clouds), "clouds"),
+            (None, "auto, clouds from Medium up"),
+        ] {
+            assert_eq!(s.sky, sky);
+            let t = options_text(&s, 144, false);
+            assert!(t.contains(&format!("Sky: {says}\n")), "{t}");
+            apply(&mut s, OptionsKey::Sky);
+        }
+        assert!(!s.by_hand, "the far quality became the player's");
     }
 
     #[test]

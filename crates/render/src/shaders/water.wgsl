@@ -61,7 +61,6 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 // What a water vertex has in the frame, running or not.
 struct Seen {
     clip_pos: vec4<f32>,
-    light: vec3<f32>,
     haze: f32,
     haze_color: vec3<f32>,
     // How far it is on its way to the far terrain's join, 0 to 1: opaque by
@@ -70,7 +69,7 @@ struct Seen {
     toward_join: f32,
 };
 
-fn seen(world_pos: vec3<f32>, normal: vec3<f32>) -> Seen {
+fn seen(world_pos: vec3<f32>) -> Seen {
     let d = distance(world_pos, frame.eye.xyz);
     // The edge fog while it moves and the haze, per vertex, as `mesh.wgsl`
     // carries them (issue #491).
@@ -82,8 +81,6 @@ fn seen(world_pos: vec3<f32>, normal: vec3<f32>) -> Seen {
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
     var out: Seen;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    // In the dark water keeps less of it: no lake outshines the sky over it.
-    out.light = face_light(normal) * frame.zenith.w;
     out.haze = max(haze, moving_fog);
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     out.toward_join = select(
@@ -169,10 +166,11 @@ struct WaterOut {
 @vertex
 fn vs_main(in: VsIn) -> WaterOut {
     let origin = node_origins[vertex_node_index(in)];
-    let at = seen(water_pos(in, origin), FACE_NORMALS[vertex_face(in)]);
+    let at = seen(water_pos(in, origin));
+    let light = water_light(vertex_face(in));
     var out: WaterOut;
     out.clip_pos = at.clip_pos;
-    out.light = vec2<u32>(pack2x16float(at.light.rg), pack2x16float(vec2<f32>(at.light.b, 0.0)));
+    out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = at.haze_color;
     out.haze_alpha = vec2<f32>(at.haze, mix(water_alpha, 1.0, at.toward_join));
     out.uv = vertex_tile(in);
@@ -181,7 +179,7 @@ fn vs_main(in: VsIn) -> WaterOut {
 
 @fragment
 fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
-    // Lit as a block's face is (`face.wgsl`), in `vs_main`.
+    // Lit in `vs_main` (`face.wgsl`'s `water_light`).
     let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
     let tex = textureSample(block_textures, block_sampler, in.uv, water_layer);
     let ray = ray_to(in.clip_pos);
@@ -270,9 +268,11 @@ struct RunsOut {
 // half, what falls shows streaks twice as long and twice as fast as what
 // runs, and a slope of one-block steps about what it is.
 const DOWN: f32 = 0.5;
-// How far a wall of water that runs leans to the light from above: a sheet
-// that hangs over a step is lit nearly as its top is, not as a block's side.
-const LEAN: f32 = 1.5;
+// How much of its light a wall of water that runs has from above, once it
+// runs: a sheet that hangs over a step is lit nearly as its top is, not as a
+// block's side. And the face that looks up (`vertex_decode.wgsl`).
+const LEAN: f32 = 0.83;
+const UP: u32 = 2u;
 // How much clearer than a lake's the thinnest water is.
 const CLEAR: f32 = 0.8;
 
@@ -317,7 +317,8 @@ fn along_and_across_the_foot(p: vec3<f32>, from_foot: vec2<f32>, looks: vec2<f32
 @vertex
 fn vs_runs(in: VsIn) -> RunsOut {
     let origin = node_origins[vertex_node_index(in)];
-    let normal = FACE_NORMALS[vertex_face(in)];
+    let face = vertex_face(in);
+    let normal = FACE_NORMALS[face];
     // Word 2: which way and how fast (`Vertex::with_flow`). Word 3: the foam
     // at this corner, its shift in x and z or its way from a fall's foot, how
     // much it runs or a fall's lane, and of the whole face its sheet and what
@@ -337,9 +338,9 @@ fn vs_runs(in: VsIn) -> RunsOut {
     let world_pos = water_pos(in, origin) + vec3<f32>(beside_it.x, 0.0, beside_it.y);
     // Not where it does not run yet: there it is the lake's own wall.
     let leans = sheet == WATER && normal.y == 0.0 && lane > 0u;
-    let up = vec3<f32>(0.0, LEAN * min(f32(lane) * 0.5, 1.0), 0.0);
-    let lit = select(normal, normalize(normal + up), leans);
-    let at = seen(world_pos, lit);
+    let above = select(0.0, LEAN * min(f32(lane) * 0.5, 1.0), leans);
+    let light = mix(water_light(face), water_light(UP), above);
+    let at = seen(world_pos);
 
     var out: RunsOut;
     out.clip_pos = at.clip_pos;
@@ -384,8 +385,8 @@ fn vs_runs(in: VsIn) -> RunsOut {
     let sides = stands * (edge_foam * (0.8 + 0.1 * f32(speed)) + 0.45 * against);
     let corners = vec4<f32>((vec4<u32>(beside) >> vec4<u32>(4u, 5u, 6u, 7u)) & vec4<u32>(1u));
     out.light = vec4<u32>(
-        pack2x16float(at.light.rg),
-        pack2x16float(vec2<f32>(at.light.b, 0.0)) | (sheet << 16u),
+        pack2x16float(light.rg),
+        pack2x16float(vec2<f32>(light.b, 0.0)) | (sheet << 16u),
         pack4x8unorm(sides),
         pack4x8unorm(corners * edge_foam),
     );
