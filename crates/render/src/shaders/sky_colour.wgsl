@@ -4,7 +4,7 @@
 // it, so the two cannot differ. The CPU's form is `air.rs`'s `Air::colour`,
 // line for line; the hour's colours come from there too.
 //
-// Without a gradient (`fog_color.w` 0: no hour, `--sky-gradient off`, an eye
+// Without a gradient (`fog_color.w` 0: no hour, `--sky flat`, an eye
 // in water) it is `fog_color`, to the bit.
 
 // How fast the horizon's colour goes over into the middle's, and the middle's

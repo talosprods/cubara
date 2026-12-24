@@ -139,18 +139,18 @@ const COLOURS: [(f32, Colours); 9] = [
     (
         clock(0, 0),
         colours(
-            [0.055, 0.075, 0.130],
-            [0.006, 0.012, 0.034],
-            [0.020, 0.028, 0.050],
+            [0.050, 0.084, 0.185],
+            [0.006, 0.012, 0.036],
+            [0.010, 0.023, 0.074],
         ),
     ),
     // 02:15 and 21:45
     (
         clock(2, 15),
         colours(
-            [0.050, 0.070, 0.125],
-            [0.006, 0.013, 0.036],
-            [0.022, 0.029, 0.054],
+            [0.046, 0.077, 0.172],
+            [0.006, 0.013, 0.038],
+            [0.012, 0.025, 0.077],
         ),
     ),
     // 03:00 and 21:00: the sun's last light is gone and the moon's not there
@@ -218,9 +218,14 @@ const COLOURS: [(f32, Colours); 9] = [
     ),
 ];
 
+/// How far under a sun on the horizon the light on the clouds seems to come
+/// from: 8 degrees. From the sun itself their dark undersides would be all the
+/// land sees of them at dusk; from much lower they are lit all over, and lose
+/// their shape. Chosen by pictures of 4, 8 and 14 degrees.
+const LOWERED: f32 = 0.14;
+
 /// Toward what lights the clouds, and toward where the light on them comes
-/// from: a low sun's from a little under it, or their dark undersides would
-/// be all the land sees of them at dusk.
+/// from, which is under a low sun ([`LOWERED`]).
 pub(crate) fn lit_by(sky: &Heavens) -> (Vec3, Vec3) {
     if !(BY_SUN..=1.0 - BY_SUN).contains(&sky.hour) {
         return (sky.moon, sky.moon);
@@ -228,9 +233,9 @@ pub(crate) fn lit_by(sky: &Heavens) -> (Vec3, Vec3) {
     let mut light = sky.sun;
     let k = (sky.sun.y / 0.35).clamp(0.0, 1.0);
     light.y = if sky.sun.y > 0.0 {
-        sky.sun.y - 0.24 * (1.0 - k * k * (3.0 - 2.0 * k))
+        sky.sun.y - LOWERED * (1.0 - k * k * (3.0 - 2.0 * k))
     } else {
-        0.3 * sky.sun.y - 0.24
+        0.3 * sky.sun.y - LOWERED
     };
     (sky.sun, light.normalize())
 }
@@ -242,9 +247,12 @@ const EVERY: f64 = 1.0 / 750.0;
 
 /// The map's side and a tile's, in texels (`cloud_map.wgsl`'s `TILE`): 0.14
 /// degrees of sky to a texel.
-pub const MAP: u32 = 1024;
+pub(crate) const MAP: u32 = 1024;
 const TILE: u32 = 32;
-const TILES: u32 = (MAP / TILE) * (MAP / TILE);
+
+const fn tiles_of(side: u32) -> u32 {
+    (side / TILE) * (side / TILE)
+}
 
 /// The most tiles a frame draws. The first map takes 64 frames; after that,
 /// 60 frames a second need 5.
@@ -255,6 +263,8 @@ const MOST: u32 = 16;
 /// which it will have taken over in its turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Plan {
+    /// How many a map has.
+    tiles: u32,
     /// The moments of the two maps that show, once there are any, and when
     /// the second one began to take over.
     shown: Option<[f64; 2]>,
@@ -279,8 +289,9 @@ struct Step {
 }
 
 impl Plan {
-    fn new(now: f64) -> Self {
+    fn new(now: f64, tiles: u32) -> Self {
         Self {
+            tiles,
             shown: None,
             since: now,
             every: EVERY,
@@ -304,7 +315,7 @@ impl Plan {
         if !(-2.0..=3.0).contains(&ahead) {
             *self = Self {
                 shown: self.shown,
-                ..Self::new(now)
+                ..Self::new(now, self.tiles)
             };
         }
     }
@@ -312,9 +323,9 @@ impl Plan {
     /// What this frame draws.
     fn step(&self, now: f64) -> Step {
         let due = if self.hurry {
-            TILES
+            self.tiles
         } else {
-            (f64::from(self.share(now)) * f64::from(TILES)) as u32
+            (f64::from(self.share(now)) * f64::from(self.tiles)) as u32
         };
         Step {
             first: self.done,
@@ -327,7 +338,7 @@ impl Plan {
     fn drawn(&mut self, step: Step, now: f64) -> bool {
         self.done += step.count;
         self.frames += 1;
-        if self.done < TILES {
+        if self.done < self.tiles {
             return false;
         }
         let from = match self.shown {
@@ -337,7 +348,7 @@ impl Plan {
         self.shown = Some([from, self.next]);
         // What the clock goes on in the fewest frames a map takes, and some.
         let a_frame = (now - self.since) / f64::from(self.frames);
-        self.every = (1.25 * a_frame * f64::from(TILES / MOST)).max(EVERY);
+        self.every = (1.25 * a_frame * f64::from(self.tiles / MOST)).max(EVERY);
         self.since = now;
         self.next = now + 2.0 * self.every;
         self.done = 0;
@@ -431,14 +442,18 @@ fn drawn_texture(
             sample_count: 1,
             dimension,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            // Copied from by the tests alone, which look at what was drawn.
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 impl CloudMaps {
-    pub(crate) fn new(device: &wgpu::Device, clouds: Clouds) -> Self {
+    /// `side`: how many texels wide a map is, [`MAP`] in the game.
+    pub(crate) fn new(device: &wgpu::Device, clouds: Clouds, side: u32) -> Self {
         let uniform = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -500,8 +515,8 @@ impl CloudMaps {
                 device,
                 "cloud-map",
                 wgpu::Extent3d {
-                    width: MAP,
-                    height: MAP,
+                    width: side,
+                    height: side,
                     depth_or_array_layers: 1,
                 },
                 wgpu::TextureDimension::D2,
@@ -520,7 +535,7 @@ impl CloudMaps {
         });
         Self {
             clouds,
-            plan: Plan::new(clouds.days),
+            plan: Plan::new(clouds.days, tiles_of(side)),
             layers: 0,
             layer,
             noise: (noise_pipeline, noise_group),
@@ -533,7 +548,7 @@ impl CloudMaps {
     /// The clouds of the next frame. Another world's have nothing of these.
     pub(crate) fn look(&mut self, clouds: Clouds) {
         if clouds.seed != self.clouds.seed {
-            self.plan = Plan::new(clouds.days);
+            self.plan = Plan::new(clouds.days, self.plan.tiles);
         }
         self.clouds = clouds;
         self.plan.look(clouds.days);
@@ -616,7 +631,7 @@ impl CloudMaps {
         if exact(&self.plan) {
             return;
         }
-        self.plan = Plan::new(self.clouds.days);
+        self.plan = Plan::new(self.clouds.days, self.plan.tiles);
         loop {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("clouds-at-once"),
@@ -633,6 +648,8 @@ impl CloudMaps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TILES: u32 = tiles_of(MAP);
 
     /// A plan seen through frames of `dt` seconds, a day taking `day` of them.
     struct Run {
@@ -652,7 +669,7 @@ mod tests {
         fn new(fps: f64, day: f64) -> Self {
             let now = 100.3;
             Self {
-                plan: Plan::new(now),
+                plan: Plan::new(now, TILES),
                 now,
                 a_frame: 1.0 / fps / day,
             }
@@ -802,26 +819,58 @@ mod tests {
         assert!(heaps.iter().all(|h| *h < 0.67));
     }
 
+    /// The whole map of each of `moments`, drawn one after another on one
+    /// device; `None` without one.
+    fn maps_of(moments: &[Clouds]) -> Option<Vec<Vec<u8>>> {
+        const SIDE: u32 = 256;
+        let pose = crate::CameraPose {
+            eye: glam::DVec3::ZERO,
+            look_dir: Vec3::X,
+        };
+        let (r, _assets) = crate::Renderer::offscreen(16, 16, pose, crate::ArenaCapacity::FLOOR)?;
+        let mut maps = CloudMaps::new(r.device(), moments[0], SIDE);
+        let draw = |&clouds: &Clouds| {
+            maps.look(clouds);
+            maps.finish(r.device(), r.queue());
+            let map = maps.shown().expect("a finished map")[1].texture();
+            let all = wgpu::TextureAspect::All;
+            crate::headless::read_texels(r.device(), r.queue(), map, all, SIDE, SIDE)
+        };
+        Some(moments.iter().map(draw).collect())
+    }
+
+    /// The share of the texels that differ by more than 8 of 255.
+    fn differ(a: &[u8], b: &[u8]) -> f64 {
+        crate::headless::compare(a, b, 8).differing_fraction
+    }
+
+    /// **Every player sees the same clouds**: a map of them follows from the
+    /// world's seed and its clock, to the bit, whatever was drawn before it and
+    /// on another device too. Another world's are others, and so are the next
+    /// day's.
+    #[test]
+    fn the_same_world_and_clock_have_the_same_clouds() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let of = |seed, days| Clouds { seed, days };
+        let now = of(7, 4.5);
+        let all = [now, of(8, 4.5), of(7, 5.5), now];
+        let Some(maps) = maps_of(&all) else {
+            crate::headless::skip_or_require_gpu("the_same_world_and_clock_have_the_same_clouds");
+            return;
+        };
+        assert!(maps[0] == maps[3], "what was drawn before shows");
+        assert!(maps[..1] == maps_of(&[now]).expect("a GPU"), "a device's");
+        let (world, day) = (differ(&maps[0], &maps[1]), differ(&maps[0], &maps[2]));
+        eprintln!("{world:.2} differs from another world's, {day:.2} from another day's");
+        assert!(world > 0.2 && day > 0.2);
+    }
+
     /// **Nothing shows of the wind's way starting again**: the moment before a
-    /// map's numbers go round and the moment after give the same picture. A
-    /// part of the noise that has not come round then would put all its clouds
+    /// map's numbers go round and the moment after have the same map. A part of
+    /// the noise that has not come round then would put all its clouds
     /// somewhere else at once.
     #[test]
     fn the_winds_way_starts_again_unseen() {
-        let _gpu = crate::gpu_lifecycle::lock();
-        let picture = |days: f64| {
-            let shot = crate::Shot {
-                width: 192,
-                height: 128,
-                camera: Some((
-                    glam::DVec3::new(8.0, 40.0, 8.0),
-                    Vec3::new(-0.5, 0.8, 0.3).normalize(),
-                )),
-                lighting: Sky::at(0.5).with_clouds(Some(Clouds { seed: 7, days })),
-                ..crate::Shot::default()
-            };
-            crate::headless::render(Vec::<crate::MeshedNode>::new(), shot)
-        };
         type Part = fn(&WeatherUniform) -> f32;
         let parts: [(&str, Part); 6] = [
             ("heaps, x", |w| w.heaps[0]),
@@ -831,31 +880,35 @@ mod tests {
             ("veils, z", |w| w.veils[1]),
             ("groups", |w| w.veils[2]),
         ];
-        for (name, part) in parts {
+        // For each the moment before it goes round for the first time and the
+        // moment after, found by halves.
+        let moments = parts.map(|(_, part)| {
             let at = |days| part(&WeatherUniform::new(Clouds { seed: 7, days }, 0));
-            // The first time it goes round, by halves.
-            let turned = |a: f64, b: f64| (at(a) - at(b)).abs() > 0.4;
+            let round = |a: f64, b: f64| (at(a) - at(b)).abs() > 0.4;
             let mut day = 1.0;
-            while !turned(day, day + 0.01) {
+            while !round(day, day + 0.01) {
                 day += 0.01;
             }
             let (mut before, mut after) = (day, day + 0.01);
             for _ in 0..24 {
                 let middle = 0.5 * (before + after);
-                if turned(before, middle) {
+                if round(before, middle) {
                     after = middle;
                 } else {
                     before = middle;
                 }
             }
-            let Some(a) = picture(before) else {
-                crate::headless::skip_or_require_gpu("the_winds_way_starts_again_unseen");
-                return;
-            };
-            let b = picture(after).expect("a GPU");
-            let off = |(a, b): (&u8, &u8)| a.abs_diff(*b);
-            let worst = a.pixels.iter().zip(&b.pixels).map(off).max().unwrap();
-            assert!(worst <= 24, "{name}, day {day:.2}: {worst} of 255 off");
+            [before, after].map(|days| Clouds { seed: 7, days })
+        });
+        let _gpu = crate::gpu_lifecycle::lock();
+        let Some(maps) = maps_of(moments.as_flattened()) else {
+            crate::headless::skip_or_require_gpu("the_winds_way_starts_again_unseen");
+            return;
+        };
+        for ((name, _), pair) in parts.iter().zip(maps.as_chunks::<2>().0) {
+            let off = differ(&pair[0], &pair[1]);
+            eprintln!("{name}: {off:.4} of the map differs");
+            assert!(off < 0.01, "{name}: {off:.4} of the map jumps");
         }
     }
 

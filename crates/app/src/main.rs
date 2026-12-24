@@ -1907,9 +1907,9 @@ fn main() {
                         gpu: bench::adapter_name().unwrap_or_default(),
                     }),
                     by_hand: false,
-                    // Not the benchmark's to decide: `accept_tuned` keeps
-                    // whatever the settings file says.
-                    frame_cap: settings::FrameCap::default(),
+                    // The rest is not the benchmark's to decide:
+                    // `accept_tuned` keeps what the settings file says.
+                    ..settings::Settings::default()
                 };
                 // The player may have picked a quality by hand while this ran;
                 // theirs stands, and the file is left as they wrote it.

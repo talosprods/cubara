@@ -150,6 +150,8 @@ struct ThingOut {
 };
 
 const MOON_COLOR: vec3<f32> = vec3<f32>(0.55, 0.60, 0.72);
+// The light round it.
+const MOONLIGHT: vec3<f32> = vec3<f32>(0.24, 0.42, 0.95);
 // Half a star's side, as a tangent: three pixels across at 1080p with a
 // 60-degree view. Smaller than a pixel it would blink as the view turns.
 const STAR_HALF: f32 = 0.0015;
@@ -247,15 +249,19 @@ fn vs_gradient(@builtin(vertex_index) v: u32) -> GradientOut {
     return out;
 }
 
-// The light close round the sun. The sky's alone, and not the haze's: before a
-// low sun land stands dark against it.
+// The light close round the sun, and at night round the moon. The sky's alone,
+// and not the haze's: before a low sun land stands dark against it.
 fn halo(dir: vec3<f32>) -> vec3<f32> {
     let near = max(dot(dir, sky.sun.xyz), 0.0);
     let near8 = near * near * near * near * near * near * near * near;
     let near32 = near8 * near8 * near8 * near8;
     let near512 = pow(near32, 16.0);
-    return sky.sun_color.rgb
-        * (sky.sun_color.w * (0.32 * near32 + 0.40 * near512) * smoothstep(-0.03, 0.0, dir.y));
+    var light = sky.sun_color.rgb * (sky.sun_color.w * (0.32 * near32 + 0.40 * near512));
+    if sky.turn[0].w > 0.0 {
+        let to_moon = max(dot(dir, sky.moon.xyz), 0.0);
+        light += MOONLIGHT * (sky.turn[0].w * (0.030 * pow(to_moon, 20.0) + 0.12 * pow(to_moon, 300.0)));
+    }
+    return light * smoothstep(-0.03, 0.0, dir.y);
 }
 
 // Half a step of the screen's 256 up or down, by the pixel's place: a colour

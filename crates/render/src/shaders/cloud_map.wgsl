@@ -41,11 +41,12 @@ const EDGE: f32 = 0.42;
 const WORN: f32 = 0.85;
 
 // The way through the heaps: at most this long, in so many strides, and so
-// many small steps to a stride where there is cloud.
+// many small steps to a stride where there is cloud. It ends before MOST_STEPS:
+// all of it in small steps, and one step back for every stride.
 const REACH: f32 = 7.0;
 const STRIDES: f32 = 40.0;
 const SMALL: i32 = 5;
-const MOST_STEPS: i32 = 120;
+const MOST_STEPS: i32 = 240;
 const TO_THE_LIGHT: i32 = 6;
 
 const VEILS_AT: f32 = 3.6;
@@ -75,12 +76,12 @@ fn heap(p: vec3<f32>) -> vec2<f32> {
     return vec2(clamp((shape - (1.0 - grown * 0.92)) / EDGE, 0.0, 1.0), high);
 }
 
-// The same with it: round billows above, torn wisps at the base. Far off, `fine`
-// 0, it is finer than the map shows, and the mean stands in.
-fn cloud(p: vec3<f32>, fine: f32) -> vec2<f32> {
-    let whole = heap(p);
+// How thick a heap that is `whole` at `p` still is once its edge is worn: round
+// billows above, torn wisps at the base. Far off, `fine` 0, that is finer than
+// the map shows, and the mean stands in.
+fn worn(p: vec3<f32>, whole: vec2<f32>, fine: f32) -> f32 {
     if whole.x <= 0.0 {
-        return whole;
+        return 0.0;
     }
     var billows = 0.45;
     if fine > 0.0 {
@@ -88,8 +89,8 @@ fn cloud(p: vec3<f32>, fine: f32) -> vec2<f32> {
         let detail = noise_at(vec3(at.x, p.y / PERIOD + weather.heaps.z, at.y) * DETAIL);
         billows = mix(billows, detail.g * 0.65 + detail.b * 0.35, fine);
     }
-    let worn = mix(billows, 1.0 - billows, clamp(whole.y * 6.0, 0.0, 1.0)) * WORN;
-    return vec2(clamp((whole.x - worn) / (1.0 - worn), 0.0, 1.0), whole.y);
+    let off = mix(billows, 1.0 - billows, clamp(whole.y * 6.0, 0.0, 1.0)) * WORN;
+    return clamp((whole.x - off) / (1.0 - off), 0.0, 1.0);
 }
 
 // How much of the light reaches `p` through the cloud before it. Light that is
@@ -100,10 +101,12 @@ fn light_at(p: vec3<f32>, fine: f32) -> f32 {
     var gone = 0.0;
     for (var i = 0; i < TO_THE_LIGHT; i++) {
         let at = p + weather.light.xyz * (gone + piece * 0.5);
+        let whole = heap(at);
+        // Its edge matters close by alone.
         if i < 3 {
-            thick += cloud(at, fine).x * piece;
+            thick += worn(at, whole, fine) * piece;
         } else {
-            thick += heap(at).x * piece;
+            thick += whole.x * piece;
         }
         gone += piece;
         piece *= 1.9;
@@ -112,13 +115,16 @@ fn light_at(p: vec3<f32>, fine: f32) -> f32 {
     return max(exp(-thick), 0.55 * exp(-0.22 * thick));
 }
 
-// The heaps along `dir`: light, shade and cover.
+// The heaps along `dir`: light, shade and cover. Long strides through the open
+// sky, and small steps where a heap is by its whole shape: that is wider than
+// what is left of it, so no stride passes over a thin edge.
 fn heaps_in(dir: vec3<f32>, start: f32) -> vec3<f32> {
     let enter = 1.0 / dir.y;
     let leave = min((1.0 + HIGHEST) / dir.y, enter + REACH);
     let stride = (leave - enter) / STRIDES;
     let small = stride / f32(SMALL);
-    var t = enter + stride * start;
+    var t = enter + small * start;
+    // How many small steps are left until the next stride.
     var close = 0;
     var through = 1.0;
     var light = 0.0;
@@ -129,33 +135,30 @@ fn heaps_in(dir: vec3<f32>, start: f32) -> vec3<f32> {
             break;
         }
         let p = dir * t;
-        let fine = 1.0 - smoothstep(5.0, 14.0, t);
-        let here = cloud(p, fine);
-        if here.x <= 0.002 {
-            if close > 0 {
-                close -= 1;
-                t += small;
+        let whole = heap(p);
+        if close == 0 {
+            if whole.x > 0.0 {
+                close = SMALL;
+                t = max(t - stride + small, enter);
             } else {
                 t += stride;
             }
             continue;
         }
-        if close == 0 {
-            // Met one at a stride: back, and on in small steps.
-            close = SMALL + 1;
-            t = max(t - stride + small, enter);
-            continue;
+        close = select(close - 1, SMALL, whole.x > 0.0);
+        let fine = 1.0 - smoothstep(5.0, 14.0, t);
+        let here = worn(p, whole, fine);
+        if here > 0.002 {
+            let thick = here * THICK;
+            let held = through * (1.0 - exp(-thick * small));
+            // Less light comes back out of the thin edge than out of the body.
+            let body = 1.0 - 0.55 * exp(-thick * 0.12);
+            light += held * light_at(p, fine) * body;
+            // The base sees the land, the top the open sky.
+            shade += held * (0.40 + 0.60 * pow(whole.y, 0.7));
+            way += held * t;
+            through *= exp(-thick * small);
         }
-        close = SMALL + 1;
-        let thick = here.x * THICK;
-        let held = through * (1.0 - exp(-thick * small));
-        // Less light comes back out of the thin edge than out of the body.
-        let body = 1.0 - 0.55 * exp(-thick * 0.12);
-        light += held * light_at(p, fine) * body;
-        // The base sees the land, the top the open sky.
-        shade += held * (0.40 + 0.60 * pow(here.y, 0.7));
-        way += held * t;
-        through *= exp(-thick * small);
         t += small;
     }
     let cover = 1.0 - through;
@@ -167,6 +170,10 @@ fn heaps_in(dir: vec3<f32>, start: f32) -> vec3<f32> {
     return vec3(light, shade, cover) * seen;
 }
 
+fn wave(turns: f32) -> f32 {
+    return sin(6.2831853 * turns);
+}
+
 // The high veils: thin, so one look through them is enough. Their streaks run
 // one way, bent a little.
 fn veils_in(dir: vec3<f32>) -> f32 {
@@ -176,7 +183,13 @@ fn veils_in(dir: vec3<f32>) -> f32 {
     // lengths: nothing jumps where the wind's way starts again.
     let along = (2.0 * v.x + v.y) / 32.0;
     let across = (2.0 * v.y - v.x) / 32.0;
-    let bend = (noise_at(vec3(along * 5.0, 0.2, across * 5.0)).a - 0.5) * 0.028;
+    // Bent by waves and not by the noise: 1 of 255 of that is more than a texel
+    // of the finest streaks, and they would bend in steps.
+    let bend = 0.022 * (0.17 * wave(along * 7.0 + across * 4.0 + 0.10)
+        + 0.14 * wave(across * 9.0 - along * 5.0 + 0.37)
+        + 0.10 * wave(along * 11.0 - across * 6.0 + 0.71)
+        + 0.07 * wave(along * 3.0 - across * 13.0 + 0.23)
+        + 0.05 * wave(along * 17.0 + across * 8.0 + 0.55));
     let group = noise_at(vec3(along * 4.0 + 0.1, 0.45 + weather.veils.z, across * 4.0)).a - 0.5;
     let fray = (noise_at(vec3(along * 16.0, 0.7, across * 16.0)).a - 0.5) * 0.0056;
     let across_bent = across + bend;

@@ -123,14 +123,15 @@ impl Settings {
 /// so no benchmark or step-down overrules it", `PROPOSAL_FAR_VIEW.md` 6c).
 /// Used by the game when the child ends and by the child before it writes.
 ///
-/// A benchmark decides the far quality and nothing else: the frame cap stays
-/// what it is in `current`, whatever the answer carries.
+/// A benchmark decides the far quality and nothing else: the frame cap and the
+/// sky stay what they are in `current`, whatever the answer carries.
 pub fn accept_tuned(current: &Settings, tuned: Settings) -> Option<Settings> {
     if current.by_hand {
         None
     } else {
         Some(Settings {
             frame_cap: current.frame_cap,
+            sky: current.sky,
             ..tuned
         })
     }
@@ -171,7 +172,7 @@ mod tests {
                 gpu: gpu.to_string(),
             }),
             by_hand: false,
-            frame_cap: FrameCap::default(),
+            ..Settings::default()
         }
     }
 
@@ -262,41 +263,49 @@ mod tests {
     /// Both values, because a cap that is not written reads back as the
     /// default and only the other one shows it.
     #[test]
-    fn the_frame_cap_survives_a_round_trip() {
+    fn the_frame_cap_and_the_sky_survive_a_round_trip() {
         let (dir, path) = temp_settings("cap");
-        for frame_cap in [FrameCap::Unlimited, FrameCap::Vsync] {
+        for (frame_cap, sky) in [
+            (FrameCap::Unlimited, SkyDetail::Flat),
+            (FrameCap::Vsync, SkyDetail::Clear),
+            (FrameCap::Vsync, SkyDetail::Clouds),
+        ] {
             let s = Settings {
                 frame_cap,
+                sky,
                 ..tuned(60, "gpu")
             };
             save(&path, &s).unwrap();
-            assert_eq!(load(&path), Some(s), "{frame_cap:?}");
+            assert_eq!(load(&path), Some(s), "{frame_cap:?}, {sky:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A settings file from before the cap existed still reads, as capped.
+    /// A settings file from before the cap and the clouds existed still reads:
+    /// capped, and with clouds.
     #[test]
     fn settings_written_before_the_frame_cap_read_as_vsync() {
         let (dir, path) = temp_settings("old");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "(far: Medium, tuned: None, by_hand: true)").unwrap();
         let s = load(&path).expect("an old file reads");
-        assert_eq!(s.frame_cap, FrameCap::Vsync);
+        assert_eq!((s.frame_cap, s.sky), (FrameCap::Vsync, SkyDetail::Clouds));
         assert!(s.by_hand);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The benchmark's answer is a far quality; a cap the player lifted
-    /// while it ran is still lifted afterwards.
+    /// The benchmark's answer is a far quality; a cap the player lifted and a
+    /// sky he chose while it ran are still his afterwards.
     #[test]
-    fn a_benchmark_result_leaves_the_frame_cap_alone() {
+    fn a_benchmark_result_leaves_the_frame_cap_and_the_sky_alone() {
         let current = Settings {
             frame_cap: FrameCap::Unlimited,
+            sky: SkyDetail::Flat,
             ..Settings::default()
         };
         let taken = accept_tuned(&current, tuned(60, "gpu")).expect("not by hand");
         assert_eq!(taken.frame_cap, FrameCap::Unlimited);
+        assert_eq!(taken.sky, SkyDetail::Flat);
         assert_eq!(taken.far, FarQuality::Medium);
     }
 }

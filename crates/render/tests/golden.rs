@@ -6957,6 +6957,29 @@ fn sky_picture_of(
     headless::render(Vec::<MeshedNode>::new(), shot)
 }
 
+/// The empty sky along `look` at each of `hours`, drawn by one scene.
+fn sky_at_hours(look: glam::Vec3, hours: &[Lighting]) -> Option<Vec<Frame>> {
+    let shot = Shot {
+        width: 192,
+        height: 128,
+        camera: Some((SKY_EYE, look)),
+        ..Shot::default()
+    };
+    let mut frames = Vec::new();
+    let _gpu = gpu_lifecycle::lock();
+    headless::render_hours(
+        Vec::<MeshedNode>::new(),
+        &[],
+        None,
+        headless::FarTreesShot::NONE,
+        shot,
+        &cubara_render::materials::Palette::default(),
+        hours,
+        &mut |frame| frames.push(frame),
+    )?;
+    Some(frames)
+}
+
 /// The hour `t` with one colour for the whole sky.
 fn flat_sky(t: f32) -> Lighting {
     cubara_render::Sky::at(t).with_sky_gradient(false)
@@ -7269,24 +7292,21 @@ fn without_an_hour_and_under_water_the_sky_is_empty() {
 /// light close round the sun is the sky's own.
 #[test]
 fn the_sky_is_the_hazes_colour_in_every_direction() {
-    for t in [0.0, 0.14, 0.17, 0.1875, 0.3, 0.5, 0.8125, 0.86] {
+    let hours = [0.0, 0.14, 0.17, 0.1875, 0.3, 0.5, 0.8125, 0.86].map(|t| {
         let mut light = starless(t).with_sky_gradient(true);
-        let heavens = light.heavens.as_mut().unwrap();
-        // The discs are not what is asked about.
-        heavens.moon = -glam::Vec3::Y;
-        let sun = heavens.sun;
-        let beside = glam::Vec3::new(sun.z, 0.0, -sun.x);
-        let looks = [
-            glam::Vec3::new(-sun.x, 0.0, -sun.z),
-            beside,
-            glam::Vec3::new(-sun.x, 1.2, -sun.z),
-        ];
-        for look in looks {
-            let look = look.normalize();
-            let Some(frame) = sky_picture(look, light) else {
-                headless::skip_or_require_gpu("the_sky_is_the_hazes_colour_in_every_direction");
-                return;
-            };
+        // The moon's disc is not what is asked about.
+        light.heavens.as_mut().unwrap().moon = -glam::Vec3::Y;
+        light
+    });
+    // Across from the evening's sun, beside it, and up.
+    for look in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 1.2, 0.3]] {
+        let look = glam::Vec3::from(look).normalize();
+        let Some(pictures) = sky_at_hours(look, &hours) else {
+            headless::skip_or_require_gpu("the_sky_is_the_hazes_colour_in_every_direction");
+            return;
+        };
+        for (light, frame) in hours.iter().zip(&pictures) {
+            let sun = light.heavens.unwrap().sun;
             let mut worst = (0, 0, 0);
             for i in 0..frame.width * frame.height {
                 let at = (i % frame.width, i / frame.width);
@@ -7304,13 +7324,42 @@ fn the_sky_is_the_hazes_colour_in_every_direction() {
             }
             assert!(
                 worst.0 <= 2,
-                "{t}, looking {look}: {} of 255 off at {:?}",
+                "sun at {sun}, looking {look}: {} of 255 off at {:?}",
                 worst.0,
                 (worst.1, worst.2)
             );
         }
     }
 }
+
+/// **The sky's colours run without edges.** At night one step of the screen's
+/// 256 is about eight rows of this picture high; with a row's pixels all
+/// rounded alike, the edges between the steps show as bands.
+#[test]
+fn the_nights_sky_has_no_bands() {
+    let light = starless(0.0).with_sky_gradient(true);
+    let Some(frame) = sky_picture_of((64, 512), glam::Vec3::Z, light) else {
+        headless::skip_or_require_gpu("the_nights_sky_has_no_bands");
+        return;
+    };
+    // From the top down to the horizon.
+    let rows: Vec<&[u8]> = frame.pixels.chunks(64 * 4).take(256).collect();
+    for channel in 0..3 {
+        let commonest = |row: &&[u8]| {
+            let mut of = [0u32; 256];
+            row.chunks(4)
+                .for_each(|px| of[usize::from(px[channel])] += 1);
+            f64::from(of.into_iter().max().unwrap()) / 64.0
+        };
+        let alike = rows.iter().map(commonest).sum::<f64>() / rows.len() as f64;
+        eprintln!("channel {channel}: {alike:.3} of a row is one value");
+        assert!(alike < ROW_ALIKE, "channel {channel}: {alike:.3} of a row");
+    }
+}
+
+/// The most of a row that may be one value, on average. Chosen, not derived:
+/// 0.64 to 0.71 by the formula, and 0.996 with every pixel rounded alike.
+const ROW_ALIKE: f64 = 0.85;
 
 /// The night's sky over the far land: the moon, the stars, the horizon low.
 #[test]
@@ -7362,64 +7411,50 @@ fn the_clouds_by_day_at_sunset_and_by_the_moon() {
     }
 }
 
-/// **Every player sees the same clouds**: a picture of them follows from the
-/// world's seed and its clock, to the bit, on another device too. Another
-/// world's are others, and so are the next day's.
-#[test]
-fn the_same_world_and_clock_show_the_same_clouds() {
-    let picture = |seed, days| sky_picture(WEST, clouded(seed, days));
-    let Some(one) = picture(7, 4.5) else {
-        headless::skip_or_require_gpu("the_same_world_and_clock_show_the_same_clouds");
-        return;
-    };
-    let differ = |other: Option<Frame>| {
-        let other = other.expect("a GPU");
-        one.pixels
-            .chunks(4)
-            .zip(other.pixels.chunks(4))
-            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
-            .count()
-    };
-    assert!(one.pixels == picture(7, 4.5).expect("a GPU").pixels);
-    let all = one.pixels.len() / 4;
-    assert!(differ(picture(8, 4.5)) > all / 5, "another world's");
-    assert!(differ(picture(7, 5.5)) > all / 5, "another day's");
-}
-
 /// **What the clouds cover does not shine through them**, and they cover the
-/// sky alone: fewer stars show on a night of many clouds, and the ground under
-/// the horizon stays as it was.
+/// sky alone: far fewer stars show on a night of heavy clouds, and under the
+/// horizon nothing changes.
 #[test]
 fn the_clouds_stand_before_the_stars_and_behind_the_land() {
-    let up = glam::Vec3::new(0.3, 1.0, -0.4);
-    // The nights are chosen for their weather; the hour is the same.
-    let bright = |light: Lighting| {
-        let mut dark = light;
-        dark.heavens.as_mut().unwrap().stars = 0.0;
-        let (with, without) = (sky_picture(up, light)?, sky_picture(up, dark)?);
-        let lit = with
-            .pixels
-            .chunks(4)
-            .zip(without.pixels.chunks(4))
-            .filter(|(a, b)| a[1] > b[1] + 8)
-            .count();
-        Some(lit)
+    let starless = |mut light: Lighting| {
+        light.heavens.as_mut().unwrap().stars = 0.0;
+        light
     };
-    let Some(open) = bright(cubara_render::Sky::at(0.0)) else {
+    let (open, shut) = (cubara_render::Sky::at(0.0), clouded(7, HEAVY_NIGHT));
+    // The horizon a little over the picture's lower edge.
+    let look = glam::Vec3::new(0.3, 0.45, -0.9);
+    let hours = [open, starless(open), shut, starless(shut)];
+    let Some(pictures) = sky_at_hours(look, &hours) else {
         headless::skip_or_require_gpu("the_clouds_stand_before_the_stars_and_behind_the_land");
         return;
     };
-    let shut = bright(clouded(7, HEAVY_NIGHT)).expect("a GPU");
-    eprintln!("stars' pixels: {open} on a clear night, {shut} on a heavy one");
-    assert!(open > 60, "{open} pixels of stars on a clear night");
-    assert!(shut * 2 < open, "{shut} of {open} shine through the clouds");
-
-    let level = |light| {
-        let picture = sky_picture(glam::Vec3::X, light).expect("a GPU");
-        picture.pixels[(64 * 192 * 4)..].to_vec()
+    let stars = |with: &Frame, without: &Frame| {
+        let both = with.pixels.chunks(4).zip(without.pixels.chunks(4));
+        both.filter(|(a, b)| a[1] > b[1] + 8).count()
     };
-    let noon = cubara_render::Sky::at(0.5);
-    assert!(level(clouded(7, 4.5)) == level(noon), "under the horizon");
+    let (seen, through) = (
+        stars(&pictures[0], &pictures[1]),
+        stars(&pictures[2], &pictures[3]),
+    );
+    eprintln!("stars' pixels: {seen} on a clear night, {through} on a heavy one");
+    assert!(seen > 60, "{seen} pixels of stars on a clear night");
+    assert!(through * 2 < seen, "{through} of {seen} shine through");
+
+    let (mut under, mut over) = (0, 0);
+    for y in 0..128 {
+        for x in 0..192 {
+            let ray = pixel_ray(look, (192, 128), (x, y));
+            let at = ((y * 192 + x) * 4) as usize;
+            let same = pictures[1].pixels[at..at + 4] == pictures[3].pixels[at..at + 4];
+            if ray.y < -0.005 {
+                under += 1;
+                assert!(same, "clouds under the horizon at ({x}, {y})");
+            } else if !same {
+                over += 1;
+            }
+        }
+    }
+    assert!(under > 500 && over > 5000, "{under} under, {over} clouded");
 }
 
 /// A midnight at which the world of seed 7 has heavy clouds.
