@@ -1628,11 +1628,11 @@ impl Renderer {
         self.fades.set_fade(fade);
     }
 
-    /// Slide the detail swaps (the default) or dissolve them (issue #492's
-    /// A/B; [`crate::dissolve`]): with [`Transition::Dither`] a swap's old
-    /// and new nodes are both drawn for the fade
-    /// ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing one of
-    /// them by an ordered-dither mask, and nothing is lowered or raised.
+    /// Dissolve the detail swaps, as the game does, or slide them, as a new
+    /// renderer does until it is told (issue #492; [`crate::dissolve`]). With
+    /// [`Transition::Dither`] a swap's old and new nodes are both drawn for
+    /// the fade ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing
+    /// one of them by an ordered-dither mask, and nothing is lowered or raised.
     /// Set before any node is handed over. The distance morph is the
     /// caller's to leave off ([`set_morph`](Self::set_morph)): dissolving,
     /// every level is drawn at its own heights.

@@ -33,7 +33,7 @@ use cubara_render::{
     TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
-use cubara_world::mesh::mesh_nodes;
+use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
 use crate::streaming::to_meshed_node;
@@ -339,7 +339,7 @@ pub fn run(
         None => desired_nodes(center, (center.y - 2)..=(center.y + 2), &schedule),
     };
     let meshing = Instant::now();
-    let meshed = mesh_nodes(
+    let meshed = mesh_nodes_at_rest(
         &world,
         &mesh_assets.registry,
         &layer_of,

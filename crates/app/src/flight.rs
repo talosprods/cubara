@@ -1777,21 +1777,28 @@ pub fn walk(
     hour: Option<crate::day::Moment>,
 ) -> Option<WalkReport> {
     use crate::game::{load_item_registry, load_recipe_book, Game};
+    // As the game draws at High.
+    let transition = cubara_render::Transition::default();
+    let rings = crate::ring_schedule::Rings::at(FarQuality::High, None);
     let mut game = Game::new();
     let (mut renderer, assets) = Renderer::offscreen(
         size.0,
         size.1,
         game.camera_pose(),
-        crate::arena_capacity::game_capacity(),
+        crate::arena_capacity::capacity_for(
+            rings.schedule(),
+            crate::streaming::VERTICAL_LOD_SQUASH,
+        ),
     )?;
     crate::streaming::set_lod_bands(
         &mut renderer,
-        cubara_world::node::DEFAULT_RING_SCHEDULE,
+        rings.schedule(),
         crate::streaming::VERTICAL_LOD_SQUASH,
         true,
-        cubara_render::Transition::Morph,
+        transition,
     );
-    renderer.set_swap_fade(cubara_render::FADE);
+    renderer.set_transition(transition);
+    renderer.set_swap_fade(transition.fade());
     if let Some(moment) = hour {
         moment.set(&mut renderer);
     }
@@ -1808,7 +1815,9 @@ pub fn walk(
         &crate::game::load_ore_registry(),
         move |name: &str| layers.layer_of(name),
         threads,
-    );
+    )
+    .with_rings(rings)
+    .with_transition(transition);
     let mut far = FarStreaming::new(
         game.world().seed(),
         Arc::clone(game.world().maps()),
@@ -2479,7 +2488,12 @@ pub fn fly_with(
     // frame really took, as in the game (#380 decision 4).
     let mut last_t = 0.0f32;
     loop {
-        let t = start.elapsed().as_secs_f32();
+        // A video's frames are a frame of its display rate apart, however long
+        // each took to draw and write: two runs show the same places.
+        let t = match &video {
+            Some(_) => eyes.len() as f32 / flight.fps.max(1) as f32,
+            None => start.elapsed().as_secs_f32(),
+        };
         if t > flight.seconds {
             break;
         }
@@ -3706,8 +3720,8 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
-            transition: cubara_render::Transition::Morph,
-            swap_fade: cubara_render::FADE,
+            transition: cubara_render::Transition::default(),
+            swap_fade: cubara_render::DITHER_FADE,
             rings: crate::ring_schedule::Rings::GAME,
         }
     }
@@ -3781,7 +3795,7 @@ mod tests {
     /// One of the gate's four flights by name -- `low`, `high`, `down` or
     /// `peak` (toward it) -- as `--bench flight` flies it (`ROADMAP.md`'s
     /// gate item 0, the lead's bench commands). `CUBARA_SWAP_FADE_MS=N`:
-    /// the detail swaps slide over N ms instead of the game's
+    /// the detail swaps dissolve over N ms instead of the game's
     /// ([`cubara_render::FADE`], 250; 0 swaps at once), for an A/B from one
     /// binary.
     fn gate_flight(name: &str) -> Flight {
@@ -3800,11 +3814,11 @@ mod tests {
             far_quad_scale: crate::far_streaming::FAR_QUAD_SCALE,
             far_trees: true,
             morph: true,
-            transition: cubara_render::Transition::Morph,
+            transition: cubara_render::Transition::default(),
             swap_fade: std::env::var("CUBARA_SWAP_FADE_MS")
                 .ok()
                 .and_then(|ms| ms.parse().ok())
-                .map_or(cubara_render::FADE, Duration::from_millis),
+                .map_or(cubara_render::DITHER_FADE, Duration::from_millis),
             rings: crate::ring_schedule::Rings::GAME,
         }
     }

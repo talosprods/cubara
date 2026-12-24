@@ -5043,7 +5043,8 @@ fn mean_colour_over(which: &str, world: &World, area: (i32, i32)) {
 /// that the game draws the peak at levels 0, 1, 2 and 3 in turn. Unlike
 /// [`a_mountain_is_the_same_mountain_at_every_level`], nothing is forced:
 /// each frame is the game's own selection from its eye (`desired_nodes_3d`
-/// at the game's squash, the default rings) and the game's morph, cut to
+/// at the game's squash, the narrow rings of Low), every level at its own
+/// heights as the game draws it (issue #492), cut to
 /// the 256-block square around the peak so that the mountain is all that is
 /// drawn. What changes from frame to frame is what the player sees change
 /// on the way in.
@@ -5092,7 +5093,6 @@ fn the_owners_mountain_at_four_distances() {
             width: 960,
             height: 540,
             camera: Some((eye, look)),
-            morph: Some(game_morph()),
             ..Shot::default()
         };
         let nodes = meshed(&world, nodes);
@@ -6339,7 +6339,7 @@ fn the_sky_under_water_is_the_haze_colour() {
 /// down on the lakes round it. Nothing under that eye is nearer than the
 /// coarser rings draw, so this is the water of a coarse node -- on the
 /// node's own wide cells, its surface at the height a fine node's is --
-/// through the game's own selection and its distance morph.
+/// through the game's own selection, at the node's own heights.
 #[test]
 fn the_lakes_from_the_hill_eye() {
     let world = old_land();
@@ -6348,7 +6348,6 @@ fn the_lakes_from_the_hill_eye() {
         width: 960,
         height: 540,
         camera: Some((eye, glam::Vec3::new(0.5, -1.0, 0.3))),
-        morph: Some(game_morph()),
         ..Shot::default()
     };
     let nodes = meshed(

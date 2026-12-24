@@ -46,16 +46,26 @@ use std::time::Duration;
 
 use crate::arena::NodeId;
 
-/// How a detail swap is shown (issue #492's A/B).
+/// How a detail swap is shown (issue #492).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transition {
     /// The distance morph and the slide (issues #436, #438, #380): the
-    /// game's.
-    #[default]
+    /// game's until 2026-12-24, kept behind `--transition morph`.
     Morph,
     /// The dithered cross-fade of this module; every level at its own
-    /// heights.
+    /// heights. **The game's**: no block shifts and none jumps.
+    #[default]
     Dither,
+}
+
+impl Transition {
+    /// How long the game takes over a swap shown this way.
+    pub const fn fade(self) -> Duration {
+        match self {
+            Self::Morph => crate::fade::FADE,
+            Self::Dither => DITHER_FADE,
+        }
+    }
 }
 
 /// How long a detail swap dissolves (issue #492: "about 400 ms").

@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use cubara_voxel::ChunkCoord;
 use cubara_world::node::{self, NodeKey, RingSchedule};
 
+#[cfg(test)]
 use crate::streaming::VERTICAL_LOD_SQUASH;
 
 /// How much more than the selection the arena holds, for the nodes that are
@@ -148,6 +149,7 @@ pub fn capacity_for(schedule: &RingSchedule, squash: i32) -> ArenaCapacity {
 /// squash: what Low streams by, and the tests that need some arena. The game
 /// asks [`capacity_for`] with the rings of its quality, and again when that
 /// changes (`NodeStreaming::set_rings`).
+#[cfg(test)]
 pub fn game_capacity() -> ArenaCapacity {
     capacity_for(node::DEFAULT_RING_SCHEDULE, VERTICAL_LOD_SQUASH)
 }

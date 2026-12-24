@@ -1303,6 +1303,22 @@ pub fn mesh_nodes(
         .collect()
 }
 
+/// [`mesh_nodes`] with nothing of the morph in them, as the game draws its
+/// nodes at rest (issue #492; [`MeshPool::set_morph`]).
+pub fn mesh_nodes_at_rest(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+    mut nodes: Vec<NodeKey>,
+    blocks: TerrainBlocks,
+) -> Vec<BuiltNode> {
+    nodes.sort();
+    nodes
+        .into_iter()
+        .map(|node| build_node_with(world, registry, layer_of, node, blocks, None))
+        .collect()
+}
+
 /// One meshing job: what to mesh, the world snapshot to mesh it from, and the
 /// registry + texture-layer resolver to resolve solidity and texturing
 /// against.
