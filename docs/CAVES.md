@@ -88,8 +88,8 @@ to 48) inside the node's cell and the eight round it. That is a test, `no_piece_
 
 So an area asks the nodes of the cells it touches and of the cells beside those: **9 nodes for a chunk in the middle of a cell, 16 at a corner**,
 and for each the draws of the one or two storeys its heights touch, but only for the cracks and the nodes whose reach comes near it. That is
-@@DRAWS@@ [M], and nothing farther than 192 blocks away is read. Where the chance is 0 for every storey a chunk's heights touch, it stops after
-one read of `V`.
+50 draws for a chunk of the main levels in the middle and 154 at most [M], and no valley farther than 192 blocks away is read (`READS`).
+Where the chance is 0 for every storey a chunk's heights touch, it stops after one read of `V`.
 The result is a short list of pieces, each with its box, in a fixed order (cell, storey, kind): `Network::over(valley, min, max)`.
 
 - A job (a chunk, a node, a far patch's tile) makes its list once, where it takes its tile today (`WorldGen::over_tile`).
@@ -398,9 +398,9 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 
 | Work | Budget | How estimated |
 |---|---|---|
-| A chunk with no piece in reach (six in seven on the main levels, every one elsewhere) | **1 µs** | 100 to 350 hashes at 3 ns and a few box tests [E]. Where the chance is 0, one read of `V` |
+| A chunk with no piece in reach (two in three on the main levels, every one elsewhere) | **1 µs** | 50 draws in the middle [M] and a few box tests. Where the chance is 0, one read of `V` |
 | A chunk with a gallery | **15 µs** | 256 columns against three stretches of line, then some 800 blocks: a compare each and the rock's number [E] |
-| The mean chunk of the main levels | **4 µs** | one in seven holds a piece [C from 13 km of passage per km² a storey] |
+| The mean chunk of the main levels | **4 µs** | one in three has the box of a piece in reach [M] |
 | A column | less than today | no cave sample; the pit walk only under a sinkhole |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
@@ -411,8 +411,10 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 | Memory | a few hundred bytes a job; 16 lists in the scratch | |
 
 **The budget in one line:** generation of a level-0 chunk gets no slower at the median or at p99 of `--bench worldgen`, and the cave's share of it stays under 4 µs.
-**Step 1 measures it first**, with an example that times `Cracks::over` and `shape` over 1,000 chunks round the four gate eyes
-(as `examples/river_cost` does for the rivers), on a laptop. Step 5 adds the `--bench worldgen` and gate rows.
+**Step 1 measured it first**, on 1,000 chunks of the main levels round the four gate eyes (`examples/cave_plan`). GitHub's Linux, a shared and slower
+machine, gave 1.3 µs for a chunk with nothing in reach; 1.9 µs and 4.6 µs for one with pieces (the pieces, and its 4,096 blocks); 3.1 µs for the
+mean chunk; 1.0 µs for the pieces of a block asked alone; 0.08 µs for a valley's level. A laptop's numbers are pending, and they are the ones
+that count. Step 5 adds the `--bench worldgen` and gate rows.
 
 **Triangles.** Cave walls were 23.3% of the quads of a scene in September [R: `BENCHMARKS.md` ⁴⁷]. With an eighth of the open space, and none
 above the main levels, they should be a few percent [E]. Step 5 counts with `examples/geometry_census`, no GPU needed.
