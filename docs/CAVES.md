@@ -30,7 +30,7 @@ openings §12.22.9 allows. Decisions 2 to 5 of #535 were replaced by the giant c
 
 ## 2. What the player gets
 
-1. **Whole land.** No round pits. The ground is closed, but for the mouths in cliffs. Now and then (about two a square kilometre of land) it has
+1. **Whole land.** No round pits. The ground is closed, but for the mouths in cliffs. Now and then (one or two a square kilometre of land) it has
    sunk: a hollow with a grass slope to walk down, a wall of rock across from that, and a cave in the foot of the wall.
 2. **Mouths in walls.** In a canyon wall and in a cliff: openings as high as the passage behind them. Where a great hall lies in a canyon's wall, the wall
    is open over its whole width: a floor under a roof of rock, with the canyon before it.
@@ -751,7 +751,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 ## 14. Where this design is weakest
 
 1. **Ways in may be too few.** A canyon has plenty. Outside one the ways in are natural cliffs, which are so rare that step 2 found no mouth in
-   4 km² round the gate eyes, and two sinkholes a square kilometre of land: from a random place the nearest is some 350 blocks off. He sees one from its own side
+   4 km² round the gate eyes, and one or two sinkholes a square kilometre of land: from a random place the nearest is some 350 to 500 blocks off. He sees one from its own side
    of the hill only. The levers: `DEPTH` and `TILT`, which let more places sink, and the open wall's rule under any steep column. How many are enough is the owner's to see.
 2. **The grid may still show.** At 25 degrees it no longer looks like streets (§11, set 1), but every crack runs roughly one of two ways, and nodes
    lie some 96 apart. The levers that are left cost little: more jitter, a diagonal in one cell in four.
