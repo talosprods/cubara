@@ -63,9 +63,25 @@ fn on_foot(hollow: &dyn Fn([i32; 3]) -> bool, from: [i32; 3], area: &Reach) -> B
     seen
 }
 
-/// **One network from every question**: what an area finds is what a far larger one
-/// holds of it, piece for piece and in the same order. A chunk, a node, a lone
-/// block and a slab, at the origin, at the world's edge, high up and deep down.
+/// Whether a piece takes a block of an area.
+fn has_a_block_in((reach, piece): &(Reach, Piece), area: &Reach) -> bool {
+    let columns = [0, 2].map(|a| {
+        let first = reach.min[a].max(area.min[a]);
+        first..=reach.max[a].min(area.max[a])
+    });
+    let [xs, mut zs] = columns;
+    zs.any(|z| {
+        xs.clone().any(|x| {
+            let rows = piece.rows(x, z, WHOLE);
+            !rows.is_empty() && rows.start <= area.max[1] && area.min[1] < rows.end
+        })
+    })
+}
+
+/// **One network from every question**: an area finds what a far larger one has of
+/// it, in the same order, and all of it that has a block in the area. A chunk, a
+/// node, a lone block and a slab, at the origin, at the world's edge, high up and
+/// deep down.
 #[test]
 fn cracks_are_the_same_from_any_area() {
     let mut met = [0; 4];
@@ -95,12 +111,19 @@ fn cracks_are_the_same_from_any_area() {
                 continue;
             }
             let got = net.over(&valleys, area.min, area.max);
-            let want: Vec<_> = all.pieces().filter(|p| p.0.meets(&area)).copied().collect();
-            assert_eq!(got.0, want, "seed {seed}, {area:?}");
-            met[kind] += want.len();
+            let mut next = got.pieces().peekable();
+            for piece in all.pieces().filter(|p| p.0.meets(&area)) {
+                if next.next_if_eq(&piece).is_none() {
+                    // Left out: only its box meets the area.
+                    assert!(!has_a_block_in(piece, &area), "{area:?} misses {piece:?}");
+                } else if has_a_block_in(piece, &area) {
+                    met[kind] += 1;
+                }
+            }
+            assert_eq!(next.next(), None, "seed {seed}, {area:?}");
         }
     }
-    assert!(met.iter().all(|&n| n > 700), "pieces met: {met:?}");
+    assert!(met.iter().all(|&n| n > 300), "pieces met: {met:?}");
 }
 
 /// **A piece keeps to the cells round its nodes**, so no area need ask others: a
@@ -426,12 +449,13 @@ fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
         let main = (highest - lowest + 1) as usize;
         assert!((4..=5).contains(&main), "{main} main levels");
         let cracks = 2.0 * 100.0 * 100.0;
+        let open = f64::from(GALLERY_CHANCE) / 256.0;
         for (k, &n) in galleries.iter().enumerate() {
             let over = floor_of(highest - k as i32) - valley;
             let want = if k < main {
-                cracks * 0.3
+                cracks * open
             } else {
-                cracks * 0.3 * f64::from((DEEP_END + over).max(0)) / 288.0
+                cracks * open * f64::from((DEEP_END + over).max(0)) / 288.0
             };
             // (One in 256 is the finest a chance can be.)
             let off = (f64::from(n) - want).abs();
@@ -450,7 +474,8 @@ fn nothing_under_the_deep_and_nothing_over_the_main_levels() {
     for y in [-20_000, -720, 720, 20_000] {
         reads.set(0);
         let asked = ASKED.get();
-        let found = net.over(&counted, [96, y, 96], [111, y + 15, 111]);
+        // In the middle of a square, where every crack round it is in that square.
+        let found = net.over(&counted, [248, y, 248], [263, y + 15, 263]);
         assert!(found.is_empty());
         assert_eq!(reads.get(), 1, "reads at {y}");
         // The land's level here is a hash itself.

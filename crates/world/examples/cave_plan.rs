@@ -5,7 +5,7 @@
 //! cargo run --release -p cubara-world --example cave_plan -- <folder>
 //! ```
 //!
-//! For three chances of a gallery, for cells of three sizes and for a grid that runs
+//! For four chances of a gallery, for cells of three sizes and for a grid that runs
 //! along the map's axes, it writes two pictures into the folder, one pixel a block:
 //!
 //! - `plan-*.ppm`: the land round the gate's valley from above, 2,048 blocks square,
@@ -54,9 +54,10 @@ const COLOURS: [[u8; 3]; 12] = [
 
 /// A name for the pictures, how many blocks wide the cells of the grid are, whether
 /// the grid is turned to the angle the caves have, and the chance of a gallery.
-const KINDS: [(&str, i64, bool, i32); 6] = [
+const KINDS: [(&str, i64, bool, i32); 7] = [
     ("chance-025", 64, true, 64),
     ("chance-030", 64, true, 77),
+    ("chance-034", 64, true, GALLERY_CHANCE),
     ("chance-035", 64, true, 90),
     ("cell-048", 48, true, GALLERY_CHANCE),
     ("cell-096", 96, true, GALLERY_CHANCE),
