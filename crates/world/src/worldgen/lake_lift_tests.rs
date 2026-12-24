@@ -209,6 +209,7 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
                     }
                 }
             }
+            println!("lake {:x} ({:.0}, {:.0}) r {:.0}: {here} trunk points, running dry total {dry}, plateau total {plateau}", l.id, l.x, l.z, l.r);
             lakes_looked_at += i32::from(here > 0);
         }
     }
