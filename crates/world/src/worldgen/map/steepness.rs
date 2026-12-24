@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::{LandField, LandRules};
+use super::provisional::ISLAND_STEEP;
 use super::rock::{fault, fold_tilt, Stack};
 use super::{LEVELS, SPACING};
 
@@ -326,6 +327,8 @@ pub struct RangeSteepness {
     /// Which of the rock's tilts are on, for the comparison with the prototype's
     /// modes: the folds, the faults. Both on is the rock.
     parts: (bool, bool),
+    /// The land field the islands are asked of, when the land has islands.
+    isles: Option<LandField>,
     shared: Mutex<Shared>,
 }
 
@@ -353,12 +356,26 @@ impl RangeSteepness {
 
     /// The same relief on the land of `rules`: the plateaus ask that land
     /// whether their ring stands dry.
-    pub fn with_rules(self, rules: LandRules) -> Self {
+    pub fn with_rules(mut self, rules: LandRules) -> Self {
         *self.shared.lock().unwrap() = Shared {
             land: LandField::with_rules(self.seed, rules),
             known: BTreeMap::new(),
         };
+        self.isles = rules
+            .islands
+            .then(|| LandField::with_rules(self.seed, rules));
         self
+    }
+
+    /// On an island the land is at least [`ISLAND_STEEP`], so that it stands
+    /// high enough over the water to show (`docs/LAND.md` §4.2).
+    fn on_an_island(&self, level: usize, x: f64, z: f64, steep: f64) -> f64 {
+        match &self.isles {
+            Some(land) if ISLAND_STEEP[level] > steep && land.on_island(x, z) => {
+                ISLAND_STEEP[level]
+            }
+            _ => steep,
+        }
     }
 
     /// The same land with rock layers (§12.15). Nothing in the game asks for
@@ -397,6 +414,7 @@ impl RangeSteepness {
             plateaus,
             rock: None,
             parts: (true, true),
+            isles: None,
             shared: Mutex::new(Shared {
                 land: LandField::new(seed),
                 known: BTreeMap::new(),
@@ -570,12 +588,12 @@ impl Steepness for RangeSteepness {
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let r = self.relief(near, x, z);
-        Self::steep_of(level, coast, r)
+        self.on_an_island(level, x, z, Self::steep_of(level, coast, r))
     }
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
         let r = self.relief(near, x, z);
-        let steep = Self::steep_of(level, coast, r);
+        let steep = self.on_an_island(level, x, z, Self::steep_of(level, coast, r));
         match self.rock {
             Some(ref stack) if level >= 2 => {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);

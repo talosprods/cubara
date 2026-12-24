@@ -270,7 +270,7 @@ impl<S: Steepness> RegionBuilder<S> {
         let near = self.steep.near(lo, hi);
         let (slo, shi) = window.blocks();
         let seas = NearSeas::over(slo, shi);
-        let sampler = LandSampler::new(&self.land, &seas);
+        let sampler = LandSampler::new(&self.land, &seas).for_level(window.level);
         let env = LineEnv {
             seed: self.seed,
             land: &sampler,

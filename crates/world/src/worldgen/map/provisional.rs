@@ -68,7 +68,7 @@ pub const SIGHT_SLOPE: f64 = 0.006;
 /// `a_world_of_continents_and_seas` holds it (`docs/LAND.md` §3.2).
 ///
 /// PROVISIONAL: filled in by us (#569): 27.5% within his 25 to 30.
-pub const SEA_BIAS_DECIDED: f64 = 0.403;
+pub const SEA_BIAS_DECIDED: f64 = 0.349;
 
 /// How deep an arm of the sea cuts into the land field at its core. The field
 /// rises by about 1 in 130 km inland, so 0.9 lets an arm reach about 100 km
@@ -130,3 +130,39 @@ pub const ARM_ROUGH: f64 = 1.2;
 ///
 /// PROVISIONAL: filled in by us (#569).
 pub const INLAND_DISC_STEPS_DECIDED: i64 = 8;
+
+/// The side of the cell that holds one island candidate, in blocks: from any
+/// place at open sea an island's middle is at most 6 km away, and an island of
+/// 40 blocks shows from 8 km by the rule of sight (`docs/LAND.md` §4.2).
+///
+/// PROVISIONAL: filled in by us (#569); 4,096 is never lost at sea, 16,384
+/// fewer and larger islands.
+pub const ISLAND_CELL: f64 = 8192.0;
+/// The least and the most an island's radius is, in blocks, before its outline
+/// is wobbled by [`ISLAND_WOBBLE`]; small ones are the most common. The design
+/// names 200 to 700; the most is 600 here so that an island with its wobble
+/// stays inside the 24 nodes a window of map level 3 needs round a region.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ISLAND_RADIUS: (f64, f64) = (200.0, 600.0);
+/// How far an island's outline moves in and out, as a share of its radius.
+pub const ISLAND_WOBBLE: f64 = 0.15;
+/// An island stands where the field of the sea at its middle lies under this:
+/// about 4 km off the coast, clear of every river's mouth.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ISLAND_OFF: f64 = -0.03;
+/// The land field in the middle of an island.
+pub const ISLAND_PEAK: f64 = 0.25;
+/// The least the steepness of map levels 2 and 3 is on an island, so that one
+/// of 200 blocks stands about 40 high and shows from 8 km; without it a plain
+/// island of 300 blocks would be 10 high and show from 1.5 km.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.25];
+/// The share of the inland seas' candidates the decided land keeps: with fewer
+/// arms than land, more discs are whole land, and without this there are 71 to
+/// 104 inland seas where the land the game has holds 57 to 79.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const INLAND_KEEP_DECIDED: f64 = 0.68;

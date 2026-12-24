@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
-use super::land::{LandField, LandRules, LandSampler, NearSeas};
+use super::land::{LandField, LandRules, LandSampler, NearSeas, ISLAND_LEVEL};
 use super::level::compute_window;
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
@@ -347,7 +347,7 @@ impl Maps {
         };
         let (lo, hi) = window.blocks();
         let near = NearSeas::over(lo, hi);
-        let sampler = LandSampler::new(&self.land, &near);
+        let sampler = LandSampler::new(&self.land, &near).for_level(level);
         let spacing = SPACING[level];
         let steep_near = self.steep.near(
             [
@@ -1376,18 +1376,32 @@ impl View<'_> {
     /// corners are made once for a patch ([`LandCorners`]): one definition for
     /// a single sample and for a patch, to the bit.
     pub(crate) fn land_at(&self, x: f64, z: f64) -> f64 {
+        self.land_of(x, z)
+    }
+
+    /// The field itself at a place, as this view's map level sees it: with the
+    /// islands from [`ISLAND_LEVEL`] on.
+    fn land_exact(&self, x: f64, z: f64) -> f64 {
+        if self.level >= ISLAND_LEVEL {
+            self.maps.land.sample_near(&self.near, x, z).0
+        } else {
+            self.maps.land.seas_near(&self.near, x, z).0
+        }
+    }
+
+    fn land_of(&self, x: f64, z: f64) -> f64 {
         let Some(cell) = LAND_CELL[self.level] else {
-            return self.maps.land.sample_near(&self.near, x, z).0;
+            return self.land_exact(x, z);
         };
         #[cfg(test)]
         if self.exact_land {
-            return self.maps.land.sample_near(&self.near, x, z).0;
+            return self.land_exact(x, z);
         }
         let k = self.land_mix(cell, x, z);
         // Near a coast the field is slow (a few 1e-5 a block) and a mix that is
         // out by 1e-4 puts the shore tens of blocks off: there it is read exactly.
         if k.abs() < LAND_ZONE[self.level] {
-            return self.maps.land.sample_near(&self.near, x, z).0;
+            return self.land_exact(x, z);
         }
         k
     }
@@ -1405,12 +1419,7 @@ impl View<'_> {
         let table = self.land.get_or_init(|| self.land_corners(cell));
         let corner = |di: i64, dj: i64| {
             let (i, j) = (cx as i64 + di, cz as i64 + dj);
-            let at = || {
-                self.maps
-                    .land
-                    .sample_near(&self.near, i as f64 * l, j as f64 * l)
-                    .0
-            };
+            let at = || self.land_exact(i as f64 * l, j as f64 * l);
             table
                 .get(i, j)
                 .map_or_else(at, |slot| *slot.get_or_init(at))
