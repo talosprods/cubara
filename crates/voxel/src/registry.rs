@@ -1024,18 +1024,18 @@ mod tests {
         }
     }
 
-    /// **The game's assets hold every colour of a canyon's rock**
-    /// (`crate::rock`, `docs/PHASE3_ARCHITECTURE.md` §12.21.9), each a block
+    /// **The game's assets hold every rock of the table**
+    /// (`crate::rock`, `docs/ROCK_LAYERS.md` §4.1), each a block
     /// of its own that is stone in everything but its name and its texture:
     /// what it drops, the tool it needs, how hard it is.
     #[test]
-    fn the_real_assets_define_every_colour_of_the_rock() {
+    fn the_real_assets_define_every_rock() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let registry = BlockRegistry::load(&root.join("blocks")).unwrap();
         registry.validate_textures(&root.join("textures")).unwrap();
         let stone = registry.id_of("cubara:stone").unwrap();
         let mut ids = vec![stone];
-        for colour in crate::rock::PALETTE {
+        for colour in crate::rock::ROCKS {
             let id = registry
                 .id_of(colour.block)
                 .unwrap_or_else(|| panic!("assets/blocks defines no {}", colour.block));
