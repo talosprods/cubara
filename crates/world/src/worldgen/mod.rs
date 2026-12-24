@@ -135,11 +135,11 @@ impl TerrainBlocks {
         [stone; cubara_voxel::rock::COLOURS]
     }
 
-    /// Whether `block` is solid: anything but air and water.
+    /// Whether `block` is solid: anything but air, water and a plant.
     ///
     /// **Solidity without a registry** (issue #340 decision 6). `World` is
     /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and
-    /// water is the only material that is not solid, so its ids answer it.
+    /// water and plants are all that is not solid, so their ids answer it.
     /// Every reader of a block that asks "is something standing here" asks
     /// this, an edit and a generated cell alike.
     pub fn is_solid(self, block: BlockId) -> bool {
