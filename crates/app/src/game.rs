@@ -788,7 +788,7 @@ impl Game {
     /// The time of the frame in seconds, for what turns and bobs: the server's
     /// ticks and the part of one since the last.
     pub fn floor_time(&self) -> f64 {
-        self.server_tick as f64 * TICK_DT as f64 + self.since_tick as f64
+        self.server_tick as f64 * TICK_DT as f64 + self.since_tick
     }
 
     /// How every item looks on the floor, for the renderer.

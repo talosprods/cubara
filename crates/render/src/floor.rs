@@ -731,7 +731,7 @@ mod tests {
     /// Every triangle faces the way its normal says, or the pipeline's
     /// back-face cull would eat it.
     fn faces_outward(v: &[FloorVertex]) {
-        for t in v.chunks_exact(3) {
+        for t in v.as_chunks::<3>().0 {
             let [a, b, c] = [0, 1, 2].map(|i| glam::Vec3::from(t[i].pos));
             let n = (b - a).cross(c - a);
             assert!(n.dot(glam::Vec3::from(t[0].normal)) > 0.0, "{t:?}");
