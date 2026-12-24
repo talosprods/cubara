@@ -718,7 +718,8 @@ impl CloudMaps {
     pub(crate) fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let now = self.clouds.days;
         let exact = |pair: Pair| (pair.from, pair.to) == (Some(now), now);
-        if self.plan.shown.is_some_and(exact) {
+        // After a jump an old map goes by the time of now, and is not of it.
+        if !self.plan.jumped && self.plan.shown.is_some_and(exact) {
             return;
         }
         self.plan = Plan::new(now, self.plan.tiles);
