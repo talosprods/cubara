@@ -65,7 +65,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_1",
         texture: "rock_1",
-        srgb: [153, 158, 133],
+        srgb: [163, 153, 127],
         ore: Some("cubara:emerald_ore"),
         size: GEM,
         cards: 1,
@@ -73,7 +73,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_2",
         texture: "rock_2",
-        srgb: [199, 107, 77],
+        srgb: [187, 114, 85],
         ore: Some("cubara:iron_ore"),
         size: FULL,
         cards: 4,
@@ -81,7 +81,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_3",
         texture: "rock_3",
-        srgb: [158, 58, 50],
+        srgb: [149, 70, 55],
         ore: Some("cubara:power_ore"),
         size: SMALLER,
         cards: 2,
@@ -89,7 +89,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_4",
         texture: "rock_4",
-        srgb: [224, 145, 92],
+        srgb: [211, 146, 102],
         ore: Some("cubara:copper_ore"),
         size: FULL,
         cards: 3,
@@ -97,7 +97,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_5",
         texture: "rock_5",
-        srgb: [140, 92, 77],
+        srgb: [141, 97, 77],
         ore: None,
         size: 0,
         cards: 2,
@@ -105,7 +105,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_6",
         texture: "rock_6",
-        srgb: [237, 209, 163],
+        srgb: [234, 203, 163],
         ore: None,
         size: 0,
         cards: 2,
@@ -113,7 +113,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_7",
         texture: "rock_7",
-        srgb: [194, 153, 110],
+        srgb: [191, 151, 113],
         ore: None,
         size: 0,
         cards: 2,
@@ -121,7 +121,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_8",
         texture: "rock_8",
-        srgb: [219, 201, 173],
+        srgb: [221, 196, 168],
         ore: None,
         size: 0,
         cards: 2,
@@ -129,7 +129,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_9",
         texture: "rock_9",
-        srgb: [72, 70, 76],
+        srgb: [88, 73, 68],
         ore: Some("cubara:coal_ore"),
         size: FULL,
         cards: 4,
@@ -137,7 +137,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_10",
         texture: "rock_10",
-        srgb: [226, 178, 62],
+        srgb: [213, 168, 83],
         ore: Some("cubara:gold_ore"),
         size: SMALLER,
         cards: 2,
@@ -145,7 +145,7 @@ pub const ROCKS: [Rock; 11] = [
     Rock {
         block: "cubara:rock_11",
         texture: "rock_11",
-        srgb: [206, 222, 230],
+        srgb: [219, 216, 211],
         ore: Some("cubara:diamond_ore"),
         size: GEM,
         cards: 2,
