@@ -236,8 +236,10 @@ So tests compare open cells only.
 | A queue flood on the same boxes | 61 to 819 us median: it has a bad case, the bits do not |
 | Cells that differ from a queue flood | 0 of 27.6 million, 0 of 37 million |
 | Chunks with faces that need a flood | hills with caves 130 of 308; steep 209 of 530; no caves 10 of 150 |
+| The solver as it was built (step 3), GitHub's machine, two runs | a torch 16 and 28 us, daylight in a cave 7 and 13 us |
+| A chunk's light with the land's facts at hand (step 5), the same machine | 6 to 14 us in the mean, 55 at p99 |
 
-The two bit solvers differ by a factor of two and nobody has found out why; the budget uses the slow one.
+The first two bit solvers differ by a factor of two and nobody has found out why; the budget uses the slow one. The third does less: it stops when every cell has its light, and steps no row light cannot come from.
 
 ### 5.4 Coarse levels: a formula, not a solve
 
@@ -662,7 +664,7 @@ So it fits in the likely case and takes most of the room. That is why step 7 cou
 
 | What | Budget |
 |---|---|
-| A level-0 mesh job | +0.11 ms a channel that needs a flood [M]; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
+| A level-0 mesh job | 0.03 ms a channel that needs a solve [M]; while a view loads 0.08 to 0.2 ms a chunk [M], nearly all of it the land's facts; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
 | A coarse mesh job | +10% at most, with what the light does to the mesh; the light itself is under 1% [M] (§5.4) |
 | Cold start | +10%, measured with `node_burst_report` and the flight's first load |
 | `FactsCache` | at most 12,288 chunks: 6 MB, and 1,024 chunk columns of tops: 1 MB [C] |
@@ -789,6 +791,7 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - Sees: dark caves at every distance, shade under trees and roofs, light falling in through a hole, deep water going dark.
 - **First commit: count.** Light in `MaskCell`, and `geometry_census` on the game's own land: valley, pass, peak, a river, a canyon, a cave country, with a switch for the merge key. No GPU needed. More than +3%: §10.1's lever.
 - Then corner light, the diagonal, `parent_sky` and the morph level on every vertex, §6.3's shader lines, the light in the tree models, the relight jobs.
+- A level-0 job gives the chunk it generated, before the edits, to `FactsCache`. Without that the land is generated once for its blocks and once for its light.
 - Files: `voxel/src/{voxel,parent,watertight,late_cover}.rs`, `world/src/mesh.rs`, `shaders/{light (new),mesh,water,cover,trees,far,far_trees}.wgsl`, `render/src/{trees,far_trees}.rs`, `app/src/{game,streaming,arena_capacity}.rs`.
 - A flag `--light off` (level 15 everywhere, light out of the merge key) stays in the build, so one build can be measured against itself.
 - After 4, 5, 6. Costs: §10.1 and §10.2; the arena must still hold the worst selection. Goldens with caves, trees or lakes change; the PR lists each and says why the new one is right.
