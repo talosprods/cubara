@@ -2184,30 +2184,38 @@ impl NodeStreaming {
         self.drain_meshes(renderer, laps);
     }
 
-    /// Force a re-mesh of the chunk `cc` (e.g. after an edit): the worker
-    /// re-reads the edit overlay, and the next [`update`](Self::update)'s
+    /// Force a re-mesh of `chunks`, in which something changed: the workers
+    /// re-read the edit overlay, and the next [`update`](Self::update)'s
     /// `drain_meshes` swaps the geometry in atomically, so there's no gap.
     ///
-    /// Always re-meshes `cc`'s level-0 node, not whatever node is currently
-    /// resident there: an edit only ever happens within player reach, which
-    /// is well inside the always-full-resolution near field the ring
-    /// schedule keeps around the player (`World::node_at`'s doc comment) --
-    /// a coarser node can never be the one actually representing an
-    /// editable chunk.
+    /// Always their level-0 nodes: a coarser node does not show edits
+    /// (`World::node_at`). **Only where one is drawn or may be**: what a
+    /// player does is within his reach, but water runs on to where the ground
+    /// is drawn coarser (`docs/WATER_FLOW.md` §6.3), four times a second, and
+    /// a node asked for later is meshed from the world as it is then.
     ///
-    /// The job gets a [`World::snapshot`] taken now (issue #387): the edit is
-    /// in it, and the tick that follows does not copy the world for it.
-    pub fn invalidate(&mut self, world: &World, cc: ChunkCoord) {
-        let node = NodeKey::containing(cc, 0);
-        self.mesh_pool.cancel([node]);
+    /// The jobs share one [`World::snapshot`] taken now (issue #387): the
+    /// edits are in it, and the tick that follows does not copy the world for
+    /// it.
+    pub fn invalidate(&mut self, world: &World, chunks: &[ChunkCoord]) {
+        let nodes: Vec<(NodeKey, Option<NodeKey>)> = chunks
+            .iter()
+            .map(|&cc| NodeKey::containing(cc, 0))
+            .filter(|n| self.selection.contains(n) || self.resident.contains(n))
+            // Its own earlier mesh, if it has one, waits for it: what was just
+            // broken or placed is what the player looks at.
+            .map(|n| (n, self.resident.contains(&n).then_some(n)))
+            .collect();
+        if nodes.is_empty() {
+            return;
+        }
+        self.mesh_pool.cancel(nodes.iter().map(|&(n, _)| n));
         let snapshot = Arc::new(world.snapshot());
-        // Its own earlier mesh waits for it: what was just broken or placed
-        // is what the player looks at.
         self.mesh_pool.request_all(
             &snapshot,
             &self.registry,
             &self.layer_of,
-            [(node, Some(node))],
+            nodes,
             self.blocks,
         );
     }
@@ -2450,14 +2458,6 @@ impl NodeStreaming {
         // Where the eye is now, if it has gone on since.
         let eye_in = self.center.filter(|c| self.searched.contains(c));
         let ahead = self.ahead(eye_in.unwrap_or(done.center));
-        // Nothing in flight is worth finishing once nothing asks for it --
-        // not seen, drawing no held node's space, and not what the far hole
-        // waits for -- that is work, not geometry, and cancelling it is what
-        // keeps walking back and forth from queueing meshes nobody wants.
-        let wanted =
-            |n: &NodeKey| self.visible.contains(n) || replacing.contains(n) || ahead.contains(n);
-        let unwanted: Vec<NodeKey> = self.mesh_pool.in_flight().filter(|n| !wanted(n)).collect();
-        self.mesh_pool.cancel(unwanted);
         for &node in &unload_now {
             self.resident.remove(&node);
             self.veiled.remove(&node);
@@ -2467,6 +2467,21 @@ impl NodeStreaming {
                 self.swap_lags.push(lag);
             }
         }
+        // Nothing in flight is worth finishing once nothing asks for it --
+        // not seen, drawing no held node's space, and not what the far hole
+        // waits for -- that is work, not geometry, and cancelling it is what
+        // keeps walking back and forth from queueing meshes nobody wants. But
+        // a drawn node is being meshed again because something in it changed:
+        // given up, it would show what is no longer there until the next
+        // change, and nobody would ask for it.
+        let wanted = |n: &NodeKey| {
+            self.visible.contains(n)
+                || replacing.contains(n)
+                || ahead.contains(n)
+                || self.resident.contains(n)
+        };
+        let unwanted: Vec<NodeKey> = self.mesh_pool.in_flight().filter(|n| !wanted(n)).collect();
+        self.mesh_pool.cancel(unwanted);
         self.held = held.into_iter().collect();
         // Asked for: what is seen and not drawn, and -- seen or not -- what
         // draws a held node's space, without which it could never go, and
@@ -3155,9 +3170,12 @@ impl NodeStreaming {
                 // being meshed: remember what it joins, but do not upload it.
                 // Merely not seen is no reason: a node still asked for is
                 // seen, or draws a held node's space where the search cannot
-                // tell (`take_answer`).
-                if !self.selection.contains(&built.node)
-                    || self.sure.hidden(built.node, &self.visible)
+                // tell (`take_answer`). Nor is any of it for a node that is
+                // drawn: as long as it is, it shows the world as it is.
+                let drawn = self.resident.contains(&built.node);
+                if !drawn
+                    && (!self.selection.contains(&built.node)
+                        || self.sure.hidden(built.node, &self.visible))
                 {
                     return None;
                 }
@@ -4418,6 +4436,61 @@ mod tests {
                 "{n:?} given up while held for"
             );
         }
+    }
+
+    /// `docs/WATER_FLOW.md` §6.3: what changed is meshed again where level 0
+    /// is drawn. Water that runs on beyond asks the workers for nothing.
+    #[test]
+    fn a_changed_chunk_is_meshed_again_only_where_level_0_is_drawn() {
+        let mut s = real_streaming();
+        let near = ChunkCoord::new(3, 4, -2);
+        let far = ChunkCoord::new(near.x + 14, near.y, near.z);
+        s.selection = Selection::of(selection_round(near));
+        let [here, there] = [near, far].map(|cc| NodeKey::containing(cc, 0));
+        assert!(s.selection.contains(&here) && !s.selection.contains(&there));
+        s.invalidate(&World::new(), &[near, far]);
+        assert!(s.mesh_pool.is_in_flight(here));
+        assert!(!s.mesh_pool.is_in_flight(there), "a mesh nobody draws");
+    }
+
+    /// A drawn chunk that changed shows it, though the search does not see the
+    /// chunk, or another level is to draw it soon: water runs behind the
+    /// player too. Given up, the old mesh stood there when he turned round.
+    #[test]
+    fn a_drawn_chunk_that_changed_is_never_given_up() {
+        let mut s = real_streaming();
+        let center = ChunkCoord::new(3, 4, -2);
+        let selected = selection_round(center);
+        let world = World::new();
+        let ground = |x: i32, z: i32| {
+            let top = world.surface_height(x * 16, z * 16);
+            ChunkCoord::from_block(x * 16, top, z * 16)
+        };
+        // One drawn where the search does not look, and one held: it has left
+        // the selection, and what draws its space is not there yet.
+        let (behind, held) = (ground(9, -2), ground(30, -2));
+        let [unseen, leaving] = [behind, held].map(|cc| NodeKey::containing(cc, 0));
+        s.resident.extend([unseen, leaving]);
+        s.invalidate(&world, &[behind, held]);
+        let camera = NodeKey::containing(center, 0);
+        let mut done = answer_of(&s, center, selected.iter().copied(), [camera]);
+        done.sure = Sure::NOTHING;
+        s.take_answer(done);
+        assert!(s.resident.contains(&unseen) && s.held.contains(&leaving));
+        for n in [unseen, leaving] {
+            assert!(s.mesh_pool.is_in_flight(n), "{n:?} is given up");
+        }
+        let mut built = Vec::new();
+        for _ in 0..4_000 {
+            built.extend(s.mesh_pool.poll());
+            if built.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let drawn: HashSet<NodeId> = s.take_meshes(built).iter().map(|m| m.id).collect();
+        let both = HashSet::from([to_node_id(unseen), to_node_id(leaving)]);
+        assert_eq!(drawn, both, "the new mesh is not drawn");
     }
 
     /// A mesh that lands is drawn while its node is selected and may be

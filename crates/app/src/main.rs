@@ -1081,9 +1081,8 @@ impl ApplicationHandler for App {
                 // The only place `Instant::now()` appears -- `Game::advance` turns
                 // this wall-clock `dt` into fixed sim ticks without ever reading
                 // the clock itself (`ARCHITECTURE.md` Rule 1, §9).
-                for cc in self.game.advance(dt) {
-                    streaming.invalidate(self.game.world(), cc);
-                }
+                let changed = self.game.advance(dt);
+                streaming.invalidate(self.game.world(), &changed);
                 // A bench or furnace opens as a message from the server, which
                 // `advance` just applied -- so this is where the mouse learns.
                 self.follow_screen();
