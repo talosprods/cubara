@@ -1454,7 +1454,10 @@ impl ChunkArena {
         // `node_ids_sort_by_level_first_so_truncation_drops_the_coarsest` rather
         // than by this comment.
         'nodes: for (id, slot) in &self.slots {
-            if !frustum.intersects_aabb(&slot.aabb) || veil.hides(*id) {
+            if !frustum.intersects_aabb(&slot.aabb)
+                || slot.cover == crate::dissolve::HIDDEN
+                || veil.hides(*id)
+            {
                 continue;
             }
             // A node is drawn whole or not at all: never half its faces
@@ -1540,12 +1543,11 @@ impl ChunkArena {
     /// (`crate::trees::TreePlacement::drop`), and a cell whose mean rounds
     /// up to its highest column has a drop and no rise.
     ///
-    /// **A node a swap is dissolving does not stand late** (`--transition
-    /// dither`, issue #492): what replaces it has landed and the dissolve
-    /// shows the change, with its own backstop against the sky
-    /// (`crate::dissolve`). A cover -- drawn whole, not dithered -- would
-    /// stand over the dissolve and go on one frame at its end. Under the
-    /// morph no node dissolves, and this changes nothing.
+    /// **A node coming in, or staged, does not stand late** (issue #492): it
+    /// is what the rest was waiting for. One going out does until it has
+    /// gone, or the sky its cover hid would show again for the time of the
+    /// dissolve; where swaps dissolve a cover is drawn behind everything
+    /// (`scene.rs`), so it never stands over the dissolve itself.
     ///
     /// **Nor does a node behind the veil** (issue #465, [`crate::veil`]):
     /// nothing of it is drawn, its cover no more than its mesh. The cover
@@ -1582,7 +1584,7 @@ impl ChunkArena {
                 pos: [i32::MIN; 3],
             };
             for (id, slot) in self.slots.range(coarse..) {
-                if slot.cover != crate::dissolve::FULL {
+                if slot.cover[0] < 1.0 {
                     continue;
                 }
                 let Some(reach) = reach.get(id.level as usize).copied().flatten() else {

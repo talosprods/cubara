@@ -137,6 +137,10 @@ fn vs_late(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return tree_colour(in);
+}
+
+fn tree_colour(in: VsOut) -> vec4<f32> {
     let n = in.normal;
 
     // Negative `layer` (the silhouette) reads `color`; a non-negative one

@@ -55,7 +55,16 @@ pub(crate) fn dissolve_wgsl() -> String {
         );
         source = source.replacen(from, to, 1);
     }
-    source + include_str!("shaders/dissolve.wgsl")
+    source + include_str!("shaders/dither.wgsl") + include_str!("shaders/dissolve.wgsl")
+}
+
+/// [`TREES_WGSL`] with the trees' dissolve (issue #492;
+/// `tree_dissolve.wgsl`): a module of its own, so the resting trees' is what
+/// it was.
+pub(crate) fn tree_dissolve_wgsl() -> String {
+    TREES_WGSL.to_string()
+        + include_str!("shaders/dither.wgsl")
+        + include_str!("shaders/tree_dissolve.wgsl")
 }
 
 /// [`dissolve_wgsl`]'s edits of [`MESH_WGSL`]: what to find, once, and what
@@ -266,7 +275,7 @@ mod tests {
             "fn fs_main(",
             "fn mesh_vertex(",
             "fn mesh_colour(",
-            "cover: vec2<f32>,",
+            "@interpolate(flat) cover: vec2<f32>,",
         ] {
             assert_eq!(source.matches(once).count(), 1, "`{once}`");
         }
