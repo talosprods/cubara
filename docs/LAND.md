@@ -592,6 +592,30 @@ against `an_island_is_a_function_of_its_cell`; the two-window tests, the undercu
 `every_river_ends_in_the_sea_or_a_basin` by a mistake put in (the last went red by itself, on
 the step named above).
 
+**On in the game as world version 9 (#605), and what that showed.** The game's
+maps take the decided rules; `Maps::new` stays on the as-built land until step 3.
+The switch turned 50 tests red. Most stood on a place or a seed of the old land
+and were moved; the pins and three map pictures were made anew (the pull request
+lists each, old and new). Five things were loosened or left out and are open:
+
+1. The coarse light on map-level-2 cells is too bright on steeper ground (100
+   of 1,165 cells; the line was 1 in 20 and is 1 in 10 for now).
+2. A river's top block of water stands a block over a bank at the sea's level,
+   its side open, on the flat strip before a mouth (1 face in 41,644 cells of
+   water on the tested coasts).
+3. One lake of 1,101 has a river bed that steps up 5.05 blocks at a joint
+   (seed 2000, at (113340, 76152)).
+4. A coarse cell with a river's column in it is carved as cave though the
+   river's bed is sealed at level 0.
+5. Three tests of the seams between levels do not pass on this land and stand
+   on the land before it: the level-one ring's morph (it wants a place of its
+   own), one pixel of sky at the foot of a steep face, and the mean colour of
+   level 1 against level 0 (8.4 to 11.9 off, 6 allowed).
+
+The bound of a wide area over the sea is raised by an island's height only
+where a lone island stands in it (`LandField::lone_in`), so a far patch over
+open sea keeps the water's own box.
+
 ## 9. Build steps
 
 ```
