@@ -472,9 +472,9 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 | `a_patch_of_layers_has_room_for_its_faces` | Beds that cut a patch into more faces than the renderer has room for |
 | `every_kind_of_face_survives_the_packing` | A rock past the eighth clipped; the bits of the mean lost |
 | `the_far_mean_is_the_mean_of_the_cards` | A mean of the colours that forgets how common each rock is |
-| `a_slope_of_layers_has_one_colour_at_every_level` | A level that leans to some of the rocks: the slope changes colour as a player walks to it |
+| `a_slope_of_layers_has_one_colour_at_every_level` (a canyon's wall in voxels of 1 to 8 blocks and in far quads of 8 to 32) | A level that leans to some of the rocks: the slope changes colour as a player walks to it |
 | `a_face_shows_its_share_of_the_mean`, `the_mean_in_a_rock_is_drawn_as_the_reference_says` | A shader that reads the share of the mean from other bits, or mixes otherwise than the reference |
-| `a_swap_changes_winding_rock_little` (the colour of each 128 blocks of a slope drawn at two levels) | One bed a quad instead of a mean; a mean that leans to some of the rocks |
+| `a_swap_changes_winding_rock_little` (the colour of each square of a slope drawn at two levels, its ground laid bare) | One bed a quad instead of a mean; a mean that leans to some of the rocks |
 
 - *Goldens*: `far_*` only if the shader's sums change for plain ground; they should not. New: `rock_layers_far`. *Measured*: `--bench 64`, faces per patch, and the frame.
 
