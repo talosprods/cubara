@@ -2160,6 +2160,12 @@ impl Server {
         self.note_block_entity(pos);
     }
 
+    /// Give the block at `pos` an empty chest, and tell the client.
+    pub fn add_chest(&mut self, pos: [i32; 3]) {
+        Arc::make_mut(&mut self.world).add_chest(pos);
+        self.note_block_entity(pos);
+    }
+
     /// Set the furnace at `pos` to exactly `furnace`, and tell the client.
     ///
     /// The wholesale setter, for putting a world into a known state. Ordinary
