@@ -619,15 +619,33 @@ fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
                 sum.put_dim += held.put_dim;
             }
             println!("{name} at {x} {z}, level {level}: {sum:?}");
-            assert!(sum.corners > 0, "{name}, level {level}: no corner held");
-            assert!(sum.put > 0, "{name}, level {level}: no vertex on an edge");
-            if name == "shore" {
-                assert!(sum.dim > 0, "level {level}: no corner under water");
-            }
+            // About half of what each place and level holds (in the pull
+            // request): fewer means the test no longer looks where it did.
             assert!(
-                sum.put_dim > 0,
-                "{name}, level {level}: no vertex on an edge that is not in daylight"
+                sum.corners > 2_000,
+                "{name}, level {level}: only {} corners held",
+                sum.corners
             );
+            assert!(
+                sum.put > 25,
+                "{name}, level {level}: only {} vertices on an edge",
+                sum.put
+            );
+            // The shore is where light varies at a coarse level: its bed
+            // under water, and the walls of its steps. On the mountain next
+            // to everything is in daylight.
+            if name == "shore" {
+                assert!(
+                    sum.dim > 1_000,
+                    "level {level}: only {} corners under water",
+                    sum.dim
+                );
+                assert!(
+                    sum.put_dim > 7,
+                    "level {level}: only {} vertices on an edge that is not in daylight",
+                    sum.put_dim
+                );
+            }
         }
     }
 }
