@@ -33,7 +33,7 @@ use cubara_render::{
     TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
-use cubara_world::mesh::mesh_nodes;
+use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
 use crate::streaming::to_meshed_node;
@@ -339,7 +339,7 @@ pub fn run(
         None => desired_nodes(center, (center.y - 2)..=(center.y + 2), &schedule),
     };
     let meshing = Instant::now();
-    let meshed = mesh_nodes(
+    let meshed = mesh_nodes_at_rest(
         &world,
         &mesh_assets.registry,
         &layer_of,
@@ -1026,13 +1026,15 @@ pub fn try_qualities(
     gpu_timing: GpuTimingMode,
     fog: bool,
     (far_quad_scale, far_trees, cracks): (f64, bool, bool),
-    rings: crate::ring_schedule::Rings,
+    asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
+        // As the game would stream at this quality, unless `asked` otherwise.
+        let rings = crate::ring_schedule::Rings::at(quality, asked);
+        let view_radius = rings.reach_chunks();
         let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {
