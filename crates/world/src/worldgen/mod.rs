@@ -36,6 +36,7 @@ mod salts;
 #[cfg(feature = "test-land")]
 mod test_land;
 mod trees;
+mod waters;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
 use self::rocks::Rocks;
@@ -163,6 +164,12 @@ impl TerrainBlocks {
     /// edit is asked by [`World::is_water_at`](crate::World::is_water_at).
     pub fn is_water(self, block: BlockId) -> bool {
         block == self.water || (block != BlockId::AIR && self.moving_water.contains(&block))
+    }
+
+    /// Whether there are blocks for water that moves: not in
+    /// [`STILL_WATER`](Self::STILL_WATER), whose water stays where it is.
+    pub fn water_moves(self) -> bool {
+        self.moving_water != Self::STILL_WATER
     }
 }
 
@@ -315,6 +322,68 @@ enum Level0 {
     /// Not solid, in a column that holds water, at or under its water's top.
     Water,
     Air,
+}
+
+/// The side of a chunk's columns with an apron of one column on each side.
+const APRON: usize = Chunk::SIZE + 2;
+
+/// **The cell rule over one chunk**: its columns worked out once for all its cells.
+struct ChunkCells {
+    /// The generator over the chunk's tile.
+    gen: WorldGen,
+    origin: [i32; 3],
+    /// The chunk's columns and an apron of one column on each side (issue #340
+    /// decision 5): the seal asks a cave cell's four neighbours whether they hold
+    /// water beside it. Only a chunk that reaches down to the water asks, so one
+    /// above it works out its own 256 columns only.
+    columns: [[Ground; APRON]; APRON],
+}
+
+impl ChunkCells {
+    /// For the chunk whose lowest block is `origin`: one tile, one river query for its
+    /// columns (issue #354), not one per block.
+    fn over(gen: &WorldGen, origin: [i32; 3]) -> Self {
+        let size = Chunk::SIZE as i32;
+        let gen = gen
+            .tiled(
+                [origin[0] - 1, origin[2] - 1],
+                [origin[0] + size, origin[2] + size],
+            )
+            .over_caves(origin, origin.map(|v| v + size - 1));
+        let reaches_water = origin[1] <= gen.water_bound();
+        let mut columns = [[Ground::of_surface(i32::MAX); APRON]; APRON];
+        for (az, row) in columns.iter_mut().enumerate() {
+            let z = origin[2] + az as i32 - 1;
+            for (ax, column) in row.iter_mut().enumerate() {
+                let inside = (1..=Chunk::SIZE).contains(&ax) && (1..=Chunk::SIZE).contains(&az);
+                if inside || reaches_water {
+                    *column = gen.ground_at(origin[0] + ax as i32 - 1, z);
+                }
+            }
+        }
+        Self {
+            gen,
+            origin,
+            columns,
+        }
+    }
+
+    /// Where the chunk's cell `l` is in the world.
+    fn block(&self, l: [usize; 3]) -> [i32; 3] {
+        std::array::from_fn(|i| self.origin[i] + l[i] as i32)
+    }
+
+    /// What the chunk's cell `l` is, and the ground of its column.
+    fn at(&self, l: [usize; 3]) -> (Level0, Ground) {
+        let [lx, _, lz] = l;
+        let [x, y, z] = self.block(l);
+        let beside = |d: usize| {
+            let [dx, dz] = GROUND_DIRECTIONS[d];
+            self.columns[(lz as i32 + 1 + dz) as usize][(lx as i32 + 1 + dx) as usize]
+        };
+        let own = self.columns[lz + 1][lx + 1];
+        (self.gen.level0(x, y, z, own, &beside), own)
+    }
 }
 
 /// **The column record** (`docs/PHASE3_ARCHITECTURE.md` §2; issue #340
@@ -3409,26 +3478,6 @@ impl WorldGen {
         self.is_solid(x, y, z)
     }
 
-    /// Whether the generated block at `(x, y, z)` is water, **as
-    /// [`block_at`](Self::block_at) has it** (issue #343 decision 1): water
-    /// by the cell rule ([`level0`](Self::level0), the one rule every path
-    /// reads), where no tree stands in the cell -- a tree wins over what it
-    /// overlaps there too. The rule is asked first: nearly every cell a
-    /// player's box touches is not water, and only one that is pays for the
-    /// trees round it.
-    pub fn is_water_with_trees(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
-        let own = self.ground_at(x, z);
-        if self.level0(x, y, z, own, &self.beside(x, z)) != Level0::Water {
-            return false;
-        }
-        let Some(oak) = blocks.oak else {
-            return true;
-        };
-        let size = Chunk::SIZE as i32;
-        let trees = self.trees_near(x.div_euclid(size), z.div_euclid(size), blocks);
-        trees.is_empty() || self.tree_block_at(&trees, x, y, z, oak).is_none()
-    }
-
     /// Fill a `16³` lattice of samples, `step` world-blocks apart starting
     /// at `origin` -- `step = 1` for a full-resolution chunk, `step = 8` for
     /// a level-3 LOD node sampling the same fixed lattice across a 128³
@@ -3478,45 +3527,14 @@ impl WorldGen {
             let cells = self.coarse_cells(origin, [N; 3], [step; 2], &ground, &rocks);
             return Chunk::from_fn(|lx, ly, lz| cells[lx + N * (ly + N * lz)]);
         }
-        // The chunk's columns and **an apron of one column on each side**
-        // (18 x 18; issue #340 decision 5): the seal asks a cave cell's four
-        // neighbours whether they hold water beside it. Only a chunk that
-        // reaches down to the water asks, so one above it works out its own
-        // 256 columns as before.
-        const APRON: usize = Chunk::SIZE + 2;
-        let gen = self
-            .tiled(
-                [origin[0] - 1, origin[2] - 1],
-                [
-                    origin[0] + Chunk::SIZE as i32,
-                    origin[2] + Chunk::SIZE as i32,
-                ],
-            )
-            .over_caves(origin, origin.map(|v| v + Chunk::SIZE as i32 - 1));
-        let this = &gen;
-        let reaches_water = origin[1] <= this.water_bound();
-        let mut surfaces = [[Ground::of_surface(i32::MAX); APRON]; APRON];
-        for (az, row) in surfaces.iter_mut().enumerate() {
-            let z = origin[2] + az as i32 - 1;
-            for (ax, cell) in row.iter_mut().enumerate() {
-                let inside = (1..=Chunk::SIZE).contains(&ax) && (1..=Chunk::SIZE).contains(&az);
-                if inside || reaches_water {
-                    *cell = this.ground_at(origin[0] + ax as i32 - 1, z);
-                }
-            }
-        }
-        let rocks = Rocks::chunk(this, blocks, origin);
+        let cells = ChunkCells::over(self, origin);
+        let rocks = Rocks::chunk(&cells.gen, blocks, origin);
         Chunk::from_fn(|lx, ly, lz| {
-            let x = origin[0] + lx as i32;
-            let y = origin[1] + ly as i32;
-            let z = origin[2] + lz as i32;
-            let beside = |d: usize| {
-                let [dx, dz] = GROUND_DIRECTIONS[d];
-                surfaces[(lz as i32 + 1 + dz) as usize][(lx as i32 + 1 + dx) as usize]
-            };
-            let own = surfaces[lz + 1][lx + 1];
-            let cell = this.level0(x, y, z, own, &beside);
-            this.block_of(cell, [x, y, z], own, &rocks)
+            let l = [lx, ly, lz];
+            let (cell, own) = cells.at(l);
+            cells
+                .gen
+                .block_of(cell, cells.block(l), own, &rocks)
                 .unwrap_or(BlockId::AIR)
         })
     }
