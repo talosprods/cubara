@@ -443,7 +443,7 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 | `a_canyons_wall_changes_rock_at_the_edges_of_its_cliffs` | Two stacks, or corner values used in a calm cell |
 | `no_bed_jumps_on_the_way_out_of_a_canyon` (tunnels of 1,000 blocks from the wall, and shafts from the floor: height in the stack changes at most 2 blocks a block more than the folds do there of themselves, away from faults) | `tilt` cut off at the listed cells; a fade by the box; a roll that fades as fast as the folds |
 | `the_folds_are_as_whole_as_the_walls_are_far` | The distance measured to anything but the walls' cells |
-| `a_coarse_cell_wears_the_rock_of_a_real_block` | Rock asked at the cell's middle |
+| `a_coarse_cell_wears_the_rock_of_a_real_block` | Rock asked at the cell's middle; on a cliff, that of the rim |
 | `no_unseen_cell_is_asked_for_its_rock` (an eighth of a node's cells, and none deep down) | The cost of level 1 |
 | `no_face_of_a_coarse_node_is_plain_stone` | A cell taken for unseen that is seen |
 | `no_ore_lies_in_the_soil` | Ore asked before the soil |
@@ -469,8 +469,10 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 | `a_patch_of_layers_has_room_for_its_faces` | Beds that cut a patch into more faces than the renderer has room for |
 | `every_kind_of_face_survives_the_packing` | A rock past the eighth clipped; the bits of the winding lost |
 | `the_far_mean_is_the_mean_of_the_cards` | A mean of the colours that forgets how common each rock is |
+| `the_far_rock_fades_from_the_voxels_edge_on` | A fade that has begun where the voxels still show their rock whole: a line round the player |
+| `a_slope_of_layers_has_one_colour_at_every_level` | A level that leans to some of the rocks: the slope changes colour as a player walks to it |
 | `winding_rock_goes_over_into_the_mean`, `winding_rock_fades_as_the_reference_says` | A shader that fades elsewhere than the reference, or fades a canyon's straight beds too |
-| `a_swap_changes_winding_rock_little` (the mean colour of a slope drawn at two levels, at the distances where the game swaps them) | A fade by level instead of by distance |
+| `a_swap_changes_winding_rock_little` (the colour of each 128 blocks of a slope drawn at two levels, where the fade begins, half way and at its end) | A fade by level instead of by distance |
 
 - *Goldens*: `far_*` only if the shader's sums change for plain ground; they should not. New: `rock_layers_far`. *Measured*: `--bench 64`, faces per patch, and the frame.
 
