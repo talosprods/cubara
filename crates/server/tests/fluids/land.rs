@@ -1,6 +1,7 @@
 //! Digging where the generator's own water is (`docs/WATER_FLOW.md` §9: T12, T13, T21): a
-//! hole in a river's bank and one under its bed, a trench from the sea, a dam, and holes
-//! anywhere. What is dug fills, what is put back drains, and the land is as it was.
+//! hole in a river's bank and one under its bed, a trench from the sea and from a lake, a
+//! cave under a river, a dam, and holes anywhere. What is dug fills, what is put back
+//! drains, and the land is as it was.
 
 use cubara_world::fluid::{chunks_read, FluidCells, Window, READS, STILL};
 use cubara_world::places::rings;
@@ -32,6 +33,7 @@ type Land = (u64, [i32; 2]);
 
 const RIVERS: [Land; 2] = [(DEFAULT_SEED, [0, 0]), (1, [-4864, -7424])];
 const COASTS: [Land; 2] = [(1, [-4864, -7424]), (99, [-4864, 256])];
+const LAKES: [Land; 2] = [(1, [-50944, 43776]), (99, [-56064, -58624])];
 /// And for the hunt: rivers, coasts and lakes on five seeds, mountains among them.
 const HUNT: [Land; 10] = [
     (DEFAULT_SEED, [0, 0]),
@@ -89,6 +91,13 @@ impl Rig {
     /// A world of this seed as it was generated.
     fn of_seed(seed: u64) -> Self {
         let mut rig = Rig::new();
+        rig.s.new_world(seed);
+        rig
+    }
+
+    /// The same land with the caves along the cracks (`docs/CAVES.md`).
+    fn with_cracks(seed: u64) -> Self {
+        let mut rig = Rig::over(World::new().with_cracks());
         rig.s.new_world(seed);
         rig
     }
@@ -285,14 +294,16 @@ fn a_trench_dug_in_a_rivers_bank_fills_and_drains() {
     }
 }
 
-/// T42 on the game's own coasts: the sea runs seven blocks into a trench and makes no
-/// source in it, however often it is dug.
+/// T42 on the game's own coasts and lakes: water that stands runs seven blocks into a
+/// trench and makes no source in it, however often it is dug.
 #[test]
-fn a_trench_from_the_sea_takes_seven_blocks() {
-    for (seed, from) in COASTS {
+fn a_trench_from_the_sea_or_a_lake_takes_seven_blocks() {
+    let seas = COASTS.map(|land| (Of::TheSea, land));
+    let lakes = LAKES.map(|land| (Of::ALake, land));
+    for (of, (seed, from)) in seas.into_iter().chain(lakes) {
         let mut rig = Rig::of_seed(seed);
-        for shore in rig.shores(Of::TheSea, from, 3) {
-            let name = format!("seed {seed}, the coast at {shore:?}");
+        for shore in rig.shores(of, from, 3) {
+            let name = format!("seed {seed}, {of:?} at {shore:?}");
             let trench = shore.trench(GROUND - 1);
             let water = rig.dig(&name, &trench, &[]);
             let expected: BTreeMap<Cell, FluidState> = trench
@@ -350,6 +361,64 @@ fn a_shaft_under_the_water_fills_and_drains_when_plugged() {
         }
     }
     assert!(dug >= 4, "whole ground under {dug} places only");
+}
+
+impl Rig {
+    /// Ways through the bed of a river down to a cave, the nearest to `from` and 100 blocks
+    /// apart: of each the blocks that are to be dug, from the bed on.
+    fn shafts_to_caves(&self, from: [i32; 2], count: usize) -> Vec<Vec<Cell>> {
+        const DEEPEST: usize = 30;
+        let world = &self.s.world;
+        let mut found: Vec<Vec<Cell>> = Vec::new();
+        for (dx, dz) in rings(8, 120) {
+            let [x, z] = [from[0] + dx, from[1] + dz];
+            let far = |s: &Vec<Cell>| (s[0][0] - x).abs().max((s[0][2] - z).abs()) > 100;
+            let own = world.column(x, z);
+            if own.water_top.is_none() || water_of(own) != Of::ARiver || !found.iter().all(far) {
+                continue;
+            }
+            let down = (0..DEEPEST as i32).map(|k| [x, own.surface - k, z]);
+            let shaft: Vec<Cell> = down
+                .take_while(|&[x, y, z]| world.is_solid_at(x, y, z, self.blocks))
+                .collect();
+            if shaft.len() < DEEPEST {
+                found.push(shaft);
+            }
+            if found.len() == count {
+                return found;
+            }
+        }
+        panic!("only {} caves under the rivers round {from:?}", found.len());
+    }
+}
+
+/// With the caves along the cracks (`docs/CAVES.md` §4.7) one under a river is dry, until
+/// somebody digs down to it through the bed: the water falls onto its floor and runs on from
+/// there. It is dry again once the bed is closed.
+#[test]
+fn a_cave_under_a_river_is_dry_until_it_is_dug_open() {
+    let (seed, from) = RIVERS[0];
+    let mut rig = Rig::with_cracks(seed);
+    for shaft in rig.shafts_to_caves(from, 3) {
+        let name = format!("seed {seed}, {} down from {:?}", shaft.len(), shaft[0]);
+        let [x, lowest, z] = shaft[shaft.len() - 1];
+        let under = (1..).map(|k| [x, lowest - k, z]);
+        let cave: Vec<Cell> = under.take_while(|&p| rig.at(p) == BlockId::AIR).collect();
+        assert!(!cave.is_empty(), "{name}: water in the cave");
+        rig.assert_at_rest(&name, [shaft[0], cave[0]]);
+        let water = rig.dig(&name, &shaft, &[]);
+        for p in shaft.iter().chain(&cave) {
+            assert_eq!(water.get(p), Some(&FluidState::Falling), "{name}: {p:?}");
+        }
+        let floor = cave[cave.len() - 1][1];
+        let runs_on = water.keys().filter(|p| p[1] <= floor).count() > 1;
+        assert!(runs_on, "{name}: it stands on the floor in a pillar");
+        rig.put(shaft[0], rig.blocks.stone);
+        rig.settle();
+        let left = rig.poured();
+        assert!(left.is_empty(), "{name}: {left:?} is left");
+        assert_eq!(rig.put_back(&name, &shaft, &[]), [], "{name}");
+    }
 }
 
 /// T12 on real rivers: a dam from bank to bank, built and taken out, leaves the river as

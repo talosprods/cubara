@@ -180,6 +180,29 @@ fn water_turns_to_a_hole_in_the_chunk_beside_it() {
     assert_eq!(on_the_floor(&given), on_the_floor(&holed), "sent");
 }
 
+/// A new world has nothing of what was kept of the last one: water falls where that had a
+/// floor.
+#[test]
+fn a_new_world_forgets_the_water_of_the_last() {
+    let mut s = with_a_floor();
+    let pour = |s: &mut Server| {
+        let water = s.terrain().water;
+        s.set_block([0, TOP, 0], water);
+    };
+    pour(&mut s);
+    run_out(&mut s);
+    s.new_world(5);
+    let who = s.local.expect("a local client");
+    s.sim.player_mut(who).pos = FixedVec3::from_blocks(0, TOP, 0);
+    pour(&mut s);
+    for _ in 0..fluid::FLUID_TICK {
+        s.sim.tick += 1;
+        s.tick_world();
+    }
+    let under = s.world.block_at(0, TOP - 1, 0, s.terrain());
+    assert_ne!(under, BlockId::AIR, "it lies on a floor that is gone");
+}
+
 /// Water poured where eight chunks meet needs all eight a step later. Each is worked out
 /// once, and no two of them on one tick.
 #[test]

@@ -31,7 +31,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let mut s = Server::new();
+        Self::over(World::new())
+    }
+
+    fn over(world: World) -> Self {
+        let mut s = Server::over(world);
         s.open(std::path::Path::new("cubara-nonexistent-fluids-fixture"));
         let who = s.local.expect("a local client");
         let blocks = s.terrain();
