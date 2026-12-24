@@ -117,6 +117,14 @@ struct Quad {
 }
 
 impl Beds {
+    /// Of a patch that shows no rock.
+    pub(crate) fn none() -> Self {
+        Self {
+            quads: vec![Quad::default(); TOPS_SIDE * TOPS_SIDE],
+            bands: Vec::new(),
+        }
+    }
+
     /// The beds under the patch `key` that its faces show, standing on `tops` and in
     /// `water` or on its envelope; `None` in a world without layers. `gen` is the
     /// patch's own.
@@ -128,10 +136,7 @@ impl Beds {
         ground: &[QuadGround],
     ) -> Option<Self> {
         let layers = gen.maps().rock_layers()?;
-        let mut beds = Self {
-            quads: vec![Quad::default(); TOPS_SIDE * TOPS_SIDE],
-            bands: Vec::new(),
-        };
+        let mut beds = Self::none();
         let shown = shown(tops, water, ground);
         if shown.iter().all(Option::is_none) {
             return Some(beds);

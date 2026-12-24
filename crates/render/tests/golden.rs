@@ -4450,6 +4450,114 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
     }
 }
 
+/// **Rock that winds is faded by the shader as by the reference**
+/// (`cubara_render::far::rock_fade`, `docs/ROCK_LAYERS.md` §3): a wall and a top of
+/// bare rock, seen from before the fade, from inside it and from beyond, straight,
+/// winding a little and in full.
+#[test]
+fn winding_rock_fades_as_the_reference_says() {
+    use cubara_render::aggregate::face_light;
+    use cubara_render::far::{face_colour, face_open, FarParams, FarPatch, ROCK_FADE, WINDS_WHOLE};
+    use cubara_render::{FarDir, FarFace, Lighting};
+
+    let srgb = |c: f32| {
+        let v = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (v.clamp(0.0, 1.0) * 255.0).round() as i32
+    };
+    let materials = far_materials();
+    let lighting = Lighting {
+        haze: cubara_render::haze::Haze {
+            density: 0.0,
+            ..Default::default()
+        },
+        ..Lighting::default()
+    };
+    let distances = [ROCK_FADE[0] - 100.0, 1_000.0, ROCK_FADE[1] + 400.0];
+    let mut seen = std::collections::BTreeSet::new();
+    for (dir, winds) in [
+        (FarDir::NegZ, 0),
+        (FarDir::NegZ, 11),
+        (FarDir::NegZ, WINDS_WHOLE),
+        (FarDir::Top, 0),
+        (FarDir::Top, WINDS_WHOLE),
+    ] {
+        let wall = dir != FarDir::Top;
+        // A quad of 64 blocks a side seen from straight before it: its corners are as
+        // far from the eye as its middle, to a block or two. The darkest rock, the one
+        // farthest from the mean.
+        let face = FarFace {
+            dir,
+            i0: 16,
+            j0: 16,
+            i1: 17,
+            j1: if wall { 16 } else { 17 },
+            top: 600,
+            rise: if wall { 64 } else { 0 },
+            border: false,
+            mix: [0, 0],
+            open: 255,
+            trees: 0,
+            water: false,
+            rock: 9,
+            winds,
+        };
+        let patch = FarPatch {
+            origin: [0, 0],
+            quad: 64.0,
+            faces: &[face],
+            skirt: 0.0,
+        };
+        let centre = if wall {
+            glam::vec3(1_056.0, 568.0, 1_024.0)
+        } else {
+            glam::vec3(1_056.0, 600.0, 1_056.0)
+        };
+        let v = (dir.normal() + glam::vec3(0.02, 0.02, 0.01)).normalize();
+        for distance in distances {
+            let shot = Shot {
+                width: 129,
+                height: 129,
+                camera: Some(((centre + v * distance).as_dvec3(), -v)),
+                lighting,
+                ..Shot::default()
+            };
+            let params = FarParams {
+                hole: None,
+                materials,
+            };
+            let frame = {
+                let _gpu = gpu_lifecycle::lock();
+                headless::render_with_far(Vec::new(), &[patch], Some(params), shot)
+            };
+            let Some(frame) = frame else {
+                headless::skip_or_require_gpu("winding_rock_fades_as_the_reference_says");
+                return;
+            };
+            let at = ((64 * frame.width + 64) * 4) as usize;
+            let got = &frame.pixels[at..at + 3];
+            let want = (face_colour(&materials, &face, distance)
+                * face_open(&face, lighting.ao_floor)
+                * face_light(dir.normal(), &lighting))
+            .to_array()
+            .map(srgb);
+            for c in 0..3 {
+                assert!(
+                    (got[c] as i32 - want[c]).abs() <= 2,
+                    "{dir:?}, winding {winds}, from {distance}: {got:?}, reference {want:?}"
+                );
+            }
+            seen.insert((wall, want));
+        }
+    }
+    // Of the wall its own colour, two shares of the fade by eleven parts and two by all
+    // of it; of the top its own and two.
+    assert_eq!(seen.len(), 5 + 3, "{seen:?} tell nothing apart");
+}
+
 /// **The far terrain is behind the same haze as everything else** (F5): a
 /// cliff twelve kilometres away comes out its lit colour mixed with the
 /// haze's by `Haze::amount`, the CPU's form of `haze.wgsl` -- and visibly

@@ -22,6 +22,8 @@ mod open;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_far;
+#[cfg(test)]
 mod tests_ore;
 mod winding;
 

@@ -2375,6 +2375,113 @@ mod tests {
         }
     }
 
+    /// **Every kind of face survives the packing** (`docs/ROCK_LAYERS.md` §7, PR 5):
+    /// plain ground, water and each of the eleven rocks, on tops and on walls, winding
+    /// from not at all to in full, beside every other field that shares its bits.
+    #[test]
+    fn every_kind_of_face_survives_the_packing() {
+        let rocks = cubara_voxel::rock::ROCKS.len() as u8;
+        let mut kinds = std::collections::BTreeSet::new();
+        for dir in FarDir::ALL {
+            let wall = dir != FarDir::Top;
+            for (rock, water) in (0..=rocks).map(|rock| (rock, false)).chain([(0, true)]) {
+                for winds in 0..=WINDS_WHOLE {
+                    let own = rock != 0 && (wall || winds == WINDS_WHOLE);
+                    if winds != 0 && !own {
+                        continue;
+                    }
+                    for flag in [false, true] {
+                        let face = FarFace {
+                            dir,
+                            top: -7,
+                            rise: if wall { 5 } else { 0 },
+                            border: wall && flag,
+                            trees: if !wall && flag { 201 } else { 0 },
+                            water,
+                            rock,
+                            winds,
+                            ..unit_top(3, 4, 20)
+                        };
+                        assert_eq!(FarFace::unpack(face.pack()), face);
+                        kinds.insert(face.pack()[0] >> 28);
+                    }
+                }
+            }
+        }
+        assert_eq!(kinds, (0..u32::from(rocks) + 2).collect(), "the kinds");
+    }
+
+    /// **The far mean is the mean of the cards** (`docs/ROCK_LAYERS.md` §3): of all rock
+    /// together, as many parts of each as there are beds of it in a deck, in linear
+    /// light.
+    #[test]
+    fn the_far_mean_is_the_mean_of_the_cards() {
+        let mut deck = Vec::new();
+        for rock in cubara_voxel::rock::ROCKS {
+            let linear = rock.srgb.map(crate::materials::srgb_to_linear);
+            deck.extend(std::iter::repeat_n(Vec3::from(linear), rock.cards));
+        }
+        assert_eq!(deck.len(), cubara_voxel::rock::DECK);
+        let mean = deck.iter().sum::<Vec3>() / deck.len() as f32;
+        let materials = ground_materials(3.0);
+        // The textures' own means are a step or two beside the table's colours.
+        let apart = materials.rock_mean.distance(mean);
+        assert!(apart < 0.012, "{} against {mean}", materials.rock_mean);
+        let even = materials.rock.iter().sum::<Vec3>() / materials.rock.len() as f32;
+        assert!(even.distance(mean) > 0.03, "no test of the cards: {even}");
+    }
+
+    /// **Rock that winds goes over into the mean with the distance**, as much of it as
+    /// winds, and by nothing else: a canyon's straight beds keep their colour, and so
+    /// does the soil on a wall. The shader fades from and to the same distances, and
+    /// reads the same bits.
+    #[test]
+    fn winding_rock_goes_over_into_the_mean() {
+        let m = ground_materials(3.0);
+        let own = m.rock[8];
+        let rock = |winds: u8| FarFace {
+            dir: FarDir::PosZ,
+            rise: 9,
+            mix: [0, 0],
+            rock: 9,
+            winds,
+            ..unit_top(3, 4, 20)
+        };
+        let [from, to] = ROCK_FADE;
+        assert!(
+            own.distance(m.rock_mean) > 0.2,
+            "a colour far from the mean"
+        );
+        for distance in [0.0, from] {
+            assert_eq!(face_colour(&m, &rock(WINDS_WHOLE), distance), own);
+        }
+        for distance in [to, 9.0 * to] {
+            let faded = face_colour(&m, &rock(WINDS_WHOLE), distance);
+            assert!(faded.distance(m.rock_mean) < 1e-6);
+            assert_eq!(face_colour(&m, &rock(0), distance), own, "a straight bed");
+        }
+        let middle = (from + to) / 2.0;
+        let half = own.lerp(m.rock_mean, 0.5);
+        assert!(face_colour(&m, &rock(WINDS_WHOLE), middle).distance(half) < 1e-6);
+        let some = own.lerp(m.rock_mean, 8.0 / 31.0);
+        assert!(face_colour(&m, &rock(8), to).distance(some) < 1e-6);
+        let soil = FarFace {
+            mix: [0, 255],
+            ..rock(WINDS_WHOLE)
+        };
+        assert_eq!(face_colour(&m, &soil, to), m.soil);
+
+        let shader = include_str!("shaders/far.wgsl");
+        for line in [
+            &format!("const ROCK_FADE: vec2<f32> = vec2<f32>({from:.1}, {to:.1});") as &str,
+            "rock_mean: vec4<f32>,",
+            "let winds = select(f32((word0 >> 27u) & 1u), f32((word2 >> 24u) & 31u) / 31.0, wall);",
+            "let faded = winds * smoothstep(ROCK_FADE.x, ROCK_FADE.y, distance(sealed, frame.eye.xyz));",
+        ] {
+            assert!(shader.contains(line), "far.wgsl lost `{line}`");
+        }
+    }
+
     /// The shader's `QUADS` and this module's must agree, or the join steps
     /// off the patch.
     #[test]
