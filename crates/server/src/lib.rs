@@ -234,6 +234,8 @@ pub struct Server {
     last_pose: BTreeMap<PlayerId, (FixedVec3, Angle, Angle)>,
     /// Whom each client was told of: who goes out of its sight is gone.
     told: BTreeMap<PlayerId, std::collections::BTreeSet<PlayerId>>,
+    /// What each client was told lies on the floor, by entity key.
+    told_floor: BTreeMap<PlayerId, BTreeMap<u64, (ItemId, u8, FixedVec3)>>,
     /// The items each client was last told about, so an unchanged inventory is
     /// not re-sent. Same reasoning as `last_pose`, and the same trap avoided by
     /// `open_view` sending a fresh copy to anyone who joins.
@@ -485,6 +487,27 @@ pub enum Effect {
     /// with every new command -- the reason [`Action::Command`] is one
     /// variant too.
     CommandReply(String),
+    /// **Something lies on the floor**, or lies somewhere else now: what it
+    /// is, how many and where. Sent when it comes into sight and when it
+    /// changes, so a floor at rest costs nothing.
+    FloorItem {
+        key: u64,
+        item: ItemId,
+        count: u8,
+        pos: FixedVec3,
+    },
+    /// What `key` named is no longer there to be seen: picked up, aged out, or
+    /// out of sight.
+    FloorGone { key: u64 },
+}
+
+fn floor_item(key: u64, (item, count, pos): (ItemId, u8, FixedVec3)) -> Effect {
+    Effect::FloorItem {
+        key,
+        item,
+        count,
+        pos,
+    }
 }
 
 /// The item half of a client's own state.
@@ -563,6 +586,7 @@ impl Server {
             assigned_changed: false,
             last_pose: BTreeMap::new(),
             told: BTreeMap::new(),
+            told_floor: BTreeMap::new(),
             last_items: BTreeMap::new(),
             local: Some(PlayerId::LOCAL),
             set_aside: None,
@@ -1195,6 +1219,8 @@ impl Server {
             let terrain = self.terrain();
             self.sim.tick_entities(&self.world, terrain, items);
         }
+        // After they moved and were picked up, so a client hears the same tick.
+        self.publish_floor();
     }
 
     /// The world's state reduced to one number (`cubara_sim::WorldHash`).
@@ -1479,12 +1505,15 @@ impl Server {
     /// queueing effects nobody will ever collect.
     pub fn open_view(&mut self, who: PlayerId) {
         self.views.entry(who).or_default();
+        // A new pair of eyes has been told nothing.
+        self.told_floor.remove(&who);
         self.refresh_view(who);
     }
 
     /// Drop a client's view. Their player may well still exist.
     pub fn close_view(&mut self, who: PlayerId) {
         self.views.remove(&who);
+        self.told_floor.remove(&who);
     }
 
     /// Record the colour a client asked for, and tell everyone who can see
@@ -1552,6 +1581,7 @@ impl Server {
         // server that stays up.
         self.last_pose.remove(&who);
         self.told.remove(&who);
+        self.told_floor.remove(&who);
         for told in self.told.values_mut() {
             told.remove(&who);
         }
@@ -1768,6 +1798,36 @@ impl Server {
                 }
                 there
             });
+        }
+    }
+
+    /// Tell each client what has changed on the floor in its sight.
+    ///
+    /// Compared against what it was last told, like the inventory: items are
+    /// spawned, moved and removed in several places, and one that forgot to say
+    /// so would leave a thing lying in a client's world for ever.
+    fn publish_floor(&mut self) {
+        if self.sim.entities.is_empty() && self.told_floor.values().all(BTreeMap::is_empty) {
+            return;
+        }
+        let lying = self.sim.entities.sorted();
+        for (&who, view) in self.views.iter_mut() {
+            let told = self.told_floor.entry(who).or_default();
+            let mut now = BTreeMap::new();
+            for (key, d) in &lying {
+                if !view.perceives(block_of(d.pos)) {
+                    continue;
+                }
+                let what = (d.stack.item(), d.stack.count(), d.pos);
+                if told.get(&key.0) != Some(&what) {
+                    view.push(floor_item(key.0, what));
+                }
+                now.insert(key.0, what);
+            }
+            for &key in told.keys().filter(|key| !now.contains_key(key)) {
+                view.push(Effect::FloorGone { key });
+            }
+            *told = now;
         }
     }
 
@@ -2040,7 +2100,12 @@ impl Server {
                 pos: *pos,
                 furnace: Some(*f),
             });
-        edits.into_iter().chain(entities).collect()
+        let lying = self.sim.entities.sorted();
+        let floor = lying
+            .into_iter()
+            .filter(|(_, d)| visible(block_of(d.pos)))
+            .map(|(key, d)| floor_item(key.0, (d.stack.item(), d.stack.count(), d.pos)));
+        edits.into_iter().chain(entities).chain(floor).collect()
     }
 
     /// Tell the client to close whatever screen is showing the block at `pos`.

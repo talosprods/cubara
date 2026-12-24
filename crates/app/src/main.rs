@@ -804,6 +804,7 @@ impl ApplicationHandler for App {
         self.streaming = Some(streaming);
         let mut renderer = renderer;
         renderer.set_icons(self.game.item_icons());
+        renderer.set_floor_looks(&self.game.floor_looks());
         self.renderer = Some(renderer);
         // Capture the mouse for first-person look (Esc releases it). A window
         // concern, so the app owns it rather than the renderer.
@@ -1254,6 +1255,7 @@ impl ApplicationHandler for App {
                     menu_text(&self.game)
                 };
                 renderer.set_props(self.game.plants_in_sight());
+                renderer.set_floor(self.game.things_on_the_floor(), self.game.floor_time());
                 let presented = renderer.render(
                     camera,
                     self.game.selected_block(),
@@ -1979,6 +1981,7 @@ fn main() {
             radius,
             size,
             bench::View {
+                floor: flag("--floor").and_then(|n| n.parse().ok()).unwrap_or(0),
                 eye,
                 squash,
                 far: args
