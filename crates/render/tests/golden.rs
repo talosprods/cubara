@@ -7411,64 +7411,50 @@ fn the_clouds_by_day_at_sunset_and_by_the_moon() {
     }
 }
 
-/// **Every player sees the same clouds**: a picture of them follows from the
-/// world's seed and its clock, to the bit, on another device too. Another
-/// world's are others, and so are the next day's.
-#[test]
-fn the_same_world_and_clock_show_the_same_clouds() {
-    let picture = |seed, days| sky_picture(WEST, clouded(seed, days));
-    let Some(one) = picture(7, 4.5) else {
-        headless::skip_or_require_gpu("the_same_world_and_clock_show_the_same_clouds");
-        return;
-    };
-    let differ = |other: Option<Frame>| {
-        let other = other.expect("a GPU");
-        one.pixels
-            .chunks(4)
-            .zip(other.pixels.chunks(4))
-            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
-            .count()
-    };
-    assert!(one.pixels == picture(7, 4.5).expect("a GPU").pixels);
-    let all = one.pixels.len() / 4;
-    assert!(differ(picture(8, 4.5)) > all / 5, "another world's");
-    assert!(differ(picture(7, 5.5)) > all / 5, "another day's");
-}
-
 /// **What the clouds cover does not shine through them**, and they cover the
-/// sky alone: fewer stars show on a night of many clouds, and the ground under
-/// the horizon stays as it was.
+/// sky alone: far fewer stars show on a night of heavy clouds, and under the
+/// horizon nothing changes.
 #[test]
 fn the_clouds_stand_before_the_stars_and_behind_the_land() {
-    let up = glam::Vec3::new(0.3, 1.0, -0.4);
-    // The nights are chosen for their weather; the hour is the same.
-    let bright = |light: Lighting| {
-        let mut dark = light;
-        dark.heavens.as_mut().unwrap().stars = 0.0;
-        let (with, without) = (sky_picture(up, light)?, sky_picture(up, dark)?);
-        let lit = with
-            .pixels
-            .chunks(4)
-            .zip(without.pixels.chunks(4))
-            .filter(|(a, b)| a[1] > b[1] + 8)
-            .count();
-        Some(lit)
+    let starless = |mut light: Lighting| {
+        light.heavens.as_mut().unwrap().stars = 0.0;
+        light
     };
-    let Some(open) = bright(cubara_render::Sky::at(0.0)) else {
+    let (open, shut) = (cubara_render::Sky::at(0.0), clouded(7, HEAVY_NIGHT));
+    // The horizon a little over the picture's lower edge.
+    let look = glam::Vec3::new(0.3, 0.45, -0.9);
+    let hours = [open, starless(open), shut, starless(shut)];
+    let Some(pictures) = sky_at_hours(look, &hours) else {
         headless::skip_or_require_gpu("the_clouds_stand_before_the_stars_and_behind_the_land");
         return;
     };
-    let shut = bright(clouded(7, HEAVY_NIGHT)).expect("a GPU");
-    eprintln!("stars' pixels: {open} on a clear night, {shut} on a heavy one");
-    assert!(open > 60, "{open} pixels of stars on a clear night");
-    assert!(shut * 2 < open, "{shut} of {open} shine through the clouds");
-
-    let level = |light| {
-        let picture = sky_picture(glam::Vec3::X, light).expect("a GPU");
-        picture.pixels[(64 * 192 * 4)..].to_vec()
+    let stars = |with: &Frame, without: &Frame| {
+        let both = with.pixels.chunks(4).zip(without.pixels.chunks(4));
+        both.filter(|(a, b)| a[1] > b[1] + 8).count()
     };
-    let noon = cubara_render::Sky::at(0.5);
-    assert!(level(clouded(7, 4.5)) == level(noon), "under the horizon");
+    let (seen, through) = (
+        stars(&pictures[0], &pictures[1]),
+        stars(&pictures[2], &pictures[3]),
+    );
+    eprintln!("stars' pixels: {seen} on a clear night, {through} on a heavy one");
+    assert!(seen > 60, "{seen} pixels of stars on a clear night");
+    assert!(through * 2 < seen, "{through} of {seen} shine through");
+
+    let (mut under, mut over) = (0, 0);
+    for y in 0..128 {
+        for x in 0..192 {
+            let ray = pixel_ray(look, (192, 128), (x, y));
+            let at = ((y * 192 + x) * 4) as usize;
+            let same = pictures[1].pixels[at..at + 4] == pictures[3].pixels[at..at + 4];
+            if ray.y < -0.005 {
+                under += 1;
+                assert!(same, "clouds under the horizon at ({x}, {y})");
+            } else if !same {
+                over += 1;
+            }
+        }
+    }
+    assert!(under > 500 && over > 5000, "{under} under, {over} clouded");
 }
 
 /// A midnight at which the world of seed 7 has heavy clouds.

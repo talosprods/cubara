@@ -7,7 +7,7 @@
 
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::clouds::{entry, lit_by, CloudMaps, Colours};
+use crate::clouds::{entry, lit_by, CloudMaps, Colours, MAP};
 use crate::sky::Heavens;
 
 const SKY_WGSL: &str = concat!(
@@ -212,7 +212,7 @@ impl SkyPass {
         };
         let (maps, _) = self.clouds.get_or_insert_with(|| {
             (
-                CloudMaps::new(device, clouds),
+                CloudMaps::new(device, clouds, MAP),
                 Pipelines::new(device, self.format, &self.shader, &self.layout, true),
             )
         });
