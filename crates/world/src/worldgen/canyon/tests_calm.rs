@@ -9,7 +9,7 @@ use super::tests_walls::{fixture, fixture_with_layers, Fixture};
 use super::Kind;
 use crate::mesh::mesh_node;
 use crate::node::NodeKey;
-use crate::worldgen::layers::{Bed, Corners};
+use crate::worldgen::layers::{Bed, Corners, Squares};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::fault;
 use crate::worldgen::rocks::CELLS_ASKED;
@@ -515,6 +515,7 @@ fn a_lone_block_of_a_prepared_node_makes_no_region() {
         })
         .chain([[2056, 40, -9000]])
         .collect();
+    let mut waited = 0;
     for [x, y, z] in places {
         let make = || {
             let maps = Maps::with_layers(4000);
@@ -539,6 +540,16 @@ fn a_lone_block_of_a_prepared_node_makes_no_region() {
             }
             assert_eq!(maps.made_by_others(), 0, "{node:?}");
         }
+        // The ground alone, as far as its ore reads it, is not all it waits for.
+        if walls_reach(&make(), [x, z]) {
+            let gen = make();
+            let maps = gen.maps();
+            let (lo, hi) = Squares::area([x, z], [x, z]);
+            maps.prepare(lo, hi, 16);
+            assert!(maps.land_ready(lo, hi, 1), "{x} {z}");
+            assert!(!maps.ready([x, z], [x, z], 1), "{x} {z}");
+            waited += 1;
+        }
         // Not prepared, the same block does make them: the check can fail.
         let cold = make();
         cold.surface_height(x, z);
@@ -546,4 +557,11 @@ fn a_lone_block_of_a_prepared_node_makes_no_region() {
         cold.block_at(x, y - 60, z, blocks);
         assert!(cold.maps().made_by_others() > ground, "{x} {y} {z}");
     }
+    assert!(waited >= 4, "{waited} places near walls");
+}
+
+/// Whether the walls of a canyon still the folds at a column.
+fn walls_reach(gen: &WorldGen, at: [i32; 2]) -> bool {
+    let calms = gen.maps().calms(at, at);
+    !calms.is_free() && calms.wind([at[0], 100, at[1]]).folds < WHOLE
 }

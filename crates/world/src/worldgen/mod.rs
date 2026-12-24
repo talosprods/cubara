@@ -3046,6 +3046,8 @@ impl WorldGen {
     /// not near the surface except at the rare mouth where a tunnel
     /// breaches it, and a breach is exactly where grass at a cave wall
     /// would be correct anyway).
+    ///
+    /// Which stone, or which ore in it, `rocks` says.
     fn material_of(
         &self,
         [x, y, z]: [i32; 3],
@@ -3078,8 +3080,8 @@ impl WorldGen {
         self.material_of([x, y, z], surface, cover, wet, &rocks)
     }
 
-    /// Deep material in a world whose rock does not lie in layers: an ore where one replaces plain stone at the block, else
-    /// the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
+    /// Deep material in a world whose rock does not lie in layers: an ore where one
+    /// replaces plain stone at the block, else the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
     /// block's own for every block of level 0. The ore is asked of **plain
     /// stone**: a canyon's rock is stone in another colour, so it holds the
     /// ores stone holds.

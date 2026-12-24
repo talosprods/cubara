@@ -195,7 +195,7 @@ Edges, hardness, cliffs and benches stay as they are.
 
 Both by the smooth step `t*t*(3 - 2t)`, rounded down to 1/65,536; with two canyons the smaller counts. Sideways and downward are one distance, `sqrt(s*s + d*d)`. The cells' distances are made once a canyon, with its walls, and read bilinearly (`canyon/calm.rs`).
 
-- **Not to 1/256**, as this said first: the folds are up to 800 blocks high and the roll 4,200, so one step of 1/256 would move a bed by 3 and by 16 blocks at once.
+- **Not to 1/256**, as this said first: the folds are up to 800 blocks high and the roll 4,200, so one step of 1/256 would move a bed by 3 and by 16 blocks from one corner of the lattice to the next [C].
 - **The roll goes by the sea's level** and not by the canyon's floor, because the floor is known only with the walls, and those of a canyon 6 km away would have to be made for it.
 The roll needs more room because it is up to 4,200 blocks high: over 600 blocks it would stand every layer on end.
 
@@ -440,14 +440,14 @@ A test that holds a recorded value of the world has `every_system`, `pinned` or 
 |---|---|
 | `without_the_switch_not_one_block_changes` | The switch leaks |
 | `a_canyons_wall_changes_rock_at_the_edges_of_its_cliffs` | Two stacks, or corner values used in a calm cell |
-| `no_bed_jumps_on_the_way_out_of_a_canyon` (tunnels of 1,000 blocks from the wall, and shafts from the floor: height in the stack changes at most 2 blocks a block more than the folds do there of themselves, away from faults) | `tilt` cut off at the listed cells |
-| `the_folds_are_as_whole_as_the_walls_are_far` | A fade by the box |
+| `no_bed_jumps_on_the_way_out_of_a_canyon` (tunnels of 1,000 blocks from the wall, and shafts from the floor: height in the stack changes at most 2 blocks a block more than the folds do there of themselves, away from faults) | `tilt` cut off at the listed cells; a fade by the box; a roll that fades as fast as the folds |
+| `the_folds_are_as_whole_as_the_walls_are_far` | The distance measured to anything but the walls' cells |
 | `a_coarse_cell_wears_the_rock_of_a_real_block` | Rock asked at the cell's middle |
 | `no_unseen_cell_is_asked_for_its_rock` (an eighth of a node's cells, and none deep down) | The cost of level 1 |
 | `no_face_of_a_coarse_node_is_plain_stone` | A cell taken for unseen that is seen |
 | `no_ore_lies_in_the_soil` | Ore asked before the soil |
 | `a_chunk_of_layers_is_its_blocks` | A chunk that goes by other canyons than its blocks |
-| `a_lone_block_of_a_prepared_node_makes_no_region` | `prepare` without the canyons round the rock |
+| `a_lone_block_of_a_prepared_node_makes_no_region` | `prepare` or `ready` without the canyons round the rock |
 
 The tunnel was to be 700 blocks and to change by 2 at most. The folds alone change by up to 4 blocks a block, far from every canyon [M], and from the middle of the wide test canyon's walls no tunnel of 700 blocks gets out of its reach [M]. So both numbers moved.
 
