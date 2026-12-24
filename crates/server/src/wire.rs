@@ -46,7 +46,7 @@
 //! every pinned hash with it, so it is not this block's business.
 
 use cubara_voxel::{Angle, BlockId, Fixed, FixedVec3, ItemId, ItemStack, ItemState};
-use cubara_world::Furnace;
+use cubara_world::{BlockEntity, Chest, ChestStack, Furnace, CHEST_PLACES};
 
 use cubara_sim::{InputFrame, PlayerId, PlayerState, SlotRef};
 
@@ -380,6 +380,58 @@ fn get_furnace(c: &mut Cursor<'_>) -> Result<Furnace, WireError> {
     })
 }
 
+/// The most a chest takes on the wire, the kind byte and the two masks
+/// included: 27 places of an id (2), a count (1) and a wear (2), and 8 bytes of
+/// masks. `a_chest_is_at_most_170_bytes` holds it to `ORES_AND_TOOLS.md` §12.2.
+pub const CHEST_MAX_BYTES: usize = 170;
+
+/// A chest as two bit masks (which places hold something, which of those hold
+/// a worn tool), then what is in the places that do, in order. An empty chest
+/// is 8 bytes.
+fn put_chest(out: &mut Vec<u8>, c: &Chest) {
+    let (mut held, mut worn) = (0u32, 0u32);
+    for (i, p) in c.places.iter().enumerate() {
+        if let Some(p) = p {
+            held |= 1 << i;
+            if p.wear.is_some() {
+                worn |= 1 << i;
+            }
+        }
+    }
+    out.extend_from_slice(&held.to_le_bytes());
+    out.extend_from_slice(&worn.to_le_bytes());
+    for (_, p) in c.stacks() {
+        out.extend_from_slice(&p.item.0.to_le_bytes());
+        out.push(p.count);
+        if let Some(w) = p.wear {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+}
+
+fn get_chest(c: &mut Cursor<'_>) -> Result<Chest, WireError> {
+    let held = c.u32()?;
+    let worn = c.u32()?;
+    // Bits past the 27th name no place: refuse rather than ignore.
+    if (held | worn) >> CHEST_PLACES != 0 || worn & !held != 0 {
+        return Err(WireError::BadTag(0xFF));
+    }
+    let mut chest = Chest::default();
+    for i in 0..CHEST_PLACES {
+        if held >> i & 1 == 1 {
+            let item = ItemId(c.u16()?);
+            let count = c.u8()?;
+            let wear = if worn >> i & 1 == 1 {
+                Some(c.u16()?)
+            } else {
+                None
+            };
+            chest.places[i] = Some(ChestStack { item, count, wear });
+        }
+    }
+    Ok(chest)
+}
+
 // ---------------------------------------------------------------------------
 // Screen
 // ---------------------------------------------------------------------------
@@ -392,6 +444,10 @@ impl Screen {
                 out.push(1);
                 put_pos(out, *pos);
             }
+            Screen::Chest(pos) => {
+                out.push(2);
+                put_pos(out, *pos);
+            }
         }
     }
 
@@ -399,6 +455,7 @@ impl Screen {
         match c.u8()? {
             0 => Ok(Screen::Bench),
             1 => Ok(Screen::Furnace(c.pos()?)),
+            2 => Ok(Screen::Chest(c.pos()?)),
             t => Err(WireError::BadTag(t)),
         }
     }
@@ -417,14 +474,19 @@ impl Effect {
                 put_pos(out, *pos);
                 out.extend_from_slice(&block.0.to_le_bytes());
             }
-            Effect::BlockEntity { pos, furnace } => {
+            Effect::BlockEntity { pos, entity } => {
                 out.push(1);
                 put_pos(out, *pos);
-                match furnace {
+                // 0 none, 1 a furnace (as it always was), 2 a chest.
+                match entity {
                     None => out.push(0),
-                    Some(f) => {
+                    Some(BlockEntity::Furnace(f)) => {
                         out.push(1);
                         put_furnace(out, f);
+                    }
+                    Some(BlockEntity::Chest(chest)) => {
+                        out.push(2);
+                        put_chest(out, chest);
                     }
                 }
             }
@@ -485,12 +547,13 @@ impl Effect {
             },
             1 => {
                 let pos = c.pos()?;
-                let furnace = if c.bool()? {
-                    Some(get_furnace(c)?)
-                } else {
-                    None
+                let entity = match c.u8()? {
+                    0 => None,
+                    1 => Some(BlockEntity::Furnace(get_furnace(c)?)),
+                    2 => Some(BlockEntity::Chest(get_chest(c)?)),
+                    t => return Err(WireError::BadTag(t)),
                 };
-                Effect::BlockEntity { pos, furnace }
+                Effect::BlockEntity { pos, entity }
             }
             2 => Effect::Open(Screen::decode(c)?),
             3 => Effect::CloseIfAt(c.pos()?),
@@ -576,6 +639,12 @@ impl Action {
                 }
                 out.push(*right as u8);
             }
+            Action::ClickChest { pos, slot, right } => {
+                out.push(9);
+                put_pos(out, *pos);
+                out.push(*slot);
+                out.push(*right as u8);
+            }
             Action::CloseScreen => out.push(5),
             Action::SelectHotbar(slot) => {
                 out.push(6);
@@ -610,6 +679,11 @@ impl Action {
                 };
                 Action::ClickFurnace { pos, slot }
             }
+            9 => Action::ClickChest {
+                pos: c.pos()?,
+                slot: c.u8()?,
+                right: c.bool()?,
+            },
             4 => {
                 let slot = match c.u8()? {
                     0 => SlotRef::Inventory(c.u32()? as usize),
@@ -916,6 +990,39 @@ mod tests {
     /// Every variant, because a codec is exactly as correct as its least-tested
     /// arm and the untested one is always the one that ships.
     #[test]
+    fn a_full_chest() -> Chest {
+        let mut c = Chest::default();
+        for (i, p) in c.places.iter_mut().enumerate() {
+            *p = Some(ChestStack {
+                item: ItemId(1000 + i as u16),
+                count: 64,
+                // Every second place holds a worn tool.
+                wear: (i % 2 == 0).then_some(2000 + i as u16),
+            });
+        }
+        c
+    }
+
+    #[test]
+    fn a_chest_is_at_most_170_bytes() {
+        // `ORES_AND_TOOLS.md` §12.2: the whole entity, kind byte included, of a
+        // chest with every place full and every one worn, the worst case.
+        let mut worst = a_full_chest();
+        for p in worst.places.iter_mut().flatten() {
+            p.wear = Some(u16::MAX);
+        }
+        let mut out = Vec::new();
+        out.push(2);
+        put_chest(&mut out, &worst);
+        assert!(out.len() <= CHEST_MAX_BYTES, "{} bytes", out.len());
+        // And a chest with a place past the 27th is refused.
+        let mut bad = Vec::new();
+        bad.extend_from_slice(&(1u32 << 27).to_le_bytes());
+        bad.extend_from_slice(&0u32.to_le_bytes());
+        assert!(get_chest(&mut Cursor::new(&bad)).is_err());
+    }
+
+    #[test]
     fn every_effect_survives_a_round_trip() {
         round_trip_effect(Effect::Edit {
             pos: [-1, 2_000, 3],
@@ -923,14 +1030,23 @@ mod tests {
         });
         round_trip_effect(Effect::BlockEntity {
             pos: [4, -5, 6],
-            furnace: Some(a_furnace()),
+            entity: Some(BlockEntity::Furnace(a_furnace())),
         });
         round_trip_effect(Effect::BlockEntity {
             pos: [4, -5, 6],
-            furnace: None,
+            entity: None,
         });
         round_trip_effect(Effect::Open(Screen::Bench));
         round_trip_effect(Effect::Open(Screen::Furnace([7, 8, 9])));
+        round_trip_effect(Effect::Open(Screen::Chest([7, 8, 9])));
+        round_trip_effect(Effect::BlockEntity {
+            pos: [4, -5, 6],
+            entity: Some(BlockEntity::Chest(a_full_chest())),
+        });
+        round_trip_effect(Effect::BlockEntity {
+            pos: [4, -5, 6],
+            entity: Some(BlockEntity::Chest(Chest::default())),
+        });
         round_trip_effect(Effect::CloseIfAt([-3, -4, -5]));
         round_trip_effect(Effect::PlayerMoved {
             who: PlayerId(42),
@@ -1038,6 +1154,11 @@ mod tests {
                 },
             },
             ClientMessage::Act(Action::Interact),
+            ClientMessage::Act(Action::ClickChest {
+                pos: [1, -2, 3],
+                slot: 26,
+                right: true,
+            }),
             ClientMessage::Act(Action::ClickFurnace {
                 pos: [1, 2, 3],
                 slot: FurnaceSlot::Output,
@@ -1129,7 +1250,7 @@ mod tests {
     fn every_truncation_is_refused() {
         let m = ServerMessage::Effects(vec![Effect::BlockEntity {
             pos: [1, 2, 3],
-            furnace: Some(a_furnace()),
+            entity: Some(BlockEntity::Furnace(a_furnace())),
         }]);
         let mut buf = Vec::new();
         m.encode(&mut buf);

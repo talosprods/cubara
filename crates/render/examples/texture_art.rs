@@ -701,6 +701,109 @@ fn ore(rock_index: usize, lump: [u8; 3], lit: f32) -> Vec<Rgba> {
     out
 }
 
+/// What a chest is made of (`shots/chest`): the same frame, lid seam and latch,
+/// in three looks that are judged side by side. `CHEST_VARIANT=a|b|c`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chest {
+    /// The wall's own planks, framed in dark wood.
+    Plain,
+    /// The same planks, and a band of copper round the lid and the latch.
+    Copper,
+    /// A darker wood than the planks it stands against.
+    Dark,
+}
+
+impl Chest {
+    const DEFAULT: Chest = Chest::Dark;
+
+    fn from_env() -> Chest {
+        match std::env::var("CHEST_VARIANT").as_deref() {
+            Ok("a") => Chest::Plain,
+            Ok("b") => Chest::Copper,
+            Ok("c") => Chest::Dark,
+            _ => Chest::DEFAULT,
+        }
+    }
+
+    fn wood(self) -> [u8; 3] {
+        match self {
+            Chest::Dark => [120, 81, 45],
+            _ => [176, 132, 76],
+        }
+    }
+
+    fn frame(self) -> [u8; 3] {
+        match self {
+            Chest::Dark => [61, 38, 19],
+            _ => [96, 62, 30],
+        }
+    }
+}
+
+/// One face of the chest: boards, a frame round the edge, a seam a third of the
+/// way down where the lid meets the body, a latch under it, and for the copper
+/// variant a band over the seam and a plate on the latch.
+fn chest_face(variant: Chest, top: bool) -> Vec<Rgba> {
+    const SEED: u32 = 0x0C4E_5701;
+    const COPPER: [u8; 3] = [214, 112, 62];
+    const COPPER_DARK: [u8; 3] = [150, 70, 34];
+    let mut out = Vec::with_capacity(N * N);
+    for y in 0..N {
+        for x in 0..N {
+            let grain = 0.92 + unit(SEED, x as u32 / 3, y as u32) * 0.16;
+            let edge = x == 0 || y == 0 || x == N - 1 || y == N - 1;
+            let inner_edge = x == 1 || y == 1 || x == N - 2 || y == N - 2;
+            let mut px = if edge {
+                shade(variant.frame(), 1.0)
+            } else if inner_edge {
+                shade(variant.frame(), 1.25)
+            } else if top {
+                // The lid from above: boards running across.
+                let seam = y % 5 == 0;
+                shade(variant.wood(), if seam { 0.78 } else { grain })
+            } else {
+                // The side: boards standing up.
+                let seam = x % 5 == 0;
+                shade(variant.wood(), if seam { 0.78 } else { grain })
+            };
+            if !top {
+                let lid_seam = y == 5;
+                let latch = (7..=8).contains(&x) && (4..=8).contains(&y);
+                if lid_seam {
+                    px = shade(variant.frame(), 0.8);
+                }
+                if variant == Chest::Copper {
+                    let band = (y == 4 || y == 6) && !edge;
+                    let plate = (6..=9).contains(&x) && (3..=9).contains(&y);
+                    if plate {
+                        px = shade(COPPER, if x == 6 || y == 9 { 0.7 } else { grain });
+                    } else if band {
+                        px = shade(COPPER_DARK, grain);
+                    }
+                }
+                // A light row under the rim, so the lid reads as a lid.
+                if y == 6 && !edge && !inner_edge {
+                    px = shade(variant.wood(), 1.3);
+                }
+                // The latch, with a one-pixel light edge on its lit sides.
+                if latch {
+                    px = shade([200, 200, 210], 1.0);
+                }
+                if (x == 6 && (4..=8).contains(&y)) || (y == 3 && (6..=9).contains(&x)) {
+                    px = shade([236, 236, 244], 1.0);
+                }
+                // Iron corners: three pixels along each edge of the frame.
+                let (cx, cy) = (x.min(N - 1 - x), y.min(N - 1 - y));
+                if (cx == 0 && cy <= 2) || (cy == 0 && cx <= 2) {
+                    px = shade([150, 150, 162], if cx + cy == 0 { 1.0 } else { 0.85 });
+                }
+            }
+            out.push(px);
+        }
+    }
+    out
+}
+
 fn main() {
     // `TEXTURE_OUT` writes elsewhere, for the variants of `shots/tools`.
     let dir = std::env::var_os("TEXTURE_OUT")
@@ -750,6 +853,10 @@ fn main() {
     save(&dir, "iron_block", &iron_block());
     save(&dir, "blast_furnace_top", &blast_furnace_top());
     save(&dir, "blast_furnace_side", &blast_furnace_side());
+    // Step 3: the chest (`CHEST_VARIANT=a|b|c` picks its look).
+    let chest = Chest::from_env();
+    save(&dir, "chest_top", &chest_face(chest, true));
+    save(&dir, "chest_side", &chest_face(chest, false));
     let raw_iron = [
         [118, 74, 40],
         [163, 110, 62],

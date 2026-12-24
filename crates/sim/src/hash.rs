@@ -303,10 +303,36 @@ impl WorldHash {
     /// was sliced -- the same reasoning behind `hash_region`'s per-chunk
     /// digests.
     fn write_block_entities(&mut self, world: &World) {
-        for (pos, f) in world.block_entities() {
+        for (pos, e) in world.block_entities() {
             self.write_i32(pos[0]);
             self.write_i32(pos[1]);
             self.write_i32(pos[2]);
+            let f = match e {
+                cubara_world::BlockEntity::Furnace(f) => f,
+                cubara_world::BlockEntity::Chest(c) => {
+                    // A chest: a tag byte of its own, then every place in
+                    // order, an empty one marked as a furnace's slot is. A world
+                    // with no chest hashes as it always did.
+                    self.write_u8(0xC5);
+                    for place in c.places {
+                        match place {
+                            Some(p) => {
+                                self.write_u16(p.item.0);
+                                self.write_u8(p.count);
+                                // Only when worn, as a furnace's wear.
+                                if let Some(w) = p.wear {
+                                    self.write_u16(w);
+                                }
+                            }
+                            None => {
+                                self.write_u16(u16::MAX);
+                                self.write_u8(0);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
             for slot in [f.input, f.fuel, f.output] {
                 match slot {
                     Some((id, count)) => {

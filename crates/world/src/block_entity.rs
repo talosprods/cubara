@@ -1,5 +1,6 @@
-//! Blocks that own state over time — currently just the furnace
-//! (`docs/PHASE2_ARCHITECTURE.md` §7).
+//! Blocks that own state: the furnace, which also changes over time
+//! (`docs/PHASE2_ARCHITECTURE.md` §7), and the chest, which only keeps what is
+//! put in it (`docs/ORES_AND_TOOLS.md` §13, step 3).
 //!
 //! # Where these live, and a deviation from §7
 //!
@@ -328,12 +329,82 @@ impl Furnace {
     }
 }
 
+/// How many places a chest has: three rows of nine.
+pub const CHEST_PLACES: usize = 27;
+
+/// What lies in one place of a chest: a stack, and the wear of the tool in it.
+///
+/// The wear is part of the place, not a second list beside it, so that what
+/// leaves a place keeps what it went in with: a worn pick put in and taken out
+/// is never new (the same trap `Furnace::input_wear` closes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChestStack {
+    pub item: ItemId,
+    pub count: u8,
+    /// Uses left, for a tool; `None` for everything else.
+    pub wear: Option<u16>,
+}
+
+/// A chest: 27 places, in the order of the panel (row by row, left to right).
+///
+/// It does nothing over time. It is never ticked, and it is told to a client
+/// only when it is placed, when somebody changes what is in it, and when it
+/// comes into view. A whole chest is the unit of every change, as a furnace is.
+///
+/// `docs/STRUCTURES.md` fills one with loot later: a place is plain data, so
+/// that is a function from `(seed, chest)` to a `Chest`, with nothing to add here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chest {
+    pub places: [Option<ChestStack>; CHEST_PLACES],
+}
+
+impl Default for Chest {
+    fn default() -> Self {
+        Chest {
+            places: [None; CHEST_PLACES],
+        }
+    }
+}
+
+impl Chest {
+    /// The stacks in it, with the place of each, in order.
+    pub fn stacks(&self) -> impl Iterator<Item = (usize, ChestStack)> + '_ {
+        self.places
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.map(|s| (i, s)))
+    }
+}
+
+/// What a block with state owns. One at a position at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockEntity {
+    Furnace(Furnace),
+    Chest(Chest),
+}
+
+impl BlockEntity {
+    pub fn furnace(&self) -> Option<&Furnace> {
+        match self {
+            BlockEntity::Furnace(f) => Some(f),
+            BlockEntity::Chest(_) => None,
+        }
+    }
+
+    pub fn chest(&self) -> Option<&Chest> {
+        match self {
+            BlockEntity::Chest(c) => Some(c),
+            BlockEntity::Furnace(_) => None,
+        }
+    }
+}
+
 /// Every block that owns state, by world position.
 ///
 /// `BTreeMap` for the same reason [`World::edits`](crate::World) is one:
 /// iteration order feeds the world-state hash, and a `HashMap` would make that
 /// hash depend on hash seeding.
-pub type BlockEntities = BTreeMap<[i32; 3], Furnace>;
+pub type BlockEntities = BTreeMap<[i32; 3], BlockEntity>;
 
 #[cfg(test)]
 mod tests {
