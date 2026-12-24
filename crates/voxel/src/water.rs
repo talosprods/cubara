@@ -12,8 +12,14 @@ pub const STILL: u32 = 0;
 pub const FALLING: u32 = 9;
 /// The fastest of the four speeds a face can have ([`WaterLook::speeds`]).
 pub const MAX_SPEED: u32 = 3;
-/// The whitest of the four foams a face can have: 0 is none.
-pub const MAX_FOAM: u32 = 3;
+/// The most foam a corner of a face can have; 0 is none. It runs evenly over
+/// the face from corner to corner, and as a share of this it is the share of
+/// the water it covers there.
+pub const MAX_FOAM: u32 = 15;
+/// How many lanes there are for a fall's columns ([`Vertex::with_lane`]).
+///
+/// [`Vertex::with_lane`]: crate::Vertex::with_lane
+pub const LANES: u32 = 16;
 
 /// Which way each `flow_dir` runs over the ground, as `[x, z]`: 1 is +x, and
 /// they count on toward +z in steps of 45 degrees, the order the river's
@@ -48,49 +54,29 @@ pub const FLOW: [[f32; 2]; 10] = {
 /// again is not seen.
 pub const CLOCK_SECONDS: f64 = 256.0;
 
-/// The tile water that runs is drawn with.
+/// What a face of water that runs is a sheet of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FlowTile {
-    /// Streaks along the way it runs.
+pub enum Sheet {
+    /// Water of a river or a brook, its foam on it.
     #[default]
-    Streaks,
-    /// The same, with more contrast.
-    Strong,
-    /// The still water's own tile, moving. It is so even that almost nothing
-    /// is seen of it. Foam is on the first's.
-    Still,
+    Water,
+    /// The body of a fall: dark, with strands in it.
+    Fall,
+    /// The strands of a fall that stand a little before its body, and nothing
+    /// between them.
+    Strands,
+    /// The mist at a fall's foot.
+    Mist,
 }
 
-impl FlowTile {
-    /// The tile's textures, one for each foam a face can have, or `None` for
-    /// the water block's own. All three are the same streaks; their alpha is
-    /// where foam lies, from a few of the streaks to nearly all of the tile.
-    /// A face without foam wears the first and does not ask.
-    pub fn textures(self) -> Option<[&'static str; MAX_FOAM as usize]> {
-        match self {
-            Self::Streaks => Some(["water_flow_1", "water_flow_2", "water_flow_3"]),
-            Self::Strong => Some([
-                "water_flow_strong_1",
-                "water_flow_strong_2",
-                "water_flow_strong_3",
-            ]),
-            Self::Still => None,
-        }
-    }
-
-    /// Every texture that is a tile's and no block's.
-    pub fn all_textures() -> impl Iterator<Item = &'static str> {
-        [Self::Streaks, Self::Strong, Self::Still]
-            .into_iter()
-            .filter_map(Self::textures)
-            .flatten()
-    }
+impl Sheet {
+    /// In the order of the numbers a vertex carries for them.
+    pub const ALL: [Self; 4] = [Self::Water, Self::Fall, Self::Strands, Self::Mist];
 }
 
-/// How moving water looks: the numbers and tiles that are chosen from
-/// pictures and not derived (`docs/WATER_FLOW.md` section 12.1, where each
-/// has its variants). The default is the game's; `--water-look` sets a field
-/// for one run, to see another beside it.
+/// How moving water looks: the numbers that are chosen from pictures and not
+/// derived (`docs/WATER_FLOW.md` section 12.1). The default is the game's;
+/// `--water-look` sets a field for one run, to see another beside it.
 ///
 /// State, not a global (`ARCHITECTURE.md` Rule 2): whoever draws water is
 /// handed one.
@@ -99,30 +85,42 @@ pub struct WaterLook {
     /// How many blocks a second each of the four speeds runs. Whole, for
     /// [`CLOCK_SECONDS`].
     pub speeds: [u8; 4],
-    pub tile: FlowTile,
-    /// How white foam is: the share of its own colour in the water's, 0 to 1.
-    pub foam_mix: f32,
-    /// How opaque foam is, 0 to 1: it lifts the water's own opacity and never
-    /// lowers it.
+    /// How far foam is from the water's colour to its own.
+    pub foam: f32,
+    /// How opaque foam is. It lifts the water's own opacity and never lowers
+    /// it.
     pub foam_alpha: f32,
-    /// How opaque a sheet of falling water is, whatever stands behind it: the
-    /// one side of it that is seen, since its inside is not drawn. `None` is
-    /// the sea's rule, by the way the view runs through to what is behind:
-    /// right for a sea over its bed, and for a sheet a block thick solid
-    /// against the sky.
-    pub fall_alpha: Option<f32>,
+    /// How much foam there must be past the first of it before it is white:
+    /// at 1 it never is.
+    pub white: f32,
+    /// How much foam lies against a bank, and how many texels wide.
+    pub edge: f32,
+    pub edge_wide: f32,
+    /// How much the streaks of a river's water differ from each other.
+    pub streaks: f32,
+    /// How dark a fall is between its strands, as a share of the river's
+    /// colour, and how opaque.
+    pub fall: f32,
+    pub fall_alpha: f32,
+    /// How opaque the strands before it are, and the mist at its foot.
+    pub strands: f32,
+    pub mist: f32,
 }
 
 impl WaterLook {
     /// The game's.
     pub const GAME: Self = Self {
         speeds: [1, 2, 3, 4],
-        tile: FlowTile::Streaks,
-        // 0.85 was too white, seen running (the owner).
-        foam_mix: 0.6,
-        foam_alpha: 0.9,
-        // The sea's at its shore.
-        fall_alpha: Some(0.65),
+        foam: 0.75,
+        foam_alpha: 0.85,
+        white: 0.5,
+        edge: 0.6,
+        edge_wide: 5.0,
+        streaks: 0.24,
+        fall: 0.62,
+        fall_alpha: 0.82,
+        strands: 0.85,
+        mist: 0.35,
     };
 
     /// `--water-look`'s `FIELD=VALUE[,FIELD=VALUE...]`: the game's look with
@@ -133,42 +131,40 @@ impl WaterLook {
             let (field, value) = part
                 .split_once('=')
                 .ok_or_else(|| format!("`{part}` is not FIELD=VALUE"))?;
-            let share = || match value.parse::<f32>() {
-                Ok(v) if (0.0..=1.0).contains(&v) => Ok(v),
-                _ => Err(format!("{field} is a number from 0 to 1, not `{value}`")),
-            };
-            match field {
-                "speeds" => {
-                    let speeds: Vec<u8> = value.split('/').flat_map(str::parse).collect();
-                    look.speeds = <[u8; 4]>::try_from(speeds)
-                        .ok()
-                        .filter(|s| s.iter().all(|v| *v < 16) && value.split('/').count() == 4)
-                        .ok_or_else(|| {
-                            format!(
-                                "speeds are four whole numbers under 16, as 1/2/3/4, not `{value}`"
-                            )
-                        })?;
-                }
-                "tile" => {
-                    look.tile = match value {
-                        "streaks" => FlowTile::Streaks,
-                        "strong" => FlowTile::Strong,
-                        "still" => FlowTile::Still,
-                        _ => {
-                            return Err(format!("tile is streaks, strong or still, not `{value}`"))
-                        }
-                    }
-                }
-                "foam_mix" => look.foam_mix = share()?,
-                "foam_alpha" => look.foam_alpha = share()?,
-                "fall_alpha" if value == "sea" => look.fall_alpha = None,
-                "fall_alpha" => look.fall_alpha = Some(share()?),
+            if field == "speeds" {
+                let speeds: Vec<u8> = value.split('/').flat_map(str::parse).collect();
+                look.speeds = <[u8; 4]>::try_from(speeds)
+                    .ok()
+                    .filter(|s| s.iter().all(|v| *v < 16) && value.split('/').count() == 4)
+                    .ok_or_else(|| {
+                        format!("speeds are four whole numbers under 16, as 1/2/3/4, not `{value}`")
+                    })?;
+                continue;
+            }
+            // Texels, up to the block's; the others are shares.
+            let most = if field == "edge_wide" { 16.0 } else { 1.0 };
+            let field = match field {
+                "foam" => &mut look.foam,
+                "foam_alpha" => &mut look.foam_alpha,
+                "white" => &mut look.white,
+                "edge" => &mut look.edge,
+                "edge_wide" => &mut look.edge_wide,
+                "streaks" => &mut look.streaks,
+                "fall" => &mut look.fall,
+                "fall_alpha" => &mut look.fall_alpha,
+                "strands" => &mut look.strands,
+                "mist" => &mut look.mist,
                 _ => {
                     return Err(format!(
-                        "no field `{field}`: speeds, tile, foam_mix, foam_alpha, fall_alpha"
+                        "no field `{field}`: speeds, foam, foam_alpha, white, edge, edge_wide, \
+                         streaks, fall, fall_alpha, strands, mist"
                     ))
                 }
-            }
+            };
+            *field = match value.parse::<f32>() {
+                Ok(v) if (0.0..=most).contains(&v) => v,
+                _ => return Err(format!("`{part}`: a number from 0 to {most}")),
+            };
         }
         Ok(look)
     }
@@ -229,32 +225,42 @@ mod tests {
         let game = WaterLook::GAME;
         assert_eq!(WaterLook::default(), game);
         let set = |text| WaterLook::parse(text).unwrap();
-        assert_eq!(set("speeds=1/1/1/1").speeds, [1; 4], "every field is read");
-        assert_eq!(set("tile=strong").tile, FlowTile::Strong);
-        assert_eq!(set("tile=still").tile, FlowTile::Still);
-        assert_eq!(set("tile=streaks"), game);
-        assert_eq!(set("fall_alpha=sea").fall_alpha, None);
         assert_eq!(
-            set("foam_mix=0.85,foam_alpha=1,fall_alpha=0.41"),
+            set(
+                "speeds=1/1/1/1,foam=0.1,foam_alpha=0.2,white=0.3,edge=0.4,edge_wide=7,streaks=0.5"
+            ),
             WaterLook {
-                foam_mix: 0.85,
-                foam_alpha: 1.0,
-                fall_alpha: Some(0.41),
+                speeds: [1; 4],
+                foam: 0.1,
+                foam_alpha: 0.2,
+                white: 0.3,
+                edge: 0.4,
+                edge_wide: 7.0,
+                streaks: 0.5,
+                ..game
+            }
+        );
+        assert_eq!(
+            set("fall=0.1,fall_alpha=0.2,strands=0.3,mist=0.4"),
+            WaterLook {
+                fall: 0.1,
+                fall_alpha: 0.2,
+                strands: 0.3,
+                mist: 0.4,
                 ..game
             }
         );
         for bad in [
             "",
-            "foam_mix",
-            "foam_mix=2",
-            "foam_mix=NaN",
-            "foam_alpha=sea",
-            "tile=blue",
+            "foam",
+            "foam=2",
+            "foam=NaN",
+            "edge_wide=17",
             "speeds=1/2/3",
             "speeds=1/2/x/3/4",
             "speeds=1/2/3/16",
             "waves=1",
-            "foam_mix=0.5,",
+            "foam=0.5,",
         ] {
             assert!(WaterLook::parse(bad).is_err(), "`{bad}`");
         }

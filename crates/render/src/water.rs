@@ -63,7 +63,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use cubara_voxel::water::{FlowTile, WaterLook, CLOCK_SECONDS, MAX_FOAM, STILL};
+use cubara_voxel::water::{WaterLook, CLOCK_SECONDS, STILL};
 use cubara_voxel::{Face, Mesh, Vertex};
 
 use crate::anchor::{self, Anchor};
@@ -205,63 +205,59 @@ pub fn alpha_through(distance: f32, join: Option<f32>, path: Option<f32>) -> f32
     }
 }
 
-/// The layers of water's textures in the block texture array
-/// ([`crate::MeshAssets::water_paint`]): the water block's own, and of each
-/// tile water can run in the first of its three, which are in the array one
-/// after the other ([`FlowTile::textures`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WaterLayers {
-    pub still: u32,
-    pub streaks: u32,
-    pub strong: u32,
-}
-
-/// What the water's pipelines are built with beside the scene's constants:
-/// the layers of its textures, and how moving water looks. Fixed for as long
-/// as a renderer draws with it, like the light's fog and unlike the clock.
+/// What the water's pipelines are built with beside the scene's constants
+/// ([`crate::MeshAssets::water_paint`]): the still water's layer of the block
+/// texture array, that texture's mean colour in linear light, which a river
+/// has too, and how moving water looks. Fixed for as long as a renderer draws
+/// with it, like the light's fog and unlike the clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterPaint {
-    pub layers: WaterLayers,
+    pub layer: u32,
+    pub mean: [f32; 3],
     pub look: WaterLook,
 }
 
 /// `water.wgsl`'s pipeline constants: `mesh` is the mesh pipeline's
 /// ([`crate::render::mesh_pipeline_constants`]) -- the same light, fog and
 /// viewport -- less the ambient-occlusion floor, which water has none of,
-/// and with the water's own: its texture layers, its alpha, and how it looks
+/// and with the water's own: its texture layer, its alpha, and how it looks
 /// where it runs.
 pub fn pipeline_constants(
     mesh: &[(&'static str, f64)],
-    WaterPaint { layers, look }: WaterPaint,
+    WaterPaint { layer, mean, look }: WaterPaint,
 ) -> Vec<(&'static str, f64)> {
-    // The still tile does not say where foam lies: beside it foam is on the
-    // streaks.
-    let (flow_layer, foam_layer) = match look.tile {
-        FlowTile::Streaks => (layers.streaks, layers.streaks),
-        FlowTile::Strong => (layers.strong, layers.strong),
-        FlowTile::Still => (layers.still, layers.streaks),
-    };
     // Four bits a speed, the slowest lowest.
     let speeds = look.speeds.iter().rev().fold(0u32, |all, s| {
         debug_assert!(*s < 16, "a speed is four bits");
         (all << 4) | u32::from(*s)
     });
+    let shares = [
+        ("water_alpha", WATER_ALPHA),
+        ("water_sight", UNDER_WATER_SIGHT),
+        ("uw_haze", 0.0),
+        ("water_r", mean[0]),
+        ("water_g", mean[1]),
+        ("water_b", mean[2]),
+        ("foam_mix", look.foam),
+        ("foam_alpha", look.foam_alpha),
+        ("white_from", look.white),
+        ("edge_foam", look.edge),
+        // A line of no width has no foam and divides by nothing.
+        ("edge_wide", look.edge_wide.max(0.01)),
+        ("streaks", look.streaks),
+        ("fall_shade", look.fall),
+        ("fall_alpha", look.fall_alpha),
+        ("strands_alpha", look.strands),
+        ("mist_alpha", look.mist),
+    ];
     mesh.iter()
         .copied()
         .filter(|(name, _)| *name != "ao_floor")
         .chain([
-            ("water_layer", layers.still as f64),
-            ("water_alpha", WATER_ALPHA as f64),
-            ("water_sight", UNDER_WATER_SIGHT as f64),
-            ("uw_haze", 0.0),
-            ("flow_layer", flow_layer as f64),
-            ("foam_layer", foam_layer as f64),
+            ("water_layer", layer as f64),
             ("flow_speeds", speeds as f64),
-            ("foam_mix", look.foam_mix as f64),
-            ("foam_alpha", look.foam_alpha as f64),
-            // 0 asks for the sea's rule: no sheet of water is that clear.
-            ("fall_alpha", look.fall_alpha.unwrap_or(0.0) as f64),
         ])
+        .chain(shares.map(|(name, share)| (name, share as f64)))
         .collect()
 }
 
@@ -370,12 +366,9 @@ const DRAWS: usize = 3;
 
 /// The draw a face with this vertex is in.
 fn draw_of(vertex: &Vertex) -> usize {
-    let top = vertex.face() == Face::PosY;
-    // A fall's foot is water that stands, though its foam drifts over it.
-    let foot = top && vertex.foam() == MAX_FOAM;
-    if vertex.flow().0 == STILL || foot {
+    if vertex.flow().0 == STILL {
         STANDS
-    } else if top {
+    } else if vertex.face() == Face::PosY {
         TOPS
     } else {
         SIDES
@@ -393,6 +386,8 @@ fn by_draw(mesh: &Mesh) -> [Vec<u32>; DRAWS] {
         draws[draw].push(*triangle);
     }
     draws[TOPS].sort_by_key(|triangle| highest(mesh, triangle));
+    // A fall's body, the strands before it, and the mist before them.
+    draws[SIDES].sort_by_key(|triangle| mesh.vertices[triangle[0] as usize].sheet() as u32);
     draws.map(Vec::into_flattened)
 }
 
@@ -1076,39 +1071,47 @@ impl WaterArena {
     }
 }
 
-/// The layout of the water pass's one extra group: the scene's depth, bound
-/// as a texture while the pass attaches it read-only (group 3 of
-/// `water.wgsl`). A depth texture is read by `textureLoad`, never filtered.
+/// The layout of the water pass's one extra group (group 3 of `water.wgsl`):
+/// the scene's depth, bound as a texture while the pass attaches it
+/// read-only, which is read by `textureLoad` and never filtered; and the tile
+/// water runs in.
 pub(crate) fn depth_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("water-scene-depth-bgl"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        }],
+        entries: &[
+            entry(0, wgpu::TextureSampleType::Depth),
+            entry(1, wgpu::TextureSampleType::Float { filterable: true }),
+        ],
     })
 }
 
-/// The bind group of the scene's depth view for [`depth_bind_group_layout`]:
-/// remade wherever the depth buffer is.
+/// The bind group of the scene's depth view and the tile water runs in
+/// ([`crate::flow_tile`]) for [`depth_bind_group_layout`]: remade wherever
+/// the depth buffer is.
 pub(crate) fn depth_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     depth: &wgpu::TextureView,
+    flow_tile: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
+    let entry = |binding, view| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    };
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("water-scene-depth"),
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(depth),
-        }],
+        entries: &[entry(0, depth), entry(1, flow_tile)],
     })
 }
 
@@ -1139,38 +1142,46 @@ pub(crate) fn build_water_shader_and_layout(
     (shader, layout)
 }
 
-/// The two water pipelines of an eye in the air: of water that stands, whose
-/// surface is seen from below too (issue #341, decision 4), and of water that
-/// runs, which is seen from its outside only (the module's header).
+/// The two water pipelines, of water that stands and of water that runs. The
+/// first draws a surface from below too (issue #341, decision 4), the second
+/// a face from its outside only (the module's header) unless the eye is
+/// `in_water`.
 pub(crate) fn build_water_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     constants: &[(&str, f64)],
+    in_water: bool,
 ) -> [wgpu::RenderPipeline; 2] {
-    [None, Some(wgpu::Face::Back)].map(|cull| {
-        build_water_pipeline_from_module(device, format, shader, layout, constants, cull)
+    let outside = (!in_water).then_some(wgpu::Face::Back);
+    [
+        ("vs_main", "fs_main", None),
+        ("vs_runs", "fs_runs", outside),
+    ]
+    .map(|stages| {
+        build_water_pipeline_from_module(device, format, shader, layout, constants, stages)
     })
 }
 
-/// The water pipeline for `constants` ([`pipeline_constants`]): the packed
-/// vertex of the mesh pipeline, blended over what is drawn already, tested
-/// against its depth and writing none.
-pub(crate) fn build_water_pipeline_from_module(
+/// The water pipeline of the shader's two `stages` and what it culls, for
+/// `constants` ([`pipeline_constants`]): the packed vertex of the mesh
+/// pipeline, blended over what is drawn already, tested against its depth and
+/// writing none.
+fn build_water_pipeline_from_module(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     constants: &[(&str, f64)],
-    cull_mode: Option<wgpu::Face>,
+    (vs, fs, cull_mode): (&str, &str, Option<wgpu::Face>),
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("water-pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vs),
             buffers: &[Some(crate::render::vertex_layout())],
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants,
@@ -1179,7 +1190,7 @@ pub(crate) fn build_water_pipeline_from_module(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fs),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),

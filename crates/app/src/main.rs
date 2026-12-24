@@ -1477,7 +1477,7 @@ fn main() {
     // measure what one costs. Refused rather than defaulted, like `--size`.
     let water_look = time_flag("--water-look").map_or(cubara_voxel::WaterLook::GAME, |text| {
         cubara_voxel::WaterLook::parse(text).unwrap_or_else(|e| {
-            eprintln!("--water-look: {e}, e.g. --water-look tile=strong,foam_mix=0.6");
+            eprintln!("--water-look: {e}, e.g. --water-look foam=0.6,white=0.7");
             std::process::exit(2);
         })
     });
