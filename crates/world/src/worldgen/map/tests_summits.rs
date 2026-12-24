@@ -130,6 +130,13 @@ fn summits_and_steep_hills_only_add_steepness() {
                 let b = without.steep(&near, level, x, z, 0.5);
                 assert!(a >= b, "level {level} at ({x}, {z}): {a} under {b}");
                 assert!(a <= super::steepness::TOP[level], "level {level}: {a}");
+                // At the shore a quarter is left of what they ask, as of every steepness.
+                let [low, before] = [&with, &without].map(|s| s.steep(&near, level, x, z, 0.0));
+                let most = 0.25 * SUMMIT[level].max(HILLS[level]);
+                assert!(
+                    low <= before.max(most),
+                    "level {level} at the shore: {low}, {before} without"
+                );
                 let asks = SUMMIT[level] * peak > 0.0 || HILLS[level] * hills > 0.0;
                 if !asks {
                     assert_eq!(a.to_bits(), b.to_bits(), "level {level} at ({x}, {z})");
@@ -142,6 +149,32 @@ fn summits_and_steep_hills_only_add_steepness() {
     eprintln!("raised, per map level: {raised:?} of 60,000; the same: {same}");
     assert_eq!(raised[0], 0);
     assert!(raised[1] > 300 && raised[2] > raised[1] && raised[3] > raised[1]);
+}
+
+/// A closed basin starts nowhere on a summit, and elsewhere where it did.
+#[test]
+fn a_basin_does_not_start_on_a_summit() {
+    let mut denied = 0;
+    for seed in SEEDS {
+        let (with, without) = (
+            RangeSteepness::new(seed).with_summits(),
+            RangeSteepness::new(seed),
+        );
+        let near = with.near([0.0, 0.0], [0.0, 0.0]);
+        for k in 0..20_000i64 {
+            let h = hash(seed + 9, k, 4);
+            let (x, z) = ((lo01(h) - 0.5) * 4e5, (hi01(h) - 0.5) * 4e5);
+            let on = summit_weight(seed, x, z) > 0.0;
+            let before = without.allows_basin(&near, x, z);
+            assert_eq!(
+                with.allows_basin(&near, x, z),
+                before && !on,
+                "seed {seed} at ({x}, {z}), on a summit: {on}"
+            );
+            denied += usize::from(before && on);
+        }
+    }
+    assert!(denied > 300, "{denied} places on a summit");
 }
 
 /// **A summit is a goal**: from its foot it rises hundreds of blocks over the land
@@ -197,50 +230,54 @@ fn a_summit_stands_high_over_the_land_round_it() {
     );
 }
 
-/// **A summit has a way up** (the owner: a way you find or make "by taking a few blocks
-/// away now and then"): a walker comes 600 blocks down from the top over columns that
-/// differ by one block at most, but for [`DUG`] blocks to take away in all. The same way
-/// leads up. Asked at every fourth column, with four blocks between them.
-#[test]
-fn a_summit_has_a_way_up() {
-    const DUG: i32 = 24;
+/// The blocks a walker digs to come `down` blocks lower from the highest ground of `s`, at
+/// the least: over columns that differ by one block at most he walks, and what they differ
+/// more he takes away. The same way leads up. Asked at every fourth column, with four
+/// blocks between them; `None` when no ground within 1,600 lies that low.
+fn dug_on_the_way(maps: &Maps, s: &Summit, down: i32) -> Option<i32> {
     const STEP: i32 = 4;
     const HALF: i32 = 400;
     const SIDE: i32 = 2 * HALF + 1;
+    let (top, tx, tz) = top_of(maps, s);
+    let reach = HALF * STEP;
+    let view = maps.view_lod(1, [tx - reach, tz - reach], [tx + reach, tz + reach]);
+    let ground = |i: i32| {
+        let (x, z) = (tx + (i % SIDE - HALF) * STEP, tz + (i / SIDE - HALF) * STEP);
+        view.ground_lod(x, z) / 256
+    };
+    // The least dug on the way to every column, the least first.
+    let mut dug = vec![i32::MAX; (SIDE * SIDE) as usize];
+    let mut next = BinaryHeap::from([Reverse((0, HALF * SIDE + HALF))]);
+    while let Some(Reverse((spent, i))) = next.pop() {
+        let (a, b, h) = (i % SIDE, i / SIDE, ground(i));
+        if h < top as i32 - down {
+            return Some(spent);
+        }
+        if a == 0 || b == 0 || a == SIDE - 1 || b == SIDE - 1 || dug[i as usize] < spent {
+            continue;
+        }
+        for n in [i - 1, i + 1, i - SIDE, i + SIDE] {
+            let all = spent + ((ground(n) - h).abs() - STEP).max(0);
+            if all < dug[n as usize] {
+                dug[n as usize] = all;
+                next.push(Reverse((all, n)));
+            }
+        }
+    }
+    None
+}
+
+/// **A summit has a way up** (the owner: a way you find or make "by taking a few blocks
+/// away now and then"): 600 blocks of it cost at most [`DUG`] to take away, in all.
+#[test]
+fn a_summit_has_a_way_up() {
+    const DUG: i32 = 24;
     let mut most = vec![];
     for seed in SEEDS {
         let maps = Maps::for_the_game(seed);
         for s in summits_on_land(&maps, 3) {
-            let (top, tx, tz) = top_of(&maps, &s);
-            let reach = HALF * STEP;
-            let view = maps.view_lod(1, [tx - reach, tz - reach], [tx + reach, tz + reach]);
-            let ground = |i: i32| {
-                let (x, z) = (tx + (i % SIDE - HALF) * STEP, tz + (i / SIDE - HALF) * STEP);
-                view.ground_lod(x, z) / 256
-            };
-            // The least dug on the way to every column, the least first.
-            let mut dug = vec![i32::MAX; (SIDE * SIDE) as usize];
-            let mut next = BinaryHeap::from([Reverse((0, HALF * SIDE + HALF))]);
-            let found = loop {
-                let Some(Reverse((spent, i))) = next.pop() else {
-                    break None;
-                };
-                let (a, b, h) = (i % SIDE, i / SIDE, ground(i));
-                if h < top as i32 - 600 {
-                    break Some(spent);
-                }
-                if a == 0 || b == 0 || a == SIDE - 1 || b == SIDE - 1 || dug[i as usize] < spent {
-                    continue;
-                }
-                for n in [i - 1, i + 1, i - SIDE, i + SIDE] {
-                    let all = spent + ((ground(n) - h).abs() - STEP).max(0);
-                    if all < dug[n as usize] {
-                        dug[n as usize] = all;
-                        next.push(Reverse((all, n)));
-                    }
-                }
-            };
-            eprintln!("seed {seed} {s:?}: from {top:.0} down 600, {found:?} blocks to dig");
+            let found = dug_on_the_way(&maps, &s, 600);
+            eprintln!("seed {seed} {s:?}: down 600, {found:?} blocks to dig");
             most.push(found.expect("600 blocks lower ground within 1,600"));
         }
     }
@@ -248,6 +285,93 @@ fn a_summit_has_a_way_up() {
         most.len() >= 6 && most.iter().all(|&n| n <= DUG),
         "{most:?}"
     );
+}
+
+/// The first `count` squares of 4 km in the ranges of `maps`, young ones or old ones, on
+/// land and 20 km apart: as a summit's middle and radius.
+fn ranges(maps: &Maps, young: bool, count: usize) -> Vec<Summit> {
+    let steep = maps.steepness();
+    let near = steep.near([0.0, 0.0], [0.0, 0.0]);
+    let mut cells: Vec<(i64, i64)> = (-40..=40)
+        .flat_map(|j| (-40..=40).map(move |i| (i, j)))
+        .collect();
+    cells.sort_by_key(|&(i, j)| (i * i + j * j, j, i));
+    let mut out: Vec<Summit> = vec![];
+    for (i, j) in cells {
+        let (x, z) = (i as f64 * 6_000.0, j as f64 * 6_000.0);
+        let (weight, age) = steep.range_and_age(&near, x, z);
+        let of_age = if young { age > 0.8 } else { age < 0.2 };
+        if weight < 0.9 || !of_age || steep.ring_weight(&near, x, z) > 0.05 {
+            continue;
+        }
+        let land = [-1.0, 1.0].iter().all(|a| {
+            [-1.0, 1.0]
+                .iter()
+                .all(|b| maps.land().sample(x + a * 3e3, z + b * 3e3).0 > 0.02)
+        });
+        let apart = |s: &Summit| (s.x - x).abs().max((s.z - z).abs()) >= 20_000.0;
+        if land && out.iter().all(apart) {
+            let radius = 4_000.0;
+            out.push(Summit { x, z, radius });
+            if out.len() == count {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// **A range has walls, and few** (`docs/LAND.md` §6.2, `docs/MOUNTAINS.md` §8), on the
+/// game's own maps: of a young range at most 12% is over 45 degrees and 2.5% over 60, and
+/// at least 3% is a cliff. An old one has next to none.
+#[test]
+fn a_range_has_few_walls() {
+    for young in [true, false] {
+        let mut shares = vec![];
+        for seed in SEEDS {
+            let maps = Maps::for_the_game(seed);
+            for s in ranges(&maps, young, 2) {
+                let at = (s.x as i32, s.z as i32);
+                let [over_45, over_60] =
+                    [1.0, 3f64.sqrt()].map(|tan| super::tests_rock::steep_share(&maps, at, tan));
+                eprintln!("seed {seed}, young {young}, {at:?}: {over_45:.4} over 45, {over_60:.4} over 60");
+                shares.push([over_45, over_60]);
+            }
+        }
+        let n = shares.len() as f64;
+        let [a, b] = [0, 1].map(|k| shares.iter().map(|s| s[k]).sum::<f64>() / n);
+        let well = if young {
+            (0.03..=0.12).contains(&a) && b <= 0.025
+        } else {
+            a <= 0.03 && b <= 0.005
+        };
+        assert!(
+            shares.len() >= 4 && well,
+            "young {young}: {a} over 45 degrees, {b} over 60"
+        );
+    }
+}
+
+/// **A range has a way up** (`docs/LAND.md` step 5): no wall of rock closes it. A young one
+/// costs at most 16 blocks to take away over 600 of height, an old one none over 200.
+#[test]
+fn a_range_has_a_way_up() {
+    let mut seen = 0;
+    for seed in SEEDS {
+        let maps = Maps::for_the_game(seed);
+        for (young, down, most) in [(true, 600, 16), (false, 200, 0)] {
+            for s in ranges(&maps, young, 2) {
+                let found = dug_on_the_way(&maps, &s, down);
+                eprintln!("seed {seed}, young {young} {s:?}: down {down}, {found:?} blocks to dig");
+                assert!(
+                    found.is_none_or(|n| n <= most),
+                    "seed {seed} {s:?}: {found:?}"
+                );
+                seen += usize::from(found.is_some());
+            }
+        }
+    }
+    assert!(seen >= 6, "{seen} ranges with ground low enough");
 }
 
 /// **Steep hills come now and then**: they lie on a tenth to a quarter of the land,

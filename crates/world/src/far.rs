@@ -4695,10 +4695,6 @@ mod water_tests {
                             WorldGen::sample_columns(x0, z0, q as i32, top_samples(key))
                                 .map(|(x, z)| gen.column(x, z))
                                 .collect();
-                        // A river's water is the cell's as a whole, not the samples'.
-                        if columns.iter().any(|c| c.flow != 0) {
-                            continue;
-                        }
                         // The sea, whatever the samples; inland water (over the sea) in a
                         // sampled quad only where half of its samples hold it
                         // (`cell_top_and_water_sampled`, the review's point 3).

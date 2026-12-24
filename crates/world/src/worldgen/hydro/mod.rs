@@ -72,8 +72,8 @@ pub const LAKE_DIP: i32 = 16 * 256;
 /// ([`LAKE_DIP`] ends the walk everywhere else). It is not the rule, which has no distance
 /// in it. Chosen, not derived: with 8 nodes 11 of 557 small lakes kept a joint that steps
 /// by more than a block, with 16 nodes 4, with 32 and with 64 none. The same test
-/// measures what it leaves (flat land where a river lies a fraction of a block under its
-/// lake for more than 32 nodes: a step of under a block where the walk ends).
+/// measures what it leaves (flat land where a river lies a little under its lake for more
+/// than 32 nodes: a step of under two blocks where the walk ends).
 pub const LAKE_WALK: usize = 32;
 
 /// How many steps down a river a [`Near`] remembers ([`Step`]). Chosen, not derived.

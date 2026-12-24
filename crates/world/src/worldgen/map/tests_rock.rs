@@ -158,7 +158,7 @@ fn what_margin_the_faults_need() {
 
 /// The share of mountain columns (range weight over 0.5) of a 6 km square at 4
 /// blocks whose ground is steeper than `tan`.
-fn steep_share(maps: &super::maps::Maps, at: (i32, i32), tan: f64) -> f64 {
+pub(super) fn steep_share(maps: &super::maps::Maps, at: (i32, i32), tan: f64) -> f64 {
     const N: i32 = 1500;
     let near = maps.steepness().near([0.0, 0.0], [0.0, 0.0]);
     let (x0, z0) = (at.0 - N * 2, at.1 - N * 2);
