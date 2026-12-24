@@ -114,6 +114,37 @@ impl Floored {
         out
     }
 
+    /// Where the canyon's water comes to other ground or other water, some `r` blocks
+    /// apart: at both ends of the lift, and where a side line comes to the floor's edge.
+    /// And a place here and there between them.
+    fn meetings(&self, r: f64) -> Vec<[f64; 2]> {
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for p in self.walls.pieces() {
+            for q in self.walls.points_of(p) {
+                let at = [q.x, q.z];
+                let here = at.map(|v| v.floor() as i32);
+                let gap = if p.trunk {
+                    match self.lifted(here) {
+                        share if share >= 1.0 => 6.0 * r,
+                        _ => 1.5 * r,
+                    }
+                } else {
+                    let trunk = self.trunk(at, 700.0);
+                    if trunk.is_empty() || by(&trunk, here).beyond.abs() > 0.5 * r {
+                        continue;
+                    }
+                    r
+                };
+                let far =
+                    |o: &[f64; 2]| (o[0] - at[0]).powi(2) + (o[1] - at[1]).powi(2) >= gap * gap;
+                if out.iter().all(far) {
+                    out.push(at);
+                }
+            }
+        }
+        out
+    }
+
     /// The trunk within `r` blocks of `at`.
     fn trunk(&self, at: [f64; 2], r: f64) -> Vec<Reach> {
         let trunk = self.walls.pieces().iter().filter(|p| p.trunk);
@@ -883,52 +914,69 @@ fn every_lip_can_be_waded_and_walked_up(c: &Floored) {
     );
 }
 
-/// No water stands over the ground or the water beside it: along the whole trunk, from
-/// before the lift to beyond it, with the brooks and the side rivers that come in. (Where
-/// one pool runs over into the next, and where a river steps down into one, it does.) And
-/// a dry floor brings no water where there was none.
+/// No water stands over the ground beside it: at both ends of the canyon, all along it,
+/// and where its side lines come to the floor's edge. Only at a lip does the higher pool
+/// end a block over the lower one's bank, and a river of the land where it steps down;
+/// water never steps down more than two. And a dry floor brings no water where there was
+/// none.
 fn no_water_hangs(c: &Floored) {
-    let (mut all, mut hangs, mut falls) = (0usize, Vec::new(), [0usize; 6]);
-    let mut fresh = Vec::new();
-    let mut last: Option<[f64; 2]> = None;
-    let r = c.by_kind(300.0, 60.0);
-    for p in c.walls.pieces().iter().filter(|p| p.trunk) {
-        for q in c.walls.points_of(p) {
-            let at = [q.x, q.z];
-            let near = |o: [f64; 2]| (o[0] - at[0]).powi(2) + (o[1] - at[1]).powi(2) < 4.0 * r * r;
-            if last.is_some_and(near) {
+    let r = c.by_kind(160.0, 60.0);
+    let (mut all, mut banks, mut hangs) = (0usize, 0usize, Vec::new());
+    let (mut falls, mut fresh) = ([0usize; 6], Vec::new());
+    for at in c.meetings(r) {
+        let tile = c.tile(at, r);
+        let level = |[x, z]: [i32; 2]| {
+            let (g, _) = tile.carved_at(x, z);
+            tile.with_canyons(g, x, z).level
+        };
+        for p in disc(at, r).filter(|p| (p[0] + 2 * p[1]) % 5 == 0) {
+            let Some(top) = tile.column(p[0], p[1]).water_top else {
                 continue;
+            };
+            all += 1;
+            if c.bottom == FloorKind::Dry && !c.was_wet(&tile, p) {
+                fresh.push(p);
             }
-            last = Some(at);
-            let tile = c.tile(at, r);
-            for p in disc(at, r).filter(|p| (p[0] + 2 * p[1]) % 5 == 0) {
-                let col = tile.column(p[0], p[1]);
-                let Some(top) = col.water_top else { continue };
-                all += 1;
-                if c.bottom == FloorKind::Dry && !c.was_wet(&tile, p) {
-                    fresh.push(p);
-                }
-                for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let by = tile.column(p[0] + i, p[1] + j);
-                    match by.water_top {
-                        Some(other) => falls[(top - other).clamp(0, 5) as usize] += 1,
-                        None if by.surface < top => hangs.push((top - by.surface, p)),
-                        None => {}
+            for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let q = [p[0] + i, p[1] + j];
+                let by = tile.column(q[0], q[1]);
+                match by.water_top {
+                    Some(other) => falls[(top - other).clamp(0, 5) as usize] += 1,
+                    None if by.surface < top => {
+                        let (own, its) = (level(p), level(q));
+                        banks += 1;
+                        if its != Some(top - SEA_LEVEL - 1) && (own, its) != (None, None) {
+                            hangs.push((top - by.surface, p, own, its));
+                        }
                     }
+                    None => {}
                 }
             }
         }
     }
-    hangs.sort_unstable();
-    hangs.reverse();
     eprintln!(
-        "{}: of {all} wet columns {} stand over dry ground, {:?}, water steps down {falls:?}, {} new, {:?}",
+        "{}: of {all} wet columns {banks} over a bank, {} hang, {} new, water steps down {falls:?}",
         c.what,
         hangs.len(),
-        &hangs[..hangs.len().min(8)],
-        fresh.len(),
-        &fresh[..fresh.len().min(4)]
+        fresh.len()
     );
+    let first = &hangs[..hangs.len().min(6)];
+    assert!(
+        hangs.is_empty(),
+        "{}: {} hang, {first:?}",
+        c.what,
+        hangs.len()
+    );
+    let first = &fresh[..fresh.len().min(6)];
+    assert!(
+        fresh.is_empty(),
+        "{}: {} new, {first:?}",
+        c.what,
+        fresh.len()
+    );
+    assert!(all > 2_000, "{}: {all} wet columns", c.what);
+    assert!(banks * 2_000 < all, "{}: {banks} of {all}", c.what);
+    assert_eq!(falls[3..], [0; 3], "{}: {falls:?}", c.what);
 }
 
 /// Every column inside the bound of its area, whatever the area's size, and no water over
