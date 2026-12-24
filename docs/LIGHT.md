@@ -704,23 +704,25 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `neighbours_agree_on_shared_cells` (open cells) | the box is one cell too small |
 | `light_is_the_rule_whatever_is_dug_and_built` (the rule of §4.1 applied cell by cell until nothing changes; in the air and on the land) | an edit, a cave, a tree, a lamp or the water is left out of a chunk's light |
 | `what_is_skipped_is_decided_to_the_block` | a chunk is told dark or wholly lit a block too early, or solved for nothing |
-| `a_cold_and_a_warm_cache_give_one_light`, `one_thread_and_eight_give_one_mesh` | an edited chunk got into `FactsCache`; anything depends on order |
+| `a_cold_and_a_warm_cache_give_one_light`, `the_order_of_the_jobs_changes_no_vertex` (step 7: forward, backward, warm, and each node alone) | an edited chunk got into `FactsCache`; anything depends on order |
 | `tops_are_the_highest_blocks_that_are_not_clear` (shafts through caves, what stands in them) | the walk down stops early, or misses an edit or the land between two |
 | `a_roof_far_above_shades_and_a_hole_in_it_lights`, `tops_after_loading_are_the_tops_before` | `sky_tops` misses an edit, or never comes down |
 | `an_edit_names_every_chunk_whose_light_changed`, `an_edit_of_the_land_...`, `a_hole_over_a_lake_names_the_chunks_under_its_water` (all chunks, before and after) | the reach is short, above all along a column |
 | `an_edit_names_no_more_than_its_light_can_reach` (every place in a chunk) | the reach is long: jobs for nothing |
 | `water_under_a_roof_and_stone_for_cobble_relight_nothing` | every flow relights 27 chunks |
-| `a_relight_that_changes_nothing_uploads_nothing` | the hash misses or is never compared |
-| `an_edit_survives_the_relight_that_replaces_its_job` | the block stays on the screen after it is broken |
+| `a_relight_that_changes_nothing_uploads_nothing` (not built: step 7's relight is a plain re-mesh) | the hash misses or is never compared |
+| `an_edit_survives_the_relight_that_replaces_its_job` (not built, and not needed while a relight is a plain re-mesh) | the block stays on the screen after it is broken |
+| `an_edit_names_the_chunks_its_light_reaches` (app) | the game re-meshes only the chunks whose blocks an edit touches |
 | `the_tile_is_the_tile_it_was` (derived against the old stored one, every vertex of nodes of four levels, latent risers and inserted vertices too) | a sign is wrong; a texture lies on its side |
 | `every_shader_unpacks_what_the_cpu_packs` (extends the test beside `own_openness`) | one shader still reads the old bits |
-| `full_light_is_todays_picture` (all goldens after step 4; level 15 everywhere) | the curve is not exactly 1 at 15 |
-| `a_cave_is_dark_and_its_mouth_is_not` (golden) | light leaks through rock, or the haze lights the wall |
+| `without_light_and_in_the_open_a_mesh_is_the_mesh_it_was` (world), `a_level_of_daylight_is_four_fifths_of_the_brightness`, and every golden of open land, unblessed (the design's `full_light_is_todays_picture`) | the curve is not exactly 1 at 15; light splits a quad or turns a diagonal in the open |
+| `a_tunnel_dims_a_level_a_block_from_its_mouth`, `every_corner_is_the_mean_of_the_open_cells_that_touch_it` (world, no GPU: a dug tunnel through two chunk borders; every corner round a pit and under a tree against the world's own light) | a corner reads a wrong cell, light comes through rock or round two walls, a node and its neighbour disagree on their border |
+| `a_cave_is_dark_and_its_mouth_is_not` (four goldens of a dug tunnel), `a_dark_wall_takes_no_haze`, `a_house_is_lit_by_its_window` (golden) | light leaks through rock, or the haze lights the wall |
 | `the_darkest_cave_is_one_at_noon_and_midnight` | the floor is multiplied by the hour |
 | `coarse_light_is_near_a_solve` (coarse nodes **with caves**; a bound for too dark and one for too bright) | a term or a step width is wrong |
 | `the_formula_is_its_three_lines` (random tops, water and roofs; and how many cells it asks for) | a term or the climb is off by one; a cell over its own ground asks round for nothing |
 | `the_bed_is_one_brightness_near_and_far` | near and far count depth from another block |
-| `a_level_swap_changes_no_light` (in `lod_consistency`; day, night, a wood, a cave mouth, a lake, **a house of placed blocks with a torch**) | the parent's light is missing where nothing morphs |
+| `a_level_swap_changes_no_light` (in `lod_consistency`; day, night, a wood, a cave mouth, a lake, **a house of placed blocks with a torch**). **Not built in step 7**: under the land the swap does change light (§6.2, as built). Over it, `a_tunnel_dims_a_level_a_block_from_its_mouth` holds `parent_sky` to daylight | the parent's light is missing where nothing morphs |
 | `a_tree_is_the_same_tree_at_every_distance` (exists; now reads light) | a model's shade differs from its blocks' |
 | `a_torch_lights_across_a_chunk_corner` (golden, where eight chunks meet), `a_torch_fades_before_the_swap` | one neighbour is not relit; the glow pops at 128 blocks |
 | `no_lamp_no_second_draw` (counts draws and pipelines at the gate's eyes) | everybody pays for lamps |
