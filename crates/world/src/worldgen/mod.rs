@@ -5941,8 +5941,9 @@ pub(crate) mod tests {
         let mut stone = 0.0;
         let (mut pit_walls, mut floor_risers) = (0, 0);
         // On both worlds, a cliff of the rock world's among the corners
-        // (`ground_corners`).
-        for (_, gen) in worlds() {
+        // (`ground_corners`), and on the pictures' land, for the floors of its pits.
+        let old = ("old", WorldGen::over_test_land(DEFAULT_TEST_SEED));
+        for (_, gen) in worlds().into_iter().chain([old]) {
             for (x0, z0) in ground_corners(&gen) {
                 let w = 16;
                 let faces = gen.ground_faces(x0, z0, w, w);

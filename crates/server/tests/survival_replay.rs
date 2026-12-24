@@ -179,7 +179,10 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // fells a tree: the leaves it leaves without a trunk go on the world's list,
 // which the hash folds when it is not empty, and whatever has fallen by the end
 // has rolled the world's dice for a sapling.
-const KNOWN_SURVIVAL_HASH: u64 = 0xA607_1D9F_FD2E_BF07;
+//
+// Updated for #535 (`WORLDGEN_VERSION` 11): the caves lie along cracks, and the region's
+// chunks held some of the caves of before. Old value 0xa607_1d9f_fd2e_bf07.
+const KNOWN_SURVIVAL_HASH: u64 = 0x4892_5FF2_8F11_B76B;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

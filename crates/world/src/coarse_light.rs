@@ -328,7 +328,7 @@ mod tests {
     /// this was written, and 55 were as much too bright.
     #[test]
     fn coarse_light_is_near_a_solve() {
-        // (The caves that a coarse node draws are the pictures' land's.)
+        // (The caves that a coarse node draws are the pictures' land's: there at more pits.)
         let worlds = [World::over_test_land(crate::DEFAULT_SEED), World::new()];
         for level in 1..=3 {
             let (mut cells, mut dark, mut bright, mut off) = (0, 0, 0, 0);
@@ -337,7 +337,10 @@ mod tests {
                 let coast = places::coast(&world.worldgen, 32);
                 corners.chain([coast]).map(move |place| (world, place))
             });
+            let pits = places::pits(&worlds[0].worldgen, 60).into_iter().skip(4);
+            let places = places.chain(pits.step_by(4).map(|place| (&worlds[0], place)));
             for (world, place) in places {
+                let before = (cells, bright, off);
                 let drawn = Drawn::at(world, level, place);
                 for cell in (0..256).map(|i| drawn.cell([i % 16, i / 16])) {
                     let ground = drawn.top(cell).ground;
@@ -360,6 +363,12 @@ mod tests {
                         off += error.abs();
                     });
                 }
+                eprintln!(
+                    "{place:?}: {} {} {}",
+                    cells - before.0,
+                    bright - before.1,
+                    off - before.2
+                );
             }
             let found = format!(
                 "level {level}: of {cells} cells {dark} are four levels too dark, {bright} as much \

@@ -506,7 +506,8 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
 }
 
 /// **Whatever jobs came before it**: one of them may have looked at a node for one beside
-/// it alone, and what lies beside that node is not looked at yet.
+/// it alone, and what lies beside that node is not looked at yet. And as far as a job can
+/// ask: a block at its edge has the caves of a box of 64 blocks worked out.
 #[test]
 fn a_job_finds_its_sinkholes_decided_after_others() {
     let gen = WorldGen::new(DEFAULT_TEST_SEED);
@@ -515,7 +516,7 @@ fn a_job_finds_its_sinkholes_decided_after_others() {
         let max = min.map(|v| v + 15);
         gen.prepare_sinkholes(min, max);
         let before = gen.maps().single_reads();
-        gen.sinkholes(min, max);
+        gen.sinkholes(min.map(|v| v - 63), max.map(|v| v + 63));
         assert_eq!(gen.maps().single_reads(), before, "{min:?}");
     }
 }

@@ -40,7 +40,7 @@ const TEST_LAND_VALLEY: i32 = 24;
 
 /// The box of blocks whose pieces are kept for a block asked alone. One storey high,
 /// from its floor: two storeys reach into it, its own and the one above.
-const LONE_BOX: [i32; 3] = [64, STOREY, 64];
+pub(super) const LONE_BOX: [i32; 3] = [64, STOREY, 64];
 
 /// How many of those boxes are kept: the four round each of four players, on one
 /// storey, as [`LONE_SQUARES`]. *Chosen.*

@@ -77,9 +77,13 @@ const LOOKS: i64 = 12;
 /// from it than this: a cell and a half along both.
 const PASSAGE: i32 = 160;
 const BESIDE: i32 = 205;
-/// How far from a job the land lies that decides its sinkholes: a node that is fit for one
-/// asks those beside it, and the end of a second passage is the farthest a node looks.
-const DECIDES: i32 = REACH + BESIDE + 2 * PASSAGE;
+/// How far from a job a sinkhole's node can lie that it asks for: a block or a column that
+/// it asks alone has those of the whole box or square it lies in worked out.
+const ASKS: i32 = REACH + LONE_SQUARE;
+const _: () = assert!(LONE_SQUARE >= caves::LONE_BOX[0] && LONE_SQUARE >= caves::LONE_BOX[2]);
+/// And how far the land lies that decides those: a node that is fit for one asks those
+/// beside it, and the end of a second passage is the farthest a node looks.
+const DECIDES: i32 = ASKS + BESIDE + 2 * PASSAGE;
 
 /// How far a sinkhole reaches from its node, blocks: the floor lies to one side of
 /// that, and the slope beyond it, as far as the waves take it.
@@ -540,7 +544,7 @@ impl WorldGen {
         let Some(cracks) = &self.cracks else {
             return;
         };
-        let nodes = cracks.net.nodes_near(min, max, REACH);
+        let nodes = cracks.net.nodes_near(min, max, ASKS);
         // (Decided, and not only looked at for a node beside it: that leaves those beside
         // it to be looked at.)
         let known = |node| cracks.sunk.nodes.peek(node).map(|fit| *fit);

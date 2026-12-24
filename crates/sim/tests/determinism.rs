@@ -277,7 +277,10 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // line taken out, the water rules and the breath in place, the old value
 // 0x395f_8492_472b_8c3d still came out (run on the branch, 2026-12-22). So
 // the script's player ends where and as it did before the water had rules.
-const KNOWN_FIXTURE_HASH: u64 = 0x36b2_b94f_fc89_d668;
+//
+// Updated for #535 (`WORLDGEN_VERSION` 11): the caves lie along cracks, and the region's
+// chunks held some of the caves of before. Old value 0x36b2_b94f_fc89_d668.
+const KNOWN_FIXTURE_HASH: u64 = 0x3ec9_4508_988b_e044;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {
