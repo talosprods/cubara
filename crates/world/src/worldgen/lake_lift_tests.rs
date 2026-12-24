@@ -177,6 +177,7 @@ fn a_lake_left_beside_a_lift_is_not_cut_by_it() {
 fn the_river_under_a_dropped_lake_runs_in_its_bed() {
     use super::canyon::walls::A_SIDE;
     use super::hydro::Near;
+    use crate::worldgen::map::node::wet_state;
     let (mut points, mut dry, mut plateau, mut lakes_looked_at) = (0usize, 0usize, 0usize, 0);
     for seed in [1000u64] {
         let gen = WorldGen::new(seed);
@@ -191,10 +192,25 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
             let e = LAKE_REACH * l.r;
             hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], 3, &mut near);
             let mut here = 0;
-            for (_, pts) in near.pieces() {
-                for p in pts.iter().filter(|p| {
-                    p.state == crate::worldgen::map::node::wet_state::WET && p.area >= A_SIDE
-                }) {
+            for (piece, pts) in near.pieces() {
+                // The lines the canyon's walls keep: those of nodes that drain `A_SIDE` or
+                // more (a smaller stream's water a lift takes anyway, section 12.21.11).
+                let r = crate::worldgen::map::REGION_NODES as i64;
+                let key = super::map::cache::RegionKey::new(
+                    3,
+                    piece.gx.div_euclid(r),
+                    piece.gz.div_euclid(r),
+                );
+                let big = gen.maps().made(key).water.nodes.iter().any(|n| {
+                    i64::from(n.ix) == piece.gx.rem_euclid(r)
+                        && i64::from(n.iz) == piece.gz.rem_euclid(r)
+                        && n.area >= A_SIDE
+                        && n.state != wet_state::NEVER
+                });
+                if !big {
+                    continue;
+                }
+                for p in pts.iter().filter(|p| p.state == wet_state::WET) {
                     if l.sdf(p.x, p.z) >= 0.0 {
                         continue;
                     }
