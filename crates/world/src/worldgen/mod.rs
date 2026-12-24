@@ -1074,8 +1074,15 @@ impl WorldGen {
             return;
         }
         self.maps.prepare(min, max, q);
-        // The caves of its blocks go by the levels of the valleys round it.
-        if self.cracks.is_some() && q <= 2 {
+        // The caves go by the levels of the valleys round them: those of its blocks,
+        // and those that stand open in a canyon's wall, which every level draws that
+        // has the ground of the blocks.
+        let meets_a_canyon = || {
+            let patch = self.maps.canyon_patch(min, max, false, 0.0);
+            patch.is_some_and(|patch| patch.canyons() > 0)
+        };
+        let reads_caves = || q <= 2 || Self::far_quad_is_carved(q) && meets_a_canyon();
+        if self.cracks.is_some() && reads_caves() {
             let [first, last] = caves::valleys_round(min, max);
             self.maps.prepare_valleys(first, last);
         }

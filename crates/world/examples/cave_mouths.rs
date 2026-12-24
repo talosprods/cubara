@@ -12,14 +12,19 @@
 //!
 //! After the numbers come the places, each as what `--screenshot` wants to know:
 //! `--eye X,Y,Z --look DX,DY,DZ`. Among them the shortest ways on foot from a mouth to a
-//! great hall, with what a person sees on the way.
+//! great hall, with what a person sees on the way. Last comes what the caves add to the
+//! nodes that such a wall runs through.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use cubara_voxel::{BlockId, ChunkCoord};
 
 use cubara_world::cracks::{Network, Piece, STOREY, STOREY_BASE, WHOLE};
 use cubara_world::eyes;
 use cubara_world::map::maps::VALLEY_SQUARE;
-use cubara_world::{WorldGen, DEFAULT_SEED, GROUND_DIRECTIONS};
+use cubara_world::node::NodeKey;
+use cubara_world::{OreSet, TerrainBlocks, World, WorldGen, DEFAULT_SEED, GROUND_DIRECTIONS};
 
 /// The canyon that the picture `canyon_from_the_rim` shows.
 const CANYON: [i32; 2] = [108_950, 29_730];
@@ -128,7 +133,7 @@ fn openings(gen: &WorldGen, middle: [i32; 2], side: i32) -> (Land, Open) {
                         .into_iter()
                         .min()
                         .expect("four");
-                    for y in low + 1..top {
+                    for y in low + 1..=top {
                         if !tile.solid_on(x, y, z, top) {
                             open.insert([x, y, z], (top - y, out, low));
                         }
@@ -248,7 +253,7 @@ fn from_the_river(gen: &WorldGen, mouth: &Mouth) -> Option<[f64; 3]> {
 /// The mouths of a square, by the kilometre or by the square kilometre.
 fn count(name: &str, land: &Land, open: &Open) -> Vec<Mouth> {
     let all = mouths(open.clone());
-    // With a roof of eight everywhere, in the same blocks.
+    // With the land's roof of eight on the bare rock too, in the same blocks.
     let deep = open.iter().filter(|(_, (over, _, _))| *over >= 8);
     let deep = mouths(deep.map(|(at, of)| (*at, *of)).collect());
     let tall = |mouths: &[Mouth]| mouths.iter().filter(|m| m.high() >= 2).count();
@@ -576,6 +581,57 @@ fn inside(gen: &WorldGen, [x, z]: [i32; 2]) {
     }
 }
 
+/// What the blocks of a node on a steep wall take without the caves and with them. On a
+/// shared machine only the one beside the other says something.
+fn costs(land: &Land) {
+    let blocks = TerrainBlocks {
+        oak: None,
+        ores: OreSet::EMPTY,
+        grass: BlockId(1),
+        soil: BlockId(2),
+        stone: BlockId(3),
+        rock: TerrainBlocks::plain_rock(BlockId(3)),
+        ore: TerrainBlocks::plain_rock(BlockId(3)),
+        plant: BlockId::AIR,
+        water: BlockId(4),
+        moving_water: TerrainBlocks::STILL_WATER,
+    };
+    let steep = |[x, z]: [i32; 2]| {
+        let [a, b, c, d] = GROUND_DIRECTIONS.map(|[i, j]| land.top(x + 8 * i, z + 8 * j));
+        let fall = |a: Option<i32>, b: Option<i32>| Some((a? - b?).abs());
+        fall(a, b).max(fall(c, d)) >= Some(40)
+    };
+    let places = (0..land.side * land.side / 1_024)
+        .map(|k| [k % (land.side / 32), k / (land.side / 32)])
+        .map(|at| [0, 1].map(|a| land.min[a] + at[a] * 32 + 16))
+        .filter(|&at| steep(at));
+    let places: Vec<_> = places.collect();
+    let whole = || World::with_seed(DEFAULT_SEED);
+    let worlds = [whole(), whole().with_cracks()];
+    for level in 0..=3 {
+        let node = |&[x, z]: &[i32; 2]| {
+            let top = land.top(x, z).expect("a place in the square");
+            NodeKey::containing(ChunkCoord::from_block(x, top, z), level)
+        };
+        let nodes: BTreeSet<NodeKey> = places.iter().map(node).collect();
+        let nodes: Vec<NodeKey> = nodes.into_iter().take(400).collect();
+        let mut took = [Duration::ZERO; 2];
+        for (world, took) in worlds.iter().zip(&mut took) {
+            nodes.iter().for_each(|&node| world.prepare_node(node));
+            for &node in &nodes {
+                let at = Instant::now();
+                std::hint::black_box(world.snapshot().tiled_for(node).node_at(node, blocks));
+                *took += at.elapsed();
+            }
+        }
+        let [without, with] = took.map(|t| t.as_secs_f64() * 1e6 / nodes.len() as f64);
+        println!(
+            "  level {level}, {} nodes on a wall: {without:.0} us each, {with:.0} with the caves",
+            nodes.len()
+        );
+    }
+}
+
 fn main() {
     let gen = WorldGen::new(DEFAULT_SEED).with_cracks();
     let l = eyes::resolve(&gen);
@@ -620,10 +676,11 @@ fn main() {
     let is_thin = |m: &Mouth| m.blocks.values().all(|&over| over < 8);
     views(
         &gen,
-        "only with the thin roof",
+        "that a roof of eight would shut",
         &those(&tall, is_thin),
         [6, 24],
     );
+    costs(&land);
     before_the_walls(&gen, &land, "mouths", (&tall, DRAWN));
     before_the_walls(&gen, &land, "slits one block high", (&slits, 50.0));
     inside(&gen, gate[0].1);

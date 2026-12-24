@@ -47,12 +47,12 @@ pub(super) const CAVE_SEED_MIX: u64 = 0xD6E8_FEB8_6659_FD93;
 /// a lake or a river the surface is the bed.
 pub(super) const CAVE_ROOF: i32 = 8;
 
-/// The roof under a canyon's bare rock. Such a wall climbs three or four blocks a
-/// column where it is no cliff. Under a roof of eight a gallery would stop two blocks
-/// short of the air all along it, and under two it would open in a slit that nobody
-/// gets through: with the surface block alone over him he walks in. PROVISIONAL
-/// (`docs/CAVES.md` §4.6).
-pub(super) const BARE_ROOF: i32 = 1;
+/// The least rock over a passage in a canyon's bare wall: where it would have less it
+/// has none, and it lies open to the sky. So a passage comes out of the wall as high
+/// as it is. Such a wall climbs three or four blocks a column: under a roof of eight a
+/// gallery stops short of the air all along it, and one of a block or two leaves slits,
+/// or single blocks that hang in the air. PROVISIONAL (`docs/CAVES.md` §4.6).
+pub(super) const BARE_ROOF: i32 = 2;
 
 /// The valley's level on the land of the picture tests, which has no maps to read it
 /// from: the height that land swings round.
@@ -110,17 +110,21 @@ impl WorldGen {
 
     /// **Whether a block of the ground is cave**, by the column it stands in: the one
     /// rule for what is hollow. A block of the noise's caves, or one along a crack
-    /// with the roof over it.
+    /// with the roof over it, or in a canyon's bare wall, where a passage opens.
     pub(super) fn is_cave(&self, [x, y, z]: [i32; 3], own: Ground) -> bool {
         let Some(cracks) = &self.cracks else {
             return self.cave_at(x, y, z);
         };
-        let roof = if own.cover == Cover::Bare {
-            BARE_ROOF
-        } else {
-            CAVE_ROOF
-        };
-        y <= own.surface - roof && self.is_cracked(cracks, [x, y, z])
+        if y <= own.surface - CAVE_ROOF {
+            return self.is_cracked(cracks, [x, y, z]);
+        }
+        // (The ground of a wide far quad is not the blocks': its walls are whole.)
+        if own.cover != Cover::Bare || self.lod.is_some() {
+            return false;
+        }
+        // The block itself, or what lies right under too thin a roof.
+        let lowest = y.min(own.surface - BARE_ROOF + 1);
+        (lowest..=y).any(|y| self.is_cracked(cracks, [x, y, z]))
     }
 
     /// Whether a block lies in a piece of the cracks: from the job's blocks, or from
@@ -175,12 +179,13 @@ impl WorldGen {
 }
 
 /// The first and the last square of the land whose valley the caves of a job over
-/// `[min, max]` may go by.
+/// `[min, max]` may go by: a block that it asks alone has all of its box asked.
 pub(super) fn valleys_round(min: [i32; 2], max: [i32; 2]) -> [[i32; 2]; 2] {
     let square = |v: i32| v.div_euclid(VALLEY_SQUARE);
+    let round = READS + LONE_BOX[0];
     [
-        min.map(|v| square(v - READS)),
-        max.map(|v| square(v + READS)),
+        min.map(|v| square(v - round)),
+        max.map(|v| square(v + round)),
     ]
 }
 
