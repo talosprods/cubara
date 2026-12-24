@@ -340,7 +340,7 @@ impl Cracks {
     pub fn is_empty(&self) -> bool;
     /// The shape alone: no roof, no seal. `number` is asked only for a block inside a piece. Step 6: rock, air or water (`Hollow`).
     pub fn shape(&self, x: i32, y: i32, z: i32, number: &dyn Fn() -> u8) -> bool;
-    /// The same for a whole box of up to 32 rows, a column at a time: a chunk's 4,096 blocks for the price of some hundred alone.
+    /// The same for a whole box of up to 64 rows, a column at a time: a chunk's 4,096 blocks for the price of some hundred alone.
     pub fn carve(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Carved;
     /// Step 4. Whether the block lies in a piece without a roof.
     pub fn open(&self, x: i32, y: i32, z: i32) -> bool;
