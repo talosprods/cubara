@@ -2704,7 +2704,7 @@ mod tests {
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
             "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);",
-            "out.color = shade(sealed, colour, select(block_light(face), water_light(face), water), tint);",
+            "out.color = shade(sealed, colour, select(block_light(looks), water_light(looks), water), tint);",
             "water_color: vec4<f32>,",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");

@@ -329,8 +329,8 @@ fn vs_main(
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
     let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);
-    let face = BLOCK_FACE[dir];
-    out.color = shade(sealed, colour, select(block_light(face), water_light(face), water), tint);
+    let looks = BLOCK_FACE[dir];
+    out.color = shade(sealed, colour, select(block_light(looks), water_light(looks), water), tint);
     return out;
 }
 

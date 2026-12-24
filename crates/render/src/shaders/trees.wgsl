@@ -3,8 +3,8 @@
 // levels 1-2; its silhouette in flat colours, level 3 -- decision 3, #433),
 // from `cubara-render`'s own `trees.rs`.
 //
-// Lit and hazed exactly like `mesh.wgsl` -- same sun, ambient, AO and haze
-// -- the sun and the ambient through `face.wgsl`'s `face_light` from the
+// Lit and hazed exactly like `mesh.wgsl` -- same sun, shade, AO and haze --
+// its light by `face.wgsl`'s `face_light` at each corner, the haze from the
 // `Frame` uniform, read here in the fragment stage: a tree draw is a few
 // hundred instances, not the huge arena draw whose fragment stage must see no
 // uniform (`mesh.wgsl`).

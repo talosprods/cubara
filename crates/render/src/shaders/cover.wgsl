@@ -46,9 +46,9 @@
 // (`ChunkArena::encode_late_covers`) -- and, drawn indirectly, must read
 // neither builtin (`scripts/check-architecture.sh`, Rule 5).
 //
-// Lit as the trees are (`trees.wgsl`): from the frame uniform -- the sun, the
-// hemisphere ambient (`face.wgsl`'s `face_light`), fog and haze as
-// `mesh.wgsl` -- the raised face with its own baked shade, the walls open.
+// Lit from the frame uniform: the light of a block's face (`face.wgsl`'s
+// `block_light`), fog and haze as `mesh.wgsl` -- the raised face with its own
+// baked shade, the walls open.
 
 @group(1) @binding(0) var<storage, read> node_origins: array<vec4<f32>>;
 // How late each node stands, by slot (`ChunkArena`'s `late`): 0 at rest.
