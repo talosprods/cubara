@@ -45,6 +45,10 @@ fn test_registry() -> BlockRegistry {
             hardness: Some(1),
             tool: None,
             interact: Interact::None,
+            wood: cubara_voxel::Wood::None,
+            sapling_of: None,
+            light: None,
+            emits: 0,
         },
     )])
     .expect("fixture registry is valid")
@@ -132,6 +136,7 @@ fn radius_64_world_load_settles_within_budget() {
                     ores: OreSet::EMPTY,
                     grass: stone,
                     rock: TerrainBlocks::plain_rock(stone),
+                    plant: cubara_voxel::BlockId::AIR,
                     soil: stone,
                     stone,
                     // An id this registry does not hold: not solid, so the

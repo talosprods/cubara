@@ -2876,6 +2876,7 @@ impl NodeStreaming {
                 world.block_at(x, y, z, blocks) == blocks.water
             }),
             join: far.then(|| self.voxel_edge_blocks()),
+            clock: 0.0,
         }
     }
 

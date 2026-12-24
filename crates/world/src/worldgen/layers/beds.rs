@@ -14,7 +14,7 @@ use std::sync::Arc;
 use cubara_voxel::rock::{DECK, ROCKS};
 
 use super::{Bed, NUMBERS};
-use crate::worldgen::canyon::keep::Keep;
+use crate::keep::Keep;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::rock::{Stack, THICKNESS};
 use crate::worldgen::salts::{BED_ROCK, LENS_COUNT, LENS_PLACE, LENS_ROCK, PAGE_ORDER, WEIGHTS};

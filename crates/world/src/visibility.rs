@@ -839,6 +839,10 @@ mod tests {
                     hardness: Some(1),
                     tool: None,
                     interact: Interact::None,
+                    wood: cubara_voxel::Wood::None,
+                    sapling_of: None,
+                    light: None,
+                    emits: 0,
                 },
             )
         };
