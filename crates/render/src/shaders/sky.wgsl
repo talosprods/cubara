@@ -36,6 +36,67 @@ struct SkyThings {
 
 // Whether there are any. Without them nothing here reads a map.
 override CLOUDS: bool = false;
+// The style study: 0 soft, 1 large pixels, 2 flat blocks.
+override STYLE: u32 = 0u;
+
+fn in_pixels(dir: vec3<f32>) -> vec3<f32> {
+    let a = abs(dir);
+    let m = max(a.x, max(a.y, a.z));
+    let on = dir / m;
+    let cell = (floor(on * 57.0) + 0.5) / 57.0;
+    return normalize(select(cell, on, a >= vec3(m)));
+}
+
+fn lattice(p: vec2<f32>, salt: u32) -> f32 {
+    let c = vec2<i32>(floor(p));
+    let f = fract(p);
+    let k = f * f * (3.0 - 2.0 * f);
+    let at = vec4(
+        share(scramble(u32(c.x + 9000) + scramble(u32(c.y + 9000) + salt))),
+        share(scramble(u32(c.x + 9001) + scramble(u32(c.y + 9000) + salt))),
+        share(scramble(u32(c.x + 9000) + scramble(u32(c.y + 9001) + salt))),
+        share(scramble(u32(c.x + 9001) + scramble(u32(c.y + 9001) + salt))),
+    );
+    return mix(mix(at.x, at.y, k.x), mix(at.z, at.w, k.x), k.y);
+}
+
+fn block_there(cell: vec2<f32>) -> bool {
+    return lattice(cell / 8.0, 3u) * 0.62 + lattice(cell / 3.0, 5u) * 0.38 > 0.57;
+}
+
+// Flat clouds of square blocks, all of one height. .rgb what shows, .a cover.
+fn blocks_in(dir: vec3<f32>) -> vec4<f32> {
+    if dir.y < 0.02 {
+        return vec4(0.0);
+    }
+    let size = 0.15;
+    var t = 1.0 / dir.y;
+    let leave = 1.06 / dir.y;
+    var face = 0.70;
+    var cell = floor(dir.xz * t / size);
+    let steps = sign(dir.xz);
+    for (var i = 0; i < 64; i++) {
+        if block_there(cell) {
+            let light = min(sky.heap_light.rgb + sky.heap_shade.rgb * 0.35, vec3(1.0)) * face;
+            let seen = exp(-max(t - 3.0, 0.0) / 9.0) * smoothstep(0.02, 0.07, dir.y);
+            return vec4(light, 0.86 * seen);
+        }
+        let next = (cell + max(steps, vec2(0.0))) * size / dir.xz;
+        if min(next.x, next.y) > leave {
+            break;
+        }
+        if next.x < next.y {
+            cell.x += steps.x;
+            t = next.x;
+            face = select(0.82, 0.96, steps.x * sky.lit_by.x < 0.0);
+        } else {
+            cell.y += steps.y;
+            t = next.y;
+            face = select(0.78, 0.90, steps.y * sky.lit_by.z < 0.0);
+        }
+    }
+    return vec4(0.0);
+}
 
 // The clouds in a direction: two samples. What was there when a map was drawn
 // has been carried on since.
@@ -61,7 +122,15 @@ fn sent_on(toward: f32, g: f32) -> f32 {
 
 // `behind` with the clouds in front of it; `air` is the clear sky's colour in
 // that direction, and some of it stands before them too.
-fn behind_clouds(behind: vec3<f32>, air: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+fn behind_clouds(behind: vec3<f32>, air: vec3<f32>, seen_in: vec3<f32>) -> vec3<f32> {
+    if STYLE == 2u {
+        let block = blocks_in(seen_in);
+        return mix(behind, block.rgb, block.a);
+    }
+    var dir = seen_in;
+    if STYLE == 1u {
+        dir = in_pixels(dir);
+    }
     let here = clouds_in(dir);
     let toward = dot(dir, sky.lit_by.xyz);
     let shine = 0.74 + 0.055 * sent_on(toward, 0.82) + 0.17 * sent_on(toward, 0.25);
@@ -201,7 +270,10 @@ fn between_steps(colour: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
 // What far land fades to (`sky_colour.wgsl`), so its end does not show.
 @fragment
 fn fs_gradient(in: GradientOut) -> @location(0) vec4<f32> {
-    let dir = normalize(in.dir);
+    var dir = normalize(in.dir);
+    if STYLE == 1u {
+        dir = in_pixels(dir);
+    }
     var colour = sky_colour(dir) + halo(dir);
     if CLOUDS {
         colour = behind_clouds(colour, colour, dir);

@@ -325,7 +325,11 @@ impl Pipelines {
         layout: &wgpu::PipelineLayout,
         clouds: bool,
     ) -> Self {
-        let constants = [("CLOUDS", f64::from(u8::from(clouds)))];
+        let style = std::env::var("SKY_STYLE").ok().and_then(|s| s.parse().ok());
+        let constants = [
+            ("CLOUDS", f64::from(u8::from(clouds))),
+            ("STYLE", style.unwrap_or(0.0)),
+        ];
         let options = || wgpu::PipelineCompilationOptions {
             constants: &constants,
             ..Default::default()
