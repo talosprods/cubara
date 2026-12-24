@@ -244,7 +244,7 @@ fn climb_out(
     // The lowest lift that works: first onto the surface's own height (a bank
     // level with the water, which is then walked onto and not hopped), and
     // only if that is still blocked one block over it.
-    (0..=CLIMB_BANK).find_map(|over| {
+    (CLIMB_BANK..=CLIMB_BANK).find_map(|over| {
         let lift = Fixed::from_blocks(surface + over) - flat.feet().y;
         let (lifted, blocked, _) = move_axis(flat, 1, lift, is_solid);
         if blocked {
