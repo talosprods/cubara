@@ -215,7 +215,7 @@ pub fn run(args: &[String]) {
     let reach = number("--reach", 2400.0) as i32;
     let a_hole = args.iter().any(|a| a == "--hole");
     let found: Vec<Bank> = if args.iter().any(|a| a == "--spring") {
-        stairs(&gen, reach)
+        stairs(&server, blocks, &gen, reach)
     } else if a_hole {
         let found = flat_banks(&gen, reach);
         for (n, b) in found.iter().take(24).enumerate() {
@@ -642,7 +642,13 @@ fn looks(
 
 /// Slopes for a stream from a spring on their top: down over twelve blocks in many steps, none
 /// so high that it is a bare wall, and most of them low.
-fn stairs(gen: &WorldGen, reach: i32) -> Vec<Bank> {
+fn stairs(server: &Server, blocks: TerrainBlocks, gen: &WorldGen, reach: i32) -> Vec<Bank> {
+    // The ground as it is built: a pit or a cave's mouth is not in the column.
+    let real = |x: i32, z: i32, from: i32| {
+        (from - 30..=from + 3)
+            .rev()
+            .find(|&y| server.world.is_solid_at(x, y, z, blocks))
+    };
     let mut found: Vec<(i32, Bank, Vec<i32>)> = Vec::new();
     let mut most = 0;
     for (x, z) in rings(5, reach / 5) {
@@ -664,6 +670,19 @@ fn stairs(gen: &WorldGen, reach: i32) -> Vec<Bank> {
             };
             let steps: Vec<i32> = line.windows(2).map(|w| w[0] - w[1]).collect();
             if steps.iter().any(|s| !(0..=9).contains(s)) {
+                continue;
+            }
+            // Three blocks wide and with room before it, as the column says.
+            let as_built = (0..=12).all(|k| {
+                (-2..=2).all(|aside| {
+                    let (x, z) = (
+                        x + side[0] * k + side[1] * aside,
+                        z + side[1] * k + side[0] * aside,
+                    );
+                    real(x, z, gen.column(x, z).surface) == Some(gen.column(x, z).surface)
+                })
+            });
+            if !as_built {
                 continue;
             }
             let low = steps.iter().filter(|s| (1..=2).contains(*s)).count() as i32;
