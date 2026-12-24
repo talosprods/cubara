@@ -4627,15 +4627,22 @@ mod tests {
         };
         let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         let clear = frame(false, 5.5);
-        // A clock that stands still has its first map there at once.
-        (0..88).for_each(|_| drop(frame(true, 5.5)));
-        let before = frame(true, 5.5);
-        assert!(off(&before, &clear) > 60, "no cloud to look at");
-        // Noon again, so that the air has the same colours: three days on, and
-        // back to the day before.
-        for days in [8.5, 4.5] {
-            let after = off(&frame(true, days), &before);
-            assert!(after <= 1, "day {days}: {after} of 255 off");
+        // Four frames a second of the game's day, until the first clouds have
+        // come up three parts of four: 24 frames of noise, 64 of their map, 60
+        // of 80.
+        let (mut days, mut before) = (5.5, Vec::new());
+        for _ in 0..24 + 64 + 60 {
+            days += 0.25 / 3000.0;
+            before = frame(true, days);
+        }
+        let clouds = off(&before, &clear);
+        assert!(clouds > 40, "hardly a cloud to look at: {clouds}");
+        // Three days on, and back to the day before. It is the same hour there:
+        // the air has the same colours, and nothing but the day tells that the
+        // finished sky is of another time.
+        for on in [3.0, -1.0] {
+            let after = off(&frame(true, days + on), &before);
+            assert!(after <= 1, "{on} days on: {after} of 255 off");
         }
     }
 
