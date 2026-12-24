@@ -102,6 +102,10 @@ pub struct Settings {
     /// ([`SkyDetail::of`]). Absent in a file written before there were clouds.
     #[serde(default)]
     pub sky: Option<SkyDetail>,
+    /// `--sky`: this run's sky, over the player's own until he chooses one
+    /// ([`Settings::choose_next_sky`]). It is not a choice, and never written.
+    #[serde(skip)]
+    pub sky_asked: Option<SkyDetail>,
 }
 
 /// The conditions a benchmark chose the settings under. A different monitor
@@ -128,6 +132,18 @@ impl Settings {
             None => true,
         }
     }
+
+    /// The sky that somebody asked for, which is the one that shows; `None`: the
+    /// one that goes with `far`.
+    pub fn sky_shown(&self) -> Option<SkyDetail> {
+        self.sky_asked.or(self.sky)
+    }
+
+    /// The player's next sky, from the one he sees.
+    pub fn choose_next_sky(&mut self) {
+        self.sky = SkyDetail::next(self.sky_shown());
+        self.sky_asked = None;
+    }
 }
 
 /// What to do with a benchmark's answer, given the settings as they stand now:
@@ -145,6 +161,7 @@ pub fn accept_tuned(current: &Settings, tuned: Settings) -> Option<Settings> {
         Some(Settings {
             frame_cap: current.frame_cap,
             sky: current.sky,
+            sky_asked: current.sky_asked,
             ..tuned
         })
     }
@@ -308,18 +325,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The sky a run was started with (`--sky`) is that run's: whatever else is
+    /// saved in it, the file keeps the player's own.
+    #[test]
+    fn the_sky_of_the_flag_is_never_written() {
+        let (dir, path) = temp_settings("asked");
+        let s = Settings {
+            sky: Some(SkyDetail::Flat),
+            sky_asked: Some(SkyDetail::Clouds),
+            ..tuned(60, "gpu")
+        };
+        assert_eq!(s.sky_shown(), Some(SkyDetail::Clouds));
+        save(&path, &s).unwrap();
+        let read = load(&path).expect("it reads");
+        assert_eq!((read.sky, read.sky_asked), (Some(SkyDetail::Flat), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The benchmark's answer is a far quality; a cap the player lifted and a
-    /// sky he chose while it ran are still his afterwards.
+    /// sky he chose while it ran are still his afterwards, and the run's own sky
+    /// still shows.
     #[test]
     fn a_benchmark_result_leaves_the_frame_cap_and_the_sky_alone() {
         let current = Settings {
             frame_cap: FrameCap::Unlimited,
             sky: Some(SkyDetail::Flat),
+            sky_asked: Some(SkyDetail::Clear),
             ..Settings::default()
         };
         let taken = accept_tuned(&current, tuned(60, "gpu")).expect("not by hand");
         assert_eq!(taken.frame_cap, FrameCap::Unlimited);
         assert_eq!(taken.sky, Some(SkyDetail::Flat));
+        assert_eq!(taken.sky_asked, Some(SkyDetail::Clear));
         assert_eq!(taken.far, FarQuality::Medium);
     }
 }
