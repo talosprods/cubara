@@ -5,14 +5,15 @@
 //! cargo run --release -p cubara-world --example sinkholes
 //! ```
 //!
-//! First how many there are to a square kilometre round each of the gate's four eyes,
-//! and what deciding them cost. Then the nearest to the origin, each with six views as
+//! First how many there are to a square kilometre round each of the gate's four eyes, and
+//! what it costs to decide them and to ask for them (§7). Then the nearest to the origin, each with six views as
 //! `--screenshot` wants to know them: over the ground on the side of the slope, half way
 //! down it, from the rim beside it, out of the cave, from the air, and from high up.
 
+use std::hint::black_box;
 use std::time::Instant;
 
-use cubara_world::cracks::Place;
+use cubara_world::cracks::{Place, CELL};
 use cubara_world::sinkholes::Sinkhole;
 use cubara_world::{eyes, WorldGen, DEFAULT_SEED, SEA_LEVEL};
 
@@ -65,7 +66,7 @@ fn views(gen: &WorldGen, hole: &Sinkhole) {
         hole.floor,
         ends / BLOCK
     );
-    println!("    ground {}", view(from(ends - 2 * BLOCK, 0, EYE), mouth));
+    println!("    ground {}", view(from(ends - 6 * BLOCK, 0, EYE), mouth));
     println!("    edge   {}", view(from(ends / 3, rim(1), EYE), mouth));
     println!("    down   {}", view(from(ends * 2 / 3, 0, EYE), mouth));
     // (In the cave's mouth, where the ground over it is not the floor.)
@@ -80,6 +81,32 @@ fn views(gen: &WorldGen, hole: &Sinkhole) {
     println!(
         "    high   {}",
         view(from(ends + 110 * BLOCK, 60 * BLOCK, 110.0), sunk)
+    );
+}
+
+/// What the sinkholes cost once the maps are made: a node of the cracks, decided once,
+/// and a chunk that asks which of them reach it.
+fn costs(gen: &WorldGen) {
+    const SIDE: i32 = 2_048;
+    const CHUNKS: i32 = 20_000;
+    // The same maps, and nothing decided yet.
+    let gen = WorldGen::with_maps(gen.seed(), gen.maps().clone());
+    let from = Instant::now();
+    let holes = gen.sinkholes([-SIDE / 2; 2], [SIDE / 2 - 1; 2]).len();
+    let decided = from.elapsed().as_secs_f64() * 1e6;
+    let [a, b] = CELL.map(|v| (v / BLOCK) as f64);
+    let nodes = f64::from(SIDE).powi(2) / (a * a + b * b);
+    let from = Instant::now();
+    let reached = (0..CHUNKS).filter(|k| {
+        let min = [k * 389, k * 683].map(|v| v % SIDE - SIDE / 2 & !15);
+        !black_box(gen.sinkholes(min, min.map(|v| v + 15))).is_empty()
+    });
+    let reached = reached.count();
+    let asked = from.elapsed().as_secs_f64() * 1e6 / f64::from(CHUNKS);
+    println!(
+        "cost: {:.0} us a node to decide it, once ({holes} of {nodes:.0} have one); {asked:.2} us for a chunk to ask, of which one in {} is reached",
+        decided / nodes,
+        CHUNKS as usize / reached.max(1),
     );
 }
 
@@ -116,6 +143,7 @@ fn main() {
             from.elapsed().as_secs_f64() * 1e3,
         );
     }
+    costs(&gen);
     let mut near = gen.sinkholes([-3_000; 2], [3_000; 2]);
     near.sort_by_key(|hole| hole.mouth.iter().map(|v| v * v).sum::<i64>());
     for hole in near.iter().take(SHOWN) {

@@ -6700,7 +6700,7 @@ fn sinkhole_frame(along: f64, aside: f64, up: f64) -> Option<Frame> {
 /// across from it bare rock with the cave open at its foot.
 #[test]
 fn sinkhole_from_the_ground() {
-    let frame = sinkhole_frame(-2.0, 0.0, 1.62);
+    let frame = sinkhole_frame(-8.0, 0.0, 1.62);
     assert_frame_golden("sinkhole_from_the_ground", frame);
 }
 

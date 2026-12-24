@@ -818,11 +818,11 @@ impl Network {
         hash3(salt, i.into(), k, j.into())
     }
 
-    /// **The ways on from a node** for who comes in there from above: the row of its
-    /// floor, if one of its storeys has it in `rows`, and the passages that lead away
-    /// from it on a level or down. None at a node with a great hall, or with a shaft
-    /// down or up: a way in is no place for a well.
-    pub(super) fn ways_on(
+    /// **The passages that lead away from a node** for who comes in there from above:
+    /// the row of its floor, if one of its storeys has it in `rows`, and those of that
+    /// storey. None at a node with a great hall, or with a shaft down or up: a way in is
+    /// no place for a well.
+    pub(super) fn ways_in(
         &self,
         valley: &dyn Fn([i32; 2]) -> i32,
         node: [i32; 2],
@@ -832,20 +832,34 @@ impl Network {
         let to = (rows.end + SWAY - STOREY_BASE).div_euclid(STOREY);
         let is_there = |&storey: &i32| rows.contains(&self.floor(node, storey));
         let storey = (from..=to).find(is_there)?;
-        let ways = Job::new(self, valley, node, node).ways_on(node, storey);
+        let job = Job::new(self, valley, node, node);
+        let is_well = |storey| job.meeting(node, storey)[1].is_some();
+        if is_well(storey) || is_well(storey + 1) || self.may_be_hall(node, storey) {
+            return None;
+        }
+        let ways = job.ways(node, storey);
         (!ways.is_empty()).then(|| (self.floor(node, storey), ways))
+    }
+
+    /// The passages that lead on from the end of one, but for itself.
+    pub(super) fn ways_on(&self, valley: &dyn Fn([i32; 2]) -> i32, way: &WayOn) -> Vec<WayOn> {
+        let (node, storey) = way.end;
+        let mut ways = Job::new(self, valley, node, node).ways(node, storey);
+        ways.retain(|on| on.crack != way.crack);
+        ways
     }
 }
 
-/// A passage as it leads away from one of its nodes ([`Network::ways_on`]).
+/// A passage as it leads away from one of its nodes ([`Network::ways_in`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct WayOn {
-    /// The points of its line from the node on.
-    pub(super) points: [Place; 4],
+    crack: Crack,
+    /// Its line from the node on.
+    pub(super) line: Line,
     /// Its floor there and at the other end.
     pub(super) floors: [i32; 2],
-    /// Whether another passage ends where it does.
-    pub(super) goes_on: bool,
+    /// The node where it ends, and the storey.
+    end: ([i32; 2], i32),
 }
 
 /// One question to the network, with the valleys' levels it reads.
@@ -988,6 +1002,30 @@ impl<'a> Job<'a> {
             self.way(crack, storey + 1) == Way::Ramp(end)
         };
         Crack::of(node).into_iter().filter(|&c| is_end(c)).count()
+    }
+
+    /// Those passages ([`ends`](Self::ends)), as they lead away from the node.
+    fn ways(&self, node: [i32; 2], storey: i32) -> Vec<WayOn> {
+        let way_on = |(crack, end): (Crack, usize)| {
+            let to = match self.way(crack, storey) {
+                Way::Gallery => storey,
+                Way::Ramp(foot) if foot != end => storey - 1,
+                _ if self.way(crack, storey + 1) == Way::Ramp(end) => storey + 1,
+                _ => return None,
+            };
+            let far = [crack.far(), crack.near][end];
+            let mut points = self.net.points(crack);
+            if end == 1 {
+                points.reverse();
+            }
+            Some(WayOn {
+                crack,
+                line: Line::new(points),
+                floors: [self.net.floor(node, storey), self.net.floor(far, to)],
+                end: (far, to),
+            })
+        };
+        Crack::of(node).into_iter().filter_map(way_on).collect()
     }
 
     /// What stands where passages end at a node: a room, and a shaft to the storey

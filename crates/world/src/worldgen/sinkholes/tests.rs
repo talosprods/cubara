@@ -154,6 +154,40 @@ fn the_ground_is_whole_but_for_sinkholes() {
     assert!(opened > 5 * holes.len(), "{opened}");
 }
 
+/// **It lies well on the land**: grass all the way down the middle of its slope, bare rock
+/// over the cave, and the land over the cave the highest, or nearly, with as much of it on
+/// the one side as on the other.
+#[test]
+fn a_sinkhole_lies_well_on_the_land() {
+    let (gen, holes) = land();
+    let before = WorldGen::new(DEFAULT_TEST_SEED);
+    for hole in &holes {
+        let [min, max] = round(hole, 0);
+        let [before, gen] = [&before, &gen].map(|gen| gen.tiled(min, max));
+        let at = |blocks: i64| column_of(hole.place(blocks * BLOCK, 0));
+        for k in hole.shape.floor / BLOCK / 2..=hole.slope_ends() / BLOCK {
+            let [x, z] = at(k);
+            let cover = gen.ground_at(x, z).cover;
+            assert_eq!(cover, Cover::Land, "({x}, {z}): {hole:?}");
+        }
+        let is_rock = |k: i64| {
+            let [x, z] = at(-k);
+            gen.ground_at(x, z).cover == Cover::Bare
+        };
+        assert!((1..=8).any(is_rock), "no wall: {hole:?}");
+        // The land before it sank, over the cave's floor.
+        let over = |[x, z]: [i32; 2]| before.ground_at(x, z).surface + 1 - hole.floor;
+        let [left, right] = hole.sides().map(|at| over(column_of(at)));
+        let wall = over(at(-hole.shape.wall / BLOCK - 3));
+        let end = over(at(hole.slope_ends() / BLOCK));
+        let rim = [end, left, wall, right];
+        assert!((left - right).abs() <= 6, "{rim:?}: {hole:?}");
+        assert!(left.max(right) <= wall + 6, "{rim:?}: {hole:?}");
+        assert!((9..=23).contains(&wall), "{rim:?}: {hole:?}");
+        assert!((4..=18).contains(&end), "{rim:?}: {hole:?}");
+    }
+}
+
 /// **It is dry**: its floor lies over the sea's level, and no water stands or runs in it
 /// or right beside it.
 #[test]

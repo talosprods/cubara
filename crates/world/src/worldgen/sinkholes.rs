@@ -70,6 +70,8 @@ const PORCH: [[i32; 2]; 2] = [[6, 8], [5, 7]];
 /// So much land lies at the least over the floor of the passage that leads on, all
 /// along it: the roof, and three rows to walk through under it.
 const OVER_PASSAGE: i32 = 11;
+/// At how many places of a passage that is asked, one every ten blocks or so.
+const LOOKS: i64 = 12;
 /// No passage ends farther from its node than this, blocks: a cell and a half along
 /// the grid and half a cell across it are 152. And no node beside another lies farther
 /// from it than this: a cell and a half along both.
@@ -363,7 +365,7 @@ impl WorldGen {
             return None;
         }
         let valley = |square| self.valley_level(square);
-        let (floor, ways) = net.ways_on(&valley, node, rows)?;
+        let (floor, ways) = net.ways_in(&valley, node, rows)?;
         let low = floor - 1;
         let [sizes, waves, more] = [1, 2, 3].map(|k| net.sinking(node, k));
         let blocks = |field, sizes: [i32; 2], h| i64::from(between(h, field, sizes)) * BLOCK;
@@ -387,11 +389,17 @@ impl WorldGen {
                 high: between(sizes, 3, PORCH[1]),
             },
         };
-        let leads_in = |way: &&WayOn| {
-            let [from, to] = way.floors;
-            let floor = |k: usize| from + (to - from) * k as i32 / 3;
-            way.goes_on && (1..4).all(|k| top(way.points[k]) >= floor(k) + OVER_PASSAGE)
+        // A passage leads on where the land lies over all of it, and over one more at its
+        // end.
+        let is_under = |way: &WayOn| {
+            let ([from, to], long) = (way.floors.map(i64::from), way.line.length());
+            (1..=LOOKS).all(|k| {
+                let floor = from + (to - from) * k / LOOKS;
+                top(way.line.at(long * k / LOOKS)) >= floor as i32 + OVER_PASSAGE
+            })
         };
+        let leads_on =
+            |way: &&WayOn| is_under(way) && net.ways_on(&valley, way).iter().any(is_under);
         // How well the land lies for a slope that climbs that way, if it does at all.
         let lies = |(up, turned): ([i64; 2], i32)| {
             let hole = |climb: i32| {
@@ -421,12 +429,12 @@ impl WorldGen {
             is_fit.then_some((end + 2 * tilt + turned - wall, hole))
         };
         let slopes = |way: &WayOn| {
-            let [from, to] = [way.points[1], way.points[0]];
+            let [to, from, ..] = way.line.points;
             let far = apart2(from, to).isqrt();
             let across = [0, 1].map(|a| (to[a] - from[a]) * UNIT / far);
             TURNS.map(|(turn, turned)| (times(across, turn), turned))
         };
-        let ways = ways.iter().filter(leads_in).flat_map(slopes);
+        let ways = ways.iter().filter(leads_on).flat_map(slopes);
         let mut holes: Vec<_> = ways.filter_map(lies).collect();
         holes.sort_by_key(|&(order, _)| order);
         let mut holes = holes.into_iter().map(|(_, hole)| hole);
@@ -494,9 +502,9 @@ impl WorldGen {
         if nodes.iter().all(is_known) {
             return;
         }
-        // A node that is fit asks the eight round it, and the far end of a passage is
-        // the farthest that a node looks.
-        let far = REACH + BESIDE + PASSAGE;
+        // A node that is fit asks the eight round it, and the far end of a second passage
+        // is the farthest that a node looks.
+        let far = REACH + BESIDE + 2 * PASSAGE;
         let (min, max) = (min.map(|v| v - far), max.map(|v| v + far));
         self.maps.prepare(min, max, 2);
         let [first, last] = caves::valleys_round(min, max);

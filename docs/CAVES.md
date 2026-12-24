@@ -30,8 +30,8 @@ openings §12.22.9 allows. Decisions 2 to 5 of #535 were replaced by the giant c
 
 ## 2. What the player gets
 
-1. **Whole land.** No round pits. The ground is closed, but for a sloping hole now and then that he can walk into (about two a square kilometre
-   of low land), and the mouths in cliffs.
+1. **Whole land.** No round pits. The ground is closed, but for the mouths in cliffs. Now and then (about two a square kilometre of land) it has
+   sunk: a hollow with a grass slope to walk down, a wall of rock across from that, and a cave in the foot of the wall.
 2. **Mouths in walls.** In a canyon wall and in a cliff: openings as high as the passage behind them. Where a great hall lies in a canyon's wall, the wall
    is open over its whole width: a floor under a roof of rock, with the canyon before it.
 3. **Galleries he can walk.** Three to six blocks wide, three to five high, with a floor that is level from side to side and rises and falls
@@ -57,10 +57,10 @@ Most caves take a few minutes to walk through. One in ten goes on for half an ho
 | Which storeys? | The valley's level nearby decides: full chance from 80 above it to 48 under it, thinning to nothing 336 under it (§4.3) | §12.22.9: the river nearby, if the cost allows. It costs one read of the maps per square of 512 blocks |
 | How much? | A third of the cracks is a gallery on a main level: chance 0.33. Fewer, and most caves are a passage of a minute; more, and they grow together (§5) | Counted on the game's land |
 | What does the rock do? | One number per kind of rock, 0 to 4: the share of a gallery's width and height it keeps. Never closed (§4.5) | His words: through every layer, and no rules per rock |
-| Where does it open? | Where a passage comes out of a cliff or of a canyon's bare wall; at sinkholes, pieces with no roof; and under water at a drowned mouth (§4.6, §4.7) | #535 decision 1 and §12.22.9; his words of 2026-11-09. The wall: the pictures of set 3 |
+| Where does it open? | Where a passage comes out of a cliff or of a canyon's bare wall; in the wall of a sinkhole, where the land itself has sunk onto a cave; and under water at a drowned mouth (§4.6, §4.7) | #535 decision 1 and §12.22.9; his words of 2026-11-09. The wall: the pictures of set 3. The sinkhole: those of set 4 |
 | Water? | Only what the cave rule places: lakes in bowls, a stream in a closed channel, and the water of a drowned cell. Elsewhere the sea's water stands above its bed and nowhere else (§4.7) | Water that is closed by its shape, or by its cell's own border, needs no look at its neighbours and no simulation |
 | A volcano's pipe? | A piece of the same rule for a hollow, with no roof. The cracks stay out of its neck and out of the cone (§4.9) | One rule for what is hollow: the pit walk, the coarse levels and the light ask one thing |
-| The coarse levels and the far land? | They draw sinkholes and the open mouths of a canyon's wall, as the pits they are. Nothing else of a cave (§8.6) | The roof: a closed cave is never seen from outside |
+| The coarse levels and the far land? | They draw a sinkhole as the land it is, and the open mouths of a bare wall as the pits they are. Nothing else of a cave (§8.6) | The roof: a closed cave is never seen from outside |
 | Today's caves? | Leave the game. They stay, frozen, as the caves of the picture tests' land (§9) | 70 places in the tests build that land and most of the 45 golden pictures are made on it [R]: they guard the drawing, and do not have to move |
 
 ## 4. The rules
@@ -87,13 +87,14 @@ calls. All numbers are chosen, not derived.
 
 ### 4.2 How a chunk finds them
 
-Everything a crack carries lies inside the cells of its two nodes, and everything at a node (a room, a hall of up to 44 blocks, a sinkhole of up
-to 48) inside the node's cell and the eight round it. That is a test, `no_piece_leaves_the_cells_round_its_nodes`.
+Everything a crack carries lies inside the cells of its two nodes, and everything at a node (a room, a hall of up to 44 blocks)
+inside the node's cell and the eight round it. That is a test, `no_piece_leaves_the_cells_round_its_nodes`.
 
 So an area asks the nodes of the cells it touches and of the cells beside those: **9 nodes for a chunk in the middle of a cell, 16 at a corner**,
 and for each the draws of the one or two storeys its heights touch, but only for the cracks and the nodes whose reach comes near it. That is
 42 draws for a chunk of the main levels in the middle and 142 at most [M], and no valley farther than 288 blocks away is read (`READS`).
 Where the chance is 0 for every storey a chunk's heights touch, it stops after one read of `V`.
+(Land that sank reaches farther, 64 blocks from its node, and is asked by the columns, not by the blocks: §4.6.)
 The result is a short list of pieces, each with its box, in a fixed order (cell, storey, kind): `Network::over(valley, min, max)`.
 
 - A job (a chunk, a node of level 0 or 1 with the blocks round it) makes its list once and works out all its blocks from it, where it takes its
@@ -188,21 +189,26 @@ next leave no way round.
   would have fewer it has none, and that column is open to the sky from the passage's floor. Such a wall climbs 3 to 4 blocks a column where it is no
   cliff, so no roof of one height does: with 8 a gallery stops two blocks short of the air all along it. With 2, as this design first had it, it opens in
   slits, 120 of the 169 mouths of one canyon. With 1 those become holes, but where a passage runs just under the slope its roof is single blocks that hang in
-  the air. (Set 3, from one spot.) An open column is a pit like a sinkhole's: its top is the passage's floor, for every level of detail (§8.6).
+  the air. (Set 3, from one spot.) An open column is a pit: its top is the passage's floor, for every level of detail (§8.6).
   In the land's own ground, a canyon's grown terraces among it, the roof is 8 as everywhere, and so it is where a wall runs on under water.
-- **A sinkhole** is a piece the roof does not hold: a ramp from a node up to the ground. (The other two: a drowned mouth, §4.7, and a
-  volcano's pipe, §4.9.)
-  - Where: one node in 20, by a draw that asks nothing of the land. Only for such a node the ground is read. It gets a sinkhole when a
-    floor of its own lies 10 to 24 blocks under its ground and it has a gallery or a ramp there. Where the node's own column stands under
-    still water the same draw gives a drowned mouth instead (§4.7, rule 4).
-    About two per km² where the main levels reach the ground [C]; none in mountains above them.
-  - Shape: 3 wide and 3 high, rising one block in two from the floor at the node, towards the lowest of the ground at eight points
-    32 blocks round the node. Carved for 48 blocks or until it is out of the ground. Where it comes out it leaves a hole some 3 wide and 6 to
-    8 long, with the passage sloping down from one end.
-  - None where the lowest of the eight points lies above the node's ground (it would not come out), where the node's ground is under 12
-    blocks over the sea, or where one of the eight points holds water.
-  - The columns where it breaks the surface are pits, as today (`Column::top`). All of it lies within `DISTANT_CAVE_DEPTH` (24) of the ground,
-    so the coarse levels' rule reaches all of it.
+- **A sinkhole** is a place where the land has sunk onto a cave (`worldgen/sinkholes.rs`). No hole is cut in it. The ground itself lies lower there, with
+  its grass on it, and in the bare rock of its wall the cave opens by the rule above. So whatever reads the ground of a column reads a sinkhole,
+  at every level of detail, and nothing had to learn what one is.
+  - Shape: a level floor 8 to 12 blocks across, on the height of the cave's floor at a node of the cracks. On one side the land climbs from there as a slope of
+    grass, 16 to 36 blocks long and a little over two for each that it climbs. On the other side it stands as a wall, 10 to 22 high and 2 to 4 deep: bare rock where
+    it climbs more than 3 in 2, with a room of the cave behind its foot, 12 to 16 across and 5 to 7 high. The outline goes in and out, and the wall more than the slope.
+  - Where: at a node with a floor 11 to 18 blocks under its ground, from which a passage leads on, with the land over all of it and over one more from its
+    other end. No shaft and no great hall is there. The slope lies across from that passage, so that who comes down looks in, or it is turned from there by 30 or 60 degrees:
+    whichever way the land lies best. It lies well where the end of the slope is 5 to 17 above the floor and the two sides of it are as high as each other
+    within 5 blocks. On a hillside that falls to one side the same shape is a scar.
+  - None where the slope could not be walked, where water is near (64 blocks), on a canyon's own ground, where the floor would lie under the sea's level, or where the
+    land would sink by more than `DISTANT_CAVE_DEPTH` (24), which is what the far land allows for. Of nodes beside each other that are all fit, the one with the lowest
+    number has it. So no two meet.
+  - That makes about two a square kilometre of land, as many round each of the four eyes of the gate [M]: 1.8 to 2.1.
+  - It is decided once for each node, from the maps alone, and kept. No draw stands before it: the land is choosy enough.
+  - *This design first had* a piece without a roof: a ramp 3 wide from the node up to the ground, which leaves a hole of 3 by 8 in the grass. From the ground that is a
+    hole that somebody drilled, and every level of detail would have had to draw it as a pit. What was asked for is land that sank.
+- **Two pieces have no roof**: a drowned mouth (§4.7) and a volcano's pipe (§4.9).
 
 ### 4.7 Water
 
@@ -223,10 +229,10 @@ next leave no way round.
      wherever the block above it is cave. One level of water from pool to pool. A channel down a gallery's steps would stand open at each of them.
    - **Which way it runs** is for the eye: towards the node whose square has the lower `V`; where they are equal, towards the node with the lower hash.
 
-4. **Some caves open in the bed of a sea or a lake and are full of water.** The draw is the sinkhole's: one node in 20 (§4.6). Such a
+4. **Some caves open in the bed of a sea or a lake and are full of water.** One node in 20 is drawn for it. Such a
    node is **drowned** when its own column stands under still water (a sea or a lake: `water_top` set, `flow` 0), a floor `F` of its own
    lies 10 to 24 blocks under its bed, and it has a gallery or a ramp there. Not when it has a great hall on that storey (a hall reaches
-   past its cell), and not when one of the eight nodes round it passes the same draw (a sinkhole of theirs could reach in). With `L` the
+   past its cell), and not when a sinkhole reaches into its cell (§4.6). With `L` the
    water's top in the node's column:
    - **The mouth**: a well of radius 2 or 3 at the node, from the bed down to the floor `F`. It has no roof (`open`), so the bed has a
      round hole, and the column's water stands on the cave's.
@@ -271,7 +277,7 @@ tubes. It is no crack, and it is no second rule either. **It is a piece of the o
   block a cone has laid on the land (`y` above the land as it is without the cone), the cracks' shape is rock. No gallery, room, ramp or
   shaft enters either: no cave leads into the pipe and none lies in the cone. A gallery that runs up to the neck ends against basalt, and
   a side tube ends blind in it.
-- **No sinkhole and no drowned mouth** at a node where a cone raises the node's column or one of the sinkhole's eight points.
+- **No sinkhole and no drowned mouth** at a node where a cone raises the node's column or a column of the sinkhole's.
 - **Its lava** is not this rule's. The generator says air, and what holds lava is asked of the tick (that design's §6).
 
 A job asks the volcano only where its box comes within 500 blocks of a pipe's axis or lies under a cone; elsewhere it is one compare.
@@ -299,6 +305,7 @@ cuts the two highest storeys off in every valley, so the chance went up from 0.3
 | **In the deep** | Half of the passage lies in pieces under 440 blocks, a tenth in caves over 3,800. Short lone passages, found by digging |
 | **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 44% are dead ends, 38% lead on, and at 17% three or four ways meet in a room. 32% of all passage lies in a cave with a loop |
 | **Seeing ahead** | A crack bends every 33 blocks. At half of the places in a gallery one sees no farther on than 28 blocks, at one in ten over 54, and nowhere more than 120 |
+| **Ways in** | The mouths of a canyon's wall (22 a kilometre of wall, §10 step 2) and about two sinkholes a square kilometre of land. Each leads on under the ground for a hundred blocks and more |
 | **Where he must dig** | Inside a system: only where the roof cuts a gallery short under rising ground. Between systems: always. From a dead end, 100 blocks on along the same line stands the next node, and three times in four it has a cave [C] |
 | **Why 0.33** | At 0.25, 0.30, 0.33 and 0.35 half of the passage lies in caves under 450, 740, 1,030 and 1,570 blocks, and a tenth in caves over 1,900, 3,900, 7,700 and 17,500. 0.33 gives the minutes §2 promises; at 0.35 one in ten goes on for an hour |
 
@@ -321,9 +328,9 @@ const MAIN_ABOVE: i32 = 80;          // the main levels: storeys from MAIN_BELOW
 const MAIN_BELOW: i32 = 48;
 const DEEP_END: i32 = 336;           // no chance from here under V
 const RAMP_SHARE: i32 = 6;           // a ramp each way is drawn at the gallery's chance / RAMP_SHARE; six in ten of them are built
-const SHAFTS: i32 = 4;               // one in so many; HALLS 48. Step 4: SINKHOLES 20 (a drowned mouth's draw too). Step 6: LAKES 3
-// Steps 4 and 6
-const SINKHOLE_DEPTH: [i32; 2] = [10, 24];   // a floor under the node's ground, or under its bed for a drowned mouth
+const SHAFTS: i32 = 4;               // one in so many; HALLS 48. Step 6: LAKES 3, DROWNED 20
+// Step 6
+const DROWNED_DEPTH: [i32; 2] = [10, 24];    // a floor under its node's bed, for a drowned mouth
 const DROWN_UNDER: i32 = 7;          // a drowned cell's water starts this far under its node's floor row: the lowest floor in the cell, and a bowl
 const RIVER_STOREY_UNDER: i32 = 8;   // the river storey lies at least this far under V
 
@@ -336,7 +343,7 @@ pub const BARE_ROOF: i32 = 2;        // over a passage in a canyon's bare wall: 
 /// One thing that cracks have become. Places in sixteenths of a block.
 pub enum Piece {
     /// A gallery or a ramp, from the floor at its one end to that at the other. `shut`: the ends that narrow.
-    Passage { line: Line, floors: [i32; 2], wide: i32, high: i32, shut: [bool; 2] },  // step 4: open, a sinkhole, no roof over it. Step 6: a channel and its flow
+    Passage { line: Line, floors: [i32; 2], wide: i32, high: i32, shut: [bool; 2] },  // step 6: a channel and its flow
     Room    { at: Place, floor: i32, radii: [i32; 2], high: i32 },                    // step 6: how deep its lake is
     Shaft   { at: Place, floors: [i32; 2], radius: i32 },                             // step 6: open, a drowned mouth, no roof over it
 }
@@ -348,11 +355,13 @@ pub struct Network { /* the seed, and for the pictures another cell, chance or s
 pub struct Cracks { /* Vec<(Reach, Piece)> */ }
 
 impl Network {
-    /// `valley`: V of a square. Step 4 adds `ground`: a column's surface and its water, asked only for a node of the one-in-20 draw
-    /// and, for a sinkhole, its eight points.
+    /// `valley`: V of a square. Step 6 adds `ground`: a column's surface and its water, asked only for a node drawn for a drowned mouth.
     pub fn over(&self, valley: &dyn Fn([i32; 2]) -> i32, min: [i32; 3], max: [i32; 3]) -> Cracks;
-    /// Step 4. The sinkholes and the drowned mouths alone, for a job that makes no level-0 blocks (a coarse node, a far patch): one hash a node.
+    /// Step 6. The drowned mouths alone, for a job that makes no level-0 blocks (a coarse node, a far patch): one hash a node.
     pub fn open_over(&self, valley: .., ground: .., min: [i32; 2], max: [i32; 2]) -> Cracks;
+    /// For a sinkhole: a node's floor in some rows, and the passages that lead from it. And those that lead on from the end of one.
+    fn ways_in(&self, valley: .., node: [i32; 2], rows: Range<i32>) -> Option<(i32, Vec<WayOn>)>;
+    fn ways_on(&self, valley: .., way: &WayOn) -> Vec<WayOn>;
 }
 
 impl Cracks {
@@ -361,7 +370,7 @@ impl Cracks {
     pub fn shape(&self, x: i32, y: i32, z: i32, number: &dyn Fn() -> u8) -> bool;
     /// The same for a whole box of up to 64 rows, a column at a time: a chunk's 4,096 blocks for the price of some hundred alone.
     pub fn carve(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Carved;
-    /// Step 4. Whether the block lies in a piece without a roof.
+    /// Step 6. Whether the block lies in a piece without a roof.
     pub fn open(&self, x: i32, y: i32, z: i32) -> bool;
     /// Step 6. The rows of water of the block's own cell, `[F - 7, L]`, where that cell's node is drowned (§4.7, 4).
     pub fn drowned(&self, x: i32, z: i32) -> Option<[i32; 2]>;
@@ -390,8 +399,8 @@ hollow(x, y, z, own, beside) =
     shape(x, y, z)       otherwise: Air or Water
 ```
 
-After step 2 that is `WorldGen::is_cave`: the cracks' shape under the roof, or in a bare wall. What is drowned, a sinkhole's or a volcano's comes in with the
-step that makes it.
+After step 2 that is `WorldGen::is_cave`: the cracks' shape under the roof, or in a bare wall. What is drowned or a volcano's comes in with the step that makes it.
+**A sinkhole is not in it at all**: `own.surface` is the sunk ground, its wall is bare rock (`Cover::Bare`), and the room under that is one more piece of the list.
 
 What reads it:
 
@@ -399,18 +408,19 @@ What reads it:
 |---|---|---|
 | `WorldGen::level0` (the cell rule, #340 decision 4) | `cave_at`, then flood or seal | `hollow`. `Water` only from the cave; a wet column's own water only above its surface (§4.7, 2). The seal's test of a wet neighbour loses its `cave_at` half |
 | `WorldGen::generate`, `block_at`, `is_solid`, `solid_on` | through `level0` | unchanged |
-| `pit_floor_over`, so `column().top` | a walk down while `cave_at` | the same walk, started only where the surface block is hollow: an open wall, a sinkhole, a drowned mouth, a crater |
-| `row_is_cave` (the coarse levels, §9.4) | `cave_at` for every block of the row | `open` for every block of the row: sinkholes, drowned mouths and craters only (§8.6) |
+| `pit_floor_over`, so `column().top` | a walk down while `cave_at` | the same walk, started only where the surface block is hollow: an open wall, a drowned mouth, a crater |
+| `row_is_cave` (the coarse levels, §9.4) | `cave_at` for every block of the row | `open` for every block of the row: drowned mouths and craters only (§8.6) |
 | `WorldGen::generated_water` (§8.2) | none: a reader takes the column record | below a column's bed, the cave's water: a bowl's, a stream's with its direction, a drowned cell's |
 | `cave_opens_only_where_level_0_does` (§9.12) | | unchanged |
+| `WorldGen::ground_at`: a column's surface, water and cover | the land | the land, and where it sank the lower ground (step 4). The quads wider than 16 blocks read it as it was |
 | `WorldGen::over_caves` (new) | | the blocks of a job worked out in one go, a bit each: a chunk's 4,096, or a node's of level 0 or 1 and the row of blocks round it |
 | A block asked alone | the noise | the pieces round it, kept for the last 16 boxes of 64 by 32 by 64 blocks. All generators of one world share them |
 
 `valley_level(square)` is a function of `Maps` (`map/maps.rs`), cheap enough to be worked out anew each time it is asked. A job makes ready what
 it reads before it starts: the levels of the squares that come within `READS` blocks of it, or of the box round a block it asks alone
 (`Maps::prepare_valleys`, from `WorldGen::prepare`), and nothing more of the land there. So nothing is made in the middle of one. That is a job of level 0 or 1.
-A coarser one reads caves only in a canyon's bare wall, and what that wall is made from has the valleys round it (until step 4: a sinkhole is
-read at every level, far from any canyon).
+A coarser one reads caves only in a bare wall. What a canyon's is made from has the valleys round it, and what decides a sinkhole reads them. So a job up to
+quads of 16 blocks makes ready the sinkholes near it, with the land that they and their neighbours look at (`WorldGen::prepare_sinkholes`).
 
 **Whether a world has the cracks stands in its maps** (`Maps::with_cracks`), which every reader of one world shares: the server, the client, the
 far land and each worker make their generators over them, and all of these have the same caves. A server's loaded world and its new one get
@@ -430,11 +440,11 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 | A chunk with no piece in reach (seven in ten on the main levels, every one elsewhere) | **1 µs** | 42 draws in the middle [M] and a few box tests. Where the chance is 0, one read of `V` |
 | A chunk with a gallery | **15 µs** | 256 columns against three stretches of line, then some 800 blocks: a compare each and the rock's number [E] |
 | The mean chunk of the main levels | **4 µs** | 28% have the box of a piece in reach [M] |
-| A column | less than today | no cave sample; the pit walk only under a sinkhole |
+| A column | less than today | no cave sample; the pit walk only in an open wall. A test of the distance to a sinkhole, in the jobs that one reaches |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
-| A sinkhole's node | **0.3 ms**, once | 9 reads of the ground at up to 36 µs for a cold column [R: `BENCHMARKS.md`, the river rows]. 5 such nodes a km²; the scratch keeps the last 16 |
-| A drowned node | nothing over the sinkhole's | the same draw and the same one read of the node's column; eight hashes more for a node that passes. A block in its cell: three compares, and the four columns beside, which the seal reads already [E] |
+| A node, for its sinkhole | **@NODE@**, once | one read of the ground; for one in seven some twenty more, and for the few that are left a look over 128 by 128 blocks. The last 4,096 are kept |
+| A drowned node | **36 µs**, once | one node in 20: one read of its column, and eight hashes more for a node that passes. A block in its cell: three compares, and the four columns beside, which the seal reads already [E] |
 | A volcano's pipe | one compare a job outside its reach | within 500 blocks of an axis the price is `VOLCANOES.md`'s (its PR 3 measures a chunk with a pipe) |
 | `valley_level` | **1 µs** a square, once | a few reads of the minima kept per region [R: `Maps::node_range_in`]. It may make a level-3 region the tile needs anyway |
 | Memory | a few hundred bytes a job; 16 lists in the scratch | |
@@ -455,11 +465,11 @@ above the main levels, they should be a few percent [E]. Step 5 counts with `exa
 ### 8.1 Light (`LIGHT.md`, branch `design/light`)
 
 - **Neither waits for the other.** LIGHT's step 7 makes caves dark whatever shape they have; this design reads no light.
-- `land_top` reads `Column::top` (LIGHT §5.1). That is the surface everywhere but under a sinkhole, where it is the ramp's floor: the pit it names already.
-- **Sky light enters a cave at a mouth or a sinkhole and nowhere else.** A closed cave is sky 0 throughout: one value, so its faces merge.
+- `land_top` reads `Column::top` (LIGHT §5.1). That is the surface everywhere but in an open wall, where it is the passage's floor: the pit it names already.
+- **Sky light enters a cave at a mouth and nowhere else**: in a cliff, in a canyon's bare wall or in a sinkhole's. A closed cave is sky 0 throughout: one value, so its faces merge.
   LIGHT counted 130 of 308 chunks that need a flood in hills with caves [M, LIGHT §5.3]. With a roof over every cave that share should
   fall [E]. Step 5 here counts it on the game's land and hands it to LIGHT's step 7, whose own first commit wants a cave country to count on.
-- **Coarse light** (LIGHT §5.4) is weakest in a bent cave mouth at a coarse level. The coarse levels draw only sinkholes: straight, at most 24 deep.
+- **Coarse light** (LIGHT §5.4) is weakest in a bent cave mouth at a coarse level. The coarse levels draw nothing of what lies behind one.
 - Cave water is dark and changes no light (LIGHT §9.2, §9.3). No cave piece emits light: there is no lava in a cave.
 - This design leans on `CAVE_FLOOR` staying at 0.08 until the torch exists: the colours of the layers in a wall are how he reads a cave (§5).
 
@@ -488,8 +498,8 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
 - One more field in a rock's file: `cave`, 0 to 4. PROVISIONAL: a third of the kinds 4, a third 2, a third 0 [S: the report's start value].
   Which kind gets which is chosen with pictures in step 7.
 - The caves ask a block's layer only inside a piece's box, through one function, `rock_number(x, y, z)`. Until #570's layers exist it returns 4.
-- A cave is no surface to a cluster (#570 decision 8 reads the columns' ground). For a column with a sinkhole that ground is its `surface`,
-  not its `top`: a hole 3 wide must not shrink the clusters round it.
+- A cave is no surface to a cluster (#570 decision 8 reads the columns' ground). Where the land sank that ground is the
+  sunk one, so the rock of a sinkhole's wall shows what any cliff does. In an open wall it is the `surface`, not the `top`: a passage 3 wide must not shrink the clusters round it.
 - Steps 1 to 6 do not wait for #570. Step 7 comes after #570's step 2, and goes on in the game with #570's own step 4.
 
 ### 8.4 Canyons (§12.21)
@@ -512,8 +522,9 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
 
 ### 8.6 The coarse levels and the far land
 
-- **Sinkholes are pits**, so everything that draws pits right draws them: `Column::top`, `cell_top`, the nesting rule, the morph, the far tops.
-- **So is an open mouth in a canyon's bare wall**, from the floor of its passage up. A coarse cell over it stands lower by the share of its columns that
+- **A sinkhole is ground**, so everything that draws ground right draws it, up to quads of 16 blocks. A wider quad has the land as it was: it is wider than
+  the floor of one, and is drawn from so far away that one is a few pixels.
+- **An open mouth in a bare wall is a pit**, from the floor of its passage up: `Column::top`, `cell_top`, the nesting rule, the morph, the far tops. A coarse cell over it stands lower by the share of its columns that
   are open, so a hall that lies open in a wall is a notch from as far as the wall is drawn. Its overhang, and the passage behind it, are level 0's.
   Quads wider than 16 blocks draw the wall whole: their ground is not the blocks'.
 - **A drowned mouth is a pit under water.** A coarse level and the far land draw the bed lower there and nothing more: a pit's cell at or
@@ -525,7 +536,8 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
 
 ### 8.7 Trees and the start
 
-No tree stands on a surface block a sinkhole has carved (`tree_may_grow`, as today). The start keeps away from pits (`pit_near`, as today).
+No tree stands where the land sank (`tree_may_grow`): not in the way of who walks down, nor before the cave. The start looks for gentle land and keeps away
+from pits (`pit_near`, as today), and a sinkhole is neither.
 
 ### 8.8 Volcanoes (`VOLCANOES.md`)
 
@@ -539,13 +551,13 @@ round pits it opens in the ground (#535's complaint), and the flooding of every 
 
 **What stays, unchanged:** the cell rule and the seal (`level0`), `pit_floor` and `Column::top`, the coarse rule and its two guards
 (`row_is_cave`, `cave_opens_only_where_level_0_does`), `DISTANT_CAVE_DEPTH`, the visibility search. That is the machinery that draws a hole
-in the ground right at every distance, and the sinkholes need all of it.
+in the ground right at every distance, and an open wall, a drowned mouth and a crater need all of it.
 
 **Frozen for the tests:** the noise rule moves, to the bit, into `worldgen/test_caves.rs` behind the `test-land` feature, beside
 `test_land.rs`, and is what `WorldGen::over_test_land` answers with. `scripts/check-architecture.sh` gets the same rule for it as for the
 old land, with a fixture under `scripts/selftest/`. Why: that land exists so that the pictures guard the drawing and not the land (its own
 header says so). 70 places in the tests build it [R]. Its noise opens a pit in about one column in twenty [C from the 5.4%] to test the
-pit machinery on, where the game will have two sinkholes a square kilometre. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
+pit machinery on, where the game has an open wall here and there. The game is never built with it, so the game has one cave rule (`ARCHITECTURE.md` rule 5).
 For new pictures the test land can also be made with the cracks; its `V` is then that land's base height, 24.
 
 **Worlds that exist.** `WORLDGEN_VERSION` goes up by one in step 5 and again in step 6 (the lead gives the numbers; a step that lands
@@ -612,18 +624,24 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   canyon is. Fewer than one per 2 km of wall would have asked for the open wall under any column that stands 6 or more above its
   lowest neighbour.
 
-**Step 3. Ramps, shafts and great halls.**
+**Step 3. Ramps, shafts and great halls.** **Built.**
 - Sees: a way down on foot, a shaft into a room, a hall.
-- They are in the data since step 1, with their walks, and in the blocks since step 2: one list of pieces, one rule for a block. What is left is
-  `systems_are_as_long_as_the_sum_says` (the pieces joined into systems over 16 km²: the shares of §5 within bounds set once from what it measures).
+- They are in the data since step 1, with their walks, and in the blocks since step 2: one list of pieces, one rule for a block. What was left is
+  `systems_are_as_long_as_the_sum_says`, the pieces joined into systems over 17 km² round the origin. A quarter of the passage lies in caves under
+  306 blocks there, half under 887, a quarter over 1,981 and a tenth over 5,120, and the shares of §5 hold within 4 in 100. The bounds are those lengths, a sixth more or less.
 
-**Step 4. Sinkholes, and every level of detail.**
+**Step 4. Sinkholes, and every level of detail.** **Built.**
 - Sees: a sinkhole from the ground and from the air, near and far (§11, set 4).
-- Files: `cracks.rs` (the open ramp), `caves.rs` (`row_is_cave` asks `open`), `mod.rs` (`pit_floor_over`; `prepare` makes the valleys ready for the
-  coarse jobs too), `places.rs` (`sinkhole`).
-- Tests: `sinkholes_are_few` (per km², between bounds set from the count). `a_sinkhole_can_be_walked_in_and_out`. `a_sinkhole_is_dry`.
-  `the_ground_is_whole_but_for_sinkholes`. On a land with sinkholes: `coarse_caves_nest`, `every_level_draws_level_0s_pits`,
-  `no_level_opens_a_cave_through_level_0s_ground`, and the far tops' share test.
+- Files: `worldgen/sinkholes.rs` (new: where the land sinks, and how far), `cracks.rs` (`ways_in`, `ways_on`: where a node's passages lead), `caves.rs` (the room under
+  the wall is one more piece), `mod.rs` (`ground_at`; a job's sinkholes; `prepare`), `trees.rs`, `places.rs` (`sinkhole`), `crates/world/examples/sinkholes.rs`
+  (new: counts them, times them and says where to stand to see one).
+- No level of detail had to learn anything: the coarse nodes, the far patches, the morph, the light and a step on foot read the ground.
+- Tests: `sinkholes_are_few` (1.5 to 2.5 a km² of land, and no two meet). `a_sinkhole_keeps_to_its_reach`. `the_ground_is_whole_but_for_sinkholes`.
+  `a_sinkhole_lies_well_on_the_land` (grass down the whole slope, rock over the cave, both sides as high). `a_sinkhole_is_dry`.
+  `a_sinkhole_can_be_walked_in_and_out` (all of 17 km²: down the slope and 100 blocks on under the ground, by steps of one).
+  `every_level_stands_in_a_sinkhole`. `no_tree_stands_in_a_sinkhole`. `a_prepared_job_finds_its_sinkholes_decided`.
+  `the_sinkholes_are_the_same_on_every_system`. The caves' own tests look into some too, and under the beds of lakes. Goldens `sinkhole_from_the_ground` and
+  `sinkhole_from_the_air`, on the test land.
 
 **Step 5. On in the game.** *The land is whole and the caves are there.*
 - First commit: the switch on in `WorldGen::new`, and the list of red tests by group (§9). Then `test_caves.rs` and its check, the groups A, B and C,
@@ -670,14 +688,16 @@ air, but for set 1, which is made outside the game.
 | 1. The network | 1 | The chance: 0.25, 0.30, 0.33 (chosen), 0.35. The cell: 48, 64, 96 (chosen), 128. The grid along the map's axes, and at 25 degrees to them (chosen). Floors all at one height, and up to 3 higher or lower (chosen) | A plan of one main level over 2 km. A section through a hill and its valley, all storeys. From inside a gallery and a hall |
 | 2. A gallery | 2 | Width and height: 2 to 4, 3 to 6 (chosen), 4 to 8 | From inside at eye height, lit as today. A cliff with mouths, from its foot and from the air |
 | 3. A canyon wall | 2 | In bare rock: a roof of 8, 2 or 1; the passage only where its whole height lies in the rock; open to the sky (chosen). Storeys 24, 32 (chosen), 40 apart | From the canyon's floor, from a terrace and from the air (maps with canyons) |
-| 4. A sinkhole | 4 | A sloping hole 3 wide (chosen), the same 5 wide, an open shaft straight down | From ten blocks away on the ground, and from the air over a square kilometre |
+| 4. A sinkhole | 4 | Its wall smooth, with ribs (chosen), and with ribs of one block. On any land, and only where the land lies well (chosen) | From the top of the slope, half way down it, from the rim, out of the cave and from the air |
 | 5. Rock | 7 | Numbers 4, 2, 0 in thirds (chosen), all 4, and 4, 3, 2 | One gallery through three layers from inside; the same in section |
 | 6. Water | 6 | A lake in one room in three (chosen), in every low room, in none | A room with a lake from its door. A stream along a gallery |
 
-**What the first three showed.** Set 1 settled the angle of the grid, the cell of 96, the chance and the moving floors (§4.1, §4.3, §4.4).
+**What the first four showed.** Set 1 settled the angle of the grid, the cell of 96, the chance and the moving floors (§4.1, §4.3, §4.4).
 Set 2: at 2 to 4 wide a gallery is a corridor for one, and at 4 to 8 it no longer differs from a room, so the rooms stop being places.
 Set 3: the storeys do not show as rows, whatever stands between them, because few passages reach a wall. What a wall shows is decided by
 the rule at its surface (§4.6), and the best sight of all is a great hall that lies open in it.
+Set 4: on a hillside that falls to one side it is a scar, so the land must lie well (§4.6). With ribs of one block the wall is a row of pillars, and without
+any it is a bowl. What makes a hollow of it is the wall behind the cave being the highest.
 
 ## 12. Choices filled in
 
@@ -696,9 +716,9 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 | 9 | A gallery climbs or falls by up to 6 blocks along its way, in steps of one. Sloping passages join the levels on foot; shafts are drops, which join nearly all caves into one for who climbs down | Every floor flat, like a building's. One shaft in 16 places, or none: the caves stay apart for him too (§5) | `SWAY`, `RAMP_SHARE`, `SHAFTS` |
 | 10 | Where three or more passages meet there is a room, and now and then a great hall, one per 500 by 500 blocks | No halls. Or halls as a place of their own, with their own rules | `ROOM`, `HALL`, `HALLS` |
 | 11 | The rock decides how wide a cave is, and never closes it. A third of the rocks leaves it whole, a third halves it, a third leaves a slot | A rock that closes caves: he said a cave goes through every layer. Or no effect at all | `cave` in `rock::ROCKS` |
-| 12 | The ground has no holes, but for a sloping one you can walk into, about two a square kilometre of low land | None: the only ways in are cliffs and digging. Or twice as many. Or open shafts you can fall into | `SINKHOLES`, `SINKHOLE_DEPTH` |
+| 12 | The ground has no holes. Here and there it has sunk onto a cave: a hollow some 40 blocks long with a grass slope to walk down and a wall of rock with the cave in its foot, about two a square kilometre of land | A hole of 3 by 8 with a ramp in it, as this design first had. None: the only ways in are cliffs and digging. Or open shafts you can fall into | the sizes at the top of `sinkholes.rs` |
 | 13 | A passage or a hall comes out of a canyon's rock wall as high as it is, and where he can stand before it he walks in | A roof there: of 8, then mouths only in sheer cliffs; of 2, then three in four are slits he has to dig open | `BARE_ROOF` |
-| 14 | Most caves under a sea or a lake are dry, behind 8 blocks of rock. Here and there the bed has a round hole, and the cave under it is full of water for the 96 blocks of its own cell, with the dry cave going on behind one block of rock. About one or two such holes a square kilometre of shallow water | All dry: no cave opens under water. All flooded, as today. Or more of them, or a drowned cave two cells wide | `SINKHOLES`, `DROWN_UNDER`, the drowned rows in `hollow` |
+| 14 | Most caves under a sea or a lake are dry, behind 8 blocks of rock. Here and there the bed has a round hole, and the cave under it is full of water for the 96 blocks of its own cell, with the dry cave going on behind one block of rock. About one or two such holes a square kilometre of shallow water | All dry: no cave opens under water. All flooded, as today. Or more of them, or a drowned cave two cells wide | `DROWNED`, `DROWN_UNDER`, the drowned rows in `hollow` |
 | 15 | Low rooms hold lakes, one in three. One level under the valley floor has streams in its galleries. Deeper it is dry | A water table: everything under the river's level under water. Or no water | `LAKES`, `RIVER_STOREY_UNDER` |
 | 16 | A stream is level water that looks as if it runs. It pushes nothing and falls nowhere | Streams that run downhill with falls, when the flow rules can carry that | a stream's `flow` in `generated_water` |
 | 17 | A cave shows the ore of its layers as richly as it lies far from the land's surface | Cave walls count as surface: only small clusters near a cave | #570's distance rule |
@@ -724,8 +744,8 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 ## 14. Where this design is weakest
 
 1. **Ways in may be too few.** A canyon has plenty. Outside one the ways in are natural cliffs, which are so rare that step 2 found no mouth in
-   4 km² round the gate eyes, and two sinkholes a square kilometre of low land. A player may walk a long time over closed ground. Step 4 counts
-   again. The levers: `SINKHOLES`, and the open wall's rule under any steep column. How many are enough is the owner's to see (set 4).
+   4 km² round the gate eyes, and two sinkholes a square kilometre of land: from a random place the nearest is some 350 blocks off. He sees one from its own side
+   of the hill only. The levers: `DEPTH` and `TILT`, which let more places sink, and the open wall's rule under any steep column. How many are enough is the owner's to see.
 2. **The grid may still show.** At 25 degrees it no longer looks like streets (§11, set 1), but every crack runs roughly one of two ways, and nodes
    lie some 96 apart. The levers that are left cost little: more jitter, a diagonal in one cell in four.
 3. **Mouths in rows some 32 blocks apart** may still look made in a wall 390 high. A height that differs by square would end galleries at the
@@ -738,7 +758,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 7. **Ore in cave walls** (choice 17): a cave 200 blocks into a hill is 200 blocks of digging for free. Whether that takes too much from
    *"prima als dat een half uur graven duurt"* shows only when both are in the game. The other choice is one line in #570's rule.
 8. **Two cave rules in the code**, one of them only in the tests. The pit machinery is tested mostly on caves the game no longer has;
-   that is why every machinery test also runs once on a land with sinkholes (§9, group A).
+   that is why every machinery test also runs once on a land with open walls (§9, group A).
 9. **Step 8 is not designed.** Until it is, a canyon seen from its other rim shows no caves but the notches of its open walls.
 10. **A drowned cave ends at a flat wall.** One block of rock on the border of a cell of 96 blocks holds its water, across whatever
     gallery is there. A diver finds every way shut after 25 to 75 blocks; from the dry side it is a dead end that floods the cave when
