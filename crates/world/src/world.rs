@@ -744,27 +744,52 @@ impl WorldSnapshot {
     /// ever, so the area is a speed and never a result; a job's inner readers
     /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
-        let [x, y, z] = node.world_origin();
+        self.over_ground(self.ground_for(node, 0), node)
+    }
+
+    /// The generator a job for `node` works with ([`tiled_for`](Self::tiled_for)),
+    /// good for every node of its level over the same `2^share` by `2^share`
+    /// nodes of columns. It knows nothing of a node's height or of an edit, so
+    /// they may all work with one ([`crate::mesh::JobCache`]).
+    pub(crate) fn ground_for(&self, node: crate::node::NodeKey, share: u32) -> crate::WorldGen {
         let w = node.extent_chunks();
-        let side = 16 * w;
+        let side = (16 * w) << share;
+        let [x, z] = [node.pos[0], node.pos[2]].map(|p| (p >> share) * side);
         let around = (crate::morph::PAD + 3) * w + 16;
-        let mut worldgen = self
-            .worldgen
+        self.worldgen
             .tiled(
                 [x - around, z - around],
                 [x + side + around, z + side + around],
             )
-            .remembering();
+            .remembering()
+    }
+
+    /// This snapshot for `node`'s job over `ground`: one of its own
+    /// generator's ([`ground_for`](Self::ground_for)).
+    pub(crate) fn over_ground(
+        &self,
+        ground: crate::WorldGen,
+        node: crate::node::NodeKey,
+    ) -> WorldSnapshot {
+        debug_assert!(Arc::ptr_eq(ground.maps(), self.worldgen.maps()));
         // The blocks of level 0 that such a job looks at: a node's own, and those
         // round it where a neighbour may be drawn at that level
         // (`mesh::border_samples`).
-        if node.level <= 1 {
-            worldgen = worldgen.over_caves([x, y, z].map(|v| v - 1), [x, y, z].map(|v| v + side));
-        }
+        let worldgen = if node.level <= 1 {
+            let (o, side) = (node.world_origin(), 16 * node.extent_chunks());
+            ground.over_caves(o.map(|v| v - 1), o.map(|v| v + side))
+        } else {
+            ground
+        };
         WorldSnapshot {
             worldgen,
             edits: Arc::clone(&self.edits),
         }
+    }
+
+    /// The maps the ground comes from.
+    pub(crate) fn ground_maps(&self) -> &Arc<crate::map::maps::Maps> {
+        self.worldgen.maps()
     }
 
     /// How many columns a job's snapshot ([`tiled_for`](Self::tiled_for)) has

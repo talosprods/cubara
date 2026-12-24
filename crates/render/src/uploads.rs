@@ -60,6 +60,14 @@ pub struct Leaving {
     pub sink: f32,
 }
 
+impl Leaving {
+    /// The `sink` of a node that nothing replaces and that is only **no longer
+    /// seen**: the search is sure of that for the nodes it chose, and what hides
+    /// this one may still be coming in. Where swaps dissolve it stands a while
+    /// longer ([`crate::fade`]); otherwise it goes at once, as with 0.
+    pub const UNSEEN: f32 = -1.0;
+}
+
 impl From<NodeId> for Leaving {
     fn from(id: NodeId) -> Self {
         Self { id, sink: 0.0 }

@@ -1578,6 +1578,13 @@ impl Renderer {
         self.uploads.inserting()
     }
 
+    /// Every node in the arena, and whether it is on its way out: a detail
+    /// swap that slides or dissolves draws what it replaces until it is over.
+    /// For a measurement (issue #492).
+    pub fn resident_nodes(&self) -> impl Iterator<Item = (NodeId, bool)> + '_ {
+        self.arena.ids().map(|id| (id, self.fades.leaving(id)))
+    }
+
     /// The world-space bounds of every node the last frame stopped drawing:
     /// the swaps it applied, the point where the outgoing nodes leave
     /// ([`crate::uploads`]). What `--bench flight` measures a pop against
@@ -1696,11 +1703,11 @@ impl Renderer {
         self.fades.set_fade(fade);
     }
 
-    /// Slide the detail swaps (the default) or dissolve them (issue #492's
-    /// A/B; [`crate::dissolve`]): with [`Transition::Dither`] a swap's old
-    /// and new nodes are both drawn for the fade
-    /// ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing one of
-    /// them by an ordered-dither mask, and nothing is lowered or raised.
+    /// Dissolve the detail swaps, as the game does, or slide them, as a new
+    /// renderer does until it is told (issue #492; [`crate::dissolve`]). With
+    /// [`Transition::Dither`] a swap's old and new nodes are both drawn for
+    /// the fade ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing
+    /// one of them by an ordered-dither mask, and nothing is lowered or raised.
     /// Set before any node is handed over. The distance morph is the
     /// caller's to leave off ([`set_morph`](Self::set_morph)): dissolving,
     /// every level is drawn at its own heights.
@@ -3345,6 +3352,31 @@ pub fn build_tree_pipelines(
     TreePipelines { rest, late }
 }
 
+/// The trees' pipeline while a swap dissolves (issue #492;
+/// `tree_dissolve.wgsl`): the resting one's vertices, with the nodes' covers
+/// as `@group(3)`.
+pub(crate) fn build_tree_dissolve_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("tree-dissolve-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::tree_dissolve_wgsl().into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tree-dissolve-layout"),
+        bind_group_layouts: &[
+            Some(&camera_bind_group_layout(device)),
+            Some(&origins_bind_group_layout(device)),
+            Some(&crate::materials::bind_group_layout(device)),
+            Some(&covers_bind_group_layout(device)),
+        ],
+        immediate_size: 0,
+    });
+    let entry = ("vs_dissolve", "fs_dissolve");
+    tree_pipeline_of(device, format, &shader, &layout, entry, false)
+}
+
 /// One of [`build_tree_pipelines`]' two: the resting one, or with `late`
 /// the one that reads the sweep.
 fn build_tree_pipeline(
@@ -3354,16 +3386,26 @@ fn build_tree_pipeline(
     layout: &wgpu::PipelineLayout,
     late: bool,
 ) -> wgpu::RenderPipeline {
+    let entry = (TREE_ENTRY_POINTS[late as usize], "fs_main");
+    tree_pipeline_of(device, format, shader, layout, entry, late)
+}
+
+/// A tree pipeline through the entry points `vertex` and `fragment`; `late`:
+/// with the attributes the sweep reads.
+fn tree_pipeline_of(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    (vertex, fragment): (&str, &str),
+    late: bool,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if late {
-            "tree-pipeline-late"
-        } else {
-            "tree-pipeline"
-        }),
+        label: Some(vertex),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(TREE_ENTRY_POINTS[late as usize]),
+            entry_point: Some(vertex),
             buffers: &[
                 Some(tree_vertex_layout(late)),
                 Some(tree_instance_layout(late)),
@@ -3372,7 +3414,7 @@ fn build_tree_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -3749,7 +3791,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             self.place_water(id, &node);
             // Where its slide puts it: below its place if it replaces drawn
             // nodes and rises, where it was if it slid already (#380).
-            let lift = self.fades.arrive(id, node.rise, resident);
+            // Behind the veil nothing it replaces is drawn: it stands whole, or it
+            // would dissolve in over nothing the frame the veil is lifted.
+            let rise = if self.veil.hides(id) { 0.0 } else { node.rise };
+            let lift = self.fades.arrive(id, rise, resident);
             if lift != 0.0 {
                 self.arena.set_lift(id, lift);
             }
@@ -4992,16 +5037,22 @@ mod tests {
             "no morph drawn, the schedule's bands handed in"
         );
         assert_eq!(r.arena.late_covers(), 1);
-        // A node a swap is dissolving does not stand late: what replaces
-        // it has landed, and the dissolve shows the change.
+        // A node going out in a dissolve stands late until it has gone; one
+        // staged, or coming in, does not (#492).
         r.scene.enable_dissolve(&r.device);
-        r.arena.set_cover(covered, [1.0, 0.25]);
-        frame(&mut r, MorphParams::OFF);
-        assert_eq!(
-            (r.arena.late_at(covered_slot), r.arena.late_covers()),
-            (0.0, 0),
-            "while the late node dissolves"
-        );
+        for (cover, late) in [
+            ([1.0, 0.25], 1),
+            (crate::dissolve::HIDDEN, 0),
+            ([0.25, 0.0], 0),
+        ] {
+            r.arena.set_cover(covered, cover);
+            frame(&mut r, MorphParams::OFF);
+            assert_eq!(
+                (r.arena.late_at(covered_slot), r.arena.late_covers()),
+                (late as f32, late),
+                "with cover {cover:?}"
+            );
+        }
         assert_eq!(r.arena.late_at(flat_slot), 1.0, "the node beside it, whole");
         r.arena.set_cover(covered, crate::dissolve::FULL);
         frame(&mut r, MorphParams::OFF);

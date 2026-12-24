@@ -4657,6 +4657,10 @@ screen, against 0.1 to 0.4%).
 
 ### 9.20 A swap that dissolves: the A/B against the morph and the slide (#492)
 
+*Since 2026-12-24 the dissolve is the game's, and three things below are no
+longer so: there is no backstop, the skyline and the trees dissolve with the
+rest, and the default is `--transition dither`. §9.33 has how it is now.*
+
 **Why.** The owner's play test of 2026-12-05, with the morph (§9.6), the
 slide (§9.17) and `--no-morph` in front of him: *"ik denk dat iets van
 overgang goed is, maar verschuivende en springende blokken valt gewoon
@@ -4868,7 +4872,7 @@ level has land, on any frame; the GPU's mask against the CPU's, in fog
 set after the pipelines were built; a node picked nowhere shows against
 the sky only, fogged as where it stands; the outline of a block on
 dissolving land is in front of it); and in `cubara`, the
-flag (`the_transition_is_the_morph_unless_dither_is_asked_for`) and the
+flag (`the_swaps_dissolve_unless_the_morph_is_asked_for`) and the
 `TRANSITION` line's numbers
 (`a_fades_cost_is_read_off_the_frames_that_had_one`). **Not pinned by a
 test that runs by default**: the two lines that hand the flag to the
@@ -5523,8 +5527,7 @@ vertex's slab (§9.6.3). 0 for level 0 and for a finer level with no band.
   dither, `--no-morph`).
 - **A node a swap is dissolving does not stand late** (dither only: under
   the morph no node dissolves). What replaces it has landed, and the
-  dissolve shows the change with its own backstop against the sky
-  (§9.20). A cover is drawn whole, not dithered: left standing it would
+  dissolve shows the change, against the sky too (§9.33). A cover is drawn whole, not dithered: left standing it would
   hide the dissolve under it and go on one frame at its end.
 
 **What it rises to: the envelope** (`WorldGen::cell_envelope`): per cell,
@@ -7170,6 +7173,185 @@ so the server and the client's prediction cannot differ
 (`a_swimmer_climbs_onto_a_one_block_bank_and_prediction_agrees` in
 `crates/server/tests/prediction.rs`). Currents, boats, diving equipment and
 floating items are out of scope (the issue's list).
+
+### 9.33 The game dissolves its swaps; level 0 farther out is made and off ([#492](../../issues/492))
+
+**What the owner saw** (2026-12-23, playing with the scroll wheel's speeds):
+blocks that morph into each other as if two want the same space, colours that
+keep shifting, holes in rock walls that appear late, and at times very coarse
+blocks close to the camera. **What he asked**, unchanged since December: a
+transition is good, but no block may shift and none may jump, and the step from
+blocks of 1 to blocks of 2 is too close to the eye. So the dissolve of §9.20 is
+the default, and `--transition morph` is the game as it was. Level 0 farther out is
+made and measured, and **off** (`Rings::WIDE_IN_THE_GAME`): it costs too much in a
+fast flight, as below.
+
+**One swap, one clock** (`crates/render/src/dissolve.rs`). In §9.20 each node
+came in when it landed and left when it was told, so the two covers of a swap
+were not in step, and a whole copy of every dissolving node stood behind
+everything (the backstop) to keep the sky out. That copy is what kept a
+skyline changing on one frame. Now:
+
+- a node that replaces drawn ones is uploaded **unseen** (`Phase::Staged`);
+- the swap is everything under the coarsest resident node over it, and it
+  begins when all of it is there and everything it replaces has been told to
+  leave. Then the new nodes come in and the old go out on the same clock;
+- a change of mind waits for the dissolve to end.
+
+So every pixel shows exactly one of the two levels, on every frame, whatever the
+streamer does (`dissolving_every_pixel_of_every_column_shows_exactly_one_node`,
+300 random flights), and nothing has to stand behind them. An edge against the
+sky dissolves like the rest, and so do the trees, with the cover of the node
+they stand on (`tree_dissolve.wgsl`). A swap that is not complete changes no
+pixel at all (`a_swap_that_is_not_complete_changes_no_pixel`): a slow machine
+keeps the old detail longer and never shows a hole for it.
+
+Three cases where a node takes no part in a swap, found by the review of #612:
+
+- **The trees of a node that stands still** go through the dissolve's pipeline too, as
+  long as anything in the frame dissolves, and read their node's cover. So a slot
+  of the arena is written full when a node takes it, and all of them once at the
+  start: a cover left by the node before made far forests blink at every swap.
+- **Behind the veil** (#465) nothing dissolves: what a veiled node replaces was
+  never drawn, so it stands whole the frame the veil is lifted.
+- **A node that is only no longer seen** (`Leaving::UNSEEN`) stands for two fades
+  before it leaves. What hides it, such as a coarser level that closes the mouth of a
+  cave, may still be coming in, and until then the open mouth is seen.
+
+The late covers
+(§9.25, #484) are drawn last and show against the open sky only.
+
+**A mesh without the morph.** Dissolving, no level leaves its own heights, so
+the mesh workers make no parent for a node and cut no quad where the parent's
+cells end (`MeshPool::set_morph`): a job is 1.7 to 1.8 times cheaper and its mesh
+a quarter to a third smaller (`a_node_job_without_the_morph`: level 0 3.0 to 1.7
+ms, level 1 10.7 to 5.9, level 2 19.6 to 11.2, in a wide canyon).
+
+**What was late near the eye, and why** (`late_nodes.rs`, the `LATE NODES` line
+of `--bench flight`). A node within 160 blocks of the eye is late while it is
+drawn coarser than the rings round the eye say. On main, 12 s, on a machine
+that was building beside it:
+
+| flight | late nodes a frame, in view | late for p50 / p90 / p99 / max | held by |
+|---|---|---|---|
+| canyon, 24 blocks/s | 7.1, 5.1 | 289 / 873 / 1,748 / 1,818 ms | the queue 87%, the search 8%, a worker 5% |
+| canyon, 73 blocks/s | 116, 27 | 2,406 / 4,186 / 4,752 / 6,283 ms | the queue 95%, the search 5% |
+| toward the peak, 24 | none | | |
+| toward the peak, 73 | 1.7, 1.3 | 91 / 147 / 366 / 366 ms | the search 46%, the queue 39%, a worker 16% |
+
+At 73 blocks/s in the canyon a cell of 4 or wider stood in view within 160 blocks
+on 70% of the frames. The upload budget holds nothing. It is the queue: a
+canyon's walls are eleven level-0 nodes high, and the workers cannot mesh them as
+fast as the eye comes by them. So what helps is less work a node, and the right
+node first:
+
+- **The ground under a column of nodes is worked out once** (`GroundCache`): nodes
+  over and beside each other share the tile, the rivers and the columns of the
+  ground they stand on. A level-0 node of air in the canyon went from 0.82 to
+  0.06 ms, one with something in it from 3.0 to 2.2. An accelerator only
+  (`a_shared_ground_builds_the_nodes_a_job_of_its_own_builds`).
+- **Finer ground before coarser** (`job_order`): coarser ground that is late is
+  more detail than was asked for, which nobody sees.
+- **Of the finer, what is in view first** (`Eye::may_see`, a cone of 60 degrees
+  round the look), each nearest first. New ground, where nothing is drawn, still
+  comes before all of it.
+
+**No prefetch along the flight.** The queue is what is late, and it is never
+empty on the flight that is late; a node asked for ahead of time would push back
+one that is late now.
+
+**Level 0 farther out** (`Rings::at`), off for now. The rings would follow the
+quality, which the start-up benchmark picks for the machine:
+
+| quality | rings (chunks) | from 1 to 2 at | arena |
+|---|---|---|---|
+| High, Medium | 16, 24, 38, 64 | 256 blocks | 16.0 M vertices, 24.1 M indices: 336 MiB |
+| Low, Off | 10, 18, 32, 64 | 160 blocks | 9.6 M, 14.4 M: 201 MiB |
+
+16 is as far as one buffer goes: the arena's vertices are 5% under the 256 MiB
+one may be (§10); past it the arena needs pages (#479). Low keeps the old rings
+because the M3 meets the gate at Low only, with 1 to 2% to spare. A machine that
+steps down from Medium to Low keeps the ground it draws until the narrower
+rings' has replaced it, and keeps its arena
+(`stepping_down_to_the_narrow_rings_drops_nothing`); going up from Low by hand
+makes the arena new and streams the world in again.
+
+It also answers the first fault of §9.20: without the morph the ground from 160
+blocks out stood at level 1's own heights, coarser than the morph had it.
+With the wide rings that ground is level 0 to 256 blocks. Without them it is not.
+
+**Why it is off** (canyon, 73 blocks/s, 12 s, one run each, RTX 4060 laptop, quiet):
+
+| | CPU a frame, mean / p99 | frames over 16.7 ms |
+|---|---|---|
+| main (#606) | 7.95 / 30.1 ms | 52 of 367 |
+| dissolve alone, **the game** | 7.00 / 28.7 | 41 of 445 |
+| wide rings alone | 10.87 / 54.3 | 57 of 381 |
+| both | 9.53 / 43.2 | 49 of 396 |
+
+Runs differ by up to a third (both also read 10.67 and 12.97), so this says which of
+the two costs it and not how much to the percent. The time is in the search's lap,
+where an answer is taken in: of 20.7 ms on average in the 56 answers over 8 ms, 7.3
+went to deciding which nodes may leave (`leave_or_hold`, over 7,000 held nodes) and
+5.5 to the order of the requests. That is what has to get cheaper first; the slow
+flight, at 24 blocks/s, already has no late node in view with both on.
+
+**Pinned by** `no_ground_shifts_or_jumps_when_the_detail_changes`
+(`still_ground.rs`): the camera stands still and only the eye the detail is
+picked by moves, so a pixel changes for a change of detail and nothing else.
+
+| way of showing a swap | changes that go on from the frame before | most of a swap near the eye on one frame |
+|---|---|---|
+| dissolve, the default | 0.0% | 4.5% |
+| morph and slide, the default on main | 86.6% | 35.4% |
+| cut (`--swap-fade-ms 0`) | 0.0% | 100% |
+
+**What it does on the two flights, with the wide rings on too** (RTX 4060 laptop, a quiet machine, 12 s;
+indicative, no `BENCHMARKS.md` row). Before is the morph with the old rings; the
+late nodes' "before" is a binary from before main's #606, over slightly older land.
+
+| | canyon, before | after | toward the peak, before | after |
+|---|---|---|---|---|
+| shifts, travel px/s | 82,735 | 298 | 48,138 | 251 |
+| jumps, travel px/s | 69,391 | 37,159 | 5,886 | 29,842 |
+| jumping pixels within 192 blocks, a second | 15,067 | 9 | 3 | 350 |
+| late nodes in view, 24 blocks/s | 4.5 | 0 | 0 | 0 |
+| late nodes in view, 73 blocks/s | 37.1 | 14.9 | 1.3 | 0 |
+| cells of 4 or wider in view, 73 blocks/s | 77% of frames | 30% | 0% | 0% |
+
+**"Jumps" does not judge a dissolve** (§9.19): a pixel that goes from the old ground
+to the new one once counts as a jump of that far, though its neighbours go on other
+frames. So the number stays, and toward the peak it rises; that no swap comes on one
+frame is what the test below says, not this table.
+
+**Pinned by, and what each test was seen to catch** (each defect put in by hand):
+
+| defect | red |
+|---|---|
+| a swap starts before all its nodes are there | `a_swap_that_is_not_complete_changes_no_pixel` |
+| the old node's clock runs 50 ms ahead of the new one's | `every_pixel_of_a_dissolve_is_the_old_picture_or_the_new_one`, `the_gpu_picks_the_pixels_the_cpu_twin_picks` |
+| trees do not take the mask | `every_pixel_of_a_dissolve_is_the_old_picture_or_the_new_one` |
+| the GPU's mask is a pixel off | `the_gpu_picks_the_pixels_the_cpu_twin_picks` |
+| coarser ground is meshed before finer | `finer_ground_in_view_is_worked_before_what_is_behind_the_eye`, `new_ground_is_worked_before_what_replaces_a_drawn_node` |
+| what is in view is not asked | `finer_ground_in_view_is_worked_before_what_is_behind_the_eye` |
+| a node is out of view when its middle is | `nothing_in_the_cone_is_called_out_of_view` |
+| the shared ground's key leaves the level out | `the_ground_under_a_column_of_nodes_is_worked_out_once` |
+| a shared ground outlives its world | `a_shared_ground_builds_the_nodes_a_job_of_its_own_builds` |
+| the morph is the default again | `no_ground_shifts_or_jumps_when_the_detail_changes`, `the_swaps_dissolve_unless_the_morph_is_asked_for` |
+| new rings wait for the next chunk | `stepping_down_to_the_narrow_rings_drops_nothing` |
+| a node takes an arena slot and leaves the cover that is there | `the_trees_of_what_does_not_dissolve_stay_whole` |
+| the covers are not written once at the start | `the_trees_of_what_does_not_dissolve_stay_whole` |
+| the far terrain's stand-in trees go through the dissolve | `the_trees_of_what_does_not_dissolve_stay_whole` |
+| a node behind the veil dissolves in | `what_replaces_an_unseen_node_behind_the_veil_is_whole_at_once` |
+| a node no longer seen leaves at once, or after one fade | `a_node_no_longer_seen_outlives_the_swap_that_hides_it` |
+
+**What still changes on one frame**: the water of a node; a late cover, which
+stands or goes at once where a late node meets the open sky (§9.25); and the far
+terrain (its patches among each other, and the hand-over at a kilometre). The
+test above has no water and no late node in it.
+
+**Filled in by us**, the owner's word replaces it: the 400 ms; finer ground before
+coarser.
 
 ## §10 The chunk arena's capacity follows from the selection (block 3.0b, [#434](../../issues/434))
 

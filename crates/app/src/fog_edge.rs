@@ -59,8 +59,8 @@ fn fresh_world(quality: FarQuality) -> Flight {
         far_quad_scale: FAR_QUAD_SCALE,
         far_trees: true,
         morph: true,
-        transition: cubara_render::Transition::Morph,
-        swap_fade: cubara_render::FADE,
+        transition: cubara_render::Transition::default(),
+        swap_fade: cubara_render::DITHER_FADE,
         rings: crate::ring_schedule::Rings::GAME,
     }
 }
