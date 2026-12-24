@@ -165,8 +165,10 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
                     assert!(near <= reach, "{what}: {near:.0} from the floor at {x} {z}");
                     if own.ground > was.ground {
                         higher += 1;
+                        // (Where the lift ends a floor is no higher than the land there.)
+                        let land = own.ground == g + c.lift_at(x, z);
                         assert!(
-                            own.cover == Cover::Rubble
+                            land || own.cover == Cover::Rubble
                                 || own.level.is_some()
                                 || (bottom, own.cover) == (FloorKind::Dry, Cover::RedSand),
                             "{what}: raised at {x} {z}: {own:?}, was {was:?}"
@@ -549,9 +551,12 @@ fn every_lip_of_a_river_can_be_waded_and_walked_up() {
             }
             assert_eq!(
                 sides, [true; 2],
-                "{kind:?}: no way across at {lip} ({level})"
+                "{kind:?}: no way across at {lip} ({level}), {at:?}"
             );
-            assert_eq!(both, [true; 2], "{kind:?}: no way up at {lip} ({level})");
+            assert_eq!(
+                both, [true; 2],
+                "{kind:?}: no way up at {lip} ({level}), {at:?}"
+            );
             crossed += 1;
         }
         eprintln!("{kind:?}: {} pools, {crossed} lips waded", pools.len());

@@ -87,7 +87,7 @@ impl Shape {
                 rise: 0.3,
                 top: 2.4,
                 green: 5.0,
-                isle: ((0.9, 1.4), (0.13, 0.18)),
+                isle: ((0.9, 1.4), (0.16, 0.2)),
                 shore: 46.0,
                 stream: (6.0, 2.6, 2.4),
                 wash: 5.5,
@@ -377,8 +377,9 @@ impl Line {
     }
 }
 
-/// The most blocks from where a line of the trunk ends to the one that takes its water:
-/// two of the river's nodes.
+/// The least of the most blocks from where a line of the trunk ends to the one that takes
+/// its water: two of the river's nodes. Farther where the floor is wider: two rivers on
+/// one floor are one water.
 const ONWARD: f64 = 64.0;
 
 /// Where each course of the trunk runs on: another of its courses, and at which of its
@@ -416,7 +417,9 @@ fn onward(courses: &[Course], down: &[Option<(usize, usize)>]) -> Vec<Option<(us
                 (seg.gap2([end.x, end.z]).0, j, k + 1)
             });
             let best = gaps.fold((f64::MAX, j, 0), |a, b| if b.0 < a.0 { b } else { a });
-            if best.0 < ONWARD * ONWARD {
+            // (Never one that lies higher: there it would run up.)
+            let reach = ONWARD.max(end.f);
+            if best.0 < reach * reach && courses[j].pts[best.2].l <= end.l + 128.0 {
                 near.push(best);
             }
         }
@@ -743,15 +746,17 @@ struct Isle {
 }
 
 impl Isle {
-    /// How far inside its edge the place `at` is, across the stream, blocks; negative
-    /// beyond it. `rough` is what the shore's noise adds, a share of its width.
-    fn inside(&self, at: &Beside, rough: f64) -> f64 {
+    /// How far inside its edge the place `at` is, across the stream, blocks, negative
+    /// beyond it; and half the island's width there. `rough` is what the shore's noise
+    /// adds, a share of its width.
+    fn inside(&self, at: &Beside, rough: f64) -> (f64, f64) {
         let u = (at.up - self.up) / self.long;
         let v = at.aside - self.aside;
-        let v = if v < 0.0 { -v } else { v } / self.wide;
+        let v = if v < 0.0 { -v } else { v };
         // Blunt against the stream and drawn out behind.
         let u = if u > 0.0 { u * u * u } else { -u * (-u).sqrt() };
-        (1.0 - u - v + rough) * self.wide
+        let half = (1.0 - u) * self.wide;
+        (half + rough * self.wide - v, half)
     }
 }
 
@@ -1197,13 +1202,17 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
             let mut bed = profile(e, (deep, shape.shelf), (shape.rise, shape.top));
             let mut green = (sand - shape.green) / 6.0;
             for isle in isles.iter().filter(|isle| isle.line == p.line) {
-                let rough = 0.25 * noise(salts::FLOOR_SHORE, 0.35 * shape.shore);
-                let e = isle.inside(m, rough);
-                let at = if e > 0.0 {
-                    (e * shape.rise).min(shape.top)
+                let rough = 0.18 * noise(salts::FLOOR_SHORE, 0.35 * shape.shore);
+                let (e, half) = isle.inside(m, rough);
+                // Its ends under water where it is no wider than two nodes: a thinner
+                // tip would come up in crumbs between them.
+                let ends = half - f64::from(shape.step);
+                let steep = if e > 0.0 {
+                    shape.rise
                 } else {
-                    e * 2.0 * shape.rise
+                    2.0 * shape.rise
                 };
+                let at = (e * steep).min(ends * shape.rise).min(shape.top);
                 if at > bed {
                     bed = at;
                     green = 1.0;
