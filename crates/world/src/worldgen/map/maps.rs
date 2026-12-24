@@ -29,6 +29,7 @@ use super::fits::{self, Fits};
 use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
 use super::land::{LandField, LandRules, LandSampler, NearSeas, ISLAND_LEVEL};
 use super::level::compute_window;
+use super::provisional::{ISLAND_RADIUS, ISLAND_WOBBLE};
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
@@ -1753,7 +1754,11 @@ impl Maps {
     /// canyons: what a canyon's record reads of the land round it.
     pub fn ground_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
         let (lo, hi, wet) = self.node_range(min, max);
-        widen(bound_level(min, max), lo, hi, wet, self.reach)
+        self.over_islands(
+            bound_level(min, max),
+            wet,
+            widen(bound_level(min, max), lo, hi, wet, self.reach),
+        )
     }
 
     /// The lowest and highest node (1/256 block) of the squares of the bound's map
@@ -1769,9 +1774,23 @@ impl Maps {
     /// waits, so the render thread may call it.
     pub fn surface_bound_known(&self, min: [i32; 2], max: [i32; 2]) -> Option<(i32, i32)> {
         let (lo, hi, wet) = self.node_range_in(min, max, &|k| self.cache.peek(k))?;
-        let (lo, hi) = widen(bound_level(min, max), lo, hi, wet, self.reach);
+        let level = bound_level(min, max);
+        let (lo, hi) = self.over_islands(level, wet, widen(level, lo, hi, wet, self.reach));
         let lift = self.canyon_lift_bound(min, max, false)?;
         Some((lo, hi.saturating_add(lift)))
+    }
+
+    /// A bound from the nodes of a map level that does not see the islands,
+    /// over an area with sea in it, raised to the highest an island can stand:
+    /// its widest radius at the steepest a stream climbs on the finest level.
+    /// Loose on purpose (some 800 blocks over open sea): an island the bound
+    /// does not know would be culled.
+    fn over_islands(&self, level: usize, wet: bool, (lo, hi): (i32, i32)) -> (i32, i32) {
+        if !wet || level >= ISLAND_LEVEL || !self.land.rules().islands {
+            return (lo, hi);
+        }
+        let top = ISLAND_RADIUS.1 * (1.0 + ISLAND_WOBBLE) * TOP[3] * (self.reach / REACH).max(1.0);
+        (lo, hi.max((top * 256.0).ceil() as i32))
     }
 
     fn node_range_in(

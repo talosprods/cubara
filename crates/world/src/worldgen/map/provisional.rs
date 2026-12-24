@@ -166,3 +166,10 @@ pub const ISLAND_STEEP: [f64; 4] = [0.0, 0.0, 0.12, 0.25];
 ///
 /// PROVISIONAL: filled in by us (#569).
 pub const INLAND_KEEP_DECIDED: f64 = 0.68;
+/// A lake wider than this radius, in blocks, may have an island.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const LAKE_ISLAND_RADIUS: f64 = 600.0;
+/// The least an island stands over the water in its middle, as a share of its
+/// radius: what `an_island_shows` proves and the rule of sight is asked with.
+pub const ISLAND_SHOWS: f64 = 0.1;

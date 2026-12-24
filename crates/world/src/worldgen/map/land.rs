@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
+use super::lakes::Lake;
 use super::provisional::{
     ARM_DEPTH, ARM_FLOOR, ARM_KM, ARM_ROUGH, ARM_SHARE, ARM_SHORE, ARM_SPREAD, ARM_STRIP_KM,
     ARM_WIDTH, ARM_WIDTH_KM, INLAND_DISC_STEPS, INLAND_DISC_STEPS_DECIDED, SEA_BIAS,
@@ -25,6 +26,7 @@ use super::provisional::{
 };
 use super::provisional::{
     INLAND_KEEP_DECIDED, ISLAND_CELL, ISLAND_OFF, ISLAND_PEAK, ISLAND_RADIUS, ISLAND_WOBBLE,
+    LAKE_ISLAND_RADIUS,
 };
 
 /// Blocks per kilometre: positions are in blocks, the field is written in km.
@@ -121,6 +123,46 @@ pub struct Island {
     pub x: f64,
     pub z: f64,
     pub radius: f64,
+}
+
+/// The island of a lake, if it has one (`docs/LAND.md` §4.2): a lake with a
+/// radius over [`LAKE_ISLAND_RADIUS`] has one by its id, one time in three,
+/// beside the line from its inflow to its outlet and wholly in its water. A
+/// pure function of the lake's record.
+///
+/// The rule only: the ground of a lake does not read it yet (step 2's open
+/// end, `docs/LAND.md` §8.1).
+pub fn lake_island(lake: &Lake) -> Option<Island> {
+    let h = hash(lake.id, 83, 0);
+    if lake.r <= LAKE_ISLAND_RADIUS || h % 3 != 0 {
+        return None;
+    }
+    // Across the lake's long axis, which its river runs along: 0.35 radii to
+    // one side, and up to 0.4 along it either way.
+    let side = if (h >> 8) & 1 == 0 { 1.0 } else { -1.0 };
+    let along = (lo01(h >> 16) - 0.5) * 0.8 * lake.r;
+    let across = side * 0.35 * lake.r;
+    let isle = Island {
+        x: lake.x + along * lake.ux - across * lake.uz,
+        z: lake.z + along * lake.uz + across * lake.ux,
+        radius: (0.10 + 0.06 * hi01(h >> 16)) * lake.r,
+    };
+    // Wholly in the water, a twentieth of the lake's radius clear of its
+    // shore: eight places round the island's edge, the corners at 0.7.
+    let reach = isle.radius + 0.05 * lake.r;
+    let ring = [
+        (1.0, 0.0),
+        (0.7, 0.7),
+        (0.0, 1.0),
+        (-0.7, 0.7),
+        (-1.0, 0.0),
+        (-0.7, -0.7),
+        (0.0, -1.0),
+        (0.7, -0.7),
+    ];
+    ring.iter()
+        .all(|&(a, b)| lake.sdf(isle.x + a * reach, isle.z + b * reach) < 0.0)
+        .then_some(isle)
 }
 
 /// An arm of the sea at a place (`docs/LAND.md` §3.1): a band along the zero

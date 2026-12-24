@@ -7,12 +7,15 @@
 
 use std::sync::Arc;
 
-use super::check::{downhill, sea_shape, sites, SeaShape};
-use super::hashing::hash;
-use super::land::{Field, LandRules, LandSampler, NearSeas};
+use super::check::{downhill, sea_shape, shows, sites, SeaShape};
+use super::hashing::{hash, hi01, lo01};
+use super::lakes::Lake;
+use super::land::{lake_island, Field, Island, LandRules, LandSampler, NearSeas};
 use super::maps::Maps;
 use super::node::{flag, NO_KEY};
-use super::provisional::SEA_BIAS_DECIDED;
+use super::provisional::{
+    ISLAND_CELL, ISLAND_SHOWS, ISLAND_WOBBLE, LAKE_ISLAND_RADIUS, SEA_BIAS_DECIDED,
+};
 use super::river_line::{river_line, LineEnv};
 use super::*;
 
@@ -729,4 +732,377 @@ fn the_land_lattice_stays_under_a_quarter_pixel() {
     );
     eprintln!("{report}");
     assert!(worst < 0.25, "{report}");
+}
+
+// ------------------------------------------------------------- the islands
+
+/// The decided land with its islands, whatever [`LandRules::DECIDED`] says.
+const ISLES: LandRules = LandRules {
+    islands: true,
+    ..DECIDED
+};
+
+/// The first `count` islands of a fixed scatter of cells within `cells` cells
+/// of the origin, each with its cell.
+fn some_islands(f: &LandField, seed: u64, cells: u64, count: usize) -> Vec<((i64, i64), Island)> {
+    let mut out: Vec<((i64, i64), Island)> = vec![];
+    for k in 0..40_000i64 {
+        let c = (
+            (hash(seed + 9, k, 0) % (2 * cells)) as i64 - cells as i64,
+            (hash(seed + 9, k, 1) % (2 * cells)) as i64 - cells as i64,
+        );
+        if out.iter().any(|o| o.0 == c) {
+            continue;
+        }
+        if let Some(isle) = f.island(c.0, c.1) {
+            out.push((c, isle));
+            if out.len() == count {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The islands of the cells within `cells` cells of the cell of `(x, z)`.
+fn islands_round(f: &LandField, x: f64, z: f64, cells: i64) -> Vec<Island> {
+    let (i, j) = (
+        (x / ISLAND_CELL).floor() as i64,
+        (z / ISLAND_CELL).floor() as i64,
+    );
+    let mut out = vec![];
+    for b in j - cells..=j + cells {
+        for a in i - cells..=i + cells {
+            out.extend(f.island(a, b));
+        }
+    }
+    out
+}
+
+#[test]
+fn an_island_is_a_function_of_its_cell() {
+    let bits = |v: (f64, bool)| (v.0.to_bits(), v.1);
+    for seed in SEEDS {
+        let f = LandField::with_rules(seed, ISLES);
+        let isles = some_islands(&f, seed, 100, 40);
+        assert_eq!(isles.len(), 40, "seed {seed}");
+        for (k, &((i, j), isle)) in isles.iter().enumerate() {
+            let (x, z) = (isle.x as i32, isle.z as i32);
+            // Two areas that hold the island, and a field nobody asked before:
+            // the same answer on each way, in whatever order.
+            let a = NearSeas::over([x - 3000, z - 3000], [x + 1000, z + 1000]);
+            let b = NearSeas::over([x - 900, z - 700], [x + 9000, z + 12_000]);
+            let fresh = LandField::with_rules(seed, ISLES);
+            let mut on = 0;
+            for q in 0..32i64 {
+                let h = hash(seed + 10, k as i64, q);
+                let px = isle.x + (lo01(h) - 0.5) * 3.0 * isle.radius;
+                let pz = isle.z + (hi01(h) - 0.5) * 3.0 * isle.radius;
+                let want = bits(f.sample(px, pz));
+                for (way, got) in [
+                    ("one area", fresh.sample_near(&a, px, pz)),
+                    ("another area", fresh.sample_near(&b, px, pz)),
+                    ("the shared path", fresh.sample(px, pz)),
+                ] {
+                    assert_eq!(bits(got), want, "seed {seed} at {px}, {pz}: {way}");
+                }
+                on += f.on_island(px, pz) as usize;
+            }
+            assert!(on > 0, "seed {seed}: no sample on the island of {i}, {j}");
+            assert_eq!(fresh.island(i, j), Some(isle));
+            // Land where the sea had none.
+            assert!(f.sample(isle.x, isle.z).0 > 0.0 && f.seas(isle.x, isle.z).0 < 0.0);
+        }
+    }
+}
+
+#[test]
+fn an_island_shows() {
+    // The ground over the middle of an island is at least a tenth of its
+    // radius high, and a bound of a wider area holds it: an island the far
+    // terrain culls does not show either.
+    let found = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|sc| {
+        for seed in SEEDS {
+            let found = &found;
+            sc.spawn(move || {
+                let maps: Arc<Maps> = Maps::with_rules(seed, ISLES);
+                let isles = some_islands(maps.land(), seed, 12, 16);
+                assert_eq!(isles.len(), 16, "seed {seed}");
+                for (_, isle) in isles {
+                    let (x, z) = (isle.x as i32, isle.z as i32);
+                    let top = maps.ground(x, z);
+                    for half in [3000, 40_000] {
+                        let (_, hi) =
+                            maps.surface_bound([x - half, z - half], [x + half, z + half]);
+                        assert!(
+                            hi >= top,
+                            "seed {seed}: the bound of {half} round {x}, {z} is {hi}, the island {top}"
+                        );
+                    }
+                    let share = f64::from(top) / 256.0 / isle.radius;
+                    found.lock().unwrap().push((share, seed, x, z, isle.radius));
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    eprintln!(
+        "height over radius: lowest {:?}, middle {:?}, highest {:?}",
+        &found[..3],
+        found[found.len() / 2],
+        found[found.len() - 1]
+    );
+    assert!(
+        found[0].0 >= ISLAND_SHOWS,
+        "an island of {:?} (height over radius, seed, x, z, radius)",
+        found[0]
+    );
+}
+
+/// The mouths of the rivers of map level `level` round a place: where each
+/// line that runs into the sea first reaches it, and the sea node it runs to.
+#[allow(clippy::type_complexity)]
+fn mouths(
+    b: &mut RegionBuilder<RangeSteepness>,
+    level: usize,
+    (x, z): (f64, f64),
+) -> Vec<((f64, f64), (f64, f64))> {
+    let sp = SPACING[level];
+    let (i0, j0) = ((x / sp).floor() as i64 - 6, (z / sp).floor() as i64 - 6);
+    let grid = b.patch(level, i0, j0, 13, 13);
+    let lo = [((i0 - 2) as f64 * sp), ((j0 - 2) as f64 * sp)];
+    let hi = [((i0 + 15) as f64 * sp), ((j0 + 15) as f64 * sp)];
+    let near = b.steepness().near(lo, hi);
+    let seas = NearSeas::over([lo[0] as i32, lo[1] as i32], [hi[0] as i32, hi[1] as i32]);
+    let sampler = LandSampler::new(b.land(), &seas).for_level(level);
+    let env = LineEnv {
+        seed: b.seed(),
+        land: &sampler,
+        steep: b.steepness(),
+        near: &near,
+        water: None,
+        lakes: false,
+    };
+    let (mut out, mut pts) = (vec![], Vec::new());
+    for j in 1..grid.h - 1 {
+        for i in 1..grid.w - 1 {
+            let v = j * grid.w + i;
+            let nd = &grid.nodes[v];
+            if nd.flags & (flag::SEA | flag::BAD) != 0 || nd.down >= 8 {
+                continue;
+            }
+            let to = &grid.nodes[grid.step(v, nd.down)];
+            if !to.is_sea() {
+                continue;
+            }
+            let up = grid.ups(v);
+            let from = (up.count > 0).then(|| &grid.nodes[up.nodes[up.main]]);
+            river_line(&env, level, from, nd, true, 48, None, &mut pts);
+            let mouth = pts
+                .iter()
+                .find(|p| sampler.sample(p.x, p.z).0 < 0.0)
+                .map_or((to.x, to.z), |p| (p.x, p.z));
+            out.push((mouth, (to.x, to.z)));
+        }
+    }
+    out
+}
+
+#[test]
+fn no_island_blocks_a_river() {
+    // No island stands within 2 km of where a river of the maps reaches the
+    // sea, and the sea node a river of map level 1 or 2 runs to is still sea
+    // with the islands in. (A node of map level 0 lies up to 16 km out, where
+    // an island may stand: no finer level draws that line over the sea.)
+    let total = std::sync::Mutex::new((0usize, Vec::new()));
+    std::thread::scope(|sc| {
+        for seed in SEEDS {
+            let total = &total;
+            sc.spawn(move || {
+                let f = LandField::with_rules(seed, ISLES);
+                let mut b = RegionBuilder::new(seed, RangeSteepness::new(seed).with_rules(ISLES))
+                    .with_rules(ISLES);
+                let (mut count, mut bad) = (0, vec![]);
+                for shore in coast_sites(&f, seed, 12) {
+                    for level in 0..=2 {
+                        for (m, to) in mouths(&mut b, level, shore) {
+                            count += 1;
+                            for isle in islands_round(&f, m.0, m.1, 1) {
+                                let d = ((m.0 - isle.x) * (m.0 - isle.x)
+                                    + (m.1 - isle.z) * (m.1 - isle.z))
+                                    .sqrt()
+                                    - isle.radius * (1.0 + ISLAND_WOBBLE);
+                                if d < 2000.0 {
+                                    bad.push(format!(
+                                        "seed {seed}, map level {level}: an island {d:.0} blocks from the mouth at {:.0}, {:.0}",
+                                        m.0, m.1
+                                    ));
+                                }
+                            }
+                            if level >= 1 && f.sample(to.0, to.1).0 >= 0.0 {
+                                bad.push(format!(
+                                    "seed {seed}, map level {level}: the sea node at {:.0}, {:.0} is land",
+                                    to.0, to.1
+                                ));
+                            }
+                        }
+                    }
+                }
+                let mut t = total.lock().unwrap();
+                t.0 += count;
+                t.1.extend(bad);
+            });
+        }
+    });
+    let (count, bad) = total.into_inner().unwrap();
+    eprintln!("{count} mouths, {} blocked", bad.len());
+    assert!(count > 300, "{count} mouths looked at");
+    assert!(
+        bad.is_empty(),
+        "{} of {count}: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(6)]
+    );
+}
+
+/// For the sea nodes of map level 1 in the middle of 512 km round the origin
+/// (2 km apart, 82 km of land looked at round each): how many, how many see
+/// the land of map level 1 by the rule of sight, how many of the rest see an
+/// island that stands `share` of its radius high, and those that see nothing.
+fn in_sight(seed: u64, rules: LandRules, share: f64) -> (usize, usize, usize, Vec<(f64, f64)>) {
+    let maps: Arc<Maps> = Maps::with_rules(seed, rules);
+    let (n, reach) = (256i64, 40i64);
+    let mut at = vec![(0.0f64, 0.0f64, -1.0f64); (n * n) as usize];
+    for rz in -2..2i64 {
+        for rx in -2..2i64 {
+            let r = maps.region(1, rx, rz);
+            for z in 0..64i64 {
+                for x in 0..64i64 {
+                    let (gx, gz) = (rx * 64 + x, rz * 64 + z);
+                    let node = r.node(gx, gz).unwrap();
+                    let h = if node.is_sea() {
+                        -1.0
+                    } else {
+                        (node.height_256() as f64 / 256.0).max(0.0)
+                    };
+                    at[((gz + 128) * n + gx + 128) as usize] = (node.x, node.z, h);
+                }
+            }
+        }
+    }
+    let f = maps.land();
+    let (mut sea, mut main, mut isles, mut none) = (0, 0, 0, vec![]);
+    for j in reach..n - reach {
+        for i in reach..n - reach {
+            let (x, z, h) = at[(j * n + i) as usize];
+            if h >= 0.0 {
+                continue;
+            }
+            sea += 1;
+            let far = |px: f64, pz: f64| ((px - x) * (px - x) + (pz - z) * (pz - z)).sqrt();
+            let seen = (j - reach..=j + reach).any(|b| {
+                (i - reach..=i + reach).any(|a| {
+                    let (px, pz, ph) = at[(b * n + a) as usize];
+                    ph >= 0.0 && shows(ph, far(px, pz))
+                })
+            });
+            if seen {
+                main += 1;
+            } else if islands_round(f, x, z, 1)
+                .iter()
+                .any(|isle| shows(share * isle.radius, far(isle.x, isle.z)))
+            {
+                isles += 1;
+            } else {
+                none.push((x, z));
+            }
+        }
+    }
+    (sea, main, isles, none)
+}
+
+#[test]
+fn land_is_in_sight_from_every_sea() {
+    let found = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|sc| {
+        for seed in EIGHT {
+            let found = &found;
+            sc.spawn(move || {
+                let got = in_sight(seed, ISLES, ISLAND_SHOWS);
+                found.lock().unwrap().push((seed, got));
+            });
+        }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by_key(|f| f.0);
+    let (mut all, mut blind) = (0, 0);
+    for (seed, (sea, main, isles, none)) in &found {
+        eprintln!(
+            "seed {seed}: {sea} sea nodes, {main} see the land, {isles} more an island, {} nothing: {:?}",
+            none.len(),
+            &none[..none.len().min(4)]
+        );
+        all += sea;
+        blind += none.len();
+    }
+    assert!(all > 20_000, "{all} sea nodes");
+    assert_eq!(blind, 0, "{blind} of {all} sea nodes have no land in sight");
+}
+
+#[test]
+fn a_lake_has_an_island_one_time_in_three() {
+    // The rule of the lake's island on made-up lakes: none in a small lake,
+    // one in about three large ones less those that would touch the shore,
+    // wholly in the water and clear of the line from the inflow to the outlet.
+    let (mut large, mut with) = (0, 0);
+    for k in 0..3000i64 {
+        let h = hash(77, k, 0);
+        let (ux, uz) = (lo01(h) - 0.5, hi01(h) - 0.5);
+        let l = (ux * ux + uz * uz).sqrt().max(1e-6);
+        let lake = Lake {
+            x: 1000.0 * (lo01(h >> 5) - 0.5),
+            z: 1000.0 * (hi01(h >> 5) - 0.5),
+            r: 200.0 + 1400.0 * lo01(h >> 11),
+            ux: ux / l,
+            uz: uz / l,
+            h: 2560,
+            id: hash(78, k, 1),
+            level: 1,
+            dry: false,
+        };
+        let isle = lake_island(&lake);
+        if lake.r <= LAKE_ISLAND_RADIUS {
+            assert_eq!(isle, None, "a lake of {} has an island", lake.r);
+            continue;
+        }
+        large += 1;
+        let Some(isle) = isle else { continue };
+        with += 1;
+        assert_eq!(lake_island(&lake), Some(isle));
+        // In the water, edge and all.
+        for q in 0..24i64 {
+            let g = hash(79, k, q);
+            let (a, b) = (lo01(g) - 0.5, hi01(g) - 0.5);
+            let m = (a * a + b * b).sqrt().max(1e-6);
+            let (px, pz) = (isle.x + a / m * isle.radius, isle.z + b / m * isle.radius);
+            assert!(
+                lake.sdf(px, pz) < 0.0,
+                "lake {k}: the island's edge is ashore"
+            );
+        }
+        // Clear of the line the river takes through the lake.
+        let off = ((isle.z - lake.z) * lake.ux - (isle.x - lake.x) * lake.uz).abs();
+        assert!(
+            off - isle.radius >= 0.15 * lake.r,
+            "lake {k}: the island lies {off} from the line, radius {}",
+            isle.radius
+        );
+    }
+    eprintln!("{with} of {large} large lakes have an island");
+    assert!(
+        with * 5 >= large && with * 3 <= large + large / 10,
+        "{with} of {large}"
+    );
 }
