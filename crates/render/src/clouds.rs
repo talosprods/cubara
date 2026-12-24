@@ -148,7 +148,7 @@ const fn colours(
 
 /// By the moon the clouds near it have a bright edge and the others are dark
 /// shapes before the stars; by the sun they are lit on every side.
-const BY_MOON: [[f32; 3]; 2] = [[0.50, 0.026, 0.24], [0.50, 0.035, 0.0]];
+const BY_MOON: [[f32; 3]; 2] = [[0.46, 0.075, 0.26], [0.50, 0.060, 0.0]];
 const BY_DAY: [[f32; 3]; 2] = [[0.91, 0.054, 0.18], [0.80, 0.024, 0.09]];
 
 /// From midnight to noon, as the air's (`air.rs`); provisional too. The veils

@@ -583,15 +583,19 @@ colour = mix(colour, glow, share * near^8)
 
 The owner, on a canyon under a bare sky: a sky with clouds, *"dan heb je iets om naar te kijken in de lucht"*, and he named the skies of games known for them. So the sky is painted anew by the game itself, with the light it has at that hour (`clouds.rs`).
 
-**What there is.** Low **heaps**, flat under and round above, in groups with open sky between, and thin **veils** 3.6 times as high. Both reach the horizon in perspective and sink into the haze there. They stand as far off as the stars: walking does not move them.
+**What there is.** Low **heaps**, flat under and round above, in groups with open sky between, and thin **veils** 3.6 times as high: patches of fibres that run one way. Both reach the horizon in perspective and sink into the haze there. They stand as far off as the stars: walking does not move them.
 
 **What they are follows from the world's seed and its clock**, `Clouds { seed, days }`, by a pure function: how much of the sky they take, where the wind has carried them, how far they have grown into others.
 Every player sees the same ones, and nothing of them is saved, sent or known to the simulation. Three times a day the sky is on its way to another amount: over many worlds a fifth of the time next to nothing, two fifths about half, one hour in sixteen heavy, never shut.
 No rain, and no rule asks about them: nobody decided that.
 
-**Their light.** The map (below) holds four *shares* and no colour: how much of the light shows on the heaps, how much of their shade, and how much veils and heaps cover. The colours are a row of numbers an hour (`COLOURS`), as the air's are, so they glide in every frame. Two things make them look lit:
+**Their light.** The map (below) holds four *shares* and no colour: how much of the light shows on the heaps, how much of their shade, and how much veils and heaps cover. The colours are a row of numbers an hour (`COLOURS`), as the air's are, so they glide in every frame. What makes them look lit:
 - **A low sun lights them from a little below itself**, 8 degrees when it stands on the horizon. From the sun's own place the land saw only their dark undersides at dusk; from 14 degrees below they are red all over, and lose their shape.
-- **They shine toward the light**: a cloud sends most of what falls on it on nearly the same way, so before a low sun its edge burns, and the moon gives one an edge. At night the moon has a blue halo of its own (`sky.wgsl`'s `halo`), or its light on the clouds came from nowhere.
+- **Their light has a side**, as the air's has: orange round a low sun and rose far from it, silver round the moon and next to nothing elsewhere. With one colour for the whole sky everything overhead was orange at 20:15, and all clouds were one grey blue at 23:00. When the light goes over from the sun to the moon (21:20) nothing of it has a side, so nobody sees it.
+- **They shine toward the light**: a cloud sends most of what falls on it on nearly the same way, so before a low sun its edge burns, and the moon gives one an edge. Close round the light also a thin edge does. At night the moon has a blue halo of its own (`sky.wgsl`'s `halo`), or its light on the clouds came from nowhere.
+- **A slope that rises away from the light is lit, one that rises toward it is not** (`RELIEF`). That shows the lumps of a base the light only grazes; without it a base over a setting sun is one even red.
+- **What is brighter than the screen keeps its colour** (`gentle`): past three quarters it grows ever slower. Cut off at 1, a veil before a sun of 17:30 was a white patch without a shape.
+- **A cloud hides the stars** as soon as it covers an eighth, and all of them from six tenths on: a star is a point, and shone through the soft half of every heap.
 
 **How they are drawn.** A cloud with a lit side and a dark one has to be looked through in steps, 135 to 460 samples of noise a ray [C, by how much cloud there is]. A pixel cannot pay that, but clouds hardly change in a second, so a few of those rays go out a frame, in a compute shader:
 
