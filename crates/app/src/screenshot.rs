@@ -11,13 +11,14 @@
 //! [--far-quad-scale F] [--dirt-color RRGGBB]`, or from where a player standing on block column
 //! `X,Z` has their eye ([`standing_eye`]), at the game's own render distance
 //! unless `--radius` says otherwise: `--screenshot out.png --stand X,Z
-//! [--look DX,DY,DZ] [--radius N] [--size WxH]`.
+//! [--look DX,DY,DZ] [--radius N] [--size WxH]`. `--time` with several times
+//! gives one numbered picture each, from the one scene.
 
 use cubara_render::materials::TextureLayers;
 use cubara_render::{headless, load_registry, Lighting, Shot};
 use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
-use cubara_world::mesh::{mesh_nodes, mesh_region};
+use cubara_world::mesh::{mesh_nodes_at_rest, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
 use cubara_world::WorldGen;
 
@@ -77,29 +78,41 @@ pub fn parse_column(text: &str) -> Option<(i32, i32)> {
 /// A screenshot is meant to show what the game looks like, fog included --
 /// without this, `--screenshot` was the one entry point the review found
 /// where it never did.
-fn shot_with_fog(shot: Shot, at_hour: Lighting) -> Shot {
+fn shot_with_fog(shot: Shot) -> Shot {
     let radius_blocks = (shot.region_radius * 16) as f32;
     let (fog_start, fog_end) = Lighting::fog_range(radius_blocks);
     Shot {
         lighting: Lighting {
             fog_start,
             fog_end,
-            ..at_hour
+            ..Lighting::default()
         },
         ..shot
     }
 }
 
+/// The file of picture `i` of `of`: `path` for the only one, and otherwise
+/// `path` with the picture's number before its ending (`out-000.png`).
+fn numbered(path: &str, i: usize, of: usize) -> std::path::PathBuf {
+    let path = std::path::Path::new(path);
+    if of < 2 {
+        return path.to_owned();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let end = path.extension().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{stem}-{i:03}.{end}"))
+}
+
+/// One picture for each of `hours` (`--time`), from one built scene; without
+/// an hour one in the light every screenshot had.
 pub fn run(
     path: &str,
     view: Option<View>,
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
-    hour: Option<crate::day::Moment>,
+    hours: &[crate::day::Moment],
     cracks: bool,
 ) {
-    // `--time`, or the light every screenshot had.
-    let at_hour = hour.map_or_else(Lighting::default, crate::day::Moment::light);
     let world = crate::caves::world(cracks);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
@@ -107,6 +120,11 @@ pub fn run(
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
         .with_oak(&crate::game::load_structure_registry(), &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
+    // This PC's quality, as the game would draw it: the far terrain's, and
+    // whether the sky has clouds.
+    let quality = crate::settings::load(&paths.settings)
+        .unwrap_or_default()
+        .far;
     // The far terrain, for a shot from an eye: what the player would see
     // beyond the voxels (`docs/PROPOSAL_FAR_VIEW.md`). The orbit frames the
     // voxel region from outside and gets none, as the bench's orbit does.
@@ -128,38 +146,31 @@ pub fn run(
                 &schedule,
                 blocks,
             );
-            (shot_with_fog(shot, at_hour), built)
+            (shot_with_fog(shot), built)
         }
         // The nodes the game streams around a player standing at `eye`.
         Some(v) => {
             let centre = ChunkCoord::from_world_pos(v.eye);
-            let nodes =
-                desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule_for_radius(v.radius));
-            let built = mesh_nodes(&world, &registry, &layer_of, nodes, blocks);
+            // This PC's quality, as the game would draw it.
+            let quality = crate::settings::load(&paths.settings)
+                .unwrap_or_default()
+                .far;
+            let rings = crate::ring_schedule::Rings::at(quality, None);
+            let schedule = cubara_world::node::schedule_within(rings.schedule(), v.radius);
+            let nodes = desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule);
+            let built = mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks);
             let shot = Shot {
                 width: v.size.0,
                 height: v.size.1,
                 region_radius: v.radius,
                 camera: Some((glam::Vec3::from(v.eye).as_dvec3(), glam::Vec3::from(v.look))),
-                // The distance morph, as the game draws it (without it a
-                // shot showed every node at its own heights and could not
-                // show what the morph does near the player, #380).
-                morph: Some(crate::streaming::morph_params_for(
-                    &schedule_for_radius(v.radius),
-                    VERTICAL_LOD_SQUASH,
-                )),
                 ..Shot::default()
             };
-            let (min, max) =
-                cubara_world::node::covered_box_3d(centre, &schedule_for_radius(v.radius));
+            let (min, max) = cubara_world::node::covered_box_3d(centre, &schedule);
             let hole = cubara_world::far::Hole {
                 min: min.map(|c| (c * 16) as f64),
                 max: max.map(|c| (c * 16) as f64),
             };
-            // This PC's quality, as the game would draw it.
-            let quality = crate::settings::load(&paths.settings)
-                .unwrap_or_default()
-                .far;
             let eye = v.eye.map(|c| c as f64);
             if let Some(view) = crate::far_streaming::far_view_scaled(
                 eye,
@@ -197,7 +208,7 @@ pub fn run(
                 lighting: Lighting {
                     fog_start,
                     fog_end,
-                    ..at_hour
+                    ..Lighting::default()
                 },
                 // The view of the water, as the game's frame asks for it
                 // (#341): under it by the world's own blocks, and opaque by
@@ -237,7 +248,34 @@ pub fn run(
     };
     // `palette` recolours the voxels and the far ground alike (the far
     // colours above are replaced by the palette's inside).
-    let Some(frame) = headless::render_with_far_trees_in(
+    let (fog_start, fog_end) = (shot.lighting.fog_start, shot.lighting.fog_end);
+    let mut lights: Vec<_> = hours.iter().map(|hour| hour.light(quality)).collect();
+    if lights.is_empty() {
+        lights.push(Lighting::default());
+    }
+    for light in &mut lights {
+        (light.fog_start, light.fog_end) = (fog_start, fog_end);
+    }
+    let mut written = 0;
+    let mut save = |frame: headless::Frame| {
+        let path = numbered(path, written, lights.len());
+        image::save_buffer(
+            &path,
+            &frame.pixels,
+            frame.width,
+            frame.height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("write png");
+        log::info!(
+            "screenshot written to {} ({}x{})",
+            path.display(),
+            frame.width,
+            frame.height
+        );
+        written += 1;
+    };
+    if headless::render_hours(
         meshed,
         &patches,
         far_params,
@@ -245,24 +283,13 @@ pub fn run(
         shot,
         &palette,
         water_look,
-    ) else {
-        log::error!("no suitable GPU adapter — cannot render a screenshot");
-        return;
-    };
-
-    image::save_buffer(
-        path,
-        &frame.pixels,
-        frame.width,
-        frame.height,
-        image::ExtendedColorType::Rgba8,
+        &lights,
+        &mut save,
     )
-    .expect("write png");
-    log::info!(
-        "screenshot written to {path} ({}x{})",
-        frame.width,
-        frame.height
-    );
+    .is_none()
+    {
+        log::error!("no suitable GPU adapter — cannot render a screenshot");
+    }
 }
 
 #[cfg(test)]
@@ -343,18 +370,23 @@ mod tests {
     }
 
     #[test]
+    fn several_pictures_are_numbered_and_one_is_not() {
+        let name = |i, of| numbered("kept/a.png", i, of).display().to_string();
+        assert_eq!(name(0, 1), "kept/a.png");
+        assert_eq!(name(0, 2), "kept/a-000.png");
+        assert_eq!(name(12, 200), "kept/a-012.png");
+    }
+
+    #[test]
     fn shot_with_fog_stays_inside_its_own_region_regardless_of_radius() {
         // The bug class this exists to avoid repeating: a fixed fog range
         // reused across shots of different sizes lands outside a smaller
         // one's meshed geometry, same as `FAR_PLANE` did for the window.
         for region_radius in [3, 6, 32, 64] {
-            let shot = shot_with_fog(
-                Shot {
-                    region_radius,
-                    ..Shot::default()
-                },
-                Lighting::default(),
-            );
+            let shot = shot_with_fog(Shot {
+                region_radius,
+                ..Shot::default()
+            });
             let radius_blocks = (region_radius * 16) as f32;
             assert!(
                 shot.lighting.fog_end < radius_blocks,
