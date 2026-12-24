@@ -6949,6 +6949,15 @@ mod tests {
         );
     }
 
+    /// **Winding rock is whole up to where the voxels end** (`docs/ROCK_LAYERS.md` §3):
+    /// they show their beds whole, so far terrain that is fainter beside them draws a
+    /// line round the player, which walks along with him.
+    #[test]
+    fn the_far_rock_fades_from_the_voxels_edge_on() {
+        let edge = (render_radius_chunks() * 16) as f32;
+        assert_eq!(cubara_render::far::ROCK_FADE[0], edge);
+    }
+
     /// **The streamer's fog starts at the voxels' edge, moves out once the
     /// far terrain is drawn and comes to rest exactly at its reach**
     /// (issue #491): the game's own calls, frame by frame -- and

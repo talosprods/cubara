@@ -6,16 +6,21 @@
 
 use std::collections::BTreeMap;
 
-use cubara_render::far::{face_colour, ground_materials};
+use cubara_render::aggregate::face_light;
+use cubara_render::far::{face_colour, ground_materials, ROCK_FADE};
 use cubara_render::FarFace;
 use cubara_world::far::{self, FaceDir, PatchKey, PATCH_QUADS};
 use cubara_world::map::maps::Maps;
 use cubara_world::{maps_seed, places, WorldGen, SOIL_DEPTH};
 use glam::Vec3;
 
-/// Blocks along a side of the squares two levels are compared over: four quads of the
-/// finer, two of the coarser, and one of the widest.
-const TILE: i64 = 64;
+use super::harness::{
+    measure_far, measure_voxels, Faces, Footprint, Measure, Setup, DIRECTIONS, FOOTPRINT, STONE,
+};
+
+/// Blocks along a side of the squares two levels are compared over: one quad of the
+/// widest.
+const TILE: i64 = 128;
 
 /// The colour of the rock in each tile, `distance` blocks from the eye, of the patch
 /// `whole` drawn with patches of `level`: by the area of the faces and their share of
@@ -68,11 +73,12 @@ fn steps(a: Vec3, b: Vec3) -> f32 {
 fn a_swap_changes_winding_rock_little() {
     let gen = WorldGen::with_maps(1000, Maps::with_layers(maps_seed(1000)));
     let (x, z) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
-    let whole = PatchKey::containing(6, i64::from(x), i64::from(z));
+    let whole = PatchKey::containing(7, i64::from(x), i64::from(z));
     let mean = |c: &BTreeMap<[i64; 2], Vec3>| c.values().sum::<Vec3>() / c.len() as f32;
-    for (fine, coarse) in [(4, 5), (5, 6)] {
+    let [from, to] = ROCK_FADE;
+    for (fine, coarse) in [(5, 6), (6, 7)] {
         let mut near = 0.0;
-        for distance in [300.0, 600.0, 1_200.0, 1_600.0] {
+        for distance in [from, (from + to) / 2.0, to] {
             let [a, b] = [fine, coarse].map(|level| tiles(&gen, whole, level, distance));
             let both: Vec<f32> = a
                 .iter()
@@ -87,15 +93,70 @@ fn a_swap_changes_winding_rock_little() {
                 1 << coarse
             );
             assert!(slope < 6.0, "the slope changes colour: {slope} steps");
-            if distance == 300.0 {
+            if distance == from {
                 near = tile;
-            }
-            if distance == 1_200.0 {
-                assert!(tile < 0.45 * near, "{tile} steps a tile, {near} near by");
-            }
-            if distance == 1_600.0 {
+            } else if distance == to {
                 assert!(tile < 0.01, "{tile} steps where all is the mean");
+            } else {
+                assert!(tile < 0.6 * near, "{tile} steps a tile, {near} near by");
             }
         }
+    }
+}
+
+/// The colour of all the rock a measurement counts, before its light.
+fn rock_of(setup: &Setup, faces: &Faces) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    let mut area = 0.0;
+    for (d, face) in DIRECTIONS.iter().enumerate() {
+        let light = face_light(Vec3::from(face.normal()), &setup.lighting);
+        sum += Vec3::from(faces.lit[d].map(|v| v as f32)) / light;
+        area += faces.material[d][STONE] as f32;
+    }
+    sum / area
+}
+
+/// **A slope of layers has one colour at every level** (the owner's word on colours that
+/// shift between detail levels, #492): the rock of a slope 192 blocks wide, all of it
+/// together, in the voxels of level 0, in each coarse level and in the far terrain's
+/// narrowest quads, near by, where nothing fades. Each level shows fewer of the beds'
+/// edges than the one before, and none may lean to one of the rocks for it.
+#[test]
+fn a_slope_of_layers_has_one_colour_at_every_level() {
+    let setup = Setup::of_rock(1000);
+    let (x, z) = places::steep_place(&setup.gen, 128, 40).expect("the seed has relief");
+    let corner = |v: i32, k: i32| (v.div_euclid(FOOTPRINT) + k - 1) * FOOTPRINT;
+    let slope: Vec<Footprint> = (0..9)
+        .map(|k| Footprint {
+            x0: corner(x, k % 3),
+            z0: corner(z, k / 3),
+        })
+        .collect();
+    let rock = |measure: &dyn Fn(Footprint) -> Measure| {
+        let mut all = Faces::default();
+        for &fp in &slope {
+            all.add(&measure(fp).faces);
+        }
+        let stone: f64 = all.material.iter().map(|m| m[STONE]).sum();
+        (rock_of(&setup, &all), stone)
+    };
+    let (own, bare) = rock(&|fp| measure_voxels(&setup, fp, 0));
+    assert!(bare > 5_000.0, "{bare} blocks of bare rock");
+    let voxels = (1..=3).map(|level| {
+        let got = rock(&|fp| measure_voxels(&setup, fp, level));
+        (format!("voxels of {}", 1 << level), got)
+    });
+    let far = (3..=5).map(|level| {
+        let got = rock(&|fp| measure_far(&setup, fp, level));
+        (format!("far quads of {}", 1 << level), got)
+    });
+    let levels: Vec<_> = voxels.chain(far).collect();
+    eprintln!("level 0 has {bare:.0} blocks of bare rock, in {own}");
+    for (name, (colour, stone)) in &levels {
+        let off = steps(own, *colour);
+        eprintln!("{name}: {stone:.0} blocks of rock, {off:.1} steps from level 0");
+    }
+    for (name, (colour, _)) in &levels {
+        assert!(steps(own, *colour) < 12.0, "{name}: {colour} against {own}");
     }
 }

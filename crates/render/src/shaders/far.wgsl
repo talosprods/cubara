@@ -110,7 +110,7 @@ const KIND_WATER: u32 = 1u;
 const KIND_ROCK: u32 = 2u;
 // From how far to how far rock that winds goes over into the mean of all rock, in
 // blocks (`far.rs`'s `ROCK_FADE`).
-const ROCK_FADE: vec2<f32> = vec2<f32>(512.0, 1600.0);
+const ROCK_FADE: vec2<f32> = vec2<f32>(1024.0, 2048.0);
 const FACE_NORMALS = array<vec3<f32>, 5>(
     vec3<f32>(0.0, 1.0, 0.0),
     vec3<f32>(1.0, 0.0, 0.0),

@@ -415,6 +415,29 @@ impl Setup {
         }
     }
 
+    /// Over the world `seed` with its rock in layers (`docs/ROCK_LAYERS.md`), and
+    /// **only the rock has a colour**: soil and grass are black and nothing is dark in a
+    /// corner, so what is lit of a measurement over its stone is the rock's own colour,
+    /// whatever share of the faces is soil.
+    pub fn of_rock(seed: u64) -> Self {
+        use cubara_world::map::maps::Maps;
+        let maps = Maps::with_layers(cubara_world::maps_seed(seed));
+        let mut setup = Self::new();
+        setup.world = World::with_maps(seed, std::sync::Arc::clone(&maps));
+        setup.gen = WorldGen::with_maps(seed, maps);
+        for (k, name) in setup.textures.iter().enumerate() {
+            if name.starts_with("rock_") || name.ends_with("_ore") {
+                setup.materials[k] = Some(STONE);
+            } else {
+                setup.colours[k] = Vec3::ZERO;
+            }
+        }
+        let far = &mut setup.far_materials;
+        (far.top, far.side, far.soil, far.stone) = Default::default();
+        setup.lighting.ao_floor = 1.0;
+        setup
+    }
+
     /// Which level-0 columns of `fp` a cave has carved, row by row (`z`
     /// outer): those whose drawn top is not `surface_height + 1` (or that
     /// draw nothing near it), and those with a hole in a side a lower
@@ -937,7 +960,8 @@ pub fn measure_far(setup: &Setup, fp: Footprint, level: u32) -> Measure {
     let mut cave = Faces::default();
     let mut tops = vec![f64::NAN; (FOOTPRINT * FOOTPRINT) as usize];
     for key in keys {
-        let patch = far::generate(&setup.gen, key);
+        far::prepare(&setup.gen, key);
+        let mut patch = far::generate(&setup.gen, key);
         let [ox, oz] = key.origin();
         // The ground only, as the voxels are measured above: water is not
         // what stands. Since issue #342 the far terrain draws a wet quad as
@@ -945,8 +969,8 @@ pub fn measure_far(setup: &Setup, fp: Footprint, level: u32) -> Measure {
         // is its ground, bed and all -- what level 0's opaque faces are
         // compared with. The water has its own tests (`far::water_tests`,
         // `far::join_tests`, the join's colour on screen).
-        let dry = vec![far::DRY; patch.water.len()];
-        let ground = far::mesh(key, &patch.tops, &dry, &patch.ground);
+        patch.water.fill(far::DRY);
+        let ground = patch.mesh_of(&patch.tops);
         for face in far_faces(&ground) {
             // `FarDir` and `DIRECTIONS` are in one order.
             let d = face.dir as usize;

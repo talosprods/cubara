@@ -983,9 +983,6 @@ fn middle(square: [i32; 2]) -> [i32; 2] {
 
 // ------------------------------------------------------------------ canyons
 
-/// The widest cells of the voxels, blocks: those of level 3.
-const VOXELS: i32 = 8;
-
 /// The widest far quad whose ground is read column by column from a tile
 /// (`WorldGen::lod`).
 pub const TILED_QUAD: i32 = 16;
