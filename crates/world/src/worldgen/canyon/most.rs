@@ -39,48 +39,46 @@ impl Most {
             return 0;
         }
         let mut top = 0;
-        self.look(self.levels.len(), 0, 0, (w, p), x, z, &mut top);
+        let read = &mut |level: usize, i: i32, j: i32| {
+            let (across, values) = match level {
+                0 => (w, p),
+                _ => (self.levels[level - 1].0, &self.levels[level - 1].1[..]),
+            };
+            let (i, j) = (i as usize, j as usize);
+            (i < across)
+                .then(|| values.get(j * across + i).copied())
+                .flatten()
+        };
+        look(self.levels.len(), (0, 0), (x, z), read, &mut top);
         top
     }
+}
 
-    /// Raise `top` by the points of the rectangle in square `(i, j)` of side
-    /// `2^level`. A square that holds nothing larger is left at once.
-    #[allow(clippy::too_many_arguments)]
-    fn look(
-        &self,
-        level: usize,
-        i: i32,
-        j: i32,
-        lattice: (usize, &[u16]),
-        x: (i32, i32),
-        z: (i32, i32),
-        top: &mut u16,
-    ) {
-        let side = 1i32 << level;
-        let (x0, z0) = (i * side, j * side);
-        if x0 > x.1 || x0 + side <= x.0 || z0 > z.1 || z0 + side <= z.0 {
-            return;
-        }
-        let (across, values) = match level {
-            0 => lattice,
-            _ => (self.levels[level - 1].0, &self.levels[level - 1].1[..]),
-        };
-        if i as usize >= across {
-            return;
-        }
-        let Some(&most) = values.get(j as usize * across + i as usize) else {
-            return;
-        };
-        if most <= *top {
-            return;
-        }
-        if x0 >= x.0 && x0 + side - 1 <= x.1 && z0 >= z.0 && z0 + side - 1 <= z.1 {
-            *top = most;
-            return;
-        }
-        for (di, dj) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            self.look(level - 1, 2 * i + di, 2 * j + dj, lattice, x, z, top);
-        }
+/// Raise `top` by the points of the rectangle `(x, z)` in square `(i, j)` of
+/// side `2^level`; `read` gives a square's largest value, `None` beside the
+/// lattice. A square that holds nothing larger is left at once.
+fn look(
+    level: usize,
+    (i, j): (i32, i32),
+    (x, z): ((i32, i32), (i32, i32)),
+    read: &mut impl FnMut(usize, i32, i32) -> Option<u16>,
+    top: &mut u16,
+) {
+    let side = 1i32 << level;
+    let (x0, z0) = (i * side, j * side);
+    let (x1, z1) = (x0 + side - 1, z0 + side - 1);
+    if x0 > x.1 || x1 < x.0 || z0 > z.1 || z1 < z.0 {
+        return;
+    }
+    let Some(most) = read(level, i, j).filter(|most| *most > *top) else {
+        return;
+    };
+    if x0 >= x.0 && x1 <= x.1 && z0 >= z.0 && z1 <= z.1 {
+        *top = most;
+        return;
+    }
+    for (di, dj) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        look(level - 1, (2 * i + di, 2 * j + dj), (x, z), read, top);
     }
 }
 
@@ -123,19 +121,30 @@ mod tests {
         assert_eq!(Most::of(0, &[]).within(0, &[], (0, 0), (0, 0)), 0);
     }
 
-    /// A rectangle that holds nearly all of a large lattice is not read point
-    /// by point.
+    /// A rectangle that holds nearly all of a large lattice asks for few
+    /// squares: a million points, a few hundred reads.
     #[test]
-    fn a_wide_rectangle_looks_at_few_squares() {
-        // The largest value lies in the corner the rectangle leaves out.
+    fn a_wide_rectangle_reads_few_squares() {
+        // The largest value lies in the corner the rectangle leaves out, so
+        // every square over that corner is opened.
         let w = 1024;
         let mut p = vec![1u16; w * w];
         p[0] = 9;
         let most = Most::of(w, &p);
-        let t = std::hint::black_box(most.within(w, &p, (1, 1023), (1, 1023)));
-        assert_eq!(t, 1);
-        assert_eq!(most.levels.len(), 10);
-        let held: usize = most.levels.iter().map(|(_, v)| v.len()).sum();
-        assert!(held < w * w / 3 + 10, "{held} values kept");
+        let (mut top, mut reads) = (0, 0);
+        let read = &mut |level: usize, i: i32, j: i32| {
+            reads += 1;
+            match level {
+                0 => p.get(j as usize * w + i as usize).copied(),
+                _ => {
+                    let (across, values) = &most.levels[level - 1];
+                    values.get(j as usize * across + i as usize).copied()
+                }
+            }
+        };
+        let whole = most.levels.len();
+        look(whole, (0, 0), ((1, 1023), (1, 1023)), read, &mut top);
+        assert_eq!((top, most.levels.len()), (1, 10));
+        assert!(reads < 300, "{reads} reads");
     }
 }
