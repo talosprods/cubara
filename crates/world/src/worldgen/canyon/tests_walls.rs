@@ -1928,28 +1928,15 @@ fn a_canyon_is_an_obstacle() {
     const WAY: i32 = 512;
     for kind in [Kind::Narrow, Kind::Wide] {
         let f = fixture(kind);
-        let (walls, c) = (f.walls(), f.canyon());
         let mut ground = WalkGround {
             f: &f,
             tiles: Default::default(),
         };
-        // The walk starts on the trunk's line where the land is lifted in
-        // full; the wall is the trunk's length there, on either side.
+        let (line, length) = trunk_in_full_lift(&f);
         let mut queue = VecDeque::new();
-        let mut length = 0.0;
-        for p in walls.pieces().iter().filter(|p| p.trunk) {
-            let pts = walls.points_of(p);
-            for (k, q) in pts.iter().enumerate() {
-                let (x, z) = (q.x.floor() as i32, q.z.floor() as i32);
-                if c.lift_at(x, z) < c.lift {
-                    continue;
-                }
-                if let Some(n) = pts.get(k + 1) {
-                    length += 2.0 * ((n.x - q.x).powi(2) + (n.z - q.z).powi(2)).sqrt();
-                }
-                if ground.height(x, z).is_some_and(|(_, rim)| !rim) && ground.first_time(x, z) {
-                    queue.push_back((x, z));
-                }
+        for (x, z) in line {
+            if ground.height(x, z).is_some_and(|(_, rim)| !rim) && ground.first_time(x, z) {
+                queue.push_back((x, z));
             }
         }
         let (mut ways, mut rim, mut walked) = (BTreeSet::new(), 0usize, 0usize);
@@ -1985,6 +1972,143 @@ fn a_canyon_is_an_obstacle() {
             ways.len(),
             length / 1000.0
         );
+    }
+}
+
+/// The trunk's line where the land is lifted in full, and the length of wall along it,
+/// on either side.
+fn trunk_in_full_lift(f: &Fixture) -> (Vec<(i32, i32)>, f64) {
+    let (walls, c) = (f.walls(), f.canyon());
+    let (mut line, mut length) = (Vec::new(), 0.0);
+    for p in walls.pieces().iter().filter(|p| p.trunk) {
+        let pts = walls.points_of(p);
+        for (k, q) in pts.iter().enumerate() {
+            let (x, z) = (q.x.floor() as i32, q.z.floor() as i32);
+            if c.lift_at(x, z) < c.lift {
+                continue;
+            }
+            if let Some(n) = pts.get(k + 1) {
+                length += 2.0 * ((n.x - q.x).powi(2) + (n.z - q.z).powi(2)).sqrt();
+            }
+            line.push((x, z));
+        }
+    }
+    (line, length)
+}
+
+/// The blocks of a canyon's land and of the caves in it, made as a walk comes to them:
+/// which are solid, and at which a person has stood.
+struct WalkBlocks {
+    gen: WorldGen,
+    chunks: std::collections::HashMap<[i32; 3], [[u64; 64]; 2]>,
+}
+
+impl WalkBlocks {
+    /// The chunk of a block, with the word and the bit that it has there.
+    fn at(&mut self, at: [i32; 3]) -> (&mut [[u64; 64]; 2], usize, u64) {
+        let Self { gen, chunks } = self;
+        let [x, y, z] = at.map(|v| v.rem_euclid(16) as usize);
+        let bit = (y * 16 + z) * 16 + x;
+        let key = at.map(|v| v.div_euclid(16));
+        let chunk = chunks.entry(key).or_insert_with(|| {
+            let blocks = crate::worldgen::tests::tree_blocks();
+            let made = gen.generate(key.map(|v| v * 16), 1, blocks);
+            let mut solid = [0; 64];
+            for k in 0..4_096 {
+                let is_solid = blocks.is_solid(made.get(k % 16, k / 256, k / 16 % 16));
+                solid[k / 64] |= u64::from(is_solid) << (k % 64);
+            }
+            [solid, [0; 64]]
+        });
+        (chunk, bit / 64, 1 << (bit % 64))
+    }
+
+    fn is_solid(&mut self, at: [i32; 3]) -> bool {
+        let (chunk, word, bit) = self.at(at);
+        chunk[0][word] & bit != 0
+    }
+
+    fn first_time(&mut self, at: [i32; 3]) -> bool {
+        let (chunk, word, bit) = self.at(at);
+        let is_first = chunk[1][word] & bit == 0;
+        chunk[1][word] |= bit;
+        is_first
+    }
+
+    /// Where a person stands who goes from a place to the column beside it: on the
+    /// same row, one up, or as far down as it falls. `None` where there is no room.
+    fn step(&mut self, [x, y, z]: [i32; 3], [dx, dz]: [i32; 2]) -> Option<[i32; 3]> {
+        let [nx, nz] = [x + dx, z + dz];
+        if self.is_solid([nx, y, nz]) {
+            let room = [[x, y + 2, z], [nx, y + 1, nz], [nx, y + 2, nz]];
+            let is_free = room.into_iter().all(|at| !self.is_solid(at));
+            return is_free.then_some([nx, y + 1, nz]);
+        }
+        if self.is_solid([nx, y + 1, nz]) {
+            return None;
+        }
+        let floor = (y - 1_000..y).rev().find(|&y| self.is_solid([nx, y, nz]))?;
+        Some([nx, floor + 1, nz])
+    }
+}
+
+/// **The caves in its walls make few more ways up it** (`docs/CAVES.md` §8.4): the walk
+/// of [`a_canyon_is_an_obstacle`] block by block, on the land without the caves and with
+/// them, into every mouth and out of every other.
+#[test]
+#[ignore = "a measurement over the test canyons' whole walls: release build"]
+fn the_ways_up_a_canyon_through_its_caves() {
+    use std::collections::BTreeSet;
+    const WAY: i32 = 512;
+    for kind in [Kind::Narrow, Kind::Wide] {
+        let f = fixture(kind);
+        let (line, length) = trunk_in_full_lift(&f);
+        let [without, with] = [f.gen().without_caves(), f.gen()].map(|gen| {
+            let mut ground = WalkGround {
+                f: &f,
+                tiles: Default::default(),
+            };
+            let mut blocks = WalkBlocks {
+                gen,
+                chunks: Default::default(),
+            };
+            let mut stack = Vec::new();
+            for &(x, z) in &line {
+                let at = [x, blocks.gen.column_top(x, z) + 1, z];
+                if ground.height(x, z).is_some_and(|(_, rim)| !rim) && blocks.first_time(at) {
+                    stack.push(at);
+                }
+            }
+            let (mut ways, mut walked) = (BTreeSet::new(), 0usize);
+            while let Some(at) = stack.pop() {
+                walked += 1;
+                for way in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+                    let Some(next @ [x, y, z]) = blocks.step(at, way) else {
+                        continue;
+                    };
+                    let Some((land, on_rim)) = ground.height(x, z) else {
+                        continue;
+                    };
+                    if on_rim && y >= land {
+                        ways.insert((x.div_euclid(WAY), z.div_euclid(WAY)));
+                    } else if blocks.first_time(next) {
+                        stack.push(next);
+                    }
+                }
+            }
+            let made = blocks.chunks.len();
+            eprintln!("{kind:?}: walked {walked} places in {made} chunks, ways up {ways:?}");
+            ways
+        });
+        let per_10km = with.len() as f64 * 10_000.0 / length;
+        eprintln!(
+            "{kind:?}: over {:.1} km of wall {} ways up without the caves and {} with them, {} of those through a cave alone: {per_10km:.2} per 10 km",
+            length / 1000.0,
+            without.len(),
+            with.len(),
+            with.difference(&without).count()
+        );
+        assert!(per_10km <= 2.0, "{kind:?}: {with:?}");
     }
 }
 
