@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use super::canyon::keep::Keep;
 use super::cracks::{Carved, Cracks, Network, Reach, READS, STOREY, STOREY_BASE, WHOLE};
 use super::map::maps::VALLEY_SQUARE;
 use super::*;
+use crate::keep::Keep;
 
 #[cfg(test)]
 mod tests;
