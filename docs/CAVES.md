@@ -643,13 +643,16 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
   `the_sinkholes_are_the_same_on_every_system`. The caves' own tests look into some too, and under the beds of lakes. Goldens `sinkhole_from_the_ground` and
   `sinkhole_from_the_air`, on the test land.
 
-**Step 5. On in the game.** *The land is whole and the caves are there.*
-- First commit: the switch on in `WorldGen::new`, and the list of red tests by group (§9). Then `test_caves.rs` and its check, the groups A, B and C,
-  the goldens, `WORLDGEN_VERSION`. The switch and the flag go.
-- Numbers in the PR: `examples/geometry_census` before and after on a valley, a pass, a peak, a river and a canyon; the share of level-0 chunks
-  that hold a face next to both a cave and the open air (for LIGHT's step 7); `a_canyon_is_an_obstacle` with caves on.
-  `--bench worldgen` and `--bench gate`, two runs each before and after: rows "pending (lead)" with the exact commands.
-- Test: `the_test_land_keeps_its_caves`.
+**Step 5. On in the game.** *The land is whole and the caves are there.* **Built**, `WORLDGEN_VERSION` 11.
+- `WorldGen::with_maps` gives every world its cracks. The switch and the flag are gone. The noise's caves stand in `worldgen/test_caves.rs`, frozen, for the picture tests' land,
+  and `scripts/check-architecture.sh` keeps them out of the game, with a fixture that proves it.
+- **The pits are gone.** Counted over the same 100 places of a square kilometre of flat low land, before and after: 99 of them had a round pit, and 0; 2.25% of all columns stood 6 or
+  more under their surface, and none. What is left are the sinkholes, @SUNK@ in those places, each with a slope to walk down (`a_sinkhole_can_be_walked_in_and_out`).
+- A test that needs many pits, or caves in a coarse cell, stands on the picture tests' land (§9's group A). A test that needs one place where the sky sees a floor under a
+  column's surface asks `places::pits`, which gives a sinkhole's open wall in the game.
+- Tests: `the_test_land_keeps_its_caves_bit_identical` (the value from before they were frozen). `land_that_lies_ill_is_refused_whatever_lies_under_it` and
+  `the_valleys_of_a_jobs_sinkholes_are_made_ready`, for two faults of step 4 that nothing had caught.
+- Triangles, and the chunks that have both a cave's face and the open air's (for LIGHT's step 7): @CENSUS@
 
 **Step 6. Lakes, streams and drowned caves.** A new `WORLDGEN_VERSION`.
 - Sees: a lake in a room, a stream along a gallery from pool to pool, a hole in a lake's bed with a cave full of water under it.
