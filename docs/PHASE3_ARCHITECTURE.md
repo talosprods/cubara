@@ -10094,7 +10094,9 @@ pool (`a_side_river_runs_on_into_the_water`), and so does every brook of the lan
 green floor: from where the floor's own river begins to shape the ground, the brook's channel
 holds that river's water (`a_brook_runs_out_into_its_river`). On a dry floor a side river ends in
 still water behind a bar at the canyon's edge, as the river itself does at both ends of the canyon
-(`the_rivers_end_at_its_edge`). A side canyon that begins on the lifted land brings no water.
+(`the_rivers_end_at_its_edge`). A side canyon that begins on the lifted land brings no water, so
+it has no such bar before its mouth. No water stands over the ground beside it, but at a lip,
+where the higher pool ends a block over the lower one's bank (`no_water_hangs`).
 
 **Caves and trees.** No cave opens in the sand or in an island of such a river
 (`no_cave_opens_in_an_island_or_a_beach`); one under its bed is flooded, as the sea's are. Trees
