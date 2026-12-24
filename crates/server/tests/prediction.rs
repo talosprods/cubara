@@ -196,7 +196,7 @@ impl Harness {
     fn with_bank(height: i32) -> Self {
         let mut h = Self::with_pool();
         let [px, py, pz] = h.lane;
-        for z in (pz - POOL_FAR - 3)..=(pz - POOL_FAR - 1) {
+        for z in (pz - POOL_FAR - 12)..=(pz - POOL_FAR - 1) {
             for x in (px - 1)..=(px + 1) {
                 for y in py..(py + height) {
                     h.world.set_block(x, y, z, BlockId::STONE);
