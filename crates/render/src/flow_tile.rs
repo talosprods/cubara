@@ -213,14 +213,15 @@ mod tests {
     #[test]
     fn two_looks_at_the_tile_are_as_even_as_one() {
         let tile = &levels()[0];
+        let height = |i: usize, channel: usize| f32::from(tile[i][channel]) / 255.0;
         let beside = [0.3125, 0.53125].map(|tiles: f32| (tiles * SIZE as f32) as usize);
         for channel in 0..4 {
             for on in (0..SIZE).step_by(16) {
                 let pairs: Vec<f32> = (0..SIZE * SIZE)
                     .map(|i| {
                         let (s, c) = ((i + beside[0] + on) % SIZE, i / SIZE + beside[1]);
-                        let two = tile[c % SIZE * SIZE + s][channel];
-                        (f32::from(tile[i][channel].max(two)) / 255.0).powi(2)
+                        let two = c % SIZE * SIZE + s;
+                        height(i, channel).max(height(two, channel)).powi(2)
                     })
                     .collect();
                 for height in HEIGHTS {
