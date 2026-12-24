@@ -864,3 +864,68 @@ fn the_walls_on_flat_low_land_counted() {
         walls[0], walls[1], walls[2], walls[3]
     );
 }
+
+/// The pits of caves on flat low land, whatever their floor: over the same 100 places, on
+/// lines 16 blocks apart one way, the columns whose top stands 6 blocks or more under their
+/// surface while the surface itself moves less than 3 blocks over the 48 columns either side.
+#[test]
+#[ignore = "a measurement; prints its table"]
+fn the_pits_on_flat_low_land_counted() {
+    let game = WorldGen::new(crate::DEFAULT_SEED);
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((s >> 33) % 400_000) as i32 - 200_000
+    };
+    let (mut places, mut runs, mut deep, mut all, mut done) = (0, 0, 0usize, 0usize, 0);
+    let mut widths: Vec<usize> = Vec::new();
+    let mut depths: Vec<i32> = Vec::new();
+    while done < 100 {
+        let (x0, z0) = (next(), next());
+        let mid = game.maps().ground(x0 + 500, z0 + 500) / 256;
+        if !(2..=80).contains(&mid) {
+            continue;
+        }
+        done += 1;
+        let mut here = 0;
+        for line in (0..1000).step_by(16) {
+            let c: Vec<_> = (0..1000).map(|i| game.column(x0 + i, z0 + line)).collect();
+            all += c.len();
+            let mut i = 48;
+            while i + 48 < c.len() {
+                if c[i].surface - c[i].top < 6 {
+                    i += 1;
+                    continue;
+                }
+                let mut j = i;
+                let mut most = 0;
+                while j + 48 < c.len() && c[j].surface - c[j].top >= 6 {
+                    most = most.max(c[j].surface - c[j].top);
+                    j += 1;
+                }
+                let s: Vec<i32> = c[i - 48..j + 48].iter().map(|c| c.surface).collect();
+                if s.iter().max().unwrap() - s.iter().min().unwrap() < 3 + (j - i) as i32 / 16 {
+                    here += 1;
+                    deep += j - i;
+                    widths.push(j - i);
+                    depths.push(most);
+                }
+                i = j + 1;
+            }
+        }
+        runs += here;
+        places += usize::from(here > 0);
+    }
+    widths.sort_unstable();
+    depths.sort_unstable();
+    let mid = |v: &[i32]| v.get(v.len() / 2).copied().unwrap_or(0);
+    println!(
+        "PITS: {places} of 100 places hold one; {runs} crossings on 6,300 lines of 1,000 columns; {deep} of {all} columns 6 or more under their surface; across: median {} most {}; deepest column of a crossing: median {} most {}",
+        widths.get(widths.len() / 2).copied().unwrap_or(0),
+        widths.last().copied().unwrap_or(0),
+        mid(&depths),
+        depths.last().copied().unwrap_or(0)
+    );
+}
