@@ -1482,7 +1482,6 @@ impl WorldGen {
     /// tests are found by ([`places`]): where main has them, at the plane's cost,
     /// and not moved when the river rule is tuned; a test then reads the real
     /// ground at the place.
-    #[cfg(any(test, feature = "test-land"))]
     pub(crate) fn plane_height(&self, x: i32, z: i32) -> i32 {
         #[cfg(feature = "test-land")]
         if self.test_land {
