@@ -7432,10 +7432,12 @@ fn no_hour_shines_into_the_dark() {
 /// **A dark wall takes no haze** (design §6.3): the haze is daylight
 /// scattered on the way to the eye, and in a cave there is none. A wall 200
 /// blocks off in thick haze is paler than in clear air where it stands in
-/// daylight; where it holds no daylight it is the wall it is in clear air.
+/// daylight; where it holds no daylight it is the wall it is in clear air. The
+/// fog that hides where the drawn land ends is no light: it lies over a dark
+/// wall as over a lit one, in its own colour.
 #[test]
 fn a_dark_wall_takes_no_haze() {
-    let picture = |sky: u32, hazy: bool| {
+    let drawn = |sky: u32, hazy: bool, fog_end: f32| {
         let mut node = hour_wall();
         for v in &mut node.mesh.vertices {
             *v = v.with_sky(sky, sky);
@@ -7453,6 +7455,7 @@ fn a_dark_wall_takes_no_haze() {
                     density,
                     ..Default::default()
                 },
+                fog_end,
                 ..Lighting::default()
             },
             ..Shot::default()
@@ -7460,6 +7463,7 @@ fn a_dark_wall_takes_no_haze() {
         let _gpu = gpu_lifecycle::lock();
         Some(middle_light(&headless::render([node], shot)?, 8))
     };
+    let picture = |sky, hazy| drawn(sky, hazy, 0.0);
     let Some(clear) = picture(15, false) else {
         headless::skip_or_require_gpu("a_dark_wall_takes_no_haze");
         return;
@@ -7479,6 +7483,14 @@ fn a_dark_wall_takes_no_haze() {
         "a wall with no daylight is {dark:?} in clear air and {dark_hazed:?} in haze"
     );
     assert!(off(clear, dark) > 0.05, "the wall is not dark: {dark:?}");
+    let fog: [f32; 3] = Lighting::default().fog_color.into();
+    for sky in [0, 15] {
+        let fogged = drawn(sky, false, 100.0).expect("a GPU");
+        assert!(
+            off(fogged, fog) < 0.01,
+            "a wall at level {sky} in full fog is {fogged:?}, the fog {fog:?}"
+        );
+    }
 }
 
 /// The ground under a box of columns: its highest surface, plus one. Stone
