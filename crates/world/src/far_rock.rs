@@ -371,7 +371,7 @@ impl<'a> Ask<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::climb;
+    use super::{climb, Band, Behind};
 
     /// **A quad climbs as the gentler side of it**, and on the edge of a cliff, a ridge or
     /// in a hollow not at all.
@@ -381,5 +381,40 @@ mod tests {
         assert_eq!(climb(26, 20, 10), -6);
         assert_eq!(climb(20, 20, 90), 0);
         assert_eq!(climb(10, 20, 10), 0);
+    }
+
+    /// **One face stands for two walls only where both show the same beds**, from its
+    /// highest block to its lowest, whatever lies above and under them.
+    #[test]
+    fn walls_are_alike_where_they_show_the_same_beds() {
+        type Beds = [(u8, u8, i32); 3];
+        let beds = |of: Beds| {
+            let band = |(rock, mean, lowest)| Band { rock, mean, lowest };
+            of.map(band).to_vec()
+        };
+        let own = [(3, 0, 40), (5, 7, 20), (1, 0, 0)];
+        let alike = |other: Beds, blocks| {
+            Behind::Bands(&beds(own)).is_alike(&Behind::Bands(&beds(other)), blocks)
+        };
+        assert!(alike(own, [0, 60]));
+        for (other, what) in [
+            (
+                [(4, 0, 40), (5, 7, 20), (1, 0, 0)],
+                "another rock at the top",
+            ),
+            (
+                [(3, 0, 41), (5, 7, 20), (1, 0, 0)],
+                "an edge a block higher",
+            ),
+            ([(3, 0, 40), (5, 8, 20), (1, 0, 0)], "more of the mean"),
+            (
+                [(3, 0, 40), (5, 7, 20), (2, 0, 0)],
+                "another rock at the foot",
+            ),
+        ] {
+            assert!(!alike(other, [0, 60]), "{what}");
+        }
+        // They differ above and under the face alone.
+        assert!(alike([(4, 0, 40), (5, 7, 20), (2, 0, 0)], [20, 39]));
     }
 }
