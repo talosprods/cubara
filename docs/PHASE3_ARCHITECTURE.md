@@ -6323,21 +6323,22 @@ zeros -- three times vertex 0, a triangle with no area. `PHASE1_ARCHITECTURE.md`
 §11 said "sorted back-to-front"; it is amended there, with the reason. No
 frustum cull: the GPU clips.
 
-*Amended by `WATER_FLOW.md` step L1 (D18): three draws, water that stands,
-the tops of water that runs, its sides.* The pass writes no depth, so of two
+*Amended by `WATER_FLOW.md` step L1 (D18): water that stands is drawn first,
+then the tops of water that runs, then its sides.* The pass writes no depth, so of two
 water faces over one pixel the later draw is on top, and since the opacity
 grows with the way through the water (below) a deep sea is opaque: a fall in
 front of it, or a river's top where one sees the pool below the fall through
 it, would be gone wherever the sea's node came later in the buffer, and which
 of the two comes later is the order the nodes streamed in. The index buffer
-is therefore three regions (`IndexRegions`), each drawn by one direct
-`draw_indexed`, in that order whatever order the nodes came in: a quarter of
-the buffer for water that stands, and the rest for the tops and the sides of
-what runs, growing toward each other. Water that runs is drawn from its
+is therefore three regions (`IndexRegions`): a quarter of the buffer for
+water that stands, and the rest for the tops and the sides of what runs,
+growing toward each other. What stands is one direct `draw_indexed`, the
+sides are one, and the tops are one a node, from the lowest up: of two tops
+seen from above the higher is the nearer. Water that runs is drawn from its
 outside only, by a pipeline that culls its back faces: a face seen from
 inside is behind the one it is seen through. For an eye in the water no face
 is culled. Water that stands keeps the order it had, walls and all, so a
-world where nothing runs is drawn as it was, in one draw. Two rivers' tops
+world where nothing runs is drawn as it was, in one draw. Two falls' sides
 over one pixel are still unsorted (W1 there).
 
 *Amended by `WATER_FLOW.md` step L2 (D15): water that runs.* A water vertex

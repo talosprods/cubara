@@ -452,7 +452,8 @@ fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
 /// over one pixel the later draw is on top, and deep water is opaque. Water
 /// that runs is drawn over the sea behind it whichever of their nodes came
 /// first -- a step's side, and a river's top where it comes over the lip of a
-/// fall: with one index range the sea erased either when it came later.
+/// fall: with one index range the sea erased either when it came later. And a
+/// river's top is drawn over the river it falls into.
 #[test]
 fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
     let _gpu = gpu_lifecycle::lock();
@@ -474,13 +475,12 @@ fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
         pos: [x, 0, 0],
     };
     // Neither falls: a fall has an opacity of its own and would show the sea.
-    let running = |mut water: cubara_render::WaterMesh| {
+    let running = |mut water: cubara_render::WaterMesh, foam| {
         for v in &mut water.mesh.vertices {
-            *v = v.with_flow(7, 0).with_foam(2);
+            *v = v.with_flow(7, 0).with_foam(foam);
         }
-        sea_node(id(0), [0, 0, 0], water)
+        water
     };
-    let sea = || sea_node(id(1), [0, 0, 0], sea_quad(Vec::new()));
     // The nodes in the arena in this order: each is there before the next.
     let mut frame = |nodes: Vec<cubara_render::MeshedNode>| {
         renderer.clear_nodes();
@@ -491,14 +491,26 @@ fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
         }
         pixels
     };
-    let (sky, sea_alone) = (frame(vec![]), frame(vec![sea()]));
-    let waters: [(&str, fn() -> cubara_render::WaterMesh); 2] = [
-        ("a side", || water_wall(16, 0)),
-        ("a top", || sea_quad_at(9, Vec::new())),
-    ];
-    for (what, water) in waters {
-        let river = || running(water());
-        let alone = frame(vec![river()]);
+    let sky = frame(vec![]);
+    type Water = fn() -> cubara_render::WaterMesh;
+    let still: Water = || sea_quad(Vec::new());
+    let wall: Water = || water_wall(16, 0);
+    let top: Water = || sea_quad_at(9, Vec::new());
+    for (what, water, sea_runs) in [
+        ("a side", wall, false),
+        ("a top", top, false),
+        ("a top, of a river below it", top, true),
+    ] {
+        let river = || sea_node(id(0), [0, 0, 0], running(water(), 2));
+        let sea = || {
+            let water = if sea_runs {
+                running(still(), 0)
+            } else {
+                still()
+            };
+            sea_node(id(1), [0, 0, 0], water)
+        };
+        let (alone, sea_alone) = (frame(vec![river()]), frame(vec![sea()]));
         let orders = [vec![river(), sea()], vec![sea(), river()]].map(&mut frame);
 
         let pixels = |frame: &[u8]| frame.as_chunks::<4>().0.to_vec();
