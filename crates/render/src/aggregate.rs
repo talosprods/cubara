@@ -480,6 +480,10 @@ pub fn ao_fraction(ao_raw: u32, log2_width: u32, ao_floor: f32) -> f32 {
     floor + (1.0 - floor) * ao_frac
 }
 
+/// How many colours of its own a giant canyon has: its rocks', and those of what
+/// lies loose on its floor.
+pub const CANYON_COLOURS: usize = cubara_voxel::rock::COLOURS + cubara_voxel::rock::LOOSE.len();
+
 /// The mean colours of a slope's faces, in linear light, and how deep the soil
 /// goes: what a column of the world is made of, top down.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -499,9 +503,10 @@ pub struct Materials {
     /// **The rock of a giant canyon**, one colour for each of
     /// `cubara_voxel::rock::ROCKS` (`docs/PHASE3_ARCHITECTURE.md`
     /// §12.21.9): what the far terrain draws a face's stone with where it is
-    /// that rock (`crate::far::FarFace::rock`). No part of a slope's own
-    /// colour.
-    pub rock: [Vec3; cubara_voxel::rock::COLOURS],
+    /// that rock (`crate::far::FarFace::rock`). After those, one for each of
+    /// `cubara_voxel::rock::LOOSE`: what a face's surface block is on a canyon's own
+    /// floor (`crate::far::FarFace::loose`). No part of a slope's own colour.
+    pub rock: [Vec3; CANYON_COLOURS],
     /// How many blocks of soil lie between the surface block and the stone
     /// (`cubara_world::SOIL_DEPTH`; this crate does not depend on the world).
     pub soil_depth: f32,
@@ -954,7 +959,7 @@ mod tests {
             soil: Vec3::new(0.45, 0.30, 0.18),
             stone: Vec3::new(0.50, 0.50, 0.52),
             water: Vec3::new(0.10, 0.25, 0.60),
-            rock: [Vec3::splat(0.4); cubara_voxel::rock::COLOURS],
+            rock: [Vec3::splat(0.4); CANYON_COLOURS],
             soil_depth: 3.0,
         }
     }

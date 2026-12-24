@@ -152,6 +152,43 @@ pub const ROCKS: [Rock; 11] = [
     },
 ];
 
+/// The ground on the floor of a giant canyon (`docs/PHASE3_ARCHITECTURE.md`
+/// §12.21.13): sand and gravel are those of `docs/BIOMES.md` §7.4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loose {
+    /// The block it is.
+    pub block: &'static str,
+    /// Its texture, `assets/textures/<texture>.png`.
+    pub texture: &'static str,
+    /// What the texture averages to, sRGB: what the far terrain draws it with.
+    pub srgb: [u8; 3],
+}
+
+/// What lies loose on a canyon's floor: sand, gravel, red sand, and the rock that
+/// fell from the walls. The colours are PROVISIONAL.
+pub const LOOSE: [Loose; 4] = [
+    Loose {
+        block: "cubara:sand",
+        texture: "sand",
+        srgb: [219, 202, 148],
+    },
+    Loose {
+        block: "cubara:gravel",
+        texture: "gravel",
+        srgb: [134, 126, 116],
+    },
+    Loose {
+        block: "cubara:red_sand",
+        texture: "red_sand",
+        srgb: [205, 133, 84],
+    },
+    Loose {
+        block: "cubara:rubble",
+        texture: "rubble",
+        srgb: [166, 112, 86],
+    },
+];
+
 /// How many beds one shuffled deck of the rocks fills.
 pub const DECK: usize = 26;
 

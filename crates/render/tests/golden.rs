@@ -3934,6 +3934,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                loose: 0,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
                 dir,
@@ -3949,6 +3950,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                loose: 0,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
                 dir,
@@ -3964,6 +3966,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                loose: 0,
             },
         };
         let patch = FarPatch {
@@ -4061,6 +4064,7 @@ fn a_far_runs_padding_draws_nothing() {
         trees: 0,
         water: false,
         rock: 0,
+        loose: 0,
     };
     // One face in a corner; and fifteen that cover the middle, a hundred
     // kilometres away.
@@ -4140,6 +4144,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         trees: 0,
         water: false,
         rock: 0,
+        loose: 0,
     };
     let faces = [face];
     let patches = [FarPatch {
@@ -4221,6 +4226,7 @@ fn far_faces_are_hazed_by_distance() {
         trees: 0,
         water: false,
         rock: 0,
+        loose: 0,
     };
     let patch = FarPatch {
         origin: [0, 0],
@@ -6640,6 +6646,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         trees: 0,
         water: false,
         rock: 0,
+        loose: 0,
     };
     let faces = [face];
     let patches = [cubara_render::far::FarPatch {

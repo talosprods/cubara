@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::floor::{self, Floor};
 use super::lift::{self, Course, Lifts};
 use super::Canyon;
 use crate::worldgen::hydro::{Hydro, Near};
@@ -270,6 +271,9 @@ pub struct Walls {
     /// The faults that can reach the lists' cells, in the order a place reads
     /// them (the rock's `fault`), each with its throw.
     faults: Vec<(FaultLine, f64)>,
+    /// What lies between the walls (§12.21.13), where the canyon has a floor of its
+    /// own.
+    floor: Option<Floor>,
 }
 
 /// A segment of a piece: from its point, by `(dx, dz)`, and `1 / (dx² + dz²)`
@@ -307,6 +311,12 @@ impl Walls {
             + self.widths.len() * 8
             + (self.start.len() + self.index.len() + self.tilt_at.len()) * 4
             + self.corners.len() * 8
+            + self.floor.as_ref().map_or(0, Floor::bytes)
+    }
+
+    /// The canyon's own floor, if it has one.
+    pub fn floor(&self) -> Option<&Floor> {
+        self.floor.as_ref()
     }
 
     /// The climb the walls take.
@@ -915,6 +925,9 @@ pub(crate) fn made(hydro: &Hydro, canyon: &Canyon, climb: Arc<Climb>) -> Made {
     walls.tilt_from(&every);
     // How wide its canyon is at each point, rim to rim (§12.21.5).
     walls.set_widths(|p| squares.width(p, canyon.steep));
+    walls.floor = canyon
+        .bottom
+        .and_then(|kind| floor::make(maps.seed(), canyon, kind, &courses, &lifts));
     Made {
         walls,
         every,
@@ -1191,6 +1204,7 @@ fn assemble(
         tilt_at: vec![FLAT; w * h],
         corners: Vec::new(),
         faults: Vec::new(),
+        floor: None,
     }
 }
 

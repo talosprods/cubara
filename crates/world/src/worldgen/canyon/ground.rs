@@ -22,9 +22,14 @@
 //!
 //! **A column's tilt is read once** ([`Walls::tilt`]), and only where a term is
 //! worked out: every term of the column climbs the stack at it.
+//!
+//! **The canyon's own floor comes first** (§12.21.13, [`super::floor`]): the ground
+//! the terms start from is the floor's where the canyon has one there, with what it
+//! wears and the water that stands on it ([`Shaped`]).
 
 use std::sync::{Arc, OnceLock};
 
+use super::floor::Under;
 use super::walls::Walls;
 use super::{Canyon, CellPlan};
 use crate::worldgen::Cover;
@@ -45,14 +50,80 @@ const UNSET: i64 = i64::MIN;
 /// A kept tilt of a column no canyon lifts.
 const NO_ROCK: i64 = i64::MAX;
 
-/// A column's ground and cover, as a patch keeps them: the ground above the
-/// cover's byte.
-fn pack((ground, cover): (i32, Cover)) -> i64 {
-    (i64::from(ground) << 8) | cover as i64
+/// **What the canyons make of a column**: its ground, what that wears, and the
+/// canyon's own water.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shaped {
+    /// The ground, 1/256 block above the sea.
+    pub ground: i32,
+    pub cover: Cover,
+    /// The highest block of the canyon's own water, blocks above the sea, where the
+    /// canyon's floor decides the water ([`Under::level`]): the column holds that
+    /// water where its ground lies under it, and never a river's.
+    pub level: Option<i32>,
 }
 
-fn unpack(v: i64) -> (i32, Cover) {
-    ((v >> 8) as i32, Cover::from_u8((v & 0xff) as u8))
+impl Shaped {
+    /// The land as it is, at `ground`.
+    pub fn land(ground: i32) -> Shaped {
+        Shaped {
+            ground,
+            cover: Cover::Land,
+            level: None,
+        }
+    }
+
+    /// The canyon's floor, or the land lifted to `plateau` where that is no higher.
+    fn floor(under: &Under, plateau: i32) -> Shaped {
+        if under.ground >= plateau {
+            return Shaped::land(plateau);
+        }
+        Shaped {
+            ground: under.ground,
+            cover: under.cover,
+            level: under.level,
+        }
+    }
+
+    /// In one word, as a patch keeps it: the cover's byte, whether the canyon
+    /// decides the water and that water's height, and the ground.
+    fn pack(self) -> i64 {
+        let water = self
+            .level
+            .map_or(0, |y| 1 << 16 | i64::from(y as i16 as u16));
+        i64::from(self.ground) << 32 | water << 8 | self.cover as i64
+    }
+
+    fn unpack(v: i64) -> Shaped {
+        Shaped {
+            ground: (v >> 32) as i32,
+            cover: Cover::from_u8((v & 0xff) as u8),
+            level: ((v >> 24) & 1 != 0).then_some(i32::from((v >> 8) as u16 as i16)),
+        }
+    }
+}
+
+/// The lowest of the terms of pieces `wins` and the lifted land `plateau` at a
+/// column of tilt `t` over a floor `under`: the floor where a term of the land gives
+/// it, and else the wall.
+fn settle(
+    walls: &Walls,
+    wins: &[u32],
+    under: &Under,
+    plateau: i32,
+    x: i32,
+    z: i32,
+    t: i64,
+) -> Shaped {
+    let (ground, cover) = lowest(walls, wins, under.ground, plateau, x, z, t);
+    // A lifted side canyon's floor stands over the land's: it is not the trunk's.
+    if ground == under.ground && cover == Cover::Land {
+        return Shaped::floor(under, plateau);
+    }
+    Shaped {
+        cover,
+        ..Shaped::land(ground)
+    }
 }
 
 /// The ground and cover of a column of tilt `t` whose ground without canyons is
@@ -118,13 +189,13 @@ pub(crate) fn ground_in(
     g: i32,
     x: i32,
     z: i32,
-) -> (i32, Cover) {
+) -> Shaped {
     if lift == 0 {
-        return (g, Cover::Land);
+        return Shaped::land(g);
     }
     let plateau = g.saturating_add(lift);
     let Some(walls) = walls else {
-        return (plateau, Cover::Land);
+        return Shaped::land(plateau);
     };
     let (x0, z0) = (x.div_euclid(WIN) * WIN, z.div_euclid(WIN) * WIN);
     let corners = [
@@ -150,9 +221,20 @@ pub(crate) fn ground_in(
         add(winner(x0 + WIN / 2, z0 + WIN / 2), &mut terms, &mut n);
     }
     if n == 0 {
-        return (plateau, Cover::Land);
+        return Shaped::land(plateau);
     }
-    lowest(walls, &terms[..n], g, plateau, x, z, walls.tilt(x, z))
+    let under = under(walls, g, x, z);
+    settle(walls, &terms[..n], &under, plateau, x, z, walls.tilt(x, z))
+}
+
+/// What the walls' rule starts from at a column whose ground without canyons is
+/// `g`: the canyon's own floor where it has one, else that ground.
+#[inline]
+fn under(walls: &Walls, g: i32, x: i32, z: i32) -> Under {
+    match walls.floor() {
+        Some(floor) => floor.under(g, x, z),
+        None => Under::valley(g),
+    }
 }
 
 /// What a job over an area reads of the canyons (§12.21.4): the canyons whose
@@ -164,7 +246,7 @@ pub struct Patch {
     max: [i32; 2],
     parts: Vec<Part>,
     /// The ground and cover of every column worked out so far ([`UNSET`]
-    /// before, [`pack`]ed), when a part has walls and the area is small
+    /// before, [`Shaped::pack`]ed), when a part has walls and the area is small
     /// enough: a column's are a function of the column, so any thread may
     /// store them, and every one stores the same.
     done: Vec<std::sync::atomic::AtomicI64>,
@@ -252,10 +334,10 @@ impl Part {
 
     /// The ground at a column of the patch that the canyon lifts by `lift`
     /// (not 0): what [`ground_in`] gives, from the square's winners.
-    fn ground(&self, lift: i32, g: i32, x: i32, z: i32) -> (i32, Cover) {
+    fn ground(&self, lift: i32, g: i32, x: i32, z: i32) -> Shaped {
         let plateau = g.saturating_add(lift);
         let Some(walls) = self.walls.as_deref() else {
-            return (plateau, Cover::Land);
+            return Shaped::land(plateau);
         };
         if self.min_w > 0.0 {
             let min_w = self.min_w;
@@ -267,16 +349,16 @@ impl Part {
             (z.div_euclid(WIN) - self.j0) as usize,
         );
         let sq = self.square(walls, i, j);
-        match sq.class {
-            class::FLOOR => return (g, Cover::Land),
-            class::LIFTED if plateau <= sq.low => return (plateau, Cover::Land),
-            _ => {}
+        if sq.wins[0] == NONE || (sq.class == class::LIFTED && plateau <= sq.low) {
+            return Shaped::land(plateau);
         }
-        if sq.wins[0] == NONE {
-            return (plateau, Cover::Land);
+        let under = under(walls, g, x, z);
+        if sq.class == class::FLOOR {
+            return Shaped::floor(&under, plateau);
         }
         let n = sq.wins.iter().take_while(|p| **p != NONE).count();
-        lowest(walls, &sq.wins[..n], g, plateau, x, z, walls.tilt(x, z))
+        let t = walls.tilt(x, z);
+        settle(walls, &sq.wins[..n], &under, plateau, x, z, t)
     }
 }
 
@@ -434,12 +516,27 @@ impl Patch {
     /// The ground at a column the patch covers, `g` without canyons, and what
     /// it wears.
     pub fn column(&self, g: i32, x: i32, z: i32) -> (i32, Cover) {
+        let shaped = self.shaped(g, x, z);
+        (shaped.ground, shaped.cover)
+    }
+
+    /// The highest the canyons' own water stands over the patch, blocks above the
+    /// sea; `None` where they have none.
+    pub(crate) fn highest_water(&self) -> Option<i32> {
+        let floors = self.parts.iter().filter_map(|p| p.walls.as_ref()?.floor());
+        floors
+            .filter_map(|floor| floor.highest_water(self.min, self.max))
+            .max()
+    }
+
+    /// What the canyons make of a column the patch covers, `g` without them.
+    pub fn shaped(&self, g: i32, x: i32, z: i32) -> Shaped {
         use std::sync::atomic::Ordering::Relaxed;
         let slot = self.slot(x, z).map(|i| &self.done[i]);
         if let Some(v) = slot.map(|s| s.load(Relaxed)).filter(|v| *v != UNSET) {
-            return unpack(v);
+            return Shaped::unpack(v);
         }
-        let mut out = (g, Cover::Land);
+        let mut out = Shaped::land(g);
         for part in &self.parts {
             let lift = part.canyon().lift_at(x, z);
             if lift != 0 {
@@ -448,7 +545,7 @@ impl Patch {
             }
         }
         if let Some(s) = slot {
-            s.store(pack(out), Relaxed);
+            s.store(out.pack(), Relaxed);
         }
         out
     }
@@ -456,7 +553,7 @@ impl Patch {
 
 /// The ground at one column with no patch, and what it wears: the winners
 /// found for it alone, which are the patch's at the same lattice points.
-pub(crate) fn ground_alone(canyon: &Canyon, walls: &Walls, g: i32, x: i32, z: i32) -> (i32, Cover) {
+pub(crate) fn ground_alone(canyon: &Canyon, walls: &Walls, g: i32, x: i32, z: i32) -> Shaped {
     let lift = canyon.lift_at(x, z);
     ground_in(
         lift,

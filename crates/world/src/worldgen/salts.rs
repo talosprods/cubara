@@ -34,6 +34,16 @@ pub(super) const ROLL: u64 = 690;
 /// rough edge.
 pub(super) const ORE_PLACE: u64 = 730;
 pub(super) const ORE_EDGE: u64 = 731;
+/// Which floor a canyon has (`canyon/floor.rs`), and the noises that shape it: how
+/// its river bends, its shore, its islands, where it is lush, the beds a dry one
+/// had, and its fans of fallen rock.
+pub(super) const FLOOR_KIND: u64 = 2_110;
+pub(super) const FLOOR_BEND: u64 = 2_111;
+pub(super) const FLOOR_SHORE: u64 = 2_112;
+pub(super) const FLOOR_ISLE: u64 = 2_113;
+pub(super) const FLOOR_GROWTH: u64 = 2_114;
+pub(super) const FLOOR_BRAID: u64 = 2_115;
+pub(super) const FLOOR_SCREE: u64 = 2_116;
 
 /// The salts held by streams that keep theirs where they are used, whole ranges
 /// where a salt counts on by map level, by octave or by edge.
@@ -79,10 +89,28 @@ mod tests {
     #[test]
     fn no_two_salts_are_equal() {
         let own = [
-            PAGE_ORDER, WEIGHTS, BED_ROCK, LENS_ROCK, LENS_COUNT, LENS_PLACE, FOLD_1, FOLD_2,
-            FOLD_3, SHIFT, ROLL, ORE_PLACE, ORE_EDGE,
+            PAGE_ORDER,
+            WEIGHTS,
+            BED_ROCK,
+            LENS_ROCK,
+            LENS_COUNT,
+            LENS_PLACE,
+            FOLD_1,
+            FOLD_2,
+            FOLD_3,
+            SHIFT,
+            ROLL,
+            ORE_PLACE,
+            ORE_EDGE,
+            FLOOR_KIND,
+            FLOOR_BEND,
+            FLOOR_SHORE,
+            FLOOR_ISLE,
+            FLOOR_GROWTH,
+            FLOOR_BRAID,
+            FLOOR_SCREE,
         ];
-        let mut all: Vec<_> = own.map(|salt| (salt..=salt, "the rock's")).to_vec();
+        let mut all: Vec<_> = own.map(|salt| (salt..=salt, "a constant here")).to_vec();
         all.extend(ELSEWHERE);
         all.sort_by_key(|(salts, _)| *salts.start());
         for two in all.windows(2) {

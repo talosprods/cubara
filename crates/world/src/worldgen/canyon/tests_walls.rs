@@ -508,7 +508,7 @@ fn a_plain_wall_rises_s_a_block() {
     for g in [100 * 256, 40 * 256] {
         let lift = 400 * 256;
         let at = |x: i32, z: i32| {
-            ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0
+            ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).ground
         };
         let formula = |z: i32| {
             let term = |line: f64, l: f64| {
@@ -540,7 +540,7 @@ fn a_plain_wall_rises_s_a_block() {
             0,
             z,
         )
-        .0
+        .ground
     };
     assert_eq!(at(14) - at(13), 640);
 }
@@ -986,7 +986,7 @@ fn a_square_reads_its_middle_where_its_corners_differ() {
     assert_eq!(corners, [Some(0), Some(0), Some(1), Some(1)]);
     assert_eq!(walls.winner(4, 4), Some(2));
     let (g, lift) = (0, 300 * 256);
-    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0;
+    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).ground;
     assert_eq!(at(4, 4), g, "the middle's floor");
     assert!(at(4, 1) > g, "beside it, the walls");
 }
@@ -1856,7 +1856,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                             match cover {
                                 Cover::Bare => assert_eq!(wears, GroundLayer::Stone, "{at}"),
                                 Cover::Bench => assert_ne!(wears, GroundLayer::Soil, "{at}"),
-                                Cover::Land => {}
+                                _ => {}
                             }
                             cells[cover as usize] += 1;
                         }
@@ -1886,7 +1886,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                     match cover {
                         Cover::Bare => assert!(soil == 0.0 && grass == 0.0, "{at}: {side:?}"),
                         Cover::Bench => assert!(soil == 0.0, "{at}: {side:?}"),
-                        Cover::Land => {}
+                        _ => {}
                     }
                 }
                 quads[cover as usize] += 1;

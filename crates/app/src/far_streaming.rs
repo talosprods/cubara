@@ -303,6 +303,7 @@ pub fn far_faces_of(faces: &[far::Face]) -> Vec<FarFace> {
             trees: f.trees,
             water: f.water,
             rock: f.rock,
+            loose: f.loose,
         })
         .collect()
 }
@@ -3119,12 +3120,13 @@ mod tests {
         let patch = far::generate(&WorldGen::new(7), PatchKey::new(5, -27, 151));
         // The land has no canyon and may have no water or trees: faces that do.
         let mut theirs = patch.faces.clone();
-        let odd = [(3, true, 0), (0, false, 8), (200, false, 1)];
-        for (face, (trees, water, rock)) in patch.faces.iter().zip(odd) {
+        let odd = [(3, true, 0, 0), (0, false, 8, 4), (200, false, 1, 2)];
+        for (face, (trees, water, rock, loose)) in patch.faces.iter().zip(odd) {
             theirs.push(far::Face {
                 trees,
                 water,
                 rock,
+                loose,
                 ..*face
             });
         }
@@ -3145,12 +3147,13 @@ mod tests {
                 trees,
                 water,
                 rock,
+                loose,
             } = theirs;
             assert_eq!(ours.dir as usize, dir as usize);
             assert_eq!((ours.i0, ours.j0, ours.i1, ours.j1), (i0, j0, i1, j1));
             assert_eq!((ours.top, ours.rise, ours.border), (top, rise, border));
             assert_eq!((ours.mix, ours.open, ours.trees), (mix, open, trees));
-            assert_eq!((ours.water, ours.rock), (water, rock));
+            assert_eq!((ours.water, ours.rock, ours.loose), (water, rock, loose));
         }
         assert_eq!(to_far_faces(&patch), faces[..patch.faces.len()]);
         assert!(faces.len() <= cubara_render::far::FAR_MAX_FACES);
