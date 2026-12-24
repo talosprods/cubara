@@ -404,7 +404,7 @@ After step 2 that is `WorldGen::is_cave`: the cracks' shape under the roof, or i
 
 What reads it:
 
-| Reader | Today | Becomes |
+| Reader | With the noise's caves | With these |
 |---|---|---|
 | `WorldGen::level0` (the cell rule, #340 decision 4) | `cave_at`, then flood or seal | `hollow`. `Water` only from the cave; a wet column's own water only above its surface (§4.7, 2). The seal's test of a wet neighbour loses its `cave_at` half |
 | `WorldGen::generate`, `block_at`, `is_solid`, `solid_on` | through `level0` | unchanged |
