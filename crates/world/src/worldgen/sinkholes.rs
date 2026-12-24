@@ -31,8 +31,9 @@ const DEPTH: [i32; 2] = [11, 18];
 /// wall. A slope that climbs less is no way down, and a longer one is a valley.
 const SLOPE_END: [i32; 2] = [5, 17];
 const WALL: [i32; 2] = [10, 22];
-/// The land on one side of the slope may stand so much higher than on the other: on a
-/// hillside that falls to one side a sinkhole is a scar and no hollow.
+/// The land on one side of the slope may stand so much higher than on the other, and on
+/// either side so much higher than over the cave: on a hillside that falls to one side a
+/// sinkhole is a scar and no hollow, and in a saddle the cave lies in its lowest wall.
 const TILT: i32 = 5;
 /// Nowhere in a sinkhole has the land sunk by more than this.
 const DEEPEST: i32 = DISTANT_CAVE_DEPTH;
@@ -54,9 +55,15 @@ const STEEP: i64 = 3 * UNIT / 2;
 /// wall alone five times.
 const WAVES: [i64; 3] = [UNIT / 9, UNIT / 9, UNIT / 7];
 /// The slope lies across from the passage that leads on, so that who comes down looks
-/// in, or it is turned from there by 30 or 60 degrees where the land lies better so:
-/// the cosine and the sine of each.
-const TURNS: [[i64; 2]; 5] = [[UNIT, 0], [887, 512], [887, -512], [512, 887], [512, -887]];
+/// in, or it is turned from there by 30 or 60 degrees where the land lies better so by
+/// as many blocks: the cosine and the sine of each.
+const TURNS: [([i64; 2], i32); 5] = [
+    ([UNIT, 0], 0),
+    ([887, 512], 4),
+    ([887, -512], 4),
+    ([512, 887], 8),
+    ([512, -887], 8),
+];
 
 /// The room under the wall: its radius and its height.
 const PORCH: [[i32; 2]; 2] = [[6, 8], [5, 7]];
@@ -123,9 +130,15 @@ impl Sinkhole {
         ]
     }
 
-    /// How far the rim lies from the mouth, along the middle of the slope.
+    /// How far the end of the slope lies from the mouth, along its middle: some blocks
+    /// more or less, as its outline waves.
     pub fn slope_ends(&self) -> i64 {
         2 * self.shape.floor + self.shape.slope
+    }
+
+    /// From the middle of the floor to the farthest that its outline can lie.
+    fn widest(&self) -> i64 {
+        (self.shape.floor + self.shape.slope) * WIDEST / UNIT
     }
 
     /// The rim on either side of the floor.
@@ -144,7 +157,7 @@ impl Sinkhole {
         let middle = self.place(shape.floor, 0);
         let [x, z] = [at[0] - middle[0], at[1] - middle[1]];
         let far2 = apart2(middle, at);
-        let widest = (shape.floor + shape.slope) * WIDEST / UNIT;
+        let widest = self.widest();
         if far2 >= widest * widest {
             return UNIT;
         }
@@ -380,7 +393,7 @@ impl WorldGen {
             way.goes_on && (1..4).all(|k| top(way.points[k]) >= floor(k) + OVER_PASSAGE)
         };
         // How well the land lies for a slope that climbs that way, if it does at all.
-        let lies = |up: [i64; 2]| {
+        let lies = |(up, turned): ([i64; 2], i32)| {
             let hole = |climb: i32| {
                 let slope = (i64::from(climb) * SLOPE).clamp(SLOPE_RUN[0], SLOPE_RUN[1]);
                 Sinkhole {
@@ -400,16 +413,18 @@ impl WorldGen {
             let is_fit = fits(end, SLOPE_END)
                 && fits(wall, WALL)
                 && tilt <= TILT
-                && sides.iter().all(|&side| side >= SLOPE_END[0]);
-            // The best has a high wall, a short way down, and land as high on its
-            // one side as on the other.
-            is_fit.then_some((end + 2 * tilt - wall, hole))
+                && sides
+                    .iter()
+                    .all(|&side| fits(side, [SLOPE_END[0], wall + TILT]));
+            // The best has a high wall, a short way down, land as high on its one side
+            // as on the other, and the passage right before who comes down.
+            is_fit.then_some((end + 2 * tilt + turned - wall, hole))
         };
         let slopes = |way: &WayOn| {
             let [from, to] = [way.points[1], way.points[0]];
             let far = apart2(from, to).isqrt();
             let across = [0, 1].map(|a| (to[a] - from[a]) * UNIT / far);
-            TURNS.map(|turn| times(across, turn))
+            TURNS.map(|(turn, turned)| (times(across, turn), turned))
         };
         let ways = ways.iter().filter(leads_in).flat_map(slopes);
         let mut holes: Vec<_> = ways.filter_map(lies).collect();
@@ -422,8 +437,9 @@ impl WorldGen {
     /// can be walked, none of the land holds water, it is the land's own, and it does
     /// not stand much higher in one place than in another.
     fn sinks_well(&self, hole: &Sinkhole) -> bool {
-        // Down the middle of the slope, half a block at a time: no step of two.
-        let steps = hole.slope_ends() / (BLOCK / 2);
+        // Down the middle of the slope, from beyond its end, half a block at a time: no
+        // step of two.
+        let steps = (hole.shape.floor + hole.widest()) / (BLOCK / 2) + 2;
         let walk = (1..=steps).map(|k| {
             let [x, z] = column_of(hole.place(k * BLOCK / 2, 0));
             let own = self.height_without_rivers(x, z);

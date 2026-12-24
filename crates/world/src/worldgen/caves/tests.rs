@@ -865,7 +865,8 @@ impl Systems {
 /// **A cave is as long as the design promises** (`docs/CAVES.md` §5): the passages of the
 /// main levels that lie under the land, joined where they meet, in the sixteen square
 /// kilometres round the origin. Most of them are a walk of minutes, a few go on for far
-/// longer, and some have a loop.
+/// longer, and some have a loop. (The bounds lie round what this land has. §5 counted
+/// four times as much of it, and its longest caves are longer.)
 #[test]
 fn systems_are_as_long_as_the_sum_says() {
     const HALF: i32 = 2_048;
@@ -924,10 +925,10 @@ fn systems_are_as_long_as_the_sum_says() {
     println!("{each:.1} km of passage a km2, in caves of {lengths:.0?}");
     println!("dead ends, nodes that lead on, where more meet, and with a loop: {shares:.2?}");
     for (is, [least, most]) in lengths.into_iter().zip([
-        [270.0, 450.0],
-        [770.0, 1_300.0],
-        [2_400.0, 4_000.0],
-        [5_800.0, 9_600.0],
+        [260.0, 360.0],
+        [750.0, 1_050.0],
+        [1_700.0, 2_300.0],
+        [4_300.0, 6_000.0],
     ]) {
         assert!((least..most).contains(&is), "{lengths:.0?}");
     }

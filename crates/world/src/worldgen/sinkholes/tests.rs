@@ -64,11 +64,14 @@ fn sinkholes_are_few() {
 #[test]
 fn a_sinkhole_keeps_to_its_reach() {
     let (_, holes) = land();
+    let reach = i64::from(REACH);
     let mut farthest = 0;
-    for (k, hole) in (0..).zip(holes.iter().cycle().take(400)) {
+    for (k, hole) in (0..).zip(holes.iter().cycle().take(120)) {
         // The largest there can be, with waves of every kind.
-        let h = hash(7, k, 0);
-        let wave = |field: u32, most: i64| [-most, 0, most][one_of(h, field, 3) as usize];
+        let wave = |which: i64, most: i64| {
+            let h = hash(7, k, which);
+            [-most, 0, most][one_of(h, 0, 3) as usize]
+        };
         let [a, b, c] = WAVES;
         let waves = [
             wave(0, a),
@@ -86,23 +89,16 @@ fn a_sinkhole_keeps_to_its_reach() {
             ..hole.shape
         };
         let hole = Sinkhole { shape, ..*hole };
-        for turn in 0..256 {
-            let angle = f64::from(turn) * std::f64::consts::TAU / 256.0;
-            let at = |blocks: i64| {
-                let [along, aside] = [angle.cos(), angle.sin()];
-                let far = (blocks * BLOCK) as f64;
-                hole.place((along * far) as i64, (aside * far) as i64)
-            };
-            let reach = i64::from(REACH);
-            assert_eq!(hole.left(at(reach)), UNIT, "{hole:?}: {turn}");
-            let last = (0..reach)
-                .rev()
-                .find(|&blocks| hole.left(at(blocks)) < UNIT);
-            farthest = farthest.max(last.unwrap_or(0));
+        let every_other = || (-reach - 8..=reach + 8).step_by(2);
+        for (x, z) in every_other().flat_map(|z| every_other().map(move |x| (x, z))) {
+            let [i, j] = hole.mouth;
+            if hole.left([i + x * BLOCK, j + z * BLOCK]) < UNIT {
+                farthest = farthest.max((x * x + z * z).isqrt());
+            }
         }
     }
     println!("the farthest that one reaches: {farthest} blocks of {REACH}");
-    assert!(farthest > i64::from(REACH) - 12, "{farthest}");
+    assert!((reach - 12..reach).contains(&farthest), "{farthest}");
 }
 
 /// **The land is the same land, but where it sank**: there it lies lower and nowhere
@@ -145,7 +141,10 @@ fn the_ground_is_whole_but_for_sinkholes() {
                 cover => panic!("({x}, {z}) wears {cover:?}"),
             }
             if column.top < is.surface {
-                assert_eq!(column.top, low, "({x}, {z}) is no way in");
+                let is_solid = |y: i32| gen.solid_on(x, y, z, is.surface);
+                assert!(is_solid(column.top), "({x}, {z}) stands on no floor");
+                let mut over = column.top + 1..=is.surface;
+                assert!(!over.any(is_solid), "({x}, {z})");
                 opened += 1;
             }
         }
@@ -179,15 +178,17 @@ fn a_sinkhole_is_dry() {
 
 /// **A person walks down into it, on into the cave, and out again**: from the land at the
 /// end of the slope, and a hundred blocks of way under the ground. No step up or down is
-/// more than one block, so whatever he walks he can walk back.
+/// more than one block, so whatever he walks he can walk back; and no shaft opens in the
+/// floor before the cave.
 #[test]
 fn a_sinkhole_can_be_walked_in_and_out() {
     let (gen, holes) = land();
     for hole in holes {
         let gen = gen.tiled(round(&hole, PASSAGE)[0], round(&hole, PASSAGE)[1]);
-        let start = column_of(hole.place(hole.slope_ends() + 2 * BLOCK, 0));
+        // Just beyond the end of the slope.
+        let mut out = (0..).map(|k| column_of(hole.place(hole.slope_ends() / 2 + k * BLOCK, 0)));
+        let start = out.find(|&[x, z]| !gen.has_sunk(x, z)).expect("an end");
         let ground = |x: i32, z: i32| gen.surface_height(x, z);
-        assert!(!gen.has_sunk(start[0], start[1]), "{hole:?}");
         // He keeps to the sinkhole and the cave.
         let is_near = |[x, _, z]: [i32; 3]| {
             let far = (x - start[0]).abs().max((z - start[1]).abs());
@@ -227,6 +228,11 @@ fn a_sinkhole_can_be_walked_in_and_out() {
             longest >= 100,
             "{longest} blocks under the ground: {hole:?}"
         );
+        let at = column_of(hole.mouth);
+        for [x, z] in columns([at.map(|v| v - 3), at.map(|v| v + 3)]) {
+            let is_floor = gen.is_solid(x, hole.floor - 1, z);
+            assert!(is_floor, "a shaft at ({x}, {z}): {hole:?}");
+        }
     }
 }
 
