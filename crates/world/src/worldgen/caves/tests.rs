@@ -291,13 +291,8 @@ fn the_seal_holds_water_from_a_cave() {
             "right under the roof, a cliff beside",
         ),
         (dry(y + 7), dry(y - 9), Level0::Ground, "in the roof"),
-        (
-            bare(y + 1),
-            dry(y - 9),
-            Level0::Air,
-            "right under bare rock's",
-        ),
-        (bare(y), dry(y - 9), Level0::Ground, "in bare rock's"),
+        (bare(y + 7), dry(y - 9), Level0::Air, "in a bare wall"),
+        (bare(y), dry(y - 9), Level0::Air, "its surface"),
         (
             dry(y + 30),
             sea(y - 5, y + 3),
@@ -507,7 +502,8 @@ fn a_block_is_cave_from_every_question() {
 }
 
 /// **Every level stands where the blocks do**: over a wall that a passage opens, the
-/// top of a coarse cell is the rule over tops that are found block by block.
+/// top of a coarse cell is the rule over tops that are found block by block. So does a
+/// far quad as long as it has the ground of the blocks; a wider one draws the wall whole.
 #[test]
 fn every_level_stands_in_an_open_wall() {
     let canyon = fixture_with_layers(Kind::Wide);
@@ -532,6 +528,13 @@ fn every_level_stands_in_an_open_wall() {
             };
             assert_eq!(is, of(&top), "level {level}: the cell at {cell:?}");
             *lower += u32::from(is < of(&surface));
+        }
+        let (first, last) = ([x - 16, z - 16], [x + 16, z + 16]);
+        let [near, wide] = [16, 32].map(|quad| gen.lod(quad, first, last));
+        for (x, z) in (0..33 * 33).map(|k| (first[0] + k % 33, first[1] + k / 33)) {
+            assert_eq!(near.column(x, z).top, top(x, z), "({x}, {z})");
+            let column = wide.column(x, z);
+            assert_eq!(column.top, column.surface, "({x}, {z}) from afar");
         }
     }
     println!("cells of 2, 4 and 8 that a passage lowers: {lower:?}");
