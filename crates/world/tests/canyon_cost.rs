@@ -384,3 +384,70 @@ fn the_rocks_colours_in_a_chunk() {
         );
     }
 }
+
+/// What the far terrain's plan asks of the maps with an eye between a
+/// canyon's walls: the bound of every patch one walk of the selection meets
+/// ([`far::maps_bound`]), on the thread that draws. The plan walks twice in a
+/// frame at most (the selection and the prefetch).
+#[test]
+#[ignore = "a measurement: release build"]
+fn the_bounds_a_plan_asks_between_the_walls() {
+    let maps = Maps::with_canyons(SEED);
+    let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+    let gen = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps.clone());
+    for (k, c) in plan.canyons.iter().enumerate() {
+        let [x, z] = wall_points(&maps, &plan, k, 1)[0];
+        let eye = [
+            f64::from(x),
+            gen.surface_height(x, z) as f64 + 20.0,
+            f64::from(z),
+        ];
+        let view = far::FarView {
+            eye,
+            split_ratio: far::split_ratio_for(16.0, 1080.0, std::f64::consts::FRAC_PI_3),
+            max_error: 2.0 * std::f64::consts::FRAC_PI_3 / 1080.0,
+            min_quad: 4.0 * std::f64::consts::FRAC_PI_3 / 1080.0,
+            radius: 262_144.0,
+            hole: None,
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        far::select_walk_bounded(
+            &view,
+            |_| None,
+            |key| {
+                asked.borrow_mut().push(key);
+                None
+            },
+        );
+        let asked = asked.into_inner();
+        let bound = far::maps_bound(&gen);
+        // Made just before it is timed: the cache forgets the regions of a
+        // walk this wide before its end.
+        let mut took: Vec<(Duration, PatchKey)> = asked
+            .iter()
+            .map(|&key| {
+                let [ox, oz] = key.origin();
+                let last = key.size() - 1;
+                gen.surface_bound(
+                    [ox as i32, oz as i32],
+                    [(ox + last) as i32, (oz + last) as i32],
+                );
+                let mut least = Duration::MAX;
+                for _ in 0..5 {
+                    let t = Instant::now();
+                    assert!(std::hint::black_box(bound(key)).is_some());
+                    least = least.min(t.elapsed());
+                }
+                (least, key)
+            })
+            .collect();
+        took.sort();
+        let all: Duration = took.iter().map(|t| t.0).sum();
+        let (slowest, key) = *took.last().expect("a patch");
+        println!(
+            "{:?}: {} patches asked, {all:?} in all, the slowest {slowest:?} ({key:?})",
+            c.kind,
+            took.len()
+        );
+    }
+}
