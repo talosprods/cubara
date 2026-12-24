@@ -164,17 +164,25 @@ trench standing 11 sixteenths above a nearly empty brook).
 **D7. Generated water heals.** An open or moving cell whose generated block is pinned
 water becomes that water again when the cell below is solid or standing water and
 enough of its neighbours stand: 2 of its four horizontal neighbours for still water
-(pinned or source), 1 for a river (pinned). For a river cell a neighbour also counts
-when it is solid and the cell above it is pinned river water: the upstream column one
-step up. *Reason:* two is the classic two-source rule applied to the sea, so a hole in
+(pinned or source), 1 for a river (pinned). For a river cell a column round it also
+counts whose river runs one step up, over its solid bed, or one step down, under an
+open cell; and so does a column over a corner, where the generator's river has no way
+round that corner. *Reason:* two is the classic two-source rule applied to the sea, so a hole in
 the sea closes and a leak into an underwater room gives flowing water that goes away
 when the leak is plugged. The classic game has no river with a level of its own; one
 neighbour lets a river reclaim its bed from any side that still runs, so a dam taken
-out leaves no scar. The step-up neighbour is needed because 85% of river columns are
+out leaves no scar. The steps count because 85% of river columns are
 one block deep (measured: 16,030 of 18,844 river columns in three squares of 1,024
 blocks, one seed, by the second critic): at a step such a cell has no river neighbour
 in its own row, and without the extra count a dam taken out at a step leaves a falling
-cell for good (measured by the first critic: 2 cells differ). *Rejected:* healing from
+cell for good (measured by the first critic: 2 cells differ). A step down and a corner
+were found by step S4, digging and damming at random in generated land: a brook one
+block wide turns by running on over a corner, so four of its columns between a corner
+and a step down stayed air for good once a dam over them was taken out (seed 2, at
+195, 416, 171; on 15 squares of river land about 40 cells would not have come back when
+taken out alone). A corner that the river can go round does not count, or a pit
+that a player walls off in a wide river without closing its corners would fill through
+them. *Rejected:* healing from
 any one of six faces for all generated water (an underwater room would turn to sea for
 good at the first leak); two for rivers (a dam two thick leaves flowing cells for good);
 no healing (a hole in the sea stays a hole).
@@ -235,7 +243,7 @@ would hang in mid-air below the player who made it).
 
 **D12. After a change, the cells asked are the reach of the rule.** A moving cell that
 changed asks 5 cells; a change of solid or standing water, and every edit from outside,
-asks 171 for moving water and 10 for standing water (section 4.5). *Rejected:* "itself
+asks 171 for moving water and 26 for standing water (section 4.5). *Rejected:* "itself
 and its 6 neighbours" (#345 decision 4): measured, it leaves stale water in 210 of
 1,000 random worlds under the core rule alone, and with rule (b) a pit dug beside a
 source leaves 25 cells in a state the rule itself would change.
@@ -402,15 +410,22 @@ fn standing_next(view, p) -> code or NONE:             // stratum 1. Reads Solid
     if c == Solid or standing(c):  return NONE
     below = view.cell(p - y);  g = view.gen(p)
     if pinned(g):                                       // heal (D7)
-        n = the horizontal neighbours q with pinned(cell(q)),
-            plus, when g is Still, those that are Source,
-            plus, when g is River, those with cell(q) == Solid and cell(q + y) a River
+        n = the horizontal neighbours q with standing(cell(q))  if g is Still
+            else river_beside(view, p)
         need = HEAL_STILL (2) if g is Still else HEAL_RIVER (1)
         if n >= need and (below == Solid or standing(below)):  return g
     else if not water(g):                               // two sources (classic)
         n = the horizontal neighbours that are source_like
         if n >= 2 and (below == Solid or source_like(below)):  return Source
     return NONE
+
+fn river_beside(view, p) -> how many:                   // of the eight columns round p, where the river still runs
+    runs(d)  =  pinned(cell(p + d))
+                or cell(p + d) == Solid and cell(p + d + y) is a River                                  // a step up
+                or cell(p + d) != Solid and not pinned(gen(p + d)) and cell(p + d - y) is a River       // a step down
+    made(d)  =  one of gen(p + d - y), gen(p + d), gen(p + d + y) is a River
+    return the sides d with runs(d)
+           plus the corners d = (a, b) with runs(d) and neither made((a, 0)) nor made((0, b))
 
 fn moving_next(view, p) -> code:                        // stratum 2
     c = view.cell(p)
@@ -478,10 +493,11 @@ changed.
   - for `moving_next`: the cell below, and every cell within 6 horizontal steps (the
     diamond `|dx| + |dz| <= 6`, 85 cells) in the cell's own layer and the layer above.
     171 cells. The same loop forgets the kept `spreads` answers of those cells;
-  - for `standing_next`: the cell itself, the cell above, the 4 horizontal neighbours,
-    and the 4 horizontal neighbours of the cell below (they read this cell as the river
-    one step up). 10 cells. The cell itself, because nobody else asks a cell that a
-    player takes out of the sea: without it the hole stays (T13).
+  - for `standing_next`: the cell itself, the cell above, and the 8 cells round it in its
+    own layer, the layer above and the layer below (they read this cell as the river
+    beside them, a step up, a step down or over a corner). 26 cells. The cell itself,
+    because nobody else asks a cell that a player takes out of the sea: without it the
+    hole stays (T13).
 
 Why 6: a cell reads a neighbour (1), the neighbour reads the cell it would spread into
 (1), and the search goes 4 further; the floor of each is one layer down, so the readers
@@ -499,7 +515,9 @@ judge (T9 and T10).
 
 **One settled state.** Fix the ground, the generator and the set of `Source` and pinned
 cells. Stratum 1 is "add a cell when a condition on solid cells and already-added cells
-holds": a monotone closure, so it has one least result `S` whatever the order. It never
+holds": a monotone closure, so it has one least result `S` whatever the order. (What a
+river's step down asks besides, that the column is not solid and that the generator has
+no water in it at that height, is fixed too.) It never
 shrinks: the rule never removes standing water, only an edit does. Given `S`, order the
 other cells by height, highest first, and within a height by distance. `Falling` at a
 height reads only whether the cell above is water. `Flowing(d)` reads feeders at the
@@ -732,6 +750,10 @@ The server has the cache alone. There is no slow road beside it: a `FluidView` s
   dropped by age over the cap, oldest `last_used` first, ties by coordinate. Step S5
   sizes it from the measured "chunks touched a step" of the flood scenario, and the
   bench row holds "cache builds a tick, worst" with a limit.
+- **One ahead.** On a tick that worked out no chunk, the server works out one that the
+  first 256 waiting cells will read and that is not kept. A hole dug beside water is asked
+  about 15 ticks later and may need eight chunks; so those are spread over the quarter
+  second before anything moves, one a tick, and no frame pays for all of them.
 - **It can never change a result.** Step 4 builds what is missing; nothing is put off
   because a chunk is not cached. A run after a load and an uninterrupted run are the
   same tick for tick (test T18, which installs a shard and loads mid-flow).
@@ -810,8 +832,8 @@ All run in the classic prototype unless marked.
   block alone.
 - **A river dammed.** The dam's blocks replace pinned cells and nothing else moves
   (measured: after 15 dam blocks, 15 cells differ from the generator). Taken out, every
-  cell heals (measured: 0 differ, on a level stretch; at a step by D7's extra count,
-  test T12).
+  cell heals (measured: 0 differ, on a level stretch; at a step and at a corner of a
+  brook by D7's extra counts, test T12).
 - **A lake breached.** Water runs 7 out and on down the slope (measured: 47 flowing and
   10 falling cells on a staircase slope, all 1,575 lake cells standing). A lake is
   emptied only by filling it in.
@@ -1205,7 +1227,7 @@ labelled so; the engine's own price is measured in the step named.
 | Cells asked, a cave breach | 2,242 in all over 77 steps | measured: 8 breaches in a cave world of 471,650 open cells |
 | An ordinary disturbance | 64 to 1,160 cells asked, 7 to 187 changed | measured: the fluid prototype's 8 scenes, core rule |
 | An edit where nothing can be wet | the pre-test: up to 169 column records and one `any_in_box` | records at 0.35 to 1.9 microseconds each cold, cached per tile after (repository: P3 §12.20); **not measured**, S5 |
-| An edit near water | 171 + 10 cells scheduled; the codes of up to 8 chunks built if not cached | arithmetic; the build **not measured**, S5 |
+| An edit near water | 171 + 26 cells scheduled; the codes of up to 8 chunks built if not cached | arithmetic; the build **not measured**, S5 |
 | Cache build | one `chunk_at`, one `unedited_chunk`, 256 column records a chunk | **not measured**; S5's bench row "cache builds a tick, worst", with a limit |
 | Settle, worst seen | 52 steps (13 s) without a budget | measured, a lake down a staircase slope |
 | Settle, bound | `S' + 9 L + 1` steps and `ceil(asked / 256)` ticks more, `L <= 336` in one region | section 5 |
@@ -1259,7 +1281,7 @@ ported as fixtures)
 | T9 | `the_settled_state_is_a_fixed_point`: after every settle, every cell asked: nothing changes | any missing dependent |
 | T10 | `the_dependents_cover_what_next_reads`: a counting view records every cell `next(p)` reads; each has `p` among its dependents | the same, found without luck; the first to fail when the rule changes |
 | T11 | `every_disturbance_settles_within_the_bound`: the stated bound, in ticks, with the budget on | an oscillation; a counterexample is reported, not hidden by a larger bound |
-| T12 | `a_dam_built_and_taken_out_leaves_the_river_as_generated`, on a level stretch and on a brook one block deep with a step every column | healing wrong; the step-up count missing (2 cells differ for good) |
+| T12 | `a_dam_built_and_taken_out_leaves_the_river_as_generated`, on a level stretch and on a brook one block deep with a step every column; `a_brook_takes_its_bed_back_over_steps_and_corners`, every stretch of one of the generator's; `a_pit_walled_off_in_a_river_stays_dry` | healing wrong; a step up, a step down or a corner not counted; a corner counted that the river goes round |
 | T13 | `a_lake_cannot_be_emptied_by_a_breach`; `a_cell_taken_from_the_sea_comes_back`; `a_leak_into_an_underwater_room_goes_when_plugged` | pinned water changed; the heal thresholds |
 | T14 | `a_river_never_makes_a_source` | the two-source creep (21 sources measured) |
 | T15 | `a_fall_into_a_lake_ends_at_its_surface` | "supported: solid or source": a diamond of film on the lake |
@@ -1272,7 +1294,7 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with room for no chunk, for one, for three and for all | work put off because of the cache; a stale cache cell or mask |
+| T18 | `the_cache_never_changes_a_tick`: the same replay, with a shard installed and a save loaded mid-flow, with room for no chunk, for two and for all | work put off because of the cache; a stale cache cell or mask |
 | T19 | `a_flow_saved_mid_way_is_the_same_tick_for_tick` | a queue not saved whole; parked cells not saved |
 | T20 | `every_edit_path_schedules_the_reach` | an edit path that bypasses `World::edit` |
 | T21 | `a_drained_flood_is_the_generated_world_again`: chunk contents equal the generator's, and after a save and a load the overlay holds no entry for it | a drained cell left as water; an entry equal to the generator that survives a load |
@@ -1601,7 +1623,7 @@ wait.
 - Rule (c): river cells never count; no source in a cell the generator filled with
   water. Its text "a trench dug from the sea fills and stays full" is true of a dug
   corner of the shore, not of a straight trench (T42).
-- Decision 4: "itself and its 6 neighbours" becomes 5, or 171 and 10 cells (4.5).
+- Decision 4: "itself and its 6 neighbours" becomes 5, or 171 and 26 cells (4.5).
 - Decision 5: `FLUID_BUDGET` 256 for moving water; standing water has its own queue
   outside the budget; the queue is `ready`, `standing` and `parked`.
 - Decision 6: one thread; the snapshot stays (D9).
@@ -1664,7 +1686,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 | 5 | Can a lake or the sea be drained? | No. A breach makes a stream; a lake is emptied only by filling it in | one level per lake (row 2) | D4 |
 | 6 | A cave opened under the sea | A falling column and up to seven blocks of stream at each landing. The cave beside it stays dry for ever | a cave that fills to the ceiling (needs volume) | D1 |
 | 7 | Water taken out of the sea or a lake | Comes back with two standing neighbours, the classic rule; a leak into an underwater room goes when plugged | from one neighbour on any face (the sea returns faster, and an underwater room is lost at the first leak); never | `HEAL_STILL` |
-| 8 | Water taken out of a river | Comes back with one neighbour, also the one a step upstream: a dam taken out leaves no scar | two, as for the sea (a dam two thick leaves flowing cells for good) | `HEAL_RIVER` |
+| 8 | Water taken out of a river | Comes back with one neighbour, also one a step up or down, and over a corner that a brook turns: a dam taken out leaves no scar | two, as for the sea (a dam two thick leaves flowing cells for good) | `HEAL_RIVER` |
 | 9 | How far a trench from a river runs | From the top layer, by how full the top block is: 1 to 7 blocks. Two trenches five blocks apart on one brook can run 7 and 2, by a number he cannot see. Where the river is two deep, a trench one layer down runs 7 | always 7, with the trench's water drawn no higher than the brook's (section 15, W3: to be drawn beside this once L8 exists); always 7 as it is (water standing higher in the trench than in the brook) | `REACH` |
 | 10 | Does a trench from water fill with still water? | From a river, never. From the sea or a lake, a straight trench is a stream 7 long; a dug corner of the shore fills, and a bay grows from it. As the classic game: the player makes still water with two sources from his bucket | a dug cell beside one source becomes a source (a trench of any shape fills; a mine that breaks into water could not be drained again) | `source_like` and the count of 2 in `standing_next` |
 | 11 | How fast water runs | One block per 0.25 s, sideways and falling. A very large flood runs slower: beyond 3,840 cells on the move in a quarter second, the rest wait their turn | 0.1 s (livelier, 2.5 times the work a second); slower. A larger budget (smoother floods, more of the frame) | `FLUID_TICK`, `FLUID_BUDGET` |
@@ -1732,7 +1754,8 @@ judged after step G0's census, on falls that exist.
   holds one queue, not two; the first critic measured why two are needed, and T40 is
   the test. The reach table was run in a copy of the prototype with the table as a
   switch (one line in `river_code`), not in the prototype as kept. The step-up heal was
-  specified from the first critic's failing case; S2 built and ran it (T12).
+  specified from the first critic's failing case; S2 built and ran it (T12). The step
+  down and the corner came from S4's digging in generated land.
 - **Water beside a volcano's lava is not asked when the level moves.** The lava's level
   rises and falls with the tick and makes no edit, and the rule asks a cell only after
   an edit beside it. So water a player poured into a crater keeps the shape it had while
@@ -1751,8 +1774,8 @@ judged after step G0's census, on falls that exist.
 
 | # | the point | settled as | how |
 |---|---|---|---|
-| 1 | Which cells are asked after a change: 171 against "6 + 4", or about 122 with rule (b) | 171 for what moves and 10 for what stands (4 of them for the step-up heal) after a structural change, 5 otherwise | derived from what the rule reads (1 + 1 + 4 steps), and derived again by the first critic. The classic prototype's measurement did not decide (it passes at radii 6, 5 and 4 and fails at 3); T4 with a pit five blocks off does, and T10 records the reads. The "6 + 4" set is the right answer for the core rule alone (210 of 1,000 worlds stale without it) |
-| 2 | Healing: two horizontal neighbours for still water and one for a river, against one neighbour on any of six faces | the first, with the upstream column one step up counted for a river | the brief's rule (the classic game fills the gaps: two is its two-source rule) and a case worked through both: a one-block leak into an underwater room. The step-up count from the first critic's run (a dam at a step left 2 cells for good) |
+| 1 | Which cells are asked after a change: 171 against "6 + 4", or about 122 with rule (b) | 171 for what moves and 26 for what stands (20 of them for a river's steps and corners) after a structural change, 5 otherwise | derived from what the rule reads (1 + 1 + 4 steps), and derived again by the first critic. The classic prototype's measurement did not decide (it passes at radii 6, 5 and 4 and fails at 3); T4 with a pit five blocks off does, and T10 records the reads. The "6 + 4" set is the right answer for the core rule alone (210 of 1,000 worlds stale without it) |
+| 2 | Healing: two horizontal neighbours for still water and one for a river, against one neighbour on any of six faces | the first, with a river's columns a step up, a step down and over a corner counted too | the brief's rule (the classic game fills the gaps: two is its two-source rule) and a case worked through both: a one-block leak into an underwater room. The step-up count from the first critic's run (a dam at a step left 2 cells for good), the other two from S4's digging in generated land |
 | 3 | A generated fall: the rule made blind to generated water beside cells the generator left open; or the generator emits a curtain; or a full falling column up to the upper water's top | the generator emits what `next` gives: a flowing lip over falling cells | derived from the rule (4.4); the blind rule leaves a fall with no cells, which the picture needs |
 | 4 | A river top's reach: `min(6, (16 - fill16) / 2)` against a table from the drawn heights | the table, capped at 6 | arithmetic over all 16 fills against "never higher beside the brook"; the cap from `river_ground.rs` and the count that 85% of river columns are one block deep. Run in a copy of the classic prototype with the table as a switch: at rest, the same bytes in every order, a trench from a top block of 6 gives levels 6 and 7. The prototype as kept still holds the formula |
 | 5 | Does a full river cell count for the two-source rule? | Never | the classic prototype rerun: 21 sources made on one river when they count; the design that counted them relied on the blind rule of point 3 |

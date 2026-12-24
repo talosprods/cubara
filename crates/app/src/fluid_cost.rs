@@ -89,21 +89,34 @@ impl FluidCost {
 /// and where somebody walks, a tenth of a block a tick.
 struct Script {
     name: &'static str,
+    /// The land it is done to, untouched.
+    land: Arc<World>,
     first: Vec<(Cell, BlockId)>,
     then: Vec<(Cell, BlockId)>,
     walks_from: Cell,
 }
 
-fn run(script: &Script, ticks: usize) -> FluidCost {
+/// A server that found no save.
+fn a_server() -> Server {
     let mut server = Server::new();
     server.open(std::path::Path::new(
         "cubara-nonexistent-fluid-cost-fixture",
     ));
+    server
+}
+
+/// `land` as nobody has touched it, over the same maps: those are worked out once, and not
+/// for every run.
+fn untouched(land: &World) -> Arc<World> {
+    let maps = Arc::clone(land.maps());
+    Arc::new(World::with_maps(land.seed(), maps))
+}
+
+fn run(script: &Script, ticks: usize) -> FluidCost {
+    let mut server = a_server();
+    server.world = untouched(&script.land);
     let who = server.local.expect("a local client");
-    let mut client = Arc::new(World::with_maps(
-        server.world.seed(),
-        Arc::clone(server.world.maps()),
-    ));
+    let mut client = untouched(&script.land);
     let mut cost = FluidCost {
         name: script.name,
         ..FluidCost::default()
@@ -172,10 +185,7 @@ fn of_a_river(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
 
 /// The three runs over the land of the game's own seed.
 fn scripts() -> Vec<Script> {
-    let mut server = Server::new();
-    server.open(std::path::Path::new(
-        "cubara-nonexistent-fluid-cost-fixture",
-    ));
+    let server = a_server();
     let blocks = server.terrain();
     let gen = WorldGen::with_maps(server.world.seed(), Arc::clone(server.world.maps()));
     let top = |x: i32, z: i32| gen.column(x, z).surface;
@@ -186,6 +196,7 @@ fn scripts() -> Vec<Script> {
     let springs = (0..100).map(|k| [x + k % 10 * 4 - 20, z + k / 10 * 4 - 20]);
     let flood = Script {
         name: "a flood",
+        land: Arc::clone(&server.world),
         first: springs
             .map(|[x, z]| ([x, top(x, z) + 1, z], blocks.water))
             .collect(),
@@ -210,6 +221,7 @@ fn scripts() -> Vec<Script> {
     let dug = |cells: Vec<Cell>| cells.into_iter().map(|p| (p, BlockId::AIR)).collect();
     let river = Script {
         name: "a river's bank",
+        land: Arc::clone(&server.world),
         first: Vec::new(),
         // One in seven, so that what runs into one hole is not in the next yet.
         then: dug(bank.into_iter().step_by(7).collect()),
@@ -219,6 +231,7 @@ fn scripts() -> Vec<Script> {
     let Spot { x, z, .. } = land.peak;
     let dry = Script {
         name: "dry ground",
+        land: Arc::clone(&server.world),
         first: Vec::new(),
         then: dug((0..200).map(|k| [x + k, top(x + k, z), z]).collect()),
         walks_from: [x, top(x, z) + 1, z],
@@ -228,11 +241,7 @@ fn scripts() -> Vec<Script> {
 
 /// What the codes of the 7 x 7 x 7 chunks round each run's walker cost, one by one.
 fn codes(scripts: &[Script]) -> String {
-    let mut server = Server::new();
-    server.open(std::path::Path::new(
-        "cubara-nonexistent-fluid-cost-fixture",
-    ));
-    let blocks = server.terrain();
+    let blocks = a_server().terrain();
     let mut took = Vec::new();
     for script in scripts {
         let [x, y, z] = script.walks_from;
@@ -241,7 +250,7 @@ fn codes(scripts: &[Script]) -> String {
             let [dx, dy, dz] = [k % 7 - 3, k / 7 % 7 - 3, k / 49 - 3];
             let chunk = ChunkCoord::new(home.x + dx, home.y + dy, home.z + dz);
             let started = Instant::now();
-            std::hint::black_box(server.world.fluid_cells(chunk, blocks));
+            std::hint::black_box(script.land.fluid_cells(chunk, blocks));
             took.push(started.elapsed());
         }
     }

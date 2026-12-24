@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use cubara_voxel::{BlockId, ChunkCoord};
 use cubara_world::fluid::{
-    self, block_of, chunks_read, that_read, Change, FluidCells, FluidWorld, Stratum, Window,
-    FLUID_BUDGET, FLUID_RADIUS_V,
+    self, block_of, chunks_read, that_read, Change, FluidCells, FluidQueue, FluidWorld, Stratum,
+    Window, FLUID_BUDGET, FLUID_RADIUS_V,
 };
 use cubara_world::{ChunkEdits, TerrainBlocks, World};
 
@@ -158,6 +158,36 @@ struct Running<'a> {
     now: u64,
 }
 
+impl Running<'_> {
+    /// On a tick that worked out no chunk, works out one that the cells next in line will
+    /// read and that is not kept.
+    ///
+    /// A hole dug beside water is asked about a step later, and may need the codes of eight
+    /// chunks at once. This spreads them over the ticks before, so that no frame pays for
+    /// more than one.
+    fn look_ahead(&mut self, waiting: &FluidQueue, runs: impl Fn(ChunkCoord) -> bool) {
+        if self.cache.built > 0 {
+            return;
+        }
+        let mut next: Vec<(ChunkCoord, [i32; 3])> = waiting
+            .waiting()
+            .take_while(|cell| cell.due.is_some())
+            .take(FLUID_BUDGET)
+            .map(|cell| (chunk_of(cell.at), cell.at))
+            .filter(|&(chunk, _)| runs(chunk))
+            .collect();
+        next.sort_unstable();
+        let missing = next
+            .chunk_by(|a, b| a.0 == b.0)
+            .flat_map(|of_one_chunk| chunks_read(of_one_chunk[0].0, of_one_chunk))
+            .find(|chunk| !self.cache.chunks.contains_key(chunk));
+        if let Some(chunk) = missing {
+            let make = || self.world.fluid_cells(chunk, self.blocks);
+            self.cache.keep(chunk, self.now, make);
+        }
+    }
+}
+
 impl FluidWorld for Running<'_> {
     fn work_out(&mut self, stratum: Stratum, cells: &[(ChunkCoord, [i32; 3])]) -> Vec<Change> {
         let mut found = Vec::new();
@@ -205,6 +235,7 @@ impl Server {
             .map(|(_, player)| chunk_of(crate::block_of(player.pos)))
             .collect();
         let near = |chunk| fluid::near_a_player(&round, chunk);
+        let runs = |chunk| near(chunk).is_some();
         let world = Arc::make_mut(&mut self.world);
         // Out of the world while the world is written.
         let mut waiting = std::mem::take(world.fluids_mut());
@@ -217,9 +248,8 @@ impl Server {
             blocks,
             now,
         };
-        let stepped = fluid::step(&mut running, &mut waiting, now, FLUID_BUDGET, |chunk| {
-            near(chunk).is_some()
-        });
+        let stepped = fluid::step(&mut running, &mut waiting, now, FLUID_BUDGET, runs);
+        running.look_ahead(&waiting, runs);
         *running.world.fluids_mut() = waiting;
         self.fluids.cache.trim();
         self.fluids.last = FluidTick {

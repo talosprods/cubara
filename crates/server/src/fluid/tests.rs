@@ -116,26 +116,28 @@ fn the_cache_never_changes_a_tick() {
     }
 }
 
-/// A chunk the water runs through is worked out once. What is kept is what was read last.
+/// Water poured where eight chunks meet needs all eight a step later. Each is worked out
+/// once, and no two of them on one tick.
 #[test]
-fn a_chunk_is_worked_out_once_and_the_oldest_goes_first() {
+fn a_pour_works_out_its_chunks_one_a_tick() {
     let mut s = with_a_floor();
     let water = s.terrain().water;
     s.set_block([0, TOP, 0], water);
-    let mut built = 0;
+    let (mut built, mut most) = (0, 0);
     while s.world.fluids().next_due().is_some() {
         s.sim.tick += 1;
         s.tick_world();
         built += s.fluid_tick().built;
+        most = most.max(s.fluid_tick().built);
     }
-    assert_eq!(
-        built,
-        s.fluids.cache.chunks.len(),
-        "one was worked out twice"
-    );
-    // The floor lies on four chunks, each read with what is round it.
-    assert!((4..=36).contains(&built), "{built} chunks");
+    let kept = s.fluids.cache.chunks.len();
+    assert_eq!((built, most), (kept, 1), "{kept} chunks are kept");
+    assert!(kept >= 8, "{kept} chunks");
+}
 
+#[test]
+fn the_chunks_read_longest_ago_go_first() {
+    let s = with_a_floor();
     let mut cache = Cache::new(2);
     let make = || s.world.fluid_cells(ChunkCoord::new(0, 25, 0), s.terrain());
     for (x, tick) in [(1, 5), (2, 6), (3, 7), (1, 8)] {
