@@ -531,8 +531,8 @@ impl Carved {
     }
 }
 
-/// A crack, by the cell of the node it leaves and whether it runs east from there
-/// (`axis` 0) or south (1), to the node of the next cell.
+/// A crack, by the cell of the node it leaves and the axis of the grid along which it
+/// runs from there, to the node of the next cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Crack {
     axis: usize,
