@@ -1488,48 +1488,47 @@ mod tests {
         // (Its five columns in a row are the picture tests' land's: the game's caves open
         // no pit so wide.)
         let seed = crate::DEFAULT_SEED;
-        let old = crate::WorldGen::over_test_land(seed);
-        for (world, gen) in [(World::over_test_land(seed), old)] {
-            let (x0, y, z) = crate::worldgen::places::pit_floor(&gen)
-                .expect("a pit with a flat floor at the top row of a node");
-            let at = ChunkCoord::new(x0.div_euclid(16), y.div_euclid(16), z.div_euclid(16));
-            let floor = NodeKey::new(0, [at.x, at.y, at.z]);
-            // The pit is there: under an open sky the highest block of these
-            // five columns is the node's top row, and the node above them is air.
-            for x in x0..x0 + 5 {
-                assert!(
-                    world.is_solid_at(x, y, z, blocks) && !world.is_solid_at(x, y + 1, z, blocks),
-                    "the pit's floor is not at ({x}, {y}, {z})"
-                );
-            }
-            // The eye crosses from ten chunks west, five over and two short of
-            // the floor's chunk, one chunk along z (the low flight's, from
-            // (12, 5, 3) to (12, 5, 4) for the floor at (22, 0, 5)).
-            let (before_at, after_at) = (
-                ChunkCoord::new(at.x - 10, at.y + 5, at.z - 2),
-                ChunkCoord::new(at.x - 10, at.y + 5, at.z - 1),
-            );
-            let schedule = [(0u32, 10), (1, 12)];
-            let mut streamed = Streamed::new(&world, &registry, &schedule);
-            let before = streamed.settle(before_at);
+        let gen = crate::WorldGen::over_test_land(seed);
+        let world = World::over_test_land(seed);
+        let (x0, y, z) = crate::worldgen::places::pit_floor(&gen)
+            .expect("a pit with a flat floor at the top row of a node");
+        let at = ChunkCoord::new(x0.div_euclid(16), y.div_euclid(16), z.div_euclid(16));
+        let floor = NodeKey::new(0, [at.x, at.y, at.z]);
+        // The pit is there: under an open sky the highest block of these
+        // five columns is the node's top row, and the node above them is air.
+        for x in x0..x0 + 5 {
             assert!(
-                before.contains(&floor.parent()) && !before.contains(&floor),
-                "the parent is not what is drawn before the crossing"
-            );
-            let first = streamed.search(after_at);
-            assert!(
-                !first.contains(&floor.parent()),
-                "the parent did not split at this crossing"
-            );
-            assert!(
-                first.contains(&floor),
-                "the node that holds the pit's floor is not asked for when its parent splits"
-            );
-            assert!(
-                streamed.settle(after_at).contains(&floor),
-                "the floor cannot be seen at all, so this proves nothing"
+                world.is_solid_at(x, y, z, blocks) && !world.is_solid_at(x, y + 1, z, blocks),
+                "the pit's floor is not at ({x}, {y}, {z})"
             );
         }
+        // The eye crosses from ten chunks west, five over and two short of
+        // the floor's chunk, one chunk along z (the low flight's, from
+        // (12, 5, 3) to (12, 5, 4) for the floor at (22, 0, 5)).
+        let (before_at, after_at) = (
+            ChunkCoord::new(at.x - 10, at.y + 5, at.z - 2),
+            ChunkCoord::new(at.x - 10, at.y + 5, at.z - 1),
+        );
+        let schedule = [(0u32, 10), (1, 12)];
+        let mut streamed = Streamed::new(&world, &registry, &schedule);
+        let before = streamed.settle(before_at);
+        assert!(
+            before.contains(&floor.parent()) && !before.contains(&floor),
+            "the parent is not what is drawn before the crossing"
+        );
+        let first = streamed.search(after_at);
+        assert!(
+            !first.contains(&floor.parent()),
+            "the parent did not split at this crossing"
+        );
+        assert!(
+            first.contains(&floor),
+            "the node that holds the pit's floor is not asked for when its parent splits"
+        );
+        assert!(
+            streamed.settle(after_at).contains(&floor),
+            "the floor cannot be seen at all, so this proves nothing"
+        );
     }
 
     /// **The first search after a crossing asks for everything that will be
