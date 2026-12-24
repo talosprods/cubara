@@ -10,7 +10,9 @@ use std::sync::Arc;
 use super::check::{downhill, sea_shape, shows, sites, SeaShape};
 use super::hashing::{hash, hi01, lo01};
 use super::lakes::Lake;
-use super::land::{lake_island, Field, Island, LandRules, LandSampler, NearSeas};
+use super::land::{
+    lake_island, make_mistake, Field, Island, LandRules, LandSampler, NearSeas, MISTAKES,
+};
 use super::maps::Maps;
 use super::node::{flag, NO_KEY};
 use super::provisional::{
@@ -1303,4 +1305,151 @@ fn a_region_of_the_decided_land_is_the_same_on_every_system() {
         .map(|f| format!("({}, {}, {}, {:#018x})", f.0, f.1, f.2, f.3))
         .collect();
     assert_eq!(found, PINNED_DECIDED, "the decided land moved: {shown:#?}");
+}
+
+/// One test under one mistake: its name and itself.
+type Guard = (&'static str, fn());
+
+#[test]
+#[ignore = "the red runs: alone, for while it runs every other test of the land fails"]
+fn every_mistake_is_caught() {
+    // Each mistake of `land::MISTAKES` is made in turn, and the tests that
+    // guard against it must fail. Run it alone:
+    // `cargo test -p cubara-world --lib -- --ignored --exact worldgen::map::tests_land::every_mistake_is_caught`.
+    let runs: [(&str, &[Guard]); 13] = [
+        (
+            "bias",
+            &[(
+                "a_world_of_continents_and_seas",
+                a_world_of_continents_and_seas,
+            )],
+        ),
+        (
+            "no-arms",
+            &[
+                ("the_sea_winds_inland", the_sea_winds_inland),
+                (
+                    "a_world_of_continents_and_seas",
+                    a_world_of_continents_and_seas,
+                ),
+            ],
+        ),
+        ("no-core", &[("an_arm_ends_bluntly", an_arm_ends_bluntly)]),
+        (
+            "thin-arm",
+            &[
+                ("no_river_crosses_an_arm", no_river_crosses_an_arm),
+                ("an_arm_ends_bluntly", an_arm_ends_bluntly),
+                (
+                    "a_finer_level_never_undercuts_its_parent",
+                    a_finer_level_never_undercuts_its_parent,
+                ),
+                (
+                    "the_same_nodes_from_two_windows",
+                    the_same_nodes_from_two_windows,
+                ),
+                (
+                    "every_river_ends_in_the_sea_or_a_basin",
+                    every_river_ends_in_the_sea_or_a_basin,
+                ),
+            ],
+        ),
+        (
+            "disc",
+            &[(
+                "inland_seas_are_as_rare_as_before",
+                inland_seas_are_as_rare_as_before,
+            )],
+        ),
+        (
+            "one-path",
+            &[
+                (
+                    "the_land_sampler_is_the_field",
+                    the_land_sampler_is_the_field,
+                ),
+                (
+                    "the_same_nodes_from_two_windows",
+                    the_same_nodes_from_two_windows,
+                ),
+            ],
+        ),
+        (
+            "raw-shore",
+            &[
+                ("coasts_descend_gently", coasts_descend_gently),
+                (
+                    "a_finer_level_never_undercuts_its_parent",
+                    a_finer_level_never_undercuts_its_parent,
+                ),
+                ("no_river_crosses_an_arm", no_river_crosses_an_arm),
+                (
+                    "the_land_lattice_stays_under_a_quarter_pixel",
+                    the_land_lattice_stays_under_a_quarter_pixel,
+                ),
+                (
+                    "the_land_lattice_is_out_by_less_than_its_zone",
+                    the_land_lattice_is_out_by_less_than_its_zone,
+                ),
+                (
+                    "the_same_nodes_from_two_windows",
+                    the_same_nodes_from_two_windows,
+                ),
+                (
+                    "every_river_ends_in_the_sea_or_a_basin",
+                    every_river_ends_in_the_sea_or_a_basin,
+                ),
+            ],
+        ),
+        (
+            "no-zone",
+            &[
+                (
+                    "the_land_lattice_is_out_by_less_than_its_zone",
+                    the_land_lattice_is_out_by_less_than_its_zone,
+                ),
+                (
+                    "the_land_lattice_stays_under_a_quarter_pixel",
+                    the_land_lattice_stays_under_a_quarter_pixel,
+                ),
+            ],
+        ),
+        (
+            "no-islands",
+            &[(
+                "land_is_in_sight_from_every_sea",
+                land_is_in_sight_from_every_sea,
+            )],
+        ),
+        ("no-floor", &[("an_island_shows", an_island_shows)]),
+        ("no-lift", &[("an_island_shows", an_island_shows)]),
+        (
+            "no-clear",
+            &[("no_island_blocks_a_river", no_island_blocks_a_river)],
+        ),
+        (
+            "memory",
+            &[(
+                "an_island_is_a_function_of_its_cell",
+                an_island_is_a_function_of_its_cell,
+            )],
+        ),
+    ];
+    assert_eq!(runs.map(|r| r.0), MISTAKES);
+    let mut green = vec![];
+    for (name, tests) in runs {
+        for &(test, run) in tests {
+            make_mistake(name);
+            let red = std::panic::catch_unwind(run).is_err();
+            make_mistake("");
+            eprintln!(
+                "MISTAKE {name}: {test} is {}",
+                if red { "red" } else { "GREEN" }
+            );
+            if !red {
+                green.push((name, test));
+            }
+        }
+    }
+    assert!(green.is_empty(), "not caught: {green:?}");
 }

@@ -47,14 +47,48 @@ const REST: f64 = GAIN / (1.0 - GAIN);
 /// arm is at its full depth over the inner 45%, so its head is blunt.
 const ARM_CORE: f64 = 0.45;
 
-/// Whether the tests run with the named mistake made on purpose: the
-/// environment's `LAND_MISTAKE`. Each test of `tests_land` was seen to fail
-/// with the mistake it guards against (`docs/LAND.md` §8.1), and this is how
-/// that is seen again. Never true outside a test build.
+/// The mistakes a test build can make on purpose, by name. Each test of
+/// `tests_land` was seen to fail with the mistake it guards against, and
+/// `tests_land::every_mistake_is_caught` sees it again (`docs/LAND.md` §8.1).
+#[cfg(test)]
+pub(super) const MISTAKES: [&str; 13] = [
+    "bias",
+    "no-arms",
+    "no-core",
+    "thin-arm",
+    "disc",
+    "one-path",
+    "raw-shore",
+    "no-zone",
+    "no-islands",
+    "no-floor",
+    "no-lift",
+    "no-clear",
+    "memory",
+];
+
+/// Which of [`MISTAKES`] is being made, plus one; 0 for none.
+#[cfg(test)]
+static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Make the named mistake from now on, in every thread; `""` makes none. For
+/// the one test that runs alone.
+#[cfg(test)]
+pub(super) fn make_mistake(name: &str) {
+    let k = MISTAKES
+        .iter()
+        .position(|m| *m == name)
+        .map_or(0, |k| k + 1);
+    assert!(name.is_empty() || k > 0, "no mistake is called {name}");
+    MADE.store(k, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the named mistake is being made on purpose. Never outside a test
+/// build, and in one only while `every_mistake_is_caught` runs.
 #[cfg(test)]
 pub(super) fn mistake(name: &str) -> bool {
-    static MADE: OnceLock<String> = OnceLock::new();
-    MADE.get_or_init(|| std::env::var("LAND_MISTAKE").unwrap_or_default()) == name
+    let k = MADE.load(std::sync::atomic::Ordering::Relaxed);
+    k != 0 && MISTAKES[k - 1] == name
 }
 #[cfg(not(test))]
 #[inline(always)]
