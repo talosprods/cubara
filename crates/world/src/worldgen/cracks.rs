@@ -740,10 +740,6 @@ impl Network {
         self.place([at(i, 0), at(j, 1)])
     }
 
-    fn line(&self, crack: Crack) -> Line {
-        Line::new(self.points(crack))
-    }
-
     /// The points of a crack's line: its two nodes, and the places a third and two
     /// thirds of the way, each moved across by up to an eighth of a cell.
     fn points(&self, crack: Crack) -> [Place; 4] {

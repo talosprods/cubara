@@ -38,6 +38,10 @@ fn storey_of(floor: i32) -> i32 {
     (floor - STOREY_BASE + STOREY / 2).div_euclid(STOREY)
 }
 
+fn line_of(net: &Network, crack: Crack) -> Line {
+    Line::new(net.points(crack))
+}
+
 /// The column a place lies in.
 fn column(at: Place) -> [i32; 2] {
     at.map(|v| v.div_euclid(BLOCK) as i32)
@@ -282,7 +286,7 @@ fn two_cracks_meet_only_at_a_node() {
         let net = Network::new(seed);
         for node in (0..10_000).map(|i| [i % 100 - 50, i / 100]) {
             let lines = Crack::of(node).map(|(crack, end)| {
-                let mut points = net.line(crack).points;
+                let mut points = line_of(&net, crack).points;
                 if end == 1 {
                     points.reverse();
                 }
@@ -366,7 +370,8 @@ fn the_draws_keep_their_shares() {
             if axis == 0 {
                 both_axes.add(is_open(1, near, 1));
             }
-            let Some(Piece::Passage { wide, high, .. }) = job.passage(crack, net.line(crack), 1)
+            let Some(Piece::Passage { wide, high, .. }) =
+                job.passage(crack, line_of(&net, crack), 1)
             else {
                 panic!("an open crack is a gallery")
             };
@@ -612,7 +617,7 @@ fn every_way_out_of_a_node_can_be_reached_on_foot() {
         // Twelve blocks along each passage that ends here.
         let mut ways = Vec::new();
         for (crack, end) in Crack::of(node) {
-            let line = net.line(crack);
+            let line = line_of(&net, crack);
             let out = [12, line.length() / BLOCK - 12][end];
             let [x, z] = column(line.at(out * BLOCK));
             for storey in [storey, storey + 1] {

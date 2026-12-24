@@ -1670,15 +1670,25 @@ fn the_lakes_sizes_measured() {
 }
 
 /// **A square's valley level is the height of its lowest node**, one by one as well
-/// as from the pyramid, and never under the sea's (`docs/CAVES.md` §4.3). So it is
-/// the lowest ground there, give or take a few blocks: the floor of the valley.
+/// as from the pyramid (`docs/CAVES.md` §4.3). So it is the lowest ground there, give
+/// or take a few blocks: the floor of the valley, that of a dry basin far under the
+/// sea too, and the sea's own level at sea.
 #[test]
 fn a_valleys_level_is_the_lowest_node_of_its_square() {
-    let (mut dry, mut wet) = (Vec::new(), 0);
+    let (mut dry, mut wet, mut under) = (Vec::new(), 0, 0);
     for seed in [1000u64, 2000] {
         let maps = Maps::new(seed);
         let sea = maps.land().find_place(-0.3, -0.1, 4096.0);
-        for p in places(&maps).into_iter().chain(sea) {
+        let basin = (0..4).find_map(|i| {
+            let made = maps.made(RegionKey::new(1, -(i % 2), -(i / 2)));
+            let side = REGION_NODES;
+            let nodes = (0..side * side).map(|k| made.ground.node(k % side, k / side));
+            let lowest = nodes
+                .filter(|n| !n.bad)
+                .min_by(|a, b| a.h.total_cmp(&b.h))?;
+            (lowest.h < -60.0).then_some((lowest.x, lowest.z))
+        });
+        for p in places(&maps).into_iter().chain(sea).chain(basin) {
             let first = [p.0, p.1].map(|v| (v as i32).div_euclid(VALLEY_SQUARE) - 2);
             for square in (0..16).map(|i| [first[0] + i % 4, first[1] + i / 4]) {
                 let nodes = (0..256).map(|i| [square[0] * 16 + i % 16, square[1] * 16 + i / 16]);
@@ -1690,11 +1700,12 @@ fn a_valleys_level_is_the_lowest_node_of_its_square() {
                 });
                 let lowest = heights.fold(f64::INFINITY, f64::min).floor() as i32;
                 let level = maps.valley_level(square);
-                assert_eq!(level, SEA_LEVEL + lowest.max(0), "seed {seed}, {square:?}");
+                assert_eq!(level, SEA_LEVEL + lowest, "seed {seed}, {square:?}");
                 if level == SEA_LEVEL {
                     wet += 1;
                     continue;
                 }
+                under += usize::from(level < SEA_LEVEL);
                 let [x, z] = square.map(|v| v * VALLEY_SQUARE + 8);
                 let ground = (0..1024).map(|i| maps.ground(x + i % 32 * 16, z + i / 32 * 16));
                 let ground = ground.min().unwrap().div_euclid(256);
@@ -1703,8 +1714,11 @@ fn a_valleys_level_is_the_lowest_node_of_its_square() {
         }
     }
     dry.sort_unstable();
-    println!("the lowest ground over the valley's level: {dry:?}; {wet} at the sea");
-    assert!(dry.len() > 40 && wet > 5, "{} dry, {wet} wet", dry.len());
+    println!(
+        "the lowest ground over the valley's level: {dry:?}; {wet} at the sea, {under} under it"
+    );
+    let counts = [dry.len(), wet, under];
+    assert!(dry.len() > 40 && wet > 5 && under > 10, "{counts:?}");
     assert!(dry[0] >= -6 && dry[dry.len() - 1] <= 12, "{dry:?}");
 }
 

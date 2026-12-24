@@ -107,8 +107,9 @@ The result is a short list of pieces, each with its box, in a fixed order (cell,
   Every piece that meets there stands on it: galleries, the ends of ramps, a room, a shaft's mouth and the foot of the shaft from above.
 - **The valley's level** `V` of a place is one number per square of 512 blocks (`Maps::valley_level`): the lowest map node of the square
   (map level 3, whose pyramid of minima, kept already, holds every square of 16 nodes a side), put through the canyons'
-  ground rule at the square's middle (`Maps::canyon_ground`), in blocks, and never under the sea's level: a coast's caves follow
-  the water line, not the sea bed. Every node of the maps drains down a valley, so the lowest node is
+  ground rule at the square's middle (`Maps::canyon_ground`), in blocks. A node at sea stands at the sea's level, so a coast's caves
+  follow the water line and not the sea bed; the floor of a dry basin may lie 400 blocks under the sea, and its caves lie round that
+  floor. Every node of the maps drains down a valley, so the lowest node is
   the floor of the lowest valley in the square: the river's level where there is a river. The canyon step lets lifted land carry its caves
   up with it, while the river's own square keeps the river's level.
 - **The chance** of one draw, in 256ths, for a storey that lies `d = y - V` over the valley's level, read at the middle between the crack's two nodes:

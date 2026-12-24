@@ -724,9 +724,9 @@ impl Maps {
     /// **The level of the valley** of a square of the land, by the square's number,
     /// as the row of a block (`docs/CAVES.md` §4.3): the lowest node of the square.
     /// Every node drains down a valley, so that is the floor of the lowest valley in
-    /// it, and the river's bed where there is a river. Land that a canyon lifts
-    /// carries its level up with it, by the ground rule at the square's middle.
-    /// Never under the sea's level: the caves of a coast follow the water line.
+    /// it, and the river's bed where there is a river. A node at sea stands at the
+    /// sea's level, so the caves of a coast follow the water line. Land that a canyon
+    /// lifts carries its level up with it, by the ground rule at the square's middle.
     pub fn valley_level(&self, square: [i32; 2]) -> i32 {
         let first = square.map(|v| i64::from(v) << VALLEY_NODES);
         let [rx, rz] = first.map(|v| v.div_euclid(REGION_NODES as i64));
@@ -736,7 +736,7 @@ impl Maps {
         // (A square that the climb never came to has no node to read.)
         let lowest = if lowest <= highest { lowest } else { 0 };
         let [x, z] = square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
-        SEA_LEVEL + self.canyon_ground(lowest, x, z).div_euclid(256).max(0)
+        SEA_LEVEL + self.canyon_ground(lowest, x, z).div_euclid(256)
     }
 }
 
