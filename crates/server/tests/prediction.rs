@@ -190,6 +190,23 @@ impl Harness {
         h
     }
 
+    /// The pool of [`Self::with_pool`] with **a bank of stone `height` blocks
+    /// high at its far end**, on the lane's floor: the water's surface is the
+    /// floor's top, so a bank of one block has its top one block over it.
+    fn with_bank(height: i32) -> Self {
+        let mut h = Self::with_pool();
+        let [px, py, pz] = h.lane;
+        for z in (pz - POOL_FAR - 12)..=(pz - POOL_FAR - 1) {
+            for x in (px - 1)..=(px + 1) {
+                for y in py..(py + height) {
+                    h.world.set_block(x, y, z, BlockId::STONE);
+                    h.server.set_block([x, y, z], BlockId::STONE);
+                }
+            }
+        }
+        h
+    }
+
     /// How far the client's feet are under the lane's floor, in blocks, as
     /// the client believes them: zero on the lane, four on the pool's bed.
     fn depth_below_the_lane(&self) -> f32 {
@@ -612,6 +629,95 @@ fn swimming_is_deterministic() {
     assert_eq!(hash(&a, 1), hash(&b, 1), "the same swim, twice");
     assert_eq!(hash(&a, 1), hash(&a, 6), "one worker and six");
     assert_eq!(hash(&b, 1), hash(&b, 6));
+}
+
+/// The swim of [`swim_script`] across a pool whose far end is a bank
+/// `height` blocks high; returns the harness with the predictions checked.
+fn swim_to_a_bank(height: i32) -> Harness {
+    let mut h = Harness::with_bank(height);
+    for (i, frame) in swim_script().iter().enumerate() {
+        if i == 40 {
+            h.mispredictions = 0;
+            h.checked = 0;
+        }
+        h.tick(*frame);
+    }
+    h.settle();
+    h
+}
+
+/// **A swimmer climbs out onto a bank one block high, and the client
+/// predicted it as the server did** (the lift is in `physics::step`, which is
+/// the server's tick and the prediction both).
+#[test]
+fn a_swimmer_climbs_onto_a_one_block_bank_and_prediction_agrees() {
+    let h = swim_to_a_bank(1);
+    let end = h.believed();
+    let [_, py, pz] = h.lane;
+    assert!(
+        end.on_ground && end.pos.z.floor_block() < pz - POOL_FAR - 1,
+        "did not get onto the bank: at {:?}",
+        end.pos
+    );
+    // Standing on the bank: its top is a block over the lane's floor top.
+    let feet = end.pos.y.to_f32() - 1.62;
+    assert!(
+        (feet - (py + 1) as f32).abs() < 0.01,
+        "feet at {feet}, the lane floor at {py}"
+    );
+    assert!(h.checked > 500, "only {} predictions checked", h.checked);
+    assert_eq!(h.mispredictions, 0, "prediction disagreed with the server");
+    assert_eq!(h.believed(), h.authoritative());
+}
+
+/// **A bank level with the water is walked onto without a hop**, and the
+/// client predicted that too: on no tick does the client believe the feet
+/// more than a hair over the lane's floor.
+#[test]
+fn a_level_bank_is_walked_onto_without_a_hop_and_prediction_agrees() {
+    let mut h = Harness::with_bank(0);
+    let mut highest = f32::MIN;
+    for (i, frame) in swim_script().iter().enumerate() {
+        if i == 40 {
+            h.mispredictions = 0;
+            h.checked = 0;
+        }
+        h.tick(*frame);
+        // From the settled ticks on: the client starts above the lane and
+        // lands on it first.
+        if i >= 40 {
+            highest = highest.max(-h.depth_below_the_lane());
+        }
+    }
+    h.settle();
+    assert!(
+        highest <= 0.01,
+        "the feet came {highest} over the level bank"
+    );
+    assert!(h.believed().pos.z.floor_block() < h.lane[2] - POOL_FAR - 1);
+    assert!(h.checked > 500, "only {} predictions checked", h.checked);
+    assert_eq!(h.mispredictions, 0, "prediction disagreed with the server");
+}
+
+/// A bank two blocks high stays a wall, on both sides alike.
+#[test]
+fn a_two_block_bank_stays_a_wall_and_prediction_agrees() {
+    let h = swim_to_a_bank(2);
+    let end = h.believed();
+    let [_, _, pz] = h.lane;
+    assert!(
+        end.pos.z.floor_block() >= pz - POOL_FAR - 1,
+        "went through the bank: at {:?}",
+        end.pos
+    );
+    assert!(
+        h.depth_below_the_lane() > -0.5,
+        "was lifted over a two block bank"
+    );
+    assert!(h.checked > 500, "only {} predictions checked", h.checked);
+    assert_eq!(h.mispredictions, 0, "prediction disagreed with the server");
+    // (No end-state comparison: the swimmer is still sinking, one
+    // tick of latency apart.)
 }
 
 // ---------------------------------------------------------------------------
