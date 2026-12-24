@@ -204,7 +204,7 @@ fn a_box_is_what_its_blocks_are() {
         let chunk = within(reach, h).map(|v| v & !15);
         let area = match i % 2 {
             0 => blocks(chunk, [16; 3]),
-            _ => blocks(chunk.map(|v| v - 2), [20, 21, 19]),
+            _ => blocks(chunk.map(|v| v - 1), [34, 34, 19]),
         };
         let found = net.over(&plain, area.min, area.max);
         let at_once = found.carve(area, &number);

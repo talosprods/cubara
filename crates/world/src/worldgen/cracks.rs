@@ -173,7 +173,7 @@ impl Reach {
     /// How many columns it has, and the number of one of them.
     fn columns(&self) -> usize {
         let [wide, high, deep] = [0, 1, 2].map(|a| self.max[a] - self.min[a] + 1);
-        assert!(high <= 32, "a column's rows are bits of a word");
+        assert!(high <= 64, "a column's rows are bits of a word");
         (wide * deep) as usize
     }
 
@@ -474,7 +474,7 @@ impl Cracks {
     /// block of it; here a column asks each piece once.
     pub fn carve(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Carved {
         // What is hollow, and the bridges of rock through it.
-        let mut columns: Vec<[u32; 2]> = Vec::new();
+        let mut columns: Vec<[u64; 2]> = Vec::new();
         if !self.is_empty() {
             columns.resize(area.columns(), [0; 2]);
         }
@@ -511,7 +511,7 @@ pub struct Carved {
     area: Reach,
     /// The rows of each column as bits, the lowest row the first; nothing where no
     /// piece reaches the box.
-    rows: Vec<u32>,
+    rows: Vec<u64>,
 }
 
 impl Carved {
