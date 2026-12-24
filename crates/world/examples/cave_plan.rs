@@ -5,8 +5,8 @@
 //! cargo run --release -p cubara-world --example cave_plan -- <folder>
 //! ```
 //!
-//! For the chance of a gallery that the caves have and for two others, and for cells
-//! of three sizes, it writes two pictures into the folder, one pixel a block:
+//! For three chances of a gallery, for cells of three sizes and for a grid that is
+//! turned, it writes two pictures into the folder, one pixel a block:
 //!
 //! - `plan-*.ppm`: the land round the gate's valley from above, 2,048 blocks square,
 //!   north up, and on it the storey at the height of the valley's floor. A ramp
@@ -23,7 +23,7 @@ use std::hint::black_box;
 use std::path::Path;
 use std::time::Instant;
 
-use cubara_world::cracks::{Cracks, Line, Network, Piece, Place, CELL, GALLERY_CHANCE, WHOLE};
+use cubara_world::cracks::{Cracks, Line, Network, Piece, Place, GALLERY_CHANCE, WHOLE};
 use cubara_world::eyes;
 use cubara_world::map::maps::VALLEY_SQUARE;
 use cubara_world::{WorldGen, DEFAULT_SEED};
@@ -50,13 +50,16 @@ const COLOURS: [[u8; 3]; 12] = [
     [60, 60, 72],
 ];
 
-/// A chance of a gallery, a size of a cell, and the name of their pictures.
-const KINDS: [(&str, i32, i32); 5] = [
-    ("chance-025", CELL, 64),
-    ("chance-030", CELL, GALLERY_CHANCE),
-    ("chance-035", CELL, 90),
-    ("cell-048", 48, GALLERY_CHANCE),
-    ("cell-096", 96, GALLERY_CHANCE),
+/// A name for the pictures, the cell of the grid in blocks (its step along the first
+/// axis), and the chance of a gallery.
+const KINDS: [(&str, [i64; 2], i32); 7] = [
+    ("chance-025", [64, 0], 64),
+    ("chance-030", [64, 0], GALLERY_CHANCE),
+    ("chance-035", [64, 0], 90),
+    ("cell-048", [48, 0], GALLERY_CHANCE),
+    ("cell-096", [96, 0], GALLERY_CHANCE),
+    ("turned-030", [57, 28], GALLERY_CHANCE),
+    ("turned-035", [57, 28], 90),
 ];
 
 /// The ground of a rectangle, asked once every `step` blocks: the surface block and
@@ -383,7 +386,11 @@ fn plan(land: &Land, caves: &Caves, floor: i32) -> Picture {
             for z in reach.min[2].max(land.min[1])..=reach.max[2].min(land.min[1] + land.size[1]) {
                 for x in reach.min[0]..=reach.max[0] {
                     let rows = piece.rows(x, z, WHOLE);
-                    if rows.is_empty() || rows.start + 1 > land.at([x, z]).0 - ROOF {
+                    let foot = match piece {
+                        Piece::Shaft { .. } => floor,
+                        _ => rows.start,
+                    };
+                    if rows.is_empty() || foot + 1 > land.at([x, z]).0 - ROOF {
                         continue;
                     }
                     let cave = caves.cave_at(piece, [x, z]);
@@ -495,7 +502,7 @@ fn lengths(caves: &[Caves], is_in: &dyn Fn(i32) -> bool) -> String {
 }
 
 /// The numbers of §5 for one kind of network, from the land round the four eyes.
-fn count(name: &str, on_foot: &[Caves], with_shafts: &[Caves]) {
+fn count(name: &str, valley: &dyn Fn([i32; 2]) -> i32, on_foot: &[Caves], with_shafts: &[Caves]) {
     let area = on_foot.len() as f64 * (f64::from(HALF) * 2.0 / 1000.0).powi(2);
     let km = |of: &dyn Fn(i32) -> bool, laid: bool| {
         let sum = |c: &Caves| -> f64 {
@@ -530,10 +537,13 @@ fn count(name: &str, on_foot: &[Caves], with_shafts: &[Caves]) {
     let (mut looped, mut all) = (0.0, 0.0);
     let (mut halls, mut rooms, mut shafts) = (0, 0, 0);
     for c in on_foot {
-        for &n in c.nodes.values() {
-            ends[c.ends[n]] += 1;
+        for (at, &n) in &c.nodes {
+            let square = block([at[0], at[1]]).map(|v| v.div_euclid(VALLEY_SQUARE));
+            if is_main(at[2] as i32 - valley(square)) {
+                ends[c.ends[n]] += 1;
+            }
         }
-        for s in &c.stretches {
+        for s in c.stretches.iter().filter(|s| is_main(s.over)) {
             all += s.long;
             if c.loops[c.cave(s.cave)] >= 0 {
                 looped += s.long;
@@ -551,7 +561,7 @@ fn count(name: &str, on_foot: &[Caves], with_shafts: &[Caves]) {
     let nodes: usize = ends[1..].iter().sum();
     let share = |n: usize| 100.0 * n as f64 / nodes as f64;
     println!(
-        "  of the nodes with a passage {:.0}% are dead ends, {:.0}% lead on, at {:.0}% three or four ways meet; {:.0}% of all passage lies in a cave with a loop",
+        "  of the main levels' nodes with a passage {:.0}% are dead ends, {:.0}% lead on, at {:.0}% three or four ways meet; {:.0}% of their passage lies in a cave with a loop",
         share(ends[1]),
         share(ends[2]),
         share(ends[3] + ends[4]),
@@ -604,14 +614,8 @@ fn cost(gen: &WorldGen, eyes: &[(&str, [i32; 2])]) {
                 continue;
             }
             some.push(took);
-            let [x, y, z] = chunk;
             let start = Instant::now();
-            let mut hollow = 0;
-            for i in 0..4_096 {
-                let [dx, dy, dz] = [i & 15, i >> 4 & 15, i >> 8];
-                hollow += u32::from(found.shape(x + dx, y + dy, z + dz, &|| WHOLE));
-            }
-            black_box(hollow);
+            black_box(found.chunk(chunk, &|_| WHOLE));
             filled.push(start.elapsed().as_secs_f64() * 1e6);
         }
     }
@@ -709,7 +713,7 @@ fn main() {
     println!("the plan: the storey with its floor at {floor}; the cut: {long} blocks from {from:?} along axis {axis}");
 
     for (name, cell, galleries) in KINDS {
-        let net = Network::with(maps.seed(), cell, galleries);
+        let net = Network::with(maps.seed(), cell.map(|v| v * 16), galleries);
         let round = |shafts: bool| -> Vec<Caves> {
             let of = |(land, (_, [x, z])): (&Land, &(&str, [i32; 2]))| {
                 let min = [x - HALF, -700, z - HALF];
@@ -722,7 +726,7 @@ fn main() {
         plan(&near, &on_foot[0], floor).write(&folder.join(format!("plan-{name}.ppm")));
         cut.draw(&slab, &on_foot[0])
             .write(&folder.join(format!("section-{name}.ppm")));
-        count(name, &on_foot, &round(true));
+        count(name, &valley, &on_foot, &round(true));
     }
     cost(&gen, &eyes);
 }

@@ -28,8 +28,10 @@ use super::salts::{CRACK_BEND, CRACK_MEET, CRACK_NODE, CRACK_OPEN, CRACK_ROOM};
 #[cfg(test)]
 mod tests;
 
-/// Blocks along a cell of the grid. Each cell has one node.
-pub const CELL: i32 = 64;
+/// The step from a cell of the grid to the next one along its first axis, in
+/// sixteenths of a block; the second axis stands square to the first. Each cell has
+/// one node.
+pub const CELL: Place = [64 * BLOCK, 0];
 /// Blocks from the floor of one storey to the next, and the floor of storey 0. A
 /// floor's row is the lowest row of air: who stands on it has his feet in it.
 pub const STOREY: i32 = 32;
@@ -80,8 +82,10 @@ const SHAFTS: i32 = 4;
 const RIM: i32 = 2;
 const RIM_HIGH: i32 = 3;
 
-/// Places on the map are in sixteenths of a block.
+/// Places on the map are in sixteenths of a block, and those in the grid in so many
+/// parts of a cell.
 const BLOCK: i64 = 16;
+const PARTS: i64 = 1_024;
 /// Nothing is narrower than this to either side of its line. A block whose middle
 /// lies so near a line is one the line passes, or next to one; so the blocks along
 /// any slant hang together by their sides, and there is no step through a corner.
@@ -97,6 +101,20 @@ pub type Place = [i64; 2];
 /// The middle of a column.
 fn middle(x: i32, z: i32) -> Place {
     [x, z].map(|v| i64::from(v) * BLOCK + BLOCK / 2)
+}
+
+/// The square of the land that a place lies in.
+fn square_of(at: Place) -> [i32; 2] {
+    at.map(|v| v.div_euclid(i64::from(VALLEY_SQUARE) * BLOCK) as i32)
+}
+
+/// The lowest and the highest of four corners, along each axis.
+fn bounds(corners: [[i32; 2]; 4]) -> [[i32; 2]; 2] {
+    let [a, b, c, d] = corners;
+    [
+        [0, 1].map(|v| a[v].min(b[v]).min(c[v]).min(d[v])),
+        [0, 1].map(|v| a[v].max(b[v]).max(c[v]).max(d[v])),
+    ]
 }
 
 /// The square of the distance between two places.
@@ -334,16 +352,16 @@ impl Piece {
         }
     }
 
-    /// Whether the piece holds a block of rock in its place whatever else is hollow
-    /// there: the row under a ramp's floor where that slopes. So a ramp that comes
-    /// down through the room or the hall at its foot does so on a bridge of rock,
-    /// and can be walked to its end.
-    fn carries(&self, [x, y, z]: [i32; 3]) -> bool {
+    /// The row of a column that the piece holds in its place as rock, whatever else
+    /// is hollow there: the one under a ramp's floor where that slopes. So a ramp
+    /// that comes down through the room or the hall at its foot does so on a bridge
+    /// of rock, and can be walked to its end. `rows` are the column's own.
+    fn bridge(&self, rows: &Range<i32>) -> Option<i32> {
         let Piece::Ramp { floors: [a, b], .. } = *self else {
-            return false;
+            return None;
         };
-        let rows = self.rows(x, z, WHOLE);
-        !rows.is_empty() && y == rows.start - 1 && a.min(b) <= y && rows.start < a.max(b)
+        let slopes = a.min(b) < rows.start && rows.start < a.max(b);
+        (slopes && !rows.is_empty()).then(|| rows.start - 1)
     }
 
     /// The blocks the piece can reach.
@@ -414,23 +432,56 @@ impl Cracks {
 
     /// Whether the block lies in a cave **by the cracks' shape alone**: nothing here
     /// asks how much rock lies over it. `number` is that of the block's own rock,
-    /// asked only of a block that a piece can reach.
+    /// asked only of a block that a piece takes where the rock leaves it whole.
     pub fn shape(&self, x: i32, y: i32, z: i32, number: &dyn Fn() -> u8) -> bool {
         let mut hollow = false;
         for (reach, piece) in &self.0 {
             if !reach.holds([x, y, z]) {
                 continue;
             }
-            if piece.carries([x, y, z]) {
+            let rows = piece.rows(x, z, WHOLE);
+            if piece.bridge(&rows) == Some(y) {
                 return false;
             }
-            hollow = hollow || {
-                // What a lower number leaves is part of what the highest does.
-                piece.rows(x, z, WHOLE).contains(&y) && {
+            // What a lower number leaves is part of what the highest does.
+            hollow = hollow
+                || rows.contains(&y) && {
                     let number = number();
                     number == WHOLE || piece.rows(x, z, number).contains(&y)
+                };
+        }
+        hollow
+    }
+
+    /// **The hollow blocks of a chunk, all at once**, for the chunk whose lowest
+    /// corner is `min`: each column's sixteen rows as bits, the lowest the first, by
+    /// `z` and then by `x`. The blocks are those of [`shape`](Self::shape), which
+    /// asks its pieces for a column anew for every block of it; here a column asks
+    /// each piece once.
+    pub fn chunk(&self, min: [i32; 3], number: &dyn Fn([i32; 3]) -> u8) -> [u16; 256] {
+        let (mut hollow, mut rock) = ([0u16; 256], [0u16; 256]);
+        let max = min.map(|v| v + 15);
+        for (reach, piece) in &self.0 {
+            let [x0, y0, z0] = [0, 1, 2].map(|a| reach.min[a].max(min[a]));
+            let [x1, y1, z1] = [0, 1, 2].map(|a| reach.max[a].min(max[a]));
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    let rows = piece.rows(x, z, WHOLE);
+                    let at = ((z - min[2]) * 16 + x - min[0]) as usize;
+                    if let Some(y) = piece.bridge(&rows).filter(|y| (y0..=y1).contains(y)) {
+                        rock[at] |= 1 << (y - min[1]);
+                    }
+                    for y in rows.start.max(y0)..rows.end.min(y1 + 1) {
+                        let number = number([x, y, z]);
+                        if number == WHOLE || piece.rows(x, z, number).contains(&y) {
+                            hollow[at] |= 1 << (y - min[1]);
+                        }
+                    }
                 }
-            };
+            }
+        }
+        for (hollow, rock) in hollow.iter_mut().zip(rock) {
+            *hollow &= !rock;
         }
         hollow
     }
@@ -478,7 +529,7 @@ enum Way {
 pub struct Network {
     seed: u64,
     /// [`CELL`] and [`GALLERY_CHANCE`], but for the pictures that compare others.
-    cell: i32,
+    cell: Place,
     galleries: i32,
 }
 
@@ -491,7 +542,7 @@ impl Network {
     }
 
     /// A network with other cells, or with another chance of a gallery.
-    pub fn with(seed: u64, cell: i32, galleries: i32) -> Self {
+    pub fn with(seed: u64, cell: Place, galleries: i32) -> Self {
         Self {
             seed,
             cell,
@@ -510,8 +561,14 @@ impl Network {
     /// only the valley's level is read.
     pub fn over(&self, valley: &dyn Fn([i32; 2]) -> i32, min: [i32; 3], max: [i32; 3]) -> Cracks {
         let area = Reach { min, max };
-        let low = [min[0], min[2]].map(|v| v.div_euclid(self.cell));
-        let high = [max[0], max[2]].map(|v| v.div_euclid(self.cell));
+        // The cells that hold the middle of one of the area's columns.
+        let corners = [
+            [min[0], min[2]],
+            [min[0], max[2]],
+            [max[0], min[2]],
+            [max[0], max[2]],
+        ];
+        let [low, high] = bounds(corners.map(|[x, z]| self.cell_of(middle(x, z))));
         let job = Job::new(self, valley, low, high);
         let storeys = job.storeys([min[1], max[1]]);
         let mut found = Vec::new();
@@ -571,13 +628,24 @@ impl Network {
         self.galleries * (DEEP_END + over.min(-MAIN_BELOW)) / (DEEP_END - MAIN_BELOW)
     }
 
+    /// The place so many cells along the grid's two axes, in [`PARTS`] of a cell.
+    fn place(&self, [i, j]: [i64; 2]) -> Place {
+        let [a, b] = self.cell;
+        [i * a - j * b, i * b + j * a].map(|v| v.div_euclid(PARTS))
+    }
+
+    /// The cell a place lies in.
+    fn cell_of(&self, [x, z]: Place) -> [i32; 2] {
+        let [a, b] = self.cell;
+        [x * a + z * b, z * a - x * b].map(|v| v.div_euclid(a * a + b * b) as i32)
+    }
+
     /// The node of a cell: the cell's middle, moved by up to a quarter of a cell
     /// along each axis.
     fn node(&self, [i, j]: [i32; 2]) -> Place {
         let h = hash(self.seed.wrapping_add(CRACK_NODE), i.into(), j.into());
-        let cell = i64::from(self.cell) * BLOCK;
-        let at = |v: i32, field| i64::from(v) * cell + cell / 4 + one_of(h, field, cell / 2 + 1);
-        [at(i, 0), at(j, 1)]
+        let at = |v: i32, field| i64::from(v) * PARTS + PARTS / 4 + one_of(h, field, PARTS / 2 + 1);
+        self.place([at(i, 0), at(j, 1)])
     }
 
     /// The line of a crack: its two nodes, and the places a third and two thirds of
@@ -585,12 +653,12 @@ impl Network {
     fn line(&self, crack: Crack) -> Line {
         let [i, j] = crack.near.map(i64::from);
         let h = hash(self.seed.wrapping_add(CRACK_BEND[crack.axis]), i, j);
-        let eighth = i64::from(self.cell) * BLOCK / 8;
         let (from, to) = (self.node(crack.near), self.node(crack.far()));
         let third = |k: i64| {
-            let mut at = [0, 1].map(|a| (from[a] * (3 - k) + to[a] * k).div_euclid(3));
-            at[1 - crack.axis] += one_of(h, k as u32, 2 * eighth + 1) - eighth;
-            at
+            let mut across = [0; 2];
+            across[1 - crack.axis] = one_of(h, k as u32, PARTS / 4 + 1) - PARTS / 8;
+            let moved = self.place(across);
+            [0, 1].map(|a| (from[a] * (3 - k) + to[a] * k).div_euclid(3) + moved[a])
         };
         Line::new([from, third(1), third(2), to])
     }
@@ -634,8 +702,10 @@ impl<'a> Job<'a> {
     ) -> Self {
         // From the crack that comes to a node beside them from outside, up to the
         // one that leaves on the other side.
-        let first = low.map(|cell| ((cell - 1) * net.cell).div_euclid(VALLEY_SQUARE));
-        let last = high.map(|cell| ((cell + 2) * net.cell).div_euclid(VALLEY_SQUARE));
+        let [i0, j0] = low.map(|cell| i64::from(cell - 1) * PARTS);
+        let [i1, j1] = high.map(|cell| i64::from(cell + 2) * PARTS);
+        let corners = [[i0, j0], [i0, j1], [i1, j0], [i1, j1]];
+        let [first, last] = bounds(corners.map(|at| square_of(net.place(at))));
         let mut levels = Vec::new();
         for z in first[1]..=last[1] {
             levels.extend((first[0]..=last[0]).map(|x| valley([x, z])));
@@ -649,8 +719,9 @@ impl<'a> Job<'a> {
     }
 
     /// The valley's level at a place, by its square.
-    fn level(&self, at: [i32; 2]) -> i32 {
-        let [x, z] = [0, 1].map(|a| at[a].div_euclid(VALLEY_SQUARE) - self.first[a]);
+    fn level(&self, at: Place) -> i32 {
+        let square = square_of(at);
+        let [x, z] = [0, 1].map(|a| square[a] - self.first[a]);
         self.levels[(z * (self.last[0] - self.first[0] + 1) + x) as usize]
     }
 
@@ -672,8 +743,9 @@ impl<'a> Job<'a> {
     /// valley's level between the middles of the crack's two cells.
     fn chance(&self, crack: Crack, storey: i32) -> i32 {
         let far = crack.far();
-        let between = [0, 1].map(|a| (crack.near[a] + far[a] + 1) * self.net.cell / 2);
-        self.net.chance(floor_of(storey) - self.level(between))
+        let between = [0, 1].map(|a| i64::from(crack.near[a] + far[a] + 1) * PARTS / 2);
+        let level = self.level(self.net.place(between));
+        self.net.chance(floor_of(storey) - level)
     }
 
     /// What the draw of a crack says on a storey.

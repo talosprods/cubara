@@ -106,15 +106,17 @@ fn cracks_are_the_same_from_any_area() {
 /// **A piece keeps to the cells round its nodes**, so no area need ask others: a
 /// passage to the cells of its two nodes, a room or a shaft to its node's own, and a
 /// great hall to that and the eight round it. In height it keeps to its own storey
-/// and the one under it.
+/// and the one under it. So in a grid of any size, however it is turned.
 #[test]
 fn no_piece_leaves_the_cells_round_its_nodes() {
     let mut seen = [0; 5];
-    for cell in [48, CELL, 96] {
-        let net = Network::with(cell as u64, cell, GALLERY_CHANCE);
-        let cell_of = |at: Place| column(at).map(|v| v.div_euclid(cell));
-        let all = net.over(&plain, [-3_000, -300, -3_000], [3_000, 200, 3_000]);
-        for (reach, piece) in all.pieces() {
+    for (k, cell) in [[48, 0], [64, 0], [96, 0], [57, 28], [-20, 61]]
+        .into_iter()
+        .enumerate()
+    {
+        let net = Network::with(k as u64, cell.map(|v| v * BLOCK), GALLERY_CHANCE);
+        let all = net.over(&plain, [-2_000, -300, -2_000], [2_000, 200, 2_000]);
+        for (i, (reach, piece)) in all.pieces().enumerate() {
             let (kind, nodes, floor, round) = match *piece {
                 Piece::Gallery { line, floor, .. } => {
                     (0, [line.points[0], line.points[3]], floor, 0)
@@ -129,19 +131,31 @@ fn no_piece_leaves_the_cells_round_its_nodes() {
                 Piece::Room { at, floor, .. } => (3, [at; 2], floor, 1),
                 Piece::Shaft { at, floor, .. } => (4, [at; 2], floor, 0),
             };
-            seen[kind] += 1;
-            let nodes = nodes.map(cell_of);
-            for a in 0..2 {
-                let first = (nodes[0][a].min(nodes[1][a]) - round) * cell;
-                let end = (nodes[0][a].max(nodes[1][a]) + round + 1) * cell;
-                let [low, high] = [reach.min[2 * a], reach.max[2 * a]];
-                assert!(first <= low && high < end, "{piece:?} reaches {reach:?}");
-            }
             let [low, high] = [reach.min[1], reach.max[1]];
             assert!(
                 floor - STOREY <= low && high < floor + HALL[1][1],
                 "{piece:?}"
             );
+            // One in five of the many kinds, block by block.
+            if kind != 3 && i % 5 != 0 {
+                continue;
+            }
+            seen[kind] += 1;
+            let nodes = nodes.map(|at| net.cell_of(at));
+            for z in reach.min[2]..=reach.max[2] {
+                for x in reach.min[0]..=reach.max[0] {
+                    if piece.rows(x, z, WHOLE).is_empty() {
+                        continue;
+                    }
+                    let cell = net.cell_of(middle(x, z));
+                    let stays = (0..2).all(|a| {
+                        let first = nodes[0][a].min(nodes[1][a]) - round;
+                        let last = nodes[0][a].max(nodes[1][a]) + round;
+                        (first..=last).contains(&cell[a])
+                    });
+                    assert!(stays, "{piece:?} at {x} {z}, cell {cell:?} from {nodes:?}");
+                }
+            }
         }
     }
     assert!(seen.iter().all(|&n| n > 100), "pieces seen: {seen:?}");
@@ -173,6 +187,38 @@ fn a_piece_keeps_to_its_box_and_shrinks_with_the_number() {
         }
     }
     assert!(filled > 100_000, "{filled} blocks");
+}
+
+/// **A chunk asked at once is its blocks asked one by one**, with everything that can
+/// stand in one and with rock of every number.
+#[test]
+fn a_chunk_is_what_its_blocks_are() {
+    let net = Network::new(14);
+    let whole = blocks([-480, -32, -480], [960, 160, 960]);
+    let all = net.over(&plain, whole.min, whole.max);
+    let number = |[x, y, z]: [i32; 3]| (hash3(14, x.into(), y.into(), z.into()) % 5) as u8;
+    let (mut hollow, mut chunks) = (0, 0);
+    for i in 0..600 {
+        // A chunk that a piece reaches, so none of them is all rock for nothing.
+        let h = hash(14, i, 9);
+        let (reach, _) = &all.0[one_of(h, 3, all.0.len() as i64) as usize];
+        let area = blocks(within(reach, h).map(|v| v & !15), [16; 3]);
+        let found = net.over(&plain, area.min, area.max);
+        let rows = found.chunk(area.min, &number);
+        for k in 0..4_096 {
+            let [dx, dy, dz] = [k & 15, k >> 4 & 15, k >> 8];
+            let block = [0, 1, 2].map(|a| area.min[a] + [dx, dy, dz][a]);
+            let alone = found.shape(block[0], block[1], block[2], &|| number(block));
+            let at_once = rows[(dz * 16 + dx) as usize] >> dy & 1 == 1;
+            assert_eq!(at_once, alone, "{block:?} of {area:?}");
+            hollow += u32::from(alone);
+        }
+        chunks += u32::from(rows.iter().any(|&row| row != 0));
+    }
+    assert!(
+        hollow > 40_000 && chunks > 300,
+        "{hollow} blocks, {chunks} chunks"
+    );
 }
 
 /// **Two cracks meet only at a node.** A crack keeps to the cells of its two nodes,
@@ -290,12 +336,16 @@ fn the_draws_keep_their_shares() {
                 }
             }
         }
-        // A node lies as often in the one half of its cell as in the other.
-        let at = net.node(near);
-        let half = |a: usize| at[a].rem_euclid(i64::from(CELL) * BLOCK) < i64::from(CELL) * 8;
-        north.add(half(1));
-        if half(1) {
-            north_west.add(half(0));
+        // A node lies as often on the one side of its cell's middle as on the other.
+        let [i, j] = near.map(|v| i64::from(v) * PARTS + PARTS / 2);
+        let ([x, z], [mx, mz]) = (net.node(near), net.place([i, j]));
+        let is_before = |axis: [i64; 2]| {
+            let [a, b] = net.place(axis);
+            (x - mx) * a + (z - mz) * b < 0
+        };
+        north.add(is_before([0, PARTS]));
+        if is_before([0, PARTS]) {
+            north_west.add(is_before([PARTS, 0]));
         }
         let [room, shaft] = job.meeting(near, 1);
         let ends = job.ends(near, 1);
@@ -329,8 +379,8 @@ fn the_draws_keep_their_shares() {
     narrow.is("a gallery 3 wide", 0.25);
     low.is("a gallery 3 high", 1.0 / 3.0);
     narrow_and_low.is("a gallery 3 wide that is 3 high", 1.0 / 3.0);
-    north.is("a node in the north half of its cell", 0.5);
-    north_west.is("a node of the north half in the west one", 0.5);
+    north.is("a node before the middle of its cell", 0.5);
+    north_west.is("a node before the middle along both axes", 0.5);
     halls.is("a great hall", 1.0 / f64::from(HALLS));
     small.is("a small room", 1.0 / f64::from(SMALL_ROOMS));
     chambers.is("a chamber", 1.0 / f64::from(CHAMBERS));
