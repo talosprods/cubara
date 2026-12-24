@@ -17,6 +17,15 @@ North is up. The sea is blue, darker where it is deeper; the land is coloured by
 | `land-96km-3000-chains-after.png` | Seed 3000, 96 km round (208, -113) km: groups and chains of islands, where version 3 had a row running exactly west to east |
 | `land-128km-6000-plateau-before.png`, `land-128km-6000-plateau-after.png` | Seed 6000, 128 km round (-111, -133) km: a plateau inside its ring of mountains, as it is shaped now. (Before, this place was another land: the picture is there for the place, not as the same plateau) |
 
+**From a boat's height** (the game's own world, seed of the default world, at noon, the eye 3.5 blocks over the water, 1600 x 900; made with `--screenshot --eye X,Y,Z --look ... --time 12:00` on the branch with the game on the decided land):
+
+| File | What |
+|---|---|
+| `boat-chain-of-islands-noon.png` | A chain of islands ahead: from (-37250, -83940), looking north. The nearest shore is about 1 km off |
+| `boat-in-an-arm-noon.png` | In an arm of the sea: from (-2300, 41750), looking south along it. Land on the left about 1 km off, and the far shore as a line on the right |
+
+Said plainly: from a boat the land is low. An island of a group stands some 15 to 40 blocks high, and an arm's shore is a flat strip, so both read as a thin dark band on the horizon and not as hills. The lone islands far out are the steep ones (110 to 150 blocks). Hills and ranges at the shore are step 5 of the design.
+
 What to look for: before, the sea is about 45% of the world and lies round closed continents. After, it is 27% and winds into the land in arms of uneven width with ragged shores.
 
 What changed from version 3:
