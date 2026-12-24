@@ -38,8 +38,9 @@ fn node(pos: i32) -> NodeId {
     }
 }
 
-/// A sheet of water round `middle`, a top face or a wall toward +z: as it
-/// runs, its foam, and whether it is drawn out of its plane.
+/// A sheet of water round `middle`, a top face or a wall toward +z, wound as
+/// the mesher winds a face: as it runs, its foam, and whether it is drawn out
+/// of its plane.
 fn sheet(
     face: Face,
     middle: [i32; 3],
@@ -52,7 +53,7 @@ fn sheet(
     let corners = [[0, 0], [far, 0], [far, far], [0, far]];
     let (vertices, origin): (Vec<[u32; 3]>, _) = match face {
         Face::PosY => (
-            corners.map(|[x, z]| [x, 0, z]).into(),
+            corners.map(|[z, x]| [x, 0, z]).into(),
             [middle[0] - half, middle[1], middle[2] - half],
         ),
         Face::PosZ => (
@@ -292,39 +293,47 @@ fn a_fall_is_as_clear_whatever_stands_behind_it() {
     );
 }
 
-/// Of water that runs a side shows from outside only. A fall seen from behind
-/// is seen through the river it comes from, whose top is nearer, and drawn
-/// last it would lie over that top. An eye in the water sees every side from
-/// inside; and a wall of water that stands is seen from both, as it was.
+/// Water that runs shows from outside only. A fall seen from behind is seen
+/// through the river it comes from, and a river's top from below through the
+/// bend before it; drawn later, either would lie over the face one sees it
+/// through. An eye in the water sees every face from inside; and water that
+/// stands is seen from both, as it was.
 #[test]
-fn a_fall_is_drawn_from_its_outside_only() {
+fn water_that_runs_is_drawn_from_its_outside_only() {
     let _gpu = gpu_lifecycle::lock();
-    let Some(mut renderer) = renderer("a_fall_is_drawn_from_its_outside_only") else {
+    let Some(mut renderer) = renderer("water_that_runs_is_drawn_from_its_outside_only") else {
         return;
     };
     let before = (DVec3::new(0.3, 0.2, 3.0), Vec3::new(0.3, -0.2, -1.0));
     let behind = (DVec3::new(0.3, 0.2, -3.0), Vec3::new(0.3, -0.2, 1.0));
-    for (way, eye, under_water, shows) in [
-        (FALLING, before, false, true),
-        (FALLING, behind, false, false),
-        (FALLING, behind, true, true),
+    let above = (DVec3::new(0.3, 3.0, 0.2), Vec3::new(0.3, -1.0, 0.2));
+    let below = (DVec3::new(0.3, -3.0, 0.2), Vec3::new(0.3, 1.0, 0.2));
+    let (wall, top) = (Face::PosZ, Face::PosY);
+    for (face, way, eye, under_water, shows) in [
+        (wall, FALLING, before, false, true),
+        (wall, FALLING, behind, false, false),
+        (wall, FALLING, behind, true, true),
         // A step in a river, toward it and along it.
-        (3, behind, false, false),
-        (1, behind, false, false),
-        (STILL, behind, false, true),
+        (wall, 3, behind, false, false),
+        (wall, 1, behind, false, false),
+        (wall, STILL, behind, false, true),
+        (top, 1, above, false, true),
+        (top, 1, below, false, false),
+        (top, 1, below, true, true),
+        (top, STILL, below, false, true),
     ] {
         let view = WaterView {
             under_water,
             ..NO_JOIN
         };
-        let mut seen = |wall: bool| {
-            let wall = wall.then(|| sheet(Face::PosZ, [0; 3], (way, 0), MAX_FOAM, false));
-            frame(&mut renderer, wall.into_iter().collect(), eye, view)
+        let mut seen = |water: bool| {
+            let water = water.then(|| sheet(face, [0; 3], (way, 0), 2, false));
+            frame(&mut renderer, water.into_iter().collect(), eye, view)
         };
         let drawn = changed(&seen(false), &seen(true));
         assert!(
             if shows { drawn > 0.5 } else { drawn == 0.0 },
-            "way {way} from {}, under water {under_water}: {drawn} of it is drawn",
+            "{face:?}, way {way}, from {}, under water {under_water}: {drawn} of it is drawn",
             eye.0
         );
     }

@@ -5,7 +5,8 @@
 #![allow(dead_code)]
 
 /// One 16 x 16 quad of water surface, as the mesher makes a calm sea's: the
-/// top face of a node's water, lowered by the surface's drop.
+/// top face of a node's water, lowered by the surface's drop. Wound as the
+/// mesher winds a face, so that its front is its outside.
 pub fn sea_quad(coarser: Vec<cubara_render::NodeId>) -> cubara_render::WaterMesh {
     sea_quad_at(8, coarser)
 }
@@ -18,7 +19,7 @@ pub fn sea_quad_at(y: u32, coarser: Vec<cubara_render::NodeId>) -> cubara_render
     };
     cubara_render::WaterMesh {
         mesh: cubara_voxel::Mesh {
-            vertices: vec![corner(0, 0), corner(16, 0), corner(16, 16), corner(0, 16)],
+            vertices: vec![corner(0, 0), corner(0, 16), corner(16, 16), corner(16, 0)],
             indices: vec![0, 1, 2, 2, 3, 0],
             ..Default::default()
         },
@@ -40,7 +41,7 @@ pub fn water_wall(height: u32, drop: u32) -> cubara_render::WaterMesh {
     let (w, h) = (16, height);
     cubara_render::WaterMesh {
         mesh: cubara_voxel::Mesh {
-            vertices: vec![corner(0, 0), corner(w, 0), corner(w, h), corner(0, h)],
+            vertices: vec![corner(w, 0), corner(0, 0), corner(0, h), corner(w, h)],
             indices: vec![0, 1, 2, 2, 3, 0],
             ..Default::default()
         },

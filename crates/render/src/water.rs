@@ -29,11 +29,14 @@
 //! gone wherever the sea's node comes later in the buffer, and so is the
 //! river over its lip, which one sees the pool through. So **water that
 //! stands is drawn first, then the tops of water that runs, then its
-//! sides**, whichever order the nodes came in (`docs/WATER_FLOW.md` D18),
-//! and those sides from their outside only (`water.wgsl`): a side seen from
-//! outside is in front of every other face of its own water. The index
-//! buffer is three regions for it ([`IndexRegions`]). A world where nothing
-//! runs has one draw.
+//! sides**, whichever order the nodes came in (`docs/WATER_FLOW.md` D18).
+//! The index buffer is three regions for it ([`IndexRegions`]). A world
+//! where nothing runs has one draw.
+//!
+//! Water that runs is drawn from its outside only, by its winding
+//! ([`build_water_pipelines`]). Where a fall or a river's bend is seen from
+//! inside, it is seen through a nearer face of the same water, and drawn
+//! later it would lie over that one. An eye in the water sees every face.
 //!
 //! Water that stands keeps the order its mesh has, walls and all: where a
 //! cave cuts a lake its wall is as often seen through the lake's top as from
@@ -1004,12 +1007,19 @@ impl WaterArena {
     }
 
     /// Every index in use, directly, and no draw where there is nothing to
-    /// draw. The pipeline and its bind groups are the caller's (`scene.rs`).
-    pub(crate) fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// draw. The bind groups are the caller's (`scene.rs`), and the pipelines:
+    /// of water that `stands`, and of water that `runs`.
+    pub(crate) fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        [stands, runs]: [&wgpu::RenderPipeline; 2],
+    ) {
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        for draw in self.ledger.indices.draws() {
+        let pipelines = [stands, runs, runs];
+        for (draw, pipeline) in self.ledger.indices.draws().into_iter().zip(pipelines) {
             if !draw.is_empty() {
+                pass.set_pipeline(pipeline);
                 pass.draw_indexed(draw, 0, 0..1);
             }
         }
@@ -1079,16 +1089,31 @@ pub(crate) fn build_water_shader_and_layout(
     (shader, layout)
 }
 
+/// The two water pipelines of an eye in the air: of water that stands, whose
+/// surface is seen from below too (issue #341, decision 4), and of water that
+/// runs, which is seen from its outside only (the module's header).
+pub(crate) fn build_water_pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    constants: &[(&str, f64)],
+) -> [wgpu::RenderPipeline; 2] {
+    [None, Some(wgpu::Face::Back)].map(|cull| {
+        build_water_pipeline_from_module(device, format, shader, layout, constants, cull)
+    })
+}
+
 /// The water pipeline for `constants` ([`pipeline_constants`]): the packed
 /// vertex of the mesh pipeline, blended over what is drawn already, tested
-/// against its depth and writing none, and not culled -- the surface is seen
-/// from below too (issue #341, decision 4).
+/// against its depth and writing none.
 pub(crate) fn build_water_pipeline_from_module(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     constants: &[(&str, f64)],
+    cull_mode: Option<wgpu::Face>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("water-pipeline"),
@@ -1118,7 +1143,7 @@ pub(crate) fn build_water_pipeline_from_module(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None,
+            cull_mode,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {

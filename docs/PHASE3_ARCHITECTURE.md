@@ -6333,11 +6333,12 @@ of the two comes later is the order the nodes streamed in. The index buffer
 is therefore three regions (`IndexRegions`), each drawn by one direct
 `draw_indexed`, in that order whatever order the nodes came in: a quarter of
 the buffer for water that stands, and the rest for the tops and the sides of
-what runs, growing toward each other. Of water that runs the vertex stage
-draws a side from its outside only: seen from inside it is behind the top one
-looks through. Water that stands keeps the order it had, walls and all, so a
-world where nothing runs is drawn as it was, in one draw. Two tops of water
-that runs over one pixel are still unsorted (W1 there).
+what runs, growing toward each other. Water that runs is drawn from its
+outside only, by a pipeline that culls its back faces: a face seen from
+inside is behind the one it is seen through. For an eye in the water no face
+is culled. Water that stands keeps the order it had, walls and all, so a
+world where nothing runs is drawn as it was, in one draw. Two rivers' tops
+over one pixel are still unsorted (W1 there).
 
 *Amended by `WATER_FLOW.md` step L2 (D15): water that runs.* A water vertex
 also carries how its face runs -- the way, one of eight over the ground or

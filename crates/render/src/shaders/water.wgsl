@@ -164,15 +164,6 @@ fn vs_main(in: VsIn) -> WaterOut {
 
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    // A side of water that runs is drawn from its outside only: a fall seen
-    // through the river it comes from is behind that river's top, and the
-    // sides are drawn last (`water.rs`). An eye in the water sees every side
-    // from inside, and there they stay.
-    let side_that_runs = flow_dir != 0u && normal.y <= 0.0;
-    let from_inside = dot(normal, frame.eye.xyz - world_pos) < 0.0;
-    if side_that_runs && from_inside && uw_haze == 0.0 {
-        out.clip_pos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
     // In the dark water keeps less of it: no lake outshines the sky over it.
     let light = face_light(normal) * frame.zenith.w;
     // A sheet of falling water is as opaque whatever stands behind it: its

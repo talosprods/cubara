@@ -405,6 +405,7 @@ fn build_uw_pipelines(
             water.0,
             water.1,
             &water::with_haze(&water::pipeline_constants(constants, paint)),
+            None,
         ),
     )
 }
@@ -414,7 +415,7 @@ fn build_uw_pipelines(
 struct Rebuilt {
     lighting: Lighting,
     mesh: wgpu::RenderPipeline,
-    water: wgpu::RenderPipeline,
+    water: [wgpu::RenderPipeline; 2],
     /// The pipelines of the eye in water, per fragment.
     mesh_uw: wgpu::RenderPipeline,
     water_uw: wgpu::RenderPipeline,
@@ -445,10 +446,11 @@ pub struct SceneRenderer {
     /// pipeline is `pipeline` with another shader, so it is rebuilt wherever
     /// that one is, with the same constants.
     dissolve: Option<Dissolve>,
-    /// The voxel water's pipeline (issue #341; `water.wgsl`), its shader
-    /// and layout: lit by the mesh pipeline's constants, so rebuilt wherever
-    /// that one is, and swapped in with it.
-    water_pipeline: wgpu::RenderPipeline,
+    /// The voxel water's pipelines (issue #341; `water.wgsl`), of what
+    /// stands and of what runs, their shader and layout: lit by the mesh
+    /// pipeline's constants, so rebuilt wherever that one is, and swapped in
+    /// with it.
+    water_pipelines: [wgpu::RenderPipeline; 2],
     /// The mesh and water pipelines of the eye in water, per fragment
     /// (`mesh_uw`, `water_uw`): built always, chosen once a frame by whether
     /// the eye is in water ([`water::with_haze`]) and used by no frame whose
@@ -662,7 +664,7 @@ impl SceneRenderer {
             &textures_bgl,
             &depth_bgl,
         );
-        let water_pipeline = water::build_water_pipeline_from_module(
+        let water_pipelines = water::build_water_pipelines(
             device,
             format,
             &water_shader,
@@ -687,7 +689,7 @@ impl SceneRenderer {
             mesh_shader,
             mesh_layout,
             dissolve: None,
-            water_pipeline,
+            water_pipelines,
             water_shader,
             water_layout,
             water_paint,
@@ -843,7 +845,7 @@ impl SceneRenderer {
                     &constants,
                 );
             }
-            self.water_pipeline = water::build_water_pipeline_from_module(
+            self.water_pipelines = water::build_water_pipelines(
                 device,
                 self.format,
                 &self.water_shader,
@@ -869,7 +871,7 @@ impl SceneRenderer {
         self.water_uw = water_uw;
     }
 
-    /// Draw moving water with `look` from now on. The two water pipelines are
+    /// Draw moving water with `look` from now on. The water's pipelines are
     /// built anew here and now, for milliseconds: for `--water-look` before
     /// the first frame, not for a frame in play.
     pub fn set_water_look(&mut self, device: &wgpu::Device, look: cubara_voxel::WaterLook) {
@@ -881,18 +883,14 @@ impl SceneRenderer {
         self.wait_for_lighting_rebuild();
         self.water_paint.look = look;
         let constants = mesh_pipeline_constants(&self.pipeline_lighting, self.width, self.height);
-        let water = water::pipeline_constants(&constants, self.water_paint);
-        let build = |constants: &[(&'static str, f64)]| {
-            water::build_water_pipeline_from_module(
-                device,
-                self.format,
-                &self.water_shader,
-                &self.water_layout,
-                constants,
-            )
-        };
-        let pipelines = (build(&water), build(&water::with_haze(&water)));
-        (self.water_pipeline, self.water_uw) = pipelines;
+        self.water_pipelines = water::build_water_pipelines(
+            device,
+            self.format,
+            &self.water_shader,
+            &self.water_layout,
+            &water::pipeline_constants(&constants, self.water_paint),
+        );
+        self.rebuild_uw_pipelines(device, &constants);
     }
 
     pub fn aspect(&self) -> f32 {
@@ -953,7 +951,7 @@ impl SceneRenderer {
             let constants = mesh_pipeline_constants(&lighting, width, height);
             let mesh =
                 build_mesh_pipeline_from_module(&device, format, &shader, &layout, &constants);
-            let water = water::build_water_pipeline_from_module(
+            let water = water::build_water_pipelines(
                 &device,
                 format,
                 &water_shader,
@@ -1044,7 +1042,7 @@ impl SceneRenderer {
     /// their neighbours, nor the water by another than its shore.
     fn land(&mut self, rebuilt: Rebuilt) {
         self.pipeline = rebuilt.mesh;
-        self.water_pipeline = rebuilt.water;
+        self.water_pipelines = rebuilt.water;
         self.mesh_uw = rebuilt.mesh_uw;
         self.water_uw = rebuilt.water_uw;
         self.pipeline_lighting = rebuilt.lighting;
@@ -1588,16 +1586,16 @@ impl SceneRenderer {
                     multiview_mask: None,
                 });
                 if let Some(w) = water.filter(|w| w.arena.drawn_indices() > 0) {
-                    pass.set_pipeline(if in_water {
-                        &self.water_uw
-                    } else {
-                        &self.water_pipeline
-                    });
                     pass.set_bind_group(0, &self.camera_bind_group, &[]);
                     pass.set_bind_group(1, w.arena.origins_bind_group(), &[]);
                     pass.set_bind_group(2, &self.texture_bind_group, &[]);
                     pass.set_bind_group(3, &self.depth_bind_group, &[]);
-                    w.arena.encode(&mut pass);
+                    let pipelines = if in_water {
+                        [&self.water_uw; 2]
+                    } else {
+                        self.water_pipelines.each_ref()
+                    };
+                    w.arena.encode(&mut pass, pipelines);
                     encoded.water = true;
                 }
                 // The tint of water over everything, last, while the eye is

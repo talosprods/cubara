@@ -133,7 +133,7 @@ fn block(x: i32, y: i32, z: i32, [grass, soil, stone]: [BlockId; 3]) -> BlockId 
 }
 
 /// One face of water: its corners in blocks across and sixteenths up, going
-/// round it, and how it runs.
+/// round it to the left as seen from outside, and how it runs.
 struct WaterFace {
     corners: [[i32; 3]; 4],
     face: Face,
@@ -180,9 +180,9 @@ fn water_faces() -> Vec<WaterFace> {
                     foam: 2,
                 })
             };
-            side(Face::PosX, [[x + 1, z], [x + 1, z + 1]], [over[1]; 2]);
+            side(Face::PosX, [[x + 1, z + 1], [x + 1, z]], [over[1]; 2]);
             if z == foot.start {
-                side(Face::NegZ, [[x, z], [x + 1, z]], over);
+                side(Face::NegZ, [[x + 1, z], [x, z]], [over[1], over[0]]);
             }
             if z == foot.end - 1 {
                 side(Face::PosZ, [[x, z + 1], [x + 1, z + 1]], over);
