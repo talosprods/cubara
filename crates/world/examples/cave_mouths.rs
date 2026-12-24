@@ -11,7 +11,8 @@
 //! as long as its contour is at the height asked.
 //!
 //! After the numbers come the places, each as what `--screenshot` wants to know:
-//! `--eye X,Y,Z --look DX,DY,DZ`.
+//! `--eye X,Y,Z --look DX,DY,DZ`. Among them the shortest ways on foot from a mouth to a
+//! great hall, with what a person sees on the way.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -30,6 +31,10 @@ const TILE: i32 = 64;
 const DRAWN: f64 = 130.0;
 /// The cosine of half the angle that a picture shows.
 const VIEW: f64 = 0.82;
+/// How near an eye comes to a mouth at the least, in blocks.
+const NEAR: i32 = 15;
+/// How many blocks of floor a way in is looked for on.
+const FLOOR: usize = 60_000;
 
 struct Mouth {
     /// Its blocks, and under each how high its own column stands over it.
@@ -189,7 +194,7 @@ fn view(eye: [f64; 3], at: [f64; 3]) -> String {
 fn from_the_ground(gen: &WorldGen, mouth: &Mouth, far: i32) -> Option<[f64; 3]> {
     let at = mouth.middle();
     let side = [-mouth.out[1], mouth.out[0]];
-    let places = (8..=far).rev().step_by(4).flat_map(|k| {
+    let places = (NEAR..=far).rev().step_by(4).flat_map(|k| {
         [0, 8, -8, 16, -16].map(move |s| [0, 1].map(|a| mouth.out[a] * k + side[a] * s))
     });
     let eyes = places.map(|[dx, dz]| {
@@ -216,6 +221,28 @@ fn from_the_air(gen: &WorldGen, mouth: &Mouth, far: f64) -> Option<[f64; 3]> {
         ]
     });
     eyes.into_iter().find(|eye| sees(gen, *eye, at))
+}
+
+/// The eye of a person in a boat on running water: the nearest one that sees a mouth.
+fn from_the_river(gen: &WorldGen, mouth: &Mouth) -> Option<[f64; 3]> {
+    let at = mouth.middle();
+    let far = DRAWN as i32 / 4;
+    let row = |i: i32| (-far..=far).map(move |j| [i * 4, j * 4]);
+    let off = |[i, j]: &[i32; 2]| i * i + j * j;
+    let mut places: Vec<[i32; 2]> = (-far..=far).flat_map(row).collect();
+    places.retain(|place| off(place) >= NEAR * NEAR);
+    places.sort_by_key(off);
+    places.into_iter().find_map(|[dx, dz]| {
+        let [x, z] = [at[0] as i32 + dx, at[2] as i32 + dz];
+        let column = gen.column(x, z);
+        let top = column.water_top.filter(|_| column.flow != 0)?;
+        let eye = [
+            f64::from(x) + 0.5,
+            f64::from(top + 1) + EYE,
+            f64::from(z) + 0.5,
+        ];
+        sees(gen, eye, at).then_some(eye)
+    })
 }
 
 /// The mouths of a square, by the kilometre or by the square kilometre.
@@ -246,11 +273,16 @@ fn tall_and_slits(mouths: Vec<Mouth>) -> (Vec<Mouth>, Vec<Mouth>) {
     mouths.into_iter().partition(|m| m.high() >= 2)
 }
 
-fn views(gen: &WorldGen, name: &str, mouths: &[Mouth], far: i32) {
-    // The largest first, and what stands level with the ground before what does not.
-    let mut best: Vec<&Mouth> = mouths.iter().collect();
+/// The mouths of one kind.
+fn those(mouths: &[Mouth], is_one: impl Fn(&Mouth) -> bool) -> Vec<&Mouth> {
+    mouths.iter().filter(|m| is_one(m)).collect()
+}
+
+/// The largest of these mouths, and where to stand to look at them.
+fn views(gen: &WorldGen, name: &str, mouths: &[&Mouth], [most, far]: [i32; 2]) {
+    let mut best = mouths.to_vec();
     best.sort_by_key(|m| (-(m.blocks.len() as i32), m.floor()));
-    for mouth in best.iter().take(6) {
+    for mouth in best.into_iter().take(most as usize) {
         let at = mouth.middle();
         let [x, y, z] = at.map(|v| v.floor() as i32);
         println!(
@@ -260,11 +292,140 @@ fn views(gen: &WorldGen, name: &str, mouths: &[Mouth], far: i32) {
         );
         for (from, eye) in [
             ("ground", from_the_ground(gen, mouth, far)),
+            ("river", from_the_river(gen, mouth)),
             ("air", from_the_air(gen, mouth, f64::from(far))),
         ] {
             if let Some(eye) = eye {
                 println!("    {from}: {}", view(eye, at));
             }
+        }
+    }
+}
+
+/// Whether a person can stand in a block: rock under it, air in it and over it.
+fn stands(gen: &WorldGen, [x, y, z]: [i32; 3]) -> bool {
+    gen.is_solid(x, y - 1, z) && (y..y + 2).all(|row| !gen.is_solid(x, row, z))
+}
+
+/// Where a person comes who takes a step: up a block with a jump, or down three at most.
+/// Under the ground alone.
+fn step(gen: &WorldGen, [x, y, z]: [i32; 3], [dx, dz]: [i32; 2]) -> Option<[i32; 3]> {
+    let there = [0, 1, -1, -2, -3].map(|dy| [x + dx, y + dy, z + dz]);
+    there.into_iter().find(|&at @ [i, row, k]| {
+        // His head goes over the higher of the two floors.
+        let head = row.max(y) + 1;
+        stands(gen, at)
+            && (row..=head).all(|row| !gen.is_solid(i, row, k))
+            && !gen.is_solid(x, head, z)
+            && row < gen.surface_height(i, k)
+    })
+}
+
+/// The shortest way on foot from a mouth to a place, block by block.
+fn way_in(
+    gen: &WorldGen,
+    mouth: &Mouth,
+    is_there: &dyn Fn([i32; 3]) -> bool,
+) -> Option<Vec<[i32; 3]>> {
+    let floor = mouth.blocks.keys().filter(|at| stands(gen, **at));
+    let first = *floor.min_by_key(|at| at[1])?;
+    let mut before = BTreeMap::from([(first, first)]);
+    let mut next = VecDeque::from([first]);
+    while let Some(at) = next.pop_front().filter(|_| before.len() < FLOOR) {
+        if is_there(at) {
+            let back = |at: &[i32; 3]| Some(before[at]).filter(|other| other != at);
+            let mut way: Vec<_> = std::iter::successors(Some(at), back).collect();
+            way.reverse();
+            return Some(way);
+        }
+        for to in GROUND_DIRECTIONS
+            .into_iter()
+            .filter_map(|way| step(gen, at, way))
+        {
+            before.entry(to).or_insert_with(|| {
+                next.push_back(to);
+                at
+            });
+        }
+    }
+    None
+}
+
+/// The eye of a person at a place on a way, in the middle of the passage: over the block
+/// of floor near it that has the most air round it.
+fn eye_near(gen: &WorldGen, at: [i32; 3]) -> [f64; 3] {
+    let eye = |[x, y, z]: [i32; 3]| {
+        let [x, z] = [x, z].map(|v| f64::from(v) + 0.5);
+        [x, f64::from(y) + EYE, z]
+    };
+    let air = |[x, y, z]: [i32; 3]| {
+        let is_free = |r: &i32| {
+            let round = GROUND_DIRECTIONS.map(|[dx, dz]| [x + dx * r, z + dz * r]);
+            round.iter().all(|&[i, k]| !gen.is_solid(i, y + 1, k))
+        };
+        (1..12).take_while(is_free).count()
+    };
+    let near = (0..49).map(|k| [at[0] + k % 7 - 3, at[1], at[2] + k / 7 - 3]);
+    let floor = near.filter(|&to| stands(gen, to) && sees(gen, eye(at), eye(to)));
+    eye(floor.max_by_key(|&to| air(to)).unwrap_or(at))
+}
+
+/// The shortest ways on foot from these mouths to a great hall, and what a person sees
+/// who takes one: every sixteen blocks as far along it as he sees, near its beginning the
+/// mouth behind him, and at its end the hall.
+fn ways_to_a_hall(gen: &WorldGen, land: &Land, mouths: &[&Mouth]) {
+    let valley = |square: [i32; 2]| gen.maps().valley_level(square);
+    let [x0, z0] = land.min;
+    let high = land.tops.iter().copied().max().unwrap_or(0);
+    let max = [x0 + land.side, high, z0 + land.side];
+    let cracks = Network::new(gen.maps().seed()).over(&valley, [x0, 0, z0], max);
+    let hall = |piece: &Piece| match *piece {
+        Piece::Room {
+            at, floor, radii, ..
+        } if radii[0] >= 20 => Some((at.map(|v| v.div_euclid(16) as i32), floor, radii)),
+        _ => None,
+    };
+    let halls: Vec<_> = cracks
+        .pieces()
+        .filter_map(|(_, piece)| hall(piece))
+        .collect();
+    // The hall he stands in, so far from its wall that he has the whole of it before him.
+    let hall_at = |[x, y, z]: [i32; 3]| {
+        halls.iter().find(|([i, k], floor, radii)| {
+            let is_in = |off: i32, radius: i32| off.abs() * 3 <= radius * 2;
+            is_in(x - i, radii[0]) && is_in(z - k, radii[1]) && (y - floor).abs() <= 3
+        })
+    };
+    let is_there = |at: [i32; 3]| hall_at(at).is_some();
+    let ways = mouths.iter().filter_map(|m| way_in(gen, m, &is_there));
+    let mut ways: Vec<_> = ways.collect();
+    ways.sort_by_key(Vec::len);
+    println!(
+        "  {} of {} mouths lead to a great hall on foot",
+        ways.len(),
+        mouths.len()
+    );
+    for way in ways.iter().take(4) {
+        let last = way[way.len() - 1];
+        println!(
+            "  a way of {} blocks from {:?} to {last:?}",
+            way.len(),
+            way[0]
+        );
+        for k in (0..way.len()).step_by(16) {
+            let here = eye_near(gen, way[k]);
+            let on = |j: usize| eye_near(gen, way[j]);
+            let mut ahead = (k + 1..way.len().min(k + 64)).rev();
+            if let Some(j) = ahead.find(|&j| sees(gen, here, on(j))) {
+                println!("    after {k}, {} on: {}", j - k, view(here, on(j)));
+            }
+            if k == 16 && sees(gen, here, on(0)) {
+                println!("    after {k}, back: {}", view(here, on(0)));
+            }
+        }
+        if let Some(([i, k], floor, _)) = hall_at(last) {
+            let middle = [*i, floor + 4, *k].map(f64::from);
+            println!("    in the hall: {}", view(eye_near(gen, last), middle));
         }
     }
 }
@@ -427,7 +588,8 @@ fn main() {
     for (name, at) in gate {
         let (land, open) = openings(&gen, at, 1_024);
         let all = count(name, &land, &open);
-        views(&gen, name, &tall_and_slits(all).0, 40);
+        let (tall, _) = tall_and_slits(all);
+        views(&gen, name, &those(&tall, |_| true), [6, 40]);
     }
     let (land, open) = openings(&gen, CANYON, 2_048);
     let all = count("canyon", &land, &open);
@@ -450,11 +612,19 @@ fn main() {
         all.len() as f64 / wall
     );
     let (tall, slits) = tall_and_slits(all);
-    views(&gen, "canyon", &tall, 100);
+    let on_foot = those(&tall, |m| m.floor() - m.ground <= 2);
+    views(&gen, "level with the ground", &on_foot, [22, 40]);
+    ways_to_a_hall(&gen, &land, &on_foot);
+    let is_in_a_wall = |m: &Mouth| m.floor() - m.ground > 8;
+    views(&gen, "in the wall", &those(&tall, is_in_a_wall), [8, 40]);
+    let is_thin = |m: &Mouth| m.blocks.values().all(|&over| over < 8);
+    views(
+        &gen,
+        "only with the thin roof",
+        &those(&tall, is_thin),
+        [6, 24],
+    );
     before_the_walls(&gen, &land, "mouths", (&tall, DRAWN));
     before_the_walls(&gen, &land, "slits one block high", (&slits, 50.0));
-    let is_thin = |m: &Mouth| m.blocks.values().all(|&over| over < 8);
-    let thin: Vec<Mouth> = tall.into_iter().filter(is_thin).collect();
-    views(&gen, "canyon, only with the thin roof", &thin, 24);
     inside(&gen, gate[0].1);
 }

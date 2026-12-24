@@ -14,6 +14,8 @@
 //!   floor. A ramp fades as it leaves the storey; a shaft down is a black dot;
 //! - `section-*.ppm`: an upright cut from that valley through the highest hill
 //!   beside it, every storey. What lies in 64 blocks of depth is seen in it;
+//! - `above-chosen.ppm`: the same hill from above, the cut from left to right as in its
+//!   own picture and between two lines, with the four main storeys, the lower the paler;
 //! - `walk-*.ppm`: what a person sees in two galleries of that storey, the nearest one
 //!   and the one that climbs most, and `hall-*.ppm` in the three great halls that are
 //!   nearest. With a light of its own, not the game's.
@@ -494,6 +496,55 @@ impl Cut {
     }
 }
 
+impl Cut {
+    /// How much land the hill from above shows, across the cut.
+    const ABOVE: i32 = 704;
+
+    /// The hill of the cut from above, and the caves on the storeys from `lowest` up.
+    fn above(&self, land: &Land, caves: &Caves, lowest: i32) -> Picture {
+        let map = map_of(land);
+        let mut picture = Picture::new(self.long, Self::ABOVE);
+        let aside = (Self::ABOVE - Self::DEPTH) / 2;
+        for j in 0..Self::ABOVE {
+            for i in 0..self.long {
+                let at @ [x, z] = self.column(i, j - aside);
+                let [column, row] = [0, 1].map(|a| at[a] - land.min[a]);
+                let colour = map.pixels[(row * map.wide + column) as usize];
+                picture.lay(i, j, colour, 1.0);
+                // A line for every 16 blocks that the land rises.
+                let part = |at: [i32; 2]| land.at(at).0.div_euclid(16);
+                if part(at) != part([x + 1, z]) || part(at) != part([x, z + 1]) {
+                    picture.lay(i, j, [104.0, 92.0, 70.0], 0.35);
+                }
+                if j == aside - 1 || j == aside + Self::DEPTH {
+                    picture.lay(i, j, [40.0, 40.0, 40.0], 0.6);
+                }
+            }
+        }
+        let colours = caves.colours();
+        let mut pieces: Vec<_> = caves.cracks.pieces().collect();
+        pieces.sort_by_key(|(reach, _)| reach.min[1]);
+        for (reach, piece) in pieces {
+            for z in reach.min[2]..=reach.max[2] {
+                for x in reach.min[0]..=reach.max[0] {
+                    let rows = piece.rows(x, z, WHOLE);
+                    let is_under = rows.start < land.at([x, z]).0 - ROOF;
+                    if rows.is_empty() || rows.start < lowest - SWAY || !is_under {
+                        continue;
+                    }
+                    let cave = caves.cave_at(piece, [x, z]);
+                    let colour = cave.and_then(|id| colours.get(&id)).unwrap_or(&GREY);
+                    let up = f64::from(storey_of(rows.start) - lowest) / f64::from(3 * STOREY);
+                    let off = [x - self.from[0], z - self.from[1]];
+                    let [i, j] = [off[self.axis], off[1 - self.axis] + aside];
+                    picture.lay(i, j, colour.map(f64::from), 0.4 + 0.6 * up.min(1.0));
+                }
+            }
+        }
+        picture
+    }
+}
+
 /// How far round an eye the blocks of a cave are looked at.
 const SIGHT: i32 = 160;
 
@@ -916,6 +967,8 @@ fn main() {
             sight(&net, &valley, cracks, floor)
         );
         if name == "chosen" {
+            cut.above(&near, &on_foot[0], floor - STOREY)
+                .write(&folder.join("above-chosen.ppm"));
             for (k, (eye, ahead)) in three_halls(cracks, [x, z]).into_iter().enumerate() {
                 look(&round(&net, &valley, eye), eye, ahead)
                     .write(&folder.join(format!("hall-{k}.ppm")));
