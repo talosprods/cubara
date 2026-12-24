@@ -239,57 +239,197 @@ fn the_river_under_a_dropped_lake_runs_in_its_bed() {
     );
 }
 
-/// **No river's bed rises downstream across a joint**: where one line of a river ends on
-/// the node the next begins (the lines of `Hydro::remember` are one a node and its upstream
-/// arm), the bed of the downstream line's first point is no more than a quarter block above
-/// the upstream line's last, in 400 blocks of a lake's outline. The raise at a lake's level
-/// (`remember`) once held only the line that enters the lake, so the line upstream of it,
-/// ending lower, stepped up at the joint: 70 to 93 joints a seed, the worst 9.4 blocks.
+/// The map levels the game asks its rivers at (`lod_level`): 3 under the blocks and the
+/// near quads, 2 and 1 under the far ones.
+const GAME_LEVELS: [usize; 3] = [1, 2, 3];
+
+/// Whether lake `l` is looked at on map level `level`: on its own level and the next always,
+/// two or three levels finer (thousands of nodes round one lake) every eighth lake by its id.
+fn looked_at(l: &Lake, level: usize) -> bool {
+    level >= l.level as usize && (level - l.level as usize <= 1 || l.id % 8 == 0)
+}
+
+/// The two ends of every line of `near` with two points or more.
+fn ends(near: &hydro::Near) -> Vec<(hydro::PiecePoint, hydro::PiecePoint)> {
+    near.pieces()
+        .filter(|(_, p)| p.len() >= 2)
+        .map(|(_, p)| (p[0], p[p.len() - 1]))
+        .collect()
+}
+
+/// Whether line `a` ends where line `b` starts: one point of the maps, drawn twice.
+fn joined(a: &hydro::PiecePoint, b: &hydro::PiecePoint) -> bool {
+    (a.x - b.x).abs() < 0.5 && (a.z - b.z).abs() < 0.5
+}
+
+/// **The river into one lake**, on map level `level`: from every wet line that ends on the
+/// lake's shore, up the river over at most `HOPS` joints, the joints met and the most the bed
+/// rises going downstream across one (1/256 block; 0 or less: none rises). `None`: no river
+/// runs in.
+fn the_way_in(
+    hy: &hydro::Hydro,
+    near: &mut hydro::Near,
+    l: &Lake,
+    level: usize,
+) -> Option<(usize, i32)> {
+    use crate::worldgen::map::node::wet_state;
+    const HOPS: usize = 10;
+    let e = LAKE_REACH * l.r + 8.0 * crate::worldgen::map::SPACING[level];
+    hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], level, near);
+    let lines = ends(near);
+    let top = hydro::bed_height(l.h);
+    let mut at: Vec<usize> = (0..lines.len())
+        .filter(|&i| {
+            let end = &lines[i].1;
+            end.state == wet_state::WET && end.bed == top && l.sdf(end.x, end.z).abs() < 1.5
+        })
+        .collect();
+    if at.is_empty() {
+        return None;
+    }
+    let mut seen = vec![false; lines.len()];
+    let (mut joints, mut worst) = (0usize, i32::MIN);
+    for _ in 0..HOPS {
+        let mut next = Vec::new();
+        for &b in &at {
+            for a in 0..lines.len() {
+                if a == b || !joined(&lines[a].1, &lines[b].0) {
+                    continue;
+                }
+                joints += 1;
+                worst = worst.max(lines[b].0.bed - lines[a].1.bed);
+                if !seen[a] {
+                    seen[a] = true;
+                    next.push(a);
+                }
+            }
+        }
+        at = next;
+    }
+    Some((joints, worst.max(0)))
+}
+
+/// **The rivers into the lakes, measured**: per map level the game asks, of the wet lakes
+/// with a river running in, how many have a joint on the way in where the bed steps up by
+/// more than one block and by more than three, and the worst.
 #[test]
-#[ignore = "known fault, review of #583 finding 2: two of 1,168 joints near lakes step up (worst 0.77 block); raising the lines upstream by distance made it worse (14 joints, worst 52 blocks)"]
-fn no_river_rises_downstream_across_a_joint_near_a_lake() {
-    use super::hydro::Near;
-    let (mut joints, mut up, mut worst) = (0usize, 0usize, 0i32);
+#[ignore = "a measurement; prints its table"]
+fn the_joints_into_the_lakes_measured() {
+    let mut rows = [[0usize; 4]; 4];
+    let mut worst = [0i32; 4];
     for seed in [1000u64, 2000, 3000] {
         let gen = WorldGen::new(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
-        let mut near = Near::default();
-        for l in wet_lakes(&gen).iter().filter(|l| l.level >= 1) {
-            let e = LAKE_REACH * l.r + 400.0;
-            hy.near_area_of_level(
-                [l.x - e, l.z - e],
-                [l.x + e, l.z + e],
-                l.level as usize,
-                &mut near,
-            );
-            let all: Vec<_> = near.pieces().collect();
-            for (_, a) in &all {
-                let Some(end) = a.last() else { continue };
-                if l.sdf(end.x, end.z) > 400.0 {
+        let mut near = hydro::Near::default();
+        for l in wet_lakes(&gen) {
+            for level in GAME_LEVELS {
+                if !looked_at(&l, level) {
                     continue;
                 }
-                for (_, b) in &all {
-                    let Some(start) = b.first() else { continue };
-                    if std::ptr::eq(*a, *b)
-                        || (start.x - end.x).abs() > 3.0
-                        || (start.z - end.z).abs() > 3.0
-                    {
-                        continue;
-                    }
-                    joints += 1;
-                    let rise = start.bed - end.bed;
-                    if rise > 64 {
-                        up += 1;
-                        worst = worst.max(rise);
-                    }
+                rows[level][0] += 1;
+                let Some((_, rise)) = the_way_in(&hy, &mut near, &l, level) else {
+                    continue;
+                };
+                rows[level][1] += 1;
+                rows[level][2] += usize::from(rise > 256);
+                rows[level][3] += usize::from(rise > 768);
+                worst[level] = worst[level].max(rise);
+                if rise > 768 {
+                    println!(
+                        "seed {seed} level {level}: lake {:x} of level {} at ({:.0}, {:.0}) r {:.0}: {:.2} blocks",
+                        l.id, l.level, l.x, l.z, l.r, f64::from(rise) / 256.0
+                    );
                 }
             }
         }
     }
+    println!("| Map level | Lakes looked at | With a river in | Step over 1 block | Over 3 blocks | Worst |");
+    println!("|---|---|---|---|---|---|");
+    let mut sum = [0usize; 4];
+    for level in GAME_LEVELS {
+        let r = rows[level];
+        println!(
+            "| {level} | {} | {} | {} ({:.1}%) | {} ({:.1}%) | {:.2} |",
+            r[0],
+            r[1],
+            r[2],
+            100.0 * r[2] as f64 / r[1].max(1) as f64,
+            r[3],
+            100.0 * r[3] as f64 / r[1].max(1) as f64,
+            f64::from(worst[level]) / 256.0
+        );
+        for (s, v) in sum.iter_mut().zip(r) {
+            *s += v;
+        }
+    }
+    println!(
+        "| all | {} | {} | {} ({:.1}%) | {} ({:.1}%) | {:.2} |",
+        sum[0],
+        sum[1],
+        sum[2],
+        100.0 * sum[2] as f64 / sum[1].max(1) as f64,
+        sum[3],
+        100.0 * sum[3] as f64 / sum[1].max(1) as f64,
+        f64::from(worst.into_iter().max().unwrap_or(0)) / 256.0
+    );
+}
+
+/// **No river's bed rises downstream across a joint**: where one line of a river ends on
+/// the node the next begins (the lines of `Hydro::remember` are one a node and its upstream
+/// arm), the bed of the downstream line's first point is no more than a quarter block above
+/// the upstream line's last, in 400 blocks of a lake's outline, on every map level the game
+/// asks its rivers at, over five seeds. The raise at a lake's level (`remember`) once held
+/// only the line that enters the lake, so the line upstream of it, ending lower, stepped up
+/// at the joint: 70 to 93 joints a seed, the worst 9.4 blocks (issue #599).
+#[test]
+fn no_river_rises_downstream_across_a_joint_near_a_lake() {
+    use super::hydro::Near;
+    let (mut joints, mut up, mut worst) = (0usize, 0usize, 0i32);
+    for seed in [1000u64, 2000, 3000, 4000, 5000] {
+        let gen = WorldGen::new(seed);
+        let hy = hydro::Hydro::new(gen.maps().clone());
+        let mut near = Near::default();
+        let (mut here, mut up_here) = (0usize, 0usize);
+        for l in wet_lakes(&gen) {
+            for level in GAME_LEVELS {
+                if !looked_at(&l, level) {
+                    continue;
+                }
+                let e = LAKE_REACH * l.r + 400.0;
+                hy.near_area_of_level([l.x - e, l.z - e], [l.x + e, l.z + e], level, &mut near);
+                let all = ends(&near);
+                for (i, (_, end)) in all.iter().enumerate() {
+                    if l.sdf(end.x, end.z) > 400.0 {
+                        continue;
+                    }
+                    for (k, (start, _)) in all.iter().enumerate() {
+                        if i == k || !joined(end, start) {
+                            continue;
+                        }
+                        here += 1;
+                        let rise = start.bed - end.bed;
+                        if rise > 64 {
+                            up_here += 1;
+                            worst = worst.max(rise);
+                            if up_here <= 5 {
+                                println!(
+                                    "seed {seed} level {level}: lake {:x} of level {}: the bed rises {rise}/256 at ({:.0}, {:.0})",
+                                    l.id, l.level, end.x, end.z
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("seed {seed}: {here} joints near lakes, {up_here} step up");
+        assert!(here > 0, "seed {seed}: no joint was looked at");
+        joints += here;
+        up += up_here;
+    }
     println!(
         "{joints} joints near lakes, {up} step up over a quarter block, the worst {worst}/256"
     );
-    assert!(joints > 0, "no joint was looked at");
     assert_eq!(
         up, 0,
         "a river's bed steps up downstream across a joint near a lake"
