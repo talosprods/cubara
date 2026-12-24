@@ -1638,6 +1638,12 @@ impl MeshPool {
         self.in_flight.contains_key(&node)
     }
 
+    /// The nodes in flight that no worker has taken yet: what a measurement
+    /// tells a full queue from a slow mesh by (issue #492).
+    pub fn queued(&self) -> std::collections::HashSet<NodeKey> {
+        self.waiting.lock().jobs.iter().map(|j| j.node).collect()
+    }
+
     /// The nodes currently being meshed (so the caller can unload ones that
     /// fell out of range before their mesh was ready).
     pub fn in_flight(&self) -> impl ExactSizeIterator<Item = NodeKey> + '_ {

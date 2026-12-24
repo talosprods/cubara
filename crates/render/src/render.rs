@@ -1503,6 +1503,13 @@ impl Renderer {
         self.uploads.inserting()
     }
 
+    /// Every node in the arena, and whether it is on its way out: a detail
+    /// swap that slides or dissolves draws what it replaces until it is over.
+    /// For a measurement (issue #492).
+    pub fn resident_nodes(&self) -> impl Iterator<Item = (NodeId, bool)> + '_ {
+        self.arena.ids().map(|id| (id, self.fades.leaving(id)))
+    }
+
     /// The world-space bounds of every node the last frame stopped drawing:
     /// the swaps it applied, the point where the outgoing nodes leave
     /// ([`crate::uploads`]). What `--bench flight` measures a pop against

@@ -281,6 +281,12 @@ impl Fades {
         })
     }
 
+    /// Whether `id` is on its way out: drawn until its fade is over.
+    pub fn leaving(&self, id: NodeId) -> bool {
+        self.slides.get(&id).is_some_and(|s| s.leaving.is_some())
+            || self.dissolves.get(&id).is_some_and(|d| d.leaving)
+    }
+
     /// Whether `id`'s trees are drawn now: not while it rises (amendment C).
     pub fn trees_drawn(&self, id: NodeId) -> bool {
         self.slides.get(&id).is_none_or(|s| s.trees)

@@ -673,7 +673,10 @@ pub struct Flight {
     /// Frames per second the flight is paced at: a monitor's refresh rate,
     /// since the renderer uploads a fixed number of meshes per frame.
     pub fps: u32,
-    /// How often a frame is kept to compare, in seconds of flight.
+    /// How often a frame is kept to compare, in seconds of flight. 0: none
+    /// is, and no hole is checked -- the real-time pass alone, for what it
+    /// says by itself (`SWAP LAG`, `LATE NODES`, the work) in the flight's
+    /// own time.
     pub every: f32,
     pub size: (u32, u32),
     pub quality: FarQuality,
@@ -2458,12 +2461,17 @@ pub fn fly_with(
     let mut frame_work: Vec<FrameWork> = Vec::new();
     let mut holes: Option<HoleTracker> = None;
     let mut pops = Vec::new();
+    let mut late_nodes = crate::late_nodes::LateTally::default();
     // The most nodes resident at a kept frame, and how many of each level
     // were drawn then: what a ring schedule costs in nodes (issue #492).
     let mut most_nodes = (0usize, [0usize; 4]);
     let start = Instant::now();
     let mut next_frame = start;
-    let mut next_keep = 0.0;
+    let mut next_keep = if flight.every > 0.0 {
+        0.0
+    } else {
+        f32::INFINITY
+    };
     // The real-time pass's clock: the detail swaps slide by the time each
     // frame really took, as in the game (#380 decision 4).
     let mut last_t = 0.0f32;
@@ -2488,6 +2496,25 @@ pub fn fly_with(
         }
         eyes.push((t, eye));
         open_swaps.push(live.nodes.open_swaps());
+        // What stands near the eye coarser than its ring (#492), in view if
+        // its box is.
+        let view = pose(flight, eye).view_proj(aspect, cubara_render::anchor::ORIGIN);
+        let late: Vec<crate::late_nodes::Late> = live
+            .nodes
+            .late_near(&live.renderer, eye, crate::late_nodes::NEAR_BLOCKS)
+            .into_iter()
+            .map(|(node, waits)| {
+                let (lo, hi) = cubara_world::node::node_box(node);
+                let blocks = |c: [i32; 3]| c.map(|v| (v * 16) as f32);
+                let on_screen = screen_box(blocks(lo), blocks(hi), view, width, height);
+                crate::late_nodes::Late {
+                    node,
+                    waits,
+                    in_view: on_screen.is_some(),
+                }
+            })
+            .collect();
+        late_nodes.frame(f64::from(t), step.as_secs_f64(), &late);
         // A swap this frame applied (nodes left the arena): its pop is what
         // changed inside the leavers' screen boxes since the frame before.
         let swapped = live.renderer.swapped_out();
@@ -2587,6 +2614,7 @@ pub fn fly_with(
         most_nodes.0,
         most_nodes.1
     );
+    log::info!("{}", late_nodes.line());
     drop(live);
     let (candidates, counts) = holes.map_or((Vec::new(), Vec::new()), |h| {
         let counts = h.counts();
@@ -2621,7 +2649,7 @@ pub fn fly_with(
         let frame = frame as u32;
         let kept_here = kept.remove(&frame);
         let cands = &candidates[frame as usize];
-        let check = !cands.is_empty() && {
+        let check = flight.every > 0.0 && !cands.is_empty() && {
             candidate_frames += 1;
             (candidate_frames - 1).is_multiple_of(FINISHED_CHECK_EVERY)
         };

@@ -1336,6 +1336,11 @@ impl ChunkArena {
         self.slots.contains_key(&id)
     }
 
+    /// Every resident node, in `NodeId` order.
+    pub fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.keys().copied()
+    }
+
     /// `id`'s slot in the node-origins buffer, if resident -- what a
     /// node-relative tree instance carries (`TreeArena::insert`) so
     /// `trees.wgsl` can add the same origin `mesh.wgsl` does.

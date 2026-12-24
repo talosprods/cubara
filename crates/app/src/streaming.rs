@@ -22,6 +22,7 @@ use cubara_world::{World, WorldSnapshot};
 
 use crate::far_streaming::{hole_in_blocks, VoxelBox};
 use crate::frame_work::{Count, Laps, Phase};
+use crate::late_nodes::Waits;
 use crate::threads::{ThreadBudget, SEARCH_THREADS};
 
 /// How many times sooner detail coarsens with height and depth than with
@@ -3341,6 +3342,59 @@ impl NodeStreaming {
         let mut nodes: Vec<NodeKey> = loading_nodes(&self.visible, &self.resident);
         nodes.sort();
         boxes_in_blocks(nodes)
+    }
+
+    /// **The drawn nodes near `eye` that are coarser than their ring says**,
+    /// and what each one waits for (issue #492, [`crate::late_nodes`]): of
+    /// what `renderer` has in its arena, not of `resident` -- a node let go
+    /// here is drawn until its replacements are uploaded. One whose
+    /// replacements are drawn and that is only fading out is not late.
+    /// Nothing in a frame of the game asks.
+    pub fn late_near(
+        &self,
+        renderer: &Renderer,
+        eye: [f32; 3],
+        within: f32,
+    ) -> Vec<(NodeKey, Waits)> {
+        let center = ChunkCoord::from_world_pos(eye);
+        let late: Vec<NodeKey> = renderer
+            .resident_nodes()
+            .filter(|&(id, leaving)| id.level > 0 && !leaving)
+            .map(|(id, _)| NodeKey::new(id.level, id.pos))
+            .filter(|&n| crate::late_nodes::blocks_to(n, eye) < within)
+            .filter(|&n| {
+                let rings = self.rings.schedule();
+                node::coarser_than_its_ring(n, center, VERTICAL_LOD_SQUASH, rings)
+            })
+            .collect();
+        if late.is_empty() {
+            return Vec::new();
+        }
+        let queued = self.mesh_pool.queued();
+        let mut tiling = Vec::new();
+        let waits = |n: NodeKey, tiling: &mut Vec<NodeKey>| {
+            if !self.resident.contains(&n) {
+                return Waits::Upload;
+            }
+            if self.selection.contains(&n) {
+                return Waits::Search;
+            }
+            tiling.clear();
+            self.selection.tiling(n, tiling);
+            tiling.retain(|r| !self.resident.contains(r) && !self.sure.hidden(*r, &self.visible));
+            if tiling.is_empty() {
+                Waits::Beside
+            } else if tiling.iter().any(|&r| !self.mesh_pool.is_in_flight(r)) {
+                Waits::Unasked
+            } else if tiling.iter().any(|r| queued.contains(r)) {
+                Waits::Queue
+            } else {
+                Waits::Worker
+            }
+        };
+        late.into_iter()
+            .map(|n| (n, waits(n, &mut tiling)))
+            .collect()
     }
 
     /// Whether the search for the camera's current chunk has not been applied

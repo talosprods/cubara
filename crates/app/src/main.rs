@@ -44,6 +44,7 @@ mod game;
 mod gpu_lifecycle;
 #[cfg(test)]
 mod late_cover;
+mod late_nodes;
 mod lod_motion;
 #[cfg(test)]
 mod lod_probe;
@@ -1707,8 +1708,8 @@ fn main() {
             // holds this PC's frame-rate target -- by default a 60 Hz monitor's
             // -- written to its settings. What the game runs on its own, with
             // its monitor's refresh rate and its window's size.
-            // `--bench flight [--path low|high|down|peak] [--eye X,Y,Z] [--look DX,DY,DZ] [--seconds S]
-            // [--speed B] [--fps F] [--frames DIR [--frames-every N]]`: how much of the screen is
+            // `--bench flight [--path low|high|down|peak|canyon] [--eye X,Y,Z] [--look DX,DY,DZ] [--seconds S]
+            // [--speed B] [--fps F] [--every S] [--frames DIR [--frames-every N]]`: how much of the screen is
             // still loading while flying at the game's speed.
             // `--bench walk [--seconds S] [--fps F] [--fly]`: the whole frame's
             // time while a scripted player walks (or, with `--fly`, spectates
@@ -1845,7 +1846,7 @@ fn main() {
                     flag("--path").map_or("low", |s| s.as_str())
                 };
                 let Some((_, start, toward, seconds)) = flight::gate_flight_named(path) else {
-                    eprintln!("--path is low, high, down or peak, not {path}");
+                    eprintln!("--path is low, high, down, peak or canyon, not {path}");
                     std::process::exit(2);
                 };
                 let look = flag("--look").map_or(toward, |text| {
