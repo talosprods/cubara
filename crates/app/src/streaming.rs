@@ -309,12 +309,17 @@ impl Selection {
                 return;
             }
         }
-        let mut below: Vec<NodeKey> = node.each_child().collect();
-        while let Some(n) = below.pop() {
-            if self.nodes.contains(&n) {
-                out.push(n);
+        self.below(node, out);
+    }
+
+    /// The selected nodes inside `node`, into `out`: no list of its own to
+    /// make, for the thousands of held nodes an answer asks about (#492).
+    fn below(&self, node: NodeKey, out: &mut Vec<NodeKey>) {
+        for child in node.each_child() {
+            if self.nodes.contains(&child) {
+                out.push(child);
             } else {
-                below.extend(n.each_child());
+                self.below(child, out);
             }
         }
     }
@@ -455,6 +460,7 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
     loading: &[NodeKey],
 ) -> Unloads {
     let mut leave = vec![false; nodes.len()];
+    let mut blockers = vec![None; nodes.len()];
     let mut waiting = Vec::new();
     let mut tiling = Vec::new();
     for (i, &node) in nodes.iter().enumerate() {
@@ -466,12 +472,12 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
         }
         tiling.clear();
         selection.tiling(node, &mut tiling);
+        let missing = |r: &NodeKey| !resident.contains(r) && !sure.hidden(*r, seen);
         if tiling.is_empty() {
             leave[i] = true;
-        } else if tiling
-            .iter()
-            .all(|&r| resident.contains(&r) || sure.hidden(r, seen))
-        {
+        } else if let Some(&r) = tiling.iter().find(|r| missing(r)) {
+            blockers[i] = Some(Blocker::Tile(r));
+        } else {
             waiting.push(i);
         }
     }
@@ -481,26 +487,51 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
     };
     if !waiting.is_empty() {
         let index = FaceIndex::of(waiting.iter().map(|&i| nodes[i]));
-        let mut kept = NodeSet::default();
+        let mut kept: HashMap<NodeKey, NodeKey, FastHash> = HashMap::default();
         let mut found = Vec::new();
         for &n in loading {
             found.clear();
             work.probes += index.for_each_beside(n, |held| found.push(held));
             if !found.is_empty() && bare(n, resident) {
-                kept.extend(found.iter().copied());
+                for &held in &found {
+                    kept.entry(held).or_insert(n);
+                }
             }
         }
         for i in waiting {
-            leave[i] = !kept.contains(&nodes[i]);
+            match kept.get(&nodes[i]) {
+                Some(&n) => blockers[i] = Some(Blocker::Beside(n)),
+                None => leave[i] = true,
+            }
         }
     }
-    Unloads { leave, work }
+    Unloads {
+        leave,
+        blockers,
+        work,
+    }
+}
+
+/// **One node that keeps a held node drawn**, as the pass that judged it
+/// found: while it still does, the held node need not be judged again (#492).
+/// Judging every held node every frame and again in every answer was the
+/// larger part of an answer, and 2 ms of every frame of a fast flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocker {
+    /// A node of the selection over its space that is not drawn and may be
+    /// seen.
+    Tile(NodeKey),
+    /// A bare node beside it that is loading.
+    Beside(NodeKey),
 }
 
 /// [`can_unload_each`]'s verdicts, in the order of the nodes asked about,
 /// and what the pass did to reach them.
 struct Unloads {
     leave: Vec<bool>,
+    /// For each node that stays because of what replaces it or what loads
+    /// beside it: one node that says so.
+    blockers: Vec<Option<Blocker>>,
     /// Read by the replay and the test of the pass's bound, not the game.
     #[cfg_attr(not(test), allow(dead_code))]
     work: UnloadWork,
@@ -527,6 +558,8 @@ struct Stale {
     /// What draws the held nodes' space at the selection's levels, drawn or
     /// not: to ask for, seen or not.
     replacing: NodeSet,
+    /// What keeps each of `hold` drawn.
+    blocked: HashMap<NodeKey, Blocker, FastHash>,
 }
 
 /// What a [`can_unload_each`] pass did: how many nodes had to be checked
@@ -1640,6 +1673,9 @@ pub struct NodeStreaming {
     /// leave in the same `apply_node_updates` call that brings the last of
     /// it in.
     held: NodeSet,
+    /// What keeps each of `held` drawn, as far as it is known: made anew by
+    /// every answer, so none names a node of an earlier selection.
+    blocked: HashMap<NodeKey, Blocker, FastHash>,
     /// Drawn nodes whose space has left the render distance, still drawn
     /// until the far terrain draws their ground ([`hand_over`](Self::hand_over),
     /// #465). Leaving at once, they left the old box's ground drawn by
@@ -2112,6 +2148,7 @@ impl NodeStreaming {
             mesh_pool: MeshPool::new(threads.mesh, threads.slow),
             resident: NodeSet::default(),
             held: NodeSet::default(),
+            blocked: HashMap::default(),
             beyond: NodeSet::default(),
             searched: Vec::new(),
             searched_box: EMPTY,
@@ -2343,6 +2380,7 @@ impl NodeStreaming {
         // so draining `resident` unloads both.
         let unload = self.resident.drain().map(to_node_id).collect();
         self.held.clear();
+        self.blocked.clear();
         self.beyond.clear();
         // Pending swaps are for terrain that no longer exists either; none of
         // them landed, so none is counted.
@@ -2544,7 +2582,9 @@ impl NodeStreaming {
             hold: held,
             seen,
             replacing,
+            blocked,
         } = self.leave_or_hold(resident_stale);
+        self.blocked = blocked;
         // **Ground that leaves the voxels' box stays drawn until the far
         // terrain draws it** (#465): a node whose space has left the render
         // distance waits for [`hand_over`](Self::hand_over) -- the rule of
@@ -3318,31 +3358,65 @@ impl NodeStreaming {
         if self.held.is_empty() {
             return Vec::new();
         }
+        let look = self.held_to_judge(|n| self.mesh_pool.is_in_flight(n));
         // What is seen and not drawn yet is being meshed
         // (`follow_visibility` asks for all of it), so the pool's own short
-        // list is read, every frame something is held, rather than
-        // `visible`, which is a hundred times longer. A node being meshed
-        // again after an edit is in it too, and is not bare.
-        let loading: Vec<NodeKey> = self.mesh_pool.in_flight().collect();
-        let held: Vec<NodeKey> = self.held.iter().copied().collect();
+        // list is read rather than `visible`, which is a hundred times
+        // longer. A node being meshed again after an edit is in it too, and
+        // is not bare.
+        let loading: Vec<NodeKey> = if look.is_empty() {
+            Vec::new()
+        } else {
+            self.mesh_pool.in_flight().collect()
+        };
+        laps.count(Count::Held, self.held.len() as u64);
+        laps.count(Count::InFlight, self.mesh_pool.in_flight().count() as u64);
+        let ready = self.let_go(look, &loading);
+        laps.count(Count::Released, ready.len() as u64);
+        ready.into_iter().map(to_node_id).collect()
+    }
+
+    /// The held nodes to judge again, with `is_loading` saying what is being
+    /// meshed: those that nothing is known to keep any more. What a blocker
+    /// was found by is the same until the next answer -- the selection, what
+    /// is seen and what is sure -- so only what has arrived or been given up
+    /// since is asked.
+    fn held_to_judge(&self, is_loading: impl Fn(NodeKey) -> bool) -> Vec<NodeKey> {
+        self.held
+            .iter()
+            .copied()
+            .filter(|n| match self.blocked.get(n) {
+                Some(&Blocker::Tile(r)) => self.resident.contains(&r),
+                Some(&Blocker::Beside(b)) => !is_loading(b) || !bare(b, &self.resident),
+                None => true,
+            })
+            .collect()
+    }
+
+    /// Judge the held nodes `look` against the nodes `loading`
+    /// ([`can_unload_each`]): let go of those that can leave, returning them,
+    /// and remember what keeps the others.
+    fn let_go(&mut self, look: Vec<NodeKey>, loading: &[NodeKey]) -> Vec<NodeKey> {
         let verdicts = can_unload_each(
-            &held,
+            &look,
             &self.selection,
             (&self.visible, self.sure),
             &self.resident,
-            &loading,
+            loading,
         );
-        let ready: Vec<NodeKey> = held
-            .into_iter()
-            .zip(verdicts.leave)
-            .filter_map(|(n, leave)| leave.then_some(n))
-            .collect();
-        laps.count(Count::Held, self.held.len() as u64);
-        laps.count(Count::InFlight, loading.len() as u64);
-        laps.count(Count::Released, ready.len() as u64);
-
+        let mut ready = Vec::new();
+        for ((node, leave), blocker) in look.into_iter().zip(verdicts.leave).zip(verdicts.blockers)
+        {
+            if let Some(blocker) = blocker {
+                self.blocked.insert(node, blocker);
+            }
+            if leave {
+                ready.push(node);
+            }
+        }
         for node in &ready {
             self.held.remove(node);
+            self.blocked.remove(node);
             self.resident.remove(node);
             self.veiled.remove(node);
             if let Some(lag) =
@@ -3351,7 +3425,27 @@ impl NodeStreaming {
                 self.swap_lags.push(lag);
             }
         }
-        ready.into_iter().map(to_node_id).collect()
+        ready
+    }
+
+    /// Whether what kept `node` drawn in the answer before still does under
+    /// this one, whose nodes seen and not drawn are loading: then it need not
+    /// be judged. The same verdict as judging it: the blocker is a node over
+    /// its space that the selection still has, not drawn and not sure hidden,
+    /// or a bare one seen beside it.
+    fn still_blocked(&self, node: NodeKey) -> bool {
+        if !self.selection.replaced(node) {
+            return false;
+        }
+        match self.blocked.get(&node) {
+            Some(&Blocker::Tile(r)) => {
+                self.selection.contains(&r)
+                    && !self.resident.contains(&r)
+                    && !self.sure.hidden(r, &self.visible)
+            }
+            Some(&Blocker::Beside(b)) => self.visible.contains(&b) && bare(b, &self.resident),
+            None => false,
+        }
     }
 
     /// Of the drawn nodes a search's answer has made stale -- no longer
@@ -3367,18 +3461,39 @@ impl NodeStreaming {
         // stale node waits for the bare ones beside it as well as for its
         // replacements.
         let seen = loading_nodes(&self.visible, &self.resident);
+        // Most of the stale nodes were held before and are kept by what
+        // kept them then ([`Blocker`]): only the others are judged.
+        let known: Vec<bool> = stale.iter().map(|&n| self.still_blocked(n)).collect();
+        let look: Vec<NodeKey> = stale
+            .iter()
+            .zip(&known)
+            .filter_map(|(&n, &known)| (!known).then_some(n))
+            .collect();
         let verdicts = can_unload_each(
-            &stale,
+            &look,
             &self.selection,
             (&self.visible, self.sure),
             &self.resident,
             &seen,
         );
-        let (leave, hold): (Vec<_>, Vec<_>) = stale
-            .into_iter()
-            .zip(verdicts.leave)
-            .partition(|&(_, leave)| leave);
-        let hold: Vec<NodeKey> = hold.into_iter().map(|(n, _)| n).collect();
+        let mut judged = verdicts.leave.into_iter().zip(verdicts.blockers);
+        let (mut leave, mut hold) = (Vec::new(), Vec::new());
+        let mut blocked = HashMap::default();
+        for (n, known) in stale.into_iter().zip(known) {
+            let (goes, blocker) = if known {
+                (false, self.blocked.get(&n).copied())
+            } else {
+                judged.next().expect("a verdict each")
+            };
+            if goes {
+                leave.push(n);
+            } else {
+                hold.push(n);
+                if let Some(blocker) = blocker {
+                    blocked.insert(n, blocker);
+                }
+            }
+        }
         let mut replacing = NodeSet::default();
         let mut tiling = Vec::new();
         for &n in &hold {
@@ -3392,10 +3507,11 @@ impl NodeStreaming {
             );
         }
         Stale {
-            leave: leave.into_iter().map(|(n, _)| n).collect(),
+            leave,
             hold,
             seen,
             replacing,
+            blocked,
         }
     }
 
@@ -7855,6 +7971,174 @@ mod tests {
                 && !loading
                     .iter()
                     .any(|&n| beside(node, n) && bare(n, resident)))
+    }
+
+    /// A node held for a bare one beside it that the next answer selects
+    /// again, sure that it is hidden, or leaves out of the render distance,
+    /// is not held for that neighbour any longer: what kept it drawn counts
+    /// only while something selected draws its space in its place.
+    #[test]
+    fn a_remembered_neighbour_keeps_only_a_node_something_replaces() {
+        let held = NodeKey::new(1, [3, 0, 0]);
+        let beside_it = NodeKey::new(1, [4, 0, 0]);
+        let center = ChunkCoord::new(0, 0, 0);
+        for gone_for in ["hidden", "beyond"] {
+            let mut s = real_streaming();
+            s.resident = held.each_child().chain([held]).collect();
+            let tiles = held.each_child().chain([beside_it]);
+            s.take_answer(answer_of(&s, center, tiles, [beside_it]));
+            assert_eq!(s.blocked.get(&held), Some(&Blocker::Beside(beside_it)));
+            let mut done = if gone_for == "hidden" {
+                answer_of(&s, center, [held, beside_it], [beside_it])
+            } else {
+                answer_of(&s, center, [beside_it], [beside_it])
+            };
+            if gone_for == "hidden" {
+                done.sure = Sure::of(Some(node_box(NodeKey::containing(center, 0))), None);
+            }
+            s.take_answer(done);
+            assert!(!s.held.contains(&held), "{gone_for}: still held");
+            assert_eq!(s.beyond.contains(&held), gone_for == "beyond");
+        }
+    }
+
+    /// **Remembering what keeps a held node changes no verdict** (#492):
+    /// flights of answers round a wandering eye -- each seeing a different
+    /// part and sure of a different part -- with meshes arriving and being
+    /// given up between them. Every answer lets go of exactly the stale nodes
+    /// the pair-by-pair rule ([`can_unload_pairwise`]) lets go of, and so does
+    /// every frame's pass over the held ones, though neither judges a node a
+    /// blocker still keeps.
+    #[test]
+    fn what_keeps_a_held_node_is_remembered_and_changes_no_verdict() {
+        const SCHEDULE: &[(u32, i32)] = &[(0, 2), (1, 4), (2, 7), (3, 12)];
+        let mut draws = Draws(0x0b10_c4ed_0b10_c4ed);
+        // How often each thing happened: none of them may be never.
+        let (mut answer_kept, mut frame_kept, mut answer_gone, mut frame_gone) = (0, 0, 0, 0);
+        let (mut by_tile, mut by_beside) = (0, 0);
+        for flight in 0..12 {
+            let mut s = real_streaming();
+            let mut center = ChunkCoord::new(draws.within(-40, 40), 4, draws.within(-40, 40));
+            let selected = |c| node::desired_nodes_3d(c, VERTICAL_LOD_SQUASH, SCHEDULE);
+            s.selection = Selection::of(selected(center));
+            s.resident = s.selection.nodes.clone();
+            // What the pool would be meshing.
+            let mut loading = NodeSet::default();
+            for step in 0..60 {
+                // Some meshes arrive, some are given up and asked again.
+                let mut waiting: Vec<NodeKey> = loading.iter().copied().collect();
+                waiting.sort();
+                for n in waiting {
+                    match draws.within(0, 12) {
+                        0 | 1 => {
+                            loading.remove(&n);
+                            if s.selection.contains(&n) {
+                                s.resident.insert(n);
+                            }
+                        }
+                        2 if draws.within(0, 8) == 0 => {
+                            loading.remove(&n);
+                        }
+                        _ => {}
+                    }
+                }
+                if step % 6 == 0 {
+                    // On and back, and now and then off: what was held comes
+                    // to be selected again, or leaves the render distance.
+                    let off = if draws.within(0, 8) == 0 { 14 } else { 0 };
+                    center.x += draws.within(-3, 5) + off;
+                    center.z += draws.within(-2, 3);
+                    let selection = selected(center);
+                    let see = draws.within(20, 101);
+                    let visible: NodeSet = selection
+                        .iter()
+                        .copied()
+                        .filter(|_| draws.within(0, 100) < see)
+                        .collect();
+                    let mut done = answer_of(&s, center, selection, visible.iter().copied());
+                    if draws.within(0, 2) == 0 {
+                        let from = node_box(NodeKey::containing(center, 0));
+                        done.sure = Sure::of(Some(from), Some(draws.within(1, 6)));
+                    }
+                    let new = Selection::of(done.selection.nodes.iter().copied());
+                    let sure = done.sure;
+                    let stale: Vec<NodeKey> = s
+                        .resident
+                        .iter()
+                        .copied()
+                        .filter(|&n| !new.contains(&n) || sure.hidden(n, &visible))
+                        .collect();
+                    let seen = loading_nodes(&visible, &s.resident);
+                    let goes: NodeSet = stale
+                        .iter()
+                        .copied()
+                        .filter(|&n| {
+                            let none = (&visible, sure);
+                            can_unload_pairwise(n, &new, none, &s.resident, &seen)
+                        })
+                        .collect();
+                    let stays: NodeSet = stale
+                        .iter()
+                        .copied()
+                        .filter(|n| !goes.contains(n))
+                        .collect();
+                    let drawn = s.resident.clone();
+                    let answered = s.take_answer(done);
+                    assert_eq!(s.held, stays, "flight {flight}, step {step}");
+                    let unloaded: NodeSet =
+                        goes.iter().copied().filter(|&n| !new.beyond(n)).collect();
+                    let left: NodeSet = drawn.difference(&s.resident).copied().collect();
+                    assert_eq!(left, unloaded, "flight {flight}, step {step}");
+                    answer_kept += stays.len();
+                    answer_gone += goes.len();
+                    loading.extend(answered.load.iter().map(|l| l.0));
+                }
+                // Not after every change: the next answer then finds what a
+                // frame's pass has not looked at yet.
+                if draws.within(0, 3) == 0 {
+                    continue;
+                }
+                let flying: Vec<NodeKey> = loading.iter().copied().collect();
+                let goes: NodeSet = s
+                    .held
+                    .iter()
+                    .copied()
+                    .filter(|&n| {
+                        let now = (&s.visible, s.sure);
+                        can_unload_pairwise(n, &s.selection, now, &s.resident, &flying)
+                    })
+                    .collect();
+                let held = s.held.len();
+                let look = s.held_to_judge(|n| loading.contains(&n));
+                frame_kept += held - look.len();
+                let ready: NodeSet = s.let_go(look, &flying).into_iter().collect();
+                assert_eq!(ready, goes, "flight {flight}, step {step}");
+                assert_eq!(s.held.len(), held - goes.len());
+                frame_gone += goes.len();
+                by_tile += s
+                    .blocked
+                    .values()
+                    .filter(|b| matches!(b, Blocker::Tile(_)))
+                    .count();
+                by_beside += s
+                    .blocked
+                    .values()
+                    .filter(|b| matches!(b, Blocker::Beside(_)))
+                    .count();
+            }
+        }
+        let seen = [
+            answer_kept,
+            frame_kept,
+            answer_gone,
+            frame_gone,
+            by_tile,
+            by_beside,
+        ];
+        assert!(
+            seen.iter().all(|&n| n > 100),
+            "too little happened: {seen:?}"
+        );
     }
 
     /// **What the voxel nodes ask of the main thread, frame by frame, along
