@@ -6,16 +6,18 @@
 //! cargo test --release -p cubara-world --test layers_cost -- --ignored --nocapture
 //! ```
 
+use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cubara_voxel::{BlockRegistry, Chunk, OreRegistry};
 use cubara_world::canyon::calm::Calms;
+use cubara_world::far::{self, PatchHeights, PatchKey};
 use cubara_world::layers::{Bed, Layers, Open, Squares};
 use cubara_world::map::maps::Maps;
 use cubara_world::map::rock::Stack;
-use cubara_world::{maps_seed, TerrainBlocks, WorldGen};
+use cubara_world::{maps_seed, places, TerrainBlocks, WorldGen, CONTINENT_SEED_MIX};
 
 /// Chunks measured, and how many times over.
 const CHUNKS: usize = 400;
@@ -292,4 +294,84 @@ fn first_chunk(world: &WorldGen, layers: &Layers, [x, z]: [i32; 2]) -> [f64; 2] 
         twice(&Squares::default(), &cut),
         twice(&Squares::default(), &uncut),
     ]
+}
+
+/// What the patches `keys` take in each world, and the patches: the fastest of three
+/// rounds after a warm one, the worlds in turn.
+fn patches(gens: &[WorldGen; 2], keys: &BTreeSet<PatchKey>) -> [(Duration, Vec<PatchHeights>); 2] {
+    for gen in gens {
+        for &key in keys {
+            far::prepare(gen, key);
+        }
+    }
+    let mut out = [(); 2].map(|()| (Duration::MAX, Vec::new()));
+    for round in 0..4 {
+        for (gen, out) in gens.iter().zip(&mut out) {
+            let started = Instant::now();
+            let made: Vec<_> = keys.iter().map(|&key| far::generate(gen, key)).collect();
+            if round > 0 {
+                out.0 = out.0.min(started.elapsed());
+            }
+            out.1 = made;
+        }
+    }
+    out
+}
+
+/// What the layers cost a far patch (§3) against the same patch as the game makes it:
+/// over a canyon, where their beds lie straight, some way from it, where they wind, and
+/// on the slopes under the highest summits, which show rock where steep land is bare.
+#[test]
+#[ignore = "a measurement: release build"]
+fn a_far_patch_of_layers() {
+    // The maps' seed of the test canyons (`canyon_cost.rs`).
+    const SEED: u64 = 4000;
+    let maps = Maps::for_the_game(SEED);
+    let plan = maps.canyon_cell(0, -2).expect("maps with canyons");
+    let gens = [Maps::with_layers(SEED), maps.clone()]
+        .map(|maps| WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, maps));
+    let mut spots: Vec<(String, Vec<[i32; 2]>)> = Vec::new();
+    for (k, canyon) in plan.canyons.iter().enumerate() {
+        let walls = maps.canyon_walls(&plan, k);
+        let trunk = walls.pieces().iter().filter(|piece| piece.trunk);
+        let trunk: Vec<[i32; 2]> = trunk
+            .map(|piece| walls.points_of(piece)[0])
+            .map(|at| [at.x as i32, at.z as i32])
+            .collect();
+        let twelve = trunk.iter().step_by((trunk.len() / 12).max(1)).copied();
+        let twelve: Vec<[i32; 2]> = twelve.collect();
+        let aside = twelve.iter().map(|&[x, z]| [x + 1_000, z]).collect();
+        spots.push((format!("{:?} canyon", canyon.kind), twelve));
+        spots.push((
+            format!("1,000 blocks from the {:?} one", canyon.kind),
+            aside,
+        ));
+    }
+    let slopes = places::peaks(&gens[1], 12);
+    let slopes = slopes.iter().map(|&(x, z)| [x + 400, z]).collect();
+    spots.push(("mountains".to_string(), slopes));
+    for (spot, points) in &spots {
+        // Quads of 16 to 256.
+        for level in 4..=8u32 {
+            let keys: BTreeSet<PatchKey> = points
+                .iter()
+                .map(|&[x, z]| PatchKey::containing(level, i64::from(x), i64::from(z)))
+                .collect();
+            let made = patches(&gens, &keys);
+            let n = keys.len() as f64;
+            let ms = [0, 1].map(|w| made[w].0.as_secs_f64() * 1e3 / n);
+            let faces = [0, 1].map(|w| made[w].1.iter().map(|p| p.faces.len()).sum::<usize>());
+            let rock = made[0].1.iter().flat_map(|p| &p.faces);
+            let rock = rock.filter(|f| f.rock != 0).count();
+            eprintln!(
+                "{spot}, quads of {}: {:.2} ms a patch against {:.2} ms, {:.0} faces against {:.0}, {:.0} of them of rock",
+                1 << level,
+                ms[0],
+                ms[1],
+                faces[0] as f64 / n,
+                faces[1] as f64 / n,
+                rock as f64 / n,
+            );
+        }
+    }
 }
