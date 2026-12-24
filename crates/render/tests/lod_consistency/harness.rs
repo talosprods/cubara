@@ -88,7 +88,7 @@ use glam::Vec3;
 
 #[path = "../common/far_faces.rs"]
 mod far_faces_of;
-use far_faces_of::far_faces;
+pub use far_faces_of::far_faces;
 
 /// The side of a footprint, in blocks: eight level-3 cells, and one
 /// level-2 node. **Chosen, not derived**: large enough that a level-3
