@@ -847,7 +847,13 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// across it is cheaper, a river's line falls only outside it), its water and floor
 /// are in the columns, and a closed basin holds water at its own level. Every map
 /// level's heights near a lake move, so every column near one changes.
-pub const WORLDGEN_VERSION: u32 = 8;
+///
+/// **11** (issue #535, `docs/CAVES.md`): the caves lie along cracks in the rock, under a
+/// roof, and open in walls of rock and where the land has sunk onto one. The tunnels of a
+/// noise are gone, and with them the round pits they opened in the ground. A cave under a
+/// sea or a lake is dry. Every chunk that holds rock may change. (9 and 10 are the land's
+/// and the mountains'.)
+pub const WORLDGEN_VERSION: u32 = 11;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
