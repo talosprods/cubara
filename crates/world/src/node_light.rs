@@ -75,7 +75,7 @@ impl NodeLight<'_> {
     /// shows that light on these faces too, whatever their depth: asking
     /// cell by cell for them alone would take the short way from most nodes.
     pub(crate) fn covered(&self, x: i32, y: i32, z: i32) -> CellLight {
-        let under_the_top = match self {
+        let over_the_top = match self {
             NodeLight::Uniform(all) => return *all,
             NodeLight::Fine(fine) => fine.floor + y - fine.bare_top(x, z),
             NodeLight::Coarse(coarse) => {
@@ -83,14 +83,29 @@ impl NodeLight<'_> {
                 coarse.corner[1] + y - top.water.map_or(top.ground, |water| water.max(top.ground))
             }
         };
-        // Over the top there is a trunk or something built: in the open.
-        let sky = (i32::from(MAX_LIGHT) + under_the_top.min(0)).max(0) as u8;
+        let sky = covered_sky(over_the_top);
         CellLight {
             sky,
             parent_sky: sky,
             block: 0,
         }
     }
+}
+
+/// The daylight on a face rock covers whose front cell is `over_the_top`
+/// blocks over the top of the bare land, less than 0 under it: all of it at
+/// the top, a level less a block under it. Over the top there is a trunk or
+/// something built, in the open.
+fn covered_sky(over_the_top: i32) -> u8 {
+    (i32::from(MAX_LIGHT) + over_the_top.min(0)).max(0) as u8
+}
+
+/// Whether a chunk whose lowest row is `floor` lies so far under
+/// `lowest_top`, the lowest top of the bare land over it and round it, that
+/// [`covered_sky`] is dark in every cell its faces read, the row over its
+/// own rows too.
+fn is_deep_under(floor: i32, lowest_top: i32) -> bool {
+    floor + SIZE + i32::from(MAX_LIGHT) <= lowest_top
 }
 
 /// The blocks a node's light is asked about: its own, and its neighbours'.
@@ -184,8 +199,7 @@ impl Fine<'_> {
     /// the bare land in its column that a face rock covers is dark there
     /// ([`NodeLight::covered`]): as many blocks as light has levels.
     fn is_deep_under_the_land(&self) -> bool {
-        let highest = self.floor + SIZE + i32::from(MAX_LIGHT);
-        (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| highest <= self.bare_top(x, z)))
+        (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| is_deep_under(self.floor, self.bare_top(x, z))))
     }
 
     fn cell(&self, x: i32, y: i32, z: i32) -> Option<CellLight> {
@@ -261,5 +275,34 @@ impl<'a> Coarse<'a> {
             parent_sky: sky,
             block: 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A chunk takes the dark short way exactly where a face rock covers
+    /// is dark anyway**: one row nearer the land's top such a face has a
+    /// level of daylight left, and the short way would draw it black, a wall
+    /// of black at the edge of what is loaded.
+    #[test]
+    fn the_dark_short_way_starts_where_a_covered_face_is_dark() {
+        let floor = -48;
+        for lowest_top in floor - 40..floor + 80 {
+            // The highest cell a face of the chunk reads: the row over its own.
+            let brightest = covered_sky(floor + SIZE - lowest_top);
+            assert_eq!(
+                is_deep_under(floor, lowest_top),
+                brightest == 0,
+                "a chunk from row {floor} under a top at {lowest_top}: a covered face has {brightest}"
+            );
+        }
+        // And the falloff itself: all of the daylight at the top and over it,
+        // a level less a block under it, none from 15 under.
+        assert_eq!(
+            [3, 0, -1, -14, -15, -40].map(covered_sky),
+            [15, 15, 14, 1, 0, 0]
+        );
     }
 }
