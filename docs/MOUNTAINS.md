@@ -395,8 +395,11 @@ Both are what every form of this land is: a place where the climb is steeper (`m
 rivers that come down a summit, the way up it and its place in the far terrain all follow, and nothing else in the game knows of them.
 
 - **A summit** stands in six of ten cells of 30 km. Its middle is a node of map level 1, which is where the climb gives the land its
-  height. Toward the middle map levels 1, 2 and 3 climb at 0.7, 1.1 and 1.2, over a radius of 3 to 5 km, mostly near 3. The foot bends
+  height. Toward the middle map levels 1, 2 and 3 climb at 0.6, 0.85 and 1.8, over a radius of 3 to 5 km, mostly near 3. The foot bends
   in and out by a noise. Where one lies in a range it is that range's highest summit; where two meet they make one with two tops.
+- **Map level 3 climbs twice as steeply as map level 2, or more**, as in the ranges. At 0.7, 1.1 and 1.2 a node's cheapest climb started
+  at a low river far off and not at the high one beside it, and 20 of 141 regions on summits came out other than from a larger window
+  [M]: its rivers and its ground would not have met its neighbour's at their border. It is checked when the game is compiled.
 - **Steep hills** lie where a noise of 6 km is high: map levels 2 and 3 climb at 0.25 and 0.8 there.
 - **Never lower than the land was**: both take the higher of two steepnesses. A closed basin does not start on a summit.
 - **The voxels reach them** (#385): no summit rises 1,024 blocks within 1,152. The most seen in two worlds is 924 [M].
@@ -518,8 +521,9 @@ Every one is seen red once before its pull request, with the table "injected, ca
 
 | Step | Test | Turns red when |
 |---|---|---|
-| 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), now on the game's own maps | the hard layers get their top back; a wall closes a valley |
-| 1 | `a_summit_stands_high_over_the_land_round_it`, `a_summit_has_a_way_up`, `a_summit_has_no_seam_where_a_cell_ends`, `summits_and_steep_hills_only_add_steepness`, `hills_are_steep_in_patches` | §8.1 goes out, gets too steep to walk or for the voxels, or shows its cells |
+| 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), on the game's own maps | the rock goes out of the climb; the hard layers get their top back; a wall closes a valley |
+| 1 | `a_summit_stands_high_over_the_land_round_it`, `a_summit_has_a_way_up`, `a_summit_has_no_seam_where_a_cell_ends`, `summits_and_steep_hills_only_add_steepness`, `hills_are_steep_in_patches`, `a_basin_does_not_start_on_a_summit` | §8.1 goes out, gets too steep to walk or for the voxels, shows its cells, stands at full height on a beach, or gets a lake without a way out on top |
+| 1 | `the_same_nodes_from_two_windows_with_summits` | map level 3 is not steep enough beside map level 2, and two regions do not meet at their border |
 | 2 | `a_piece_of_river_keeps_its_ends`: at both ends of every stair the level is the old height | the drop is gathered from the wrong end, or rounding eats a block |
 | 2 | `a_ledge_lies_where_the_rock_gets_softer` | the tilt is read at the wrong place |
 | 2 | `a_ledge_leaves_no_edge_in_the_land`: 100 to 256 blocks beside a lowered river the land is the old land | the sides below a fall are too gentle, and a low cliff runs along the river 256 blocks off |

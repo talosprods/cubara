@@ -372,7 +372,8 @@ fn summits(maps: &Maps) {
                 .sum::<f64>()
                 / 32.0
         };
-        // The most it falls within 1,152 blocks, anywhere on it: the voxels reach 1,024.
+        // The most it falls within 1,152 blocks, to the sea's level at the least, anywhere
+        // on it: the voxels reach 1,024.
         let mut most = 0.0f64;
         for a in -12..=12 {
             for b in -12..=12 {
@@ -380,7 +381,7 @@ fn summits(maps: &Maps) {
                 let h = g(x, z);
                 for k in 0..32 {
                     let (c, s) = turn(f64::from(k) / 32.0);
-                    most = most.max(h - g(x + 1152.0 * c, z + 1152.0 * s));
+                    most = most.max(h - g(x + 1152.0 * c, z + 1152.0 * s).max(0.0));
                 }
             }
         }
