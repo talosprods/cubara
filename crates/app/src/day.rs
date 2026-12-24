@@ -4,6 +4,7 @@
 
 use cubara_render::Clouds;
 
+use crate::far_streaming::FarQuality;
 use crate::settings::SkyDetail;
 
 /// The length of a day in ticks: 50 minutes, the calendar's default.
@@ -78,27 +79,37 @@ pub struct Moment {
     pub days: f64,
     /// The world's seed: whose clouds these are.
     pub seed: u64,
-    /// What the sky shows (`--sky`, the options).
-    pub sky: SkyDetail,
+    /// The sky somebody asked for (`--sky`, the options); `None`: the one that
+    /// goes with the far terrain's quality ([`SkyDetail::of`]).
+    pub sky: Option<SkyDetail>,
 }
 
 impl Moment {
-    fn clouds(self) -> Option<Clouds> {
-        (self.sky == SkyDetail::Clouds).then_some(Clouds {
+    /// Whether its sky has the air's colours beside a far terrain at `far`, and
+    /// the clouds in it.
+    fn sky(self, far: FarQuality) -> (bool, Option<Clouds>) {
+        let sky = self.sky.unwrap_or(SkyDetail::of(far));
+        let clouds = Clouds {
             seed: self.seed,
             days: self.days,
-        })
+        };
+        (
+            sky != SkyDetail::Flat,
+            (sky == SkyDetail::Clouds).then_some(clouds),
+        )
     }
 
-    pub fn light(self) -> cubara_render::Lighting {
+    pub fn light(self, far: FarQuality) -> cubara_render::Lighting {
+        let (gradient, clouds) = self.sky(far);
         cubara_render::Sky::at(share_of(self.days))
-            .with_sky_gradient(self.sky != SkyDetail::Flat)
-            .with_clouds(self.clouds())
+            .with_sky_gradient(gradient)
+            .with_clouds(clouds)
     }
 
-    pub fn set(self, renderer: &mut cubara_render::Renderer) {
-        renderer.set_sky_gradient(self.sky != SkyDetail::Flat);
-        renderer.set_clouds(self.clouds());
+    pub fn set(self, renderer: &mut cubara_render::Renderer, far: FarQuality) {
+        let (gradient, clouds) = self.sky(far);
+        renderer.set_sky_gradient(gradient);
+        renderer.set_clouds(clouds);
         renderer.set_hour(share_of(self.days));
     }
 }
@@ -160,26 +171,35 @@ mod tests {
 
     /// The three skies: one colour, the air's colours, and those with this
     /// world's clouds of this very moment -- the second day's are not the
-    /// first's.
+    /// first's. **Nobody asked: clouds from Medium up**, and what somebody asked
+    /// for he gets at every quality.
     #[test]
     fn a_moment_shows_the_sky_that_was_asked_for() {
-        let moment = |sky| Moment {
-            days: 1.25,
-            seed: 7,
-            sky,
-        };
-        let sky = |detail| {
-            let heavens = moment(detail).light().heavens.expect("an hour has a sky");
+        let sky = |sky, far| {
+            let moment = Moment {
+                days: 1.25,
+                seed: 7,
+                sky,
+            };
+            let heavens = moment.light(far).heavens.expect("an hour has a sky");
             assert_eq!(heavens.hour, 0.25);
             (heavens.gradient, heavens.clouds)
         };
-        assert_eq!(sky(SkyDetail::Flat), (false, None));
-        assert_eq!(sky(SkyDetail::Clear), (true, None));
-        let of_now = Clouds {
+        let clouds = Some(Clouds {
             seed: 7,
             days: 1.25,
-        };
-        assert_eq!(sky(SkyDetail::Clouds), (true, Some(of_now)));
+        });
+        for (far, unasked) in [
+            (FarQuality::Off, None),
+            (FarQuality::Low, None),
+            (FarQuality::Medium, clouds),
+            (FarQuality::High, clouds),
+        ] {
+            assert_eq!(sky(None, far), (true, unasked), "{far:?}");
+            assert_eq!(sky(Some(SkyDetail::Flat), far), (false, None), "{far:?}");
+            assert_eq!(sky(Some(SkyDetail::Clear), far), (true, None), "{far:?}");
+            assert_eq!(sky(Some(SkyDetail::Clouds), far), (true, clouds), "{far:?}");
+        }
         assert_eq!(SkyDetail::parse("clear"), Some(SkyDetail::Clear));
         assert_eq!(["", "on", "Clouds"].map(SkyDetail::parse), [None; 3]);
     }

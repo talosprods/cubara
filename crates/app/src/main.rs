@@ -178,7 +178,7 @@ struct App {
     /// The hour the frames are lit by (`--time`, `--day-seconds`); `None`
     /// only for a measuring window without either.
     hour: Option<day::Hour>,
-    /// `--sky`, over the settings' own.
+    /// `--sky`, over the settings' own choice.
     sky: Option<settings::SkyDetail>,
     /// `--no-tune`: never start the start-up `--bench tune` child.
     no_tune: bool,
@@ -1194,9 +1194,9 @@ impl ApplicationHandler for App {
                     let moment = day::Moment {
                         days: hour.days(self.game.clock_ticks()),
                         seed: self.game.world().seed(),
-                        sky: self.sky.unwrap_or(self.settings.sky),
+                        sky: self.sky.or(self.settings.sky),
                     };
-                    moment.set(renderer);
+                    moment.set(renderer, self.settings.far);
                 }
                 // Whether the eye is under water, and where the water has to
                 // be opaque by (issue #341): the world's and the rings' to
@@ -1468,8 +1468,9 @@ fn main() {
             .map(|i| args.get(i + 1).map(String::as_str).unwrap_or(""))
     };
     // `--sky flat|clear|clouds`: what the sky shows wherever there is an hour,
-    // in place of the settings' choice. `--day N`: which day of the world a
-    // `--time` is in, 0 the first: each has its own clouds.
+    // in place of the settings' choice; without either it goes with the far
+    // terrain's quality, and has clouds from Medium up. `--day N`: which day of
+    // the world a `--time` is in, 0 the first: each has its own clouds.
     let sky = time_flag("--sky").map(|text| {
         settings::SkyDetail::parse(text).unwrap_or_else(|| {
             eprintln!("--sky needs flat, clear or clouds");
@@ -1496,7 +1497,7 @@ fn main() {
             .map(|share| day::Moment {
                 days: f64::from(day) + f64::from(share),
                 seed: cubara_world::World::new().seed(),
-                sky: sky.unwrap_or_default(),
+                sky,
             })
             .collect()
     });

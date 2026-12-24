@@ -115,6 +115,16 @@ pub struct View {
     pub water_look: cubara_voxel::WaterLook,
 }
 
+impl View {
+    /// The light of the hour measured, with the sky the game would show at this
+    /// quality.
+    fn at_hour(&self) -> cubara_render::Lighting {
+        let far = self.far.unwrap_or(crate::far_streaming::FarQuality::Off);
+        self.hour
+            .map_or_else(Default::default, |hour| hour.light(far))
+    }
+}
+
 /// `--gpu-timing off|auto|on`. Found necessary on Metal: attaching
 /// `timestamp_writes` to the main pass there resolved every sample as
 /// invalid (`end <= begin`) *and* cost real time doing it -- 20% fewer FPS,
@@ -686,10 +696,7 @@ pub fn run(
         // *different* commit, by which point run-to-run and cold-boost
         // noise (15-40% swings, already documented for this scene) buried
         // it. A same-commit flag flip has none of that noise.
-        // The hour measured (`--time`), or `Lighting::default()`.
-        let at_hour = view
-            .hour
-            .map_or_else(Default::default, crate::day::Moment::light);
+        let at_hour = view.at_hour();
         let lighting = if fog {
             // With the far terrain, fog belongs at its edge, as in the game.
             let fog_radius = if far.is_some() {
@@ -1437,6 +1444,36 @@ mod tests {
 
     fn at(fps: f64) -> Outcome {
         Outcome::Measured { fps }
+    }
+
+    /// **A quality is measured with the sky the game shows at it**: no clouds at
+    /// Low, nor without a far terrain.
+    #[test]
+    fn a_view_has_the_sky_of_its_quality() {
+        use crate::far_streaming::FarQuality::{High, Low, Medium};
+        let clouds = |far| {
+            let view = View {
+                floor: 0,
+                eye: None,
+                squash: None,
+                far,
+                far_quad_scale: 1.0,
+                far_trees: true,
+                rings: crate::ring_schedule::Rings::GAME,
+                hour: Some(crate::day::Moment {
+                    days: 0.5,
+                    seed: 7,
+                    sky: None,
+                }),
+                cracks: false,
+                water_look: cubara_voxel::WaterLook::GAME,
+            };
+            let heavens = view.at_hour().heavens.expect("an hour has a sky");
+            assert!(heavens.gradient);
+            heavens.clouds.is_some()
+        };
+        let qualities = [None, Some(Low), Some(Medium), Some(High)];
+        assert_eq!(qualities.map(clouds), [false, false, true, true]);
     }
 
     #[test]

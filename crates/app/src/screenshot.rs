@@ -120,6 +120,11 @@ pub fn run(
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
         .with_oak(&crate::game::load_structure_registry(), &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
+    // This PC's quality, as the game would draw it: the far terrain's, and
+    // whether the sky has clouds.
+    let quality = crate::settings::load(&paths.settings)
+        .unwrap_or_default()
+        .far;
     // The far terrain, for a shot from an eye: what the player would see
     // beyond the voxels (`docs/PROPOSAL_FAR_VIEW.md`). The orbit frames the
     // voxel region from outside and gets none, as the bench's orbit does.
@@ -169,10 +174,6 @@ pub fn run(
                 min: min.map(|c| (c * 16) as f64),
                 max: max.map(|c| (c * 16) as f64),
             };
-            // This PC's quality, as the game would draw it.
-            let quality = crate::settings::load(&paths.settings)
-                .unwrap_or_default()
-                .far;
             let eye = v.eye.map(|c| c as f64);
             if let Some(view) = crate::far_streaming::far_view_scaled(
                 eye,
@@ -251,7 +252,7 @@ pub fn run(
     // `palette` recolours the voxels and the far ground alike (the far
     // colours above are replaced by the palette's inside).
     let (fog_start, fog_end) = (shot.lighting.fog_start, shot.lighting.fog_end);
-    let mut lights: Vec<_> = hours.iter().map(|hour| hour.light()).collect();
+    let mut lights: Vec<_> = hours.iter().map(|hour| hour.light(quality)).collect();
     if lights.is_empty() {
         lights.push(Lighting::default());
     }
