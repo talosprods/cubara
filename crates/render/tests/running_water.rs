@@ -11,7 +11,7 @@ use pool::{sea_frame, sea_node, sea_quad, whole, NO_JOIN};
 
 use cubara_render::{CameraPose, MeshedNode, NodeId, Renderer, WaterMesh, WaterView};
 use cubara_voxel::water::{
-    WaterLook, CLOCK_SECONDS, FALLING, FLOW, MAX_FOAM, MAX_RUN, SPREADING, STILL,
+    WaterLook, CLOCK_SECONDS, FALLING, FLOW, MAX_FOAM, MAX_RUN, MAX_THIN, SPREADING, STILL,
 };
 use cubara_voxel::{Face, Mesh, Sheet, Vertex};
 use glam::{DVec3, Vec3};
@@ -383,6 +383,134 @@ fn water_is_the_darker_the_more_it_runs() {
             );
         }
     }
+}
+
+/// Water that runs is the clearer the thinner it is, down to a fifth of its
+/// opacity: a sheet ends on open ground without a line.
+#[test]
+fn water_is_the_clearer_the_thinner_it_is() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("water_is_the_clearer_the_thinner_it_is") else {
+        return;
+    };
+    renderer.set_water_look(WaterLook {
+        streaks: 0.0,
+        ..WaterLook::GAME
+    });
+    let mut look_at = |stone: bool, thin: Option<u32>| {
+        let mut nodes = Vec::new();
+        nodes.extend(stone.then(|| rock(0, [0, 0, -2], 1.0, 0)));
+        nodes.extend(thin.map(|thin| {
+            let water = river(1, 1);
+            sheet(Face::PosZ, [0; 3], |v| water(v).with_thin(thin))
+        }));
+        mean_light(&frame(&mut renderer, nodes, before([0; 3]), NO_JOIN))
+    };
+    let (bare, whole) = (look_at(true, None), look_at(false, Some(0)));
+    for thin in [0, MAX_THIN / 2, MAX_THIN] {
+        let seen = look_at(true, Some(thin));
+        let hides = 1.0 - 0.8 * f64::from(thin) / f64::from(MAX_THIN);
+        for c in 0..3 {
+            let expected = bare[c] * (1.0 - hides) + whole[c] * hides;
+            assert!(
+                (seen[c] - expected).abs() < 0.01,
+                "thin {thin}, channel {c}: {} and not {expected}",
+                seen[c]
+            );
+        }
+    }
+}
+
+/// A wall of a sheet that runs is lit nearly as its top is, so that a step it
+/// hangs over shows no dark side. A lake's own wall is a block's side.
+#[test]
+fn a_sheets_wall_is_nearly_as_light_as_its_top() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("a_sheets_wall_is_nearly_as_light_as_its_top") else {
+        return;
+    };
+    renderer.set_water_look(WaterLook {
+        streaks: 0.0,
+        ..WaterLook::GAME
+    });
+    let mut beside_its_top = |run| {
+        let faces = [(Face::PosZ, before([0; 3])), (Face::PosY, over([0; 3]))];
+        let [wall, top] = faces.map(|(face, eye)| {
+            let node = sheet(face, [0; 3], |v| v.with_flow(3, 1).with_run(run));
+            mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)))[2]
+        });
+        wall / top
+    };
+    let (lake, runs) = (beside_its_top(0), beside_its_top(9));
+    assert!(lake < 0.7, "a lake's wall has {lake} of its top's light");
+    assert!(
+        runs > 0.9,
+        "a sheet's wall has only {runs} of its top's light"
+    );
+}
+
+/// The streaks of a sheet run on over an edge: the last of its top and the
+/// first of its wall are the same ones. And down the wall they go two blocks
+/// in the time they go one over the ground.
+#[test]
+fn the_streaks_run_on_over_an_edge() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("the_streaks_run_on_over_an_edge") else {
+        return;
+    };
+    renderer.set_water_look(WaterLook {
+        streaks: 1.0,
+        ..WaterLook::GAME
+    });
+    let water = |v: Vertex| v.with_flow(3, 0).with_run(9);
+    let at = |clock| WaterView {
+        clock,
+        ..whole(1.0)
+    };
+    // A top that ends where the wall under it begins, level with the middle of
+    // the frame. Half a texel of the way on, or the edge would lie between two
+    // of them.
+    let top = sheet(Face::PosY, [0, 0, -SHEET / 2], water);
+    let wall = MeshedNode {
+        id: node(1),
+        ..sheet(Face::PosZ, [0, -SHEET / 2, 0], water)
+    };
+    let eye = (DVec3::new(0.3, 1.5, 1.5), Vec3::new(0.0, -1.0, -1.0));
+    let seen = frame(&mut renderer, vec![top, wall], eye, at(1.0 / 32.0));
+    // The tones of a row of the frame, whatever light it is in.
+    let tones = |y: u32| {
+        let row = &seen.as_chunks::<4>().0[(y * W) as usize..][..W as usize];
+        let lights: Vec<f64> = row.iter().map(|p| light(p[2])).collect();
+        let mean = lights.iter().sum::<f64>() / f64::from(W);
+        lights.into_iter().map(|l| l / mean).collect::<Vec<_>>()
+    };
+    let apart = |a: &[f64], b: &[f64]| {
+        std::iter::zip(a, b)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>()
+            / f64::from(W)
+    };
+    let (above, below) = (tones(H / 2 - 1), tones(H / 2));
+    let mut elsewhere = below.clone();
+    elsewhere.rotate_left(W as usize / 2);
+    let [on, off] = [&below, &elsewhere].map(|row| apart(&above, row));
+    assert!(off > 0.3, "streaks {off} apart: this could tell nothing");
+    assert!(
+        on < 0.15,
+        "the streaks tear at the edge: {on} apart, of {off}"
+    );
+
+    let mut from = |lower: f64, clock| {
+        let wall = sheet(Face::PosZ, [0; 3], water);
+        let (eye, look) = before([0; 3]);
+        let eye = (eye - DVec3::Y * lower, look);
+        frame(&mut renderer, vec![wall], eye, at(clock))
+    };
+    let start = from(0.0, 0.0);
+    let twice = changed(&start, &from(0.8, 0.4));
+    let once = changed(&start, &from(0.4, 0.4));
+    assert!(twice < 0.02, "{twice} of the wall moved another way");
+    assert!(once > 0.2, "only {once} of the wall moves at all");
 }
 
 /// Water that runs shows from outside only. A fall seen from behind is seen
