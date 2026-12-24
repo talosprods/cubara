@@ -316,8 +316,9 @@ fn a_far_patch_of_layers_is_prepared_whole() {
     }
 }
 
-/// **The layers cost a patch few faces more**: their walls are cut into bands, and the
-/// wide quads, which are drawn where the colours are gone, are not.
+/// **The layers cost a patch few faces more**: its walls are cut into bands, those of the
+/// widest quads, which show one colour, not at all. **There is room for them where all the
+/// ground is bare**, as steep slopes are to be (`docs/BIOMES.md` §7.2).
 #[test]
 fn a_patch_of_layers_has_room_for_its_faces() {
     let seed = maps_seed(1000);
@@ -326,12 +327,16 @@ fn a_patch_of_layers_has_room_for_its_faces() {
     let (x, z) = places::steep_place(&plain, 128, 40).expect("the seed has relief");
     for level in [4, 5, 6, 7, 8, 10] {
         let key = PatchKey::containing(level, i64::from(x), i64::from(z));
+        let laid_bare = bare(&layered, key).faces.len();
         let [plain, layered] = [&plain, &layered].map(|gen| patch(gen, key));
         let beside_canyons = !plain.tilts.is_empty();
         let [plain, layered] = [plain, layered].map(|patch| patch.faces.len());
         let q = key.quad();
-        eprintln!("quads of {q}: {plain} faces, with layers {layered}");
+        eprintln!("quads of {q}: {plain} faces, with layers {layered}, laid bare {laid_bare}");
         assert!(layered <= far::PATCH_MAX_FACES / 2, "{key:?}: {layered}");
+        // One with more would show whole walls in one colour (`mesh_rock`).
+        let room = far::PATCH_MAX_FACES * 3 / 4;
+        assert!(laid_bare < room, "{key:?} laid bare: {laid_bare}");
         if q >= 256 && !beside_canyons {
             assert_eq!(layered, plain, "{key:?}");
         }
