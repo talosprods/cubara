@@ -402,4 +402,10 @@ impl Floor {
     pub(crate) fn along(&self, x: i32, z: i32) -> Option<i32> {
         self.mixed(x, z).filter(|n| n.cut > 0).map(|n| n.along)
     }
+
+    /// Along, bed, scree, growth, own and cut.
+    pub(crate) fn probe(&self, x: i32, z: i32) -> Option<[i32; 6]> {
+        self.mixed(x, z)
+            .map(|n| [n.along, n.bed, n.scree, n.growth, n.own, n.cut])
+    }
 }

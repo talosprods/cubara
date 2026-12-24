@@ -737,3 +737,273 @@ fn a_canyons_loose_ground_is_as_deep_as_soil_wet_or_dry() {
     }
     assert_eq!(SEA_LEVEL, 20, "the heights the floors are in");
 }
+
+mod probe {
+    use super::super::walls::Walls;
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+
+    fn winners(f: &Fixture, x: i32, z: i32) -> String {
+        let walls = f.walls();
+        let (x0, z0) = (x.div_euclid(8) * 8, z.div_euclid(8) * 8);
+        let mut wins: Vec<u32> = [(0, 0), (8, 0), (0, 8), (8, 8), (4, 4)]
+            .iter()
+            .filter_map(|(a, b)| walls.winner(x0 + a, z0 + b))
+            .collect();
+        wins.sort_unstable();
+        wins.dedup();
+        let of = |w: &u32| {
+            let p = &walls.pieces()[*w as usize];
+            let n = walls.near(*w, f64::from(x), f64::from(z));
+            format!(
+                "[{w} {} d {:.1} f {:.1} l {:.2} u {:.2} of {:.0}]",
+                if p.trunk { "trunk" } else { "side" },
+                n.d,
+                n.f,
+                n.l / 256.0,
+                n.u / 256.0,
+                p.umax / 256.0
+            )
+        };
+        wins.iter().map(of).collect::<Vec<_>>().join(" ")
+    }
+
+    fn side(walls: &Walls, p: [i32; 2]) -> String {
+        let near = walls
+            .pieces()
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| !q.trunk)
+            .map(|(i, q)| {
+                let n = walls.near(i as u32, f64::from(p[0]), f64::from(p[1]));
+                (n, i, q.umax)
+            })
+            .min_by(|a, b| a.0.d.total_cmp(&b.0.d));
+        near.map_or("no side line".into(), |(n, i, umax)| {
+            format!(
+                "line {i} d {:.1} f {:.1} l {:.2} u {:.2} of {:.0}",
+                n.d,
+                n.f,
+                n.l / 256.0,
+                n.u / 256.0,
+                umax / 256.0
+            )
+        })
+    }
+
+    #[test]
+    fn times() {
+        for kind in KINDS {
+            for bottom in FLOORS {
+                let t = Instant::now();
+                let f = floored(kind, bottom);
+                let a = t.elapsed().as_secs_f64();
+                let lines = f.walls().pieces().len();
+                let b = t.elapsed().as_secs_f64();
+                let [x, z] = f.floor_points(1)[0];
+                let tile = f.gen().tiled([x - 32, z - 32], [x + 31, z + 31]);
+                tile.column(x, z);
+                let c = t.elapsed().as_secs_f64();
+                let n = trunk(&f, 900.0).len();
+                let d = t.elapsed().as_secs_f64();
+                eprintln!("{kind:?} {bottom:?}: plan {a:.2} s, walls {b:.2} s ({lines} lines), a tile {c:.2} s, {n} places {d:.2} s");
+            }
+        }
+    }
+
+    #[test]
+    fn land() {
+        let plain = Maps::for_the_game(SEED);
+        for (what, _, bottom, f) in each() {
+            let t = Instant::now();
+            let (walls, c) = (f.walls(), f.canyon());
+            let mut at = f.wall_points(4);
+            at.extend(f.floor_points(2));
+            let mut seen: BTreeMap<&str, (usize, Vec<String>)> = BTreeMap::new();
+            for [x0, z0] in at {
+                for z in (z0 - 200..z0 + 200).step_by(3) {
+                    for x in (x0 - 200..x0 + 200).step_by(3) {
+                        let g = f.g(x, z);
+                        let own = f.maps.canyon_column(g, x, z);
+                        let was = plain.canyon_column(g, x, z);
+                        if own == was {
+                            continue;
+                        }
+                        let (near, river) = walls
+                            .pieces()
+                            .iter()
+                            .filter(|p| p.trunk)
+                            .flat_map(|p| walls.points_of(p).windows(2))
+                            .map(|w| {
+                                let (a, b) = ([w[0].x, w[0].z], [w[1].x, w[1].z]);
+                                let d = segment_distance([f64::from(x), f64::from(z)], a, b);
+                                (d - w[0].f.max(w[1].f), w[0].l.min(w[1].l))
+                            })
+                            .min_by(|a, b| a.0.total_cmp(&b.0))
+                            .expect("a trunk");
+                        let top = g + c.lift_at(x, z);
+                        let fine = own.ground == top
+                            || own.cover == Cover::Rubble
+                            || own.level.is_some()
+                            || (bottom, own.cover) == (FloorKind::Dry, Cover::RedSand);
+                        let deep =
+                            own.level.is_some() || f64::from(own.ground) >= river.floor() - 1.0;
+                        let bad = if own.ground > top {
+                            "OVER"
+                        } else if own.ground > was.ground && !fine {
+                            "RAISED"
+                        } else if own.ground < was.ground && !deep {
+                            "CUT"
+                        } else if own.ground == was.ground && near > 0.0 {
+                            "SAME GROUND, OFF THE FLOOR"
+                        } else {
+                            continue;
+                        };
+                        let e = seen.entry(bad).or_default();
+                        e.0 += 1;
+                        if e.0 % 23 == 1 && e.1.len() < 9 {
+                            let floor = walls.floor().and_then(|f| f.probe(x, z));
+                            e.1.push(format!(
+                                "{x} {z}: {near:.1} off, g {g}, own {own:?}, was {was:?}, river {river:.0}, floor {floor:?}, {}",
+                                winners(&f, x, z)
+                            ));
+                        }
+                    }
+                }
+            }
+            for (bad, (n, some)) in seen {
+                eprintln!("{what} {bad}: {n}");
+                for s in some {
+                    eprintln!("   {s}");
+                }
+            }
+            eprintln!("{what}: {:.1} s", t.elapsed().as_secs_f64());
+        }
+    }
+
+    #[test]
+    fn dry_water() {
+        for kind in KINDS {
+            let f = floored(kind, FloorKind::Dry);
+            let (gen, walls, c) = (f.gen(), f.walls(), f.canyon());
+            let floor = walls.floor().expect("a floor");
+            let mut found: BTreeMap<(i32, i32), (usize, [i32; 2], usize)> = BTreeMap::new();
+            let places = trunk(&f, 300.0);
+            let mut seen = HashSet::new();
+            for (at, half) in &places {
+                let r = half - 2.0;
+                let tile = gen.tiled(
+                    at.map(|v| (v - r - 2.0) as i32),
+                    at.map(|v| (v + r + 2.0) as i32),
+                );
+                for p in disc(*at, r) {
+                    if !seen.insert(p) {
+                        continue;
+                    }
+                    let col = tile.column(p[0], p[1]);
+                    if col.water_top.is_some() {
+                        let k = (p[0].div_euclid(48), p[1].div_euclid(48));
+                        let e = found.entry(k).or_insert((0, p, 0));
+                        e.0 += 1;
+                        e.2 += usize::from(col.flow != 0);
+                    }
+                }
+            }
+            eprintln!(
+                "{kind:?} Dry: {} places, {} squares of 48 with water",
+                places.len(),
+                found.len()
+            );
+            for (n, p, run) in found.values().take(36) {
+                eprintln!(
+                    "  {n} columns ({run} run) at {p:?}: lift {:.2}, floor {:?}, {}",
+                    f64::from(c.lift_at(p[0], p[1])) / f64::from(c.lift),
+                    floor.probe(p[0], p[1]),
+                    side(&walls, *p)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn green_width() {
+        let plain = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, Maps::for_the_game(SEED));
+        for kind in KINDS {
+            let f = floored(kind, FloorKind::Green);
+            let gen = f.gen();
+            for (at, half) in trunk(&f, 900.0) {
+                let of = |gen: &WorldGen| {
+                    let tile = gen.tiled(at.map(|v| v as i32 - 84), at.map(|v| v as i32 + 84));
+                    let wet = |p: &[i32; 2]| tile.column(p[0], p[1]).water_top.is_some();
+                    let all = disc(at, 40.0).filter(|p| wet(p)).count();
+                    let shore = disc(at, 80.0)
+                        .filter(|p| !wet(p))
+                        .map(|p| {
+                            let d = [0, 1].map(|a| f64::from(p[a]) + 0.5 - at[a]);
+                            (d[0] * d[0] + d[1] * d[1]).sqrt()
+                        })
+                        .fold(f64::MAX, f64::min);
+                    (all as f64 / 80.0, 2.0 * shore)
+                };
+                let ((a, b), (c, d)) = (of(&gen), of(&plain));
+                eprintln!(
+                    "{kind:?} at {:.0} {:.0}, floor {half:.0}: {a:.0} by area, {b:.1} by its shore; the valley's river {c:.0}, {d:.1}",
+                    at[0], at[1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn brooks() {
+        let plain = WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, Maps::for_the_game(SEED));
+        for kind in KINDS {
+            let f = floored(kind, FloorKind::Green);
+            let (gen, walls) = (f.gen(), f.walls());
+            let floor = walls.floor().expect("a floor");
+            let mut lost: BTreeMap<(String, i32), (usize, Vec<String>)> = BTreeMap::new();
+            let (mut kept, mut seen) = (0usize, HashSet::new());
+            for (at, half) in trunk(&f, 600.0) {
+                let r = half + 6.0;
+                let lo = at.map(|v| (v - r - 2.0) as i32);
+                let hi = at.map(|v| (v + r + 2.0) as i32);
+                let (now, was) = (gen.tiled(lo, hi), plain.tiled(lo, hi));
+                for p in disc(at, r) {
+                    if !seen.insert(p) {
+                        continue;
+                    }
+                    let (a, b) = (now.column(p[0], p[1]), was.column(p[0], p[1]));
+                    if b.water_top.is_none() {
+                        continue;
+                    }
+                    if a.water_top.is_some() {
+                        kept += 1;
+                        continue;
+                    }
+                    let mix = floor.probe(p[0], p[1]);
+                    let cut = mix.map_or(-1, |m| m[5].div_euclid(64));
+                    let e = lost.entry((format!("{:?}", a.cover), cut)).or_default();
+                    e.0 += 1;
+                    if e.0 % 97 == 1 && e.1.len() < 4 {
+                        e.1.push(format!(
+                            "{p:?}: {}, was {}~{:?} flow {}, floor {mix:?}, {}",
+                            a.surface,
+                            b.surface,
+                            b.water_top,
+                            b.flow,
+                            side(&walls, p)
+                        ));
+                    }
+                }
+            }
+            eprintln!("{kind:?} Green: {kept} wet columns kept");
+            for ((cover, cut), (n, some)) in lost {
+                eprintln!("  lost under {cover}, cut {cut}/4: {n}");
+                for s in some {
+                    eprintln!("     {s}");
+                }
+            }
+        }
+    }
+}
