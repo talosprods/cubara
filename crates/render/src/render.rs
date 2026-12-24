@@ -4704,7 +4704,8 @@ mod tests {
                 ..crate::Shot::default()
             };
             let alone = crate::headless::render(Vec::<crate::MeshedNode>::new(), shot);
-            let off = shown.pixels.iter().zip(&alone.expect("a GPU").pixels);
+            let alone = alone.expect("a GPU");
+            let off = shown.pixels.iter().zip(&alone.pixels);
             let off = off.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(off <= 1, "at {hour}: {off} of 255 off");
         }
