@@ -15,7 +15,8 @@
 //! the surface), an eye's height, a river's place. A test then reads the real
 //! ground at the place it is given.
 
-use super::{WorldGen, SEA_LEVEL};
+use super::cracks::{Piece, WHOLE};
+use super::{WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
 /// The height a search compares at `(x, z)`: the land before the rivers.
 fn height(gen: &WorldGen, x: i32, z: i32) -> i32 {
@@ -257,6 +258,51 @@ pub fn pit_floor(gen: &WorldGen) -> Option<(i32, i32, i32)> {
         }
     }
     None
+}
+
+/// A gallery of a world with the caves along the cracks
+/// ([`WorldGen::with_cracks`]), found by rule: the first in the kilometre round
+/// the origin that lies well under the sea's level, has a common size, climbs
+/// three blocks or more and goes on at both its ends. Its floor a fifth of the
+/// way along its line, and four fifths.
+pub fn gallery(gen: &WorldGen) -> Option<[[f64; 3]; 2]> {
+    let (min, max) = ([-500, SEA_LEVEL - 100, -500], [500, SEA_LEVEL - 40, 500]);
+    let pieces = gen.cracks_over(gen.cracks.as_ref()?, min, max);
+    let gallery = pieces.pieces().find_map(|(_, piece)| match *piece {
+        Piece::Passage {
+            line,
+            floors: [a, b],
+            wide: 4..=6,
+            high: 4..=5,
+            shut: [false, false],
+        } if (a - b).abs() >= 3 => Some((line, *piece)),
+        _ => None,
+    });
+    let (line, piece) = gallery?;
+    Some([1, 4].map(|fifths| {
+        let at = line.at(line.length() * fifths / 5);
+        let [x, z] = at.map(|v| v as f64 / 16.0);
+        let rows = piece.rows(x.floor() as i32, z.floor() as i32, WHOLE);
+        [x, f64::from(rows.start), z]
+    }))
+}
+
+/// Where a cave opens in a wall, in a world with the caves along the cracks
+/// ([`WorldGen::with_cracks`]), found by rule: the nearest column to `(x, z)`,
+/// within `reach` blocks, with two rows of a cave open to the air beside it.
+/// The lowest of its open blocks, and the way out.
+pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
+    let far = reach + 1;
+    let gen = gen.tiled([x - far, z - far], [x + far, z + far]);
+    rings(1, reach).find_map(|(dx, dz)| {
+        let (x, z) = (x + dx, z + dz);
+        let top = gen.surface_height(x, z);
+        let beside = |[dx, dz]: [i32; 2]| (gen.surface_height(x + dx, z + dz), [dx, dz]);
+        let (low, out) = GROUND_DIRECTIONS.map(beside).into_iter().min()?;
+        let is_open = |y: i32| !gen.solid_on(x, y, z, top);
+        let floor = (low + 1..top - 2).find(|&y| is_open(y) && is_open(y + 1))?;
+        Some(([x, floor, z], out))
+    })
 }
 
 /// A stretch of river at least `2 * min_half_width` across, found by rule: the

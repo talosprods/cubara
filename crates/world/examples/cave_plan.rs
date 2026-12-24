@@ -14,6 +14,11 @@
 //!   floor. A ramp fades as it leaves the storey; a shaft down is a black dot;
 //! - `section-*.ppm`: an upright cut from that valley through the highest hill
 //!   beside it, every storey. What lies in 64 blocks of depth is seen in it;
+//! - `hill-above.ppm` and `hill-section.ppm`: that hill once more, from above and in the
+//!   same cut, which lies between the two lines and runs from left to right in both. Here
+//!   a colour is a height: purple on the lowest of the valley's four main storeys, then
+//!   red and orange to yellow under the hill's top. The deep is grey, and from above it is
+//!   left out;
 //! - `walk-*.ppm`: what a person sees in two galleries of that storey, the nearest one
 //!   and the one that climbs most, and `hall-*.ppm` in the three great halls that are
 //!   nearest. With a light of its own, not the game's.
@@ -43,6 +48,14 @@ const HALF: i32 = 2_048;
 /// The least length of a cave that gets a colour of its own.
 const LONE: f64 = 150.0;
 const GREY: [u8; 3] = [125, 122, 118];
+/// The colour of the deep, and those of the storeys over it from low to high.
+const DEEP: [u8; 3] = [120, 124, 138];
+const HEIGHTS: [[u8; 3]; 4] = [
+    [104, 44, 146],
+    [190, 34, 62],
+    [226, 104, 30],
+    [240, 176, 30],
+];
 const COLOURS: [[u8; 3]; 12] = [
     [186, 32, 38],
     [28, 84, 168],
@@ -449,9 +462,8 @@ impl Cut {
         at
     }
 
-    fn draw(&self, land: &Land, caves: &Caves) -> Picture {
+    fn draw(&self, land: &Land, caves: &Caves, colour_at: &ColourAt) -> Picture {
         let mut picture = Picture::new(self.long, self.high - self.low);
-        let colours = caves.colours();
         let (sky, rock) = ([232.0, 240.0, 246.0], [214.0, 206.0, 190.0]);
         for i in 0..self.long {
             let depths = (0..Self::DEPTH).map(|k| land.at(self.column(i, k)));
@@ -480,17 +492,91 @@ impl Cut {
             for z in reach.min[2].max(self.from[1])..=reach.max[2].min(last[1]) {
                 for x in reach.min[0].max(self.from[0])..=reach.max[0].min(last[0]) {
                     let roof = land.at([x, z]).0 - ROOF;
-                    let cave = caves.cave_at(piece, [x, z]);
-                    let colour = cave.and_then(|id| colours.get(&id)).unwrap_or(&GREY);
                     let along = [x, z][self.axis] - self.from[self.axis];
                     for y in piece.rows(x, z, WHOLE).filter(|&y| y <= roof) {
                         let row = self.high - 1 - y;
-                        picture.lay(along, row, colour.map(f64::from), 0.6);
+                        picture.lay(along, row, colour_at(piece, [x, y, z]), 0.6);
                     }
                 }
             }
         }
         picture
+    }
+}
+
+impl Cut {
+    /// How much land the hill from above shows, across the cut.
+    const ABOVE: i32 = 704;
+
+    /// The hill of the cut from above, and the caves on the storeys from `lowest` up, the
+    /// higher over the lower.
+    fn above(&self, land: &Land, caves: &Caves, heights: [i32; 2]) -> Picture {
+        let lowest = heights[0];
+        let map = map_of(land);
+        let mut picture = Picture::new(self.long, Self::ABOVE);
+        let aside = (Self::ABOVE - Self::DEPTH) / 2;
+        for j in 0..Self::ABOVE {
+            for i in 0..self.long {
+                let at @ [x, z] = self.column(i, j - aside);
+                let [column, row] = [0, 1].map(|a| at[a] - land.min[a]);
+                let colour = map.pixels[(row * map.wide + column) as usize];
+                picture.lay(i, j, colour, 1.0);
+                // A line for every 16 blocks that the land rises.
+                let part = |at: [i32; 2]| land.at(at).0.div_euclid(16);
+                if part(at) != part([x + 1, z]) || part(at) != part([x, z + 1]) {
+                    picture.lay(i, j, [104.0, 92.0, 70.0], 0.35);
+                }
+                if j == aside - 1 || j == aside + Self::DEPTH {
+                    picture.lay(i, j, [40.0, 40.0, 40.0], 0.6);
+                }
+            }
+        }
+        let colour_at = by_height(heights);
+        let mut pieces: Vec<_> = caves.cracks.pieces().collect();
+        pieces.sort_by_key(|(reach, _)| reach.min[1]);
+        for (reach, piece) in pieces {
+            for z in reach.min[2]..=reach.max[2] {
+                for x in reach.min[0]..=reach.max[0] {
+                    let floor = piece.rows(x, z, WHOLE);
+                    let is_under = floor.start < land.at([x, z]).0 - ROOF;
+                    if floor.is_empty() || floor.start < lowest - SWAY || !is_under {
+                        continue;
+                    }
+                    let off = [x - self.from[0], z - self.from[1]];
+                    let [i, j] = [off[self.axis], off[1 - self.axis] + aside];
+                    picture.lay(i, j, colour_at(piece, [x, floor.start, z]), 1.0);
+                }
+            }
+        }
+        picture
+    }
+}
+
+/// The colour of a block of a piece.
+type ColourAt<'a> = dyn Fn(&Piece, [i32; 3]) -> [f64; 3] + 'a;
+
+/// By the cave it belongs to.
+fn by_cave(caves: &Caves) -> impl Fn(&Piece, [i32; 3]) -> [f64; 3] + '_ {
+    let colours = caves.colours();
+    move |piece, [x, _, z]| {
+        let cave = caves.cave_at(piece, [x, z]);
+        let colour = cave.and_then(|id| colours.get(&id)).unwrap_or(&GREY);
+        colour.map(f64::from)
+    }
+}
+
+/// By its height between the lowest of the main storeys and the top of the hill.
+fn by_height([lowest, highest]: [i32; 2]) -> impl Fn(&Piece, [i32; 3]) -> [f64; 3] {
+    move |_, [_, y, _]| {
+        if y < lowest - STOREY / 2 {
+            return DEEP.map(f64::from);
+        }
+        let last = HEIGHTS.len() - 1;
+        let up = f64::from(y - lowest) / f64::from(highest - lowest) * last as f64;
+        let up = up.clamp(0.0, last as f64);
+        let k = (up as usize).min(last - 1);
+        let [low, high] = [HEIGHTS[k], HEIGHTS[k + 1]].map(|c| c.map(f64::from));
+        [0, 1, 2].map(|c| low[c] + (high[c] - low[c]) * (up - k as f64))
     }
 }
 
@@ -907,7 +993,7 @@ fn main() {
         };
         let on_foot = caves(false);
         plan(&near, &on_foot[0], floor).write(&folder.join(format!("plan-{name}.ppm")));
-        cut.draw(&slab, &on_foot[0])
+        cut.draw(&slab, &on_foot[0], &by_cave(&on_foot[0]))
             .write(&folder.join(format!("section-{name}.ppm")));
         count(name, &valley, &on_foot, &caves(true));
         let cracks = &on_foot[0].cracks;
@@ -916,6 +1002,11 @@ fn main() {
             sight(&net, &valley, cracks, floor)
         );
         if name == "chosen" {
+            let heights = [floor - STOREY, cut.high - 40];
+            cut.above(&near, &on_foot[0], heights)
+                .write(&folder.join("hill-above.ppm"));
+            cut.draw(&slab, &on_foot[0], &by_height(heights))
+                .write(&folder.join("hill-section.ppm"));
             for (k, (eye, ahead)) in three_halls(cracks, [x, z]).into_iter().enumerate() {
                 look(&round(&net, &valley, eye), eye, ahead)
                     .write(&folder.join(format!("hall-{k}.ppm")));
