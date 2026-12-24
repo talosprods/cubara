@@ -120,6 +120,30 @@ fn arm_sites(seed: u64, b: &mut RegionBuilder<RangeSteepness>) -> Vec<(usize, i6
     out
 }
 
+/// The regions of map levels 2 and 3 that hold a lone island and a group's
+/// island, found by rule: the first lone island of a fixed scatter of cells,
+/// and the first island of a group that a grid finds from the corner of the
+/// world outwards.
+fn isle_sites(seed: u64) -> Vec<(usize, i64, i64)> {
+    let f = field(seed);
+    let lone = some_islands(&f, seed, 40, 1)[0].1;
+    // Out from the origin in widening squares until a group's island stands.
+    let group = [80_000.0, 250_000.0]
+        .into_iter()
+        .find_map(|half| {
+            super::tests_islands::group_beaches(&f, half, 1)
+                .first()
+                .copied()
+        })
+        .expect("a group's island")
+        .1;
+    [(lone.x, lone.z), group]
+        .into_iter()
+        .flat_map(regions_at)
+        .filter(|r| r.0 >= 2)
+        .collect()
+}
+
 #[test]
 fn a_world_of_continents_and_seas() {
     // The share is measured over 2,048 km a seed, a sample every 4 km: the
@@ -401,7 +425,7 @@ fn the_same_nodes_from_two_windows() {
             let compared = &compared;
             sc.spawn(move || {
                 let mut b = decided(seed);
-                for (level, rx, rz) in arm_sites(seed, &mut b) {
+                for (level, rx, rz) in arm_sites(seed, &mut b).into_iter().chain(isle_sites(seed)) {
                     let a = b.region(level, rx, rz);
                     let c = b.build(level, rx, rz, MARGIN[level] + 8);
                     assert!(
@@ -417,7 +441,7 @@ fn the_same_nodes_from_two_windows() {
             });
         }
     });
-    assert_eq!(compared.into_inner(), 3 * 21);
+    assert_eq!(compared.into_inner(), 3 * (21 + 4));
 }
 
 #[test]
@@ -426,7 +450,7 @@ fn the_same_nodes_from_two_windows_with_lakes() {
         for seed in SEEDS {
             sc.spawn(move || {
                 let mut b = decided(seed).with_lakes();
-                for (level, rx, rz) in arm_sites(seed, &mut b) {
+                for (level, rx, rz) in arm_sites(seed, &mut b).into_iter().chain(isle_sites(seed)) {
                     let a = b.region(level, rx, rz);
                     let c = b.build(level, rx, rz, MARGIN[level] + 8);
                     assert!(

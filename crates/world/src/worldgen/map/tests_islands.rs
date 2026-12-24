@@ -16,7 +16,7 @@ const ISLES: LandRules = LandRules {
 const PER_FIELD: f64 = 130.0 * 1000.0 * 0.04;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Coast {
+pub(super) enum Coast {
     Mainland,
     Lone,
     Group,
@@ -89,7 +89,7 @@ fn lone_beaches(f: &LandField, cells: i64, count: usize) -> Vec<(Coast, (f64, f6
 
 /// The east beaches of the islands of groups: a grid of places looked at for
 /// one on such an island, and from it east to the first wet place.
-fn group_beaches(f: &LandField, half: f64, count: usize) -> Vec<(Coast, (f64, f64))> {
+pub(super) fn group_beaches(f: &LandField, half: f64, count: usize) -> Vec<(Coast, (f64, f64))> {
     let mut out: Vec<(Coast, (f64, f64))> = vec![];
     let mut z = -half;
     while z < half {
