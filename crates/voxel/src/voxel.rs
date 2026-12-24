@@ -1809,8 +1809,8 @@ fn push_quad(
     // opposite-corner occlusion interpolates as an ugly gradient seam.
     // Cut along the diagonal that shade times light asks for
     // ([`seen`]): by the shade alone wherever the light is one.
-    let seen = |k: usize| seen(vao[k], light.at(k));
-    if seen(0) + seen(2) > seen(1) + seen(3) {
+    let bright = |k: usize| seen(vao[k], light.at(k));
+    if bright(0) + bright(2) > bright(1) + bright(3) {
         mesh.indices.extend_from_slice(&[
             start + 1,
             start + 2,
