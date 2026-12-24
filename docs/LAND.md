@@ -506,7 +506,7 @@ in; the numbers are from 8 seeds unless a line says otherwise.
   is allowed in the maps).
 - **Inland seas** are stretched 1.4 to 2.6 times, turned, and their edge is pulled at harder at
   half the wavelength. The disc is 7 steps and two candidates in three are kept
-  (`INLAND_DISC_STEPS_DECIDED`, `INLAND_KEEP_DECIDED`): 52 to 73 a seed, as before.
+  (`INLAND_DISC_STEPS_DECIDED`, `INLAND_KEEP_DECIDED`): 47 to 67 a seed (before: 57 to 79).
 - **A plateau** (#351) on the decided land is stretched 1.3 to 2.1 times, turned, its ring
   pulled at by three noises, and a range that would cross it shows as low rises on its floor.
   `AS_BUILT` keeps the round one bit for bit.
@@ -542,7 +542,7 @@ the mouths and broke more than it mended); an island rule by the field's depth.
 
 **Open ends.**
 
-- Land in sight: @SIGHT@. The places short lie 3 to 8 km off a flat shore, in water too narrow
+- Land in sight: 99.4% of sea places (449 short in 79,818); the even grid of round islands reached 99.9%. The places short lie 3 to 8 km off a flat shore, in water too narrow
   for an island with clear water round it.
 - One river step runs up: seed 2000, map level 2, node (1149, 127), by 1.5 blocks between two
   nodes on parents' lines at a flat shore. `every_river_ends_in_the_sea_or_a_basin` allows that
@@ -558,14 +558,14 @@ the mouths and broke more than it mended); an island rule by the field's depth.
 
 | | The land the game had | The decided land |
 |---|---|---|
-| Sea (2,048 km a seed) | 45.5% (43.8 to 48.7) | @SEA@ |
-| Coast for every 1,000 km² | 20.0 km | @COAST@ |
-| Half the land lies within this of a sea | 32 km | @L2S@ |
-| Half the sea lies within this of land | 29 km | @S2L@ |
-| The sea within 10 km of land | 19.2% | @W10@ |
-| Sea places with land in sight within three minutes of sailing | 50.6 to 68.5% | @SIGHTN@ |
-| Inland seas in 2,304 cells | 57 to 79 | 52 to 73 |
-| Mouths with an island within 2 km | none (no islands) | @MOUTHS@ |
+| Sea (2,048 km a seed) | 45.5% (43.8 to 48.7) | 27.6% (25.7 to 29.5) |
+| Coast for every 1,000 km² | 20.0 km | 24.1 km |
+| Half the land lies within this of a sea | 32 km | 34 km |
+| Half the sea lies within this of land | 29 km | 11 km |
+| The sea within 10 km of land | 19.2% | 48.8% |
+| Sea places with land in sight within three minutes of sailing | 50.6 to 68.5% | 99.4% (449 short in 79,818) |
+| Inland seas in 2,304 cells | 57 to 79 | 47 to 67 |
+| Mouths with an island within 2 km | none (no islands) | 0 of 1,475 |
 
 **Seen red.** Each test with the mistake that turned it red (runs of `try.yml`):
 
