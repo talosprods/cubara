@@ -97,7 +97,8 @@ Where the chance is 0 for every storey a chunk's heights touch, it stops after o
 The result is a short list of pieces, each with its box, in a fixed order (cell, storey, kind): `Network::over(valley, min, max)`.
 
 - A job (a chunk, a node of level 0 or 1 with the blocks round it) makes its list once and works out all its blocks from it, where it takes its
-  tile (`WorldGen::over_caves`). What draws no block of level 0 (a coarse node, a far patch) asks nothing.
+  tile (`WorldGen::over_caves`). What draws no block of level 0 (a coarse node, a far patch) asks
+  only where a canyon's wall is bare (§4.6).
 - A block asked alone (`is_solid`, a raycast) reads a memo of the last 16 lists, each for a box of 64 by 32 by 64 blocks (`CrackCaves::lone`).
   A speed, never a result (`PHASE3` §3): `a_block_is_cave_from_every_question` compares the two paths.
 
@@ -493,10 +494,11 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
 
 ### 8.4 Canyons (§12.21)
 
-- A storey is one height, so a wall shows its mouths in rows, and the rows run on along the wall. A passage comes out of bare rock as high as it is (§4.6).
+- A storey is one height, so the mouths in a wall lie in rows. Few passages reach a wall, so what he sees is a mouth here and there (set 3).
+  A passage comes out of bare rock as high as it is (§4.6).
 - `V` goes through the canyons' ground rule: lifted land has its main levels under its own ground, and the squares on the river keep the
   river's level. A wall 390 high shows the plateau's levels high up and the river's low down, with the thin deep of the plateau between.
-- **A canyon stays an obstacle.** A mouth is a hole in a wall: he climbs or builds to it. No piece is made to join rim and floor. A chain of
+- **A canyon stays an obstacle.** A mouth is a hole in a wall: he climbs or builds to it, or walks in from the terrace beside it. No piece is made to join rim and floor. A chain of
   ramps and shafts down ten storeys of the deep is possible and rare [E]; step 5 runs `a_canyon_is_an_obstacle` (§12.21.10) with caves on and
   counts the ways down that pass through a cave.
 
