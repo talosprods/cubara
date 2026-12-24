@@ -304,7 +304,7 @@ fn every_edit_path_schedules_the_reach() {
     rig.floor(HIGH, [-9, -9], [9, 9]);
     rig.put([-3, HIGH, 0], rig.blocks.water);
     rig.settle();
-    let mut quiet = |rig: &mut Rig, what: &str, p: Cell, edit: &mut dyn FnMut(&mut Rig)| {
+    let quiet = |rig: &mut Rig, what: &str, p: Cell, edit: &mut dyn FnMut(&mut Rig)| {
         rig.settle();
         assert!(!asks_round(rig, p), "{what}: it is asked already");
         edit(rig);
