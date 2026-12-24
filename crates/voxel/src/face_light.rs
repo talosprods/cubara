@@ -381,10 +381,14 @@ mod tests {
         assert_eq!(level_between(11, 15, 0.5), 14);
         assert_eq!(level_between(15, 0, 0.5), 14);
         assert_eq!(level_between(0, 15, 0.25), 12);
-        // The table is the shader's curve.
-        for (level, &light) in LINEAR.iter().enumerate() {
-            let curve = 65536.0 * 2f64.powf(-0.70823 * (15.0 - level as f64));
-            assert!((f64::from(light) - curve).abs() <= 0.5, "level {level}");
+        // The table is the shader's curve: `exp2(-0.70823)` of the light a
+        // level, which is this factor, from all of it at 15 down.
+        let mut curve = 65536.0f64;
+        for level in (0..15).rev() {
+            curve *= 0.6120706097674897;
+            let light = f64::from(LINEAR[level]);
+            assert!((light - curve).abs() <= 0.5, "level {level}");
         }
+        assert_eq!(LINEAR[15], 65536);
     }
 }
