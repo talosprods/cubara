@@ -1533,7 +1533,7 @@ mod tests {
         // soil and steps, and solid ones: a box wholly under the ground pins
         // only caves.
         // The chunk row the surface at the origin lies in.
-        const MIDDLE_LAYER: i32 = 8;
+        const MIDDLE_LAYER: i32 = 10;
         let ground = world.surface_height(0, 0);
         assert_eq!(
             ground.div_euclid(16),
@@ -1562,10 +1562,11 @@ mod tests {
         println!(
             "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
         );
-        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
-        // under open sky and 8 are solid.
-        assert_eq!((with_sky, solid), (32, 8));
-        assert_eq!((chunks, tris), (40, 11844));
+        // 75 chunks in the box: 14 are all air (not counted), 33 hold ground
+        // under open sky and 28 are solid. ((32, 8) and (40, 11844) before the
+        // steep hills of #357: the origin lay at 128 to 143, now it is at 173.)
+        assert_eq!((with_sky, solid), (33, 28));
+        assert_eq!((chunks, tris), (61, 10968));
     }
 
     #[test]

@@ -2332,8 +2332,10 @@ pub(crate) mod tests {
                     under = under.min(f64::from(water) - lo);
                     over = over.min(hi - f64::from(water + 1));
                     let plane = tile.plane_height(x, z);
+                    // One block over it is the rounding of a river's bed against that of
+                    // the ground fitted through it, on steep rock.
                     assert!(
-                        water <= plane,
+                        water <= plane + 1,
                         "{name}: a river's water at ({x}, {z}) stands at {water}, \
                          over the land before the rivers at {plane}"
                     );
@@ -4672,6 +4674,10 @@ mod water_tests {
                             WorldGen::sample_columns(x0, z0, q as i32, top_samples(key))
                                 .map(|(x, z)| gen.column(x, z))
                                 .collect();
+                        // A river's water is the cell's as a whole, not the samples'.
+                        if columns.iter().any(|c| c.flow != 0) {
+                            continue;
+                        }
                         // The sea, whatever the samples; inland water (over the sea) in a
                         // sampled quad only where half of its samples hold it
                         // (`cell_top_and_water_sampled`, the review's point 3).

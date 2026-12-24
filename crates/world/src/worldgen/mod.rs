@@ -7505,7 +7505,8 @@ pub(crate) mod tests {
         }
         assert!(water > 100, "only {water} water cells in the pinned chunks");
         // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
-        assert_eq!(hash, 0x80be_c620_ad93_3d8e, "the water pin: {hash:#018x}");
+        // 0x80be_c620_ad93_3d8e before #357: the coast's hills are steeper in patches.
+        assert_eq!(hash, 0xc946_4f2d_1eb5_b0aa, "the water pin: {hash:#018x}");
     }
 
     #[test]
