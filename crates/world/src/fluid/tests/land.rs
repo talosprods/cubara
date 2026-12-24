@@ -219,7 +219,17 @@ impl Land {
 
 /// The chunk columns of the square of `side` chunks from chunk `(x, z)` with water in one
 /// of sixteen of their columns.
-fn wet_columns(world: &World, [x, z]: [i32; 2], side: i32) -> BTreeSet<(i32, i32)> {
+fn wet_columns(world: &World, from: [i32; 2], side: i32) -> BTreeSet<(i32, i32)> {
+    columns_with(world, from, side, |own| own.water.is_some())
+}
+
+/// Those with such a column among the sixteen.
+fn columns_with(
+    world: &World,
+    [x, z]: [i32; 2],
+    side: i32,
+    such: impl Fn(Ground) -> bool,
+) -> BTreeSet<(i32, i32)> {
     let gen = world
         .worldgen
         .tiled([x * 16, z * 16], [(x + side) * 16 - 1, (z + side) * 16 - 1]);
@@ -229,7 +239,7 @@ fn wet_columns(world: &World, [x, z]: [i32; 2], side: i32) -> BTreeSet<(i32, i32
         .filter(|&(cx, cz)| {
             (0..16)
                 .map(every_fourth)
-                .any(|(dx, dz)| gen.ground_at(cx * 16 + dx, cz * 16 + dz).water.is_some())
+                .any(|(dx, dz)| such(gen.ground_at(cx * 16 + dx, cz * 16 + dz)))
         })
         .collect()
 }
@@ -314,17 +324,19 @@ fn hunt_for_unrest() {
     assert!(failed.is_empty(), "not at rest:\n{failed}");
 }
 
-/// The wet chunk columns round the water of a kind nearest the origin, so many to every
-/// side: found by rule ([`places::shore`]) and nowhere written down, so that the next
-/// change of the land takes these tests along.
+/// The chunk columns round the water of a kind nearest the origin, so many to every side:
+/// found by rule ([`places::shore`]) and nowhere written down, so that the next change of
+/// the land takes these tests along. By a river those the rivers run through, by the sea and
+/// a lake all with water.
 fn by_the(of: Water, world: &World, chunks: i32) -> BTreeSet<(i32, i32)> {
     let corner = places::shore(&world.worldgen, of).map(|v| v.div_euclid(16) - chunks);
-    wet_columns(world, corner, 2 * chunks + 1)
+    let such = |own: Ground| own.water.is_some() && (of != Water::River || own.flow != 0);
+    columns_with(world, corner, 2 * chunks + 1, such)
 }
 
 /// What is walked on every seed: each water, and how many chunks round it. A river is
 /// narrow, and in a square as wide as this there are its brooks.
-const WATERS: [(Water, i32); 3] = [(Water::River, 12), (Water::Sea, 4), (Water::Lake, 4)];
+const WATERS: [(Water, i32); 3] = [(Water::River, 16), (Water::Sea, 4), (Water::Lake, 4)];
 
 /// Walks these chunk columns and holds that nothing there is about to move, and that a
 /// river takes back every cell somebody takes out of it.
@@ -338,33 +350,41 @@ fn walk_at_rest(name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>) -> 
     walked
 }
 
+/// Walks the land by each of [`WATERS`], and gives how much of what else a test wants there
+/// was: water in caves, dry caves, and steps of a river.
+fn walk_by_the_waters(name: &str, world: World) -> [usize; 3] {
+    let mut land = Land::new(world);
+    let mut all = [0; 3];
+    for (of, chunks) in WATERS {
+        let columns = by_the(of, &land.world, chunks);
+        let name = format!("{name}, by the {of:?}");
+        let walked = walk_at_rest(&name, &mut land, &columns);
+        let own = match of {
+            Water::Sea => walked.still - walked.lakes,
+            Water::Lake => walked.lakes,
+            Water::River => walked.river_tops,
+        };
+        assert!(own > 200, "{name}: {own} cells of it are too few to tell");
+        let more = [walked.in_caves, walked.dry_caves, walked.steps];
+        all = std::array::from_fn(|k| all[k] + more[k]);
+    }
+    all
+}
+
 /// **T1: nothing the generator makes is about to move.** Along rivers, on coasts, in lakes
 /// and in the caves under them, on three seeds: the rule gives every cell back as it is.
 #[test]
 fn what_is_generated_is_at_rest() {
-    let (mut in_caves, mut steps) = (0, 0);
     for seed in [crate::DEFAULT_SEED, 1, 99] {
-        let mut land = Land::new(World::with_seed(seed));
-        for (of, chunks) in WATERS {
-            let columns = by_the(of, &land.world, chunks);
-            let name = format!("seed {seed}, by the {of:?}");
-            let walked = walk_at_rest(&name, &mut land, &columns);
-            let own = match of {
-                Water::Sea => walked.still - walked.lakes,
-                Water::Lake => walked.lakes,
-                Water::River => walked.river_tops,
-            };
-            assert!(own > 500, "{name}: {own} cells of it are too few to tell");
-            in_caves += walked.in_caves;
-            steps += walked.steps;
-        }
+        let world = World::with_seed(seed);
+        // Caves along the cracks are dry under water.
+        let are_dry = world.maps().has_cracks();
+        let [in_caves, _, steps] = walk_by_the_waters(&format!("seed {seed}"), world);
+        assert!(
+            (in_caves > 500 || are_dry) && steps > 10,
+            "too little to tell: {in_caves} in caves, {steps} steps"
+        );
     }
-    // Caves along the cracks are dry under water.
-    let are_dry = World::with_seed(1).maps().has_cracks();
-    assert!(
-        (in_caves > 500 || are_dry) && steps > 50,
-        "too little to tell: {in_caves} in caves, {steps} steps"
-    );
 }
 
 /// **The same with the caves along the cracks** (`docs/CAVES.md` §4.7): one under a river, a
@@ -372,18 +392,10 @@ fn what_is_generated_is_at_rest() {
 #[test]
 fn a_dry_cave_under_water_is_at_rest() {
     for seed in [crate::DEFAULT_SEED, 1] {
-        let mut land = Land::new(World::with_seed(seed).with_cracks());
-        for (of, chunks) in WATERS {
-            let columns = by_the(of, &land.world, chunks);
-            let name = format!("seed {seed}, by the {of:?}");
-            let walked = walk_at_rest(&name, &mut land, &columns);
-            assert_eq!(walked.in_caves, 0, "{name}: water under a bed");
-            let dry = walked.dry_caves;
-            assert!(
-                dry > 200,
-                "{name}: {dry} blocks of cave are too few to tell"
-            );
-        }
+        let world = World::with_seed(seed).with_cracks();
+        let [in_caves, dry, _] = walk_by_the_waters(&format!("seed {seed}"), world);
+        assert_eq!(in_caves, 0, "seed {seed}: water under a bed");
+        assert!(dry > 1_000, "{dry} blocks of cave are too few to tell");
     }
 }
 

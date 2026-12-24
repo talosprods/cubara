@@ -15,8 +15,8 @@ use cubara_world::fluid::{
     dependents, near_a_player, Stratum, FLUID_BUDGET, FLUID_RADIUS_H, FLUID_RADIUS_V, FLUID_TICK,
     PARK_CAP, STANDING_CAP,
 };
-use cubara_world::places;
-use cubara_world::{TerrainBlocks, World, WorldGen};
+use cubara_world::places::{self, Water};
+use cubara_world::{TerrainBlocks, World, WorldGen, SEA_LEVEL};
 
 type Cell = [i32; 3];
 
@@ -45,6 +45,13 @@ impl Rig {
         let mut rig = Rig { s, who, blocks };
         rig.stand(rig.who, [0, HIGH, 0]);
         rig
+    }
+
+    /// The nearest place to the origin that has this water, at its shore: where the tests of
+    /// the generator's own water stand, for no place is written down in them.
+    fn by_the(&self, of: Water) -> [i32; 2] {
+        let maps = Arc::clone(self.s.world.maps());
+        places::shore(&WorldGen::with_maps(self.s.world.seed(), maps), of)
     }
 
     /// Puts somebody's feet in the block `at`. Nobody falls: these tests move nobody. What
@@ -189,34 +196,15 @@ fn water_poured_on_a_floor_spreads_and_drains() {
     }
 }
 
-/// Flat dry land with no pit in it, the nearest to the origin: where water that falls on it
-/// comes to rest near by. On a slope it runs on from step to step, out of where it runs.
-fn flat_land(world: &World) -> [i32; 2] {
-    let gen = WorldGen::with_maps(world.seed(), Arc::clone(world.maps()));
-    let round = |far: i32, step: i32| {
-        let row = move || (-far..=far).step_by(step as usize);
-        row().flat_map(move |dx| row().map(move |dz| (dx, dz)))
-    };
-    let is_whole = |x: i32, z: i32| {
-        let column = gen.column(x, z);
-        column.water_top.is_none() && column.top == column.surface
-    };
-    let (x, z) = places::rings(64, 400)
-        .filter(|&(x, z)| places::is_inland(&gen, x, z, 6))
-        .filter(|&(x, z)| round(64, 64).all(|(dx, dz)| places::relief(&gen, x + dx, z + dz) <= 4))
-        .find(|&(x, z)| round(32, 4).all(|(dx, dz)| is_whole(x + dx, z + dz)))
-        .expect("flat land");
-    [x, z]
-}
-
 /// T21: water that has drained leaves nothing behind. Every block is the generator's
 /// again, and a save and a load forget that there ever was any.
 #[test]
 fn a_drained_flood_is_the_generated_world_again() {
     let mut rig = Rig::new();
-    // Off a small ledge, so that it falls to the land below.
-    let [x, z] = flat_land(&rig.s.world);
-    let ledge = rig.s.world.column(x, z).top + 24;
+    // Off a small ledge over a shore, so that it falls to the sea and to the land, and runs
+    // down that to the sea: on a slope far from any water it would run out of where it runs.
+    let [x, z] = rig.by_the(Water::Sea);
+    let ledge = SEA_LEVEL + 24;
     let source = [x + 1, ledge, z + 1];
     rig.stand(rig.who, [x, ledge, z]);
     rig.floor(ledge, [x, z], [x + 2, z + 2]);
@@ -224,7 +212,6 @@ fn a_drained_flood_is_the_generated_world_again() {
     rig.put(source, rig.blocks.water);
     rig.run(40 * FLUID_TICK);
     let most = rig.poured().len();
-    println!("round [{x}, {z}]: {most} blocks ran");
     assert!(most > 100, "only {most} blocks ran");
     rig.put(source, BlockId::AIR);
     rig.settle();
@@ -494,12 +481,13 @@ fn a_column_falling_out_of_the_region_parks_and_resumes() {
         rig.run(1);
     }
     assert!(stops.len() >= 2, "it stopped at {stops:?} only");
-    // To the ground, and seven blocks over it to every side.
+    // To the ground, and over it to every side: seven blocks from the outermost of the five
+    // pillars, for at the top it ran a block to every side before it fell.
     assert_eq!(lowest(&rig), HIGH);
     for y in HIGH..top {
         assert_eq!(rig.state([x, y, z]), Some(FluidState::Falling), "at {y}");
     }
-    assert_eq!(rig.state([7, HIGH, z]), Some(FluidState::Flowing(7)));
+    assert_eq!(rig.state([8, HIGH, z]), Some(FluidState::Flowing(7)));
 }
 
 /// T39: water at rest is at rest: a fall, its pool and a sheet, looked at for ten seconds.

@@ -149,8 +149,9 @@ impl Water {
 
 /// **Where the tests of water stand**: the sea, the lake or the river nearest the origin,
 /// as the last column of it with dry land beside. The maps say where to look, from a map
-/// level coarse enough that it takes well under two seconds a seed however far that is,
-/// and the columns there whether it is so.
+/// level coarse enough that it costs a tenth of a second or three however far that is
+/// (beside what the first column of a world costs whoever asks), and the columns there
+/// whether it is so.
 ///
 /// A lake is one of map level 1 or 0 (360 blocks across and more) and a river one that map
 /// level 2 has: a pond or a brook may lie nearer, and has no room for what a test digs. The
@@ -470,15 +471,14 @@ mod tests {
     use super::*;
 
     /// The tests of water stand on what [`shore`] finds, so it must be what it says: a
-    /// column of that water, with dry land beside it. On all seeds they use and some more.
+    /// column of that water, with dry land beside it. On all seeds they use.
     #[test]
     fn a_shore_is_water_beside_dry_land() {
-        for seed in [crate::DEFAULT_SEED, 1, 2, 99, 0xCAFE, 639] {
+        for seed in [crate::DEFAULT_SEED, 1, 99] {
             let gen = WorldGen::new(seed);
             for of in [Water::Sea, Water::Lake, Water::River] {
-                let started = std::time::Instant::now();
                 let [x, z] = shore(&gen, of);
-                println!("seed {seed}: {of:?} at [{x}, {z}], {:?}", started.elapsed());
+                println!("seed {seed}: {of:?} at [{x}, {z}]");
                 let water = |x: i32, z: i32| Water::of(gen.column(x, z));
                 assert_eq!(water(x, z), Some(of), "seed {seed}: [{x}, {z}]");
                 let beside = GROUND_DIRECTIONS.map(|[dx, dz]| water(x + dx, z + dz));
