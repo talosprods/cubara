@@ -270,8 +270,10 @@ impl Harness {
         let mut correction: Option<(u64, PlayerState)> = None;
         for e in effects {
             match e {
-                Effect::Edit { pos, block } => {
-                    self.world.set_block(pos[0], pos[1], pos[2], block);
+                Effect::Edit { .. } | Effect::Edits { .. } => {
+                    for (pos, block) in e.edits() {
+                        self.world.set_block(pos[0], pos[1], pos[2], block);
+                    }
                 }
                 Effect::SelfState { seq, state } => correction = Some((seq, state)),
                 _ => {}
