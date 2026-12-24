@@ -467,6 +467,7 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 | `a_band_is_the_mean_of_the_blocks_in_it` | A band that is the mean of other blocks than those it is drawn over |
 | `the_nearest_colour_is_near` | A mean written as a rock and a share that stand for another colour |
 | `a_far_patch_wears_its_beds` (every face against the blocks behind it) | A canyon's wall that is not block for block that of its beds; a wall or top in winding rock that shows one bed, or a mean of other blocks than its own |
+| `a_far_quad_climbs_as_its_gentler_side` | A slope read into a quad that lies level on the edge of a cliff |
 | `a_patch_that_stands_in_shows_no_plain_stone` | Rock asked only for the heights the patch itself stands at, while its coarser stand-in stands higher |
 | `a_far_patch_of_layers_is_prepared_whole` | A job that has to work out canyons by itself |
 | `a_patch_of_layers_has_room_for_its_faces` | Beds that cut a patch into more faces than the renderer has room for |
@@ -480,7 +481,7 @@ The tunnel was to be 700 blocks and to change by 2 at most. The folds alone chan
 
 **PR 6. Looking.** The game with the switch on, in a world of its own: a canyon, a bare mountain, a tunnel along a bed, a shaft. Bright beside calmer. What is wrong becomes a test first. Numbers of §8 may change here.
 
-**PR 7. On.** Waits for steps 1, 2, 5 and 6 of `ORES_AND_TOOLS.md` (§4.2). The game calls `with_layers`, which by then takes every switch the game's maps have (`the_layers_come_with_all_that_the_game_has`: a switch the game gets and the layers do not); `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
+**PR 7. On.** Waits for steps 5 and 6 of `ORES_AND_TOOLS.md` (§4.2); 1 and 2 are in. On a mountain the layers show only where steep land is bare rock (`BIOMES.md` §7.2, rule 3), which is not built: until then they are seen in canyons, cave mouths and diggings. The game calls `with_layers`, which by then takes every switch the game's maps have (`the_layers_come_with_all_that_the_game_has`: a switch the game gets and the layers do not); `WORLDGEN_VERSION` + 1; `iron.ron`, `OreSet` and `with_ores` go; so do the iron pick's item and picture; `iron_ore.png` is drawn anew.
 
 - *Tests*: `a_save_of_the_version_before_is_set_aside_untouched` (the number was not raised); the simulation's pinned hash moves, and the PR says why.
 - *Goldens*: every picture with bare stone: `iron_ore`, `cave_mouth`, `terrain`, `materials`, the `mountain_*`, `maps_mountains`, `far_mountain_range`, `far_terrain_to_the_horizon`, `lod_boundary`, `morph_level_1`, `ring_edge_288m`. Each is looked at, and the PR explains what changed.
