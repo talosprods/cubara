@@ -15,7 +15,8 @@
 //! the surface), an eye's height, a river's place. A test then reads the real
 //! ground at the place it is given.
 
-use super::cracks::{Piece, WHOLE};
+use super::cracks::{apart2, Piece, WHOLE};
+use super::sinkholes::Sinkhole;
 use super::{WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 
 /// The height a search compares at `(x, z)`: the land before the rivers.
@@ -303,6 +304,14 @@ pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], 
         let floor = (low + 1..top - 2).find(|&y| is_open(y) && is_open(y + 1))?;
         Some(([x, floor, z], out))
     })
+}
+
+/// Where the land has sunk into a cave, in a world with the caves along the cracks
+/// ([`WorldGen::with_cracks`]), found by rule: the nearest to the origin, of those in
+/// the four kilometres round it.
+pub fn sinkhole(gen: &WorldGen) -> Option<Sinkhole> {
+    let holes = gen.sinkholes([-2_048; 2], [2_047; 2]).into_iter();
+    holes.min_by_key(|hole| apart2([0; 2], hole.mouth))
 }
 
 /// A stretch of river at least `2 * min_half_width` across, found by rule: the

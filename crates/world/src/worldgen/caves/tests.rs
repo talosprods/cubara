@@ -102,7 +102,8 @@ fn under_a_river(gen: &WorldGen) -> Vec<[i32; 2]> {
 /// world with the caves.
 fn under_a_lake(gen: &WorldGen) -> Vec<[i32; 2]> {
     let cracks = gen.cracks.as_ref().expect("a world with cracks");
-    let regions = places::rings(1, 1).map(|(x, z)| gen.maps().made(RegionKey::new(0, x, z)));
+    let key = |(x, z): (i32, i32)| RegionKey::new(0, x.into(), z.into());
+    let regions = places::rings(1, 1).map(|at| gen.maps().made(key(at)));
     let lakes: Vec<Lake> = regions.flat_map(|region| region.lakes.to_vec()).collect();
     let mut at = Vec::new();
     for (k, lake) in lakes.iter().enumerate() {

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::*;
 use crate::node::NodeKey;
+use crate::worldgen::map::hashing::hash;
 use crate::worldgen::tests::{tree_blocks, DEFAULT_TEST_SEED};
 use crate::World;
 
@@ -326,7 +327,7 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
         let [x, z] = column_of(hole.mouth);
         let (gen, first, side) = if k % 5 < 4 {
             let chunk = cubara_voxel::ChunkCoord::from_block(x, hole.floor, z);
-            let node = NodeKey::containing(chunk, (k % 5) as u8);
+            let node = NodeKey::containing(chunk, (k % 5) as u32);
             world.prepare_node(node);
             let [x, _, z] = node.world_origin();
             let gen = world.snapshot().tiled_for(node).worldgen;

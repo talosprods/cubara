@@ -6670,6 +6670,48 @@ fn cave_mouth_in_a_wall() {
     assert_frame_golden("cave_mouth_in_a_wall", frame);
 }
 
+/// The sinkhole nearest to the origin of the old land, seen from over a place so far
+/// up its slope and so far to the side of that, in blocks from the cave's mouth.
+fn sinkhole_frame(along: f64, aside: f64, up: f64) -> Option<Frame> {
+    let world = World::over_test_land(DEFAULT_SEED).with_cracks();
+    let gen = cubara_world::WorldGen::over_test_land(DEFAULT_SEED).with_cracks();
+    let hole = cubara_world::places::sinkhole(&gen).expect("a sinkhole by the origin");
+    eprintln!("the sinkhole: {hole:?}");
+    // From the end of the slope.
+    let [along, aside] = [along, aside].map(|blocks| (blocks * 16.0) as i64);
+    let [x, z] = hole.place(hole.slope_ends() + along, aside);
+    let [x, z] = [x, z].map(|v| v.div_euclid(16) as i32);
+    let ground = f64::from(gen.surface_height(x, z)) + 1.0;
+    let eye = glam::DVec3::new(f64::from(x) + 0.5, ground + up, f64::from(z) + 0.5);
+    let [x, z] = hole.mouth.map(|v| v as f64 / 16.0);
+    let mouth = glam::DVec3::new(x, f64::from(hole.floor) + 2.5, z);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, (mouth - eye).as_vec3())),
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    render_selection_within(&world, shot, schedule, 160.0)
+}
+
+/// **`sinkhole_from_the_ground`**: where the land sank into a cave (`docs/CAVES.md`
+/// §4.6), from a player's eyes at the top of its slope: grass all the way down, and
+/// across from it bare rock with the cave open at its foot.
+#[test]
+fn sinkhole_from_the_ground() {
+    let frame = sinkhole_frame(-2.0, 0.0, 1.62);
+    assert_frame_golden("sinkhole_from_the_ground", frame);
+}
+
+/// **`sinkhole_from_the_air`**: the same one from over the land behind its slope: a
+/// hollow with the land's own grass on it, and no hole that was cut.
+#[test]
+fn sinkhole_from_the_air() {
+    let frame = sinkhole_frame(25.0, 20.0, 38.0);
+    assert_frame_golden("sinkhole_from_the_air", frame);
+}
+
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
 /// open sea 400 blocks off one way and dry land the other), at a player's eye
 /// height over the shore, looking out over the shallows -- the nodes within 480
