@@ -564,16 +564,17 @@ fn the_ground_never_stands_above_a_river_bed() {
 #[test]
 fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     const SEED: u64 = 1000;
-    let cold = WorldGen::new(SEED);
+    // The places are found by a generator of their own, so that `cold` has made nothing.
+    let finder = WorldGen::new(SEED);
     // Chunks on channels and at shores, with the rows that hold the water.
     let mut spots: Vec<[i32; 3]> = Vec::new();
     for (list, n) in [
-        (river_places(&cold, 400), 70),
-        (lake_places(&cold, 60), 45),
-        (basin_places(&cold, 40), 30),
+        (river_places(&finder, 400), 70),
+        (lake_places(&finder, 60), 45),
+        (basin_places(&finder, 40), 30),
     ] {
         for (cx, cz) in chunk_columns(&list).into_iter().take(n) {
-            if let Some(rows) = rows_of_water(&cold, cx * 16 + 8, cz * 16 + 8) {
+            if let Some(rows) = rows_of_water(&finder, cx * 16 + 8, cz * 16 + 8) {
                 spots.push([cx, *rows.end() - 1, cz]);
             }
         }
@@ -601,6 +602,7 @@ fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
             }
         })
         .collect();
+    let cold = WorldGen::new(SEED);
     let first = make(&cold, &spots);
     let warm = WorldGen::new(SEED);
     make(&warm, &far);
