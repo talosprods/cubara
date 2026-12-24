@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use super::cracks::{apart2, between, middle, one_of, Cracks, Piece, Place, WayOn, BLOCK};
+use super::cracks::{apart2, between, middle, one_of, Cracks, Network, Piece, Place, WayOn, BLOCK};
 use super::*;
 use crate::keep::Keep;
 
@@ -120,6 +120,36 @@ struct Shape {
     waves: [i64; 6],
     /// The room under the wall.
     porch: Piece,
+}
+
+impl Shape {
+    /// As the numbers of a node have it. How long its slope is, the land says
+    /// ([`WorldGen::lies_for`]).
+    fn of(net: &Network, node: [i32; 2], floor: i32) -> Self {
+        let [sizes, waves, more] = [1, 2, 3].map(|k| net.sinking(node, k));
+        let blocks = |field, range| i64::from(between(sizes, field, range)) * BLOCK;
+        let wave = |h, field, most: i64| one_of(h, field, 2 * most + 1) - most;
+        let [twice, thrice, crags] = WAVES;
+        Self {
+            floor: blocks(0, FLOOR),
+            slope: 0,
+            wall: blocks(1, WALL_RUN),
+            waves: [
+                wave(waves, 0, twice),
+                wave(waves, 1, twice),
+                wave(waves, 2, thrice),
+                wave(waves, 3, thrice),
+                wave(more, 0, crags),
+                wave(more, 1, crags),
+            ],
+            porch: Piece::Room {
+                at: net.node(node),
+                floor,
+                radii: [between(sizes, 2, PORCH[0]); 2],
+                high: between(sizes, 3, PORCH[1]),
+            },
+        }
+    }
 }
 
 impl Sinkhole {
@@ -352,13 +382,7 @@ impl WorldGen {
         let net = &cracks.net;
         let mouth = net.node(node);
         let land = self.unsunk();
-        // (Without its rivers: a river's land is not fit for one in any case, and this
-        // is asked of every node.)
-        let top = |at: Place| {
-            let [x, z] = column_of(at);
-            land.height_without_rivers(x, z)
-        };
-        let own = top(mouth);
+        let own = land.top_at(mouth);
         // (Its floor is dry land: over the sea's level.)
         let rows = (own + 1 - DEPTH[1]).max(SEA_LEVEL + 1)..own + 2 - DEPTH[0];
         if rows.is_empty() {
@@ -366,79 +390,75 @@ impl WorldGen {
         }
         let valley = |square| self.valley_level(square);
         let (floor, ways) = net.ways_in(&valley, node, rows)?;
-        let low = floor - 1;
-        let [sizes, waves, more] = [1, 2, 3].map(|k| net.sinking(node, k));
-        let blocks = |field, sizes: [i32; 2], h| i64::from(between(h, field, sizes)) * BLOCK;
-        let wave = |h, k: u32, most: i64| one_of(h, k, 2 * most + 1) - most;
-        let shape = Shape {
-            floor: blocks(0, FLOOR, sizes),
-            slope: 0,
-            wall: blocks(1, WALL_RUN, sizes),
-            waves: [
-                wave(waves, 0, WAVES[0]),
-                wave(waves, 1, WAVES[0]),
-                wave(waves, 2, WAVES[1]),
-                wave(waves, 3, WAVES[1]),
-                wave(more, 0, WAVES[2]),
-                wave(more, 1, WAVES[2]),
-            ],
-            porch: Piece::Room {
-                at: mouth,
-                floor,
-                radii: [between(sizes, 2, PORCH[0]); 2],
-                high: between(sizes, 3, PORCH[1]),
-            },
-        };
         // A passage leads on where the land lies over all of it, and over one more at its
         // end.
         let is_under = |way: &WayOn| {
             let ([from, to], long) = (way.floors.map(i64::from), way.line.length());
             (1..=LOOKS).all(|k| {
                 let floor = from + (to - from) * k / LOOKS;
-                top(way.line.at(long * k / LOOKS)) >= floor as i32 + OVER_PASSAGE
+                land.top_at(way.line.at(long * k / LOOKS)) >= floor as i32 + OVER_PASSAGE
             })
         };
         let leads_on =
             |way: &&WayOn| is_under(way) && net.ways_on(&valley, way).iter().any(is_under);
-        // How well the land lies for a slope that climbs that way, if it does at all.
-        let lies = |(up, turned): ([i64; 2], i32)| {
-            let hole = |climb: i32| {
-                let slope = (i64::from(climb) * SLOPE).clamp(SLOPE_RUN[0], SLOPE_RUN[1]);
-                Sinkhole {
-                    mouth,
-                    floor,
-                    up,
-                    shape: Shape { slope, ..shape },
-                }
-            };
-            let first = hole(own - low);
-            let end = top(first.place(first.slope_ends(), 0)) - low;
-            let wall = top(first.place(-shape.wall - 3 * BLOCK, 0)) - low;
-            let hole = hole(end);
-            let sides = hole.sides().map(|at| top(at) - low);
-            let fits = |v: i32, [least, most]: [i32; 2]| (least..=most).contains(&v);
-            let tilt = (sides[0] - sides[1]).abs();
-            let is_fit = fits(end, SLOPE_END)
-                && fits(wall, WALL)
-                && tilt <= TILT
-                && sides
-                    .iter()
-                    .all(|&side| fits(side, [SLOPE_END[0], wall + TILT]));
-            // The best has a high wall, a short way down, land as high on its one side
-            // as on the other, and the passage right before who comes down.
-            is_fit.then_some((end + 2 * tilt + turned - wall, hole))
-        };
+        // Its slope climbs away from there, or is turned.
         let slopes = |way: &WayOn| {
             let [to, from, ..] = way.line.points;
             let far = apart2(from, to).isqrt();
             let across = [0, 1].map(|a| (to[a] - from[a]) * UNIT / far);
             TURNS.map(|(turn, turned)| (times(across, turn), turned))
         };
+        let shape = Shape::of(net, node, floor);
+        let lies = |(up, turned)| {
+            let (order, hole) = land.lies_for(Sinkhole {
+                mouth,
+                floor,
+                up,
+                shape,
+            })?;
+            Some((order + turned, hole))
+        };
         let ways = ways.iter().filter(leads_on).flat_map(slopes);
         let mut holes: Vec<_> = ways.filter_map(lies).collect();
         holes.sort_by_key(|&(order, _)| order);
         let mut holes = holes.into_iter().map(|(_, hole)| hole);
         holes.find(|hole| land.sinks_well(hole))
+    }
+
+    /// The surface of the land at a place, without its rivers: a river's land is not fit
+    /// for a sinkhole in any case, and every node asks this.
+    fn top_at(&self, at: Place) -> i32 {
+        let [x, z] = column_of(at);
+        self.height_without_rivers(x, z)
+    }
+
+    /// A sinkhole with its slope as long as the land, `self` before it sank, wants it, and
+    /// how well the land lies for it: the lower the better, with a high wall, a short way
+    /// down, and as much land on its one side as on the other. `None` where it does not.
+    fn lies_for(&self, hole: Sinkhole) -> Option<(i32, Sinkhole)> {
+        let over = |at: Place| self.top_at(at) + 1 - hole.floor;
+        let climbing = |blocks: i32| {
+            let slope = (i64::from(blocks) * SLOPE).clamp(SLOPE_RUN[0], SLOPE_RUN[1]);
+            let shape = Shape {
+                slope,
+                ..hole.shape
+            };
+            Sinkhole { shape, ..hole }
+        };
+        let first = climbing(over(hole.mouth));
+        let end = over(first.place(first.slope_ends(), 0));
+        let wall = over(first.place(-hole.shape.wall - 3 * BLOCK, 0));
+        let hole = climbing(end);
+        let sides = hole.sides().map(over);
+        let tilt = (sides[0] - sides[1]).abs();
+        let fits = |v: i32, [least, most]: [i32; 2]| (least..=most).contains(&v);
+        let is_fit = fits(end, SLOPE_END)
+            && fits(wall, WALL)
+            && tilt <= TILT
+            && sides
+                .iter()
+                .all(|&side| fits(side, [SLOPE_END[0], wall + TILT]));
+        is_fit.then_some((end + 2 * tilt - wall, hole))
     }
 
     /// Whether the land, `self` before it sank, can lie as a sinkhole has it: the slope
@@ -449,8 +469,8 @@ impl WorldGen {
         // step of two.
         let steps = (hole.shape.floor + hole.widest()) / (BLOCK / 2) + 2;
         let walk = (1..=steps).map(|k| {
-            let [x, z] = column_of(hole.place(k * BLOCK / 2, 0));
-            let own = self.height_without_rivers(x, z);
+            let at = hole.place(k * BLOCK / 2, 0);
+            let ([x, z], own) = (column_of(at), self.top_at(at));
             hole.sunk(x, z, own).map_or(own, |(surface, _)| surface)
         });
         let walk: Vec<i32> = walk.collect();
