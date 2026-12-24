@@ -1807,6 +1807,149 @@ fn a_sapling_stands_in_the_grass() {
     assert_golden("sapling", &world, shot);
 }
 
+/// A scene for the chest's pictures (`docs/ORES_AND_TOOLS.md` section 14, row
+/// 3): the highest ground near the origin levelled into a plot, and `build`
+/// called with the plot's corner and a way to set a block by its place on the
+/// plot (`x` across, `y` up from the ground, `z` away from the eye). The same
+/// eye in every call, so what differs between two pictures is what was built.
+fn chest_scene(
+    name: &str,
+    from: ([f32; 3], [f32; 3]),
+    build: impl Fn(&mut dyn FnMut(i32, i32, i32, &str)),
+) {
+    let mut world = old_land();
+    let blocks = real_blocks();
+    let registry = real_registry();
+    let id = |n: &str| registry.id_of(n).unwrap_or_else(|| panic!("no block {n}"));
+    let ground = (0..24)
+        .flat_map(|x| (0..24).map(move |z| (x, z)))
+        .filter_map(|(x, z)| {
+            world.raycast(
+                [x as f32 + 0.5, 200.0, z as f32 + 0.5],
+                [0.0, -1.0, 0.0],
+                400.0,
+                blocks,
+            )
+        })
+        .max_by_key(|hit| {
+            (
+                hit.block[1],
+                std::cmp::Reverse((hit.block[0], hit.block[2])),
+            )
+        })
+        .expect("ground below");
+    let (ox, gy, oz) = (ground.block[0], ground.block[1], ground.block[2]);
+    // A plot of grass, 17 across and 14 deep, with clear air over it.
+    for x in -8..=8 {
+        for z in -6..=7 {
+            for y in -3..=0 {
+                world.set_block(ox + x, gy + y, oz + z, id("cubara:soil"));
+            }
+            world.set_block(ox + x, gy, oz + z, id("cubara:grass"));
+            for y in 1..=8 {
+                world.set_block(ox + x, gy + y, oz + z, BlockId::AIR);
+            }
+        }
+    }
+    build(&mut |x, y, z, n| {
+        world.set_block(ox + x, gy + y, oz + z, id(n));
+    });
+    let at = glam::vec3(ox as f32, gy as f32, oz as f32);
+    let eye = at + glam::Vec3::from(from.0);
+    let target = at + glam::Vec3::from(from.1);
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width: 960,
+        height: 540,
+        region_radius: 3,
+        orbit_t: 0.0,
+        camera: Some((eye.as_dvec3(), target - eye)),
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
+        hotbar: None,
+        panel: None,
+        health: None,
+        breath: None,
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons: Vec::new(),
+        anchor: None,
+        menu: None,
+        // Noon, as `--time 12:00` draws it.
+        lighting: cubara_render::Sky::at(0.5),
+    };
+    assert_golden(name, &world, shot);
+}
+
+/// The eye and the target of the pictures of a chest, relative to the plot:
+/// from the doorway and from two blocks away.
+const CHEST_FAR: ([f32; 3], [f32; 3]) = ([0.5, 3.0, -4.5], [0.5, 1.0, 5.5]);
+const CHEST_NEAR: ([f32; 3], [f32; 3]) = ([0.5, 2.2, 3.0], [0.5, 1.0, 5.5]);
+
+#[test]
+fn a_chest_is_found_beside_planks() {
+    // One chest against the back wall of a room of planks, and three in a
+    // yard with planks between them: the chest has to be told from the wall it
+    // stands against at a glance (`ORES_AND_TOOLS.md` section 14, row 3).
+    chest_scene("chest_room", CHEST_FAR, |put| {
+        for y in 0..=3 {
+            for z in 0..=6 {
+                put(-3, y, z, "cubara:plank");
+                put(3, y, z, "cubara:plank");
+            }
+            for x in -3..=3 {
+                put(x, y, 6, "cubara:plank");
+            }
+        }
+        for x in -3..=3 {
+            for z in 0..=6 {
+                put(x, 4, z, "cubara:plank");
+                put(x, 0, z, "cubara:stone");
+            }
+        }
+        put(0, 1, 5, "cubara:chest");
+    });
+    chest_scene("chest_near", CHEST_NEAR, |put| {
+        for y in 0..=3 {
+            for z in 0..=6 {
+                put(-3, y, z, "cubara:plank");
+                put(3, y, z, "cubara:plank");
+            }
+            for x in -3..=3 {
+                put(x, y, 6, "cubara:plank");
+            }
+        }
+        for x in -3..=3 {
+            for z in 0..=6 {
+                put(x, 4, z, "cubara:plank");
+                put(x, 0, z, "cubara:stone");
+            }
+        }
+        put(0, 1, 5, "cubara:chest");
+        put(1, 1, 5, "cubara:plank");
+    });
+    chest_scene("chest_yard", CHEST_FAR, |put| {
+        for x in -5..=5 {
+            put(x, 1, 5, "cubara:plank");
+        }
+        for (x, name) in [
+            (-4, "cubara:chest"),
+            (-3, "cubara:plank"),
+            (-1, "cubara:chest"),
+            (0, "cubara:plank"),
+            (2, "cubara:chest"),
+            (3, "cubara:plank"),
+        ] {
+            put(x, 1, 3, name);
+        }
+    });
+}
+
 #[test]
 fn items_show_their_icons() {
     // The owner asked for items to have pictures. Nine real icons from
@@ -2679,7 +2822,7 @@ fn the_furnace_screen_shows_input_fuel_and_output() {
             PanelSlotKind::Fuel => swatch(0.45, 0.31, 0.18, 12),
             PanelSlotKind::Result => swatch(0.85, 0.85, 0.88, 3),
             PanelSlotKind::Inventory if s.index == 0 => swatch(0.52, 0.52, 0.55, 64),
-            PanelSlotKind::Inventory => None,
+            PanelSlotKind::Inventory | PanelSlotKind::Chest => None,
         })
         .collect();
 

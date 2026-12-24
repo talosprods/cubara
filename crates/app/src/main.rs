@@ -32,9 +32,11 @@ mod far_trees;
 #[cfg(test)]
 mod far_trees_census;
 mod flight;
+mod fluid_cost;
 #[cfg(test)]
 mod fog_edge;
 mod frame_work;
+mod full_speed;
 mod game;
 /// One lock around every GPU test's device, from creation to teardown: the
 /// render crate's, the one copy (issues #265, #412, #475). Cargo runs this
@@ -1132,9 +1134,8 @@ impl ApplicationHandler for App {
                 // The only place `Instant::now()` appears -- `Game::advance` turns
                 // this wall-clock `dt` into fixed sim ticks without ever reading
                 // the clock itself (`ARCHITECTURE.md` Rule 1, §9).
-                for cc in self.game.advance(dt) {
-                    streaming.invalidate(self.game.world(), cc);
-                }
+                let changed = self.game.advance(dt);
+                streaming.invalidate(self.game.world(), &changed);
                 // A bench or furnace opens as a message from the server, which
                 // `advance` just applied -- so this is where the mouse learns.
                 self.follow_screen();
@@ -1619,6 +1620,10 @@ fn main() {
         }
     });
 
+    if args.iter().any(|a| a == "--bench") && !full_speed::ask() {
+        log::warn!("the system may run this measurement on its slow cores");
+    }
+
     // A watchdog: an occluded window can stop redrawing, and under Fifo
     // `nextDrawable` blocks inside `render`, so nothing in the loop could end
     // the run. Past the run's length plus a slack, say so and stop.
@@ -1782,12 +1787,15 @@ fn main() {
             }
             // `--bench edits [--ticks N]`: the tick's CPU cost with 0 and
             // 10,000 edits, a mesh job's snapshot held across every tick
-            // (issue #387). No GPU.
+            // (issue #387); and what running water costs it (`fluid_cost`). No GPU.
             bench::Target::Edits => {
                 let ticks = flag("--ticks")
                     .and_then(|t| t.parse().ok())
                     .unwrap_or(tick_cost::DEFAULT_TICKS);
                 log::info!("{}", tick_cost::compare(ticks).line());
+                for line in fluid_cost::measure(ticks) {
+                    log::info!("{line}");
+                }
                 return;
             }
             bench::Target::Walk => {

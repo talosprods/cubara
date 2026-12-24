@@ -326,6 +326,7 @@ are enough: daylight changed in the rows between those two and in no other, wher
 light is still named from its own place. `FactsCache::edit_walks` counts the walks, and the tests hold the count: 0 for a layer that changes nothing, 2 for a
 layer into the air. And `Streaming::invalidate` asks for no mesh of a chunk that is neither drawn nor selected (most of what an edit's light names is rock
 or sky): it only forgets what was in flight for it.
+A batch is every edit the server has said since the last frame, whatever chunks they are in, so what running water changes in one tick is one batch.
 
 ## 6. From a cell to the pixel
 

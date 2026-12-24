@@ -23,6 +23,8 @@ pub enum PanelSlotKind {
     /// furnace's two inputs are not interchangeable -- putting a log where the
     /// ore goes should not smelt it.
     Fuel,
+    /// One of a chest's 27 places, three rows of nine above the bag.
+    Chest,
 }
 
 /// One slot's place on screen, in pixels from the top-left.
@@ -56,6 +58,9 @@ pub const COLS: usize = 9;
 pub const HOTBAR: usize = 9;
 /// Total inventory slots the panel shows.
 pub const SLOTS: usize = 36;
+/// The places of a chest (`cubara_world::CHEST_PLACES`; this crate does not
+/// depend on the world, and a test in the app holds the two together).
+pub const CHEST_PLACES: usize = 27;
 
 /// The panel's margin round its contents, in design pixels.
 const PAD: f32 = 16.0;
@@ -279,6 +284,35 @@ impl InventoryPanel {
         panel
     }
 
+    /// A chest screen: its 27 places in three rows of nine, row by row from
+    /// the top left, with the same inventory and hotbar below.
+    ///
+    /// Built from the 3-wide crafting layout, whose area is already three rows
+    /// high and (as the bag below it) nine columns wide, so the bag keeps its
+    /// one implementation (Rule 5) and only the upper part is re-labelled: the
+    /// grid and result slots go, 27 [`PanelSlotKind::Chest`] slots take their
+    /// place, indexed as the places of the chest are.
+    pub fn layout_chest(width: u32, height: u32) -> Self {
+        let mut panel = Self::layout(width, height, 3);
+        let scale = panel.scale;
+        let (slot, step) = (scale.px(SLOT), scale.px(SLOT) + scale.px(GAP));
+        let ox = panel.x + scale.px(PAD);
+        let oy = panel.y + scale.px(PAD);
+        panel
+            .slots
+            .retain(|s| !matches!(s.kind, PanelSlotKind::Grid | PanelSlotKind::Result));
+        for i in 0..CHEST_PLACES {
+            panel.slots.push(PanelSlot {
+                kind: PanelSlotKind::Chest,
+                index: i,
+                x: ox + (i % COLS) as f32 * step,
+                y: oy + (i / COLS) as f32 * step,
+                size: slot,
+            });
+        }
+        panel
+    }
+
     pub fn slots(&self) -> &[PanelSlot] {
         &self.slots
     }
@@ -378,6 +412,44 @@ mod tests {
                 s.y
             );
         }
+    }
+
+    #[test]
+    fn the_chest_panel_is_three_rows_of_nine_above_the_bag() {
+        let p = InventoryPanel::layout_chest(1920, 1080);
+        let chest: Vec<&PanelSlot> = p
+            .slots()
+            .iter()
+            .filter(|s| s.kind == PanelSlotKind::Chest)
+            .collect();
+        assert_eq!(chest.len(), CHEST_PLACES);
+        assert!(
+            !p.slots()
+                .iter()
+                .any(|s| matches!(s.kind, PanelSlotKind::Grid | PanelSlotKind::Result)),
+            "a chest has no crafting grid"
+        );
+        for (i, s) in chest.iter().enumerate() {
+            assert_eq!(s.index, i, "places run row by row");
+            assert_eq!(p.hit(s.x + 1.0, s.y + 1.0), Some((PanelSlotKind::Chest, i)));
+        }
+        // Three rows of nine, and the bag below does not overlap them.
+        let rows: std::collections::BTreeSet<i32> = chest.iter().map(|s| s.y as i32).collect();
+        assert_eq!(rows.len(), 3);
+        let inv_top = p
+            .slots()
+            .iter()
+            .filter(|s| s.kind == PanelSlotKind::Inventory)
+            .map(|s| s.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(chest.iter().all(|s| s.y + s.size <= inv_top + 0.001));
+        // The bag is the bag's: 36 slots, as in the plain layout.
+        let bag = p
+            .slots()
+            .iter()
+            .filter(|s| s.kind == PanelSlotKind::Inventory)
+            .count();
+        assert_eq!(bag, SLOTS);
     }
 
     #[test]

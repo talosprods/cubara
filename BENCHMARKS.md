@@ -36,6 +36,11 @@ It matters because `check-phase-gate.sh` runs `--bench 64` immediately after the
 test suite, so on this machine the gate's perf line can report a failure the
 engine does not have.
 
+**On Windows, `--bench` refuses the efficiency cores itself** (since 2026-12-24).
+With the screens off, Windows runs a program without a window on them: the same
+binary that worked 4 ms a frame at 03:36 worked 20 ms at 10:50, on an idle laptop
+on AC power. For a binary from before that date the screens stay on.
+
 Footnotes carry the detail, and each one is **numbered once** — take the next
 unused number rather than the next one in reading order, because two notes under
 one number make a row cite someone else's measurement. This file is also the one
@@ -154,6 +159,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-24 | **Gate eye: pass** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.225 / 0.226 ms (main `6f9054c` in turn: 3,841 / 3,794 FPS, GPU 0.225 / 0.229, CPU 0.149 / 0.139)¹⁴² | 429 of 1267 | as main | 3,849 / 3,848 (+0.8%) | 0.137 / 0.131 ms | 0.259 / 0.245 ms | `d628774` |
 | 2026-12-24 | **Gate eye: peak** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.256 / 0.264 ms (main `6f9054c` in turn: 3,314 / 3,382 FPS, GPU 0.271 / 0.258, CPU 0.129 / 0.132)¹⁴² | 446 of 1536 | as main | 3,404 / 3,386 (+1.4%) | 0.155 / 0.129 ms | 0.305 / 0.202 ms | `d628774` |
 | 2026-12-24 | **Gate eye: flight** with the canyon's bound from a pyramid (#348), `--bench gate`, 2 runs, GPU 0.090 / 0.090 ms (main `6f9054c` in turn: 8,422 / 8,417 FPS, GPU 0.090 / 0.090, CPU 0.096 / 0.086)¹⁴² | 0 | far only | 8,369 / 8,528 (+0.3%) | 0.090 / 0.091 ms | 0.175 / 0.155 ms | `d628774` |
+| 2026-12-24 | **Gate eye: valley** without the long frames of far patches that stand in (#589), `--bench gate`, 2 runs, GPU 0.183 / 0.183 ms (before it, `60ec5d7`, in turn: 4,647 / 4,645 FPS, GPU 0.183 / 0.183, CPU 0.164 / 0.150)¹⁴⁴ | 328 of 1300 | as main | 4,676 / 4,660 (+0.5%) | 0.173 / 0.144 ms | 0.315 / 0.206 ms | `8660a8e` |
+| 2026-12-24 | **Gate eye: pass** without the long frames of far patches that stand in (#589), `--bench gate`, 2 runs, GPU 0.230 / 0.227 ms (before it, `60ec5d7`, in turn: 3,827 / 3,844 FPS, GPU 0.229 / 0.228, CPU 0.139 / 0.135)¹⁴⁴ | 429 of 1267 | as main | 3,803 / 3,864 (0.0%) | 0.128 / 0.139 ms | 0.220 / 0.236 ms | `8660a8e` |
+| 2026-12-24 | **Gate eye: peak** without the long frames of far patches that stand in (#589), `--bench gate`, 2 runs, GPU 0.261 / 0.255 ms (before it, `60ec5d7`, in turn: 3,379 / 3,389 FPS, GPU 0.260 / 0.262, CPU 0.145 / 0.130)¹⁴⁴ | 446 of 1536 | as main | 3,395 / 3,458 (+1.3%) | 0.151 / 0.135 ms | 0.284 / 0.233 ms | `8660a8e` |
+| 2026-12-24 | **Gate eye: flight** without the long frames of far patches that stand in (#589), `--bench gate`, 2 runs, GPU 0.090 / 0.090 ms (before it, `60ec5d7`, in turn: 8,424 / 8,419 FPS, GPU 0.090 / 0.090, CPU 0.094 / 0.081)¹⁴⁴ | 0 | far only | 8,386 / 8,522 (+0.4%) | 0.083 / 0.091 ms | 0.132 / 0.176 ms | `8660a8e` |
 
 ### macOS — Apple M3, 8 GB (integrated GPU, Metal)
 
@@ -378,6 +387,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-24 | **Gate eye: peak**, the same 4 runs: the tightest of the four, 0.9% over the gate¹⁴³ | -- | -- | noon 1,017 / 1,015, midnight 1,009 / 1,009 (-0.7%) | 0.491 / 0.493, 0.495 / 0.494 ms | 1.078 / 1.083, 1.098 / 1.079 ms | `55d3730e` |
 | 2026-12-24 | Gate eye: flight, the same 4 runs; 0 draws¹⁴³ | 0 | far only | noon 4,197 / 4,148, midnight 4,011 / 4,007 (-3.9%) | 0.105 / 0.108, 0.110 / 0.110 ms | 0.285 / 0.354, 0.313 / 0.301 ms | `55d3730e` |
 | 2026-12-24 | `--bench 64`, the whole region from above on the new land, 2 runs¹⁴³ | 1712/1714 nodes | -- | 438 / 438 | 1.486 / 1.485 ms | 3.115 / 3.177 ms | `55d3730e` |
+| 2026-12-24 | #346, water that runs in the game (`WATER_FLOW.md` S4 and S5): `cargo run --release -- --bench edits`, its `EDITS:` line beside main's (`aeb15090`) and its four `FLUIDS:` lines; and `--bench 64` beside main, where no water is touched and nothing should move: **pending (lead)**, because other agents were running on the Mac. On one of GitHub's Linux machines, which only says how the runs compare: a flood of a hundred springs 0.043 ms a tick, p99 0.197; a river's bank dug four times a second 0.091 ms, p99 1.1; dry ground 0.011 ms | pending | pending | pending | pending | pending | *(this PR)* |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -1489,6 +1499,7 @@ before they do is what they are held against.
 |---|---|---|---|---|
 | 2026-12-23 | Windows, i7-12650H | #570 PR 1, the first row: the layers exist and nothing in the game asks them. Two runs, **machine shared** with other builds and tests: to be taken again on a quiet machine before the layers go on | 166.6 (586.1) / 261.3 (1136.2) | *(this PR)* |
 | 2026-12-24 | macOS, Apple M3 | The first row on a quiet machine, the layers still off, 2 runs¹⁴³ | 84.9 (309.8) / 85.1 (311.2) | `55d3730e` |
+| 2026-12-24 | Windows, i7-12650H | Today's rock on a quiet machine, 2 runs: what the layers are held against¹⁴⁴ | 164.2 (490.5) / 163.4 (544.9) | `eafaef1` |
 
 ### Flight — how much of the screen is still loading (`--bench flight`)
 
@@ -4183,3 +4194,22 @@ Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured
 - **Between a canyon's walls** the Mac keeps up: no frame over 16.7 ms in 1,196, where the Windows laptop had up to one in a thousand (¹⁴²).
 - `--bench 64` draws the whole region from above, 1,712 nodes at once: a load no player's eye has. It is here as the first row on this land.
 - This backend gives no time of the graphics card's own (`n/a`), so the frame rates and the processor's time are all there is.
+
+¹⁴⁴ **A strip's far patches cut from packed ones, and main at noon and at midnight, on the Windows laptop** (#589; 2026-12-24, i7-12650H / RTX 4060, Vulkan, on AC at 97%, nothing compiled, no agents; thermal state not reported by the platform). Two screens attached, the laptop's own and one of 5120x1440 at 120 Hz, the second on the RTX 4060. The flights and each first gate run: 03:36 to 04:01. The rest: 10:53 to 11:30, most likely with the screens off, each program kept off the efficiency cores from outside (see "How to record a run").
+
+- **The flight between a canyon's walls** (`--bench flight --path canyon`), before (`60ec5d7`) and after (`8660a8e`) in turn, three runs of each:
+
+| | Before, runs 1 / 2 / 3 | After, runs 1 / 2 / 3 |
+|---|---|---|
+| Work a frame, mean | 1.92 / 1.96 / 2.03 ms | 1.92 / 1.94 / 1.99 ms |
+| Work p99 | 6.0 / 6.0 / 7.6 ms | 5.4 / 5.6 / 6.1 ms |
+| Work p99.9 | 14.6 / 12.4 / 12.0 ms | 10.6 / 8.6 / 10.3 ms |
+| Longest frame | 18.9 / 23.6 / 17.1 ms | 11.3 / 17.7 / 12.1 ms |
+| Frames over 16.7 ms, of about 1,055 | 2 / 2 / 1 | 0 / 1 / 0 |
+| The frame that hands over 17 far patches | 9.90 / 18.33 / 12.34 ms | 6.69 / 7.64 / 5.86 ms |
+
+- **The gate at noon and at midnight costs the same.** Main `eafaef1`, two runs of each in turn, noon against midnight: valley 4,596 / 4,585 FPS against 4,580 / 4,551, pass 3,708 / 3,786 against 3,782 / 3,817, peak 3,312 / 3,302 against 3,291 / 3,234, flight 7,640 / 7,663 against 7,646 / 7,672. On the GPU: 0.185 / 0.185 ms against 0.185 / 0.187, 0.237 / 0.234 against 0.233 / 0.230, 0.269 / 0.271 against 0.274 / 0.276, 0.102 / 0.102 against 0.102 / 0.102.
+- **What the rock layers cost** (#570; off in the game), the `LAYERS:` line of `--bench worldgen` at `eafaef1`, two runs, without against with: a chunk 0.078 to 0.097 ms and 0.080 to 0.099; a node of level 1 +13% / +13%, of level 2 +6% / +6%, of level 3 +10% / +10%. At a canyon a chunk +0% / +0%, and the nodes 1 to 8% cheaper.
+- **Runs thrown away**: the same measurements from 06:20 to 08:17 ran on the efficiency cores. One binary read 4,647 FPS in the valley at 03:51 and 3,081 at 06:24, and its work a frame in the canyon went from 4 to 20 ms.
+- **Older rows of this laptop**: a gate row taken on those cores would read a CPU/frame about twice as high as its neighbours. None of the gate rows of 2026-12-21 to 2026-12-24 does.
+- The M3 is not measured.

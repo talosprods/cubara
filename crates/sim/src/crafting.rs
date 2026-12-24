@@ -179,7 +179,7 @@ impl Crafting {
     /// The one place the click rules live, shared by every kind of slot -- an
     /// inventory slot and a grid cell behave identically, and writing that
     /// twice is how they would drift apart.
-    fn exchange(
+    pub fn exchange(
         slot: Option<ItemStack>,
         held: Option<ItemStack>,
         right: bool,

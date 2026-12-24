@@ -184,6 +184,9 @@ pub struct Game {
     /// The furnace whose screen is open, by world position. `None` when the
     /// open screen is the plain inventory or a bench.
     open_furnace: Option<[i32; 3]>,
+    /// The chest whose screen is open, if one is: the same shape as
+    /// `open_furnace`, and never both.
+    open_chest: Option<[i32; 3]>,
     /// The pause menu (owner's call, 2026-09-18 -- `ROADMAP.md`'s phase 3
     /// note), open on `Escape` when nothing else is. Screen state, same as
     /// [`Self::inventory_open`] -- what it switches (play mode) lives on the
@@ -534,6 +537,7 @@ impl Game {
             assets: None,
             inventory_open: false,
             open_furnace: None,
+            open_chest: None,
             pause_open: false,
             console: None,
             console_reply: None,
@@ -1394,7 +1398,7 @@ impl Game {
     fn interact(&mut self) -> bool {
         self.act(Action::Interact);
         self.settle();
-        self.open_furnace.is_some() || self.inventory_open
+        self.open_furnace.is_some() || self.open_chest.is_some() || self.inventory_open
     }
 
     /// Break a specific block, bypassing the raycast.
@@ -1476,6 +1480,11 @@ impl Game {
     fn apply_effects(&mut self, effects: Vec<Effect>) -> Vec<ChunkCoord> {
         let mut dirty = Vec::new();
         let mut named = std::collections::BTreeSet::new();
+        // What the edits change of light, asked once for all of them and not
+        // for each block, nor for each chunk's: a server sends a chunk a layer
+        // at a time, most of what it sends is what the replica has, and running
+        // water changes several chunks in one tick.
+        let mut relit = light::EditLight::default();
         // Whether a thing on the floor came, moved or went.
         let mut floor_moved = false;
         for e in effects {
@@ -1483,11 +1492,6 @@ impl Game {
                 Effect::Edit { .. } | Effect::Edits { .. } => {
                     let world = Arc::make_mut(&mut self.world);
                     let land = self.light.as_deref();
-                    // What the batch changes of light, asked once for the
-                    // batch and not for each block of it: a server sends a
-                    // chunk a layer at a time, and most of what it sends is
-                    // what the replica has.
-                    let mut relit = light::EditLight::default();
                     for (pos, block) in e.edits() {
                         if let Some(land) = land {
                             relit.note(world, land, pos, block);
@@ -1502,22 +1506,11 @@ impl Game {
                             }
                         }
                     }
-                    // And every chunk the edits' light reaches: a wall
-                    // fifteen blocks from a hole in the roof is a chunk
-                    // further on, and it is lit by that hole
-                    // (`docs/LIGHT.md` §5.5).
-                    if let Some(land) = land {
-                        for cc in relit.chunks(world, land) {
-                            if named.insert(cc) {
-                                dirty.push(cc);
-                            }
-                        }
-                    }
                 }
-                Effect::BlockEntity { pos, furnace } => {
+                Effect::BlockEntity { pos, entity } => {
                     let world = Arc::make_mut(&mut self.world);
-                    match furnace {
-                        Some(f) => world.put_furnace(pos, f),
+                    match entity {
+                        Some(e) => world.put_block_entity(pos, e),
                         None => {
                             world.remove_block_entity(pos);
                         }
@@ -1525,15 +1518,26 @@ impl Game {
                 }
                 Effect::Open(Screen::Bench) => {
                     self.open_furnace = None;
+                    self.open_chest = None;
                     self.inventory_open = true;
                 }
                 Effect::Open(Screen::Furnace(pos)) => {
                     self.open_furnace = Some(pos);
+                    self.open_chest = None;
+                    self.inventory_open = true;
+                }
+                Effect::Open(Screen::Chest(pos)) => {
+                    self.open_chest = Some(pos);
+                    self.open_furnace = None;
                     self.inventory_open = true;
                 }
                 Effect::CloseIfAt(pos) => {
                     if self.open_furnace == Some(pos) {
                         self.open_furnace = None;
+                        self.inventory_open = false;
+                    }
+                    if self.open_chest == Some(pos) {
+                        self.open_chest = None;
                         self.inventory_open = false;
                     }
                 }
@@ -1611,6 +1615,16 @@ impl Game {
                 }
             }
         }
+        // And every chunk the edits' light reaches: a wall fifteen blocks from
+        // a hole in the roof is a chunk further on, and it is lit by that hole
+        // (`docs/LIGHT.md` §5.5).
+        if let Some(land) = self.light.as_deref() {
+            for cc in relit.chunks(&self.world, land) {
+                if named.insert(cc) {
+                    dirty.push(cc);
+                }
+            }
+        }
         // An edit changes the light of every chunk it named, and a thing
         // that lies in one did not move to hear of it: a roof built over it,
         // or dug away.
@@ -1661,6 +1675,12 @@ impl Game {
         self.world.furnace_at(pos).copied()
     }
 
+    /// The chest whose screen is open, as the replica has it.
+    pub fn open_chest(&self) -> Option<cubara_world::Chest> {
+        let pos = self.open_chest?;
+        self.world.chest_at(pos).copied()
+    }
+
     /// Which ids the terrain is made of — delegated to the server, which owns
     /// the registries (§8.1).
     ///
@@ -1679,7 +1699,7 @@ impl Game {
         }
         // A furnace screen has no crafting grid to empty -- its slots belong to
         // the block and stay in it. Only the cursor needs somewhere to go.
-        if self.open_furnace.take().is_some() {
+        if self.open_furnace.take().is_some() || self.open_chest.take().is_some() {
             self.inventory_open = false;
             // The cursor's contents go back to the inventory, and that is a rule
             // about items rather than about a window -- so the server applies
@@ -1720,13 +1740,20 @@ impl Game {
         ) else {
             return;
         };
-        let panel = match self.open_furnace {
-            Some(_) => InventoryPanel::layout_furnace(width, height),
-            None => InventoryPanel::layout(width, height, self.me.player().crafting.width()),
+        let panel = match (self.open_furnace, self.open_chest) {
+            (Some(_), _) => InventoryPanel::layout_furnace(width, height),
+            (None, Some(_)) => InventoryPanel::layout_chest(width, height),
+            (None, None) => {
+                InventoryPanel::layout(width, height, self.me.player().crafting.width())
+            }
         };
         let Some((kind, index)) = panel.hit(x, y) else {
             return;
         };
+        if let Some(pos) = self.open_chest {
+            self.click_chest(pos, kind, index, right);
+            return;
+        }
         if let Some(pos) = self.open_furnace {
             self.click_furnace(pos, kind, index);
             return;
@@ -1737,7 +1764,7 @@ impl Game {
             PanelSlotKind::Result => SlotRef::Result,
             // A furnace slot cannot appear in the crafting layout; ignoring it
             // is the safe branch rather than mapping it to a grid cell.
-            PanelSlotKind::Fuel => return,
+            PanelSlotKind::Fuel | PanelSlotKind::Chest => return,
         };
         // **Asked for, not done.** Moving an item between an inventory and a
         // grid changes world state, and a client that did it locally would be a
@@ -1783,7 +1810,7 @@ impl Game {
             PanelSlotKind::Grid => FurnaceSlot::Input,
             PanelSlotKind::Fuel => FurnaceSlot::Fuel,
             PanelSlotKind::Result => FurnaceSlot::Output,
-            PanelSlotKind::Inventory => return,
+            PanelSlotKind::Inventory | PanelSlotKind::Chest => return,
         };
         self.act(Action::ClickFurnace { pos, slot });
         // The furnace's new contents come back as a `BlockEntity` effect, and
@@ -1791,6 +1818,28 @@ impl Game {
         // would appear to do nothing until the next tick.
         let heard = self.sync();
         self.stale.extend(heard);
+    }
+
+    /// Route a click on the open chest's screen: the bag's slots go as they do
+    /// on the furnace's, a place of the chest goes to the server as an
+    /// [`Action::ClickChest`], and what it did comes back as a `BlockEntity`
+    /// effect.
+    fn click_chest(&mut self, pos: [i32; 3], kind: PanelSlotKind, index: usize, right: bool) {
+        match kind {
+            PanelSlotKind::Inventory => self.act(Action::ClickSlot {
+                slot: SlotRef::Inventory(index),
+                right,
+            }),
+            PanelSlotKind::Chest => {
+                self.act(Action::ClickChest {
+                    pos,
+                    slot: index as u8,
+                    right,
+                });
+                self.sync();
+            }
+            _ => {}
+        }
     }
 
     /// The screen's layout and contents, or `None` when it is closed.
@@ -1918,9 +1967,11 @@ impl Game {
         let crafting = &self.me.player().crafting;
         let book = self.assets.as_ref().map(|a| &a.recipes);
         let furnace = self.open_furnace();
-        let panel = match self.open_furnace {
-            Some(_) => InventoryPanel::layout_furnace(width, height),
-            None => InventoryPanel::layout(width, height, crafting.width()),
+        let chest = self.open_chest();
+        let panel = match (self.open_furnace, self.open_chest) {
+            (Some(_), _) => InventoryPanel::layout_furnace(width, height),
+            (None, Some(_)) => InventoryPanel::layout_chest(width, height),
+            (None, None) => InventoryPanel::layout(width, height, crafting.width()),
         };
         let of = |stack: cubara_voxel::ItemStack| (stack.item(), stack.count());
 
@@ -1940,6 +1991,9 @@ impl Game {
                 }
                 // Only a furnace layout produces a fuel slot.
                 (PanelSlotKind::Fuel, None) => None,
+                (PanelSlotKind::Chest, _) => chest
+                    .and_then(|c| c.places.get(s.index).copied().flatten())
+                    .map(|p| (p.item, p.count)),
             })
             .collect();
         Some((panel, stacks))
@@ -2195,6 +2249,7 @@ impl Game {
         self.pause_open = false;
         self.inventory_open = false;
         self.open_furnace = None;
+        self.open_chest = None;
         self.breaking = false;
         log::info!("new world, seed {seed}");
         Some(kept)
@@ -5688,6 +5743,100 @@ mod tests {
             first.len() > again.len(),
             "the layer shades more chunks than it touches: {first:?}"
         );
+
+        // Two chunks' layers that come together are one batch too: one over
+        // the other, their chunk column is asked about once, not once each.
+        let column = ChunkCoord::new(chunk.x + 3, chunk.y, chunk.z);
+        let over = [column, ChunkCoord::new(column.x, column.y + 1, column.z)];
+        game.apply_effects(
+            over.map(|chunk| {
+                let [x, y, z] = chunk.world_block();
+                Effect::Edits {
+                    chunk,
+                    cells: (0..256)
+                        .map(|n| [x + n % 16, y + 5, z + n / 16])
+                        .map(|pos| (ChunkCoord::local_index(pos), terrain.stone))
+                        .collect(),
+                }
+            })
+            .to_vec(),
+        );
+        assert_eq!(
+            land.edit_walks(),
+            4,
+            "two layers of one column in one batch"
+        );
+    }
+
+    /// **Running water relights what it covers and what it uncovers**
+    /// (`docs/LIGHT.md` §5.5, `docs/WATER_FLOW.md` §6.3). Water takes a level a
+    /// block, so what runs over the ground and what drains from it both change
+    /// the light round them, further than the chunks whose faces they change.
+    #[test]
+    fn running_water_relights_what_it_covers_and_uncovers() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        game.light_by(Some(Arc::new(light::FactsCache::new(terrain, &registry))));
+        let pour = [ground[0], ground[1] + 3, ground[2]];
+        let water = |world: &World| -> std::collections::BTreeSet<[i32; 3]> {
+            let edits = world.edits().filter(|&(_, block)| terrain.is_water(block));
+            edits.map(|(pos, _)| pos).collect()
+        };
+        for (source, what) in [(terrain.water, "covers"), (BlockId::AIR, "uncovers")] {
+            game.server_mut().set_block(pour, source);
+            // The source itself is an edit like any other; what follows it is
+            // the water's own.
+            for _ in 0..60 {
+                if !game.advance(TICK_DT).is_empty() {
+                    break;
+                }
+            }
+            let mut before = water(game.world());
+            let (mut named, mut touched) = (
+                std::collections::BTreeSet::new(),
+                std::collections::BTreeSet::new(),
+            );
+            for _ in 0..240 {
+                named.extend(game.advance(TICK_DT));
+                let after = water(game.world());
+                for &pos in before.symmetric_difference(&after) {
+                    touched.extend(cubara_world::mesh::chunks_affected_by_edit(pos));
+                }
+                before = after;
+            }
+            assert!(!touched.is_empty(), "no water ran as it {what}");
+            assert!(
+                named.difference(&touched).next().is_some(),
+                "water that {what} relit nothing: {named:?}"
+            );
+        }
+    }
+
+    /// `docs/WATER_FLOW.md` §6.3 (T41): the water runs on the server alone. The
+    /// replica is told of every block and has nothing of its own waiting to run.
+    #[test]
+    fn the_replica_shows_running_water_and_runs_none() {
+        let (mut game, ground) = game_looking_at_ground();
+        let blocks = game.server().terrain.expect("assets are set");
+        let pour = [ground[0], ground[1] + 3, ground[2]];
+        game.server_mut().set_block(pour, blocks.water);
+        assert!(
+            !game.server().world.fluids().is_empty(),
+            "nothing is to run"
+        );
+        let mut told = 0;
+        for _ in 0..240 {
+            told += usize::from(!game.advance(1.0 / 60.0).is_empty());
+            assert!(game.world().fluids().is_empty(), "the replica runs water");
+        }
+        let water = |world: &World| {
+            let edits = world.edits().filter(|&(_, block)| blocks.is_water(block));
+            edits.collect::<Vec<_>>()
+        };
+        let shown = water(game.world());
+        assert_eq!(shown, water(&game.server().world));
+        assert!(shown.len() > 20 && told > 5, "{} blocks", shown.len());
     }
 
     /// The furnace screen is drawn from the **replica**, so a furnace smelting
