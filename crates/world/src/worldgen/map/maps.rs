@@ -223,7 +223,7 @@ impl Maps {
     pub fn with_layers(seed: u64) -> Arc<Self> {
         Self::build_with(
             seed,
-            Steep::new(seed),
+            Self::steep_of_the_game(seed),
             KEEP,
             REACH,
             [true, true, true, false],
@@ -231,15 +231,22 @@ impl Maps {
     }
 
     /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
-    /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8).
+    /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8), over a land with the rock in
+    /// the climb and summits ([`steep_of_the_game`](Self::steep_of_the_game), version 10).
     pub fn for_the_game(seed: u64) -> Arc<Self> {
         Self::build_with(
             seed,
-            Steep::new(seed),
+            Self::steep_of_the_game(seed),
             KEEP,
             REACH,
             [true, true, false, false],
         )
+    }
+
+    /// How steep the game's land is: the ranges and rings with the rock in the climb, the
+    /// summits that stand alone and the steep hills (`docs/MOUNTAINS.md` §8).
+    pub fn steep_of_the_game(seed: u64) -> Steep {
+        Steep::new(seed).with_rock().with_summits()
     }
 
     /// The one place the maps of a seed are put together.

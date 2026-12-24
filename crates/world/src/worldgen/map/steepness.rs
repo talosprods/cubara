@@ -13,6 +13,7 @@ use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::land::LandField;
 use super::rock::{fault, fold_tilt, Stack};
+use super::summits::{self, SUMMIT};
 use super::{LEVELS, SPACING};
 
 /// What the climb asks of the land. A pure function of the seed it was made
@@ -104,7 +105,7 @@ pub const REACH: f64 = 0.85;
 
 /// The steepest a stream can be on any land per map level: the young range or
 /// the ring at its roughest (the local variation reaches 1.28), or plain land
-/// at its hilliest (1.95 times the table).
+/// at its hilliest (1.95 times the table), or the middle of a summit.
 pub const TOP: [f64; 4] = top_table();
 
 const fn top_table() -> [f64; 4] {
@@ -118,8 +119,8 @@ const fn top_table() -> [f64; 4] {
         } * 1.28;
         let p = PLAIN[l] * 1.95;
         out[l] = if r > p { r } else { p };
-        if l > 0 && out[l] < [0.0, 0.5, 0.9, 1.2][l] {
-            out[l] = [0.0, 0.5, 0.9, 1.2][l];
+        if SUMMIT[l] > out[l] {
+            out[l] = SUMMIT[l];
         }
         l += 1;
     }
@@ -196,6 +197,12 @@ impl Steepness for PlainSteepness {
     }
 }
 
+/// The part of a steepness the distance to the sea leaves, per map level: a quarter
+/// at the shore, all of it from the end of the ramp ([`COAST_RAMP_KM`]).
+fn shore(level: usize, coast: f64) -> f64 {
+    0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level])
+}
+
 /// The prototype's smoothstep.
 fn smooth(x: f64) -> f64 {
     let t = clamp01(x);
@@ -207,6 +214,10 @@ fn smooth(x: f64) -> f64 {
 pub const OLD: [f64; 4] = [0.012, 0.040, 0.12, 0.30];
 /// The steepness on a plateau's ring per map level.
 pub const BAND: [f64; 4] = [0.050, 0.160, 0.42, 0.88];
+
+/// The hardest layer of the stack the maps climb with (`docs/LAND.md` §6.2): a canyon's
+/// wall keeps 2.8, the prototype's, and a mountain has fewer walls than one.
+pub const CLIMB_TOP: f64 = 2.2;
 
 /// One plateau candidate per cell of this many km (decision 2 of #351).
 pub const PLATEAU_CELL_KM: f64 = 230.0;
@@ -329,91 +340,27 @@ pub struct RangeSteepness {
     /// Which of the rock's tilts are on, for the comparison with the prototype's
     /// modes: the folds, the faults. Both on is the rock.
     parts: (bool, bool),
+    /// Whether summits stand alone and hills are steep in patches (`summits.rs`).
+    summits: bool,
     shared: Mutex<Shared>,
 }
 
-pub(crate) fn env(name: &str, d: f64) -> f64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(d)
-}
-/// PROTOTYPE: cell km, chance, least and most radius km, steepness of map levels 1 to 3.
-static HORN: std::sync::LazyLock<[f64; 8]> = std::sync::LazyLock::new(|| {
-    [
-        env("H_CELL", 30.0),
-        env("H_CHANCE", 0.0),
-        env("H_R0", 2.5),
-        env("H_R1", 4.5),
-        env("H1", 0.33),
-        env("H2", 0.66),
-        env("H3", 0.88),
-        env("H_CORE", 0.35),
-    ]
-});
-
-/// The lone summit of the cell of `(x, z)`: its centre and radius, blocks.
-pub fn horn(seed: u64, x: f64, z: f64) -> Option<[f64; 3]> {
-    let c = &*HORN;
-    let cell = c[0] * 1000.0;
-    let (i, j) = ((x / cell).floor() as i64, (z / cell).floor() as i64);
-    let h = hash(seed + 113, i, j);
-    if lo01(h >> 23) >= c[1] {
-        return None;
-    }
-    let at = |i: i64, t: f64| (i as f64 + 0.2 + 0.6 * t) * cell;
-    let (cx, cz) = (at(i, lo01(h)), at(j, hi01(h)));
-    // On a node of map level 1: there the climb gives it its height.
-    let sp = SPACING[1];
-    let (gx, gz) = ((cx / sp).floor() as i64, (cz / sp).floor() as i64);
-    let (nx, nz) = super::lattice::node_position(seed, 1, gx, gz, sp);
-    Some([nx, nz, (c[2] + (c[3] - c[2]) * lo01(h >> 11)) * 1000.0])
-}
-
-fn horn_weight(seed: u64, x: f64, z: f64) -> f64 {
-    let Some([cx, cz, r]) = horn(seed, x, z) else {
-        return 0.0;
-    };
-    let d = ((x - cx) * (x - cx) + (z - cz) * (z - cz)).sqrt() / r;
-    if d > 1.4 {
-        return 0.0;
-    }
-    let d = d * (1.0 + 0.45 * gradient_noise(seed + 114, x / r * 1.7, z / r * 1.7));
-    smooth((1.0 - d) / (1.0 - HORN[7]))
-}
-
-/// PROTOTYPE: size km, where the noise starts to count and where it counts whole,
-/// steepness of map levels 2 and 3.
-static CRAG: std::sync::LazyLock<[f64; 5]> = std::sync::LazyLock::new(|| {
-    [
-        env("K_KM", 6.0),
-        env("K_FROM", 9.0),
-        env("K_TO", 9.1),
-        env("K2", 0.15),
-        env("K3", 0.6),
-    ]
-});
-
-/// How far a place lies in a patch of steep hills, 0 to 1.
-pub fn crag_weight(seed: u64, x: f64, z: f64) -> f64 {
-    let c = &*CRAG;
-    let n = gradient_noise(seed + 115, x / (c[0] * 1000.0), z / (c[0] * 1000.0));
-    smooth((n - c[1]) / (c[2] - c[1]))
-}
-
 impl RangeSteepness {
-    fn horned(&self, level: usize, x: f64, z: f64, coast: f64, s: f64) -> f64 {
-        if level == 0 {
+    /// The steepness of map level `level` at a place whose relief is `r`: the ranges,
+    /// rings and plain land, and the summits and steep hills if this land has them.
+    fn steep_at(
+        &self,
+        level: usize,
+        x: f64,
+        z: f64,
+        coast: f64,
+        r: (f64, f64, f64, f64, f64),
+    ) -> f64 {
+        let s = Self::steep_of(level, coast, r);
+        if !self.summits {
             return s;
         }
-        let w = horn_weight(self.seed, x, z);
-        let shore = 0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]);
-        let s = s + w * (HORN[3 + level] * shore - s).max(0.0);
-        if level < 2 {
-            return s;
-        }
-        let k = crag_weight(self.seed, x, z);
-        s + k * (CRAG[1 + level] * shore - s).max(0.0)
+        summits::raised(self.seed, level, x, z, shore(level, coast), s)
     }
 
     /// The steepness from a place's relief `(m, age, band, hill, v)`.
@@ -422,7 +369,7 @@ impl RangeSteepness {
         let plain = PLAIN[level] * hill;
         let range = (OLD[level] + age * (YOUNG[level] - OLD[level])) * v;
         let s = (plain + m * (range - plain).max(0.0)).max(band * BAND[level] * v);
-        s * (0.25 + 0.75 * clamp01(coast * 130.0 / COAST_RAMP_KM[level]))
+        s * shore(level, coast)
     }
 
     /// Ranges and plateaus, for `seed`.
@@ -440,7 +387,13 @@ impl RangeSteepness {
     /// The same land with rock layers (§12.15). Nothing in the game asks for
     /// this yet.
     pub fn with_rock(mut self) -> Self {
-        self.rock = Some(Stack::with_top(self.seed, false, env("ROCK", 2.8).max(1.7)));
+        self.rock = Some(Stack::with_top(self.seed, false, CLIMB_TOP));
+        self
+    }
+
+    /// The same land with summits that stand alone and patches of steep hills.
+    pub fn with_summits(mut self) -> Self {
+        self.summits = true;
         self
     }
 
@@ -464,6 +417,7 @@ impl RangeSteepness {
         Self {
             rock: self.rock.clone(),
             parts: self.parts,
+            summits: self.summits,
             ..Self::build(self.seed, self.plateaus)
         }
     }
@@ -482,6 +436,7 @@ impl RangeSteepness {
             plateaus,
             rock: None,
             parts: (true, true),
+            summits: false,
             shared: Mutex::new(Shared {
                 land: LandField::new(seed),
                 known: BTreeMap::new(),
@@ -655,12 +610,12 @@ impl Steepness for RangeSteepness {
 
     fn steep(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> f64 {
         let r = self.relief(near, x, z);
-        self.horned(level, x, z, coast, Self::steep_of(level, coast, r))
+        self.steep_at(level, x, z, coast, r)
     }
 
     fn node(&self, near: &RangeNear, level: usize, x: f64, z: f64, coast: f64) -> (f64, i32) {
         let r = self.relief(near, x, z);
-        let steep = self.horned(level, x, z, coast, Self::steep_of(level, coast, r));
+        let steep = self.steep_at(level, x, z, coast, r);
         match self.rock {
             Some(ref stack) if level >= 2 => {
                 let (fac, throw) = fault(self.seed, x, z, super::SPACING[level]);
@@ -715,6 +670,7 @@ impl Steepness for RangeSteepness {
 
     fn allows_basin(&self, near: &RangeNear, x: f64, z: f64) -> bool {
         let (m, _, band, _, _) = self.relief(near, x, z);
-        m <= 0.12 && band <= 0.05
+        let summit = self.summits && summits::summit_weight(self.seed, x, z) > 0.0;
+        m <= 0.12 && band <= 0.05 && !summit
     }
 }

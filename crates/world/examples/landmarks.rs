@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use cubara_world::map::maps::Maps;
+use cubara_world::map::summits;
 use cubara_world::WorldGen;
 
 const BEARINGS: usize = 720;
@@ -170,7 +171,7 @@ fn main() {
         return println!("{}", WorldGen::new(seed).surface_height(v[0], v[1]).max(0));
     }
     if std::env::var("CRAGS").is_ok() {
-        use cubara_world::map::steepness::crag_weight;
+        use cubara_world::map::summits::hills_weight as crag_weight;
         let (maps, mut n) = (WorldGen::new(seed).maps().clone(), [0; 3]);
         let mut spots: Vec<(i64, i64, i64)> = Vec::new();
         for i in -200i64..200 {
@@ -186,10 +187,18 @@ fn main() {
             }
         }
         spots.sort();
-        println!("share of the land over 0.1 / 0.9: {:.3} / {:.3}", n[1] as f64 / n[0] as f64, n[2] as f64 / n[0] as f64);
+        println!(
+            "share of the land over 0.1 / 0.9: {:.3} / {:.3}",
+            n[1] as f64 / n[0] as f64,
+            n[2] as f64 / n[0] as f64
+        );
         let mut kept: Vec<(i64, i64)> = Vec::new();
         for (_, x, z) in spots {
-            if kept.iter().any(|k| (k.0 - x).abs() + (k.1 - z).abs() < 8000) || kept.len() > 11 {
+            if kept
+                .iter()
+                .any(|k| (k.0 - x).abs() + (k.1 - z).abs() < 8000)
+                || kept.len() > 11
+            {
                 continue;
             }
             kept.push((x, z));
@@ -199,12 +208,20 @@ fn main() {
                 for b in -20..20 {
                     let (x, z) = (x + a * 60, z + b * 60);
                     hs.push(h(x, z));
-                    sl.push((h(x + 16, z) - h(x, z)).hypot(h(x, z + 16) - h(x, z)).atan2(16.0).to_degrees());
+                    sl.push(
+                        (h(x + 16, z) - h(x, z))
+                            .hypot(h(x, z + 16) - h(x, z))
+                            .atan2(16.0)
+                            .to_degrees(),
+                    );
                 }
             }
             hs.sort_by(f64::total_cmp);
             sl.sort_by(f64::total_cmp);
-            println!("at {x},{z}: ground {:.0} / {:.0} / {:.0}, slope {:.0} / {:.0} / {:.0} deg", hs[80], hs[800], hs[1520], sl[160], sl[800], sl[1440]);
+            println!(
+                "at {x},{z}: ground {:.0} / {:.0} / {:.0}, slope {:.0} / {:.0} / {:.0} deg",
+                hs[80], hs[800], hs[1520], sl[160], sl[800], sl[1440]
+            );
         }
         return;
     }
@@ -309,9 +326,8 @@ fn horns(seed: u64) {
     let mut found = Vec::new();
     for j in -4..4 {
         for i in -4..4 {
-            let at = |v: i32| (v as f64 + 0.5) * 30_000.0;
-            if let Some(h) = cubara_world::map::steepness::horn(maps.seed(), at(i), at(j)) {
-                found.push(h);
+            if let Some(s) = summits::summit(maps.seed(), i, j) {
+                found.push([s.x, s.z, s.radius]);
             }
         }
     }
@@ -355,12 +371,24 @@ fn horns(seed: u64) {
                 .sum::<f64>()
                 / 32.0
         };
+        // The most it falls within 1,152 blocks, anywhere on it: the voxels reach 1,024.
+        let mut most = 0.0f64;
+        for a in -12..=12 {
+            for b in -12..=12 {
+                let (x, z) = (top.1 + a as f64 * 200.0, top.2 + b as f64 * 200.0);
+                let h = g(x, z);
+                for k in 0..32 {
+                    let (s, c) = (k as f64 * std::f64::consts::TAU / 32.0).sin_cos();
+                    most = most.max(h - g(x + 1152.0 * c, z + 1152.0 * s));
+                }
+            }
+        }
         let falls: Vec<String> = [250.0, 500.0, 1000.0, 1500.0, 2500.0]
             .iter()
             .map(|d| format!("{:.0}", top.0 - ring(*d)))
             .collect();
         format!(
-            "horn at {:.0},{:.0} r {:.0}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, falls {}",
+            "horn at {:.0},{:.0} r {:.0}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, most in 1152: {most:.0}, falls {}",
             cx, cz, r, top.0, top.1, top.2, middle(rim), middle(slopes), falls.join(" ")
         )
     });

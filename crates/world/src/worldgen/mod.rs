@@ -841,7 +841,11 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// across it is cheaper, a river's line falls only outside it), its water and floor
 /// are in the columns, and a closed basin holds water at its own level. Every map
 /// level's heights near a lake move, so every column near one changes.
-pub const WORLDGEN_VERSION: u32 = 8;
+///
+/// **10** (issue #357; 9 is kept for the seas and islands of #569): the rock is in the
+/// climb, so mountains have cliffs and ledges; summits stand alone, and hills are steep
+/// in patches (`docs/MOUNTAINS.md` §8). A canyon's narrow ledges are bare rock.
+pub const WORLDGEN_VERSION: u32 = 10;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
