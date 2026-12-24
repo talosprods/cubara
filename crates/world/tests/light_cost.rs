@@ -35,6 +35,8 @@ fn setup() -> (World, BlockRegistry, TerrainBlocks) {
             tool: None,
             interact: Interact::None,
             pass: Default::default(),
+            wood: cubara_voxel::Wood::None,
+            sapling_of: None,
             light: Some(light),
             emits,
         };
