@@ -195,6 +195,8 @@ pub struct Game {
     /// caught: two runs summing to the same total elapsed time, chopped into
     /// frames differently, landed one tick apart with an `f32` accumulator).
     accumulator: f64,
+    /// Chunks heard of between two frames, at a click: still to be drawn again.
+    stale: Vec<ChunkCoord>,
     /// The server's last [`ServerMessage::Tick`], and the frame time since
     /// it arrived, in seconds: [`clock_ticks`](Self::clock_ticks).
     server_tick: u64,
@@ -439,6 +441,7 @@ impl Game {
             breaking: false,
             screen_was_open: false,
             accumulator: 0.0,
+            stale: Vec::new(),
             server_tick: 0,
             since_tick: 0.0,
             forward: false,
@@ -935,7 +938,9 @@ impl Game {
         // Once, after the whole burst: the replica catches up with everything
         // the server did, and reports what needs re-meshing. A catch-up of five
         // ticks that broke the same chunk five times is one re-mesh.
-        self.sync()
+        let mut dirty = std::mem::take(&mut self.stale);
+        dirty.extend(self.sync());
+        dirty
     }
 
     /// Keep this game off the disk while it runs.
@@ -1177,7 +1182,8 @@ impl Game {
     /// field away.
     pub fn place_block(&mut self) {
         self.act(Action::Place);
-        self.sync();
+        let heard = self.sync();
+        self.stale.extend(heard);
     }
 
     /// Use whatever the player is looking at, reporting whether a screen
@@ -1541,7 +1547,8 @@ impl Game {
         // The furnace's new contents come back as a `BlockEntity` effect, and
         // the screen is drawn from the replica -- so without this the click
         // would appear to do nothing until the next tick.
-        self.sync();
+        let heard = self.sync();
+        self.stale.extend(heard);
     }
 
     /// The screen's layout and contents, or `None` when it is closed.

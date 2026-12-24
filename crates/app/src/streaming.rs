@@ -2470,8 +2470,14 @@ impl NodeStreaming {
         // not seen, drawing no held node's space, and not what the far hole
         // waits for -- that is work, not geometry, and cancelling it is what
         // keeps walking back and forth from queueing meshes nobody wants.
-        let wanted =
-            |n: &NodeKey| self.visible.contains(n) || replacing.contains(n) || ahead.contains(n);
+        // A drawn node in flight is one that was changed: its old mesh stays
+        // for good if this one is given up.
+        let wanted = |n: &NodeKey| {
+            self.visible.contains(n)
+                || replacing.contains(n)
+                || ahead.contains(n)
+                || self.resident.contains(n)
+        };
         let unwanted: Vec<NodeKey> = self.mesh_pool.in_flight().filter(|n| !wanted(n)).collect();
         self.mesh_pool.cancel(unwanted);
         for &node in &unload_now {
@@ -3172,8 +3178,11 @@ impl NodeStreaming {
                 // Merely not seen is no reason: a node still asked for is
                 // seen, or draws a held node's space where the search cannot
                 // tell (`take_answer`).
-                if !self.selection.contains(&built.node)
-                    || self.sure.hidden(built.node, &self.visible)
+                // One that is drawn takes it whatever is selected: it was
+                // changed.
+                if !self.resident.contains(&built.node)
+                    && (!self.selection.contains(&built.node)
+                        || self.sure.hidden(built.node, &self.visible))
                 {
                     return None;
                 }

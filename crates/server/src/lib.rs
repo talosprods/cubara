@@ -93,11 +93,11 @@ struct Mining {
     progress: u32,
 }
 
-/// How far from the origin column, in blocks, spawn looks for open ground.
 /// How long the button is held in Creative before the next block goes, in
 /// ticks: a quarter of a second, as in the classic voxel game. PROVISIONAL.
 const CREATIVE_REPEAT_TICKS: u32 = 14;
 
+/// How far from the origin column, in blocks, spawn looks for open ground.
 const SPAWN_SEARCH_RADIUS: i32 = 64;
 
 /// Spacing of the square rings spawn walks out from the origin to find land,
@@ -229,6 +229,8 @@ pub struct Server {
     /// arrive late are handled by `refresh_view`'s backfill instead, which is
     /// where "new to *you*" belongs.
     last_pose: BTreeMap<PlayerId, (FixedVec3, Angle, Angle)>,
+    /// Whom each client was told of: who goes out of its sight is gone.
+    told: BTreeMap<PlayerId, std::collections::BTreeSet<PlayerId>>,
     /// The items each client was last told about, so an unchanged inventory is
     /// not re-sent. Same reasoning as `last_pose`, and the same trap avoided by
     /// `open_view` sending a fresh copy to anyone who joins.
@@ -557,6 +559,7 @@ impl Server {
             shirts: BTreeMap::new(),
             assigned_changed: false,
             last_pose: BTreeMap::new(),
+            told: BTreeMap::new(),
             last_items: BTreeMap::new(),
             local: Some(PlayerId::LOCAL),
             driven: std::collections::BTreeSet::new(),
@@ -1541,6 +1544,10 @@ impl Server {
         // somebody else -- but a table that only grows is still a leak on a
         // server that stays up.
         self.last_pose.remove(&who);
+        self.told.remove(&who);
+        for told in self.told.values_mut() {
+            told.remove(&who);
+        }
         self.last_items.remove(&who);
         for view in self.views.values_mut() {
             view.push(Effect::PlayerGone(who));
@@ -1627,6 +1634,7 @@ impl Server {
                 if let Some(shirt) = shirt {
                     view.push(Effect::PlayerShirt { who: id, shirt });
                 }
+                self.told.entry(who).or_default().insert(id);
                 view.push(Effect::PlayerMoved {
                     who: id,
                     pos,
@@ -1727,6 +1735,7 @@ impl Server {
                     if let Some(&shirt) = shirts.get(&who) {
                         view.push(Effect::PlayerShirt { who, shirt });
                     }
+                    self.told.entry(watcher).or_default().insert(who);
                     view.push(Effect::PlayerMoved {
                         who,
                         pos,
@@ -1735,6 +1744,23 @@ impl Server {
                     });
                 }
             }
+        }
+        // Out of sight is gone, also for who only stopped moving there: they
+        // would be left standing where they were last seen.
+        for (watcher, view) in self.views.iter_mut() {
+            let Some(told) = self.told.get_mut(watcher) else {
+                continue;
+            };
+            let sim = &self.sim;
+            told.retain(|&who| {
+                let there = sim
+                    .get(who)
+                    .is_some_and(|p| view.perceives(block_of(p.pos)));
+                if !there {
+                    view.push(Effect::PlayerGone(who));
+                }
+                there
+            });
         }
     }
 
