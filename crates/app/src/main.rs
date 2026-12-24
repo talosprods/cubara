@@ -1933,7 +1933,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, false),
+                    (far_quad_scale, far_trees),
                     // What is written to the settings is for the game's
                     // rings, whatever `--ring-schedule` says.
                     ring_schedule::Rings::GAME,

@@ -3653,7 +3653,14 @@ mod block_tests {
     /// where the three differ.
     #[test]
     fn a_quads_top_is_the_voxel_cells_top() {
-        let gen = WorldGen::new(SEED);
+        quads_stand_as_the_cells(WorldGen::new(SEED));
+        // And on the picture tests' land, which is full of pits.
+        let sunk = quads_stand_as_the_cells(WorldGen::over_test_land(SEED));
+        assert!(sunk >= 20, "only {sunk} quads of 8 stand lower for a pit");
+    }
+
+    /// That, on one land; how many quads of 8 stand lower for a pit.
+    fn quads_stand_as_the_cells(gen: WorldGen) -> u32 {
         let highest = |x0: i64, z0: i64, q: i64| {
             let mut top = i32::MIN;
             for z in z0..z0 + q {
@@ -3703,7 +3710,6 @@ mod block_tests {
                 sunk += (top < whole + 1) as u32;
             }
         }
-        assert!(sunk >= 20, "only {sunk} quads of 8 stand lower for a pit");
         // Wider: the sampled form of the same rule.
         let key = PatchKey::containing(6, -848, 4832);
         let [ox, oz] = key.origin();
@@ -3715,6 +3721,7 @@ mod block_tests {
                 gen.cell_top_sampled(x0 as i32, z0 as i32, 64, TOP_SAMPLES) + 1
             );
         }
+        sunk
     }
 
     /// **A far crest grows few towers** (#422 on #437's summit rule). The
@@ -3782,9 +3789,8 @@ mod block_tests {
         }
     }
 
-    /// Where the default seed's mountains are riddled with pits: the ground
-    /// the voxels' own pit test measures (`worldgen`'s
-    /// `a_coarse_top_shows_pit_floors_in_the_share_level_0_does`).
+    /// Where the voxels' own pit test measures, on the picture tests' land: its ground is
+    /// full of pits (`worldgen`'s `a_coarse_top_shows_pit_floors_in_the_share_level_0_does`).
     const PITS: (i32, i32) = (-848, 4832);
 
     /// **A far quad of 8 wears what the level-3 cell over the same columns
@@ -3797,7 +3803,7 @@ mod block_tests {
     fn a_far_top_wears_what_the_voxel_cell_wears() {
         use crate::worldgen::{OreSet, TerrainBlocks};
         use cubara_voxel::{BlockId, Chunk};
-        let gen = WorldGen::new(SEED);
+        let gen = WorldGen::over_test_land(SEED);
         let blocks = TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,
