@@ -595,7 +595,7 @@ No rain, and no rule asks about them: nobody decided that.
 - **They shine toward the light**: a cloud sends most of what falls on it on nearly the same way, so before a low sun its edge burns, and the moon gives one an edge. Close round the light also a thin edge does. At night the moon has a blue halo of its own (`sky.wgsl`'s `halo`), or its light on the clouds came from nowhere.
 - **A slope that rises away from the light is lit, one that rises toward it is not** (`RELIEF`). That shows the lumps of a base the light only grazes; without it a base over a setting sun is one even red.
 - **What is brighter than the screen keeps its colour** (`gentle`): past three quarters it grows ever slower. Cut off at 1, a veil before a sun of 17:30 was a white patch without a shape.
-- **A cloud hides the stars** as soon as it covers an eighth, and all of them from six tenths on: a star is a point, and shone through the soft half of every heap.
+- **A cloud hides the stars** as soon as it covers an eighth, and all of them from six tenths on: a star is a point, and shone through the soft half of every heap. The sun's and the moon's faces go from three tenths to three quarters: a cloud far off is thin on the map, for the haze before it, and their squares showed through it.
 
 **How they are drawn.** A cloud with a lit side and a dark one has to be looked through in steps, 135 to 460 samples of noise a ray [C, by how much cloud there is]. A pixel cannot pay that, but clouds hardly change in a second, so a few of those rays go out a frame, in a compute shader:
 
