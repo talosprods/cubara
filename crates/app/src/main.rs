@@ -764,6 +764,7 @@ impl ApplicationHandler for App {
         )
         .with_rings(self.rings)
         .with_light(self.light);
+        self.game.light_by(streaming.land());
         let mut far = far_streaming::FarStreaming::new(
             self.game.world().seed(),
             Arc::clone(self.game.world().maps()),
@@ -976,6 +977,7 @@ impl ApplicationHandler for App {
                                 .is_some()
                             {
                                 streaming.reset(renderer);
+                                self.game.light_by(streaming.land());
                             }
                             self.follow_screen();
                         }

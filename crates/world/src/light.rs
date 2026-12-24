@@ -393,6 +393,18 @@ pub fn sky_top(world: &WorldSnapshot, land: &FactsCache, x: i32, z: i32) -> i32 
     tops.at(x, z)
 }
 
+/// What an edit can change of light at `pos`: what the block there is to light,
+/// and where daylight falls to in its column. Asked before the edit and after
+/// it, the two answers are what [`chunks_lit_by_edit`] names the chunks from.
+pub fn edit_facts(
+    world: &WorldSnapshot,
+    land: &FactsCache,
+    [x, y, z]: [i32; 3],
+) -> ((LightPass, u8), i32) {
+    let block = world.block_at(x, y, z, land.blocks);
+    (land.class(block), sky_top(world, land, x, z))
+}
+
 /// The room one thread works light out in: 80 KB, made once and used for every
 /// chunk.
 pub struct LightRoom {

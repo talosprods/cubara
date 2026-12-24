@@ -1658,10 +1658,10 @@ impl MeshPool {
         self.land = land;
     }
 
-    /// Whether the pool meshes in the light of the world
-    /// ([`light`](Self::light)).
-    pub fn is_lit(&self) -> bool {
-        self.land.is_some()
+    /// What the land is to light, if the pool meshes in the light of the
+    /// world ([`light`](Self::light)): the one every job of it reads.
+    pub fn land(&self) -> Option<&Arc<FactsCache>> {
+        self.land.as_ref()
     }
 
     /// How many worker threads the pool runs: what it was made with.
@@ -2739,14 +2739,21 @@ mod tests {
             let g = [-1, 3, 7];
             let first = reads.beside(g[0], g[1], g[2]);
             let slot = reads.slot(g).expect("a face is shaded from it");
-            assert_eq!(reads.seen[slot].get(), Some(first), "level {level}");
+            let kept = reads.seen[slot].get().expect("kept");
+            assert_eq!(kept.0, first, "level {level}");
             let other = if first == Beside::Solid {
                 Beside::Open
             } else {
                 Beside::Solid
             };
-            reads.seen[slot].set(Some(other));
+            // What it is to light is kept beside it, and read from there too.
+            reads.seen[slot].set(Some((other, !kept.1)));
             assert_eq!(reads.beside(g[0], g[1], g[2]), other, "level {level}");
+            assert_eq!(
+                reads.passes_light(g[0], g[1], g[2]),
+                !kept.1,
+                "level {level}"
+            );
         }
     }
 

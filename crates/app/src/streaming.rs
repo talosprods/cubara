@@ -2137,9 +2137,20 @@ impl NodeStreaming {
     /// can be measured against it. Asked for before the first
     /// [`update`](Self::update).
     pub fn with_light(mut self, on: bool) -> Self {
-        let land = on.then(|| Arc::new(FactsCache::new(self.blocks, &self.registry)));
-        self.mesh_pool.light(land);
+        if on != self.mesh_pool.land().is_some() {
+            let land = on.then(|| Arc::new(FactsCache::new(self.blocks, &self.registry)));
+            self.mesh_pool.light(land);
+        }
         self
+    }
+
+    /// What the land is to light, as the mesh jobs read it, or `None` without
+    /// light. The game asks it what an edit changed of the light
+    /// (`Game::light_by`), so both read one cache: round a player the jobs
+    /// have filled it, and an edit there makes no land a second time. Another
+    /// one after [`reset`](Self::reset).
+    pub fn land(&self) -> Option<Arc<FactsCache>> {
+        self.mesh_pool.land().cloned()
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -2255,8 +2266,10 @@ impl NodeStreaming {
         let unload = self.resident.drain().map(to_node_id).collect();
         self.held.clear();
         self.beyond.clear();
-        // What the old world's land was to light is not the new one's.
-        if self.mesh_pool.is_lit() {
+        // What the old world's land was to light is not the new one's. A new
+        // cache rather than this one emptied: a job of the old world that is
+        // still running would put its land into it.
+        if self.mesh_pool.land().is_some() {
             let land = FactsCache::new(self.blocks, &self.registry);
             self.mesh_pool.light(Some(Arc::new(land)));
         }

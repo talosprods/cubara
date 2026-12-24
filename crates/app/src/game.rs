@@ -20,7 +20,7 @@ use cubara_render::{swatch_color, HotbarSlot, InventoryPanel, PanelSlotKind};
 use cubara_sim::{InputFrame, Player, PlayerId, SENSITIVITY_PER_PIXEL, TICK_DT};
 use cubara_sim::{SlotRef, HOTBAR_WIDTH};
 use cubara_voxel::{Angle, BlockRegistry, ChunkCoord, FixedVec3, ItemRegistry, RecipeBook};
-use cubara_world::{Furnace, TerrainBlocks, World};
+use cubara_world::{light, Furnace, TerrainBlocks, World};
 
 use cubara_server::headless::{Config, Session};
 use cubara_server::net::Link;
@@ -142,6 +142,11 @@ pub struct Game {
     ///
     /// It may be wrong, briefly, and nothing may treat it as authority.
     world: Arc<World>,
+    /// What the land is to light, the meshing's own ([`Game::light_by`]): an
+    /// edit asks it which chunks its light reaches. `None` where nothing is
+    /// drawn in the light of the world -- a headless game, `--light off` --
+    /// and an edit then names the chunks whose blocks it touches, as before.
+    light: Option<Arc<light::FactsCache>>,
     /// The player's pose as of the *previous* completed tick -- together with
     /// `sim.player` (the current tick), what [`Game::camera_pose`] interpolates
     /// between for smooth rendering of a 60 Hz sim at any frame rate (§9).
@@ -423,6 +428,7 @@ impl Game {
         Self {
             paths,
             world,
+            light: None,
             me: Prediction::new(World::new().seed(), player),
             others: OtherPlayers::new(),
             host: Some(host),
@@ -454,6 +460,13 @@ impl Game {
             look_delta: (Angle::ZERO, Angle::ZERO),
             scroll_pending: 0.0,
         }
+    }
+
+    /// Draw the world in the light `land` knows (`NodeStreaming::land`), or in
+    /// none: from here on an edit names every chunk its light reaches as well
+    /// as those whose blocks it touches, so that each is meshed again.
+    pub fn light_by(&mut self, land: Option<Arc<light::FactsCache>>) {
+        self.light = land;
     }
 
     /// Which ids the terrain is made of, from the client's own definitions.
@@ -1277,7 +1290,9 @@ impl Game {
             match e {
                 Effect::Edit { .. } | Effect::Edits { .. } => {
                     let world = Arc::make_mut(&mut self.world);
+                    let land = self.light.as_deref();
                     for (pos, block) in e.edits() {
+                        let before = land.map(|land| light::edit_facts(world, land, pos));
                         world.set_block(pos[0], pos[1], pos[2], block);
                         // Its neighbours too: a chunk hides border faces its
                         // neighbour covers, so a change on the border changes
@@ -1285,6 +1300,18 @@ impl Game {
                         for cc in cubara_world::mesh::chunks_affected_by_edit(pos) {
                             if named.insert(cc) {
                                 dirty.push(cc);
+                            }
+                        }
+                        // And every chunk the edit's light reaches: a wall
+                        // fifteen blocks from a hole in the roof is a chunk
+                        // further on, and it is lit by that hole
+                        // (`docs/LIGHT.md` §5.5).
+                        if let (Some(land), Some((was, top_was))) = (land, before) {
+                            let (is, top_is) = light::edit_facts(world, land, pos);
+                            for cc in light::chunks_lit_by_edit(was, is, pos, (top_was, top_is)) {
+                                if named.insert(cc) {
+                                    dirty.push(cc);
+                                }
                             }
                         }
                     }
@@ -5131,6 +5158,39 @@ mod tests {
             expected.len(),
             "four edits, each chunk once: {dirty:?}"
         );
+    }
+
+    /// In the light of the world an edit names more than the chunks whose
+    /// blocks it touches: every chunk its light reaches too, each once and
+    /// after those (`docs/LIGHT.md` §5.5). Breaking the ground opens a column
+    /// to the sky, and a wall of the hole a chunk further on is lit by it.
+    #[test]
+    fn an_edit_names_the_chunks_its_light_reaches() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let land = Arc::new(light::FactsCache::new(terrain, &registry));
+        game.light_by(Some(Arc::clone(&land)));
+        let before = light::edit_facts(game.world(), &land, ground);
+
+        game.server_mut().set_block(ground, BlockId::AIR);
+        let dirty = game.settle_dirty();
+
+        let after = light::edit_facts(game.world(), &land, ground);
+        assert_ne!(before, after, "the ground stopped light and was a top");
+        let touched = cubara_world::mesh::chunks_affected_by_edit(ground).to_vec();
+        let lit = light::chunks_lit_by_edit(before.0, after.0, ground, (before.1, after.1));
+        assert!(
+            lit.iter().any(|cc| !touched.contains(cc)),
+            "its light reaches a chunk its blocks do not touch: {lit:?}"
+        );
+        let mut expected = touched;
+        for cc in lit {
+            if !expected.contains(&cc) {
+                expected.push(cc);
+            }
+        }
+        assert_eq!(dirty, expected, "touched first, then lit, each once");
     }
 
     /// A batch of one chunk's blocks (`docs/WATER_FLOW.md` D21) lands whole in the
