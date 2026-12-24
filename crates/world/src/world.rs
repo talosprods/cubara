@@ -364,6 +364,15 @@ impl World {
         Self::with_worldgen(WorldGen::with_maps(seed, maps))
     }
 
+    /// This world **with the caves along the cracks**
+    /// ([`WorldGen::with_cracks`]). Asked where a world is made: its edits stand
+    /// against the blocks it was made with.
+    pub fn with_cracks(mut self) -> Self {
+        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its caves");
+        self.terrain.worldgen = self.terrain.worldgen.with_cracks();
+        self
+    }
+
     fn with_worldgen(worldgen: WorldGen) -> Self {
         Self {
             terrain: WorldSnapshot {
@@ -693,18 +702,25 @@ impl WorldSnapshot {
     /// ever, so the area is a speed and never a result; a job's inner readers
     /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
-        let [x, _, z] = node.world_origin();
+        let [x, y, z] = node.world_origin();
         let w = node.extent_chunks();
         let side = 16 * w;
         let around = (crate::morph::PAD + 3) * w + 16;
+        let mut worldgen = self
+            .worldgen
+            .tiled(
+                [x - around, z - around],
+                [x + side + around, z + side + around],
+            )
+            .remembering();
+        // The blocks of level 0 that such a job looks at: a node's own, and those
+        // round it where a neighbour may be drawn at that level
+        // (`mesh::border_samples`).
+        if node.level <= 1 {
+            worldgen = worldgen.over_caves([x, y, z].map(|v| v - 1), [x, y, z].map(|v| v + side));
+        }
         WorldSnapshot {
-            worldgen: self
-                .worldgen
-                .tiled(
-                    [x - around, z - around],
-                    [x + side + around, z + side + around],
-                )
-                .remembering(),
+            worldgen,
             edits: Arc::clone(&self.edits),
         }
     }

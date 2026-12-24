@@ -575,8 +575,14 @@ impl Server {
     /// point; [`set_assets`](Self::set_assets) is what stands them on the
     /// ground once it does.
     pub fn new() -> Self {
+        Self::over(World::new())
+    }
+
+    /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come
+    /// after it, a loaded one and a new one, have the caves it has.
+    pub fn over(world: World) -> Self {
         let mut server = Self {
-            world: Arc::new(World::new()),
+            world: Arc::new(world),
             sim: Sim::new(
                 0,
                 Player::new(
@@ -1375,7 +1381,8 @@ impl Server {
         if !dir.join("level.ron").exists() {
             return false;
         }
-        match cubara_sim::load_world(dir, registry, items, blocks) {
+        let unedited = |seed| self.unedited(seed);
+        match cubara_sim::load_world_into(dir, registry, items, blocks, unedited) {
             Ok((mut sim, world)) => {
                 // **Whoever is watching keeps a body.** A load replaces every
                 // player with the save's, and a client already seated here --
@@ -1427,6 +1434,16 @@ impl Server {
         }
     }
 
+    /// An unedited world of `seed` with the caves this server's world has.
+    fn unedited(&self, seed: u64) -> World {
+        let world = World::with_seed(seed);
+        if self.world.maps().has_cracks() {
+            world.with_cracks()
+        } else {
+            world
+        }
+    }
+
     /// Replace this world with a fresh one on `seed` -- the pause menu's New
     /// World (`ROADMAP.md`, the owner's starting shape for the menu).
     ///
@@ -1469,7 +1486,7 @@ impl Server {
             sim.leave(PlayerId::LOCAL);
         }
         self.sim = sim;
-        self.world = Arc::new(World::with_seed(seed));
+        self.world = Arc::new(self.unedited(seed));
         self.sim_centre = None;
         self.mining.clear();
         for &(who, creative) in &watching {

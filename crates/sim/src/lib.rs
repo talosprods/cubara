@@ -29,7 +29,10 @@ pub use player::{
     MAX_HEALTH, REGEN_INTERVAL, SAFE_FALL, SENSITIVITY_PER_PIXEL,
 };
 pub use rng::WorldRng;
-pub use save::{load_world, plan_save, save_world, LoadError, SaveError, SavePlan, FORMAT_VERSION};
+pub use save::{
+    load_world, load_world_into, plan_save, save_world, LoadError, SaveError, SavePlan,
+    FORMAT_VERSION,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
