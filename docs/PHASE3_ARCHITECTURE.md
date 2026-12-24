@@ -5167,6 +5167,9 @@ tests' measure to the bench's. The report: `far_streaming::tests::far_jump_repor
 
 ### 9.23 Water exists: a sea level, flooded and sealed caves, not solid (block 3.1b, [#340](../../issues/340))
 
+*(Since worldgen 11 no cave floods: under a sea lie eight blocks of rock and then a dry cave,
+[`CAVES.md`](CAVES.md) §4.7. The seal beside water is as it is told here.)*
+
 **What is built.** `cubara:water` (`assets/blocks/water.ron`): not solid,
 of the render pass `Water` (`Material.pass`, absent = `Opaque`), no item, no
 hardness. `SEA_LEVEL = 20` (§1). Every column whose surface is below it
@@ -9047,7 +9050,7 @@ record with the ground rule (1b), the walls in rock and their cover (2), the sid
 It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
-section. Every number here is chosen, not derived. The ones that decide the look (how many,
+section (in the game since worldgen 11, [`CAVES.md`](CAVES.md)). Every number here is chosen, not derived. The ones that decide the look (how many,
 how deep, how wide, the colours, bare rock or grass on a wall) are PROVISIONAL: the owner's,
 from pictures. §12.18 to §12.20 (the lakes, and the rivers in the blocks) come with their own
 pull requests; where this section names §12.20 it means that section as it stands on its
