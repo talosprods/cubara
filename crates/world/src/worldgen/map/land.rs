@@ -47,6 +47,31 @@ const REST: f64 = GAIN / (1.0 - GAIN);
 /// arm is at its full depth over the inner 45%, so its head is blunt.
 const ARM_CORE: f64 = 0.45;
 
+/// Whether the tests run with the named mistake made on purpose: the
+/// environment's `LAND_MISTAKE`. Each test of `tests_land` was seen to fail
+/// with the mistake it guards against (`docs/LAND.md` §8.1), and this is how
+/// that is seen again. Never true outside a test build.
+#[cfg(test)]
+pub(super) fn mistake(name: &str) -> bool {
+    static MADE: OnceLock<String> = OnceLock::new();
+    MADE.get_or_init(|| std::env::var("LAND_MISTAKE").unwrap_or_default()) == name
+}
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn mistake(_: &str) -> bool {
+    false
+}
+
+/// [`ARM_CORE`], or none with the mistake `no-core`.
+#[inline(always)]
+fn arm_core() -> f64 {
+    if mistake("no-core") {
+        0.0
+    } else {
+        ARM_CORE
+    }
+}
+
 /// The octaves of the base field that are its broad shape; the rest is the
 /// fine part a coast is ragged by, 32 km and under.
 const BROAD_OCTAVES: u64 = 3;
@@ -134,7 +159,7 @@ pub struct Island {
 /// end, `docs/LAND.md` §8.1).
 pub fn lake_island(lake: &Lake) -> Option<Island> {
     let h = hash(lake.id, 83, 0);
-    if lake.r <= LAKE_ISLAND_RADIUS || h % 3 != 0 {
+    if lake.r <= LAKE_ISLAND_RADIUS || !h.is_multiple_of(3) {
         return None;
     }
     // Across the lake's long axis, which its river runs along: 0.35 radii to
@@ -223,7 +248,9 @@ impl Arm {
         Some(Self {
             depth: ARM_DEPTH * mask,
             off: n.abs(),
-            width: ARM_WIDTH * (ARM_FLOOR + ARM_SPREAD * u * u * u),
+            width: ARM_WIDTH
+                * (ARM_FLOOR + ARM_SPREAD * u * u * u)
+                * if mistake("thin-arm") { 0.04 } else { 1.0 },
             shore: ARM_SHORE * (SHORE_LEAST + (2.0 - 2.0 * SHORE_LEAST) * v),
         })
     }
@@ -231,7 +258,7 @@ impl Arm {
     /// How much the arm takes off the field here: its depth in the core, easing
     /// to nothing at its edge.
     fn cut(&self) -> f64 {
-        self.depth * ease(clamp01((1.0 - self.off / self.width) / (1.0 - ARM_CORE)))
+        self.depth * ease(clamp01((1.0 - self.off / self.width) / (1.0 - arm_core())))
     }
 
     /// Whether the place is so far from the arm that the field there is over
@@ -254,6 +281,9 @@ impl Arm {
     /// any other sea (`docs/LAND.md` §3.5).
     fn carve(&self, base: f64) -> f64 {
         let raw = base - self.cut();
+        if mistake("raw-shore") {
+            return raw;
+        }
         if base <= 0.0 {
             // Already sea: the arm deepens it a little way out and no further.
             let own = (self.off - self.width).min(0.0) * self.shore + base;
@@ -263,11 +293,11 @@ impl Arm {
         if floor >= 0.0 {
             // Too high for the arm to reach the sea: a valley that goes on
             // from its head.
-            let own = (self.off - ARM_CORE * self.width).max(0.0) * self.shore + floor;
+            let own = (self.off - arm_core() * self.width).max(0.0) * self.shore + floor;
             return raw.min(own);
         }
         // The shore lies where the cut equals the base.
-        let shore = 1.0 - (1.0 - ARM_CORE) * ease_inverse(base / self.depth);
+        let shore = 1.0 - (1.0 - arm_core()) * ease_inverse(base / self.depth);
         let own = (self.off - shore * self.width) * self.shore;
         if raw >= 0.0 {
             raw.min(own.max(0.0))
@@ -351,10 +381,14 @@ impl LandField {
             seed,
             rules,
             bias: match rules.field {
-                Field::AsBuilt => SEA_BIAS,
-                Field::Arms => SEA_BIAS_DECIDED,
+                Field::Arms if !mistake("bias") => SEA_BIAS_DECIDED,
+                _ => SEA_BIAS,
             },
-            disc_steps: steps,
+            disc_steps: if mistake("disc") {
+                INLAND_DISC_STEPS
+            } else {
+                steps
+            },
             inland: Mutex::new(BTreeMap::new()),
             isles: Mutex::new(BTreeMap::new()),
         }
@@ -459,7 +493,7 @@ impl LandField {
         // of its candidates is left out, so that inland seas stay as rare.
         let kept = match self.rules.field {
             Field::AsBuilt => true,
-            Field::Arms => lo01(h >> 37) < INLAND_KEEP_DECIDED,
+            Field::Arms => mistake("disc") || lo01(h >> 37) < INLAND_KEEP_DECIDED,
         };
         let found = (whole_disc_is_land && kept).then(|| InlandSea {
             cx,
@@ -488,6 +522,9 @@ impl LandField {
     fn with_arms(&self, qx: f64, qz: f64) -> f64 {
         let first = self.base_up_to(qx, qz, 11, 0.0);
         let c = first.sum;
+        if mistake("no-arms") {
+            return c;
+        }
         // Sea too deep for an arm to change, or land too high for one to come
         // near, whatever the octaves an early stop left out.
         if c <= -EXACT || c >= ARM_DEPTH + REST + 2.0 * EXACT {
@@ -571,8 +608,8 @@ impl LandField {
     }
 
     /// Whether the candidate `c` of cell `(i, j)` stands: its middle is at
-    /// sea, and so is the sea round it, at its widest edge and 1 and 2 km
-    /// beyond, in eight directions. So no shore, and no river's mouth, lies
+    /// sea, and so is the sea round it, from its widest edge to 2.4 km
+    /// beyond, in sixteen directions. So no shore, and no river's mouth, lies
     /// within 2 km of an island. (The design's rule, the field at the middle
     /// under -0.03, left an island within 2 km of 116 mouths in 1,436: the
     /// field falls off a coast at very different rates.)
@@ -580,19 +617,35 @@ impl LandField {
         if let Some(&known) = self.isles.lock().unwrap().get(&(i, j)) {
             return known;
         }
-        const RING: [(f64, f64); 8] = [
+        if mistake("no-islands") {
+            return false;
+        }
+        if mistake("no-clear") {
+            return self.seas(c.x, c.z).0 < 0.0;
+        }
+        // Sixteen directions (unit vectors to two places) at six distances: a
+        // straight shore cannot pass between them nearer than 2.3 km.
+        const RING: [(f64, f64); 16] = [
             (1.0, 0.0),
-            (0.7, 0.7),
+            (0.92, 0.38),
+            (0.71, 0.71),
+            (0.38, 0.92),
             (0.0, 1.0),
-            (-0.7, 0.7),
+            (-0.38, 0.92),
+            (-0.71, 0.71),
+            (-0.92, 0.38),
             (-1.0, 0.0),
-            (-0.7, -0.7),
+            (-0.92, -0.38),
+            (-0.71, -0.71),
+            (-0.38, -0.92),
             (0.0, -1.0),
-            (0.7, -0.7),
+            (0.38, -0.92),
+            (0.71, -0.71),
+            (0.92, -0.38),
         ];
         let edge = c.radius * (1.0 + ISLAND_WOBBLE);
         let stands = self.seas(c.x, c.z).0 < 0.0
-            && [0.0, 0.5, 1.0].iter().all(|&s| {
+            && [0.0, 0.25, 0.5, 0.75, 1.0, 1.2].iter().all(|&s| {
                 let d = edge + s * ISLAND_CLEAR;
                 RING.iter()
                     .all(|&(a, b)| self.seas(c.x + a * d, c.z + b * d).0 < 0.0)
@@ -621,6 +674,16 @@ impl LandField {
         let w = 1.2 * c.radius;
         let edge = c.radius * (1.0 + ISLAND_WOBBLE * gradient_noise(self.seed + 82, x / w, z / w));
         let t = d / edge;
+        if mistake("memory") {
+            // Whoever asks first decides, by the sea where he stands.
+            let stands = *self
+                .isles
+                .lock()
+                .unwrap()
+                .entry((i, j))
+                .or_insert_with(|| self.seas(x, z).0 < 0.0);
+            return (t < 2.0 && stands).then_some(t);
+        }
         (t < 2.0 && self.island_stands(i, j, &c)).then_some(t)
     }
 
@@ -660,7 +723,8 @@ impl LandField {
 
     /// [`seas`](Self::seas) with the inland seas taken from `near`.
     pub fn seas_near(&self, near: &NearSeas, x: f64, z: f64) -> (f64, bool) {
-        self.sample_with(x, z, |i, j| match near.get(self, i, j) {
+        let arms = !mistake("one-path");
+        self.sample_as(x, z, arms, |i, j| match near.get(self, i, j) {
             Some(list) => NearList::Kept(list),
             None => NearList::Nine(self.nine(i, j)),
         })
@@ -686,10 +750,22 @@ impl LandField {
         z: f64,
         near: impl FnOnce(i64, i64) -> NearList<'s>,
     ) -> (f64, bool) {
+        self.sample_as(x, z, true, near)
+    }
+
+    /// [`sample_with`](Self::sample_with); `arms` is false only for a mistake
+    /// made on purpose ([`mistake`]): one of the two paths without the arms.
+    fn sample_as<'s>(
+        &'s self,
+        x: f64,
+        z: f64,
+        arms: bool,
+        near: impl FnOnce(i64, i64) -> NearList<'s>,
+    ) -> (f64, bool) {
         let (qx, qz) = (x / KM, z / KM);
         let c = match self.rules.field {
-            Field::AsBuilt => self.base(qx, qz, 11, true),
-            Field::Arms => self.with_arms(qx, qz),
+            Field::Arms if arms => self.with_arms(qx, qz),
+            _ => self.base(qx, qz, 11, true),
         };
         // Far enough inland that no inland sea can reach: skip the cells.
         if c < 0.12 {

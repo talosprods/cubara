@@ -372,14 +372,15 @@ fn the_land_sampler_is_the_field() {
             let z = az - 100_000.0 + (k / 300) as f64 * 11_000.0;
             let want = f.sample(x, z);
             assert_eq!(sampler.sample(x, z), want, "seed {seed} at {x}, {z}");
-            let dry = without.sample(x, z);
-            in_arm += (want.0 < 0.0 && !want.1 && dry.0 > 0.0) as usize;
+            let (wet, dry) = (f.seas(x, z), without.seas(x, z));
+            in_arm += (wet.0 < 0.0 && !wet.1 && dry.0 > 0.0) as usize;
             inland += want.1 as usize;
             // An arm takes land away and gives none (an inland sea is not the
-            // arms': with other land its rule finds other places).
+            // arms': with other land its rule finds other places; nor is an
+            // island, which is asked without them here).
             assert!(
-                want.0 < 0.0 || dry.0 >= 0.0 || dry.1,
-                "seed {seed} at {x}, {z}: {want:?} with arms, {dry:?} without"
+                wet.0 < 0.0 || dry.0 >= 0.0 || dry.1,
+                "seed {seed} at {x}, {z}: {wet:?} with arms, {dry:?} without"
             );
         }
         assert!(
@@ -1083,6 +1084,28 @@ fn in_sight(seed: u64, rules: LandRules, share: f64) -> (usize, usize, usize, Ve
                     .any(|&(a, b)| f.sample(x + a * d, z + b * d).0 >= 0.0)
                 })
             };
+            // And the ground itself, of map level 3, out to 4.4 km: hills
+            // that the nodes 2 km apart do not stand on.
+            let ground = || {
+                [2000.0, 2800.0, 3600.0, 4400.0].iter().any(|&d: &f64| {
+                    [
+                        (1.0, 0.0),
+                        (0.7, 0.7),
+                        (0.0, 1.0),
+                        (-0.7, 0.7),
+                        (-1.0, 0.0),
+                        (-0.7, -0.7),
+                        (0.0, -1.0),
+                        (0.7, -0.7),
+                    ]
+                    .iter()
+                    .any(|&(a, b)| {
+                        let (px, pz) = (x + a * d, z + b * d);
+                        f.sample(px, pz).0 >= 0.0
+                            && shows(f64::from(maps.ground(px as i32, pz as i32)) / 256.0, d)
+                    })
+                })
+            };
             if seen || close() {
                 main += 1;
             } else if islands_round(f, x, z, 2)
@@ -1090,6 +1113,8 @@ fn in_sight(seed: u64, rules: LandRules, share: f64) -> (usize, usize, usize, Ve
                 .any(|isle| shows(share * isle.radius, far(isle.x, isle.z)))
             {
                 isles += 1;
+            } else if ground() {
+                main += 1;
             } else {
                 none.push((x, z));
             }

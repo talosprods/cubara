@@ -371,7 +371,11 @@ impl RangeSteepness {
     /// high enough over the water to show (`docs/LAND.md` §4.2).
     fn on_an_island(&self, level: usize, x: f64, z: f64, steep: f64) -> f64 {
         match &self.isles {
-            Some(land) if ISLAND_STEEP[level] > steep && land.on_island(x, z) => {
+            Some(land)
+                if ISLAND_STEEP[level] > steep
+                    && !super::land::mistake("no-floor")
+                    && land.on_island(x, z) =>
+            {
                 ISLAND_STEEP[level]
             }
             _ => steep,

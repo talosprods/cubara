@@ -1590,13 +1590,13 @@ pub const LAND_ZONE: [f64; LEVELS] = [0.0, 0.02, 0.015, 0.0];
 /// [`LAND_ZONE`] on the decided land: the side of an arm is steeper in the
 /// field than an open coast, and an inland sea's edge is pulled at harder, so
 /// the mix is out by more (`tests_land::the_land_lattice_is_out_by_less_than_its_zone`).
-pub const LAND_ZONE_ARMS: [f64; LEVELS] = [0.0, 0.08, 0.03, 0.0];
+pub const LAND_ZONE_ARMS: [f64; LEVELS] = [0.0, 0.05, 0.015, 0.0];
 
 /// The zone of the lattice of a map level under `rules`.
 pub fn land_zone(rules: LandRules, level: usize) -> f64 {
     match rules.field {
-        Field::AsBuilt => LAND_ZONE[level],
-        Field::Arms => LAND_ZONE_ARMS[level],
+        Field::Arms if !super::land::mistake("no-zone") => LAND_ZONE_ARMS[level],
+        _ => LAND_ZONE[level],
     }
 }
 
@@ -1799,7 +1799,11 @@ impl Maps {
     /// Loose on purpose (some 800 blocks over open sea): an island the bound
     /// does not know would be culled.
     fn over_islands(&self, level: usize, wet: bool, (lo, hi): (i32, i32)) -> (i32, i32) {
-        if !wet || level >= ISLAND_LEVEL || !self.land.rules().islands {
+        if !wet
+            || level >= ISLAND_LEVEL
+            || !self.land.rules().islands
+            || super::land::mistake("no-lift")
+        {
             return (lo, hi);
         }
         let top = ISLAND_RADIUS.1 * (1.0 + ISLAND_WOBBLE) * TOP[3] * (self.reach / REACH).max(1.0);
