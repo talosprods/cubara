@@ -135,8 +135,11 @@ const SPAWN_NO_PIT_REACH: i32 = 32;
 /// #357 the relief alone decided, and the flat land was the coast's. With the rock in the
 /// climb a mountain has benches: on the default world the flattest candidates (relief 34
 /// to 49) lie 300 to 570 high and 5,500 to 7,500 blocks from the sea, beside 50 on the
-/// coast. **Chosen, not derived**: the corner of the largest ring is 4,950 off.
+/// coast. While none of the first `SPAWN_CANDIDATES` is one, the walk goes on to
+/// `SPAWN_COAST_CANDIDATES`. **Chosen, not derived**: the corner of the largest ring is
+/// 4,950 off.
 const SPAWN_GENTLE: i32 = 60;
+const SPAWN_COAST_CANDIDATES: u32 = 512;
 const SPAWN_COAST_REACH: i32 = 3_500;
 const SPAWN_COAST_STEP: i32 = 500;
 
@@ -895,13 +898,14 @@ impl Server {
     }
 
     /// The best candidate of the rings (`SPAWN_LAND_STEP`, out to
-    /// `SPAWN_TEMPERATE_REACH`) among the first `SPAWN_CANDIDATES` (temperate land,
-    /// [`is_temperate_land`](Self::is_temperate_land)): the one with the lowest
-    /// relief of the gentle ones by a coast (`SPAWN_GENTLE`), and of all of them
-    /// where there is none; the first in ring order on a tie; early at
-    /// `SPAWN_GENTLE_ENOUGH` by a coast. A point that does not beat the best so
-    /// far is not asked about pits (it could not win), and one that does must
-    /// have none within `SPAWN_NO_PIT_REACH`.
+    /// `SPAWN_TEMPERATE_REACH`), temperate land all
+    /// ([`is_temperate_land`](Self::is_temperate_land)): the one with the lowest relief
+    /// of the gentle ones by a coast (`SPAWN_GENTLE`) among the first
+    /// `SPAWN_CANDIDATES`, else the first such one of `SPAWN_COAST_CANDIDATES`, else the
+    /// one with the lowest relief of them all; the first in ring order on a tie; early
+    /// at `SPAWN_GENTLE_ENOUGH` by a coast. A point that does not beat the best so far
+    /// is not asked about pits (it could not win), and one that does must have none
+    /// within `SPAWN_NO_PIT_REACH`.
     fn gentlest_land(&self) -> Option<(i32, i32)> {
         // Whether it is another than a gentle place by a coast, and its relief: the
         // least is the best.
@@ -924,9 +928,10 @@ impl Server {
                     if best.is_none_or(|(b, _)| rank < b) && !self.pit_near(cx, cz) {
                         best = Some((rank, (cx, cz)));
                     }
-                    if best.is_some_and(|(b, _)| b <= (false, SPAWN_GENTLE_ENOUGH))
-                        || seen >= SPAWN_CANDIDATES
-                    {
+                    let found = best.is_some_and(|((inland, relief), _)| {
+                        !inland && (relief <= SPAWN_GENTLE_ENOUGH || seen >= SPAWN_CANDIDATES)
+                    });
+                    if found || seen >= SPAWN_COAST_CANDIDATES {
                         return best.map(|(_, at)| at);
                     }
                 }
