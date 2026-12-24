@@ -170,7 +170,16 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // #348. The assets gained nine blocks and twelve items, none of them in this
 // world. Taking those files away again gives the old value back, with every line
 // of code as it is now.
-const KNOWN_SURVIVAL_HASH: u64 = 0x8DE0_0D80_4079_7444;
+//
+// Updated for step 5 of `docs/SEASONS.md` (#374; `0x8DE0_0D80_4079_7444` before
+// it): **new names, and a tree that now loses its crown.** The saplings add the
+// block and the item `cubara:oak_sapling`, the leaf a player places
+// (`cubara:oak_leaves_placed`) and the world's list of what is
+// due, so every id after them moves, and the digest folds ids. The script also
+// fells a tree: the leaves it leaves without a trunk go on the world's list,
+// which the hash folds when it is not empty, and whatever has fallen by the end
+// has rolled the world's dice for a sapling.
+const KNOWN_SURVIVAL_HASH: u64 = 0xA607_1D9F_FD2E_BF07;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

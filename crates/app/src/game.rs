@@ -472,6 +472,7 @@ impl Game {
                 soil: cubara_voxel::BlockId::AIR,
                 stone: cubara_voxel::BlockId::AIR,
                 rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+                plant: cubara_voxel::BlockId::AIR,
                 water: cubara_voxel::BlockId::AIR,
             })
     }
@@ -668,6 +669,19 @@ impl Game {
             eye: glam::DVec3::from_array(player.view_pos().to_f64()),
             look_dir: player.view_dir_f32(),
         }
+    }
+
+    /// The saplings within 48 blocks of the eye, for the props pass
+    /// (`docs/SEASONS.md` §8.2). Read off the replica's edits: the land makes no
+    /// plants, only a player (or a fall of leaves) does.
+    pub fn plants_in_sight(&self) -> Vec<[i32; 3]> {
+        let eye = self.me.player().view_pos().to_f64();
+        let centre = [
+            eye[0].floor() as i32,
+            eye[1].floor() as i32,
+            eye[2].floor() as i32,
+        ];
+        self.world.plants_near(centre, 48, self.terrain())
     }
 
     /// The other players in sight, ready to draw (block 2.12b).
@@ -2621,6 +2635,7 @@ mod tests {
                     DropRule::Nothing => return None,
                     DropRule::SameName => name.to_string(),
                     DropRule::Item(d) => d.item,
+                    DropRule::Chance { item, .. } => item.item,
                 };
                 items.id_of(&item).is_none().then_some((name, item))
             })
@@ -5657,6 +5672,7 @@ mod connect_tests {
                 tool: None,
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
+                places: None,
             },
         )])
         .expect("valid");

@@ -237,6 +237,7 @@ mod tests {
                     tool: None,
                     burn_ticks: None,
                     rarity: Rarity::Common,
+                    places: None,
                 },
             )
         };

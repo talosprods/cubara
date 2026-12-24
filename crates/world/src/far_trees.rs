@@ -103,12 +103,14 @@ mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 12,
+                leaf_reach: 6,
             }),
             ores: OreSet::EMPTY,
             grass: BlockId(1),
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }

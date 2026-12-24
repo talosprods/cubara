@@ -35,6 +35,7 @@ fn test_items() -> cubara_voxel::ItemRegistry {
                 tool: None,
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
+                places: None,
             },
         )
     };
@@ -66,6 +67,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -81,6 +84,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -96,6 +101,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -111,6 +118,8 @@ fn test_registry() -> BlockRegistry {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
     ])
@@ -541,6 +550,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: None,
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -556,6 +567,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
         (
@@ -571,6 +584,8 @@ fn loading_with_a_registry_missing_a_saved_block_name_is_a_named_error() {
                 hardness: Some(1),
                 tool: None,
                 interact: Interact::None,
+                wood: cubara_voxel::Wood::None,
+                sapling_of: None,
             },
         ),
     ])
@@ -678,13 +693,13 @@ fn loading_an_unsupported_format_version_is_a_named_error() {
     // the moment block 2.8 bumped the version, which is a test rotting rather
     // than a bug being caught.
     let needle = format!("format_version: {FORMAT_VERSION}");
-    let tampered = text.replacen(&needle, "format_version: 7", 1);
+    let tampered = text.replacen(&needle, "format_version: 99", 1);
     assert_ne!(text, tampered, "the replace must have found something");
     std::fs::write(&level_path, tampered).unwrap();
 
     let err = load_world(&dir, &registry, &test_items(), blocks).unwrap_err();
     assert!(
-        matches!(err, LoadError::UnsupportedFormatVersion(7)),
+        matches!(err, LoadError::UnsupportedFormatVersion(99)),
         "{err:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
