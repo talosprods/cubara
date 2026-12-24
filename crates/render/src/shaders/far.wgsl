@@ -65,13 +65,13 @@ struct Params {
 
 // One face, packed (`far.rs`'s `FarFace::pack`).
 struct Face {
-    // i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4; a top has no border, and in its
-    // place whether its rock shows the mean of all
+    // i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4
     word0: u32,
-    // top + 131072 : 18, rise : 14
+    // top + 131072 : 18, rise : 14; a top has no rise, and in its place how much of
+    // the mean of all is in its rock, in 31sts
     word1: u32,
     // surface:8 soil:8 open:8 trees:8, each in 255ths; a wall has no trees, and in
-    // their place how much of the mean of all is in its rock, in 31sts
+    // their place that share of the mean
     word2: u32,
 };
 
@@ -337,7 +337,7 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let mean = select(f32((word0 >> 27u) & 1u), f32((word2 >> 24u) & 31u) / 31.0, wall);
+    let mean = f32(select(word1 >> 18u, word2 >> 24u, wall) & 31u) / 31.0;
     let colour = select(face_colour(dir, word2, kind, mean) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);
     out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
     return out;

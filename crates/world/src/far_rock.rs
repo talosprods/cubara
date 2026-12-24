@@ -300,7 +300,7 @@ impl<'a> Ask<'a> {
         let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[a, b]| [x + part(a), z + part(b)]);
         let one = [middle];
         let columns: &[[i32; 2]] = if q < 2 * STEP { &one } else { &four };
-        self.bands(middle, columns, blocks, true, bands);
+        self.bands(middle, columns, blocks, bands);
     }
 
     /// The bands of the wall on the line of one quad's width from `[x, z]` along `way`:
@@ -315,7 +315,7 @@ impl<'a> Ask<'a> {
             1 => on(q / 2),
             _ => on(k as i32 * apart + apart / 2 / STEP * STEP),
         });
-        self.bands(on(q / 2), &columns[..n as usize], blocks, false, bands);
+        self.bands(on(q / 2), &columns[..n as usize], blocks, bands);
     }
 
     fn bands(
@@ -323,7 +323,6 @@ impl<'a> Ask<'a> {
         middle: [i32; 2],
         columns: &[[i32; 2]],
         blocks: [i32; 2],
-        flat: bool,
         bands: &mut Vec<Band>,
     ) {
         if let Some(tilt) = self.still([middle[0], blocks[0], middle[1]]) {
@@ -337,7 +336,7 @@ impl<'a> Ask<'a> {
         } else {
             let step = (self.q / 4).max(STEP);
             self.layers
-                .mixed_bands(&self.calms, columns, blocks, step, flat, bands);
+                .mixed_bands(&self.calms, columns, blocks, step, bands);
         }
     }
 }
