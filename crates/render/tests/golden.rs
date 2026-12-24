@@ -7052,58 +7052,77 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
     );
 }
 
-/// **The hour does not take the cave's floor away, and a cave is never
-/// brighter than the open** (design §6.3, §10.3): the floor the eye keeps in
-/// the dark is divided by the hour's light, so the darkest cave is one
-/// brightness at noon and at dusk, while the open is a quarter as bright at
-/// dusk. At midnight the open itself is darker than that floor, and there the
-/// cave is as dark as the night outside it, no more and no less.
+/// **The darkest cave is one brightness at noon and at midnight** (design
+/// §6.3, §10.3): the floor the eye keeps in the dark is divided by the hour's
+/// light, so that the hour does not take it away again. The dark is a share
+/// of the hour's light and so has its colour, the moon's blue by night and
+/// the sun's white at noon; what is one at every hour is the brightest of
+/// its three colours. And where the hour's own light is under that floor, a
+/// cave is as bright as the open and no brighter.
 #[test]
-fn the_darkest_cave_is_one_by_day_and_no_brighter_than_the_night() {
-    let brightest = |sky: u32, t: f32| {
-        let frame = daylight_picture(false, sky, clear_hour(Some(t)))?;
-        Some(middle_light(&frame, 32).into_iter().fold(0.0f32, f32::max))
+fn the_darkest_cave_is_one_at_noon_and_midnight() {
+    // The floor's three colours in the middle of the picture, and all of
+    // them together.
+    let light = |sky: u32, lighting: Lighting| {
+        let frame = daylight_picture(false, sky, lighting)?;
+        Some(middle_light(&frame, 32))
     };
-    let name = "the_darkest_cave_is_one_by_day_and_no_brighter_than_the_night";
-    let Some(noon) = brightest(0, 0.5) else {
-        headless::skip_or_require_gpu(name);
+    let all = |c: [f32; 3]| c[0] + c[1] + c[2];
+    // The brightest colour of the light a cave shows at an hour: the share
+    // of the hour's light that is seen in the dark (one share for all three
+    // colours, so the floor's own colour falls out of it), times the
+    // brightest colour of that light on a face that looks up.
+    let darkest = |lighting: Lighting| {
+        let hour = cubara_render::aggregate::face_light(glam::Vec3::Y, &lighting).max_element();
+        let cave = all(light(0, lighting)?);
+        let open = all(light(15, lighting).expect("a GPU"));
+        Some((cave / open, hour))
+    };
+    let Some((seen_at_noon, noon)) = darkest(clear_hour(Some(0.5))) else {
+        headless::skip_or_require_gpu("the_darkest_cave_is_one_at_noon_and_midnight");
         return;
     };
-    let open_at_noon = brightest(15, 0.5).expect("a GPU");
-    assert!(
-        noon < 0.5 * open_at_noon,
-        "at noon the cave is {noon}, the open {open_at_noon}"
-    );
+    let floor = seen_at_noon * noon;
     for (name, t) in HOURS {
-        let cave = brightest(0, t).expect("a GPU");
-        let open = brightest(15, t).expect("a GPU");
+        let (seen, hour) = darkest(clear_hour(Some(t))).expect("a GPU");
         eprintln!(
-            "{name}: the cave {cave}, at noon {noon}; the open {open}, {} of noon's",
-            open / open_at_noon
+            "{name}: {seen} of the hour's light is seen in the dark, its brightest colour {hour}: \
+             the cave's is {}, at noon {floor}",
+            seen * hour
         );
-        // Its brightness at noon, or the open's at this hour where that is
-        // less.
-        let want = noon.min(open);
         assert!(
-            (0.8..1.25).contains(&(cave / want)),
-            "{name}: the darkest cave is {cave}, at noon {noon}, and the open is {open}"
+            (0.87..1.15).contains(&(seen * hour / floor)),
+            "{name}: the darkest cave's brightest colour is {}, at noon {floor}",
+            seen * hour
         );
-        assert!(cave > 0.002, "{name}: the darkest cave is black: {cave}");
+        assert!(seen < 0.5, "{name}: the dark is {seen} of the open");
     }
-    // What makes the two bounds tell something: by dusk the open has lost
-    // most of its light and is still over the floor, and by midnight it is
-    // under it.
-    let (dusk, midnight) = (
-        brightest(15, 0.8125).expect("a GPU"),
-        brightest(15, 0.0).expect("a GPU"),
+    // What makes that bound tell something: the hour's light at midnight is
+    // a fraction of noon's, so a floor that was not divided by it would be.
+    let (_, midnight) = darkest(clear_hour(Some(0.0))).expect("a GPU");
+    assert!(
+        midnight < 0.4 * noon,
+        "midnight's light is {midnight}, noon's {noon}"
+    );
+
+    // A light fainter than the floor, which no hour of the day is (the
+    // darkest face of the day is a ceiling at midnight, just over it): there
+    // the dark may not be brighter than the open it is the dark of.
+    let faint = Lighting {
+        ambient_low: 0.3 * floor,
+        ambient_high: 0.3 * floor,
+        ambient_color: glam::Vec3::ONE,
+        diffuse_weight: 0.0,
+        ..clear_hour(None)
+    };
+    let (seen, hour) = darkest(faint).expect("a GPU");
+    assert!(
+        hour < 0.5 * floor,
+        "the faint light is {hour}, the floor {floor}"
     );
     assert!(
-        dusk < 0.5 * open_at_noon && dusk > noon,
-        "dusk in the open is {dusk}, noon {open_at_noon}, the cave {noon}"
-    );
-    assert!(
-        midnight < 0.8 * noon,
-        "midnight in the open is {midnight}, the cave at noon {noon}"
+        (0.9..1.1).contains(&seen),
+        "in a light under the floor a cave is {seen} of the open"
     );
 }
 
