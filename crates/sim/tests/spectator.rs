@@ -257,12 +257,16 @@ fn creative_and_survival_walk_into_a_wall_and_do_not_fly() {
         let (px, pz) = (stand.pos.x.floor_block(), stand.pos.z.floor_block());
         let feet = stand.pos.y.floor_block() - 1;
         let wall_z = pz - 6;
-        // A wall across the whole way, far taller than any jump, and thick
-        // enough that "through" cannot mean "out the other side of a thin one".
+        // Level ground up to a wall across the whole way, far taller than any
+        // jump, and thick enough that "through" cannot mean "out the other
+        // side of a thin one". (The ground too: on the land of world version 9
+        // a bank of two blocks stood in the way.)
         for x in px - 6..=px + 6 {
             for y in feet - 2..=feet + 12 {
-                for z in wall_z - 2..=wall_z {
-                    world.set_block(x, y, z, blocks().stone);
+                for z in wall_z - 2..=pz + 1 {
+                    let solid = z <= wall_z || y <= feet;
+                    let block = if solid { blocks().stone } else { BlockId::AIR };
+                    world.set_block(x, y, z, block);
                 }
             }
         }

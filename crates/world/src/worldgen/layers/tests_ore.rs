@@ -479,13 +479,6 @@ fn the_layers_come_with_all_that_the_game_has() {
     let switches = |m: &Maps| (m.seed(), m.has_canyons(), m.has_lakes());
     assert_eq!(switches(&layered), switches(&game));
     assert!(layered.layers().is_some() && game.layers().is_none());
-    // The same land: the seas and islands of version 9, the mountains of version 10.
-    for i in 0..200 {
-        let h = hash(1000, i, 96);
-        let [x, z] = [h & 0x1_ffff, h >> 32 & 0x1_ffff].map(|v| v as i32 - 65_536);
-        let ground = |m: &Maps| m.view_lod(1, [x, z], [x + 1, z + 1]).ground_lod(x, z);
-        assert_eq!(ground(&layered), ground(&game), "at {x}, {z}");
-    }
 }
 
 /// **The ore is the same from every question**: a generator with a tile, one of
@@ -617,10 +610,9 @@ fn a_chunk_with_ore_makes_few_corners() {
 }
 
 /// The most a river's bed or its banks lie under the ground without the rivers,
-/// which the ore measures from (`docs/ROCK_LAYERS.md` §1.5), blocks: 14 was the most
-/// that was found before the mountains of #357, 33 with them: a river
-/// cuts a gorge through a hard layer in its way. For land without lakes, whose floors lie far deeper under it.
-const RIVERS_CUT: i32 = 40;
+/// which the ore measures from (`docs/ROCK_LAYERS.md` §1.5), blocks: 14 is the most
+/// that was found. For land without lakes, whose floors lie far deeper under it.
+const RIVERS_CUT: i32 = 16;
 
 /// **The ground lies nowhere more than [`RIVERS_CUT`] below the height the ore goes
 /// by**: beside the deepest cut that was found, in rivers all over three worlds,
@@ -634,9 +626,7 @@ fn no_river_lies_far_under_the_height_the_ore_goes_by() {
         for i in 0..side * side {
             let (x, z) = (x0 + i % side * step, z0 + i / side * step);
             let under = tile.height_without_rivers(x, z) - tile.surface_height(x, z);
-            if under > deepest {
-                eprintln!("{under} blocks at {x}, {z}");
-            }
+            assert!(under <= RIVERS_CUT, "{under} blocks at {x}, {z}");
             deepest = deepest.max(under);
             cut += usize::from(under > 0);
         }

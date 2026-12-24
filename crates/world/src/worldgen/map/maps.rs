@@ -232,14 +232,12 @@ impl Maps {
     /// layers coming in: `the_layers_come_with_all_that_the_game_has` goes red when the
     /// two differ.
     pub fn with_layers(seed: u64) -> Arc<Self> {
-        let rules = LandRules::DECIDED;
-        Self::build_on(
+        Self::build_with(
             seed,
-            Self::steep_of_the_game(seed, rules),
+            Steep::new(seed),
             KEEP,
             REACH,
             [true, true, true, false],
-            rules,
         )
     }
 
@@ -257,10 +255,14 @@ impl Maps {
     /// land (`WORLDGEN_VERSION` 8), which the proofs that nothing but the rules
     /// changed are kept on.
     pub fn game_on(seed: u64, rules: LandRules) -> Arc<Self> {
+        Self::game_keeping(seed, KEEP, rules)
+    }
+
+    fn game_keeping(seed: u64, keep: [usize; LEVELS], rules: LandRules) -> Arc<Self> {
         Self::build_on(
             seed,
             Self::steep_of_the_game(seed, rules),
-            KEEP,
+            keep,
             REACH,
             [true, true, false, false],
             rules,
@@ -291,6 +293,23 @@ impl Maps {
             return steep;
         }
         steep.with_rock().with_summits()
+    }
+
+    /// The game's maps with the cache keeping `keep` regions of each level (a test of
+    /// the cache uses small numbers so that eviction happens).
+    #[cfg(test)]
+    pub(crate) fn for_the_game_keeping(seed: u64, keep: [usize; LEVELS]) -> Arc<Self> {
+        Self::game_keeping(seed, keep, LandRules::DECIDED)
+    }
+
+    /// The game's land and lakes with no canyon in it: what a canyon changed is seen beside
+    /// it.
+    #[cfg(test)]
+    pub(crate) fn for_the_game_without_canyons(seed: u64) -> Arc<Self> {
+        let rules = LandRules::DECIDED;
+        let steep = Self::steep_of_the_game(seed, rules);
+        let lakes_alone = [true, false, false, false];
+        Self::build_on(seed, steep, KEEP, REACH, lakes_alone, rules)
     }
 
     /// The one place the maps of a seed are put together.

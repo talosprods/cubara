@@ -64,7 +64,7 @@ pub const REACH: f64 = 3.0;
 /// stops looking once the river has fallen this far below the line's own lowest bed, since
 /// no lake further down stands over the line then. Chosen with room, not derived: the
 /// deepest a bed lies under the lake it enters is 9.4 blocks over the lakes looked at, and
-/// `a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed` looks four times as deep.
+/// `a_lake_past_the_walk_stands_under_two_blocks_over_a_lines_bed` looks four times as deep.
 pub const LAKE_DIP: i32 = 16 * 256;
 
 /// **How many nodes down its river a line looks at most** for the lake it runs into: the

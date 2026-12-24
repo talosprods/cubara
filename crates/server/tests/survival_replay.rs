@@ -195,7 +195,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // where it took the nearest six in order; at this start only one of the
 // nearest six is in a ray's reach, and `MIN_RAYCAST_BREAKS` asks for three.
 // Every station still runs (`every_station_of_the_loop_actually_ran`).
-const KNOWN_SURVIVAL_HASH: u64 = 0;
+const KNOWN_SURVIVAL_HASH: u64 = 0x20B7_F58D_62DC_8BE8;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

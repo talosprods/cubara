@@ -608,10 +608,7 @@ impl Game {
 
     #[cfg(test)]
     fn settle(&mut self) {
-        if let Some(host) = self.host.as_mut() {
-            host.advance(1, &self.cfg);
-        }
-        self.sync();
+        let _ = self.settle_dirty();
     }
 
     /// Leave this client's own world and join somebody else's.
@@ -708,7 +705,8 @@ impl Game {
         if let Some(host) = self.host.as_mut() {
             host.advance(1, &self.cfg);
         }
-        self.sync();
+        // Nothing is drawn yet that could be out of date.
+        let _ = self.sync();
         self.prev_player = *self.me.player();
     }
 
@@ -1355,7 +1353,7 @@ impl Game {
         if let Some(host) = self.host.as_mut() {
             host.advance(1, &self.cfg);
         }
-        self.sync();
+        let _ = self.sync();
         cc
     }
 
@@ -1368,6 +1366,7 @@ impl Game {
     /// hands back is what needs re-meshing. A remote client would have to work
     /// it out exactly this way, because the server has no idea how its chunks
     /// are laid out on screen.
+    #[must_use = "a chunk that changed is drawn as it was until it is meshed again: keep it in `stale`"]
     fn sync(&mut self) -> Vec<ChunkCoord> {
         // Everything the server has said since last time. In-process the host
         // put it there a moment ago; over a socket it arrived on a thread. This
@@ -1741,7 +1740,8 @@ impl Game {
                     slot: index as u8,
                     right,
                 });
-                self.sync();
+                let heard = self.sync();
+                self.stale.extend(heard);
             }
             _ => {}
         }
@@ -3902,6 +3902,24 @@ mod tests {
         let f = game.open_furnace().unwrap();
         assert_eq!(f.output, None);
         assert_eq!(f.input, Some((raw, 1)), "nothing consumed either");
+    }
+
+    /// **A click in a chest keeps what else it heard.** The click asks the
+    /// server and listens at once, and on a socket other things have come in
+    /// by then: another player's block, water that ran. Those chunks were
+    /// dropped, and stayed drawn as they were until something changed there
+    /// again.
+    #[test]
+    fn a_click_in_a_chest_keeps_the_chunks_it_heard_of() {
+        let (mut game, block) = game_looking_at_ground();
+        let who = game.me_id;
+        let changed = game.server_mut().break_at_as(who, block);
+        if let Some(host) = game.host.as_mut() {
+            host.advance(1, &game.cfg);
+        }
+        assert!(game.stale.is_empty(), "nobody listened yet");
+        game.click_chest([0, 0, 0], PanelSlotKind::Chest, 0, false);
+        assert!(game.stale.contains(&changed), "{:?}", game.stale);
     }
 
     #[test]

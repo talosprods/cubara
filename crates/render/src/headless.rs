@@ -399,13 +399,38 @@ pub fn render_with_far_trees_in(
     palette: &crate::materials::Palette,
     water_look: WaterLook,
 ) -> Option<Frame> {
+    let mut frame = None;
+    let hours = [shot.lighting];
+    let mut keep = |f| frame = Some(f);
+    render_hours(
+        meshed, far, far_params, far_trees, shot, palette, water_look, &hours, &mut keep,
+    )?;
+    frame
+}
+
+/// [`render_with_far_trees_in`] once for each light of `hours`, in place of
+/// the shot's own: the scene is built once, and `each` gets the pictures in
+/// their order as they come. `None` if there is no GPU.
+#[allow(clippy::too_many_arguments)]
+pub fn render_hours(
+    meshed: impl IntoIterator<Item = MeshedNode>,
+    far: &[crate::far::FarPatch<'_>],
+    far_params: Option<crate::far::FarParams>,
+    far_trees: FarTreesShot<'_>,
+    shot: Shot,
+    palette: &crate::materials::Palette,
+    water_look: WaterLook,
+    hours: &[crate::render::Lighting],
+    each: &mut dyn FnMut(Frame),
+) -> Option<()> {
     let far_params = far_params.map(|p| crate::far::FarParams {
         materials: crate::far::ground_materials_in(p.materials.soil_depth, palette),
         ..p
     });
     let nodes: Vec<MeshedNode> = meshed.into_iter().collect();
     let tree_data: Vec<NodeTrees> = nodes.iter().map(NodeTrees::of).collect();
-    render_arena(
+    render_arena_at(
+        (hours, each),
         shot,
         (palette, water_look),
         (far, far_params, crate::far::FarCulling::default()),
@@ -568,22 +593,54 @@ impl NodeTrees {
 /// is drawn: the game's everywhere but [`render_with_far_trees_in`].
 fn render_arena(
     shot: Shot,
-    (palette, water_look): (&crate::materials::Palette, WaterLook),
-    (far, far_params, culling): (
-        &[crate::far::FarPatch<'_>],
-        Option<crate::far::FarParams>,
-        crate::far::FarCulling,
-    ),
+    look: (&crate::materials::Palette, WaterLook),
+    far: FarShot<'_>,
     far_trees: FarTreesShot<'_>,
     tree_data: Vec<NodeTrees>,
-    build_arena: impl FnOnce(
-        &wgpu::Device,
-        &wgpu::Queue,
-        bool,
-        Anchor,
-        &MeshContext,
-    ) -> (ChunkArena, WaterArena),
+    build_arena: impl BuildArena,
 ) -> Option<Frame> {
+    let mut frame = None;
+    let hours = [shot.lighting];
+    let mut keep = |f| frame = Some(f);
+    render_arena_at(
+        (&hours, &mut keep),
+        shot,
+        look,
+        far,
+        far_trees,
+        tree_data,
+        build_arena,
+    )?;
+    frame
+}
+
+/// The far terrain of a shot: its patches, its parameters, its culling.
+type FarShot<'a> = (
+    &'a [crate::far::FarPatch<'a>],
+    Option<crate::far::FarParams>,
+    crate::far::FarCulling,
+);
+
+/// What makes a shot's arenas once there is a device to make them on.
+trait BuildArena:
+    FnOnce(&wgpu::Device, &wgpu::Queue, bool, Anchor, &MeshContext) -> (ChunkArena, WaterArena)
+{
+}
+impl<F> BuildArena for F where
+    F: FnOnce(&wgpu::Device, &wgpu::Queue, bool, Anchor, &MeshContext) -> (ChunkArena, WaterArena)
+{
+}
+
+/// [`render_arena`] for each light of `hours` in turn, over one scene.
+fn render_arena_at(
+    (hours, each): (&[crate::render::Lighting], &mut dyn FnMut(Frame)),
+    shot: Shot,
+    (palette, water_look): (&crate::materials::Palette, WaterLook),
+    (far, far_params, culling): FarShot<'_>,
+    far_trees: FarTreesShot<'_>,
+    tree_data: Vec<NodeTrees>,
+    build_arena: impl BuildArena,
+) -> Option<()> {
     let instance = crate::new_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -625,7 +682,7 @@ fn render_arena(
         gauges,
         icons,
         menu,
-        lighting,
+        lighting: _,
         morph,
         water: water_view,
     } = shot;
@@ -739,29 +796,11 @@ fn render_arena(
         tree_models,
         mesh_assets.water_paint(water_look),
     );
-    // Fog off: a golden test wants the same pixels every run, and this
-    // crate's headless callers have no render-radius concept of their own
-    // to derive a fog range from anyway (`ARCHITECTURE.md` Rule 3 -- that's
-    // `cubara-app`'s job, which is why `--screenshot`/the golden tests never
-    // see it either).
     scene.set_props(props);
     if !floor.items.is_empty() {
         scene.set_floor_looks(&device, &queue, &floor.looks);
         scene.set_floor(floor.items, floor.time);
     }
-    scene.set_camera(
-        &device,
-        &queue,
-        vp,
-        eye_rel,
-        anchor,
-        lighting,
-        morph.map(|params| (params, [eye_rel; 4])),
-    );
-    // A one-shot capture (headless render/golden/`--screenshot`): the mesh
-    // pipeline must match `lighting` in this exact frame, not a frame or two
-    // later once a background rebuild lands.
-    scene.wait_for_lighting_rebuild();
     if !icons.is_empty() {
         scene.set_icons(&device, &queue, &icons);
     }
@@ -782,65 +821,87 @@ fn render_arena(
     });
     let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("headless-encoder"),
-    });
-    // The live F3 debug HUD is excluded on purpose -- it shows real FPS,
-    // which would make any golden reference differ on every run. `menu`
-    // (the pause menu/console) is static text a caller supplies, so it
-    // carries none of that risk; `highlighted_block` goes through for the
-    // same reason -- a golden test needs to be able to show the outline.
-    scene.encode_scene(
-        &device,
-        &queue,
-        &mut encoder,
-        &color_view,
-        SceneFrame {
-            arena: &arena,
-            draw_count,
+    for lighting in hours {
+        // Fog off: a golden test wants the same pixels every run, and this
+        // crate's headless callers have no render-radius concept of their own
+        // to derive a fog range from anyway (`ARCHITECTURE.md` Rule 3 -- that's
+        // `cubara-app`'s job, which is why `--screenshot`/the golden tests never
+        // see it either).
+        scene.set_camera(
+            &device,
+            &queue,
+            vp,
+            eye_rel,
             anchor,
-            selected_block: highlighted_block,
-            cracking,
-            players: &players,
-            far: far_terrain.as_ref(),
-            far_trees: far_tree_set.as_ref(),
-            trees: Some(TreeDraw {
-                oak: trees.oak_instances(),
-                silhouette: trees.silhouette_instances(),
-                standin: trees.standin_draw(),
-                anchor: trees.anchor(),
-            }),
-            overlay: menu.as_deref(),
-            hotbar: hotbar.as_ref().map(|slots| crate::scene::HotbarView {
-                slots: slots.as_slice(),
-                selected: hotbar_selected,
-            }),
-            health: health
-                .map(|(points, max_points)| crate::scene::HealthView { points, max_points }),
-            breath: breath.map(|(left, full)| crate::scene::BreathView { left, full }),
-            panel: panel_view
-                .as_ref()
-                .map(|(p, contents, held, cursor)| crate::scene::PanelView {
-                    panel: p,
-                    contents,
-                    held: *held,
-                    cursor: *cursor,
-                    tooltip: tooltip.as_deref(),
-                    gauges: gauges
-                        .map(|(burn, progress)| crate::scene::FurnaceGauges { burn, progress }),
+            *lighting,
+            morph.map(|params| (params, [eye_rel; 4])),
+        );
+        // A one-shot capture (headless render/golden/`--screenshot`): the mesh
+        // pipeline must match `lighting` in this exact frame, not a frame or two
+        // later once a background rebuild lands. Nor are its clouds.
+        scene.wait_for_lighting_rebuild();
+        scene.finish_clouds(&device, &queue);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("headless-encoder"),
+        });
+        // The live F3 debug HUD is excluded on purpose -- it shows real FPS,
+        // which would make any golden reference differ on every run. `menu`
+        // (the pause menu/console) is static text a caller supplies, so it
+        // carries none of that risk; `highlighted_block` goes through for the
+        // same reason -- a golden test needs to be able to show the outline.
+        scene.encode_scene(
+            &device,
+            &queue,
+            &mut encoder,
+            &color_view,
+            SceneFrame {
+                arena: &arena,
+                draw_count,
+                anchor,
+                selected_block: highlighted_block,
+                cracking,
+                players: &players,
+                far: far_terrain.as_ref(),
+                far_trees: far_tree_set.as_ref(),
+                trees: Some(TreeDraw {
+                    oak: trees.oak_instances(),
+                    silhouette: trees.silhouette_instances(),
+                    standin: trees.standin_draw(),
+                    anchor: trees.anchor(),
                 }),
-            water: Some(crate::scene::WaterFrame {
-                arena: &water,
-                view: water_view,
-            }),
-            crosshair,
-            // No GPU timing: a golden test wants pixels, not a query set the
-            // adapter may not even support.
-            gpu_timestamps: None,
-        },
-    );
-    queue.submit(std::iter::once(encoder.finish()));
-    Some(read_texture(&device, &queue, &color, width, height))
+                overlay: menu.as_deref(),
+                hotbar: hotbar.as_ref().map(|slots| crate::scene::HotbarView {
+                    slots: slots.as_slice(),
+                    selected: hotbar_selected,
+                }),
+                health: health
+                    .map(|(points, max_points)| crate::scene::HealthView { points, max_points }),
+                breath: breath.map(|(left, full)| crate::scene::BreathView { left, full }),
+                panel: panel_view.as_ref().map(|(p, contents, held, cursor)| {
+                    crate::scene::PanelView {
+                        panel: p,
+                        contents,
+                        held: *held,
+                        cursor: *cursor,
+                        tooltip: tooltip.as_deref(),
+                        gauges: gauges
+                            .map(|(burn, progress)| crate::scene::FurnaceGauges { burn, progress }),
+                    }
+                }),
+                water: Some(crate::scene::WaterFrame {
+                    arena: &water,
+                    view: water_view,
+                }),
+                crosshair,
+                // No GPU timing: a golden test wants pixels, not a query set the
+                // adapter may not even support.
+                gpu_timestamps: None,
+            },
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+        each(read_texture(&device, &queue, &color, width, height));
+    }
+    Some(())
 }
 
 /// Read `color` (`width` x `height`, [`COLOR_FORMAT`]) back as tightly-packed

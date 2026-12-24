@@ -3649,40 +3649,12 @@ impl WorldGen {
 
 #[cfg(test)]
 impl WorldGen {
-    /// The chunk column of the nearest shore to the origin (#350: the sea may
-    /// be tens of kilometres away, or the origin itself under it; the land
-    /// field alone finds the shore, with no region made): the first place on
-    /// square rings of 512 blocks whose field has the other sign than the
-    /// origin's, then the boundary between the two found by bisection along
-    /// the segment.
+    /// The chunk column of the coast nearest the origin ([`places::coasts`]).
     pub(crate) fn shore_chunk(&self) -> (i32, i32) {
-        let sea = |x: i32, z: i32| self.maps().land_field(x as f64, z as f64).0 < 0.0;
-        let origin_is_sea = sea(0, 0);
-        for ring in 1..=160i32 {
-            for lz in -ring..=ring {
-                for lx in -ring..=ring {
-                    if lx.abs().max(lz.abs()) != ring {
-                        continue;
-                    }
-                    let (ox, oz) = (lx * 512, lz * 512);
-                    if sea(ox, oz) == origin_is_sea {
-                        continue;
-                    }
-                    // (0, 0) has the origin's sign, (ox, oz) the other: bisect.
-                    let (mut near, mut far) = ((0i32, 0i32), (ox, oz));
-                    for _ in 0..12 {
-                        let mid = ((near.0 + far.0) / 2, (near.1 + far.1) / 2);
-                        if sea(mid.0, mid.1) == origin_is_sea {
-                            near = mid;
-                        } else {
-                            far = mid;
-                        }
-                    }
-                    return (far.0.div_euclid(16), far.1.div_euclid(16));
-                }
-            }
-        }
-        panic!("no shore within 82 km of the origin");
+        let (x, z) = places::coasts(self)
+            .next()
+            .expect("no shore within 82 km of the origin");
+        (x.div_euclid(16), z.div_euclid(16))
     }
 }
 
@@ -3697,6 +3669,8 @@ mod lake_block_tests;
 mod lake_edges_tests;
 #[cfg(test)]
 mod lake_lift_tests;
+#[cfg(test)]
+mod water_property_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -4002,6 +3976,7 @@ pub(crate) mod tests {
     /// summits and the steep hills, which lie in and between the ranges alike.
     #[test]
     fn the_land_in_a_range_is_steeper_than_the_land_between() {
+        let mut medians = [0, 0];
         for seed in [DEFAULT_TEST_SEED, 0x5EED, 119] {
             let gen = WorldGen::new(seed);
             // The weights are the maps' own. (Mutation to see it red: XOR a
@@ -4050,15 +4025,18 @@ pub(crate) mod tests {
                 high[0].0,
                 median(high)
             );
-            // **Chosen, not derived**: the three seeds measure 1.20, 2.0 and
-            // 1.55 times; 1.1 leaves room.
-            assert!(
-                median(high) * 10 >= median(low) * 11,
-                "seed {seed:#x}: the land in a range (median relief {}) is no steeper than between ({})",
-                median(high),
-                median(low)
-            );
+            medians[0] += median(low);
+            medians[1] += median(high);
         }
+        // **Chosen, not derived**, and over the three seeds together since the
+        // mountains of version 10: they measure 1.13, 1.56 and 1.06 times, 1.23
+        // together (1.20, 2.0 and 1.55 before). The rock in the climb makes the
+        // land between steeper too, which is what it is for.
+        let [low, high] = medians;
+        assert!(
+            high * 100 >= low * 115,
+            "the land in a range (median reliefs {high} in all) is no steeper than between ({low})"
+        );
     }
 
     #[test]
@@ -4152,10 +4130,11 @@ pub(crate) mod tests {
         // columns round the start are steeper there (an island's, a range's
         // edge), and the bound of the finest level adds a share of its nodes'
         // spread (`OVERSHOOT`), so a steep top is bounded looser. 420 is
-        // **chosen, not derived**, as 130 was.
+        // **chosen, not derived**, as 130 was. With the steep summits of
+        // version 10 they are 164 to 439, so 460.
         assert!(
-            slack.iter().all(|&s| s <= 420),
-            "an area's bound is more than 420 above what stands in it: {slack:?}"
+            slack.iter().all(|&s| s <= 460),
+            "an area's bound is more than 460 above what stands in it: {slack:?}"
         );
     }
 
@@ -6847,7 +6826,9 @@ pub(crate) mod tests {
                                 // the same: step 4, cell (1044, 93, -68) of this
                                 // world. A river passes here on the land of world
                                 // version 9; before, none did.
-                                if gen.touches_a_river(x0, z0, step) {
+                                // Or beside it: the seal reaches the column next to
+                                // a river's, so the cell's own edge.
+                                if gen.touches_a_river(x0 - 1, z0 - 1, step + 2) {
                                     by_a_river += 1;
                                     continue;
                                 }
@@ -7602,7 +7583,9 @@ pub(crate) mod tests {
         // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
         // 0x80be_c620_ad93_3d8e before #569 (`WORLDGEN_VERSION` 9): the land
         // as the owner decided it, so the coast these chunks lie on is another.
-        assert_eq!(hash, 0x66e0_cc4c_4671_8bc7, "the water pin: {hash:#018x}");
+        // 0x66e0_cc4c_4671_8bc7 before #357 (`WORLDGEN_VERSION` 10): the rock in the
+        // climb and the summits move the rivers' beds.
+        assert_eq!(hash, 0x407b_7e5c_b944_682b, "the water pin: {hash:#018x}");
     }
 
     #[test]

@@ -10472,7 +10472,7 @@ blocks.
      lake the rivers of the finer levels lie flat, a few blocks under the lake's level, and wind along
      the shore before they enter: with a walk of 8 nodes 11 of 557 small lakes still stepped by more
      than a block, with 16 nodes 4, with 32 and with 64 none.
-   - What the bounds leave (`a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed`, which walks
+   - What the bounds leave (`a_lake_past_the_walk_stands_under_two_blocks_over_a_lines_bed`, which walks
      four times as far and as deep): of 185,480 river nodes round lakes, 7,213 lie under a lake the
      walk finds; 278 more have their lake past the 32 nodes, the deepest 0.54 block under it. Those
      keep a step of under a block where the walk ends, on flat land, more than 32 nodes up the river.
