@@ -92,8 +92,10 @@ pub const VIEW_RADIUS: i32 = 64;
 /// The world has no height limit since #175, so this is a band rather than a
 /// range: generous enough to cover what a player can see above and below them,
 /// and finite so that a client standing at the bottom of a cave is not told
-/// about the sky ten thousand chunks up.
-pub const VIEW_VERTICAL: i32 = 8;
+/// about the sky ten thousand chunks up. **As tall as water runs** round a player
+/// (`FLUID_RADIUS_V`; `fluid.rs` holds the two together): water that moved in a chunk
+/// nobody was told of would stand still for whoever comes there.
+pub const VIEW_VERTICAL: i32 = 10;
 
 /// The one relationship between the two radii that would actually be a bug.
 ///

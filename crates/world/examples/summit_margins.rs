@@ -1,7 +1,7 @@
 //! Which margin the maps' windows need over the summits: `summit_margins [level] [count]`.
 use cubara_world::map::maps::Maps;
 use cubara_world::map::summits::summit;
-use cubara_world::map::{RegionBuilder, REGION_NODES, SPACING};
+use cubara_world::map::{LandRules, RegionBuilder, REGION_NODES, SPACING};
 
 fn main() {
     let a: Vec<usize> = std::env::args()
@@ -13,15 +13,16 @@ fn main() {
     let size = REGION_NODES as f64 * SPACING[level];
     let (mut all, mut wrong) = (0, [0; 7]);
     for seed in [1000u64, 2000, 3000] {
-        let maps = Maps::with_lakes(seed);
+        let maps = Maps::for_the_game(seed);
         let mut b = RegionBuilder::new(
             seed,
             if std::env::var("TODAY").is_ok() {
-                cubara_world::map::RangeSteepness::new(seed)
+                cubara_world::map::RangeSteepness::new(seed).with_rules(LandRules::DECIDED)
             } else {
-                Maps::steep_of_the_game(seed)
+                Maps::steep_of_the_game(seed, LandRules::DECIDED)
             },
-        );
+        )
+        .with_rules(LandRules::DECIDED);
         let mut done = 0;
         'cells: for j in -5..5 {
             for i in -5..5 {

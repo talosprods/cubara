@@ -479,6 +479,13 @@ fn the_layers_come_with_all_that_the_game_has() {
     let switches = |m: &Maps| (m.seed(), m.has_canyons(), m.has_lakes());
     assert_eq!(switches(&layered), switches(&game));
     assert!(layered.layers().is_some() && game.layers().is_none());
+    // The same land: the seas and islands of version 9, the mountains of version 10.
+    for i in 0..200 {
+        let h = hash(1000, i, 96);
+        let [x, z] = [h & 0x1_ffff, h >> 32 & 0x1_ffff].map(|v| v as i32 - 65_536);
+        let ground = |m: &Maps| m.view_lod(1, [x, z], [x + 1, z + 1]).ground_lod(x, z);
+        assert_eq!(ground(&layered), ground(&game), "at {x}, {z}");
+    }
 }
 
 /// **The ore is the same from every question**: a generator with a tile, one of

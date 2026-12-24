@@ -17,7 +17,8 @@ use super::*;
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
 
 fn game(seed: u64) -> RegionBuilder<RangeSteepness> {
-    RegionBuilder::new(seed, Maps::steep_of_the_game(seed))
+    RegionBuilder::new(seed, Maps::steep_of_the_game(seed, LandRules::DECIDED))
+        .with_rules(LandRules::DECIDED)
 }
 
 /// The first `count` summits of `maps` round the origin whose land is all land: the
@@ -151,7 +152,7 @@ fn a_summit_stands_high_over_the_land_round_it() {
     let mut rises = vec![];
     for seed in SEEDS {
         let maps = Maps::for_the_game(seed);
-        let plain = Maps::with_lakes(seed);
+        let plain = Maps::with_rules(seed, LandRules::DECIDED);
         for s in summits_on_land(&maps, 3) {
             let (top, x, z) = top_of(&maps, &s);
             let before = top_of(&plain, &s).0;
@@ -256,7 +257,10 @@ fn hills_are_steep_in_patches() {
     let (mut inside, mut all) = (0, 0);
     let (mut steeper, mut patches) = (vec![], 0);
     for seed in SEEDS {
-        let (maps, plain) = (Maps::for_the_game(seed), Maps::with_lakes(seed));
+        let (maps, plain) = (
+            Maps::for_the_game(seed),
+            Maps::with_rules(seed, LandRules::DECIDED),
+        );
         for k in 0..20_000i64 {
             let h = hash(seed + 9, k, 3);
             let (x, z) = ((lo01(h) - 0.5) * 2e5, (hi01(h) - 0.5) * 2e5);
@@ -296,7 +300,7 @@ fn hills_are_steep_in_patches() {
 /// The regions of a map level that hold the first summits of `seed`.
 fn summit_regions(seed: u64, level: usize, count: usize) -> Vec<(i64, i64)> {
     let size = REGION_NODES as f64 * SPACING[level];
-    summits_on_land(&Maps::with_lakes(seed), count)
+    summits_on_land(&Maps::with_rules(seed, LandRules::DECIDED), count)
         .iter()
         .map(|s| ((s.x / size).floor() as i64, (s.z / size).floor() as i64))
         .collect()

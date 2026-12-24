@@ -124,6 +124,14 @@ impl Fixture {
     }
 }
 
+/// The seed and the maps of a world with a giant canyon in it, and `n` places on the
+/// canyon's floor.
+pub(crate) fn floor_of_a_canyon(n: usize) -> (u64, Arc<Maps>, Vec<[i32; 2]>) {
+    let canyon = fixture(Kind::Wide);
+    let floor = canyon.floor_points(n);
+    (SEED ^ CONTINENT_SEED_MIX, canyon.maps, floor)
+}
+
 /// The test canyon of `kind`: the narrow one lies across a range, the wide
 /// one on plain land.
 pub(super) fn fixture(kind: Kind) -> Fixture {

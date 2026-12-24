@@ -1563,10 +1563,12 @@ mod tests {
         use cubara_world::eyes::{Landscape, Spot};
         let spot = |x, z, surface| Spot { x, z, surface };
         let recorded = Landscape {
-            peak: spot(-16384, 448, 981),
-            second_peak: spot(-16256, -2624, 929),
-            valley: spot(-12416, -3648, 413),
-            pass: spot(-16320, 512, 955),
+            // World version 9 (#569, the decided land): the range of the gate
+            // seed stands elsewhere and higher, and the rules found these.
+            peak: spot(-15936, -2688, 1100),
+            second_peak: spot(-16320, -6080, 1068),
+            valley: spot(-11783, -6648, 511),
+            pass: spot(-16000, -2624, 1073),
             flight_y: 3000,
         };
         let (eyes, found) = landscape_eyes();

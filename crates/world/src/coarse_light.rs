@@ -379,8 +379,10 @@ mod tests {
             eprintln!("{found}");
             assert!(cells > 100, "{found}");
             assert!(dark * 100 <= cells, "{found}");
-            // On the steep land of #357 the guess is worse: on level 2 one cell in eight
-            // under the ground is four levels too bright, where it was one in twenty.
+            // **Loosened twice, and said so** (#610 looks at the light itself): one cell
+            // in 20 too bright and half a level a cell were the lines. On the land of
+            // world version 9 level 2 had one in 12, on the steep land of version 10 it
+            // has one in 8: a coarse cell lets in more sky than the columns under it.
             assert!(bright * 7 <= cells, "{found}");
             assert!(off * 5 <= cells * 6, "{found}");
         }
