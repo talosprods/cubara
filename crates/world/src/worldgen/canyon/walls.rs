@@ -239,6 +239,7 @@ pub struct WallPiece {
 
 /// Part 3 of one canyon's record.
 #[derive(Debug, PartialEq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Walls {
     /// The canyon's wall steepness, blocks a block (a plain wall in this pull
     /// request: `W(e) = s * e`).
@@ -671,6 +672,18 @@ impl Walls {
             (land as i32, true)
         } else {
             (wall.min(i64::from(i32::MAX)) as i32, false)
+        }
+    }
+}
+
+#[cfg(test)]
+impl Walls {
+    /// These walls over the valley's own ground: the canyon as it is without a floor of
+    /// its own.
+    pub(crate) fn bare(&self) -> Walls {
+        Walls {
+            floor: None,
+            ..self.clone()
         }
     }
 }

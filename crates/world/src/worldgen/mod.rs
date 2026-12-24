@@ -1374,8 +1374,14 @@ impl WorldGen {
         let shaped = self.with_canyons(carved, x, z);
         let (lifted, cover) = (shaped.ground.div_euclid(256), shaped.cover);
         if let Some(level) = shaped.level {
-            // A canyon's own floor, and its own water: still, in the pools of a
-            // river from wall to wall (§12.21.13).
+            // A canyon's own floor, and its own water: still, in the pools of its
+            // river (§12.21.13), and in the mouth of a brook that comes to them.
+            let brook = shaped.brooks && river.is_some_and(|b| b.water.is_some());
+            let (lifted, cover) = if brook && lifted >= level {
+                (level - 1, Cover::Sand)
+            } else {
+                (lifted, cover)
+            };
             let wet = lifted < level;
             let shore = !wet && level != canyon::floor::NEVER;
             return Ground {

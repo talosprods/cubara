@@ -61,6 +61,8 @@ pub struct Shaped {
     /// canyon's floor decides the water ([`Under::level`]): the column holds that
     /// water where its ground lies under it, and never a river's.
     pub level: Option<i32>,
+    /// A brook of the land runs out into that water here ([`Under::brooks`]).
+    pub brooks: bool,
 }
 
 impl Shaped {
@@ -70,6 +72,7 @@ impl Shaped {
             ground,
             cover: Cover::Land,
             level: None,
+            brooks: false,
         }
     }
 
@@ -82,16 +85,19 @@ impl Shaped {
             ground: under.ground,
             cover: under.cover,
             level: under.level,
+            brooks: under.brooks,
         }
     }
 
     /// In one word, as a patch keeps it: the cover's byte, whether the canyon
-    /// decides the water and that water's height, and the ground.
+    /// decides the water, that water's height and whether brooks run out into it, and
+    /// the ground.
     fn pack(self) -> i64 {
         let water = self
             .level
             .map_or(0, |y| 1 << 16 | i64::from(y as i16 as u16));
-        i64::from(self.ground) << 32 | water << 8 | self.cover as i64
+        let brooks = i64::from(self.brooks) << 17;
+        i64::from(self.ground) << 32 | (brooks | water) << 8 | self.cover as i64
     }
 
     fn unpack(v: i64) -> Shaped {
@@ -99,6 +105,7 @@ impl Shaped {
             ground: (v >> 32) as i32,
             cover: Cover::from_u8((v & 0xff) as u8),
             level: ((v >> 24) & 1 != 0).then_some(i32::from((v >> 8) as u16 as i16)),
+            brooks: (v >> 25) & 1 != 0,
         }
     }
 }

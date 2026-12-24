@@ -215,6 +215,9 @@ pub(crate) struct Under {
     /// The highest block of the canyon's own water, blocks above the sea, where the
     /// canyon decides the water: the river's own is then not drawn.
     pub level: Option<i32>,
+    /// A brook of the land runs out into that water in a channel a block under its
+    /// level, or it would end on the sand beside it.
+    pub brooks: bool,
     /// The column lies on the trunk's own floor, whole blocks inside its edge.
     pub inside: bool,
 }
@@ -227,6 +230,7 @@ impl Under {
             ground: g,
             cover: Cover::Land,
             level: None,
+            brooks: false,
             inside: false,
         }
     }
@@ -370,6 +374,8 @@ impl Floor {
             let (level, least) = self.pool(n.along);
             out.ground = share(level * 256 + n.bed.max(least));
             out.level = Some(level);
+            // (A river from wall to wall takes in the brooks' whole way.)
+            out.brooks = self.kind == FloorKind::Green;
             // Its bed, the sand along its edge, and what is green behind that.
             let over = out.ground - level * 256;
             if n.cut >= 128 {
@@ -384,6 +390,7 @@ impl Floor {
         if n.scree >= 128 {
             out.ground = out.ground.saturating_add(n.scree);
             out.cover = Cover::Rubble;
+            out.brooks = false;
         }
         out
     }
