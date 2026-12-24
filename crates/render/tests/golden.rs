@@ -6957,6 +6957,29 @@ fn sky_picture_of(
     headless::render(Vec::<MeshedNode>::new(), shot)
 }
 
+/// The empty sky along `look` at each of `hours`, drawn by one scene.
+fn sky_at_hours(look: glam::Vec3, hours: &[Lighting]) -> Option<Vec<Frame>> {
+    let shot = Shot {
+        width: 192,
+        height: 128,
+        camera: Some((SKY_EYE, look)),
+        ..Shot::default()
+    };
+    let mut frames = Vec::new();
+    let _gpu = gpu_lifecycle::lock();
+    headless::render_hours(
+        Vec::<MeshedNode>::new(),
+        &[],
+        None,
+        headless::FarTreesShot::NONE,
+        shot,
+        &cubara_render::materials::Palette::default(),
+        hours,
+        &mut |frame| frames.push(frame),
+    )?;
+    Some(frames)
+}
+
 /// The hour `t` with one colour for the whole sky.
 fn flat_sky(t: f32) -> Lighting {
     cubara_render::Sky::at(t).with_sky_gradient(false)
@@ -7265,32 +7288,33 @@ fn without_an_hour_and_under_water_the_sky_is_empty() {
 }
 
 /// **The sky is the haze's colour in every direction**, which is what far
-/// land fades to: at the horizon all round, up the sky and overhead. The
-/// light close round the sun is the sky's own, so none of the views holds it.
+/// land fades to: at the horizon all round, up the sky and overhead. Only the
+/// light close round the sun is the sky's own.
 #[test]
 fn the_sky_is_the_hazes_colour_in_every_direction() {
-    for t in [0.0, 0.14, 0.17, 0.1875, 0.3, 0.5, 0.8125, 0.86] {
+    let hours = [0.0, 0.14, 0.17, 0.1875, 0.3, 0.5, 0.8125, 0.86].map(|t| {
         let mut light = starless(t).with_sky_gradient(true);
-        let heavens = light.heavens.as_mut().unwrap();
-        // The discs are not what is asked about.
-        heavens.moon = -glam::Vec3::Y;
-        let sun = heavens.sun;
-        let beside = glam::Vec3::new(sun.z, 0.0, -sun.x);
-        let looks = [
-            glam::Vec3::new(-sun.x, 0.0, -sun.z),
-            beside,
-            glam::Vec3::new(-sun.x, 1.2, -sun.z),
-        ];
-        for look in looks {
-            let look = look.normalize();
-            let Some(frame) = sky_picture(look, light) else {
-                headless::skip_or_require_gpu("the_sky_is_the_hazes_colour_in_every_direction");
-                return;
-            };
+        // The moon's disc is not what is asked about.
+        light.heavens.as_mut().unwrap().moon = -glam::Vec3::Y;
+        light
+    });
+    // Across from the evening's sun, beside it, and up.
+    for look in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 1.2, 0.3]] {
+        let look = glam::Vec3::from(look).normalize();
+        let Some(pictures) = sky_at_hours(look, &hours) else {
+            headless::skip_or_require_gpu("the_sky_is_the_hazes_colour_in_every_direction");
+            return;
+        };
+        for (light, frame) in hours.iter().zip(&pictures) {
+            let sun = light.heavens.unwrap().sun;
             let mut worst = (0, 0, 0);
             for i in 0..frame.width * frame.height {
                 let at = (i % frame.width, i / frame.width);
-                let want = light.sky_in(pixel_ray(look, (frame.width, frame.height), at));
+                let ray = pixel_ray(look, (frame.width, frame.height), at);
+                if ray.dot(sun) > 0.9 {
+                    continue;
+                }
+                let want = light.sky_in(ray);
                 let px = &frame.pixels[i as usize * 4..][..3];
                 let off = (0..3)
                     .map(|c| (f32::from(px[c]) - srgb_of(want[c])).abs() as u32)
@@ -7300,7 +7324,7 @@ fn the_sky_is_the_hazes_colour_in_every_direction() {
             }
             assert!(
                 worst.0 <= 2,
-                "{t}, looking {look}: {} of 255 off at {:?}",
+                "sun at {sun}, looking {look}: {} of 255 off at {:?}",
                 worst.0,
                 (worst.1, worst.2)
             );
