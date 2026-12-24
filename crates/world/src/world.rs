@@ -1632,28 +1632,23 @@ mod tests {
     /// `WorldGen::column` (the PR's table).
     #[test]
     fn water_is_the_same_in_any_chunk_order() {
-        same_in_any_order(World::with_seed, true);
-        same_in_any_order(World::over_test_land, false);
+        same_in_any_order(World::with_seed);
+        same_in_any_order(World::over_test_land);
     }
 
-    /// That, on one land: round the first column that lies under the sea, or in the game,
-    /// where no cave floods, round the deepest.
-    fn same_in_any_order(land: fn(u64) -> World, deepest: bool) {
+    /// That, on one land.
+    fn same_in_any_order(land: fn(u64) -> World) {
         let blocks = layered_blocks();
         let seed = 0x5EA5;
-        // Nodes of every level around the first columns under the sea (not a
-        // river's: its water stands over the sea, in a strip a few blocks wide).
+        // Nodes of every level around the deepest sea near a shore (not a river's: its
+        // water stands over the sea, in a strip a few blocks wide).
         let probe = land(seed);
         let (cx, cz) = probe.worldgen.shore_chunk();
         let depth = |x: i32, z: i32| crate::SEA_LEVEL - probe.column(x, z).surface;
-        let mut near = (0..4000)
+        let near = (0..4000)
             .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
             .filter(|&(x, z)| depth(x, z) > 0);
-        let place = if deepest {
-            near.max_by_key(|&(x, z)| depth(x, z))
-        } else {
-            near.next()
-        };
+        let place = near.max_by_key(|&(x, z)| depth(x, z));
         let (x, z) = place.expect("the sea within 256 blocks of the shore");
         let at = ChunkCoord::from_block(x, crate::SEA_LEVEL, z);
         let mut keys = Vec::new();

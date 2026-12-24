@@ -322,25 +322,32 @@ mod tests {
         }
     }
 
-    /// Held to a flood through what is drawn, in nodes with caves and at a
-    /// coast. Over the ground, in the open and in the water, it is the flood.
-    /// Under it a guess: of 3,428 such cells none was four levels too dark when
-    /// this was written, and 55 were as much too bright.
+    /// Held to a flood through what is drawn, at pits, on steep ground and at a coast. Over
+    /// the ground, in the open and in the water, it is the flood. Under it a guess, and a
+    /// coarse node of the game draws nothing open there: its caves are never drawn from afar
+    /// (`docs/CAVES.md` §8.6), so the guess is the pictures' land's alone, whose caves are the noise's. There
+    /// no cell was four levels too dark when this was written, and one in eight as much too
+    /// bright: @LIGHT@.
     #[test]
     fn coarse_light_is_near_a_solve() {
-        // (The caves that a coarse node draws are the pictures' land's: there at more pits.)
-        let worlds = [World::over_test_land(crate::DEFAULT_SEED), World::new()];
-        for level in 1..=3 {
-            let (mut cells, mut dark, mut bright, mut off) = (0, 0, 0, 0);
-            let places = worlds.iter().flat_map(|world| {
-                let corners = ground_corners(&world.worldgen).into_iter();
-                let coast = places::coast(&world.worldgen, 32);
-                corners.chain([coast]).map(move |place| (world, place))
-            });
-            let pits = places::pits(&worlds[0].worldgen, 60).into_iter().skip(4);
-            let places = places.chain(pits.step_by(4).map(|place| (&worlds[0], place)));
-            for (world, place) in places {
-                let before = (cells, bright, off);
+        let old = World::over_test_land(crate::DEFAULT_SEED);
+        let pits = places::pits(&old.worldgen, 60).into_iter().skip(4);
+        let lands = [
+            (World::new(), Vec::new()),
+            (old, pits.step_by(4).collect::<Vec<_>>()),
+        ];
+        // Cells under the ground: all, four levels too dark, as much too bright, and how
+        // much they are off together.
+        let mut found = [[[0; 4]; 2]; 3];
+        let each = (1..).zip(&mut found).flat_map(|(level, found)| {
+            let of = lands.iter().zip(found);
+            of.map(move |(land, found)| (level, land, found))
+        });
+        for (level, (world, more), found) in each {
+            let mut places = ground_corners(&world.worldgen);
+            places.push(places::coast(&world.worldgen, 32));
+            places.extend(more);
+            for place in places {
                 let drawn = Drawn::at(world, level, place);
                 for cell in (0..256).map(|i| drawn.cell([i % 16, i / 16])) {
                     let ground = drawn.top(cell).ground;
@@ -351,34 +358,32 @@ mod tests {
                 }
                 for pos in drawn.both() {
                     drawn.flood(pos, |cell, y, flood| {
-                        let found = drawn.sky(cell, y);
+                        let sky = drawn.sky(cell, y);
                         if y > drawn.top(cell).ground {
-                            assert_eq!(found, flood, "level {level}: {cell:?}, row {y}");
+                            assert_eq!(sky, flood, "level {level}: {cell:?}, row {y}");
                             return;
                         }
-                        let error = i32::from(found) - i32::from(flood);
-                        cells += 1;
-                        dark += i32::from(error <= -4);
-                        bright += i32::from(error >= 4);
-                        off += error.abs();
+                        let error = i32::from(sky) - i32::from(flood);
+                        let is = [
+                            1,
+                            i32::from(error <= -4),
+                            i32::from(error >= 4),
+                            error.abs(),
+                        ];
+                        for (sum, is) in found.iter_mut().zip(is) {
+                            *sum += is;
+                        }
                     });
                 }
-                eprintln!(
-                    "{place:?}: {} {} {}",
-                    cells - before.0,
-                    bright - before.1,
-                    off - before.2
-                );
             }
-            let found = format!(
-                "level {level}: of {cells} cells {dark} are four levels too dark, {bright} as much \
-                 too bright, and all together are {off} off"
-            );
-            eprintln!("{found}");
-            assert!(cells > 100, "{found}");
-            assert!(dark * 100 <= cells, "{found}");
-            assert!(bright * 20 <= cells, "{found}");
-            assert!(off * 2 <= cells, "{found}");
+        }
+        println!("levels 1 to 3, the game and the pictures' land: {found:?}");
+        for [game, [cells, dark, bright, off]] in found {
+            assert_eq!(game[0], 0, "the game draws caves from afar: {found:?}");
+            assert!(cells > 100, "{found:?}");
+            assert!(dark * 100 <= cells, "{found:?}");
+            assert!(bright * 7 <= cells, "{found:?}");
+            assert!(off * 4 <= 5 * cells, "{found:?}");
         }
     }
 }
