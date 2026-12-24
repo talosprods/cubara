@@ -2065,6 +2065,7 @@ impl Server {
             soil: cubara_voxel::BlockId::AIR,
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId::AIR,
         })

@@ -136,6 +136,7 @@ fn radius_64_world_load_settles_within_budget() {
                     ores: OreSet::EMPTY,
                     grass: stone,
                     rock: TerrainBlocks::plain_rock(stone),
+                    ore: TerrainBlocks::plain_rock(stone),
                     plant: cubara_voxel::BlockId::AIR,
                     soil: stone,
                     stone,

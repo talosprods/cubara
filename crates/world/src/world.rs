@@ -1019,6 +1019,18 @@ impl WorldSnapshot {
                 .unwrap_or(BlockId::AIR),
         }
     }
+
+    /// [`block_at`](Self::block_at) for who only asks what kind of thing stands
+    /// there: rock that lies in layers is plain stone in the answer.
+    pub(crate) fn unnamed_block_at(&self, p: [i32; 3], blocks: TerrainBlocks) -> BlockId {
+        match self.edits.get(&p) {
+            Some(&block) => block,
+            None => self
+                .worldgen
+                .unnamed_block_at(p, blocks)
+                .unwrap_or(BlockId::AIR),
+        }
+    }
 }
 
 impl World {
@@ -1340,6 +1352,7 @@ mod tests {
             soil: BlockId::STONE,
             stone: BlockId::STONE,
             rock: TerrainBlocks::plain_rock(BlockId::STONE),
+            ore: TerrainBlocks::plain_rock(BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
@@ -1416,6 +1429,7 @@ mod tests {
             ores: OreSet::EMPTY,
             grass: stone,
             rock: TerrainBlocks::plain_rock(stone),
+            ore: TerrainBlocks::plain_rock(stone),
             plant: cubara_voxel::BlockId::AIR,
             soil: stone,
             stone,
@@ -1483,6 +1497,7 @@ mod tests {
             soil: BlockId(4),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         };
@@ -1934,6 +1949,7 @@ mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
@@ -2119,6 +2135,7 @@ mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
