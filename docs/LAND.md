@@ -480,6 +480,116 @@ Each is seen red once, with the injected defect in the pull request's table.
 | 5 | `delta_at_is_zero_away_from_a_mouth` (and 1,000 at one) | the number is read from the wrong place |
 | 6 | the existing proofs on `DECIDED`: a region from two windows, every river runs down and ends, a cold and a warm cache agree, `surface_bound_holds`, `reach_covers_the_climb_of_the_finer_levels` | the new land needs more margin or reach than the old |
 
+### 8.1 As built: steps 0 to 2
+
+What was built differs from the sections above in the places below. Each is a choice we filled
+in; the numbers are from 8 seeds unless a line says otherwise.
+
+**The field (§3).**
+
+- **The gentle shore is in the field's value, not only in the ground.** An arm's side is some
+  eight times as steep in the field as an open coast, and everything that reads the field as a
+  distance from the shore (the climb, the far lattice) took it for a cliff. `Arm::carve` gives
+  the field the slope of an open coast for `ARM_STRIP_KM` either side of the arm's shore.
+- **An arm's shore takes the field's fine octaves** (from 32 km down), so that it is as ragged
+  as an open coast and not the smooth curve of its own noise. The design had the arm's noise
+  alone.
+- **An arm's width, and how fast its shore stands up, vary** along it (`ARM_WIDTH_KM`,
+  `ARM_STRIP_KM`): a strait here, a basin there, a flat strip here, a steep shore there.
+- **An arm ends over a short stretch** (`ARM_TAIL`) where the field comes up to its depth. With
+  its full depth to the last it ended in a row of pools across a plain. That stretch goes by the
+  whole field: by the broad shape alone it left 70 km of shore as one arc
+  (`no_shore_is_cut_with_a_knife`).
+- **The ease is two parabolas** with a square root as its inverse (no other function of floats
+  is allowed in the maps).
+- **Inland seas** are stretched 1.4 to 2.6 times, turned, and their edge is pulled at harder at
+  half the wavelength. The disc is 7 steps and two candidates in three are kept
+  (`INLAND_DISC_STEPS_DECIDED`, `INLAND_KEEP_DECIDED`): 52 to 73 a seed, as before.
+- **A plateau** (#351) on the decided land is stretched 1.3 to 2.1 times, turned, its ring
+  pulled at by three noises, and a range that would cross it shows as low rises on its floor.
+  `AS_BUILT` keeps the round one bit for bit.
+- **The far lattice's coast zone** follows the rules (`LAND_ZONE_ARMS`): 0.15 on map level 1,
+  0.015 on level 2. The cost of the wider zone was not measured.
+
+**The islands (§4.2).** The design's island, one to a cell of 8 km and round, read on a map as
+an even grid of dots. What stands now:
+
+- **Groups and chains** (`group`): a slow mask leaves two thirds of the water empty; inside it
+  islands stand along drowned ridges (the zero line of a noise, read in a turned frame and bent,
+  so that no chain runs along an axis) and as blobs of four octaves, from rocks of tens of
+  blocks to islands of some km. They keep near the land and thin out in the open sea. Map
+  levels 2 and 3 see them.
+- **Lone islands**: one cell of four (16 km) holds one, a hash says which of the four. Each is
+  380 to 520 blocks in half width, up to 1.6 times as long, turned, its outline pulled at by
+  three noises; two in five have a smaller one beside them and one in five has two. None stands
+  where high land is in sight anyway, or on a group's ground. Only map level 3 sees them. They
+  are what keeps land in sight far out.
+- **No island within 2 km of land** is tested by water all round (16 directions, to 2.9 km for
+  a lone island, to 3 km for a group's), not by the field at its middle being under -0.03: the
+  field falls off a coast at very different rates, and that rule left an island within 2 km of
+  116 mouths in 1,436. A group's island that may not stand is a shoal.
+- **The steepness floor** is 0.55 on a lone island and 0.16 on a group's, on map level 3
+  (`ISLAND_STEEP`, `GROUP_STEEP`): a lone island is at least 0.29 of its half width high.
+- **A bound over the sea** from a map level that does not see the islands is raised to the
+  highest an island can stand (`Maps::over_islands`).
+- **The lake's island** is a rule only (`lake_island`: one large lake in three, by its id); it
+  is not in the ground yet.
+
+**Tried and taken out:** pulling a parent's river line back from an arm it crosses (it moved
+the mouths and broke more than it mended); an island rule by the field's depth.
+
+**Open ends.**
+
+- Land in sight: @SIGHT@. The places short lie 3 to 8 km off a flat shore, in water too narrow
+  for an island with clear water round it.
+- One river step runs up: seed 2000, map level 2, node (1149, 127), by 1.5 blocks between two
+  nodes on parents' lines at a flat shore. `every_river_ends_in_the_sea_or_a_basin` allows that
+  one and no other.
+- A parent's line crosses a narrow inlet on 16 to 20 lines in some 1,850 (the land the game has:
+  6 to 11 in 2,200).
+- Not done from step 0: the table of §5.4 on today's land, the young range from its foot, the
+  passes of today's ranges, the two runs of `--bench worldgen`.
+- Looking for land round a group's island costs up to 128 reads of the field for a place on
+  one; not measured in a frame.
+
+**Measured.**
+
+| | The land the game had | The decided land |
+|---|---|---|
+| Sea (2,048 km a seed) | 45.5% (43.8 to 48.7) | @SEA@ |
+| Coast for every 1,000 km² | 20.0 km | @COAST@ |
+| Half the land lies within this of a sea | 32 km | @L2S@ |
+| Half the sea lies within this of land | 29 km | @S2L@ |
+| The sea within 10 km of land | 19.2% | @W10@ |
+| Sea places with land in sight within three minutes of sailing | 50.6 to 68.5% | @SIGHTN@ |
+| Inland seas in 2,304 cells | 57 to 79 | 52 to 73 |
+| Mouths with an island within 2 km | none (no islands) | @MOUTHS@ |
+
+**Seen red.** Each test with the mistake that turned it red (runs of `try.yml`):
+
+| Mistake put in | Test that caught it |
+|---|---|
+| The constant left at the old one | `a_world_of_continents_and_seas` |
+| No arms | `the_sea_winds_inland`, `a_world_of_continents_and_seas` |
+| The flat core taken out of the arm | `an_arm_ends_bluntly` |
+| The disc not raised with the land | `inland_seas_are_as_rare_as_before` |
+| The arm left out of one of the two paths | `the_land_sampler_is_the_field` |
+| The shore left raw in the field | `coasts_descend_gently`, `the_land_lattice_stays_under_a_quarter_pixel`, `the_land_lattice_is_out_by_less_than_its_zone` |
+| The old coast zone | `the_land_lattice_is_out_by_less_than_its_zone` |
+| No islands | `land_is_in_sight_from_every_sea` |
+| No steepness floor on an island | `an_island_shows` |
+| No lift of the bound over the sea | `an_island_shows` |
+| No clear water asked round an island | `no_island_blocks_a_river` |
+| A group's refused island left as land (a slip of ours, not put in) | `no_island_blocks_a_river` |
+| An arm that ends by the broad shape alone (ours too) | `no_shore_is_cut_with_a_knife` (run 51571539095: 5.9, 5.9 and 6.8 blocks) |
+
+All but the last two in run 51533930408, by a test that put each mistake in through a switch in
+the code; the switch was a `static` and is taken out again (ARCHITECTURE Rule 2). **Not seen
+red:** an arm 0.3 times as wide against `no_river_crosses_an_arm`; a memory that decides
+against `an_island_is_a_function_of_its_cell`; the two-window tests, the undercut test and
+`every_river_ends_in_the_sea_or_a_basin` by a mistake put in (the last went red by itself, on
+the step named above).
+
 ## 9. Build steps
 
 ```
@@ -524,6 +634,12 @@ Only what a player would notice. Every value is one constant.
 | How hilly is plain land? | At most a fifth of it flat (today two fifths) | As now. Hillier still: a tenth flat, and rivers in deeper valleys everywhere | `steepness.rs`, `roughness` |
 | Where is a delta, and how large? | At the mouth of every river that drains 10,000 km² or more, 8 to 20 km across, flat within 8 blocks | Only the largest rivers (40,000 km²): one a continent. In wet land only: not the climb's to know | `provisional.rs`, `DELTA_CELLS`, `DELTA_RADIUS` |
 | An island in a lake? | In one large lake in three | None; in every one | `lakes.rs`, `LAKE_ISLAND` |
+| Islands: how do they lie? (as built) | In groups and chains near the land and in the arms, from rocks to islands of some km, with wide empty water between; far out a lone island of about a km every 16 km, now and then with one or two small ones beside it | One round island in every 8 km of sea (the design): an even grid of dots on the map | `land.rs` `group`, `lone`; `provisional.rs` `GROUP_KM`, `GROUP_LEVEL`, `ISLAND_*` |
+| How near the land may an island stand? | Never within 2 km: clear water all round | By depth of the field (the design): an island at one river mouth in twelve | `provisional.rs`, `ISLAND_CLEAR` |
+| How high is a lone island? | At least 0.29 of its half width: 110 to 150 blocks, a steep hill that shows from 20 km | Lower and gentler: land out of sight far out | `provisional.rs`, `ISLAND_STEEP`, `ISLAND_SHOWS` |
+| How does an arm's shore look? | As ragged as an open coast, with a strip of low land of uneven width | The smooth curve of the arm's own noise (the design) | `land.rs`, `ARM_ROUGH`, `ARM_STRIP_KM` |
+| How does an arm end? | It gives way over a short stretch, with a ragged head | At full depth to the last: a row of pools across the plain | `land.rs`, `ARM_TAIL` |
+| What shape is an inland sea, and a plateau? | Stretched, turned, with a pulled edge; a plateau has low rises on its floor | Round (as built before) | `land.rs` `inland_sea`; `steepness.rs` `ring_distance` |
 
 ## 11. What was measured, and what was not
 
