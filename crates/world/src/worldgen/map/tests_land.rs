@@ -632,6 +632,7 @@ fn lines_over_water(
         near: &near,
         water: None,
         lakes: false,
+        lake_list: &[],
     };
     let (mut lines, mut bad, mut pts) = (0, vec![], Vec::new());
     for j in 1..parent.h - 1 {
@@ -1016,6 +1017,7 @@ fn mouths(
         near: &near,
         water: None,
         lakes: false,
+        lake_list: &[],
     };
     let (mut out, mut pts) = (vec![], Vec::new());
     for j in 1..grid.h - 1 {
