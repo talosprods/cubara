@@ -6,7 +6,7 @@
 //! asked of one canyon with one floor shares it: each check is a function named after
 //! what it holds, and [`check`] runs them all, whichever fail.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -649,18 +649,31 @@ fn it_has_a_river_of_its_own_and_red_sand_at_its_walls(c: &Floored) {
 }
 
 /// The dry ground a canyon's river made is whole: no pit in it, near or in the record far
-/// terrain is drawn from. Trees do stand on it.
+/// terrain is drawn from. Trees do stand on it. Asked a chunk at a time, as the game does:
+/// most of these chunks lie far from the river's line, and are the river's all the same.
 fn no_cave_opens_in_an_island_or_a_beach(c: &Floored) {
+    const CHUNK: i32 = cubara_voxel::Chunk::SIZE as i32;
     let mut dry = 0usize;
     for (at, half) in c.places(1_600.0) {
         let r = half + 10.0;
         let tile = c.tile(at, r);
+        let mut chunks: BTreeMap<[i32; 2], Vec<[i32; 2]>> = BTreeMap::new();
         for p in disc(at, r).filter(|p| (p[0] + p[1]) % 2 == 0) {
             let col = tile.column(p[0], p[1]);
             if col.water_top.is_none() && matches!(col.cover, Cover::Sand | Cover::Lush) {
+                let chunk = p.map(|v| v.div_euclid(CHUNK));
+                chunks.entry(chunk).or_default().push(p);
+            }
+        }
+        for (chunk, columns) in chunks {
+            let min = chunk.map(|v| v * CHUNK);
+            let own = c.gen.tiled(min, min.map(|v| v + CHUNK - 1));
+            for [x, z] in columns {
+                let col = own.column(x, z);
                 dry += 1;
-                assert_eq!(col.top, col.surface, "a pit at {p:?}");
-                assert!(!tile.ground_at(p[0], p[1]).in_a_river(), "no tree at {p:?}");
+                assert_eq!(col.top, col.surface, "a pit at {x} {z}");
+                assert_eq!(col, tile.column(x, z), "a chunk's own at {x} {z}");
+                assert!(!own.ground_at(x, z).in_a_river(), "no tree at {x} {z}");
             }
         }
     }
