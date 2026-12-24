@@ -493,6 +493,8 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // Issue #353, `WORLDGEN_VERSION` 8 (the lakes): the same hand edit, 7 to 8,
 // and the hash did not move (0xd64a_4681_38f8_02d7 before and after): no lake
 // lies near the fixture's region.
+// Issue #535, `WORLDGEN_VERSION` 11 (the caves along cracks; 9 and 10 are the land's
+// and the mountains'): the same hand edit, 8 to 11.
 const FIXTURE_HASH: u64 = 0xd64a_4681_38f8_02d7;
 
 fn fixture_dir() -> PathBuf {
