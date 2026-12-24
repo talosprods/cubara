@@ -254,6 +254,41 @@ pub fn run(
     if lights.is_empty() {
         lights.push(Lighting::default());
     }
+    // WIP, never to land: what each side of a face's light does to a picture.
+    if std::env::var_os("SKY_BASIS").is_some() {
+        let none = Lighting {
+            sun_dir: glam::Vec3::Y,
+            sun_color: glam::Vec3::ONE,
+            diffuse_weight: 0.0,
+            ambient_low: 0.0,
+            ambient_high: 0.0,
+            ambient_color: glam::Vec3::ONE,
+            fog_color: glam::Vec3::ZERO,
+            ..Lighting::default()
+        };
+        let toward = |sun_dir| Lighting {
+            sun_dir,
+            diffuse_weight: 1.0,
+            ..none
+        };
+        lights = vec![
+            Lighting {
+                ambient_low: 1.0,
+                ambient_high: 1.0,
+                ..none
+            },
+            toward(glam::Vec3::X),
+            toward(glam::Vec3::NEG_X),
+            toward(glam::Vec3::Y),
+            toward(glam::Vec3::NEG_Y),
+            toward(glam::Vec3::Z),
+            toward(glam::Vec3::NEG_Z),
+            Lighting {
+                fog_color: glam::Vec3::ONE,
+                ..none
+            },
+        ];
+    }
     for light in &mut lights {
         (light.fog_start, light.fog_end) = (fog_start, fog_end);
     }
