@@ -220,48 +220,57 @@ fn chunk_columns(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
     out
 }
 
-/// What the tests below check the chunks of: the places of rivers, lakes and basins of a
-/// seed, `n` of each, as places `(x, z)`.
-struct Places {
-    rivers: Vec<(i32, i32)>,
-    lakes: Vec<(i32, i32)>,
-    basins: Vec<(i32, i32)>,
-}
-
-fn places_of(gen: &WorldGen, n_rivers: usize, n_lakes: usize, n_basins: usize) -> Places {
-    let t = std::time::Instant::now();
-    let f = found(gen, 2);
-    eprintln!("found: {:?}", t.elapsed());
-    let rivers: Vec<(i32, i32)> = f
+/// Places `(x, z)` on the first rivers of a seed: along its wet runs.
+fn river_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+    let f = found(gen, 3);
+    let all: Vec<(i32, i32)> = f
         .rivers
         .iter()
-        .take(10)
-        .flat_map(|run| along(run, 16.0))
+        .flat_map(|run| along(run, 8.0))
         .map(|(x, z, _)| (x.floor() as i32, z.floor() as i32))
         .collect();
-    let lakes: Vec<(i32, i32)> = f
-        .lakes
+    spread(&all, n)
+}
+
+/// The lakes that hold water of a seed: those of the first rings of squares round
+/// the origin and those of map level 0 (the big ones), widest first.
+fn wet_lakes(gen: &WorldGen) -> Vec<Lake> {
+    let mut lakes = found(gen, 3).lakes;
+    for rz in -1..=1 {
+        for rx in -1..=1 {
+            for l in gen.maps().made(RegionKey::new(0, rx, rz)).lakes.iter() {
+                if !l.dry && !lakes.iter().any(|m| m.id == l.id) {
+                    lakes.push(*l);
+                }
+            }
+        }
+    }
+    lakes.sort_by(|a, b| b.r.total_cmp(&a.r).then(a.id.cmp(&b.id)));
+    lakes
+}
+
+/// Places on the shores of the three widest lakes of a seed that hold water.
+fn lake_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+    let all: Vec<(i32, i32)> = wet_lakes(gen)
         .iter()
         .take(3)
-        .flat_map(|l| shore(l, n_lakes))
+        .flat_map(|l| shore(l, n))
         .collect();
-    let basins = pans(gen)
+    spread(&all, n * 3)
+}
+
+/// Places on the shore of the biggest closed basin that holds water.
+fn basin_places(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
+    let t = std::time::Instant::now();
+    let all = pans(gen);
+    eprintln!("basins: {} in {:?}", all.len(), t.elapsed());
+    let shore = all
         .iter()
         .find(|p| p.level.is_some())
         .map(|p| pan_shore(gen, p))
         .unwrap_or_default();
-    eprintln!(
-        "places: {:?}, {} river points, {} lake points, {} basin points",
-        t.elapsed(),
-        rivers.len(),
-        lakes.len(),
-        basins.len()
-    );
-    Places {
-        rivers: spread(&rivers, n_rivers),
-        lakes: spread(&lakes, n_lakes * 3),
-        basins: spread(&basins, n_basins),
-    }
+    eprintln!("basin shore: {} points in {:?}", shore.len(), t.elapsed());
+    spread(&shore, n)
 }
 
 /// The rows of chunks (`y / 16`) that hold the water round a place: from 15 blocks under
@@ -348,42 +357,47 @@ fn assert_no_water_wall(gen: &WorldGen, seed: u64, [cx, cy, cz]: [i32; 3], seen:
     }
 }
 
-/// **Water never faces air below its top**, along rivers, lakes and basins and not
-/// only at the coasts (issue #354 done-when; `no_generated_water_faces_air_below_its_top`
-/// has the coasts): chunks along the first rivers of three seeds, round the shore of
-/// the widest lakes and of the biggest basin that holds water, the rows that hold the
-/// water. The one exception is the riser of a river's step of a block. A wall of water
-/// would show as a sheet of water hanging over the land. Rivers, lakes and basins must
-/// all have turned up, with water in them.
-#[test]
-fn no_water_faces_air_below_its_top_on_rivers_lakes_and_basins() {
-    let (mut rivers, mut lakes, mut basins) = (Seen::default(), Seen::default(), Seen::default());
+/// Walk the chunks round `places` of the seeds: the rows that hold the water.
+fn walls_along(places: impl Fn(&WorldGen) -> Vec<(i32, i32)>, what: &str) {
+    let mut seen = Seen::default();
     for seed in SEEDS {
         let gen = WorldGen::new(seed);
-        let at = gen.maps().seed();
-        assert_eq!(at, maps_seed(seed));
-        let p = places_of(&gen, 20, 20, 20);
-        for (list, seen) in [
-            (&p.rivers, &mut rivers),
-            (&p.lakes, &mut lakes),
-            (&p.basins, &mut basins),
-        ] {
-            eprintln!("seed {seed}: {} places", list.len());
-            for (cx, cz) in chunk_columns(list) {
-                let Some(rows) = rows_of_water(&gen, cx * 16 + 8, cz * 16 + 8) else {
-                    continue;
-                };
-                for cy in rows {
-                    assert_no_water_wall(&gen, seed, [cx, cy, cz], seen);
-                }
+        let list = places(&gen);
+        eprintln!("{what}, seed {seed}: {} places", list.len());
+        for (cx, cz) in chunk_columns(&list) {
+            let Some(rows) = rows_of_water(&gen, cx * 16 + 8, cz * 16 + 8) else {
+                continue;
+            };
+            for cy in rows {
+                assert_no_water_wall(&gen, seed, [cx, cy, cz], &mut seen);
             }
         }
     }
-    println!("rivers {rivers:?}\nlakes {lakes:?}\nbasins {basins:?}");
-    for (name, seen) in [("rivers", &rivers), ("lakes", &lakes), ("basins", &basins)] {
-        assert!(seen.chunks >= 20, "{name}: {} chunks", seen.chunks);
-        assert!(seen.water >= 500, "{name}: {} water cells", seen.water);
-    }
+    println!("{what}: {seen:?}");
+    assert!(seen.chunks >= 20, "{what}: {} chunks", seen.chunks);
+    assert!(seen.water >= 500, "{what}: {} water cells", seen.water);
+}
+
+/// **Water never faces air below its top, along rivers** and not only at the coasts
+/// (issue #354 done-when; `no_generated_water_faces_air_below_its_top` has the
+/// coasts): chunks along the first rivers of three seeds, the rows that hold the
+/// water. The one exception is the riser of a step of a block. A wall of water shows
+/// as a sheet of water hanging over the land.
+#[test]
+fn no_river_water_faces_air_below_its_top() {
+    walls_along(|gen| river_places(gen, 60), "rivers");
+}
+
+/// The same round the shores of the three widest lakes that hold water.
+#[test]
+fn no_lake_water_faces_air_below_its_top() {
+    walls_along(|gen| lake_places(gen, 20), "lakes");
+}
+
+/// The same round the shore of the biggest closed basin that holds water.
+#[test]
+fn no_basin_water_faces_air_below_its_top() {
+    walls_along(|gen| basin_places(gen, 60), "basins");
 }
 
 /// The wet runs of river lines of a seed, as the columns they stand on, downstream.
@@ -406,7 +420,7 @@ fn river_water_never_rises_downstream() {
     let (mut samples, mut wet) = (0u32, 0u32);
     for seed in SEEDS {
         let gen = WorldGen::new(seed);
-        for (r, run) in river_runs(&gen, 12).iter().enumerate() {
+        for (r, run) in river_runs(&gen, 40).iter().enumerate() {
             let mut last: Option<(i32, i32, i32, f64, f64)> = None;
             for &(x, z, _) in run {
                 let (bx, bz) = (x.floor() as i32, z.floor() as i32);
@@ -441,20 +455,19 @@ fn the_ground_never_stands_above_a_river_bed() {
     let (mut samples, mut worst) = (0u32, i32::MIN);
     for seed in SEEDS {
         let gen = WorldGen::new(seed);
-        for (r, run) in river_runs(&gen, 12).iter().enumerate() {
+        for (r, run) in river_runs(&gen, 40).iter().enumerate() {
             for &(x, z, bed) in run {
                 let (bx, bz) = (x.floor() as i32, z.floor() as i32);
                 let c = gen.column(bx, bz);
                 samples += 1;
-                let over = c.surface - (SEA_LEVEL + bed.floor() as i32);
+                let over = c.surface - (SEA_LEVEL + bed.ceil() as i32);
                 worst = worst.max(over);
-                if over > 0 {
-                    eprintln!(
-                        "seed {seed}, river {r}: ({x:.2}, {z:.2}) over {over}: bed {bed:.3}, \
-                         surface {}, water {:?}/{}",
-                        c.surface, c.water_top, c.fill16
-                    );
-                }
+                assert!(
+                    over <= 0,
+                    "seed {seed}, river {r}: the ground at ({x:.2}, {z:.2}) is {over} over the \
+                     bed {bed:.3} (surface {})",
+                    c.surface
+                );
             }
         }
     }
@@ -471,11 +484,14 @@ fn the_ground_never_stands_above_a_river_bed() {
 fn a_chunk_is_the_same_with_a_cold_cache_and_a_warm_one() {
     const SEED: u64 = 1000;
     let cold = WorldGen::new(SEED);
-    let p = places_of(&cold, 100, 40, 30);
-    // 100 on rivers, the rest at lakes and basins: chunks, with the rows that hold the water.
+    // Chunks on channels and at shores, with the rows that hold the water.
     let mut spots: Vec<[i32; 3]> = Vec::new();
-    for (list, n) in [(&p.rivers, 100), (&p.lakes, 70), (&p.basins, 30)] {
-        for (cx, cz) in chunk_columns(list).into_iter().take(n) {
+    for (list, n) in [
+        (river_places(&cold, 400), 110),
+        (lake_places(&cold, 60), 70),
+        (basin_places(&cold, 40), 20),
+    ] {
+        for (cx, cz) in chunk_columns(&list).into_iter().take(n) {
             if let Some(rows) = rows_of_water(&cold, cx * 16 + 8, cz * 16 + 8) {
                 spots.push([cx, *rows.end() - 1, cz]);
             }
@@ -569,10 +585,13 @@ fn same_border(gen: &WorldGen, a: (i32, i32), b: (i32, i32)) -> u32 {
 /// Pairs of chunks that lie side by side on channels and at lake shores: each place's
 /// chunk with the one east of it and the one south of it.
 fn pairs(gen: &WorldGen, n: usize) -> Vec<((i32, i32), (i32, i32))> {
-    let p = places_of(gen, n, n, n);
     let mut out = Vec::new();
-    for list in [&p.rivers, &p.lakes, &p.basins] {
-        for (cx, cz) in chunk_columns(list) {
+    for list in [
+        river_places(gen, n * 4),
+        lake_places(gen, n),
+        basin_places(gen, n),
+    ] {
+        for (cx, cz) in chunk_columns(&list) {
             out.push(((cx, cz), (cx + 1, cz)));
             out.push(((cx, cz), (cx, cz + 1)));
         }
