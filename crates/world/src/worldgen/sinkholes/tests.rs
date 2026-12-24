@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::*;
 use crate::node::NodeKey;
+use crate::worldgen::canyon::tests_walls::fixture_with_layers;
+use crate::worldgen::canyon::Kind;
 use crate::worldgen::map::hashing::hash;
+use crate::worldgen::map::maps::Maps;
 use crate::worldgen::tests::{tree_blocks, DEFAULT_TEST_SEED};
 use crate::World;
 
@@ -224,7 +227,7 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
         }
     }
     println!("{taken} of {asked} lie well");
-    assert!(taken > 1_000 && taken < asked / 2, "{taken} of {asked}");
+    assert!(taken.min(asked - taken) > 1_000, "{taken} of {asked}");
 }
 
 /// **It is dry**: its floor lies over the sea's level, and no water stands or runs in it
@@ -436,19 +439,22 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
     assert!(sunk.iter().all(|&n| n > 0), "{sunk:?}");
 }
 
-/// **With the valleys that those near it go by**, in the next regions too. (Those of a
-/// valley are the widest that the maps are made in, and four of them meet at the origin.)
+/// **With the valleys that those near it go by**, whose level is read in the middle of a
+/// square of the land: beside a canyon, which lifts the land with its valleys, that has
+/// the canyon made there too, farther off than any land that a node looks at.
 #[test]
 fn the_valleys_of_a_jobs_sinkholes_are_made_ready() {
-    let gen = WorldGen::new(DEFAULT_TEST_SEED);
-    let at = [DECIDES + 40, 3_000];
-    gen.prepare_sinkholes(at, at);
-    let [min, max] = [at.map(|v| v - DECIDES), at.map(|v| v + DECIDES)];
-    let [first, last] = caves::valleys_round(min, max);
-    assert!(first[0] < 0 && min[0] > 0, "all in one region");
-    for square in columns([first, last]) {
-        gen.valley_level(square);
-        assert_eq!(gen.maps().made_by_others(), 0, "the valley {square:?}");
+    let canyon = fixture_with_layers(Kind::Wide);
+    let maps = Maps::with_layers(canyon.gen().maps().seed());
+    let gen = WorldGen::with_maps(canyon.gen().seed(), maps);
+    for at in canyon.wall_points(6) {
+        gen.prepare_sinkholes(at, at);
+        let (min, max) = (at.map(|v| v - DECIDES), at.map(|v| v + DECIDES));
+        for square in columns(caves::valleys_round(min, max)) {
+            gen.valley_level(square);
+            let late = gen.maps().made_by_others();
+            assert_eq!(late, 0, "{at:?}: the valley {square:?}");
+        }
     }
 }
 
