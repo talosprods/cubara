@@ -18,7 +18,11 @@ pub fn asked_for(args: &[String]) -> Result<bool, String> {
 
 /// An unedited world of the game's own seed, with them or without.
 pub fn world(cracks: bool) -> World {
-    let world = World::new();
+    // Scratch branch only: a seed for a picture of a place found by a test.
+    let world = match std::env::var("CUBARA_SHOT_SEED").ok().and_then(|v| v.parse::<u64>().ok()) {
+        Some(seed) => World::with_seed(seed),
+        None => World::new(),
+    };
     if cracks {
         world.with_cracks()
     } else {
