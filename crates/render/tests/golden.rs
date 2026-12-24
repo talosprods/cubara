@@ -7718,5 +7718,46 @@ fn the_clouds_stand_before_the_stars_and_behind_the_land() {
     );
 }
 
+/// **A cloud hides the sun's face, also a cloud far off**: the map gives that
+/// one only three quarters of its cover, for the haze before it, and the face
+/// was a bright square in its shade. How much of it is seen is told by the same
+/// sky with a black sun.
+#[test]
+fn a_cloud_far_off_hides_the_suns_face() {
+    // A moment at which one cloud stands before the whole sun, 13 degrees high,
+    // and the map has 67 to 79 hundredths of cover there.
+    let days = 44.0 + 19.0 / 24.0;
+    let without_its_glow = |mut light: Lighting, face: bool| {
+        let heavens = light.heavens.as_mut().unwrap();
+        heavens.air.glow_share = 0.0;
+        if !face {
+            heavens.sun_color = glam::Vec3::ZERO;
+        }
+        light
+    };
+    let open = cubara_render::Sky::at(days.rem_euclid(1.0) as f32);
+    let shut = clouded(0x005E_ED00_00C0_FFEE, days);
+    let hours = [(open, true), (open, false), (shut, true), (shut, false)]
+        .map(|(light, face)| without_its_glow(light, face));
+    let size = (240, 135);
+    let Some(pictures) = sky_at_hours(size, open.heavens.unwrap().sun, &hours) else {
+        headless::skip_or_require_gpu("a_cloud_far_off_hides_the_suns_face");
+        return;
+    };
+    let green = |of: usize, i: usize| linear_of(pictures[of].pixels[i * 4 + 1]);
+    let (mut face, mut clear, mut left) = (0, 0.0, 0.0);
+    for i in 0..(size.0 * size.1) as usize {
+        let sun = green(0, i) - green(1, i);
+        if sun > 0.3 {
+            face += 1;
+            clear += sun;
+            left += (green(2, i) - green(3, i)).max(0.0);
+        }
+    }
+    eprintln!("the sun's face: {face} pixels, {left:.1} of {clear:.1} of its light is left");
+    assert!(face > 200, "the sun's face has {face} pixels");
+    assert!(left * 20.0 < clear, "{left} of {clear} shines through");
+}
+
 /// A midnight at which the world of seed 7 has heavy clouds.
 const HEAVY_NIGHT: f64 = 30.0;
