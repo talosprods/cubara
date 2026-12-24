@@ -3,7 +3,6 @@
 
 use super::hashing::{hash, hi01};
 use super::land::{IslandKind, ISLAND_LEVEL};
-use super::maps::Maps;
 use super::tests_land::mouths_of;
 use super::*;
 
@@ -327,58 +326,6 @@ fn no_island_of_a_group_is_a_needle() {
     );
 }
 
-/// What asking for an island costs, printed: a ground fit on an island, a
-/// chunk column (16 by 16) at a group island's beach, and a region of map
-/// level 3 with island in it. `cargo test --release -p cubara-world --lib
-/// island_costs -- --ignored --nocapture`.
-#[test]
-#[ignore = "a measurement"]
-fn island_costs() {
-    use std::time::Instant;
-    let seed = 2000;
-    let maps: std::sync::Arc<Maps> = Maps::with_rules(seed, ISLES);
-    let f = LandField::with_rules(seed, ISLES);
-    let places: Vec<(f64, f64)> = group_beaches(&f, 80_000.0, 5)
-        .into_iter()
-        .map(|b| b.1)
-        .collect();
-    let (mut fit, mut fits, mut col, mut cols) = (0.0, 0, 0.0, 0);
-    for &(x, z) in &places {
-        let t = Instant::now();
-        for k in 0..200 {
-            let (a, b) = (
-                x - 60.0 + f64::from(k % 20) * 3.0,
-                z - 60.0 + f64::from(k / 20) * 3.0,
-            );
-            std::hint::black_box(maps.ground(a as i32, b as i32));
-        }
-        fit += t.elapsed().as_secs_f64() / 200.0;
-        fits += 1;
-        let t = Instant::now();
-        for i in 0..16 {
-            for j in 0..16 {
-                std::hint::black_box(maps.ground(x as i32 - 32 + i, z as i32 - 8 + j));
-            }
-        }
-        col += t.elapsed().as_secs_f64();
-        cols += 1;
-    }
-    let r = REGION_NODES as f64 * SPACING[3];
-    let mut b =
-        RegionBuilder::new(seed, RangeSteepness::new(seed).with_rules(ISLES)).with_rules(ISLES);
-    let t = Instant::now();
-    for &(x, z) in &places {
-        std::hint::black_box(b.region(3, (x / r).floor() as i64, (z / r).floor() as i64));
-    }
-    let reg = t.elapsed().as_secs_f64() / places.len() as f64;
-    eprintln!(
-        "COSTS ground fit {:.1} us, chunk column at a beach {:.2} ms, level-3 region with island {:.1} ms",
-        fit / f64::from(fits) * 1e6,
-        col / f64::from(cols) * 1e3,
-        reg * 1e3
-    );
-}
-
 #[test]
 fn a_chunk_column_at_a_beach_decides_a_few_cells() {
     // Whether an island may stand for the land near it is decided once for a
@@ -403,25 +350,4 @@ fn a_chunk_column_at_a_beach_decides_a_few_cells() {
     }
     eprintln!("a column decides at most {worst} cells");
     assert!((1..=4).contains(&worst), "{worst} cells decided");
-}
-
-#[test]
-#[ignore = "a diagnosis"]
-fn diag_two_windows() {
-    for seed in [1000u64, 2000, 3000] {
-        let mut b = super::tests_land::decided(seed);
-        for (level, rx, rz) in super::tests_land::isle_sites(seed) {
-            let a = b.region(level, rx, rz);
-            let c = b.build(level, rx, rz, MARGIN[level] + 8);
-            let bad = a
-                .water
-                .nodes
-                .iter()
-                .zip(c.water.nodes.iter())
-                .filter(|(p, q)| p != q)
-                .count();
-            let node_bad = a.to_bytes() != c.to_bytes();
-            eprintln!("DIAG seed {seed} level {level} region {rx} {rz}: {} water nodes differ of {}, nodes differ {node_bad}", bad, a.water.nodes.len());
-        }
-    }
 }

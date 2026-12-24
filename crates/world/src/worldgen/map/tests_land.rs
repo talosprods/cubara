@@ -127,7 +127,7 @@ fn arm_sites(seed: u64, b: &mut RegionBuilder<RangeSteepness>) -> Vec<(usize, i6
 /// river nodes. (A region with a mainland river basin in it can differ
 /// by a fraction of a block in a river's bounding box between two windows,
 /// which is not the islands' and is looked at in its own issue.)
-pub(super) fn isle_sites(seed: u64) -> Vec<(usize, i64, i64)> {
+fn isle_sites(seed: u64) -> Vec<(usize, i64, i64)> {
     let f = field(seed);
     let mut b = decided(seed);
     let lone: Vec<(f64, f64)> = some_islands(&f, seed, 40, 6)
@@ -1124,7 +1124,7 @@ pub(super) fn mouths_of(
                             dry = mid;
                         }
                     }
-                    (end.0 - wet_at.0).hypot(end.1 - wet_at.1)
+                    ((end.0 - wet_at.0).powi(2) + (end.1 - wet_at.1).powi(2)).sqrt()
                 };
                 out.push((sea, (to.x, to.z), gap));
             }
