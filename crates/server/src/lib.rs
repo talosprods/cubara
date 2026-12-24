@@ -129,6 +129,17 @@ const SPAWN_GENTLE_REACH: i32 = 128;
 const SPAWN_GENTLE_GRID: i32 = 32;
 const SPAWN_NO_PIT_REACH: i32 = 32;
 
+/// **By a coast where that is gentle** (#350 decision 9: the start is gentle, by a coast,
+/// with mountains in reach): of the candidates, those of `SPAWN_GENTLE` relief or less
+/// with the sea within `SPAWN_COAST_REACH` along both axes come before all others. Until
+/// #357 the relief alone decided, and the flat land was the coast's. With the rock in the
+/// climb a mountain has benches: on the default world the flattest candidates (relief 34
+/// to 49) lie 300 to 570 high and 5,500 to 7,500 blocks from the sea, beside 50 on the
+/// coast. **Chosen, not derived**: the corner of the largest ring is 4,950 off.
+const SPAWN_GENTLE: i32 = 60;
+const SPAWN_COAST_REACH: i32 = 3_500;
+const SPAWN_COAST_STEP: i32 = 500;
+
 /// How far above the sea a column must stand for spawn to count it land.
 const SPAWN_LAND_ABOVE_SEA: i32 = 2;
 
@@ -865,15 +876,36 @@ impl Server {
         hi - lo
     }
 
-    /// The candidate of the rings (`SPAWN_LAND_STEP`, out to
-    /// `SPAWN_TEMPERATE_REACH`) with the lowest relief among the first
-    /// `SPAWN_CANDIDATES` candidates (temperate land,
-    /// [`is_temperate_land`](Self::is_temperate_land)); the first in ring
-    /// order on a tie; early at `SPAWN_GENTLE_ENOUGH`. A point that does not
-    /// beat the best so far is not asked about pits (it could not win), and
-    /// one that does must have none within `SPAWN_NO_PIT_REACH`.
+    /// Whether the sea comes within `SPAWN_COAST_REACH` of `(cx, cz)`, looked for along
+    /// square rings: the land field alone, which makes no region.
+    fn sea_near(&self, cx: i32, cz: i32) -> bool {
+        let land = self.world.maps().land();
+        let sea = |x: i32, z: i32| land.sample(f64::from(x), f64::from(z)).0 < 0.0;
+        let step = SPAWN_COAST_STEP as usize;
+        (SPAWN_COAST_STEP..=SPAWN_COAST_REACH)
+            .step_by(step)
+            .any(|d| {
+                (-d..=d).step_by(step).any(|k| {
+                    sea(cx + k, cz - d)
+                        || sea(cx + k, cz + d)
+                        || sea(cx - d, cz + k)
+                        || sea(cx + d, cz + k)
+                })
+            })
+    }
+
+    /// The best candidate of the rings (`SPAWN_LAND_STEP`, out to
+    /// `SPAWN_TEMPERATE_REACH`) among the first `SPAWN_CANDIDATES` (temperate land,
+    /// [`is_temperate_land`](Self::is_temperate_land)): the one with the lowest
+    /// relief of the gentle ones by a coast (`SPAWN_GENTLE`), and of all of them
+    /// where there is none; the first in ring order on a tie; early at
+    /// `SPAWN_GENTLE_ENOUGH` by a coast. A point that does not beat the best so
+    /// far is not asked about pits (it could not win), and one that does must
+    /// have none within `SPAWN_NO_PIT_REACH`.
     fn gentlest_land(&self) -> Option<(i32, i32)> {
-        let mut best: Option<(i32, (i32, i32))> = None;
+        // Whether it is another than a gentle place by a coast, and its relief: the
+        // least is the best.
+        let mut best: Option<((bool, i32), (i32, i32))> = None;
         let mut seen = 0;
         for land_ring in 0..=SPAWN_TEMPERATE_REACH / SPAWN_LAND_STEP {
             for lz in -land_ring..=land_ring {
@@ -887,10 +919,12 @@ impl Server {
                     }
                     seen += 1;
                     let relief = self.relief_round(cx, cz);
-                    if best.is_none_or(|(b, _)| relief < b) && !self.pit_near(cx, cz) {
-                        best = Some((relief, (cx, cz)));
+                    let by_a_coast = relief <= SPAWN_GENTLE && self.sea_near(cx, cz);
+                    let rank = (!by_a_coast, relief);
+                    if best.is_none_or(|(b, _)| rank < b) && !self.pit_near(cx, cz) {
+                        best = Some((rank, (cx, cz)));
                     }
-                    if best.is_some_and(|(b, _)| b <= SPAWN_GENTLE_ENOUGH)
+                    if best.is_some_and(|(b, _)| b <= (false, SPAWN_GENTLE_ENOUGH))
                         || seen >= SPAWN_CANDIDATES
                     {
                         return best.map(|(_, at)| at);

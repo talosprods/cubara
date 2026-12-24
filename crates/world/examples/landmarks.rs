@@ -580,7 +580,8 @@ fn views(gen: &WorldGen) {
             z.floor()
         )
     };
-    let (lone, far) = (lone(maps, 80_000.0), &Far::new(maps));
+    let (mut lone, far) = (lone(maps, 80_000.0), &Far::new(maps));
+    lone.truncate(12);
     println!("A lone summit from hilly land with a view, the clearest first:");
     let mut best: Vec<(f64, String)> = each(lone.len() * 48, |k| {
         let s = lone[k / 48];
