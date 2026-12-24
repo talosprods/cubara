@@ -141,9 +141,10 @@ Torch 14 ([S: the classic game's wiki, page Torch]), burning furnace 13 ([S: the
 
 ```rust
 // crates/world/src/light.rs
-/// The tops of one chunk column, 1 KB. A pure function of the snapshot, worked out by whoever asks, cached.
+/// The tops of one chunk column, 1 KB. A pure function of the snapshot, worked out by whoever asks.
 pub struct SkyTops([i32; 256]);
-pub fn sky_tops(world: &WorldSnapshot, column: [i32; 2]) -> SkyTops;
+pub fn sky_tops(world: &WorldSnapshot, land: &FactsCache, column: [i32; 2]) -> SkyTops;
+pub fn sky_top(world: &WorldSnapshot, land: &FactsCache, x: i32, z: i32) -> i32;
 ```
 
 For each column of the 16 x 16:
@@ -156,7 +157,11 @@ while the block at y is Clear: y = y - 1        // only where an edit took the t
 
 - `land_top`: the highest of the ground the sky sees (`Column::top`, the pit's floor under an open pit), the water's top (under a generated fall the lip's row, `fall_top`: `WATER_FLOW.md` §6.8) and the leaves
   above it (`trees_near`). `pit_floor` gives up after 256 blocks (`worldgen/mod.rs:220` [R]); the last line goes on from there.
-- The walk is as long as the shaft somebody dug: 3,000 look-ups for a shaft of 3,000, under 1 ms [E], off the main thread.
+- `land_top` is kept a chunk column at a time, beside the facts of §5.2, and where nobody dug or built it is the answer.
+- Elsewhere the 256 columns go down together, a chunk at a time: to the next one with an edit in it, or the one the land begins in under a column, whichever is higher. It is over when daylight has met
+  something in every column, so what is built or dug below costs nothing.
+- Under a top that was dug away that is every chunk down to the bottom of the shaft, from the land's facts (§5.2) with the edits laid on top: one block asked of the land costs 36 us, a chunk about 50. It
+  is as long as the shaft somebody dug, off the main thread.
 - A roof 500 blocks up shades the ground; light comes in from the sides. Deep down there is no source, so 0.
 - **`World::set_block` does not change.** It stays one map insert. Keeping tops up to date in it would ask the land for every block the server
   changes: 4,096 cold columns at 36 us are 148 ms in one fluid step, and a tick has 16.7 [C from `BENCHMARKS.md` ¹³⁹].
@@ -165,15 +170,17 @@ while the block at y is Clear: y = y - 1        // only where an edit took the t
 
 ```rust
 /// One *generated* chunk, without edits: a pure function of seed and place, so an entry is never stale.
-pub enum LightFacts {
-    Uniform(LightPass),
-    Mixed { opaque: Box<[u16; 256]>, emitters: Box<[(u16, u8)]> },   // 512 B + emitters
+enum LightFacts {
+    Uniform(LightPass, u8),
+    Mixed { opaque: Box<ChunkRows>, dim: Option<Box<ChunkRows>>, lamps: Vec<(u8 /* level */, ChunkRows)> },   // ChunkRows: 512 B
 }
-pub struct FactsCache { /* ChunkCoord -> Arc<OnceLock<LightFacts>>, at most 12,288, the farthest dropped first */ }
+/// Of one world: its blocks and what each does to light, the facts of at most 12,288 chunks, the tops of at most 1,024 chunk columns.
+pub struct FactsCache { /* private */ }
 ```
 
-Edits are laid on top at use, from the snapshot. A chunk wholly above every top, or certainly rock, is `Uniform` without being generated and is
-not stored. An accelerator by the cache rule (`PHASE3` §3): switched off, every result is the same.
+Edits are laid on top at use, from the snapshot. A chunk wholly above every top is `Uniform` without being generated and is not stored; one of rock is, since only generating it
+tells whether a cave runs through it. The least recently asked goes first: the cache knows no eye, so the server can have one too.
+An accelerator by the cache rule (`PHASE3` §3): switched off, every result is the same.
 
 Level 0 is up to 6,480 chunks, with the shell round it 9,040 [C from the selection's rules], so 1.40 times; the shell is generated only where a flood is needed.
 Without the cache one solve would generate 26 chunks, 1.3 ms at 0.05 ms each [C from ¹³⁶].
@@ -269,6 +276,9 @@ pub fn chunks_lit_by_edit(old: (LightPass, u8), new: (LightPass, u8), pos: [i32;
 2. `sky_top` moved from `a` to `b`: chunks within 14 steps sideways of the column, for the rows from `min(a, b) - 15` to `max(a, b) + 15`. Light goes on falling below the lower end:
    a hole over a lake lights the water under its surface. At most 7 a layer [M], and only those that stand at level 0.
 3. Otherwise none.
+
+Naming them, with `sky_top` before the edit and after, is 5 us [M] where the land's facts are known, as they are round a player. Where they are not, a chunk column and a chunk or two are generated first:
+milliseconds, so for an edit far from everybody a worker does it.
 
 `chunks_affected_by_edit` is asked for first, as today. The rest follow as *relight* jobs, nearest first:
 
@@ -642,12 +652,11 @@ So it fits in the likely case and takes most of the room. That is why step 7 cou
 
 | What | Budget |
 |---|---|
-| A level-0 mesh job | +0.11 ms a channel that needs a flood [M]; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
-| A coarse mesh job | +10% at most, on a canyon with rivers (§5.4), a test counts the faces that ask |
+| A level-0 mesh job | 0.03 ms a channel that needs a solve [M]; while a view loads 0.08 to 0.2 ms a chunk [M], nearly all of it the land's facts; budget +20% on the mean job, measured in step 7 on the slowest laptop too |
+| A coarse mesh job | +10% at most, with what the light does to the mesh; the light itself is under 1% [M] (§5.4) |
 | Cold start | +10%, measured with `node_burst_report` and the flight's first load |
-| `FactsCache` | at most 12,288 entries: 6 MB [C] |
-| `SkyTops` | 1 KB a chunk column, 23 x 23: 0.5 MB [C] |
-| Solver's work space | 10 planes of 18 KB, 0.2 MB a worker [C], used again |
+| `FactsCache` | at most 12,288 chunks: 6 MB, and 1,024 chunk columns of tops: 1 MB [C] |
+| Solver's work space | the box and two planes of 18 KB, 80 KB a worker, and 18 KB for each level of lamp in reach [C], used again |
 | GPU memory | 0 extra bytes a vertex; mountains 1.2 MB [C] |
 | Saved for light | nothing. The date, a lit furnace and a torch are saved, as data and blocks |
 | Sent for light | `SkyTop`, 12 bytes an edited column |
@@ -757,7 +766,8 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - The tile from the position before the morph; positions in 8 bits; `ao` and `latent` moved; the light fields packed as full; `CoverVertex`'s own packer.
 - Files: `voxel/src/{mesh,voxel,watertight,late_cover}.rs`, `render/src/trees.rs`, `shaders/{vertex_decode,mesh,water,cover}.wgsl`. After 1. Costs: 0 bytes. Useful alone: #371 gets room.
 
-**Step 5. Tops and facts.** Sees: nothing. `sky_tops`, `LightFacts`, `FactsCache`, `light_at`, `chunks_lit_by_edit`. Files: `world/src/light.rs` (new). After 3. Costs: nothing calls it; `set_block` is not touched.
+**Step 5. Tops and facts.** Sees: nothing. `sky_tops`, `chunk_light`, `FactsCache`, `light_at`, `chunks_lit_by_edit`. Files: `world/src/light.rs` (new), `world/src/keep.rs` (the store of the canyons' records, now for both),
+`world/src/world.rs` (the edits of a box of chunks), `world/src/worldgen/trees.rs` (how high a tree stands over a column). After 3. Costs: nothing calls it; `set_block` is not touched.
 
 **Step 6. Light of the coarse levels.** Sees: nothing. `fall`, `side`, `coarse_sky`, and the test against a true solve. Files: `world/src/coarse_light.rs` (new). After 3.
 
@@ -765,6 +775,9 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - Sees: dark caves at every distance, shade under trees and roofs, light falling in through a hole, deep water going dark.
 - **First commit: count.** Light in `MaskCell`, and `geometry_census` on the game's own land: valley, pass, peak, a river, a canyon, a cave country, with a switch for the merge key. No GPU needed. More than +3%: §10.1's lever.
 - Then corner light, the diagonal, `parent_sky` and the morph level on every vertex, §6.3's shader lines, the light in the tree models, the relight jobs.
+- A level-0 job gives the chunk it generated, before the edits, to `FactsCache`. Without that the land is generated once for its blocks and once for its light.
+- `parent_sky` asks for the tops of the level above as far as light goes: 484 cells two blocks wide round a level-0 chunk, of which its job knows a hundred. Worked out for one chunk alone they take 0.3 to 0.6 ms on
+  ordinary land and 3.4 ms on a steep flank [M, GitHub's machine], more than the rest of the job. So they are kept as the land's tops are, a chunk column at a time: 64 cells, once for all who ask.
 - Files: `voxel/src/{voxel,parent,watertight,late_cover}.rs`, `world/src/mesh.rs`, `shaders/{light (new),mesh,water,cover,trees,far,far_trees}.wgsl`, `render/src/{trees,far_trees}.rs`, `app/src/{game,streaming,arena_capacity}.rs`.
 - A flag `--light off` (level 15 everywhere, light out of the merge key) stays in the build, so one build can be measured against itself.
 - After 4, 5, 6. Costs: §10.1 and §10.2; the arena must still hold the worst selection. Goldens with caves, trees or lakes change; the PR lists each and says why the new one is right.

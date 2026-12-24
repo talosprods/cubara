@@ -19,6 +19,8 @@ pub mod chunk_state;
 pub mod durable;
 pub mod far;
 pub mod far_trees;
+mod keep;
+pub mod light;
 pub mod mesh;
 pub mod morph;
 pub mod node;

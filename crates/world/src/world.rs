@@ -55,6 +55,10 @@ pub type RegionKey = (i32, i32, i32);
 /// forbids results that depend on unordered iteration.
 pub type RegionEdits = BTreeMap<[i32; 3], BlockId>;
 
+/// One chunk's edits: the block placed at each edited cell, by the cell's number
+/// in its chunk (along x, then y, then z), ascending.
+pub type ChunkEdits = Vec<(u16, BlockId)>;
+
 /// Every edit in the world, filed by region, each region's map behind its own
 /// `Arc` -- **structural sharing** (issue #387 decision 3).
 ///
@@ -530,6 +534,34 @@ impl WorldSnapshot {
     /// How many blocks the player has placed or broken.
     pub fn edit_count(&self) -> usize {
         self.edits.len()
+    }
+
+    /// Every edited chunk in the box of chunks `lo..hi` (exclusive on every
+    /// axis), ascending, with its edits.
+    pub fn edited_chunks_in(
+        &self,
+        lo: ChunkCoord,
+        hi: ChunkCoord,
+    ) -> impl Iterator<Item = (ChunkCoord, Arc<ChunkEdits>)> {
+        let size = Chunk::SIZE as i32;
+        let [first, last] = [lo.x, hi.x - 1].map(|x| region_of(ChunkCoord::new(x, 0, 0)).0);
+        let [from, to] = [lo.x, hi.x].map(|x| [x * size, i32::MIN, i32::MIN]);
+        let mut chunks: BTreeMap<ChunkCoord, ChunkEdits> = BTreeMap::new();
+        let regions = (first, i32::MIN, i32::MIN)..=(last, i32::MAX, i32::MAX);
+        for region in self.edits.regions.range(regions).map(|(_, region)| region) {
+            for (&pos, &block) in region.range(from..to) {
+                let chunk = ChunkCoord::from_block(pos[0], pos[1], pos[2]);
+                if (lo.y..hi.y).contains(&chunk.y) && (lo.z..hi.z).contains(&chunk.z) {
+                    let [x, y, z] = pos.map(|c| c.rem_euclid(size));
+                    let cell = ((z * size + y) * size + x) as u16;
+                    chunks.entry(chunk).or_default().push((cell, block));
+                }
+            }
+        }
+        chunks.into_iter().map(|(chunk, mut edits)| {
+            edits.sort_unstable_by_key(|&(cell, _)| cell);
+            (chunk, Arc::new(edits))
+        })
     }
 
     /// Each region's edits, with its key, ascending (see [`EditMap::regions`]).
