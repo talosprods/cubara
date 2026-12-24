@@ -46,6 +46,8 @@ pub(super) const CRACK_MEET: u64 = 745;
 pub(super) const CRACK_ROOM: u64 = 746;
 /// How high the floor lies where they meet.
 pub(super) const CRACK_FLOOR: u64 = 747;
+/// Where the land may have sunk into one, and how it lies there.
+pub(super) const CRACK_SINK: u64 = 748;
 
 /// The salts held by streams that keep theirs where they are used, whole ranges
 /// where a salt counts on by map level, by octave or by edge.
@@ -104,6 +106,7 @@ mod tests {
             CRACK_MEET,
             CRACK_ROOM,
             CRACK_FLOOR,
+            CRACK_SINK,
         ];
         let mut all: Vec<_> = own.map(|salt| (salt..=salt, "the rock's")).to_vec();
         all.extend(cracks.map(|salt| (salt..=salt, "the cracks'")));

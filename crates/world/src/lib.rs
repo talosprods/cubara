@@ -53,6 +53,7 @@ pub use worldgen::map;
 /// Places to stand on, by rule, for the picture tests (`test-land` only).
 #[cfg(feature = "test-land")]
 pub use worldgen::places;
+pub use worldgen::sinkholes;
 pub use worldgen::{
     maps_seed, CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
     TopRule, TreeSite, WorldGen, CONTINENT_SEED_MIX, GROUND_DIRECTIONS, MAX_ORES, SEA_LEVEL,

@@ -33,6 +33,7 @@ pub mod places;
 pub(crate) mod river_ground;
 mod rocks;
 mod salts;
+pub mod sinkholes;
 #[cfg(feature = "test-land")]
 mod test_land;
 mod trees;
@@ -365,6 +366,9 @@ pub(crate) struct Ground {
     pub(crate) flow: u8,
     /// A river's dry bed (water it has lost): no tree stands in it.
     pub(crate) dry_bed: bool,
+    /// Whether the land has sunk here into a cave ([`sinkholes`]): no tree stands in
+    /// the way of who walks down.
+    pub(crate) sunk: bool,
     /// What the surface wears ([`Column::cover`]).
     pub(crate) cover: Cover,
 }
@@ -385,6 +389,7 @@ impl Ground {
             fill16: if water.is_some() { 16 } else { 0 },
             flow,
             dry_bed: false,
+            sunk: false,
             cover: Cover::Land,
         }
     }
@@ -398,6 +403,7 @@ impl Ground {
             fill16: if surface < SEA_LEVEL { 16 } else { 0 },
             flow: 0,
             dry_bed: false,
+            sunk: false,
             cover: Cover::Land,
         }
     }
@@ -1081,10 +1087,13 @@ impl WorldGen {
         self.maps.prepare(min, max, q);
         // The caves of a job's blocks go by the levels of the valleys round them. (A
         // coarser one reads caves only in a canyon's bare wall, and what that wall is
-        // made from has the valleys round it.)
+        // made from has the valleys round it, and in that of a sinkhole.)
         if self.cracks.is_some() && q <= 2 {
             let [first, last] = caves::valleys_round(min, max);
             self.maps.prepare_valleys(first, last);
+        }
+        if q <= TILED_LOD_QUAD {
+            self.prepare_sinkholes(min, max);
         }
     }
 
@@ -1231,7 +1240,7 @@ impl WorldGen {
             canyon: self.maps.canyon_patch(min, max, true, 0.0),
             rock: self.rock.clone(),
             columns: None,
-            cracks: self.cracks.clone(),
+            cracks: self.cracks_with_sinkholes(min, max),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1309,7 +1318,20 @@ impl WorldGen {
     /// lift raises holds no river's water: the water's own lift is §12.21.11's
     /// 3b. Maps without canyons (the game's, until §12.21.11's 4) leave every
     /// column as the rivers made it.
+    ///
+    /// **Last of all it may have sunk into a cave** ([`sinkholes`]), in a world with
+    /// the caves along the cracks. The ground of a wide far quad is not the blocks',
+    /// and lies there as it was.
     pub(crate) fn ground_at(&self, x: i32, z: i32) -> Ground {
+        let land = self.land_at(x, z);
+        match &self.cracks {
+            Some(cracks) if self.lod.is_none() => self.sunk(cracks, land, [x, z]),
+            _ => land,
+        }
+    }
+
+    /// The ground of a column before any of it sank.
+    fn land_at(&self, x: i32, z: i32) -> Ground {
         #[cfg(feature = "test-land")]
         if self.test_land {
             // The old land whole: its frozen height and the sea's water, no river.
@@ -1331,6 +1353,7 @@ impl WorldGen {
                 fill16: fill,
                 flow: b.dir,
                 dry_bed: false,
+                sunk: false,
                 cover,
             };
         }

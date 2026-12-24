@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::cracks::{Carved, Cracks, Network, Reach, READS, STOREY, STOREY_BASE, WHOLE};
 use super::map::maps::VALLEY_SQUARE;
+use super::sinkholes::Sunk;
 use super::*;
 use crate::keep::Keep;
 
@@ -71,13 +72,15 @@ const LONE_BOXES: usize = 16;
 /// ([`WorldGen::with_cracks`]), and what questions about them keep.
 #[derive(Clone)]
 pub(super) struct CrackCaves {
-    net: Network,
+    pub(super) net: Network,
     /// The pieces round the blocks that were asked alone last, by the box they lie
     /// in. A speed, never a result.
     lone: Arc<Keep<[i32; 3], Cracks>>,
     /// Set on the generator of a job ([`WorldGen::over_caves`]): its blocks, all
     /// worked out at once.
     job: Option<Arc<Carved>>,
+    /// Where the land has sunk into one.
+    pub(super) sunk: Sunk,
 }
 
 impl std::fmt::Debug for CrackCaves {
@@ -93,6 +96,7 @@ impl CrackCaves {
             net: Network::new(maps.seed()),
             lone: Arc::new(Keep::new(LONE_BOXES)),
             job: None,
+            sunk: Sunk::new(),
         }
     }
 }
@@ -142,16 +146,23 @@ impl WorldGen {
         pieces.shape(x, y, z, &|| rock_number(block))
     }
 
-    /// The pieces of the cracks that reach a box of blocks.
+    /// The pieces of the cracks that reach a box of blocks, those of the sinkholes
+    /// among them.
     pub(super) fn cracks_over(&self, cracks: &CrackCaves, min: [i32; 3], max: [i32; 3]) -> Cracks {
-        let valley = |square| {
-            #[cfg(feature = "test-land")]
-            if self.test_land {
-                return TEST_LAND_VALLEY;
-            }
-            self.maps.valley_level(square)
-        };
-        cracks.net.over(&valley, min, max)
+        let pieces = cracks
+            .net
+            .over(&|square| self.valley_level(square), min, max);
+        let holes = self.sinkholes([min[0], min[2]], [max[0], max[2]]);
+        pieces.with_sinkholes(&holes, min, max)
+    }
+
+    /// The valley's level of a square of the land, which the caves go by.
+    pub(super) fn valley_level(&self, square: [i32; 2]) -> i32 {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return TEST_LAND_VALLEY;
+        }
+        self.maps.valley_level(square)
     }
 
     /// This generator with the caves of a box of up to 64 rows of blocks worked out at

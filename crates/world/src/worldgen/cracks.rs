@@ -23,7 +23,9 @@ use std::ops::Range;
 
 use super::map::hashing::{hash, hash3};
 use super::map::maps::VALLEY_SQUARE;
-use super::salts::{CRACK_BEND, CRACK_FLOOR, CRACK_MEET, CRACK_NODE, CRACK_OPEN, CRACK_ROOM};
+use super::salts::{
+    CRACK_BEND, CRACK_FLOOR, CRACK_MEET, CRACK_NODE, CRACK_OPEN, CRACK_ROOM, CRACK_SINK,
+};
 
 #[cfg(test)]
 mod tests;
@@ -108,7 +110,7 @@ pub const READS: i32 = 288;
 
 /// Places on the map are in sixteenths of a block, and those in the grid in so many
 /// parts of a cell.
-const BLOCK: i64 = 16;
+pub(super) const BLOCK: i64 = 16;
 const PARTS: i64 = 1_024;
 /// Nothing is narrower than this to either side of its line. A block whose middle
 /// lies so near a line is one the line passes, or next to one; so the blocks along
@@ -123,7 +125,7 @@ pub const WHOLE: u8 = 4;
 pub type Place = [i64; 2];
 
 /// The middle of a column.
-fn middle(x: i32, z: i32) -> Place {
+pub(super) fn middle(x: i32, z: i32) -> Place {
     [x, z].map(|v| i64::from(v) * BLOCK + BLOCK / 2)
 }
 
@@ -141,7 +143,7 @@ fn bounds<T: Ord + Copy>([a, b, c, d]: [[T; 2]; 4]) -> [[T; 2]; 2] {
 }
 
 /// The square of the distance between two places.
-fn apart2(a: Place, b: Place) -> i64 {
+pub(super) fn apart2(a: Place, b: Place) -> i64 {
     let [x, z] = [b[0] - a[0], b[1] - a[1]];
     x * x + z * z
 }
@@ -152,7 +154,7 @@ fn floor_of(storey: i32) -> i32 {
 }
 
 /// One of `0..of`, each as likely, from a sixteen-bit field of a hash: 0 to 3.
-fn one_of(h: u64, field: u32, of: i64) -> i64 {
+pub(super) fn one_of(h: u64, field: u32, of: i64) -> i64 {
     ((h >> (16 * field) & 0xffff) as i64 * of) >> 16
 }
 
@@ -162,7 +164,7 @@ fn hits(h: u64, field: u32, of: i32) -> bool {
 }
 
 /// A size between two, both included.
-fn between(h: u64, field: u32, [least, most]: [i32; 2]) -> i32 {
+pub(super) fn between(h: u64, field: u32, [least, most]: [i32; 2]) -> i32 {
     least + one_of(h, field, i64::from(most - least + 1)) as i32
 }
 
@@ -476,6 +478,14 @@ impl Cracks {
         self.0.is_empty()
     }
 
+    /// These and one more, where it reaches an area.
+    pub(super) fn add(&mut self, piece: Piece, min: [i32; 3], max: [i32; 3]) {
+        let reach = piece.reach();
+        if reach.meets(&Reach { min, max }) {
+            self.0.push((reach, piece));
+        }
+    }
+
     /// The pieces and what each can reach.
     pub fn pieces(&self) -> impl Iterator<Item = &(Reach, Piece)> {
         self.0.iter()
@@ -732,7 +742,7 @@ impl Network {
 
     /// The node of a cell: the cell's middle, moved by up to a quarter of a cell
     /// along each axis.
-    fn node(&self, [i, j]: [i32; 2]) -> Place {
+    pub(super) fn node(&self, [i, j]: [i32; 2]) -> Place {
         let h = hash(self.seed.wrapping_add(CRACK_NODE), i.into(), j.into());
         let at = |v: i32, field| i64::from(v) * PARTS + PARTS / 4 + one_of(h, field, PARTS / 2 + 1);
         self.place([at(i, 0), at(j, 1)])
@@ -778,6 +788,64 @@ impl Network {
     fn may_be_hall(&self, node: [i32; 2], storey: i32) -> bool {
         hits(self.meet(node, storey), 0, HALLS)
     }
+
+    /// The nodes within `by` blocks of an area of the land, and where they lie.
+    pub(super) fn nodes_near(
+        &self,
+        min: [i32; 2],
+        max: [i32; 2],
+        by: i32,
+    ) -> Vec<([i32; 2], Place)> {
+        let ([x0, z0], [x1, z1]) = (min.map(|v| v - by), max.map(|v| v + by));
+        let corners = [[x0, z0], [x0, z1], [x1, z0], [x1, z1]];
+        let [low, high] = bounds(corners.map(|[x, z]| self.cell_of(middle(x, z))));
+        let area = Reach {
+            min: [x0, 0, z0],
+            max: [x1, 0, z1],
+        };
+        let cells = (low[1]..=high[1]).flat_map(|j| (low[0]..=high[0]).map(move |i| [i, j]));
+        let nodes = cells.map(|cell| (cell, self.node(cell)));
+        let is_near = |(_, at): &([i32; 2], Place)| {
+            let [x, z] = at.map(|v| v.div_euclid(BLOCK) as i32);
+            area.holds([x, 0, z])
+        };
+        nodes.filter(is_near).collect()
+    }
+
+    /// The numbers of a node for what the land over it does: one for each `k`.
+    pub(super) fn sinking(&self, [i, j]: [i32; 2], k: i64) -> u64 {
+        let salt = self.seed.wrapping_add(CRACK_SINK);
+        hash3(salt, i.into(), k, j.into())
+    }
+
+    /// **The ways on from a node** for who comes in there from above: the row of its
+    /// floor, if one of its storeys has it in `rows`, and the passages that lead away
+    /// from it on a level or down. None at a node with a great hall, or with a shaft
+    /// down or up: a way in is no place for a well.
+    pub(super) fn ways_on(
+        &self,
+        valley: &dyn Fn([i32; 2]) -> i32,
+        node: [i32; 2],
+        rows: Range<i32>,
+    ) -> Option<(i32, Vec<WayOn>)> {
+        let from = (rows.start - SWAY - STOREY_BASE).div_euclid(STOREY);
+        let to = (rows.end + SWAY - STOREY_BASE).div_euclid(STOREY);
+        let is_there = |&storey: &i32| rows.contains(&self.floor(node, storey));
+        let storey = (from..=to).find(is_there)?;
+        let ways = Job::new(self, valley, node, node).ways_on(node, storey);
+        (!ways.is_empty()).then(|| (self.floor(node, storey), ways))
+    }
+}
+
+/// A passage as it leads away from one of its nodes ([`Network::ways_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WayOn {
+    /// The points of its line from the node on.
+    pub(super) points: [Place; 4],
+    /// Its floor there and at the other end.
+    pub(super) floors: [i32; 2],
+    /// Whether another passage ends where it does.
+    pub(super) goes_on: bool,
 }
 
 /// One question to the network, with the valleys' levels it reads.
@@ -954,6 +1022,32 @@ impl<'a> Job<'a> {
             radius: between(h, 3, SHAFT),
         });
         [room, shaft]
+    }
+
+    /// The passages that lead away from a node on a storey ([`Network::ways_on`]).
+    fn ways_on(&self, node: [i32; 2], storey: i32) -> Vec<WayOn> {
+        let is_well = |storey| self.meeting(node, storey)[1].is_some();
+        if is_well(storey) || is_well(storey + 1) || self.net.may_be_hall(node, storey) {
+            return Vec::new();
+        }
+        let way_on = |(crack, end): (Crack, usize)| {
+            let foot = match self.way(crack, storey) {
+                Way::Gallery => storey,
+                Way::Ramp(foot) if foot != end => storey - 1,
+                _ => return None,
+            };
+            let far = [crack.far(), crack.near][end];
+            let mut points = self.net.points(crack);
+            if end == 1 {
+                points.reverse();
+            }
+            Some(WayOn {
+                points,
+                floors: [self.net.floor(node, storey), self.net.floor(far, foot)],
+                goes_on: self.ends(far, foot) > 1,
+            })
+        };
+        Crack::of(node).into_iter().filter_map(way_on).collect()
     }
 
     /// Whether a passage comes to nothing at a node: no other ends there, and there
