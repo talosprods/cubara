@@ -404,12 +404,10 @@ pub(crate) fn tile_array(
         write_layer(layer as u32, pixels);
     }
 
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+    texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
-    });
-
-    view
+    })
 }
 
 /// How a tile array is sampled.

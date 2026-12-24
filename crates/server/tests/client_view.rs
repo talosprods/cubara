@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use cubara_server::view::VIEW_RADIUS;
 use cubara_server::{Effect, Server};
 use cubara_sim::{InputFrame, Player, PlayerId, PlayerInputs};
-use cubara_voxel::{Angle, BlockId, Chunk, FixedVec3, ItemId, ItemStack, ItemState};
+use cubara_voxel::{Angle, BlockId, Chunk, Fixed, FixedVec3, ItemId, ItemStack, ItemState};
 
 /// A fresh world with the real assets and nothing loaded from disk.
 fn server() -> Server {
