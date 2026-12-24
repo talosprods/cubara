@@ -8,6 +8,9 @@ use super::canyon::keep::Keep;
 use super::cracks::{Carved, Cracks, Network, Reach, STOREY, STOREY_BASE, WHOLE};
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 // Cave shape. `CAVE_FREQ` sets tunnel scale; `CAVE_THRESHOLD` sets how much
 // of the noise field's ~[-1,1] range counts as "inside a tunnel" -- higher
 // means rarer, narrower caves. `CAVE_SEED_MIX` keeps cave noise from being

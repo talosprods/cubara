@@ -24,7 +24,8 @@ fn blocks() -> TerrainBlocks {
 
 /// The places round some others, 64 blocks apart: three by three each.
 fn round(places: impl IntoIterator<Item = (i32, i32)>) -> Vec<[i32; 2]> {
-    let nine = |(x, z)| (0..9).map(move |k| [x + (k % 3 - 1) * 64, z + (k / 3 - 1) * 64]);
+    let nine =
+        |(x, z): (i32, i32)| (0..9).map(move |k| [x + (k % 3 - 1) * 64, z + (k / 3 - 1) * 64]);
     places.into_iter().flat_map(nine).collect()
 }
 
@@ -32,7 +33,12 @@ fn round(places: impl IntoIterator<Item = (i32, i32)>) -> Vec<[i32; 2]> {
 fn on_land(gen: &WorldGen) -> Vec<[i32; 2]> {
     let steep = places::steep_place(gen, 128, 40);
     let cliff = places::cliff(gen, 32, 40, 5);
-    round([places::dry_land(gen)].into_iter().chain(steep).chain(cliff))
+    round(
+        [places::dry_land(gen)]
+            .into_iter()
+            .chain(steep)
+            .chain(cliff),
+    )
 }
 
 /// From a coast out to sea.
@@ -70,7 +76,7 @@ fn over_columns(
     const DEPTH: i32 = 40;
     let (first, last) = ([x - 32, z - 32], [x + 31, z + 31]);
     let tile = gen.tiled(first.map(|v| v - 2), last.map(|v| v + 2));
-    let columns = || (0..64 * 64).map(|k| [first[0] + k % 64, first[1] + k / 64]);
+    let columns = || (0..64 * 64).map(move |k| [first[0] + k % 64, first[1] + k / 64]);
     let surface = |[x, z]: [i32; 2]| tile.ground_at(x, z).surface;
     let low = columns().map(surface).min().expect("a square") - DEPTH;
     let high = columns().map(surface).max().expect("a square");
@@ -170,7 +176,14 @@ fn no_water_stands_beside_a_cave() {
                     continue;
                 }
                 open += 1;
-                let round = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]];
+                let round = [
+                    [1, 0, 0],
+                    [-1, 0, 0],
+                    [0, 0, 1],
+                    [0, 0, -1],
+                    [0, 1, 0],
+                    [0, -1, 0],
+                ];
                 for [dx, dy, dz] in round {
                     let [x, y, z] = [x + dx, y + dy, z + dz];
                     let there = tile.level0(x, y, z, tile.ground_at(x, z), &tile.beside(x, z));
@@ -229,21 +242,81 @@ fn the_seal_holds_water_from_a_cave() {
     };
     for (own, there, is, what) in [
         (dry(y + 30), dry(y + 30), Level0::Air, "deep"),
-        (dry(y + 8), dry(y - 9), Level0::Air, "right under the roof, a cliff beside"),
+        (
+            dry(y + 8),
+            dry(y - 9),
+            Level0::Air,
+            "right under the roof, a cliff beside",
+        ),
         (dry(y + 7), dry(y - 9), Level0::Ground, "in the roof"),
-        (bare(y + 2), dry(y - 9), Level0::Air, "right under bare rock's"),
+        (
+            bare(y + 2),
+            dry(y - 9),
+            Level0::Air,
+            "right under bare rock's",
+        ),
         (bare(y + 1), dry(y - 9), Level0::Ground, "in bare rock's"),
-        (dry(y + 30), sea(y - 5, y + 3), Level0::Sealed, "the sea beside it"),
-        (dry(y + 30), sea(y - 5, y), Level0::Sealed, "its topmost block"),
-        (dry(y + 30), sea(y - 5, y - 1), Level0::Air, "the sea under it"),
+        (
+            dry(y + 30),
+            sea(y - 5, y + 3),
+            Level0::Sealed,
+            "the sea beside it",
+        ),
+        (
+            dry(y + 30),
+            sea(y - 5, y),
+            Level0::Sealed,
+            "its topmost block",
+        ),
+        (
+            dry(y + 30),
+            sea(y - 5, y - 1),
+            Level0::Air,
+            "the sea under it",
+        ),
         (dry(y + 30), sea(y, y + 20), Level0::Air, "a bed beside it"),
-        (sea(y + 8, y + 40), sea(y + 8, y + 40), Level0::Air, "under a sea"),
-        (sea(y + 7, y + 40), sea(y + 8, y + 40), Level0::Ground, "in its bed"),
-        (sea(y + 8, y + 40), sea(y - 1, y + 40), Level0::Sealed, "a bed's cliff"),
-        (bare(y + 9), river(y - 5, y + 3), Level0::Sealed, "a river beside it"),
-        (bare(y + 3), river(y - 2, y - 1), Level0::Ground, "at a river's edge"),
-        (bare(y + 4), river(y - 2, y - 1), Level0::Air, "over a river"),
-        (river(y + 8, y + 9), river(y + 8, y + 9), Level0::Air, "under a river"),
+        (
+            sea(y + 8, y + 40),
+            sea(y + 8, y + 40),
+            Level0::Air,
+            "under a sea",
+        ),
+        (
+            sea(y + 7, y + 40),
+            sea(y + 8, y + 40),
+            Level0::Ground,
+            "in its bed",
+        ),
+        (
+            sea(y + 8, y + 40),
+            sea(y - 1, y + 40),
+            Level0::Sealed,
+            "a bed's cliff",
+        ),
+        (
+            bare(y + 9),
+            river(y - 5, y + 3),
+            Level0::Sealed,
+            "a river beside it",
+        ),
+        (
+            bare(y + 3),
+            river(y - 2, y - 1),
+            Level0::Ground,
+            "at a river's edge",
+        ),
+        (
+            bare(y + 4),
+            river(y - 2, y - 1),
+            Level0::Air,
+            "over a river",
+        ),
+        (
+            river(y + 8, y + 9),
+            river(y + 8, y + 9),
+            Level0::Air,
+            "under a river",
+        ),
     ] {
         assert_eq!(cell(own, there), is, "{what}");
     }
@@ -277,10 +350,9 @@ fn a_cave_under_the_sea_is_air() {
 #[test]
 fn the_ground_is_whole() {
     let mut pits = 0;
-    let mut same = |gen: &WorldGen, at: [i32; 2]| {
+    let mut same = |[without, with]: &[WorldGen; 2], at: [i32; 2]| {
         let (first, last) = (at.map(|v| v - 32), at.map(|v| v + 31));
-        let [without, with] =
-            [gen.clone(), gen.clone().with_cracks()].map(|gen| gen.tiled(first, last));
+        let [without, with] = [without, with].map(|gen| gen.tiled(first, last));
         for k in 0..64 * 64 {
             let [x, z] = [first[0] + k % 64, first[1] + k / 64];
             let [a, b] = [&without, &with].map(|gen| gen.column(x, z));
@@ -288,12 +360,14 @@ fn the_ground_is_whole() {
             pits += u32::from(a.top != a.surface);
         }
     };
+    let pair = |gen: WorldGen| [gen.clone(), gen.with_cracks()];
     for (_, gen) in worlds() {
-        on_land(&gen).into_iter().for_each(|at| same(&gen, at));
+        let (places, pair) = (on_land(&gen), pair(gen));
+        places.into_iter().for_each(|at| same(&pair, at));
     }
     let canyon = fixture_with_layers(Kind::Wide);
-    let walls = canyon.wall_points(3);
-    walls.into_iter().for_each(|at| same(&canyon.gen(), at));
+    let (walls, pair) = (canyon.wall_points(3), pair(canyon.gen()));
+    walls.into_iter().for_each(|at| same(&pair, at));
     assert!(pits > 100, "{pits} pits in the land without them");
 }
 
@@ -312,7 +386,11 @@ fn a_block_is_cave_from_every_question() {
         for [x, z] in [land, sea, river] {
             let ground = gen.surface_height(x, z);
             let (min, max) = ([x - 90, ground - 70, z - 90], [x + 90, ground, z + 90]);
-            let pieces: Vec<_> = gen.cracks_over(cracks, min, max).pieces().copied().collect();
+            let pieces: Vec<_> = gen
+                .cracks_over(cracks, min, max)
+                .pieces()
+                .copied()
+                .collect();
             assert!(pieces.len() > 8, "{name}: {} pieces", pieces.len());
             for (reach, _) in pieces.iter().step_by(pieces.len() / 5) {
                 let middle = [0, 1, 2].map(|a| (reach.min[a] + reach.max[a]).div_euclid(2));
@@ -320,7 +398,10 @@ fn a_block_is_cave_from_every_question() {
                 let chunk = gen.generate(origin, 1, blocks);
                 let alone = WorldGen::with_maps(gen.seed(), gen.maps().clone());
                 let near = gen
-                    .tiled([origin[0] - 9, origin[2] - 9], [origin[0] + 24, origin[2] + 24])
+                    .tiled(
+                        [origin[0] - 9, origin[2] - 9],
+                        [origin[0] + 24, origin[2] + 24],
+                    )
                     .over_caves(origin.map(|v| v - 9), origin.map(|v| v + 24));
                 // From the last block to the first: no two in the order of a chunk.
                 for k in (0..4_096).rev() {
@@ -389,7 +470,10 @@ fn a_prepared_job_finds_its_valleys_made() {
     let mut made = 0;
     // The regions of the finest maps are so many chunks wide.
     let wide = 128;
-    for (i, [x, z]) in [[0, 0], [1, 40], [-1, 90], [60, -2], [30, 127]].into_iter().enumerate() {
+    for (i, [x, z]) in [[0, 0], [1, 40], [-1, 90], [60, -2], [30, 127]]
+        .into_iter()
+        .enumerate()
+    {
         for level in [0, 1] {
             let node = NodeKey::new(level, [(x + wide * i as i32) >> level, -2, z >> level]);
             let world = World::with_seed(21 + i as u64).with_cracks();
@@ -411,20 +495,31 @@ fn a_prepared_job_finds_its_valleys_made() {
 /// everything that land has; and every generator made over them has the caves.
 #[test]
 fn the_maps_say_whether_a_world_has_cracks() {
-    let kinds = [Maps::new(9), Maps::with_lakes(9), Maps::with_canyons(9), Maps::with_layers(9)];
+    let kinds = [
+        Maps::new(9),
+        Maps::with_lakes(9),
+        Maps::with_canyons(9),
+        Maps::with_layers(9),
+    ];
     for maps in kinds.into_iter().chain([Maps::with_rock(9)]) {
         let with = maps.with_cracks();
         assert!(with.has_cracks() && !maps.has_cracks());
         let what = |maps: &Maps| {
             let (min, max) = ([-900, -900], [900, 900]);
-            let heights: Vec<_> = (0..200).map(|k| maps.ground(k * 37 - 3_000, k * 91)).collect();
-            let lands = [maps.has_lakes(), maps.has_canyons(), maps.layers().is_some()];
+            let heights: Vec<_> = (0..200)
+                .map(|k| maps.ground(k * 37 - 3_000, k * 9))
+                .collect();
+            let lands = [
+                maps.has_lakes(),
+                maps.has_canyons(),
+                maps.layers().is_some(),
+            ];
             (maps.seed(), lands, maps.surface_bound(min, max), heights)
         };
         assert_eq!(what(&with), what(&maps));
         let seed = 9 ^ maps_seed(0);
         let gen = WorldGen::with_maps(seed, with.clone());
-        assert!(gen.cracks.is_some() && gen.lod(1).cracks.is_some());
+        assert!(gen.cracks.is_some() && gen.lod(64, [0; 2], [64; 2]).cracks.is_some());
         assert!(WorldGen::with_maps(seed, maps).cracks.is_none());
         // Asked twice it is still that world.
         assert!(gen.with_cracks().maps().has_cracks());

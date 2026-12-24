@@ -186,8 +186,8 @@ impl Maps {
     /// as it stands here.
     pub fn with_cracks(&self) -> Arc<Self> {
         let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
-        let (seed, switches) = (self.seed, [lakes, canyons, layers, true]);
-        Self::build_with(seed, Steep::new(seed), KEEP, self.reach, switches)
+        let switches = [lakes, canyons, layers, true];
+        Self::build_with(self.seed, self.steep.anew(), KEEP, self.reach, switches)
     }
 
     /// The maps of a land with the giant canyons whose rock lies in layers
