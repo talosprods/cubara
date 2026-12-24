@@ -236,7 +236,7 @@ fn climb_out(
     is_solid: &impl Fn(i32, i32, i32) -> bool,
     is_water: &impl Fn(i32, i32, i32) -> bool,
 ) -> Option<Aabb> {
-    if !swimming || !pushed_against_a_wall {
+    if true || !swimming || !pushed_against_a_wall {
         return None;
     }
     let surface = surface_at_feet(&flat, is_water)?;
