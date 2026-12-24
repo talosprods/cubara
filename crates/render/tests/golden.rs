@@ -7429,6 +7429,119 @@ fn a_house_is_lit_by_its_window() {
     );
 }
 
+/// What an eye at `eye` sees looking along `look` in the light of
+/// `lighting`'s hour, of what stands within 48 blocks, in the world's light.
+fn seen_at(world: &World, eye: glam::Vec3, look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
+    let shot = Shot {
+        camera: Some((eye.as_dvec3(), look)),
+        lighting,
+        ..Shot::default()
+    };
+    render_selection_within(world, shot, cubara_world::node::DEFAULT_RING_SCHEDULE, 48.0)
+}
+
+/// The mean of a frame's red, green and blue, each of 255.
+fn mean_colour(frame: &Frame) -> [f64; 3] {
+    let mut sum = [0u64; 3];
+    for p in frame.pixels.as_chunks::<4>().0 {
+        for (sum, &part) in sum.iter_mut().zip(&p[..3]) {
+            *sum += u64::from(part);
+        }
+    }
+    sum.map(|sum| sum as f64 / f64::from(frame.width * frame.height))
+}
+
+/// **A burning furnace lights a cave** (design §6.4, step 9): in the tunnel
+/// of [`a_cave_is_dark_and_its_mouth_is_not`], where no daylight reaches, a
+/// furnace that burns on the floor lights the floor, the walls and the
+/// ceiling round it, a level less a block, in the colour of fire; its own
+/// faces are the brightest thing in the picture. The same furnace cold
+/// leaves the tunnel at the cave's floor.
+#[test]
+fn a_burning_furnace_lights_a_cave() {
+    let registry = real_registry();
+    let block = |name: &str| registry.id_of(name).expect("a furnace");
+    let in_the_tunnel = |furnace: BlockId| {
+        let (mut world, mouth) = land_with_a_tunnel();
+        // On the floor against the south wall, six blocks before the eye.
+        let at = mouth.floor().as_ivec3() + glam::ivec3(18, 0, 1);
+        world.set_block(at.x, at.y, at.z, furnace);
+        let eye = mouth + glam::vec3(12.5, 1.6, 0.0);
+        seen_from(&world, eye, glam::vec3(1.0, -0.25, 0.15), true)
+    };
+    let Some(lit) = in_the_tunnel(block("cubara:furnace_lit")) else {
+        headless::skip_or_require_gpu("a_burning_furnace_lights_a_cave");
+        return;
+    };
+    let cold = in_the_tunnel(block("cubara:furnace")).expect("a GPU");
+    let (with, without) = (mean_colour(&lit), mean_colour(&cold));
+    eprintln!("mean colour: burning {with:.1?}, cold {without:.1?}");
+    assert_frame_golden("cave_furnace", Some(lit));
+    assert!(
+        with[0] > without[0] + 10.0,
+        "the fire lights the tunnel: red {:.1} with it, {:.1} cold",
+        with[0],
+        without[0]
+    );
+    // Fire: what it adds is red before it is blue.
+    assert!(
+        with[0] - without[0] > 1.5 * (with[2] - without[2]),
+        "the light of a fire is warm: it adds {:.1} of red and {:.1} of blue",
+        with[0] - without[0],
+        with[2] - without[2]
+    );
+}
+
+/// **A burning furnace lights the night, and adds next to nothing at noon**
+/// (design §6.4): on open ground at midnight the furnace stands in a pool of
+/// its own light, on the ground and on the water beside it; at noon the
+/// ground is as bright as daylight makes it, with the furnace or without,
+/// since a lamp adds only what daylight leaves room for.
+#[test]
+fn a_burning_furnace_lights_the_night_and_not_the_noon() {
+    let registry = real_registry();
+    let block = |name: &str| registry.id_of(name).expect("a furnace");
+    let on_the_land = |furnace: BlockId, hour: f32| {
+        let mut world = old_land();
+        let (x0, z0) = (-40, 60);
+        let base = footing(&mut world, x0 - 6..x0 + 7, z0 - 6..z0 + 7);
+        world.set_block(x0, base, z0, furnace);
+        // A pool beside it, a block deep: water takes a lamp's light too.
+        for x in x0 + 2..x0 + 4 {
+            for z in z0 - 1..z0 + 2 {
+                world.set_block(x, base - 1, z, real_blocks().water);
+            }
+        }
+        let eye = glam::vec3(x0 as f32 - 4.5, base as f32 + 2.6, z0 as f32 + 5.5);
+        let look = glam::vec3(1.0, -0.45, -1.0);
+        seen_at(&world, eye, look, clear_hour(Some(hour)))
+    };
+    let (cold, burning) = (block("cubara:furnace"), block("cubara:furnace_lit"));
+    let Some(night) = on_the_land(burning, 0.0) else {
+        headless::skip_or_require_gpu("a_burning_furnace_lights_the_night_and_not_the_noon");
+        return;
+    };
+    let dark = on_the_land(cold, 0.0).expect("a GPU");
+    let noon = on_the_land(burning, 0.5).expect("a GPU");
+    let day = on_the_land(cold, 0.5).expect("a GPU");
+    let by_night = mean_luma(&night) - mean_luma(&dark);
+    let by_day = mean_luma(&noon) - mean_luma(&day);
+    eprintln!(
+        "mean luma: at midnight {:.1} with the fire and {:.1} without, at noon {:.1} and {:.1}",
+        mean_luma(&night),
+        mean_luma(&dark),
+        mean_luma(&noon),
+        mean_luma(&day)
+    );
+    assert_frame_golden("night_furnace", Some(night));
+    assert_frame_golden("noon_furnace", Some(noon));
+    assert!(by_night > 4.0, "the fire adds {by_night:.1} at midnight");
+    assert!(
+        by_day.abs() < by_night / 4.0,
+        "the fire adds {by_day:.1} at noon and {by_night:.1} at midnight"
+    );
+}
+
 /// Pixels whose brightness steps by more than [`RIDGE_STEP`] from the pixel
 /// under them: the lines a ridge draws against what is behind it.
 fn ridge_edges(frame: &Frame) -> u32 {

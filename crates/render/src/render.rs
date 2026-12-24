@@ -5650,6 +5650,21 @@ mod tests {
                 assert_eq!(wgsl.matches(line).count(), 1, "{name}: {line}");
             }
         }
+        // The lamp's light and the bit that says a face gives it (word 1,
+        // `Vertex::with_block_light`), read by the lamp's shader and by the
+        // water's, once each; `mesh.wgsl` itself reads neither.
+        let lamp = crate::haze::lamp_wgsl();
+        for (name, wgsl) in [("the lamp's shader", lamp.as_str()), ("water.wgsl", water)] {
+            for line in [
+                "let block = f32((packed1 >> 18u) & 0xFu);",
+                "let glow = ((packed1 >> 22u) & 1u) == 1u;",
+            ] {
+                assert_eq!(wgsl.matches(line).count(), 1, "{name}: {line}");
+            }
+        }
+        for read in ["packed1 >> 18u", "packed1 >> 22u"] {
+            assert!(!mesh.contains(read), "mesh.wgsl reads {read}");
+        }
         // One curve for both, and it is the mesher's: 0.8 of the brightness
         // on screen a level, which is 0.8^2.2 in linear light
         // (`cubara_voxel`'s `face_light::seen` cuts a quad by the same).
@@ -5709,6 +5724,19 @@ mod tests {
             assert_eq!((w1 >> 16) & 0x3, ao, "the shade");
             assert_eq!((w0 >> 24) & 0xF, 5, "the daylight");
             assert_eq!(w0 >> 28, 9, "the daylight of the level above");
+            assert_eq!((w1 >> 18) & 0xF, 11, "the lamp's light");
+            assert_eq!((w1 >> 22) & 1, 1, "that the face gives it");
+            let [_, lit, _, _] = words(v.with_block_light(4, false));
+            assert_eq!(
+                ((lit >> 18) & 0xF, (lit >> 22) & 1),
+                (4, 0),
+                "lit, not giving"
+            );
+            assert_eq!(
+                lit & 0x3FFFF,
+                w1 & 0x3FFFF,
+                "the lamp's light moved another field"
+            );
         }
 
         // The two tables the tile is the dot product with, read out of the
