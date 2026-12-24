@@ -659,6 +659,7 @@ fn put_input(out: &mut Vec<u8>, i: &InputFrame) {
     out.push(i.jump as u8);
     out.push(i.toggle_spectate as u8);
     out.push(i.breaking as u8);
+    out.push(i.fly_notch);
 }
 
 fn get_input(c: &mut Cursor<'_>) -> Result<InputFrame, WireError> {
@@ -668,6 +669,7 @@ fn get_input(c: &mut Cursor<'_>) -> Result<InputFrame, WireError> {
         jump: c.bool()?,
         toggle_spectate: c.bool()?,
         breaking: c.bool()?,
+        fly_notch: c.u8()?,
     })
 }
 
@@ -761,6 +763,9 @@ pub enum ServerMessage {
         /// a different trade.
         blocks: u64,
         items: u64,
+        /// How the server's build makes the land and its recipes
+        /// ([`rules_fingerprint`](crate::join::rules_fingerprint)).
+        rules: u64,
         /// The server's tick at the join: the hour the first picture is
         /// drawn at, before a [`Tick`](Self::Tick) has come.
         tick: u64,
@@ -814,6 +819,7 @@ impl ServerMessage {
                 you,
                 blocks,
                 items,
+                rules,
                 tick,
             } => {
                 out.push(0);
@@ -821,6 +827,7 @@ impl ServerMessage {
                 out.extend_from_slice(&you.0.to_le_bytes());
                 out.extend_from_slice(&blocks.to_le_bytes());
                 out.extend_from_slice(&items.to_le_bytes());
+                out.extend_from_slice(&rules.to_le_bytes());
                 out.extend_from_slice(&tick.to_le_bytes());
             }
             ServerMessage::Effects(effects) => {
@@ -847,6 +854,7 @@ impl ServerMessage {
                 you: PlayerId(c.u64()?),
                 blocks: c.u64()?,
                 items: c.u64()?,
+                rules: c.u64()?,
                 tick: c.u64()?,
             },
             1 => {
@@ -1069,6 +1077,7 @@ mod tests {
                     jump: true,
                     toggle_spectate: true,
                     breaking: true,
+                    fly_notch: 17,
                 },
             },
             ClientMessage::Act(Action::Interact),
@@ -1106,6 +1115,7 @@ mod tests {
                 you: PlayerId(2),
                 blocks: 0xABCD,
                 items: 0x1234,
+                rules: 0x4242,
                 tick: 0x5678_9ABC_DEF0,
             },
             ServerMessage::Tick(1_234_567),

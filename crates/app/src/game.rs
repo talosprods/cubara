@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use cubara_render::CameraPose;
 use cubara_render::{swatch_color, HotbarSlot, InventoryPanel, PanelSlotKind};
-use cubara_sim::{InputFrame, Player, PlayerId, SENSITIVITY_PER_PIXEL, TICK_DT};
+use cubara_sim::{
+    fly_speed, InputFrame, Player, PlayerId, MAX_FLY_NOTCH, SENSITIVITY_PER_PIXEL, TICK_DT,
+};
 use cubara_sim::{SlotRef, HOTBAR_WIDTH};
 use cubara_voxel::{Angle, BlockRegistry, ChunkCoord, FixedVec3, ItemRegistry, RecipeBook};
 use cubara_world::{Furnace, TerrainBlocks, World};
@@ -39,6 +41,13 @@ use winit::keyboard::KeyCode;
 /// dropped, not accumulated -- the sim falls behind wall-clock time rather than
 /// locking up trying to chase it.
 pub(crate) const MAX_TICKS_PER_FRAME: u32 = 5;
+
+/// Further than this in one tick, in blocks, nobody walks or falls: the eye
+/// is put there, not glided there. Chosen, not derived.
+const GLIDE_LIMIT: f64 = 8.0;
+
+/// How long it says that an old world was kept aside: half a minute.
+const KEPT_TICKS: u32 = (30.0 / TICK_DT) as u32;
 
 /// How long a command's answer stays on screen: five seconds of ticks.
 const REPLY_TICKS: u32 = (5.0 / TICK_DT) as u32;
@@ -195,6 +204,8 @@ pub struct Game {
     /// caught: two runs summing to the same total elapsed time, chopped into
     /// frames differently, landed one tick apart with an `f32` accumulator).
     accumulator: f64,
+    /// Chunks heard of between two frames, at a click: still to be drawn again.
+    stale: Vec<ChunkCoord>,
     /// The server's last [`ServerMessage::Tick`], and the frame time since
     /// it arrived, in seconds: [`clock_ticks`](Self::clock_ticks).
     server_tick: u64,
@@ -226,8 +237,11 @@ pub struct Game {
     /// wire is a float. Sensitivity is a setting on the machine holding the
     /// mouse, so this is also where it belongs.
     look_delta: (Angle, Angle),
-    /// Wheel notches not yet turned into a hotbar step (see `scroll_hotbar`).
+    /// Wheel notches not yet turned into a step (see `scroll`).
     scroll_pending: f32,
+    /// How many notches faster than its slowest the Spectator camera flies. Kept
+    /// when F4 is pressed again, for as long as the game is open.
+    fly_notch: u8,
 }
 
 /// The definitions a client needs, held by the client.
@@ -359,6 +373,9 @@ pub fn display_name(id: &str) -> String {
         .join(" ")
 }
 
+/// The most the console holds, bytes: a clipboard may hold a book.
+const MAX_CONSOLE: usize = 256;
+
 /// The hotbar slot `steps` to the right of `current` (negative is left),
 /// wrapping around the ends.
 fn scrolled_slot(current: u8, steps: i32) -> u8 {
@@ -396,7 +413,6 @@ impl Game {
         // is the same moment the old code stood the player on the ground.
         let cfg = Config {
             world: paths.world.clone(),
-            autosave_ticks: 0,
             ..Config::default()
         };
         // **Hosted, but not yet joined.** A server with no assets has no
@@ -440,6 +456,7 @@ impl Game {
             breaking: false,
             screen_was_open: false,
             accumulator: 0.0,
+            stale: Vec::new(),
             server_tick: 0,
             since_tick: 0.0,
             forward: false,
@@ -453,6 +470,7 @@ impl Game {
             spectate_toggle_pending: false,
             look_delta: (Angle::ZERO, Angle::ZERO),
             scroll_pending: 0.0,
+            fly_notch: 0,
         }
     }
 
@@ -584,7 +602,8 @@ impl Game {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
 
-        let joined = cubara_server::join::accept(&welcome, &assets.blocks, &assets.items)
+        let rules = cubara_server::join::rules_fingerprint(&assets.recipes, &assets.smelting);
+        let joined = cubara_server::join::accept(&welcome, &assets.blocks, &assets.items, rules)
             .map_err(|e| e.to_string())?;
 
         // Terrain is generated here from the seed, never received (§3). Nothing
@@ -661,7 +680,12 @@ impl Game {
     /// fraction. Render-side only (§9) -- never read back into the sim.
     pub fn camera_pose(&self) -> CameraPose {
         let alpha = (self.accumulator / TICK_DT as f64).clamp(0.0, 1.0) as f32;
-        let player = self.prev_player.lerp(self.me.player(), alpha);
+        // A death or `/tp` is a jump: gliding there would draw from inside the
+        // ground on the way.
+        let (from, to) = (self.prev_player, self.me.player());
+        let [a, b] = [from, *to].map(|p| p.view_pos().to_f64());
+        let jumped = (0..3).any(|i| (a[i] - b[i]).abs() > GLIDE_LIMIT);
+        let player = if jumped { *to } else { from.lerp(to, alpha) };
         CameraPose {
             // The renderer works in floats, and that is the correct side of the
             // seam for it: a wrong last bit in a camera matrix is a sub-pixel
@@ -851,6 +875,7 @@ impl Game {
             jump: self.jump_pending,
             toggle_spectate: self.spectate_toggle_pending,
             breaking: self.breaking,
+            fly_notch: self.fly_notch,
         };
         // A tick below will consume these, so it's safe to clear them now.
         self.look_delta = (Angle::ZERO, Angle::ZERO);
@@ -936,7 +961,14 @@ impl Game {
         // Once, after the whole burst: the replica catches up with everything
         // the server did, and reports what needs re-meshing. A catch-up of five
         // ticks that broke the same chunk five times is one re-mesh.
-        self.sync()
+        let mut dirty = std::mem::take(&mut self.stale);
+        dirty.extend(self.sync());
+        dirty
+    }
+
+    /// Keep this game off the disk while it runs.
+    pub fn no_autosave(&mut self) {
+        self.cfg.autosave_ticks = 0;
     }
 
     /// Write the world to disk (#179). The server owns the world, so it owns
@@ -964,6 +996,12 @@ impl Game {
     /// [`load`](Self::load) from a specific directory.
     pub fn load_from(&mut self, dir: &std::path::Path) -> bool {
         let loaded = self.server_mut().load_from(dir);
+        if let Some(kept) = self.server_mut().set_aside.take() {
+            let name = kept.file_name().unwrap_or_default().to_string_lossy();
+            let said =
+                format!("Your old world does not open in this version. It is kept as {name}.");
+            self.console_reply = Some((said, KEPT_TICKS));
+        }
         if loaded {
             // A load replaces the server's world wholesale, so the replica is
             // rebuilt rather than patched: there is no edit stream that turns
@@ -1062,7 +1100,11 @@ impl Game {
         // the server's registry would be an in-process shortcut that stops
         // existing the moment somebody connects.
         self.assets = Some(ClientAssets {
-            terrain: TerrainBlocks::from_registry(&registry),
+            // With the trees and ores, as the server has it: the outline aims
+            // through this, and a joined client walks into it.
+            terrain: TerrainBlocks::from_registry(&registry)
+                .with_oak(&load_structure_registry(), &registry)
+                .with_ores(&load_ore_registry(), &registry),
             blocks: Arc::clone(&registry),
             smelting: cubara_server::assets::load_smelt_book(&items),
             icons: item_icons(&items, &registry),
@@ -1169,7 +1211,8 @@ impl Game {
     /// field away.
     pub fn place_block(&mut self) {
         self.act(Action::Place);
-        self.sync();
+        let heard = self.sync();
+        self.stale.extend(heard);
     }
 
     /// Use whatever the player is looking at, reporting whether a screen
@@ -1533,7 +1576,8 @@ impl Game {
         // The furnace's new contents come back as a `BlockEntity` effect, and
         // the screen is drawn from the replica -- so without this the click
         // would appear to do nothing until the next tick.
-        self.sync();
+        let heard = self.sync();
+        self.stale.extend(heard);
     }
 
     /// The screen's layout and contents, or `None` when it is closed.
@@ -1694,19 +1738,27 @@ impl Game {
     }
 
     /// Turn the mouse wheel by `lines` notches: positive is away from you
-    /// (winit's "up"), which moves the selection **left**; toward you moves it
-    /// right. Wraps at both ends.
+    /// (winit's "up"). It moves the hotbar's selection **left**, and toward you
+    /// moves it right, wrapping at both ends. While spectating there is no hotbar,
+    /// and away from you flies faster (owner, 2026-12-24).
     ///
     /// Fractions are kept rather than rounded: a touchpad reports a flick as
     /// many small deltas, and rounding each one would either never move or
     /// move once per event.
-    pub fn scroll_hotbar(&mut self, lines: f32) {
+    pub fn scroll(&mut self, lines: f32) {
         self.scroll_pending += lines;
         let steps = self.scroll_pending.trunc();
         if steps == 0.0 {
             return;
         }
         self.scroll_pending -= steps;
+        if self.is_spectating() {
+            let notch = i32::from(self.fly_notch).saturating_add(steps as i32);
+            self.fly_notch = notch.clamp(0, i32::from(MAX_FLY_NOTCH)) as u8;
+            let speed = fly_speed(self.fly_notch);
+            self.console_reply = Some((format!("fly speed: {speed:.0} blocks/s"), REPLY_TICKS));
+            return;
+        }
         let next = scrolled_slot(self.selected_hotbar_slot(), -(steps as i32));
         self.select_hotbar(next);
     }
@@ -1757,10 +1809,12 @@ impl Game {
 
     /// Append one character while the console is open. Control characters
     /// (`Enter`, `Backspace`, ...) arrive as their own key events, not as
-    /// text, so this only ever sees what belongs on screen.
+    /// text, so this only ever sees what belongs on screen. A `/` typed or pasted
+    /// in front is the one that stands there already.
     pub fn console_push(&mut self, c: char) {
         if let Some(text) = self.console.as_mut() {
-            if !c.is_control() {
+            let again = c == '/' && text == "/";
+            if !c.is_control() && !again && text.len() < MAX_CONSOLE {
                 text.push(c);
             }
         }
@@ -2228,6 +2282,12 @@ mod tests {
         );
     }
 
+    /// A block higher than the fixture's hover: there the feet are in the cell
+    /// on the ground, and nobody places a block where they stand.
+    fn hover_clear_of_the_ground(game: &mut Game) {
+        game.host_player_mut().pos.y += cubara_voxel::Fixed::from_blocks(1);
+    }
+
     /// A game with the real registries wired in, standing just above the
     /// ground and looking down -- the fixture every break/place test needs.
     /// Uses the shipped `assets/`, not a synthetic registry: a block whose
@@ -2313,10 +2373,10 @@ mod tests {
         let mut game = game_with_assets();
         assert_eq!(game.selected_hotbar_slot(), 0);
         // One notch toward you (winit reports it as negative).
-        game.scroll_hotbar(-1.0);
+        game.scroll(-1.0);
         assert_eq!(game.selected_hotbar_slot(), 1);
-        game.scroll_hotbar(1.0);
-        game.scroll_hotbar(1.0);
+        game.scroll(1.0);
+        game.scroll(1.0);
         assert_eq!(game.selected_hotbar_slot(), HOTBAR_WIDTH as u8 - 1);
         // The server hears about it, not only the client's own copy.
         game.settle();
@@ -2330,17 +2390,56 @@ mod tests {
     fn a_touchpad_scroll_steps_only_once_it_adds_up_to_a_notch() {
         // Quarters, so the arithmetic is exact and the test is about the rule.
         let mut game = game_with_assets();
-        game.scroll_hotbar(-0.75);
+        game.scroll(-0.75);
         assert_eq!(game.selected_hotbar_slot(), 0, "3/4 of a notch moved it");
-        game.scroll_hotbar(-0.75);
+        game.scroll(-0.75);
         assert_eq!(game.selected_hotbar_slot(), 1, "1.5 notches did not");
         // The half left over counts toward the next one.
-        game.scroll_hotbar(-0.5);
+        game.scroll(-0.5);
         assert_eq!(
             game.selected_hotbar_slot(),
             2,
             "the remainder was thrown away"
         );
+    }
+
+    /// The owner asked for it (2026-12-24): in F4 the wheel sets how fast you fly,
+    /// from the speed it always had upward.
+    #[test]
+    fn the_wheel_sets_the_flight_speed_while_spectating() {
+        let mut game = game_with_assets();
+        let flown = |game: &mut Game| {
+            let from = game.camera_pose().eye;
+            for _ in 0..60 {
+                game.advance(TICK_DT);
+            }
+            (game.camera_pose().eye - from).length()
+        };
+        game.key_input(KeyCode::F4, true);
+        game.advance(TICK_DT);
+        game.key_input(KeyCode::Space, true);
+        game.advance(TICK_DT);
+        let slowest = flown(&mut game);
+        // Toward you at the slowest: no slower.
+        game.scroll(-3.0);
+        assert!((flown(&mut game) - slowest).abs() < 0.1, "slower than ever");
+        game.scroll(10.0);
+        assert_eq!(game.console_reply(), Some("fly speed: 224 blocks/s"));
+        game.advance(TICK_DT);
+        let fast = flown(&mut game);
+        assert!((fast / slowest - 9.31).abs() < 0.05, "{slowest}, {fast}");
+        assert_eq!(game.selected_hotbar_slot(), 0, "the hotbar moved too");
+        // The server flew the same way, not only this client's copy.
+        game.key_input(KeyCode::Space, false);
+        game.settle();
+        let (here, there) = (game.me.player().view_pos(), game.host_player().view_pos());
+        assert_eq!(here, there, "the server's camera is elsewhere");
+        // Back on foot the wheel is the hotbar's again.
+        game.key_input(KeyCode::F4, false);
+        game.key_input(KeyCode::F4, true);
+        game.advance(TICK_DT);
+        game.scroll(-1.0);
+        assert_eq!(game.selected_hotbar_slot(), 1);
     }
 
     /// The owner asked for it: digging grass gives soil, not grass.
@@ -2377,6 +2476,7 @@ mod tests {
         game.host_player_mut().inventory.add(stack, &items);
         game.select_hotbar(0);
         game.settle();
+        hover_clear_of_the_ground(&mut game);
         game.place_block();
         game.settle();
 
@@ -3484,6 +3584,7 @@ mod tests {
     fn cobble_can_be_placed() {
         let (mut game, ground) = game_looking_at_ground();
         hold(&mut game, "cubara:cobble");
+        hover_clear_of_the_ground(&mut game);
         game.place_block();
         game.settle();
         let registry = game.server().blocks_registry.clone().unwrap();
@@ -3724,6 +3825,7 @@ mod tests {
         let slot = game.host_player_mut().inventory.selected_slot() as usize;
         game.host_player_mut().inventory.set_slot(slot, Some(stack));
 
+        hover_clear_of_the_ground(&mut game);
         game.place_block();
         game.settle();
         let _ = furnace;
@@ -5372,6 +5474,20 @@ mod tests {
     }
 
     #[test]
+    fn a_command_pasted_with_its_slash_has_one() {
+        let mut game = Game::new();
+        game.open_console();
+        "/tp 1 2 3\r\n".chars().for_each(|c| game.console_push(c));
+        assert_eq!(game.console(), Some("/tp 1 2 3"));
+        "/x".chars().for_each(|c| game.console_push(c));
+        assert_eq!(game.console(), Some("/tp 1 2 3/x"), "a later slash is text");
+        "é".repeat(9_999).chars().for_each(|c| game.console_push(c));
+        assert!(game
+            .console()
+            .is_some_and(|text| text.len() <= MAX_CONSOLE + 1));
+    }
+
+    #[test]
     fn console_backspace_never_deletes_the_prompt() {
         let mut game = Game::new();
         game.open_console();
@@ -5457,6 +5573,260 @@ mod tests {
         game.advance(TICK_DT);
         game.advance(TICK_DT);
         assert_eq!(game.console_reply(), None, "still there after five seconds");
+    }
+
+    #[test]
+    fn a_tree_is_outlined_when_it_is_aimed_at() {
+        let mut game = game_with_assets();
+        game.advance(TICK_DT);
+        let terrain = game.server().terrain();
+        let log = game
+            .server()
+            .blocks_registry
+            .as_ref()
+            .unwrap()
+            .id_of("cubara:oak_log")
+            .unwrap();
+        let from = game.host_player().pos;
+        let [px, py, pz] = from.floor_block();
+        let at = |x: i32, y: i32, z: i32| game.server().world.block_at(x, y, z, terrain);
+        // The nearest generated trunk with two free cells beside it.
+        let mut found = None;
+        'out: for r in 0i32..160 {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    if dx.abs().max(dz.abs()) != r {
+                        continue;
+                    }
+                    let (x, z) = (px + dx, pz + dz);
+                    for y in py - 24..py + 32 {
+                        if at(x, y, z) == log
+                            && (1..=3).all(|i| at(x, y, z + i) == cubara_voxel::BlockId::AIR)
+                            && (1..=3).all(|i| at(x, y - 1, z + i) == cubara_voxel::BlockId::AIR)
+                        {
+                            found = Some([x, y, z]);
+                            break 'out;
+                        }
+                    }
+                }
+            }
+        }
+        let trunk = found.expect("a tree within 160 blocks of the start");
+        let half = cubara_voxel::Fixed::from_raw(cubara_voxel::fixed::ONE / 2);
+        let eye = cubara_voxel::FixedVec3::new(
+            cubara_voxel::Fixed::from_blocks(trunk[0]) + half,
+            cubara_voxel::Fixed::from_blocks(trunk[1])
+                + cubara_voxel::Fixed::from_raw(cubara_voxel::fixed::ONE * 3 / 4),
+            cubara_voxel::Fixed::from_blocks(trunk[2] + 2) + half,
+        );
+        *game.host_player_mut() = Player::new(eye, Angle::ZERO, Angle::ZERO);
+        game.server_mut().refresh_views();
+        for _ in 0..3 {
+            game.advance(TICK_DT);
+        }
+        assert_eq!(
+            game.host_player().target,
+            Some(trunk),
+            "the server mines the trunk"
+        );
+        assert_eq!(
+            game.selected_block(),
+            Some(trunk),
+            "no outline on the trunk aimed at"
+        );
+    }
+
+    #[test]
+    fn a_furnace_burns_after_new_world() {
+        let dir = scratch_dir("new-world-furnace");
+        let mut game = game_with_assets();
+        let burns = |game: &mut Game| {
+            for _ in 0..5 {
+                game.advance(TICK_DT);
+            }
+            let [x, y, z] = game.host_player().pos.floor_block();
+            let pos = [x + 2, y + 1, z];
+            let furnace = game
+                .server()
+                .blocks_registry
+                .as_ref()
+                .unwrap()
+                .id_of("cubara:furnace")
+                .unwrap();
+            game.server_mut().set_block(pos, furnace);
+            game.server_mut().add_furnace(pos);
+            let (raw, log) = (item(game, "cubara:raw_iron"), item(game, "cubara:oak_log"));
+            edit_furnace(game, pos, |f| {
+                f.input = Some((raw, 2));
+                f.fuel = Some((log, 4));
+            });
+            for _ in 0..260 {
+                game.advance(TICK_DT);
+            }
+            let f = *game.server().world.furnace_at(pos).unwrap();
+            f.output.is_some()
+        };
+        assert!(burns(&mut game), "not even in the first world");
+        let kept = game.new_world_in(&dir, 4242, "test").expect("replaced");
+        let after = burns(&mut game);
+        game.server_mut().save_to(&dir);
+        let mut again = game_with_assets();
+        assert!(again.load_from(&dir));
+        let reopened = burns(&mut again);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&kept);
+        assert!(after, "no furnace burns after New World");
+        assert!(reopened, "nor after closing and opening it");
+    }
+
+    /// O: after a jump (`/tp`, a death) every frame is drawn from where you
+    /// were or from where you are, none from in between.
+    #[test]
+    fn no_frame_is_drawn_from_halfway_a_jump() {
+        let mut game = game_with_assets();
+        for _ in 0..60 {
+            game.advance(TICK_DT);
+        }
+        let from = game.camera_pose().eye;
+        command(&mut game, "tp 2792 400 1792");
+        let to = glam::DVec3::new(2792.0, 400.0, 1792.0);
+        let mut halfway = Vec::new();
+        for _ in 0..12 {
+            // Four frames a tick: a display of 240 Hz.
+            game.advance(TICK_DT / 4.0);
+            let eye = game.camera_pose().eye;
+            let far = |p: glam::DVec3| (eye.x - p.x).abs() > 8.0;
+            if far(from) && far(to) {
+                halfway.push(eye.to_array().map(|v| v.round()));
+            }
+        }
+        assert!(halfway.is_empty(), "{} frames in between", halfway.len());
+    }
+
+    /// a change somebody else made, heard of at the moment of a click, is
+    /// among what is drawn again.
+    #[test]
+    fn a_change_heard_of_at_a_click_is_drawn_again() {
+        let cfg = Config {
+            world: std::path::PathBuf::from("cubara-nonexistent-together"),
+            autosave_ticks: 0,
+            ..Config::default()
+        };
+        let mut s = Session::open(&cfg);
+        let mut game = game_with_assets();
+        game.join_over(s.attach()).expect("joined");
+        for _ in 0..10 {
+            game.advance(TICK_DT);
+            s.advance(1, &cfg);
+        }
+        let [x, y, z] = game.me.player().pos.floor_block();
+        let stone = s.server.terrain().stone;
+        let mut lost = Vec::new();
+        for (n, click) in [(0, "none"), (1, "place"), (2, "furnace")] {
+            let at = [x + 3 + n, y + 3, z];
+            s.server.set_block(at, stone);
+            s.advance(1, &cfg);
+            // The window's events come first, then the frame.
+            match click {
+                "place" => game.place_block(),
+                "furnace" => game.click_furnace([x, y, z], PanelSlotKind::Fuel, 0),
+                _ => {}
+            }
+            let dirty = game.advance(TICK_DT);
+            let heard = game.world().block_at(at[0], at[1], at[2], game.terrain()) == stone;
+            let drawn = dirty.contains(&ChunkCoord::from_block(at[0], at[1], at[2]));
+            if heard && !drawn {
+                lost.push(click);
+            }
+        }
+        assert!(lost.is_empty(), "never drawn after a click: {lost:?}");
+    }
+
+    /// who dies far away and comes back at the start is not left standing
+    /// where they died.
+    #[test]
+    fn who_goes_out_of_sight_is_not_left_standing() {
+        let cfg = Config {
+            world: std::path::PathBuf::from("cubara-nonexistent-together"),
+            autosave_ticks: 0,
+            ..Config::default()
+        };
+        let mut s = Session::open(&cfg);
+        let (mut a, mut b) = (game_with_assets(), game_with_assets());
+        a.join_over(s.attach()).expect("a joins");
+        b.join_over(s.attach()).expect("b joins");
+        for g in [&mut a, &mut b] {
+            command(g, "tp 4000 330 1792");
+        }
+        let go = |a: &mut Game, b: &mut Game, s: &mut Session, ticks: u32| {
+            for _ in 0..ticks {
+                a.advance(TICK_DT);
+                b.advance(TICK_DT);
+                s.advance(1, &cfg);
+            }
+        };
+        go(&mut a, &mut b, &mut s, 300);
+        let sees = |g: &Game| {
+            g.others
+                .drawn(1.0)
+                .into_iter()
+                .map(|(id, p)| (id, p.pos))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sees(&a).len(), 1, "they stand side by side");
+        s.server.sim.player_mut(b.me_id).take_damage(255);
+        go(&mut a, &mut b, &mut s, 300);
+        assert!(sees(&a).is_empty(), "the dead is still standing there");
+        // And seen again when they are back.
+        command(&mut b, "tp 4000 330 1792");
+        go(&mut a, &mut b, &mut s, 300);
+        assert_eq!(sees(&a).len(), 1, "back again and not seen");
+    }
+
+    fn command(game: &mut Game, text: &str) {
+        if game.inventory_open() {
+            game.toggle_inventory();
+        }
+        game.open_console();
+        for c in text.chars() {
+            game.console_push(c);
+        }
+        game.console_submit();
+    }
+
+    /// The window's own game saves itself as often as a server does, so a crash
+    /// or an empty battery costs minutes and not the evening.
+    #[test]
+    fn the_windows_own_game_saves_itself_every_five_minutes() {
+        let game = Game::new();
+        assert_eq!(game.cfg.autosave_ticks, 60 * 60 * 5);
+    }
+
+    #[test]
+    fn a_world_kept_aside_is_said_on_the_screen() {
+        let dir = scratch_dir("said-on-screen");
+        let mut old = game_with_assets();
+        old.server_mut().save_to(&dir);
+        let level = dir.join("level.ron");
+        let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
+        let text = std::fs::read_to_string(&level).unwrap();
+        std::fs::write(
+            &level,
+            text.replacen(&version, "worldgen_version: 999999", 1),
+        )
+        .unwrap();
+
+        let mut game = game_with_assets();
+        assert!(!game.load_from(&dir));
+        let said = game.console_reply().unwrap_or_default().to_owned();
+        let kept = dir.with_file_name(format!(
+            "{}-unloaded-1",
+            dir.file_name().unwrap().to_string_lossy()
+        ));
+        let name = kept.file_name().unwrap().to_string_lossy().into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&kept);
+        assert!(said.contains(&name), "the screen says {said:?}");
     }
 }
 
