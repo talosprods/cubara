@@ -97,7 +97,7 @@ const WADE_SPEED: Fixed = Fixed::from_raw(WALK_SPEED.raw() / 2);
 const DEEP_WATER: i32 = 2;
 /// How far over the water's surface a bank's top may be for a swimmer to
 /// climb out onto it, blocks. The swimmer is lifted to exactly this height.
-const CLIMB_BANK: i32 = 1;
+const CLIMB_BANK: i32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Aabb {
