@@ -33,8 +33,21 @@ impl Shore {
     }
 }
 
-/// How many blocks of whole ground lie behind a shore that is dug into.
+/// How many blocks of whole ground lie behind a shore that a trench is dug into.
 const GROUND: i32 = 11;
+
+/// Numbers that look like chance and are the same on every machine.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: i32) -> i32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        ((self.0 >> 33) % n as u64) as i32
+    }
+}
 
 impl Rig {
     /// A world of this seed as it was generated.
@@ -51,6 +64,13 @@ impl Rig {
     /// Shores with [`GROUND`] blocks of whole ground behind them, outward from the origin
     /// and 200 blocks apart: of the sea, or of what stands higher.
     fn shores(&self, of_the_sea: bool, count: usize) -> Vec<Shore> {
+        let found = self.shores_with(GROUND, of_the_sea, count);
+        assert_eq!(found.len(), count, "too few shores");
+        found
+    }
+
+    /// The same with so much ground behind them, or fewer where there are no more.
+    fn shores_with(&self, ground: i32, of_the_sea: bool, count: usize) -> Vec<Shore> {
         let world = &self.s.world;
         let mut found: Vec<Shore> = Vec::new();
         for (x, z) in rings(12, 330) {
@@ -60,16 +80,17 @@ impl Rig {
             let far = |s: &Shore| (s.at[0] - x).abs().max((s.at[1] - z).abs()) > 200;
             let wet = world.column(x, z).water_top;
             if wet.is_some() && found.iter().all(far) {
-                let all = SIDES.iter().filter_map(|&side| self.shore([x, z], side));
+                let shore = |&side| self.shore([x, z], side, ground);
+                let all = SIDES.iter().filter_map(shore);
                 found.extend({ all }.find(|s| (s.top == SEA_LEVEL) == of_the_sea));
             }
         }
-        assert_eq!(found.len(), count, "too few shores");
         found
     }
 
-    /// The shore on the way from the wet column `at` to `side`, if whole ground is behind it.
-    fn shore(&self, [x, z]: [i32; 2], side: [i32; 2]) -> Option<Shore> {
+    /// The shore on the way from the wet column `at` to `side`, if so many blocks of whole
+    /// ground are behind it.
+    fn shore(&self, [x, z]: [i32; 2], side: [i32; 2], ground: i32) -> Option<Shore> {
         let world = &self.s.world;
         let along = |k: i32| [x + side[0] * k, z + side[1] * k];
         let wet = |k: i32| world.column(along(k)[0], along(k)[1]).water_top;
@@ -82,7 +103,7 @@ impl Rig {
         // Ground round every block that is dug, but for the river's own side.
         let solid = |[x, y, z]: Cell| world.is_solid_at(x, y, z, self.blocks);
         let [ax, az] = [side[1], side[0]];
-        let whole = (1..=GROUND).all(|k| {
+        let whole = (1..=ground).all(|k| {
             let [x, y, z] = shore.cell(k, 0);
             solid([x, y, z])
                 && solid([x, y - 1, z])
@@ -295,48 +316,73 @@ fn a_dam_across_a_river_leaves_no_mark() {
     assert!(built > 40, "only {built} blocks of dam");
 }
 
-/// Holes and walls anywhere near water, many at once: the water comes to rest, every cell
-/// of it is what the rule says, and once it is all put back the land is the generator's.
+impl Rig {
+    /// Digs a dozen boxes out or walls them up round `shore`, wherever the dice say: the
+    /// water comes to rest, every cell of it is what the rule says, and once it is all put
+    /// back the land is the generator's.
+    fn dig_anywhere(&mut self, name: &str, shore: &Shore, dice: &mut Dice) {
+        let (mut holes, mut walls) = (BTreeSet::new(), BTreeSet::new());
+        for _ in 0..12 {
+            let [x, y, z] = shore.cell(dice.below(12) - 4, dice.below(10) - 3);
+            let across = dice.below(9) - 4;
+            let from = [x + across * shore.side[1], y, z + across * shore.side[0]];
+            let size = [(); 3].map(|()| 1 + dice.below(3));
+            let of = if dice.below(3) == 0 {
+                &mut walls
+            } else {
+                &mut holes
+            };
+            for k in 0..size[0] * size[1] * size[2] {
+                let [i, j] = [k % size[0], k / size[0] % size[1]];
+                of.insert([from[0] + i, from[1] + j, from[2] + k / (size[0] * size[1])]);
+            }
+        }
+        // Only solid ground is dug out, and only open air or water walled up. No tree is
+        // touched: its leaves would fall.
+        let registry = self.s.blocks_registry.clone().expect("assets");
+        let of_a_tree = |p: &Cell| {
+            let name = registry.name_of(self.at(*p)).unwrap_or("");
+            name.ends_with("_log") || name.ends_with("_leaves")
+        };
+        let solid = |p: &Cell| self.s.world.is_solid_at(p[0], p[1], p[2], self.blocks);
+        let holes = holes.into_iter().filter(|p| solid(p) && !of_a_tree(p));
+        let holes: Vec<Cell> = holes.collect();
+        let walls: Vec<Cell> = walls.into_iter().filter(|p| !solid(p)).collect();
+        self.dig(name, &holes, &walls);
+        self.put_back(name, &holes, &walls);
+    }
+}
+
+/// Holes and walls anywhere near water, many at once, on flat banks and steep ones.
 #[test]
 fn digging_anywhere_near_water_leaves_no_mark() {
-    let mut rng = 7u64;
-    let mut below = |n: i32| {
-        rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        ((rng >> 33) % n as u64) as i32
-    };
+    let mut dice = Dice(7);
     for (seed, of_the_sea) in [(cubara_world::DEFAULT_SEED, false), (1, true)] {
         let mut rig = Rig::of_seed(seed);
-        for shore in rig.shores(of_the_sea, 4) {
+        let shores = rig.shores_with(1, of_the_sea, 4);
+        assert_eq!(shores.len(), 4, "too few shores");
+        for shore in shores {
             let name = format!("seed {seed}, digging at {shore:?}");
-            let (mut holes, mut walls) = (BTreeSet::new(), BTreeSet::new());
-            for _ in 0..12 {
-                let [x, y, z] = shore.cell(below(12) - 4, below(10) - 3);
-                let across = below(9) - 4;
-                let from = [x + across * shore.side[1], y, z + across * shore.side[0]];
-                let size = [1 + below(3), 1 + below(3), 1 + below(3)];
-                let into = if below(3) == 0 {
-                    &mut walls
-                } else {
-                    &mut holes
-                };
-                for k in 0..size[0] * size[1] * size[2] {
-                    let [i, j] = [k % size[0], k / size[0] % size[1]];
-                    into.insert([from[0] + i, from[1] + j, from[2] + k / (size[0] * size[1])]);
-                }
+            rig.dig_anywhere(&name, &shore, &mut dice);
+        }
+    }
+}
+
+/// The same at as many places as there is time for, by hand:
+/// `CUBARA_DIG_PLACES=100 cargo test --release -p cubara-server --test fluids hunt_for_a_mark
+/// -- --ignored --nocapture`.
+#[test]
+#[ignore = "a hunt over many places, by hand"]
+fn hunt_for_a_mark() {
+    let places = std::env::var("CUBARA_DIG_PLACES").map_or(10, |n| n.parse().expect("a number"));
+    let mut dice = Dice(places as u64);
+    for seed in [cubara_world::DEFAULT_SEED, 1, 2, 99, 0xCAFE] {
+        let mut rig = Rig::of_seed(seed);
+        for of_the_sea in [false, true] {
+            for shore in rig.shores_with(1, of_the_sea, places) {
+                let name = format!("seed {seed}, digging at {shore:?}");
+                rig.dig_anywhere(&name, &shore, &mut dice);
             }
-            // Only solid ground is dug out, and only open air or water walled up. No tree
-            // is touched: its leaves would fall.
-            let registry = rig.s.blocks_registry.clone().expect("assets");
-            let of_a_tree = |p: &Cell| {
-                let name = registry.name_of(rig.at(*p)).unwrap_or("");
-                name.ends_with("_log") || name.ends_with("_leaves")
-            };
-            let solid = |p: &Cell| rig.s.world.is_solid_at(p[0], p[1], p[2], rig.blocks);
-            let holes = holes.into_iter().filter(|p| solid(p) && !of_a_tree(p));
-            let holes: Vec<Cell> = holes.collect();
-            let walls: Vec<Cell> = walls.into_iter().filter(|p| !solid(p)).collect();
-            rig.dig(&name, &holes, &walls);
-            rig.put_back(&name, &holes, &walls);
         }
     }
 }
