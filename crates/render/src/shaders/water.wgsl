@@ -165,11 +165,10 @@ fn vs_main(in: VsIn) -> WaterOut {
 
     var out: WaterOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    // In the dark water keeps less of it: no lake outshines the sky over it.
     // The daylight of the cell the face looks into (`light.wgsl`; word 0,
     // bits 24-27): one level for the whole face, so it goes into the face's
     // light here. Water under a roof of rock is as dark as the rock.
-    let hour_light = face_light(normal);
+    let hour_light = water_light(face);
     // And it turns into what the level above shows there (bits 28-31) over
     // level 0's band, as the land beside it does (`mesh.wgsl`): a pond in a
     // tree's shade fades into the open water the level above draws, and
@@ -178,7 +177,7 @@ fn vs_main(in: VsIn) -> WaterOut {
     let parent_sky = sky_curve(f32(in.packed0 >> 28u));
     let metric = morph_metric(on_lattice, node_floor(origin.y), 0u);
     let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);
-    let light = hour_light * (frame.zenith.w * seen_light(sky, hour_light));
+    let light = hour_light * seen_light(sky, hour_light);
     // A sheet of falling water is as opaque whatever stands behind it: its
     // sides take their own opacity and not the way through to the bed.
     let sheet = flow_dir == FALLING && normal.y == 0.0 && fall_alpha > 0.0;
@@ -202,7 +201,7 @@ fn vs_main(in: VsIn) -> WaterOut {
 
 @fragment
 fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
-    // Lit as a block's face is (`face.wgsl`), in `vs_main`.
+    // Lit in `vs_main` (`face.wgsl`'s `water_light`).
     let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
     let runs = in.light.y >> 16u;
     let tex = textureSample(block_textures, block_sampler, in.uv, runs & 0xFFFu);

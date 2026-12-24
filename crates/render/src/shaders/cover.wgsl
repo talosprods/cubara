@@ -49,9 +49,9 @@
 // (`ChunkArena::encode_late_covers`) -- and, drawn indirectly, must read
 // neither builtin (`scripts/check-architecture.sh`, Rule 5).
 //
-// Lit as the trees are (`trees.wgsl`): from the frame uniform -- the sun, the
-// hemisphere ambient (`face.wgsl`'s `face_light`), fog and haze as
-// `mesh.wgsl` -- the raised face with its own baked shade, the walls open.
+// Lit from the frame uniform: the light of a block's face (`face.wgsl`'s
+// `block_light`), fog and haze as `mesh.wgsl` -- the raised face with its own
+// baked shade, the walls open.
 
 @group(1) @binding(0) var<storage, read> node_origins: array<vec4<f32>>;
 // How late each node stands, by slot (`ChunkArena`'s `late`): 0 at rest.
@@ -68,7 +68,7 @@ struct VsIn {
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    @location(0) @interpolate(flat) normal: vec3<f32>,
+    @location(0) @interpolate(flat) light: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) layer: u32,
     @location(3) world_pos: vec3<f32>,
@@ -100,7 +100,7 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
     var out: VsOut;
     // Nowhere: past the far end of a reverse-z depth range, so clipped.
     out.clip_pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-    out.normal = vec3<f32>(0.0, 1.0, 0.0);
+    out.light = vec3<f32>(0.0);
     out.uv = vec2<f32>(0.0, 0.0);
     out.layer = 0u;
     out.world_pos = vec3<f32>(0.0, 0.0, 0.0);
@@ -167,14 +167,14 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
     }
 
     var p: vec3<f32>;
-    var n: vec3<f32>;
+    var face: u32;
     var uv: vec2<f32>;
     var shade = 1.0;
     switch part {
         case 0u: {
             // The raised face, tiled and shaded as the face itself.
             p = vec3<f32>(x, foot + lift, z);
-            n = vec3<f32>(0.0, 1.0, 0.0);
+            face = 2u;
             uv = vec2<f32>(a * extent_z, b * extent_x);
             let ao_width = f32(1u << ao_width_log2);
             let ao_floor_scaled = mix(frame.ambient.z, 1.0, 1.0 - 1.0 / ao_width);
@@ -184,14 +184,14 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
             // The wall across x on the eye's side: along z by `a`, up by `b`.
             let wx = select(x0, x0 + extent_x, high_x);
             p = vec3<f32>(wx, foot + b * lift, z);
-            n = vec3<f32>(select(-1.0, 1.0, high_x), 0.0, 0.0);
+            face = select(1u, 0u, high_x);
             uv = vec2<f32>(a * extent_z, (1.0 - b) * lift);
         }
         default: {
             // The wall across z on the eye's side: along x by `b`, up by `a`.
             let wz = select(z0, z0 + extent_z, high_z);
             p = vec3<f32>(x, foot + a * lift, wz);
-            n = vec3<f32>(0.0, 0.0, select(-1.0, 1.0, high_z));
+            face = select(5u, 4u, high_z);
             uv = vec2<f32>(b * extent_x, (1.0 - a) * lift);
         }
     }
@@ -202,7 +202,7 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
     let world_pos = p + sign(p - centre) * (CRACK_SEAL * distance(p, frame.eye.xyz));
 
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    out.normal = n;
+    out.light = block_light(face);
     out.uv = uv;
     out.layer = select(wall_layer, tex_layer, part == 0u);
     out.world_pos = world_pos;
@@ -213,7 +213,7 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
 @fragment
 fn fs_cover(in: VsOut) -> @location(0) vec4<f32> {
     let tex = textureSample(block_textures, block_sampler, in.uv, in.layer).rgb;
-    let lit = tex * face_light(in.normal) * in.shade;
+    let lit = tex * in.light * in.shade;
     let dist = distance(in.world_pos, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, in.world_pos, frame.haze, frame.anchor.y));

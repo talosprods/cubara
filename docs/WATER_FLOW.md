@@ -830,9 +830,9 @@ All run in the classic prototype unless marked.
   and becomes a source, and a bay grows from there. In 85% of river columns there is no
   layer under the top to dig beside (D7's count); the trench then runs by the top
   block alone. **Right beside a step of the river nothing comes into the trench**: water
-  runs to the nearest drop (4.3), and for that column it is the river's own step. The
-  same trench a few blocks on fills. (On the land of world version 9: [12, -492] and
-  [364, -219] of seed 26719232079233006.)
+  runs to the nearest drop (4.3), and for that column it is the river's own step. (On
+  the land of world version 9: [12, -492] and [364, -219] of seed 26719232079233006.
+  The other eleven banks that the test digs fill, one to seven blocks.)
 - **A river dammed.** The dam's blocks replace pinned cells and nothing else moves
   (measured: after 15 dam blocks, 15 cells differ from the generator). Taken out, every
   cell heals (measured: 0 differ, on a level stretch; at a step and at a corner of a

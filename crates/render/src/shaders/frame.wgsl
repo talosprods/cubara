@@ -10,7 +10,8 @@ struct Frame {
     sun_dir: vec4<f32>,
     // .rgb its colour, .w diffuse_weight.
     sun_color: vec4<f32>,
-    // .x ambient_low, .y ambient_high, .z ao_floor.
+    // .xy the level direction toward the sun, x and z, for `shade`'s walls;
+    // .z ao_floor.
     ambient: vec4<f32>,
     // .rgb the haze's colour at the horizon, and the sky's; under water, the
     // water's. .w 1 while the sky has a gradient (`sky_colour.wgsl`).
@@ -40,16 +41,24 @@ struct Frame {
     // the water that runs, in seconds, 0 to 256 (`water.rs`'s
     // `frame_uniform`).
     water: vec4<f32>,
-    // .rgb the colour of the ambient term: the shade's own.
-    ambient_color: vec4<f32>,
-    // .rgb the sky straight up. .w the share of its light that water keeps
-    // (`sky.rs`'s `water_share`): below 1 only in the dark.
+    // .rgb the light of the sky alone (`render.rs`'s `Shade`): on a face that
+    // looks up, down, to the sun's side of the sky and to the other.
+    shade: array<vec4<f32>, 4>,
+    // .rgb the whole light on each of a block's six faces (`face.wgsl`'s
+    // `block_light`), and then on each of water's (`water_light`).
+    faces: array<vec4<f32>, 12>,
+    // .rgb the sky straight up.
     zenith: vec4<f32>,
     // .xyz toward the sun, also while the moon lights the land; .w how strong
     // the glow round it is.
     sky_sun: vec4<f32>,
     // .rgb the glow's colour.
     glow: vec4<f32>,
+    // .rgb the sky at the horizon and some way up (`air.rs`), each on the
+    // sun's side in [0] and on the other in [1]. sky_low's two .w are the x and
+    // the z of the way over the ground to the sun, one long.
+    sky_low: array<vec4<f32>, 2>,
+    sky_middle: array<vec4<f32>, 2>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

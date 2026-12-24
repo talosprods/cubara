@@ -620,9 +620,10 @@ pub struct ChunkArena {
     lifted: LiftedSlots,
 
     /// One cover per origin slot (issue #492; [`crate::dissolve`]): read by
-    /// `dissolve.wgsl` only, and only for the nodes drawn through it, whose
-    /// cover [`set_cover`](Self::set_cover) wrote -- so a slot's entry is
-    /// not written when a node takes it.
+    /// `dissolve.wgsl` for the nodes drawn through it, and by
+    /// `tree_dissolve.wgsl` for **every** tree in the frame while anything
+    /// dissolves -- so a slot's entry is right for each node that holds one:
+    /// written when a node takes it, and all of them once at the start.
     covers_buffer: wgpu::Buffer,
     covers_bind_group: wgpu::BindGroup,
     /// The CPU copy of `covers_buffer`, and the range of it changed since
@@ -896,7 +897,7 @@ impl ChunkArena {
             covers_buffer,
             covers_bind_group,
             covers: vec![crate::dissolve::FULL; MAX_NODES as usize],
-            covered: None,
+            covered: Some((0, MAX_NODES - 1)),
             dissolving: Vec::new(),
             dissolving_draws: 0,
             late_bands: crate::late::LateBands::OFF,
@@ -1165,6 +1166,9 @@ impl ChunkArena {
         // subtraction, then a small number the GPU's `f32` holds exactly.
         let place = NodeBox::new(origin, local_aabb);
         let o = anchor::offset(origin, self.anchor);
+        // Drawn everywhere, whatever the last node of this slot was: while a swap
+        // dissolves, every tree in the frame reads its node's cover.
+        self.write_cover(node_index, crate::dissolve::FULL);
         // Placed at its place: a slide lowers it with `set_lift`.
         self.origins[node_index as usize] = [o.x, o.y, o.z, scale];
         queue.write_buffer(
@@ -1277,6 +1281,15 @@ impl ChunkArena {
         };
         slot.cover = cover;
         let i = slot.node_index;
+        self.write_cover(i, cover);
+    }
+
+    /// Slot `i`'s cover, for the next [`flush_covers`](Self::flush_covers); nothing
+    /// if it is that already.
+    fn write_cover(&mut self, i: u32, cover: [f32; 2]) {
+        if self.covers[i as usize] == cover {
+            return;
+        }
         self.covers[i as usize] = cover;
         self.covered = Some(match self.covered {
             Some((lo, hi)) => (lo.min(i), hi.max(i)),

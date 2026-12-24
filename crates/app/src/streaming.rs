@@ -225,14 +225,17 @@ fn rises_of<S: BuildHasher>(arriving: &[NodeKey], held: &HashSet<NodeKey, S>) ->
 /// How far a drawn node sinks before it leaves (issue #380, amendment A):
 /// its swap's [`swap_delta`] when the selection draws its space with other
 /// nodes -- finer (it split) or coarser (it merged) -- and 0 when nothing
-/// selected does (its space left the render distance) or it is still
-/// selected (the search is sure nothing of it can be seen): those leave at
-/// once, as every node did before. `tiling` is scratch.
+/// selected does (its space left the render distance), which leaves at once,
+/// as every node did before. [`Leaving::UNSEEN`] for one still selected: the
+/// search is sure nothing of it can be seen. `tiling` is scratch.
 fn sink_of(node: NodeKey, selection: &Selection, tiling: &mut Vec<NodeKey>) -> f32 {
     tiling.clear();
     selection.tiling(node, tiling);
-    if tiling.is_empty() || tiling.contains(&node) {
+    if tiling.is_empty() {
         return 0.0;
+    }
+    if tiling.contains(&node) {
+        return Leaving::UNSEEN;
     }
     swap_delta(tiling.iter().map(|n| n.level).fold(node.level, u32::max))
 }
@@ -2510,11 +2513,10 @@ impl NodeStreaming {
         &mut self,
         renderer: &mut Renderer,
         world: &World,
-        mut done: SearchDone,
+        done: SearchDone,
         laps: &mut impl Laps,
     ) {
-        done.drop_sky_built_in(world);
-        let Answered { unload, load } = self.take_answer(done);
+        let Answered { unload, load } = self.take_answer_today(world, done);
         renderer.apply_node_updates(leaving(unload, &self.selection), std::iter::empty());
         laps.count(Count::Asked, load.len() as u64);
         // One snapshot for the whole batch (issue #387 decision 2): every job
@@ -2522,6 +2524,13 @@ impl NodeStreaming {
         let snapshot = Arc::new(world.snapshot());
         self.mesh_pool
             .request_all(&snapshot, &self.registry, &self.layer_of, load, self.blocks);
+    }
+
+    /// [`take_answer`](Self::take_answer), less what `world` says has changed
+    /// since the search began ([`SearchDone::drop_sky_built_in`]).
+    fn take_answer_today(&mut self, world: &World, mut done: SearchDone) -> Answered {
+        done.drop_sky_built_in(world);
+        self.take_answer(done)
     }
 
     /// [`follow_visibility`](Self::follow_visibility)'s bookkeeping, apart
@@ -3791,7 +3800,8 @@ mod tests {
 
     /// Issue #380, amendment A: a node the selection draws with others
     /// sinks one cell of the coarser level before it leaves; one whose space
-    /// nothing selected draws, or that is still selected, leaves at once.
+    /// nothing selected draws leaves at once, and one that is still selected is
+    /// only no longer seen.
     #[test]
     fn a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all() {
         let node = NodeKey::new(2, [0, 0, 0]);
@@ -3804,12 +3814,12 @@ mod tests {
         assert_eq!(sink_of(node, &merged, &mut tiling), 4.0);
         assert_eq!(
             sink_of(node.each_child().next().unwrap(), &split, &mut tiling),
-            0.0
+            Leaving::UNSEEN
         );
         let gone = Selection::of([NodeKey::new(3, [9, 0, 0])]);
         assert_eq!(sink_of(node, &gone, &mut tiling), 0.0);
         let kept = Selection::of([node]);
-        assert_eq!(sink_of(node, &kept, &mut tiling), 0.0);
+        assert_eq!(sink_of(node, &kept, &mut tiling), Leaving::UNSEEN);
         // The renderer is handed each id with its sink.
         assert_eq!(
             leaving(vec![to_node_id(node)], &merged),
@@ -4579,7 +4589,7 @@ mod tests {
         let selected = selection_round(center);
         let here = NodeKey::containing(center, 0);
         let built_in = NodeKey::containing(ChunkCoord::new(3, 5, -2), 0);
-        let mut done = SearchDone {
+        let done = SearchDone {
             sky: vec![here, built_in],
             ..answer_of(&s, center, selected.iter().copied(), [here, built_in])
         };
@@ -4591,8 +4601,7 @@ mod tests {
             -2 * 16 + 7,
             cubara_voxel::BlockId::STONE,
         );
-        done.drop_sky_built_in(&world);
-        let answered = s.take_answer(done);
+        let answered = s.take_answer_today(&world, done);
         assert_eq!(answered.load, [(built_in, None)], "only what was built in");
         assert!(s.resident.contains(&here) && !s.resident.contains(&built_in));
     }

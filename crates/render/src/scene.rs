@@ -49,6 +49,12 @@ pub struct Encoded {
     pub water: bool,
     /// Draws of the sky (`sky_pass.rs`): none for a frame without an hour.
     pub sky: u32,
+    /// Tiles of the clouds' next map drawn before the pass (`clouds.rs`):
+    /// none without clouds, and in most frames of a fast machine.
+    pub cloud_tiles: u32,
+    /// Strips of the finished sky's next map drawn before the pass
+    /// (`sky_pass.rs`): none while the clock stands still.
+    pub sky_strips: u32,
     /// The under-water tint was drawn: only for a frame whose eye is in
     /// water.
     pub tint: bool,
@@ -152,9 +158,10 @@ pub struct WaterFrame<'a> {
 }
 
 /// Where [`SceneRenderer::encode_scene`] writes the two timestamps bracketing
-/// the main scene pass (terrain + figures + outline -- not the overlay text
-/// pass, which is comparatively free and not what a caller measuring draw
-/// cost wants included).
+/// the frame's passes: what is drawn of the sky's maps if any is, the main pass
+/// (terrain, figures, outline) and the water's -- not the overlay text pass,
+/// which is comparatively free and not what a caller measuring draw cost wants
+/// included.
 ///
 /// The caller owns the query set, any resolve/readback buffers, and the
 /// bookkeeping that makes reading them back safe ([`crate::TimestampRing`]);
@@ -169,9 +176,9 @@ pub struct WaterFrame<'a> {
 /// wgpu-core code path this crate doesn't use.
 pub struct GpuTimestamps<'a> {
     pub query_set: &'a wgpu::QuerySet,
-    /// Index written just before the main pass begins.
+    /// Index written just before the first of them begins.
     pub begin: u32,
-    /// Index written just after the main pass ends.
+    /// Index written just after the last of them ends.
     pub end: u32,
 }
 
@@ -1044,6 +1051,19 @@ impl SceneRenderer {
         }
     }
 
+    /// Draw the clouds the next frame shows at once and at exactly its moment:
+    /// for a picture that stands alone. A window draws them a little every
+    /// frame.
+    pub fn finish_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.sky.finish(device, queue);
+    }
+
+    /// The finished sky's map that shows stays for a frame at `hour`.
+    #[cfg(test)]
+    pub(crate) fn hold_the_sky(&mut self, hour: f32) {
+        self.sky.hold(hour);
+    }
+
     /// Swap a finished lighting rebuild in: every pipeline at once, so the
     /// nodes of a dissolving swap are never lit by another lighting than
     /// their neighbours, nor the water by another than its shore.
@@ -1093,7 +1113,8 @@ impl SceneRenderer {
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
         self.eye = eye;
-        self.sky.write(queue, view_proj, lighting.heavens);
+        let height = eye.y + anchor[1] as f32;
+        self.sky.set(height, lighting.fog_end, lighting.heavens);
         self.set_lighting(device, lighting);
     }
 
@@ -1110,6 +1131,7 @@ impl SceneRenderer {
             FrameUniform::FOG_OFFSET,
             bytemuck::bytes_of(&FrameUniform::moving_fog(range)),
         );
+        self.sky.set_fog_end(range.1);
     }
 
     /// The colour of the water's haze for an eye `depth` blocks under the
@@ -1153,6 +1175,28 @@ impl SceneRenderer {
         // Non-blocking: picks up a set_lighting rebuild if one finished
         // since last frame, otherwise costs one channel check and returns.
         self.poll_lighting_rebuild();
+        // An eye in water has the water's colour in the frame's uniform, and
+        // sees no sky.
+        let in_water = frame.water.as_ref().is_some_and(|w| w.view.under_water);
+        // The frame's time begins with the first of its passes: what is drawn of
+        // the sky's maps if any is, else the main one.
+        let mut begin = frame
+            .gpu_timestamps
+            .as_ref()
+            .map(|ts| wgpu::ComputePassTimestampWrites {
+                query_set: ts.query_set,
+                beginning_of_pass_write_index: Some(ts.begin),
+                end_of_pass_write_index: None,
+            });
+        (encoded.cloud_tiles, encoded.sky_strips) = self.sky.prepare(
+            device,
+            queue,
+            encoder,
+            &self.camera_bind_group,
+            !in_water,
+            &mut begin,
+        );
+        let begun = begin.is_none();
 
         let SceneFrame {
             arena,
@@ -1337,16 +1381,18 @@ impl SceneRenderer {
             // `_INSIDE_PASSES` tier (neither of which this uses).
             //
             // A frame with water in view ends in a second pass (below), so
-            // the end write moves to it: the span still covers the frame.
+            // the end write moves to it, as the begin write has moved to the
+            // sky's own passes if there were any: the span covers the frame.
             let water_pass = in_water || water.is_some_and(|w| w.arena.drawn_indices() > 0);
-            let timestamp_writes =
-                gpu_timestamps
-                    .as_ref()
-                    .map(|ts| wgpu::RenderPassTimestampWrites {
-                        query_set: ts.query_set,
-                        beginning_of_pass_write_index: Some(ts.begin),
-                        end_of_pass_write_index: (!water_pass).then_some(ts.end),
-                    });
+            let timestamp_writes = gpu_timestamps
+                .as_ref()
+                .map(|ts| wgpu::RenderPassTimestampWrites {
+                    query_set: ts.query_set,
+                    beginning_of_pass_write_index: (!begun).then_some(ts.begin),
+                    end_of_pass_write_index: (!water_pass).then_some(ts.end),
+                })
+                // With both elsewhere this pass has no write of its own to ask.
+                .filter(|_| !(begun && water_pass));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

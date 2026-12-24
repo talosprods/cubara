@@ -390,7 +390,9 @@ impl Dissolves {
         for (id, cover) in out.covers.iter_mut() {
             *cover = self.cover_of(*id, fade);
         }
-        out.covers.retain(|(id, _)| !out.gone.contains(id));
+        // In order, as `entries` was gone through.
+        out.covers
+            .retain(|(id, _)| out.gone.binary_search(id).is_err());
     }
 }
 

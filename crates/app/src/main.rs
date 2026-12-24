@@ -182,8 +182,6 @@ struct App {
     /// The hour the frames are lit by (`--time`, `--day-seconds`); `None`
     /// only for a measuring window without either.
     hour: Option<day::Hour>,
-    /// `--sky-gradient`.
-    sky_gradient: bool,
     /// `--no-tune`: never start the start-up `--bench tune` child.
     no_tune: bool,
     /// The far terrain's quads this many times as wide on screen as its
@@ -623,6 +621,8 @@ impl App {
             options::OptionsKey::Quality(q) => self.set_far_quality(q),
             options::OptionsKey::Auto | options::OptionsKey::Benchmark => self.start_tuning(),
             options::OptionsKey::FrameCap => self.apply_frame_cap(),
+            // Every frame reads it.
+            options::OptionsKey::Sky => {}
         }
     }
 
@@ -727,7 +727,10 @@ impl ApplicationHandler for App {
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // Before the surface is configured: the frame cap decides its present
         // mode (issue #425).
-        self.settings = settings::load(&self.paths.settings).unwrap_or_default();
+        self.settings = settings::Settings {
+            sky_asked: self.settings.sky_asked,
+            ..settings::load(&self.paths.settings).unwrap_or_default()
+        };
         let (cap, window_use, wanted) = (self.settings.frame_cap, self.window_use(), self.present);
         let rings = ring_schedule::Rings::at(self.settings.far, self.rings);
         let (mut renderer, mesh_assets) = Renderer::new(
@@ -1210,8 +1213,12 @@ impl ApplicationHandler for App {
                 // The hour, from the server's clock: into the frame's uniform,
                 // no pipeline built.
                 if let Some(hour) = self.hour {
-                    renderer.set_sky_gradient(self.sky_gradient);
-                    renderer.set_hour(hour.share(self.game.clock_ticks()));
+                    let moment = day::Moment {
+                        days: hour.days(self.game.clock_ticks()),
+                        seed: self.game.world().seed(),
+                        sky: self.settings.sky_shown(),
+                    };
+                    moment.set(renderer, self.settings.far);
                 }
                 // Whether the eye is under water, and where the water has to
                 // be opaque by (issue #341): the world's and the rings' to
@@ -1482,11 +1489,14 @@ fn main() {
             .position(|a| a == name)
             .map(|i| args.get(i + 1).map(String::as_str).unwrap_or(""))
     };
-    // `--sky-gradient on|off`: the sky from the haze's colour at the horizon
-    // to a deeper one overhead, or the one colour, wherever there is an hour.
-    let sky_gradient = time_flag("--sky-gradient").map_or(cubara_render::sky::GRADIENT, |text| {
-        day::parse_on_off(text).unwrap_or_else(|| {
-            eprintln!("--sky-gradient needs on or off");
+    // `--sky flat|clear|clouds`: what the sky shows wherever there is an hour,
+    // in place of the settings' choice, until `[S]` makes another; without
+    // either it goes with the far terrain's quality, and has clouds from Medium
+    // up. `--day N`: which day of the world a `--time` is in, 0 the first: each
+    // has its own clouds.
+    let sky = time_flag("--sky").map(|text| {
+        settings::SkyDetail::parse(text).unwrap_or_else(|| {
+            eprintln!("--sky needs flat, clear or clouds");
             std::process::exit(2);
         })
     });
@@ -1501,16 +1511,35 @@ fn main() {
             std::process::exit(2);
         })
     });
-    let hour = time_flag("--time").map(|text| {
-        let share = day::parse_time(text).unwrap_or_else(|| {
-            eprintln!("--time needs a share of the day (0 to under 1) or HH:MM, e.g. 19:30");
+    let day = time_flag("--day").map_or(0, |text| {
+        text.parse::<u32>().unwrap_or_else(|_| {
+            eprintln!("--day needs a whole number, 0 for the first day");
+            std::process::exit(2);
+        })
+    });
+    // Several of them for `--screenshot` (`day::parse_times`).
+    let hours: Vec<day::Moment> = time_flag("--time").map_or(Vec::new(), |text| {
+        let shares = day::parse_times(text).unwrap_or_else(|| {
+            eprintln!(
+                "--time needs a share of the day (0 to under 1) or HH:MM, e.g. 19:30; \
+                 --screenshot also takes several (06:30,12:00) or a film (17:00..21:30/200)"
+            );
             std::process::exit(2);
         });
-        day::Moment {
-            share,
-            gradient: sky_gradient,
-        }
+        shares
+            .into_iter()
+            .map(|share| day::Moment {
+                days: f64::from(day) + f64::from(share),
+                seed: cubara_world::World::new().seed(),
+                sky,
+            })
+            .collect()
     });
+    if hours.len() > 1 && !args.iter().any(|a| a == "--screenshot") {
+        eprintln!("only --screenshot shows several times: give --time one");
+        std::process::exit(2);
+    }
+    let hour = hours.first().copied();
     let day_seconds = time_flag("--day-seconds").map(|text| {
         day::parse_day_seconds(text).unwrap_or_else(|| {
             eprintln!("--day-seconds needs a number of seconds above 0, e.g. 120");
@@ -1757,6 +1786,7 @@ fn main() {
                     rings,
                     &eyes,
                     hour,
+                    far_quality_of(&args),
                 );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
@@ -2003,6 +2033,7 @@ fn main() {
                     &bench::GATE_EYES,
                     // What is written to the settings is chosen as ever.
                     None,
+                    None,
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
@@ -2013,9 +2044,9 @@ fn main() {
                         gpu: bench::adapter_name().unwrap_or_default(),
                     }),
                     by_hand: false,
-                    // Not the benchmark's to decide: `accept_tuned` keeps
-                    // whatever the settings file says.
-                    frame_cap: settings::FrameCap::default(),
+                    // The rest is not the benchmark's to decide:
+                    // `accept_tuned` keeps what the settings file says.
+                    ..settings::Settings::default()
                 };
                 // The player may have picked a quality by hand while this ran;
                 // theirs stands, and the file is left as they wrote it.
@@ -2047,10 +2078,10 @@ fn main() {
                 floor: flag("--floor").and_then(|n| n.parse().ok()).unwrap_or(0),
                 eye,
                 squash,
-                far: args
+                far: far_quality_of(&args).or(args
                     .iter()
                     .any(|a| a == "--far")
-                    .then_some(far_streaming::FarQuality::High),
+                    .then_some(far_streaming::FarQuality::High)),
                 far_quad_scale,
                 far_trees,
                 // Without `--far` too: the near ground the game draws.
@@ -2155,7 +2186,7 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, hour, cracks);
+        screenshot::run(path, view, menu, &paths, &hours, cracks);
         return;
     }
 
@@ -2201,8 +2232,11 @@ fn main() {
         present,
         frame_latency,
         pace: args.iter().any(|a| a == "--pace").then(Pace::new),
-        sky_gradient,
-        hour: day::Hour::of_flags(hour.map(|m| m.share), day_seconds, window_walk),
+        settings: settings::Settings {
+            sky_asked: sky,
+            ..settings::Settings::default()
+        },
+        hour: day::Hour::of_flags(hour.map(|m| m.days), day_seconds, window_walk),
         ..App::default()
     };
     // A benchmark is not somebody's game: it keeps nothing.
@@ -2225,6 +2259,22 @@ fn transition_of(args: &[String]) -> cubara_render::Transition {
             std::process::exit(2);
         }
     }
+}
+
+/// `--far-quality off|low|medium|high`: the far terrain's quality, held. For
+/// `--bench gate`, which else goes from the best down until one meets the
+/// target, and for `--bench N`, which else has no far terrain. A name it does
+/// not know stops the run rather than falling back, like `--size`.
+fn far_quality_of(args: &[String]) -> Option<far_streaming::FarQuality> {
+    let i = args.iter().position(|a| a == "--far-quality")?;
+    let named = args
+        .get(i + 1)
+        .and_then(|name| far_streaming::FarQuality::parse(name));
+    if named.is_none() {
+        eprintln!("--far-quality needs off, low, medium or high");
+        std::process::exit(2);
+    }
+    named
 }
 
 /// [`transition_of`], without the exit.

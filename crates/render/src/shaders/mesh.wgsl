@@ -68,7 +68,7 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    // The face's light (`face.wgsl`'s `face_light`), three half floats,
+    // The face's light (`face.wgsl`'s `block_light`), three half floats,
     // resolved once per *vertex* rather than once per *fragment*:
     // greedy-meshed faces never bend across a triangle, so there is nothing
     // to interpolate, and the fragment stage reads no uniform for it.
@@ -244,7 +244,7 @@ fn vs_main(in: VsIn) -> VsOut {
         select(clip.z, clip.z * LIFTED_DEPTH_SCALE, node_lifted(node_origin.y)),
         clip.w,
     );
-    let light = face_light(FACE_NORMALS[face]);
+    let light = block_light(face);
     // Daylight (`light.wgsl`, `docs/LIGHT.md` §6.3): the level at this corner
     // (word 0, bits 24-27), turning into what the level above shows here
     // (bits 28-31) over the rings' band (`light_turned`), whether or not the
