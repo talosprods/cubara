@@ -7332,6 +7332,35 @@ fn the_sky_is_the_hazes_colour_in_every_direction() {
     }
 }
 
+/// **The sky's colours run without edges.** At night one step of the screen's
+/// 256 is about eight rows of this picture high; with a row's pixels all
+/// rounded alike, the edges between the steps show as bands.
+#[test]
+fn the_nights_sky_has_no_bands() {
+    let light = starless(0.0).with_sky_gradient(true);
+    let Some(frame) = sky_picture_of((64, 512), glam::Vec3::Z, light) else {
+        headless::skip_or_require_gpu("the_nights_sky_has_no_bands");
+        return;
+    };
+    // From the top down to the horizon.
+    let rows: Vec<&[u8]> = frame.pixels.chunks(64 * 4).take(256).collect();
+    for channel in 0..3 {
+        let commonest = |row: &&[u8]| {
+            let mut of = [0u32; 256];
+            row.chunks(4)
+                .for_each(|px| of[usize::from(px[channel])] += 1);
+            f64::from(of.into_iter().max().unwrap()) / 64.0
+        };
+        let alike = rows.iter().map(commonest).sum::<f64>() / rows.len() as f64;
+        eprintln!("channel {channel}: {alike:.3} of a row is one value");
+        assert!(alike < ROW_ALIKE, "channel {channel}: {alike:.3} of a row");
+    }
+}
+
+/// The most of a row that may be one value, on average. Chosen, not derived:
+/// 0.64 to 0.71 by the formula, and 0.996 with every pixel rounded alike.
+const ROW_ALIKE: f64 = 0.85;
+
 /// The night's sky over the far land: the moon, the stars, the horizon low.
 #[test]
 fn the_moon_and_the_stars_over_the_land() {

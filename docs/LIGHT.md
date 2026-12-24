@@ -669,6 +669,7 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `the_sky_changes_smoothly` (every second of a 50-minute day: the sky and six grey faces, 2 of 255) | a jump from sun to moon; the haze in linear light |
 | `the_sun_is_down_exactly_in_the_dark` (#368) | the path and #367's shares do not fit |
 | `the_sky_is_the_hazes_colour_in_every_direction` (eight hours, three views, every pixel but those round the sun, 2 of 255) | the sky and the haze drift apart, in the shader or on the CPU; a colour in bands |
+| `the_nights_sky_has_no_bands` (how much of a row is one value) | every pixel rounded alike |
 | `a_new_hour_builds_no_pipeline` (a day in 100 frames; counts pipelines) | a colour went back into a constant |
 | `every_scene_shader_shows_one_hour` (white voxel, far face, tree, cover, figure, water in one picture, at noon, dusk, midnight) | one shader keeps a formula or a colour of its own |
 | `night_is_dark_but_readable`, `dusk_at_the_valley_eye` (goldens; ridge edges above a bound, red without the moon) | night is black, or grey |
@@ -848,6 +849,7 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 |---|---|---|---|
 | When | Day and night first, then caves, lamps, the torch, mountain shadows | He asked for the light engine; the first step shows something within a day | §11 |
 | How the day looks | §7.1's table | His words on the night; #368's moon; pictures decide | `DAY` in `sky.rs` |
+| How the sky looks | §7.3's colours: gold, red, rose and an hour of blue | He asked for something to look at up there, and named the skies of a well-known maker of open worlds | `AIR` in `air.rs` |
 | Where the sun stands at noon | 73.3 degrees; today's light is 10:04 | The only even path through the sun he knows | `LEAN`, `RISE` in `sky.rs` |
 | Length of a day | 50 minutes | The middle of his 40 to 60; #367 | `day_ticks` (`DAY_TICKS` until step 2) |
 | The hour a new world starts | 04:30, first daylight | He starts with a whole day before him; #367 | `START_TICKS` |
