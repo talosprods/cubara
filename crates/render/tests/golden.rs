@@ -7101,6 +7101,178 @@ fn a_dark_wall_takes_no_haze() {
     assert!(off(clear, dark) > 0.05, "the wall is not dark: {dark:?}");
 }
 
+/// The ground under a box of columns: its highest surface, plus one. Stone
+/// is laid from each column's own surface up to there, so that what is built
+/// on it stands on the land.
+fn footing(world: &mut World, x: std::ops::Range<i32>, z: std::ops::Range<i32>) -> i32 {
+    let stone = real_blocks().stone;
+    let columns = || x.clone().flat_map(|x| z.clone().map(move |z| (x, z)));
+    let top = columns()
+        .map(|(x, z)| world.surface_height(x, z))
+        .max()
+        .expect("a box has columns");
+    for (x, z) in columns() {
+        for y in world.surface_height(x, z) + 1..=top {
+            world.set_block(x, y, z, stone);
+        }
+    }
+    top + 1
+}
+
+/// The old land with a rock built on it and a tunnel dug into the rock from
+/// its west side: three blocks wide and high, 22 long. The middle of the
+/// tunnel's mouth, on its floor.
+fn land_with_a_tunnel() -> (World, glam::Vec3) {
+    let mut world = old_land();
+    let stone = real_blocks().stone;
+    let (x0, z0) = (40, 60);
+    let base = footing(&mut world, x0..x0 + 26, z0 - 5..z0 + 6);
+    for x in x0..x0 + 26 {
+        for z in z0 - 5..z0 + 6 {
+            for y in base..base + 9 {
+                world.set_block(x, y, z, stone);
+            }
+        }
+    }
+    for x in x0..x0 + 22 {
+        for z in z0 - 1..z0 + 2 {
+            for y in base + 2..base + 5 {
+                world.set_block(x, y, z, BlockId::AIR);
+            }
+        }
+    }
+    let mouth = glam::vec3(x0 as f32, (base + 2) as f32, z0 as f32 + 0.5);
+    (world, mouth)
+}
+
+/// What an eye at `eye` sees looking along `look`, of what stands within 48
+/// blocks: in the world's light, or (`lit` false) meshed without it.
+fn seen_from(world: &World, eye: glam::Vec3, look: glam::Vec3, lit: bool) -> Option<Frame> {
+    let shot = Shot {
+        camera: Some((eye.as_dvec3(), look)),
+        ..Shot::default()
+    };
+    if lit {
+        return render_selection_within(
+            world,
+            shot,
+            cubara_world::node::DEFAULT_RING_SCHEDULE,
+            48.0,
+        );
+    }
+    let registry = real_registry();
+    let layers = TextureLayers::from_registry(&registry);
+    let layer_of = |name: &str| layers.layer_of(name);
+    let nodes = selection_within(eye, cubara_world::node::DEFAULT_RING_SCHEDULE, 48.0);
+    let blocks = real_blocks();
+    let nodes: Vec<MeshedNode> =
+        cubara_world::mesh::mesh_nodes_in(world, &registry, &layer_of, nodes, blocks, None)
+            .into_iter()
+            .filter_map(to_meshed_node)
+            .collect();
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(nodes, shot)
+}
+
+/// **A cave is dark and its mouth is not** (design §10.3), in four pictures
+/// of a tunnel dug into rock: its mouth from outside, ten blocks in and
+/// looking on, at its end, and from its end back to the daylight. Light that
+/// leaks through rock, or haze that paints a dark wall, lights the end; a
+/// floor that is too low makes it black, where a player must still tell one
+/// rock from the next (§6.3). Without light the end is as bright as the day.
+#[test]
+fn a_cave_is_dark_and_its_mouth_is_not() {
+    let (world, mouth) = land_with_a_tunnel();
+    let eyes = glam::vec3(0.0, 1.6, 0.0);
+    let (west, east) = (glam::Vec3::NEG_X, glam::Vec3::X);
+    let end = mouth + eyes + 19.5 * east;
+    let Some(outside) = seen_from(&world, mouth + eyes + 7.0 * west, east, true) else {
+        headless::skip_or_require_gpu("a_cave_is_dark_and_its_mouth_is_not");
+        return;
+    };
+    let ten_in = seen_from(&world, mouth + eyes + 10.5 * east, east, true).expect("a GPU");
+    let look = glam::vec3(1.0, -0.2, 0.3);
+    let deep = seen_from(&world, end, look, true).expect("a GPU");
+    let back = seen_from(&world, end, west, true).expect("a GPU");
+    let unlit = seen_from(&world, end, look, false).expect("a GPU");
+
+    let (day, on, dark, without) = (
+        mean_luma(&outside),
+        mean_luma(&ten_in),
+        mean_luma(&deep),
+        mean_luma(&unlit),
+    );
+    eprintln!("mean luma: outside {day:.1}, ten in {on:.1}, at the end {dark:.1}, without light {without:.1}");
+    assert!(dark < 75.0, "the end of the tunnel is {dark:.1} of 255");
+    assert!(dark > 8.0, "the end of the tunnel is black: {dark:.1}");
+    assert!(on < day - 30.0, "ten in is {on:.1}, outside {day:.1}");
+    assert!(
+        without > dark + 40.0,
+        "without light the end is {without:.1}, with it {dark:.1}"
+    );
+    assert_frame_golden("cave_mouth", Some(outside));
+    assert_frame_golden("cave_ten_in", Some(ten_in));
+    assert_frame_golden("cave_deep", Some(deep));
+    assert_frame_golden("cave_looking_out", Some(back));
+}
+
+/// The old land with a house of stone on it, seven blocks square inside and
+/// four high, with a window two blocks square in its north wall (or none):
+/// the corner of its floor, inside.
+fn land_with_a_house(window: bool) -> (World, glam::Vec3) {
+    let mut world = old_land();
+    let stone = real_blocks().stone;
+    let (x0, z0) = (-40, 60);
+    let base = footing(&mut world, x0 - 1..x0 + 8, z0 - 1..z0 + 8);
+    for x in x0 - 1..x0 + 8 {
+        for z in z0 - 1..z0 + 8 {
+            for y in base..base + 6 {
+                let inside = (x0..x0 + 7).contains(&x)
+                    && (z0..z0 + 7).contains(&z)
+                    && (base + 1..base + 5).contains(&y);
+                world.set_block(x, y, z, if inside { BlockId::AIR } else { stone });
+            }
+        }
+    }
+    if window {
+        for x in [x0 + 3, x0 + 4] {
+            for y in [base + 2, base + 3] {
+                world.set_block(x, y, z0 - 1, BlockId::AIR);
+            }
+        }
+    }
+    (world, glam::vec3(x0 as f32, (base + 1) as f32, z0 as f32))
+}
+
+/// **A house is lit by its window** (design §2: "light falling in through a
+/// hole"): inside a house of stone, from its south wall, the window is bright
+/// and the floor and walls beside it take its light, fading into the corners.
+/// With the window bricked up the room is the darkest cave.
+#[test]
+fn a_house_is_lit_by_its_window() {
+    let look = glam::vec3(-0.35, -0.15, -1.0);
+    let inside = |window: bool| {
+        let (world, corner) = land_with_a_house(window);
+        seen_from(&world, corner + glam::vec3(4.5, 1.6, 6.5), look, true)
+    };
+    let Some(lit) = inside(true) else {
+        headless::skip_or_require_gpu("a_house_is_lit_by_its_window");
+        return;
+    };
+    let shut = inside(false).expect("a GPU");
+    let (with, without) = (mean_luma(&lit), mean_luma(&shut));
+    eprintln!("mean luma: with the window {with:.1}, bricked up {without:.1}");
+    assert!(
+        with > without + 8.0,
+        "the window lights the room: {with:.1} with it, {without:.1} bricked up"
+    );
+    assert!(
+        (8.0..75.0).contains(&without),
+        "a room with no window is {without:.1} of 255"
+    );
+    assert_frame_golden("house_window", Some(lit));
+}
+
 /// Pixels whose brightness steps by more than [`RIDGE_STEP`] from the pixel
 /// under them: the lines a ridge draws against what is behind it.
 fn ridge_edges(frame: &Frame) -> u32 {
