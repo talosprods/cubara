@@ -8,8 +8,9 @@
 //! unedited chunk be regenerated instead of saved (§7.4) and a far LOD node
 //! sample its own volume with no neighbours to ask (§6).
 
+use cubara_voxel::rock::ROCKS;
 use cubara_voxel::{
-    AnisoChunk, BlockId, BlockRegistry, Chunk, OreRegistry, StructureRegistry, NO_WATER,
+    AnisoChunk, BlockId, BlockRegistry, Chunk, FluidState, OreRegistry, StructureRegistry, NO_WATER,
 };
 
 use crate::noise::fbm3;
@@ -30,12 +31,14 @@ mod ores;
 #[cfg(any(test, feature = "test-land"))]
 pub mod places;
 pub(crate) mod river_ground;
+mod rocks;
 mod salts;
 #[cfg(feature = "test-land")]
 mod test_land;
 mod trees;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
+use self::rocks::Rocks;
 pub use self::trees::{Oak, TreeSite};
 #[allow(unused_imports)]
 use self::{caves::*, ores::*, trees::*};
@@ -60,8 +63,12 @@ pub struct TerrainBlocks {
     pub stone: BlockId,
     /// Water (block 3.1, issue #340): what stands over every column whose
     /// ground is below [`SEA_LEVEL`], and in the caves under it. **The one
-    /// block that is not solid** ([`is_solid`](Self::is_solid)).
+    /// material that is not solid** ([`is_solid`](Self::is_solid)).
     pub water: BlockId,
+    /// The same water on the move (`docs/WATER_FLOW.md` §4.1): the blocks of
+    /// [`FluidState::ALL`] after its source, in that order.
+    /// [`STILL_WATER`](Self::STILL_WATER) for a world in which none moves.
+    pub moving_water: [BlockId; FluidState::ALL.len() - 1],
     /// The oak's trunk and canopy, and the shape it grows in. `None` when no
     /// structure data was supplied -- a world with no trees, which every test
     /// that predates block 2.3 still expects.
@@ -70,13 +77,16 @@ pub struct TerrainBlocks {
     /// first match winning. Empty when no ore data was supplied -- a world of
     /// plain stone, which every test that predates block 2.3b still expects.
     pub ores: OreSet,
-    /// **The rock of a giant canyon** (`docs/PHASE3_ARCHITECTURE.md`
-    /// §12.21.9): stone in other colours, one block for each colour of
-    /// a canyon, the first of `cubara_voxel::rock::ROCKS`. Where a canyon lifts the land, stone is
-    /// the block of its band's colour ([`WorldGen::stone_at`]); everywhere
-    /// else, and in a world without canyons, none of these is ever placed.
+    /// **The rocks of the world** (`docs/ROCK_LAYERS.md` §4.1): stone in other
+    /// colours, one block for each of `cubara_voxel::rock::ROCKS`. Where the rock
+    /// lies in layers, stone is the block of its bed. Elsewhere only a giant canyon
+    /// shows them (`docs/PHASE3_ARCHITECTURE.md` §12.21.9), and only the first
+    /// `COLOURS`: stone is the block of its band's colour ([`WorldGen::stone_at`]).
     /// [`plain_rock`](Self::plain_rock) for a world whose rock is all stone.
-    pub rock: [BlockId; cubara_voxel::rock::COLOURS],
+    pub rock: [BlockId; ROCKS.len()],
+    /// The ore whose clusters lie in each of those rocks, where the rock lies in
+    /// layers; the rock itself where it holds none.
+    pub ore: [BlockId; ROCKS.len()],
     /// **The sapling** (`docs/SEASONS.md` §8.2): a block that is neither air
     /// nor solid, which the ray can still find (to dig it) and the body walks
     /// through. `AIR` in a world with no plants. One id for now, as `oak` is.
@@ -102,32 +112,43 @@ impl TerrainBlocks {
             soil: id("cubara:soil"),
             stone: id("cubara:stone"),
             water: id("cubara:water"),
-            // A registry without the rock's blocks (a test's, of a few
-            // materials) has plain stone in their place: a canyon's wall is
-            // stone there. The game's own has all eight
-            // (`the_real_assets_define_every_rock`).
-            rock: std::array::from_fn(|k| {
-                let block = cubara_voxel::rock::ROCKS[k].block;
+            // A registry whose water is one block (a test's) has none that
+            // moves.
+            moving_water: std::array::from_fn(|i| {
+                registry
+                    .fluid_block("cubara:water", FluidState::ALL[i + 1])
+                    .unwrap_or(BlockId::AIR)
+            }),
+            // A registry without the rocks' blocks (a test's, of a few materials)
+            // has plain stone in their place: a canyon's wall is stone there. The
+            // game's own has all of them (`the_real_assets_define_every_rock`).
+            rock: ROCKS.map(|rock| registry.id_of(rock.block).unwrap_or(id("cubara:stone"))),
+            ore: ROCKS.map(|rock| {
+                let block = rock.ore.unwrap_or(rock.block);
                 registry.id_of(block).unwrap_or(id("cubara:stone"))
             }),
             plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
         }
     }
 
-    /// Rock that is `stone` in every colour: for a set of blocks made without
+    /// Water that never moves: for a set of blocks made without the registry
+    /// (a test's), which has no block for it.
+    pub const STILL_WATER: [BlockId; FluidState::ALL.len() - 1] =
+        [BlockId::AIR; FluidState::ALL.len() - 1];
+
+    /// Rocks, or their ores, that are all `stone`: for a set of blocks made without
     /// the registry (a test's), in which a canyon's wall is plain stone.
-    pub const fn plain_rock(stone: BlockId) -> [BlockId; cubara_voxel::rock::COLOURS] {
-        [stone; cubara_voxel::rock::COLOURS]
+    pub const fn plain_rock(stone: BlockId) -> [BlockId; ROCKS.len()] {
+        [stone; ROCKS.len()]
     }
 
-    /// Whether `block` is solid: anything but air and water.
+    /// Whether `block` is solid: anything but air, water and a plant.
     ///
     /// **Solidity without a registry** (issue #340 decision 6). `World` is
     /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and
-    /// water is the only block that is not solid, so the one id answers it;
-    /// 3.2a adds water's flow states to this same check. Every reader of a
-    /// block that asks "is something standing here" asks this, an edit and a
-    /// generated cell alike.
+    /// water and plants are all that is not solid, so their ids answer it.
+    /// Every reader of a block that asks "is something standing here" asks
+    /// this, an edit and a generated cell alike.
     pub fn is_solid(self, block: BlockId) -> bool {
         block != BlockId::AIR && !self.is_water(block) && !self.is_plant(block)
     }
@@ -137,12 +158,11 @@ impl TerrainBlocks {
         block != BlockId::AIR && block == self.plant
     }
 
-    /// Whether `block` is water (issue #343 decision 1): the one id today.
+    /// Whether `block` is water (issue #343 decision 1), standing or moving.
     /// What [`is_solid`](Self::is_solid) leaves out beside air, and what an
-    /// edit is asked by [`World::is_water_at`](crate::World::is_water_at) --
-    /// so 3.2a's flow states join both by joining this.
+    /// edit is asked by [`World::is_water_at`](crate::World::is_water_at).
     pub fn is_water(self, block: BlockId) -> bool {
-        block == self.water
+        block == self.water || (block != BlockId::AIR && self.moving_water.contains(&block))
     }
 }
 
@@ -259,7 +279,7 @@ const COARSE_TOP_SEED_MIX: u64 = 0x7E0F_5A6B_2C19_D4E3;
 /// floor, a height that every level is held to may not. The search walks
 /// only while it is in the cave, so the room costs nothing where a pit is
 /// shallow.
-const PIT_FLOOR_SEARCH: i32 = 256;
+pub(crate) const PIT_FLOOR_SEARCH: i32 = 256;
 
 /// The `y` of the highest water block of the sea (block 3.1, issue #340
 /// decision 2; `docs/PHASE3_ARCHITECTURE.md` §1). Altitude for every
@@ -1726,7 +1746,7 @@ impl WorldGen {
         [x, y, z]: [i32; 3],
         ground: &NodeGround,
         at: usize,
-        blocks: TerrainBlocks,
+        rocks: &Rocks,
         v: i32,
     ) -> Option<BlockId> {
         let CellColumns {
@@ -1764,7 +1784,7 @@ impl WorldGen {
         if top < y + v {
             let wet = Self::sea_water_top(top).is_some()
                 || ground.waters[at].is_some_and(|water| water > top);
-            return Some(self.top_block(x, z, top, covered, wet, blocks));
+            return Some(self.top_block(x, z, top, covered, wet, rocks));
         }
         // The level-0 side faces at this cell's rows: one for every
         // neighbour a column stands above, at each row it reaches --
@@ -1794,15 +1814,7 @@ impl WorldGen {
                 for row in y..y + v {
                     let n = faces(c, row);
                     if pick < n {
-                        return Some(self.material_at(
-                            x,
-                            row,
-                            z,
-                            c.surface,
-                            c.cover,
-                            c.water().is_some(),
-                            blocks,
-                        ));
+                        return Some(self.material_in_cell([x, z], c, row, rocks));
                     }
                     pick -= n;
                 }
@@ -1834,10 +1846,11 @@ impl WorldGen {
                             // What level 0 shows there; but a canyon's rock
                             // in the colour of the cell's own row, not of a
                             // block elsewhere on the riser.
+                            let [x, z] = rocks.column([x, z], c.at);
                             return Some(match self.layer_at(c.surface, c.cover, wet, at) {
-                                GroundLayer::Surface => blocks.grass,
-                                GroundLayer::Soil => blocks.soil,
-                                GroundLayer::Stone => self.stone_or_ore([x, at, z], row, blocks),
+                                GroundLayer::Surface => rocks.blocks.grass,
+                                GroundLayer::Soil => rocks.blocks.soil,
+                                GroundLayer::Stone => rocks.stone([x, at, z], row),
                             });
                         }
                         pick -= tall;
@@ -1851,18 +1864,36 @@ impl WorldGen {
         if let Some(block) = one_of_the_faces_here(|c| c.around) {
             return Some(block);
         }
+        // The inside of the ground. Which rock of the layers it is, is worked out
+        // only where a face can show it, and that the whole node says
+        // ([`coarse_cells`](Self::coarse_cells)).
+        if rocks.in_layers() {
+            return Some(rocks.blocks.stone);
+        }
+        Some(self.inside_block([x, z], covered, row, rocks))
+    }
+
+    /// What the inside of the coarse cell at `(x, z)` over the columns `covered` is
+    /// made of at `row`.
+    fn inside_block(
+        &self,
+        cell: [i32; 2],
+        covered: &[Covered],
+        row: i32,
+        rocks: &Rocks,
+    ) -> BlockId {
         let at = covered
             .partition_point(|c| c.top < row)
             .min(covered.len() - 1);
-        Some(self.material_at(
-            x,
-            row,
-            z,
-            covered[at].surface,
-            covered[at].cover,
-            covered[at].water().is_some(),
-            blocks,
-        ))
+        self.material_in_cell(cell, &covered[at], row, rocks)
+    }
+
+    /// What the block at `row` of the column `c` of the coarse cell at `(x, z)` is
+    /// made of.
+    fn material_in_cell(&self, cell: [i32; 2], c: &Covered, row: i32, rocks: &Rocks) -> BlockId {
+        let [x, z] = rocks.column(cell, c.at);
+        let wet = c.water().is_some();
+        self.material_of([x, row, z], c.surface, c.cover, wet, rocks)
     }
 
     /// The block a coarse cell's top wears, its top face being most of what
@@ -1894,7 +1925,7 @@ impl WorldGen {
         top: i32,
         covered: &[Covered],
         wet: bool,
-        blocks: TerrainBlocks,
+        rocks: &Rocks,
     ) -> BlockId {
         let c = covered[self.top_pick(x, z, top, covered.len())];
         let column = Column {
@@ -1905,9 +1936,19 @@ impl WorldGen {
             flow: 0,
             cover: c.cover,
         };
-        match self.from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, blocks) {
+        match self.pit_from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, rocks) {
             Some(floor) => floor,
-            None => self.material_at(x, top, z, top, c.cover, wet, blocks),
+            None => match self.layer_at(top, c.cover, wet, top) {
+                GroundLayer::Surface => rocks.blocks.grass,
+                GroundLayer::Soil => rocks.blocks.soil,
+                // The rock of the picked column's own top block, which level 0 shows
+                // from above; the cell's top may be another height.
+                GroundLayer::Stone => {
+                    let row = if rocks.in_layers() { c.top } else { top };
+                    let [x, z] = rocks.column([x, z], c.at);
+                    rocks.stone([x, top, z], row)
+                }
+            },
         }
     }
 
@@ -2009,17 +2050,19 @@ impl WorldGen {
         column: Column,
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
-        (column.top < column.surface).then(|| {
-            self.material_at(
-                x,
-                column.top,
-                z,
-                column.surface,
-                column.cover,
-                column.water_top.is_some(),
-                blocks,
-            )
-        })
+        self.pit_from_above(x, z, column, &Rocks::alone(self, blocks))
+    }
+
+    /// [`from_above`](Self::from_above) in a job that has its rock.
+    fn pit_from_above(&self, x: i32, z: i32, column: Column, rocks: &Rocks) -> Option<BlockId> {
+        let Column {
+            top,
+            surface,
+            cover,
+            ..
+        } = column;
+        let wet = column.water_top.is_some();
+        (top < surface).then(|| self.material_of([x, top, z], surface, cover, wet, rocks))
     }
 
     /// The column at `(x, z)` as every level of detail reads it
@@ -2110,7 +2153,7 @@ impl WorldGen {
     ///   `y`, stays ground -- the cave is not carved there. Generated water
     ///   never stands beside air below its own top: no sheet of water at
     ///   the edge of a dry cave. It is made of what its column is made of
-    ///   at that depth ([`material_at`](Self::material_at)): stone under
+    ///   at that depth ([`material_of`](Self::material_of)): stone under
     ///   the soil, which is where nearly every cave is, and soil or the
     ///   surface block where a cave reaches a shore. The issue says
     ///   "stone"; by depth, a sealed cell is ground like the ground around
@@ -2208,10 +2251,10 @@ impl WorldGen {
         [x, y, z]: [i32; 3],
         ground: &NodeGround,
         at: usize,
-        blocks: TerrainBlocks,
+        rocks: &Rocks,
         v: i32,
     ) -> BlockId {
-        if let Some(block) = self.coarse_block([x, y, z], ground, at, blocks, v) {
+        if let Some(block) = self.coarse_block([x, y, z], ground, at, rocks, v) {
             return block;
         }
         let cell = ground.cell(at);
@@ -2240,20 +2283,89 @@ impl WorldGen {
                 })
         };
         match Self::coarse_open(y, v, ground.waters[at], ground.bound, level_0_seals) {
-            Level0::Water => blocks.water,
+            Level0::Water => rocks.blocks.water,
             // Ground the cave did not carve: what the inside of the cell is
             // made of at this row, as `coarse_block` ends.
-            Level0::Sealed => {
-                let row = y + v - 1;
-                let under = cell
-                    .columns
-                    .partition_point(|c| c.top < row)
-                    .min(cell.columns.len() - 1);
-                let c = cell.columns[under];
-                self.material_at(x, row, z, c.surface, c.cover, c.water().is_some(), blocks)
-            }
+            Level0::Sealed => self.inside_block([x, z], cell.columns, y + v - 1, rocks),
             Level0::Ground | Level0::Air => BlockId::AIR,
         }
+    }
+
+    /// The cells of a coarse node, `dims` of them from `origin`, `step` wide and `v`
+    /// tall, x first, then y, then z.
+    ///
+    /// In layered rock the inside of the ground is plain stone in it, but for the
+    /// cells a face can show: those above ground beside them that the morph may lower,
+    /// which is never under the lowest column of its parent's cell; those beside a
+    /// cave; and those the node ends at, as deep as a cave can open beyond it, which
+    /// is not known here.
+    fn coarse_cells(
+        &self,
+        origin: [i32; 3],
+        [nx, ny, nz]: [usize; 3],
+        [step, v]: [i32; 2],
+        ground: &NodeGround,
+        rocks: &Rocks,
+    ) -> Vec<BlockId> {
+        let place = |i: usize, j: usize, k: usize| {
+            let at = [i as i32 * step, j as i32 * v, k as i32 * step];
+            std::array::from_fn(|a| origin[a] + at[a])
+        };
+        let mut cells = Vec::with_capacity(nx * ny * nz);
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    cells.push(self.coarse_cell(place(i, j, k), ground, k * nx + i, rocks, v));
+                }
+            }
+        }
+        if !rocks.in_layers() {
+            return cells;
+        }
+        let parent = |i: usize, k: usize| {
+            let (i, k) = (i & !1, k & !1);
+            let four = [(0, 0), (1, 0), (0, 1), (1, 1)];
+            let floors = four.map(|(di, dk)| ground.floors[(k + dk) * nx + i + di]);
+            floors.into_iter().min().expect("four cells")
+        };
+        for (k, i) in (0..nz).flat_map(|k| (0..nx).map(move |i| (k, i))) {
+            let columns = ground.cell(k * nx + i).columns;
+            let peak = columns.last().expect("a cell covers a column").top;
+            let edge = i == 0 || k == 0 || i == nx - 1 || k == nz - 1;
+            // Beyond the edge the foot of the cell's risers, which is taken low there.
+            let beside = [(-1, 0), (1, 0), (0, -1), (0, 1)].into_iter();
+            let beside = beside.filter_map(|(di, dk)| {
+                let (i, k) = (i.checked_add_signed(di)?, k.checked_add_signed(dk)?);
+                (i < nx && k < nz).then(|| parent(i, k))
+            });
+            let foot = ground.cell(k * nx + i).foot;
+            let lowest = beside.min().expect("a cell beside it").min(foot);
+            // A cave opens this far under the peak of its own cell, and that beyond
+            // the edge may be lower than this one.
+            let cut = peak - DISTANT_CAVE_DEPTH;
+            let past = cut.min(foot - DISTANT_CAVE_DEPTH);
+            for j in 0..ny {
+                let at = i + nx * (j + ny * k);
+                let [x, y, z] = place(i, j, k);
+                if cells[at] != rocks.blocks.stone {
+                    continue;
+                }
+                let row = y + v - 1;
+                let open = |at: usize| !rocks.blocks.is_solid(cells[at]);
+                let beside_a_cave = || {
+                    let sides = [(i, nx, 1), (j, ny, nx), (k, nz, nx * ny)];
+                    let mut sides = sides.into_iter();
+                    sides.any(|(at_side, n, by)| {
+                        at_side > 0 && open(at - by) || at_side + 1 < n && open(at + by)
+                    })
+                };
+                let beyond = edge && y > past || (j == 0 || j == ny - 1) && y > cut;
+                if row > lowest || beyond || beside_a_cave() {
+                    cells[at] = self.inside_block([x, z], columns, row, rocks);
+                }
+            }
+        }
+        cells
     }
 
     /// The `y` of the highest block of ground the sky sees in the column
@@ -2457,7 +2569,7 @@ impl WorldGen {
     /// What a column is made of `depth` blocks below its own surface
     /// (`depth = surface - y`): the surface block at the surface, soil for
     /// the next [`SOIL_DEPTH`], stone beneath. **The one depth rule**: level
-    /// 0's blocks ([`material_at`](Self::material_at)), a coarse riser and a
+    /// 0's blocks ([`material_of`](Self::material_of)), a coarse riser and a
     /// far wall all read it, each from the surface of the column the face
     /// stands for and never from the height of the face itself (issue #423
     /// decision 2).
@@ -2483,7 +2595,7 @@ impl WorldGen {
     /// surface block is soil. That it is *soil* is a placeholder of #350
     /// (decision 7), until the sea floor's own materials (#362, #365) are
     /// chosen. The one place that rule lives -- level 0's blocks
-    /// ([`material_at`](Self::material_at)), a coarse riser, a far quad's top
+    /// ([`material_of`](Self::material_of)), a coarse riser, a far quad's top
     /// and the trees (which grow on the block the oak grows on,
     /// [`tree_may_grow`](Self::tree_may_grow)) all read it. **The test land
     /// ([`over_test_land`](Self::over_test_land)) is the old land whole, its
@@ -2959,6 +3071,25 @@ impl WorldGen {
     /// not near the surface except at the rare mouth where a tunnel
     /// breaches it, and a breach is exactly where grass at a cave wall
     /// would be correct anyway).
+    ///
+    /// Which stone, or which ore in it, `rocks` says.
+    fn material_of(
+        &self,
+        [x, y, z]: [i32; 3],
+        surface: i32,
+        cover: Cover,
+        wet: bool,
+        rocks: &Rocks,
+    ) -> BlockId {
+        match self.layer_at(surface, cover, wet, y) {
+            GroundLayer::Surface => rocks.blocks.grass,
+            GroundLayer::Soil => rocks.blocks.soil,
+            GroundLayer::Stone => rocks.stone([x, y, z], y),
+        }
+    }
+
+    /// [`material_of`](Self::material_of) for a block asked for itself.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn material_at(
         &self,
@@ -2970,15 +3101,12 @@ impl WorldGen {
         wet: bool,
         blocks: TerrainBlocks,
     ) -> BlockId {
-        match self.layer_at(surface, cover, wet, y) {
-            GroundLayer::Surface => blocks.grass,
-            GroundLayer::Soil => blocks.soil,
-            GroundLayer::Stone => self.stone_or_ore([x, y, z], y, blocks),
-        }
+        let rocks = Rocks::alone(self, blocks);
+        self.material_of([x, y, z], surface, cover, wet, &rocks)
     }
 
-    /// Deep material: an ore where one replaces plain stone at the block, else
-    /// the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
+    /// Deep material in a world whose rock does not lie in layers: an ore where one
+    /// replaces plain stone at the block, else the stone of the height `rock_y` ([`stone_at`](Self::stone_at)), the
     /// block's own for every block of level 0. The ore is asked of **plain
     /// stone**: a canyon's rock is stone in another colour, so it holds the
     /// ores stone holds.
@@ -2996,7 +3124,7 @@ impl WorldGen {
     /// column's tilt, so a colour band is a cliff or a slope of the wall --
     /// and plain stone everywhere else, and in a world without canyons. The
     /// one place that says which block the rock is: every level of detail
-    /// reads it through [`material_at`](Self::material_at).
+    /// reads it through [`material_of`](Self::material_of).
     #[inline]
     fn stone_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> BlockId {
         match self.rock_colour(x, y, z) {
@@ -3038,11 +3166,9 @@ impl WorldGen {
     /// (A coarse cell is [`coarse_block`](Self::coarse_block).)
     fn block_at_on_surface(
         &self,
-        x: i32,
-        y: i32,
-        z: i32,
+        [x, y, z]: [i32; 3],
         surface: i32,
-        blocks: TerrainBlocks,
+        rocks: &Rocks,
     ) -> Option<BlockId> {
         let own = self.ground_at(x, z);
         debug_assert_eq!(own.surface, surface, "the surface of this column");
@@ -3050,7 +3176,7 @@ impl WorldGen {
             self.level0(x, y, z, own, &self.beside(x, z)),
             [x, y, z],
             own,
-            blocks,
+            rocks,
         )
     }
 
@@ -3061,13 +3187,14 @@ impl WorldGen {
         cell: Level0,
         [x, y, z]: [i32; 3],
         own: Ground,
-        blocks: TerrainBlocks,
+        rocks: &Rocks,
     ) -> Option<BlockId> {
         match cell {
             Level0::Ground | Level0::Sealed => {
-                Some(self.material_at(x, y, z, own.surface, own.cover, own.water.is_some(), blocks))
+                let wet = own.water.is_some();
+                Some(self.material_of([x, y, z], own.surface, own.cover, wet, rocks))
             }
-            Level0::Water => Some(blocks.water),
+            Level0::Water => Some(rocks.blocks.water),
             Level0::Air => None,
         }
     }
@@ -3173,10 +3300,26 @@ impl WorldGen {
         z: i32,
         blocks: TerrainBlocks,
     ) -> Option<BlockId> {
-        self.block_at_on_surface(x, y, z, self.surface_height(x, z), blocks)
+        let rocks = Rocks::alone(self, blocks);
+        self.block_at_on_surface([x, y, z], self.surface_height(x, z), &rocks)
     }
 
     pub fn block_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> Option<BlockId> {
+        self.block_of_rocks([x, y, z], &Rocks::alone(self, blocks))
+    }
+
+    /// [`block_at`](Self::block_at), but the rock of a world's layers is not worked
+    /// out and is plain stone.
+    pub(crate) fn unnamed_block_at(
+        &self,
+        block: [i32; 3],
+        blocks: TerrainBlocks,
+    ) -> Option<BlockId> {
+        self.block_of_rocks(block, &Rocks::unnamed(self, blocks))
+    }
+
+    fn block_of_rocks(&self, [x, y, z]: [i32; 3], rocks: &Rocks) -> Option<BlockId> {
+        let blocks = rocks.blocks;
         if let Some(oak) = blocks.oak {
             let size = Chunk::SIZE as i32;
             let trees = self.trees_near(x.div_euclid(size), z.div_euclid(size), blocks);
@@ -3187,7 +3330,7 @@ impl WorldGen {
                 return Some(block);
             }
         }
-        self.block_at_on_surface(x, y, z, self.surface_height(x, z), blocks)
+        self.block_at_on_surface([x, y, z], self.surface_height(x, z), rocks)
     }
 
     /// Whether `(x, y, z)` is solid **including trees**, given the ids that
@@ -3271,12 +3414,11 @@ impl WorldGen {
             // A coarse lattice of cubes: the one coarse rule, at `v = step`,
             // drawn whole (no cut at the tops). Only tests build one.
             let ground = self.node_ground(origin[0], origin[2], step);
-            return Chunk::from_fn(|lx, ly, lz| {
-                let x = origin[0] + lx as i32 * step;
-                let y = origin[1] + ly as i32 * step;
-                let z = origin[2] + lz as i32 * step;
-                self.coarse_cell([x, y, z], &ground, lz * Chunk::SIZE + lx, blocks, step)
-            });
+            let highest = origin.map(|v| v + Chunk::SIZE as i32 * step - 1);
+            let rocks = Rocks::cells(self, blocks, origin, highest);
+            const N: usize = Chunk::SIZE;
+            let cells = self.coarse_cells(origin, [N; 3], [step; 2], &ground, &rocks);
+            return Chunk::from_fn(|lx, ly, lz| cells[lx + N * (ly + N * lz)]);
         }
         // The chunk's columns and **an apron of one column on each side**
         // (18 x 18; issue #340 decision 5): the seal asks a cave cell's four
@@ -3303,6 +3445,7 @@ impl WorldGen {
                 }
             }
         }
+        let rocks = Rocks::chunk(this, blocks, origin);
         Chunk::from_fn(|lx, ly, lz| {
             let x = origin[0] + lx as i32;
             let y = origin[1] + ly as i32;
@@ -3313,7 +3456,7 @@ impl WorldGen {
             };
             let own = surfaces[lz + 1][lx + 1];
             let cell = this.level0(x, y, z, own, &beside);
-            this.block_of(cell, [x, y, z], own, blocks)
+            this.block_of(cell, [x, y, z], own, &rocks)
                 .unwrap_or(BlockId::AIR)
         })
     }
@@ -3368,11 +3511,11 @@ impl WorldGen {
             (step_h * step_h) as usize,
             "the ground of a node of this cell width"
         );
+        let highest = origin.map(|v| v + Chunk::SIZE as i32 * step_h - 1);
+        let rocks = Rocks::cells(self, blocks, origin, highest);
+        let cells = self.coarse_cells(origin, [nx, ny, nz], [step_h, v], ground, &rocks);
         let chunk = AnisoChunk::from_fn([nx, ny, nz], [step_h, v, step_h], |lx, ly, lz| {
-            let x = origin[0] + lx as i32 * step_h;
-            let y = origin[1] + ly as i32 * v;
-            let z = origin[2] + lz as i32 * step_h;
-            self.coarse_cell([x, y, z], ground, lz * Chunk::SIZE + lx, blocks, v)
+            cells[lx + nx * (ly + ny * lz)]
         });
         // Every cell's envelope, as the face row over its highest column in
         // the node's own block rows: what its top faces rise to when the
@@ -3659,8 +3802,10 @@ pub(crate) mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 
@@ -3919,8 +4064,10 @@ pub(crate) mod tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         }
     }
 

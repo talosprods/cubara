@@ -6108,6 +6108,7 @@ const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
     under_water: true,
     depth: 0.6,
     join: None,
+    clock: 0.0,
 };
 
 /// Whether the world's block at `eye` is water: the scenes below that say
@@ -6115,7 +6116,7 @@ const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
 fn in_water(world: &World, eye: (f64, f64, f64)) -> bool {
     let blocks = real_blocks();
     let cell = [eye.0, eye.1, eye.2].map(|c| c.floor() as i32);
-    world.block_at(cell[0], cell[1], cell[2], blocks) == blocks.water
+    world.is_water_at(cell[0], cell[1], cell[2], blocks)
 }
 
 /// The pixels `with` and `without` draw differently by more than the
@@ -6538,6 +6539,29 @@ fn maps_mountains() {
 fn canyon_from_the_rim() {
     let world = World::new();
     let gen = cubara_world::WorldGen::new(world.seed());
+    assert_frame_golden("canyon_from_the_rim", rim_frame(&world, &gen, 256));
+}
+
+/// **`rock_layers_canyon`**: the same view with the rock in layers
+/// (`docs/ROCK_LAYERS.md` §7, PR 4), behind the switch the game does not turn yet.
+/// The beds of the wall in front lie as straight as in `canyon_from_the_rim`, and
+/// between the same edges, with other rocks in them: black, white-blue and dark red
+/// ones among them. (Ore is 1 block in thousands of a bare wall, and none is in
+/// view.) The far terrain does not know the layers yet (PR 5), so where the voxels
+/// end the old order of the colours goes on.
+#[test]
+fn rock_layers_canyon() {
+    use cubara_world::map::maps::Maps;
+    let seed = World::new().seed();
+    let maps = Maps::with_layers(cubara_world::maps_seed(seed));
+    let world = World::with_maps(seed, maps.clone());
+    let gen = cubara_world::WorldGen::with_maps(seed, maps);
+    assert_frame_golden("rock_layers_canyon", rim_frame(&world, &gen, 512));
+}
+
+/// The view of the two above: voxels up to `beside` blocks beyond the square of 256
+/// that holds the eye, the far terrain from there on.
+fn rim_frame(world: &World, gen: &cubara_world::WorldGen, beside: i32) -> Option<Frame> {
     let eye = glam::DVec3::new(109_006.5, 300.0, 29_699.5);
     let rim = gen.surface_height(109_054, 29_685);
     let floor = gen.surface_height(108_900, 29_760);
@@ -6552,12 +6576,13 @@ fn canyon_from_the_rim() {
     // Voxels in a square around the eye, the far terrain from there on: the
     // far wall stands farther than a test has time to mesh.
     let side = |at: f64, by: i32| (at as i32).div_euclid(256) * 256 + by;
-    let low = [side(eye.x, -256), side(eye.z, -256)];
+    let low = [side(eye.x, -beside), side(eye.z, -beside)];
+    let wide = 256 + 2 * beside;
     let inside = |n: &NodeKey| {
-        let (o, wide) = (n.world_origin(), 16 * n.extent_chunks());
+        let (o, side) = (n.world_origin(), 16 * n.extent_chunks());
         // Nothing under the floor shows.
-        let shows = o[1] + wide > floor - 64;
-        shows && (0..2).all(|a| o[2 * a] >= low[a] && o[2 * a] + wide <= low[a] + 768)
+        let shows = o[1] + side > floor - 64;
+        shows && (0..2).all(|a| o[2 * a] >= low[a] && o[2 * a] + side <= low[a] + wide)
     };
     let nodes = selection_within(
         eye.as_vec3(),
@@ -6565,15 +6590,16 @@ fn canyon_from_the_rim() {
         800.0,
     );
     let nodes = nodes.into_iter().filter(inside).collect();
-    let hole = ([low[0], -1024, low[1]], [low[0] + 768, 2048, low[1] + 768]);
-    let (far, params) = far_around(&gen, eye, shot.height, 6_000.0, Some(hole));
+    let hole = (
+        [low[0], -1024, low[1]],
+        [low[0] + wide, 2048, low[1] + wide],
+    );
+    let (far, params) = far_around(gen, eye, shot.height, 6_000.0, Some(hole));
     let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
     let patches = far_patches(&far, &faces);
-    let nodes = meshed(&world, nodes);
+    let nodes = meshed(world, nodes);
     let _gpu = gpu_lifecycle::lock();
-    let frame = headless::render_with_far(nodes, &patches, Some(params), shot);
-    drop(_gpu);
-    assert_frame_golden("canyon_from_the_rim", frame);
+    headless::render_with_far(nodes, &patches, Some(params), shot)
 }
 
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
@@ -7408,6 +7434,53 @@ fn the_gradient_meets_the_haze_at_the_horizon() {
             );
         }
     }
+}
+
+#[path = "common/river.rs"]
+mod river;
+
+/// The hand-built river of `common/river.rs` from one of its eyes, `clock`
+/// seconds after its water began to run.
+fn river_frame(eye: &str, nodes: Vec<MeshedNode>, clock: f64) -> Option<Frame> {
+    let shot = Shot {
+        width: 960,
+        height: 540,
+        camera: river::camera(eye),
+        water: cubara_render::WaterView {
+            clock,
+            ..Default::default()
+        },
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(nodes, shot)
+}
+
+/// `docs/WATER_FLOW.md` section 7.3: a river that slopes, with streaks the
+/// way it runs, across the grid and along it, foam on its rapids, a fall with
+/// a white foot, and the pool still around it.
+#[test]
+fn a_river_runs_down_its_valley() {
+    let nodes = || river::valley(&real_registry());
+    assert_frame_golden("river_valley", river_frame("valley", nodes(), 0.0));
+    assert_frame_golden("river_from_its_bank", river_frame("river", nodes(), 0.5));
+}
+
+/// `docs/WATER_FLOW.md` T32: a fall is seen before the water behind it,
+/// whichever of the nodes they are in came first; and so is the river over
+/// its lip, whose slopes this eye sees one behind the other.
+#[test]
+fn a_fall_before_the_sea() {
+    let nodes = river::valley(&real_registry());
+    let mut backwards = river::valley(&real_registry());
+    backwards.reverse();
+    let frame = river_frame("fall", nodes, 0.5);
+    let other = river_frame("fall", backwards, 0.5);
+    if let (Some(frame), Some(other)) = (&frame, &other) {
+        let diff = headless::compare(&frame.pixels, &other.pixels, 0);
+        assert_eq!(diff.differing_fraction, 0.0, "the nodes' order shows");
+    }
+    assert_frame_golden("fall_before_the_sea", frame);
 }
 
 /// The night's sky over the far land: the moon, the stars, the horizon low.

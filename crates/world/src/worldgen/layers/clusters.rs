@@ -10,6 +10,7 @@ use cubara_voxel::Chunk;
 use super::cell::Corners;
 use super::open::{Open, FAR};
 use super::{Bed, Layers};
+use crate::worldgen::canyon::calm::Calms;
 use crate::worldgen::map::hashing::hash3;
 use crate::worldgen::salts::{ORE_EDGE, ORE_PLACE};
 
@@ -154,14 +155,16 @@ fn near<G: Fn(i32, i32) -> i32>(
 }
 
 impl Layers {
-    /// The bed that holds the block, and whether the block is of a cluster of that
-    /// rock's ore.
+    /// The bed that holds the block, near the canyons `calms`, and whether the block
+    /// is of a cluster of that rock's ore.
     pub fn block_at<G: Fn(i32, i32) -> i32>(
         &self,
+        calms: Calms,
         block: [i32; 3],
         open: &mut Open<G>,
     ) -> (Bed, bool) {
-        let mut corners = Corners::round(self, block, block, REACH);
+        let (lo, hi) = (block.map(|v| v - REACH), block.map(|v| v + REACH));
+        let mut corners = Corners::over(self, calms, lo, hi);
         let (bed, height) = corners.bed_at(block);
         let mut ore = false;
         if ROCKS[usize::from(bed.rock)].ore.is_some() {
@@ -173,21 +176,23 @@ impl Layers {
     }
 
     /// The bed of every block of the chunk whose lowest block is `origin`, as
-    /// [`fill`](Self::fill) gives it, and whether the block is ore: what
-    /// [`block_at`](Self::block_at) says of each.
+    /// [`fill`](Self::fill) gives it far from every canyon, and whether the block is
+    /// ore: what [`block_at`](Self::block_at) says of each.
     ///
     /// # Panics
     ///
     /// If `origin` is not on the lattice of 8 blocks, as every chunk's is.
     pub fn fill_with_ore<G: Fn(i32, i32) -> i32>(
         &self,
+        calms: Calms,
         origin: [i32; 3],
         open: &mut Open<G>,
         beds: &mut [Bed; Chunk::VOLUME],
         ore: &mut [bool; Chunk::VOLUME],
     ) {
         let highest = origin.map(|v| v + Chunk::SIZE as i32 - 1);
-        let mut corners = Corners::round(self, origin, highest, REACH);
+        let (lo, hi) = (origin.map(|v| v - REACH), highest.map(|v| v + REACH));
+        let mut corners = Corners::over(self, calms, lo, hi);
         corners.fill_chunk(origin, beds);
         ore.fill(false);
         near(&mut corners, open, origin, highest, |corners, cluster| {

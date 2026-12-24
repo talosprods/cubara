@@ -59,7 +59,10 @@ use cubara_sim::REACH;
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
-use cubara_world::{ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World, SEA_LEVEL};
+use cubara_world::{
+    placed_edits, ChunkEdits, ChunkState, Furnace, SmeltCtx, TerrainBlocks, TimedProcess, World,
+    SEA_LEVEL,
+};
 
 /// Everything the simulation is authoritative about.
 ///
@@ -374,6 +377,14 @@ pub enum Screen {
 pub enum Effect {
     /// A block changed. The client applies it to its replica.
     Edit { pos: [i32; 3], block: BlockId },
+    /// Blocks of one chunk that changed or that the client has not heard of yet:
+    /// a chunk that comes into its view, or that it joins beside
+    /// (`docs/WATER_FLOW.md` D21). Each block by its number in the chunk
+    /// ([`ChunkCoord::local_index`]), 4 bytes where an [`Edit`](Self::Edit) is 15.
+    Edits {
+        chunk: ChunkCoord,
+        cells: ChunkEdits,
+    },
     /// A block entity appeared, changed, or (`None`) was removed.
     ///
     /// The whole value, not a delta. A furnace is three item slots and two
@@ -1505,19 +1516,15 @@ impl Server {
         };
         let view = view.clone();
 
-        // **Walk the edits, not the chunks.** At the replication radius the view
-        // holds tens of thousands of chunks and the world holds a handful of
-        // edits; iterating the sparse side is the difference between a scan that
-        // costs nothing and one that costs more than the tick.
+        // **Look the edits up, do not walk them.** The world held a handful of
+        // edits once; one flood is a hundred thousand of them, and a player crosses
+        // into another chunk several times a second. They are filed by place, so
+        // what has come into sight is fetched from where it lies and the rest is
+        // not touched (`docs/WATER_FLOW.md` §6.5).
         //
         // Edits before block entities, so a client applies the block before
         // whatever state hangs off it -- the same order `snapshot` uses.
-        let mut owed: Vec<Effect> = Vec::new();
-        for (pos, block) in self.world.edits() {
-            if view.newly_visible(previous, pos) {
-                owed.push(Effect::Edit { pos, block });
-            }
-        }
+        let mut owed = self.edits_in(&view.newly_visible_boxes(previous));
         for (pos, f) in self.world.block_entities() {
             if view.newly_visible(previous, *pos) {
                 owed.push(Effect::BlockEntity {
@@ -1586,6 +1593,14 @@ impl Server {
         for who in watchers {
             self.refresh_view(who);
         }
+    }
+
+    /// Every edited chunk in these boxes of chunks, each as one batch.
+    fn edits_in(&self, boxes: &[(ChunkCoord, ChunkCoord)]) -> Vec<Effect> {
+        let chunks = boxes
+            .iter()
+            .flat_map(|&(lo, hi)| self.world.edited_chunks_in(lo, hi));
+        chunks.map(batch).collect()
     }
 
     /// Queue an effect for every client that can perceive `pos`.
@@ -1926,11 +1941,10 @@ impl Server {
             Some(v) => v.perceives(pos),
             None => true,
         };
-        let edits = self
-            .world
-            .edits()
-            .filter(|(pos, _)| visible(*pos))
-            .map(|(pos, block)| Effect::Edit { pos, block });
+        let edits = match view {
+            Some(v) => self.edits_in(&v.newly_visible_boxes(None)),
+            None => self.world.edited_chunks().map(batch).collect(),
+        };
         let entities = self
             .world
             .block_entities()
@@ -1939,7 +1953,7 @@ impl Server {
                 pos: *pos,
                 furnace: Some(*f),
             });
-        edits.chain(entities).collect()
+        edits.into_iter().chain(entities).collect()
     }
 
     /// Tell the client to close whatever screen is showing the block at `pos`.
@@ -2065,8 +2079,10 @@ impl Server {
             soil: cubara_voxel::BlockId::AIR,
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId::AIR,
+            moving_water: TerrainBlocks::STILL_WATER,
         })
     }
     /// Break the block at `block`, applying §4's drop and durability rules.
@@ -2640,6 +2656,30 @@ fn advance_furnace(
 /// affordable; expected to grow once block 2.7 makes a dormant chunk nearly
 /// free.
 pub(crate) const SIM_RADIUS_CHUNKS: i32 = 4;
+
+impl Effect {
+    /// The blocks this changes, one or a batch of them: what a replica writes.
+    /// None for an effect that is not about blocks.
+    pub fn edits(&self) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
+        let one = match self {
+            Effect::Edit { pos, block } => Some((*pos, *block)),
+            _ => None,
+        };
+        let many = match self {
+            Effect::Edits { chunk, cells } => Some(placed_edits(*chunk, cells)),
+            _ => None,
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+}
+
+/// The edits of one chunk, whole.
+fn batch((chunk, edits): (ChunkCoord, &Arc<ChunkEdits>)) -> Effect {
+    Effect::Edits {
+        chunk,
+        cells: edits.to_vec(),
+    }
+}
 
 /// The vertical half-height of [`Server::hash`]'s region, in chunks.
 ///

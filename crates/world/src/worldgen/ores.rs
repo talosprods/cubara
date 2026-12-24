@@ -35,7 +35,7 @@ impl OreSet {
         }
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = &OreGen> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &OreGen> {
         self.ores.iter().flatten()
     }
 

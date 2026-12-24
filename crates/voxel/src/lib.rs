@@ -15,6 +15,7 @@ pub mod fingerprint;
 pub mod fixed;
 pub mod item;
 pub mod late_cover;
+pub mod light;
 pub mod mesh;
 pub mod ore;
 pub mod parent;
@@ -26,6 +27,7 @@ pub mod storage;
 pub mod structure;
 pub mod tree_shape;
 pub mod voxel;
+pub mod water;
 pub mod watertight;
 
 pub use angle::Angle;
@@ -43,13 +45,14 @@ pub use item::{
     ToolKind,
 };
 pub use late_cover::{ColumnRows, CoverVertex, Envelope, LateCover, WallLayers, MAX_RISE};
+pub use light::{Channel, ChunkLight, LightInput, MAX_LIGHT};
 pub use mesh::{Face, Mesh, NodeMesh, Vertex, MAX_DROP_16THS, MAX_MORPH_DELTA, MORPH_DELTA_STEP};
 pub use ore::{OreDef, OreError, OreRegistry};
 pub use parent::{ParentFaces, ParentLook, ParentView};
 pub use recipe::{Recipe, RecipeBook, RecipeDef, RecipeError, RecipeOutputDef, MAX_GRID};
 pub use registry::{
-    BlockRegistry, DropRule, Faces, Interact, ItemDrop, Material, RegistryError, RenderPass, Shape,
-    Wood,
+    BlockRegistry, DropRule, Faces, FluidState, Interact, ItemDrop, LightPass, Material,
+    RegistryError, RenderPass, Shape, Wood, FLUID_REACH,
 };
 pub use smelt::{SmeltBook, SmeltError, SmeltRecipe, SmeltRecipeDef, Station};
 pub use storage::{ChunkPayloadError, ChunkStorage};
@@ -58,4 +61,5 @@ pub use tree_shape::{tree_bounds, tree_part_at, TreePart};
 pub use voxel::{
     face_ao_of, riser_map, Beside, Chunk, MeshContext, MorphColumns, WATER_SURFACE_DROP_16THS,
 };
+pub use water::{FlowTile, WaterLook};
 pub use watertight::{watertight, Split};

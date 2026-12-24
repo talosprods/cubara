@@ -20,22 +20,32 @@ fn blocks() -> TerrainBlocks {
         soil: BlockId(2),
         stone: BlockId(3),
         water: BlockId(4),
+        moving_water: TerrainBlocks::STILL_WATER,
         rock: std::array::from_fn(|k| BlockId(10 + k as u16)),
+        ore: std::array::from_fn(|k| BlockId(50 + k as u16)),
         plant: cubara_voxel::BlockId::AIR,
     }
 }
 
 /// **The game's blocks are the table's, colour by colour**: colour `k` of a canyon
-/// is the block of rock `k`, with the assets the game ships.
+/// is the block of rock `k`, with the assets the game ships; and so for the rocks no
+/// canyon shows, and for each rock's ore.
 #[test]
 fn every_colour_of_a_canyon_is_the_block_of_its_rock() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
     let registry = cubara_voxel::BlockRegistry::load(&dir).expect("assets/blocks");
-    let names = TerrainBlocks::from_registry(&registry)
-        .rock
-        .map(|block| registry.name_of(block).expect("a block").to_string());
-    let table: Vec<_> = (1..=8).map(|n| format!("cubara:rock_{n}")).collect();
-    assert_eq!(names.to_vec(), table);
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let names = |blocks: [BlockId; 11]| {
+        blocks.map(|block| registry.name_of(block).expect("a block").to_string())
+    };
+    let table: Vec<_> = (1..=11).map(|n| format!("cubara:rock_{n}")).collect();
+    assert_eq!(names(blocks.rock).to_vec(), table);
+    // A rock without an ore has none in its place either.
+    let ores = names(blocks.ore);
+    for (k, rock) in cubara_voxel::rock::ROCKS.iter().enumerate() {
+        assert_eq!(ores[k], rock.ore.unwrap_or(rock.block), "rock {}", k + 1);
+    }
+    assert!(ores.iter().filter(|name| name.ends_with("_ore")).count() >= 5);
 }
 
 /// The colour the rule gives the block `(x, y, z)` of a column of tilt
@@ -202,6 +212,7 @@ fn a_canyons_rock_holds_the_ores_of_stone() {
     });
     let stone = TerrainBlocks {
         rock: TerrainBlocks::plain_rock(coloured.stone),
+        ore: TerrainBlocks::plain_rock(coloured.stone),
         plant: cubara_voxel::BlockId::AIR,
         ..coloured
     };
