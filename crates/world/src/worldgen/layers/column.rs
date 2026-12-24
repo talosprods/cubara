@@ -67,12 +67,11 @@ const ALL: Squared = {
 };
 
 /// The colour of `n` blocks whose own add up to `sum`, as a rock and how much of the
-/// mean of all rock is in it: the nearest that a face can show, of the `parts` of the
-/// way to that mean it has.
-fn nearest(sum: Squared, n: i64, parts: &[i64]) -> (u8, u8) {
+/// mean of all rock is in it: the nearest that a face can show.
+fn nearest(sum: Squared, n: i64) -> (u8, u8) {
     let mut best = (i64::MAX, 0, 0);
     for (k, own) in OWN.iter().enumerate() {
-        for &part in parts {
+        for part in 0..=PARTS {
             let off = |c: usize| PARTS * (sum[c] - n * own[c]) - n * part * (ALL[c] - own[c]);
             let far: i64 = (0..3).map(|c| off(c) * off(c)).sum();
             best = best.min((far, part, k));
@@ -110,16 +109,13 @@ impl Layers {
     /// that winds, added to `bands` the highest first: each reaches up to the one
     /// before it. A band is `step` blocks high, a multiple of [`CELL`], and shows the
     /// mean of the beds at `columns`, one block of them every [`CELL`]: all on the
-    /// lattice, where a block costs one corner, if the columns are. `flat`: of a top,
-    /// which has room for a rock's own colour or the mean of all, and for nothing
-    /// between.
+    /// lattice, where a block costs one corner, if the columns are.
     pub(crate) fn mixed_bands(
         &self,
         calms: &Calms,
         columns: &[[i32; 2]],
         [lo, hi]: [i32; 2],
         step: i32,
-        flat: bool,
         bands: &mut Vec<Band>,
     ) {
         debug_assert!(step % CELL == 0 && lo <= hi, "{step}, {lo} to {hi}");
@@ -133,11 +129,6 @@ impl Layers {
         let from = [least(0), row(low, 0), least(1)];
         let to = [most(0), row(high, rows - 1), most(1)];
         let mut corners = Corners::over(self, calms.clone(), from, to);
-        let parts: &[i64] = if flat {
-            &[0, PARTS]
-        } else {
-            &[0, 1, 2, 3, 4, 5, 6, PARTS]
-        };
         for k in (low..=high).rev() {
             let (mut sum, mut n) = ([0; 3], 0);
             for r in 0..rows {
@@ -148,7 +139,7 @@ impl Layers {
                     n += 1;
                 }
             }
-            column.put(k * step - step / 2, nearest(sum, n, parts));
+            column.put(k * step - step / 2, nearest(sum, n));
         }
     }
 
@@ -207,18 +198,14 @@ mod tests {
     /// them something between: near a rock where most of it is of that rock.
     #[test]
     fn the_nearest_colour_is_near() {
-        let parts = [0, 1, 2, 3, 4, 5, 6, PARTS];
         for (k, own) in OWN.iter().enumerate() {
             let four = own.map(|v| 4 * v);
-            assert_eq!(nearest(four, 4, &parts), (k as u8, 0));
-            assert_eq!(nearest(four, 4, &[0, PARTS]), (k as u8, 0));
+            assert_eq!(nearest(four, 4), (k as u8, 0));
         }
-        assert_eq!(nearest(ALL, 1, &parts).1, MEAN_WHOLE);
-        assert_eq!(nearest(ALL, 1, &[0, PARTS]).1, MEAN_WHOLE);
+        assert_eq!(nearest(ALL, 1).1, MEAN_WHOLE);
         // Black with a little of all the others in it.
         let sum = std::array::from_fn(|c| 6 * OWN[8][c] + ALL[c]);
-        assert_eq!(nearest(sum, 7, &parts), (8, 4));
-        assert_eq!(nearest(sum, 7, &[0, PARTS]), (8, 0));
+        assert_eq!(nearest(sum, 7), (8, 4));
     }
 
     /// **A band of winding rock is what lies in it**: of one column read once, the bed
@@ -229,12 +216,11 @@ mod tests {
         let layers = layers();
         let calms = Calms::default();
         let mut bands = Vec::new();
-        let parts = [0, 1, 2, 3, 4, 5, 6, PARTS];
         for (x, z) in [(8, -16), (1_000, 4_008), (3, 5), (-77, 1_029)] {
             for (step, across) in [(8, 1), (8, 4), (16, 4), (32, 2)] {
                 let columns: Vec<[i32; 2]> = (0..across).map(|k| [x, z + 8 * k]).collect();
                 let first = bands.len();
-                layers.mixed_bands(&calms, &columns, [-90, 310], step, false, &mut bands);
+                layers.mixed_bands(&calms, &columns, [-90, 310], step, &mut bands);
                 let own = &bands[first..];
                 for y in -90..=310 {
                     let k = (y + step / 2).div_euclid(step);
@@ -249,7 +235,7 @@ mod tests {
                         }
                     }
                     let band = at(own, y);
-                    let want = nearest(sum, n, &parts);
+                    let want = nearest(sum, n);
                     assert_eq!((band.rock, band.mean), want, "({x}, {y}, {z}) by {step}");
                 }
                 assert!(own.len() > 4, "{} bands", own.len());

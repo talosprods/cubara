@@ -135,11 +135,7 @@ fn check(gen: &WorldGen, patch: &PatchHeights, faces: &[Face], met: &mut Met) {
             let behind = mean_of(behind.map(|(at, y)| own(rock(at, y))));
             let off = steps(shown(face), behind);
             match face.dir {
-                FaceDir::Top => {
-                    // All it has room for.
-                    assert!([0, MEAN_WHOLE].contains(&face.mean), "{face:?}");
-                    met.tops.push(off);
-                }
+                FaceDir::Top => met.tops.push(off),
                 _ => met.walls.push(off),
             }
         }

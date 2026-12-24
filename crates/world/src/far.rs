@@ -1179,7 +1179,7 @@ pub struct Face {
     /// [`MEAN_WHOLE`](crate::far_rock::MEAN_WHOLE) (`docs/ROCK_LAYERS.md` §3); the rest
     /// is the rock's own. A far face in rock that winds covers more beds than one, and
     /// this is how it shows their mean colour. 0 at a canyon, whose beds lie straight
-    /// and are drawn one by one. A top has room for all of it or nothing.
+    /// and are drawn one by one.
     pub mean: u8,
 }
 
