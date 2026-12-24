@@ -2013,19 +2013,20 @@ mod tests {
         let fell_back = report.hole_fell_back();
         // The frames judged (the eye inside what the hole kept) and the frames left out
         // (it had left: the rule for a camera that outran the hole, #576), counted from
-        // the frame the eye left its first chunk.
+        // the frame the eye left its first chunk, and only while the eye moves (`t < WALK`:
+        // at rest the hole is round the eye and every frame is judged and held).
         let first = report.rows[0].eye.map(|v| (v / 16.0).floor());
         let after: Vec<_> = report
             .rows
             .windows(2)
             .zip(report.judged_frames())
-            .filter(|(w, _)| w[1].eye.map(|v| (v / 16.0).floor()) != first)
+            .filter(|(w, _)| w[1].eye.map(|v| (v / 16.0).floor()) != first && w[1].t < WALK)
             .map(|(_, f)| f)
             .collect();
         let judged = after.iter().filter(|f| f.1).count();
         println!(
             "far hole: {judged} frames judged, {} left out (eye outside what the hole kept), \
-             of {} after the eye left its first chunk",
+             of {} while the eye walked after it left its first chunk",
             after.len() - judged,
             after.len()
         );
