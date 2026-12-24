@@ -149,8 +149,8 @@ impl Water {
 
 /// **Where the tests of water stand**: the sea, the lake or the river nearest the origin,
 /// as the last column of it with dry land beside. The maps say where to look, from a map
-/// level coarse enough that it costs a tenth of a second or three however far that is
-/// (beside what the first column of a world costs whoever asks), and the columns there
+/// level coarse enough that it takes a test under 0.3 s however far that is (beside the
+/// first column of a new seed, which takes whoever asks for it 3 s), and the columns there
 /// whether it is so.
 ///
 /// A lake is one of map level 1 or 0 (360 blocks across and more) and a river one that map
