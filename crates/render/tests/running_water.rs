@@ -371,6 +371,32 @@ fn foam_is_as_white_from_afar_as_from_near() {
     assert!((far / near - 1.0).abs() < 0.05, "{far} from afar, {near}");
 }
 
+/// Foam is no lamp: at night it has as little of the day's light left as the
+/// water under it.
+#[test]
+fn foam_goes_dark_with_the_water_at_night() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("foam_goes_dark_with_the_water_at_night") else {
+        return;
+    };
+    let eye = (DVec3::new(0.3, 6.0, 0.2), Vec3::new(0.05, -1.0, 0.02));
+    let mut lit = |hour, foam| {
+        renderer.set_hour(hour);
+        let node = sheet(Face::PosY, [0; 3], (1, 0), foam, false);
+        mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)))[2]
+    };
+    // Midnight's, and six in the morning's: no colour is at its brightest.
+    let [water, foam] = [0, MAX_FOAM].map(|foam| lit(0.0, foam) / lit(0.25, foam));
+    assert!(
+        water < 0.5,
+        "the night's water has {water} of the day's light"
+    );
+    assert!(
+        (foam / water - 1.0).abs() < 0.1,
+        "at night foam has {foam} of the day's light, the water under it {water}"
+    );
+}
+
 /// A pushed wall of water stands a sixteenth of a block out of its plane: in
 /// front of rock a thirty-second out, and behind rock three.
 #[test]

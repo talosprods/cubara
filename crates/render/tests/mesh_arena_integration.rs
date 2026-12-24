@@ -449,10 +449,10 @@ fn the_sea_is_drawn_once_while_a_node_and_a_coarser_one_are_both_resident() {
 }
 
 /// `docs/WATER_FLOW.md` T32: water writes no depth, so of two water faces
-/// over one pixel the later draw is on top, and deep water is opaque. A side
-/// of water that runs is drawn over the sea behind it whichever of their
-/// nodes came first: with one index range the sea erased it when it came
-/// later.
+/// over one pixel the later draw is on top, and deep water is opaque. Water
+/// that runs is drawn over the sea behind it whichever of their nodes came
+/// first -- a step's side, and a river's top where it comes over the lip of a
+/// fall: with one index range the sea erased either when it came later.
 #[test]
 fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
     let _gpu = gpu_lifecycle::lock();
@@ -473,12 +473,10 @@ fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
         level: 0,
         pos: [x, 0, 0],
     };
-    // It runs the way it faces, as a step in a river does: a fall has an
-    // opacity of its own and would show the sea.
-    let wall = || {
-        let mut water = water_wall(16, 0);
+    // Neither falls: a fall has an opacity of its own and would show the sea.
+    let running = |mut water: cubara_render::WaterMesh| {
         for v in &mut water.mesh.vertices {
-            *v = v.with_flow(7, 0);
+            *v = v.with_flow(7, 0).with_foam(2);
         }
         sea_node(id(0), [0, 0, 0], water)
     };
@@ -493,36 +491,33 @@ fn running_water_is_drawn_over_the_sea_behind_it_whichever_came_first() {
         }
         pixels
     };
-    let sky = frame(vec![]);
-    let (wall_alone, sea_alone) = (frame(vec![wall()]), frame(vec![sea()]));
-    let wall_first = frame(vec![wall(), sea()]);
-    let sea_first = frame(vec![sea(), wall()]);
+    let (sky, sea_alone) = (frame(vec![]), frame(vec![sea()]));
+    let waters: [(&str, fn() -> cubara_render::WaterMesh); 2] = [
+        ("a side", || water_wall(16, 0)),
+        ("a top", || sea_quad_at(9, Vec::new())),
+    ];
+    for (what, water) in waters {
+        let river = || running(water());
+        let alone = frame(vec![river()]);
+        let orders = [vec![river(), sea()], vec![sea(), river()]].map(&mut frame);
 
-    let pixels = |frame: &[u8]| frame.as_chunks::<4>().0.to_vec();
-    let [sky, wall_alone, sea_alone, wall_first, sea_first] =
-        [&sky, &wall_alone, &sea_alone, &wall_first, &sea_first].map(|f| pixels(f));
-    let mut shared = 0;
-    for i in 0..sky.len() {
-        if wall_alone[i] == sky[i] {
-            continue;
+        let pixels = |frame: &[u8]| frame.as_chunks::<4>().0.to_vec();
+        let [sky, sea_alone, alone] = [&sky, &sea_alone, &alone].map(|f| pixels(f));
+        let orders = orders.each_ref().map(|f| pixels(f));
+        let mut shared = 0;
+        for i in (0..sky.len()).filter(|&i| alone[i] != sky[i]) {
+            // Nothing stands behind either, so both are whole: the pixel is
+            // the colour of the one drawn last.
+            let seen = orders.each_ref().map(|order| order[i]);
+            assert_eq!(seen, [alone[i]; 2], "{what}, pixel {i}: the sea is over it");
+            shared += usize::from(sea_alone[i] != sky[i] && sea_alone[i] != alone[i]);
         }
-        // Nothing stands behind either, so both are whole: the pixel is the
-        // colour of the one drawn last.
-        assert_eq!(
-            sea_first[i], wall_alone[i],
-            "pixel {i}: the wall is not seen"
+        assert!(
+            shared > 300,
+            "{what} is in front of the sea in {shared} pixels of 3,072: this \
+             would not be testing which is on top"
         );
-        assert_eq!(
-            wall_first[i], wall_alone[i],
-            "pixel {i}: the sea is over it"
-        );
-        shared += usize::from(sea_alone[i] != sky[i] && sea_alone[i] != wall_alone[i]);
     }
-    assert!(
-        shared > 300,
-        "the wall stands in front of the sea in {shared} pixels of 3,072: this \
-         would not be testing which is on top"
-    );
 }
 
 /// `docs/WATER_FLOW.md` T45, of the arena itself: water that does not fit
@@ -541,7 +536,7 @@ fn a_refused_insert_leaves_the_node_the_water_it_had() {
     };
     let (device, queue) = (renderer.device(), renderer.queue());
     let anchor = cubara_render::anchor::anchor_for(SEA_CAMERA.eye);
-    let mut arena = cubara_render::WaterArena::with_capacity(device, anchor, 4, 6);
+    let mut arena = cubara_render::WaterArena::with_capacity(device, anchor, 4, [6, 0]);
     let id = cubara_render::NodeId {
         level: 0,
         pos: [0, 0, 0],

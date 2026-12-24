@@ -7345,14 +7345,26 @@ fn a_river_runs_down_its_valley() {
 /// whichever of the nodes they are in came first.
 #[test]
 fn a_fall_before_the_sea() {
-    let nodes = river::valley(&real_registry());
-    let mut backwards = river::valley(&real_registry());
-    backwards.reverse();
-    let frame = river_frame("fall", nodes, 0.5);
-    let other = river_frame("fall", backwards, 0.5);
+    let draw = |backwards: bool, water: bool| {
+        let mut nodes = river::valley(&real_registry());
+        if backwards {
+            nodes.reverse();
+        }
+        if !water {
+            nodes.iter_mut().for_each(|node| node.water = None);
+            nodes.retain(|node| !node.mesh.indices.is_empty());
+        }
+        river_frame("fall", nodes, 0.5)
+    };
+    let (frame, other) = (draw(false, true), draw(true, true));
     if let (Some(frame), Some(other)) = (&frame, &other) {
-        let diff = headless::compare(&frame.pixels, &other.pixels, 0);
-        assert_eq!(diff.differing_fraction, 0.0, "the nodes' order shows");
+        // Two blocks' faces that meet in one line go by the nodes' order as
+        // well. Those pixels are the ones that differ with no water at all.
+        let [dry, other_dry] = [false, true].map(|b| draw(b, false).expect("a GPU"));
+        let pixels = |frame: &Frame| frame.pixels.as_chunks::<4>().0.to_vec();
+        let [a, b, c, d] = [frame, other, &dry, &other_dry].map(pixels);
+        let shows = (0..a.len()).filter(|&i| a[i] != b[i] && c[i] == d[i]);
+        assert_eq!(shows.count(), 0, "the order of the water's nodes shows");
     }
     assert_frame_golden("fall_before_the_sea", frame);
 }
