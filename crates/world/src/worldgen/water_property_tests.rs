@@ -916,3 +916,206 @@ fn a_dry_basin_floor_under_the_sea_holds_no_water() {
     println!("{air} cells of air between the floor and the sea's level, {ground} of ground");
     assert!(air >= 100, "{air} cells of air over the floors: too few");
 }
+
+// ---- the step counter (measurement; not committed) ----
+
+/// Still water (flow 0, not the sea) within a few blocks of a river column at `(x, z)`:
+/// `(still_top, river_top)` of the widest step, if both are there.
+fn meeting(gen: &WorldGen, x: i32, z: i32) -> Option<(i32, i32)> {
+    let c = gen.column(x, z);
+    let river_top = (c.flow != 0).then_some(c.water_top).flatten()?;
+    let mut best: Option<(i32, i32)> = None;
+    for r in [1, 2, 4] {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            let o = gen.column(x + dx * r, z + dz * r);
+            if let (0, Some(t)) = (o.flow, o.water_top) {
+                if t != SEA_LEVEL && best.map_or(true, |b| (t - river_top).abs() > (b.0 - b.1).abs()) {
+                    best = Some((t, river_top));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Meetings round one shore point: river points within 160 blocks, every 6 blocks.
+fn meetings_at(gen: &WorldGen, hydro: &Hydro, near: &mut Near, (sx, sz): (i32, i32)) -> Vec<(i32, i32, i32, i32)> {
+    hydro.near_into(f64::from(sx), f64::from(sz), 160.0, 0, near);
+    let mut out = Vec::new();
+    for (_, pts) in near.pieces() {
+        let mut run: Vec<PiecePoint> = Vec::new();
+        let mut runs = Vec::new();
+        for p in pts {
+            if p.state == 1 {
+                run.push(*p);
+            } else if !run.is_empty() {
+                runs.push(std::mem::take(&mut run));
+            }
+        }
+        if !run.is_empty() {
+            runs.push(run);
+        }
+        for r in runs {
+            for (x, z, _) in along(&r, 6.0) {
+                let (x, z) = (x.floor() as i32, z.floor() as i32);
+                if (x - sx).abs() > 160 || (z - sz).abs() > 160 {
+                    continue;
+                }
+                if let Some((s, r)) = meeting(gen, x, z) {
+                    out.push((x, z, s, r));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// All meetings round the shore points, in parallel; then clustered within 64 blocks
+/// (the widest step of a cluster kept). Returns `(x, z, still_top, river_top)` per place.
+fn places_of_meeting(gen: &WorldGen, shores: &[(i32, i32)]) -> Vec<(i32, i32, i32, i32)> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut all: Vec<(i32, i32, i32, i32)> = Vec::new();
+    std::thread::scope(|sc| {
+        let ws: Vec<_> = (0..8)
+            .map(|_| {
+                sc.spawn(|| {
+                    let hydro = Hydro::new(gen.maps().clone());
+                    let mut near = Near::default();
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= shores.len() {
+                            return mine;
+                        }
+                        mine.extend(meetings_at(gen, &hydro, &mut near, shores[i]));
+                    }
+                })
+            })
+            .collect();
+        for w in ws {
+            all.extend(w.join().expect("a worker"));
+        }
+    });
+    all.sort_by_key(|m| (m.0, m.1));
+    all.dedup();
+    all.sort_by_key(|m| (std::cmp::Reverse((m.2 - m.3).abs()), m.0, m.1));
+    let mut places: Vec<(i32, i32, i32, i32)> = Vec::new();
+    for m in all {
+        if !places.iter().any(|p| (p.0 - m.0).abs() <= 64 && (p.1 - m.1).abs() <= 64) {
+            places.push(m);
+        }
+    }
+    places
+}
+
+fn report(what: &str, seed: u64, km2: f64, places: &[(i32, i32, i32, i32)]) {
+    let faults: Vec<_> = places.iter().filter(|p| (p.2 - p.3).abs() > 1).collect();
+    let worst = faults.iter().max_by_key(|p| ((p.2 - p.3).abs(), -p.0, -p.1));
+    println!(
+        "RESULT {what} seed {seed}: {} meetings, {} faults ({} still-over-river, {} still-under), \
+         {:.3} faults per 1000 km2 (area {km2:.0} km2); worst {:?}",
+        places.len(),
+        faults.len(),
+        faults.iter().filter(|p| p.2 > p.3).count(),
+        faults.iter().filter(|p| p.2 < p.3).count(),
+        faults.len() as f64 / km2 * 1000.0,
+        worst.map(|p| format!("step {} at ({}, {}) still {} river {}", (p.2 - p.3).abs(), p.0, p.1, p.2, p.3)),
+    );
+    for p in &faults {
+        println!("FAULT {what} seed {seed} at ({}, {}) still {} river {}", p.0, p.1, p.2, p.3);
+    }
+}
+
+#[test]
+#[ignore = "measurement"]
+fn count_steps() {
+    let half: i32 = std::env::var("HALF").ok().and_then(|v| v.parse().ok()).unwrap_or(32_000);
+    let seeds: Vec<u64> = std::env::var("SEEDS")
+        .map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect())
+        .unwrap_or_else(|_| SEEDS.to_vec());
+    for seed in seeds {
+        let gen = WorldGen::new(seed);
+        let hydro = Hydro::new(gen.maps().clone());
+        let pan_list: Vec<Pan> = pans(&gen).into_iter().filter(|p| level_of(&gen, p).is_some()).collect();
+        let mut areas: Vec<(&str, [i32; 2])> = vec![("origin", [0, 0])];
+        if let Some(p) = pan_list.first() {
+            let c = [(p.min[0] + p.max[0]) / 2, (p.min[1] + p.max[1]) / 2];
+            println!("biggest basin of seed {seed}: box {:?}..{:?}, centre {c:?}", p.min, p.max);
+            areas.push(("biggest-basin", c));
+        }
+        if let Ok(v) = std::env::var("CENTRE") {
+            let v: Vec<i32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+            areas = vec![("site", [v[0], v[1]])];
+        }
+        for (name, c) in areas {
+            let t0 = std::time::Instant::now();
+            let (x0, z0, x1, z1) = (c[0] - half, c[1] - half, c[0] + half, c[1] + half);
+            let km2 = f64::from(2 * half) * f64::from(2 * half) / 1.0e6;
+            let mut lakes: Vec<Lake> = Vec::new();
+            let mut near = Near::default();
+            let mut z = z0;
+            while z < z1 {
+                let mut x = x0;
+                while x < x1 {
+                    hydro.lakes_area([f64::from(x), f64::from(z)], [f64::from(x + 4096), f64::from(z + 4096)], 0, &mut near);
+                    for l in near.lakes() {
+                        if !l.dry && !lakes.iter().any(|m| m.id == l.id) {
+                            lakes.push(*l);
+                        }
+                    }
+                    x += 4096;
+                }
+                z += 4096;
+            }
+            let mut lshore = Vec::new();
+            for l in &lakes {
+                lshore.extend(shore(l, ((l.r / 40.0) as usize).clamp(24, 160)));
+            }
+            lshore.retain(|&(x, z)| x >= x0 && x < x1 && z >= z0 && z < z1);
+            let mut bshore = Vec::new();
+            for p in pan_list.iter().filter(|p| p.min[0] < x1 && p.max[0] > x0 && p.min[1] < z1 && p.max[1] > z0) {
+                bshore.extend(pan_shore(&gen, p));
+            }
+            bshore.retain(|&(x, z)| x >= x0 && x < x1 && z >= z0 && z < z1);
+            println!("{name} seed {seed}: {} lakes ({} shore pts), basin shore pts {} ({:.0}s)", lakes.len(), lshore.len(), bshore.len(), t0.elapsed().as_secs_f64());
+            report(&format!("{name} LAKES"), seed, km2, &places_of_meeting(&gen, &lshore));
+            report(&format!("{name} BASINS"), seed, km2, &places_of_meeting(&gen, &bshore));
+            println!("{name} seed {seed} done in {:.0}s", t0.elapsed().as_secs_f64());
+        }
+    }
+}
+
+#[test]
+#[ignore = "measurement"]
+fn pinned_steps() {
+    for (seed, x, z) in [(3000u64, 465440, -890836), (3000, 469031, -905888), (3000, 3643, 208), (2000, -534323, 1451220)] {
+        let gen = WorldGen::new(seed);
+        let mut best: Option<(i32, i32, i32, i32)> = None;
+        for dz in (-120..=120).step_by(2) {
+            for dx in (-120..=120).step_by(2) {
+                if let Some((s, r)) = meeting(&gen, x + dx, z + dz) {
+                    if best.map_or(true, |b| (s - r).abs() > (b.2 - b.3).abs()) {
+                        best = Some((x + dx, z + dz, s, r));
+                    }
+                }
+            }
+        }
+        let c = gen.column(x, z);
+        println!("PINNED seed {seed} ({x}, {z}): own column top {:?} flow {}; widest meeting within 24 {:?}", c.water_top, c.flow, best);
+    }
+}
+
+#[test]
+#[ignore = "measurement"]
+fn map_c() {
+    let gen = WorldGen::new(2000);
+    let (cx, cz) = (-534323, 1451220);
+    for dz in (-10..=10).rev().map(|k| k * 30) {
+        let mut row = String::new();
+        for dx in (-300..=300).step_by(30) {
+            let c = gen.column(cx + dx, cz + dz);
+            row += &format!("{:>4}{}", c.top, c.water_top.map_or(' ', |_| if c.flow != 0 { 'r' } else { 'L' }));
+        }
+        println!("MAP z{:+5} {row}", dz);
+    }
+}
