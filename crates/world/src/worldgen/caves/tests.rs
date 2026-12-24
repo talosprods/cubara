@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::node::NodeKey;
-use crate::worldgen::canyon::tests_walls::{fixture_with_layers, Fixture};
+use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
 use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::maps::Maps;

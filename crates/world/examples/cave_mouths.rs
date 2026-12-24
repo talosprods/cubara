@@ -12,8 +12,8 @@
 //!
 //! After the numbers come the places, each as what `--screenshot` wants to know:
 //! `--eye X,Y,Z --look DX,DY,DZ`. Among them the shortest ways on foot from a mouth to a
-//! great hall, with what a person sees on the way. Last comes what the caves add to the
-//! nodes that such a wall runs through.
+//! great hall, with what a person sees on the way. Last comes what the nodes cost that
+//! such a wall runs through.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -510,8 +510,8 @@ fn inside(gen: &WorldGen, [x, z]: [i32; 2]) {
     }
 }
 
-/// What the blocks of a node on a steep wall take without the caves and with them. On a
-/// shared machine only the one beside the other says something.
+/// What the blocks of a node on a steep wall take with the noise's caves and with those
+/// of the cracks. On a shared machine only the one beside the other says something.
 fn costs(land: &Land) {
     let blocks = TerrainBlocks {
         oak: None,
@@ -553,9 +553,10 @@ fn costs(land: &Land) {
                 *took += at.elapsed();
             }
         }
-        let [without, with] = took.map(|t| t.as_secs_f64() * 1e6 / nodes.len() as f64);
+        let [noise, cracks] = took.map(|t| t.as_secs_f64() * 1e6 / nodes.len() as f64);
         println!(
-            "  level {level}, {} nodes on a wall: {without:.0} us each, {with:.0} with the caves",
+            "  level {level}, {} nodes on a wall: {noise:.0} us each with the noise's caves, \
+             {cracks:.0} with these",
             nodes.len()
         );
     }

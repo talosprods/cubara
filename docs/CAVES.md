@@ -440,8 +440,9 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 **The budget in one line:** generation of a level-0 chunk gets no slower at the median or at p99 of `--bench worldgen`, and the cave's share of it stays under 4 µs.
 **Step 1 measured it first**, on 1,000 chunks of the main levels round the four gate eyes (`examples/cave_plan`). GitHub's Linux, a shared and slower
 machine, gave in two runs 0.9 and 1.3 µs for a chunk with nothing in reach; 5.2 and 8.2 µs for one with pieces, its 4,096 blocks included; 2.1 and
-3.2 µs for the mean chunk; 0.8 and 1.0 µs for the pieces of a block asked alone; 0.1 µs for a valley's level. A laptop's numbers are pending, and they are the ones
-that count. Step 5 adds the `--bench worldgen` and gate rows.
+3.2 µs for the mean chunk; 0.8 and 1.0 µs for the pieces of a block asked alone; 0.1 µs for a valley's level. **Step 2 measured where every column asks the most**,
+the nodes that a canyon's wall runs through, there too (`examples/cave_mouths`): 0.39, 1.8, 3.2 and 8.0 ms at the levels 0 to 3, against 0.46, 1.9, 3.4 and 9.3 with
+today's caves. A laptop's numbers are pending, and they are the ones that count. Step 5 adds the `--bench worldgen` and gate rows.
 
 **Triangles.** Cave walls were 23.3% of the quads of a scene in September [R: `BENCHMARKS.md` ⁴⁷]. With an eighth of the open space, and none
 above the main levels, they should be a few percent [E]. Step 5 counts with `examples/geometry_census`, no GPU needed.
