@@ -573,7 +573,7 @@ edits were made round caves that are gone.
 | B. The game's caves | `no_cave_opens_into_a_river_or_beside_it`, `a_cave_cell_by_a_river_is_sealed_to_the_depth_and_no_further`, `trees_do_not_grow_on_stone_or_in_caves`, `spawn_is_on_the_surface_not_in_a_cave` (its seed was picked for a noise cave), the flooded caves in `world.rs`'s fixtures | Rewritten for the cracks, at places found by rule (`places::gallery`, `places::mouth`) |
 | C. Pins | The world hashes of `sim/tests/determinism.rs` and `server/tests/survival_replay.rs`; triangle counts in `world.rs` | New values, each with the old one and the reason in the PR |
 
-**Golden pictures.** On the test land none moves: `the_test_land_keeps_its_caves` holds a hash of 200 of its chunks to the value from
+**Golden pictures.** On the test land none moves: `the_test_land_keeps_its_caves_bit_identical` holds a hash of 200 of its chunks to the value from
 before. The four made on the game's own land (`maps_coast`, `maps_horizon`, `maps_mountains`, `morph_level_1`) may change where a round
 pit shows today; the PR lists each with both pictures and says why the new one is right. New: `cave_gallery`, `cave_mouth_in_a_wall`,
 `sinkhole_from_the_ground`, `sinkhole_from_the_air`, `cave_lake`.
@@ -616,7 +616,7 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
   land and the rock world. `a_cave_under_the_sea_is_air`. `the_ground_is_whole` (no column's top is under its surface but in a bare wall, and there it is a
   passage's floor). `every_level_stands_in_an_open_wall`. `no_coarse_node_draws_a_cave`.
   `every_valley_a_job_reads_is_made_ready`, `a_prepared_job_finds_its_valleys_made` and `a_canyons_wall_brings_the_valleys_round_it`.
-  `the_maps_say_whether_a_world_has_cracks` and `a_loaded_world_and_a_new_one_keep_the_caves`. Goldens `cave_gallery`, on the test land, and
+  (Two more held the switch, and went with it in step 5.) Goldens `cave_gallery`, on the test land, and
   `cave_mouth_in_a_wall`, in a canyon: the test land has no wall steep enough.
 - Counts, by `examples/cave_mouths`: 22 mouths a kilometre of canyon wall, 99 of them in 4 km² of one canyon. 93 are two blocks high or more, and
   66 of those can be walked into from the ground beside. Two of the 66 lead on foot to a great hall, the nearer one after 223 blocks. (With
@@ -653,6 +653,7 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
 - Tests: `the_test_land_keeps_its_caves_bit_identical` (the value from before they were frozen). For four faults of step 4 that nothing had caught:
   `land_that_lies_ill_is_refused_whatever_lies_under_it`, `the_valleys_of_a_jobs_sinkholes_are_made_ready`, `no_floor_lies_under_the_sea`,
   `a_job_finds_its_sinkholes_decided_after_others` (this one was in the code: a job took a node for decided that was only looked at for another).
+  `a_node_only_looked_at_is_decided_by_the_next_job` asks the same of every pair of nodes beside each other.
 - Triangles, and the chunks that have both a cave's face and the open air's (for LIGHT's step 7): @CENSUS@
 
 **Step 6. Lakes, streams and drowned caves.** A new `WORLDGEN_VERSION`.
