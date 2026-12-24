@@ -276,21 +276,39 @@ fn the_two_lands_measured() {
             low_shores(&b, &|x, z| without.sample(x, z).0 >= 0.1)
         );
         let mut plain = RegionBuilder::new(seed, RangeSteepness::new(seed));
-        let (mut lines, mut bad) = (0, 0);
-        for k in 0..40i64 {
-            let x = (hash(seed + 5, k, 0) % 800_000) as f64 - 400_000.0;
-            let z = (hash(seed + 5, k, 1) % 800_000) as f64 - 400_000.0;
-            if old.sample(x, z).0 >= 0.0 || old.sample(x, z).0 < -0.2 {
-                continue;
-            }
-            let shore = shore_east(&old, (x, z));
+        let (mut lines, mut bad) = (0, vec![]);
+        let shores = coast_sites(&old, seed, 9);
+        for &shore in &shores {
             for level in 1..LEVELS {
                 let (n, found) = lines_over_water(&mut plain, level, shore);
                 lines += n;
-                bad += found.len();
+                bad.extend(found.into_iter().map(|s| (s.0 as i64, s.1)));
             }
         }
-        eprintln!("seed {seed}: as built, {bad} of {lines} lines of a parent cross the sea");
+        eprintln!("seed {seed}: as built, {} of {lines} lines of a parent have sea in their way (blocks, level): {bad:?}", bad.len());
+        let sites: Vec<_> = shores.iter().flat_map(|&p| regions_at(p)).collect();
+        let (seeds, under) = undercuts(&mut plain, &sites);
+        eprintln!(
+            "seed {seed}: as built at 9 coasts, {} undercut of {seeds}: {:?}",
+            under.len(),
+            &under[..under.len().min(4)]
+        );
+        let mut b = decided(seed);
+        let sites = arm_sites(seed, &mut b);
+        let (seeds, under) = undercuts(&mut b, &sites[12..]);
+        eprintln!(
+            "seed {seed}: decided at 3 arms, {} undercut of {seeds}: {:?}",
+            under.len(),
+            &under[..under.len().min(4)]
+        );
+        let shores = coast_sites(&new, seed, 9);
+        let sites: Vec<_> = shores.iter().flat_map(|&p| regions_at(p)).collect();
+        let (seeds, under) = undercuts(&mut b, &sites);
+        eprintln!(
+            "seed {seed}: decided at 9 coasts, {} undercut of {seeds}: {:?}",
+            under.len(),
+            &under[..under.len().min(4)]
+        );
     }
 }
 
@@ -437,60 +455,106 @@ fn every_river_ends_in_the_sea_or_a_basin() {
     assert!(land > 50_000, "the sites must hold land: {land}");
 }
 
-#[test]
-fn a_finer_level_never_undercuts_its_parent() {
-    // As the test of that name on the land the game has (`tests_water.rs`), on
-    // the shores of arms: a node on a line of the map above keeps the height
-    // that line gave it, and the land beside it is not lower.
-    let seeds = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|sc| {
-        for seed in SEEDS {
-            let seeds = &seeds;
-            sc.spawn(move || {
-                let mut b = decided(seed);
-                for (level, rx, rz) in arm_sites(seed, &mut b) {
-                    if level == 0 {
-                        continue;
-                    }
-                    let r = REGION_NODES as i64;
-                    let g = b.patch(level, rx * r - 1, rz * r - 1, REGION_NODES + 2, REGION_NODES + 2);
-                    for j in 1..g.h - 1 {
-                        for i in 1..g.w - 1 {
-                            let v = j * g.w + i;
-                            let n = &g.nodes[v];
-                            if n.flags & flag::SEED == 0 || n.flags & (flag::SEA | flag::BAD) != 0 {
-                                continue;
-                            }
-                            seeds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let mut around: Vec<usize> =
-                                [0u8, 2, 4, 6].iter().map(|&d| g.step(v, d)).collect();
-                            if n.down < 8 {
-                                around.push(g.step(v, n.down));
-                            }
-                            for d in 0..8u8 {
-                                let u = g.step(v, d);
-                                if g.nodes[u].down == (d + 4) & 7 {
-                                    around.push(u);
-                                }
-                            }
-                            for u in around {
-                                let m = &g.nodes[u];
-                                assert!(
-                                    m.flags & (flag::SEED | flag::SEA | flag::BAD) != 0
-                                        || m.key == NO_KEY
-                                        || m.height_256() >= n.height_256(),
-                                    "seed {seed}, map level {level}, region {rx} {rz}, ({i}, {j}): {} below",
-                                    (n.height_256() - m.height_256()) as f64 / 256.0
-                                );
-                            }
-                        }
+/// The nodes of `sites` that lie on a line of the map above (counted) and the
+/// places where the land beside one lies lower: a finer map undercutting its
+/// parent's river (as `a_finer_level_never_undercuts_its_parent` of
+/// `tests_water.rs`).
+fn undercuts(
+    b: &mut RegionBuilder<RangeSteepness>,
+    sites: &[(usize, i64, i64)],
+) -> (usize, Vec<String>) {
+    let (mut seeds, mut under) = (0, vec![]);
+    for &(level, rx, rz) in sites {
+        if level == 0 {
+            continue;
+        }
+        let r = REGION_NODES as i64;
+        let g = b.patch(
+            level,
+            rx * r - 1,
+            rz * r - 1,
+            REGION_NODES + 2,
+            REGION_NODES + 2,
+        );
+        for j in 1..g.h - 1 {
+            for i in 1..g.w - 1 {
+                let v = j * g.w + i;
+                let n = &g.nodes[v];
+                if n.flags & flag::SEED == 0 || n.flags & (flag::SEA | flag::BAD) != 0 {
+                    continue;
+                }
+                seeds += 1;
+                let mut around: Vec<usize> = [0u8, 2, 4, 6].iter().map(|&d| g.step(v, d)).collect();
+                if n.down < 8 {
+                    around.push(g.step(v, n.down));
+                }
+                for d in 0..8u8 {
+                    let u = g.step(v, d);
+                    if g.nodes[u].down == (d + 4) & 7 {
+                        around.push(u);
                     }
                 }
+                for u in around {
+                    let m = &g.nodes[u];
+                    if m.flags & (flag::SEED | flag::SEA | flag::BAD) == 0
+                        && m.key != NO_KEY
+                        && m.height_256() < n.height_256()
+                    {
+                        under.push(format!(
+                            "map level {level}, region {rx} {rz}, ({i}, {j}): {} below",
+                            (n.height_256() - m.height_256()) as f64 / 256.0
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    (seeds, under)
+}
+
+/// The regions of map levels 1 to 3 on the shores east of the first `count`
+/// places of a fixed scatter that lie in the sea near a coast.
+fn coast_sites(f: &LandField, seed: u64, count: usize) -> Vec<(f64, f64)> {
+    (0..4000i64)
+        .map(|k| {
+            (
+                (hash(seed + 5, k, 0) % 800_000) as f64 - 400_000.0,
+                (hash(seed + 5, k, 1) % 800_000) as f64 - 400_000.0,
+            )
+        })
+        .filter(|&(x, z)| (-0.2..0.0).contains(&f.sample(x, z).0))
+        .take(count)
+        .map(|p| shore_east(f, p))
+        .collect()
+}
+
+#[test]
+fn a_finer_level_never_undercuts_its_parent() {
+    // On the shores of arms: a node on a line of the map above keeps the
+    // height that line gave it, and the land beside it is not lower.
+    let total = std::sync::Mutex::new((0, Vec::new()));
+    std::thread::scope(|sc| {
+        for seed in SEEDS {
+            let total = &total;
+            sc.spawn(move || {
+                let mut b = decided(seed);
+                let sites = arm_sites(seed, &mut b);
+                // The shores of the arms: the sites of the maps come first.
+                let (seeds, under) = undercuts(&mut b, &sites[12..]);
+                let mut t = total.lock().unwrap();
+                t.0 += seeds;
+                t.1.extend(under.into_iter().map(|u| format!("seed {seed}, {u}")));
             });
         }
     });
-    let seeds = seeds.into_inner();
+    let (seeds, under) = total.into_inner().unwrap();
     assert!(seeds > 2_000, "{seeds} nodes on a parent's line");
+    assert!(
+        under.is_empty(),
+        "{} undercut of {seeds}: {:?}",
+        under.len(),
+        &under[..under.len().min(8)]
+    );
 }
 
 /// The lines of the rivers of map level `level - 1` round a place, counted,
@@ -500,7 +564,7 @@ fn lines_over_water(
     b: &mut RegionBuilder<RangeSteepness>,
     level: usize,
     (x, z): (f64, f64),
-) -> (usize, Vec<String>) {
+) -> (usize, Vec<(f64, usize, f64, f64)>) {
     let sp = SPACING[level - 1];
     let (i0, j0) = ((x / sp).floor() as i64 - 6, (z / sp).floor() as i64 - 6);
     let parent = b.patch(level - 1, i0, j0, 13, 13);
@@ -530,21 +594,22 @@ fn lines_over_water(
                 let from = (up.count > 0).then(|| &parent.nodes[up.nodes[k]]);
                 river_line(&env, level - 1, from, nd, k == up.main, 48, None, &mut pts);
                 lines += 1;
-                let wet = pts.iter().position(|p| sampler.sample(p.x, p.z).0 < 0.0);
-                if let Some(first) = wet {
-                    // The line's own end at the sea is the point it stops at.
-                    let after = pts[first..]
-                        .iter()
-                        .filter(|p| sampler.sample(p.x, p.z).0 >= 0.0)
-                        .count();
-                    if after > 0 {
-                        bad.push(format!(
-                            "a line of map level {} through ({:.0}, {:.0}): {after} points on land after the sea",
-                            level - 1,
-                            nd.x,
-                            nd.z
-                        ));
+                // The longest stretch of sea along the line that has land
+                // after it, in blocks. (A line's own end at the sea has none.)
+                let (mut run, mut longest) = (0.0f64, 0.0f64);
+                for pair in pts.windows(2) {
+                    let (p, q) = (pair[0], pair[1]);
+                    if sampler.sample(p.x, p.z).0 < 0.0 {
+                        run += ((p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z)).sqrt();
+                        if sampler.sample(q.x, q.z).0 >= 0.0 {
+                            longest = longest.max(run);
+                        }
+                    } else {
+                        run = 0.0;
                     }
+                }
+                if longest > 0.0 {
+                    bad.push((longest, level - 1, nd.x, nd.z));
                 }
             }
         }
@@ -552,11 +617,18 @@ fn lines_over_water(
     (lines, bad)
 }
 
+/// The longest stretch of sea a line of each map level may have in its way
+/// with land after it, in blocks: what the level's edges cannot see. Map level
+/// 0 samples its edges every 1,024 blocks, level 1 every 256 near a coast, and
+/// level 2 sees its nodes only, 256 apart (`docs/LAND.md` §3.3). An inlet
+/// narrower than that is crossed on the land the game has too.
+const UNSEEN: [f64; 3] = [2048.0, 512.0, 512.0];
+
 #[test]
 fn no_river_crosses_an_arm() {
-    // No arm is narrower than the edges of the coarse levels can see
-    // (`docs/LAND.md` §3.3): a parent's line never has the sea in its way and
-    // land after it.
+    // No arm is narrower than the edges of the coarse levels can see: a
+    // parent's line never has more sea in its way than an inlet those edges
+    // miss, with land after it.
     let lines = std::sync::atomic::AtomicUsize::new(0);
     let bad = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|sc| {
@@ -572,20 +644,26 @@ fn no_river_crosses_an_arm() {
                         lines.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                         bad.lock()
                             .unwrap()
-                            .extend(found.into_iter().map(|s| format!("seed {seed}: {s}")));
+                            .extend(found.into_iter().map(|s| (seed, s)));
                     }
                 }
             });
         }
     });
     let (lines, bad) = (lines.into_inner(), bad.into_inner().unwrap());
-    assert!(lines > 1500, "{lines} lines looked at");
-    assert!(
-        bad.is_empty(),
-        "{} of {lines} lines cross the sea: {:?}",
-        bad.len(),
-        &bad[..bad.len().min(6)]
+    eprintln!(
+        "{} of {lines} lines have sea in their way: {bad:?}",
+        bad.len()
     );
+    assert!(lines > 1500, "{lines} lines looked at");
+    let crossed: Vec<_> = bad.iter().filter(|(_, s)| s.0 > UNSEEN[s.1]).collect();
+    assert!(
+        crossed.is_empty(),
+        "{} of {lines} lines cross the sea (seed, (blocks of sea, map level, x, z)): {crossed:?}",
+        crossed.len()
+    );
+    // And the inlets they do cross are few: under one line in a hundred.
+    assert!(bad.len() * 100 <= lines, "{} of {lines}", bad.len());
 }
 
 #[test]

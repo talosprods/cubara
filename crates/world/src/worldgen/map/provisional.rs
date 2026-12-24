@@ -98,14 +98,31 @@ pub const ARM_FLOOR: f64 = 0.25;
 /// wavelength where it crosses zero, so this is `ARM_KM / (ARM_SLOPE * 130)`.
 ///
 /// PROVISIONAL: filled in by us (#569); smaller is a gentler shore.
-pub const ARM_SHORE: f64 = 0.8;
+pub const ARM_SHORE: f64 = 0.65;
+/// How much of the world has arms: the offset of the mask that leaves the rest
+/// to the open sea and the closed coast. 0.55 is two thirds of the world, 0.4
+/// about half.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ARM_SHARE: f64 = 0.4;
+/// Over how many km an arm's width changes, and how much wider than
+/// [`ARM_FLOOR`] it gets at its widest, as a share of [`ARM_WIDTH`].
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ARM_WIDTH_KM: f64 = 60.0;
+pub const ARM_SPREAD: f64 = 3.0;
+/// Over how many km an arm's shore changes from a wide flat strip to land that
+/// stands up at once.
+///
+/// PROVISIONAL: filled in by us (#569).
+pub const ARM_STRIP_KM: f64 = 45.0;
 
 /// How ragged an arm's shore is: the share of the base field's fine octaves
-/// (16 km and under) that moves it. 1 is as ragged as an open coast, 0 the
+/// (32 km and under) that moves it. 1 is as ragged as an open coast, 0 the
 /// smooth curve of the arm's own noise.
 ///
 /// PROVISIONAL: filled in by us (#569).
-pub const ARM_ROUGH: f64 = 1.0;
+pub const ARM_ROUGH: f64 = 1.2;
 
 /// [`INLAND_DISC_STEPS`] of the land as the owner decided it: with more land
 /// the rule fires more often, and the disc is raised until inland seas are as

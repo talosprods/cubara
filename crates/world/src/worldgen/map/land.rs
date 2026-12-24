@@ -19,8 +19,9 @@ use std::sync::{Mutex, OnceLock};
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::provisional::{
-    ARM_DEPTH, ARM_FLOOR, ARM_KM, ARM_ROUGH, ARM_SHORE, ARM_WIDTH, INLAND_DISC_STEPS,
-    INLAND_DISC_STEPS_DECIDED, SEA_BIAS, SEA_BIAS_DECIDED,
+    ARM_DEPTH, ARM_FLOOR, ARM_KM, ARM_ROUGH, ARM_SHARE, ARM_SHORE, ARM_SPREAD, ARM_STRIP_KM,
+    ARM_WIDTH, ARM_WIDTH_KM, INLAND_DISC_STEPS, INLAND_DISC_STEPS_DECIDED, SEA_BIAS,
+    SEA_BIAS_DECIDED,
 };
 
 /// Blocks per kilometre: positions are in blocks, the field is written in km.
@@ -42,10 +43,14 @@ const REST: f64 = GAIN / (1.0 - GAIN);
 const ARM_CORE: f64 = 0.45;
 
 /// The octaves of the base field that are its broad shape; the rest is the
-/// fine part a coast is ragged by, 16 km and under.
-const BROAD_OCTAVES: u64 = 4;
-/// The most the fine octaves can add up to.
-const FINE_MOST: f64 = 0.11;
+/// fine part a coast is ragged by, 32 km and under.
+const BROAD_OCTAVES: u64 = 3;
+/// The most of the fine octaves that moves an arm's shore: they add up to
+/// twice this at the very most, and hardly ever to this.
+const FINE_MOST: f64 = 0.10;
+/// The least an arm's shore rises, as a share of [`ARM_SHORE`]: the flattest
+/// strip. The steepest is as much over it as this is under.
+const SHORE_LEAST: f64 = 0.4;
 
 /// A sum of the base field.
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +119,9 @@ struct Arm {
     /// units, and the arm's half width there in the same units.
     off: f64,
     width: f64,
+    /// How fast the field rises from the arm's shore here, per unit of the
+    /// noise: [`ARM_SHORE`], less where the shore is a flat strip.
+    shore: f64,
 }
 
 /// The ease of an arm's side, 0 to 1 on 0 to 1: two parabolas, so that its
@@ -140,7 +148,8 @@ impl Arm {
     /// without arms. Six noise reads, one where there is none.
     fn at(seed: u64, qx: f64, qz: f64) -> Option<Self> {
         let k = ARM_KM;
-        let mask = clamp01(1.5 * gradient_noise(seed + 76, qx / (2.2 * k), qz / (2.2 * k)) + 0.55);
+        let mask =
+            clamp01(1.5 * gradient_noise(seed + 76, qx / (2.2 * k), qz / (2.2 * k)) + ARM_SHARE);
         if mask <= 0.0 {
             return None;
         }
@@ -148,11 +157,17 @@ impl Arm {
         let wz = qz + 0.35 * k * gradient_noise(seed + 72, qx / (0.9 * k), qz / (0.9 * k));
         let n = gradient_noise(seed + 73, wx / k, wz / k)
             + 0.35 * gradient_noise(seed + 74, wx / (0.37 * k) + 5.3, wz / (0.37 * k) - 2.1);
-        let u = 0.5 + 0.5 * gradient_noise(seed + 75, qx / (0.8 * k) + 1.7, qz / (0.8 * k) - 4.2);
+        // The width runs from a strait to a basin over some tens of km, and
+        // the shore from a wide flat strip to land that stands up at once.
+        let u =
+            0.5 + 0.5 * gradient_noise(seed + 75, qx / ARM_WIDTH_KM + 1.7, qz / ARM_WIDTH_KM - 4.2);
+        let v =
+            0.5 + 0.5 * gradient_noise(seed + 77, qx / ARM_STRIP_KM - 3.1, qz / ARM_STRIP_KM + 0.6);
         Some(Self {
             depth: ARM_DEPTH * mask,
             off: n.abs(),
-            width: ARM_WIDTH * (ARM_FLOOR + 2.0 * u * u),
+            width: ARM_WIDTH * (ARM_FLOOR + ARM_SPREAD * u * u * u),
+            shore: ARM_SHORE * (SHORE_LEAST + (2.0 - 2.0 * SHORE_LEAST) * v),
         })
     }
 
@@ -167,7 +182,7 @@ impl Arm {
     /// Before the base's fine octaves have moved the arm's edge: they move it
     /// by [`FINE_MOST`] at most.
     fn far(&self) -> bool {
-        (self.off - self.width) * ARM_SHORE - ARM_ROUGH * FINE_MOST >= EXACT
+        (self.off - ARM_ROUGH * FINE_MOST / ARM_SHORE - self.width) * self.shore >= EXACT
     }
 
     /// The field at a place whose base field is `base`, with the arm in.
@@ -184,19 +199,19 @@ impl Arm {
         let raw = base - self.cut();
         if base <= 0.0 {
             // Already sea: the arm deepens it a little way out and no further.
-            let own = (self.off - self.width).min(0.0) * ARM_SHORE + base;
+            let own = (self.off - self.width).min(0.0) * self.shore + base;
             return base + clamp01((base + EXACT) / EXACT) * (raw.max(own) - base);
         }
         let floor = base - self.depth;
         if floor >= 0.0 {
             // Too high for the arm to reach the sea: a valley that goes on
             // from its head.
-            let own = (self.off - ARM_CORE * self.width).max(0.0) * ARM_SHORE + floor;
+            let own = (self.off - ARM_CORE * self.width).max(0.0) * self.shore + floor;
             return raw.min(own);
         }
         // The shore lies where the cut equals the base.
         let shore = 1.0 - (1.0 - ARM_CORE) * ease_inverse(base / self.depth);
-        let own = (self.off - shore * self.width) * ARM_SHORE;
+        let own = (self.off - shore * self.width) * self.shore;
         if raw >= 0.0 {
             raw.min(own.max(0.0))
         } else {
@@ -227,6 +242,25 @@ pub struct InlandSea {
     pub cx: f64,
     pub cz: f64,
     pub radius: f64,
+    /// The unit vector its long axis lies along and how much longer than wide
+    /// it is, as the square root: `(1, 0)` and 1 for the round sea the game
+    /// has, turned and stretched on the decided land.
+    pub axis: (f64, f64),
+    pub stretch: f64,
+}
+
+impl InlandSea {
+    /// How far `(qx, qz)` km is from the centre, measured along the sea's own
+    /// axes: shorter along its long one.
+    fn distance(&self, qx: f64, qz: f64) -> f64 {
+        let (dx, dz) = (qx - self.cx, qz - self.cz);
+        if self.stretch == 1.0 {
+            return (dx * dx + dz * dz).sqrt();
+        }
+        let along = (dx * self.axis.0 + dz * self.axis.1) / self.stretch;
+        let across = (dz * self.axis.0 - dx * self.axis.1) * self.stretch;
+        (along * along + across * across).sqrt()
+    }
 }
 
 impl LandField {
@@ -350,10 +384,22 @@ impl LandField {
                 }
             }
         }
+        let (axis, stretch) = match self.rules.field {
+            Field::AsBuilt => ((1.0, 0.0), 1.0),
+            Field::Arms => {
+                // A direction from two hashes (no sine), and a sea 1.4 to 2.6
+                // times as long as it is wide.
+                let (ax, az) = (lo01(h >> 19) - 0.5, hi01(h >> 3) - 0.5);
+                let l = (ax * ax + az * az).sqrt().max(1e-6);
+                ((ax / l, az / l), (1.4 + 1.2 * lo01(h >> 29)).sqrt())
+            }
+        };
         let found = whole_disc_is_land.then(|| InlandSea {
             cx,
             cz,
             radius: 22.0 + 16.0 * lo01(h >> 7),
+            axis,
+            stretch,
         });
         self.inland.lock().unwrap().insert((i, j), found);
         found
@@ -397,6 +443,7 @@ impl LandField {
         // The arm's shore takes the fine octaves of the base field, so that it
         // is as ragged as an open coast and not the smooth curve of its noise.
         if let Some(fine) = base.fine {
+            let fine = fine.max(-FINE_MOST).min(FINE_MOST);
             arm.off = (arm.off + ARM_ROUGH * fine / ARM_SHORE).max(0.0);
         }
         arm.carve(base.sum)
@@ -469,10 +516,16 @@ impl LandField {
         }
         let (i, j) = ((qx / CELL_KM).floor() as i64, (qz / CELL_KM).floor() as i64);
         for sea in near(i, j).as_slice() {
-            let d = ((qx - sea.cx) * (qx - sea.cx) + (qz - sea.cz) * (qz - sea.cz)).sqrt();
+            let d = sea.distance(qx, qz);
             if d < 3.0 * sea.radius {
                 let mut f = 0.0;
-                let (mut g, mut u, mut v) = (0.30, qx / 44.0, qz / 44.0);
+                // On the decided land its edge is pulled at half as hard again,
+                // at half the wavelength: no sea drawn with a compass.
+                let (first, km) = match self.rules.field {
+                    Field::AsBuilt => (0.30, 44.0),
+                    Field::Arms => (0.45, 22.0),
+                };
+                let (mut g, mut u, mut v) = (first, qx / km, qz / km);
                 for o in 0..8 {
                     f += g * gradient_noise(self.seed + 60 + o, u, v);
                     g *= 0.5;
