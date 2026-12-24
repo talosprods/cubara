@@ -101,7 +101,9 @@ pub(crate) fn rock_band(stack: &Stack, tilt: i32, y: i32) -> (u8, i32) {
 /// rock lies in layers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Beds {
-    /// Laid out as [`PatchHeights::tops`](crate::far::PatchHeights::tops).
+    /// Laid out as [`PatchHeights::tops`](crate::far::PatchHeights::tops); empty where
+    /// no quad shows its rock, as in most of the world: a patch keeps this as long as it
+    /// is drawn.
     quads: Vec<Quad>,
     bands: Vec<Band>,
 }
@@ -109,9 +111,10 @@ pub struct Beds {
 /// What is known of one quad's rock.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Quad {
-    /// Its bands, the highest first: a part of [`Beds::bands`], empty where no face
-    /// shows the quad's rock.
-    bands: [u32; 2],
+    /// Its bands, the highest first: from which of [`Beds::bands`] on, and how many.
+    /// None where no face shows the quad's rock.
+    first: u32,
+    bands: u16,
     /// How much it winds, of [`WINDS_WHOLE`].
     winds: u8,
 }
@@ -120,7 +123,7 @@ impl Beds {
     /// Of a patch that shows no rock.
     pub(crate) fn none() -> Self {
         Self {
-            quads: vec![Quad::default(); TOPS_SIDE * TOPS_SIDE],
+            quads: Vec::new(),
             bands: Vec::new(),
         }
     }
@@ -141,6 +144,7 @@ impl Beds {
         if shown.iter().all(Option::is_none) {
             return Some(beds);
         }
+        beds.quads.resize(shown.len(), Quad::default());
         let q = key.quad() as i32;
         // The column at the middle of quad `k - 1`: the ring begins one quad out.
         let middle = |o: i64, k: usize| (o + k as i64 * i64::from(q)) as i32 - q + q / 2;
@@ -177,7 +181,8 @@ impl Beds {
                 }
             };
             beds.quads[at] = Quad {
-                bands: [first, beds.bands.len() as u32],
+                first,
+                bands: (beds.bands.len() - first as usize) as u16,
                 winds: wind.map_or(0, winds),
             };
         }
@@ -185,8 +190,11 @@ impl Beds {
     }
 
     fn of_quad(&self, at: usize) -> &[Band] {
-        let [first, end] = self.quads[at].bands;
-        &self.bands[first as usize..end as usize]
+        let Some(quad) = self.quads.get(at) else {
+            return &[];
+        };
+        let first = quad.first as usize;
+        &self.bands[first..first + quad.bands as usize]
     }
 
     /// See [`Rock::band`]. The highest band goes on up, and the lowest down.
