@@ -271,7 +271,7 @@ pub fn peaks(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
 /// wide pits of its own caves, on a lattice of 16: such a column with the eight round it
 /// at 4 blocks the same.
 pub fn pits(gen: &WorldGen, n: usize) -> Vec<(i32, i32)> {
-    if gen.cracks.is_some() {
+    if gen.cracks.is_some() || !gen.on_test_land() {
         let opened = |far| -> Vec<_> {
             let holes = sinkholes_within(gen, far).into_iter();
             let columns = holes.filter_map(|hole| opened_the_deepest(gen, &hole));

@@ -2,12 +2,12 @@
 //! (`docs/CAVES.md` §4.6, and §11, set 4).
 //!
 //! ```text
-//! cargo run --release -p cubara-world --example sinkholes
+//! cargo run --release -p cubara-world --example sinkholes -- [x z]
 //! ```
 //!
 //! First how many there are to a square kilometre round each of the gate's four eyes, and
-//! what it costs to decide them and to ask for them (§7). Then the nearest to the origin,
-//! each with seven views as `--screenshot` wants to know them: from the slope's upper end,
+//! what it costs to decide them and to ask for them (§7). Then the nearest to a place (the
+//! origin), each with seven views as `--screenshot` wants to know them: from the slope's upper end,
 //! from the rim beside it, half way down, out of the cave, from the air, and from so far
 //! that the levels 1 and 2 draw it.
 
@@ -145,8 +145,11 @@ fn main() {
         );
     }
     costs(&gen);
-    let mut near = gen.sinkholes([-3_000; 2], [3_000; 2]);
-    near.sort_by_key(|hole| hole.mouth.iter().map(|v| v * v).sum::<i64>());
+    let asked: Vec<i32> = std::env::args().skip(1).flat_map(|v| v.parse()).collect();
+    let place = <[i32; 2]>::try_from(asked).unwrap_or_default();
+    let mut near = gen.sinkholes(place.map(|v| v - 3_000), place.map(|v| v + 3_000));
+    let way = |at: [i32; 2]| [0, 1].map(|a| i64::from(at[a] - place[a]).pow(2));
+    near.sort_by_key(|hole| way(column(hole.mouth)).iter().sum::<i64>());
     for hole in near.iter().take(SHOWN) {
         views(&gen, hole);
     }

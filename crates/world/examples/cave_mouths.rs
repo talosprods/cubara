@@ -26,8 +26,6 @@ use cubara_world::map::maps::VALLEY_SQUARE;
 use cubara_world::node::NodeKey;
 use cubara_world::{OreSet, TerrainBlocks, World, WorldGen, DEFAULT_SEED, GROUND_DIRECTIONS};
 
-/// The canyon that the picture `canyon_from_the_rim` shows.
-const CANYON: [i32; 2] = [108_950, 29_730];
 /// How high a player's eyes are over his feet.
 const EYE: f64 = 1.62;
 /// What a tile of land asks at once.
@@ -557,6 +555,19 @@ fn costs(land: &Land) {
     }
 }
 
+/// The middle of the canyon nearest the origin.
+fn a_canyon(gen: &WorldGen) -> [i32; 2] {
+    let cells = (0..25).map(|k| (k % 5 - 2, k / 5 - 2));
+    let plans = cells.filter_map(|(i, j)| gen.maps().canyon_cell(i, j));
+    let middles = plans.flat_map(|plan| {
+        let middle = |stretch: &Vec<[f64; 2]>| stretch[stretch.len() / 2].map(|v| v as i32);
+        let middles = plan.canyons.iter().map(|canyon| middle(&canyon.stretch));
+        middles.collect::<Vec<_>>()
+    });
+    let way = |at: &[i32; 2]| at.iter().map(|&v| i64::from(v).pow(2)).sum::<i64>();
+    middles.min_by_key(way).expect("a canyon round the origin")
+}
+
 fn main() {
     let gen = WorldGen::new(DEFAULT_SEED);
     let l = eyes::resolve(&gen);
@@ -571,7 +582,9 @@ fn main() {
         let all = count(name, &land, &open);
         views(&gen, name, &those(&all, |_| true), [6, 40]);
     }
-    let (land, open) = openings(&gen, CANYON, 2_048);
+    let canyon = a_canyon(&gen);
+    println!("the canyon at {canyon:?}");
+    let (land, open) = openings(&gen, canyon, 2_048);
     let all = count("canyon", &land, &open);
     let mut wall = 0.0;
     for k in 0..16 {

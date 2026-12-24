@@ -222,7 +222,7 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
     let ways = TURNS.map(|(up, _)| [up, up.map(|v| -v)]).concat();
     let (mut asked, mut taken, mut too_deep) = (0, 0, 0);
     let nodes = net.nodes_near([-SIDE / 2; 2], [SIDE / 2 - 1; 2], 0);
-    let depths = [(DEPTH[0] + DEPTH[1]) / 2, DEPTH[1]];
+    let depths = [DEPTH[0], (DEPTH[0] + DEPTH[1]) / 2, DEPTH[1]];
     for (depth, (node, mouth)) in depths
         .into_iter()
         .flat_map(|depth| nodes.iter().map(move |&node| (depth, node)))
@@ -510,9 +510,8 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
     assert!(sunk.iter().all(|&n| n > 0), "{sunk:?}");
 }
 
-/// **Whatever jobs came before it**: one of them may have looked at a node for one beside
-/// it alone, and what lies beside that node is not looked at yet. And as far as a job can
-/// ask: a block at its edge has the caves of a box of 64 blocks worked out.
+/// **As far as a job can ask**, whatever jobs came before it: a block at its edge has the
+/// caves of a box of 64 blocks worked out.
 #[test]
 fn a_job_finds_its_sinkholes_decided_after_others() {
     let gen = WorldGen::new(DEFAULT_TEST_SEED);
@@ -524,6 +523,54 @@ fn a_job_finds_its_sinkholes_decided_after_others() {
         gen.sinkholes(min.map(|v| v - 63), max.map(|v| v + 63));
         assert_eq!(gen.maps().single_reads(), before, "{min:?}");
     }
+}
+
+/// **A node that was looked at is not decided yet**: where the land is fit for a sinkhole
+/// over two nodes beside each other, a job that decides the one looks at the other, and at
+/// nothing beside that. So a job that comes a block nearer has it to decide.
+#[test]
+fn a_node_only_looked_at_is_decided_by_the_next_job() {
+    let (all, _) = land();
+    let cracks = all.cracks.as_ref().expect("a world with cracks");
+    let (net, fits) = (&cracks.net, &cracks.sunk.nodes);
+    let is_fit = |node| fits.peek(node).is_some_and(|fit| fit.is_some());
+    let number = |node| net.sinking(node, 0);
+    let nodes = net.nodes_near([-SIDE / 2; 2], [SIDE / 2 - 1; 2], 0);
+    let nodes = nodes.into_iter().map(|(node, _)| node);
+    // The one with the lower number is looked at for the other.
+    let pairs = nodes.filter(|&node| is_fit(node)).flat_map(|node| {
+        let beside = columns([[-1; 2], [1; 2]]).map(move |[i, j]| [node[0] + i, node[1] + j]);
+        let others = beside.filter(|&other| is_fit(other) && number(node) < number(other));
+        others.map(move |other| (node, other)).collect::<Vec<_>>()
+    });
+    let (mut pairs_found, mut looked_at) = (0, 0);
+    for (node, other) in pairs {
+        pairs_found += 1;
+        let [at, there] = [node, other].map(|node| column_of(net.node(node)));
+        let along = usize::from((there[1] - at[1]).abs() > (there[0] - at[0]).abs());
+        let way = (there[along] - at[along]).signum();
+        // A job from where the node lies one block too far, and one a block nearer.
+        let mut first = [0, 1].map(|a| (at[a] + there[a]) / 2);
+        first[along] = at[along] + way * (ASKS + 1);
+        let mut next = first;
+        next[along] -= way;
+        // The same land, and nothing known of its sinkholes.
+        let gen = WorldGen::with_maps(all.seed(), all.maps().clone());
+        let cracks = gen.cracks.as_ref().expect("a world with cracks");
+        let known = |node| cracks.sunk.nodes.peek(node).map(|fit| *fit);
+        let is_decided = |node| sinkhole_by(net, node, known).is_some();
+        gen.prepare_sinkholes(first, first);
+        if known(node).is_none() || is_decided(node) {
+            continue;
+        }
+        looked_at += 1;
+        gen.prepare_sinkholes(next, next);
+        for (near, _) in net.nodes_near(next, next, ASKS) {
+            assert!(is_decided(near), "{near:?}, after {node:?} for {other:?}");
+        }
+    }
+    println!("{pairs_found} pairs of nodes, and of those {looked_at} with one only looked at");
+    assert!(looked_at > 0, "of {pairs_found} pairs none tells");
 }
 
 /// **With the valleys that those near it go by**, whose level is read in the middle of a
