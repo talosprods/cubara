@@ -316,8 +316,26 @@ fn no_water_stands_beside_a_cave() {
 #[test]
 fn the_seal_holds_water_from_a_cave() {
     let gen = WorldGen::new(3).with_cracks();
-    let [at, _] = places::gallery(&gen).expect("a gallery in a square kilometre");
-    let [x, y, z] = at.map(|v| v.floor() as i32);
+    let [low, _] = places::gallery(&gen).expect("a gallery in a square kilometre");
+    // And one over the sea's level, where the same water is a lake's.
+    let cracks = gen.cracks.as_ref().expect("a world with cracks");
+    let (min, max) = ([-500, SEA_LEVEL + 8, -500], [500, SEA_LEVEL + 80, 500]);
+    let pieces = gen.cracks_over(cracks, min, max);
+    let high = pieces.pieces().find_map(|(_, piece)| {
+        let Piece::Passage { line, .. } = piece else {
+            return None;
+        };
+        let [x, z] = line.at(line.length() / 2).map(|v| v.div_euclid(16) as i32);
+        let y = piece.rows(x, z, WHOLE).start;
+        (y > min[1]).then_some([x, y, z])
+    });
+    for at in [low.map(|v| v.floor() as i32), high.expect("a passage")] {
+        holds_water_from(&gen, at);
+    }
+}
+
+/// That at one block, which the cracks hollow out.
+fn holds_water_from(gen: &WorldGen, [x, y, z]: [i32; 3]) {
     let dry = |surface| Ground::dry_or_sea(surface, None, 0);
     let bare = |surface| Ground {
         cover: Cover::Bare,
