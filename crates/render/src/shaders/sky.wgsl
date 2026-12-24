@@ -182,7 +182,11 @@ fn fs_thing(in: ThingOut) -> @location(0) vec4<f32> {
     }
     if CLOUDS && in.kind < 2u {
         let dir = normalize(in.dir);
-        color = vec4(behind_clouds(color.rgb, sky_colour(dir), dir), 1.0);
+        let air = sky_colour(dir);
+        // A cloud far off is thin on the map, for the haze before it; the sun's
+        // face shone through as a square.
+        let hidden = smoothstep(0.30, 0.75, clouds_in(dir).a);
+        color = vec4(behind_clouds(mix(color.rgb, air + halo(dir), hidden), air, dir), 1.0);
     }
     return color;
 }
