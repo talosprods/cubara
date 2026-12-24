@@ -28,6 +28,12 @@ pub struct Air {
 const LOW: f32 = 8.5;
 const MIDDLE: f32 = 2.8;
 
+/// The way over the ground to the sun: east and south, one long.
+pub(crate) fn level(sun: Vec3) -> Vec2 {
+    let level = Vec2::new(sun.x, sun.z);
+    level / level.length().max(1e-4)
+}
+
 impl Air {
     /// The air at a share of the day, `0..=0.5`: how long before or after
     /// midnight. The evening is the morning's mirror, as the light is.
@@ -51,8 +57,7 @@ impl Air {
     /// `sun`: `sky_colour.wgsl`'s `sky_colour`.
     pub fn colour(&self, dir: Vec3, sun: Vec3) -> Vec3 {
         let up = dir.y.max(0.0);
-        let level = Vec2::new(sun.x, sun.z);
-        let way = 0.5 + 0.5 * Vec2::new(dir.x, dir.z).dot(level / level.length().max(1e-4));
+        let way = 0.5 + 0.5 * Vec2::new(dir.x, dir.z).dot(level(sun));
         let side = way * way * (3.0 - 2.0 * way);
         let low = self.low[1].lerp(self.low[0], side);
         let middle = self.middle[1].lerp(self.middle[0], side);

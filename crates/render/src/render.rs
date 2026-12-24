@@ -664,7 +664,11 @@ impl FrameUniform {
                 .map_or(glam::Vec4::ZERO, |h| h.sun.extend(h.air.glow_share))
                 .to_array(),
             glow: of_air(&|air| air.glow),
-            sky_low: [0, 1].map(|side| of_air(&|air| air.low[side])),
+            sky_low: [0, 1].map(|side| {
+                let [r, g, b, _] = of_air(&|air| air.low[side]);
+                let level = sky.map_or(glam::Vec2::ZERO, |h| crate::air::level(h.sun));
+                [r, g, b, level[side]]
+            }),
             sky_middle: [0, 1].map(|side| of_air(&|air| air.middle[side])),
         }
     }
@@ -2604,8 +2608,9 @@ pub fn camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout 
             // `figure.wgsl`'s fragment stages now read the sun/ambient/fog
             // fields too. `outline.wgsl`'s fragment stage still doesn't
             // touch this group at all, which is fine -- a pipeline is never
-            // required to use every stage a layout makes visible.
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            // required to use every stage a layout makes visible. A compute
+            // shader reads it too: the finished sky's (`sky.wgsl`, `cs_sky`).
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -4422,9 +4427,11 @@ mod tests {
 
     /// **A frame draws a few tiles of the clouds at most, and most frames
     /// none** (design §7.4). First the noise and one whole map, at the most a
-    /// frame may do; then a map every 4 s, evenly; with the clock standing
-    /// still, nothing; and without clouds nothing ever. What the frames made
-    /// of the last moment is the picture that is drawn of it at once.
+    /// frame may do; then a map every 4 s; with the clock standing still,
+    /// nothing; and without clouds nothing ever. Of the finished sky a quarter
+    /// at a time is drawn, a map in 0.3 s, and all of it when the first clouds
+    /// are there. What the frames made of the last moment is the picture that
+    /// is drawn of it at once.
     #[test]
     fn a_frame_draws_little_of_the_clouds() {
         let _gpu = crate::gpu_lifecycle::lock();
@@ -4440,18 +4447,19 @@ mod tests {
             r.set_clouds(clouds);
             r.set_hour(clouds.map_or(0.5, |c| c.days.rem_euclid(1.0) as f32));
             let picture = hour_frame(&mut r, pose);
-            (r.last_work().encoded.cloud_tiles, picture)
+            let work = r.last_work().encoded;
+            ((work.cloud_tiles, work.sky_strips), picture)
         };
         let at = |days| Some(crate::Clouds { seed: 7, days });
-        for _ in 0..3 {
-            assert_eq!(frame(None).0, 0, "tiles without clouds");
-        }
+        let clear: Vec<_> = (0..3).map(|_| frame(None).0).collect();
+        assert_eq!(clear, [(0, 4), (0, 0), (0, 0)], "without clouds");
         // 96 layers of noise, 4 a frame; 1,024 tiles, 16 a frame.
-        let first: Vec<u32> = (0..88).map(|_| frame(at(4.5)).0).collect();
-        assert_eq!(first[..24], [0; 24]);
-        assert_eq!(first[24..], [16; 64]);
-        let (tiles, whole) = frame(at(4.5));
-        assert_eq!(tiles, 0, "a clock that stands still");
+        let first: Vec<_> = (0..88).map(|_| frame(at(4.5)).0).collect();
+        assert_eq!(first[..24], [(0, 0); 24]);
+        assert_eq!(first[24..87], [(16, 0); 63]);
+        assert_eq!(first[87], (16, 4), "the first map of the clouds is there");
+        let (work, whole) = frame(at(4.5));
+        assert_eq!(work, (0, 0), "a clock that stands still");
         let alone = crate::headless::render(
             Vec::<crate::MeshedNode>::new(),
             crate::Shot {
@@ -4468,13 +4476,23 @@ mod tests {
         assert!(off <= 1, "{off} of 255 off the picture drawn at once");
         // Half a second at 60 frames a second of the game's day.
         let mut clock = 4.5;
-        let running: Vec<u32> = (0..30)
+        let running: Vec<_> = (0..30)
             .map(|_| {
                 clock += 1.0 / 60.0 / 3000.0;
                 frame(at(clock)).0
             })
             .collect();
-        assert!(running.iter().all(|n| (4..=5).contains(n)), "{running:?}");
+        // 128 tiles in it, 16 to a frame that draws any, and 6.7 quarters.
+        assert!(
+            running
+                .iter()
+                .all(|(tiles, strips)| [0, 16].contains(tiles) && *strips <= 1),
+            "{running:?}"
+        );
+        let tiles: u32 = running.iter().map(|w| w.0).sum();
+        let strips: u32 = running.iter().map(|w| w.1).sum();
+        assert!((96..=128).contains(&tiles), "{running:?}");
+        assert!((5..=7).contains(&strips), "{running:?}");
     }
 
     /// **The wind carries the clouds on between two maps**: a picture made with
@@ -4546,6 +4564,84 @@ mod tests {
             assert!(still > 500_000, "nothing moves: {still}");
             assert!(from_now * 5 < still * 4, "{from_now} of {still} off");
         }
+    }
+
+    /// **The wind carries the finished sky on between two maps of it**: one kept
+    /// for 20 s shows every cloud where the wind has it by then.
+    #[test]
+    fn the_wind_carries_the_finished_sky_on() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        // Up, and away from the noon's sun.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.25, 0.9, -0.35).normalize(),
+        };
+        let (width, height) = (200u32, 150u32);
+        let Some((mut r, _assets)) = Renderer::offscreen(width, height, pose, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("the_wind_carries_the_finished_sky_on");
+            return;
+        };
+        let at = |days: f64| crate::Clouds {
+            seed: 0x005E_ED00_00C0_FFEE,
+            days,
+        };
+        let hour = |days: f64| days.rem_euclid(1.0) as f32;
+        let mut frame = |r: &mut Renderer, days: f64| {
+            r.set_clouds(Some(at(days)));
+            r.set_hour(hour(days));
+            hour_frame(r, pose)
+        };
+        let (then, now) = (5.5, 5.5 + 20.0 / 3000.0);
+        // The noise and the first map of the clouds.
+        (0..88).for_each(|_| drop(frame(&mut r, then)));
+        let before = frame(&mut r, then);
+        r.scene.hold_the_sky(hour(now));
+        let after = frame(&mut r, now);
+        assert_eq!(r.last_work().encoded.sky_strips, 0, "it was drawn anew");
+
+        let vp = pose.view_proj(
+            width as f32 / height as f32,
+            crate::anchor::Anchor::default(),
+        );
+        let size = glam::vec2(width as f32, height as f32);
+        let back = vp.inverse();
+        let way = (at(now).way() - at(then).way()).as_vec2();
+        let near = |a: &crate::Frame, x: u32, y: u32| {
+            let i = (y * width + x) as usize * 4;
+            glam::Vec3::from_array([0, 1, 2].map(|c| f32::from(a.pixels[i + c])))
+        };
+        let between = |a: &crate::Frame, p: glam::Vec2| {
+            let (low, k) = (p.floor(), p - p.floor());
+            let (x, y) = (low.x as u32, low.y as u32);
+            let row = |y| near(a, x, y).lerp(near(a, x + 1, y), k.x);
+            row(y).lerp(row(y + 1), k.y)
+        };
+        let (mut moved, mut still, mut pixels) = (0.0, 0.0, 0);
+        for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+            let middle = (glam::vec2(x as f32, y as f32) + 0.5) / size * 2.0 - 1.0;
+            let ends =
+                [0.1f32, 0.9].map(|z| back.project_point3(glam::vec3(middle.x, -middle.y, z)));
+            let dir = (ends[0] - ends[1]).normalize();
+            // Where the wind has carried it from.
+            let from = dir + glam::vec3(way.x, 0.0, way.y) * dir.y;
+            let clip = vp * from.extend(0.0);
+            let there = clip.truncate().truncate() / clip.w;
+            let there = (glam::vec2(there.x, -there.y) + 1.0) / 2.0 * size - 0.5;
+            if there.min_element() < 0.0 || (size - there).min_element() < 2.0 {
+                continue;
+            }
+            pixels += 1;
+            let seen = near(&after, x, y);
+            moved += (seen - between(&before, there)).abs().element_sum();
+            still += (seen - near(&before, x, y)).abs().element_sum();
+        }
+        eprintln!(
+            "{pixels} pixels: {moved:.0} off where the wind has it, {still:.0} off where it was"
+        );
+        assert!(pixels > 20_000, "{pixels} pixels");
+        assert!(still > 3.0 * pixels as f32, "nothing moves: {still}");
+        assert!(moved * 6.0 < still, "{moved} of {still} off");
     }
 
     #[test]

@@ -78,6 +78,11 @@ fn chance(seed: u64, question: u64, turn: i64) -> f64 {
 }
 
 impl Clouds {
+    /// How far the wind has carried them by now, in heights of their base.
+    pub(crate) fn way(self) -> DVec2 {
+        self.weather().way
+    }
+
     fn weather(self) -> Weather {
         let turn = (self.days * TURNS).floor();
         let k = self.days * TURNS - turn;
@@ -292,8 +297,10 @@ const fn tiles_of(side: u32) -> u32 {
     (side / TILE) * (side / TILE)
 }
 
-/// The most tiles a frame draws. The first map takes 64 frames; after that,
-/// 60 frames a second need 5.
+/// The most tiles a frame draws, and the fewest: they are saved up until there
+/// are as many, for a compute pass costs a fast machine more than a tile in it.
+/// The first map takes 64 frames; after that, one of 60 frames a second in four
+/// draws some, and one of 1,000 in sixty.
 const MOST: u32 = 16;
 
 /// Which moments the maps show, and what of the next one is drawn. While the
@@ -310,8 +317,8 @@ struct Plan {
     /// How long that takes. More than [`EVERY`] when the clock runs too fast
     /// for this machine to draw a map in that.
     every: f64,
-    /// The moment of the map being drawn, how many of its tiles are, and in
-    /// how many frames.
+    /// The moment of the map being drawn, how many of its tiles are, and how
+    /// many frames there have been since it was begun.
     next: f64,
     done: u32,
     frames: u32,
@@ -364,6 +371,7 @@ impl Plan {
             };
         }
         self.seen = now;
+        self.frames += 1;
     }
 
     /// What this frame draws.
@@ -373,9 +381,14 @@ impl Plan {
         } else {
             (f64::from(self.share(now)) * f64::from(self.tiles)) as u32
         };
+        let left = due.saturating_sub(self.done);
         Step {
             first: self.done,
-            count: due.saturating_sub(self.done).min(MOST),
+            count: if left < MOST && due < self.tiles {
+                0
+            } else {
+                left.min(MOST)
+            },
         }
     }
 
@@ -383,7 +396,6 @@ impl Plan {
     /// from now on: the third map is the second, the second the first.
     fn drawn(&mut self, step: Step, now: f64) -> bool {
         self.done += step.count;
-        self.frames += 1;
         if self.done < self.tiles {
             return false;
         }
@@ -655,6 +667,11 @@ impl CloudMaps {
         Some([&self.maps[usize::from(from == to)].0, &self.maps[1].0])
     }
 
+    /// The moments of the two that show.
+    pub(crate) fn moments(&self) -> Option<[f64; 2]> {
+        self.plan.shown
+    }
+
     /// How far the second has taken over, and how far the wind has carried
     /// the clouds since the moment of each.
     pub(crate) fn drift(&self) -> (f32, [f32; 4]) {
@@ -663,11 +680,10 @@ impl CloudMaps {
                 days,
                 ..self.clouds
             }
-            .weather()
-            .way
+            .way()
         };
         let [from, to] = self.plan.shown.unwrap_or([self.clouds.days; 2]);
-        let now = way(self.clouds.days);
+        let now = self.clouds.way();
         let [a, b] = [now - way(from), now - way(to)].map(|v| v.as_vec2());
         (self.plan.share(self.clouds.days), [a.x, a.y, b.x, b.y])
     }
@@ -736,22 +752,23 @@ mod tests {
         }
     }
 
-    /// **The clouds cost a frame a bounded and even piece of work, and nothing
-    /// shows of the maps changing places**: at a turn the second map was all
-    /// there was to see, and then it is the first and still all.
+    /// **The clouds cost a frame a bounded piece of work, and most frames none,
+    /// and nothing shows of the maps changing places**: at a turn the second map
+    /// was all there was to see, and then it is the first and still all.
     #[test]
     fn a_map_is_drawn_evenly_and_turns_unseen() {
-        for (fps, most) in [(1000.0, 1), (240.0, 2), (60.0, 5), (30.0, 9)] {
+        for fps in [1000.0, 240.0, 60.0, 30.0] {
             let mut run = Run::new(fps, 3000.0);
             let first = (0..).find(|_| run.frame().turned).unwrap() + 1;
             assert_eq!(first, TILES / MOST, "frames until the first map");
             let frames = (120.0 * fps) as usize;
-            let (mut tiles, mut turns, mut share) = (0, 0, 0.0);
+            let (mut tiles, mut busy, mut turns, mut share) = (0, 0, 0, 0.0);
             for _ in 0..frames {
                 let [_, to] = run.plan.shown.unwrap();
                 let seen = run.frame();
-                assert!(seen.tiles <= most, "{fps}: {} tiles", seen.tiles);
+                assert!(seen.tiles <= MOST, "{fps}: {} tiles", seen.tiles);
                 tiles += seen.tiles;
+                busy += u32::from(seen.tiles > 0);
                 let step = (run.a_frame / EVERY) as f32 * 1.01;
                 if seen.turned {
                     turns += 1;
@@ -766,6 +783,7 @@ mod tests {
             // 120 s, 4 s to a map.
             assert!((29..=30).contains(&turns), "{fps}: {turns} maps");
             assert!((29 * TILES..=30 * TILES).contains(&tiles), "{fps}: {tiles}");
+            assert!(busy <= 30 * TILES / MOST, "{fps}: {busy} frames drew some");
         }
     }
 

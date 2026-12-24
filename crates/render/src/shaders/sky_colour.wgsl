@@ -1,8 +1,9 @@
 // The sky's colour in a direction, and so the haze's: far land fades to what
 // the sky shows just behind it, at every height and on every side of a low
 // sun. `sky.wgsl` paints the sky with it and every scene shader hazes with
-// it, so the two cannot differ. The CPU's form is `air.rs`'s `Air::colour`,
-// line for line; the hour's colours come from there too.
+// it, so the two cannot differ. The CPU's form is `air.rs`'s `Air::colour`; the
+// hour's colours come from there too. Every corner of the land takes it: at an
+// eye over a wide view each sum in it costs the frame a tenth of a microsecond.
 //
 // Without a gradient (`fog_color.w` 0: no hour, `--sky flat`, an eye
 // in water) it is `fog_color`, to the bit.
@@ -16,20 +17,27 @@ fn sky_colour(dir: vec3<f32>) -> vec3<f32> {
     if frame.fog_color.w == 0.0 {
         return frame.fog_color.rgb;
     }
-    let up = max(dir.y, 0.0);
-    // 1 on the sun's side of the sky, 0 on the other, and one half overhead.
-    let sun = frame.sky_sun.xz;
-    let way = 0.5 + 0.5 * dot(dir.xz, sun / max(length(sun), 1e-4));
-    let side = way * way * (3.0 - 2.0 * way);
-    let low = mix(frame.sky_low[1].rgb, frame.sky_low[0].rgb, side);
-    let middle = mix(frame.sky_middle[1].rgb, frame.sky_middle[0].rgb, side);
-    let base = frame.zenith.rgb
-        + (middle - frame.zenith.rgb) * exp(-up * SKY_MIDDLE)
-        + (low - middle) * exp(-up * SKY_LOW);
-    let near = max(dot(dir, frame.sky_sun.xyz), 0.0);
-    let near2 = near * near;
-    let near4 = near2 * near2;
-    return mix(base, frame.glow.rgb, frame.sky_sun.w * near4 * near4);
+    // 1 on the sun's side of the sky, 0 on the other, and one half overhead: a
+    // smoothstep from the one to the other, written out.
+    let way = dot(dir.xz, vec2(frame.sky_low[0].w, frame.sky_low[1].w));
+    let side = 0.5 + way * (0.75 - 0.25 * way * way);
+    var base = mix(frame.sky_low[1].rgb, frame.sky_low[0].rgb, side);
+    // On the horizon and under it that is all there is, and most land is.
+    if dir.y > 0.0 {
+        let middle = mix(frame.sky_middle[1].rgb, frame.sky_middle[0].rgb, side);
+        base = frame.zenith.rgb
+            + (middle - frame.zenith.rgb) * exp(-dir.y * SKY_MIDDLE)
+            + (base - middle) * exp(-dir.y * SKY_LOW);
+    }
+    // The glow round the sun. Where it is left out it is less than a tenth of
+    // a step on the screen.
+    let near = dot(dir, frame.sky_sun.xyz);
+    if near > 0.4 {
+        let near2 = near * near;
+        let near4 = near2 * near2;
+        base = mix(base, frame.glow.rgb, frame.sky_sun.w * near4 * near4);
+    }
+    return base;
 }
 
 // The haze over `p` as `eye` sees it.
