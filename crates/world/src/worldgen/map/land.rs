@@ -26,7 +26,7 @@ use super::provisional::{
 };
 use super::provisional::{
     GROUP_KM, GROUP_LEVEL, INLAND_KEEP_DECIDED, ISLAND_CELL, ISLAND_CLEAR, ISLAND_PEAK,
-    ISLAND_RADIUS, ISLAND_WOBBLE, LAKE_ISLAND_RADIUS, LONE_DEEP,
+    ISLAND_RADIUS, ISLAND_WOBBLE, LAKE_ISLAND_RADIUS,
 };
 
 /// Blocks per kilometre: positions are in blocks, the field is written in km.
