@@ -532,9 +532,9 @@ fn a_flood_beside_a_walking_player_keeps_to_its_budget() {
         rig.floor(HIGH, [-40, -12], [40, 12]);
         // His path lies apart: what runs off the floor falls beside it.
         rig.floor(HIGH, [-40, 16], [40, 18]);
-        // Looking along it.
+        // Looking along it, to the east.
         let start = FixedVec3::from_blocks(-38, HIGH + 2, 17);
-        *rig.s.sim.player_mut(rig.who) = Player::new(start, Angle::ZERO, Angle::ZERO);
+        *rig.s.sim.player_mut(rig.who) = Player::new(start, Angle::QUARTER_TURN, Angle::ZERO);
         for k in 0..if flood { 27 * 3 } else { 0 } {
             rig.put([k % 27 * 3 - 39, HIGH, k / 27 * 8 - 8], rig.blocks.water);
         }
@@ -559,7 +559,7 @@ fn a_flood_beside_a_walking_player_keeps_to_its_budget() {
     let (dry, ..) = walk(false);
     let (wet, most, built, changed) = walk(true);
     let [from, to] = [dry[0], dry[599]].map(|p| [p.x, p.z].map(|v| v.floor_block()));
-    assert!(from != to, "he walked from {from:?} to {to:?}");
+    assert!(to[0] > from[0] + 20, "he walked from {from:?} to {to:?}");
     assert!(dry == wet, "the flood moved him");
     assert_eq!(most, FLUID_BUDGET, "too small a flood to tell");
     assert!(
