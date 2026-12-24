@@ -11,9 +11,12 @@
 //! walked over the ground the world has there, and the place whose picture shows
 //! most of the canyon is printed.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use cubara_world::canyon::{Canyon, CellPlan, Kind};
 use cubara_world::climate::climate;
-use cubara_world::{WorldGen, DEFAULT_SEED};
+use cubara_world::{WorldGen, DEFAULT_SEED, SEA_LEVEL};
 
 /// A player's eye over the top of the block they stand on, blocks.
 const EYE: f64 = 1.0 + 1.62;
@@ -25,12 +28,37 @@ fn unit(v: V3) -> V3 {
     [v[0] / l, v[1] / l, v[2] / l]
 }
 
-fn ground(gen: &WorldGen, x: f64, z: f64) -> f64 {
-    f64::from(gen.surface_height(x.floor() as i32, z.floor() as i32))
+/// The land a ray is walked over: the ground without its rivers' channels,
+/// read once every [`GRID`] blocks. A column's own ground takes a hundred times
+/// as long, and a search walks over millions.
+struct Land<'a> {
+    gen: &'a WorldGen,
+    seen: RefCell<HashMap<(i32, i32), f64>>,
+}
+
+/// How far apart [`Land`] reads the ground, blocks.
+const GRID: i32 = 8;
+
+impl Land<'_> {
+    fn at(&self, x: f64, z: f64) -> f64 {
+        let key = (
+            (x.floor() as i32).div_euclid(GRID),
+            (z.floor() as i32).div_euclid(GRID),
+        );
+        if let Some(g) = self.seen.borrow().get(&key) {
+            return *g;
+        }
+        let (x, z) = (key.0 * GRID + GRID / 2, key.1 * GRID + GRID / 2);
+        let maps = self.gen.maps();
+        let g = maps.canyon_ground(maps.ground(x, z), x, z);
+        let g = f64::from(SEA_LEVEL + g.div_euclid(256));
+        self.seen.borrow_mut().insert(key, g);
+        g
+    }
 }
 
 /// What a ray met: how far, and how high the ground there is.
-fn ray(gen: &WorldGen, eye: V3, dir: V3) -> Option<(f64, f64)> {
+fn ray(land: &Land, eye: V3, dir: V3) -> Option<(f64, f64)> {
     let mut t = 1.0;
     while t < 3000.0 {
         let p = [
@@ -38,7 +66,7 @@ fn ray(gen: &WorldGen, eye: V3, dir: V3) -> Option<(f64, f64)> {
             eye[1] + dir[1] * t,
             eye[2] + dir[2] * t,
         ];
-        let g = ground(gen, p[0], p[2]);
+        let g = land.at(p[0], p[2]);
         if p[1] <= g + 1.0 {
             return Some((t, g));
         }
@@ -53,7 +81,7 @@ fn ray(gen: &WorldGen, eye: V3, dir: V3) -> Option<(f64, f64)> {
 /// How good the picture from `eye` along `look` is: the share of its rays that
 /// meet the canyon (the floor counts most), less those that meet the ground at
 /// one's feet and, over a third of them, the sky.
-fn score(gen: &WorldGen, eye: V3, look: V3, low: f64, high: f64) -> f64 {
+fn score(land: &Land, eye: V3, look: V3, low: f64, high: f64) -> f64 {
     let f = unit(look);
     let r = unit([-f[2], 0.0, f[0]]);
     let u = [
@@ -72,7 +100,7 @@ fn score(gen: &WorldGen, eye: V3, look: V3, low: f64, high: f64) -> f64 {
                 f[1] + r[1] * a * 1.03 - u[1] * b * 0.58,
                 f[2] + r[2] * a * 1.03 - u[2] * b * 0.58,
             ]);
-            match ray(gen, eye, d) {
+            match ray(land, eye, d) {
                 None => sky += 1.0,
                 Some((t, _)) if t < 25.0 => good -= 1.0,
                 Some((t, g)) => {
@@ -97,6 +125,10 @@ fn look(v: V3) -> String {
 
 fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
     let c: &Canyon = &plan.canyons[k];
+    let land = Land {
+        gen,
+        seen: Default::default(),
+    };
     let walls = gen.maps().canyon_walls(plan, k);
     // The river's own line in the canyon, point by point.
     let trunk: Vec<[f64; 2]> = walls
@@ -158,7 +190,7 @@ fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
         let (a, b) = (nearest(at(s - 400.0)), nearest(at(s + 400.0)));
         let along = unit([b[0] - a[0], 0.0, b[1] - a[1]]);
         let across = [-along[2], 0.0, along[0]];
-        let low = ground(gen, m[0], m[1]);
+        let low = land.at(m[0], m[1]);
         let high = low + 0.92 * lift;
         // Out to both sides: where the floor ends, and the rim.
         let mut foot = [0.0; 2];
@@ -166,11 +198,7 @@ fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
         for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
             let mut d = 0.0;
             while d < 3000.0 {
-                let g = ground(
-                    gen,
-                    m[0] + across[0] * d * sign,
-                    m[1] + across[2] * d * sign,
-                );
+                let g = land.at(m[0] + across[0] * d * sign, m[1] + across[2] * d * sign);
                 if foot[side] == 0.0 && g > low + 0.15 * lift {
                     foot[side] = d;
                 }
@@ -195,22 +223,23 @@ fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
                 high + 90.0 + (rim[0] + rim[1]) * 0.12,
                 m[1] + across[2] * mid - way[2] * back,
             ];
-            if e[1] > ground(gen, e[0], e[2]) + 40.0 {
+            if e[1] > land.at(e[0], e[2]) + 40.0 {
                 let l = [way[0], -0.42, way[2]];
-                keep(&mut best[2], score(gen, e, l, low, high), e, l);
+                keep(&mut best[2], score(&land, e, l, low, high), e, l);
             }
             // The rim, either side: at the edge, looking along and across.
             for (side, out) in [1.0, -1.0].into_iter().enumerate() {
                 for d in [2.0, 6.0] {
                     let d = rim[side] + d;
                     let (x, z) = (m[0] + across[0] * d * out, m[1] + across[2] * d * out);
-                    let e = [x, ground(gen, x, z) + EYE, z];
+                    let top = gen.column(x.floor() as i32, z.floor() as i32).top;
+                    let e = [x, f64::from(top) + EYE, z];
                     let l = [
                         way[0] - across[0] * out * 0.6,
                         -0.30,
                         way[2] - across[2] * out * 0.6,
                     ];
-                    keep(&mut best[0], score(gen, e, l, low, high), e, l);
+                    keep(&mut best[0], score(&land, e, l, low, high), e, l);
                 }
             }
             // The floor: on a dry column, looking along the canyon.
@@ -224,7 +253,7 @@ fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
                 let e = [x, f64::from(col.top) + EYE, z];
                 let turn = if d > 0.0 { -0.25 } else { 0.25 };
                 let l = [way[0] + across[0] * turn, 0.12, way[2] + across[2] * turn];
-                keep(&mut best[1], score(gen, e, l, low, high), e, l);
+                keep(&mut best[1], score(&land, e, l, low, high), e, l);
             }
         }
     }
