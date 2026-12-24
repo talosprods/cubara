@@ -1602,7 +1602,7 @@ changes pay for it, none of them specific to the near field:
   trees' pixels changed at the 288 m swap (`a_forest_swaps_nothing_at_its_ring_edges`
   caught it).
 - **The pool is asked for what a swap waits for first, one swap after
-  another** (`streaming::request_order`): what replaces a drawn node and the
+  another** (`mesh::job_order`): what replaces a drawn node and the
   bare nodes beside a held one, grouped by the swap they finish, the nearest
   swap first; then the rest nearest first. By distance alone a swap waited
   behind the air, rock and new ground a search also asked for, much of it

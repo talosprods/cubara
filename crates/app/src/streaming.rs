@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
-use cubara_world::mesh::{job_order, sort_batch, BuiltNode, Eye, MeshPool};
+use cubara_world::mesh::{sort_batch, BuiltNode, Eye, MeshPool};
 use cubara_world::node::{self, node_box, ChunkBox, FastHash, NodeKey, NodeSet};
 use cubara_world::visibility;
 use cubara_world::TerrainBlocks;
@@ -511,8 +511,8 @@ struct Unloads {
 struct Answered {
     /// Drawn nodes to drop now.
     unload: Vec<NodeId>,
-    /// Nodes to ask the pool for, each with the drawn node that waits for it,
-    /// in the order the pool works them ([`request_order`]).
+    /// Nodes to ask the pool for, each with the drawn node that waits for it
+    /// ([`requests`]).
     load: Vec<(NodeKey, Option<NodeKey>)>,
 }
 
@@ -663,26 +663,23 @@ fn bare<S: BuildHasher>(node: NodeKey, resident: &HashSet<NodeKey, S>) -> bool {
         && !node.each_child().any(|c| resident.contains(&c))
 }
 
-/// The order to ask the mesh pool for `to_load` in, which the pool keeps as
-/// the eye moves on ([`job_order`]): **ground nothing is drawn of first**
-/// ([`bare`]), nearest first -- one beside a node `held` until it arrives
-/// ([`can_unload_each`]) as near as that node -- **then one swap after
-/// another**: the nodes that replace one drawn now (a child of a resident
-/// node, or the parent of resident children), the nearest swap first. By
-/// distance alone a swap's eight children were spread over the batch, so it
-/// ended with the batch; and a swap that lands late is a moment the old
-/// detail stays on screen.
+/// `to_load`, each with the drawn node that stays until it is there: what
+/// the mesh pool is asked for. **The pool works them in `cubara_world::mesh::job_order`**, from
+/// where the eye is when a worker takes one, so no order is made here: the
+/// pool's is total, and sorting before it was a large part of an answer
+/// (#492).
 ///
-/// Each with the drawn node that stays until it is there.
-fn request_order<S: BuildHasher>(
+/// The drawn node a swap replaces: the parent its children replace, the
+/// children's parent itself, or the held node a bare one is beside
+/// ([`can_unload_each`]); `None` for ground nothing is drawn of and nothing
+/// waits for.
+fn requests<S: BuildHasher>(
     to_load: Vec<NodeKey>,
     resident: &HashSet<NodeKey, S>,
     held: &HashSet<NodeKey, S>,
     center: ChunkCoord,
 ) -> Vec<(NodeKey, Option<NodeKey>)> {
     let waited_for = HeldBeside::new(held, center);
-    // The drawn node a swap replaces: the parent its children replace, the
-    // children's parent itself, or the held node a bare one is beside.
     let swap_of = |n: NodeKey| {
         if resident.contains(&n.parent()) {
             Some(n.parent())
@@ -692,43 +689,61 @@ fn request_order<S: BuildHasher>(
             waited_for.nearest(n)
         }
     };
-    let mut order: Vec<(NodeKey, Option<NodeKey>)> =
-        to_load.into_iter().map(|n| (n, swap_of(n))).collect();
-    order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, Eye::at(center)));
-    order
+    to_load.into_iter().map(|n| (n, swap_of(n))).collect()
 }
 
-/// The `held` nodes as [`request_order`] asks about them: which held node a
-/// node is [`beside`], of those one level apart or less (a selection's
-/// neighbours differ by at most one level, `cubara_world::node::desired_nodes_3d`),
-/// the nearest to `center` if several -- found from the node's own faces in
-/// a [`FaceIndex`] of the held ones. Neither every pair of held and loading
-/// nodes nor a walk round every held node's neighbourhood, which is what
-/// this did before and which was 3 ms of one answer at the Linux laptop's
-/// counts (#454).
-struct HeldBeside {
-    index: FaceIndex,
+/// The `held` nodes as [`requests`] asks about them: which held node a node
+/// is [`beside`], of those one level apart or less (a selection's neighbours
+/// differ by at most one level, `cubara_world::node::desired_nodes_3d`), the
+/// nearest to `center` if several.
+///
+/// Looked up from the node's own six faces: the node of its level there, the
+/// coarser one that holds that, and the four finer ones against the face. An
+/// index over every held node, made afresh in each answer, was 5 ms of an
+/// answer with 7,000 held (#492); this asks at most 36 lookups of each node
+/// to load.
+struct HeldBeside<'a, S> {
+    held: &'a HashSet<NodeKey, S>,
     center: ChunkCoord,
 }
 
-impl HeldBeside {
-    fn new<S: BuildHasher>(held: &HashSet<NodeKey, S>, center: ChunkCoord) -> Self {
-        Self {
-            index: FaceIndex::of(held.iter().copied()),
-            center,
-        }
+impl<'a, S: BuildHasher> HeldBeside<'a, S> {
+    fn new(held: &'a HashSet<NodeKey, S>, center: ChunkCoord) -> Self {
+        Self { held, center }
     }
 
     /// The held node `node` is beside, one level apart or less, nearest
     /// first ([`node::sort_nearest_first`]'s order); `None` if none.
     fn nearest(&self, node: NodeKey) -> Option<NodeKey> {
+        if self.held.is_empty() {
+            return None;
+        }
         let key = |h: NodeKey| (node::node_dist_sq(h, self.center), h);
         let mut best: Option<NodeKey> = None;
-        self.index.for_each_beside(node, |h| {
-            if h.level.abs_diff(node.level) <= 1 && best.is_none_or(|b| key(h) < key(b)) {
+        let mut offer = |h: NodeKey| {
+            if self.held.contains(&h) && best.is_none_or(|b| key(h) < key(b)) {
                 best = Some(h);
             }
-        });
+        };
+        let parent = node.parent();
+        for axis in 0..3 {
+            for step in [-1, 1] {
+                let mut pos = node.pos;
+                pos[axis] += step;
+                let same = NodeKey::new(node.level, pos);
+                offer(same);
+                // Inside the node's own parent there is no coarser neighbour
+                // across this face.
+                if same.parent() != parent {
+                    offer(same.parent());
+                }
+                // The finer ones on `same`'s side that faces the node.
+                let faces = i32::from(step < 0);
+                same.each_child()
+                    .filter(|c| c.pos[axis] & 1 == faces)
+                    .for_each(&mut offer);
+            }
+        }
         best
     }
 }
@@ -2187,7 +2202,7 @@ impl NodeStreaming {
     }
 
     /// The way the eye looks: what is in view is meshed first
-    /// ([`job_order`]). Told to the pool once it has turned by
+    /// (`cubara_world::mesh::job_order`). Told to the pool once it has turned by
     /// [`TURNED`](Self::TURNED).
     pub fn look(&mut self, look: glam::Vec3) {
         let look = look.normalize_or_zero();
@@ -2580,7 +2595,7 @@ impl NodeStreaming {
             .collect();
         Answered {
             unload: unload_now.into_iter().map(to_node_id).collect(),
-            load: request_order(load, &self.resident, &self.held, done.center),
+            load: requests(load, &self.resident, &self.held, done.center),
         }
     }
 
@@ -3543,6 +3558,7 @@ fn boxes_in_blocks(nodes: Vec<NodeKey>) -> Vec<BlockBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubara_world::mesh::job_order;
 
     /// Issue #341, decision 5: the eye is under water when its cell is
     /// water and it is below the surface as that is drawn -- an eighth of a
@@ -5982,7 +5998,10 @@ mod tests {
             if running.as_ref().is_some_and(|&(when, _)| when <= s.frame) {
                 let (_, done) = running.take().expect("running");
                 if s.answer_holds(&done, center) {
-                    let asked = s.take_answer(done).load;
+                    // As the pool works them.
+                    let eye = Eye::at(done.center);
+                    let mut asked = s.take_answer(done).load;
+                    asked.sort_by_cached_key(|&(n, waits)| job_order(n, waits, eye));
                     waiting = asked.into_iter().map(|(n, _)| n).collect();
                 }
             }
@@ -7775,6 +7794,19 @@ mod tests {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             write!(f, "{:.0} (t {:.2} s)", self.value, self.t)
         }
+    }
+
+    /// [`requests`] in the order the pool would work them from `center`
+    /// ([`job_order`]).
+    fn request_order<S: BuildHasher>(
+        to_load: Vec<NodeKey>,
+        resident: &HashSet<NodeKey, S>,
+        held: &HashSet<NodeKey, S>,
+        center: ChunkCoord,
+    ) -> Vec<(NodeKey, Option<NodeKey>)> {
+        let mut order = requests(to_load, resident, held, center);
+        order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, Eye::at(center)));
+        order
     }
 
     /// The selection of exactly `nodes` ([`Selection::of`]).
