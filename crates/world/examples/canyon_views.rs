@@ -5,7 +5,12 @@
 //!
 //! ```text
 //! cargo run --release -p cubara-world --example canyon_views -- [cells round the middle] [how many]
+//! cargo run --release -p cubara-world --example canyon_views -- floors
+//! cargo run --release -p cubara-world --example canyon_views -- levels
 //! ```
+//!
+//! `floors`: the same for one narrow and one wide canyon with each of the floors a
+//! canyon can have (§12.21.13). `levels`: how the river falls along each canyon.
 //!
 //! A view point is found by looking: from places along the canyon rays are
 //! walked over the ground the world has there, and the place whose picture shows
@@ -14,9 +19,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use cubara_world::canyon::floor::{FloorKind, Floors};
 use cubara_world::canyon::{Canyon, CellPlan, Kind};
 use cubara_world::climate::climate;
-use cubara_world::{WorldGen, DEFAULT_SEED, SEA_LEVEL};
+use cubara_world::map::maps::Maps;
+use cubara_world::{maps_seed, WorldGen, DEFAULT_SEED, SEA_LEVEL};
 
 /// A player's eye over the top of the block they stand on, blocks.
 const EYE: f64 = 1.0 + 1.62;
@@ -243,7 +250,7 @@ fn views(gen: &WorldGen, plan: &CellPlan, k: usize) {
                 }
             }
             // The floor: on a dry column, looking along the canyon.
-            for d in [-0.6, -0.4, -0.25, 0.25, 0.4, 0.6] {
+            for d in [-0.9, -0.75, -0.6, -0.4, -0.25, 0.25, 0.4, 0.6, 0.75, 0.9] {
                 let d = if d > 0.0 { d * foot[0] } else { d * foot[1] };
                 let (x, z) = (m[0] + across[0] * d, m[1] + across[2] * d);
                 let col = gen.column(x.floor() as i32, z.floor() as i32);
@@ -314,6 +321,18 @@ fn levels(gen: &WorldGen, plan: &CellPlan, k: usize) {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "floors") {
+        for kind in [FloorKind::River, FloorKind::Green, FloorKind::Dry] {
+            println!("\n==== {kind:?}");
+            let maps = Maps::with_canyon_floors(maps_seed(DEFAULT_SEED), Floors::All(kind));
+            let gen = WorldGen::with_maps(DEFAULT_SEED, maps);
+            for (ci, cj) in [(-1, 0), (1, 0)] {
+                let plan = gen.maps().canyon_cell(ci, cj).expect("maps with canyons");
+                views(&gen, &plan, 0);
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "levels") {
         let gen = WorldGen::new(DEFAULT_SEED);
         for (ci, cj) in (-1..=1).flat_map(|j| (-2..=1).map(move |i| (i, j))) {
