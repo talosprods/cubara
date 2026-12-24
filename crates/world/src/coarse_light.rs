@@ -324,18 +324,15 @@ mod tests {
 
     /// Held to a flood through what is drawn, at pits, on steep ground and at a coast. Over
     /// the ground, in the open and in the water, it is the flood. Under it a guess, and a
-    /// coarse node of the game draws nothing open there: its caves are never drawn from afar
-    /// (`docs/CAVES.md` §8.6), so the guess is the pictures' land's alone, whose caves are the noise's. There
-    /// no cell was four levels too dark when this was written, and one in eight as much too
-    /// bright: @LIGHT@.
+    /// coarse node of the game draws nothing open there: its caves are never drawn from
+    /// afar (`docs/CAVES.md` §8.6). So the guess is the pictures' land's alone, whose caves
+    /// are the noise's: when this was written none of its 472 cells at level 1 was four
+    /// levels too dark, and 33 were as much too bright.
     #[test]
     fn coarse_light_is_near_a_solve() {
-        let old = World::over_test_land(crate::DEFAULT_SEED);
-        let pits = places::pits(&old.worldgen, 60).into_iter().skip(4);
-        let lands = [
-            (World::new(), Vec::new()),
-            (old, pits.step_by(4).collect::<Vec<_>>()),
-        ];
+        let (game, old) = (World::new(), World::over_test_land(crate::DEFAULT_SEED));
+        let sinkholes = places::pits(&game.worldgen, 40).into_iter().step_by(4);
+        let lands = [(sinkholes.collect::<Vec<_>>(), game), (Vec::new(), old)];
         // Cells under the ground: all, four levels too dark, as much too bright, and how
         // much they are off together.
         let mut found = [[[0; 4]; 2]; 3];
@@ -343,7 +340,7 @@ mod tests {
             let of = lands.iter().zip(found);
             of.map(move |(land, found)| (level, land, found))
         });
-        for (level, (world, more), found) in each {
+        for (level, (more, world), found) in each {
             let mut places = ground_corners(&world.worldgen);
             places.push(places::coast(&world.worldgen, 32));
             places.extend(more);
