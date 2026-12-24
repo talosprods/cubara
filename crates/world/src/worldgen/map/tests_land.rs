@@ -1094,25 +1094,28 @@ fn in_sight(seed: u64, rules: LandRules, share: f64) -> (usize, usize, usize, Ve
                     .any(|&(a, b)| f.sample(x + a * d, z + b * d).0 >= 0.0)
                 })
             };
-            // And the ground itself, of map level 3, out to 4.4 km: hills
-            // that the nodes 2 km apart do not stand on.
+            // And the ground itself as it is drawn: of map level 3 out to
+            // 4.4 km, and beyond as a far quad of a kilometre shows it, out
+            // to 12 km. A node of map level 1 is a place on a river, the
+            // lowest of its land; the hills beside it are what shows.
             let ground = || {
-                [2000.0, 2800.0, 3600.0, 4400.0].iter().any(|&d: &f64| {
-                    [
-                        (1.0, 0.0),
-                        (0.7, 0.7),
-                        (0.0, 1.0),
-                        (-0.7, 0.7),
-                        (-1.0, 0.0),
-                        (-0.7, -0.7),
-                        (0.0, -1.0),
-                        (0.7, -0.7),
-                    ]
-                    .iter()
-                    .any(|&(a, b)| {
+                (0..=12).any(|ring| {
+                    let d = 2000.0 + 800.0 * f64::from(ring);
+                    let q = if ring <= 3 { 1 } else { 1024 };
+                    (0..16).any(|k| {
+                        let (a, b) = [(1.0, 0.0), (0.92, 0.38), (0.71, 0.71), (0.38, 0.92)][k % 4];
+                        let (a, b) = match k / 4 {
+                            0 => (a, b),
+                            1 => (-b, a),
+                            2 => (-a, -b),
+                            _ => (b, -a),
+                        };
                         let (px, pz) = (x + a * d, z + b * d);
                         f.sample(px, pz).0 >= 0.0
-                            && shows(f64::from(maps.ground(px as i32, pz as i32)) / 256.0, d)
+                            && shows(
+                                f64::from(maps.ground_lod(px as i32, pz as i32, q)) / 256.0,
+                                d,
+                            )
                     })
                 })
             };
@@ -1258,4 +1261,46 @@ fn a_lake_has_an_island_one_time_in_three() {
         with * 5 >= large && with * 3 <= large + large / 10,
         "{with} of {large}"
     );
+}
+
+/// The fingerprints of regions of the decided land: an arm's shore on each
+/// map level and the region of an island, seed 1000. The pins of the land the
+/// game has stay where they are (`docs/LAND.md` §7); these are the new land's
+/// own, blessed again whenever a step moves it on purpose.
+const PINNED_DECIDED: [(usize, i64, i64, u64); 5] = [
+    (0, 0, 0, 0),
+    (1, 0, 0, 0),
+    (2, 0, 0, 0),
+    (3, 0, 0, 0),
+    (3, 0, 0, 0),
+];
+
+#[test]
+fn a_region_of_the_decided_land_is_the_same_on_every_system() {
+    let seed = 1000;
+    let mut b = decided(seed);
+    let f = field(seed);
+    let (x, z) = shore_east(&f, arm_places(seed, 1)[0]);
+    let mut places: Vec<(usize, i64, i64)> = (0..4)
+        .map(|level| {
+            let side = SPACING[level] * REGION_NODES as f64;
+            (level, (x / side).floor() as i64, (z / side).floor() as i64)
+        })
+        .collect();
+    let isle = some_islands(&f, seed, 12, 1)[0].1;
+    let side = SPACING[3] * REGION_NODES as f64;
+    places.push((
+        3,
+        (isle.x / side).floor() as i64,
+        (isle.z / side).floor() as i64,
+    ));
+    let found: Vec<(usize, i64, i64, u64)> = places
+        .iter()
+        .map(|&(level, rx, rz)| (level, rx, rz, b.region(level, rx, rz).fingerprint()))
+        .collect();
+    let shown: Vec<String> = found
+        .iter()
+        .map(|f| format!("({}, {}, {}, {:#018x})", f.0, f.1, f.2, f.3))
+        .collect();
+    assert_eq!(found, PINNED_DECIDED, "the decided land moved: {shown:#?}");
 }
