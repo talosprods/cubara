@@ -2371,8 +2371,14 @@ mod tests {
                                 at_the_surface += 1;
                             }
                             // Grass, or the floor of a pit under one of its
-                            // columns (`WorldGen::top_block`).
+                            // columns (`WorldGen::top_block`), or the rock of one in
+                            // the steep side of a sinkhole.
+                            let is_bare = |k: i32| {
+                                let column = world.column(x + k % step_h, z + k / step_h);
+                                column.cover == crate::worldgen::Cover::Bare
+                            };
                             if block == blocks.grass
+                                || block == blocks.stone && (0..step_h * step_h).any(is_bare)
                                 || world
                                     .worldgen
                                     .a_pit_under_shows(x, z, step_h, block, blocks)
