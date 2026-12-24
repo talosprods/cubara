@@ -518,7 +518,7 @@ struct VsOut {                                       // today                   
     @location(5) haze_color: vec3<f32>,                      // nothing                    the sky's colour behind this corner (4 is the dissolve's)
 }
 // vs_main
-let light = face_light(n);                           // face.wgsl
+let light = block_light(face);                       // face.wgsl
 out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2(light.b, 0.0)));
 out.haze_color = haze_colour(frame.eye.xyz, world_pos);   // sky_colour.wgsl
 // fs_main
@@ -527,23 +527,23 @@ return vec4(mix(lit, in.haze_color, fog_amount), 1.0);
 ```
 
 - **Eleven words where there were nine**: two flat ones fewer for the normal's three, three smooth ones more for the haze, whose colour differs with the direction. The pixel loses `face_brightness` and gains an unpack. It still cannot see a uniform: that alone once cost the M3 a third of its frames (⁶⁰ [R]), and the group stays visible to the vertex stage only (`render.rs:2491` [R]).
-  The vertex gains one `face_light`, a few operations; budget 0.004 ms (§11.3). Half floats are at most 0.05 of 255 off [M]; the goldens allow 12.
+  The vertex gains one read of the frame's uniform; budget 0.004 ms (§11.3). Half floats are at most 0.05 of 255 off [M]; the goldens allow 12.
 - **Shade has a colour and a side** (§7.1). One formula, in `face.wgsl`, twinned by `aggregate::light_on`:
 
 ```wgsl
-fn light_on(n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+fn face_light(n: vec3<f32>) -> vec3<f32> {
     let to_the_sun = 0.5 + 0.5 * dot(n.xz, frame.ambient.xy);           // the level direction toward the sun
     let wall = mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun);
-    let level = select(frame.shade[1].rgb, up, n.y > 0.0);
+    let level = select(frame.shade[1].rgb, frame.shade[0].rgb, n.y > 0.0);
     return mix(wall, level, abs(n.y)) + frame.sun_color.rgb * (max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w);
 }
-fn face_light(n: vec3<f32>) -> vec3<f32> { return light_on(n, frame.shade[0].rgb); }
-fn water_light(n: vec3<f32>) -> vec3<f32> { return light_on(n, frame.shade[4].rgb) * frame.shade[4].w; }
+fn block_light(face: u32) -> vec3<f32> { return frame.faces[face].rgb; }          // the same on one of a block's six faces
+fn water_light(face: u32) -> vec3<f32> { return frame.faces[face + 6u].rgb; }     // and on water's
 ```
 
-  All of it is worked out at a corner, so a pixel pays nothing for it.
-  **Water keeps less of its light in the dark** (`sky.rs`'s `water_share`): no more than leaves it as bright as the sky straight up. Lit as the land is, a lake stood out as if lit from below. `water.wgsl` and the water of `far.wgsl` call `water_light`; the rest of `far.wgsl`, `trees.wgsl`, `far_trees.wgsl`, `cover.wgsl` and `figure.wgsl` call `face_light`.
-- **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. The shade's five and the sky's seven go last, so no offset moves.
+  **A block's six faces have it from the CPU**, once a frame (`FrameUniform::faces`): a wide view has close to a million corners, and they all asked for the same twelve sums. Only what turns, and a tree at its corners, works it out itself (`trees.wgsl`, `figure.wgsl`). A pixel pays nothing for it.
+  **Water keeps less of its light in the dark** (`sky.rs`'s `water_share`): no more than leaves it as bright as the sky straight up. Lit as the land is, a lake stood out as if lit from below. `water.wgsl` and the water of `far.wgsl` ask `water_light`; `mesh.wgsl`, `cover.wgsl`, `far_trees.wgsl` and the rest of `far.wgsl` ask `block_light`.
+- **One `struct Frame`**, in a new `frame.wgsl` put in front of every scene shader by `haze.rs`. Today it is declared seven times. The shade's four, the faces' twelve and the sky's seven go last, so no offset moves.
 - **The haze's colour is the sky's colour behind what it covers** (`sky_colour.wgsl`, one function; `Lighting::sky_in` on the CPU). `sky.wgsl` paints the sky with it, and every scene shader hazes with it, so land in full haze is gone at every height and on both sides of a low sun. With the horizon's one colour for all haze a dull band lay between the glow and the land, and a hill five degrees up stood 46 of 255 off its sky. Without a gradient it is `frame.fog_color`.
 - `encode_scene` replaces `frame.fog_color` under water (and with it the gradient's switch), so the mix of the two water colours in the pixel stage goes. That colour is multiplied by `Sky::over_daylight`, or the sea glows at night, and so is the tint laid over the screen (as its pass's blend constant): with the haze alone the sea kept half its daylight brightness at midnight.
 - **The cracks of a block being mined** are drawn by the figures' pipeline, so they take the hour with the face under them. Their colour is halved, so that by day they look as they did.
@@ -572,9 +572,9 @@ colour = mix(colour, glow, share * near^8)
   [M, a sketch outside the game], made stronger toward a low sun. The scattering itself is not worked out in the game: that is a march a pixel, or a table made anew every hour, and a row of numbers can be judged by a picture and changed.
   *Its own table*, beside §7.1's: the land's light has done with the dusk at 21:00, and the last light leaves the west at 21:45. The largest change in one second is 1.4 of 255 [C].
 - **Close round the sun there is a halo**, the sky's alone and not the haze's: before a low sun the land stands dark against it.
-- **No bands of colour**: every sky pixel is moved by up to half a step of the screen's 256, by an even noise of its place. A night sky goes from one step to the next over some forty rows of pixels, and the edges of those showed.
-- **What it costs:** two exponentials a sky pixel and a haze-carrying corner, 64 bytes more in the frame's uniform, no sample and no draw. The gradient before it took 0.010 to 0.015 ms on the Windows laptop [M] and giving every haze its colour up to
-  another 0.02 (`BENCHMARKS.md` ¹⁴¹); this one is to be measured there again. The M3 is not measured (step 12); there the switch is the way back.
+- **No bands of colour**: where the sky is bare it is moved by up to half a step of the screen's 256, by an even noise of the place. A night sky goes from one step to the next over some forty rows of pixels, and the edges of those showed.
+- **What it costs.** A pixel of sky is one sample of a finished picture (§7.4). A corner that carries haze works its colour out: the two exponentials only over the horizon, where hardly any land is, and without an hour nothing at all. The gradient before this one worked its colour out in
+  every pixel, and at every corner also without an hour: 0.010 to 0.015 ms and up to another 0.02 on the Windows laptop [M] (`BENCHMARKS.md` ¹⁴¹).
 - **The sun keeps its own colours** while the moon has the land's light: its upper half is still up for 48 seconds then.
 - **The outline of the aimed-at block** is black by day and paler than the ground once black would not show on it (`sky.rs`'s `outline_colour`): a contrast of at least 2 on the top of grass and of soil at every minute.
 - Drawn after all that is opaque and before the water, in the one scene path (`check-single-render-path.sh`).
@@ -603,19 +603,25 @@ No rain, and no rule asks about them: nobody decided that.
 |---|---|---|
 | The noise | A block that repeats on every side, once, at the start (`cloud_noise.wgsl`) | 96³ texels of 4 bytes, 4 layers a frame for 24 frames |
 | A map | The whole dome laid flat as half an octahedron, 0.14 degrees a texel (`cloud_map.wgsl`, `dome.wgsl`) | 1,024² texels of 4 bytes, three of them |
-| A tile | What is drawn at a time | 32² texels. A map is 1,024 tiles and takes 4 s: at 1,000 frames a second a tile in every fourth frame, at 60 five a frame, never more than 16 |
-| A pixel of sky | Two maps, one going over into the next, each carried on by the wind since its moment | 2 samples; without clouds none |
-| Memory | | 16 MB |
+| A tile | What is drawn at a time | 32² texels. A map is 1,024 tiles and takes 4 s. They are saved up until there are 16, for starting a pass costs a fast machine more than a tile in it: so one frame in 62 draws any at 1,000 a second, and one in four at 60 |
+| The finished sky | The air, the light round the sun and the moon, and the clouds of two maps, the one going over into the next, each carried on by the wind since its moment (`sky.wgsl`, `cs_sky`) | 1,024² texels of 4 bytes, two of them. One is drawn in quarters, in 0.3 s of the game's clock |
+| A pixel of sky | The finished one, carried on by the wind | 1 sample |
+| Memory | | 24 MB; without clouds 8 |
 
 A third map is drawn while two show: the clouds of the moment at which it will have taken over whole. So nothing jumps when the maps change places. After a jump of the clock (a night slept through) one is drawn in a hurry, in 64 frames, and the old ones show until it is there.
 With the clock standing still nothing is drawn after the first map. A picture (`--screenshot`, a golden) draws the whole map of its moment first.
 
+**Why a finished picture.** Every pixel that looks one way sees the same sky, and it changes slowly. Worked out in each pixel, the air's colours took 0.027 ms of a frame on the M3 at 1920x1080 and the clouds 0.031 more, over a sky of one colour; from the finished picture the air takes 0.010 to 0.013 and both together 0.012 to 0.019 [M, the haze on the land with it, the peak's eye at Low, in turn within one run, beside other work].
+The sky is drawn as the octahedron its map is laid flat from, so the place on the map runs evenly over each face and reaches a pixel by itself. The stars are worked out as seldom, into a buffer (`cs_stars`): where each stands, and how much of it the clouds leave.
+
 **The wind's way starts again** after 32 lengths of the noise, and every part of the shape is made to come round in that length. Without it the numbers grow with the world's age, and the clouds of an old world would step instead of glide.
 
-**Rejected.** *Looking through the clouds in every pixel*: some 250 samples where 2 do. *A painted sky, or a few*: one sun, one hour, and the same clouds every day. *Flat pictures that slide by*: no lit side and no dark one, and smeared at the horizon. *The whole map in one frame*: 250 million samples at once, every 4 s, is a stutter.
-*Tiles of 16²*: as even at 1,000 frames a second, but then every frame has a pass of its own, and starting that costs more than what it draws. *Flat blocks, as the classic game has, and the same clouds in large pixels*: both were made and laid beside this one, and the owner's words point here.
+**Rejected.** *Looking through the clouds in every pixel*: some 250 samples where 1 does. *A painted sky, or a few*: one sun, one hour, and the same clouds every day. *Flat pictures that slide by*: no lit side and no dark one, and smeared at the horizon. *The whole map in one frame*: 250 million samples at once, every 4 s, is a stutter.
+*Flat blocks, as the classic game has, and the same clouds in large pixels*: both were made and laid beside this one, and the owner's words point here.
 
-**The setting** is the sky's (`--sky flat|clear|clouds`, `[S]` among the options): flat is the haze's one colour behind the sun, the moon and the stars, clear is all of §7.3, and clouds is what a player gets. The first two draw no map and read none.
+**The setting** is the sky's (`--sky flat|clear|clouds`, `[S]` among the options): flat is the haze's one colour behind the sun, the moon and the stars, clear is all of §7.3, and clouds is all of it.
+**Until somebody chooses it goes with the far terrain's quality: clouds from Medium up, clear below** (`SkyDetail::of`). Low is what a machine gets that has nothing to spare. The gate stands there on the M3, its tightest eye 1 to 2% over 1,000 frames a second [R ¹⁴³], and its sky has to cost what it cost before there were clouds.
+It is one sky all the same: without clouds the same shaders are built with the clouds' part left out, and no map of them is made.
 
 **Left out:** their shadows on the land, which every scene shader would pay for at every corner, and their picture in water, which classic water does not have (`LIGHT_MODERN.md`).
 
@@ -713,7 +719,7 @@ They take the light of the cell they are in: `light_at` for the client, run as a
 
 | Step | Per pixel | Per vertex | More vertices | Budget |
 |---|---|---|---|---|
-| 1 the hour | less than today | one `face_light` | 0 | 0.004 ms, *likely a gain* [E] |
+| 1 the hour | less than today | one read of the uniform | 0 | 0.004 ms, *likely a gain* [E] |
 | 4 bits | 0 | the tile from the position | 0 | 0.004 ms |
 | 7 dark caves | 0 | about 20 operations | level 0: +2 to +8% [M, made-up land] | 0.004 ms, and the vertices, below |
 | 9 lamps | 0 without one | 0 without one | 0 | 0 at the gate's eyes: an empty list draws nothing |
@@ -759,6 +765,11 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `the_clouds_stand_before_the_stars_and_behind_the_land` | stars shine through them; clouds under the horizon |
 | `a_frame_draws_little_of_the_clouds`, `a_map_is_drawn_evenly_and_turns_unseen` | a frame that draws a whole map; a jump where maps change places; work with the clock standing still |
 | `the_wind_carries_the_clouds_on_between_two_maps` (a clock of a quarter of a second a frame, against the picture of that very moment) | the clouds stand still between two maps, and jump at each new one |
+| `the_finished_sky_is_drawn_in_step_with_the_clock` | a frame that draws a whole sky; one drawn anew with the clock standing still, or with the noise of every map |
+| `a_jump_of_the_clock_shows_no_old_sky` | the evening's sky over a morning that was slept to |
+| `the_wind_carries_the_finished_sky_on` (against the picture of that very moment) | the sky stands still between two finished ones |
+| `no_gap_is_left_between_the_sky_and_the_lands_end` (heights, distances and lenses) | the sky's walls end over the land's end, and the cleared colour shows |
+| `a_moment_shows_the_sky_that_was_asked_for`, `a_view_has_the_sky_of_its_quality` | clouds at Low that nobody chose; a choice the quality overrules; a benchmark with another sky than the game's |
 | `a_cloud_far_off_hides_the_suns_face` | the sun's square shows through a thick cloud |
 | `the_winds_way_starts_again_unseen` | a part of the noise that has not come round when the wind's way starts again |
 | `some_days_are_clear_and_few_are_heavy`, `the_colours_change_smoothly`, `the_light_changes_sides_in_the_dark` | the weather's shares; a jump of colour; the moon's side seen in the sun's light |
@@ -923,7 +934,7 @@ Each step is compared with the commit just before it, or with its own switch. Ne
 | Step 1: a dusk with `--day-seconds 120`, p99 against a still hour | keep it | it must be something else than light, since nothing is built: find it |
 | Step 4 with the commit before it | keep it | stored tiles come back and light goes in a fifth word, measured in the same session. If that loses too: whichever loses less, and the report says so |
 | Step 7, `--light on` with `off` | keep it | merge on light in steps of two levels; then no corner shade where all is dark (§12). If neither helps: the report, with what it costs, and the gate is the owner's |
-| A sky gradient, and clouds | on | the sky's setting one lower at the qualities where it loses |
+| A sky gradient, and clouds | on | the sky's setting one lower at the qualities where it loses. *Done for the clouds at Low* (§7.4) |
 | The horizon texture, read by all levels | build step 13 | try levels 2, 3 and the far land only; then one sample. If both lose: a setting, off on that machine |
 
 An eye that is under the gate before light may not get lower, by the same 0.5%. Light does not repair it and must not hide it.
