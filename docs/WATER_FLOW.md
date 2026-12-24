@@ -960,6 +960,13 @@ For `Flowing`, the sum over the four horizontal neighbours `n` in the same row o
 edge the water pours off). Integers only; the compass order is `river_ground::compass`'s
 (1 = +x, counting toward +z). Speeds are 1, 2, 3 and 4 blocks a second.
 
+*As built in step L8*, for water that flows by the rule: `water::cell` is not there yet.
+The mesher is the only one that asks which way water runs, so its own `way`
+(`crates/voxel/src/stream.rs`) is the one function. It differs from the sum above in one
+thing: where rock or dry ground is on one side, the side across from it counts for both
+(7.3), or water that spreads is parquet. When a second reader comes (the eye and the walk of
+L5, a current), `way` moves to `water::cell` and both ask that (T36).
+
 **Swimming reads the drawn surface, in the same step that draws it** (L5). Today a
 player is in water when his box overlaps a water cell and under water when his eye's
 cell is water (P3 §9.32), and both agree with the picture because everything stands at
@@ -1146,11 +1153,11 @@ there is no back face, and the soil behind turned the fall mauve.)
 | distance | what draws it | what the player sees |
 |---|---|---|
 | 2 to 160 (144 up and down) | falling cells, foam 2, scrolling down at 4 blocks a second | a pale streaked sheet, the rock behind showing through, a white foot drifting out over the pool |
-| 160 to 1,024 | levels 1 to 3: the riser between two wet coarse columns at a recorded fall, with `push` and foam 2 | the same pale band over the rock |
+| 160 to 1,024 | levels 1 to 3: the riser between two wet coarse columns at a recorded fall, with a push and foam 2 | the same pale band over the rock |
 | past 1,024 | the far terrain's wall between two wet quads (already a water face: `crates/world/src/far.rs:1326-1345`), foam 2 at a recorded fall; tops at their `fill16` | a pale band, still |
 | a river too narrow for the cell | the cell's rock riser tinted toward foam by `fall_share`, the river's width over the cell's | a faint pale streak on the cliff |
 
-`push` draws the wall a sixteenth of a block along its normal, in front of the rock
+The push (`Vertex::with_shift`) draws the wall a sixteenth of a block along its normal, in front of the rock
 riser in the same plane (at 1,024 blocks that is about 6e-9 of reversed depth, a
 thousand times a 32-bit float's step there: estimated).
 
@@ -1468,11 +1475,11 @@ leaves the node's previous water drawn), `scene.rs`. Tests T32, T45's first.
 *The player sees:* nothing yet.
 
 **L2. The vertex carries flow, speed and foam; the shader scrolls and foams.**
-`crates/voxel/src/mesh.rs` (`Vertex::with_flow`, `with_foam`, `with_push`),
+`crates/voxel/src/mesh.rs` (`Vertex::with_flow`, `with_foam`, `with_run`, `with_shift`),
 `crates/render/src/shaders/water.wgsl` (the scroll, the foam, a fall's own alpha),
 `vertex_decode.wgsl`, `haze.rs`, `water.rs` (`WaterView::clock`, the flow layer),
 `render.rs` (`FrameUniform::water.z`), `materials.rs`,
-`assets/textures/water_flow_1.png` to `_3`, P3 §5's bit table. `WaterLook` (12.1) is introduced
+`flow_tile.rs` (the tile of patterns), P3 §5's bit table. `WaterLook` (12.1) is introduced
 here in `crates/voxel/src/water.rs` with its foam, tile, speed and fall fields, and
 `--water-look` in `crates/app/src/main.rs`; later steps add their fields. The fragment cost is measured
 again with the fall's alpha in. Tests T33's first two, and every golden that holds only
@@ -1512,7 +1519,7 @@ wading in a river.
 `beside(x, z)`, which already holds the four neighbours' grounds;
 `WorldGen::generated_water`, whose class is a cell's code, D4), `river_ground.rs`, `crates/world/src/morph.rs` (fall
 columns swap, 7.2), `crates/voxel/src/voxel.rs` (foot and lip foam, falling sides),
-`aniso.rs` (the wall between wet columns at a recorded fall, `push`), `water.wgsl`.
+`aniso.rs` (the wall between wet columns at a recorded fall, `with_shift`), `water.wgsl`.
 Tests T1, T31, T34's R3 (with a fall of two upstream neighbours and a cascade of three
 levels), T45's last two, the goldens of T37 "after G0" but the last two.
 `WORLDGEN_VERSION` goes up by one, pins blessed and said so. **An existing save does
@@ -1658,8 +1665,9 @@ level 0 (D19); currents that push; lava as a fluid (to water it is rock, 4.1); a
 **#347**
 - Decision 1: corner heights are 7.2 (absolute sixteenths, runs round a corner, the
   taper); a river's top is drawn at its `fill16`.
-- Decision 2: `flow_dir` is 0 to 9 and comes from `water::cell`, the one function, not
-  from the mesher; word 2 also carries `speed`, `foam` and `push`.
+- Decision 2: `flow_dir` is 0 to 13 (7.3) and comes from one function: `way` in the mesher
+  today, `water::cell` once something else asks too (7.1). Word 2 also carries `speed`, word
+  3 the foam and the rest.
 - Decision 3: speeds of 1 to 4 blocks a second; a second tile.
 - Decision 4: coarse levels use the same corner function, and draw a riser between wet
   columns as water, with a fall's foam only at a recorded fall.
@@ -1727,7 +1735,7 @@ not built as variants.
 | L-d | The lip of a fall | the rule's flowing lip, drawn as a slope from the river into the fall, as white as the river there and at least foam 1 | B: the lip drawn full height (a square shoulder) | `lip_full: bool`; L6, `a_fall_near` |
 | L-e | Foam on rapids and against blocks | `rapid` 1 and 2 give foam 1 and 2; a player's flowing water piling against a block, and a river against a block a player put in it, foam 2; a river's own banks none | B: rapids only; C: none (foam at falls only) | `rapid_foam: [u8; 3]`, `pile_foam: u8`; L4, `a_river_runs` |
 | L-f | How white foam is | `FOAM_COLOUR` (0.92, 0.96, 1.0), mixed at 0.6, alpha lifted to 0.9 | B: mixed at 0.85 (the first default: too white for the owner, who saw it run on 2026-12-24); C: mixed at 1.0, alpha 1 (solid white) | `foam_mix`, `foam_alpha`; L2, a hand-built mesh |
-| L-g | How the flow reads | a second tile with streaks, `water_flow_*.png` | B: the still tile scrolled (measured contrast: it shows almost nothing); C: a tile with stronger streaks | `tile`; L2 and L4, `a_river_runs` at clock 0 and 0.5 |
+| L-g | How the flow reads | a tile of four patterns made at start (`flow_tile.rs`), read twice at two speeds; foam is where pattern and foam pass one | B: the still tile scrolled (measured contrast: it shows almost nothing); C: a tile with stronger streaks | `tile`; L2 and L4, `a_river_runs` at clock 0 and 0.5 |
 | L-h | How fast it scrolls | 1 block a second for a player's water, 2 and 3 on rapids, 4 on falls | B: 1 everywhere (#347 as written); C: 2 for a player's water | `speeds: [u8; 4]`; L4 and L8 |
 | L-i | A river's rim | drawn at its `fill16`; the bank's own lift gives a quarter block | B: every river lowered 2/16 like the sea (a nearly empty top block sinks into its bed) | `river_drop_16ths: u8`; L4, `a_river_runs` |
 | L-j | A coarse fall, 160 to 1,024 blocks and beyond | the riser between wet columns at a recorded fall is water with the sheet's own foam (L-c); a sloping river's risers are plain water | B: no wall (today: a cliff with a lip of water) | `fall_foam`; L6 and L7, `a_fall_at_300`, `a_fall_at_1500` |
