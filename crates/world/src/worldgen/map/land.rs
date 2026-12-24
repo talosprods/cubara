@@ -141,7 +141,7 @@ struct Lone {
 
 /// The land field over which land 9 km off is taken to stand high enough to
 /// be in sight: no lone island is put in front of it.
-const LAND_SEEN: f64 = 0.2;
+const LAND_SEEN: f64 = 0.3;
 
 /// Which kind of island a place stands on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
