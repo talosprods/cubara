@@ -707,15 +707,16 @@ They take the light of the cell they are in: `light_at` for the client, run as a
 
 ### 10.1 Frame time on the M3
 
-**What we know.** The gate's eyes are valley, pass, peak and flight. **The M3 has not run them on the new land** [R ¹³⁷ ¹³⁸], so these are old numbers and the first M3 job is a run of plain `main` (§11.3).
+**What we know** [R ¹⁴³]. The gate's eyes are valley, pass, peak and flight. The M3 has run them on the new land, on a quiet machine, before the land answered the sky and before the clouds. The gate is met at Low at all four. At Medium the peak misses.
 
-| Eye | FPS at Medium [R] | To spare | Land, footnote |
-|---|---|---|---|
-| hill, only with `--old-eyes` | 1,005 to 1,011, once 993 | 0.00 to 0.011 ms | old, ¹³⁰ ¹³¹ |
-| ground, only with `--old-eyes` | 1,030 | 0.029 ms | old, ¹³¹ |
-| valley, pass | 1,213, 1,292 | 0.18, 0.23 ms | old, ¹³⁵ |
-| peak at (-9980, 243, 12481) | 757 to 760 | none | old, ¹³⁵ |
-| peak at (-16384, 448) | not measured | ? | new, ¹³⁷ |
+| Eye, at Low | FPS at noon | FPS at midnight |
+|---|---|---|
+| valley | 1,533 to 1,541 | 1,509 to 1,513 |
+| pass | 1,045 to 1,046 | 1,035 to 1,036 |
+| peak at (-16384, 448) | 1,015 to 1,017 | 1,009 |
+| flight | 4,148 to 4,197 | 4,007 to 4,011 |
+
+The budgets below were written before these numbers, against the older eyes hill and ground (`--old-eyes`, ¹³⁰ ¹³¹).
 
 | Step | Per pixel | Per vertex | More vertices | Budget |
 |---|---|---|---|---|
@@ -842,7 +843,7 @@ Each step is one PR and adds its rows to `BENCHMARKS.md`.
 
 **Step 1. The hour.** *The first thing he sees. Nothing has to be there before it.*
 - **Sees:** the day going by. Dusk, a dark blue night with moonlit ridges, dawn; near land, far land, water, trees and players together.
-- **`crates/render/src/sky.rs`** (new): §7.1, with the table as `const DAY: [SkyRow; 6]`. `Lighting` gains `ambient_color` (`shade` since the land answers the sky); its unused field `time_of_day` goes.
+- **`crates/render/src/sky.rs`** (new): §7.1, with the table as `const DAY: [SkyRow; 8]`. `Lighting` gains `ambient_color` (`shade` since the land answers the sky); its unused field `time_of_day` goes.
 - **Shaders:** §7.2. `frame.wgsl` (new), `face.wgsl`, `mesh`, `water`, `far`, `trees`, `far_trees`, `cover`, `figure`. `haze.rs` joins them. `render.rs`, `scene.rs`, `water.rs`, `aggregate.rs` follow.
 - **`Renderer::set_hour(t: f32)`**: keeps `Sky::at(t)`; the frame's `Lighting` is that with the fog's range laid on top (`render.rs:2254`, where `..Default::default()` stands). Never called: `Lighting::default()`.
 - **`crates/app/src/day.rs`** (new), until step 2 replaces it:
@@ -965,6 +966,7 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 | How the day looks | §7.1's table | His words on the night; #368's moon; pictures decide | `DAY` in `sky.rs` |
 | How the sky looks | §7.3's colours: gold, red, rose and an hour of blue | He asked for something to look at up there, and named the skies of a well-known maker of open worlds | `AIR` in `air.rs` |
 | Which clouds, and how many | Heaps and veils; some of a day's sky, now and then most of it; no rain | §7.4; he judges them by pictures | `COLOURS`, `Clouds::weather` in `clouds.rs`; the shape in `cloud_map.wgsl` |
+| Clouds at Low quality | None: clouds from Medium up, clear below, until somebody chooses | The gate stands at Low with nothing to spare on the M3 (¹⁴³) | `SkyDetail::of` |
 | Where the sun stands at noon | 73.3 degrees; today's light is 10:04 | The only even path through the sun he knows | `LEAN`, `RISE` in `sky.rs` |
 | Length of a day | 50 minutes | The middle of his 40 to 60; #367 | `day_ticks` (`DAY_TICKS` until step 2) |
 | The hour a new world starts | 04:30, first daylight | He starts with a whole day before him; #367 | `START_TICKS` |
