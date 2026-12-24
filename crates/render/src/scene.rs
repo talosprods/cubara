@@ -528,6 +528,10 @@ pub struct SceneRenderer {
     /// they are drawn from. Set by the caller before a frame, drawn with the
     /// figures ([`crate::props`]).
     props: Vec<[i32; 3]>,
+    /// What lies on the floor ([`crate::floor`]).
+    floor: crate::floor::FloorRenderer,
+    /// The eye of this frame's camera, relative to its anchor.
+    eye: glam::Vec3,
     prop_tile: Option<Vec<u8>>,
     outline_pipeline: wgpu::RenderPipeline,
     outline_vertex_buffer: wgpu::Buffer,
@@ -718,6 +722,8 @@ impl SceneRenderer {
             figure_vertex_buffer,
             figure_capacity,
             props: Vec::new(),
+            floor: crate::floor::FloorRenderer::new(device, format, &camera_bgl),
+            eye: glam::Vec3::ZERO,
             prop_tile: None,
             outline_pipeline,
             outline_vertex_buffer,
@@ -808,6 +814,21 @@ impl SceneRenderer {
     /// The plants to draw from now on: the blocks of every sapling in sight.
     pub fn set_props(&mut self, props: Vec<[i32; 3]>) {
         self.props = props;
+    }
+
+    /// The pictures of what can lie on the floor, once per set of assets.
+    pub fn set_floor_looks(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        looks: &crate::floor::FloorLooks,
+    ) {
+        self.floor.set_looks(device, queue, looks);
+    }
+
+    /// What lies on the floor from now on, at `time` seconds.
+    pub fn set_floor(&mut self, items: Vec<crate::floor::FloorItem>, time: f64) {
+        self.floor.set_items(items, time);
     }
 
     pub fn set_icons(
@@ -1097,6 +1118,7 @@ impl SceneRenderer {
         }
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
+        self.eye = eye;
         self.sky.write(queue, view_proj, lighting.heavens);
         self.set_lighting(device, lighting);
     }
@@ -1233,6 +1255,8 @@ impl SceneRenderer {
                 bytemuck::cast_slice(&figure_vertices),
             );
         }
+
+        self.floor.prepare(device, queue, anchor, self.eye);
 
         if let Some(block) = selected_block {
             queue.write_buffer(
@@ -1553,6 +1577,9 @@ impl SceneRenderer {
                 pass.set_vertex_buffer(0, self.figure_vertex_buffer.slice(..));
                 pass.draw(0..figure_vertices_count as u32, 0..1);
             }
+
+            // What lies on the floor, depth-tested like the figures.
+            self.floor.encode(&mut pass, &self.camera_bind_group);
 
             // What stands in the sky, after everything opaque: only pixels
             // nothing was drawn in are shaded. None for an eye in water,
