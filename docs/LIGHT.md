@@ -548,7 +548,7 @@ No rain, and no rule asks about them: nobody decided that.
 - **A low sun lights them from a little below itself**, 8 degrees when it stands on the horizon. From the sun's own place the land saw only their dark undersides at dusk; from 14 degrees below they are red all over, and lose their shape.
 - **They shine toward the light**: a cloud sends most of what falls on it on nearly the same way, so before a low sun its edge burns, and the moon gives one an edge. At night the moon has a blue halo of its own (`sky.wgsl`'s `halo`), or its light on the clouds came from nowhere.
 
-**How they are drawn.** A cloud with a lit side and a dark one has to be looked through in steps, 110 to 430 samples of noise a ray [C, by how much cloud there is]. A pixel cannot pay that, but clouds hardly change in a second, so a few of those rays go out a frame, in a compute shader:
+**How they are drawn.** A cloud with a lit side and a dark one has to be looked through in steps, 135 to 460 samples of noise a ray [C, by how much cloud there is]. A pixel cannot pay that, but clouds hardly change in a second, so a few of those rays go out a frame, in a compute shader:
 
 | | What | How much |
 |---|---|---|
@@ -563,7 +563,7 @@ With the clock standing still nothing is drawn after the first map. A picture (`
 
 **The wind's way starts again** after 32 lengths of the noise, and every part of the shape is made to come round in that length. Without it the numbers grow with the world's age, and the clouds of an old world would step instead of glide.
 
-**Rejected.** *Looking through the clouds in every pixel*: some 200 samples where 2 do. *A painted sky, or a few*: one sun, one hour, and the same clouds every day. *Flat pictures that slide by*: no lit side and no dark one, and smeared at the horizon. *The whole map in one frame*: 200 million samples every 4 s is a stutter.
+**Rejected.** *Looking through the clouds in every pixel*: some 250 samples where 2 do. *A painted sky, or a few*: one sun, one hour, and the same clouds every day. *Flat pictures that slide by*: no lit side and no dark one, and smeared at the horizon. *The whole map in one frame*: 250 million samples at once, every 4 s, is a stutter.
 *Tiles of 16²*: as even at 1,000 frames a second, but then every frame has a pass of its own, and starting that costs more than what it draws. *Flat blocks, as the classic game has, and the same clouds in large pixels*: both were made and laid beside this one, and the owner's words point here.
 
 **The setting** is the sky's (`--sky flat|clear|clouds`, `[S]` among the options): flat is the haze's one colour behind the sun, the moon and the stars, clear is all of §7.3, and clouds is what a player gets. The first two draw no map and read none.
