@@ -530,6 +530,16 @@ an even grid of dots. What stands now:
   a lone island, to 3 km for a group's), not by the field at its middle being under -0.03: the
   field falls off a coast at very different rates, and that rule left an island within 2 km of
   116 mouths in 1,436. A group's island that may not stand is a shoal.
+- **Repaired in world version 12 (#614).** (a) The sea floor round a group's island comes up
+  to zero at its outline from both sides: the shelf's factor runs from 0.01 (it was held at
+  0.2, so the floor fell 75 to 98 blocks four blocks off a beach); a refused island is still a
+  shoal. (b) The shore on an edge from an island's land node to a sea node is found by halving
+  the edge on the field (`LandSampler::shore_along`), not on the straight line between two
+  values that jump: an island's streams end in the sea. (c) An island of a group stands only
+  where the field is over `GROUP_LEAST` (0.01 of its own units) and the same holds 16 blocks to
+  each side (`GROUP_WIDE`); its field is `GROUP_PEAK * (v - GROUP_LEAST)`, so it is continuous.
+  (d) Whether no land lies near is decided once for each world-aligned cell of 32 blocks
+  (`CLEAR_CELL`, at its middle) and kept, as `isles` is.
 - **The steepness floor** is 0.55 on a lone island and 0.16 on a group's, on map level 3
   (`ISLAND_STEEP`, `GROUP_STEEP`): a lone island is at least 0.29 of its half width high.
 - **A bound over the sea** from a map level that does not see the islands is raised to the

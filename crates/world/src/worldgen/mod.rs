@@ -915,7 +915,14 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// owner decided them. The sea is 27% of the world and not 45%, it winds into the
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
-pub const WORLDGEN_VERSION: u32 = 9;
+///
+/// **12** (issue #614, `docs/LAND.md` §4.2): the islands of the new land repaired.
+/// A group island's beach runs down in a shelf, its streams end in the sea, no
+/// island is a few blocks on a spike, and a beach reads the land near it once for
+/// each cell of 32 blocks. The land field, the shores of the islands' streams and
+/// so the columns near an island change. (10 and 11 belong to the mountains and
+/// the caves.)
+pub const WORLDGEN_VERSION: u32 = 12;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
