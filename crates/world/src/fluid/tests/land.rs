@@ -40,9 +40,12 @@ struct Walked {
     steps: usize,
     /// Cells that would change: where, what they are, what they would be.
     unrest: Vec<(Cell, u8, u8)>,
-    /// Cells of water that would not come back if somebody took them out: where, what they
-    /// are, what would be there.
+    /// Cells of a river that would not come back if somebody took them out: where, what
+    /// they are, what would be there.
     scars: Vec<(Cell, u8, u8)>,
+    /// How many of still water would not: those with fewer than two others beside them, in
+    /// pits and narrow inlets.
+    still_scars: usize,
 }
 
 /// The land with one cell of it taken out.
@@ -126,9 +129,10 @@ impl Land {
                 continue;
             }
             let after = next(&Without(&view, p), p);
-            if after != is {
+            if after != is && is_river(is) {
                 walked.scars.push((p, is, after));
             }
+            walked.still_scars += usize::from(after != is && is == STILL);
             let own = gen.ground_at(p[0], p[2]);
             // A drowned cave's water stands, whatever runs over it.
             let runs = own.flow != 0 && p[1] > own.surface;
@@ -265,7 +269,8 @@ fn hunt_for_unrest() {
             let name = format!("seed {seed}, chunks from ({x}, {z})");
             println!(
                 "{name}: {} chunks, {} still, {} of lakes, {} river tops, {} under them, \
-                 {} in caves, {} steps, {} would change, {} would not come back",
+                 {} in caves, {} steps, {} would change, {} of a river would not come back, \
+                 {} of still water",
                 walked.chunks,
                 walked.still,
                 walked.lakes,
@@ -274,7 +279,8 @@ fn hunt_for_unrest() {
                 walked.in_caves,
                 walked.steps,
                 walked.unrest.len(),
-                walked.scars.len()
+                walked.scars.len(),
+                walked.still_scars
             );
             for (what, changes) in [("at rest", &walked.unrest), ("taken out", &walked.scars)] {
                 if !changes.is_empty() {
@@ -301,16 +307,15 @@ const WET: [(u64, [i32; 2]); 4] = [
     (99, [-320, 0]),
 ];
 
-/// Walks these chunk columns and holds that nothing there is about to move.
+/// Walks these chunk columns and holds that nothing there is about to move, and that a
+/// river takes back every cell somebody takes out of it.
 fn walk_at_rest(name: &str, land: &mut Land, columns: &BTreeSet<(i32, i32)>) -> Walked {
     let walked = land.walk(columns);
     println!("{name}: {} chunk columns, {walked:?}", columns.len());
-    println!(
-        "{}",
-        land.report(&format!("{name}, taken out"), &walked.scars)
-    );
-    let report = land.report(name, &walked.unrest);
-    assert!(walked.unrest.is_empty(), "{report}");
+    for (what, changes) in [("at rest", &walked.unrest), ("taken out", &walked.scars)] {
+        let report = land.report(&format!("{name}, {what}"), changes);
+        assert!(changes.is_empty(), "{report}");
+    }
     walked
 }
 

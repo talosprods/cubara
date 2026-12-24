@@ -68,8 +68,8 @@ pub const FLUID_RADIUS_V: i32 = 10;
 /// How many of its four neighbours must stand for still water to come back into a
 /// cell it was taken from: the two-source rule, applied to the sea.
 pub const HEAL_STILL: usize = 2;
-/// The same for a river: one, so that it takes its bed back from any side that
-/// still runs.
+/// The same for a river ([`river_beside`]): one, so that it takes its bed back from any
+/// side that still runs.
 pub const HEAL_RIVER: usize = 1;
 /// How many sources beside an open cell make it one.
 const MAKES_SOURCE: usize = 2;
@@ -81,6 +81,8 @@ const MAKES_SOURCE: usize = 2;
 pub const REACH: [u8; 17] = [6, 6, 6, 6, 6, 5, 5, 4, 4, 3, 2, 2, 1, 1, 0, 0, 0];
 /// How many steps the search for a drop goes past the cell water would run into.
 const SEARCH: i32 = 4;
+/// The four columns that touch a column at a corner only.
+const CORNERS: [[i32; 2]; 4] = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 /// How far across the rule reads from the cell it is asked of: a neighbour, the
 /// cell that neighbour would run into, and the search from there. Up and down it
 /// reads one layer.
@@ -216,12 +218,7 @@ pub fn standing_next(view: &(impl FluidView + ?Sized), p: [i32; 3]) -> Option<u8
         let comes_back = if made == STILL {
             beside(&|q| standing(view.cell(q))) >= HEAL_STILL
         } else {
-            // A river one block deep has its next cell upstream a row higher,
-            // over its bed.
-            beside(&|q| {
-                let cell = view.cell(q);
-                pinned(cell) || cell == SOLID && is_river(view.cell([q[0], y + 1, q[2]]))
-            }) >= HEAL_RIVER
+            river_beside(view, p) >= HEAL_RIVER
         };
         return comes_back.then_some(made);
     }
@@ -230,6 +227,30 @@ pub fn standing_next(view: &(impl FluidView + ?Sized), p: [i32; 3]) -> Option<u8
         && (below == SOLID || source_like(below))
         && beside(&|q| source_like(view.cell(q))) >= MAKES_SOURCE;
     makes.then_some(SOURCE)
+}
+
+/// In how many of the columns round the river's cell `p` the river still runs.
+///
+/// Most of a river's columns are one block deep and a step lies between one and the next,
+/// so a column counts too whose water is a row higher, over its bed, or a row lower, under
+/// the open. A brook one block wide also runs on over a corner. That counts only where the
+/// generator's river has no way round the corner: a player who walls a pit off in a wide
+/// river leaves its corners open, and no water comes through those.
+fn river_beside(view: &(impl FluidView + ?Sized), [x, y, z]: [i32; 3]) -> usize {
+    let runs = |[dx, dz]: [i32; 2]| {
+        let at = |dy: i32| [x + dx, y + dy, z + dz];
+        let there = view.cell(at(0));
+        pinned(there)
+            || there == SOLID && is_river(view.cell(at(1)))
+            || there != SOLID && !pinned(view.gen(at(0))) && is_river(view.cell(at(-1)))
+    };
+    let made =
+        |dx: i32, dz: i32| (-1..=1).any(|dy: i32| is_river(view.gen([x + dx, y + dy, z + dz])));
+    let sides = DIRECTIONS.into_iter().filter(|&d| runs(d));
+    let over_corners = CORNERS
+        .into_iter()
+        .filter(|&[dx, dz]| !made(dx, 0) && !made(0, dz) && runs([dx, dz]));
+    sides.count() + over_corners.count()
 }
 
 /// What the cell at `p` is once the standing water is known: itself if it is
@@ -391,10 +412,12 @@ pub fn dependents(
     }
     standing(p);
     standing([x, y + 1, z]);
-    for [dx, dz] in DIRECTIONS {
-        standing([x + dx, y, z + dz]);
-        // To these it is a river's cell one step up.
-        standing([x + dx, y - 1, z + dz]);
+    // To a river's cell this is the column beside it or over a corner, in its own row or a
+    // step up or down.
+    for [dx, dz] in DIRECTIONS.into_iter().chain(CORNERS) {
+        for dy in -1..=1 {
+            standing([x + dx, y + dy, z + dz]);
+        }
     }
 }
 

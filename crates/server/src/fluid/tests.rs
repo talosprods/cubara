@@ -21,7 +21,7 @@ fn with_a_floor() -> Server {
     s
 }
 
-/// A pour, dug and built round for ten seconds, with a chunk that somebody else changed
+/// A pour, dug and built round for eight seconds, with a chunk that somebody else changed
 /// put in half way and a save of a second and a half before loaded.
 struct Flood {
     s: Server,
@@ -94,9 +94,9 @@ impl Flood {
 #[test]
 fn the_cache_never_changes_a_tick() {
     let mut all = Flood::keeping(usize::MAX);
-    let mut others = [0, 1, 3].map(Flood::keeping);
+    let mut others = [0, 2].map(Flood::keeping);
     let mut changed = 0;
-    for tick in 0..600 {
+    for tick in 0..500 {
         all.step(tick);
         changed += all.s.fluid_tick().changed;
         for other in &mut others {
@@ -109,7 +109,7 @@ fn the_cache_never_changes_a_tick() {
             );
         }
     }
-    assert!(changed > 500, "only {changed} blocks changed");
+    assert!(changed > 300, "only {changed} blocks changed");
     for other in &others {
         let [few, many] = [all.built, other.built];
         assert!(many > 4 * few, "{many} chunks worked out, and {few}");

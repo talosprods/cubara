@@ -442,9 +442,10 @@ fn a_column_falling_out_of_the_region_parks_and_resumes() {
         rig.run(1);
     }
     assert!(stops.len() >= 2, "it stopped at {stops:?} only");
+    // To the ground, and from there on down the slope.
     let ground = rig.s.world.column(x, z);
     let stands_on = ground.water_top.unwrap_or(ground.top);
-    assert_eq!(lowest(&rig), stands_on + 1, "over {ground:?}");
+    assert!(lowest(&rig) <= stands_on + 1, "over {ground:?}");
     for y in stands_on + 1..top {
         assert_eq!(rig.state([x, y, z]), Some(FluidState::Falling), "at {y}");
     }
@@ -588,9 +589,7 @@ fn water_waits_for_somebody() {
     };
     let mut rig = Rig::new();
     pour(&mut rig);
-    let who = rig.who;
-    rig.s.close_view(who);
-    rig.s.sim.leave(who);
+    rig.s.go_headless();
     rig.run(200);
     assert_eq!(rig.poured().len(), 36);
     let fluids = rig.s.world.fluids();

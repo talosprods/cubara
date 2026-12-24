@@ -388,6 +388,7 @@ fn shapes() -> Vec<Shape> {
         wall_with_a_gap(),
         tower(),
         river_shape(),
+        brook_shape(),
         lake_on_stairs(),
         cave_under_the_sea(),
         shore(),
@@ -548,6 +549,74 @@ fn river_shape() -> Shape {
             all(&[[22, 10, 5], [22, 12, 4]], OPEN),
             all(&[[14, 15, 5], [15, 15, 5]], SOLID),
             all(&[[14, 15, 5], [15, 15, 5]], OPEN),
+        ],
+    }
+}
+
+/// A brook one block wide, column by column from its spring: how high its water stands.
+/// It runs on over two corners and down two steps. It is one of the generator's, on a
+/// mountain of seed 2 (its second corner is at 195, 416, 171).
+const BROOK: [&str; 10] = [
+    "3........",
+    ".3.......",
+    ".22......",
+    "..22.....",
+    "...22....",
+    "....2....",
+    ".....2...",
+    ".....22..",
+    "......21.",
+    ".......11",
+];
+
+/// The cells of [`BROOK`]'s water, from its spring down.
+fn brook() -> Vec<Cell> {
+    let row = |(z, row): (usize, &&'static str)| {
+        let cells = row.chars().enumerate();
+        cells.filter_map(move |(x, high)| {
+            let y = high.to_digit(10)? as i32;
+            Some([x as i32 + 1, y, z as i32 + 1])
+        })
+    };
+    BROOK.iter().enumerate().flat_map(row).collect()
+}
+
+fn brook_tank() -> Tank {
+    let water = brook();
+    let mut tank = Tank::ground([11, 6, 12], 4);
+    for (k, &[x, y, z]) in water.iter().enumerate() {
+        tank.make([x, y, z], river((k % 7) as u8));
+        for over in y + 1..4 {
+            tank.make([x, over, z], OPEN);
+        }
+    }
+    tank
+}
+
+/// Dams over all of the brook between a corner and a step, over its spring and over its
+/// end, built and taken out, and a hole beside it.
+fn brook_shape() -> Shape {
+    let water = brook();
+    let some = |of: std::ops::Range<usize>, code: u8| {
+        water[of].iter().map(|&p| (p, code)).collect::<Edits>()
+    };
+    let end = water.len();
+    let [x, y, z] = water[8];
+    let hole = [[x + 1, y, z], [x + 1, y - 1, z], [x + 2, y - 1, z]];
+    let hole = |code: u8| hole.iter().map(|&p| (p, code)).collect::<Edits>();
+    Shape {
+        name: "a brook",
+        tank: brook_tank(),
+        edits: vec![
+            some(9..13, SOLID),
+            some(9..13, OPEN),
+            hole(OPEN),
+            some(0..4, SOLID),
+            some(0..4, OPEN),
+            some(end - 5..end, SOLID),
+            some(end - 5..end - 2, OPEN),
+            some(end - 2..end, OPEN),
+            hole(SOLID),
         ],
     }
 }
@@ -1045,6 +1114,78 @@ fn a_dam_built_and_taken_out_leaves_the_river_as_generated() {
                 out.section(1)
             );
         }
+    }
+}
+
+/// T12 where a river's columns do not share a side at one height: a dam over any stretch
+/// of a brook, its spring too, leaves nothing once it is taken out. By healing that does
+/// not count a column a step up, one a step down, or one over a corner.
+#[test]
+fn a_brook_takes_its_bed_back_over_steps_and_corners() {
+    let made = brook_tank();
+    let water = brook();
+    for from in 0..water.len() {
+        for to in from + 1..=water.len() {
+            if to - from == water.len() {
+                continue;
+            }
+            for high in 1..=2 {
+                let dam = water[from..to].iter();
+                let dam = dam.flat_map(|&[x, y, z]| (0..high).map(move |up| [x, y + up, z]));
+                let dam: Vec<Cell> = dam.collect();
+                let all = |code: u8| dam.iter().map(|&p| (p, code)).collect::<Edits>();
+                let dammed = settled(&made, &all(SOLID));
+                let out = settled(&dammed, &all(OPEN));
+                assert!(
+                    out == made,
+                    "a dam {high} high over {from}..{to} left {} cells:\n{}",
+                    out.differ(),
+                    out.plan(2)
+                );
+            }
+        }
+    }
+}
+
+/// And what a player walls off in a river stays dry, though he leaves the corners open. By
+/// healing over a corner that the river has a way round.
+#[test]
+fn a_pit_walled_off_in_a_river_stays_dry() {
+    let mut wide = Tank::ground([11, 6, 11], 1);
+    wide.make_all(|[_, y, _]| match y {
+        0 => SOLID,
+        1 | 2 => river(0),
+        3 => river(2),
+        _ => OPEN,
+    });
+    for side in 1..=3 {
+        let inside = 4..4 + side;
+        let mut walls = Edits::new();
+        let mut pit = Edits::new();
+        for p in wide.cells().filter(|p| (1..=3).contains(&p[1])) {
+            let [a, b] = [p[0], p[2]].map(|v| inside.contains(&v));
+            let beside = |v: i32| v == 3 || v == 4 + side;
+            if a && b {
+                pit.push((p, SOLID));
+            } else if a && beside(p[2]) || b && beside(p[0]) {
+                walls.push((p, SOLID));
+            }
+        }
+        let filled = settled(&wide, &[walls, pit.clone()].concat());
+        pit.iter_mut().for_each(|(_, code)| *code = OPEN);
+        let emptied = settled(&filled, &pit);
+        for (p, _) in &pit {
+            assert_eq!(
+                emptied.cell(*p),
+                OPEN,
+                "{side} wide:\n{}",
+                emptied.plan(p[1])
+            );
+        }
+        // A gap in the wall and it is river again.
+        let gap = [([3, 2, 4], OPEN)];
+        let leaked = settled(&emptied, &gap);
+        assert!(is_river(leaked.cell([4, 2, 4])), "\n{}", leaked.plan(2));
     }
 }
 
@@ -1550,7 +1691,7 @@ fn the_dependents_cover_what_next_reads() {
     let volumes = (0..40).map(|seed| volume(seed).0);
     let shapes = disturbances().into_iter().map(|(_, rest, _)| rest);
     // Each as it is, and with the generator's water taken out: at rest no cell of a
-    // river is left to heal, and nobody looks one step up.
+    // river is left to heal, and nobody looks a step up or down or over a corner.
     let tanks = shapes.chain(volumes).flat_map(|tank| {
         let mut emptied = tank.clone();
         let water = emptied.cell.iter_mut().filter(|code| pinned(**code));
@@ -1571,7 +1712,7 @@ fn the_dependents_cover_what_next_reads() {
         }
     }
     let [standing, moving] = asked_after(true);
-    assert_eq!((standing.len(), moving.len()), (10, 171));
+    assert_eq!((standing.len(), moving.len()), (26, 171));
     assert_eq!(read[0], standing, "of what stands");
     // Whoever is asked reads itself, which only says that it may move at all. An
     // edit is the one thing that changes that, and it asks the cell.

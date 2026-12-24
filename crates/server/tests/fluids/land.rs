@@ -2,7 +2,7 @@
 //! hole in a river's bank and one under its bed, a trench from the sea, a dam, and holes
 //! anywhere. What is dug fills, what is put back drains, and the land is as it was.
 
-use cubara_world::fluid::{chunks_read, FluidCells, Window, READS};
+use cubara_world::fluid::{chunks_read, FluidCells, Window, READS, STILL};
 use cubara_world::places::rings;
 use cubara_world::{Column, DEFAULT_SEED, SEA_LEVEL};
 
@@ -32,6 +32,19 @@ type Land = (u64, [i32; 2]);
 
 const RIVERS: [Land; 2] = [(DEFAULT_SEED, [0, 0]), (1, [-4864, -7424])];
 const COASTS: [Land; 2] = [(1, [-4864, -7424]), (99, [-4864, 256])];
+/// And for the hunt: rivers, coasts and lakes on five seeds, mountains among them.
+const HUNT: [Land; 10] = [
+    (DEFAULT_SEED, [0, 0]),
+    (DEFAULT_SEED, [-12544, 38656]),
+    (1, [-4864, -7424]),
+    (1, [-17664, 2816]),
+    (2, [0, 0]),
+    (99, [-4864, 256]),
+    (99, [-56064, -58624]),
+    (0xCAFE, [15616, 23296]),
+    (0xCAFE, [56576, 54016]),
+    (639, [-15104, -89344]),
+];
 
 /// A shore: the last column of water, the way to the dry land beside it, and the height
 /// of the water's top block.
@@ -96,7 +109,7 @@ impl Rig {
     fn shores_with(&self, ground: i32, of: Of, from: [i32; 2], count: usize) -> Vec<Shore> {
         let world = &self.s.world;
         let mut found: Vec<Shore> = Vec::new();
-        for (dx, dz) in rings(12, 250) {
+        for (dx, dz) in rings(12, 120) {
             if found.len() == count {
                 break;
             }
@@ -194,8 +207,10 @@ impl Rig {
     }
 
     /// Fills `holes` with what was there and takes `walls` out, lets the water come to
-    /// rest, and holds the world against the generator's.
-    fn put_back(&mut self, name: &str, holes: &[Cell], walls: &[Cell]) {
+    /// rest, and holds the world against the generator's. Gives how many cells of still
+    /// water stay away: one comes back between two others, by the classic rule, and so none
+    /// in a narrow inlet.
+    fn put_back(&mut self, name: &str, holes: &[Cell], walls: &[Cell]) -> usize {
         let made = self.generated();
         for &p in walls {
             self.put(p, BlockId::AIR);
@@ -207,11 +222,17 @@ impl Rig {
             }
         }
         self.settle();
-        let edits: Vec<_> = self.s.world.edits().collect();
-        for (p, block) in edits {
+        let mut away = 0;
+        for (p, block) in self.s.world.edits() {
             let was = made.block_at(p[0], p[1], p[2], self.blocks);
+            let chunk = ChunkCoord::from_block(p[0], p[1], p[2]);
+            if block != was && made.fluid_cells(chunk, self.blocks).gen(p) == STILL {
+                away += 1;
+                continue;
+            }
             assert_eq!(block, was, "{name}: {p:?} is not as it was");
         }
+        away
     }
 }
 
@@ -244,7 +265,7 @@ fn a_trench_dug_in_a_rivers_bank_fills_and_drains() {
                 "{name}: {:?} is left",
                 rig.poured()
             );
-            rig.put_back(&name, &trench, &[]);
+            assert_eq!(rig.put_back(&name, &trench, &[]), 0, "{name}");
         }
     }
 }
@@ -265,7 +286,7 @@ fn a_trench_from_the_sea_takes_seven_blocks() {
                 .zip((1..=7).map(FluidState::Flowing))
                 .collect();
             assert_eq!(water, expected, "{name}");
-            rig.put_back(&name, &trench, &[]);
+            assert_eq!(rig.put_back(&name, &trench, &[]), 0, "{name}");
         }
     }
 }
@@ -310,7 +331,7 @@ fn a_shaft_under_the_water_fills_and_drains_when_plugged() {
                 "{name}: {:?} is left",
                 rig.poured()
             );
-            rig.put_back(&name, &holes, &[]);
+            assert_eq!(rig.put_back(&name, &holes, &[]), 0, "{name}");
         }
     }
     assert!(dug >= 4, "whole ground under {dug} places only");
@@ -337,7 +358,7 @@ fn a_dam_across_a_river_leaves_no_mark() {
         }
         built += dam.len();
         rig.dig(&name, &[], &dam);
-        rig.put_back(&name, &[], &dam);
+        assert_eq!(rig.put_back(&name, &[], &dam), 0, "{name}");
     }
     assert!(built >= 20, "only {built} blocks of dam");
 }
@@ -345,8 +366,8 @@ fn a_dam_across_a_river_leaves_no_mark() {
 impl Rig {
     /// Digs a dozen boxes out or walls them up round `shore`, wherever the dice say: the
     /// water comes to rest, every cell of it is what the rule says, and once it is all put
-    /// back the land is the generator's.
-    fn dig_anywhere(&mut self, name: &str, shore: &Shore, dice: &mut Dice) {
+    /// back the land is the generator's, but for as many cells of still water as this gives.
+    fn dig_anywhere(&mut self, name: &str, shore: &Shore, dice: &mut Dice) -> usize {
         let (mut holes, mut walls) = (BTreeSet::new(), BTreeSet::new());
         for _ in 0..12 {
             let [x, y, z] = shore.cell(dice.below(12) - 4, dice.below(10) - 3);
@@ -375,7 +396,7 @@ impl Rig {
         let holes: Vec<Cell> = holes.collect();
         let walls: Vec<Cell> = walls.into_iter().filter(|p| !solid(p)).collect();
         self.dig(name, &holes, &walls);
-        self.put_back(name, &holes, &walls);
+        self.put_back(name, &holes, &walls)
     }
 }
 
@@ -389,7 +410,7 @@ fn digging_anywhere_near_water_leaves_no_mark() {
         assert_eq!(shores.len(), 4, "too few shores");
         for shore in shores {
             let name = format!("seed {seed}, digging at {shore:?}");
-            rig.dig_anywhere(&name, &shore, &mut dice);
+            assert_eq!(rig.dig_anywhere(&name, &shore, &mut dice), 0, "{name}");
         }
     }
 }
@@ -402,12 +423,15 @@ fn digging_anywhere_near_water_leaves_no_mark() {
 fn hunt_for_a_mark() {
     let places = std::env::var("CUBARA_DIG_PLACES").map_or(10, |n| n.parse().expect("a number"));
     let mut dice = Dice(places as u64);
-    for (seed, from) in RIVERS.into_iter().chain(COASTS) {
+    for (seed, from) in HUNT {
         let mut rig = Rig::of_seed(seed);
         for of in [Of::ARiver, Of::ALake, Of::TheSea] {
             for shore in rig.shores_with(1, of, from, places) {
                 let name = format!("seed {seed}, digging at {shore:?} of {of:?}");
-                rig.dig_anywhere(&name, &shore, &mut dice);
+                let away = rig.dig_anywhere(&name, &shore, &mut dice);
+                if away > 0 {
+                    println!("{name}: {away} cells of still water stay away");
+                }
             }
         }
     }
