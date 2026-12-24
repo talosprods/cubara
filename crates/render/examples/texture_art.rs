@@ -634,7 +634,7 @@ fn sand(base: [u8; 3], seed: u32) -> Vec<Rgba> {
             let grain = 0.985 + 0.05 * unit(seed, x as u32, y as u32);
             let by = if line {
                 0.93
-            } else if hash(seed ^ 0x11, x as u32, y as u32) % 31 == 0 {
+            } else if hash(seed ^ 0x11, x as u32, y as u32).is_multiple_of(31) {
                 1.09
             } else {
                 1.0
@@ -722,6 +722,16 @@ fn loose(k: usize) -> Vec<Rgba> {
                 [170, 112, 86],
             ];
             stones(9, &tones, [118, 74, 58], true, seed + 0x10)
+        }
+        // Plates of dried mud, the cracks between them dark.
+        "cracked_mud" => {
+            let tones = [
+                [164, 108, 80],
+                [156, 102, 75],
+                [170, 114, 84],
+                [150, 98, 72],
+            ];
+            stones(7, &tones, [88, 54, 42], false, seed + 0x20)
         }
         _ => sand(table.srgb, seed),
     }

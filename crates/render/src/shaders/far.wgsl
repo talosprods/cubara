@@ -41,7 +41,7 @@ struct Params {
     // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
     // rock wears. After those eight, what lies loose on its floor
     // (`cubara_voxel::rock::LOOSE`).
-    rock_color: array<vec4<f32>, 12>,
+    rock_color: array<vec4<f32>, 13>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
     // `far_trees.rs`'s `TintGpu`): `.x` the trunk heights in use, `.yzw` the
     // fade (`fade.wgsl`); per height its density where every column may grow
@@ -106,7 +106,7 @@ const KIND_WATER: u32 = 1u;
 const KIND_ROCK: u32 = 2u;
 // Its surface on a canyon's lush floor, and how many times the land's trees stand
 // there (`far.rs`'s `LUSH` and `LUSH_TREES`).
-const SURFACE_LUSH: u32 = 5u;
+const SURFACE_LUSH: u32 = 6u;
 const LUSH_TREES: f32 = 4.0;
 const FACE_NORMALS = array<vec3<f32>, 5>(
     vec3<f32>(0.0, 1.0, 0.0),
@@ -462,7 +462,7 @@ fn face_colour(dir: u32, word2: u32, kind: u32, wears: u32) -> vec3<f32> {
     let soil = f32((word2 >> 8u) & 0xFFu) / 255.0;
     var shown = select(params.side_color.rgb, params.top_color.rgb, dir == DIR_TOP);
     if wears != 0u && wears != SURFACE_LUSH {
-        shown = params.rock_color[min(wears + 7u, 11u)].rgb;
+        shown = params.rock_color[min(wears + 7u, 12u)].rgb;
     }
     // The stone under it: plain, or a giant canyon's rock in its layer's
     // colour (`FarFace::rock`).

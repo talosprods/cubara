@@ -2605,12 +2605,12 @@ mod tests {
             "const KIND_ROCK: u32 = 2u;",
             "let kind = word0 >> 28u;",
             "stone = params.rock_color[min(kind - KIND_ROCK, 7u)].rgb;",
-            "rock_color: array<vec4<f32>, 12>,",
+            "rock_color: array<vec4<f32>, 13>,",
             "let top = f32(i32(word1 & 0x3FFFu) - 8192) - frame.anchor.y;",
             "let rise = f32((word1 >> 14u) & 0x3FFFu);",
             "let wears = word1 >> 28u;",
             "if wears != 0u && wears != SURFACE_LUSH {",
-            "shown = params.rock_color[min(wears + 7u, 11u)].rgb;",
+            "shown = params.rock_color[min(wears + 7u, 12u)].rgb;",
             "return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");

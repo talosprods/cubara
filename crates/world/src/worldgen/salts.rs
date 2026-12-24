@@ -43,6 +43,8 @@ pub(super) const FLOOR_SHORE: u64 = 2_112;
 pub(super) const FLOOR_ISLE: u64 = 2_113;
 pub(super) const FLOOR_GROWTH: u64 = 2_114;
 pub(super) const FLOOR_SCREE: u64 = 2_116;
+pub(super) const FLOOR_GRAVEL: u64 = 2_117;
+pub(super) const FLOOR_PAN: u64 = 2_118;
 
 /// The cracks (`cracks.rs`): where a node lies, and how the cracks along the grid's
 /// first axis and those along its second bend.
@@ -111,6 +113,8 @@ mod tests {
             FLOOR_ISLE,
             FLOOR_GROWTH,
             FLOOR_SCREE,
+            FLOOR_GRAVEL,
+            FLOOR_PAN,
         ];
         let [bend, open] = [CRACK_BEND, CRACK_OPEN];
         let cracks = [

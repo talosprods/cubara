@@ -38,7 +38,7 @@ use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
 use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 use crate::worldgen::canyon::calm::{self, Calm, Calms};
-use crate::worldgen::canyon::floor::{FloorKind, Floors, DEEPEST};
+use crate::worldgen::canyon::floor::Floors;
 use crate::worldgen::canyon::ground::{ground_alone, Patch, Shaped};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
 use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
@@ -1253,9 +1253,9 @@ impl Maps {
 
     /// The lowest the canyons' own floors cut the land to over `[min, max]`, 1/256
     /// block (§12.21.13); `i32::MAX` where none does. From part 1 and the land's
-    /// bound alone: a river from wall to wall is cut [`DEEPEST`] under its own river
-    /// at most, which lies over the land's lowest there, and it reaches no farther from
-    /// that river than the floor. `make`: `None` for the parts and regions that are
+    /// bound alone: a floor is cut [`FloorKind::deepest`] under its own river at most,
+    /// which lies over the land's lowest there, and it reaches no farther from that river
+    /// than the floor. `make`: `None` for the parts and regions that are
     /// made and nothing else (`None` if one is not), else whether a worker asks.
     fn canyon_floor_bound(&self, min: [i32; 2], max: [i32; 2], make: Option<bool>) -> Option<i32> {
         /// The river's own half width and what the floor's record reaches beyond
@@ -1274,9 +1274,9 @@ impl Maps {
                 None => store.peek_cell(ci, cj)?,
             };
             for c in &plan.canyons {
-                if c.bottom != Some(FloorKind::River) || c.max_lift_in(min, max) == 0 {
+                let Some(kind) = c.bottom.filter(|_| c.max_lift_in(min, max) != 0) else {
                     continue;
-                }
+                };
                 let by = c.floor.ceil() as i32 + ROUND;
                 let (a, b) = (min.map(|v| v - by), max.map(|v| v + by));
                 let (lo, hi, wet) = self.node_range_in(a, b, &|k| match make {
@@ -1284,7 +1284,7 @@ impl Maps {
                     None => self.cache.peek(k),
                 })?;
                 let (lo, _) = widen(bound_level(a, b), lo, hi, wet, self.reach);
-                low = low.min(lo - DEEPEST * 256);
+                low = low.min(lo - kind.deepest() * 256);
             }
         }
         Some(low)

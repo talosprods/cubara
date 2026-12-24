@@ -47,7 +47,8 @@ fn every_colour_of_a_canyon_is_the_block_of_its_rock() {
         assert_eq!(ores[k], rock.ore.unwrap_or(rock.block), "rock {}", k + 1);
     }
     assert!(ores.iter().filter(|name| name.ends_with("_ore")).count() >= 5);
-    let loose = ["sand", "gravel", "red_sand", "rubble"].map(|n| format!("cubara:{n}"));
+    let loose = ["sand", "gravel", "red_sand", "rubble", "cracked_mud"];
+    let loose = loose.map(|n| format!("cubara:{n}"));
     assert_eq!(blocks.loose.map(name), loose);
 }
 

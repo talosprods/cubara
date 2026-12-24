@@ -214,15 +214,16 @@ pub enum Cover {
     Bench = 1,
     /// Rock from the surface down.
     Bare = 2,
-    /// The floor of a giant canyon (§12.21.13): pale sand, gravel, red sand, and the
-    /// rock that fell from its walls, each [`SOIL_DEPTH`] deep over the canyon's
-    /// rock, under water as above it.
+    /// The floor of a giant canyon (§12.21.13): pale sand, gravel, red sand, the rock
+    /// that fell from its walls and (`Mud`) the cracked mud of a pool that dried up,
+    /// each [`SOIL_DEPTH`] deep over the canyon's rock, under water as above it.
     Sand = 3,
     Gravel = 4,
     RedSand = 5,
     Rubble = 6,
     /// The land's own cover where a canyon's floor is lush: its trees stand closer.
     Lush = 7,
+    Mud = 8,
 }
 
 impl Cover {
@@ -236,6 +237,7 @@ impl Cover {
             5 => Cover::RedSand,
             6 => Cover::Rubble,
             7 => Cover::Lush,
+            8 => Cover::Mud,
             _ => Cover::Land,
         }
     }
@@ -248,6 +250,7 @@ impl Cover {
             Cover::Gravel => Some(1),
             Cover::RedSand => Some(2),
             Cover::Rubble => Some(3),
+            Cover::Mud => Some(4),
             Cover::Land | Cover::Bench | Cover::Bare | Cover::Lush => None,
         }
     }
@@ -467,7 +470,7 @@ impl Column {
     /// The column in one word, never 0: what a job remembers of it
     /// ([`columns::Columns`]). From the low bits: the surface, the top and
     /// the water's height (16 bits each), whether there is water, the water's
-    /// fill (5 bits) and flow (4 bits), the cover (3 bits), and bit 63 always
+    /// fill (5 bits) and flow (4 bits), the cover (4 bits), and bit 63 always
     /// set.
     fn packed(self) -> u64 {
         let height = |y: i32| {
@@ -480,7 +483,7 @@ impl Column {
         };
         debug_assert!(self.flow < 16, "a flow of {}", self.flow);
         // Bits 49..=53 the water's fill (0..=16), 54..=57 its flow (0..=8),
-        // 58..=60 what the surface wears.
+        // 58..=61 what the surface wears.
         1 << 63
             | (self.cover as u64) << 58
             | u64::from(self.flow) << 54
@@ -499,7 +502,7 @@ impl Column {
             water_top: (word >> 48 & 1 == 1).then(|| height(32)),
             fill16: (word >> 49 & 0x1f) as u8,
             flow: (word >> 54 & 0xf) as u8,
-            cover: Cover::from_u8((word >> 58 & 7) as u8),
+            cover: Cover::from_u8((word >> 58 & 0xf) as u8),
         }
     }
 }
@@ -2729,7 +2732,7 @@ impl WorldGen {
             Cover::Land | Cover::Lush => Self::ground_layer(surface - y),
             Cover::Bench if surface - y <= 0 => GroundLayer::Surface,
             Cover::Bench | Cover::Bare => GroundLayer::Stone,
-            Cover::Sand | Cover::Gravel | Cover::RedSand | Cover::Rubble => {
+            Cover::Sand | Cover::Gravel | Cover::RedSand | Cover::Rubble | Cover::Mud => {
                 return match surface - y <= SOIL_DEPTH {
                     true => GroundLayer::Surface,
                     false => GroundLayer::Stone,

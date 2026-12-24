@@ -125,10 +125,10 @@ fn a_canyons_floor_is_the_same_from_every_question() {
 fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
     // Against the same canyon without a floor of its own: outside the floor and the
     // foot of its walls not one column differs, no column stands over the lifted
-    // land, only fallen rock, a river's bars and its banks lie higher than the
-    // valley did, and only a river's bed lies lower, with the foot of the wall that
-    // now goes down to it: never under the river's own level, so never a dry hole
-    // beside the water.
+    // land, only fallen rock, a river's bars and its banks and the sand of a dry bed lie
+    // higher than the valley did, and only a river's bed lies lower, with the foot of
+    // the wall that now goes down to it: never under the river's own level, so never a
+    // dry hole beside the water.
     let plain = Maps::for_the_game(SEED);
     for (what, kind, bottom, f) in each() {
         let (walls, c) = (f.walls(), f.canyon());
@@ -166,7 +166,9 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
                     if own.ground > was.ground {
                         higher += 1;
                         assert!(
-                            own.cover == Cover::Rubble || own.level.is_some(),
+                            own.cover == Cover::Rubble
+                                || own.level.is_some()
+                                || (bottom, own.cover) == (FloorKind::Dry, Cover::RedSand),
                             "{what}: raised at {x} {z}: {own:?}, was {was:?}"
                         );
                     } else if own.ground < was.ground {
@@ -181,7 +183,7 @@ fn a_floor_leaves_the_walls_and_the_land_as_they_were() {
         }
         eprintln!("{what}: same {same}, higher {higher}, lower {lower}");
         assert!(same > 10_000 && higher > 200, "{what}: {same} {higher}");
-        assert_eq!(lower > 200, bottom == FloorKind::River, "{what}: {lower}");
+        assert!(lower > 200, "{what}: {lower}");
     }
 }
 
@@ -371,6 +373,118 @@ fn the_islands_of_a_river_are_few_long_and_green() {
 }
 
 #[test]
+fn a_green_floor_has_a_river_of_its_own_and_red_sand_at_its_walls() {
+    // The river 20 to 30 blocks wide in a wide canyon and half that in a narrow one,
+    // sand along it, green behind the sand and red sand at the walls' feet.
+    for (kind, widths) in [(Kind::Wide, 18.0..36.0), (Kind::Narrow, 8.0..20.0)] {
+        let f = floored(kind, FloorKind::Green);
+        let gen = f.gen();
+        let (mut shore, mut sandy, mut edge, mut red) = (0usize, 0usize, 0usize, 0usize);
+        let (mut near, mut lush) = (0usize, 0usize);
+        for (at, half) in trunk(&f, 900.0) {
+            let r = half + 4.0;
+            let tile = gen.tiled(
+                at.map(|v| (v - r - 2.0) as i32),
+                at.map(|v| (v + r + 2.0) as i32),
+            );
+            // As wide as its water in a round of 40 blocks is over that round's middle.
+            let wet = disc(at, 40.0).filter(|p| tile.column(p[0], p[1]).water_top.is_some());
+            let wide = wet.count() as f64 / 80.0;
+            assert!(widths.contains(&wide), "{kind:?}: {wide:.0} wide at {at:?}");
+            let line = lines(&f, at, r + 200.0);
+            for p in disc(at, r).filter(|p| (p[0] + 3 * p[1]) % 7 == 0) {
+                let c = tile.column(p[0], p[1]);
+                let (d, _) = across(&line, p);
+                if c.water_top.is_some() {
+                    continue;
+                }
+                let wet = |(i, j)| tile.column(p[0] + i, p[1] + j).water_top.is_some();
+                if d < half * 0.5 && [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(wet) {
+                    shore += 1;
+                    sandy += usize::from(c.cover == Cover::Sand);
+                }
+                let (lo, hi) = if kind == Kind::Wide {
+                    (28.0, 60.0)
+                } else {
+                    (12.0, 15.0)
+                };
+                if (lo..hi).contains(&d) {
+                    near += 1;
+                    lush += usize::from(c.cover == Cover::Lush);
+                }
+                if (half * 0.93..half - 2.0).contains(&d) {
+                    edge += 1;
+                    red += usize::from(matches!(c.cover, Cover::RedSand | Cover::Rubble));
+                }
+            }
+        }
+        let of = |n: usize, all: usize| n as f64 / all.max(1) as f64;
+        eprintln!(
+            "{kind:?}: {:.2} of {shore} shore sand, {:.2} of {near} green, {:.2} of {edge} red",
+            of(sandy, shore),
+            of(lush, near),
+            of(red, edge)
+        );
+        assert!(
+            shore > 50 && of(sandy, shore) > 0.9,
+            "{kind:?}: {sandy} of {shore}"
+        );
+        assert!(of(lush, near) > 0.6, "{kind:?}: {lush} of {near}");
+        assert!(of(red, edge) > 0.7, "{kind:?}: {red} of {edge}");
+    }
+}
+
+#[test]
+fn a_dry_floor_is_red_sand_with_a_thin_old_bed() {
+    // No water where the canyon is lifted in full; red sand, and only in the bed the
+    // river left, along its line, gravel in tongues and mud in the pools it dried up in.
+    for (kind, bed) in [(Kind::Wide, 48.0), (Kind::Narrow, 20.0)] {
+        let f = floored(kind, FloorKind::Dry);
+        let gen = f.gen();
+        let mut of = [0usize; 9];
+        for (at, half) in trunk(&f, 900.0) {
+            let r = half - 2.0;
+            let tile = gen.tiled(
+                at.map(|v| (v - r - 2.0) as i32),
+                at.map(|v| (v + r + 2.0) as i32),
+            );
+            let line = lines(&f, at, r + 200.0);
+            for p in disc(at, r).filter(|p| (p[0] + 3 * p[1]) % 7 == 0) {
+                let c = tile.column(p[0], p[1]);
+                assert_eq!(c.water_top, None, "{kind:?}: water at {p:?}");
+                of[c.cover as usize] += 1;
+                if matches!(c.cover, Cover::Gravel | Cover::Mud) {
+                    let (d, _) = across(&line, p);
+                    assert!(d < bed, "{kind:?}: {:?} {d:.0} from the old river", c.cover);
+                }
+            }
+        }
+        let all: usize = of.iter().sum();
+        let share = |cover: Cover| of[cover as usize] as f64 / all as f64;
+        eprintln!(
+            "{kind:?}: {:.3} red sand, {:.3} rubble, {:.3} gravel, {:.3} mud",
+            share(Cover::RedSand),
+            share(Cover::Rubble),
+            share(Cover::Gravel),
+            share(Cover::Mud)
+        );
+        assert!(
+            share(Cover::RedSand) + share(Cover::Rubble) > 0.8,
+            "{kind:?}: {of:?}"
+        );
+        let thin = if kind == Kind::Wide { 0.03 } else { 0.12 };
+        assert!(
+            (0.0005..thin).contains(&share(Cover::Gravel)),
+            "{kind:?}: {of:?}"
+        );
+        assert!(
+            (0.0005..thin).contains(&share(Cover::Mud)),
+            "{kind:?}: {of:?}"
+        );
+    }
+}
+
+#[test]
 fn every_lip_of_a_river_can_be_waded_and_walked_up() {
     // At each place where one pool runs over into the next: on foot, a step of a
     // block at most, in water a block deep at most, from one wall's foot to the
@@ -381,11 +495,7 @@ fn every_lip_of_a_river_can_be_waded_and_walked_up() {
         let floor = walls.floor().expect("a floor");
         let pools: Vec<(i32, i32)> = floor.pools().collect();
         assert!(pools.len() > 2, "{kind:?}: {pools:?}");
-        // The highest pool under the river's own level, the lowest first, and never more
-        // than a block from one to the next: two blocks at once are a wall in the water.
-        assert!(pools
-            .windows(2)
-            .all(|w| w[0].0 < w[1].0 && (0..=1).contains(&(w[1].1 - w[0].1))));
+        assert!(pools.windows(2).all(|w| w[0].0 < w[1].0), "{pools:?}");
         let places = trunk(&f, 3.0);
         let mut crossed = 0;
         for w in pools.windows(2) {
@@ -397,8 +507,13 @@ fn every_lip_of_a_river_can_be_waded_and_walked_up() {
                 .filter_map(|(at, half)| Some(((along(at)? - lip).abs(), at, half)))
                 .min_by_key(|(d, _, _)| *d);
             let Some((_, at, half)) = near.filter(|(d, _, _)| *d <= 6) else {
-                continue; // where the lift is not whole
+                continue; // where the lift is not whole, or another river begins
             };
+            // Two blocks at once are a wall in the water.
+            assert!(
+                (0..=1).contains(&(level - below)),
+                "{kind:?}: {below} to {level}"
+            );
             let r = half.ceil() as i32 + 40;
             let (x0, z0) = (at[0].floor() as i32, at[1].floor() as i32);
             let tile = gen.tiled([x0 - r, z0 - r], [x0 + r, z0 + r]);
@@ -449,7 +564,7 @@ fn the_bounds_hold_over_a_canyons_own_floor() {
     // Every column inside the bound of its area, whatever the area's size, and no
     // water over the water's; and a river's bed was under the maps' own bound.
     let mut under = 0;
-    for (what, _, bottom, f) in each() {
+    for (what, _, _, f) in each() {
         let gen = f.gen();
         for (k, [x, z]) in f.floor_points(6).into_iter().enumerate() {
             let half = [8, 32, 128][k % 3];
@@ -473,9 +588,6 @@ fn the_bounds_hold_over_a_canyons_own_floor() {
                     under += usize::from(ground < own);
                     let top = tile.column(x, z).water_top;
                     assert!(top.is_none_or(|y| y <= water), "{what}: water at {x} {z}");
-                    if bottom != FloorKind::River {
-                        assert!(ground >= own, "{what}: cut at {x} {z}");
-                    }
                 }
             }
         }
@@ -517,7 +629,13 @@ fn a_floor_costs_one_read_a_column_and_no_noise() {
 #[test]
 fn a_canyons_loose_ground_is_as_deep_as_soil_wet_or_dry() {
     let gen = floored(Kind::Narrow, FloorKind::Dry).gen();
-    for cover in [Cover::Sand, Cover::Gravel, Cover::RedSand, Cover::Rubble] {
+    for cover in [
+        Cover::Sand,
+        Cover::Gravel,
+        Cover::RedSand,
+        Cover::Rubble,
+        Cover::Mud,
+    ] {
         for wet in [false, true] {
             let made = [0, 1, 3, 4, 40].map(|d| gen.layer_at(100, cover, wet, 100 - d));
             use crate::worldgen::GroundLayer::{Stone, Surface};

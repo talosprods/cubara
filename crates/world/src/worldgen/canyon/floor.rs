@@ -49,8 +49,21 @@ pub enum FloorKind {
     River,
     /// A river with a lush strip along it.
     Green,
-    /// Red sand and gravel.
+    /// Red sand, and the bed of a river that dried up.
     Dry,
+}
+
+impl FloorKind {
+    /// How deep the ground is cut under the river's own level at most, blocks. Where
+    /// there is water: the deepest river, a pool as far under the river as it may lie,
+    /// the next lower one where the two meet between two nodes, and one for the
+    /// rounding.
+    pub(crate) fn deepest(self) -> i32 {
+        match self {
+            FloorKind::River | FloorKind::Green => DEEP as i32 + UNDER_RIVER as i32 + 2,
+            FloorKind::Dry => 3,
+        }
+    }
 }
 
 /// Which floors the canyons of a world have: the switch of §12.21.13.
@@ -107,7 +120,7 @@ pub(super) fn draw(seed: u64, start: (i64, i64), wet: i32) -> FloorKind {
 
 /// How far a pool may lie under the river's own level, blocks: a reach that falls
 /// faster keeps its own river. With the depth it is what the ground can be lowered
-/// by ([`DEEPEST`]).
+/// by ([`FloorKind::deepest`]).
 const UNDER_RIVER: f64 = 8.0;
 
 /// How far to either side of a lip the bed stays a block under the water, half
@@ -117,10 +130,8 @@ const FORD: i32 = 6;
 /// The deepest river, blocks: that of a wide canyon.
 const DEEP: f64 = 8.0;
 
-/// How deep the bed is cut under the river's level at most, blocks: the deepest
-/// river, a pool as far under the river as it may lie, the next lower one where the
-/// two meet between two nodes, and one for the rounding.
-pub(crate) const DEEPEST: i32 = DEEP as i32 + UNDER_RIVER as i32 + 2;
+/// The level of a floor without water ([`Under::level`]): no ground lies under it.
+const NEVER: i32 = i16::MIN as i32;
 
 /// The blocks a step of [`Node::along`] stands for.
 const ALONG: i32 = 2;
@@ -135,17 +146,17 @@ struct Node {
     /// How far up the canyon it lies from where the water leaves it, in steps of
     /// [`ALONG`] blocks.
     along: u16,
-    /// The river's bed, or a bar's ground, against the water's level, 1/16 block.
+    /// The river's bed, or a bar's ground, against the water's level, 1/16 block; on
+    /// a dry floor the bed the river left, against the sea's.
     bed: i16,
     /// How far fallen rock raises the ground, 1/16 block; none at 0 or less.
     scree: i16,
-    /// How lush it is, or on a dry floor how much gravel lies there: there where it is
-    /// above 0.
+    /// How lush it is: there where it is above 0. In a dry floor's bed gravel lies there,
+    /// and mud where it is under half the least.
     growth: i8,
     /// The share of the canyon's own floor in what the ground wears, 0 to 255.
     own: u8,
-    /// The share of the canyon's own bed in the ground against the valley's, 0 to 255:
-    /// none where the canyon has no water of its own.
+    /// The share of the canyon's own bed in the ground against the valley's, 0 to 255.
     cut: u8,
 }
 
@@ -293,21 +304,34 @@ impl Floor {
         let Some(n) = self.mixed(x, z) else {
             return out;
         };
+        let share = |own: i32| {
+            let all = (i64::from(own) - i64::from(g)) * i64::from(n.cut);
+            (i64::from(g) + all.div_euclid(255)) as i32
+        };
         // What the floor wears away from its water.
-        let dry = match self.kind {
-            FloorKind::Dry if n.growth > 0 => Cover::Gravel,
+        let away = match self.kind {
             FloorKind::Green if n.growth > 0 => Cover::Lush,
             FloorKind::River => Cover::Land,
             _ => Cover::RedSand,
         };
         if n.own >= 128 {
-            out.cover = dry;
+            out.cover = away;
         }
-        if n.cut > 0 && !self.pools.is_empty() {
+        if self.kind == FloorKind::Dry {
+            if n.cut >= 128 {
+                out.cover = match n.growth {
+                    1.. => Cover::Gravel,
+                    ..=-64 => Cover::Mud,
+                    _ => Cover::RedSand,
+                };
+            }
+            out.ground = share(n.bed);
+            if n.cut.max(n.own) >= 250 {
+                out.level = Some(NEVER);
+            }
+        } else if n.cut > 0 {
             let (level, least) = self.pool(n.along);
-            let own = i64::from(level * 256 + n.bed.max(least));
-            out.ground =
-                (i64::from(g) + ((own - i64::from(g)) * i64::from(n.cut)).div_euclid(255)) as i32;
+            out.ground = share(level * 256 + n.bed.max(least));
             out.level = Some(level);
             // Its bed, the sand along its edge, and what is green behind that.
             let over = out.ground - level * 256;
@@ -316,7 +340,7 @@ impl Floor {
                     _ if over < GREEN_FROM => Cover::Sand,
                     _ if n.growth > 0 => Cover::Lush,
                     FloorKind::River => Cover::Sand,
-                    _ => dry,
+                    _ => away,
                 };
             }
         }

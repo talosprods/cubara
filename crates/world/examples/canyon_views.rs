@@ -7,15 +7,17 @@
 //! cargo run --release -p cubara-world --example canyon_views -- [cells round the middle] [how many]
 //! cargo run --release -p cubara-world --example canyon_views -- floors
 //! cargo run --release -p cubara-world --example canyon_views -- levels
-//! cargo run --release -p cubara-world --example canyon_views -- map river 1 0 out.bmp [blocks a pixel]
+//! cargo run --release -p cubara-world --example canyon_views -- map river 1 0 out [blocks a pixel [the maps' seed]]
 //! cargo run --release -p cubara-world --example canyon_views -- rim 109400 28200 1 0
+//! cargo run --release -p cubara-world --example canyon_views -- lakes 1
 //! ```
 //!
 //! `floors`: the same for one narrow and one wide canyon with each of the floors a
 //! canyon can have (§12.21.13). `levels`: how the river falls along each canyon.
-//! `map`: the first canyon of a cell from straight above, its floor of one kind, every
-//! other pool a shade darker. `rim`: from a column on a floor (X Z) out over the wall
+//! `map`: the canyons of a cell from straight above (`out-0-Wide.bmp` and so on), their
+//! floors of one kind, every other pool a shade darker. `rim`: from a column on a floor (X Z) out over the wall
 //! that way (DX DZ), where one first stands on the land above and looks back down.
+//! `lakes`: the lakes nearest to a canyon's floor in the cells up to so far out.
 //!
 //! A view point is found by looking: from places along the canyon rays are
 //! walked over the ground the world has there, and the place whose picture shows
@@ -27,8 +29,9 @@ use std::collections::HashMap;
 use cubara_world::canyon::floor::{FloorKind, Floors};
 use cubara_world::canyon::{Canyon, CellPlan, Kind};
 use cubara_world::climate::climate;
+use cubara_world::map::cache::RegionKey;
 use cubara_world::map::maps::Maps;
-use cubara_world::{maps_seed, Cover, WorldGen, DEFAULT_SEED, SEA_LEVEL};
+use cubara_world::{maps_seed, Cover, WorldGen, CONTINENT_SEED_MIX, DEFAULT_SEED, SEA_LEVEL};
 
 /// A player's eye over the top of the block they stand on, blocks.
 const EYE: f64 = 1.0 + 1.62;
@@ -371,6 +374,7 @@ fn map(gen: &WorldGen, plan: &CellPlan, k: usize, step: i32, path: &str) {
                         Cover::RedSand => [214.0, 138.0, 90.0],
                         Cover::Rubble => [134.0, 84.0, 72.0],
                         Cover::Lush => [52.0, 142.0, 70.0],
+                        Cover::Mud => [120.0, 74.0, 56.0],
                         Cover::Land => [104.0, 164.0, 96.0],
                         Cover::Bench | Cover::Bare => [150.0, 78.0, 62.0],
                     };
@@ -436,8 +440,70 @@ fn rim(gen: &WorldGen, at: [f64; 2], way: [f64; 2]) {
     println!("--eye {x:.1},{y:.1},{z:.1} --look {dx:.3},-0.280,{dz:.3}   ({t} blocks out)");
 }
 
+/// The lakes nearest to the floor of canyon `k` of `plan`.
+fn lakes(gen: &WorldGen, plan: &CellPlan, k: usize) {
+    /// The side of a region of the finest map, blocks.
+    const REGION: f64 = 2048.0;
+    let c = &plan.canyons[k];
+    let walls = gen.maps().canyon_walls(plan, k);
+    let line: Vec<[f64; 2]> = walls
+        .pieces()
+        .iter()
+        .filter(|p| p.trunk && p.umax == 0.0)
+        .flat_map(|p| walls.points_of(p).iter())
+        .filter(|q| c.lift_at(q.x as i32, q.z as i32) > 0)
+        .map(|q| [q.x, q.z])
+        .collect();
+    let keys: std::collections::BTreeSet<(i64, i64)> = line
+        .iter()
+        .map(|q| q.map(|v| (v / REGION).floor() as i64))
+        .flat_map(|[i, j]| (-1..=1).flat_map(move |b| (-1..=1).map(move |a| (i + a, j + b))))
+        .collect();
+    let mut found: Vec<(f64, f64, f64, f64, bool)> = Vec::new();
+    for (i, j) in keys {
+        for l in gen.maps().made(RegionKey::new(3, i, j)).lakes.iter() {
+            let far = |q: &[f64; 2]| (q[0] - l.x).hypot(q[1] - l.z);
+            let d = line.iter().map(far).fold(f64::MAX, f64::min) - l.r;
+            if !found.iter().any(|f| (f.1, f.2) == (l.x, l.z)) {
+                found.push((d, l.x, l.z, l.r, l.dry));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    println!(
+        "{:?} canyon at {:?}, floor {:.0} either way:",
+        c.kind,
+        line[line.len() / 2],
+        c.floor
+    );
+    for (d, x, z, r, dry) in found.into_iter().take(6) {
+        let (xi, zi) = (x as i32, z as i32);
+        let wet = gen.column(xi, zi).water_top;
+        println!(
+            "  lake at {xi} {zi}, {r:.0} blocks, {d:.0} from the line, dry {dry}, lift {}, water {wet:?}",
+            c.lift_at(xi, zi) / 256
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, out] = &args[..] {
+        if what == "lakes" {
+            let gen = WorldGen::with_maps(
+                DEFAULT_SEED,
+                Maps::with_canyon_floors(maps_seed(DEFAULT_SEED), Floors::Drawn),
+            );
+            let out: i64 = out.parse().expect("a number of cells");
+            for (cj, ci) in (-out..=out).flat_map(|j| (-out..=out).map(move |i| (j, i))) {
+                let plan = gen.maps().canyon_cell(ci, cj).expect("canyons");
+                for k in 0..plan.canyons.len() {
+                    lakes(&gen, &plan, k);
+                }
+            }
+            return;
+        }
+    }
     if let [what, x, z, dx, dz] = &args[..] {
         if what == "rim" {
             let of = |v: &String| v.parse::<f64>().expect("a number");
@@ -457,12 +523,17 @@ fn main() {
                 "dry" => Floors::All(FloorKind::Dry),
                 _ => Floors::Drawn,
             };
-            let maps = Maps::with_canyon_floors(maps_seed(DEFAULT_SEED), floors);
-            let gen = WorldGen::with_maps(DEFAULT_SEED, maps);
+            let own = maps_seed(DEFAULT_SEED);
+            let seed = rest.get(1).map_or(own, |v| v.parse().expect("a seed"));
+            let maps = Maps::with_canyon_floors(seed, floors);
+            let gen = WorldGen::with_maps(seed ^ CONTINENT_SEED_MIX, maps);
             let cell = [ci, cj].map(|v| v.parse().expect("a cell's number"));
             let plan = gen.maps().canyon_cell(cell[0], cell[1]).expect("canyons");
             let step = rest.first().map_or(8, |v| v.parse().expect("blocks"));
-            map(&gen, &plan, 0, step, path);
+            for k in 0..plan.canyons.len() {
+                let kind = plan.canyons[k].kind;
+                map(&gen, &plan, k, step, &format!("{path}-{k}-{kind:?}.bmp"));
+            }
             return;
         }
     }

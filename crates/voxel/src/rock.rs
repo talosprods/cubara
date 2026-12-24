@@ -164,9 +164,9 @@ pub struct Loose {
     pub srgb: [u8; 3],
 }
 
-/// What lies loose on a canyon's floor: sand, gravel, red sand, and the rock that
-/// fell from the walls. The colours are PROVISIONAL.
-pub const LOOSE: [Loose; 4] = [
+/// What lies loose on a canyon's floor: sand, gravel, red sand, the rock that fell from
+/// the walls, and the mud of a pool that dried up. The colours are PROVISIONAL.
+pub const LOOSE: [Loose; 5] = [
     Loose {
         block: "cubara:sand",
         texture: "sand",
@@ -186,6 +186,11 @@ pub const LOOSE: [Loose; 4] = [
         block: "cubara:rubble",
         texture: "rubble",
         srgb: [166, 112, 86],
+    },
+    Loose {
+        block: "cubara:cracked_mud",
+        texture: "cracked_mud",
+        srgb: [150, 98, 72],
     },
 ];
 
