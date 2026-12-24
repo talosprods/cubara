@@ -224,11 +224,13 @@ impl FactsCache {
             oak,
             ores,
             rock,
+            ore,
             ..
         } = blocks;
         let mut land = [grass, soil, stone, water]
             .into_iter()
             .chain(rock)
+            .chain(ore)
             .chain(ores.iter().map(|ore| ore.block))
             .chain(oak.into_iter().flat_map(|oak| [oak.log, oak.leaves]));
         Self {

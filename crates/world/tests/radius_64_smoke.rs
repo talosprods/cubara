@@ -136,6 +136,7 @@ fn radius_64_world_load_settles_within_budget() {
                     ores: OreSet::EMPTY,
                     grass: stone,
                     rock: TerrainBlocks::plain_rock(stone),
+                    ore: TerrainBlocks::plain_rock(stone),
                     plant: cubara_voxel::BlockId::AIR,
                     soil: stone,
                     stone,
@@ -143,6 +144,7 @@ fn radius_64_world_load_settles_within_budget() {
                     // sea is in the chunks and draws nothing, as in the game
                     // until water is drawn (#341).
                     water: cubara_voxel::BlockId(u16::MAX),
+                    moving_water: TerrainBlocks::STILL_WATER,
                 };
                 let ctx = MeshContext {
                     registry: &registry,

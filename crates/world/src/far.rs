@@ -3805,8 +3805,10 @@ mod block_tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         let (step, v) = (8, 4);
         assert_eq!(1i64 << FINEST_LEVEL, step as i64, "level 3's cell");
@@ -5167,8 +5169,10 @@ mod join_tests {
             soil: BlockId(2),
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
+            ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: BlockId(u16::MAX),
+            moving_water: TerrainBlocks::STILL_WATER,
         };
         // The box is 63 chunks to the low side of the eye's chunk
         // (`node::covered_box_3d` of the game's schedule), so the eye stands
