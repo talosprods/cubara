@@ -388,6 +388,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-24 | Gate eye: flight, the same 4 runs; 0 draws¹⁴³ | 0 | far only | noon 4,197 / 4,148, midnight 4,011 / 4,007 (-3.9%) | 0.105 / 0.108, 0.110 / 0.110 ms | 0.285 / 0.354, 0.313 / 0.301 ms | `55d3730e` |
 | 2026-12-24 | `--bench 64`, the whole region from above on the new land, 2 runs¹⁴³ | 1712/1714 nodes | -- | 438 / 438 | 1.486 / 1.485 ms | 3.115 / 3.177 ms | `55d3730e` |
 | 2026-12-24 | #346, water that runs in the game (`WATER_FLOW.md` S4 and S5): `cargo run --release -- --bench edits`, its `EDITS:` line beside main's (`aeb15090`) and its four `FLUIDS:` lines; and `--bench 64` beside main, where no water is touched and nothing should move: **pending (lead)**, because other agents were running on the Mac. On one of GitHub's Linux machines, which only says how the runs compare: a flood of a hundred springs 0.043 ms a tick, p99 0.197; a river's bank dug four times a second 0.091 ms, p99 1.1; dry ground 0.011 ms | pending | pending | pending | pending | pending | *(this PR)* |
+| 2026-12-24 | **Gate eye: valley** with the light of blocks (#361, `LIGHT.md` steps 4 and 7), main `aeb15090` then the light `0eb051f0`, 2 runs each. Low: **`GATE`** missed by the peak, see the note¹⁴⁵ | -- | -- | Low 1,520 / 1,513 to 1,493 / 1,499 (-1.3%); High 1,422 / 1,422 to 1,399 / 1,407 (-1.3%) | -- | -- | *(this PR)* |
+| 2026-12-24 | Gate eye: pass, the same runs¹⁴⁵ | -- | -- | Low 1,031 / 1,029 to 1,022 / 1,021 (-0.8%); High 1,003 / 1,009 to 997 / 999 (-0.8%) | -- | -- | *(this PR)* |
+| 2026-12-24 | **Gate eye: peak**, the same runs: **under the gate at Low with the light**¹⁴⁵ | -- | -- | Low 1,001 / 1,001 to 993 / 993 (-0.8%); High 968 / 973 to 967 / 964 (-0.5%) | -- | -- | *(this PR)* |
+| 2026-12-24 | Gate eye: flight, the same runs; the Low pair is not understood yet¹⁴⁵ | 0 | -- | Low 4,706 / 4,825 to 1,236 / 1,240 (-74%); High 4,615 / 4,603 to 4,500 / 4,575 (-1.6%) | -- | -- | *(this PR)* |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -4213,3 +4217,9 @@ Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured
 - **Runs thrown away**: the same measurements from 06:20 to 08:17 ran on the efficiency cores. One binary read 4,647 FPS in the valley at 03:51 and 3,081 at 06:24, and its work a frame in the canyon went from 4 to 20 ms.
 - **Older rows of this laptop**: a gate row taken on those cores would read a CPU/frame about twice as high as its neighbours. None of the gate rows of 2026-12-21 to 2026-12-24 does.
 - The M3 is not measured.
+
+¹⁴⁵ **What the light of blocks costs a frame on the Mac** (#361; 2026-12-24, 13:32 to 14:26, Apple M3, 8 GB, Metal, on AC, quiet). `--bench gate` at 1920x1080, main `aeb15090` against `0eb051f0` (the light with main's running water not yet in it), two rounds each; frames a second.
+
+- **With the light the Mac misses the gate at the peak at Low, by 0.7%** (993 where 1,000 is asked). Main had one frame in a thousand of room there (1,001). Taking that room back is a lane of its own.
+- The other three eyes hold the gate at Low with the light.
+- **The flight at Low fell to a quarter and is not understood yet**: the processor does the same work and draws the same triangles. At High it moved 1.6%. It is measured again tonight; do not build on that pair.
