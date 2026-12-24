@@ -1706,10 +1706,12 @@ fn a_block_being_dug_shows_cracks() {
             .pixels
             .chunks(4)
             .zip(b.pixels.chunks(4))
-            // Twice what two backends may differ by. The block stands in a
-            // tree's shade, where a crack is as much darker than its ground
-            // as in the sun and both are dimmer: 60, the bound from before
-            // there was light, is more than that shade leaves.
+            // Twice what two backends may differ by. The block lies on the
+            // bed of the lake at the origin, the eye under water beside it,
+            // and so deep that it has the dark's floor for light (design
+            // §9.2: water takes a level a block). A crack is still darker
+            // than its ground there, and both are dim: 60, the bound from
+            // before there was light, is more than the dark leaves.
             .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 2 * TOLERANCE))
             .count();
         eprintln!("pixels the cracks changed: {changed}");
