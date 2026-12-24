@@ -16,12 +16,11 @@ use glam::{DVec3, Vec3};
 
 const W: u32 = 160;
 const H: u32 = 120;
-/// How wide a sheet is, past everything an eye over its middle sees.
-const SHEET: i32 = 1000;
-/// How many blocks a cell of a sheet is: a vertex holds a place up to 255
-/// (`cubara_voxel::Vertex`), so a sheet is [`CELLS`] cells of four blocks.
-const CELL: i32 = 4;
-const CELLS: u32 = (SHEET / CELL) as u32;
+/// How wide a sheet is, past everything an eye over its middle sees. As wide
+/// as one node's water can be: a vertex holds a place up to 255
+/// (`cubara_voxel::Vertex`), and water is in blocks from its node's corner
+/// whatever the node's scale.
+const SHEET: i32 = 250;
 
 fn renderer(test: &str) -> Option<Renderer> {
     let camera = CameraPose {
@@ -52,7 +51,7 @@ fn sheet(
     foam: u32,
     push: bool,
 ) -> MeshedNode {
-    let far = CELLS;
+    let far = SHEET as u32;
     let half = SHEET / 2;
     let corners = [[0, 0], [far, 0], [far, far], [0, far]];
     let (vertices, origin): (Vec<[u32; 3]>, _) = match face {
@@ -78,17 +77,14 @@ fn sheet(
         ..Default::default()
     };
     let coarser = Vec::new();
-    MeshedNode {
-        scale: CELL as f32,
-        ..sea_node(node(0), origin, WaterMesh { mesh, coarser })
-    }
+    sea_node(node(0), origin, WaterMesh { mesh, coarser })
 }
 
-/// A wall of `layer` toward +z, [`CELLS`] cells of `cell` blocks wide and
+/// A wall of `layer` toward +z, [`SHEET`] cells of `cell` blocks wide and
 /// high round `middle`, `out` cells in front of the plane through it.
 fn rock(layer: u32, middle: [i32; 3], cell: f32, out: u32) -> MeshedNode {
-    let reach = (CELLS as f32 * cell / 2.0) as i32;
-    let far = CELLS;
+    let reach = (SHEET as f32 * cell / 2.0) as i32;
+    let far = SHEET as u32;
     let mut mesh = Mesh {
         vertices: [[0, 0], [far, 0], [far, far], [0, far]]
             .map(|[x, y]| Vertex::new(x, y, out, 3, Face::PosZ, layer))
