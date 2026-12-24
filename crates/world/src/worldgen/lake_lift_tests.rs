@@ -588,3 +588,17 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
     assert!(raised > 0, "no line takes the level of the lake ahead");
     assert!(valley >= 10, "only {valley} lines beside a perched lake");
 }
+
+/// The same joints by how many nodes down its river a line looks for its lake (a finder).
+#[test]
+#[ignore = "a measurement; prints its table"]
+fn the_joint_steps_by_the_walk() {
+    for walk in [16usize, 32, 64] {
+        println!("walk {walk}\n{STEPS_HEAD}");
+        for seed in [1000u64, 2000, 3000] {
+            steps_of_seed(seed, |gen| {
+                hydro::Hydro::new(gen.maps().clone()).walking(walk)
+            });
+        }
+    }
+}
