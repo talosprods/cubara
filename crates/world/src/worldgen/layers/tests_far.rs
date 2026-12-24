@@ -3,13 +3,13 @@
 
 use super::Corners;
 use crate::far::{self, Face, FaceDir, PatchHeights, PatchKey};
-use crate::far_rock::WINDS_WHOLE;
+use crate::far_rock::MEAN_WHOLE;
 use crate::maps_seed;
-use crate::worldgen::canyon::calm::WHOLE;
 use crate::worldgen::canyon::tests_walls::fixture_with_layers;
 use crate::worldgen::canyon::Kind;
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::{places, WorldGen};
+use cubara_voxel::rock::ROCKS;
 
 /// A patch of a world with layers, made as a worker makes it.
 fn patch(gen: &WorldGen, key: PatchKey) -> PatchHeights {
@@ -37,70 +37,115 @@ fn quads(face: &Face) -> Vec<([i32; 2], Option<[i32; 2]>)> {
     }
 }
 
-/// What [`check`] met: faces of rock that lies still, winds a little, and in full.
-#[derive(Default, Debug)]
-struct Met {
-    still: usize,
-    between: usize,
-    whole: usize,
+/// A colour with its parts squared, as light adds up.
+type Light = [f64; 3];
+
+fn own(rock: usize) -> Light {
+    ROCKS[rock].srgb.map(|c| f64::from(c).powi(2))
 }
 
-/// Holds every face of `patch` against the blocks: the rock of its quad's middle
-/// column, on a wall that of the lower quad, block for block where the rock lies
-/// still, and elsewhere at the one height in so many that the band is read at.
+/// The mean of all that is put in.
+fn mean_of(all: impl Iterator<Item = Light>) -> Light {
+    let (sum, n) = all.fold(([0.0; 3], 0.0), |(sum, n), light| {
+        (std::array::from_fn(|c: usize| sum[c] + light[c]), n + 1.0)
+    });
+    sum.map(|v| v / n)
+}
+
+/// What a face of rock shows: so much of the mean of all rock, the rest its own.
+fn shown(face: &Face) -> Light {
+    let deck = (0..ROCKS.len()).flat_map(|k| std::iter::repeat_n(own(k), ROCKS[k].cards));
+    let all = mean_of(deck);
+    let own = own(usize::from(face.rock) - 1);
+    let mean = f64::from(face.mean) / f64::from(MEAN_WHOLE);
+    std::array::from_fn(|c| own[c] * (1.0 - mean) + all[c] * mean)
+}
+
+/// How far apart two colours are, in steps of 255 of the part that differs most.
+fn steps(a: Light, b: Light) -> f64 {
+    let apart = |c: usize| (a[c].sqrt() - b[c].sqrt()).abs();
+    apart(0).max(apart(1)).max(apart(2))
+}
+
+/// What [`check`] met: how many faces of rock that lies still, and of the walls and the
+/// tops of rock that winds, how far each is from the colour of the blocks behind it.
+#[derive(Default)]
+struct Met {
+    still: usize,
+    walls: Vec<f64>,
+    tops: Vec<f64>,
+}
+
+impl Met {
+    /// How many walls and tops, and how far they are off in the mean.
+    fn off(&self) -> [(usize, f64); 2] {
+        [&self.walls, &self.tops].map(|of| (of.len(), of.iter().sum::<f64>() / of.len() as f64))
+    }
+}
+
+/// Holds every face of `patch` against the blocks. Where the rock lies still, block for
+/// block, in the column at the middle of each of its quads; where it winds, by the mean
+/// colour of the blocks behind it, of which it looks at eight along each quad.
 fn check(gen: &WorldGen, patch: &PatchHeights, faces: &[Face], met: &mut Met) {
     let maps = gen.maps();
     let layers = maps.rock_layers().expect("a world with layers");
     let q = patch.key.quad() as i32;
     let [ox, oz] = patch.key.origin().map(|v| v as i32);
-    let step = (q / 4).max(8);
+    let every = (q / 8).max(1) as usize;
     for face in faces {
         let stone = u32::from(face.mix[0]) + u32::from(face.mix[1]) < 255;
         if face.water || !stone {
-            assert_eq!((face.rock, face.winds), (0, 0), "{face:?}");
+            assert_eq!((face.rock, face.mean), (0, 0), "{face:?}");
             continue;
         }
-        let blocks = [face.top - face.rise.max(1) as i32, face.top - 1];
-        for (own, beside) in quads(face) {
+        let blocks = face.top - face.rise.max(1) as i32..face.top;
+        for (own_quad, beside) in quads(face) {
             let foot = |[i, j]: [i32; 2]| patch.stands(i, j).0;
-            let lower = beside.filter(|&b| foot(b) < foot(own));
-            let quad = lower.unwrap_or(own);
-            let [x, z] = [ox + quad[0] * q + q / 2, oz + quad[1] * q + q / 2];
-            let calms = maps.calms([x, z], [x, z]);
-            let wind = calms.wind([x, foot(quad) - 1, z]);
-            let folds = i64::from(wind.folds) * i64::from(WINDS_WHOLE);
-            let share = ((folds * 2 + i64::from(WHOLE)) / (2 * i64::from(WHOLE))) as u8;
-            let winds = match face.dir {
-                FaceDir::Top if share > WINDS_WHOLE / 2 => WINDS_WHOLE,
-                FaceDir::Top => 0,
-                _ => share,
+            // The low corner of what it shows: of the quad, or of the wall's line.
+            let line = beside.map_or(own_quad, |b| [0, 1].map(|a| own_quad[a].max(b[a])));
+            let low = [ox + line[0] * q, oz + line[1] * q];
+            // Along which axes it reaches a quad far.
+            let wide = [0, 1].map(|a| beside.is_none_or(|b| b[a] == own_quad[a]));
+            let middle = [0, 1].map(|a| low[a] + if wide[a] { q / 2 } else { 0 });
+            let least = beside.map_or(foot(own_quad), |b| foot(b).min(foot(own_quad)));
+            let far = [0, 1].map(|a| low[a] + if wide[a] { q - 1 } else { 0 });
+            let calms = maps.calms(low, far);
+            let wind = calms.wind([middle[0], least - 1, middle[1]]);
+            let from = [low[0], blocks.start, low[1]];
+            let to = [far[0], blocks.end - 1, far[1]];
+            let mut corners = Corners::over(layers, calms, from, to);
+            let mut rock = |[x, z]: [i32; 2], y: i32| {
+                let (bed, _) = corners.bed_at([x, y, z]);
+                usize::from(bed.rock)
             };
-            assert_eq!(face.winds, winds, "{face:?} at ({x}, {z})");
-            let rows: Vec<i32> = if wind.is_calm() {
-                (blocks[0]..=blocks[1]).collect()
-            } else {
-                let row = |y: i32| (y + step / 2).div_euclid(step);
-                (row(blocks[0])..=row(blocks[1]))
-                    .map(|k| k * step)
-                    .collect()
-            };
-            for y in rows {
-                let block = [x, y, z];
-                let (bed, _) = Corners::over(layers, calms.clone(), block, block).bed_at(block);
-                assert_eq!(face.rock, bed.rock + 1, "block {block:?} of {face:?}");
+            if wind.is_calm() {
+                for y in blocks.clone() {
+                    let want = (rock(middle, y) as u8 + 1, 0);
+                    assert_eq!((face.rock, face.mean), want, "block {y} of {face:?}");
+                }
+                met.still += 1;
+                continue;
             }
-            *match (wind.is_calm(), share) {
-                (true, _) => &mut met.still,
-                (false, WINDS_WHOLE) => &mut met.whole,
-                (false, _) => &mut met.between,
-            } += 1;
+            let along = |a: usize| (low[a]..=far[a]).step_by(every);
+            let columns = along(0).flat_map(|x| along(1).map(move |z| [x, z]));
+            let columns: Vec<[i32; 2]> = columns.collect();
+            let behind = columns
+                .iter()
+                .flat_map(|&at| blocks.clone().map(move |y| (at, y)));
+            let behind = mean_of(behind.map(|(at, y)| own(rock(at, y))));
+            let off = steps(shown(face), behind);
+            match face.dir {
+                FaceDir::Top => met.tops.push(off),
+                _ => met.walls.push(off),
+            }
         }
     }
 }
 
 /// **A far patch wears the rock its blocks are of**: at a canyon, where the beds lie
-/// straight, block for block; round it as they wind; far from every canyon too. At
-/// the quads the voxels meet, and at the widest that is not one bed.
+/// straight, block for block; where they wind the mean colour of those a wall covers,
+/// from the quads the voxels meet to the widest. One bed of the several behind it would
+/// be thirty to fifty steps off.
 #[test]
 fn a_far_patch_wears_its_beds() {
     let mut met = Met::default();
@@ -116,19 +161,33 @@ fn a_far_patch_wears_its_beds() {
             }
         }
     }
-    eprintln!("{met:?}");
     let gen = WorldGen::with_maps(1000, Maps::with_layers(maps_seed(1000)));
     let (x, z) = places::steep_place(&gen, 128, 40).expect("the seed has relief");
-    for level in [0, 2, 3, 4, 5, 7] {
+    for level in [0, 2, 3, 4, 5, 7, 8] {
         let key = PatchKey::containing(level, i64::from(x), i64::from(z));
         let patch = patch(&gen, key);
-        check(&gen, &patch, &patch.faces, &mut met);
+        let mut own = Met::default();
+        check(&gen, &patch, &patch.faces, &mut own);
+        eprintln!("quads of {}: walls, tops {:.1?}", key.quad(), own.off());
+        met.still += own.still;
+        met.walls.append(&mut own.walls);
+        met.tops.append(&mut own.tops);
     }
-    eprintln!("{met:?}");
-    assert!(
-        met.still > 500 && met.between > 100 && met.whole > 500,
-        "{met:?}"
+    let [(walls, wall), (tops, top)] = met.off();
+    eprintln!(
+        "{} still, walls {walls} by {wall:.1}, tops {tops} by {top:.1}",
+        met.still
     );
+    assert!(
+        met.still > 500,
+        "{} faces of rock that lies still",
+        met.still
+    );
+    assert!(
+        walls > 500 && wall < 14.0,
+        "{walls} walls, {wall} steps off"
+    );
+    assert!(tops > 100 && top < 30.0, "{tops} tops, {top} steps off");
 }
 
 /// **No stone of the far terrain is plain in a world of layers**, also of a patch that

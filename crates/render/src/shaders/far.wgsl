@@ -41,8 +41,7 @@ struct Params {
     // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
     // rock wears.
     rock_color: array<vec4<f32>, 11>,
-    // The mean of all rock: what rock that winds goes over into with the
-    // distance (`ROCK_FADE`).
+    // The mean of all rock, of which a face of rock has its share.
     rock_mean: vec4<f32>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
     // `far_trees.rs`'s `TintGpu`): `.x` the trunk heights in use, `.yzw` the
@@ -67,12 +66,12 @@ struct Params {
 // One face, packed (`far.rs`'s `FarFace::pack`).
 struct Face {
     // i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4; a top has no border, and in its
-    // place whether its rock winds
+    // place whether its rock shows the mean of all
     word0: u32,
     // top + 131072 : 18, rise : 14
     word1: u32,
     // surface:8 soil:8 open:8 trees:8, each in 255ths; a wall has no trees, and in
-    // their place how much its rock winds, in 31sts
+    // their place how much of the mean of all is in its rock, in 31sts
     word2: u32,
 };
 
@@ -108,9 +107,6 @@ const DIR_POS_Z: u32 = 3u;
 // A face's kind (`FarFace::pack`).
 const KIND_WATER: u32 = 1u;
 const KIND_ROCK: u32 = 2u;
-// From how far to how far rock that winds goes over into the mean of all rock, in
-// blocks (`far.rs`'s `ROCK_FADE`).
-const ROCK_FADE: vec2<f32> = vec2<f32>(1024.0, 2048.0);
 const FACE_NORMALS = array<vec3<f32>, 5>(
     vec3<f32>(0.0, 1.0, 0.0),
     vec3<f32>(1.0, 0.0, 0.0),
@@ -341,9 +337,8 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let winds = select(f32((word0 >> 27u) & 1u), f32((word2 >> 24u) & 31u) / 31.0, wall);
-    let faded = winds * smoothstep(ROCK_FADE.x, ROCK_FADE.y, distance(sealed, frame.eye.xyz));
-    let colour = select(face_colour(dir, word2, kind, faded) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);
+    let mean = select(f32((word0 >> 27u) & 1u), f32((word2 >> 24u) & 31u) / 31.0, wall);
+    let colour = select(face_colour(dir, word2, kind, mean) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);
     out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);
     return out;
 }
@@ -455,15 +450,15 @@ fn tree_tint(p: vec3<f32>, wooded: f32, quad: f32) -> vec4<f32> {
 // what level 0's risers facing its way are made of (issue #423 decision 2);
 // a top's is the surface block, or the floor of a pit level 0 shows from
 // above there (`WorldGen::top_layer`).
-fn face_colour(dir: u32, word2: u32, kind: u32, faded: f32) -> vec3<f32> {
+fn face_colour(dir: u32, word2: u32, kind: u32, mean: f32) -> vec3<f32> {
     let surface = f32(word2 & 0xFFu) / 255.0;
     let soil = f32((word2 >> 8u) & 0xFFu) / 255.0;
     let shown = select(params.side_color.rgb, params.top_color.rgb, dir == DIR_TOP);
     // The stone under it: plain, or the rock of its layer in that rock's
-    // colour (`FarFace::rock`), as much of it as is not `faded` into the mean.
+    // colour (`FarFace::rock`) with its share of the `mean` of all rock.
     var stone = params.stone_color.rgb;
     if kind >= KIND_ROCK {
-        stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, faded);
+        stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);
     }
     return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);
 }

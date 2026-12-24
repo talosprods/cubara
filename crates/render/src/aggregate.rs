@@ -502,8 +502,8 @@ pub struct Materials {
     /// that rock (`crate::far::FarFace::rock`). No part of a slope's own
     /// colour.
     pub rock: [Vec3; cubara_voxel::rock::ROCKS.len()],
-    /// The mean of all rock (`crate::far::rock_mean`): what rock that winds goes
-    /// over into with the distance.
+    /// The mean of all rock (`crate::far::rock_mean`), of which a far face of rock has
+    /// its share (`crate::far::FarFace::mean`).
     pub rock_mean: Vec3,
     /// How many blocks of soil lie between the surface block and the stone
     /// (`cubara_world::SOIL_DEPTH`; this crate does not depend on the world).
