@@ -32,9 +32,9 @@ openings §12.22.9 allows. Decisions 2 to 5 of #535 were replaced by the giant c
 
 1. **Whole land.** No round pits. The ground is closed, but for a sloping hole now and then that he can walk into (about two a square kilometre
    of low land), and the mouths in cliffs.
-2. **Mouths in walls.** In a canyon wall and in a cliff: dark openings in rows at the same height, 32 blocks above each other.
-3. **Galleries he can walk.** Three to six blocks wide, three to five high, with a level floor. They wind, fork and meet. Where three
-   cracks meet there is a room. Now and then a great hall.
+2. **Mouths in walls.** In a canyon wall and in a cliff: dark openings, some 32 blocks above each other.
+3. **Galleries he can walk.** Three to six blocks wide, three to five high, with a floor that is level from side to side and rises and falls
+   along the way, a block at a time. They wind, fork and meet. Where three cracks meet there is a room. Now and then a great hall.
 4. **Levels.** Four main levels near the height of the valley floor nearby, joined by sloping passages and by shafts. Under them the caves
    thin out, and some 340 blocks under the valley there are none. Deeper is solid rock for ever.
 5. **Layers in the walls.** A gallery cuts through every rock layer it meets. It is wide in one rock and a narrow slot in the next, never
@@ -50,8 +50,9 @@ Most caves take a few minutes to walk through. One in ten goes on for half an ho
 
 | Question | Decision | What settled it |
 |---|---|---|
-| What is a crack? | An edge of a jittered grid of 64 blocks that stands at an angle to the map's axes, a pure function of the seed and the place. It is a line on the map and stands upright through every layer (§4.1) | His words; a chunk reads 9 to 16 nodes and nothing farther away. The angle: the pictures of set 1 |
-| Where does a crack become a cave? | On storeys 32 blocks apart, at fixed heights. One draw per crack and storey: a gallery, a sloping passage, or nothing (§4.3, §4.4) | No water is simulated; a level floor; every piece is a distance to a line, so every level of detail can ask it |
+| What is a crack? | An edge of a jittered grid of 96 blocks that stands at an angle to the map's axes, a pure function of the seed and the place. It is a line on the map and stands upright through every layer (§4.1) | His words; a chunk reads 9 to 16 nodes and nothing farther away. The angle: the pictures of set 1 |
+| Where does a crack become a cave? | On storeys some 32 blocks apart. One draw per crack and storey: a gallery, a sloping passage, or nothing (§4.3, §4.4) | No water is simulated; every piece is a distance to a line, so every level of detail can ask it |
+| Are floors flat? | From side to side. Where cracks meet the floor lies up to 3 blocks over or under its storey's height, and a gallery goes from the one to the other in steps of a block (§4.4) | The pictures of set 1: with every floor of a storey at one height the section was that of a building |
 | Which storeys? | The valley's level nearby decides: full chance from 80 above it to 48 under it, thinning to nothing 336 under it (§4.3) | §12.22.9: the river nearby, if the cost allows. It costs one read of the maps per square of 512 blocks |
 | How much? | A third of the cracks is a gallery on a main level: chance 0.34. Fewer, and most caves are a passage of a minute; more, and they grow together (§5) | Counted on the game's land |
 | What does the rock do? | One number per kind of rock, 0 to 4: the share of a gallery's width and height it keeps. Never closed (§4.5) | His words: through every layer, and no rules per rock |
@@ -69,16 +70,18 @@ calls. All numbers are chosen, not derived.
 
 ### 4.1 The cracks
 
-- **Nodes.** The land is cut in square cells of 64 blocks (`CELL`), at an angle of 25 degrees to the axes of the map. Cell `(i, j)` has one
-  node, at its middle moved by up to 16 blocks to either side along both axes of the grid.
+- **Nodes.** The land is cut in square cells of 96 blocks (`CELL`), at an angle of 25 degrees to the axes of the map. Cell `(i, j)` has one
+  node, at its middle moved by up to 24 blocks to either side along both axes of the grid.
+- **The size** came out of the pictures too. With cells of 48 and 64 a storey was evenly filled with short passages. At 96 there are large
+  caves that go on, with untouched rock between them.
 - **The angle** came out of the pictures (§11, set 1). With the grid along the map's axes a storey looked like the plan of a town, and every
   gallery had a flat wall due north and one due south. At an angle the same draws look like the cracks they are: real rock breaks in two sets
   of joints that stand square to each other and ask nothing of the compass. It costs nothing.
 - **Cracks.** Every node is joined to the nodes of the next cell along each of the two axes. So a crack is an edge of a jittered grid.
-  Its line has four points: the two nodes and the points at one third and two thirds, each moved across by up to 8 blocks to either side.
-  Three straight stretches, with bends of up to some 30 degrees. A crack is 67 blocks long on average [M].
+  Its line has four points: the two nodes and the points at one third and two thirds, each moved across by up to 12 blocks to either side.
+  Three straight stretches of some 30 blocks, with bends of up to some 30 degrees. A crack is 100 blocks long on average [M].
 - **Upright, through everything.** The line is the same at every height. The layers of #570 wind past it; the crack does not ask about them.
-- **Nothing crosses.** A line stays within 24 blocks of the middle of its row of cells, so only two cracks of one node come near each
+- **Nothing crosses.** A line stays within 36 blocks of the middle of its row of cells, so only two cracks of one node come near each
   other, and those part at the node: of 200,000 nodes drawn, none had two cracks that cross elsewhere [M]. Two cracks meet only at a node.
 
 ### 4.2 How a chunk finds them
@@ -88,7 +91,7 @@ to 48) inside the node's cell and the eight round it. That is a test, `no_piece_
 
 So an area asks the nodes of the cells it touches and of the cells beside those: **9 nodes for a chunk in the middle of a cell, 16 at a corner**,
 and for each the draws of the one or two storeys its heights touch, but only for the cracks and the nodes whose reach comes near it. That is
-50 draws for a chunk of the main levels in the middle and 154 at most [M], and no valley farther than 192 blocks away is read (`READS`).
+50 draws for a chunk of the main levels in the middle and 154 at most [M], and no valley farther than 288 blocks away is read (`READS`).
 Where the chance is 0 for every storey a chunk's heights touch, it stops after one read of `V`.
 The result is a short list of pieces, each with its box, in a fixed order (cell, storey, kind): `Network::over(valley, min, max)`.
 
@@ -98,15 +101,17 @@ The result is a short list of pieces, each with its box, in a fixed order (cell,
 
 ### 4.3 Storeys, and the valley's level
 
-- **Storeys.** A storey's floor row is at `y = 8 + 32 k`, the same height the whole world over. The floor row is the lowest row of air:
-  a player stands with his feet in it, on the rock of row `y - 1`.
+- **Storeys.** Storey `k` lies at `y = 8 + 32 k`, the same height the whole world over. A floor's row is the lowest row of air: a player
+  stands with his feet in it, on the rock of row `y - 1`.
+- **Floors.** At a node the floor of a storey lies up to 3 blocks over or under that height, by one draw for each node and storey (`SWAY`).
+  Every piece that meets there stands on it: galleries, the ends of ramps, a room, a shaft's mouth and the foot of the shaft from above.
 - **The valley's level** `V` of a place is one number per square of 512 blocks (`Maps::valley_level`): the lowest map node of the square
   (map level 3, whose pyramid of minima, kept already, holds every square of 16 nodes a side), put through the canyons'
   ground rule at the square's middle (`Maps::canyon_ground`), in blocks, and never under the sea's level: a coast's caves follow
   the water line, not the sea bed. Every node of the maps drains down a valley, so the lowest node is
   the floor of the lowest valley in the square: the river's level where there is a river. The canyon step lets lifted land carry its caves
   up with it, while the river's own square keeps the river's level.
-- **The chance** of one draw, in 256ths, for a storey whose floor lies `d = y - V` over the valley's level, read at the middle between the crack's two nodes:
+- **The chance** of one draw, in 256ths, for a storey that lies `d = y - V` over the valley's level, read at the middle between the crack's two nodes:
 
 | `d` | Chance | |
 |---|---|---|
@@ -123,15 +128,16 @@ One draw `u` (0 to 255) for each crack and storey, with `c` the chance above:
 
 | Draw | Piece | Shape |
 |---|---|---|
-| `u < c` | **Gallery** | Along the line, floor at the storey's height. Width `w` 3 to 6 and height `h` 3 to 5, drawn once for the crack and storey; one in 16 is large, 7 to 9 wide and 6 to 8 high |
-| `c <= u < c + c/6` | **Ramp** down to the far node | The same tube, 3 wide and 3 high, its floor falling from this storey at one node to the storey below at the other: level for 4 blocks at both ends, an even slope between them, one step in two blocks |
+| `u < c` | **Gallery** | Along the line, from the floor at its one node to the floor at the other: level for 4 blocks at both ends, and between them an even slope in steps of one block. So it climbs 0 to 6 blocks over its length. Width `w` 3 to 6 and height `h` 3 to 5, drawn once for the crack and storey; one in 16 is large, 7 to 9 wide and 6 to 8 high |
+| `c <= u < c + c/6` | **Ramp** down to the far node | The same tube, 3 wide and 3 high, from this storey's floor at one node to the floor of the storey below at the other: one step in three blocks |
 | `c + c/6 <= u < c + c/3` | **Ramp** down to the near node | The same, the other way |
 | else | nothing | The crack stays shut here |
 
-**A ramp that is drawn comes to nothing** where the storey below has no chance of its own; where the same crack has a gallery or a ramp on the storey
-below, which would take the ramp's floor away over its whole length; and where the crack is shorter than 44 blocks, which would be steeper than
-nine blocks in ten. Four in ten go that way, so a sixth is drawn to keep a tenth. **A ramp keeps the row of rock under its sloping floor**, whatever
-else is hollow there. So it comes down through the hall at its foot on a bridge of rock, and can be walked to its end.
+**A ramp that is drawn comes to nothing** where the storey below has no chance of its own, and where the same crack has a gallery or a ramp on the
+storey below, which would take the ramp's floor away over its whole length. Four in ten go that way, so a sixth is drawn to keep a tenth. The
+shortest crack there can be, half a cell, is long enough for the highest ramp: no step is more than a block (the compiler checks it).
+**A passage keeps the rock under its sloping floor**, whatever else is hollow there: down to the floor at its lower end and at most six rows
+of it, as far as a great hall there can reach. So it comes down through that hall on a bank of rock, and can be walked to its end.
 
 At a node, per storey, with `a` the number of galleries and ramps that end there:
 
@@ -155,15 +161,15 @@ Each kind of rock gets one field in its row of the rocks' table (`cubara_voxel::
 keeps of a piece's width and height. For a block in rock with number `n`:
 
 ```
-rows  t < max(2, h * n / 4)
+rows  t < max(3, h * n / 4)
 half  = max(12, half(t) * n / 4)        // sixteenths
 ```
 
-A room's and a hall's radii shrink the same way, down to the gallery that runs through them. A ramp narrows and stays three rows high, which who
-jumps up a step needs. A shaft and its rim are as wide in every rock: a well that is wide in one layer and a rim that is narrow in the next leave
-no way round.
+Never under three rows: every passage has steps, and who jumps up one needs the third. A room's and a hall's radii shrink the same way, down to
+the gallery that runs through them. A shaft and its rim are as wide in every rock: a well that is wide in one layer and a rim that is narrow in the
+next leave no way round.
 
-- At 4 the piece is whole. At 2 a gallery of 4 by 4 is 2 wide and 2 high. At 0 it is a slot one or two wide and two high: a player still walks through.
+- At 4 the piece is whole. At 2 a gallery of 4 by 4 is 2 wide and 3 high. At 0 it is a slot one or two wide and three high: a player still walks through.
 - The number is read **for the block itself**, by the layer it lies in. So where a boundary slants through a gallery the wall steps in or out, and the layers stand out as ledges.
 - **It never closes a cave**, and it is all the cave knows of the rock. Until the layers are in the game it is 4 everywhere.
 
@@ -178,11 +184,11 @@ no way round.
   column: he takes out a block or two to walk in. In a sheer cliff the mouth is whole.
 - **A sinkhole** is a piece the roof does not hold: a ramp from a node up to the ground. (The other two: a drowned mouth, §4.7, and a
   volcano's pipe, §4.9.)
-  - Where: one node in 48, by a draw that asks nothing of the land. Only for such a node the ground is read. It gets a sinkhole when a
-    storey's floor lies 10 to 24 blocks under its ground and it has a gallery or a ramp there. Where the node's own column stands under
+  - Where: one node in 20, by a draw that asks nothing of the land. Only for such a node the ground is read. It gets a sinkhole when a
+    floor of its own lies 10 to 24 blocks under its ground and it has a gallery or a ramp there. Where the node's own column stands under
     still water the same draw gives a drowned mouth instead (§4.7, rule 4).
     About two per km² where the main levels reach the ground [C]; none in mountains above them.
-  - Shape: 3 wide and 3 high, rising one block in two from the storey's floor at the node, towards the lowest of the ground at eight points
+  - Shape: 3 wide and 3 high, rising one block in two from the floor at the node, towards the lowest of the ground at eight points
     32 blocks round the node. Carved for 48 blocks or until it is out of the ground. Where it comes out it leaves a hole some 3 wide and 6 to
     8 long, with the passage sloping down from one end.
   - None where the lowest of the eight points lies above the node's ground (it would not come out), where the node's ground is under 12
@@ -201,44 +207,46 @@ no way round.
    under the sea is air, like a mine under the sea, unless rule 4 drowns it.
 3. **Cave water is placed by the cave rule, in pieces that are closed by their shape:**
    - **A lake** lies in the bowl of a room or hall: the part of an ellipsoid under the floor row, 2 to 4 deep. Water fills it up to the row
-     under the floor row. Every side of that water is the bowl's rock. On storeys whose floor is at least 8 under `V`: one room in three.
-     Never at a node with a shaft or a ramp going down from it.
-   - **A stream** runs on **the river storey**: the highest storey whose floor is at least 8 under `V`. There every node with a piece and
-     no way down has a room with a lake, a pool, whatever §4.4 drew. A gallery between two pools has a channel: the row under the floor row, within 12 sixteenths of the line,
-     wherever the block above it is cave. One level of water from pool to pool, since a storey is one height.
+     under the floor row. Every side of that water is the bowl's rock. On storeys at least 8 under `V`: one room in three.
+     Never at a node with a shaft or a ramp going down from it, or with a gallery that falls within the bowl's reach.
+   - **A stream** runs on **the river storey**: the highest storey at least 8 under `V`. There every node with a piece and
+     no way down has a room with a lake, a pool, whatever §4.4 drew, and every floor lies at the storey's own height: the draw of §4.3 is 0 for a node
+     whose square has its river storey there. A gallery between two pools has a channel: the row under the floor row, within 12 sixteenths of the line,
+     wherever the block above it is cave. One level of water from pool to pool. A channel down a gallery's steps would stand open at each of them.
    - **Which way it runs** is for the eye: towards the node whose square has the lower `V`; where they are equal, towards the node with the lower hash.
 
-4. **Some caves open in the bed of a sea or a lake and are full of water.** The draw is the sinkhole's: one node in 48 (§4.6). Such a
-   node is **drowned** when its own column stands under still water (a sea or a lake: `water_top` set, `flow` 0), a storey's floor `F`
+4. **Some caves open in the bed of a sea or a lake and are full of water.** The draw is the sinkhole's: one node in 20 (§4.6). Such a
+   node is **drowned** when its own column stands under still water (a sea or a lake: `water_top` set, `flow` 0), a floor `F` of its own
    lies 10 to 24 blocks under its bed, and it has a gallery or a ramp there. Not when it has a great hall on that storey (a hall reaches
    past its cell), and not when one of the eight nodes round it passes the same draw (a sinkhole of theirs could reach in). With `L` the
    water's top in the node's column:
    - **The mouth**: a well of radius 2 or 3 at the node, from the bed down to the floor `F`. It has no roof (`open`), so the bed has a
      round hole, and the column's water stands on the cave's.
-   - **The water**: in the node's own cell of 64 blocks, every cave block from row `F - 4` (the deepest bowl) up to row `L` is water.
+   - **The water**: in the node's own cell of 96 blocks, every cave block from row `F - 7` (the lowest a gallery falls inside the cell, and
+     the bowls) up to row `L` is water.
      Above `L` a cave is air: a ramp that climbs out of the water under a shore comes up into a dry cave.
-   - **The plug**: in the outermost ring of columns of that cell, and in row `F - 5` under the whole of it, a block that would be cave
+   - **The plug**: in the outermost ring of columns of that cell, and in row `F - 8` under the whole of it, a block that would be cave
      at those heights stays rock. One block, like the seal's. So a gallery that leaves the cell goes on dry behind a block of rock, and so
      does a shaft or a ramp that goes down.
    - **The seal works both ways**: a drowned block stays rock where a column beside it is open air at its height, or holds water that
      is not the node's own (another top, or a river's; `RIVER_SEAL` holds as in rule 1). Against the node's own sea or lake nothing is
      sealed: where a drowned gallery meets a cliff under water, it opens in it.
 
-   **Why this is closed, with nothing followed.** A water block lies inside the ring and between rows `F - 4` and `L`. Under it is rock, the
+   **Why this is closed, with nothing followed.** A water block lies inside the ring and between rows `F - 7` and `L`. Under it is rock, the
    plug's row, or a cave block of the same cell and so water. Beside it is rock, the ring, a cave block of the same cell and so water, or a
    column's own water with the same top. Air is only above it. No cave of another cell is read, and nothing is filled step by step: what
    a block is follows from the node of its own cell, that node's column and eight hashes round it. So a chunk, a lone block, a coarse node
    and a far patch give one answer, from whichever side they come.
 
-   About one and a half mouths a square kilometre of shallow sea or lake [C: 244 nodes a km², one in 48, 15 of 32 heights, 0.83 with a
-   piece, five in six left by the eight nodes round]; fewer where the bed lies deep, since the storeys thin out under `V` (§4.3), and
-   none under a river. A drowned cell holds some 1,000 to 3,000 blocks of water [E].
+   About one and a half mouths a square kilometre of shallow sea or lake [C: 108 nodes a km², one in 20, 15 of 32 heights, 0.87 with a
+   piece, two in three left by the eight nodes round]; fewer where the bed lies deep, since the storeys thin out under `V` (§4.3), and
+   none under a river. A drowned cell holds some 1,500 to 4,500 blocks of water [E].
 
 So the river storey lies at least 8 blocks under every valley floor near it and never meets the river above. A stream neither starts nor ends in the open.
 
 ### 4.8 Depth
 
-The deepest storey with a chance has its floor less than 336 blocks under the valley's level. Under it the cracks are shut. The rule holds
+The deepest storey with a chance lies less than 336 blocks under the valley's level. Under it the cracks are shut. The rule holds
 at 20,000 blocks down as at 400: a chunk there finds a chance of 0 from one read of `V` and makes no list.
 What changes with depth besides is #570's: the size of the clusters.
 
@@ -295,19 +303,20 @@ cuts the two highest storeys off in every valley, so the chance went up from 0.3
 
 ```rust
 // crates/world/src/worldgen/cracks.rs
-pub const CELL: [i64; 2] = [58 * 16, 27 * 16];   // from a cell to the next along the grid's first axis, in sixteenths: 64 blocks at 25 degrees
-pub const STOREY: i32 = 32;          // blocks between floors
-pub const STOREY_BASE: i32 = 8;      // a floor row is at STOREY_BASE + STOREY * k
+pub const CELL: [i64; 2] = [87 * 16, 41 * 16];   // from a cell to the next along the grid's first axis, in sixteenths: 96 blocks at 25 degrees
+pub const STOREY: i32 = 32;          // blocks between storeys
+pub const STOREY_BASE: i32 = 8;      // storey k lies at STOREY_BASE + STOREY * k
+pub const SWAY: i32 = 3;             // a node's floor lies up to so many blocks over or under that
 pub const GALLERY_CHANCE: i32 = 86;  // of 256, on a main level
-const MAIN_ABOVE: i32 = 80;          // the main levels: floors from MAIN_BELOW under V up to MAIN_ABOVE over it
+const MAIN_ABOVE: i32 = 80;          // the main levels: storeys from MAIN_BELOW under V up to MAIN_ABOVE over it
 const MAIN_BELOW: i32 = 48;
 const DEEP_END: i32 = 336;           // no chance from here under V
 const RAMP_SHARE: i32 = 6;           // a ramp each way is drawn at the gallery's chance / RAMP_SHARE; six in ten of them are built
-const SHAFTS: i32 = 4;               // one in so many; HALLS 96. Step 4: SINKHOLES 48 (a drowned mouth's draw too). Step 6: LAKES 3
+const SHAFTS: i32 = 4;               // one in so many; HALLS 48. Step 4: SINKHOLES 20 (a drowned mouth's draw too). Step 6: LAKES 3
 // Steps 4 and 6
-const SINKHOLE_DEPTH: [i32; 2] = [10, 24];   // a storey's floor under the node's ground, or under its bed for a drowned mouth
-const DROWN_UNDER: i32 = 4;          // a drowned cell's water starts this far under its storey's floor row: the deepest bowl
-const RIVER_STOREY_UNDER: i32 = 8;   // the river storey's floor lies at least this far under V
+const SINKHOLE_DEPTH: [i32; 2] = [10, 24];   // a floor under the node's ground, or under its bed for a drowned mouth
+const DROWN_UNDER: i32 = 7;          // a drowned cell's water starts this far under its node's floor row: the lowest floor in the cell, and a bowl
+const RIVER_STOREY_UNDER: i32 = 8;   // the river storey lies at least this far under V
 
 // map/maps.rs
 pub const VALLEY_SQUARE: i32 = 512;  // one valley's level per square
@@ -317,20 +326,20 @@ pub const BARE_ROOF: i32 = 2;        // under a canyon's bare rock
 
 /// One thing that cracks have become. Places in sixteenths of a block.
 pub enum Piece {
-    Gallery { line: Line, floor: i32, wide: i32, high: i32, shut: [bool; 2] },  // shut: the ends that narrow. Step 6: a channel and its flow
-    Ramp    { line: Line, floors: [i32; 2] },                                   // at its two ends. Step 4: open, a sinkhole, no roof over it
-    Room    { at: Place, floor: i32, radii: [i32; 2], high: i32 },              // step 6: how deep its lake is
-    Shaft   { at: Place, floor: i32, radius: i32 },                             // step 6: open, a drowned mouth, no roof over it
+    /// A gallery or a ramp, from the floor at its one end to that at the other. `shut`: the ends that narrow.
+    Passage { line: Line, floors: [i32; 2], wide: i32, high: i32, shut: [bool; 2] },  // step 4: open, a sinkhole, no roof over it. Step 6: a channel and its flow
+    Room    { at: Place, floor: i32, radii: [i32; 2], high: i32 },                    // step 6: how deep its lake is
+    Shaft   { at: Place, floors: [i32; 2], radius: i32 },                             // step 6: open, a drowned mouth, no roof over it
 }
 
 /// The cracks of a world: a function of the maps' seed and the place.
-pub struct Network { /* seed, cell, chance */ }
+pub struct Network { /* the seed, and for the pictures another cell, chance or sway */ }
 
 /// What an area reads of them: the pieces whose boxes meet it, ordered by cell, storey and kind.
 pub struct Cracks { /* Vec<(Reach, Piece)> */ }
 
 impl Network {
-    /// `valley`: V of a square. Step 4 adds `ground`: a column's surface and its water, asked only for a node of the one-in-48 draw
+    /// `valley`: V of a square. Step 4 adds `ground`: a column's surface and its water, asked only for a node of the one-in-20 draw
     /// and, for a sinkhole, its eight points.
     pub fn over(&self, valley: &dyn Fn([i32; 2]) -> i32, min: [i32; 3], max: [i32; 3]) -> Cracks;
     /// Step 4. The sinkholes and the drowned mouths alone, for a job that makes no level-0 blocks (a coarse node, a far patch): one hash a node.
@@ -345,7 +354,7 @@ impl Cracks {
     pub fn carve(&self, area: Reach, number: &dyn Fn([i32; 3]) -> u8) -> Carved;
     /// Step 4. Whether the block lies in a piece without a roof.
     pub fn open(&self, x: i32, y: i32, z: i32) -> bool;
-    /// Step 6. The rows of water of the block's own cell, `[F - 4, L]`, where that cell's node is drowned (§4.7, 4).
+    /// Step 6. The rows of water of the block's own cell, `[F - 7, L]`, where that cell's node is drowned (§4.7, 4).
     pub fn drowned(&self, x: i32, z: i32) -> Option<[i32; 2]>;
 }
 ```
@@ -363,8 +372,8 @@ hollow(x, y, z, own, beside) =
     Rock                 if y > own.surface                          // not ground at all: `level0` has answered already
     Rock                 if shape(x, y, z) is Rock
     Rock                 if y > own.surface - roof(own.cover) and not open(x, y, z)       // the roof
-    in a drowned cell, for F - 5 <= y <= L (§4.7, 4):
-        Rock             if y = F - 5 or the column is in the cell's outermost ring       // the plug
+    in a drowned cell, for F - 8 <= y <= L (§4.7, 4):
+        Rock             if y = F - 8 or the column is in the cell's outermost ring       // the plug
         Rock             if a column beside is open air at y, or holds water that is not the node's own
         Water            otherwise
     Rock                 if the seal says so (§4.7, 1)
@@ -553,9 +562,9 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   `no_piece_leaves_the_cells_round_its_nodes` catches a chunk that misses a piece. `a_piece_keeps_to_its_box_and_shrinks_with_the_number`.
   `a_box_is_what_its_blocks_are`. `two_cracks_meet_only_at_a_node`.
   `the_draws_keep_their_shares` (galleries, ramps, rooms over 100,000 cracks) catches a wrong chance or a salt used twice.
-  `nothing_under_the_deep_and_nothing_over_the_main_levels`, also 20,000 blocks down. `a_gallery_can_be_walked` (a box of 0.6 by 1.8 from
-  node to node, at number 4 and at number 0, for 200 galleries) catches a step through a corner and a roof under 2.
-  `a_passage_narrows_only_to_a_dead_end`. `a_ramp_joins_two_storeys_on_foot`, `a_shaft_ends_in_open_cave` and
+  `nothing_under_the_deep_and_nothing_over_the_main_levels`, also 20,000 blocks down. `a_passage_can_be_walked_from_end_to_end` (a box of 0.6 by
+  1.8 from node to node, at the numbers 0, 2 and 4, for 250 galleries and 250 ramps, alone and with everything round them in place) catches a step
+  through a corner, a step of two and a roof under 3. `a_passage_narrows_only_to_a_dead_end`. `a_shaft_ends_in_open_cave` and
   `every_way_out_of_a_node_can_be_reached_on_foot`, with everything round them in place and in rock whose number changes every few blocks.
   `a_chunk_asks_some_dozens_of_draws`. `the_network_is_the_same_on_every_system`. In `maps_tests.rs`: `a_valleys_level_is_the_lowest_node_of_its_square`
   and `a_canyon_lifts_the_valleys_level_with_its_land`.
@@ -596,7 +605,7 @@ Each step is one PR. Steps 1 to 4 are behind a switch, `WorldGen::with_cracks`, 
   `mod.rs` (`generated_water`: the cave's half. The column's half is `WATER_FLOW.md`'s; whichever lands first makes the function),
   `places.rs` (`drowned_mouth`). The stream's look waits for #347; the water does not.
 - Tests: `cave_water_is_held` (under every cave water block and on its four sides: rock or water) catches a bowl that leaks into a shaft.
-  `a_stream_is_one_level_from_pool_to_pool`. `no_lake_over_a_way_down`. `the_river_storey_lies_under_every_bed_near_it`.
+  `a_stream_is_one_level_from_pool_to_pool` (so every floor of a river storey is). `no_lake_over_a_way_down`. `the_river_storey_lies_under_every_bed_near_it`.
   `drowned_water_is_held` (every water block of 200 drowned cells, under a sea, a lake on a hill and a lake beside a river: under it and
   on its four sides rock or water of the same top, air only above) catches a ring with a gap, a ramp that leaves through the floor, and a
   gallery that opens in a hillside under a high lake. `a_drowned_cell_is_the_same_from_every_question` (its own chunks, the chunks across
@@ -638,19 +647,19 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 | # | What we chose, as the player meets it | The alternative | Where it lives |
 |---|---|---|---|
 | 1 | Caves are passages you walk through, along cracks. Not bubbles | Keep the noise caves under a roof (the prototype on `feat/cracks`): closed bubbles nobody finds | `cracks.rs` |
-| 2 | Cracks lie some 64 blocks apart, in two directions that stand at 25 degrees to the map's axes, the whole world over | 48: more and shorter passages. 96: long straight ones. Along the axes: a town's street plan on a map, flat walls inside | `CELL` |
+| 2 | Cracks lie some 96 blocks apart, in two directions that stand at 25 degrees to the map's axes, the whole world over | 48 or 64: more and shorter passages, evenly spread. Along the axes: a town's street plan on a map, flat walls inside | `CELL` |
 | 3 | About a third of the cracks is open on a level. Most caves end after a few minutes, one in ten takes half an hour | 0.25: caves of a minute. 0.40: one cave without end under the whole land | `GALLERY_CHANCE` |
-| 4 | Levels lie 32 blocks above each other, at the same heights everywhere | 24 or 40; heights that differ by region (then a gallery ends at the region's edge) | `STOREY`, `STOREY_BASE` |
+| 4 | Levels lie some 32 blocks above each other. Each place where passages meet lies up to 3 blocks higher or lower than its level | 24 or 40; heights that differ by region (then a gallery ends at the region's edge) | `STOREY`, `STOREY_BASE`, `SWAY` |
 | 5 | Most caves lie round the height of the valley floor nearby: four levels, from 48 under it to 80 above it | The fallback of §12.22.9: fixed heights above the sea | `MAIN_BELOW`, `MAIN_ABOVE`, `VALLEY_SQUARE` |
 | 6 | High mountains are solid. Their caves are in their feet | Levels that follow the ground up: caves in every peak, and more to draw where the gate is tightest | the same window |
 | 7 | Under the main levels the caves thin out and stop some 340 blocks under the valley | Stop at 200. Or never stop: a thin deep without end | `DEEP_END` |
-| 8 | You walk upright everywhere: at least 2 high and 1 wide, mostly 3 to 5 high and 3 to 6 wide | The real sizes (most passages under 2.4 m [S]) with places to crawl. The game has no crawling | the sizes in `cracks.rs` |
-| 9 | Floors are level. Sloping passages join the levels on foot; shafts are drops, which join nearly all caves into one for who climbs down | Galleries that climb and fall along their length. One shaft in 32 places, or none: the caves stay apart for him too, more or less (§5) | `RAMP_SHARE`, `SHAFTS` |
+| 8 | You walk upright everywhere: at least 3 high and 1 wide, mostly 3 to 5 high and 3 to 6 wide | The real sizes (most passages under 2.4 m [S]) with places to crawl. The game has no crawling | the sizes in `cracks.rs` |
+| 9 | A gallery climbs or falls by up to 6 blocks along its way, in steps of one. Sloping passages join the levels on foot; shafts are drops, which join nearly all caves into one for who climbs down | Every floor flat, like a building's. One shaft in 32 places, or none: the caves stay apart for him too, more or less (§5) | `SWAY`, `RAMP_SHARE`, `SHAFTS` |
 | 10 | Where three or more passages meet there is a room, and now and then a great hall, one per 500 by 500 blocks | No halls. Or halls as a place of their own, with their own rules | `ROOM`, `HALL`, `HALLS` |
 | 11 | The rock decides how wide a cave is, and never closes it. A third of the rocks leaves it whole, a third halves it, a third leaves a slot | A rock that closes caves: he said a cave goes through every layer. Or no effect at all | `cave` in `rock::ROCKS` |
 | 12 | The ground has no holes, but for a sloping one you can walk into, about two a square kilometre of low land | None: the only ways in are cliffs and digging. Or twice as many. Or open shafts you can fall into | `SINKHOLES`, `SINKHOLE_DEPTH` |
 | 13 | A canyon's rock wall shows cave mouths in rows | Roof 8 there too: mouths only in sheer cliffs | `BARE_ROOF` |
-| 14 | Most caves under a sea or a lake are dry, behind 8 blocks of rock. Here and there the bed has a round hole, and the cave under it is full of water for the 64 blocks of its own cell, with the dry cave going on behind one block of rock. About one or two such holes a square kilometre of shallow water | All dry: no cave opens under water. All flooded, as today. Or more of them, or a drowned cave two cells wide | `SINKHOLES`, `DROWN_UNDER`, the drowned rows in `hollow` |
+| 14 | Most caves under a sea or a lake are dry, behind 8 blocks of rock. Here and there the bed has a round hole, and the cave under it is full of water for the 96 blocks of its own cell, with the dry cave going on behind one block of rock. About one or two such holes a square kilometre of shallow water | All dry: no cave opens under water. All flooded, as today. Or more of them, or a drowned cave two cells wide | `SINKHOLES`, `DROWN_UNDER`, the drowned rows in `hollow` |
 | 15 | Low rooms hold lakes, one in three. One level under the valley floor has streams in its galleries. Deeper it is dry | A water table: everything under the river's level under water. Or no water | `LAKES`, `RIVER_STOREY_UNDER` |
 | 16 | A stream is level water that looks as if it runs. It pushes nothing and falls nowhere | Streams that run downhill with falls, when the flow rules can carry that | a stream's `flow` in `generated_water` |
 | 17 | A cave shows the ore of its layers as richly as it lies far from the land's surface | Cave walls count as surface: only small clusters near a cave | #570's distance rule |
@@ -663,7 +672,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 - **Water simulated to make caves.** A real cave is the path water took. Here the valley's level stands in for it: one number a square.
 - **More about the rock than one number.** No layer a cave follows, no rock a cave avoids. His words.
 - **Cracks that show at the surface** as small canyons. #535's decisions 2 to 5 became the giant canyons.
-- **Places to crawl, tilted galleries, galleries that follow a layer's dip.**
+- **Places to crawl, galleries that follow a layer's dip.**
 - **Open shafts in the ground.** A hole to fall into, and a free way down a canyon's rim.
 - **Waterfalls, water that rises, a current.** The flow rules' own (§8.2).
 - **A water table, or a drowned cave longer than its cell.** Both need the water followed from cave to cave. A drowned cell is closed by its own border instead (§4.7, rule 4).
@@ -679,8 +688,9 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
    of low land. A player may walk a long time over closed ground. Steps 2 and 4 count the ways in round the gate eyes and the start. The
    levers: `SINKHOLES`, and a roof of 2 under any steep column. How many are enough is the owner's to see (set 4).
 2. **The grid may still show.** At 25 degrees it no longer looks like streets (§11, set 1), but every crack runs roughly one of two ways, and nodes
-   lie some 64 apart. The levers that are left cost little: more jitter, a diagonal in one cell in four.
-3. **Mouths in rows at exactly 32 blocks** may look made in a wall 390 high. A height that differs by square would end galleries at the square's edge.
+   lie some 96 apart. The levers that are left cost little: more jitter, a diagonal in one cell in four.
+3. **Mouths in rows some 32 blocks apart** may still look made in a wall 390 high. A height that differs by square would end galleries at the
+   square's edge; a larger `SWAY` makes galleries steeper.
 4. **The cost is measured on GitHub's machine only** (§7). The block asked alone gets slower (30 ns against some 10)
    if the memo misses often; the mesher's looks across a chunk's border are the case to measure.
 5. **How much cave is a balance on an edge.** From 0.30 to 0.35 one cave in ten grows from ten minutes to an hour, and every rule that joins or parts
@@ -691,7 +701,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 8. **Two cave rules in the code**, one of them only in the tests. The pit machinery is tested mostly on caves the game no longer has;
    that is why every machinery test also runs once on a land with sinkholes (§9, group A).
 9. **Step 8 is not designed.** Until it is, a canyon seen from its other rim shows no caves.
-10. **A drowned cave ends at a flat wall.** One block of rock on the border of a cell of 64 blocks holds its water, across whatever
-    gallery is there. A diver finds every way shut after 20 to 50 blocks; from the dry side it is a dead end that floods the cave when
+10. **A drowned cave ends at a flat wall.** One block of rock on the border of a cell of 96 blocks holds its water, across whatever
+    gallery is there. A diver finds every way shut after 25 to 75 blocks; from the dry side it is a dead end that floods the cave when
     he digs through it. Where a neighbour's great hall reaches into the cell, that wall stands across the hall. Nothing of it has been
     drawn or dived.

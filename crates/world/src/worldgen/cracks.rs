@@ -71,9 +71,13 @@ const RAMP: i32 = 3;
 const LEAST_ROWS: i64 = 3;
 /// A passage is level for so many blocks at both its ends.
 const LANDING: i32 = 4;
-/// A shorter crack gets no ramp: from the highest floor there can be to the lowest it
-/// would go down steeper than nine blocks in ten.
-const RAMP_LEAST: i32 = 52;
+/// So the shortest crack there can be, of half a cell, is long enough for the highest
+/// ramp: no step of it is more than a block.
+const _: () = {
+    let least = (STOREY + 2 * SWAY + 2 * LANDING) as i64 * BLOCK;
+    let [a, b] = CELL;
+    assert!(a * a + b * b >= 4 * least * least);
+};
 
 /// A room's radii along the two axes, and its height: where three or four passages
 /// meet, where two do, and at a dead end.
@@ -88,8 +92,10 @@ const CHAMBERS: i32 = 2;
 /// two passages or more meet.
 const HALL: [[i32; 2]; 2] = [[20, 44], [14, 24]];
 const HALLS: i32 = 48;
-/// How far along a passage the hall at its end can reach, bends and all.
+/// How far along a passage the hall at its end can reach, bends and all; and how much
+/// rock stays standing there under a passage that climbs.
 const HALL_REACH: i64 = 56 * BLOCK;
+const BANK: i32 = 6;
 /// The radius of a shaft, and one in so many of the places that can have one does.
 const SHAFT: [i32; 2] = [2, 3];
 const SHAFTS: i32 = 4;
@@ -330,14 +336,15 @@ impl Piece {
     /// a passage keeps a slit of its least width and three rows, and a shaft all of
     /// it.
     pub fn rows(&self, x: i32, z: i32, number: u8) -> Range<i32> {
-        self.column(x, z, number).0
+        let [rows, _] = self.column(x, z, number);
+        rows
     }
 
-    /// Those rows, and whether the row under them is held in its place as rock,
-    /// whatever else is hollow there. It is under a passage that climbs, as far as a
-    /// great hall at its lower end can reach: so it goes up through the hall on a
-    /// bridge of rock and can be walked to its end.
-    fn column(&self, x: i32, z: i32, number: u8) -> (Range<i32>, bool) {
+    /// Those rows, and the ones under them that stay rock whatever else is hollow
+    /// there. A passage that climbs has them as far as a great hall at its lower end can
+    /// reach: so it goes up through the hall on a bank of rock, and can be walked to its
+    /// end.
+    fn column(&self, x: i32, z: i32, number: u8) -> [Range<i32>; 2] {
         let (to, number) = (middle(x, z), i64::from(number));
         let whole = i64::from(WHOLE);
         match *self {
@@ -361,9 +368,13 @@ impl Piece {
                 let open = arch(off2, [wide, high], rows, left);
                 let floor = floor_along([a, b], along, end);
                 let from_low = if a <= b { along } else { end - along };
-                let bridge = HALL_REACH.min(end - i64::from(LANDING) * BLOCK);
-                let is_held = open > 0 && floor > a.min(b) && from_low < bridge;
-                (floor..floor + open, is_held)
+                let bank = HALL_REACH.min(end - i64::from(LANDING) * BLOCK);
+                let foot = if open > 0 && from_low < bank {
+                    a.min(b).max(floor - BANK)
+                } else {
+                    floor
+                };
+                [floor..floor + open, foot..floor]
             }
             Piece::Room {
                 at,
@@ -377,12 +388,13 @@ impl Piece {
                 let [x, z] = [to[0] - at[0], to[1] - at[1]];
                 let out = x * x * b + z * z * a;
                 if out >= a * b {
-                    return (floor..floor, false);
+                    return [floor..floor, floor..floor];
                 }
                 // How high the roof is over this column's middle; a row is open when
                 // its own middle lies under that.
                 let up = (h * (a * b - out) / (a * b)).isqrt();
-                (floor..floor + ((up + BLOCK / 2) / BLOCK) as i32, false)
+                let open = ((up + BLOCK / 2) / BLOCK) as i32;
+                [floor..floor + open, floor..floor]
             }
             // As wide in every rock. The rock at its rim need not be the rock of its
             // well, and the way round has to be whole beside the widest.
@@ -397,7 +409,7 @@ impl Piece {
                     off2 if off2 <= rim * rim => top..top + RIM_HIGH,
                     _ => top..top,
                 };
-                (rows, false)
+                [rows, foot..foot]
             }
         }
     }
@@ -480,8 +492,8 @@ impl Cracks {
             if !reach.holds([x, y, z]) {
                 continue;
             }
-            let (rows, is_held) = piece.column(x, z, WHOLE);
-            if is_held && y == rows.start - 1 {
+            let [rows, held] = piece.column(x, z, WHOLE);
+            if held.contains(&y) {
                 return false;
             }
             // What a lower number leaves is part of what the highest does.
@@ -508,12 +520,13 @@ impl Cracks {
             let [x1, y1, z1] = [0, 1, 2].map(|a| reach.max[a].min(area.max[a]));
             for z in z0..=z1 {
                 for x in x0..=x1 {
-                    let (rows, is_held) = piece.column(x, z, WHOLE);
+                    let within = |rows: Range<i32>| rows.start.max(y0)..rows.end.min(y1 + 1);
+                    let [rows, stays] = piece.column(x, z, WHOLE).map(within);
                     let [hollow, held] = &mut columns[area.column(x, z)];
-                    if is_held && (y0..=y1).contains(&(rows.start - 1)) {
-                        *held |= 1 << (rows.start - 1 - area.min[1]);
+                    for y in stays {
+                        *held |= 1 << (y - area.min[1]);
                     }
-                    for y in rows.start.max(y0)..rows.end.min(y1 + 1) {
+                    for y in rows {
                         let number = number([x, y, z]);
                         if number == WHOLE || piece.rows(x, z, number).contains(&y) {
                             *hollow |= 1 << (y - area.min[1]);
@@ -855,9 +868,8 @@ impl<'a> Job<'a> {
     }
 
     /// **What a crack is on a storey.** A ramp that is drawn is only there where the
-    /// storey under it has caves and this crack is shut on it, since a gallery along
-    /// the same line would take the ramp's floor away; and where the crack is long
-    /// enough to go down on foot.
+    /// storey under it has caves and this crack is shut on it: a gallery along the
+    /// same line would take the ramp's floor away.
     fn way(&self, crack: Crack, storey: i32) -> Way {
         let way = self.drawn(crack, storey);
         if !matches!(way, Way::Ramp(_)) {
@@ -865,8 +877,7 @@ impl<'a> Job<'a> {
         }
         let is_free =
             self.chance(crack, storey - 1) > 0 && self.drawn(crack, storey - 1) == Way::Shut;
-        let is_long = || self.net.line(crack).length() >= i64::from(RAMP_LEAST) * BLOCK;
-        if is_free && is_long() {
+        if is_free {
             way
         } else {
             Way::Shut

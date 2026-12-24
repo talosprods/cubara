@@ -15,7 +15,8 @@
 //! - `section-*.ppm`: an upright cut from that valley through the highest hill
 //!   beside it, every storey. What lies in 64 blocks of depth is seen in it;
 //! - `walk-*.ppm`: what a person sees in two galleries of that storey, the nearest one
-//!   and the one that climbs most. With a light of its own, not the game's.
+//!   and the one that climbs most, and `hall-*.ppm` in the three great halls that are
+//!   nearest. With a light of its own, not the game's.
 //!
 //! What one can walk through without digging has one colour, the same in a plan and a
 //! section; a cave of less than 150 blocks is grey. To standard output go the numbers
@@ -587,6 +588,29 @@ fn two_walks(cracks: &Cracks, storey: i32, [x, z]: [i32; 2]) -> [Piece; 2] {
     [near[0].2, steepest.expect("a gallery").2]
 }
 
+/// The three great halls nearest a place: an eye on the floor of each, near its side,
+/// that looks across it.
+fn three_halls(cracks: &Cracks, [x, z]: [i32; 2]) -> Vec<([f64; 3], [f64; 2])> {
+    let mut near: Vec<(i64, [f64; 3])> = Vec::new();
+    for (_, piece) in cracks.pieces() {
+        if let Piece::Room {
+            at,
+            floor,
+            radii: [a @ 20.., 20..],
+            ..
+        } = *piece
+        {
+            let [px, pz] = block(at);
+            let off = i64::from(px - x).pow(2) + i64::from(pz - z).pow(2);
+            let [hx, hz] = at.map(|v| v as f64 / 16.0);
+            near.push((off, [hx - f64::from(a) * 0.8, f64::from(floor) + 1.62, hz]));
+        }
+    }
+    near.sort_by_key(|n| n.0);
+    near.truncate(3);
+    near.into_iter().map(|(_, eye)| (eye, [1.0, 0.0])).collect()
+}
+
 /// How far one sees straight on in a gallery: the longest of the level looks within ten
 /// degrees of the way ahead, from eight places in each of 150 galleries.
 fn sight(net: &Network, valley: &dyn Fn([i32; 2]) -> i32, cracks: &Cracks, storey: i32) -> String {
@@ -888,6 +912,12 @@ fn main() {
             "  one sees straight on in a gallery at 50 / 75 / 90% of the places and at the most: {} blocks",
             sight(&net, &valley, cracks, floor)
         );
+        if name == "chosen" {
+            for (k, (eye, ahead)) in three_halls(cracks, [x, z]).into_iter().enumerate() {
+                look(&round(&net, &valley, eye), eye, ahead)
+                    .write(&folder.join(format!("hall-{k}.ppm")));
+            }
+        }
         // Two galleries of the chosen kind, the same two with flat floors, and two of
         // the other cells.
         let chosen = *walks.get_or_insert_with(|| two_walks(cracks, floor, [x, z]));
