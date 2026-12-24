@@ -8,12 +8,14 @@
 //! cargo run --release -p cubara-world --example canyon_views -- floors
 //! cargo run --release -p cubara-world --example canyon_views -- levels
 //! cargo run --release -p cubara-world --example canyon_views -- map river 1 0 out.bmp [blocks a pixel]
+//! cargo run --release -p cubara-world --example canyon_views -- rim 109400 28200 1 0
 //! ```
 //!
 //! `floors`: the same for one narrow and one wide canyon with each of the floors a
 //! canyon can have (§12.21.13). `levels`: how the river falls along each canyon.
 //! `map`: the first canyon of a cell from straight above, its floor of one kind, every
-//! other pool a shade darker.
+//! other pool a shade darker. `rim`: from a column on a floor (X Z) out over the wall
+//! that way (DX DZ), where one first stands on the land above and looks back down.
 //!
 //! A view point is found by looking: from places along the canyon rays are
 //! walked over the ground the world has there, and the place whose picture shows
@@ -413,8 +415,40 @@ fn map(gen: &WorldGen, plan: &CellPlan, k: usize, step: i32, path: &str) {
     }
 }
 
+/// Where one stands on the rim: from `at` outwards along `way`, the first column as
+/// high as any within 500 blocks of there but three.
+fn rim(gen: &WorldGen, at: [f64; 2], way: [f64; 2]) {
+    let land = Land {
+        gen,
+        seen: RefCell::default(),
+    };
+    let long = (way[0] * way[0] + way[1] * way[1]).sqrt();
+    let on = |t: f64| [at[0] + way[0] / long * t, at[1] + way[1] / long * t];
+    let high = |t: f64| land.at(on(t)[0], on(t)[1]);
+    let top = (0..1200)
+        .map(|t| high(f64::from(t)))
+        .fold(f64::MIN, f64::max);
+    let t = (0..1200).map(f64::from).find(|t| high(*t) >= top - 3.0);
+    let t = t.expect("a rim");
+    let [x, z] = on(t);
+    let y = f64::from(gen.surface_height(x.floor() as i32, z.floor() as i32)) + 2.6;
+    let (dx, dz) = (-way[0] / long * 0.96, -way[1] / long * 0.96);
+    println!("--eye {x:.1},{y:.1},{z:.1} --look {dx:.3},-0.280,{dz:.3}   ({t} blocks out)");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, x, z, dx, dz] = &args[..] {
+        if what == "rim" {
+            let of = |v: &String| v.parse::<f64>().expect("a number");
+            let gen = WorldGen::with_maps(
+                DEFAULT_SEED,
+                Maps::with_canyon_floors(maps_seed(DEFAULT_SEED), Floors::Drawn),
+            );
+            rim(&gen, [of(x), of(z)], [of(dx), of(dz)]);
+            return;
+        }
+    }
     if let [what, kind, ci, cj, path, rest @ ..] = &args[..] {
         if what == "map" {
             let floors = match kind.as_str() {

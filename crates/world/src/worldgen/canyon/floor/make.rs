@@ -37,6 +37,8 @@ struct Shape {
     top: f64,
     /// From how wide a bar is green behind its sand, blocks.
     green: f64,
+    /// Half an island's length and half its width, as shares of the floor's half width.
+    isle: ((f64, f64), (f64, f64)),
     /// How long the waves of the shore are, blocks.
     shore: f64,
     /// The river of a green floor: its half width, its depth and the sand beside it.
@@ -69,6 +71,7 @@ impl Shape {
                 rise: 0.3,
                 top: 2.4,
                 green: 5.0,
+                isle: ((0.9, 1.4), (0.13, 0.18)),
                 shore: 46.0,
                 stream: (6.0, 2.6, 2.0),
                 blend: (10.0, 8.0),
@@ -82,11 +85,12 @@ impl Shape {
                 step: 8,
                 deep: DEEP,
                 shelf: 60.0,
-                sand: 10.0,
+                sand: 16.0,
                 bar: 0.19,
-                rise: 0.17,
+                rise: 0.11,
                 top: 3.6,
-                green: 18.0,
+                green: 32.0,
+                isle: ((0.36, 0.66), (0.075, 0.125)),
                 shore: 150.0,
                 stream: (13.0, 3.6, 5.0),
                 blend: (40.0, 16.0),
@@ -119,13 +123,8 @@ const BEND: f64 = 0.1;
 
 /// The narrowest half width of a floor with islands, blocks, and the chance of one in
 /// a bend that has room for it. PROVISIONAL.
-const ISLES_FROM: f64 = 40.0;
-const ISLE_CHANCE: f64 = 0.8;
-
-/// Half an island's length and half its width, as shares of the floor's half width.
-/// PROVISIONAL.
-const ISLE_LONG: (f64, f64) = (0.36, 0.66);
-const ISLE_WIDE: (f64, f64) = (0.075, 0.125);
+const ISLES_FROM: f64 = 48.0;
+const ISLE_CHANCE: f64 = 0.9;
 
 /// One point of a river's own line.
 #[derive(Clone, Copy, Debug)]
@@ -653,7 +652,7 @@ impl Isle {
 /// The islands beside line `of`, `line`: at the inside of its bends, and one in the
 /// middle of a long way without a bend; never two beside each other, and none where
 /// another river as large runs in.
-fn isles(seed: u64, canyon: &Canyon, of: u32, line: &Line) -> Vec<Isle> {
+fn isles(seed: u64, canyon: &Canyon, shape: &Shape, of: u32, line: &Line) -> Vec<Isle> {
     let foot = line.mid[line.mid.len() - 1].up;
     let whole = |m: &Mid| {
         let at = [m.at[0].floor() as i32, m.at[1].floor() as i32];
@@ -711,10 +710,10 @@ fn isles(seed: u64, canyon: &Canyon, of: u32, line: &Line) -> Vec<Isle> {
             line: of,
             up: m.up,
             aside: turned * m.floor * lerp((0.34, 0.46), lo01(g)),
-            long: m.floor * lerp(ISLE_LONG, hi01(g)),
-            wide: m.floor * lerp(ISLE_WIDE, hi01(h)),
+            long: m.floor * lerp(shape.isle.0, hi01(g)),
+            wide: m.floor * lerp(shape.isle.1, hi01(h)),
         };
-        let free = |o: &Isle| o.up - isle.up > o.long + isle.long + 0.6 * m.floor;
+        let free = |o: &Isle| o.up - isle.up > o.long + isle.long + 0.3 * m.floor;
         if out.last().is_none_or(free) {
             out.push(isle);
         }
@@ -922,7 +921,7 @@ pub(crate) fn make(
         pool = pools(river, shape.pool);
         if kind == FloorKind::River {
             for (k, line) in lines.iter().enumerate().filter(|(_, line)| line.joined) {
-                islands.extend(isles(seed, canyon, k as u32, line));
+                islands.extend(isles(seed, canyon, &shape, k as u32, line));
             }
         }
     }
@@ -1085,7 +1084,7 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
             let towards = if m.aside < 0.0 { -m.turn } else { m.turn };
             let bend = smoothstep((towards - BEND) / 0.3);
             let wave = noise(salts::FLOOR_SHORE, shape.shore);
-            let strip = shape.sand * (1.0 + 1.2 * wave);
+            let strip = shape.sand * (1.0 + 1.1 * wave);
             let bar = shape.bar * p.floor * (1.0 + 0.6 * wave);
             let sand = lerp((strip, bar), bend).max(0.0) * open;
             let e = wide - p.d - sand;
@@ -1155,7 +1154,9 @@ fn node(seed: u64, shape: &Shape, kind: FloorKind, isles: &[Isle], spot: &Spot) 
 
     // Fallen rock against the wall, in fans: the higher the wall the more, never
     // into the river's channel, and none where a side river comes in.
-    let fan = noise(salts::FLOOR_SCREE, shape.fan);
+    // (By how far along the wall alone, or a fan would lie loose from it.)
+    let side = if m.aside < 0.0 { 0.5 } else { 64.5 };
+    let fan = gradient_noise(seed + salts::FLOOR_SCREE, m.up / shape.fan, side);
     let fan = match kind {
         FloorKind::River => smoothstep((fan + 0.05) / 0.6),
         _ => 0.25 + 0.75 * smoothstep((fan + 0.35) / 0.8),
