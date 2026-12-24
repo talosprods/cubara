@@ -423,6 +423,10 @@ pub fn edit_facts(
     (land.class(block), sky_top(world, land, x, z))
 }
 
+/// One edit that changes what its block is to light: where, what the block
+/// was to light, and what it is.
+type Changed = ([i32; 3], (LightPass, u8), (LightPass, u8));
+
 /// **The chunks a batch of edits changes the light of** (`docs/LIGHT.md`
 /// §5.5): [`note`](Self::note) each edit before it is made, then ask for the
 /// [`chunks`](Self::chunks) when all are.
@@ -445,9 +449,8 @@ pub struct EditLight {
     /// Where daylight fell to in a chunk column before the first edit of the
     /// batch that can move a top there.
     before: BTreeMap<[i32; 2], SkyTops>,
-    /// The edits that change what their block is to light: where, what it
-    /// was, and what it is.
-    changed: Vec<([i32; 3], (LightPass, u8), (LightPass, u8))>,
+    /// The edits that change what their block is to light.
+    changed: Vec<Changed>,
 }
 
 impl EditLight {
