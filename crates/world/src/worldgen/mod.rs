@@ -877,6 +877,9 @@ pub struct WorldGen {
     /// Set by [`remembering`](Self::remembering): the columns of the tile's
     /// area that were asked for.
     columns: Option<std::sync::Arc<columns::Columns>>,
+    /// The caves along the cracks, in a world that has them instead of the noise's
+    /// ([`with_cracks`](Self::with_cracks)).
+    cracks: Option<CrackCaves>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -964,6 +967,7 @@ impl WorldGen {
     pub fn with_maps(seed: u64, maps: std::sync::Arc<map::maps::Maps>) -> Self {
         debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         let rock = maps.canyon_rock();
+        let cracks = maps.has_cracks().then(|| CrackCaves::over(&maps));
         Self {
             seed,
             maps,
@@ -974,6 +978,7 @@ impl WorldGen {
             canyon: None,
             rock,
             columns: None,
+            cracks,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1086,6 +1091,7 @@ impl WorldGen {
                 .canyon_patch(min, max, map::maps::reads_walls(q), f64::from(q) / 2.0),
             rock: self.rock.clone(),
             columns: None,
+            cracks: self.cracks.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1177,6 +1183,7 @@ impl WorldGen {
             canyon: self.maps.canyon_patch(min, max, true, 0.0),
             rock: self.rock.clone(),
             columns: None,
+            cracks: self.cracks.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -2112,6 +2119,10 @@ impl WorldGen {
     /// The seal is asked only of a cave cell at or under
     /// [`water_bound`](Self::water_bound), so ground above every water costs
     /// what it did.
+    ///
+    /// **A cave along a crack does not flood** ([`with_cracks`](Self::with_cracks),
+    /// `docs/CAVES.md` §4.7): the water of a column stands over its bed and nowhere
+    /// else, and under a sea lie eight blocks of rock and then a dry cave.
     fn level0(
         &self,
         x: i32,
@@ -2127,7 +2138,7 @@ impl WorldGen {
             // `density_at`), and water only ever fills what is not solid.
             return if wet(own) { Level0::Water } else { Level0::Air };
         }
-        if !self.cave_at(x, y, z) {
+        if !self.is_cave([x, y, z], own) {
             return Level0::Ground;
         }
         // No cave opens into a river, its bed or the column beside it: the
@@ -2136,7 +2147,8 @@ impl WorldGen {
         if self.sealed_by_a_river(y, own, beside) {
             return Level0::Ground;
         }
-        if wet(own) {
+        let floods = self.cracks.is_none();
+        if floods && wet(own) {
             return Level0::Water;
         }
         if y > self.water_bound() {
@@ -2145,7 +2157,7 @@ impl WorldGen {
         let water_beside = |d: usize| {
             let [dx, dz] = GROUND_DIRECTIONS[d];
             let there = beside(d);
-            wet(there) && (y > there.surface || self.cave_at(x + dx, y, z + dz))
+            wet(there) && (y > there.surface || floods && self.cave_at(x + dx, y, z + dz))
         };
         if (0..GROUND_DIRECTIONS.len()).any(water_beside) {
             Level0::Sealed
@@ -3274,13 +3286,15 @@ impl WorldGen {
         // reaches down to the water asks, so one above it works out its own
         // 256 columns as before.
         const APRON: usize = Chunk::SIZE + 2;
-        let gen = self.tiled(
-            [origin[0] - 1, origin[2] - 1],
-            [
-                origin[0] + Chunk::SIZE as i32,
-                origin[2] + Chunk::SIZE as i32,
-            ],
-        );
+        let gen = self
+            .tiled(
+                [origin[0] - 1, origin[2] - 1],
+                [
+                    origin[0] + Chunk::SIZE as i32,
+                    origin[2] + Chunk::SIZE as i32,
+                ],
+            )
+            .over_caves(origin, origin.map(|v| v + Chunk::SIZE as i32 - 1));
         let this = &gen;
         let reaches_water = origin[1] <= this.water_bound();
         let mut surfaces = [[Ground::of_surface(i32::MAX); APRON]; APRON];
