@@ -82,6 +82,10 @@ pub struct TerrainBlocks {
     /// The ore whose clusters lie in each of those rocks, where the rock lies in
     /// layers; the rock itself where it holds none.
     pub ore: [BlockId; ROCKS.len()],
+    /// **The sapling** (`docs/SEASONS.md` §8.2): a block that is neither air
+    /// nor solid, which the ray can still find (to dig it) and the body walks
+    /// through. `AIR` in a world with no plants. One id for now, as `oak` is.
+    pub plant: BlockId,
 }
 
 impl TerrainBlocks {
@@ -111,6 +115,7 @@ impl TerrainBlocks {
                 let block = rock.ore.unwrap_or(rock.block);
                 registry.id_of(block).unwrap_or(id("cubara:stone"))
             }),
+            plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
         }
     }
 
@@ -129,7 +134,12 @@ impl TerrainBlocks {
     /// block that asks "is something standing here" asks this, an edit and a
     /// generated cell alike.
     pub fn is_solid(self, block: BlockId) -> bool {
-        block != BlockId::AIR && !self.is_water(block)
+        block != BlockId::AIR && !self.is_water(block) && !self.is_plant(block)
+    }
+
+    /// Whether `block` is a plant: there to be seen and dug, not stood on.
+    pub fn is_plant(self, block: BlockId) -> bool {
+        block != BlockId::AIR && block == self.plant
     }
 
     /// Whether `block` is water (issue #343 decision 1): the one id today.
@@ -254,7 +264,7 @@ const COARSE_TOP_SEED_MIX: u64 = 0x7E0F_5A6B_2C19_D4E3;
 /// floor, a height that every level is held to may not. The search walks
 /// only while it is in the cave, so the room costs nothing where a pit is
 /// shallow.
-const PIT_FLOOR_SEARCH: i32 = 256;
+pub(crate) const PIT_FLOOR_SEARCH: i32 = 256;
 
 /// The `y` of the highest water block of the sea (block 3.1, issue #340
 /// decision 2; `docs/PHASE3_ARCHITECTURE.md` §1). Altitude for every
@@ -3778,6 +3788,7 @@ pub(crate) mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }
@@ -4030,6 +4041,7 @@ pub(crate) mod tests {
                 height: (4, 6),
                 canopy_radius: 2,
                 density: 4,
+                leaf_reach: 6,
             }),
             ores: OreSet::EMPTY,
             grass: BlockId(1),
@@ -4037,6 +4049,7 @@ pub(crate) mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }

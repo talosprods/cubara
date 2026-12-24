@@ -140,7 +140,7 @@ fn gpu_timestamps_through_encode_scene_produce_a_real_reading() {
         &tex_view,
         &tex_sampler,
         tree_models,
-        0,
+        mesh_assets.water_paint(cubara_voxel::WaterLook::GAME),
     );
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("test-encoder"),

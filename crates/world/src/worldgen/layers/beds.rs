@@ -15,8 +15,8 @@ use cubara_voxel::rock::{DECK, ROCKS};
 
 use super::winding::Corner;
 use super::{Bed, NUMBERS};
+use crate::keep::Keep;
 use crate::worldgen::canyon::calm::WHOLE;
-use crate::worldgen::canyon::keep::Keep;
 use crate::worldgen::map::hashing::hash;
 use crate::worldgen::map::rock::{Stack, THICKNESS};
 use crate::worldgen::salts::{BED_ROCK, LENS_COUNT, LENS_PLACE, LENS_ROCK, PAGE_ORDER, WEIGHTS};

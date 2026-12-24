@@ -356,6 +356,7 @@ mod tests {
             stone: cubara_voxel::BlockId::STONE,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
+            plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
         }
     }

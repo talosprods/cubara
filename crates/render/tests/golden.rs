@@ -719,6 +719,7 @@ fn distance_fog_fades_the_far_ring_into_the_sky() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -771,6 +772,7 @@ fn a_cave_mouth_is_visible() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -817,6 +819,7 @@ fn iron_ore_is_visible_in_a_cave_wall() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -1591,6 +1594,7 @@ fn the_selected_block_shows_an_outline() {
         players: Vec::new(),
         highlighted_block: Some(hit.block),
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -1670,6 +1674,7 @@ fn a_block_being_dug_shows_cracks() {
         players: Vec::new(),
         highlighted_block: Some(hit.block),
         cracking: Some((hit.block, 0.75)),
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -1692,6 +1697,7 @@ fn a_block_being_dug_shows_cracks() {
         &world,
         Shot {
             cracking: None,
+            props: Vec::new(),
             ..shot.clone()
         },
     );
@@ -1706,6 +1712,85 @@ fn a_block_being_dug_shows_cracks() {
         assert!(changed > 1500, "cracks changed only {changed} pixels");
     }
     assert_golden("cracks", &world, shot);
+}
+
+#[test]
+fn a_sapling_stands_in_the_grass() {
+    // Two crossed pictures on a block of ground (`docs/SEASONS.md` §8.2),
+    // seen from a close camera. The terrain draws nothing for the block; the
+    // props pass does. Stood on the highest ground near the origin, well above
+    // any water, so that nothing but the sapling is new in the picture.
+    let mut world = old_land();
+    let blocks = real_blocks();
+    let ground = (0..24)
+        .flat_map(|x| (0..24).map(move |z| (x, z)))
+        .filter_map(|(x, z)| {
+            world.raycast(
+                [x as f32 + 0.5, 200.0, z as f32 + 0.5],
+                [0.0, -1.0, 0.0],
+                400.0,
+                blocks,
+            )
+        })
+        .max_by_key(|hit| {
+            (
+                hit.block[1],
+                std::cmp::Reverse((hit.block[0], hit.block[2])),
+            )
+        })
+        .expect("ground below");
+    let above = [ground.block[0], ground.block[1] + 1, ground.block[2]];
+    world.set_block(above[0], above[1], above[2], blocks.plant);
+    let at = [
+        above[0] as f32 + 0.5,
+        above[1] as f32 + 0.4,
+        above[2] as f32 + 0.5,
+    ];
+    let eye = glam::vec3(at[0] - 0.9, above[1] as f32 + 1.3, at[2] - 0.9);
+    let target = glam::vec3(at[0] + 0.2, above[1] as f32 - 0.2, at[2] + 0.2);
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width: 960,
+        height: 540,
+        region_radius: 3,
+        orbit_t: 0.0,
+        camera: Some((eye.as_dvec3(), target - eye)),
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        props: vec![above],
+        hotbar: None,
+        panel: None,
+        health: None,
+        breath: None,
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons: Vec::new(),
+        anchor: None,
+        menu: None,
+        lighting: Lighting::default(),
+    };
+    let with = render_world(&world, shot.clone());
+    let without = render_world(
+        &world,
+        Shot {
+            props: Vec::new(),
+            ..shot.clone()
+        },
+    );
+    if let (Some(a), Some(b)) = (with, without) {
+        let changed = a
+            .pixels
+            .chunks(4)
+            .zip(b.pixels.chunks(4))
+            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 40))
+            .count();
+        eprintln!("pixels the sapling changed: {changed}");
+        assert!(changed > 2000, "the sapling changed only {changed} pixels");
+    }
+    assert_golden("sapling", &world, shot);
 }
 
 #[test]
@@ -1752,6 +1837,7 @@ fn items_show_their_icons() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: Some(hotbar),
         panel: None,
         health: None,
@@ -1836,6 +1922,7 @@ fn metal_icons_tell_steel_from_iron() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: Some(hotbar),
         panel: None,
         health: None,
@@ -1917,6 +2004,7 @@ fn the_hotbar_shows_slots_counts_and_the_held_one() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: Some(hotbar),
         panel: None,
         health: None,
@@ -2049,6 +2137,7 @@ fn the_inventory_screen_shows_slots_a_recipe_and_the_cursor() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2148,6 +2237,7 @@ fn the_inventory_fits_a_small_window_and_is_drawn_where_it_is_hit() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2312,6 +2402,7 @@ fn an_item_name_shows_beside_the_cursor() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2372,6 +2463,7 @@ fn the_crosshair_marks_the_centre_of_the_screen() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -2423,6 +2515,7 @@ fn hearts_show_health_including_a_half() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: Some([None; 9]),
         panel: None,
         health: Some((13, 20)),
@@ -2475,6 +2568,7 @@ fn bubbles_show_the_breath_that_is_left() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: Some([None; 9]),
         panel: None,
         health: Some((13, 20)),
@@ -2578,6 +2672,7 @@ fn the_furnace_screen_shows_input_fuel_and_output() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2694,6 +2789,7 @@ fn a_furnace_shows_its_flame_and_progress() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         health: None,
         breath: None,
@@ -2787,6 +2883,7 @@ fn distinct_materials_render_with_distinct_textures() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -2939,6 +3036,7 @@ fn three_players_stand_in_front_of_the_camera() {
         ],
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -4418,6 +4516,7 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
         }],
         highlighted_block: Some(add3(outline_block)),
         cracking: Some((add3(crack_block), 0.6)),
+        props: Vec::new(),
         hotbar: None,
         panel: None,
         health: None,
@@ -4479,6 +4578,7 @@ fn drawn_fraction(frame: &Frame, shot: &Shot) -> f64 {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
+        props: Vec::new(),
         ..shot.clone()
     };
     let sky = {
@@ -6008,6 +6108,7 @@ const UNDER_WATER: cubara_render::WaterView = cubara_render::WaterView {
     under_water: true,
     depth: 0.6,
     join: None,
+    clock: 0.0,
 };
 
 /// Whether the world's block at `eye` is water: the scenes below that say
@@ -7333,6 +7434,53 @@ fn the_gradient_meets_the_haze_at_the_horizon() {
             );
         }
     }
+}
+
+#[path = "common/river.rs"]
+mod river;
+
+/// The hand-built river of `common/river.rs` from one of its eyes, `clock`
+/// seconds after its water began to run.
+fn river_frame(eye: &str, nodes: Vec<MeshedNode>, clock: f64) -> Option<Frame> {
+    let shot = Shot {
+        width: 960,
+        height: 540,
+        camera: river::camera(eye),
+        water: cubara_render::WaterView {
+            clock,
+            ..Default::default()
+        },
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(nodes, shot)
+}
+
+/// `docs/WATER_FLOW.md` section 7.3: a river that slopes, with streaks the
+/// way it runs, across the grid and along it, foam on its rapids, a fall with
+/// a white foot, and the pool still around it.
+#[test]
+fn a_river_runs_down_its_valley() {
+    let nodes = || river::valley(&real_registry());
+    assert_frame_golden("river_valley", river_frame("valley", nodes(), 0.0));
+    assert_frame_golden("river_from_its_bank", river_frame("river", nodes(), 0.5));
+}
+
+/// `docs/WATER_FLOW.md` T32: a fall is seen before the water behind it,
+/// whichever of the nodes they are in came first; and so is the river over
+/// its lip, whose slopes this eye sees one behind the other.
+#[test]
+fn a_fall_before_the_sea() {
+    let nodes = river::valley(&real_registry());
+    let mut backwards = river::valley(&real_registry());
+    backwards.reverse();
+    let frame = river_frame("fall", nodes, 0.5);
+    let other = river_frame("fall", backwards, 0.5);
+    if let (Some(frame), Some(other)) = (&frame, &other) {
+        let diff = headless::compare(&frame.pixels, &other.pixels, 0);
+        assert_eq!(diff.differing_fraction, 0.0, "the nodes' order shows");
+    }
+    assert_frame_golden("fall_before_the_sea", frame);
 }
 
 /// The night's sky over the far land: the moon, the stars, the horizon low.

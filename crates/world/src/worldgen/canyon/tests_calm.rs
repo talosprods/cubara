@@ -29,6 +29,7 @@ fn blocks() -> TerrainBlocks {
         soil: BlockId(2),
         stone: BlockId(3),
         water: BlockId(4),
+        plant: BlockId::AIR,
         rock: std::array::from_fn(|k| BlockId(ROCK + k as u16)),
         ore: std::array::from_fn(|k| BlockId(ORE + k as u16)),
     }
