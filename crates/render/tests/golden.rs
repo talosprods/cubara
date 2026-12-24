@@ -7059,8 +7059,9 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
 /// light, so that the hour does not take it away again. The dark is a share
 /// of the hour's light and so has its colour, the moon's blue by night and
 /// the sun's white at noon; what is one at every hour is the brightest of
-/// its three colours. And where the hour's own light is under that floor, a
-/// cave is as bright as the open and no brighter.
+/// its three colours. And the floor lifts nothing over the light it has:
+/// under a light fainter than the floor a face is as faint as that light, in
+/// the open and in a cave alike.
 #[test]
 fn the_darkest_cave_is_one_at_noon_and_midnight() {
     // The floor's three colours in the middle of the picture, and all of
@@ -7108,23 +7109,30 @@ fn the_darkest_cave_is_one_at_noon_and_midnight() {
     );
 
     // A light fainter than the floor, which no hour of the day is (the
-    // darkest face of the day is a ceiling at midnight, just over it): there
-    // the dark may not be brighter than the open it is the dark of.
+    // faintest of the day is on a ceiling at midnight, just over it), and
+    // white as noon's is. The open is as much fainter than at noon as its
+    // light is, not lifted to the floor, and a cave is the same.
     let faint = Lighting {
-        ambient_low: 0.3 * floor,
-        ambient_high: 0.3 * floor,
+        ambient_low: 0.5 * floor,
+        ambient_high: 0.5 * floor,
         ambient_color: glam::Vec3::ONE,
         diffuse_weight: 0.0,
         ..clear_hour(None)
     };
     let (seen, hour) = darkest(faint).expect("a GPU");
     assert!(
-        hour < 0.5 * floor,
+        hour < 0.6 * floor,
         "the faint light is {hour}, the floor {floor}"
     );
     assert!(
         (0.9..1.1).contains(&seen),
         "in a light under the floor a cave is {seen} of the open"
+    );
+    let open = |lighting: Lighting| all(light(15, lighting).expect("a GPU"));
+    let lifted = (open(faint) / open(clear_hour(Some(0.5)))) / (hour / noon);
+    assert!(
+        (0.85..1.2).contains(&lifted),
+        "under a light of {hour} the open is drawn {lifted} times as bright as that light"
     );
 }
 

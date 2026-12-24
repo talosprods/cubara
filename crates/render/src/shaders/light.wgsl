@@ -28,9 +28,9 @@ fn sky_curve(level: f32) -> f32 {
 // multiplies by again, so the darkest cave is as bright at midnight as at
 // noon and does not go black when the sun sets over it. As bright in the
 // brightest of its three colours: this is one number, so the dark keeps the
-// colour of the hour's light, the moon's blue by night. Never more than the
-// face's own light: under a light fainter than the floor a cave is as dark
-// as the open, not brighter.
+// colour of the hour's light, the moon's blue by night. And it lifts
+// nothing over the light a face has: under a light fainter than the floor
+// a face keeps that light, in the open and in a cave alike.
 fn seen_light(sky: f32, face: vec3<f32>) -> f32 {
     let hour = max(face.r, max(face.g, face.b));
     return max(sky, min(CAVE_FLOOR / max(hour, 0.01), 1.0));
