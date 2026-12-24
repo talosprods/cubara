@@ -292,7 +292,7 @@ fn group_islands_in(
 fn no_island_of_a_group_is_a_needle() {
     // An island has a least size: what is smaller is a shoal. Before, a few
     // blocks across stood on a spike some 90 blocks high. The least is 16
-    // blocks across both ways: at 6 blocks to a cell, four cells.
+    // blocks across both ways.
     let all = std::sync::Mutex::new(vec![]);
     std::thread::scope(|sc| {
         for seed in [1000u64, 2000, 3000] {
@@ -309,17 +309,20 @@ fn no_island_of_a_group_is_a_needle() {
         }
     });
     let mut all = all.into_inner().unwrap();
-    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all.sort_by(|a, b| a.1.total_cmp(&b.1));
     eprintln!(
-        "{} islands; the smallest (cells, peak, place, seed): {:?}",
+        "{} islands; the lowest (cells, peak, place, seed): {:?}",
         all.len(),
         &all[..all.len().min(6)]
     );
     assert!(all.len() >= 30, "{} islands looked at", all.len());
+    // The field on an island is its height: one a few millionths over the
+    // water's edge is a pebble that the ground makes a spike (before, 1e-7 and
+    // 6e-5 on these seeds).
     assert!(
-        all[0].0 >= 4,
-        "an island of {} cells of 6 blocks: {:?}",
-        all[0].0,
+        all[0].1 >= 1e-4,
+        "an island whose highest field is {}: {:?}",
+        all[0].1,
         all[0]
     );
 }

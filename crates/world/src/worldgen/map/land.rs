@@ -127,7 +127,7 @@ const GROUP_PEAK: f64 = 0.5;
 /// few blocks on a spike (#614). The field there is zero, so it is continuous.
 const GROUP_LEAST: f64 = 0.01;
 /// Half the least width of an island of a group, in blocks.
-const GROUP_WIDE: f64 = 8.0;
+const GROUP_WIDE: f64 = 16.0;
 /// The side, in blocks, of the world-aligned cells in which an island of a
 /// group is let stand or refused for the land near it, as a whole.
 const CLEAR_CELL: f64 = 32.0;
