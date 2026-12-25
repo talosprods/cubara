@@ -63,14 +63,12 @@ impl QuadSky<'_> {
     }
 }
 
-/// **The falls between which a wide quad's faces turn to rock**, in blocks a block:
-/// none of its top or of its walls is bare up to the first, all of it from the second.
-/// Of level 0's columns the ones with a step of three beside them are bare. PROVISIONAL:
-/// no land of today falls more than three quarters of a block a block over a wide quad,
-/// and there level 0 has one column in 500 bare at most (`what_a_slope_bares`), so
-/// these are not drawn through anything. Land with steep flanks draws them anew with it.
-const BARE_TOPS: [f32; 2] = [1.0, 3.0];
-const BARE_WALLS: [f32; 2] = [1.0, 3.0];
+/// **Over which falls a wide quad's faces turn to rock**: from the first fall, in
+/// blocks a block, its share of rock grows evenly to the third number, reached at the
+/// second. Drawn through what level 0 bares over the dry steep quads of three worlds
+/// (`what_a_slope_bares`): a top keeps most of its ground, a wall turns to stone.
+const BARE_TOPS: [f32; 3] = [0.65, 1.65, 0.1];
+const BARE_WALLS: [f32; 3] = [0.45, 1.75, 0.9];
 
 impl From<&Ground> for Place {
     fn from(own: &Ground) -> Self {
@@ -226,7 +224,8 @@ impl WorldGen {
             return [0.0; 2];
         }
         let fall = (east - west).abs().max((south - north).abs()) as f32 / (2 * q) as f32;
-        let share = |[from, to]: [f32; 2]| ((fall - from) / (to - from)).clamp(0.0, 1.0);
+        let share =
+            |[from, to, most]: [f32; 3]| most * ((fall - from) / (to - from)).clamp(0.0, 1.0);
         [share(BARE_TOPS), share(BARE_WALLS)]
     }
 
