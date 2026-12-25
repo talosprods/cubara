@@ -1677,6 +1677,27 @@ fn node(
 mod tests {
     use super::*;
 
+    /// No lip lies near the count where a branch gets one of its own: neither one of a river
+    /// that rises, whose next pool waits, nor the only one of a river that never falls.
+    #[test]
+    fn no_lip_lies_at_a_branchs_mouth() {
+        // A block up in fifty, and a pool 48 blocks long at the least.
+        let least = 48.0;
+        let lips = |up: f64, mouths: &[f64]| -> Vec<f64> {
+            let points = (0..=1_000).map(f64::from).map(|at| (at, 100.0 + up * at));
+            let pools = pools(points.collect(), least, None, mouths);
+            pools[1..].iter().map(|p| 0.5 * f64::from(p.lip)).collect()
+        };
+        for up in [0.02, 0.0] {
+            let free = lips(up, &[]);
+            let mouth = free[free.len() / 2];
+            let near = |lips: &[f64]| lips.iter().filter(|l| (*l - mouth).abs() < least).count();
+            let kept = lips(up, &[mouth]);
+            assert_eq!([near(&free), near(&kept)], [1, 0], "{mouth}: {kept:?}");
+            assert!(!kept.is_empty() && kept.len() + 2 > free.len(), "{kept:?}");
+        }
+    }
+
     /// Where a river falls faster than its pools can follow the floor fades out evenly, past
     /// every lip and into a branch: what is left of it changes no faster than the river gets
     /// away from them. By each pool itself a third of it came or went at once at a lip.

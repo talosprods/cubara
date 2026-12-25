@@ -3231,8 +3231,8 @@ mod tests {
 
     /// **Over the highest water there can be nobody looks for it**
     /// ([`NeighbourBlocks::beside_water`]). Round a chunk of open sea no cell over its
-    /// surface is looked at; a player's water there is seen all the same; and along a river
-    /// that comes down, where water does stand over water, the answer is what is there.
+    /// surface is looked at; a player's water there is seen all the same; and along a river,
+    /// which stands higher from chunk to chunk, the answer is what is there.
     #[test]
     fn over_the_highest_water_nobody_looks_for_it() {
         use crate::worldgen::{places, SEA_LEVEL};
@@ -3280,14 +3280,22 @@ mod tests {
         assert_eq!(reads.beside_water(-1, row, 3), Beside::Water);
         assert_eq!(reads.beside_water(-1, row, 4), Beside::Open);
 
-        // A river as high as it stands: the same answer as to who looks.
+        // Along a river, from chunk to chunk at the height it has there: the same answer as to
+        // who looks.
         let gen = crate::WorldGen::with_maps(world.seed(), world.maps().clone());
-        let [x, z] = places::shore(&gen, places::Water::River);
-        let top = gen.column(x, z).water_top.expect("a river");
-        let (mut held, mut wet) = (0, 0);
-        for (dx, dz) in places::rings(size, 6) {
-            let at = ChunkCoord::from_block(x + dx, top, z + dz);
-            let node = NodeKey::containing(at, 0);
+        let start = places::shore(&gen, places::Water::River).map(|v| v.div_euclid(size));
+        let (mut known, mut next) = (BTreeSet::from([start]), vec![start]);
+        let (mut chunks, mut wet) = (0, 0);
+        while let Some([cx, cz]) = next.pop().filter(|_| chunks < 40) {
+            let [x0, z0] = [cx * size, cz * size];
+            let tile = gen.tiled([x0, z0], [x0 + size - 1, z0 + size - 1]);
+            let columns = (0..size * size).map(|k| tile.column(x0 + k % size, z0 + k / size));
+            let of_the_river = columns.filter(|c| c.flow != 0);
+            let Some(top) = of_the_river.filter_map(|c| c.water_top).max() else {
+                continue;
+            };
+            chunks += 1;
+            let node = NodeKey::containing(ChunkCoord::from_block(x0, top, z0), 0);
             let job = world.snapshot().tiled_for(node);
             let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
             for &[x, z] in &round {
@@ -3295,12 +3303,17 @@ mod tests {
                     let is = reads.beside(x, y, z) == Beside::Water;
                     let said = reads.beside_water(x, y, z) == Beside::Water;
                     assert_eq!(said, is, "{node:?}: {x} {y} {z}");
-                    held += 1;
                     wet += usize::from(is);
                 }
             }
+            let beside = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(|[dx, dz]| [cx + dx, cz + dz]);
+            next.extend(beside.into_iter().filter(|chunk| known.insert(*chunk)));
         }
-        assert!(held > 100_000 && wet > 100, "{wet} wet of {held}");
+        assert_eq!(chunks, 40, "the river is too short");
+        assert!(
+            wet > 100,
+            "{wet} wet cells beside {chunks} chunks of a river"
+        );
     }
 
     /// **A cell a face is shaded from is looked up once**, then read from the
