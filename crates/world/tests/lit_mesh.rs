@@ -780,3 +780,115 @@ fn without_light_and_in_the_open_a_mesh_is_the_mesh_it_was() {
     }
     assert!(open >= 3, "only {open} nodes of dry land in the open");
 }
+
+/// The game's giant forest over the default seed's land, and what it grows.
+fn a_wood() -> (World, BlockRegistry, TerrainBlocks) {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let (world, registry, _) = setup();
+    let structures = StructureRegistry::load(&assets.join("structures")).expect("structures");
+    let biomes = cubara_voxel::BiomeRegistry::load(&assets.join("biomes"), &registry, &structures)
+        .expect("assets/biomes");
+    let structures = structures.in_a_wood();
+    let wood = cubara_world::wood::Wood::giant_forest(&biomes, &structures).expect("oaks");
+    let blocks = TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry);
+    let registry = registry.with_leaf_shades("cubara:oak_leaves");
+    (world.in_a_wood(wood), registry, blocks)
+}
+
+/// **The ground under a wood lies in its shade, the same at every level** (`docs/BIOMES.md`
+/// §8.3): under a leaf no block of it is brighter than [`UNDER_LEAVES`], a coarse cell has
+/// the level nearest to what its columns have in the mean, and each level turns into what
+/// the one above has there, so that no edge shows where one takes over from the other.
+/// Which columns stand under a leaf is read off the world's blocks.
+#[test]
+fn under_a_wood_every_level_lies_in_the_same_shade() {
+    use cubara_voxel::{sky_share, UNDER_LEAVES};
+    use cubara_world::coarse_light::CellTop;
+    let (world, registry, blocks) = a_wood();
+    let land = FactsCache::new(blocks, &registry);
+    let snapshot = world.snapshot();
+    let leaf =
+        |[x, y, z]: [i32; 3]| registry.light(world.block_at(x, y, z, blocks)).0 == LightPass::Dim;
+    let mut under = HashMap::new();
+    let mut under_a_leaf = |x: i32, z: i32| {
+        *under.entry([x, z]).or_insert_with(|| {
+            let ground = world.column(x, z).surface;
+            (ground + 1..ground + 40).any(|y| leaf([x, y, z]))
+        })
+    };
+    // The level nearest to the mean light of the columns, `w` by `w` from `(x, z)` on.
+    let mut mean = |x: i32, z: i32, w: i32| -> u32 {
+        let columns = (0..w * w).map(|k| (x + k % w, z + k / w));
+        let dim = columns.filter(|&(x, z)| under_a_leaf(x, z)).count();
+        let part = dim as f32 / (w * w) as f32;
+        let light = 1.0 - part * (1.0 - sky_share(UNDER_LEAVES));
+        let off = |level: &u8| (sky_share(*level) - light).abs();
+        let nearest = (0..=15).min_by(|a, b| off(a).total_cmp(&off(b)));
+        u32::from(nearest.expect("a level"))
+    };
+    let (x, z) = places::rings(16, 60)
+        .find(|&(x, z)| snapshot.generator().is_wooded(x, z))
+        .expect("a wood within 960 blocks of the origin");
+    let at = ChunkCoord::from_block(x, world.column(x, z).surface, z);
+    for level in 0..=2u32 {
+        let (w, mid) = (1 << level, NodeKey::containing(at, level).pos);
+        let nodes: Vec<NodeKey> = (0..27)
+            .map(|k| {
+                [
+                    mid[0] + k % 3 - 1,
+                    mid[1] + k / 9 - 1,
+                    mid[2] + k / 3 % 3 - 1,
+                ]
+            })
+            .map(|pos| NodeKey::new(level, pos))
+            .collect();
+        let (mut held, mut shades) = (0, [0; 16]);
+        for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+            let Some(geometry) = &built.geometry else {
+                continue;
+            };
+            let tops = geometry.mesh.quads().filter(|q| q[0].face() == Face::PosY);
+            for &v in tops.flatten() {
+                // The four cells round the corner, all on the land's top and open.
+                let [px, py, pz] = place(&built, v);
+                let cells = [[-w, -w], [0, -w], [-w, 0], [0, 0]].map(|[a, b]| [px + a, pz + b]);
+                let on_the_ground = cells.iter().all(|&[x, z]| {
+                    let top = CellTop::from(&snapshot.cell_ground(x, z, w));
+                    let open = || {
+                        let block = world.block_at(x, py, z, blocks);
+                        registry.light(block).0 != LightPass::Opaque
+                    };
+                    top.water.is_none() && top.ground + 1 == py && (level > 0 || open())
+                });
+                if !on_the_ground {
+                    continue;
+                }
+                let rounded = |levels: [u32; 4]| (levels.iter().sum::<u32>() + 2) / 4;
+                let above = |v: i32| v.div_euclid(2 * w) * 2 * w;
+                assert_eq!(
+                    v.parent_sky(),
+                    rounded(cells.map(|[x, z]| mean(above(x), above(z), 2 * w))),
+                    "level {level} at {px} {py} {pz}: what the level above has there"
+                );
+                let own = rounded(cells.map(|[x, z]| mean(x, z, w)));
+                if level > 0 {
+                    assert_eq!(v.sky(), own, "level {level} at {px} {py} {pz}");
+                } else {
+                    // (In blocks the crowns dim the open ground beside them a little too.)
+                    assert!(v.sky() <= own, "a block at {px} {py} {pz}: {}", v.sky());
+                    assert!(own - v.sky() <= 3, "a block at {px} {py} {pz}: {}", v.sky());
+                }
+                held += 1;
+                shades[v.sky() as usize] += 1;
+            }
+        }
+        println!("level {level}: {held} corners, per level of light {shades:?}");
+        assert!(held > 300, "level {level}: {held} corners");
+        let dim: usize = shades[..14].iter().sum();
+        assert!(
+            3 * dim > held,
+            "level {level}: {dim} of {held} in the shade"
+        );
+        assert!(level > 0 || shades[15] + shades[14] > held / 10, "no sun");
+    }
+}

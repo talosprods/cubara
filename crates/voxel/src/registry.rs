@@ -883,6 +883,39 @@ mod tests {
         )
     }
 
+    /// **A wood's greens move no block**: every id a world knows keeps its number, the
+    /// others come after them, as solid and as clear as the leaves are; and of the faces
+    /// only the leaves' are lit by the face, none in a world without woods.
+    #[test]
+    fn a_woods_greens_come_after_every_block() {
+        let named = |name: &str| {
+            let (file, mut material) = stone();
+            material.name = name.to_string();
+            (file, material)
+        };
+        let all = || vec![named("cubara:a"), named("cubara:leaves"), named("cubara:z")];
+        let plain = BlockRegistry::from_materials(all()).expect("a registry");
+        let wood = BlockRegistry::from_materials(all()).expect("a registry");
+        let wood = wood.with_leaf_shades("cubara:leaves");
+        for id in plain.ids() {
+            assert_eq!(plain.name_of(id), wood.name_of(id));
+            assert!(!plain.is_lit_by_the_face(id) && plain.leaves_of_shade(1).is_none());
+        }
+        let leaves = wood.id_of("cubara:leaves").expect("leaves");
+        let shades = 1..=crate::LEAF_SHADES as u8;
+        let greens: Vec<BlockId> = shades.filter_map(|k| wood.leaves_of_shade(k)).collect();
+        assert_eq!(wood.leaves_of_shade(0), None, "the first are the leaves");
+        assert_eq!(wood.under_the_crowns(), greens.last().copied());
+        let after = (plain.ids().count() as u16..).map(BlockId);
+        assert!(greens.iter().copied().eq(after.take(crate::LEAF_SHADES)));
+        assert!(greens.iter().all(|&green| wood.is_solid(green)));
+        let lit: Vec<BlockId> = wood
+            .ids()
+            .filter(|&id| wood.is_lit_by_the_face(id))
+            .collect();
+        assert_eq!(lit, [&[leaves][..], &greens].concat());
+    }
+
     /// Issue #340 decision 1: the shipped water block is of the water pass
     /// and not solid, a block file that says nothing of a pass is opaque (so
     /// no file written before water changes), and the registry answers by

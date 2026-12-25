@@ -3412,6 +3412,44 @@ mod tests {
         .expect("fixture registry is valid")
     }
 
+    /// **A leaf of a wood has one shade a face** and one light, the ones its corners have
+    /// in the mean and its front cell has: a row of them in a corner is one face, which is
+    /// four where the corners of each block are shaded by themselves.
+    #[test]
+    fn a_leaf_has_one_shade_a_face() {
+        let plain = two_material_registry();
+        let wood = two_material_registry().with_leaf_shades("cubara:dirt");
+        let id = |name| plain.id_of(name).expect("a block");
+        let (stone, leaf) = (id("cubara:stone"), id("cubara:dirt"));
+        // Four leaves in a row, and stone over the first of those behind them.
+        let mut chunk = Chunk::empty();
+        (4..8).for_each(|x| chunk.set(x, 4, 4, leaf));
+        chunk.set(4, 5, 3, stone);
+        let of = |registry: &BlockRegistry| {
+            let layer_of = |_: &str| 0;
+            let mesh = chunk.mesh(&MeshContext {
+                registry,
+                layer_of: &layer_of,
+            });
+            let tops = mesh
+                .quads()
+                .filter(|quad| quad[0].face() == Face::PosY && quad[0].y() == 5);
+            let ao = |quad: &[Vertex]| quad.iter().map(|v| v.ao()).collect::<Vec<_>>();
+            tops.map(ao).collect::<Vec<_>>()
+        };
+        let (by_corner, by_face) = (of(&plain), of(&wood));
+        assert!(by_corner
+            .iter()
+            .any(|quad| quad.iter().any(|ao| *ao != quad[0])));
+        assert!(by_face
+            .iter()
+            .all(|quad| quad.iter().all(|ao| *ao == quad[0])));
+        assert!(
+            by_face.len() < by_corner.len(),
+            "{by_face:?} for {by_corner:?}"
+        );
+    }
+
     fn layer_per_texture(name: &str) -> u32 {
         match name {
             "stone" => 0,

@@ -1785,7 +1785,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light),
+                    (far_quad_scale, far_trees, light, false),
                     rings,
                     &eyes,
                     hour,
@@ -1793,6 +1793,30 @@ fn main() {
                 );
                 let (_, line) = bench::gate_line(&tries, 1000.0);
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
+                return;
+            }
+            // `--bench wood [--turns N]`: what a wood costs a frame, the wood off and on
+            // by turns, three times each (`docs/BIOMES.md` §11).
+            bench::Target::Wood => {
+                let turns = flag("--turns").and_then(|t| t.parse().ok()).unwrap_or(3);
+                let eye = bench::wood_eye();
+                let quality = far_quality_of(&args).unwrap_or(bench::WOOD_QUALITY);
+                let runs = bench::wood_runs(turns, |wood| {
+                    let tries = bench::try_qualities(
+                        bench::WOOD_FLOOR,
+                        size,
+                        overlay,
+                        gpu_timing,
+                        fog,
+                        (far_quad_scale, far_trees, light, wood),
+                        rings,
+                        &[eye],
+                        hour,
+                        Some(quality),
+                    );
+                    tries[0].1[0].1
+                });
+                log::info!("{} | {}", bench::wood_line(&eye, &runs), quality.name());
                 return;
             }
             // `--bench tune [--target FPS]`: the best far-terrain quality that
@@ -2026,7 +2050,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light),
+                    (far_quad_scale, far_trees, light, false),
                     // What is written to the settings is for each quality's own
                     // rings, whatever `--ring-schedule` says.
                     None,

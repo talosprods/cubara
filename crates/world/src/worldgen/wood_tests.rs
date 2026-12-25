@@ -314,3 +314,75 @@ fn a_canopy_is_its_trees() {
         "{leaves} leaves, {shared} shared"
     );
 }
+
+/// **A coarse cell knows how much of it lies under leaves**: what is counted from the
+/// crowns' bits is what each leaf over each column says.
+#[test]
+fn what_lies_under_crowns_is_counted() {
+    let world = wood();
+    let gen = world.generator();
+    let crowns = forest().crowns;
+    let under: std::collections::HashSet<[i32; 2]> = trees(gen, 20)
+        .iter()
+        .flat_map(|t| {
+            let crown = crowns.get(t.look);
+            let (r, (low, high)) = (crown.reach(), crown.rows());
+            let cells = (-r..=r).flat_map(move |dx| (-r..=r).map(move |dz| [dx, dz]));
+            cells
+                .filter(|&[dx, dz]| (low..=high).any(|dy| crown.is_leaf(t.look.turn, [dx, dy, dz])))
+                .map(|[dx, dz]| [t.x + dx, t.z + dz])
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (w, corner) in [(1, [-37, 22]), (2, [16, -80]), (4, [-71, -49])] {
+        let n = 20;
+        let counted = gen.crowned(corner, w, n).expect("trees");
+        let mut full = 0;
+        for (k, &count) in (0..).zip(&counted) {
+            let at = [corner[0] + k % n * w, corner[1] + k / n * w];
+            let columns = (0..w * w).map(|c| [at[0] + c % w, at[1] + c / w]);
+            let want = columns.filter(|column| under.contains(column)).count();
+            assert_eq!(usize::from(count), want, "the cell {w} wide at {at:?}");
+            full += usize::from(want > 0);
+        }
+        assert!(full > 100, "{full} cells of {} have leaves", counted.len());
+    }
+}
+
+/// **The trees of a far patch one by one** are those of its squares, each on its quad's
+/// top, but for the ones on a quad that stands up as a wood; nobody asks for those.
+#[test]
+fn a_far_patch_has_the_trees_of_its_open_quads() {
+    let world = wood();
+    let (gen, blocks) = (world.generator(), blocks());
+    let mut seen = 0;
+    for level in 2..=4 {
+        let key = PatchKey::containing(level, 40, -200);
+        let tops: Vec<i32> = (0..(TOPS_SIDE * TOPS_SIDE) as i32).collect();
+        // Two quads in three stand up.
+        let stands = |quad: usize| !quad.is_multiple_of(3);
+        let mut got = crate::far_trees::patch_trees(gen, key, &tops, blocks, stands);
+        let (q, [ox, oz]) = (key.quad(), key.origin());
+        let first = [ox, oz].map(|v| v.div_euclid(i64::from(SQUARE)) as i32);
+        let n = (key.size() / i64::from(SQUARE)) as i32;
+        let mut want: Vec<_> = (0..n * n)
+            .filter_map(|k| gen.tree_in_square([first[0] + k % n, first[1] + k / n]))
+            .filter_map(|t| {
+                let quad = |v: i32, o: i64| (i64::from(v) - o).div_euclid(q) as usize + 1;
+                let quad = quad(t.z, oz) * TOPS_SIDE + quad(t.x, ox);
+                (!stands(quad)).then_some(crate::far_trees::FarTree {
+                    x: t.x,
+                    z: t.z,
+                    base: tops[quad],
+                    height: t.height,
+                    look: t.look,
+                })
+            })
+            .collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want, "level {level}");
+        seen += got.len();
+    }
+    assert!(seen > 200, "{seen} trees one by one");
+}

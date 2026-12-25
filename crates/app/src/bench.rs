@@ -177,6 +177,8 @@ pub enum Target {
     /// has ever had edited, with a mesh job's snapshot held across every
     /// tick (`crate::tick_cost`, issue #387). No GPU.
     Edits,
+    /// `--bench wood`: what a wood costs a frame ([`wood_runs`]).
+    Wood,
     /// `--bench <radius>`: one scene of this chunk radius -- 12, a
     /// realistically heavy world, when none is given.
     Radius(i32),
@@ -192,6 +194,7 @@ pub fn parse_target(word: Option<&str>) -> Target {
         Some("walk") => Target::Walk,
         Some("edits") => Target::Edits,
         Some("worldgen") => Target::Worldgen,
+        Some("wood") => Target::Wood,
         other => Target::Radius(other.and_then(|w| w.parse().ok()).unwrap_or(12)),
     }
 }
@@ -1038,7 +1041,8 @@ pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) 
 /// each at every gate eye -- stopping at the first that holds it everywhere.
 /// What `--bench gate` (at 1,000) and `--bench tune` (at the monitor's
 /// refresh rate) both run, at the far quad scale given (the game's unless
-/// `--far-quad-scale` asked for another). With `held`, that quality alone.
+/// `--far-quad-scale` asked for another). With `held`, that quality alone; with `wood`,
+/// under the woods of `--biomes wood`.
 #[allow(clippy::too_many_arguments)]
 pub fn try_qualities(
     target_fps: f64,
@@ -1046,7 +1050,7 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees, light): (f64, bool, bool),
+    (far_quad_scale, far_trees, light, wood): (f64, bool, bool, bool),
     asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
@@ -1076,7 +1080,7 @@ pub fn try_qualities(
                     far: Some(quality),
                     far_quad_scale,
                     far_trees,
-                    wood: false,
+                    wood,
                     rings,
                     hour,
                     // The gate and the tuning judge the game.
@@ -1097,6 +1101,49 @@ pub fn try_qualities(
         }
     }
     tries
+}
+
+/// The wood eye's floor, in frames a second at [`WOOD_QUALITY`] on the M3
+/// (`docs/BIOMES.md` §11: chosen, not derived).
+pub const WOOD_FLOOR: f64 = 750.0;
+/// The quality a wood is measured at, unless `--far-quality` asks for another.
+pub const WOOD_QUALITY: crate::far_streaming::FarQuality = crate::far_streaming::FarQuality::Medium;
+
+/// The wood eye (`cubara_world::eyes::wood_eye`): over a forest that fills the view.
+pub fn wood_eye() -> GateEye {
+    let world = crate::lands::new_world(true);
+    GateEye {
+        name: "wood",
+        eye: cubara_world::eyes::wood_eye(world.generator()).expect("a wood"),
+        must_see: true,
+    }
+}
+
+/// **What a wood costs a frame** (`docs/BIOMES.md` §11): the frames a second at the wood
+/// eye without the wood and with it, one after the other. By turns, since a machine is
+/// not as fast at noon as at one.
+pub fn wood_runs(turns: usize, frames: impl Fn(bool) -> Outcome) -> Vec<[Outcome; 2]> {
+    (0..turns).map(|_| [false, true].map(&frames)).collect()
+}
+
+/// [`wood_runs`] as the rows of `BENCHMARKS.md` record it: every run as it came out.
+pub fn wood_line(eye: &GateEye, runs: &[[Outcome; 2]]) -> String {
+    let side = |k: usize| {
+        let each: Vec<String> = runs
+            .iter()
+            .map(|run| match run[k] {
+                Outcome::Measured { fps } => format!("{fps:.0}"),
+                Outcome::NothingInView => "nothing in view".to_string(),
+            })
+            .collect();
+        each.join(" / ")
+    };
+    format!(
+        "WOOD: without {} FPS, with {} FPS | the floor on the M3 is {WOOD_FLOOR:.0} | {}",
+        side(0),
+        side(1),
+        eyes_line(std::slice::from_ref(eye))
+    )
 }
 
 /// The gate's line over [`try_qualities`]' results: met at the best-looking
@@ -1672,9 +1719,30 @@ mod tests {
 
     /// The flight eye is the one the far terrain (block F3) exists for. When
     /// that lands, this test is the reminder to hold it to the gate.
+
+    /// The wood is measured by turns, off first, and every run is written down.
+    #[test]
+    fn a_wood_is_measured_by_turns() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let runs = wood_runs(3, |wood| {
+            asked.borrow_mut().push(wood);
+            at(if wood { 800.0 } else { 1200.0 } + asked.borrow().len() as f64)
+        });
+        assert_eq!(*asked.borrow(), [false, true, false, true, false, true]);
+        let eye = GateEye {
+            name: "wood",
+            eye: [1.0, 2.0, 3.0],
+            must_see: true,
+        };
+        let line = wood_line(&eye, &runs);
+        assert!(line.starts_with("WOOD: without 1201 / 1203 / 1205 FPS, with 802 / 804 / 806 FPS"));
+        assert!(line.ends_with("eyes wood [1, 2, 3]"), "{line}");
+    }
+
     #[test]
     fn bench_gate_is_the_gate_and_anything_else_is_a_radius() {
         assert_eq!(parse_target(Some("gate")), Target::Gate);
+        assert_eq!(parse_target(Some("wood")), Target::Wood);
         assert_eq!(parse_target(Some("tune")), Target::Tune);
         assert_eq!(parse_target(Some("flight")), Target::Flight);
         assert_eq!(parse_target(Some("reload")), Target::Reload);
