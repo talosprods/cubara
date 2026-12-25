@@ -23,6 +23,19 @@ use serde::Deserialize;
 pub struct CanopyDef {
     pub block: String,
     pub radius: i32,
+    /// Per cent of the trunk under the crown that is bare (`docs/BIOMES.md`
+    /// §7.5). Absent: the crown hangs down its radius from the trunk's top.
+    #[serde(default)]
+    pub from: Option<u8>,
+}
+
+impl CanopyDef {
+    pub fn crown(&self) -> crate::Crown {
+        crate::Crown {
+            radius: self.radius,
+            bare: self.from,
+        }
+    }
 }
 
 /// One structure, as authored.
@@ -48,6 +61,10 @@ pub struct StructureDef {
     #[serde(default = "default_leaf_reach")]
     pub leaf_reach: u32,
 }
+
+/// The oak of a wood (`docs/BIOMES.md` §7.5), until the biomes go on and every
+/// oak is this one.
+pub const FOREST_OAK: &str = "cubara:forest_oak";
 
 /// The reach of a leaf, in leaves, when a structure's file says nothing.
 pub const DEFAULT_LEAF_REACH: u32 = 6;
@@ -200,6 +217,17 @@ impl StructureRegistry {
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
     }
+
+    /// These structures for a world of woods (`--biomes wood`): its oak is the
+    /// larger one of the woods ([`FOREST_OAK`]), under the oak's own name. So
+    /// whoever draws "the oak" draws the one that grows there.
+    pub fn in_a_wood(mut self) -> Self {
+        if let Some(mut oak) = self.by_name.remove(FOREST_OAK) {
+            oak.name = "cubara:oak".to_string();
+            self.by_name.insert(oak.name.clone(), oak);
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +246,7 @@ mod tests {
                 canopy: CanopyDef {
                     block: "cubara:oak_leaves".to_string(),
                     radius: 2,
+                    from: None,
                 },
                 grows_on: "cubara:grass".to_string(),
                 density,

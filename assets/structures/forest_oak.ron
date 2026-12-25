@@ -1,0 +1,10 @@
+// The oak of a wood (docs/BIOMES.md 7.5): larger than the lone oak of oak.ron, which
+// it replaces when the biomes go on (15, step 8). Until then only `--biomes wood`
+// grows it. How many stand is the biome's `trees`, not `density`.
+Structure(
+    name:     "cubara:forest_oak",
+    trunk:    (block: "cubara:oak_log", height: (5, 7)),
+    canopy:   (block: "cubara:oak_leaves", radius: 3, from: Some(50)),
+    grows_on: "cubara:grass",
+    density:  12,
+)

@@ -439,12 +439,13 @@ pub fn build_stand_in(
     let log = registry.id_of(&def.trunk.block)?;
     let leaves = registry.id_of(&def.canopy.block)?;
     let r = def.canopy.radius;
-    let (min, max) = cubara_voxel::tree_bounds(height, r);
+    let crown = def.canopy.crown();
+    let (min, max) = cubara_voxel::tree_bounds(height, crown);
     // The canopy's lowest row: the first row any cell of which is canopy.
     let canopy_from = (min[1]..=max[1]).find(|&dy| {
         (0..=r).any(|dx| {
             (0..=r).any(|dz| {
-                cubara_voxel::tree_part_at(dx, dz, dy, height, r)
+                cubara_voxel::tree_part_at(dx, dz, dy, height, crown)
                     == Some(cubara_voxel::TreePart::Canopy)
             })
         })

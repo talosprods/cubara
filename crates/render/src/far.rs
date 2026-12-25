@@ -134,6 +134,10 @@ pub struct FarFace {
     pub mean: u8,
 }
 
+/// How many colours of rock there are; after them come a wood's two
+/// (`cubara_world::far_wood`: leaves, trunks).
+const ROCKS: usize = cubara_voxel::rock::ROCKS.len();
+
 /// [`FarFace::mean`] of a face that shows the mean of all rock and nothing of its own
 /// (`cubara_world::far_rock`'s, which this crate cannot name).
 pub const MEAN_WHOLE: u8 = 31;
@@ -271,7 +275,7 @@ impl FarFace {
 
     /// What the face is made of, as `far.wgsl` reads it ([`pack`](Self::pack)).
     fn kind(&self) -> u32 {
-        debug_assert!(self.rock as usize <= cubara_voxel::rock::ROCKS.len());
+        debug_assert!(self.rock as usize <= ROCKS + 2);
         debug_assert!(!(self.water && self.rock != 0), "water of rock");
         if self.water {
             1
@@ -425,6 +429,7 @@ pub fn face_colour(materials: &Materials, face: &FarFace) -> Vec3 {
     let mean = f32::from(face.mean) / f32::from(MEAN_WHOLE);
     let stone = match face.rock {
         0 => materials.stone,
+        colour if colour as usize > ROCKS => materials.wood[colour as usize - 1 - ROCKS],
         colour => materials.rock[colour as usize - 1].lerp(materials.rock_mean, mean),
     };
     shown * surface + materials.soil * soil + stone * (1.0 - surface - soil)
@@ -544,6 +549,10 @@ pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette)
         water: mean("water", p.water),
         rock,
         rock_mean: rock_mean(&rock),
+        wood: [
+            mean("oak_leaves", p.wood[0]),
+            mean("oak_log_side", p.wood[1]),
+        ],
         soil_depth,
     }
 }
@@ -564,6 +573,7 @@ const PLACEHOLDER_MATERIALS: Materials = Materials {
     water: Vec3::new(0.1, 0.2, 0.5),
     rock: [Vec3::new(0.4, 0.4, 0.4); cubara_voxel::rock::ROCKS.len()],
     rock_mean: Vec3::new(0.4, 0.4, 0.4),
+    wood: [Vec3::new(0.04, 0.13, 0.03), Vec3::new(0.13, 0.08, 0.04)],
     soil_depth: 3.0,
 };
 
@@ -589,8 +599,8 @@ struct ParamsGpu {
     /// What a face of water shows ([`FarFace::water`]).
     water_color: [f32; 4],
     /// What the stone of a face of coloured rock shows, by colour
-    /// ([`FarFace::rock`]).
-    rock_color: [[f32; 4]; cubara_voxel::rock::ROCKS.len()],
+    /// ([`FarFace::rock`]), and after the rocks a wood's leaves and trunks.
+    rock_color: [[f32; 4]; ROCKS + 2],
     /// The mean of all rock, of which a face has its share ([`FarFace::mean`]).
     rock_mean: [f32; 4],
     /// The far trees' tint of the tops (`crate::far_trees::TintGpu`).
@@ -621,7 +631,15 @@ impl ParamsGpu {
             soil_color: m.soil.extend(1.0).to_array(),
             stone_color: m.stone.extend(1.0).to_array(),
             water_color: m.water.extend(1.0).to_array(),
-            rock_color: m.rock.map(|c| c.extend(1.0).to_array()),
+            rock_color: std::array::from_fn(|k| {
+                let of = |at: usize| {
+                    m.rock
+                        .get(at)
+                        .copied()
+                        .unwrap_or(m.wood[at.min(ROCKS + 1) % ROCKS])
+                };
+                of(k).extend(1.0).to_array()
+            }),
             rock_mean: m.rock_mean.extend(1.0).to_array(),
             tint: *tint,
         }
@@ -2771,7 +2789,7 @@ mod tests {
             "const KIND_WATER: u32 = 1u;",
             "const KIND_ROCK: u32 = 2u;",
             "let kind = word0 >> 28u;",
-            "stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);",
+            "stone = mix(params.rock_color[min(kind - KIND_ROCK, 12u)].rgb, params.rock_mean.rgb, mean);",
             "rock_color: array<vec4<f32>, 11>,",
             "return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);",
         ] {

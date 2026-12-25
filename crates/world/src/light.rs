@@ -283,16 +283,15 @@ impl FactsCache {
     pub(crate) fn land_tops(&self, world: &WorldSnapshot, [cx, cz]: [i32; 2]) -> Arc<LandTops> {
         let make = || {
             let (x0, z0) = (cx * SIZE, cz * SIZE);
-            let land = world
-                .worldgen
-                .tiled([x0, z0], [x0 + SIZE - 1, z0 + SIZE - 1]);
+            let land = world.worldgen.for_a_chunk_of_trees([cx, cz]);
+            let land = land.tiled([x0, z0], [x0 + SIZE - 1, z0 + SIZE - 1]);
             let trees = land.trees_near(cx, cz, self.blocks);
             // Each column's top with its trees, and without.
             let both: [[i32; 2]; Chunk::SIZE * Chunk::SIZE] = std::array::from_fn(|i| {
                 let (x, z) = (x0 + i as i32 % SIZE, z0 + i as i32 / SIZE);
                 let column = land.column(x, z);
                 let ground = ground_top(&column, |y| land.solid_on(x, y, z, column.surface));
-                let tree = self.blocks.oak.and_then(|oak| trees.top_at(x, z, oak));
+                let tree = trees.top_at(x, z);
                 let bare = column.water_top.map_or(ground, |water| water.max(ground));
                 [tree.map_or(bare, |tree| tree.max(bare)), bare]
             });

@@ -308,9 +308,26 @@ impl Maps {
     /// climate by [`ClimateRules::BIOMES`], so the water on them too. Made anew
     /// with every other switch as it stands here.
     pub fn with_biomes(&self) -> Arc<Self> {
-        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         let mut rules = self.land.rules();
         rules.climate = true;
+        self.under(rules)
+    }
+
+    /// Maps of the same land with woods on it (`docs/BIOMES.md` step 1). The maps are
+    /// what every generator of a world shares, so all of them grow the same trees.
+    pub fn with_wood(&self, wood: crate::worldgen::wood::Wood) -> Arc<Self> {
+        let mut rules = self.land.rules();
+        rules.wood = Some(wood);
+        self.under(rules)
+    }
+
+    /// The woods of this land, if it has any.
+    pub fn wood(&self) -> Option<crate::worldgen::wood::Wood> {
+        self.land.rules().wood
+    }
+
+    fn under(&self, rules: super::land::LandRules) -> Arc<Self> {
+        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         Self::build_on(
             self.seed,
             self.steep.anew(),

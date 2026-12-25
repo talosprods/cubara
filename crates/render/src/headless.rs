@@ -10,9 +10,7 @@ use cubara_voxel::{Chunk, ChunkCoord, MeshContext, WaterLook};
 use crate::anchor::{self, Anchor};
 use crate::arena::{ChunkArena, MeshedNode, NodeId};
 use crate::culling::Frustum;
-use crate::render::{
-    gpu_driven_features, load_mesh_assets_in, load_structures, load_tree_models, CameraUniform,
-};
+use crate::render::{gpu_driven_features, load_mesh_assets_in, load_tree_models, CameraUniform};
 use crate::scene::{SceneFrame, SceneRenderer, TreeDraw};
 use crate::trees::TreeArena;
 use crate::water::{WaterArena, WaterMesh};
@@ -716,7 +714,7 @@ fn render_arena_at(
     let bounds = arena.bounds();
 
     let mut trees = TreeArena::new(
-        crate::trees::TreeShapes::of(&load_structures()),
+        crate::trees::TreeShapes::of(&mesh_assets.structures),
         anchor::ORIGIN,
     );
     for node in tree_data {

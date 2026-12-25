@@ -175,7 +175,16 @@ pub fn load_mesh_assets_in(
     let textures_dir = repo_root.join("assets/textures");
     let (view, sampler, layers) =
         materials::build(device, queue, &registry, &textures_dir, palette);
-    (MeshAssets { registry, layers }, view, sampler)
+    let mut structures = load_structures();
+    if palette.wood {
+        structures = structures.in_a_wood();
+    }
+    let assets = MeshAssets {
+        registry,
+        layers,
+        structures,
+    };
+    (assets, view, sampler)
 }
 
 /// `assets/structures/*.ron`, loaded independently of `cubara-server`'s own
@@ -202,9 +211,14 @@ pub fn load_tree_models(
     queue: &wgpu::Queue,
     assets: &MeshAssets,
 ) -> crate::trees::TreeModels {
-    let structures = load_structures();
     let layer_of = |name: &str| assets.layers.layer_of(name);
-    crate::trees::build_tree_models(device, queue, &assets.registry, &structures, &layer_of)
+    crate::trees::build_tree_models(
+        device,
+        queue,
+        &assets.registry,
+        &assets.structures,
+        &layer_of,
+    )
 }
 
 /// The trees on the far terrain (issue #433 item 1), empty, against
@@ -216,13 +230,13 @@ pub fn load_far_trees(
     assets: &MeshAssets,
     anchor: Anchor,
 ) -> crate::far_trees::FarTrees {
-    let structures = load_structures();
+    let structures = &assets.structures;
     let layer_of = |name: &str| assets.layers.layer_of(name);
-    let stand_ins = crate::far_trees::stand_ins(&assets.registry, &structures, &layer_of);
+    let stand_ins = crate::far_trees::stand_ins(&assets.registry, structures, &layer_of);
     crate::far_trees::FarTrees::new(
         device,
         queue,
-        &crate::trees::TreeShapes::of(&structures),
+        &crate::trees::TreeShapes::of(structures),
         stand_ins,
         anchor,
     )
@@ -1321,7 +1335,7 @@ impl Renderer {
         // and the one place the tree arena learns which heights there are
         // models of, and how far a tree instance reaches from its own
         // position (issue #332's culling box).
-        let tree_shapes = crate::trees::TreeShapes::of(&load_structures());
+        let tree_shapes = crate::trees::TreeShapes::of(&mesh_assets.structures);
         let scene = SceneRenderer::new(
             &device,
             &queue,

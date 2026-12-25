@@ -516,6 +516,9 @@ pub struct Materials {
     /// The mean of all rock (`crate::far::rock_mean`), of which a far face of rock has
     /// its share (`crate::far::FarFace::mean`).
     pub rock_mean: Vec3,
+    /// What a face of a wood shows: its leaves, and the trunks under them
+    /// (`cubara_world::far_wood`).
+    pub wood: [Vec3; 2],
     /// How many blocks of soil lie between the surface block and the stone
     /// (`cubara_world::SOIL_DEPTH`; this crate does not depend on the world).
     pub soil_depth: f32,
@@ -970,6 +973,7 @@ mod tests {
             water: Vec3::new(0.10, 0.25, 0.60),
             rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
             rock_mean: Vec3::splat(0.4),
+            wood: [Vec3::splat(0.4); 2],
             soil_depth: 3.0,
         }
     }

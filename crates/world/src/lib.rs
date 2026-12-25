@@ -23,6 +23,7 @@ pub mod durable;
 pub mod far;
 pub mod far_rock;
 pub mod far_trees;
+pub mod far_wood;
 pub mod fluid;
 mod keep;
 pub mod light;

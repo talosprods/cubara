@@ -39,8 +39,8 @@ struct Params {
     water_color: vec4<f32>,
     // What the stone of a face of coloured rock shows, by colour
     // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
-    // rock wears.
-    rock_color: array<vec4<f32>, 11>,
+    // rock wears. After them a wood's leaves and trunks.
+    rock_color: array<vec4<f32>, 13>,
     // The mean of all rock, of which a face of rock has its share.
     rock_mean: vec4<f32>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
@@ -454,7 +454,7 @@ fn face_colour(dir: u32, word2: u32, kind: u32, mean: f32) -> vec3<f32> {
     // colour (`FarFace::rock`) with its share of the `mean` of all rock.
     var stone = params.stone_color.rgb;
     if kind >= KIND_ROCK {
-        stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);
+        stone = mix(params.rock_color[min(kind - KIND_ROCK, 12u)].rgb, params.rock_mean.rgb, mean);
     }
     return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);
 }

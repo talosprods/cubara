@@ -44,6 +44,7 @@ mod game;
 #[cfg(test)]
 #[path = "../../render/tests/common/gpu_lifecycle.rs"]
 mod gpu_lifecycle;
+mod lands;
 #[cfg(test)]
 mod late_cover;
 mod late_nodes;
@@ -1579,6 +1580,19 @@ fn main() {
             }
         },
     };
+    // `--biomes wood` (docs/BIOMES.md step 1): the land under one giant forest, for a
+    // screenshot from an eye and the benches. Off, the game is what it is without it.
+    let wood = match args.iter().position(|a| a == "--biomes") {
+        None => false,
+        Some(i) => match args.get(i + 1).map(String::as_str) {
+            Some("wood") => true,
+            Some("off") => false,
+            _ => {
+                eprintln!("--biomes needs wood or off");
+                std::process::exit(2);
+            }
+        },
+    };
     // `--water-look FIELD=VALUE[,...]`: how water that runs looks, in place
     // of the game's own (`cubara_voxel::WaterLook`), in the window, a
     // screenshot from an eye or `--bench RADIUS` -- to compare looks, and to
@@ -2065,6 +2079,7 @@ fn main() {
                     .then_some(far_streaming::FarQuality::High)),
                 far_quad_scale,
                 far_trees,
+                wood,
                 // Without `--far` too: the near ground the game draws.
                 rings: ring_schedule::Rings::at(far_streaming::FarQuality::High, rings),
                 hour,
@@ -2136,6 +2151,7 @@ fn main() {
                         std::process::exit(2);
                     })
             }),
+            wood,
         };
         if palette.soil.is_some() && eye.is_none() {
             eprintln!("--dirt-color needs an eye: give --eye X,Y,Z or --stand X,Z");

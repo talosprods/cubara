@@ -378,6 +378,12 @@ impl World {
         self
     }
 
+    /// This world's land with woods on it (`docs/BIOMES.md` step 1, `--biomes wood`),
+    /// and none of its edits: asked before anybody plays on it.
+    pub fn in_a_wood(&self, wood: crate::worldgen::wood::Wood) -> Self {
+        Self::with_maps(self.seed(), self.maps().with_wood(wood))
+    }
+
     fn with_worldgen(worldgen: WorldGen) -> Self {
         Self {
             terrain: WorldSnapshot {
@@ -712,6 +718,11 @@ impl WorldSnapshot {
     /// edits.
     pub fn column(&self, x: i32, z: i32) -> crate::worldgen::Column {
         self.worldgen.column(x, z)
+    }
+
+    /// The generator of this world's land.
+    pub fn generator(&self) -> &WorldGen {
+        &self.worldgen
     }
 
     /// The maps of this world's seed, shared with every clone.
@@ -1165,19 +1176,17 @@ impl WorldSnapshot {
 
     fn chunk_with(&self, coord: ChunkCoord, blocks: TerrainBlocks, overlay_edits: bool) -> Chunk {
         let size = Chunk::SIZE as i32;
+        // In a wood one tile for the job, wide enough for the trees that reach in.
+        let gen = &*self.worldgen.for_a_chunk_of_trees([coord.x, coord.z]);
         // Resolved once for the whole chunk. Which trees can reach a voxel
         // depends only on its chunk column, so this is the hoist the structure
         // pass was designed around -- doing it per voxel instead costs nine
         // hashes 8,192 times over and takes radius-64 from ~3,500 FPS to ~500.
-        let trees = blocks
-            .oak
-            .map(|_| self.worldgen.trees_near(coord.x, coord.z, blocks));
+        let trees = blocks.oak.map(|_| gen.trees_near(coord.x, coord.z, blocks));
 
         // The terrain of the whole chunk at once: one tile, one river query for
         // its 16 x 16 columns (issue #354), not one per block.
-        let terrain =
-            self.worldgen
-                .generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
+        let terrain = gen.generate([coord.x * size, coord.y * size, coord.z * size], 1, blocks);
         let edits = if overlay_edits {
             self.edits.chunk(coord)
         } else {
@@ -1194,8 +1203,10 @@ impl WorldSnapshot {
                 }
             }
             if let (Some(trees), Some(oak)) = (trees.as_ref(), blocks.oak) {
-                if let Some(block) = self.worldgen.tree_block_at(trees, wx, wy, wz, oak) {
-                    return block;
+                if let Some(block) = gen.tree_block_at(trees, wx, wy, wz, oak) {
+                    if !gen.keeps_its_ground(wy, || gen.surface_height(wx, wz)) {
+                        return block;
+                    }
                 }
             }
             terrain.get(lx, ly, lz)

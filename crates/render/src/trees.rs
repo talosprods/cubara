@@ -329,7 +329,7 @@ pub fn build_oak_mesh(
     let log = registry.id_of(&def.trunk.block)?;
     let leaves = registry.id_of(&def.canopy.block)?;
     let ground = registry.id_of(&def.grows_on)?;
-    let r = def.canopy.radius;
+    let r = def.canopy.crown();
     let (min, max) = cubara_voxel::tree_bounds(height, r);
     // One row under the tree's own box: the ground it stands on.
     let floor = min[1] - 1;

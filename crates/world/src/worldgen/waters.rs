@@ -39,8 +39,7 @@ impl WorldGen {
             return None;
         }
         if let Some(oak) = blocks.oak {
-            let chunk = ChunkCoord::from_block(x, y, z);
-            let trees = self.trees_near(chunk.x, chunk.z, blocks);
+            let trees = self.trees_over(x, z, blocks);
             if !trees.is_empty() && self.tree_block_at(&trees, x, y, z, oak).is_some() {
                 return None;
             }

@@ -62,7 +62,7 @@ pub use registry::{
 pub use smelt::{SmeltBook, SmeltError, SmeltRecipe, SmeltRecipeDef, Station};
 pub use storage::{ChunkPayloadError, ChunkStorage};
 pub use structure::{StructureDef, StructureError, StructureRegistry, DEFAULT_LEAF_REACH};
-pub use tree_shape::{tree_bounds, tree_part_at, TreePart};
+pub use tree_shape::{tree_bounds, tree_part_at, Crown, TreePart};
 pub use voxel::{
     face_ao_of, riser_map, Beside, Chunk, MeshContext, MorphColumns, WATER_SURFACE_DROP_16THS,
 };

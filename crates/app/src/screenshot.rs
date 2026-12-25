@@ -116,7 +116,7 @@ pub fn run(
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
 ) {
-    let world = World::new();
+    let world = crate::lands::new_world(view.as_ref().is_some_and(|v| v.palette.wood));
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -264,7 +264,7 @@ pub fn run(
     let density = if far.is_empty() || !far_trees {
         Vec::new()
     } else {
-        cubara_world::far_trees::density(blocks)
+        cubara_world::far_trees::density_in(world.generator(), blocks)
     };
     // `palette` recolours the voxels and the far ground alike (the far
     // colours above are replaced by the palette's inside).

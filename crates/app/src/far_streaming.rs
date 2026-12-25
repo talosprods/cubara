@@ -2310,7 +2310,8 @@ impl FarStreaming {
         }
         laps.lap(Phase::FarArrivals);
         if !self.density_told {
-            let density = self.far_trees.map(cubara_world::far_trees::density);
+            let of = |blocks| cubara_world::far_trees::density_in(&self.gen, blocks);
+            let density = self.far_trees.map(of);
             renderer.set_far_tree_density(&density.unwrap_or_default());
             self.density_told = true;
         }

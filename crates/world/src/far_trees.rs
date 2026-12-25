@@ -35,11 +35,15 @@ pub struct FarTree {
 /// block), and a trunk stands inside its chunk column
 /// ([`WorldGen::tree_site`] keeps it a canopy's reach from the column's
 /// edge), so every tree of the world is in exactly one patch of a level.
+///
+/// Not those on a quad that `stands` up as a wood (by its place in `tops`): it is
+/// drawn as high as they are (`docs/BIOMES.md` §8.3).
 pub fn patch_trees(
     gen: &WorldGen,
     key: PatchKey,
     tops: &[i32],
     blocks: TerrainBlocks,
+    stands: impl Fn(usize) -> bool,
 ) -> Vec<FarTree> {
     assert_eq!(tops.len(), TOPS_SIDE * TOPS_SIDE, "a patch's tops");
     if blocks.oak.is_none() {
@@ -52,16 +56,19 @@ pub fn patch_trees(
     let mut out = Vec::new();
     for cz in cz0..cz0 + chunks {
         for cx in cx0..cx0 + chunks {
-            let Some(site) = gen.tree_site(cx as i32, cz as i32, blocks) else {
-                continue;
-            };
-            let i = (site.x as i64 - ox).div_euclid(q) as usize;
-            let j = (site.z as i64 - oz).div_euclid(q) as usize;
-            out.push(FarTree {
-                x: site.x,
-                z: site.z,
-                base: tops[(j + 1) * TOPS_SIDE + i + 1],
-                height: site.height,
+            gen.trees_of_column(cx as i32, cz as i32, blocks, |site| {
+                let i = (site.x as i64 - ox).div_euclid(q) as usize;
+                let j = (site.z as i64 - oz).div_euclid(q) as usize;
+                let at = (j + 1) * TOPS_SIDE + i + 1;
+                // (A quad that stands up as a wood is its trees.)
+                if !stands(at) {
+                    out.push(FarTree {
+                        x: site.x,
+                        z: site.z,
+                        base: tops[at],
+                        height: site.height,
+                    });
+                }
             });
         }
     }
@@ -83,6 +90,18 @@ pub fn density(blocks: TerrainBlocks) -> Vec<f32> {
     let heights = (hi - lo + 1).max(1);
     let column = (cubara_voxel::Chunk::SIZE * cubara_voxel::Chunk::SIZE) as f32;
     vec![1.0 / (oak.density as f32 * column * heights as f32); heights as usize]
+}
+
+/// [`density`] in the world of `gen`: in one with woods a tree a square where every
+/// square holds one, which is what a quad's wooded share is a share of there
+/// ([`WorldGen::top_cover`]).
+pub fn density_in(gen: &WorldGen, blocks: TerrainBlocks) -> Vec<f32> {
+    let Some(wood) = gen.wood().filter(|_| blocks.oak.is_some()) else {
+        return density(blocks);
+    };
+    let heights = (wood.height.1 - wood.height.0 + 1).max(1);
+    let square = (crate::worldgen::wood::SQUARE * crate::worldgen::wood::SQUARE) as f32;
+    vec![1.0 / (square * heights as f32); heights as usize]
 }
 
 #[cfg(test)]

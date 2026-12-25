@@ -41,6 +41,7 @@ mod test_caves;
 mod test_land;
 mod trees;
 mod waters;
+pub mod wood;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
 use self::rocks::Rocks;
@@ -99,6 +100,18 @@ pub struct TerrainBlocks {
 }
 
 impl TerrainBlocks {
+    /// The block a wood standing on a wide cell shows at the block row `y`: leaves in
+    /// its crowns, trunks under them.
+    fn of_a_stand(self, stand: wood::Stand, y: i32) -> BlockId {
+        let plain = (self.grass, self.grass);
+        let (log, leaves) = self.oak.map_or(plain, |oak| (oak.log, oak.leaves));
+        if y < stand.from {
+            log
+        } else {
+            leaves
+        }
+    }
+
     /// Resolve `cubara:grass`/`cubara:soil`/`cubara:stone` from `registry` by
     /// name -- the one place every real caller (the live renderer, the
     /// headless bench/screenshot paths) gets its `TerrainBlocks` from, so the
@@ -650,6 +663,9 @@ pub(crate) struct NodeGround<'a> {
     columns: Vec<Covered>,
     /// Every cell's top ([`WorldGen::cell_top`]).
     tops: Vec<i32>,
+    /// What each cell draws of the wood on it ([`WorldGen::stand_over`]): over its top,
+    /// so the cell reaches to the top of that. Empty in a node without any.
+    stands: Vec<Option<wood::Stand>>,
     /// Every cell's envelope ([`WorldGen::cell_envelope`]): its highest
     /// column top, what the node's top faces rise to when it is drawn late
     /// (issue #423).
@@ -836,6 +852,7 @@ impl<'a> NodeGround<'a> {
             per_cell,
             columns,
             tops,
+            stands: Vec::new(),
             envelopes,
             floors,
             waters,
@@ -872,6 +889,15 @@ impl<'a> NodeGround<'a> {
         top
     }
 
+    fn stand(&self, at: usize) -> Option<wood::Stand> {
+        self.stands.get(at).copied().flatten()
+    }
+
+    /// The top block the cell draws: its ground's, or that of the wood on it.
+    fn drawn_top(&self, at: usize) -> i32 {
+        self.stand(at).map_or(self.tops[at], |stand| stand.top)
+    }
+
     fn cell(&self, at: usize) -> CellColumns<'_> {
         CellColumns {
             columns: &self.columns[at * self.per_cell..][..self.per_cell],
@@ -891,8 +917,11 @@ pub struct CellGround {
     pub x0: i32,
     pub z0: i32,
     pub w: i32,
-    /// The `y` of the top block the cell draws ([`WorldGen::cell_top`]).
+    /// The `y` of the top block the cell draws: its ground's
+    /// ([`WorldGen::cell_top`]), or in a wood the top of what stands on it.
     pub top: i32,
+    /// The `y` of the ground's own top block.
+    pub ground: i32,
     /// The `y` of the highest top among its columns.
     pub peak: i32,
     /// The highest water top among its columns ([`Column::water_top`]).
@@ -1047,6 +1076,8 @@ pub struct WorldGen {
     /// The table of biomes, in a world that has them
     /// ([`with_biomes`](Self::with_biomes)). Off in the game.
     biomes: Option<std::sync::Arc<biome::Biomes>>,
+    /// The woods on the land ([`map::maps::Maps::with_wood`]). None in the game.
+    wood: Option<wood::Wood>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -1135,6 +1166,7 @@ impl WorldGen {
         debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         let rock = maps.canyon_rock();
         let cracks = Some(CrackCaves::over(&maps));
+        let wood = maps.wood();
         Self {
             seed,
             maps,
@@ -1147,6 +1179,7 @@ impl WorldGen {
             columns: None,
             cracks,
             biomes: None,
+            wood,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1308,6 +1341,7 @@ impl WorldGen {
             columns: None,
             cracks: self.cracks.clone(),
             biomes: self.biomes.clone(),
+            wood: self.wood,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1401,6 +1435,7 @@ impl WorldGen {
             columns: None,
             cracks: self.cracks_with_sinkholes(min, max),
             biomes: self.biomes.clone(),
+            wood: self.wood,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1836,6 +1871,7 @@ impl WorldGen {
             .remembering();
         let bound = gen.water_bound();
         let rivers = gen.clone();
+        let woods = gen.clone();
         let mut ground = NodeGround::over(
             [x0, z0],
             step,
@@ -1843,6 +1879,19 @@ impl WorldGen {
             move |i, j, w| rivers.river_cell(x0 + i, z0 + j, w),
         );
         ground.bound = bound;
+        if woods.wood.is_some() && step >= wood::SQUARE {
+            let cells = Chunk::SIZE as i32;
+            ground.stands = (0..cells * cells)
+                .map(|k| {
+                    let [x, z] = [x0 + k % cells * step, z0 + k / cells * step];
+                    let share = || woods.wooded(x + step / 2, z + step / 2);
+                    woods.stand_over([x, z], step, ground.tops[k as usize], share)
+                })
+                .collect();
+            for at in 0..ground.tops.len() {
+                ground.envelopes[at] = ground.envelopes[at].max(ground.drawn_top(at));
+            }
+        }
         ground
     }
 
@@ -1939,6 +1988,10 @@ impl WorldGen {
             low,
             foot,
         } = ground.cell(at);
+        // The wood on it: every row that reaches over the ground is its own.
+        if let Some(stand) = ground.stand(at).filter(|_| y + v - 1 > top) {
+            return (y <= stand.top).then(|| rocks.blocks.of_a_stand(stand, y + v - 1));
+        }
         if y > top {
             return None;
         }
@@ -2223,7 +2276,10 @@ impl WorldGen {
                 })
                 .count()
         });
-        let share = grows as f32 / columns.len() as f32;
+        let mut share = grows as f32 / columns.len() as f32;
+        if self.wood.is_some() {
+            share *= self.wooded(x0 + w / 2, z0 + w / 2) as f32 / 1000.0;
+        }
         columns.sort_unstable();
         let (floor, _, _, surface, wet, cover) = columns[self.top_pick(x0, z0, top, columns.len())];
         (self.layer_at(surface, cover, wet, floor), share)
@@ -2665,12 +2721,17 @@ impl WorldGen {
             .map(|c| c.water_top)
             .max()
             .flatten();
-        let (top, water_top) = this.river_cell_top(x0, z0, w, top, dry_water);
+        let (ground, water_top) = this.river_cell_top(x0, z0, w, top, dry_water);
+        let share = || this.wooded(x0 + w / 2, z0 + w / 2);
+        let top = this
+            .stand_over([x0, z0], w, ground, share)
+            .map_or(ground, |stand| stand.top);
         CellGround {
             x0,
             z0,
             w,
             top,
+            ground,
             peak: *tops.iter().max().expect("a cell covers a column"),
             water_top,
             tops,
@@ -2694,13 +2755,16 @@ impl WorldGen {
             return false;
         }
         let row = y.div_euclid(v) * v;
+        if row + v - 1 > cell.ground && cell.top > cell.ground {
+            return true;
+        }
         let w = cell.w;
         let columns = cell
             .tops
             .iter()
             .enumerate()
             .map(|(k, &top)| (cell.x0 + k as i32 % w, cell.z0 + k as i32 / w, top));
-        if !self.row_is_cave(columns, cell.peak, cell.top, row, v) {
+        if !self.row_is_cave(columns, cell.peak, cell.ground, row, v) {
             return true;
         }
         // The cell's own columns are at hand; any other is worked out once
@@ -2722,7 +2786,7 @@ impl WorldGen {
             &column_top,
             &|x0, z0, cw| Self::top_over(&column_top, x0, z0, cw, cw),
             [cell.x0, cell.z0, w],
-            cell.top,
+            cell.ground,
             (row, v),
         ) {
             return true;
@@ -2731,7 +2795,7 @@ impl WorldGen {
         let level_0_seals = || {
             cell.tops.iter().enumerate().any(|(k, &top)| {
                 let (x, z) = (cell.x0 + k as i32 % w, cell.z0 + k as i32 / w);
-                let rows = row..=(row + v - 1).min(top).min(cell.top);
+                let rows = row..=(row + v - 1).min(top).min(cell.ground);
                 // The surface only where a row could be sealed at all.
                 !rows.is_empty() && {
                     let own = self.ground_at(x, z);
@@ -2984,7 +3048,24 @@ impl WorldGen {
         w: i32,
         n: i32,
     ) -> (i32, Option<i32>) {
+        let (top, water, _) = self.cell_sampled(x0, z0, w, n);
+        (top, water)
+    }
+
+    /// [`cell_top_and_water_sampled`](Self::cell_top_and_water_sampled), and what the
+    /// cell draws of the wood on it ([`stand_over`](Self::stand_over)), from the one
+    /// pass over its columns.
+    pub fn cell_sampled(
+        &self,
+        x0: i32,
+        z0: i32,
+        w: i32,
+        n: i32,
+    ) -> (i32, Option<i32>, Option<wood::Stand>) {
         let side = w.max(1);
+        // How thickly a cell is wooded that goes by its share: summed over its samples.
+        let by_share = self.wood.is_some() && w > 2 * wood::SQUARE;
+        let wooded = std::cell::Cell::new(0);
         let water = std::cell::Cell::new(None);
         // Inland water (over the sea) in a sampled cell: how many of the cell's samples
         // hold it, of how many, and the highest. A cell wider than the voxels' own
@@ -3003,6 +3084,9 @@ impl WorldGen {
                 // summit: their water is theirs.
                 if (x0..x0 + side).contains(&x) && (z0..z0 + side).contains(&z) {
                     inside.set(inside.get() + 1);
+                    if by_share && self.wears_its_surface(&column) {
+                        wooded.set(wooded.get() + self.wooded(x, z));
+                    }
                     // A river's water is the cell's as a whole, below.
                     if side == 1 || column.flow == 0 || n < w {
                         match column.water_top {
@@ -3024,10 +3108,24 @@ impl WorldGen {
         if inland.get() * 2 >= inside.get().max(1) {
             water.set(water.get().max(inland_top.get()));
         }
-        if n >= w {
-            return self.river_cell_top(x0, z0, w, top, water.get());
-        }
-        (top, water.get())
+        let (top, water) = if n >= w {
+            self.river_cell_top(x0, z0, w, top, water.get())
+        } else {
+            (top, water.get())
+        };
+        let share = || wooded.get() / inside.get().max(1) as i32;
+        let stand = self.stand_over([x0, z0], w, top, share);
+        // (Water that stands over the ground is what the cell is.)
+        (top, water, stand.filter(|_| water.is_none_or(|y| y <= top)))
+    }
+
+    /// Whether the column is dry and shows its own surface block: what a wide cell takes
+    /// for ground a tree may stand on.
+    fn wears_its_surface(&self, column: &Column) -> bool {
+        column.water_top.is_none()
+            && column.top == column.surface
+            && self.layer_at(column.surface, column.cover, false, column.surface)
+                == GroundLayer::Surface
     }
 
     /// **The rule for a cell's top**, over any height field: `height(x, z)`
@@ -3520,13 +3618,15 @@ impl WorldGen {
     fn block_of_rocks(&self, [x, y, z]: [i32; 3], rocks: &Rocks) -> Option<BlockId> {
         let blocks = rocks.blocks;
         if let Some(oak) = blocks.oak {
-            let size = Chunk::SIZE as i32;
-            let trees = self.trees_near(x.div_euclid(size), z.div_euclid(size), blocks);
+            let trees = self.trees_over(x, z, blocks);
             // Trees sit *on* the terrain, so they win where they overlap air
             // and lose to nothing -- a trunk is never inside solid ground,
             // because it starts one block above the surface.
             if let Some(block) = self.tree_block_at(&trees, x, y, z, oak) {
-                return Some(block);
+                // But a wood's wide crowns lose to the bank they hang against.
+                if !self.keeps_its_ground(y, || self.surface_height(x, z)) {
+                    return Some(block);
+                }
             }
         }
         self.block_at_on_surface([x, y, z], self.surface_height(x, z), rocks)
@@ -3541,8 +3641,7 @@ impl WorldGen {
     /// raycasting do: you must not walk through a trunk you can see.
     pub fn is_solid_with_trees(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
         if let Some(oak) = blocks.oak {
-            let size = Chunk::SIZE as i32;
-            let trees = self.trees_near(x.div_euclid(size), z.div_euclid(size), blocks);
+            let trees = self.trees_over(x, z, blocks);
             if !trees.is_empty() && self.tree_block_at(&trees, x, y, z, oak).is_some() {
                 return true;
             }
@@ -3676,7 +3775,7 @@ impl WorldGen {
         let chunk = chunk.with_envelope(
             (0..ground.envelopes.len())
                 .map(|i| cubara_voxel::ColumnRows {
-                    top: row(ground.tops[i]),
+                    top: row(ground.drawn_top(i)),
                     high: row(ground.envelopes[i]),
                     low: row(ground.floors[i]),
                 })
@@ -3688,8 +3787,10 @@ impl WorldGen {
         }
         // Rows of `v` blocks: the one that holds a cell's top is cut off
         // there, so the top face is where the ground is, to the block.
-        let tops = ground
-            .tops
+        let drawn: Vec<i32> = (0..ground.tops.len())
+            .map(|i| ground.drawn_top(i))
+            .collect();
+        let tops = drawn
             .iter()
             .map(|top| (top - origin[1]).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
             .collect();
@@ -3700,7 +3801,7 @@ impl WorldGen {
         let waters = ground
             .waters
             .iter()
-            .zip(&ground.tops)
+            .zip(&drawn)
             .map(|(water, &top)| match *water {
                 Some(w) if w > top => local(w),
                 _ => NO_WATER,
@@ -3723,6 +3824,8 @@ impl WorldGen {
 
 #[cfg(test)]
 mod climate_tests;
+#[cfg(test)]
+mod wood_tests;
 
 #[cfg(test)]
 mod basin_water_tests;

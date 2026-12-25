@@ -28,9 +28,8 @@
 use std::time::{Duration, Instant};
 
 use cubara_render::{
-    gpu_driven_features, load_mesh_assets, load_structures, load_tree_models, CameraPose,
-    CameraUniform, ChunkArena, Frustum, GpuSample, GpuTimer, SceneFrame, SceneRenderer, TreeArena,
-    TreeDraw,
+    gpu_driven_features, load_tree_models, CameraPose, CameraUniform, ChunkArena, Frustum,
+    GpuSample, GpuTimer, SceneFrame, SceneRenderer, TreeArena, TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
 use cubara_world::mesh::mesh_nodes_at_rest;
@@ -102,6 +101,8 @@ pub struct View {
     /// Whether the far terrain draws the world's trees (issue #433 item 1):
     /// yes, unless `--far-trees off` asks for the same commit's bare ground.
     pub far_trees: bool,
+    /// `--biomes wood`: the land under one giant forest (`lands.rs`).
+    pub wood: bool,
     /// The voxel rings the region is selected by: the game's, or
     /// `--ring-schedule`'s (issue #492), cut off at the radius measured
     /// (`cubara_world::node::schedule_within`).
@@ -338,8 +339,13 @@ pub fn run(
     // Meshing happens through `cubara_world::mesh` (this crate is the one place
     // allowed to depend on both `cubara-render` and `cubara-world`,
     // `ARCHITECTURE.md` §1) and hands the renderer already-built geometry.
-    let world = cubara_world::World::new();
-    let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
+    let world = crate::lands::new_world(view.wood);
+    let palette = cubara_render::materials::Palette {
+        wood: view.wood,
+        ..Default::default()
+    };
+    let (mesh_assets, tex_view, tex_sampler) =
+        cubara_render::load_mesh_assets_in(&device, &queue, &palette);
     let layer_of = |name: &str| mesh_assets.layers.layer_of(name);
     let schedule = schedule_within(view.rings.schedule(), radius);
     let center = match view.eye {
@@ -460,7 +466,10 @@ pub fn run(
             .filter_map(|n| n.water.as_ref().map(|w| (n.id, n.origin, w))),
     );
     let mut arena = ChunkArena::from_meshed(&device, &queue, multi_draw, anchor, visible_meshed);
-    let mut trees = TreeArena::new(cubara_render::TreeShapes::of(&load_structures()), anchor);
+    let mut trees = TreeArena::new(
+        cubara_render::TreeShapes::of(&mesh_assets.structures),
+        anchor,
+    );
     for node in tree_data {
         node.insert_into(&mut trees, &arena);
     }
@@ -552,7 +561,7 @@ pub fn run(
             on_it.set_hole(params.hole);
             let tint = far_trees_on.then(|| {
                 cubara_render::FarTreeTint::new(
-                    &cubara_world::far_trees::density(tree_blocks),
+                    &cubara_world::far_trees::density_in(world.generator(), tree_blocks),
                     on_it.stand_ins(),
                 )
             });
@@ -1073,6 +1082,7 @@ pub fn try_qualities(
                     far: Some(quality),
                     far_quad_scale,
                     far_trees,
+                    wood: false,
                     rings,
                     hour,
                     // The gate and the tuning judge the game.
@@ -1473,6 +1483,7 @@ mod tests {
                 far,
                 far_quad_scale: 1.0,
                 far_trees: true,
+                wood: false,
                 rings: crate::ring_schedule::Rings::GAME,
                 hour: Some(crate::day::Moment {
                     days: 0.5,

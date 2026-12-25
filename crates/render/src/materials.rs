@@ -198,6 +198,9 @@ pub struct Palette {
     /// The colour bare soil averages to, as sRGB bytes; `None` leaves the
     /// textures as they are. See [`recolour_soil`].
     pub soil: Option<[u8; 3]>,
+    /// The trees are those of a world of woods (`--biomes wood`): the models are made of
+    /// [`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood).
+    pub wood: bool,
 }
 
 impl Palette {
@@ -513,6 +516,8 @@ pub fn bind_group(
 pub struct MeshAssets {
     pub registry: BlockRegistry,
     pub layers: TextureLayers,
+    /// What the tree models are made of ([`Palette::wood`]).
+    pub structures: cubara_voxel::StructureRegistry,
 }
 
 impl MeshAssets {

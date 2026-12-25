@@ -95,6 +95,9 @@ pub struct LandRules {
     /// [`DECIDED`](Self::DECIDED): [`Maps::with_biomes`](super::maps::Maps::with_biomes)
     /// turns it on.
     pub climate: bool,
+    /// The woods on it (`docs/BIOMES.md` step 1); none in the game until the
+    /// biomes go on. They move no ground.
+    pub wood: Option<crate::worldgen::wood::Wood>,
     /// Many pans that the climate fills (step 4); not built yet.
     pub pans: bool,
     /// The rock in the climb, passes, hills and deltas (step 5); not built yet.
@@ -107,6 +110,7 @@ impl LandRules {
         field: Field::AsBuilt,
         islands: false,
         climate: false,
+        wood: None,
         pans: false,
         ranges: false,
     };
@@ -115,6 +119,7 @@ impl LandRules {
         field: Field::Arms,
         islands: true,
         climate: false,
+        wood: None,
         pans: false,
         ranges: false,
     };
