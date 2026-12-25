@@ -2792,12 +2792,16 @@ mod tests {
             "const KIND_ROCK: u32 = 2u;",
             "let kind = word0 >> 28u;",
             "stone = mix(params.rock_color[min(kind - KIND_ROCK, 12u)].rgb, params.rock_mean.rgb, mean);",
-            "rock_color: array<vec4<f32>, 11>,",
+            "rock_color: array<vec4<f32>, 13>,",
             "return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }
-        assert_eq!(cubara_voxel::rock::ROCKS.len(), 11, "the shader's array");
+        assert_eq!(
+            ROCKS + 2,
+            13,
+            "the shader's array: the rocks, a wood's leaves and trunks"
+        );
 
         // Wide open keeps all its light; shut in keeps the floor.
         assert_eq!(face_open(&top, 0.4), 1.0);
