@@ -347,7 +347,7 @@ fn vs_runs(in: VsIn) -> RunsOut {
     // Not where it does not run yet: there it is the lake's own wall.
     let leans = sheet == WATER && normal.y == 0.0 && lane > 0u;
     let above = select(0.0, LEAN * min(f32(lane) * 0.5, 1.0), leans);
-    let light = mix(water_light(face), water_light(FACE_UP), max(above, at.toward_join));
+    let light = mix(water_light(face), water_light(FACE_UP), above);
     let at = seen(world_pos);
 
     var out: RunsOut;

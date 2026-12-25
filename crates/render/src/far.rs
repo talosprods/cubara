@@ -2678,7 +2678,7 @@ mod tests {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }
         assert_eq!(cubara_voxel::rock::COLOURS, 8, "the shader's array");
-        assert_eq!(crate::aggregate::CANYON_COLOURS, 12, "the shader's array");
+        assert_eq!(crate::aggregate::CANYON_COLOURS, 13, "the shader's array");
 
         // **What lies loose on a canyon's floor** (§12.21.13): the surface block's
         // share is its colour, on a top and on a side, whatever the rock under it.
@@ -2829,7 +2829,8 @@ mod tests {
             "var y = top + select(0.0, WATER_SURFACE, water);",
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
-            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);",
+            "let colour = select(face_colour(dir, word2, kind, wears) * face_open(word2), params.water_color.rgb, water);",
+            "let looks = BLOCK_FACE[select(dir, DIR_TOP, water)];",
             "out.color = shade(sealed, colour, select(block_light(looks), water_light(looks), water), tint);",
             "water_color: vec4<f32>,",
         ] {
