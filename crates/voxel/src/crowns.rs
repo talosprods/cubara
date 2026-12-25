@@ -130,10 +130,10 @@ fn grown(def: &CrownDef) -> BTreeSet<[i32; 3]> {
         .flat_map(|y| across.clone().map(move |z| (y, z)))
         .flat_map(|(y, z)| across.clone().map(move |x| [x, y, z]))
         .collect();
-    let strays = |cell| {
+    let strays = |cell: [i32; 3]| {
         let ragged = def.ragged as i32;
         // By cells of two blocks: tufts, and not crumbs.
-        let tuft = cell.map(|v: i32| v >> 1);
+        let tuft = cell.map(|v| v >> 1);
         (scatter(def.grain, tuft) % (2 * def.ragged + 1)) as i32 - ragged
     };
     let within = |cell: [i32; 3], &((cx, cy, cz), (rx, ry, rz)): &Bunch| {

@@ -166,13 +166,13 @@ impl Canopy {
         for z in 0..Chunk::SIZE {
             // Where one leaf has been met on the way down, where two, and where three.
             let mut met = [0u16; 3];
-            for (y, row) in (self.low..).zip(&self.rows).rev() {
+            for (k, row) in self.rows.iter().enumerate().rev() {
                 let mut closed = row.leaves[z] & met[1] & !met[2];
                 met[2] |= closed;
                 met[1] |= row.leaves[z] & met[0];
                 met[0] |= row.leaves[z];
                 while closed != 0 {
-                    roofs[z * Chunk::SIZE + closed.trailing_zeros() as usize] = y;
+                    roofs[z * Chunk::SIZE + closed.trailing_zeros() as usize] = self.low + k as i32;
                     closed &= closed - 1;
                 }
             }

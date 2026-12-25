@@ -5,7 +5,8 @@
 
 use cubara_render::crowns::models;
 use cubara_voxel::{NEAR_BY, WIDE_BY};
-use cubara_world::mesh::{mesh_node, node_trees};
+use cubara_world::light::FactsCache;
+use cubara_world::mesh::{mesh_node_lit, node_trees};
 use cubara_world::node::NodeKey;
 use cubara_world::wood::SQUARE;
 use cubara_world::{TreeSite, WorldSnapshot};
@@ -68,13 +69,14 @@ fn boxes(setup: &Setup, site: TreeSite, by: u32, foot: i32) -> DrawnTree {
     model_tree(setup, &model, at)
 }
 
-/// The faces of leaves and trunks of level 3's own mesh over the square `site` stands in.
-fn square(setup: &Setup, snapshot: &WorldSnapshot, site: TreeSite) -> DrawnTree {
+/// The faces of leaves, and of the dark under them, of level 3's own mesh over the square
+/// `site` stands in.
+fn square(setup: &Setup, snapshot: &WorldSnapshot, land: &FactsCache, site: TreeSite) -> DrawnTree {
     let green = match site.look.shade {
         0 => "oak_leaves".to_string(),
         k => format!("oak_leaves~{k}"),
     };
-    let worn = [&green, "oak_log_side"].map(|n| setup.layer_of(n));
+    let worn = [green.as_str(), "oak_leaves~4"].map(|n| setup.layer_of(n));
     let layer_of = |name: &str| setup.layer_of(name);
     let lo = [site.x, site.z].map(|v| (v.div_euclid(SQUARE) * SQUARE) as f32);
     let hi = lo.map(|v| v + SQUARE as f32);
@@ -83,7 +85,14 @@ fn square(setup: &Setup, snapshot: &WorldSnapshot, site: TreeSite) -> DrawnTree 
     for ny in (site.base - 16).div_euclid(128)..=(site.base + 16).div_euclid(128) {
         let node = NodeKey::new(3, [nx, ny, nz]);
         let blocks = setup.tree_blocks();
-        let Some(built) = mesh_node(snapshot, &setup.registry, &layer_of, node, blocks) else {
+        let Some(built) = mesh_node_lit(
+            snapshot,
+            &setup.registry,
+            &layer_of,
+            node,
+            blocks,
+            Some(land),
+        ) else {
             continue;
         };
         let origin = Vec3::from(built.origin.map(|c| c as f32));
@@ -131,6 +140,7 @@ fn a_tree_ends_as_its_next_form() {
     let setup = Setup::in_a_wood();
     let snapshot = setup.world.snapshot();
     let crowns = setup.structures.woods().expect("a wood").clone();
+    let land = FactsCache::new(setup.tree_blocks(), &setup.registry);
     let trees = sample(&setup);
     assert_eq!(trees.len(), crowns.all().len() * EACH, "trees of each kind");
     let mut worst = [0f64; 3];
@@ -170,7 +180,7 @@ fn a_tree_ends_as_its_next_form() {
         worst[1] = worst[1].max(c.worst_t3());
 
         // 512 blocks: the square is as high as the crown is in its mean, in its green.
-        let square = square(&setup, &snapshot, site);
+        let square = square(&setup, &snapshot, &land, site);
         let crown = crowns.get(site.look);
         let mean_top = (site.base + site.height + crown.mean_top()) as f32;
         assert_eq!(square.top(), mean_top, "{site:?}: the square's top");
