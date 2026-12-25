@@ -38,7 +38,8 @@ impl Rig {
 
     fn over(world: World) -> Self {
         assert!(HIGH > WorldGen::surface_range().1, "land at {HIGH}");
-        let mut s = Server::over(world);
+        let mut s = Server::new();
+        s.world = Arc::new(world);
         s.open(std::path::Path::new("cubara-nonexistent-fluids-fixture"));
         let who = s.local.expect("a local client");
         let blocks = s.terrain();

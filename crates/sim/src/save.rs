@@ -861,7 +861,7 @@ pub fn load_world_into(
     registry: &BlockRegistry,
     items: &ItemRegistry,
     blocks: TerrainBlocks,
-    unedited: impl Fn(u64) -> World,
+    unedited: impl FnOnce(u64) -> World,
 ) -> Result<(Sim, World), LoadError> {
     let text = std::fs::read_to_string(dir.join("level.ron")).map_err(LoadError::Io)?;
     let header: SavedHeader = ron::from_str(&text).map_err(LoadError::Ron)?;
@@ -889,7 +889,7 @@ pub fn load_world_into(
         remap.insert(*saved_id, runtime_id);
     }
 
-    let mut world = unedited(header.seed);
+    let mut world = World::with_seed(header.seed);
 
     let region_dir = dir.join("region");
     if region_dir.is_dir() {

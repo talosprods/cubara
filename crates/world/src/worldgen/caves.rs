@@ -1,30 +1,16 @@
-//! Caves: the 3D noise field subtracted from the height field (§8.3), and in a world
-//! made with them the galleries along the cracks in the rock ([`cracks`],
-//! `docs/CAVES.md`), which are to take its place.
+//! Caves: which blocks of the ground are hollow, by the galleries along the cracks in
+//! the rock ([`cracks`], `docs/CAVES.md`).
 
 use std::sync::Arc;
 
 use super::cracks::{Carved, Cracks, Network, Reach, READS, STOREY, STOREY_BASE, WHOLE};
 use super::map::maps::VALLEY_SQUARE;
+use super::sinkholes::Sunk;
 use super::*;
 use crate::keep::Keep;
 
 #[cfg(test)]
 mod tests;
-
-// Cave shape. `CAVE_FREQ` sets tunnel scale; `CAVE_THRESHOLD` sets how much
-// of the noise field's ~[-1,1] range counts as "inside a tunnel" -- higher
-// means rarer, narrower caves. `CAVE_SEED_MIX` keeps cave noise from being
-// the exact same pattern as terrain noise reused at a different frequency.
-pub(super) const CAVE_FREQ: f32 = 0.045;
-
-pub(super) const CAVE_OCTAVES: u32 = 1;
-
-pub(super) const CAVE_LACUNARITY: f32 = 2.0;
-
-pub(super) const CAVE_GAIN: f32 = 0.5;
-
-pub(super) const CAVE_THRESHOLD: f32 = 0.6;
 
 /// How far below the surface caves reach in a coarse node -- one farther
 /// away than the finest detail ring. Nearby, caves are carved at every depth;
@@ -34,13 +20,6 @@ pub(super) const CAVE_THRESHOLD: f32 = 0.6;
 /// hidden anyway, and it was most of what caves at every level cost to draw
 /// (the owner: "in de verte niet super gedetailleerd en tot heel diep").
 pub(super) const DISTANT_CAVE_DEPTH: i32 = 24;
-
-/// Large enough to flip `density` negative regardless of how far below the
-/// surface a cell is -- `density`'s terrain term never approaches this
-/// magnitude within any loaded region.
-pub(super) const CAVE_CARVE_AMOUNT: f32 = 1_000_000.0;
-
-pub(super) const CAVE_SEED_MIX: u64 = 0xD6E8_FEB8_6659_FD93;
 
 /// **The roof**: a block along a crack is cave only so many blocks under the surface
 /// of its own column (#535 decision 1), so no cave opens in the ground. Under a sea,
@@ -61,23 +40,24 @@ const TEST_LAND_VALLEY: i32 = 24;
 
 /// The box of blocks whose pieces are kept for a block asked alone. One storey high,
 /// from its floor: two storeys reach into it, its own and the one above.
-const LONE_BOX: [i32; 3] = [64, STOREY, 64];
+pub(super) const LONE_BOX: [i32; 3] = [64, STOREY, 64];
 
 /// How many of those boxes are kept: the four round each of four players, on one
 /// storey, as [`LONE_SQUARES`]. *Chosen.*
 const LONE_BOXES: usize = 16;
 
-/// **The caves along the cracks**, for a world that has them
-/// ([`WorldGen::with_cracks`]), and what questions about them keep.
+/// **The caves along the cracks**, and what questions about them keep.
 #[derive(Clone)]
 pub(super) struct CrackCaves {
-    net: Network,
+    pub(super) net: Network,
     /// The pieces round the blocks that were asked alone last, by the box they lie
     /// in. A speed, never a result.
     lone: Arc<Keep<[i32; 3], Cracks>>,
     /// Set on the generator of a job ([`WorldGen::over_caves`]): its blocks, all
     /// worked out at once.
     job: Option<Arc<Carved>>,
+    /// Where the land has sunk into one.
+    pub(super) sunk: Sunk,
 }
 
 impl std::fmt::Debug for CrackCaves {
@@ -93,27 +73,35 @@ impl CrackCaves {
             net: Network::new(maps.seed()),
             lone: Arc::new(Keep::new(LONE_BOXES)),
             job: None,
+            sunk: Sunk::new(),
         }
     }
 }
 
 impl WorldGen {
-    /// This world **with the caves along the cracks** (`docs/CAVES.md`) in place of
-    /// those of the noise: the same land with other holes in it. It makes its maps
-    /// anew, so it is called where a world is made. Off in the game until that
-    /// design's step 5.
+    /// The picture tests' land with the game's caves in place of its own
+    /// (`test_caves.rs`): what the goldens of a cave and of a sinkhole are drawn on.
+    #[cfg(feature = "test-land")]
     pub fn with_cracks(mut self) -> Self {
-        self.maps = self.maps.with_cracks();
         self.cracks = Some(CrackCaves::over(&self.maps));
         self
     }
 
+    /// This land with none of its caves: what the tests hold the game's against.
+    #[cfg(test)]
+    pub(super) fn without_caves(&self) -> Self {
+        Self {
+            cracks: None,
+            ..self.clone()
+        }
+    }
+
     /// **Whether a block of the ground is cave**, by the column it stands in: the one
-    /// rule for what is hollow. A block of the noise's caves, or one along a crack
-    /// with the roof over it, or in a canyon's bare wall, where a passage opens.
-    pub(super) fn is_cave(&self, [x, y, z]: [i32; 3], own: Ground) -> bool {
+    /// rule for what is hollow. One along a crack with the roof over it, or in a bare
+    /// wall, where a passage opens.
+    pub(super) fn is_cave(&self, block @ [x, y, z]: [i32; 3], own: Ground) -> bool {
         let Some(cracks) = &self.cracks else {
-            return self.cave_at(x, y, z);
+            return self.is_test_cave(block);
         };
         if y <= own.surface - CAVE_ROOF {
             return self.is_cracked(cracks, [x, y, z]);
@@ -142,16 +130,23 @@ impl WorldGen {
         pieces.shape(x, y, z, &|| rock_number(block))
     }
 
-    /// The pieces of the cracks that reach a box of blocks.
+    /// The pieces of the cracks that reach a box of blocks, those of the sinkholes
+    /// among them.
     pub(super) fn cracks_over(&self, cracks: &CrackCaves, min: [i32; 3], max: [i32; 3]) -> Cracks {
-        let valley = |square| {
-            #[cfg(feature = "test-land")]
-            if self.test_land {
-                return TEST_LAND_VALLEY;
-            }
-            self.maps.valley_level(square)
-        };
-        cracks.net.over(&valley, min, max)
+        let pieces = cracks
+            .net
+            .over(&|square| self.valley_level(square), min, max);
+        let holes = self.sinkholes([min[0], min[2]], [max[0], max[2]]);
+        pieces.with_sinkholes(&holes, min, max)
+    }
+
+    /// The valley's level of a square of the land, which the caves go by.
+    pub(super) fn valley_level(&self, square: [i32; 2]) -> i32 {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return TEST_LAND_VALLEY;
+        }
+        self.maps.valley_level(square)
     }
 
     /// This generator with the caves of a box of up to 64 rows of blocks worked out at
@@ -196,20 +191,15 @@ fn rock_number(_block: [i32; 3]) -> u8 {
 }
 
 impl WorldGen {
-    /// Whether the block at `(x, y, z)` is cave: where the cave noise
-    /// crosses the threshold. **A block, and only a block**: a coarse cell is
-    /// cave where every block of ground in it is
-    /// ([`row_is_cave`](Self::row_is_cave)), which asks this of each.
-    pub(super) fn cave_at(&self, x: i32, y: i32, z: i32) -> bool {
-        fbm3(
-            self.seed ^ CAVE_SEED_MIX,
-            x as f32 * CAVE_FREQ,
-            y as f32 * CAVE_FREQ,
-            z as f32 * CAVE_FREQ,
-            CAVE_OCTAVES,
-            CAVE_LACUNARITY,
-            CAVE_GAIN,
-        ) > CAVE_THRESHOLD
+    /// Whether the picture tests' land has one of its own caves at a block
+    /// (`test_caves.rs`, frozen); never in the game.
+    pub(super) fn is_test_cave(&self, block: [i32; 3]) -> bool {
+        #[cfg(feature = "test-land")]
+        if self.test_land {
+            return test_caves::is_cave(self.seed, block);
+        }
+        let _ = block;
+        false
     }
 }
 
@@ -255,9 +245,10 @@ impl WorldGen {
     /// where no level opens it through ground level 0 draws
     /// ([`cave_opens_only_where_level_0_does`](Self::cave_opens_only_where_level_0_does)).
     ///
-    /// None in a world with the caves along the cracks (`docs/CAVES.md` §8.6): where
-    /// one stands open to the sky, the tops of its columns say so. The rest lies under
-    /// a roof, where no one sees it from afar, and is drawn at level 0 alone.
+    /// None in the game (`docs/CAVES.md` §8.6): where one of its caves stands open to
+    /// the sky, the tops of its columns say so. The rest lies under a roof, where no one
+    /// sees it from afar, and is drawn at level 0 alone. So this is the picture tests'
+    /// land's, whose caves are pits.
     pub(super) fn row_is_cave(
         &self,
         columns: impl Iterator<Item = (i32, i32, i32)>,
@@ -273,7 +264,7 @@ impl WorldGen {
         let mut ground = false;
         for (x, z, column_top) in columns {
             for row in y..=last.min(column_top) {
-                if !self.cave_at(x, row, z) {
+                if !self.is_test_cave([x, row, z]) {
                     return false;
                 }
                 ground = true;

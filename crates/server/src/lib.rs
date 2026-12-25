@@ -584,7 +584,7 @@ impl Server {
     }
 
     /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come
-    /// after it, a loaded one and a new one, have the caves it has.
+    /// after it, a loaded one and a new one, have the biomes it has.
     pub fn over(world: World) -> Self {
         let mut server = Self {
             world: Arc::new(world),
@@ -1447,16 +1447,12 @@ impl Server {
         }
     }
 
-    /// An unedited world of `seed` with the caves this server's world has.
+    /// An unedited world of `seed` with the biomes this server's world has.
     fn unedited(&self, seed: u64) -> World {
-        let mut world = World::with_seed(seed);
-        if let Some(surfaces) = self.world.worldgen().surfaces() {
-            world = world.with_biomes(surfaces.clone());
-        }
-        if self.world.maps().has_cracks() {
-            world.with_cracks()
-        } else {
-            world
+        let world = World::with_seed(seed);
+        match self.world.worldgen().surfaces() {
+            Some(surfaces) => world.with_biomes(surfaces.clone()),
+            None => world,
         }
     }
 

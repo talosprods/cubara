@@ -344,7 +344,7 @@ impl WorldGen {
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
             let own = self.ground_at(x, z);
-            if carved || own.in_a_river() {
+            if carved || own.sunk || own.in_a_river() {
                 return false;
             }
             // With biomes the trees stand where their biome says and on no

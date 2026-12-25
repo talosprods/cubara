@@ -255,23 +255,16 @@ fn has_a_lake(world: &World, columns: &BTreeSet<(i32, i32)>) -> bool {
 }
 
 /// **T1, by hand and far**: whole squares of land, 32 chunks a side, on five seeds; with
-/// `CUBARA_LAND_LAKES=1` only those with a lake, with `CUBARA_LAND_CRACKS=1` in worlds with
-/// the caves along the cracks.
+/// `CUBARA_LAND_LAKES=1` only those with a lake.
 /// `CUBARA_LAND_SQUARES=40 cargo test -p cubara-world -- --ignored hunt_for_unrest`.
 #[test]
 #[ignore = "minutes to an hour: a hunt, by hand"]
 fn hunt_for_unrest() {
     let squares: usize = std::env::var("CUBARA_LAND_SQUARES").map_or(8, |n| n.parse().unwrap());
-    let is_set = |name| std::env::var(name).is_ok();
-    let lakes_only = is_set("CUBARA_LAND_LAKES");
+    let lakes_only = std::env::var("CUBARA_LAND_LAKES").is_ok();
     let mut failed = String::new();
     for seed in [crate::DEFAULT_SEED, 1, 99, 0xCAFE, 639] {
-        let world = World::with_seed(seed);
-        let mut land = Land::new(if is_set("CUBARA_LAND_CRACKS") {
-            world.with_cracks()
-        } else {
-            world
-        });
+        let mut land = Land::new(World::with_seed(seed));
         let (mut done, mut all) = (0, Walked::default());
         // Squares a few kilometres apart, outward from the origin; those of open sea and
         // of dry land teach nothing.
@@ -371,34 +364,20 @@ fn walk_by_the_waters(name: &str, world: World) -> [usize; 3] {
     all
 }
 
-/// **T1: nothing the generator makes is about to move.** Along rivers, on coasts, in lakes
-/// and in the caves under them, on three seeds: the rule gives every cell back as it is.
+/// **T1: nothing the generator makes is about to move.** Along rivers, on coasts and in
+/// lakes, on three seeds: the rule gives every cell back as it is. The caves under them
+/// are dry (`docs/CAVES.md` §4.7), and no water is about to run into one.
 #[test]
 fn what_is_generated_is_at_rest() {
+    let mut caves = 0;
     for seed in [crate::DEFAULT_SEED, 1, 99] {
-        let world = World::with_seed(seed);
-        // Caves along the cracks are dry under water.
-        let are_dry = world.maps().has_cracks();
-        let [in_caves, _, steps] = walk_by_the_waters(&format!("seed {seed}"), world);
-        assert!(
-            (in_caves > 500 || are_dry) && steps > 10,
-            "too little to tell: {in_caves} in caves, {steps} steps"
-        );
+        let name = format!("seed {seed}");
+        let [in_caves, dry, steps] = walk_by_the_waters(&name, World::with_seed(seed));
+        assert_eq!(in_caves, 0, "{name}: water under a bed");
+        assert!(steps > 10, "{name}: {steps} steps are too few to tell");
+        caves += dry;
     }
-}
-
-/// **The same with the caves along the cracks** (`docs/CAVES.md` §4.7): one under a river, a
-/// lake or the sea is dry, and no water there is about to run into it.
-#[test]
-fn a_dry_cave_under_water_is_at_rest() {
-    let mut all = 0;
-    for seed in [crate::DEFAULT_SEED, 1] {
-        let world = World::with_seed(seed).with_cracks();
-        let [in_caves, dry, _] = walk_by_the_waters(&format!("seed {seed}"), world);
-        assert_eq!(in_caves, 0, "seed {seed}: water under a bed");
-        all += dry;
-    }
-    assert!(all > 1_000, "{all} blocks of cave are too few to tell");
+    assert!(caves > 1_000, "{caves} blocks of cave are too few to tell");
 }
 
 /// The same on the floor of a giant canyon, where the rivers are wide and deep.

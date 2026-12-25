@@ -3756,7 +3756,14 @@ mod block_tests {
     /// where the three differ.
     #[test]
     fn a_quads_top_is_the_voxel_cells_top() {
-        let gen = WorldGen::new(SEED);
+        quads_stand_as_the_cells(WorldGen::new(SEED));
+        // And on the picture tests' land, which is full of pits.
+        let sunk = quads_stand_as_the_cells(WorldGen::over_test_land(SEED));
+        assert!(sunk >= 20, "only {sunk} quads of 8 stand lower for a pit");
+    }
+
+    /// That, on one land; how many quads of 8 stand lower for a pit.
+    fn quads_stand_as_the_cells(gen: WorldGen) -> u32 {
         let highest = |x0: i64, z0: i64, q: i64| {
             let mut top = i32::MIN;
             for z in z0..z0 + q {
@@ -3806,7 +3813,6 @@ mod block_tests {
                 sunk += (top < whole + 1) as u32;
             }
         }
-        assert!(sunk >= 20, "only {sunk} quads of 8 stand lower for a pit");
         // Wider: the sampled form of the same rule.
         let key = PatchKey::containing(6, -848, 4832);
         let [ox, oz] = key.origin();
@@ -3818,6 +3824,7 @@ mod block_tests {
                 gen.cell_top_sampled(x0 as i32, z0 as i32, 64, TOP_SAMPLES) + 1
             );
         }
+        sunk
     }
 
     /// **A far crest grows few towers** (#422 on #437's summit rule). The
@@ -3885,9 +3892,8 @@ mod block_tests {
         }
     }
 
-    /// Where the default seed's mountains are riddled with pits: the ground
-    /// the voxels' own pit test measures (`worldgen`'s
-    /// `a_coarse_top_shows_pit_floors_in_the_share_level_0_does`).
+    /// Where the voxels' own pit test measures, on the picture tests' land: its ground is
+    /// full of pits (`worldgen`'s `a_coarse_top_shows_pit_floors_in_the_share_level_0_does`).
     const PITS: (i32, i32) = (-848, 4832);
 
     /// **A far quad of 8 wears what the level-3 cell over the same columns
@@ -3895,12 +3901,12 @@ mod block_tests {
     /// the same column, so where the far terrain hands the ground to level 3
     /// no top changes colour -- a pit's floor stays where it was. Held
     /// against the node the game generates, cell by cell, over four level-3
-    /// nodes of the pitted mountains; both kinds of top must turn up.
+    /// nodes of the pitted mountains, and round sinkholes of the game; both
+    /// kinds of top must turn up.
     #[test]
     fn a_far_top_wears_what_the_voxel_cell_wears() {
         use crate::worldgen::{OreSet, TerrainBlocks};
         use cubara_voxel::{BlockId, Chunk};
-        let gen = WorldGen::new(SEED);
         let blocks = TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,
@@ -3916,52 +3922,73 @@ mod block_tests {
         let (step, v) = (8, 4);
         assert_eq!(1i64 << FINEST_LEVEL, step as i64, "level 3's cell");
         let size = Chunk::SIZE as i32 * step;
-        let (mut surface, mut floors) = (0, 0);
-        let mut nodes = std::collections::BTreeMap::new();
-        for (nx, nz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-            let (ox, oz) = (
-                PITS.0.div_euclid(size) * size + nx * size,
-                PITS.1.div_euclid(size) * size + nz * size,
-            );
-            for lz in 0..Chunk::SIZE as i32 {
-                for lx in 0..Chunk::SIZE as i32 {
-                    let (x0, z0) = (ox + lx * step, oz + lz * step);
-                    let top = gen.cell_top(x0, z0, step);
-                    let oy = top.div_euclid(size) * size;
-                    let node = nodes
-                        .entry((ox, oy, oz))
-                        .or_insert_with(|| gen.generate_aniso([ox, oy, oz], step, v, blocks));
-                    let block = node.get(lx as usize, ((top - oy) / v) as usize, lz as usize);
-                    if !blocks.is_solid(block) {
-                        continue; // every column a pit: level 3 draws the hole
-                    }
-                    let key = PatchKey::containing(FINEST_LEVEL, x0 as i64, z0 as i64);
-                    let [px, pz] = key.origin();
-                    let (i, j) = (
-                        ((x0 as i64 - px) / step as i64) as i32,
-                        ((z0 as i64 - pz) / step as i64) as i32,
-                    );
-                    let far = QuadGround::of(&gen, key, i, j, quad_top(&gen, key, i, j), None).top;
-                    let voxel = match block {
-                        b if b == blocks.grass => [255, 0],
-                        b if b == blocks.soil => [0, 255],
-                        _ => [0, 0],
-                    };
-                    assert_eq!(
-                        far, voxel,
-                        "the cell at ({x0}, {z0}): level 3 wears {block:?} on top"
-                    );
-                    if far == [255, 0] {
-                        surface += 1;
-                    } else {
-                        floors += 1;
+        // How many tops round a place wear the surface block, and how many do not.
+        let worn = |gen: &WorldGen, (mx, mz): (i32, i32)| {
+            let (mut surface, mut others) = (0, 0);
+            let mut nodes = std::collections::BTreeMap::new();
+            for (nx, nz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+                let (ox, oz) = (
+                    mx.div_euclid(size) * size + nx * size,
+                    mz.div_euclid(size) * size + nz * size,
+                );
+                for lz in 0..Chunk::SIZE as i32 {
+                    for lx in 0..Chunk::SIZE as i32 {
+                        let (x0, z0) = (ox + lx * step, oz + lz * step);
+                        // A river's cell is under water whichever of its columns is
+                        // picked, and the far land draws its water over it.
+                        if gen.touches_a_river(x0, z0, step)
+                            || gen.river_cell(x0, z0, step).is_some()
+                        {
+                            continue;
+                        }
+                        let top = gen.cell_top(x0, z0, step);
+                        let oy = top.div_euclid(size) * size;
+                        let node = nodes
+                            .entry((ox, oy, oz))
+                            .or_insert_with(|| gen.generate_aniso([ox, oy, oz], step, v, blocks));
+                        let block = node.get(lx as usize, ((top - oy) / v) as usize, lz as usize);
+                        if !blocks.is_solid(block) {
+                            continue; // every column a pit: level 3 draws the hole
+                        }
+                        let key = PatchKey::containing(FINEST_LEVEL, x0 as i64, z0 as i64);
+                        let [px, pz] = key.origin();
+                        let (i, j) = (
+                            ((x0 as i64 - px) / step as i64) as i32,
+                            ((z0 as i64 - pz) / step as i64) as i32,
+                        );
+                        let far =
+                            QuadGround::of(gen, key, i, j, quad_top(gen, key, i, j), None).top;
+                        let voxel = match block {
+                            b if b == blocks.grass => [255, 0],
+                            b if b == blocks.soil => [0, 255],
+                            _ => [0, 0],
+                        };
+                        assert_eq!(
+                            far, voxel,
+                            "the cell at ({x0}, {z0}): level 3 wears {block:?} on top"
+                        );
+                        if far == [255, 0] {
+                            surface += 1;
+                        } else {
+                            others += 1;
+                        }
                     }
                 }
             }
-        }
+            [surface, others]
+        };
+        let [surface, floors] = worn(&WorldGen::over_test_land(SEED), PITS);
         assert!(
             surface > 500 && floors > 30,
             "{surface} tops wear the surface block, {floors} a pit's floor"
+        );
+        // And in the game, round three sinkholes: grass, and the bare rock of their walls.
+        let game = WorldGen::new(SEED);
+        let round = crate::worldgen::places::pits(&game, 3);
+        let round: Vec<[i32; 2]> = round.into_iter().map(|at| worn(&game, at)).collect();
+        assert!(
+            round.iter().all(|n| n[0] > 500) && round.iter().any(|n| n[1] > 0),
+            "{round:?} tops wear the surface block, and do not"
         );
     }
 
@@ -3982,7 +4009,7 @@ mod block_tests {
         /// standard deviations of a count that size.
         const WITHIN: [(u32, f64); 3] = [(3, 0.1), (4, 0.2), (5, 0.35)];
         const SPAN: i32 = 1024;
-        let gen = WorldGen::new(SEED);
+        let gen = WorldGen::over_test_land(SEED);
         let (x_lo, z_lo) = (
             PITS.0.div_euclid(SPAN) * SPAN - SPAN / 2,
             PITS.1.div_euclid(SPAN) * SPAN - SPAN / 2,
@@ -4765,12 +4792,11 @@ mod water_tests {
                         let (x0, z0) = ((ox + i as i64 * q) as i32, (oz + j as i64 * q) as i32);
                         // A wide quad is drawn from the plain ground, the columns are
                         // the carved ground: they differ where a river is in reach, until
-                        // #355 draws rivers on wide quads.
+                        // #355 draws rivers on wide quads, and where a sinkhole is.
+                        let max = [x0, z0].map(|v| v + q as i32 - 1);
                         if !WorldGen::far_quad_is_carved(q as i32)
-                            && gen.has_a_river_in_reach(
-                                [x0, z0],
-                                [x0 + q as i32 - 1, z0 + q as i32 - 1],
-                            )
+                            && (gen.has_a_river_in_reach([x0, z0], max)
+                                || !gen.sinkholes([x0, z0], max).is_empty())
                         {
                             continue;
                         }

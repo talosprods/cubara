@@ -407,3 +407,15 @@ fn the_kept_climate_is_the_climate() {
         assert_eq!(maps.climate_at(x, z), want, "at {x}, {z}");
     }
 }
+
+/// The switch of the biomes makes its generator anew: the caves stay as they were.
+#[test]
+fn biomes_keep_the_caves() {
+    let (_, biomes) = games();
+    let biomes = Arc::new(biomes);
+    let plain = WorldGen::new(7);
+    let with = plain.clone().with_biomes(biomes.clone());
+    assert!(with.cracks.is_some(), "the game's caves are gone");
+    let with = plain.without_caves().with_biomes(biomes);
+    assert!(with.cracks.is_none(), "caves where there were none");
+}
