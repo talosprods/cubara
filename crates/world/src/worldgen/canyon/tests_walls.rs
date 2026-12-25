@@ -155,7 +155,7 @@ pub(super) fn canyon_in(maps: Arc<Maps>, (ci, cj): (i64, i64), k: usize) -> Fixt
 /// The test canyon of `kind` in `maps`: the nearest one to the test cell. In that cell
 /// itself lie both kinds on the land without mountains; on the game's the rivers run
 /// elsewhere since #357, and its narrow one lies in a cell beside it.
-pub(super) fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
+pub(crate) fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
     let (ci, cj) = cells_of(&maps)[0];
     assert_eq!((ci, cj), (0, -2), "the test cell moved");
     for (i, j) in places::rings(1, 2) {

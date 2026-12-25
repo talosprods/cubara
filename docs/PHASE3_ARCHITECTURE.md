@@ -10796,7 +10796,7 @@ blocks.
      lake the rivers of the finer levels lie flat, a few blocks under the lake's level, and wind along
      the shore before they enter: with a walk of 8 nodes 11 of 557 small lakes still stepped by more
      than a block, with 16 nodes 4, with 32 and with 64 none.
-   - What the bounds leave (`a_lake_past_the_walk_stands_under_two_blocks_over_a_lines_bed`, which walks
+   - What the bounds leave (`a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed`, which walks
      four times as far and as deep): of 185,480 river nodes round lakes, 7,213 lie under a lake the
      walk finds; 278 more have their lake past the 32 nodes, the deepest 0.54 block under it. Those
      keep a step of under a block where the walk ends, on flat land, more than 32 nodes up the river.
@@ -10846,8 +10846,10 @@ blocks.
 under the water. The hold was a variable of that one line (`Hydro::remember`), so it ended where the
 line ended: the next line down the river started at its own bed, which on steep land beside a lake
 is higher, and the bed stepped up at the joint (§12.30 item 6). Seen on this land at one small lake
-of 1,101 of five seeds: seed 2000, the lake of level 1 at (113340, 76152), radius 222, 5.05 blocks;
-with the mountains of #357 two lakes, the worst 11.10 blocks.
+of 1,101 of five seeds: seed 2000, the lake of level 1 at (113340, 76152), radius 222, 5.05 blocks.
+(With the mountains of #357, world version 18, the rivers beside the lakes run elsewhere: without
+the rule none of 1,494 lakes of eight seeds steps up by more than 0.73 block. The rule's test stands
+on the land before them, `Maps::without_mountains`.)
 
 1. **The rule.** A hold lasts until the river's own bed is at or under the lake's water, over as many
    lines as that takes. The line downstream of a held line starts at the level the held line ends

@@ -305,6 +305,16 @@ impl Maps {
         Self::build_on(seed, steep, KEEP, REACH, lakes_alone, rules)
     }
 
+    /// [The game's land](Self::with_canyon_floors) as it was before the summits and the steep
+    /// hills (`WORLDGEN_VERSION` 17): for a rule that has a case there and none in the game.
+    #[cfg(test)]
+    pub(crate) fn without_mountains(seed: u64, floors: Floors) -> Arc<Self> {
+        let rules = LandRules::DECIDED;
+        let steep = Steep::new(seed).with_rules(rules);
+        let on = [true, true, false];
+        Self::build_floors(seed, steep, KEEP, REACH, on, rules, floors)
+    }
+
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
         Self::build_with(seed, steep, keep, reach, [lakes, false, false])

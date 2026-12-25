@@ -275,8 +275,9 @@ mean on the flank at level 1, where a job takes 12.7 ms; 0.7 ms in the worst nod
 **It is a guess at a real solve, wrong in both directions.** Too bright behind a rock in a cave mouth. Too dark where a way in bends down more than once.
 Held to a flood through what coarse nodes draw, at a coast and at places with caves [M]: over the ground it *is* the flood, in the water too. Under it, of 3,428 cells none is four levels too dark or more, 55
 are as much too bright, and the mean is 0.2 of a level off. In made-up tunnels it does worse: of 2,251 cells 75 are four levels too dark, and 393 without the `k` [M]. The test of step 6 holds the error to a
-bound: one cell in a hundred four levels too dark, one in twenty as much too bright, half a level in the mean. **On the land with mountains (#357) that is one in four too bright and two levels in the mean at
-level 1, one in seven and 1.2 at level 2**: more caves lie behind a steep hillside there, and the formula lights them through it (1,547 of 7,886 cells and 884 of 7,199, none at level 3 [M]). *If the picture shows it:* solve inside the node only, with the tops of the ring round it as
+bound: one cell in a hundred four levels too dark, one in twenty as much too bright, half a level in the mean. In the game no cave is drawn from afar
+([`CAVES.md`](CAVES.md) §8.6), so the bound is held on the land of the pictures' tests, and there is no such cell to see. With the caves drawn, the land with mountains (#357) had 1,547 of 7,886 cells four levels too bright
+at level 1 (1.7 levels in the mean), 884 of 7,199 at level 2 (1.1) and none at level 3 [M]: more caves lie behind a steep hillside there, and the formula lights them through it. **That needs a mend before caves are drawn from afar again (#610).** *If the picture shows it:* solve inside the node only, with the tops of the ring round it as
 sources; no neighbour is generated for that.
 
 **Trees are left out of the ground's light:** ground in the shade of a wood brightens over level 0's band, 96 to 128 blocks. The lever is a loss per tree in `fall`.

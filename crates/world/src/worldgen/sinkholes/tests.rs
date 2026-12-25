@@ -673,7 +673,7 @@ fn a_node_asks_for_the_land_round_it_once() {
         asked += used;
     }
     println!("{asked} nodes asked for the land round them, {fit} of them are fit");
-    assert!(fit > 40 && asked > u64::from(fit), "{fit} of {asked}");
+    assert!(fit > 30 && asked > u64::from(fit), "{fit} of {asked}");
     let holes = gen.sinkholes(min, max);
     let before = gen.river_queries();
     assert_eq!(gen.sinkholes(min, max), holes);

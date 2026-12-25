@@ -567,11 +567,11 @@ fn river_nodes(h: &Hydro, level: usize, c: [f64; 2], half: f64) -> Vec<RiverAt> 
 /// the game's maps, on the three map levels the game asks, a walk four times as far and as
 /// deep finds the lakes the walk stopped short of that stand over the node's bed: they lie
 /// on flat land, where a river runs a fraction of a block under its lake for more than 64
-/// nodes, and none stands two blocks over the bed (the step left where the walk ends). No bed
+/// nodes, and none stands a block over the bed (the step left where the walk ends). No bed
 /// lies as deep under its lake as the walk allows for. Prints how many nodes down the lakes
 /// that raise a bed lie, and how deep the bed lies under them.
 #[test]
-fn a_lake_past_the_walk_stands_under_two_blocks_over_a_lines_bed() {
+fn a_lake_past_the_walk_stands_under_a_block_over_a_lines_bed() {
     // Nodes down: 1, 2 to 8, 9 to 32, 33 to the walk's end.
     let (mut count, mut deepest) = ([0usize; 4], [0i32; 4]);
     let (mut nodes, mut left, mut worst) = (0usize, 0usize, 0i32);
@@ -622,10 +622,8 @@ fn a_lake_past_the_walk_stands_under_two_blocks_over_a_lines_bed() {
         deepest.iter().all(|d| *d < LAKE_DIP),
         "a bed lies deeper under its lake than the walk allows for"
     );
-    // **Under two blocks since the mountains of #357**, one before: 468 / 256 at the most,
-    // at 360 of 200,824 nodes. Steeper land has longer flat reaches at its foot.
     assert!(
-        worst < 512,
+        worst < 256,
         "a lake past the walk stands {worst} / 256 over a line's bed"
     );
 }
