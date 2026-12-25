@@ -26,7 +26,9 @@ mod png;
 
 use std::time::Instant;
 
-use cubara_world::climate::{at_point, raw_fields, ClimateView, LATTICE};
+use cubara_world::climate::{
+    at_point, raw_fields, ClimateRules, ClimateView, LAPSE_AS_BUILT, LATTICE,
+};
 use cubara_world::map::gradient::gradient_noise;
 use cubara_world::map::land::{LandSampler, NearSeas};
 use cubara_world::map::maps::Maps;
@@ -289,7 +291,15 @@ fn compare() {
         let near = NearSeas::over([-3_100_000, -3_100_000], [3_100_000, 3_100_000]);
         let sampler = LandSampler::new(maps.land(), &near);
         for (x, z) in land_points(seed) {
-            let c = at_point(seed, x as i32, z as i32, sampler.sample(x, z).0, 0, 0);
+            let c = at_point(
+                ClimateRules::AS_BUILT,
+                seed,
+                x as i32,
+                z as i32,
+                sampler.sample(x, z).0,
+                0,
+                0,
+            );
             let (t, h) = prototype(seed, x, z);
             n += 1.0;
             mp += (c.t_sl < 0) as u8 as f64;
@@ -443,7 +453,7 @@ fn map(seed: u64, x_km: f64, z_km: f64, km: f64, dir: &str) {
     };
     let sea = [38.0, 74.0, 130.0];
     // The annual mean at the ground: sea level temperature less the lapse.
-    let ground_t = |t: i32, g: i32| t - (65 * (g / 256)) / 100;
+    let ground_t = |t: i32, g: i32| t - (LAPSE_AS_BUILT * (g / 256)) / 100;
     write("temperature", &|t, _, _, _, land, g| {
         if !land {
             return sea;
