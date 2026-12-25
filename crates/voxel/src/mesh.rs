@@ -877,6 +877,9 @@ pub struct Mesh {
     /// without running a vertex of it. All zero for a mesh that was never
     /// grouped, which a renderer must then draw whole.
     pub face_indices: [u32; 6],
+    /// Where drops jump up from this water ([`crate::stream`]); none in any
+    /// other mesh.
+    pub splashes: Vec<crate::stream::Splash>,
 }
 
 impl Mesh {
