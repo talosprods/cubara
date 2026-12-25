@@ -4207,8 +4207,7 @@ pub(crate) mod tests {
     /// summits and the steep hills, which lie in and between the ranges alike.
     #[test]
     fn the_land_in_a_range_is_steeper_than_the_land_between() {
-        let mut medians = [0, 0];
-        for seed in [DEFAULT_TEST_SEED, 0x5EED, 119] {
+        let of_seed = |seed: u64| {
             let gen = WorldGen::new(seed);
             // The weights are the maps' own. (Mutation to see it red: XOR a
             // constant into this seed, and the same relief is judged by the
@@ -4258,18 +4257,19 @@ pub(crate) mod tests {
                 high[0].0,
                 median(high)
             );
-            medians[0] += median(low);
-            medians[1] += median(high);
-        }
-        // **Chosen, not derived**, and over the three seeds together since the
-        // mountains of version 18: they measure 1.13, 1.56 and 1.06 times, 1.23
-        // together (1.20, 2.0 and 1.55 before). The rock in the climb makes the
-        // land between steeper too, which is what it is for.
-        let [low, high] = medians;
-        assert!(
-            high * 100 >= low * 115,
-            "the land in a range (median reliefs {high} in all) is no steeper than between ({low})"
-        );
+            f64::from(median(high)) / f64::from(median(low))
+        };
+        let seeds = [DEFAULT_TEST_SEED, 0x5EED, 119, 1, 2, 3, 4, 5];
+        let mut steeper: Vec<f64> = std::thread::scope(|scope| {
+            let asked = seeds.map(|seed| scope.spawn(move || of_seed(seed)));
+            asked.map(|one| one.join().expect("a world")).to_vec()
+        });
+        steeper.sort_by(f64::total_cmp);
+        println!("so many times as steep in the ranges: {steeper:.2?}");
+        // **Chosen, not derived.** The middle one of eight worlds, for one alone says little: the
+        // rock in the climb makes the land between steeper too, which is what it is for, and in
+        // a world with ranges nearly everywhere there is little land between.
+        assert!(steeper[3] >= 1.15, "{steeper:.2?}");
     }
 
     #[test]

@@ -715,6 +715,75 @@ fn a_summit_stands_high_over_the_land_round_it() {
     );
 }
 
+/// How far the ground falls within 1,152 blocks of a place on the summit `s`, at the most, with
+/// the canyons and down to the sea: asked at every 80th block of its upper part, on map level 2.
+fn falls_within_the_voxels_reach(maps: &Maps, s: &Summit) -> i32 {
+    let (cx, cz) = (s.x as i32, s.z as i32);
+    let reach = 960 + 1_152 + 64;
+    let view = maps.view_lod(512, [cx - reach, cz - reach], [cx + reach, cz + reach]);
+    let ground = |x: i32, z: i32| maps.canyon_ground(view.ground_lod(x, z), x, z).max(0) / 256;
+    let around = super::tests_ranges::circle(32);
+    let round = |x: i32, z: i32| {
+        let at = |&(dx, dz): &(f64, f64)| ((1152.0 * dx) as i32 + x, (1152.0 * dz) as i32 + z);
+        let lowest = around.iter().map(at).map(|(x, z)| ground(x, z)).min();
+        ground(x, z) - lowest.expect("a circle")
+    };
+    let places = (-12..=12).flat_map(|a| (-12..=12).map(move |b| (cx + 80 * a, cz + 80 * b)));
+    places.map(|(x, z)| round(x, z)).max().expect("places")
+}
+
+/// **Few summits fall further than the voxels reach** (#385, `docs/MOUNTAINS.md` §5.5): they hold
+/// 1,024 blocks over the player and 1,152 round him, and from the foot of such a summit its top
+/// lies over that. It is most often one that a canyon beside it lifts by hundreds of blocks and
+/// its foot by less. The far terrain draws the rest of it, coarser
+/// (`a_top_over_the_box_is_drawn_by_the_far_terrain`, in the renderer).
+#[test]
+fn few_summits_fall_further_than_the_voxels_reach() {
+    let of_seed = |seed: u64| {
+        let maps = Maps::for_the_game(seed);
+        let near = (-3..3).flat_map(|j| (-3..3).map(move |i| (i, j)));
+        let summits = near.filter_map(|(i, j)| maps.steepness().summit(i, j));
+        summits
+            .map(|s| falls_within_the_voxels_reach(&maps, &s))
+            .collect::<Vec<_>>()
+    };
+    // The furthest found among 1,952 summits of 20 worlds, by the blocks 1,154.
+    let furthest = || {
+        let maps = Maps::for_the_game(17_000);
+        let cell = |v: f64| (v / CELL).floor() as i64;
+        let round = [-1, 0, 1].map(|di| [-1, 0, 1].map(|dj| (di, dj)));
+        let near = (round.as_flattened().iter()).filter_map(|&(di, dj)| {
+            maps.steepness()
+                .summit(cell(11_383.0) + di, cell(-111_445.0) + dj)
+        });
+        let its = near.min_by(|a, b| {
+            let d = |s: &Summit| length(s.x - 11_383.0, s.z + 111_445.0);
+            d(a).total_cmp(&d(b))
+        });
+        falls_within_the_voxels_reach(&maps, &its.expect("a summit there"))
+    };
+    let (mut falls, furthest) = std::thread::scope(|scope| {
+        let of_seed = &of_seed;
+        let asked = SEEDS.map(|seed| scope.spawn(move || of_seed(seed)));
+        let furthest = scope.spawn(furthest).join().expect("the furthest");
+        let falls = asked.map(|one| one.join().expect("a seed's summits"));
+        (falls.concat(), furthest)
+    });
+    falls.sort_unstable();
+    let over = falls.iter().filter(|&&f| f >= 1_024).count();
+    eprintln!(
+        "{} summits, {over} over: {falls:?}; the furthest {furthest}",
+        falls.len()
+    );
+    assert!(falls.len() > 60, "{} summits", falls.len());
+    assert!(
+        50 * over <= falls.len(),
+        "{over} of {}: {falls:?}",
+        falls.len()
+    );
+    assert!((1_024..1_300).contains(&furthest), "{furthest}");
+}
+
 /// How far from a top [`dug_on_the_way`] looks for a way down, blocks.
 const WAY: i32 = 1_600;
 

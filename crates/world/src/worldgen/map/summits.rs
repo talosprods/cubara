@@ -8,7 +8,8 @@
 //!   ([`Summit::form`]). It *carries* the land: every map level climbs the same form on
 //!   top of what the land costs it ([`Steepness::lift`](super::steepness::Steepness::lift)),
 //!   so its rivers and its place in the far terrain follow from the one climb, and all
-//!   levels have the same mountain to the block. A summit that was only a place with a
+//!   levels have the same form, if not the same height to the block: each still climbs to
+//!   its foot in its own way. A summit that was only a place with a
 //!   steeper climb had none of that: each map level added up its own way to the middle, they
 //!   disagreed there, and the top came out broad and flat.
 //! - **A patch of steep hills** is where a slow noise is high: map levels 2 and 3

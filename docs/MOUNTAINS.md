@@ -200,10 +200,11 @@ over the head wall. 400 to 1,500 long, 150 to 300 wide.
 
 ### 5.5 How high it may be
 
-The voxels hold 1,024 blocks over the player and 1,152 round him; beyond that the far terrain takes over (#385). Land that stands
-higher over a place than 1,024 within that distance would be drawn by neither. Today the most is 888 with the rock in [R #385]. The
-rule adds at most 117 to the highest of a square [C]: some 1,005. So 144 for a step and 80 for the rim are what fits, and
-`no_ground_within_the_voxels_reach_is_out_of_their_box` (#385) must hold for the new land. If it does not, `STEP_MOST` goes to 112.
+The voxels hold 1,024 blocks over the player and 1,152 round him; beyond that the far terrain takes over (#385). Of land that stands
+higher over a place than 1,024 within that distance the far terrain draws what lies over the box, coarser and with nothing missing
+(`a_top_over_the_box_is_drawn_by_the_far_terrain`). In the ranges the most is 888 with the rock in [R #385]. The rule adds at most 117
+to the highest of a square [C]: some 1,005. So 144 for a step and 80 for the rim are what fits. A summit of §8.1 can fall further, one
+in a hundred does.
 Walls of 500, as #358 had them, wait for a box that follows the land (the footprint design in #385).
 
 ### 5.6 Where the rule does nothing
@@ -403,9 +404,16 @@ built (`examples/landmarks.rs`; a summit *stands clear* when the skyline falls 2
 
 - **Every map level from 1 on carries the land by it** (`Steepness::lift`). The climb goes up the form on top of what the land costs, and
   never down it for free; a river's line, the middle of an edge and the plane that is fitted through the nodes go along the form, not
-  straight. So all levels have the same mountain to the block, near and far, and its top is a point. (First it was a place with a
-  steeper climb only. Each level then added up its own steepness toward the middle, they did not agree there, and the river line of the
-  middle node cut the top off: a wide hill with a flat top.)
+  straight. So all levels have the same form, near and far, and its top is a point. Its height differs, for each level still climbs to
+  its foot in its own way: at a top map level 1 lies 41 blocks over level 2 and level 2 67 over level 3 in the middle, 412 and 243 at
+  most. Drawn it hardly shows: from quads of 512 to quads of 256 a top moves by 2 blocks in the middle and 83 at most [M]. (First a
+  summit was a place with a steeper climb only. Each level then added up its own steepness toward the middle, they did not agree there,
+  and the river line of the middle node cut the top off: a wide hill with a flat top.)
+- **A river's banks go along it too** (`river_ground.rs`). A line's height is first carried to the place that asks by all the form rises
+  from the one to the other, and the bank climbs from there. Over the last 64 of the 256 blocks a line reaches it lets go, a block for
+  a block: the maps' climb pays every ridge on the way, and a bank knows its two ends alone. The steepness is mixed between the middles
+  of the squares of 32, so those do not show. (First the banks climbed at the land's steepness alone. The flank lay up to 235 blocks too
+  low along every river, and where the reach ended it stood back up as a wall of up to 200.)
 - **Hollow flanks**: gentle at the foot, 30 to 45 degrees in the upper third. The foot lies 2.8 to 3.2 heights out, further where the
   voxels ask it.
 - **Ridges and hollows**: two to five ridges reach further out than the land between them. The climb is steeper on a ridge, so the
@@ -420,7 +428,9 @@ built (`examples/landmarks.rs`; a summit *stands clear* when the skyline falls 2
   stands a third higher than on plain land. The four cells round the middle of the map place theirs near it, some 6 to 13 km off: a goal
   for the first day.
 - **You can walk up**: a walker digs nothing over the upper three fifths of ten of them [M].
-- **The voxels reach them** (#385): no summit rises 1,024 blocks within 1,152. The most seen is 954 [M].
+- **The voxels reach nearly all of them** (#385). Of 1,918 summits in 24 worlds 7 fall 1,024 blocks or more within 1,152, 1,079 at most.
+  A canyon beside one lifts it by 300 to 430 blocks and its foot by less: of the 190 that have one 13 pass 1,024, by the blocks 1,154 at
+  most [M]. From the foot of those the far terrain draws the top (§5.5, `few_summits_fall_further_than_the_voxels_reach`).
 
 **Steep hills** lie where a noise of 6 km is high: map levels 2 and 3 climb at 0.25 and 0.8 there. That is 23 degrees on average,
 beside 8 on the land round them, on some 20% of the land [M]. There are none inside a range: it has walls of its own.
@@ -561,6 +571,8 @@ Every one is seen red once before its pull request, with the table "injected, ca
 |---|---|---|
 | 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), on the game's own maps | the rock goes out of the climb; the hard layers get their top back; a wall closes a valley |
 | 1 | `a_summit_stands_high_over_the_land_round_it`, `a_summit_has_a_way_up`, `a_summit_has_no_seam_where_a_cell_ends`, `a_summit_is_a_peak`, `summits_side_by_side_are_never_alike`, `a_summit_has_room_and_is_never_far`, `steep_hills_add_steepness_and_a_flank_is_the_summits_own`, `hills_are_steep_in_patches`, `a_basin_does_not_start_on_a_summit` | §8.1 goes out, gets too steep to walk or for the voxels, shows its cells, stands at full height on a beach, or gets a lake without a way out on top |
+| 1 | `a_line_at_the_reach_pulls_nothing_down`, `a_flank_by_a_river_has_no_walls_and_no_stairs`, `a_river_leaves_a_summit_its_top`, `the_search_on_a_flank_is_the_full_one_and_short`, by the blocks | a river's banks do not go along the form: a wall stands where its reach ends, tops go missing; the squares of 32 show; the search for the lowest line looks at every line |
+| 1 | `few_summits_fall_further_than_the_voxels_reach`, and the renderer's `a_top_over_the_box_is_drawn_by_the_far_terrain` | summits get too high or too steep for the voxels; what stands over their box is drawn by nobody |
 | 1 | `a_summits_foot_is_not_cut_off`, `no_summit_stands_on_a_plateau`, `a_cell_with_room_has_its_summit` | a bend reaches further than the form is asked for; a plateau is not looked at; only one place is tried in a cell |
 | 1 | `a_place_across_a_fault_lies_in_the_rock_of_the_looker`, `the_land_keeps_its_height_across_a_fault` | the land across a fault is taken in the rock of its own side, and a trench runs along the fault |
 | 1 | `nothing_hangs_in_the_air_on_a_steep_flank` | the roof over a cave gets so thin that the rock between two steps of a flank holds on to nothing |
@@ -581,7 +593,7 @@ Every one is seen red once before its pull request, with the table "injected, ca
 | 3 | goldens `a_valley_from_its_floor`, `a_valley_from_its_wall`, `a_river_falls_into_its_valley` | the picture itself |
 | 4 | `a_far_valley_is_the_near_valley`: map levels 2 and 3 at the same points, within a 16th of the quad in nine cells of ten and an 8th in 99 of 100 | map level 2 answers without the cut |
 | 4 | `no_ridge_moves`: land above every wall equals the old land to the bit | the cut reaches too far |
-| 4 | `surface_bound_holds` with valleys; `no_ground_within_the_voxels_reach_is_out_of_their_box` | a floor is culled; a summit is drawn by nobody |
+| 4 | `surface_bound_holds` with valleys | a floor is culled |
 | 5 | `a_lake_on_a_floor_is_level_and_held`: one height, and no lower dry column beside it but at the lip | the lake runs out at its side |
 | 6 | `a_brook_of_the_plateau_falls_from_the_rim`, `no_river_climbs_a_front`, and `a_canyon_is_an_obstacle` still green | a brook stops at the rim; an outside river is lifted; a fall became a way down |
 
