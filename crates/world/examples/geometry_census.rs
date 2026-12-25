@@ -35,7 +35,8 @@
 use std::path::Path;
 
 use cubara_voxel::{
-    BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry, StructureRegistry, NEAR_BY, WIDE_BY,
+    AnisoChunk, BlockId, BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry,
+    StructureRegistry, TreePart, NEAR_BY, WIDE_BY,
 };
 use cubara_world::far::{generate_with, PatchKey, WithTrees};
 use cubara_world::light::FactsCache;
@@ -442,6 +443,32 @@ fn in_view(n: usize, eye: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
     })
 }
 
+/// The triangles of the game's own oak as the model of levels 1 and 2: its blocks', as the
+/// mesher draws them, without the foot it stands on.
+fn oak_triangles(registry: &BlockRegistry, blocks: TerrainBlocks, height: i32) -> u64 {
+    let oak = blocks.oak.expect("the game's own oak");
+    let (min, max) = cubara_voxel::tree_bounds(height, oak.canopy_radius);
+    let dims = std::array::from_fn(|a| (max[a] - min[a] + 1) as usize);
+    let tree = AnisoChunk::from_fn(dims, [1; 3], |x, y, z| {
+        let [x, y, z] = [x as i32 + min[0], y as i32 + min[1], z as i32 + min[2]];
+        match cubara_voxel::tree_part_at(x.abs(), z.abs(), y, height, oak.canopy_radius) {
+            Some(TreePart::Trunk) => oak.log,
+            Some(TreePart::Canopy) => oak.leaves,
+            None => BlockId::AIR,
+        }
+    });
+    let layer_of = |_: &str| 0;
+    let ctx = MeshContext {
+        registry,
+        layer_of: &layer_of,
+    };
+    let mesh = tree.build_mesh_with_neighbours(&ctx, |_, _, _| false, |_, _, _| false);
+    mesh.indices.len() as u64 / 3 - 2
+}
+
+/// The triangles of its silhouette at level 3 (`docs/PHASE3_ARCHITECTURE.md` §9.7).
+const SILHOUETTE: u64 = 110;
+
 /// What a wood costs (`docs/BIOMES.md` §8.3, §11): `worlds` without and with it.
 fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBlocks; 2]) {
     let gen = worlds[1].generator();
@@ -469,6 +496,9 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
         })
         .collect();
     println!("triangles per crown as boxes, near and further out: {models:?}");
+    let (low, high) = blocks[0].oak.expect("the game's own oak").height;
+    let own = (low..=high).map(|h| oak_triangles(registry, blocks[0], h));
+    println!("of the game's own oak: {:?}", own.collect::<Vec<_>>());
     let [x, y, z] = eye.map(|c| (c.floor() as i32).div_euclid(16));
     let centre = ChunkCoord::new(x, y, z);
     let nodes = desired_nodes_3d(centre, 2, DEFAULT_RING_SCHEDULE);
@@ -522,12 +552,15 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
                         hi[1] += f64::from(wood.crowns.trunks().1 + cubara_voxel::CROWN_REACH);
                     }
                     let mut of = [0u64; 5];
-                    for quad in geometry.mesh.vertices.chunks(4) {
-                        of[quad[0].tex_layer() as usize] += 2;
+                    for triangle in geometry.mesh.indices.chunks(3) {
+                        let first = geometry.mesh.vertices[triangle[0] as usize];
+                        of[first.tex_layer() as usize] += 1;
                     }
                     of[3] = node.trees.len() as u64;
-                    let model = |t: &cubara_world::mesh::NodeTree| {
-                        models[t.site.look.crown as usize][usize::from(t.boxes)]
+                    let model = |t: &cubara_world::mesh::NodeTree| match (on, node.node.level) {
+                        (0, 3) => SILHOUETTE,
+                        (0, _) => oak_triangles(registry, blocks[0], t.site.height),
+                        _ => models[t.site.look.crown as usize][usize::from(t.boxes)],
                     };
                     of[4] = node.trees.iter().map(model).sum();
                     held[on].push((node.node.level as usize, lo, hi, of));
@@ -540,7 +573,7 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
     for (on, held) in held.iter().enumerate() {
         let mut sums = [0u64; 6];
         let line = |level: &str, [nodes, land, leaves, trunks, trees, theirs]: [u64; 6]| {
-            let all = land + leaves + trunks + if on == 1 { theirs } else { 0 };
+            let all = land + leaves + trunks + theirs;
             println!(
                 "{level} | {on} | {nodes} | {land} | {leaves} | {trunks} | {trees} | {theirs} | {all}"
             );
@@ -562,8 +595,7 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
         line("all", sums);
     }
     println!("ms a node that draws something, one thread, the best of three:");
-    for level in 0..4 {
-        let [off, on] = [best[0][level], best[1][level]];
+    for (level, (off, on)) in best[0].iter().zip(&best[1]).enumerate() {
         println!(
             "level {level} | {off:.3} | {on:.3} | {:+.1}%",
             100.0 * (on - off) / off

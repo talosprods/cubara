@@ -307,6 +307,14 @@ fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u
         match file {
             "oak_leaves" => tint(&mut tile, *of_leaves?),
             "oak_log_side" => tint(&mut tile, WOOD_BARK),
+            // (Of the grass block's side the green edge, not the soil.)
+            "grass_top" | "grass_side" => {
+                for texel in tile.as_chunks_mut::<4>().0 {
+                    if texel[1] > texel[0] {
+                        tint(texel, WOOD_GRASS);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -331,9 +339,11 @@ const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES + 1] = [
     [0.66, 0.9, 0.86],
     [0.42, 0.34, 0.4],
 ];
-/// The bark in a wood, lighter than a lone tree's: it stands in the shade of its crown,
-/// where the oak's own bark is a black post. PROVISIONAL.
-const WOOD_BARK: [f32; 3] = [1.9, 1.85, 1.75];
+/// The bark in a wood, lighter and greyer than a lone tree's: it stands in the shade of its
+/// crown, where the oak's own bark is a dark red post. PROVISIONAL.
+const WOOD_BARK: [f32; 3] = [1.5, 2.0, 2.9];
+/// The grass of a wood's floor: moss, warmer and darker than a field's. PROVISIONAL.
+const WOOD_GRASS: [f32; 3] = [1.55, 0.79, 0.34];
 
 /// Each texel of the tile times `by`, in linear light.
 fn tint(tile: &mut [u8], by: [f32; 3]) {

@@ -14,6 +14,7 @@
 //! is neither water nor solid.
 
 use crate::block::BlockId;
+use crate::crowns::leaf_light;
 use crate::face_light::{corner_light, seen, CellLight, CornerLight, MeshLight};
 use crate::mesh::{Face, Mesh, NodeMesh, Vertex};
 use crate::parent::{ParentLook, ParentView};
@@ -934,8 +935,11 @@ pub(crate) fn greedy_mesh_morph(
                         // A leaf of a wood has one shade a face, and one light.
                         let whole = ctx.registry.is_lit_by_the_face(block);
                         let (ao, ao_width) = if whole {
-                            let sum: u8 = ao.iter().sum();
-                            ([(sum + 2) / 4; 4], [0; 4])
+                            let mean = (ao.iter().sum::<u8>() + 2) / 4;
+                            (
+                                [leaf_ao(mean, d == 1 && sign == 1, scale[0] > 1); 4],
+                                [0; 4],
+                            )
                         } else if d == 1 {
                             top_ao(&solid, scale, air_d, sign, uu, vv, ao)
                         } else {
@@ -957,7 +961,12 @@ pub(crate) fn greedy_mesh_morph(
                             }
                         };
                         let light = if whole {
-                            CornerLight::flat(lit(front(0, 0)).unwrap_or_else(rock))
+                            let light = lit(front(0, 0)).unwrap_or_else(rock);
+                            CornerLight::flat(CellLight {
+                                sky: leaf_light(light.sky),
+                                parent_sky: leaf_light(light.parent_sky),
+                                ..light
+                            })
                         } else {
                             corner_light(|du, dv| lit(front(du, dv)), rock)
                         };
@@ -1472,6 +1481,18 @@ pub fn face_ao_of(
         ao[k] = vertex_ao(occluded(su, 0), occluded(0, sv), occluded(su, sv));
     }
     ao
+}
+
+/// How open a whole face of a wood's leaf is, whose corners are `mean` in the mean: a top
+/// by whether a higher leaf stands beside it, a side or an underside by whether it is deep
+/// in a corner, and on a `wide` cell the top alone. More shades would cut a crown in more
+/// faces, and nobody would see them on leaves.
+fn leaf_ao(mean: u8, top: bool, wide: bool) -> u8 {
+    match (top, mean) {
+        (true, 0..=2) => 2,
+        (false, 0 | 1) if !wide => 1,
+        _ => 3,
+    }
 }
 
 /// For a top or bottom face cell at (`uu`, `vv`) = (z, x) whose empty side is
@@ -3422,7 +3443,7 @@ mod tests {
         let id = |name| plain.id_of(name).expect("a block");
         let (stone, leaf) = (id("cubara:stone"), id("cubara:dirt"));
         // Four leaves in a row, and stone over the first of those behind them.
-        let mut chunk = Chunk::empty();
+        let mut chunk = empty();
         (4..8).for_each(|x| chunk.set(x, 4, 4, leaf));
         chunk.set(4, 5, 3, stone);
         let of = |registry: &BlockRegistry| {

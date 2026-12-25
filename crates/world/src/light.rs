@@ -219,6 +219,7 @@ pub(crate) struct LandTops {
     highest: i32,
     /// What the trees of a wood fill of the column; `None` where none reaches it.
     canopy: Option<Canopy>,
+    roofs: Option<SkyTops>,
 }
 
 impl LandTops {
@@ -232,11 +233,11 @@ impl LandTops {
         self.bare.at(x, z)
     }
 
-    /// The highest leaf or log of a wood over the bare land of that column, if there
-    /// is one.
-    pub(crate) fn crown_at(&self, x: usize, z: usize) -> Option<i32> {
-        let top = self.canopy.as_ref().map(|_| self.tops.at(x, z))?;
-        (top > self.bare.at(x, z)).then_some(top)
+    /// The leaf that closes the roof of a wood over the bare land of that column, if one
+    /// does ([`Canopy::roofs`]).
+    pub(crate) fn roof_at(&self, x: usize, z: usize) -> Option<i32> {
+        let roof = self.roofs.as_ref()?.at(x, z);
+        (roof > self.bare.at(x, z)).then_some(roof)
     }
 }
 
@@ -315,6 +316,7 @@ impl FactsCache {
                 highest: tops.iter().copied().max().expect("a chunk has columns"),
                 tops: SkyTops(tops),
                 bare: SkyTops(both.map(|[_, bare]| bare)),
+                roofs: trees.canopy().map(|canopy| SkyTops(canopy.roofs())),
                 canopy: trees.into_canopy(),
             }
         };

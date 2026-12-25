@@ -110,7 +110,7 @@ impl TreeSet {
     }
 
     #[cfg(test)]
-    pub(super) fn canopy(&self) -> Option<&wood::Canopy> {
+    pub(crate) fn canopy(&self) -> Option<&wood::Canopy> {
         self.canopy.as_ref()
     }
 

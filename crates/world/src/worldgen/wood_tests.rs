@@ -307,6 +307,11 @@ fn a_canopy_is_its_trees() {
                 shared += usize::from(of.len() > 1);
             }
             assert_eq!(set.top_at(x, z), top, "the top at {x} {z}");
+            let is_leaf = |y: &i32| near.iter().any(|t| is_leaf(t, *y));
+            let roof = (ground - 8..ground + 40).rev().filter(is_leaf).nth(2);
+            let k = ((z - z0) * 16 + x - x0) as usize;
+            let there = set.canopy().map_or(i32::MIN, |canopy| canopy.roofs()[k]);
+            assert_eq!(there, roof.unwrap_or(i32::MIN), "the roof at {x} {z}");
         }
     }
     assert!(
@@ -315,25 +320,27 @@ fn a_canopy_is_its_trees() {
     );
 }
 
-/// **A coarse cell knows how much of it lies under leaves**: what is counted from the
-/// crowns' bits is what each leaf over each column says.
+/// **A coarse cell knows how much of it lies in the shade**: what is counted from the
+/// crowns' bits is what the leaves over each column say, of one tree or of several.
 #[test]
 fn what_lies_under_crowns_is_counted() {
     let world = wood();
     let gen = world.generator();
     let crowns = forest().crowns;
-    let under: std::collections::HashSet<[i32; 2]> = trees(gen, 20)
-        .iter()
-        .flat_map(|t| {
-            let crown = crowns.get(t.look);
-            let (r, (low, high)) = (crown.reach(), crown.rows());
-            let cells = (-r..=r).flat_map(move |dx| (-r..=r).map(move |dz| [dx, dz]));
-            cells
-                .filter(|&[dx, dz]| (low..=high).any(|dy| crown.is_leaf(t.look.turn, [dx, dy, dz])))
-                .map(|[dx, dz]| [t.x + dx, t.z + dz])
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut leaves = std::collections::HashMap::new();
+    for t in &trees(gen, 20) {
+        let crown = crowns.get(t.look);
+        let (r, (low, high)) = (crown.reach(), crown.rows());
+        for (dx, dz) in (-r..=r).flat_map(|dx| (-r..=r).map(move |dz| (dx, dz))) {
+            let is_leaf = |dy: &i32| crown.is_leaf(t.look.turn, [dx, *dy, dz]);
+            *leaves.entry([t.x + dx, t.z + dz]).or_insert(0) +=
+                (low..=high).filter(is_leaf).count();
+        }
+    }
+    let is_under = |column: &[i32; 2]| {
+        let over = leaves.get(column).copied().unwrap_or(0);
+        over >= cubara_voxel::ROOF as usize
+    };
     for (w, corner) in [(1, [-37, 22]), (2, [16, -80]), (4, [-71, -49])] {
         let n = 20;
         let counted = gen.crowned(corner, w, n).expect("trees");
@@ -341,11 +348,11 @@ fn what_lies_under_crowns_is_counted() {
         for (k, &count) in (0..).zip(&counted) {
             let at = [corner[0] + k % n * w, corner[1] + k / n * w];
             let columns = (0..w * w).map(|c| [at[0] + c % w, at[1] + c / w]);
-            let want = columns.filter(|column| under.contains(column)).count();
+            let want = columns.filter(is_under).count();
             assert_eq!(usize::from(count), want, "the cell {w} wide at {at:?}");
             full += usize::from(want > 0);
         }
-        assert!(full > 100, "{full} cells of {} have leaves", counted.len());
+        assert!(full > 100, "{full} cells of {} in the shade", counted.len());
     }
 }
 

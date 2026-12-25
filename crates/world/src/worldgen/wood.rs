@@ -157,6 +157,29 @@ impl Canopy {
             .map(|row| self.low + row as i32)
     }
 
+    /// Per column of a chunk, `x` first, the leaf that closes the roof over what is under
+    /// it: the third from the top ([`ROOF`](cubara_voxel::ROOF)); `i32::MIN` where there
+    /// are fewer.
+    pub(crate) fn roofs(&self) -> [i32; Chunk::SIZE * Chunk::SIZE] {
+        const { assert!(cubara_voxel::ROOF == 3) };
+        let mut roofs = [i32::MIN; Chunk::SIZE * Chunk::SIZE];
+        for z in 0..Chunk::SIZE {
+            // Where one leaf has been met on the way down, where two, and where three.
+            let mut met = [0u16; 3];
+            for (y, row) in (self.low..).zip(&self.rows).rev() {
+                let mut closed = row.leaves[z] & met[1] & !met[2];
+                met[2] |= closed;
+                met[1] |= row.leaves[z] & met[0];
+                met[0] |= row.leaves[z];
+                while closed != 0 {
+                    roofs[z * Chunk::SIZE + closed.trailing_zeros() as usize] = y;
+                    closed &= closed - 1;
+                }
+            }
+        }
+        roofs
+    }
+
     /// Fill in one tree, of the columns before `end`.
     fn add(&mut self, tree: &PlacedTree, crowns: &Crowns, end: [i32; 2]) {
         let (crown, turn) = (crowns.get(tree.look), tree.look.turn);
@@ -405,35 +428,41 @@ impl WorldGen {
         }
     }
 
-    /// **How much of the ground lies under crowns**: of the `n` by `n` cells `w` blocks
-    /// wide from the column `min` on, `x` first, how many columns have a leaf over them.
-    /// `None` where none has.
+    /// **How much of the ground lies in the shade of crowns**: of the `n` by `n` cells `w`
+    /// blocks wide from the column `min` on, `x` first, how many columns have a roof of
+    /// leaves over them ([`ROOF`](cubara_voxel::ROOF)). `None` where no crown reaches.
     pub(crate) fn crowned(&self, min: [i32; 2], w: i32, n: i32) -> Option<Vec<u16>> {
+        const { assert!(cubara_voxel::ROOF == 3) };
         let crowns = &*self.wood.as_ref()?.crowns;
         let side = w * n;
         debug_assert!(side <= 128, "a row of columns is one number");
-        let mut rows = vec![0u128; side as usize];
+        // How many leaves are over each column, three at most: the two bits of it.
+        let mut rows = vec![[0u128; 2]; side as usize];
         self.trees_reaching(min, min.map(|v| v + side - 1), |tree| {
             let crown = crowns.get(tree.look);
             let shift = tree.x - CROWN_REACH - min[0];
+            let moved = |bits: u16| match shift < 0 {
+                true => u128::from(bits) >> -shift,
+                false => u128::from(bits) << shift,
+            };
             for dz in -crown.reach()..=crown.reach() {
                 let row = usize::try_from(tree.z + dz - min[1]);
-                if let Some(row) = row.ok().and_then(|row| rows.get_mut(row)) {
-                    let bits = u128::from(crown.cover(tree.look.turn, dz));
-                    *row |= if shift < 0 {
-                        bits >> -shift
-                    } else {
-                        bits << shift
-                    };
+                if let Some([one, two]) = row.ok().and_then(|row| rows.get_mut(row)) {
+                    let [more, twice] = crown.over(tree.look.turn, dz).map(moved);
+                    let carry = *one & more;
+                    let many = (*two & twice) | (carry & (*two | twice));
+                    let sum = [*one ^ more, *two ^ twice ^ carry];
+                    [*one, *two] = sum.map(|bits| bits | many);
                 }
             }
         });
-        if rows.iter().all(|&row| row == 0) {
+        if rows.iter().all(|&[_, two]| two == 0) {
             return None;
         }
         let cell = |k: i32| {
             let (x, z) = (k % n * w, (k / n * w) as usize);
-            let of_a_row = |row: &u128| (row >> x & ((1 << w) - 1)).count_ones() as u16;
+            let of_a_row =
+                |[one, two]: &[u128; 2]| ((one & two) >> x & ((1 << w) - 1)).count_ones() as u16;
             rows[z..z + w as usize].iter().map(of_a_row).sum()
         };
         Some((0..n * n).map(cell).collect())

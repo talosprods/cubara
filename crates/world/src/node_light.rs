@@ -208,17 +208,17 @@ impl Fine<'_> {
         (tops, [x % Chunk::SIZE, z % Chunk::SIZE])
     }
 
-    /// The highest block of a wood over the column, if there is one.
-    fn crown(&self, x: i32, z: i32) -> Option<i32> {
+    /// The leaf that closes a wood's roof over the column, if there is one.
+    fn roof(&self, x: i32, z: i32) -> Option<i32> {
         let (tops, [x, z]) = self.column(x, z);
-        tops.crown_at(x, z)
+        tops.roof_at(x, z)
     }
 
     /// What level 1 shows on the ground of the column: its cell is two blocks wide.
     fn mean_of_the_cell(&self, x: i32, z: i32) -> u8 {
         let [x, z] = [x, z].map(|c| c.div_euclid(2) * 2);
         let columns = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dz]| [x + dx, z + dz]);
-        let under = columns.iter().filter(|[x, z]| self.crown(*x, *z).is_some());
+        let under = columns.iter().filter(|[x, z]| self.roof(*x, *z).is_some());
         mean_level(under.count() as u32, 4)
     }
 
@@ -243,8 +243,9 @@ impl Fine<'_> {
                 block,
             });
         }
-        let crown = self.crown(x, z);
-        let dim = crown.is_some_and(|top| self.floor + y < top);
+        // (Where all of the daylight falls, whoever felled the trees over it.)
+        let roofed = || self.roof(x, z).is_some_and(|roof| self.floor + y < roof);
+        let dim = sky < MAX_LIGHT && roofed();
         let under = |light: u8| if dim { light.min(UNDER_LEAVES) } else { light };
         Some(CellLight {
             sky: under(sky),

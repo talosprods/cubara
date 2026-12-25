@@ -16,8 +16,8 @@
 use crate::far_trees::{StandIn, StandInBox, StandInFace};
 use crate::trees::{mark_upper, model_quads, tree_mesh, TreeModelMesh, TreeVertex};
 use cubara_voxel::{
-    sky_share, BlockId, BlockRegistry, Crown, CrownBox, Face, StructureRegistry, TreePart,
-    UNDER_LEAVES,
+    leaf_light, sky_share, BlockId, BlockRegistry, Crown, CrownBox, Face, StructureRegistry,
+    TreePart, UNDER_LEAVES,
 };
 
 /// How many boxes a crown is on the far terrain, where a few trees stand alone outside
@@ -78,18 +78,23 @@ fn shown(
         ..b
     });
     let boxes: Vec<CrownBox> = boxes.collect();
-    // The share of the daylight in a cell: a leaf over it takes most of that, as in the
-    // blocks near by.
-    let share = |[x, y, z]: [i32; 3]| {
-        let top = crown.top_at(0, [x, z]).map(|dy| dy + topmost);
-        match top.is_some_and(|top| y < top) {
-            true => f64::from(sky_share(UNDER_LEAVES)),
+    // The share of the daylight in a cell: the roof over it takes most of that, as in the
+    // blocks near by, and less of it from the leaves.
+    let share = |[x, y, z]: [i32; 3], on: BlockId| {
+        let shade = if on == log {
+            UNDER_LEAVES
+        } else {
+            leaf_light(UNDER_LEAVES)
+        };
+        match crown.is_roofed([x, y - topmost, z]) {
+            true => f64::from(sky_share(shade)),
             false => 1.0,
         }
     };
     // The light of the tree's own faces that way inside the box, or anywhere, in the mean:
     // how open they are, each counted by the share of the daylight it stands in.
-    let light = |d: usize, layer: u32, within: &CrownBox| {
+    let light = |d: usize, of: BlockId, within: &CrownBox| {
+        let layer = layers(of)[d];
         let (mut near, mut all) = ([0.0; 3], [0.0; 3]);
         for q in model_quads(&whole).filter(|q| q.dir == d && q.layer == layer) {
             let (axis, u, v) = (d / 2, (d / 2 + 1) % 3, (d / 2 + 2) % 3);
@@ -103,7 +108,7 @@ fn shown(
                 } else {
                     q.plane - 1
                 };
-                let day = share(front);
+                let day = share(front, of);
                 let add = |sum: [f64; 3]| [sum[0] + q.open * day, sum[1] + day, sum[2] + 1.0];
                 all = add(all);
                 if within.holds(cell) {
@@ -116,15 +121,14 @@ fn shown(
             [open, day, n] => [(open / day) as f32, (day / n) as f32],
         }
     };
-    let show = |within: &CrownBox, layers: [u32; 6], leaves| Shown {
+    let show = |within: &CrownBox, of: BlockId| Shown {
         lo: within.lo,
         hi: within.hi,
-        faces: std::array::from_fn(|d| within.seen[d].then(|| light(d, layers[d], within))),
-        layers,
-        leaves,
+        faces: std::array::from_fn(|d| within.seen[d].then(|| light(d, of, within))),
+        layers: layers(of),
+        leaves: of == leaves,
     };
-    let of_leaves = layers(leaves);
-    let mut out: Vec<Shown> = boxes.iter().map(|b| show(b, of_leaves, true)).collect();
+    let mut out: Vec<Shown> = boxes.iter().map(|b| show(b, leaves)).collect();
     // The trunk's sides, up to where a box takes it in.
     let under = |y: &i32| !boxes.iter().any(|b| b.holds([0, *y, 0]));
     let height = (0..=topmost).take_while(under).count() as i32;
@@ -133,7 +137,7 @@ fn shown(
         hi: [1, height, 1],
         seen: [true, true, false, false, true, true],
     };
-    out.push(show(&trunk, layers(log), false));
+    out.push(show(&trunk, log));
     out
 }
 

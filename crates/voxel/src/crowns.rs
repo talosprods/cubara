@@ -78,10 +78,27 @@ pub const WIDE_BY: u32 = 25;
 /// ...and how many boxes a crown is at most.
 const MOST_BOXES: usize = 8;
 
-/// **How much daylight there is under a leaf of a wood at most**, as a level: in a picture
-/// alone (`docs/BIOMES.md` §8.3). The mesher lights the blocks by it, the renderer the
-/// trees further away. PROVISIONAL.
+/// **How much daylight there is under the leaves of a wood at most**, of 15: under a roof
+/// of [`ROOF`] of them. By day some two fifths of the light in the open, on the screen.
+/// PROVISIONAL.
 pub const UNDER_LEAVES: u8 = 11;
+/// How many leaves over a block close the roof: under a stray bunch and at the rim of a
+/// crown the sun comes through.
+pub const ROOF: u32 = 3;
+/// How much a leaf has that hangs under such a roof: leaves let light through, so that a
+/// crown is dark green from below and not black. PROVISIONAL.
+const LEAF_IN_THE_SHADE: u8 = 13;
+
+/// The daylight a leaf of a wood is drawn in where there is `sky` before it: all of it,
+/// or the one shade leaves have; in a dark place what there is. Two steps and not eleven,
+/// since each step cuts a crown in more faces.
+pub fn leaf_light(sky: u8) -> u8 {
+    match sky {
+        0..6 => sky,
+        6..=UNDER_LEAVES => LEAF_IN_THE_SHADE,
+        _ => crate::MAX_LIGHT,
+    }
+}
 
 /// The steps to a cell's six neighbours.
 const BESIDE: [[i32; 3]; 6] = [
@@ -115,7 +132,9 @@ fn grown(def: &CrownDef) -> BTreeSet<[i32; 3]> {
         .collect();
     let strays = |cell| {
         let ragged = def.ragged as i32;
-        (scatter(def.grain, cell) % (2 * def.ragged + 1)) as i32 - ragged
+        // By cells of two blocks: tufts, and not crumbs.
+        let tuft = cell.map(|v: i32| v >> 1);
+        (scatter(def.grain, tuft) % (2 * def.ragged + 1)) as i32 - ragged
     };
     let within = |cell: [i32; 3], &((cx, cy, cz), (rx, ry, rz)): &Bunch| {
         let part = |v: i32, c: i32, r: i32| (2 * v - c).pow(2) * 4096 / (r * r);
@@ -223,14 +242,22 @@ impl Crown {
         row.and_then(|row| row.get(z)).copied().unwrap_or(0)
     }
 
-    /// The columns with a leaf over them, `dz` from the trunk, along `x` as
-    /// [`leaves`](Self::leaves) has them.
-    pub fn cover(&self, turn: u8, dz: i32) -> u16 {
+    /// How many leaves are over each of the columns `dz` from the trunk, three at most:
+    /// the lower and the upper bit of it, along `x` as [`leaves`](Self::leaves) has them.
+    pub fn over(&self, turn: u8, dz: i32) -> [u16; 2] {
         let z = usize::try_from(dz + CROWN_REACH).unwrap_or(ACROSS);
         let rows = &self.leaves[(turn & 3) as usize];
-        rows.iter()
-            .filter_map(|row| row.get(z))
-            .fold(0, |a, b| a | b)
+        let rows = rows.iter().filter_map(|row| row.get(z));
+        rows.fold([0; 2], |[one, two], &leaf| {
+            [(one ^ leaf) | (one & two), two | (one & leaf)]
+        })
+    }
+
+    /// Whether a cell is under a roof of its leaves ([`ROOF`]), from the trunk's topmost
+    /// block.
+    pub fn is_roofed(&self, [dx, dy, dz]: [i32; 3]) -> bool {
+        let over = (dy + 1..=self.rows.1).filter(|&y| self.is_leaf(0, [dx, y, dz]));
+        over.count() >= ROOF as usize
     }
 
     /// The highest leaf over the column, from the trunk's topmost block.

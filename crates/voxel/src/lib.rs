@@ -45,8 +45,8 @@ pub use bounds::{
 pub use connectivity::FaceLinks;
 pub use coord::ChunkCoord;
 pub use crowns::{
-    turned, Crown, CrownBox, CrownDef, Crowns, TreeLook, CROWN_REACH, LEAF_SHADES, NEAR_BY,
-    UNDER_LEAVES, WIDE_BY,
+    leaf_light, turned, Crown, CrownBox, CrownDef, Crowns, TreeLook, CROWN_REACH, LEAF_SHADES,
+    NEAR_BY, ROOF, UNDER_LEAVES, WIDE_BY,
 };
 pub use face_light::{sky_share, CellLight, MeshLight};
 pub use fixed::{Fixed, FixedVec3, FRAC_BITS};

@@ -3,8 +3,10 @@
 //!
 //! The solve of `docs/LIGHT.md` §5 knows leaves only as a level less a block, and light
 //! comes in under a crown from every side: a wood's floor would be hardly darker than the
-//! field beside it. So **what stands under a leaf is no brighter than
-//! [`UNDER_LEAVES`](cubara_voxel::UNDER_LEAVES)**.
+//! field beside it. So **what stands under a roof of leaves is no brighter than
+//! [`UNDER_LEAVES`](cubara_voxel::UNDER_LEAVES)**: under three of them
+//! ([`ROOF`](cubara_voxel::ROOF)), so that a stray bunch is no roof and the rim of a crown
+//! lets the sun through.
 //! It is a rule of the picture alone, in a world of woods alone: what grows, burns or
 //! hides goes by the solve.
 //!
@@ -14,7 +16,7 @@
 
 use cubara_voxel::MAX_LIGHT;
 
-/// The level of the ground with `under` of its `of` columns under a leaf: the one whose
+/// The level of the ground with `under` of its `of` columns under a roof: the one whose
 /// light is nearest to what they have in the mean.
 pub(crate) fn mean_level(under: u32, of: u32) -> u8 {
     /// Levels less, per sixteenth of the ground under leaves.
