@@ -18,7 +18,7 @@ use super::floor::{
 };
 use super::ground::{ground_alone, Shaped};
 use super::tests_walls::{canyon_in, fixture, fixture_in, Fixture, SEED};
-use super::walls::{Walls, TERMS};
+use super::walls::{Walls, LIST, TERMS};
 use super::*;
 use crate::worldgen::cracks::{STOREY, STOREY_BASE};
 use crate::worldgen::hydro::Near;
@@ -164,9 +164,9 @@ impl Floored {
         self.look_over(of, out);
     }
 
-    /// Every column of the floor, a cell of it at a time.
+    /// Every column of the floor, a cell of it at a time with what lies beside that.
     fn look_everywhere(&self, out: &mut Waters) {
-        const SIDE: i32 = 65;
+        const SIDE: i32 = LIST + 2;
         for lo in self.walls.floor().expect("a floor").cells() {
             let columns = (0..SIDE * SIDE).map(|k| [lo[0] + k % SIDE, lo[1] + k / SIDE]);
             let of = Patch {
