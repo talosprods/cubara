@@ -207,7 +207,8 @@ struct Node {
     /// How far inside the floor's edge it lies, blocks: under 0 beyond it.
     edge: i8,
     /// How far it lies inside the line where the ground is first lowered, blocks, and
-    /// [`BEFORE`] more: so far the floor has come down there at most ([`COMES_DOWN`]).
+    /// [`BEFORE`] more: so far the floor has come down there at most ([`COMES_DOWN`]). Where
+    /// it is only partly the canyon's own no farther than such a share lies at its edge.
     into: u8,
     /// How much [`along`](Node::along) differs from that of a node beside it, at most; the
     /// most there is where that one is counted with another river.
@@ -522,7 +523,8 @@ pub(super) fn by_a_pool(
     if cut <= next {
         return (g.max(level * 256), Water::Taken(level, down));
     }
-    let cut = (i64::from(cut - next) * i64::from(CUT) / i64::from(all)) as i32;
+    // (All of [`CUT`] squared still fits.)
+    let cut = ((cut - next) as u32 * CUT as u32 / all as u32) as i32;
     let [own, ford] = [own, least].map(|bed| level * 256 + bed);
     let ground = on_the_way(g, own, cut).max(ford).max(slope(g, into));
     (ground, Water::Joined(level, down))
@@ -552,57 +554,70 @@ impl Floor {
         }
         #[cfg(test)]
         READS.with(|c| c.set(c.get() + 1));
-        let s = self.step;
+        // (A node lies 4 or 8 blocks from the next. A job on a canyon's floor asks this many
+        // thousands of times: so all is mixed in one go, and shifted, not divided.)
+        let (s, t) = (self.step, self.step.trailing_zeros());
         let (lx, lz) = (dx.rem_euclid(LIST), dz.rem_euclid(LIST));
-        let (u, v) = (lx % s, lz % s);
-        let row = (LIST / s + 1) as usize;
-        let k = at as usize + (lz / s) as usize * row + (lx / s) as usize;
+        let (u, v) = (lx & (s - 1), lz & (s - 1));
+        let row = ((LIST >> t) + 1) as usize;
+        let k = at as usize + (lz >> t) as usize * row + (lx >> t) as usize;
         let n = [k, k + 1, k + row, k + row + 1].map(|k| self.nodes[k]);
         let share = [(s - u) * (s - v), u * (s - v), (s - u) * v, u * v];
-        let mix = |f: fn(&Node) -> i32| -> i32 {
-            n.iter().zip(share).map(|(n, w)| f(n) * w).sum::<i32>()
-        };
-        let all = s * s;
+        let mut sums = [0; 8];
+        for (n, share) in n.iter().zip(share) {
+            let of: [i32; 8] = [
+                n.along.into(),
+                n.bed.into(),
+                n.scree.into(),
+                n.growth.into(),
+                n.own.into(),
+                n.cut.into(),
+                n.edge.into(),
+                n.into.into(),
+            ];
+            for (sum, of) in sums.iter_mut().zip(of) {
+                *sum += of * share;
+            }
+        }
+        // (The four shares are `s * s` together.)
+        let mixed = |sum: i32| sum >> (2 * t);
+        let [along, bed, scree, growth, own, cut, edge, into] = sums;
         // (Two rivers of one record are counted far apart: where they meet a column goes
         // with the nearest node.)
-        let along = n.map(|n| i32::from(n.along));
-        let (lo, hi) = along
+        let alongs = n.map(|n| i32::from(n.along));
+        let (lo, hi) = alongs
             .iter()
             .fold((i32::MAX, 0), |(a, b), v| (a.min(*v), b.max(*v)));
         let (along, ahead, others) = if hi - lo < TWO_RIVERS {
             let ahead = match n.iter().map(|n| n.ahead).fold(0, u8::max) {
                 // (Beside a cell between two rivers: that column goes with one node there.)
                 u8::MAX => (hi - lo) * 2 * ALONG,
-                ahead => (i32::from(ahead) * 2 * ALONG + s - 1) / s,
+                ahead => (i32::from(ahead) * 2 * ALONG + s - 1) >> t,
             };
-            (
-                mix(|n| i32::from(n.along)) * 2 * ALONG / all,
-                ahead + 1,
-                None,
-            )
+            (mixed(along * 2 * ALONG), ahead + 1, None)
         } else {
             let near = (0..4).max_by_key(|i| share[*i]).expect("four nodes");
-            let along = along.map(|v| v * 2 * ALONG);
-            (along[near], 0, Some(along))
+            let alongs = alongs.map(|v| v * 2 * ALONG);
+            (alongs[near], 0, Some(alongs))
         };
         Some(Mixed {
             along,
             ahead,
             others,
-            bed: (mix(|n| i32::from(n.bed)) * 16).div_euclid(all),
-            scree: (mix(|n| i32::from(n.scree)) * 16).div_euclid(all),
-            growth: mix(|n| i32::from(n.growth)).div_euclid(all),
-            own: mix(|n| i32::from(n.own)) / all,
-            cut: mix(|n| i32::from(n.cut)) * 256 / all,
-            edge: mix(|n| i32::from(n.edge)).div_euclid(all),
-            into: mix(|n| i32::from(n.into)) * 256 / all - BEFORE * 256,
+            bed: mixed(bed * 16),
+            scree: mixed(scree * 16),
+            growth: mixed(growth),
+            own: mixed(own),
+            cut: mixed(cut * 256),
+            edge: mixed(edge),
+            into: mixed(into * 256) - BEFORE * 256,
         })
     }
 
     /// The most a share that goes from 0 to `all` differs between a column and the next: it
     /// is mixed from the nodes, [`Floor::step`] blocks apart, and rounded down.
     fn next(&self, all: i32) -> i32 {
-        all / self.step + 1
+        (all >> self.step.trailing_zeros()) + 1
     }
 
     /// In which pool a place `along` lies.
