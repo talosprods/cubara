@@ -62,10 +62,17 @@ pub struct AnisoChunk {
     /// the node-local block row of its highest block ([`NO_WATER`] for a dry
     /// column). `None` for a lattice with no water over its tops.
     water: Option<(BlockId, Box<[i16]>)>,
+    /// What stands on the cut columns' ground ([`with_stands`](Self::with_stands)): per
+    /// column the node-local block row of the ground's top and the block over it.
+    /// `None` where no column of this lattice needs it.
+    stands: Option<Box<[(i16, BlockId)]>>,
 }
 
 /// A column with no water over its top, in [`AnisoChunk::with_water`]'s rows.
 pub const NO_WATER: i16 = i16::MIN;
+
+/// A column with nothing on its ground, in [`AnisoChunk::with_stands`]'s rows.
+pub const NO_STAND: i16 = i16::MIN;
 
 impl AnisoChunk {
     #[inline]
@@ -104,6 +111,7 @@ impl AnisoChunk {
             tops: None,
             envelope: None,
             water: None,
+            stands: None,
         }
     }
 
@@ -113,7 +121,7 @@ impl AnisoChunk {
         &self,
         other: impl Fn([usize; 3], BlockId) -> Option<BlockId>,
     ) -> Option<Self> {
-        if let ChunkStorage::Uniform(BlockId::AIR) = self.storage {
+        if let (ChunkStorage::Uniform(BlockId::AIR), None) = (&self.storage, &self.stands) {
             return None;
         }
         let mut ids = Vec::with_capacity(Self::volume(self.dims));
@@ -128,8 +136,21 @@ impl AnisoChunk {
                 }
             }
         }
+        let mut stands = self.stands.clone();
+        for (column, (ground, block)) in stands.iter_mut().flat_map(|s| s.iter_mut()).enumerate() {
+            if *ground == NO_STAND {
+                continue;
+            }
+            let row = i32::from(*ground).div_euclid(self.scale[1]).max(0) as usize;
+            let at = [column % self.dims[0], row, column / self.dims[0]];
+            if let Some(told) = other(at, *block) {
+                any = true;
+                *block = told;
+            }
+        }
         any.then(|| Self {
             storage: ChunkStorage::from_ids(&ids),
+            stands,
             ..self.clone()
         })
     }
@@ -173,6 +194,34 @@ impl AnisoChunk {
             self.water = Some((water, tops.into_boxed_slice()));
         }
         self
+    }
+
+    /// What stands on the ground of these cut columns. A stored row of several blocks
+    /// holds one block, and the row with a column's ground top in it holds the ground: what
+    /// stands there is kept apart, per column the node-local block row of the ground's top
+    /// and the block that the rows over it, to the end of that stored row, show
+    /// ([`NO_STAND`] for a column with nothing on it). Rows higher up are stored as ever.
+    pub fn with_stands(mut self, stands: Vec<(i16, BlockId)>) -> Self {
+        let tops = self.tops.as_ref().expect("stands over a cut lattice");
+        assert_eq!(stands.len(), tops.len(), "one ground top per column");
+        let (v, rows) = (self.scale[1], self.mesh_dims()[1] as i32);
+        // A ground that ends its stored row, or lies outside the lattice, leaves no row.
+        let draws = |&(ground, _): &(i16, BlockId)| {
+            let over = i32::from(ground) + 1;
+            ground != NO_STAND && (0..rows).contains(&over) && over % v != 0
+        };
+        if stands.iter().any(draws) {
+            self.stands = Some(stands.into_boxed_slice());
+        }
+        self
+    }
+
+    /// The block that stands at block row `y` of `column` in place of the stored one.
+    #[inline]
+    fn standing(&self, column: usize, y: usize) -> Option<BlockId> {
+        let (ground, block) = *self.stands.as_ref()?.get(column)?;
+        let (ground, v) = (i32::from(ground), self.scale[1]);
+        (y as i32 > ground && y as i32 / v == ground.div_euclid(v)).then_some(block)
     }
 
     /// **Cut every column off at its exact top** (issue #423). `tops` holds,
@@ -271,7 +320,8 @@ impl AnisoChunk {
                         _ => BlockId::AIR,
                     }
                 } else {
-                    self.get(x, y / self.scale[1] as usize, z)
+                    self.standing(column, y)
+                        .unwrap_or_else(|| self.get(x, y / self.scale[1] as usize, z))
                 }
             }
         }
@@ -293,7 +343,7 @@ impl AnisoChunk {
     /// Whether the lattice holds nothing but air, same contract as
     /// [`Chunk::is_empty`].
     pub fn is_empty(&self) -> bool {
-        if self.water.is_some() {
+        if self.water.is_some() || self.stands.is_some() {
             return false;
         }
         match &self.storage {
@@ -827,6 +877,36 @@ mod tests {
             .iter()
             .filter(|v| v.face() == crate::Face::PosY)
             .all(|v| v.y() == 8));
+    }
+
+    /// What stands on a cut column's ground shows from the row over its top, in the
+    /// stored row that holds that top too, and nowhere over the column's own top. A
+    /// ground that ends its stored row needs none of it.
+    #[test]
+    fn what_stands_on_a_cut_column_starts_over_its_ground() {
+        let (wood, told) = (BlockId(7), BlockId(9));
+        // Two columns of three rows of four blocks: stored ground under, wood over.
+        let stored = AnisoChunk::from_fn([2, 3, 1], [8, 4, 8], |_, y, _| match y {
+            0 => BlockId::STONE,
+            _ => wood,
+        });
+        let cut = stored.clone().with_tops(vec![9, 9]);
+        let stands = cut
+            .clone()
+            .with_stands(vec![(1, wood), (NO_STAND, BlockId::AIR)]);
+        let greens = stands.with_others(|_, block| (block == wood).then_some(told));
+        for (node, leaf) in [(&stands, wood), (&greens.expect("a wood"), told)] {
+            for y in 0..12 {
+                let want = match y {
+                    0..=1 => BlockId::STONE,
+                    2..=9 => leaf,
+                    _ => BlockId::AIR,
+                };
+                assert_eq!(node.drawn(0, y, 0), want, "the column with a wood, row {y}");
+            }
+            assert_eq!(node.drawn(1, 3, 0), BlockId::STONE, "the column without");
+        }
+        assert_eq!(cut.clone().with_stands(vec![(3, wood); 2]), cut);
     }
 
     /// Issue #340: the water over a cut lattice's columns, to the block. Two

@@ -11,7 +11,7 @@
 use cubara_voxel::rock::ROCKS;
 use cubara_voxel::{
     AnisoChunk, BlockId, BlockRegistry, Chunk, Face, FluidState, OreRegistry, StructureRegistry,
-    NO_WATER, TORCH_FACES,
+    NO_STAND, NO_WATER, TORCH_FACES,
 };
 
 pub mod biome;
@@ -2029,8 +2029,10 @@ impl WorldGen {
             low,
             foot,
         } = ground.cell(at);
-        // The wood on it: every row that reaches over the ground is its own.
-        if let Some(stand) = ground.stand(at).filter(|_| y + v - 1 > top) {
+        // The wood on it, from the first stored row over the ground: a row that holds the
+        // ground's top stores ground, and the wood over that top is kept beside it
+        // (`AnisoChunk::with_stands`).
+        if let Some(stand) = ground.stand(at).filter(|_| y > top) {
             return (y <= stand.top).then(|| rocks.blocks.of_a_stand(stand, y + v - 1));
         }
         if y > top {
@@ -3845,7 +3847,21 @@ impl WorldGen {
                 _ => NO_WATER,
             })
             .collect();
-        chunk.with_tops(tops).with_water(blocks.water, waters)
+        let stands = (0..ground.tops.len())
+            .map(|i| match ground.stand(i) {
+                Some(stand) => {
+                    let land = ground.tops[i] - origin[1];
+                    // The block the whole stored row would hold: by its highest row.
+                    let end = origin[1] + land.div_euclid(v) * v + v - 1;
+                    (local(ground.tops[i]), rocks.blocks.of_a_stand(stand, end))
+                }
+                None => (NO_STAND, BlockId::AIR),
+            })
+            .collect();
+        chunk
+            .with_tops(tops)
+            .with_water(blocks.water, waters)
+            .with_stands(stands)
     }
 }
 

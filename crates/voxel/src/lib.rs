@@ -36,7 +36,7 @@ pub mod water;
 pub mod watertight;
 
 pub use angle::Angle;
-pub use aniso::{AnisoChunk, NodeChunk, NO_WATER};
+pub use aniso::{AnisoChunk, NodeChunk, NO_STAND, NO_WATER};
 pub use biome::{Biome, BiomeDef, BiomeError, BiomePoint, BiomeRegistry, MAX_BIOMES};
 pub use block::BlockId;
 pub use bounds::{
