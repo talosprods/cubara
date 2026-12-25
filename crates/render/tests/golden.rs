@@ -9220,7 +9220,7 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
             same += u32::from(block == near || (stone(block) && stone(near)));
             far_sum += shown;
             near_sum += colour(near);
-            wore.insert(block);
+            wore.insert(block.0);
         }
         assert!(all > 200, "{name}: only {all} cells of ground");
         let share = f64::from(same) / f64::from(all);
