@@ -716,6 +716,7 @@ pub(crate) fn greedy_mesh_morph(
     let morph_level = morph.map_or(0, |m| m.level);
     let mut mesh = Mesh::default();
     let mut water = Mesh::default();
+    let mut runs = false;
 
     // Whether the cell above a water cell of the lattice is water too --
     // where it is not, the water cell holds the surface, and is drawn
@@ -806,6 +807,15 @@ pub(crate) fn greedy_mesh_morph(
                                 water_above(w[0], w[1], w[2])
                             },
                         );
+                        // Water that runs is laid corner by corner
+                        // (`stream.rs`); a coarse node draws it as it does
+                        // all water.
+                        let own = if cell.sign > 0 { a_id } else { b_id };
+                        let moves = cell.sign != 0
+                            && scale == [1; 3]
+                            && crate::stream::runs(ctx.registry.fluid_state(own));
+                        runs |= moves;
+                        let cell = if moves { NO_WATER_FACE } else { cell };
                         any_water |= cell.sign != 0;
                         water_mask[idx] = cell;
                     }
@@ -958,6 +968,7 @@ pub(crate) fn greedy_mesh_morph(
     NodeMesh {
         opaque: mesh,
         water,
+        runs,
     }
 }
 

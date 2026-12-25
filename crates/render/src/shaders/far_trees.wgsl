@@ -53,15 +53,6 @@ struct VsOut {
     @location(0) color: vec3<f32>,
 };
 
-const FACE_NORMALS = array<vec3<f32>, 6>(
-    vec3<f32>(1.0, 0.0, 0.0),
-    vec3<f32>(-1.0, 0.0, 0.0),
-    vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(0.0, -1.0, 0.0),
-    vec3<f32>(0.0, 0.0, 1.0),
-    vec3<f32>(0.0, 0.0, -1.0),
-);
-
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     // Every corner of a face not drawn is the same point: no area, nothing
@@ -132,8 +123,7 @@ fn vs_main(in: VsIn) -> VsOut {
     let p = select(lo, hi, high);
     out.clip_pos = frame.view_proj * vec4<f32>(p, 1.0);
 
-    let n = FACE_NORMALS[d];
-    let lit = face.rgb * face_light(n) * mix(frame.ambient.z, 1.0, face.w);
+    let lit = face.rgb * block_light(d) * mix(frame.ambient.z, 1.0, face.w);
     let dist = distance(p, frame.eye.xyz);
     let edge = select(0.0, smoothstep(frame.fog.x, frame.fog.y, dist), frame.fog.y > frame.fog.x);
     let fog_amount = max(edge, haze_amount(frame.eye.xyz, p, frame.haze, frame.anchor.y));

@@ -404,10 +404,6 @@ fn select_nodes(center: ChunkCoord, vertical: Vertical, schedule: &RingSchedule)
     // `node_distance_components`'s doc comment for why only the horizontal
     // half changes shape, with the vertical one still combined by `max`.
     let reach = |node: NodeKey| node_distance(node, center, squash.min(1));
-    let splits_within = |node: NodeKey, r: i32| {
-        let (h_sq, v) = node_distance_components(node, center, squash);
-        v <= r && h_sq <= i64::from(r) * i64::from(r)
-    };
 
     let extent = 1i32 << top;
     let first = |c: i32| (c - top_radius).div_euclid(extent);
@@ -429,7 +425,7 @@ fn select_nodes(center: ChunkCoord, vertical: Vertical, schedule: &RingSchedule)
         let finer = node.level.checked_sub(1).filter(|&l| l >= finest);
         let split = finer
             .and_then(radius_of)
-            .is_some_and(|r| splits_within(node, r));
+            .is_some_and(|r| splits_within(node, center, squash, r));
         if !split {
             nodes.push(node);
             continue;
@@ -460,6 +456,29 @@ fn select_nodes(center: ChunkCoord, vertical: Vertical, schedule: &RingSchedule)
     }
     nodes.sort();
     nodes
+}
+
+/// Whether a node reaches inside a ring of radius `r` round `center`: the
+/// split test of [`select_nodes`].
+fn splits_within(node: NodeKey, center: ChunkCoord, squash: i32, r: i32) -> bool {
+    let (h_sq, v) = node_distance_components(node, center, squash);
+    v <= r && h_sq <= i64::from(r) * i64::from(r)
+}
+
+/// Whether `node` is **coarser than its ring says** for an eye in the chunk
+/// `center`: [`desired_nodes_3d`] would draw its space with finer nodes. What
+/// a measurement of late nodes asks of every drawn node (issue #492), without
+/// working the whole selection out.
+pub fn coarser_than_its_ring(
+    node: NodeKey,
+    center: ChunkCoord,
+    squash: i32,
+    schedule: &RingSchedule,
+) -> bool {
+    schedule
+        .iter()
+        .find(|&&(level, _)| level + 1 == node.level)
+        .is_some_and(|&(_, r)| splits_within(node, center, squash.max(1), r))
 }
 
 /// Chebyshev distance in chunks from `center` to the nearest chunk of `node`,
@@ -646,6 +665,29 @@ pub fn node_dist_sq(node: NodeKey, center: ChunkCoord) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What [`coarser_than_its_ring`] says of the selection itself: no node
+    /// of it is too coarse where it stands, and the parent of every node
+    /// that a split put there is.
+    #[test]
+    fn only_a_node_the_selection_splits_is_coarser_than_its_ring() {
+        for squash in [1, 2] {
+            for centre in [ChunkCoord::new(0, 0, 0), ChunkCoord::new(-7, 3, 21)] {
+                let coarse = |n| coarser_than_its_ring(n, centre, squash, DEFAULT_RING_SCHEDULE);
+                let nodes = desired_nodes_3d(centre, squash, DEFAULT_RING_SCHEDULE);
+                let last = DEFAULT_RING_SCHEDULE.last().unwrap().0;
+                let mut split = 0;
+                for &node in &nodes {
+                    assert!(!coarse(node), "{node:?} is where its ring wants it");
+                    if node.level < last {
+                        split += 1;
+                        assert!(coarse(node.parent()), "{node:?} has split its parent");
+                    }
+                }
+                assert!(split > 1000, "only {split} split nodes looked at");
+            }
+        }
+    }
 
     #[test]
     fn children_tile_their_parent_in_sub_block_order() {

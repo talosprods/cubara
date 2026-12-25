@@ -3,8 +3,8 @@
 // levels 1-2; its silhouette in flat colours, level 3 -- decision 3, #433),
 // from `cubara-render`'s own `trees.rs`.
 //
-// Lit and hazed exactly like `mesh.wgsl` -- same sun, ambient, AO and haze
-// -- the sun and the ambient through `face.wgsl`'s `face_light` from the
+// Lit and hazed exactly like `mesh.wgsl` -- same sun, shade, AO and haze --
+// its light by `face.wgsl`'s `face_light` at each corner, the haze from the
 // `Frame` uniform, read here in the fragment stage: a tree draw is a few
 // hundred instances, not the huge arena draw whose fragment stage must see no
 // uniform (`mesh.wgsl`).
@@ -58,7 +58,7 @@ struct VsIn {
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
-    @location(0) @interpolate(flat) normal: vec3<f32>,
+    @location(0) @interpolate(flat) light: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) layer: i32,
     @location(3) @interpolate(flat) color: vec3<f32>,
@@ -97,7 +97,7 @@ fn stands(in: VsIn) -> Stands {
 fn placed(in: VsIn, world_pos: vec3<f32>) -> VsOut {
     var out: VsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    out.normal = in.normal;
+    out.light = face_light(in.normal);
     out.uv = in.uv;
     out.layer = i32(in.layer);
     out.color = in.color;
@@ -137,8 +137,10 @@ fn vs_late(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let n = in.normal;
+    return tree_colour(in);
+}
 
+fn tree_colour(in: VsOut) -> vec4<f32> {
     // Negative `layer` (the silhouette) reads `color`; a non-negative one
     // (the oak model) samples the block texture array. `select` evaluates
     // both arguments, so the layer is clamped to a valid index regardless of
@@ -147,7 +149,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sampled = textureSample(tree_textures, tree_sampler, in.uv, safe_layer).rgb;
     let base = select(in.color, sampled, in.layer >= 0);
 
-    let lit = base * face_light(n) * in.shade;
+    let lit = base * in.light * in.shade;
 
     // Same fog as the terrain and the figures: radial distance from the eye,
     // fading into the sky's colour behind it, plus the height haze.
