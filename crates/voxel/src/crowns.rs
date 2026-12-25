@@ -70,6 +70,14 @@ pub struct Crown {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crowns(Vec<Crown>);
 
+/// How far the outline of a crown's boxes may be off its own, in hundredths of it: where
+/// they take the place of its blocks, and further out ([`Crown::boxes_within`]).
+/// PROVISIONAL.
+pub const NEAR_BY: u32 = 12;
+pub const WIDE_BY: u32 = 25;
+/// ...and how many boxes a crown is at most.
+const MOST_BOXES: usize = 8;
+
 /// **How much daylight there is under a leaf of a wood at most**, as a level: in a picture
 /// alone (`docs/BIOMES.md` §8.3). The mesher lights the blocks by it, the renderer the
 /// trees further away. PROVISIONAL.
@@ -276,15 +284,54 @@ impl CrownBox {
 
 impl Crown {
     /// **The crown as `n` boxes**, from the trunk's topmost block: what it is drawn as
-    /// further away. Each is the box that takes in the most leaves not taken in yet,
-    /// less the air it takes with them; then each is sought once more against the rest.
+    /// further away.
     pub fn boxes(&self, n: usize) -> Vec<CrownBox> {
-        let mut boxes: Vec<CrownBox> = Vec::new();
-        for k in (0..n).chain(0..n) {
-            if k < boxes.len() {
-                boxes.remove(0);
+        self.fitted(|boxes| boxes.len() >= n)
+    }
+
+    /// The fewest boxes whose outline is off by no more than so many hundredths of the
+    /// crown's own ([`outline_off`](Self::outline_off)).
+    pub fn boxes_within(&self, hundredths: u32) -> Vec<CrownBox> {
+        self.fitted(|boxes| {
+            let (off, all) = self.outline_off(boxes);
+            off * 100 <= hundredths * all
+        })
+    }
+
+    /// How far the outline of the boxes is off the crown's, looked at along each axis: the
+    /// squares of a block only one of the two fills, and how many the crown fills.
+    pub fn outline_off(&self, boxes: &[CrownBox]) -> (u32, u32) {
+        let ((low, high), r) = (self.rows, self.reach);
+        let range = |a: usize| if a == 1 { low..=high } else { -r..=r };
+        let (mut off, mut all) = (0, 0);
+        for axis in 0..3 {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            for (a, b) in range(u).flat_map(|a| range(v).map(move |b| (a, b))) {
+                let cell = |c: i32| {
+                    let mut p = [0; 3];
+                    (p[axis], p[u], p[v]) = (c, a, b);
+                    p
+                };
+                let leaf = range(axis).any(|c| self.is_leaf(0, cell(c)));
+                let boxed = range(axis).any(|c| boxes.iter().any(|b| b.holds(cell(c))));
+                all += u32::from(leaf);
+                off += u32::from(leaf != boxed);
             }
+        }
+        (off, all)
+    }
+
+    /// Box by box until there are `enough`: each new one takes in the most leaves not
+    /// taken in yet, less the air it takes with them, and then each of the others is
+    /// sought once more against the rest.
+    fn fitted(&self, enough: impl Fn(&[CrownBox]) -> bool) -> Vec<CrownBox> {
+        let mut boxes: Vec<CrownBox> = Vec::new();
+        while boxes.len() < MOST_BOXES && !enough(&boxes) {
             boxes.push(self.best_box(&boxes));
+            for _ in 1..boxes.len() {
+                boxes.remove(0);
+                boxes.push(self.best_box(&boxes));
+            }
         }
         boxes.retain(|b| b.lo < b.hi);
         let all = boxes.clone();
@@ -507,42 +554,31 @@ mod tests {
         assert_eq!(turned([2, 1], 4), [2, 1]);
     }
 
-    /// **A few boxes are the crown from afar**: five of them show its outline from the
-    /// sides and from above to within a fifth, three to within a third.
+    /// **A few boxes are the crown from afar**: as many as its outline asks, and few.
     #[test]
     fn a_few_boxes_have_the_outline_of_the_crown() {
+        let (mut faces, mut trees) = ([0; 2], 0);
         for (k, def) in shipped().iter().enumerate() {
             let crown = Crown::of(def).expect("leaves");
-            let (low, high) = crown.rows();
-            for (n, wrong) in [(3, 30), (5, 22)] {
-                let boxes = crown.boxes(n);
-                assert!((1..=n).contains(&boxes.len()));
-                let inside = |p: [i32; 3]| boxes.iter().any(|b| b.holds(p));
-                let r = crown.reach();
-                let (mut all, mut off) = (0, 0);
-                // Looked at along each axis.
-                for axis in 0..3 {
-                    let range = |a: usize| if a == 1 { low..=high } else { -r..=r };
-                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-                    for (a, b) in range(u).flat_map(|a| range(v).map(move |b| (a, b))) {
-                        let cell = |c: i32| {
-                            let mut p = [0; 3];
-                            (p[axis], p[u], p[v]) = (c, a, b);
-                            p
-                        };
-                        let leaf = range(axis).any(|c| crown.is_leaf(0, cell(c)));
-                        let boxed = range(axis).any(|c| inside(cell(c)));
-                        all += i32::from(leaf);
-                        off += i32::from(leaf != boxed);
-                    }
-                }
-                println!("crown {k} as {n} boxes: {off} of {all} wrong");
-                assert!(
-                    off * 100 <= wrong * all,
-                    "crown {k} as {n} boxes: {off} of {all}"
+            for (i, off_by) in [NEAR_BY, WIDE_BY].into_iter().enumerate() {
+                let boxes = crown.boxes_within(off_by);
+                let (off, all) = crown.outline_off(&boxes);
+                let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
+                println!(
+                    "crown {k}: {} boxes, {seen} faces, {off} of {all} off",
+                    boxes.len()
                 );
+                assert!(off * 100 <= off_by * all, "crown {k}: {off} of {all}");
+                faces[i] += (seen as u32 + 4) * def.share;
             }
+            trees += def.share;
         }
+        let mean = faces.map(|n| f64::from(n) / f64::from(trees));
+        println!("faces a tree in the mean, trunk and all: {mean:?}");
+        assert!(
+            mean[0] <= 34.0 && mean[1] <= 20.0,
+            "too many faces: {mean:?}"
+        );
     }
 
     /// Every crown is drawn about as often as its file says where the wood is thick,

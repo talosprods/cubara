@@ -1,19 +1,29 @@
 //! The faces of a far patch where a wood stands on it (`docs/BIOMES.md` §8.3): a quad
-//! that stands up wears its leaves, and at the wood's edge its trunks show under them.
+//! that stands up wears its leaves, and at the wood's edge the dark under them shows.
 
 use crate::far::{Face, FaceDir, PatchKey, PATCH_QUADS, TOPS_SIDE};
 use crate::worldgen::wood::{Stand, SQUARE};
-use cubara_voxel::rock::ROCKS;
+use cubara_voxel::{rock::ROCKS, LEAF_SHADES};
 
-/// The colour of a face of leaves, and of trunks, as [`Face::rock`] counts them: the
-/// two after the rocks.
+/// The colour of a wood's face, as [`Face::rock`] counts them: the one after the rocks.
+/// Which of its greens the face has is then its [`mean`](Face::mean): the shade of its
+/// tree, or [`UNDER_THE_CROWNS`].
 pub const LEAVES: u8 = ROCKS.len() as u8 + 1;
-pub const TRUNKS: u8 = LEAVES + 1;
+/// The dark that is seen under a wood's crowns, from outside it.
+pub const UNDER_THE_CROWNS: u8 = LEAF_SHADES as u8;
 
-/// How open the sides of a crown and of the trunks under it are to the sky, in 255ths.
-/// PROVISIONAL.
+/// How open the side of a crown is to the sky, in 255ths. PROVISIONAL.
 const CROWN_SIDE: u8 = 200;
-const UNDER_THE_CROWN: u8 = 110;
+
+/// A quad that stands up as a wood.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wooded {
+    pub stand: Stand,
+    /// The top of the ground under it.
+    pub ground: i32,
+    /// How green it is: as its tree, or where it holds more than one the leaves' own.
+    pub shade: u8,
+}
 
 /// `faces`, the mesh of the patch's `tops`, in the colours of what stands on it. A wall
 /// at the edge of a wood is cut where the crowns end and where the ground begins; one
@@ -25,7 +35,7 @@ pub(crate) fn clad(
     key: PatchKey,
     faces: Vec<Face>,
     tops: &[i32],
-    stands: &[Option<(Stand, i32)>],
+    stands: &[Option<Wooded>],
 ) -> Vec<Face> {
     let at = |[i, j]: [i32; 2]| (j + 1) as usize * TOPS_SIDE + (i + 1) as usize;
     let mut out = Vec::with_capacity(faces.len() + faces.len() / 4);
@@ -38,25 +48,26 @@ pub(crate) fn clad(
             FaceDir::PosZ => ([i, j - 1], [i, j]),
             FaceDir::NegZ => ([i, j], [i, j - 1]),
         };
-        let Some((stand, ground)) = stands[at(own)].filter(|_| !face.water) else {
+        let Some(wooded) = stands[at(own)].filter(|_| !face.water) else {
             out.push(face);
             continue;
         };
-        let of = |rock: u8, open: u8, face: Face| Face {
+        let (stand, ground) = (wooded.stand, wooded.ground);
+        let of = |green: u8, open: u8, face: Face| Face {
             mix: [0, 0],
-            rock,
+            rock: LEAVES,
             open,
-            mean: 0,
+            mean: green,
             trees: 0,
             ..face
         };
         if face.dir == FaceDir::Top {
-            out.push(of(LEAVES, top_open(key, own, tops), face));
+            out.push(of(wooded.shade, top_open(key, own, tops), face));
             continue;
         }
         let foot = face.top - face.rise as i32;
         if face.rise == 0 || stands[at(beside)].is_some() {
-            out.push(of(LEAVES, CROWN_SIDE, face));
+            out.push(of(wooded.shade, CROWN_SIDE, face));
             continue;
         }
         if key.quad() > 2 * i64::from(SQUARE) {
@@ -64,11 +75,11 @@ pub(crate) fn clad(
             out.push(if of_ground {
                 face
             } else {
-                of(LEAVES, CROWN_SIDE, face)
+                of(wooded.shade, CROWN_SIDE, face)
             });
             continue;
         }
-        // From the top down: leaves, trunks, the ground it stands on.
+        // From the top down: leaves, the dark under them, the ground it stands on.
         let crown = stand.from.max(foot);
         let trunks = ground.max(foot).min(crown);
         let ends = [(face.top, crown), (crown, trunks), (trunks, foot)];
@@ -84,8 +95,8 @@ pub(crate) fn clad(
                 ..face
             };
             out.push(match part {
-                0 => of(LEAVES, CROWN_SIDE, cut),
-                1 => of(TRUNKS, UNDER_THE_CROWN, cut),
+                0 => of(wooded.shade, CROWN_SIDE, cut),
+                1 => of(UNDER_THE_CROWNS, CROWN_SIDE, cut),
                 _ => cut,
             });
         }

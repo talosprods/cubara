@@ -130,13 +130,17 @@ pub struct FarFace {
     pub rock: u8,
     /// How much of the mean of all rock is in that colour, of [`MEAN_WHOLE`]
     /// (`cubara_world::far::Face::mean`; `docs/ROCK_LAYERS.md` §3): the rest is the
-    /// rock's own. 0 for a face without rock.
+    /// rock's own. 0 for a face without rock; of a wood's, which of its colours it has.
     pub mean: u8,
 }
 
-/// How many colours of rock there are; after them come a wood's two
-/// (`cubara_world::far_wood`: leaves, trunks).
+/// How many colours of rock there are; the one after them is a wood's
+/// (`cubara_world::far_wood`), which has [`WOODS`].
 const ROCKS: usize = cubara_voxel::rock::ROCKS.len();
+
+/// The colours of a wood: its leaves in every shade, and the dark under them. Which one a
+/// face has is its [`mean`](FarFace::mean).
+pub const WOODS: usize = cubara_voxel::LEAF_SHADES + 1;
 
 /// [`FarFace::mean`] of a face that shows the mean of all rock and nothing of its own
 /// (`cubara_world::far_rock`'s, which this crate cannot name).
@@ -242,9 +246,8 @@ impl FarFace {
     /// border:1 kind:4`, then `top + 131072 : 18, rise : 14`, then `surface:8
     /// soil:8 open:8 trees:8`. `kind` is what the face is made of: 0 ground
     /// whose stone is plain stone, 1 water, 2 to 12 ground whose stone is the
-    /// rock of colour `kind - 2` ([`rock`](Self::rock) plus one), 13 a wood's leaves
-    /// and 14 its trunks. How much of the
-    /// [`mean`](Self::mean) is in it stands, for a wall, in the low five bits of
+    /// rock of colour `kind - 2` ([`rock`](Self::rock) plus one), 13 a wood's. How much of
+    /// the [`mean`](Self::mean) is in it stands, for a wall, in the low five bits of
     /// `trees`, which only a top has, and for a top in those of `rise`, which only a
     /// wall has. A height or a step beyond what fits is clamped -- the terrain's own
     /// range is a small part of either (the app asserts it, `far_streaming`).
@@ -276,7 +279,7 @@ impl FarFace {
 
     /// What the face is made of, as `far.wgsl` reads it ([`pack`](Self::pack)).
     fn kind(&self) -> u32 {
-        debug_assert!(self.rock as usize <= ROCKS + 2);
+        debug_assert!(self.rock as usize <= ROCKS + 1);
         debug_assert!(!(self.water && self.rock != 0), "water of rock");
         if self.water {
             1
@@ -430,7 +433,7 @@ pub fn face_colour(materials: &Materials, face: &FarFace) -> Vec3 {
     let mean = f32::from(face.mean) / f32::from(MEAN_WHOLE);
     let stone = match face.rock {
         0 => materials.stone,
-        colour if colour as usize > ROCKS => materials.wood[colour as usize - 1 - ROCKS],
+        colour if colour as usize > ROCKS => materials.wood[(face.mean as usize).min(WOODS - 1)],
         colour => materials.rock[colour as usize - 1].lerp(materials.rock_mean, mean),
     };
     shown * surface + materials.soil * soil + stone * (1.0 - surface - soil)
@@ -550,10 +553,10 @@ pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette)
         water: mean("water", p.water),
         rock,
         rock_mean: rock_mean(&rock),
-        wood: [
-            mean("oak_leaves", p.wood[0]),
-            mean("oak_log_side", p.wood[1]),
-        ],
+        wood: std::array::from_fn(|k| match k {
+            0 => mean("oak_leaves", p.wood[0]),
+            k => mean(&format!("oak_leaves~{k}"), p.wood[k]),
+        }),
         soil_depth,
     }
 }
@@ -574,7 +577,7 @@ const PLACEHOLDER_MATERIALS: Materials = Materials {
     water: Vec3::new(0.1, 0.2, 0.5),
     rock: [Vec3::new(0.4, 0.4, 0.4); cubara_voxel::rock::ROCKS.len()],
     rock_mean: Vec3::new(0.4, 0.4, 0.4),
-    wood: [Vec3::new(0.04, 0.13, 0.03), Vec3::new(0.13, 0.08, 0.04)],
+    wood: [Vec3::new(0.04, 0.13, 0.03); WOODS],
     soil_depth: 3.0,
 };
 
@@ -600,8 +603,8 @@ struct ParamsGpu {
     /// What a face of water shows ([`FarFace::water`]).
     water_color: [f32; 4],
     /// What the stone of a face of coloured rock shows, by colour
-    /// ([`FarFace::rock`]), and after the rocks a wood's leaves and trunks.
-    rock_color: [[f32; 4]; ROCKS + 2],
+    /// ([`FarFace::rock`]), and after the rocks a wood's colours.
+    rock_color: [[f32; 4]; ROCKS + WOODS],
     /// The mean of all rock, of which a face has its share ([`FarFace::mean`]).
     rock_mean: [f32; 4],
     /// The far trees' tint of the tops (`crate::far_trees::TintGpu`).
@@ -2727,7 +2730,7 @@ mod tests {
             water: Vec3::new(0.1, 0.2, 0.7),
             rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
             rock_mean: Vec3::splat(0.4),
-            wood: [Vec3::splat(0.4); 2],
+            wood: [Vec3::splat(0.4); WOODS],
             soil_depth: 3.0,
         };
         let top = unit_top(3, 4, 20);
@@ -2791,16 +2794,18 @@ mod tests {
             "const KIND_WATER: u32 = 1u;",
             "const KIND_ROCK: u32 = 2u;",
             "let kind = word0 >> 28u;",
-            "stone = mix(params.rock_color[min(kind - KIND_ROCK, 12u)].rgb, params.rock_mean.rgb, mean);",
-            "rock_color: array<vec4<f32>, 13>,",
+            "const KIND_WOOD: u32 = 13u;",
+            "stone = params.rock_color[min(KIND_WOOD - KIND_ROCK + u32(mean * 31.0 + 0.5), 15u)].rgb;",
+            "stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);",
+            "rock_color: array<vec4<f32>, 16>,",
             "return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }
         assert_eq!(
-            ROCKS + 2,
-            13,
-            "the shader's array: the rocks, a wood's leaves and trunks"
+            [ROCKS, ROCKS + WOODS],
+            [11, 16],
+            "the shader's array: the rocks and a wood's colours"
         );
 
         // Wide open keeps all its light; shut in keeps the floor.
@@ -2884,7 +2889,7 @@ mod tests {
             water: Vec3::new(0.1, 0.2, 0.7),
             rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
             rock_mean: Vec3::splat(0.4),
-            wood: [Vec3::splat(0.4); 2],
+            wood: [Vec3::splat(0.4); WOODS],
             soil_depth: 3.0,
         };
         assert_eq!(face_colour(&m, &top), m.water);

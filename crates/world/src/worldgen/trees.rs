@@ -256,7 +256,7 @@ impl WorldGen {
         [chunk_x, chunk_z]: [i32; 2],
         blocks: TerrainBlocks,
         wanted: impl Fn(i32, i32) -> bool,
-        mut each: impl FnMut(TreeSite),
+        each: impl FnMut(TreeSite),
     ) {
         if self.wood.is_none() || blocks.oak.is_none() {
             self.tree_site(chunk_x, chunk_z, blocks)
@@ -265,7 +265,18 @@ impl WorldGen {
             return;
         }
         let n = Chunk::SIZE as i32 / wood::SQUARE;
-        for (i, j) in (0..n * n).map(|k| (chunk_x * n + k % n, chunk_z * n + k / n)) {
+        self.trees_of_squares([chunk_x * n, chunk_z * n], n, wanted, each);
+    }
+
+    /// The same of `n` by `n` squares of a wood from `first` on.
+    pub(crate) fn trees_of_squares(
+        &self,
+        first: [i32; 2],
+        n: i32,
+        wanted: impl Fn(i32, i32) -> bool,
+        mut each: impl FnMut(TreeSite),
+    ) {
+        for (i, j) in (0..n * n).map(|k| (first[0] + k % n, first[1] + k / n)) {
             let drawn = self.drawn_in([i, j]).filter(|tree| wanted(tree.x, tree.z));
             if let Some(tree) = drawn.and_then(|tree| self.stood(tree)) {
                 each(tree.site());

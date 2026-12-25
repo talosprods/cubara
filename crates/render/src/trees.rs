@@ -669,7 +669,7 @@ pub fn tree_model_meshes(
     if structures.woods().is_some() {
         // Both kinds the same: a wood's crowns as boxes, and as fewer.
         let of = |n| crate::crowns::models(registry, structures, layer_of, n);
-        let all = [of(crate::crowns::NEAR), of(crate::crowns::WIDE)].concat();
+        let all = [of(cubara_voxel::NEAR_BY), of(cubara_voxel::WIDE_BY)].concat();
         return (all.clone(), all);
     }
     let names = registry.texture_names();

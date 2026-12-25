@@ -931,7 +931,12 @@ pub(crate) fn greedy_mesh_morph(
                         let air_d = if sign == 1 { pos[d] + 1 } else { pos[d] };
                         let block = if sign == 1 { a_id } else { b_id };
                         let ao = face_ao_of(&solid, d, u, v, air_d, uu, vv);
-                        let (ao, ao_width) = if d == 1 {
+                        // A leaf of a wood has one shade a face, and one light.
+                        let whole = ctx.registry.is_lit_by_the_face(block);
+                        let (ao, ao_width) = if whole {
+                            let sum: u8 = ao.iter().sum();
+                            ([(sum + 2) / 4; 4], [0; 4])
+                        } else if d == 1 {
                             top_ao(&solid, scale, air_d, sign, uu, vv, ao)
                         } else {
                             let ao = wall_ao(&solid, scale, (d, u, v), air_d, sign, (uu, vv), ao);
@@ -944,16 +949,18 @@ pub(crate) fn greedy_mesh_morph(
                             p[v] = vv + dv;
                             p
                         };
-                        let light = corner_light(
-                            |du, dv| lit(front(du, dv)),
-                            || match light {
-                                MeshLight::Uniform(all) => all,
-                                MeshLight::Cells { covered, .. } => {
-                                    let p = front(0, 0);
-                                    covered(p[0], p[1], p[2])
-                                }
-                            },
-                        );
+                        let rock = || match light {
+                            MeshLight::Uniform(all) => all,
+                            MeshLight::Cells { covered, .. } => {
+                                let p = front(0, 0);
+                                covered(p[0], p[1], p[2])
+                            }
+                        };
+                        let light = if whole {
+                            CornerLight::flat(lit(front(0, 0)).unwrap_or_else(rock))
+                        } else {
+                            corner_light(|du, dv| lit(front(du, dv)), rock)
+                        };
                         MaskCell {
                             sign,
                             ao,

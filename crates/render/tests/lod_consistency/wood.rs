@@ -3,7 +3,8 @@
 //! other. At 288 blocks the crown's boxes become fewer, at 512 they become a square of
 //! the ground that stands up.
 
-use cubara_render::crowns::{models, NEAR, WIDE};
+use cubara_render::crowns::models;
+use cubara_voxel::{NEAR_BY, WIDE_BY};
 use cubara_world::mesh::{mesh_node, node_trees};
 use cubara_world::node::NodeKey;
 use cubara_world::wood::SQUARE;
@@ -45,12 +46,13 @@ fn sample(setup: &Setup) -> Vec<TreeSite> {
     out
 }
 
-/// `site` as the game draws it with a model of `n` boxes, its foot at `foot`: turned, in
-/// its green and as far in the ground as its trunk is shorter than the model's.
-fn boxes(setup: &Setup, site: TreeSite, n: usize, foot: i32) -> DrawnTree {
+/// `site` as the game draws it with the model whose outline is off `by` so much, its foot
+/// at `foot`: turned, in its green and as far in the ground as its trunk is shorter than
+/// the model's.
+fn boxes(setup: &Setup, site: TreeSite, by: u32, foot: i32) -> DrawnTree {
     let layer_of = |name: &str| setup.layer_of(name);
     let shapes = cubara_render::TreeShapes::of(&setup.structures);
-    let mut models = models(&setup.registry, &setup.structures, &layer_of, n);
+    let mut models = models(&setup.registry, &setup.structures, &layer_of, by);
     let mut model = models.swap_remove(shapes.shape(site.height, site.look));
     for v in &mut model.vertices {
         let turned = |[x, z]: [f32; 2]| (0..site.look.turn).fold([x, z], |[x, z], _| [-z, x]);
@@ -153,8 +155,8 @@ fn a_tree_ends_as_its_next_form() {
         }
 
         // 288 blocks.
-        let near = boxes(&setup, site, NEAR, ground(2));
-        let wide = boxes(&setup, site, WIDE, ground(4));
+        let near = boxes(&setup, site, NEAR_BY, ground(2));
+        let wide = boxes(&setup, site, WIDE_BY, ground(4));
         let c = compare_trees(site, &near, &wide);
         let step = (ground(4) - ground(2)) as f32;
         assert_eq!(c.foot, step, "{site:?} stands on another ground");

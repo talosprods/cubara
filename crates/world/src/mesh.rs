@@ -885,7 +885,8 @@ fn in_their_greens(
     blocks: TerrainBlocks,
     land: &FactsCache,
 ) -> Option<NodeChunk> {
-    let leaves = blocks.oak.filter(|_| registry.has_leaf_shades())?.leaves;
+    let oak = blocks.oak.filter(|_| registry.has_leaf_shades())?;
+    let (leaves, log) = (oak.leaves, oak.log);
     let [x0, y0, z0] = node.world_origin();
     match (chunk, node.level) {
         (NodeChunk::Uniform(cells), _) => {
@@ -906,9 +907,10 @@ fn in_their_greens(
             let gen = world.generator();
             let [i0, j0] = [x0, z0].map(|v| v.div_euclid(SQUARE));
             let of = |x: usize, z: usize| gen.shade_in([i0 + x as i32, j0 + z as i32]);
-            let told = cells.with_others(|[x, _, z], block| {
-                let green = registry.leaves_of_shade((block == leaves).then(|| of(x, z))?);
-                green
+            let told = cells.with_others(|[x, _, z], block| match block {
+                _ if block == leaves => registry.leaves_of_shade(of(x, z)),
+                _ if block == log => registry.under_the_crowns(),
+                _ => None,
             });
             told.map(NodeChunk::Aniso)
         }

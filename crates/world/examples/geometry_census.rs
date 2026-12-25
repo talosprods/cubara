@@ -34,7 +34,9 @@
 
 use std::path::Path;
 
-use cubara_voxel::{BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry, StructureRegistry};
+use cubara_voxel::{
+    BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry, StructureRegistry, NEAR_BY, WIDE_BY,
+};
 use cubara_world::far::{generate_with, PatchKey, WithTrees};
 use cubara_world::light::FactsCache;
 use cubara_world::mesh::{build_node_lit, mesh_node, mesh_node_lit, mesh_nodes_at_rest};
@@ -440,10 +442,6 @@ fn in_view(n: usize, eye: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
     })
 }
 
-/// How many boxes the renderer makes of a crown: near, and further out
-/// (`cubara_render::crowns::NEAR`, `WIDE`).
-const BOXES: [usize; 2] = [5, 3];
-
 /// What a wood costs (`docs/BIOMES.md` §8.3, §11): `worlds` without and with it.
 fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBlocks; 2]) {
     let gen = worlds[1].generator();
@@ -463,13 +461,14 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
         .all()
         .iter()
         .map(|crown| {
-            BOXES.map(|n| {
-                let seen = crown.boxes(n).iter().flat_map(|b| b.seen).filter(|&s| s);
+            [NEAR_BY, WIDE_BY].map(|off_by| {
+                let boxes = crown.boxes_within(off_by);
+                let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s);
                 2 * (seen.count() as u64 + 4)
             })
         })
         .collect();
-    println!("triangles per crown as {BOXES:?} boxes: {models:?}");
+    println!("triangles per crown as boxes, near and further out: {models:?}");
     let [x, y, z] = eye.map(|c| (c.floor() as i32).div_euclid(16));
     let centre = ChunkCoord::new(x, y, z);
     let nodes = desired_nodes_3d(centre, 2, DEFAULT_RING_SCHEDULE);

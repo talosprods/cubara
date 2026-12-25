@@ -29,8 +29,9 @@
 
 use crate::far_rock::{Beds, Rock};
 use crate::far_trees::FarTree;
+use crate::far_wood::Wooded;
 use crate::worldgen::map::maps::lod_level;
-use crate::worldgen::wood::Stand;
+use crate::worldgen::wood::{Stand, SQUARE};
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -471,7 +472,7 @@ pub struct PatchHeights {
     /// The quads that stand up as a wood (`docs/BIOMES.md` §8.3), laid out as
     /// [`tops`](Self::tops), which holds the top of what stands: per quad that and its
     /// ground's. Empty in a world without woods.
-    pub stands: Vec<Option<(Stand, i32)>>,
+    pub stands: Vec<Option<Wooded>>,
 }
 
 /// Quads along one side of [`PatchHeights::tops`]: the patch's own and one
@@ -913,7 +914,15 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
             water.push(wet);
             // Without trees asked for, the bare ground.
             if gen.wood().is_some() && trees.is_some() {
-                stands.push(stand.map(|stand| (stand, top)));
+                let square = [(ox, i), (oz, j)].map(|(o, k)| ((o + k as i64 * q) / q) as i32);
+                stands.push(stand.map(|stand| Wooded {
+                    stand,
+                    ground: top,
+                    shade: match q == i64::from(SQUARE) {
+                        true => gen.shade_in(square),
+                        false => 0,
+                    },
+                }));
             }
         }
     }
@@ -950,8 +959,8 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
     let beds = Beds::of(gen, key, &tops, &water, &ground);
     // The ground is worked out: from here on the tops are those of what stands on it.
     for (top, stand) in tops.iter_mut().zip(&stands) {
-        if let Some((stand, _)) = stand {
-            *top = stand.top + 1;
+        if let Some(wooded) = stand {
+            *top = wooded.stand.top + 1;
         }
     }
     let tilts = match beds {

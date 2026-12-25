@@ -433,8 +433,9 @@ pub struct BlockRegistry {
     /// Indexed by `BlockId.0 as usize`; `entries[0]` is always air.
     entries: Vec<Entry>,
     by_name: HashMap<String, BlockId>,
-    /// The first of the leaves' other shades ([`with_leaf_shades`](Self::with_leaf_shades)).
-    leaf_shades: Option<BlockId>,
+    /// The leaves and the first of their other shades
+    /// ([`with_leaf_shades`](Self::with_leaf_shades)).
+    leaf_shades: Option<[BlockId; 2]>,
 }
 
 impl BlockRegistry {
@@ -736,18 +737,20 @@ impl BlockRegistry {
     }
 
     /// This registry with the leaves `of` in every shade of green a wood has
-    /// ([`LEAF_SHADES`](crate::LEAF_SHADES)): blocks for the mesher alone, after all the
-    /// others, so that no block of the world has another number for it. A chunk of a wood
-    /// is meshed with them in the place of its leaves; no world, save or message holds one.
+    /// ([`LEAF_SHADES`](crate::LEAF_SHADES)), and one more for the dark under the crowns
+    /// ([`under_the_crowns`](Self::under_the_crowns)): blocks for the mesher alone, after
+    /// all the others, so that no block of the world has another number for it. A chunk of
+    /// a wood is meshed with them in the place of its leaves; no world, save or message
+    /// holds one.
     pub fn with_leaf_shades(mut self, of: &str) -> Self {
-        let leaves = self.id_of(of).map(|id| self.entries[id.0 as usize].clone());
-        let Some(leaves) = leaves.filter(|_| self.leaf_shades.is_none()) else {
+        let Some(own) = self.id_of(of).filter(|_| self.leaf_shades.is_none()) else {
             return self;
         };
+        let leaves = self.entries[own.0 as usize].clone();
         let texture = leaves.faces.as_ref().map(|f| f.texture_for(Face::PosY));
         let texture = texture.unwrap_or_default().to_string();
-        self.leaf_shades = Some(BlockId(self.entries.len() as u16));
-        for shade in 1..crate::LEAF_SHADES {
+        self.leaf_shades = Some([own, BlockId(self.entries.len() as u16)]);
+        for shade in 1..=crate::LEAF_SHADES {
             let entry = Entry {
                 name: format!("{of}~{shade}"),
                 faces: Some(Faces::All(format!("{texture}~{shade}"))),
@@ -763,8 +766,24 @@ impl BlockRegistry {
     /// The leaves of that shade, for the mesher; `None` for the first, which are the
     /// leaves themselves, and in a world without woods.
     pub fn leaves_of_shade(&self, shade: u8) -> Option<BlockId> {
-        let first = self.leaf_shades.filter(|_| shade > 0)?;
+        let [_, first] = self.leaf_shades.filter(|_| shade > 0)?;
         Some(BlockId(first.0 + u16::from(shade) - 1))
+    }
+
+    /// What a wide cell wears where it stands up as a wood, from its crowns down to the
+    /// ground: neither trunks nor leaves, but what is seen between trunks from afar.
+    pub fn under_the_crowns(&self) -> Option<BlockId> {
+        self.leaves_of_shade(crate::LEAF_SHADES as u8)
+    }
+
+    /// Whether the block is a leaf of a wood, whose faces each have one light and not one a
+    /// corner: a crown is hundreds of single blocks, and a shade that runs over each of them
+    /// cuts it in as many faces ([`with_leaf_shades`](Self::with_leaf_shades)).
+    pub fn is_lit_by_the_face(&self, block: BlockId) -> bool {
+        self.leaf_shades.is_some_and(|[own, first]| {
+            let shades = first.0..first.0 + crate::LEAF_SHADES as u16;
+            block == own || shades.contains(&block.0)
+        })
     }
 
     /// Whether the leaves of a wood are meshed in their shades

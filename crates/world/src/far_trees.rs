@@ -61,19 +61,33 @@ pub fn patch_trees(
         (j + 1) * TOPS_SIDE + i + 1
     };
     let mut out = Vec::new();
+    let mut put = |site: crate::TreeSite| {
+        out.push(FarTree {
+            x: site.x,
+            z: site.z,
+            base: tops[quad_of(site.x, site.z)],
+            height: site.height,
+            look: site.look,
+        });
+    };
+    let square = i64::from(crate::worldgen::wood::SQUARE);
+    if gen.wood().is_some() && q >= square {
+        // Quad by quad: one that stands up as a wood is its trees, and nobody asks for
+        // them.
+        let (n, quads) = (q / square, key.size() / q);
+        for (i, j) in (0..quads * quads).map(|k| (k % quads, k / quads)) {
+            if !stands((j as usize + 1) * TOPS_SIDE + i as usize + 1) {
+                let first = [ox / square + i * n, oz / square + j * n].map(|v| v as i32);
+                gen.trees_of_squares(first, n as i32, |_, _| true, &mut put);
+            }
+        }
+        return out;
+    }
     for cz in cz0..cz0 + chunks {
         for cx in cx0..cx0 + chunks {
             // (A quad that stands up as a wood is its trees.)
             let wanted = |x: i32, z: i32| !stands(quad_of(x, z));
-            gen.trees_of_column([cx as i32, cz as i32], blocks, wanted, |site| {
-                out.push(FarTree {
-                    x: site.x,
-                    z: site.z,
-                    base: tops[quad_of(site.x, site.z)],
-                    height: site.height,
-                    look: site.look,
-                });
-            });
+            gen.trees_of_column([cx as i32, cz as i32], blocks, wanted, &mut put);
         }
     }
     out

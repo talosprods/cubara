@@ -322,12 +322,14 @@ fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u
 /// **The shades of green of a wood's leaves**, each the leaves' own texture times this in
 /// linear light: warm, as it is, cool, deep. A tree has one of them, in blocks and as a
 /// model alike, and together they are the texture's own green in the mean, which is what
-/// a wood far away shows. PROVISIONAL.
-const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES] = [
+/// a wood far away shows. And after those the dark under the crowns, as a wood's edge
+/// shows it from afar between its trunks. PROVISIONAL.
+const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES + 1] = [
     [1.0, 1.0, 1.0],
     [1.62, 1.2, 0.92],
     [0.72, 0.9, 1.22],
     [0.66, 0.9, 0.86],
+    [0.42, 0.34, 0.4],
 ];
 /// The bark in a wood, lighter than a lone tree's: it stands in the shade of its crown,
 /// where the oak's own bark is a black post. PROVISIONAL.

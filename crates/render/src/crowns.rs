@@ -3,11 +3,11 @@
 //!
 //! Beyond the ring where a tree stands in blocks a crown's hundreds of faces are a pixel
 //! or two each, and a wood has thousands of trees in view. So a crown is drawn as the
-//! boxes that take in most of it (`cubara_voxel::Crown::boxes`): [`NEAR`] of them in the
-//! first ring of models, [`WIDE`] further out, two on the far terrain. Each face is as
-//! open to the sky and in as much daylight as the crown's own faces are that way inside
-//! its box, so a crown keeps its shade where it changes form, and it wears the same
-//! texture, so its colour.
+//! boxes that take in most of it (`cubara_voxel::Crown::boxes_within`): as many as its
+//! outline asks in the first ring of models, fewer further out, two on the far terrain.
+//! Each face is as open to the sky and in as much daylight as the crown's own faces are
+//! that way inside its box, so a crown keeps its shade where it changes form, and it wears
+//! the same texture, so its colour.
 //!
 //! One model a crown: it stands on the tallest trunk that crown has, and a tree with a
 //! shorter one is drawn that much lower, its foot in the ground
@@ -20,11 +20,8 @@ use cubara_voxel::{
     UNDER_LEAVES,
 };
 
-/// How many boxes a crown is in the first ring of models, and further out.
-pub const NEAR: usize = 5;
-pub const WIDE: usize = 3;
-/// ...and on the far terrain, where a few trees stand alone outside the woods; the
-/// trunk is the third of a stand-in's boxes.
+/// How many boxes a crown is on the far terrain, where a few trees stand alone outside
+/// the woods; the trunk is the third of a stand-in's boxes.
 const FAR: usize = crate::far_trees::MAX_BOXES - 1;
 
 /// How tall a tree of a wood counts as on the far terrain, in blocks, for where it fades
@@ -53,13 +50,13 @@ struct Shown {
     leaves: bool,
 }
 
-/// The crown on its tallest trunk, `n` boxes and the trunk.
+/// The crown on its tallest trunk, as `boxes` and the trunk.
 fn shown(
     registry: &BlockRegistry,
     [log, leaves, ground]: [BlockId; 3],
     layer_of: &dyn Fn(&str) -> u32,
     crown: &Crown,
-    n: usize,
+    boxes: Vec<CrownBox>,
 ) -> Vec<Shown> {
     let topmost = crown.trunk().1 - 1;
     let r = crown.reach();
@@ -75,7 +72,7 @@ fn shown(
     let layers =
         |block| DIRECTIONS.map(|face| registry.texture_for_face(block, face).map_or(0, layer_of));
     let on_its_trunk = |[x, y, z]: [i32; 3]| [x, y + topmost, z];
-    let boxes = crown.boxes(n).into_iter().map(|b| CrownBox {
+    let boxes = boxes.into_iter().map(|b| CrownBox {
         lo: on_its_trunk(b.lo),
         hi: on_its_trunk(b.hi),
         ..b
@@ -148,20 +145,23 @@ fn blocks_of(registry: &BlockRegistry, structures: &StructureRegistry) -> Option
     Some([log?, leaves?, ground?])
 }
 
-/// Every crown of the wood as a model of `n` boxes, in the order of its file; none in a
-/// world without woods.
+/// Every crown of the wood as a model of the fewest boxes whose outline is off by no more
+/// than `hundredths` of its own ([`NEAR_BY`](cubara_voxel::NEAR_BY),
+/// [`WIDE_BY`](cubara_voxel::WIDE_BY)), in the order of its file; none in a world without
+/// woods.
 pub fn models(
     registry: &BlockRegistry,
     structures: &StructureRegistry,
     layer_of: &dyn Fn(&str) -> u32,
-    n: usize,
+    hundredths: u32,
 ) -> Vec<TreeModelMesh> {
     let (Some(crowns), Some(blocks)) = (structures.woods(), blocks_of(registry, structures)) else {
         return Vec::new();
     };
     let model = |crown: &Crown| {
         let mut out = TreeModelMesh::default();
-        for part in shown(registry, blocks, layer_of, crown, n) {
+        let boxes = crown.boxes_within(hundredths);
+        for part in shown(registry, blocks, layer_of, crown, boxes) {
             for (d, light) in part.faces.iter().enumerate() {
                 if let Some(light) = *light {
                     push_face(&mut out, &part, d, light);
@@ -230,7 +230,7 @@ pub fn stand_ins(
         return Vec::new();
     };
     let stand_in = |crown: &Crown| StandIn {
-        boxes: shown(registry, blocks, layer_of, crown, FAR)
+        boxes: shown(registry, blocks, layer_of, crown, crown.boxes(FAR))
             .into_iter()
             .map(|part| StandInBox {
                 min: part.lo.map(|v| v as f32),
@@ -252,6 +252,7 @@ pub fn stand_ins(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubara_voxel::{NEAR_BY, WIDE_BY};
 
     fn assets() -> (BlockRegistry, StructureRegistry) {
         let structures = crate::render::load_structures().in_a_wood();
@@ -264,13 +265,13 @@ mod tests {
     fn a_crown_is_a_few_boxes_on_its_trunk() {
         let (registry, structures) = assets();
         let crowns = structures.woods().expect("a wood").clone();
-        for (n, most) in [(NEAR, 32), (WIDE, 22)] {
-            let models = models(&registry, &structures, &|_| 0, n);
+        for hundredths in [NEAR_BY, WIDE_BY] {
+            let models = models(&registry, &structures, &|_| 0, hundredths);
             assert_eq!(models.len(), crowns.all().len());
             for (k, (model, crown)) in models.iter().zip(crowns.all()).enumerate() {
-                let quads = model.indices.len() / 6;
-                println!("crown {k} as {n} boxes: {quads} faces");
-                assert!((8..=most).contains(&quads), "crown {k}: {quads} faces");
+                let boxes = crown.boxes_within(hundredths);
+                let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
+                assert_eq!(model.indices.len() / 6, seen + 4, "crown {k}'s faces");
                 for six in model.indices.chunks(6) {
                     let v = |i: usize| glam::Vec3::from(model.vertices[six[i] as usize].position);
                     let out = glam::Vec3::from(model.vertices[six[0] as usize].normal);
