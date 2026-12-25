@@ -388,7 +388,7 @@ fn the_air_is_mixed_from_its_four_points() {
         [t_sl - colder + t, t_sl + t, swing, wet + wet_by, patch]
     };
     let (mut under_way, mut high) = (0, 0);
-    for k in 0..4_000 {
+    for k in 0..4_000i32 {
         let [x, z] = [k * 397 % 60_000 - 30_000, k * 1_013 % 60_000 - 30_000];
         let [i, j] = [x, z].map(|v| v.div_euclid(NODE));
         let [u, v] = [x - i * NODE, z - j * NODE].map(|v| f64::from(v) / f64::from(NODE));
