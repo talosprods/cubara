@@ -680,28 +680,27 @@ fn run_survival_script() -> Fixture {
 
     // --- Chop a tree ------------------------------------------------------
     // Bare hands: oak needs no tier, which is what makes it the first rung.
-    // As far round as it takes: at the start on the land with mountains (#357) one tree
-    // stands within 40 blocks, and the script fells more than one has.
-    let logs = (40..=88)
-        .step_by(16)
-        .map(|radius| f.find("cubara:oak_log", radius))
-        .find(|logs| logs.len() >= LOGS_WANTED)
-        .expect(
-            "the default seed grew too few logs within 88 blocks of spawn; the ladder \
-             starts at a tree, so this fixture cannot run",
-        );
     // The logs a ray reaches first, nearest first, then the nearest of the
     // rest dug out. (Until the land of world version 9 the nearest six were
     // taken in order; at that land's start only one of the nearest six is in
-    // a ray's reach, the others stand inside their leaves.)
+    // a ray's reach, the others stand inside their leaves.) The script goes as
+    // far round as it takes to find trees it can reach: at the start on the
+    // land with mountains (#357) the one tree within 40 blocks offers two logs.
     let mut felled = Vec::new();
-    for log in &logs {
-        if felled.len() < LOGS_WANTED && f.chop(*log) {
-            felled.push(*log);
+    let mut logs = Vec::new();
+    for radius in (40..=88).step_by(16) {
+        logs = f.find("cubara:oak_log", radius);
+        for log in &logs {
+            if felled.len() < LOGS_WANTED && f.chop(*log) {
+                felled.push(*log);
+            }
+        }
+        if felled.len() >= MIN_RAYCAST_BREAKS && felled.len() + logs.len() >= LOGS_WANTED {
+            break;
         }
     }
     for log in &logs {
-        if felled.len() < LOGS_WANTED && !felled.contains(log) {
+        if felled.len() < LOGS_WANTED && !felled.contains(log) && f.is(*log, "cubara:oak_log") {
             f.dig(*log);
             felled.push(*log);
         }
