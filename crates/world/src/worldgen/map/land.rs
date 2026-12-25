@@ -41,7 +41,7 @@ const GAIN: f64 = 0.48;
 /// continuous: beyond it a sample may stop early ([`LandField::base`]). The
 /// ramp from a shore, the lattice's coast zone and the edges that are sampled
 /// for a coast all read the field under this.
-const EXACT: f64 = 0.12;
+pub(super) const EXACT: f64 = 0.12;
 /// The most the octaves an early stop leaves out can add up to.
 const REST: f64 = GAIN / (1.0 - GAIN);
 /// How much of an arm's half width is its flat core (`docs/LAND.md` §3.1): the
@@ -168,10 +168,10 @@ enum Grouped {
 /// [`SHELF_FALL`] a block whatever the sea's depth for [`SHELF_WIDE`] blocks,
 /// and eases down to the sea's own floor by [`SHELF_END`].
 ///
-/// A sea deeper than [`EXACT`] steps by itself, by hundreds of blocks, where a
+/// A sea deeper than [`EXACT`] steps by itself, by tens of blocks, where a
 /// sample stops early. What lies under that depth is eased in from twice as
 /// far out, so that no step of it comes up to where the floor is seen.
-fn shelf(c: f64, off: f64) -> f64 {
+pub(super) fn shelf(c: f64, off: f64) -> f64 {
     let near = -off * SHELF_FALL / SEA_FLOOR_PER_FIELD;
     if near <= c {
         return c;

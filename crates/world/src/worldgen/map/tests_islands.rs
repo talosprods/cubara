@@ -2,8 +2,8 @@
 //! streams, their size, and what asking for them costs (#614).
 
 use super::hashing::{hash, hi01};
-use super::land::{IslandKind, ISLAND_LEVEL};
-use super::provisional::SHELF_END;
+use super::land::{shelf, IslandKind, EXACT, ISLAND_LEVEL};
+use super::provisional::{SHELF_END, SHELF_WIDE};
 use super::tests_land::mouths_of;
 use super::*;
 
@@ -247,6 +247,24 @@ fn the_floor_off_an_island_goes_down_without_a_jump() {
         found.len(),
         found[0]
     );
+}
+
+/// The open sea's own floor steps where it is deeper than the field is read
+/// exactly, so how deep it is down there must not show on the shelf.
+#[test]
+fn what_lies_deep_does_not_come_up_to_the_shelf() {
+    let (deep, deeper) = (-EXACT - 0.01, -EXACT - 0.4);
+    for off in 0..=(2.0 * SHELF_WIDE) as i32 {
+        let off = f64::from(off);
+        assert_eq!(shelf(deep, off), shelf(deeper, off), "{off} blocks off");
+    }
+    for c in [deep, deeper] {
+        assert_eq!(shelf(c, 0.0), 0.0, "the shore is at the water");
+        assert!(
+            (shelf(c, SHELF_END) - c).abs() < 1e-12,
+            "the sea's own floor"
+        );
+    }
 }
 
 #[test]
