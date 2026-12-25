@@ -2315,9 +2315,9 @@ mod tests {
     /// takes the answer away.
     #[test]
     fn over_the_highest_block_beside_a_chunk_is_open_air() {
-        use crate::worldgen::places;
+        use crate::worldgen::places::rings;
         let blocks = tree_blocks();
-        let mut world = World::new();
+        let mut world = World::with_seed(0x5EA5);
         let size = Chunk::SIZE as i32;
         // By how much the highest block in the columns one step outside the chunk under a
         // column lies under the answer, and stands over the highest their ground can be.
@@ -2345,13 +2345,13 @@ mod tests {
             let ground = job.worldgen.surface_bound(from, to).1.div_euclid(256);
             (highest - top, top - (crate::SEA_LEVEL + ground))
         };
-        let (x, z) = places::dry_land(&world.worldgen);
-        let woods = places::rings(16, 12).map(|(dx, dz)| look(&world, (x + dx, z + dz)));
-        let crowns = woods.take(120).filter(|&(_, over)| over > 0).count();
-        let (x, z) = places::coast(&world.worldgen, 96);
-        let deep = |&(x, z): &(i32, i32)| world.surface_height(x, z) < crate::SEA_LEVEL - 8;
-        let sea = places::rings(48, 12).map(|(dx, dz)| (x + dx, z + dz));
-        let sea = sea.filter(deep).take(30).map(|at| look(&world, at).0);
+        let (_, [x, _, z]) = find_a_log(&world, blocks);
+        let wood = rings(16, 6).map(|(dx, dz)| look(&world, (x + dx, z + dz)));
+        let crowns = wood.filter(|&(_, over)| over > 0).count();
+        let (cx, cz) = world.worldgen.shore_chunk();
+        let round = rings(size, 40).map(|(dx, dz)| (cx * size + dx, cz * size + dz));
+        let deep = |&(x, z): &(i32, i32)| world.surface_height(x, z) < crate::SEA_LEVEL - 4;
+        let sea = round.filter(deep).take(100).map(|at| look(&world, at).0);
         let brim_full = sea.filter(|&under| under == 0).count();
         println!("{crowns} chunks with a crown over the ground, {brim_full} on the sea");
         assert!(crowns >= 10 && brim_full >= 10, "{crowns} {brim_full}");

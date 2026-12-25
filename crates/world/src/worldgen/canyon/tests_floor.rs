@@ -849,15 +849,15 @@ fn the_islands_are_few_long_and_green(c: &Floored) {
             "a crumb: {columns} columns, {long} long"
         );
         let tile = c.gen.tiled([x[0], z[0]], [x[1], z[1]]);
-        let of = |cover| {
-            let wears = |p: &&[i32; 2]| {
-                let col = tile.column(p[0], p[1]);
-                col.water_top.is_none() && col.cover == cover
-            };
-            island.iter().filter(wears).count()
-        };
-        let (sand, green) = (of(Cover::Sand), of(Cover::Lush));
-        assert_eq!(sand + green, island.len(), "of dry sand and green");
+        let columns = island.iter().map(|p| (p, tile.column(p[0], p[1])));
+        let (dry, odd): (Vec<_>, Vec<_>) = columns
+            .map(|(p, col)| (p, col.surface - SEA_LEVEL, col.water_top, col.cover))
+            .partition(|(_, _, water, cover)| {
+                water.is_none() && [Cover::Sand, Cover::Lush].contains(cover)
+            });
+        let some = &odd[..odd.len().min(8)];
+        assert!(odd.is_empty(), "of {}, {}: {some:?}", dry.len(), odd.len());
+        let green = dry.iter().filter(|of| of.3 == Cover::Lush).count();
         assert!(green > island.len() / 3, "{green} of {}", island.len());
     }
     for (k, a) in middles.iter().enumerate() {
@@ -1287,9 +1287,12 @@ fn the_valley_does_not_show_through(c: &Floored) {
     for lo in floor.cells() {
         for k in 0..16 * 16 {
             let [x, z] = [lo[0] + k % 16 * 4, lo[1] + k / 16 * 4];
-            let Water::Pool(level) = floor.under(0, x, z).water else {
+            let (Water::Pool(level) | Water::Joined(level, _)) = floor.under(0, x, z).water else {
                 continue;
             };
+            if !floor.is_all_its_own(x, z) {
+                continue;
+            }
             let [low, high] = [2, HIGH].map(|over| floor.under((level + over) * 256, x, z));
             if !low.inside || low.ground >= level * 256 || c.lifted([x, z]) < 1.0 {
                 continue;

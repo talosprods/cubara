@@ -195,8 +195,8 @@ struct Node {
     /// and mud where it is under half the least.
     growth: i8,
     /// The share of the canyon's own floor in what the ground wears, 0 to 255. Where a river
-    /// fills the canyon it wears nothing else, and this says where the valley's own river ran:
-    /// under a half.
+    /// fills the canyon it wears nothing else, and this says where no brook of the land runs
+    /// on over the sand: under a half where the valley's own river ran, and on an island.
     own: u8,
     /// The share of the canyon's own bed in the ground against the valley's, 0 to 255.
     cut: u8,
@@ -753,6 +753,12 @@ impl Floor {
             let [i, j] = [k % self.w, k / self.w].map(|v| v as i32 * LIST);
             [self.x0 + i, self.z0 + j]
         })
+    }
+
+    /// Whether the ground at a column is all the canyon's own: nothing of the valley's is
+    /// mixed into it.
+    pub(crate) fn is_all_its_own(&self, x: i32, z: i32) -> bool {
+        self.mixed(x, z).is_some_and(|n| n.cut == CUT)
     }
 
     /// How far up the canyon column `(x, z)` lies, half blocks, where the canyon's

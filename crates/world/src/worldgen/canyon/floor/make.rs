@@ -1465,6 +1465,7 @@ fn node(
             let e = (wide - p.d - sand).max(inlet);
             let mut bed = profile(e, (deep, shape.shelf), (shape.rise, shape.top));
             let mut green = (sand - shape.green) / 6.0;
+            let mut on_an_island = false;
             for isle in isles.iter().filter(|isle| isle.line == p.line) {
                 let rough = 0.18 * noise(salts::FLOOR_SHORE, 0.35 * shape.shore);
                 let (e, half) = isle.inside(m, rough);
@@ -1480,6 +1481,7 @@ fn node(
                 if at > bed {
                     bed = at;
                     green = 1.0;
+                    on_an_island = true;
                 }
             }
             out.bed = (bed * 16.0).floor() as i16;
@@ -1487,9 +1489,14 @@ fn node(
             let beside = clamp01(1.0 - (p.d - wide) / shape.blend.0);
             let share = beside.min(clamp01(4.0 * open)).min(within);
             out.cut = percent(share);
-            // Nothing of the valley's own river, whose bed it was, runs on over a bar.
+            // Nothing of the valley's own river, whose bed it was, runs on over a bar, and no
+            // brook on its way to that over an island.
             let off = (p.d - own) / f64::from(2 * shape.step);
-            out.own = percent(off).min(out.cut);
+            out.own = if on_an_island {
+                0
+            } else {
+                percent(off).min(out.cut)
+            };
             0.45 * wide
         }
         FloorKind::Green => {
