@@ -157,7 +157,7 @@ impl WaterLook {
         run_alpha: 0.88,
         strands: 0.85,
         mist: 0.5,
-        drops: 6,
+        drops: 12,
         drops_high: 0.8,
     };
 
