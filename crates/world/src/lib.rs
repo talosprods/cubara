@@ -21,6 +21,7 @@ pub mod coarse_light;
 pub mod due;
 pub mod durable;
 pub mod far;
+pub mod far_rock;
 pub mod far_trees;
 pub mod fluid;
 mod keep;

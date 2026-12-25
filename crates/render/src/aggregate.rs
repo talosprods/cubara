@@ -507,12 +507,15 @@ pub struct Materials {
     /// quad of water with (`crate::far::face_colour`, issue #342). No part
     /// of a slope's own colour.
     pub water: Vec3,
-    /// **The rock of a giant canyon**, one colour for each of
+    /// **The coloured rocks**, one for each of
     /// `cubara_voxel::rock::ROCKS` (`docs/PHASE3_ARCHITECTURE.md`
     /// §12.21.9): what the far terrain draws a face's stone with where it is
     /// that rock (`crate::far::FarFace::rock`). No part of a slope's own
     /// colour.
-    pub rock: [Vec3; cubara_voxel::rock::COLOURS],
+    pub rock: [Vec3; cubara_voxel::rock::ROCKS.len()],
+    /// The mean of all rock (`crate::far::rock_mean`), of which a far face of rock has
+    /// its share (`crate::far::FarFace::mean`).
+    pub rock_mean: Vec3,
     /// How many blocks of soil lie between the surface block and the stone
     /// (`cubara_world::SOIL_DEPTH`; this crate does not depend on the world).
     pub soil_depth: f32,
@@ -965,7 +968,8 @@ mod tests {
             soil: Vec3::new(0.45, 0.30, 0.18),
             stone: Vec3::new(0.50, 0.50, 0.52),
             water: Vec3::new(0.10, 0.25, 0.60),
-            rock: [Vec3::splat(0.4); cubara_voxel::rock::COLOURS],
+            rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
+            rock_mean: Vec3::splat(0.4),
             soil_depth: 3.0,
         }
     }

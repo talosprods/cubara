@@ -233,7 +233,8 @@ impl Maps {
     /// It takes the game's own switches (the lakes with the basins' water, and the
     /// canyons) with the layers on top, or the lakes would go out of the world with the
     /// layers coming in: `the_layers_come_with_all_that_the_game_has` goes red when the
-    /// two differ.
+    /// two differ. Its land is the one before world version 9 (`LandRules::AS_BUILT`):
+    /// the canyons that its tests and pictures stand on lie there.
     pub fn with_layers(seed: u64) -> Arc<Self> {
         Self::build_with(
             seed,
@@ -834,6 +835,20 @@ impl Maps {
     /// makes a region (#350 decision 5, 6): after this, the column reads of
     /// the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        self.prepare_land(min, max, q);
+        if self.shows_layers(q) {
+            self.prepare_calms(min, max);
+        }
+        // And what the bound of the area reads (`surface_bound`: the sky test
+        // of a node, the box of a patch), which may be another map level.
+        if self.surface_bound_known(min, max).is_none() {
+            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
+        }
+    }
+
+    /// Make the ground itself, and the ground the ore reads: what
+    /// [`land_ready`](Self::land_ready) asks.
+    pub(crate) fn prepare_land(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         self.prepare_ground(min, max, q);
         let ore = self.ore_area(min, max, q);
         if let Some((min, max)) = ore {
@@ -846,14 +861,6 @@ impl Maps {
         if self.canyons.is_some() {
             let (min, max) = ore.unwrap_or((min, max));
             self.prepare_canyons(min, max, q);
-        }
-        if self.shows_layers(q) {
-            self.prepare_calms(min, max);
-        }
-        // And what the bound of the area reads (`surface_bound`: the sky test
-        // of a node, the box of a patch), which may be another map level.
-        if self.surface_bound_known(min, max).is_none() {
-            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
         }
     }
 
@@ -933,11 +940,11 @@ impl Maps {
         }))
     }
 
-    /// Whether a job over cells `q` wide shows the layers: the voxels, near and
-    /// coarse. (The far terrain does not know them yet, `docs/ROCK_LAYERS.md` §7,
-    /// PR 5.)
+    /// Whether a job over cells or quads `q` wide reads how the canyons still the
+    /// layers ([`calms`](Self::calms)): the voxels, and the far terrain as far as it
+    /// reads the canyons' walls ([`reads_walls`]).
     fn shows_layers(&self, q: i32) -> bool {
-        self.layers.is_some() && q <= VOXELS
+        self.layers.is_some() && reads_walls(q)
     }
 
     /// **The canyons that still the rock** of a job over `[min, max]` (blocks,
@@ -1055,9 +1062,6 @@ fn middle(square: [i32; 2]) -> [i32; 2] {
 }
 
 // ------------------------------------------------------------------ canyons
-
-/// The widest cells of the voxels, blocks: those of level 3.
-const VOXELS: i32 = 8;
 
 /// The widest far quad whose ground is read column by column from a tile
 /// (`WorldGen::lod`).

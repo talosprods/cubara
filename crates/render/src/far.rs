@@ -124,11 +124,19 @@ pub struct FarFace {
     pub water: bool,
     /// **The colour of the face's stone** (`cubara_world::far::Face::rock`;
     /// `docs/PHASE3_ARCHITECTURE.md` §12.21.9): 0 for plain stone, else one
-    /// more than the index into `cubara_voxel::rock::ROCKS` of the canyon's
+    /// more than the index into `cubara_voxel::rock::ROCKS` of the
     /// rock it shows: the stone's share of `mix` is drawn in that colour
     /// ([`face_colour`]). Always 0 for water.
     pub rock: u8,
+    /// How much of the mean of all rock is in that colour, of [`MEAN_WHOLE`]
+    /// (`cubara_world::far::Face::mean`; `docs/ROCK_LAYERS.md` §3): the rest is the
+    /// rock's own. 0 for a face without rock.
+    pub mean: u8,
 }
+
+/// [`FarFace::mean`] of a face that shows the mean of all rock and nothing of its own
+/// (`cubara_world::far_rock`'s, which this crate cannot name).
+pub const MEAN_WHOLE: u8 = 31;
 
 /// How far above where it stands a face of water is drawn, in blocks: the
 /// top of its highest block of water, less the drop the voxels draw a water
@@ -229,13 +237,22 @@ impl FarFace {
     /// The three words `far.wgsl` unpacks: `i0:6 j0:6 i1:6 j1:6 dir:3
     /// border:1 kind:4`, then `top + 131072 : 18, rise : 14`, then `surface:8
     /// soil:8 open:8 trees:8`. `kind` is what the face is made of: 0 ground
-    /// whose stone is plain stone, 1 water, and 2 to 9 ground whose stone is
-    /// the rock of colour `kind - 2` ([`rock`](Self::rock) plus one). A height or a step beyond what fits is clamped -- the
-    /// terrain's own range is a small part of either (the app asserts it,
-    /// `far_streaming`).
+    /// whose stone is plain stone, 1 water, and 2 to 12 ground whose stone is
+    /// the rock of colour `kind - 2` ([`rock`](Self::rock) plus one). How much of the
+    /// [`mean`](Self::mean) is in it stands, for a wall, in the low five bits of
+    /// `trees`, which only a top has, and for a top in those of `rise`, which only a
+    /// wall has. A height or a step beyond what fits is clamped -- the terrain's own
+    /// range is a small part of either (the app asserts it, `far_streaming`).
     pub fn pack(&self) -> [u32; 3] {
         let top = self.top.clamp(*FAR_TOP_RANGE.start(), *FAR_TOP_RANGE.end());
-        let rise = self.rise.min(FAR_MAX_RISE);
+        debug_assert!(self.mean <= MEAN_WHOLE && (self.rock != 0 || self.mean == 0));
+        let (rise, byte) = if self.dir == FarDir::Top {
+            debug_assert_eq!(self.rise, 0, "a top has no rise");
+            (u32::from(self.mean), self.trees)
+        } else {
+            debug_assert_eq!(self.trees, 0, "a wall has no trees");
+            (self.rise.min(FAR_MAX_RISE), self.mean)
+        };
         [
             self.i0 as u32
                 | (self.j0 as u32) << 6
@@ -248,13 +265,13 @@ impl FarFace {
             self.mix[0] as u32
                 | (self.mix[1] as u32) << 8
                 | (self.open as u32) << 16
-                | (self.trees as u32) << 24,
+                | (byte as u32) << 24,
         ]
     }
 
     /// What the face is made of, as `far.wgsl` reads it ([`pack`](Self::pack)).
     fn kind(&self) -> u32 {
-        debug_assert!(self.rock as usize <= cubara_voxel::rock::COLOURS);
+        debug_assert!(self.rock as usize <= cubara_voxel::rock::ROCKS.len());
         debug_assert!(!(self.water && self.rock != 0), "water of rock");
         if self.water {
             1
@@ -268,20 +285,27 @@ impl FarFace {
     /// [`pack`](Self::pack), undone.
     pub fn unpack([w0, w1, w2]: [u32; 3]) -> Self {
         let six = |shift: u32| ((w0 >> shift) & 0x3F) as u8;
+        let dir = FarDir::ALL[((w0 >> 24) & 0x7) as usize];
+        let (high, byte) = (w1 >> 18, (w2 >> 24) as u8);
+        let (rise, trees, mean) = match dir {
+            FarDir::Top => (0, byte, high as u8),
+            _ => (high, 0, byte),
+        };
         Self {
             i0: six(0),
             j0: six(6),
             i1: six(12),
             j1: six(18),
-            dir: FarDir::ALL[((w0 >> 24) & 0x7) as usize],
+            dir,
             border: (w0 >> 27) & 1 != 0,
             water: w0 >> 28 == 1,
             rock: (w0 >> 28).saturating_sub(1) as u8,
             top: (w1 & 0x3_FFFF) as i32 + FAR_TOP_RANGE.start(),
-            rise: w1 >> 18,
+            rise,
             mix: [(w2 & 0xFF) as u8, ((w2 >> 8) & 0xFF) as u8],
             open: ((w2 >> 16) & 0xFF) as u8,
-            trees: (w2 >> 24) as u8,
+            trees,
+            mean: mean & MEAN_WHOLE,
         }
     }
 
@@ -384,6 +408,9 @@ pub const QUAD_INDICES: [u16; 6] = [0, 2, 1, 1, 2, 3];
 /// texture the voxels' water wears, top and sides alike. Lit and hazed as
 /// every far face is, that is what `water.wgsl` gives the voxels' water
 /// where its alpha has reached 1 -- at the join, where the two meet.
+///
+/// **A rock's colour has as much of the mean of all rock in it** as the face says
+/// ([`FarFace::mean`]).
 pub fn face_colour(materials: &Materials, face: &FarFace) -> Vec3 {
     if face.water {
         return materials.water;
@@ -395,9 +422,10 @@ pub fn face_colour(materials: &Materials, face: &FarFace) -> Vec3 {
     };
     let surface = face.mix[0] as f32 / 255.0;
     let soil = face.mix[1] as f32 / 255.0;
+    let mean = f32::from(face.mean) / f32::from(MEAN_WHOLE);
     let stone = match face.rock {
         0 => materials.stone,
-        colour => materials.rock[colour as usize - 1],
+        colour => materials.rock[colour as usize - 1].lerp(materials.rock_mean, mean),
     };
     shown * surface + materials.soil * soil + stone * (1.0 - surface - soil)
 }
@@ -503,22 +531,28 @@ pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette)
         crate::materials::mean_color_in(name, palette).map_or(fallback, Vec3::from)
     };
     let p = PLACEHOLDER_MATERIALS;
+    // A texture that is missing shows the table's own colour.
+    let rock = cubara_voxel::rock::ROCKS.map(|rock| {
+        let own = rock.srgb.map(crate::materials::srgb_to_linear);
+        mean(rock.texture, Vec3::from(own))
+    });
     Materials {
         top: mean("grass_top", p.top),
         side: mean("grass_side", p.side),
         soil: mean("soil", p.soil),
         stone: mean("stone", p.stone),
         water: mean("water", p.water),
-        // A texture that is missing shows the table's own colour.
-        rock: std::array::from_fn(|k| {
-            let rock = cubara_voxel::rock::ROCKS[k];
-            mean(
-                rock.texture,
-                Vec3::from(rock.srgb.map(crate::materials::srgb_to_linear)),
-            )
-        }),
+        rock,
+        rock_mean: rock_mean(&rock),
         soil_depth,
     }
+}
+
+/// The colour of all rock together, as much of each as there are beds of it.
+pub fn rock_mean(rock: &[Vec3; cubara_voxel::rock::ROCKS.len()]) -> Vec3 {
+    let cards = cubara_voxel::rock::ROCKS.iter().map(|r| r.cards as f32);
+    let sum: Vec3 = rock.iter().zip(cards).map(|(&c, n)| c * n).sum();
+    sum / cubara_voxel::rock::DECK as f32
 }
 
 /// Plain grass-and-dirt colours, for before the real ones are set.
@@ -528,7 +562,8 @@ const PLACEHOLDER_MATERIALS: Materials = Materials {
     soil: Vec3::new(0.3, 0.2, 0.1),
     stone: Vec3::new(0.4, 0.4, 0.4),
     water: Vec3::new(0.1, 0.2, 0.5),
-    rock: [Vec3::new(0.4, 0.4, 0.4); cubara_voxel::rock::COLOURS],
+    rock: [Vec3::new(0.4, 0.4, 0.4); cubara_voxel::rock::ROCKS.len()],
+    rock_mean: Vec3::new(0.4, 0.4, 0.4),
     soil_depth: 3.0,
 };
 
@@ -553,9 +588,11 @@ struct ParamsGpu {
     stone_color: [f32; 4],
     /// What a face of water shows ([`FarFace::water`]).
     water_color: [f32; 4],
-    /// What the stone of a face of a canyon's rock shows, by colour
+    /// What the stone of a face of coloured rock shows, by colour
     /// ([`FarFace::rock`]).
-    rock_color: [[f32; 4]; cubara_voxel::rock::COLOURS],
+    rock_color: [[f32; 4]; cubara_voxel::rock::ROCKS.len()],
+    /// The mean of all rock, of which a face has its share ([`FarFace::mean`]).
+    rock_mean: [f32; 4],
     /// The far trees' tint of the tops (`crate::far_trees::TintGpu`).
     tint: crate::far_trees::TintGpu,
 }
@@ -585,6 +622,7 @@ impl ParamsGpu {
             stone_color: m.stone.extend(1.0).to_array(),
             water_color: m.water.extend(1.0).to_array(),
             rock_color: m.rock.map(|c| c.extend(1.0).to_array()),
+            rock_mean: m.rock_mean.extend(1.0).to_array(),
             tint: *tint,
         }
     }
@@ -2218,11 +2256,10 @@ mod tests {
             soil: Some([0x59, 0x3c, 0x25]),
         };
         assert_eq!(ground_materials(3.0), ground_materials_in(3.0, &plain));
-        // A canyon's rock: each colour the mean of its own texture, as the
+        // The coloured rocks: each the mean of its own texture, as the
         // stone is of its, and no two alike.
         let rock = ground_materials(3.0).rock;
-        let canyons = &cubara_voxel::rock::ROCKS[..cubara_voxel::rock::COLOURS];
-        for (k, colour) in canyons.iter().enumerate() {
+        for (k, colour) in cubara_voxel::rock::ROCKS.iter().enumerate() {
             let mean = crate::materials::mean_color(colour.texture).expect("the rock's texture");
             assert_eq!(rock[k], Vec3::from(mean), "{}", colour.texture);
             assert!(rock[..k].iter().all(|other| other.distance(rock[k]) > 0.02));
@@ -2293,6 +2330,14 @@ mod tests {
             [0, 0]
         };
         let water = next(4) == 0;
+        // A third of the ground's faces are coloured rock, of every kind, with any
+        // share of the mean in it.
+        let rocks = cubara_voxel::rock::ROCKS.len() as u32;
+        let (rock, mean) = if water || next(3) > 0 {
+            (0, 0)
+        } else {
+            (1 + next(rocks) as u8, next(32) as u8)
+        };
         FarFace {
             dir,
             i0,
@@ -2306,13 +2351,102 @@ mod tests {
             open: next(256) as u8,
             trees: if wall { 0 } else { next(256) as u8 },
             water,
-            // A third of the ground's faces are a canyon's rock, in every
-            // colour.
-            rock: if water || next(3) > 0 {
-                0
-            } else {
-                1 + next(cubara_voxel::rock::COLOURS as u32) as u8
-            },
+            rock,
+            mean,
+        }
+    }
+
+    /// **Every kind of face survives the packing** (`docs/ROCK_LAYERS.md` §7, PR 5):
+    /// plain ground, water and each of the eleven rocks, on tops and on walls, with any
+    /// share of the mean in it, beside every other field that shares its bits.
+    #[test]
+    fn every_kind_of_face_survives_the_packing() {
+        let rocks = cubara_voxel::rock::ROCKS.len() as u8;
+        let mut kinds = std::collections::BTreeSet::new();
+        for dir in FarDir::ALL {
+            let wall = dir != FarDir::Top;
+            for (rock, water) in (0..=rocks).map(|rock| (rock, false)).chain([(0, true)]) {
+                for mean in 0..=MEAN_WHOLE {
+                    if mean != 0 && rock == 0 {
+                        continue;
+                    }
+                    for flag in [false, true] {
+                        let face = FarFace {
+                            dir,
+                            top: -7,
+                            rise: if wall { 5 } else { 0 },
+                            border: wall && flag,
+                            trees: if !wall && flag { 201 } else { 0 },
+                            water,
+                            rock,
+                            mean,
+                            ..unit_top(3, 4, 20)
+                        };
+                        assert_eq!(FarFace::unpack(face.pack()), face);
+                        kinds.insert(face.pack()[0] >> 28);
+                    }
+                }
+            }
+        }
+        assert_eq!(kinds, (0..u32::from(rocks) + 2).collect(), "the kinds");
+    }
+
+    /// **The far mean is the mean of the cards** (`docs/ROCK_LAYERS.md` §3): of all rock
+    /// together, as many parts of each as there are beds of it in a deck, in linear
+    /// light.
+    #[test]
+    fn the_far_mean_is_the_mean_of_the_cards() {
+        let mut deck = Vec::new();
+        for rock in cubara_voxel::rock::ROCKS {
+            let linear = rock.srgb.map(crate::materials::srgb_to_linear);
+            deck.extend(std::iter::repeat_n(Vec3::from(linear), rock.cards));
+        }
+        assert_eq!(deck.len(), cubara_voxel::rock::DECK);
+        let mean = deck.iter().sum::<Vec3>() / deck.len() as f32;
+        let materials = ground_materials(3.0);
+        // The textures' own means are a step or two beside the table's colours.
+        let apart = materials.rock_mean.distance(mean);
+        assert!(apart < 0.012, "{} against {mean}", materials.rock_mean);
+        let even = materials.rock.iter().sum::<Vec3>() / materials.rock.len() as f32;
+        assert!(even.distance(mean) > 0.03, "no test of the cards: {even}");
+    }
+
+    /// **A face shows as much of the mean of all rock as it says**, and the rest of its
+    /// rock's own colour; the soil on a wall keeps its own. The shader reads the same
+    /// bits.
+    #[test]
+    fn a_face_shows_its_share_of_the_mean() {
+        let m = ground_materials(3.0);
+        let own = m.rock[8];
+        let rock = |mean: u8| FarFace {
+            dir: FarDir::PosZ,
+            rise: 9,
+            mix: [0, 0],
+            rock: 9,
+            mean,
+            ..unit_top(3, 4, 20)
+        };
+        assert!(
+            own.distance(m.rock_mean) > 0.2,
+            "a colour far from the mean"
+        );
+        assert_eq!(face_colour(&m, &rock(0)), own);
+        let whole = face_colour(&m, &rock(MEAN_WHOLE));
+        assert!(whole.distance(m.rock_mean) < 1e-6);
+        let some = own.lerp(m.rock_mean, 8.0 / 31.0);
+        assert!(face_colour(&m, &rock(8)).distance(some) < 1e-6);
+        let soil = FarFace {
+            mix: [0, 255],
+            ..rock(MEAN_WHOLE)
+        };
+        assert_eq!(face_colour(&m, &soil), m.soil);
+
+        let shader = include_str!("shaders/far.wgsl");
+        for line in [
+            "rock_mean: vec4<f32>,",
+            "let mean = f32(select(word1 >> 18u, word2 >> 24u, wall) & 31u) / 31.0;",
+        ] {
+            assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }
     }
 
@@ -2347,6 +2481,7 @@ mod tests {
             trees: 0,
             water: false,
             rock: 0,
+            mean: 0,
         };
         assert_eq!(FarFace::unpack(edge.pack()), edge);
         let low = FarFace {
@@ -2571,7 +2706,8 @@ mod tests {
             soil: Vec3::new(0.4, 0.3, 0.2),
             stone: Vec3::splat(0.5),
             water: Vec3::new(0.1, 0.2, 0.7),
-            rock: [Vec3::splat(0.4); cubara_voxel::rock::COLOURS],
+            rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
+            rock_mean: Vec3::splat(0.4),
             soil_depth: 3.0,
         };
         let top = unit_top(3, 4, 20);
@@ -2600,11 +2736,11 @@ mod tests {
             };
             assert!(face_colour(&m, &tall).distance(mixed) < 1e-6);
         }
-        // **A canyon's rock** (§12.21.9): the stone's share is the rock's
-        // colour, each of the eight its own; the rest of the mix is as it was.
+        // **Coloured rock** (§12.21.9): the stone's share is the rock's
+        // colour, each of the eleven its own; the rest of the mix is as it was.
         let mut m = m;
-        m.rock = std::array::from_fn(|k| Vec3::new(0.9, 0.1 * k as f32, 0.2));
-        for colour in 1..=cubara_voxel::rock::COLOURS as u8 {
+        m.rock = std::array::from_fn(|k| Vec3::new(0.9, 0.05 * k as f32, 0.2));
+        for colour in 1..=cubara_voxel::rock::ROCKS.len() as u8 {
             let own = m.rock[colour as usize - 1];
             let rock = |mix: [u8; 2]| FarFace {
                 dir: FarDir::NegX,
@@ -2635,13 +2771,13 @@ mod tests {
             "const KIND_WATER: u32 = 1u;",
             "const KIND_ROCK: u32 = 2u;",
             "let kind = word0 >> 28u;",
-            "stone = params.rock_color[min(kind - KIND_ROCK, 7u)].rgb;",
-            "rock_color: array<vec4<f32>, 8>,",
+            "stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);",
+            "rock_color: array<vec4<f32>, 11>,",
             "return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }
-        assert_eq!(cubara_voxel::rock::COLOURS, 8, "the shader's array");
+        assert_eq!(cubara_voxel::rock::ROCKS.len(), 11, "the shader's array");
 
         // Wide open keeps all its light; shut in keeps the floor.
         assert_eq!(face_open(&top, 0.4), 1.0);
@@ -2722,7 +2858,8 @@ mod tests {
             soil: Vec3::new(0.4, 0.3, 0.2),
             stone: Vec3::splat(0.5),
             water: Vec3::new(0.1, 0.2, 0.7),
-            rock: [Vec3::splat(0.4); cubara_voxel::rock::COLOURS],
+            rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
+            rock_mean: Vec3::splat(0.4),
             soil_depth: 3.0,
         };
         assert_eq!(face_colour(&m, &top), m.water);
@@ -2759,7 +2896,7 @@ mod tests {
             "var y = top + select(0.0, WATER_SURFACE, water);",
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
-            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);",
+            "let colour = select(face_colour(dir, word2, kind, mean) * face_open(word2), params.water_color.rgb, water);",
             "out.color = shade(sealed, colour, select(block_light(looks), water_light(looks), water), tint);",
             "water_color: vec4<f32>,",
         ] {
@@ -2789,6 +2926,7 @@ mod tests {
             trees: 0,
             water: false,
             rock: 0,
+            mean: 0,
         }
     }
 
@@ -2811,6 +2949,7 @@ mod tests {
                 trees: 0,
                 water: false,
                 rock: 0,
+                mean: 0,
             },
         ];
         let b = patch_box(&FarPatch {
@@ -3286,6 +3425,7 @@ mod tests {
                             trees: 0,
                             water: false,
                             rock: 0,
+                            mean: 0,
                         };
                         let corners = face.corners();
                         let raw = corners.map(|v| place(&v, (origin, quad, 40.0), None, 0.0));
@@ -3350,6 +3490,7 @@ mod tests {
             trees: 0,
             water: false,
             rock: 0,
+            mean: 0,
         };
         let p = face
             .corners()
@@ -3945,6 +4086,7 @@ mod tests {
             trees: 0,
             water: false,
             rock: 0,
+            mean: 0,
         };
         let placed = |f: FarFace| {
             f.corners()
