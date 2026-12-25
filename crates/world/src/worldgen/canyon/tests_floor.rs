@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use super::floor::{self, by_a_pool, draw, FloorKind, Floors, Under, Water, NEVER, READS, WHOLE};
 use super::ground::{ground_alone, Shaped};
-use super::tests_walls::{canyon_in, fixture_in, Fixture, SEED};
-use super::walls::Walls;
+use super::tests_walls::{canyon_in, fixture, fixture_in, Fixture, SEED};
+use super::walls::{Walls, TERMS};
 use super::*;
 use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::Maps;
@@ -1236,6 +1236,11 @@ fn no_column_is_dry_between_two_in_the_water(c: &Floored) {
 /// narrow one's lies in the channel the land's river had).
 fn the_bounds_hold(c: &Floored) {
     let mut under = 0;
+    let trunk: Vec<u32> = (0..)
+        .zip(c.walls.pieces())
+        .filter_map(|(i, p)| p.trunk.then_some(i))
+        .collect();
+    let mut cut = i32::MIN;
     for (k, [x, z]) in c.f.floor_points(6).into_iter().enumerate() {
         let half = [8, 32, 128][k % 3];
         let (min, max) = ([x - half, z - half], [x + half - 1, z + half - 1]);
@@ -1260,6 +1265,14 @@ fn the_bounds_hold(c: &Floored) {
                     c.what
                 );
                 under += usize::from(ground < own);
+                // (An area with a fall in it holds the bed by that fall alone, so the
+                // depth the bound counts with is asked on its own.)
+                let river = trunk
+                    .iter()
+                    .map(|&i| c.walls.near(i, f64::from(x), f64::from(z)))
+                    .min_by(|a, b| a.d.total_cmp(&b.d))
+                    .expect("a trunk");
+                cut = cut.max(river.l.floor() as i32 - ground);
                 let top = col.water_top;
                 assert!(
                     top.is_none_or(|y| y <= water),
@@ -1270,6 +1283,8 @@ fn the_bounds_hold(c: &Floored) {
         }
     }
     eprintln!("{}: {under} columns under the maps' own bound", c.what);
+    eprintln!("{}: cut {cut} / 256 block under the river", c.what);
+    assert!(cut <= c.bottom.deepest() * 256, "{}: {cut}", c.what);
     assert!(
         under > 200 || (c.kind, c.bottom) != (Kind::Wide, FloorKind::River),
         "{}: {under} columns under the maps' own bound",
@@ -1305,9 +1320,56 @@ fn it_costs_one_read_a_column_and_no_noise(c: &Floored) {
         }
         assert_eq!(asked, 0, "{}: the floor asked the noise", c.what);
     }
-    let bytes = c.walls.floor().expect("a floor").bytes();
+    // Nor a line, not in the squares at the floor's edge either, where the walls' rule is
+    // asked a column at a time.
+    let floor = c.walls.floor().expect("a floor");
+    let inside = |x: i32, z: i32| floor.under(c.f.g(x, z), x, z).inside;
+    let mut at_the_edge = 0;
+    for [x0, z] in c.f.floor_points(6) {
+        let Some(x) = (x0..x0 + 600).find(|&x| !inside(x, z)) else {
+            continue;
+        };
+        let (min, max) = ([x - 16, z - 16], [x + 15, z + 15]);
+        let tile = c.gen.tiled(min, max);
+        for z in min[1]..=max[1] {
+            for x in (min[0]..=max[0]).filter(|&x| inside(x, z)) {
+                TERMS.with(|n| n.set(0));
+                tile.surface_height(x, z);
+                let terms = TERMS.with(|n| n.get());
+                assert_eq!(terms, 0, "{}: lines asked at {x} {z}", c.what);
+                at_the_edge += 1;
+            }
+        }
+    }
+    assert!(at_the_edge > 500, "{}: {at_the_edge} columns", c.what);
+    let bytes = floor.bytes();
     eprintln!("{}: {} KB", c.what, bytes / 1024);
     assert!(bytes < 6 << 20, "{}: a floor of {bytes} bytes", c.what);
+}
+
+#[test]
+fn a_lifted_side_canyon_climbs_from_the_land() {
+    // What a floor makes of the ground holds for a line at the trunk's level. From the bed
+    // of a deep river a lifted one would lie as deep in the ground its whole way up.
+    let walls = fixture(Kind::Wide).walls();
+    let (land, bed) = (100 * 256, 92 * 256);
+    let [mut lifted, mut level] = [0, 0];
+    for (i, p) in (0..).zip(walls.pieces()) {
+        for q in walls.points_of(p) {
+            let [x, z] = [q.x, q.z].map(|v| v.floor() as i32);
+            let on = |ground| walls.term_of(i, ground, x, z, 0);
+            let up = walls.near(i, f64::from(x), f64::from(z)).u > 0.0;
+            let from = if up { land } else { bed };
+            assert_eq!(on([land, bed]), on([from; 2]), "piece {i} at {x} {z}");
+            if up {
+                lifted += 1;
+            } else {
+                level += 1;
+            }
+        }
+    }
+    eprintln!("{lifted} points lifted, {level} at the trunk's level");
+    assert!(lifted > 20 && level > 20, "{lifted} {level}");
 }
 
 #[test]
