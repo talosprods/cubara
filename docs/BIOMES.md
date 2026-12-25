@@ -434,9 +434,13 @@ fewer trees.
 
 | Triangles in view from the wood eye (40 blocks up, the mean of ten directions) | No wood | A wood: land + leaves + trunks | More |
 |---|--:|--:|--:|
-@@COUNTS@@
+| to 160 blocks: blocks | 50,702 | 70,083 + 109,480 + 11,799 | 140,660 |
+| 160 to 288, level 1: boxes | 57,109 | 61,307 + 34,700 | 38,898 |
+| 288 to 512, level 2: fewer boxes | 60,784 | 55,574 + 47,162 | 41,952 |
+| 512 to 1,024, level 3: squares that stand up | 147,707 | 34,128 + 84,134 | −29,445 |
+| **All of it** | **316,302** | **508,367**, for 2,282 trees and the squares | **192,065** |
 
-@@LINE@@
+The rule above allowed some 255,000 more. The frame's time is measured on the laptops and the M3 (`--bench wood`, the row in `BENCHMARKS.md`).
 
 ## 9. Special places
 
@@ -488,6 +492,20 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 | The far terrain on the GPU | | 0.03 ms at the flight eye (#363) | step 3 |
 | A frame in a forest | | 0.35 to 0.5 ms more [E, §8.3] | step 1 |
 | Memory; a tick of the server | | 0.3 MB of climate, 2 KB of colours, no surface is kept; nothing a tick | step 2 |
+
+**Step 1, as measured**, the wood off and on by turns in one run, a job on one thread of GitHub's Linux (`--bench wood --turns 0`):
+
+| A job, in ms | As it was, no wood | Now, no wood | Now, a wood |
+|---|--:|--:|--:|
+| Level 0, a chunk that holds the surface | 0.77 | 0.71 | 1.14 |
+| Level 1 | 1.38 | 1.25 | 1.41 |
+| Level 2 | 3.46 | 3.21 | 3.48 |
+| Level 3 | 7.23 | 6.83 | 7.50 |
+| A far patch, quads of 8 / 16 / 32 / 64 | | 67 / 63 / 137 / 88 | 68 / 66 / 139 / 96 |
+
+A wood is dearer than the table above guessed: a chunk half as much again and not a quarter, for its four times as many faces, and a level-2 node 0.3 ms, for the
+shade under some 85 trees. Two things paid for most of it: a job works out the trees over its columns once, and the mesher reads each block once, which every
+job gains by, wood or no wood. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
 
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
