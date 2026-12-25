@@ -915,7 +915,14 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// owner decided them. The sea is 27% of the world and not 45%, it winds into the
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
-pub const WORLDGEN_VERSION: u32 = 9;
+///
+/// **12** (issues #354 and #609, section 12.31 and 12.32; 10 and 11 are taken by the
+/// mountains and the islands on their own branches): still water is held by a
+/// bank. A lake's column beside a river at another level is ground, a basin's water
+/// takes the lower river that runs into it, and a river that leaves a lake is held
+/// at the lake's level across the joints of its line. Columns beside lakes and
+/// basins change, and the beds of rivers that leave a lake.
+pub const WORLDGEN_VERSION: u32 = 12;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a

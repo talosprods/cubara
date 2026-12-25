@@ -10774,6 +10774,49 @@ with the mountains of #357 two lakes, the worst 11.10 blocks.
    width or water of a line moves, no lake moves, no canyon moves, and the maps (the regions' pins)
    do not change by a bit.
 
+### 12.32 Still water is held by a bank (#354 faults B and C; filled in by us; world version 12)
+
+Still water stood beside lower or higher running water with nothing in between: a lake up to
+14 blocks over a river along its shore and 52 over the river that leaves it at a cliff (fault
+C), a basin's water 8 blocks over the river that had run into it (fault B). In the blocks that
+is a wall of water.
+
+1. **The rule, per column** (`river_ground.rs`, `Reach::lakes_step` and `Reach::pools_step`):
+   - A column knows the lowest and the highest river water within `STILL_BANK` (6 blocks) of
+     it (`Raised::beside`, from the segments the column reads anyway).
+   - **A lake's column** beside river water a block or more under or over the lake's level is
+     **bank**: ground at the higher of the two waters and `BANK_LIFT`, no water. The lake is
+     drawn in from that side; where its own river enters or leaves at the lake's level nothing
+     moves, so the outflow is the one place its water leaves.
+   - **A basin's water takes the lower river in it**: a river's column under the basin's level
+     is the basin's water (it kept a trench of lower water inside the basin). Beside a river a
+     block or more over the basin's level the column is bank, as a lake's is.
+2. **How it differs from the rule that was asked for**, and why. The coordinator's rule lowers
+   a lake to the river beside it where the land leaves no room for a bank, and takes away a lake
+   that is then too small. This rule never lowers and never takes a lake away: a bank of 6
+   blocks always has room, because it is taken out of the lake itself. A lake's level and its
+   outline are the maps' (the climb and the river lines read them), so lowering one moves the
+   lines that end on it and the land round it, and a lake that depends on its river lines while
+   the lines depend on the lakes is no longer a function of the seed and the lake. The column
+   already knows the river beside it; nothing of the maps moves, so the sea's share and the count
+   of lakes cannot.
+3. **`STILL_BANK` is 6**, chosen, not derived: the least that leaves no still water within four
+   columns, straight or diagonal, of a river a block off its level (the counter looks that far).
+   One place: `river_ground::STILL_BANK`.
+4. **Near and far.** The single column, the tile and the coarse cells of a tile read the same
+   step. A far quad wider than 16 reads no river line (§12.25), so it draws the lake to its
+   outline: the bank is 6 blocks, under half of the narrowest such quad.
+5. **Not in it.** Where a river falls steeply into or out of still water the river itself steps
+   by more than a block between two columns: that is the waterfall (`docs/WATER_FLOW.md` S7,
+   fault A), not built here. A lake over a cliff with no river beside it keeps the bank the lake
+   always lifted (`SHORE_LIFT_REACH`, 14 blocks).
+6. **Measured** (`the_still_water_beside_rivers_measured`; a fault is still water and a river two
+   blocks apart or more within four columns): see the pull request's table; in the suite
+   `no_still_water_stands_two_blocks_off_a_river_beside_it` asks for none on two squares of 24 km
+   and `the_basin_of_fault_b2_and_the_lake_of_fault_c_stand_behind_a_bank` at the two places by
+   name; `no_lake_water_faces_air_below_its_top` and `no_basin_water_faces_air_below_its_top` are
+   no longer ignored.
+
 ### 12.27 The designs of 23 December 2026, and what they share
 
 #### 12.27.1 Where each design is

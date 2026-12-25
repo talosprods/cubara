@@ -367,6 +367,10 @@ pub struct Raised {
     /// The height of that nearest river's water at its nearest point (where
     /// `near` is finite).
     pub nearest_level: f64,
+    /// The lowest and the highest river water within [`STILL_BANK`] of the column
+    /// (of a channel's edge), blocks; `(f64::MAX, f64::MIN)` where none runs so near.
+    /// What still water asks before it stands beside a river (§12.32).
+    pub beside: (f64, f64),
 }
 
 /// No segment.
@@ -550,6 +554,7 @@ impl Reach {
             dry_bed: false,
             near: f64::MAX,
             nearest_level: 0.0,
+            beside: (f64::MAX, f64::MIN),
         };
         if t < 0.0 || climb.idx.is_empty() {
             return none;
@@ -575,6 +580,7 @@ impl Reach {
                 }
             }
         }
+        let mut beside = (f64::MAX, f64::MIN);
         // The channel, the bank and a dry bed: from the segments that reach.
         for &k in reads {
             let s = &self.segs[climb.idx[k as usize] as usize];
@@ -594,6 +600,14 @@ impl Reach {
                     hw = s.hw;
                     dir = s.dir;
                 }
+                if s.wet && q < STILL_BANK {
+                    // The levels of the part of the channel within the bank's reach.
+                    let half = ((s.hw + STILL_BANK).powi(2) - q2).max(0.0).sqrt();
+                    for end in [(a - half).clamp(0.0, s.len), (a + half).clamp(0.0, s.len)] {
+                        let level = s.h - s.g * end;
+                        beside = (beside.0.min(level), beside.1.max(level));
+                    }
+                }
                 dry |= s.bed && q < 0.0;
             }
         }
@@ -612,6 +626,7 @@ impl Reach {
             dry_bed: dry,
             near,
             nearest_level: rl,
+            beside,
         }
     }
 }
@@ -635,7 +650,12 @@ impl Reach {
         if let Some((_, level)) = best {
             // A river's water under the basin's level is the basin's water: the river has
             // run into it (it kept a trench of lower water inside the basin, fault B of #354).
-            if r.water.is_none_or(|w| w < level) && r.ground < level {
+            // Beside a river that stands a block or more over the basin's water the
+            // column is bank, as a lake's is (§12.32): the river falls into the basin
+            // behind it, never over a wall of its own water.
+            if r.water.is_none() && r.ground < level && r.beside.1 - level >= 1.0 {
+                r.ground = r.beside.1 + BANK_LIFT;
+            } else if r.water.is_none_or(|w| w < level) && r.ground < level {
                 r.water = Some(level);
                 r.dir = 0;
                 r.dry_bed = false;
@@ -674,8 +694,8 @@ impl Reach {
                 // **The bank toward a river at another level** (§12.32): within
                 // `STILL_BANK` of a river's water that stands a block or more off the
                 // lake's, the lake is drawn in and the column is bank, over both waters.
-                if !l.dry && r.near < STILL_BANK && (r.nearest_level - top).abs() >= 1.0 {
-                    r.ground = top.max(r.nearest_level) + BANK_LIFT;
+                if !l.dry && (top - r.beside.0 >= 1.0 || r.beside.1 - top >= 1.0) {
+                    r.ground = top.max(r.beside.1) + BANK_LIFT;
                     r.water = None;
                     r.dir = 0;
                     r.dry_bed = false;
@@ -1461,6 +1481,7 @@ impl Rivers {
             dry_bed: false,
             near: f64::MAX,
             nearest_level: 0.0,
+            beside: (f64::MAX, f64::MIN),
         };
         let (fx, fz) = (f64::from(x), f64::from(z));
         if t >= 0.0 && !self.reach.lakes.is_empty() {
@@ -1568,6 +1589,7 @@ mod tests {
             dry_bed: false,
             near: -1.0,
             nearest_level: 9.95,
+            beside: (f64::MAX, f64::MIN),
         };
         let b = blocks(&r);
         assert_eq!(b.water, Some((9, 15 + 1)));
@@ -1586,6 +1608,7 @@ mod tests {
                 dry_bed: false,
                 near: 0.0,
                 nearest_level: h,
+                beside: (f64::MAX, f64::MIN),
             });
             let now = b.water.unwrap();
             assert!(
@@ -1679,6 +1702,7 @@ mod tests {
             dry_bed: false,
             near: f64::MAX,
             nearest_level: 0.0,
+            beside: (f64::MAX, f64::MIN),
         }
     }
 
