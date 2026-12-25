@@ -88,7 +88,7 @@ const LEEWAY: i32 = 8;
 mod tests {
     use std::cell::Cell;
 
-    use super::super::maps::{Maps, Steep};
+    use super::super::maps::{fold_mix, Maps, Steep};
     use super::super::steepness::Steepness;
     use super::*;
     use crate::worldgen::maps_seed;
