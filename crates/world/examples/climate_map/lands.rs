@@ -1,21 +1,18 @@
 //! The ten lands as pictures and shares (`docs/BIOMES.md` §14, questions 1 and
-//! 8, and §6.4), and what a column costs with the switch on and off (§11).
+//! 8, and §6.4).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use cubara_voxel::biome::BiomeRegistry;
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 use cubara_world::biome::{bend_at, Biomes, Surfaces};
 use cubara_world::climate::{Climate, ClimateRules, ClimateView};
-use cubara_world::far::{self, PatchKey};
 use cubara_world::hydro::{Hydro, Near};
 use cubara_world::map::maps::{Maps, View};
 use cubara_world::map::node::wet_state;
 use cubara_world::places::{self, Eye};
-use cubara_world::TerrainBlocks;
 use cubara_world::WorldGen;
 
 use super::png;
@@ -488,154 +485,6 @@ pub fn lands_shares() {
         let mean = v.iter().sum::<f64>() / v.len() as f64;
         let least = v.iter().copied().fold(f64::INFINITY, f64::min);
         println!("{name} | {mean:.1}% | {least:.1}%");
-    }
-}
-
-/// What a column costs with the switch off and on, in nanoseconds: the median of
-/// five passes over the same 64 chunks.
-pub fn cost(seed: u64) {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    let blocks = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
-    let surfaces = Surfaces::load(&assets, &blocks).expect("surfaces");
-    let off = WorldGen::new(seed);
-    let on = off.clone().with_biomes(Arc::new(surfaces));
-    // The same maps as `on` with nothing worn: `on` less this is the grounds'.
-    let bare = on.without_grounds();
-    let chunks: Vec<[i32; 2]> = (0..64).map(|k| [(k % 8) * 16, (k / 8) * 16]).collect();
-    let columns = (chunks.len() * 256) as f64;
-    let time = |f: &dyn Fn()| {
-        f();
-        let mut t: Vec<f64> = (0..5)
-            .map(|_| {
-                let t0 = Instant::now();
-                f();
-                t0.elapsed().as_nanos() as f64
-            })
-            .collect();
-        t.sort_by(f64::total_cmp);
-        t[2]
-    };
-    let over = |gen: &WorldGen, f: &dyn Fn(&WorldGen, i32, i32)| {
-        for &[x0, z0] in &chunks {
-            let tile = gen.tiled([x0, z0], [x0 + 15, z0 + 15]);
-            for z in z0..z0 + 16 {
-                for x in x0..x0 + 16 {
-                    f(&tile, x, z);
-                }
-            }
-        }
-    };
-    for (name, gen) in [("off", &off), ("on", &on)] {
-        let ground = time(&|| {
-            over(gen, &|g, x, z| {
-                std::hint::black_box(g.surface_height(x, z));
-            })
-        });
-        let climate = time(&|| {
-            over(gen, &|g, x, z| {
-                std::hint::black_box(g.maps().climate_at(x, z));
-            })
-        });
-        let biome = time(&|| {
-            over(gen, &|g, x, z| {
-                std::hint::black_box(g.biome_at(x, z));
-            })
-        });
-        println!(
-            "switch {name}: ground {:.0} ns a column, climate {:.0} ns, biome (climate, ground, bend, \
-             nearest) {:.0} ns",
-            ground / columns,
-            climate / columns,
-            biome / columns
-        );
-    }
-    // The biome as it was asked before a chunk asked once: every column its own
-    // climate, height, bend and nearest point.
-    let table = on.surfaces().expect("surfaces").biomes().clone();
-    let each = time(&|| {
-        over(&on, &|g, x, z| {
-            let climate = g.maps().climate_at(x, z);
-            let bend = bend_at(g.maps().seed(), x, z);
-            std::hint::black_box(table.pick(&climate, g.surface_height(x, z), bend));
-        })
-    });
-    let asked = time(&|| {
-        over(&on, &|g, x, z| {
-            std::hint::black_box(g.surface_at(x, z));
-        })
-    });
-    println!(
-        "every column by itself, as before: {:.0} ns a column; its ground (surface_at, \
-         four neighbours and all): {:.0} ns",
-        each / columns,
-        asked / columns
-    );
-    // A chunk that holds the surface, made: what its ground costs (§11).
-    let terrain = TerrainBlocks::from_registry(&blocks);
-    let worlds = [("off", &off), ("on, grounds left out", &bare), ("on", &on)];
-    for (name, gen) in worlds {
-        let origins: Vec<[i32; 3]> = chunks
-            .iter()
-            .map(|&[x, z]| {
-                let y = gen.surface_height(x + 8, z + 8).div_euclid(16) * 16;
-                [x, y, z]
-            })
-            .collect();
-        let made = time(&|| {
-            for &o in &origins {
-                std::hint::black_box(gen.generate(o, 1, terrain));
-            }
-        });
-        println!(
-            "switch {name}: a chunk at the surface {:.1} us",
-            made / chunks.len() as f64 / 1e3
-        );
-    }
-    for (name, gen) in worlds {
-        for level in [1u32, 4, 7] {
-            let key = PatchKey::new(level, 3, 3);
-            let made = time(&|| {
-                std::hint::black_box(far::generate(gen, key));
-            });
-            println!(
-                "switch {name}: a far patch of level {level} {:.1} ms",
-                made / 1e6
-            );
-        }
-    }
-    // The heights a kept square's rain shadow walks: 17 rows of its 17 points
-    // and the 128 lattice points upwind, from map level 0.
-    let walk = time(&|| {
-        let view = off.maps().view(0, [4096 - 32_768, 4096], [8448, 8448]);
-        for j in 0..17 {
-            for i in -128..17 {
-                std::hint::black_box(view.ground_lod(4096 + i * 256, 4096 + j * 256));
-            }
-        }
-    });
-    println!(
-        "the 2,465 heights of one square's shadow walk: {:.2} ms",
-        walk / 1e6
-    );
-    let bend = time(&|| {
-        over(&on, &|g, x, z| {
-            std::hint::black_box(bend_at(g.maps().seed(), x, z));
-        })
-    });
-    println!("bend alone: {:.0} ns a column", bend / columns);
-    for (name, gen) in [("off", &off), ("on", &on)] {
-        let square = [4096, 4096];
-        let view = time(&|| {
-            std::hint::black_box(ClimateView::over(
-                gen.maps(),
-                square,
-                [square[0] + 4095, square[1] + 4095],
-            ));
-        });
-        println!(
-            "a kept square of 17 x 17 points, switch {name}: {:.2} ms",
-            view / 1e6
-        );
     }
 }
 

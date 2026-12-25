@@ -3960,6 +3960,13 @@ impl WorldGen {
         })
     }
 
+    /// **What each column of the chunk at `origin` wears**, row by row, as the chunk
+    /// asks it: [`surface_at`](Self::surface_at) of every column whose loose ground
+    /// reaches the chunk.
+    pub fn chunk_wears(&self, origin: [i32; 3]) -> [biome::SurfaceId; Chunk::SIZE * Chunk::SIZE] {
+        ChunkCells::over(self, origin).wears()
+    }
+
     /// [`generate`](Self::generate), for a coarse (level > 0) node's
     /// anisotropic lattice (R1b, issue #327 decisions 1/2): cells stay 16
     /// wide/deep at `step_h` (`2^level`) blocks each, but the 16 tall rows

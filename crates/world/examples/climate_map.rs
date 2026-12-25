@@ -27,9 +27,12 @@
 //!
 //! `lands`, `mountain`, `lands-shares` and `cost` are the biomes'
 //! (`docs/BIOMES.md`, `climate_map/lands.rs`): the ten lands from above, a
-//! mountain from the side, the shares of the lands over eight worlds and the
-//! cost of a column with the switch on and off.
+//! mountain from the side, the shares of the lands over eight worlds and what
+//! their ground costs a chunk and a far patch, part by part
+//! (`climate_map/ground_cost.rs`).
 
+#[path = "climate_map/ground_cost.rs"]
+mod ground_cost;
 #[path = "climate_map/lands.rs"]
 mod lands;
 #[path = "map_regions/png.rs"]
@@ -569,7 +572,7 @@ fn main() {
             lands::mountain(arg(&a, 1, 7u64), a.get(2).map_or(".", String::as_str))
         }
         Some("lands-shares") => lands::lands_shares(),
-        Some("cost") => lands::cost(arg(&a, 1, 7u64)),
+        Some("cost") => ground_cost::print(arg(&a, 1, 7u64)),
         Some("places") => lands::places(arg(&a, 1, 7u64)),
         Some("compare") => compare(),
         Some("strip") => strip(),
