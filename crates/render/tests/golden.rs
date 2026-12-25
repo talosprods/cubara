@@ -9781,6 +9781,7 @@ fn materials_of(gen: &cubara_world::WorldGen) -> cubara_render::aggregate::Mater
 #[test]
 fn ten_grounds() {
     use cubara_world::biome::{BiomeId, Surface, Surfaces};
+    use cubara_world::GroundLayer;
     const TOP: usize = 9;
     const DITCH: usize = 3;
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
