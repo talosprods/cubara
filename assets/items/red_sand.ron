@@ -1,0 +1,8 @@
+// Red sand: the floor of a dry canyon.
+//
+// Every block needs an item of the same name to drop anything at all.
+ItemDef(
+    name:       "cubara:red_sand",
+    max_stack:  64,
+    durability: None,
+)
