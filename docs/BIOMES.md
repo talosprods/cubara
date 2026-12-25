@@ -513,6 +513,9 @@ is built. 1 and 8 come from the map tool, the others from a scene made for the q
 
 4, 5 and 6 before step 1, 1 and 8 before step 2, 2 and 3 before step 4, 7 before step 6.
 
+**Picture 1, decided: B, the lands at half the scale.** The largest lands (A) were liked most by the second opinion, but two hours on foot through one land is too long.
+**Picture 8, decided: C, 1.5 degrees in 100 blocks**: forest, bare rock and snow stand above each other.
+
 ## 15. Building it
 
 ```
