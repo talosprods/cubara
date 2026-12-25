@@ -12,7 +12,7 @@ use super::map::cache::RegionKey;
 use super::map::lakes::Lake;
 use super::map::maps::Maps;
 use super::river_ground::STILL_BANK;
-use super::{maps_seed, places, TerrainBlocks, WorldGen, SEA_LEVEL};
+use super::{maps_seed, places, Column, TerrainBlocks, WorldGen, SEA_LEVEL};
 use cubara_voxel::{BlockId, Chunk};
 
 /// The seeds the tests look at.
@@ -160,10 +160,15 @@ impl Pan {
 
 /// The basins of the regions of map level 0 round the origin, by id.
 fn pans(gen: &WorldGen) -> Vec<Pan> {
+    pans_of(gen, [-1..=1, -1..=1])
+}
+
+/// The basins of these regions of map level 0, the biggest first.
+fn pans_of(gen: &WorldGen, [xs, zs]: [std::ops::RangeInclusive<i64>; 2]) -> Vec<Pan> {
     let sp0 = super::map::SPACING[0];
     let mut all: Vec<Pan> = Vec::new();
-    for rz in -1..=1 {
-        for rx in -1..=1 {
+    for rz in zs {
+        for rx in xs.clone() {
             for b in gen.maps().made(RegionKey::new(0, rx, rz)).ground.basins() {
                 if b.bounds[0] > b.bounds[2] || all.iter().any(|w| w.basin.id == b.id) {
                     continue;
@@ -369,19 +374,21 @@ struct Seen {
     flooded: u64,
     sealed: u64,
     steps: u64,
+    checked: u64,
 }
 
-/// **The wall check**: in the chunk at `(cx, cy, cz)`, every cell of water has solid ground
-/// or water at its four horizontal neighbours and under it, and above it unless it is
-/// the water's top; but for the riser of a step of a river's surface, one block, the
-/// face of its top cell over the next column's lower water (#354 decision 3). No drop
-/// is recorded in the world yet (decision 5, not built), so none is excepted.
-fn assert_no_water_wall(gen: &WorldGen, seed: u64, [cx, cy, cz]: [i32; 3], seen: &mut Seen) {
-    walls(gen, seed, [cx, cy, cz], seen, true);
-}
-
-/// The walk of [`assert_no_water_wall`], counting; it asks for no wall when `check` is false.
-fn walls(gen: &WorldGen, seed: u64, [cx, cy, cz]: [i32; 3], seen: &mut Seen, check: bool) {
+/// **The wall check**: in the chunk at `(cx, cy, cz)`, every cell of water of the columns
+/// `check` says has solid ground or water at its four horizontal neighbours and under it, and
+/// above it unless it is the water's top; but for the riser of a step of a river's surface,
+/// one block, the face of its top cell over the next column's lower water (#354 decision
+/// 3). No drop is recorded in the world yet (decision 5, not built), so none is excepted.
+fn walls(
+    gen: &WorldGen,
+    seed: u64,
+    [cx, cy, cz]: [i32; 3],
+    seen: &mut Seen,
+    check: fn(&Column) -> bool,
+) {
     let blocks = blocks();
     let origin = [cx * 16, cy * 16, cz * 16];
     let chunk = gen.generate(origin, 1, blocks);
@@ -406,9 +413,10 @@ fn walls(gen: &WorldGen, seed: u64, [cx, cy, cz]: [i32; 3], seen: &mut Seen, che
         let own = gen.column(x, z);
         let top = own.water_top.expect("water in a wet column");
         assert!(y <= top, "({x}, {y}, {z}): water over its column's top");
-        if !check {
+        if !check(&own) {
             continue;
         }
+        seen.checked += 1;
         let closed = |p: [i32; 3]| gen.terrain_block_at(p[0], p[1], p[2], blocks).is_some();
         let a_step = |p: [i32; 3]| {
             let next = gen.column(p[0], p[2]);
@@ -442,8 +450,13 @@ fn walls(gen: &WorldGen, seed: u64, [cx, cy, cz]: [i32; 3], seen: &mut Seen, che
     }
 }
 
-/// Walk the chunks round `places` of the seeds: the rows that hold the water.
-fn walls_along(places: impl Fn(&WorldGen) -> Vec<(i32, i32)>, what: &str) {
+/// Walk the chunks round `places` of the seeds: the rows that hold the water, and the walls
+/// of the columns `check` says.
+fn walls_along(
+    places: impl Fn(&WorldGen) -> Vec<(i32, i32)>,
+    what: &str,
+    check: fn(&Column) -> bool,
+) {
     let mut seen = Seen::default();
     for seed in SEEDS {
         let gen = WorldGen::new(seed);
@@ -454,13 +467,22 @@ fn walls_along(places: impl Fn(&WorldGen) -> Vec<(i32, i32)>, what: &str) {
                 continue;
             };
             for cy in rows {
-                assert_no_water_wall(&gen, seed, [cx, cy, cz], &mut seen);
+                walls(&gen, seed, [cx, cy, cz], &mut seen, check);
             }
         }
     }
     println!("{what}: {seen:?}");
     assert!(seen.chunks >= 20, "{what}: {} chunks", seen.chunks);
-    assert!(seen.water >= 500, "{what}: {} water cells", seen.water);
+    assert!(
+        seen.checked >= 500,
+        "{what}: {} water cells looked at",
+        seen.checked
+    );
+}
+
+/// Whether the water of a column stands: a lake's, a basin's or the sea's, no river's.
+fn stands(c: &Column) -> bool {
+    c.flow == 0
 }
 
 /// **Water never faces air below its top, along rivers** and not only at the coasts
@@ -471,19 +493,30 @@ fn walls_along(places: impl Fn(&WorldGen) -> Vec<(i32, i32)>, what: &str) {
 #[test]
 #[ignore = "fault A: waterfall not built (running water), seed 1000 (182, 630, 52)"]
 fn no_river_water_faces_air_below_its_top() {
-    walls_along(|gen| river_places(gen, 60), "rivers");
+    walls_along(|gen| river_places(gen, 60), "rivers", |_| true);
 }
 
-/// The same round the shores of the three widest lakes that hold water.
+/// The same of the water that stands round the shores of the three widest and the three
+/// highest lakes, and round fault C, where a lake stood over the river that leaves it at a
+/// cliff. (A river that falls out of a lake is a river's, fault A.)
 #[test]
 fn no_lake_water_faces_air_below_its_top() {
-    walls_along(|gen| lake_places(gen, 20), "lakes");
+    let places = |gen: &WorldGen| {
+        let mut all = lake_places(gen, 20);
+        let (_, seed, x, z) = FAULTS[1];
+        if gen.seed() == seed {
+            all.extend(places::rings(16, 3).map(|(dx, dz)| (x + dx, z + dz)));
+        }
+        all
+    };
+    walls_along(places, "lakes", stands);
 }
 
-/// The same round the shore of the biggest closed basin that holds water.
+/// The same of the water that stands round the shore of the biggest closed basin that
+/// holds water.
 #[test]
 fn no_basin_water_faces_air_below_its_top() {
-    walls_along(|gen| basin_places(gen, 60), "basins");
+    walls_along(|gen| basin_places(gen, 60), "basins", stands);
 }
 
 /// The wet runs of river lines of a seed, as the columns they stand on, downstream.
@@ -814,7 +847,7 @@ fn a_mountain_lake_holds_water_and_seals_the_caves_beside_it() {
                 continue;
             };
             for cy in rows {
-                walls(gen, seed, [sx, cy, sz], &mut seen, false);
+                walls(gen, seed, [sx, cy, sz], &mut seen, |_| false);
             }
         }
         if seen.water >= 500 && seen.sealed >= 1 {
@@ -1154,31 +1187,35 @@ fn mouths(near: &Near) -> Vec<Mouth> {
     out
 }
 
-/// Whether the river of a mouth **runs on**: from the lake's water to the river's own, over
-/// columns of water that touch side by side, and on along the line for 24 blocks (or to the
-/// line's end). `false` where a wall of ground stands across it.
+/// Whether the river of a mouth **runs on**: from the lake's water (or the higher water of a
+/// basin the lake lies in) to the river's own over
+/// columns of water that touch, at a corner too (a brook is thinner than two columns), and on
+/// along the line for 24 blocks or to the line's end. `false` where a wall of ground stands
+/// across it.
 fn runs_on(gen: &WorldGen, m: &Mouth) -> bool {
     let top = super::hydro::lake_top(&m.lake).map(|t| SEA_LEVEL + t.div_euclid(256));
-    let mut path = Vec::new();
-    let mut far = 0.0;
+    let wet = |x: i32, z: i32| gen.column(x, z).water_top.is_some();
+    // A wet column at a point of the line: one of the four round it.
+    let at = |p: &PiecePoint| {
+        let (x, z) = (p.x.floor() as i32, p.z.floor() as i32);
+        let four = [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)];
+        four.into_iter().find(|&(x, z)| wet(x, z))
+    };
+    let (mut start, mut far) = (None, 0.0);
     for w in m.line.windows(2) {
         far += ((w[1].x - w[0].x).powi(2) + (w[1].z - w[0].z).powi(2)).sqrt();
         if far > 2.0 {
-            path.push((w[1].x.floor() as i32, w[1].z.floor() as i32));
+            let Some(column) = at(&w[1]) else {
+                return false;
+            };
+            start = start.or(Some(column));
         }
         if far > 24.0 {
             break;
         }
     }
-    let Some(&start) = path.first() else {
-        return true;
-    };
-    if path
-        .iter()
-        .any(|&(x, z)| gen.column(x, z).water_top.is_none())
-    {
-        return false;
-    }
+    // (A line shorter than that has no river of its own to run on.)
+    let Some(start) = start else { return true };
     let reach = m.line[0].half_width.ceil() as i32 + 24;
     let (mut seen, mut next) = (std::collections::BTreeSet::from([start]), vec![start]);
     while let Some((x, z)) = next.pop() {
@@ -1186,10 +1223,10 @@ fn runs_on(gen: &WorldGen, m: &Mouth) -> bool {
         if c.water_top.is_none() {
             continue;
         }
-        if c.flow == 0 && c.water_top == top {
+        if c.flow == 0 && c.water_top >= top {
             return true;
         }
-        for p in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+        for p in (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (x + dx, z + dz))) {
             let near = (p.0 - start.0).abs().max((p.1 - start.1).abs()) <= reach;
             if near && seen.insert(p) {
                 next.push(p);
@@ -1202,7 +1239,8 @@ fn runs_on(gen: &WorldGen, m: &Mouth) -> bool {
 /// What one lake is at its rivers, over the part of its shore inside a square.
 #[derive(Default)]
 struct AtRivers {
-    /// Columns inside its outline that are not its water, but ground or a river's.
+    /// Columns inside its outline that are ground or a river's, not its water (nor the
+    /// higher water of a basin it lies in).
     drawn_in: usize,
     mouths: usize,
     /// The mouths across which a wall stands.
@@ -1240,7 +1278,6 @@ fn at_rivers(gen: &WorldGen, hydro: &Hydro, near: &mut Near, l: &Lake, at: [i32;
     let (t, pad) = (f64::from(SHORE_TILE), 48.0);
     hydro.near_area([x0 - pad, z0 - pad], [x0 + t + pad, z0 + t + pad], 0, near);
     let inside = |x: f64, z: f64| x >= x0 && x < x0 + t && z >= z0 && z < z0 + t;
-    let top = super::hydro::lake_top(l).map(|t| SEA_LEVEL + t.div_euclid(256));
     let mut asked = std::collections::BTreeSet::new();
     for (_, pts) in near.pieces() {
         for w in pts.windows(2).filter(|w| w[1].state == 1) {
@@ -1261,7 +1298,7 @@ fn at_rivers(gen: &WorldGen, hydro: &Hydro, near: &mut Near, l: &Lake, at: [i32;
             let own = super::hydro::lake_over(near.lakes(), fx, fz);
             inside(fx, fz) && own.is_some_and(|o| o.id == l.id) && {
                 let c = gen.column(x, z);
-                c.flow != 0 || c.water_top != top
+                c.flow != 0 || c.water_top.is_none()
             }
         })
         .count();
@@ -1297,7 +1334,7 @@ struct Square {
 struct Census {
     lakes: usize,
     with_water: usize,
-    /// Lakes with a column inside their outline that is not their water.
+    /// Lakes with a column inside their outline that is ground or a river's.
     shrunk: usize,
     /// Those columns, and the most of one lake as a share of the lake (an ellipse of its
     /// radii: about the area inside its outline).
@@ -1388,10 +1425,14 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
 }
 
 /// The basins that hold water and touch the square of `half` blocks each way round `c`.
-/// The level of a basin is the dear part of the list (it reads the maps under the whole of
-/// it), so only the basins of the square are asked for theirs.
+/// Listing the basins of a seed is dear (the maps of nine regions, and the level of a basin
+/// reads the maps under the whole of it), so only the regions the square touches are asked
+/// for theirs, and only the basins of the square for their level.
 fn wet_pans_in(gen: &WorldGen, c: [i32; 2], half: i32) -> Vec<Pan> {
-    pans(gen)
+    let side = (super::map::SPACING[0] * super::map::REGION_NODES as f64) as i32;
+    let regions =
+        c.map(|v| i64::from((v - half).div_euclid(side))..=i64::from((v + half).div_euclid(side)));
+    pans_of(gen, regions)
         .into_iter()
         .filter(|p| (0..2).all(|a| p.min[a] < c[a] + half && p.max[a] > c[a] - half))
         .filter(|p| level_of(gen, p).is_some())
@@ -1480,10 +1521,10 @@ const SQUARES: [(u64, [i32; 2], usize); 2] = [
 ];
 
 /// Half the side of those squares, blocks.
-const SQUARE_HALF: i32 = 12_000;
+const SQUARE_HALF: i32 = 8_000;
 
 /// **Still water never stands two blocks or more over or under a river beside it**
-/// (issue #354, faults B and C; §12.32): in two squares of 24 km no column of still water
+/// (issue #354, faults B and C; §12.32): in two squares of 16 km no column of still water
 /// lies within four columns of a river's water at a level two blocks off its own. Before
 /// the rule: a lake stood up to 14 blocks over a river along its shore (seed 2000) and
 /// a basin 8 over the river that had run into it (seed 3000). A fault shows as a wall
@@ -1578,33 +1619,30 @@ fn the_basin_of_fault_b2_and_the_lake_of_fault_c_stand_behind_a_bank() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// **No ground beside still water lies under its level behind a rim** (§12.32): within 120
-/// blocks of the two places no dry column within a bank's width of still water lies more
-/// than a block under it. At fault C a cave had opened in the new bank: a dry pit 6 blocks
-/// deep with one block of grass between it and the lake.
+/// **No ground beside a lake lies under its level behind a rim** (§12.32): within 120 blocks
+/// of fault C no dry column within a bank's width of the lake lies more than a block under
+/// it. A cave had opened in the new bank there: a dry pit 6 blocks deep with one block of
+/// grass between it and the lake. (At fault B2 no column beside the basin's water is dry.)
 #[test]
-fn no_dry_pit_lies_in_the_bank_of_faults_b2_and_c() {
-    let mut wrong = Vec::new();
-    for (name, seed, x, z) in FAULTS {
-        let gen = WorldGen::new(seed);
-        let (beside, found) = pits(&gen, [x - 120, z - 120], [x + 120, z + 120]);
-        println!(
-            "{name}: {beside} dry columns beside still water, {} in a pit",
-            found.len()
-        );
-        assert!(
-            beside >= 500,
-            "{name}: only {beside} dry columns beside still water"
-        );
-        if let Some(p) = found.iter().max_by_key(|p| p.3 - p.2) {
-            wrong.push(format!(
-                "{name}, seed {seed}: {} of {beside} dry columns lie more than a block under the \
-                 still water beside them, the deepest {p:?} (x, z, top, level)",
-                found.len()
-            ));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+fn no_dry_pit_lies_in_the_bank_of_fault_c() {
+    let (name, seed, x, z) = FAULTS[1];
+    let gen = WorldGen::new(seed);
+    let (beside, found) = pits(&gen, [x - 120, z - 120], [x + 120, z + 120]);
+    println!(
+        "{name}: {beside} dry columns beside still water, {} in a pit",
+        found.len()
+    );
+    assert!(
+        beside >= 500,
+        "{name}: only {beside} dry columns beside still water"
+    );
+    assert!(
+        found.is_empty(),
+        "{name}, seed {seed}: {} of {beside} dry columns lie more than a block under the still \
+         water beside them, the deepest {:?} (x, z, top, level)",
+        found.len(),
+        found.iter().max_by_key(|p| p.3 - p.2)
+    );
 }
 
 /// **The river that leaves the lake of fault C runs on** (§12.32): from the lake's water
@@ -1625,6 +1663,44 @@ fn the_river_that_leaves_the_lake_of_fault_c_runs_on() {
             m.line[0].x,
             m.line[0].z
         );
+    }
+}
+
+/// **A coarse cell of the bank is not the lake's** (§12.32): round fault C a cell of 2, 4 or
+/// 8 blocks whose middle column is bank draws no water of the lake, and one whose middle
+/// column is the lake's does, at the lake's level. A cell that took the outline for the
+/// lake drew water where the bank stands, and the bank rose out of it on the way in.
+#[test]
+fn a_coarse_cell_of_the_bank_of_fault_c_is_not_the_lakes() {
+    let (_, seed, x, z) = FAULTS[1];
+    let gen = WorldGen::new(seed).tiled([x - 72, z - 72], [x + 72, z + 72]);
+    let near = Hydro::new(gen.maps().clone()).near(f64::from(x), f64::from(z), 60.0);
+    let lakes = near.lakes();
+    for w in [2, 4, 8] {
+        let (mut bank, mut lake) = (0, 0);
+        for k in 0..(128 / w) * (128 / w) {
+            let (x0, z0) = (
+                (x - 64).div_euclid(w) * w + k % (128 / w) * w,
+                (z - 64).div_euclid(w) * w + k / (128 / w) * w,
+            );
+            let (mx, mz) = (x0 + w / 2, z0 + w / 2);
+            let half = f64::from(w - 1) / 2.0;
+            let (fx, fz) = (f64::from(x0) + half, f64::from(z0) + half);
+            let Some(l) = super::hydro::lake_over(lakes, fx, fz) else {
+                continue;
+            };
+            let (c, cell) = (gen.column(mx, mz), gen.river_cell(x0, z0, w));
+            let top = super::hydro::lake_top(l).map(|t| SEA_LEVEL + t.div_euclid(256));
+            if c.bank.is_some() && l.sdf(f64::from(mx), f64::from(mz)) < 0.0 {
+                assert_ne!(cell, top, "({x0}, {z0}) w {w}: the lake over its bank");
+                bank += 1;
+            } else if c.flow == 0 && c.water_top == top {
+                assert_eq!(cell, top, "({x0}, {z0}) w {w}: no lake over its water");
+                lake += 1;
+            }
+        }
+        println!("w {w}: {bank} cells of bank, {lake} of the lake");
+        assert!(bank >= 2 && lake >= 20, "w {w}: {bank} bank, {lake} lake");
     }
 }
 

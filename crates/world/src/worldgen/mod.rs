@@ -300,8 +300,8 @@ pub const SEA_LEVEL: i32 = 20;
 /// nothing in the maps reaches near it.
 pub const SURFACE_MAX: i32 = 4096;
 
-/// How far down from the bed a cave is kept shut under a river and beside it,
-/// blocks. *Chosen, not derived*: the lead's "at least 4".
+/// How far down from the bed a cave is kept shut under a river and beside it, and from a
+/// lake's level in its bank, blocks. *Chosen, not derived*: the lead's "at least 4".
 const RIVER_SEAL: i32 = 4;
 
 /// The sea's level as a bound: no sea water stands above it. **Not a bound on
@@ -420,6 +420,10 @@ pub struct Column {
     /// rock. What it is made of is by depth below `surface` and this
     /// ([`WorldGen::layer_at`]).
     pub cover: Cover,
+    /// The `y` of the top block of the still water a dry column holds back, where it is
+    /// the bank or the shore of a lake (§12.32), else `None`: no cave opens in it under
+    /// that ([`WorldGen::level0`]).
+    pub bank: Option<i32>,
 }
 
 /// What the world decides of a column before a cave is asked: its surface
@@ -436,6 +440,8 @@ pub(crate) struct Ground {
     pub(crate) dry_bed: bool,
     /// What the surface wears ([`Column::cover`]).
     pub(crate) cover: Cover,
+    /// The top of the still water it holds back ([`Column::bank`]).
+    pub(crate) bank: Option<i32>,
 }
 
 impl Ground {
@@ -455,6 +461,7 @@ impl Ground {
             flow,
             dry_bed: false,
             cover: Cover::Land,
+            bank: None,
         }
     }
 
@@ -468,6 +475,7 @@ impl Ground {
             flow: 0,
             dry_bed: false,
             cover: Cover::Land,
+            bank: None,
         }
     }
 }
@@ -484,27 +492,32 @@ impl Column {
             fill16: 0,
             flow: 0,
             cover: Cover::Land,
+            bank: None,
         }
     }
 
     /// The column in one word, never 0: what a job remembers of it
     /// ([`columns::Columns`]). From the low bits: the surface, the top and
     /// the water's height (16 bits each), whether there is water, the water's
-    /// fill (5 bits) and flow (4 bits), the cover (2 bits), and bit 63 always
-    /// set.
+    /// fill (5 bits) and flow (4 bits), the cover (2 bits), whether it is a bank, and
+    /// bit 63 always set. A bank is dry, so the height of the water it holds back stands
+    /// where a wet column has its own.
     fn packed(self) -> u64 {
         let height = |y: i32| {
             debug_assert!(i16::try_from(y).is_ok(), "a height of {y}");
             u64::from(y as i16 as u16)
         };
-        let water = match self.water_top {
-            Some(y) => 1 << 16 | height(y),
-            None => 0,
+        let water = match (self.water_top, self.bank) {
+            (Some(y), _) => 1 << 16 | height(y),
+            (None, Some(y)) => height(y),
+            (None, None) => 0,
         };
+        debug_assert!(self.water_top.is_none() || self.bank.is_none());
         debug_assert!(self.flow < 16, "a flow of {}", self.flow);
         // Bits 49..=53 the water's fill (0..=16), 54..=57 its flow (0..=8),
-        // 58..=59 what the surface wears.
+        // 58..=59 what the surface wears, 60 a bank.
         1 << 63
+            | u64::from(self.bank.is_some()) << 60
             | (self.cover as u64) << 58
             | u64::from(self.flow) << 54
             | u64::from(self.fill16) << 49
@@ -523,6 +536,7 @@ impl Column {
             fill16: (word >> 49 & 0x1f) as u8,
             flow: (word >> 54 & 0xf) as u8,
             cover: Cover::from_u8((word >> 58 & 3) as u8),
+            bank: (word >> 60 & 1 == 1).then(|| height(32)),
         }
     }
 }
@@ -559,6 +573,8 @@ pub(crate) struct Covered {
     /// ([`NO_COVERED_WATER`] for none): small ints, as a level-3 node holds 16,384 of
     /// these. Read by [`Covered::water`] and [`Covered::beside_water`].
     wet: [i16; 5],
+    /// The top of the still water the column holds back ([`Column::bank`]), as `wet`.
+    holds: i16,
     /// And their flow directions (a river's water: non-zero): own, then beside.
     flows: [u8; 5],
     /// Blocks from the cell's corner, along x and along z.
@@ -572,6 +588,14 @@ impl Covered {
     /// The water top of the column itself.
     pub(crate) fn water(&self) -> Option<i32> {
         (self.wet[0] != NO_COVERED_WATER).then(|| SEA_LEVEL + i32::from(self.wet[0]))
+    }
+
+    /// The column as the cell rule reads it.
+    pub(crate) fn ground(&self) -> Ground {
+        Ground {
+            bank: (self.holds != NO_COVERED_WATER).then(|| SEA_LEVEL + i32::from(self.holds)),
+            ..Ground::dry_or_sea(self.surface, self.water(), self.flow())
+        }
     }
 
     /// The water top of the neighbour `d`.
@@ -711,6 +735,7 @@ impl<'a> NodeGround<'a> {
                                 Covered::pack_water(near[2].water_top),
                                 Covered::pack_water(near[3].water_top),
                             ],
+                            holds: Covered::pack_water(own.bank),
                             flows: [
                                 own.flow,
                                 near[0].flow,
@@ -916,13 +941,14 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
 ///
-/// **12** (issues #354 and #609, section 12.31 and 12.32; 10 and 11 are taken by the
-/// mountains and the islands on their own branches): still water is held by a
-/// bank. A lake's column beside a river at another level is ground, a basin's water
-/// takes the lower river that runs into it, and a river that leaves a lake is held
-/// at the lake's level across the joints of its line. Columns beside lakes and
-/// basins change, and the beds of rivers that leave a lake.
-pub const WORLDGEN_VERSION: u32 = 12;
+/// **13** (issues #354 and #609, §12.31 and §12.32; 10 to 12 are taken on branches of
+/// their own, 12 by the islands): still water is held by a bank. A lake's column beside
+/// a river at another level is ground, but where that river enters or leaves; a basin's
+/// water takes the lower river that runs into it; no cave opens in the bank or the shore of
+/// a lake under its level; and a river that leaves a lake is held at the lake's level
+/// across the joints of its line. Columns beside lakes and basins change, and the beds
+/// of rivers that leave a lake.
+pub const WORLDGEN_VERSION: u32 = 13;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -1413,11 +1439,13 @@ impl WorldGen {
                 flow: b.dir,
                 dry_bed: false,
                 cover,
+                bank: None,
             };
         }
         Ground {
             dry_bed: b.dry_bed,
             cover,
+            bank: b.bank.map(|y| SEA_LEVEL + y),
             ..Ground::of_surface(SEA_LEVEL + b.surface)
         }
     }
@@ -2049,6 +2077,7 @@ impl WorldGen {
             fill16: if c.water().is_some() { 16 } else { 0 },
             flow: 0,
             cover: c.cover,
+            bank: None,
         };
         match self.pit_from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, rocks) {
             Some(floor) => floor,
@@ -2218,6 +2247,7 @@ impl WorldGen {
             fill16: ground.fill16,
             flow: ground.flow,
             cover: ground.cover,
+            bank: ground.bank,
         }
     }
 
@@ -2260,6 +2290,9 @@ impl WorldGen {
     /// [`pit_floor`](Self::pit_floor)).
     ///
     /// - solid by the height field and not carved by a cave: ground;
+    /// - else, in the bank or on the shore of a lake (§12.32), within [`RIVER_SEAL`]
+    ///   blocks down from the lake's level: ground, sealed as below -- the shore holds the
+    ///   lake, and a cave opened in it a dry pit under the lake's level;
     /// - else, in a column that holds water, at or under its water's top:
     ///   water -- so a cave under the sea is flooded;
     /// - else, **the seal** (decision 5): a cave cell in a dry column, one
@@ -2306,6 +2339,9 @@ impl WorldGen {
         // `RIVER_SEAL` blocks (issue #354). The sea's caves flood as ever.
         if self.sealed_by_a_river(y, own, beside) {
             return Level0::Ground;
+        }
+        if own.bank.is_some_and(|l| y <= l && y > l - RIVER_SEAL) {
+            return Level0::Sealed;
         }
         let floods = self.cracks.is_none();
         if floods && wet(own) {
@@ -2385,19 +2421,9 @@ impl WorldGen {
                     let (cx, cz) = (x + c.at[0] as i32, z + c.at[1] as i32);
                     (y..=(y + v - 1).min(cell.top)).any(|row| {
                         row <= c.top
-                            && self.level0(
-                                cx,
-                                row,
-                                cz,
-                                Ground::dry_or_sea(c.surface, c.water(), c.flow()),
-                                &|d| {
-                                    Ground::dry_or_sea(
-                                        c.beside[d],
-                                        c.beside_water(d),
-                                        c.beside_flow(d),
-                                    )
-                                },
-                            ) == Level0::Sealed
+                            && self.level0(cx, row, cz, c.ground(), &|d| {
+                                Ground::dry_or_sea(c.beside[d], c.beside_water(d), c.beside_flow(d))
+                            }) == Level0::Sealed
                     })
                 })
         };
@@ -6379,6 +6405,7 @@ pub(crate) mod tests {
                         fill16: ground.fill16,
                         flow: ground.flow,
                         cover: ground.cover,
+                        bank: ground.bank,
                     }
                 );
                 let shows = gen
