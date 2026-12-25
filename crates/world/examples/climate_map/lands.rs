@@ -376,7 +376,9 @@ pub fn mountain(seed: u64, out: &str) {
                 let y = SEA_LEVEL + g as i32;
                 let bare = c.climate.t_at(y) + c.climate.amp < 1000;
                 // Woods speckled by their crowns, bare ground grey where steep.
-                let speckle = ((x / step) * 7919 + (z / step) * 104_729).rem_euclid(13);
+                let mixed =
+                    (x as u32).wrapping_mul(0x9e37_79b9) ^ (z as u32).wrapping_mul(0x85eb_ca6b);
+                let speckle = (mixed.wrapping_mul(0xc2b2_ae35) >> 16) % 13;
                 let mut col = if c.sea {
                     [50.0, 100.0, 170.0]
                 } else if white {
