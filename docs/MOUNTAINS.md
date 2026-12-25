@@ -378,8 +378,12 @@ mountains' step 1.** It is built and proved (`Maps::with_rock`, §12.15) and off
 
 - **What it changes.** The heights stay. A young range goes from one even slope to cliffs with ledges between them and gentler land
   behind. Plain land hardly changes: 0.04% of it is over 45 degrees [M]. An old range gets low steps [E].
-- **How much wall.** `LAND.md` step 5 takes the hardest layers down to 2.2 and holds a young range to 12% over 45 degrees and 2.5% over
-  60 (`a_range_has_few_walls`). That holds for the land before §5. The valleys' own walls, 4 to 5% of a young range, are meant and are
+- **How much wall.** `LAND.md` step 5 takes the hardest layers down to 2.2. A young range is held to 14% over 45 degrees and 3% over 60,
+  over thirty ranges (`a_range_has_few_walls`; they have 13.2% and 2.2% [M]). The limits were 12% and 2.5% over six: a guess of ours from
+  before the owner asked for young ranges that are properly steep and for hills that suddenly are (§8.1). What must hold is that one can
+  always get up, and that has its own test: 600 blocks of height with no step over a block in nine of ten ranges, and at most 16 blocks to
+  take away in any (`a_range_has_a_way_up`; none in all 23 of the thirty that have ground so much lower within 1,600 blocks [M]). It holds
+  for the land before §5. The valleys' own walls, 4 to 5% of a young range, are meant and are
   counted apart (`a_range_has_the_floors_and_walls_it_should`).
 - **The same layers everywhere.** The cliffs of the climb, the walls of §5, the canyons and the ledges of §6 read one `Stack` and one
   tilt. So a ledge a river falls over runs on into the cliff beside it.

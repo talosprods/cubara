@@ -5298,9 +5298,11 @@ pub(crate) mod tests {
     }
 
     /// **A chunk among the lines of a mountain works out few climbs and few folds of the rock**
-    /// (#357): of the hundred lines and more in reach of a point only those that can pull it
+    /// (#357): of the hundreds of lines in reach of a point only those that can pull it
     /// lowest, and the folds once for each corner of a cell of 16 blocks. Going through every
-    /// line and folding the rock for every column, a chunk there cost four times what it does.
+    /// line and folding the rock for every column, a chunk column cost four times what it did
+    /// without the rock. Here 4,078 climbs at most, a column's own up to five among them, and
+    /// 20 folds; with a bound that held for the softest layer it was 48,372 climbs.
     #[test]
     fn a_chunk_in_the_mountains_works_out_few_climbs_and_folds() {
         use super::{map::steepness::FOLDS, river_ground::CLIMBS};
@@ -5325,7 +5327,8 @@ pub(crate) mod tests {
             most = (climbs.max(most.0), folds.max(most.1));
         }
         assert!(most.0 > 300, "no lines there: {most:?}");
-        assert!(most.0 <= 2_000 && most.1 <= 16, "{most:?}");
+        // (25 folds: the corners of the cells a chunk and its edge stand in.)
+        assert!(most.0 <= 6_000 && most.1 <= 25, "{most:?}");
     }
 
     /// **The winner at a lattice point is the full search's, to the bit**: the pruned
