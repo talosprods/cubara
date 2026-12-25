@@ -693,94 +693,112 @@ fn a_wide_quad_turns_to_rock_with_its_fall() {
     assert_eq!(WorldGen::new(7).bare_rock(64, [999, 0, 0, 0]), [0.0, 0.0]);
 }
 
-/// The steepest wide quads the land itself has, by seed, as a search through 49 km
-/// square of each found them: they fall two and a half blocks a block over 32 blocks,
-/// where no other land of these worlds passes one.
+/// Where the steepest dry wide quads of three worlds lie, by seed, as a search through
+/// 49 km square of each found them: the land of its own, no canyon's, falls up to two
+/// and a half blocks a block over 32 blocks there. Seed 7 has none that passes one.
 const STEEPEST: [(u64, [i32; 2]); 3] = [
-    (9_001, [21_024, -4_896]),
-    (77, [-14_464, -24_064]),
-    (1_234, [20_384, -24_512]),
+    (77, [-14_560, -23_904]),
+    (1_234, [19_808, -23_008]),
+    (9_001, [-12_704, -23_392]),
 ];
 
-/// **How much bare rock a slope of level 0 shows, by the fall of the wide quad over
-/// it**: what the far quads' line is drawn through ([`super::wears::bare_rock`]). In three
-/// worlds, the patch round each one's steepest wide quad ([`STEEPEST`]); of each quad that
-/// is the land's own, no canyon's, the share of its columns that wear bare rock and the
-/// share of the risers that is stone, beside what the quad itself says.
+/// Of the columns of a wide quad: the share that wears bare rock, and the share of its
+/// risers that is stone, **as the voxels have them**: asked in squares of 16, where
+/// every column is asked for its neighbours.
+fn as_the_voxels_bare(gen: &WorldGen, [x0, z0]: [i32; 2], q: i32) -> (f64, f64) {
+    let tile = gen.tiled([x0 - 2, z0 - 2], [x0 + q + 1, z0 + q + 1]);
+    let tile = tile.remembering();
+    let grounds = tile.surfaces().expect("biomes");
+    let rock = WorldGen::sample_columns(x0, z0, q, q)
+        .filter(|&(x, z)| grounds.get(tile.surface_at(x, z)).rock)
+        .count();
+    let (mut stone, mut all) = (0.0, 0.0);
+    for k in 0..(q / 16) * (q / 16) {
+        let [x, z] = [x0 + k % (q / 16) * 16, z0 + k / (q / 16) * 16];
+        for side in tile.ground_faces(x, z, 16, 16).sides {
+            stone += f64::from(side[2]);
+            all += side.iter().map(|&a| f64::from(a)).sum::<f64>();
+        }
+    }
+    (rock as f64 / f64::from(q * q), stone / f64::max(all, 1.0))
+}
+
+/// The dry steep quads of the patches of `level` round a place, the land's own: of each
+/// its fall by the far tops, its lowest column, and what the far quad says is stone of
+/// its top and of its walls.
+fn steep_quads(
+    gen: &WorldGen,
+    level: u32,
+    [x, z]: [i32; 2],
+    from: f64,
+) -> Vec<(f64, [i32; 2], f64, f64)> {
+    let q = 1i32 << level;
+    let mut out = Vec::new();
+    for k in 0..9 {
+        let [px, pz] = [
+            x.div_euclid(32 * q) + k % 3 - 1,
+            z.div_euclid(32 * q) + k / 3 - 1,
+        ];
+        let patch = far::generate(gen, PatchKey::new(level, px, pz));
+        for k in 0..1_024 {
+            let (i, j) = (k % 32, k / 32);
+            let row = far::TOPS_SIDE;
+            let at = (j as usize + 1) * row + i as usize + 1;
+            let top = |k: usize| f64::from(patch.tops[k]);
+            let along = |step: usize| (top(at + step) - top(at - step)).abs();
+            let fall = along(1).max(along(row)) / f64::from(2 * q);
+            if fall < from || patch.water_at(i, j).is_some() {
+                continue;
+            }
+            let [x0, z0] = [(px * 32 + i) * q, (pz * 32 + j) * q];
+            let own_land = WorldGen::sample_columns(x0, z0, q, 8)
+                .filter(|&(x, z)| gen.column(x, z).cover == Cover::Land)
+                .count();
+            if own_land < 58 {
+                continue;
+            }
+            let own = patch.ground[(j * 32 + i) as usize];
+            let stone_of =
+                |[surface, soil]: [u8; 2]| 1.0 - (f64::from(surface) + f64::from(soil)) / 255.0;
+            let down = [at + 1, at - 1, at + row, at - row];
+            let down = down.map(|beside| (top(at) - top(beside)).max(0.0));
+            let shown: f64 = down.iter().sum();
+            let walls = down.iter().zip(own.sides);
+            let wall: f64 = walls.map(|(d, side)| d * stone_of(side)).sum();
+            out.push((fall, [x0, z0], stone_of(own.top), wall / shown.max(1.0)));
+        }
+    }
+    out
+}
+
+/// **How much bare rock a steep slope of level 0 shows, by the fall of the wide quad
+/// over it**: what the far quads' line is drawn through ([`super::wears::bare_walls`]),
+/// at the places of [`STEEPEST`].
 #[test]
 #[ignore = "a measurement; prints its table"]
 fn what_a_slope_bares() {
     let grounds = Arc::new(surfaces());
-    for level in [5, 6, 7] {
+    for level in [5, 6] {
         let q = 1i32 << level;
-        // By the fall in quarters of a block a block: quads, the sums of the shares and of their squares.
-        let mut bins = std::collections::BTreeMap::<i32, [f64; 6]>::new();
-        for (seed, [x, z]) in STEEPEST {
+        // By the fall in quarters of a block a block: quads, then the sums.
+        let mut bins = std::collections::BTreeMap::<i32, [f64; 5]>::new();
+        for (seed, at) in STEEPEST {
             let gen = WorldGen::new(seed).with_biomes(Arc::clone(&grounds));
-            {
-                let key = PatchKey::new(level, x.div_euclid(32 * q), z.div_euclid(32 * q));
-                let patch = far::generate(&gen, key);
-                let [ox, oz] = key.origin().map(|v| v as i32);
-                for k in 0..256 {
-                    let (i, j) = (k % 16 * 2, k / 16 * 2);
-                    let at = (j as usize + 1) * far::TOPS_SIDE + i as usize + 1;
-                    let top = |k: usize| f64::from(patch.tops[k]);
-                    let along = |step: usize| (top(at + step) - top(at - step)).abs();
-                    let fall = along(1).max(along(far::TOPS_SIDE)) / f64::from(2 * q);
-                    let [x0, z0] = [ox + i * q, oz + j * q];
-                    let tile = gen.tiled([x0 - 2, z0 - 2], [x0 + q + 1, z0 + q + 1]);
-                    let tile = tile.remembering();
-                    let n = q.min(32);
-                    let own_land = WorldGen::sample_columns(x0, z0, q, 8)
-                        .filter(|&(x, z)| tile.column(x, z).cover == Cover::Land)
-                        .count();
-                    if own_land < 58 {
-                        continue;
-                    }
-                    let bare = WorldGen::sample_columns(x0, z0, q, n)
-                        .filter(|&(x, z)| grounds.get(tile.surface_at(x, z)).rock)
-                        .count();
-                    let faces = tile.ground_faces(x0, z0, q, n);
-                    let area: f32 = faces.sides.iter().flatten().sum();
-                    let stone: f32 = faces.sides.iter().map(|s| s[2]).sum();
-                    if area == 0.0 {
-                        continue;
-                    }
-                    let own = patch.ground[(j * 32 + i) as usize];
-                    let stone_of = |[surface, soil]: [u8; 2]| {
-                        1.0 - (f64::from(surface) + f64::from(soil)) / 255.0
-                    };
-                    let row = far::TOPS_SIDE;
-                    let down = [at + 1, at - 1, at + row, at - row];
-                    let down = down.map(|beside| (top(at) - top(beside)).max(0.0));
-                    let shown: f64 = down.iter().sum();
-                    let walls = down.iter().zip(own.sides);
-                    let far_wall: f64 = walls.map(|(d, side)| d * stone_of(side)).sum();
-                    let far_top = stone_of(own.top);
-                    let share = bare as f64 / f64::from(n * n);
-                    let bin = bins.entry((fall * 4.0).floor() as i32).or_default();
-                    let far_wall = if shown > 0.0 { far_wall / shown } else { 0.0 };
-                    let add = [
-                        1.0,
-                        share,
-                        share * share,
-                        f64::from(stone / area),
-                        far_top,
-                        far_wall,
-                    ];
-                    bin.iter_mut().zip(add).for_each(|(sum, v)| *sum += v);
-                }
+            for (fall, from, top, wall) in steep_quads(&gen, level, at, 0.75) {
+                let (bare, stone) = as_the_voxels_bare(&gen, from, q);
+                let bin = bins.entry((fall * 4.0).floor() as i32).or_default();
+                let add = [1.0, bare, stone, top, wall];
+                bin.iter_mut().zip(add).for_each(|(sum, v)| *sum += v);
             }
         }
         println!(
-            "\nquads of {q}: fall | quads | bare tops, sd | stone walls | the quad's: tops, walls"
+            "\nquads of {q}: fall | quads | bare tops | stone walls | the quad's: tops, walls"
         );
-        for (fall, [quads, bare, squares, stone, top, wall]) in bins {
-            let mean = bare / quads;
+        for (fall, [quads, bare, stone, top, wall]) in bins {
             println!(
-                "{:.2} | {quads} | {mean:.3} {:.3} | {:.3} | {:.3} {:.3}",
+                "{:.2} | {quads} | {:.3} | {:.3} | {:.3} {:.3}",
                 f64::from(fall) / 4.0,
-                (squares / quads - mean * mean).max(0.0).sqrt(),
+                bare / quads,
                 stone / quads,
                 top / quads,
                 wall / quads,
