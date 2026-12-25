@@ -464,6 +464,36 @@ fn a_sinkholes_walls_are_rock_in_ledges_and_cells() {
     }
 }
 
+/// **On a hillside its low side runs out open**: where the land at the end of the slope lies
+/// lower than the cave's floor, the floor stays level and runs out on it, and who comes
+/// from there never has to step down to the mouth.
+#[test]
+fn a_sinkhole_on_a_hillside_runs_out_open() {
+    let (gen, holes) = land();
+    let before = gen.without_caves();
+    let mut open = 0;
+    for hole in &holes {
+        let [min, max] = round(hole, 0);
+        let before = before.tiled(min, max);
+        let surface = |k: i64| {
+            let [x, z] = column_of(hole.place(k * BLOCK, 0));
+            let land = before.ground_at(x, z).surface;
+            hole.sunk(x, z, land).map_or(land, |(surface, _)| surface)
+        };
+        let end = hole.slope_ends() / BLOCK;
+        if surface(end) >= hole.floor - 1 {
+            continue;
+        }
+        open += 1;
+        for k in 0..=end {
+            let at = surface(k);
+            assert!(at <= hole.floor - 1, "{at} at {k}: {hole:?}");
+        }
+    }
+    println!("{open} of {} run out open", holes.len());
+    assert!(open >= 3, "{open}");
+}
+
 /// **The land has sunk for whoever asks**: a job over all of it and one whose edge runs
 /// through it, one column alone, and the far land as long as its ground is the blocks'.
 /// A coarse level's cells stand by the same rule over the blocks' tops as everywhere.
