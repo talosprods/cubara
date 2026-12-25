@@ -282,7 +282,7 @@ fn a_scene_arena_is_as_big_as_its_scene() {
         return;
     };
     let node = |pos: i32, vertices: usize| {
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         cubara_render::MeshedNode {
             id: cubara_render::NodeId {
                 level: 0,

@@ -336,7 +336,16 @@ fn a_node_job_without_the_morph() {
                 vertices[morph] = jobs
                     .iter()
                     .map(|&n| {
-                        build_node_shared(&snap, &registry, &|_| 0, n, blocks, &cache, morph == 1)
+                        build_node_shared(
+                            &snap,
+                            &registry,
+                            &|_| 0,
+                            n,
+                            blocks,
+                            &cache,
+                            morph == 1,
+                            None,
+                        )
                     })
                     .map(|b| b.geometry.map_or(0, |g| g.mesh.vertices.len()))
                     .sum();

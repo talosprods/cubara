@@ -108,9 +108,9 @@ mod tests {
     /// **A far patch's trees are drawn while it is, and go with it**: the
     /// window's wiring (`FarStreaming::update` hands the renderer each
     /// patch's trees with the patch, `Renderer::far_remove` drops them with
-    /// it). Streamed round the gate's hill eye until settled, the renderer
-    /// holds exactly the trees of the patches it draws, and some; a new
-    /// world holds none.
+    /// it). Streamed round the gate's hill eye until settled, and again a
+    /// kilometre on, the renderer holds exactly the trees of the patches it
+    /// draws, and some; a new world holds none.
     #[test]
     fn a_patchs_trees_come_and_go_with_it() {
         // First, so it drops last -- after the device it protects (#475).
@@ -138,21 +138,34 @@ mod tests {
             FarQuality::Medium,
             crate::threads::ThreadBudget::of_this_machine(),
         )
-        .with_far_trees(blocks());
-        let hole = voxel_hole(eye);
-        // A slow runner generates the patches slowly; a few seconds here.
-        let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(300) {
-            far.update(&mut renderer, eye, VoxelBox::settled(hole));
-            if far.settled() {
-                break;
+        .with_far_trees(blocks())
+        // Past every patch that carries trees: the same trees are held as at
+        // the game's radius, in a fraction of the time.
+        .with_radius(4096.0);
+        // A second or two in a release build, some 20 s in a debug build on
+        // GitHub's machine: the limit only ends a run that never settles.
+        let patience = crate::reload::patience(std::time::Duration::from_secs(60));
+        // Where it starts, and a kilometre on: there patches leave, and others
+        // are drawn anew in their place. Fewer trees grow round the second.
+        let on = [eye[0] + 1024.0, eye[1], eye[2]];
+        for (eye, least) in [(eye, 10_000), (on, 5_000)] {
+            let hole = voxel_hole(eye);
+            let started = std::time::Instant::now();
+            while started.elapsed() < patience {
+                far.update(&mut renderer, eye, VoxelBox::settled(hole));
+                if far.settled() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(
+                far.settled(),
+                "the far terrain did not settle in {patience:?}"
+            );
+            let held = renderer.far_trees_counts().1;
+            assert_eq!(held, far.trees_of_drawn_patches(), "at {eye:?}");
+            assert!(held > least, "only {held} far trees held at {eye:?}");
         }
-        assert!(far.settled(), "the far terrain did not settle in 300 s");
-        let held = renderer.far_trees_counts().1;
-        assert_eq!(held, far.trees_of_drawn_patches());
-        assert!(held > 10_000, "only {held} far trees held");
         far.reset(seed, Arc::clone(world.maps()), &mut renderer);
         assert_eq!(
             renderer.far_trees_counts().1,

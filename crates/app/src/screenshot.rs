@@ -53,6 +53,10 @@ pub struct View {
     pub palette: cubara_render::materials::Palette,
     /// How water that runs looks: the game's, or `--water-look`'s.
     pub water_look: cubara_voxel::WaterLook,
+    /// Whether the picture is meshed in the light of the world: yes, unless
+    /// `--light off` asks for the same build's world as it was before there
+    /// was light, to lay the two side by side.
+    pub light: bool,
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -193,12 +197,28 @@ pub fn run(
             let rings = crate::ring_schedule::Rings::at(quality, None);
             let schedule = cubara_world::node::schedule_within(rings.schedule(), v.radius);
             let nodes = desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule);
-            let built = mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks);
+            let land = v
+                .light
+                .then(|| cubara_world::light::FactsCache::new(blocks, &registry));
+            let built =
+                mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
+            // Nothing morphs, and the shade under a wood is gone by the
+            // finest ring's edge: as the game draws it.
+            let (drawn, rings_bands) = crate::streaming::lod_bands(
+                rings.schedule(),
+                VERTICAL_LOD_SQUASH,
+                false,
+                cubara_render::Transition::Dither,
+            );
             let shot = Shot {
                 width: v.size.0,
                 height: v.size.1,
                 region_radius: v.radius,
                 camera: Some((glam::Vec3::from(v.eye).as_dvec3(), glam::Vec3::from(v.look))),
+                morph: Some(cubara_render::late::LateBands {
+                    drawn,
+                    schedule: rings_bands,
+                }),
                 ..Shot::default()
             };
             let (min, max) = cubara_world::node::covered_box_3d(centre, &schedule);

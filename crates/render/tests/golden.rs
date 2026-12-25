@@ -1068,7 +1068,8 @@ fn morph_ring_over(which: &str, world: &World, eye: glam::Vec3, golden: bool) {
         headless::skip_or_require_gpu("the_level_one_ring_morphs_its_heights_on_screen");
         return;
     };
-    let on = render_frustum_nodes(world, shot(Some(params)), &schedule).expect("a GPU");
+    let morphed = cubara_render::late::LateBands::drawn(params);
+    let on = render_frustum_nodes(world, shot(Some(morphed)), &schedule).expect("a GPU");
     let moved = differing_pixels(&on, &off)
         .iter()
         .filter(|p| p.delta > TOLERANCE)
@@ -1224,7 +1225,8 @@ fn the_near_field_is_level_0_in_every_direction() {
         };
         let reach = edge + 1.0;
         let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
-        let game = render_selection_within(&world, shot(Some(game_morph())), schedule, reach)
+        let morphed = cubara_render::late::LateBands::drawn(game_morph());
+        let game = render_selection_within(&world, shot(Some(morphed)), schedule, reach)
             .expect("the adapter that drew the sky");
         let truth = render_selection_within(&world, shot(None), &[(0, 8)], reach)
             .expect("the adapter that drew the sky");
@@ -1309,7 +1311,7 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
         width,
         height,
         camera: Some((eye, look)),
-        morph: Some(game_morph()),
+        morph: Some(cubara_render::late::LateBands::drawn(game_morph())),
         ..Shot::default()
     };
     let Some(sky) = sky_of(shot.clone()) else {
@@ -1720,7 +1722,13 @@ fn a_block_being_dug_shows_cracks() {
             .pixels
             .chunks(4)
             .zip(b.pixels.chunks(4))
-            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 60))
+            // Twice what two backends may differ by. The block lies on the
+            // bed of the lake at the origin, the eye under water beside it,
+            // and so deep that it has the dark's floor for light (design
+            // §9.2: water takes a level a block). A crack is still darker
+            // than its ground there, and both are dim: 60, the bound from
+            // before there was light, is more than the dark leaves.
+            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 2 * TOLERANCE))
             .count();
         eprintln!("pixels the cracks changed: {changed}");
         assert!(changed > 1500, "cracks changed only {changed} pixels");
@@ -4999,10 +5007,23 @@ fn render_mountain(
 /// [`render_mountain`] over `world`'s ground at `(x0, z0)` (a multiple of 128).
 fn render_mountain_over(
     world: &World,
+    area: (i32, i32),
+    level: u32,
+    morph: Option<cubara_render::MorphParams>,
+    colour: bool,
+) -> Option<Frame> {
+    render_mountain_in(world, area, level, morph, colour, true)
+}
+
+/// [`render_mountain_over`] in the light of the world, or (`lit` false)
+/// meshed without it.
+fn render_mountain_in(
+    world: &World,
     (x0, z0): (i32, i32),
     level: u32,
     morph: Option<cubara_render::MorphParams>,
     colour: bool,
+    lit: bool,
 ) -> Option<Frame> {
     let registry = real_registry();
     let blocks = TerrainBlocks::from_registry(&registry);
@@ -5027,22 +5048,30 @@ fn render_mountain_over(
             }
         }
     }
-    let meshed = mesh_nodes(world, &registry, &layer_of, nodes, blocks)
-        .into_iter()
-        .filter_map(to_meshed_node)
-        .map(|mut node| {
-            if !colour {
-                for v in &mut node.mesh.vertices {
-                    *v = v.without_parent();
-                }
+    let land = lit.then(|| cubara_world::light::FactsCache::new(blocks, &registry));
+    let meshed = cubara_world::mesh::mesh_nodes_in(
+        world,
+        &registry,
+        &layer_of,
+        nodes,
+        blocks,
+        land.as_ref(),
+    )
+    .into_iter()
+    .filter_map(to_meshed_node)
+    .map(|mut node| {
+        if !colour {
+            for v in &mut node.mesh.vertices {
+                *v = v.without_parent();
             }
-            node
-        });
+        }
+        node
+    });
     // Level with the upper slopes, off one corner, looking across the face.
     let eye = glam::DVec3::new((x0 - 70) as f64, (hi + 20) as f64, (z0 - 70) as f64);
     let shot = Shot {
         camera: Some((eye, glam::Vec3::new(1.0, -0.42, 1.0))),
-        morph,
+        morph: morph.map(cubara_render::late::LateBands::drawn),
         ..Shot::default()
     };
     let _gpu = gpu_lifecycle::lock();
@@ -5163,7 +5192,14 @@ fn mean_colour_over(which: &str, world: &World, area: (i32, i32)) {
     const MOUNTAIN_COLOUR: f64 = 6.0;
     let mut means = Vec::new();
     for level in 0..=3u32 {
-        let Some(frame) = render_mountain_over(world, area, level, None, true) else {
+        // Without the light of the world: the picture cuts the land off at
+        // its sides and lays open the caves under it, which are dark at the
+        // levels that hold them (0 and 1) and are not there at the others.
+        // In the light the means differ by those caves, not by the colour
+        // the land is drawn in, which is what is held here (measured on the
+        // maps' land, green of 255: 85.4, 86.1, 92.3 and 94.5 with light,
+        // 93.2, 91.7, 95.0 and 95.4 without).
+        let Some(frame) = render_mountain_in(world, area, level, None, true, false) else {
             headless::skip_or_require_gpu("the_mountains_mean_colour_holds_across_levels");
             return;
         };
@@ -5335,7 +5371,7 @@ fn render_forest(
     let eye = glam::DVec3::new((x0 - 12) as f64, (hi + 22) as f64, (z0 - 12) as f64);
     let shot = Shot {
         camera: Some((eye, glam::Vec3::new(1.0, -0.38, 1.0))),
-        morph,
+        morph: morph.map(cubara_render::late::LateBands::drawn),
         ..Shot::default()
     };
     let _gpu = gpu_lifecycle::lock();
@@ -6915,7 +6951,7 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
     use cubara_voxel::{Face, Mesh, Vertex};
     let quad = |y: u32| {
         let at = |x: u32, z: u32, u_max, v_max| {
-            Vertex::new(x, y, z, 3, Face::PosY, 0, z, x).with_corner(u_max, v_max)
+            Vertex::new(x, y, z, 3, Face::PosY, 0).with_corner(u_max, v_max)
         };
         let mut mesh = Mesh {
             vertices: vec![
@@ -6964,7 +7000,7 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
 fn hour_wall() -> MeshedNode {
     use cubara_voxel::{Face, Mesh, Vertex};
     let at = |x: u32, y: u32, u_max, v_max| {
-        Vertex::new(x, y, 0, 3, Face::PosZ, 0, x, y).with_corner(u_max, v_max)
+        Vertex::new(x, y, 0, 3, Face::PosZ, 0).with_corner(u_max, v_max)
     };
     let mut mesh = Mesh {
         vertices: vec![
@@ -7182,6 +7218,619 @@ fn every_scene_shader_shows_one_hour() {
             eprintln!("{element} at {name}: in full fog at most {worst} of 255 off");
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// Daylight on a vertex (light step 7, design §6.3 and §10.3)
+// ---------------------------------------------------------------------
+
+/// The mean colour, in linear light, of the `side` pixels square in the
+/// middle of `frame`.
+fn middle_light(frame: &Frame, side: u32) -> [f32; 3] {
+    let (x0, y0) = ((frame.width - side) / 2, (frame.height - side) / 2);
+    let mut sum = [0.0f32; 3];
+    for y in y0..y0 + side {
+        for x in x0..x0 + side {
+            let i = ((y * frame.width + x) * 4) as usize;
+            for (c, sum) in sum.iter_mut().enumerate() {
+                *sum += linear_of(frame.pixels[i + c]);
+            }
+        }
+    }
+    sum.map(|s| s / (side * side) as f32)
+}
+
+/// [`hour_node`]'s floor, or its water, with the daylight `sky` on every
+/// corner (and as what the level above shows), seen from straight above.
+fn daylight_picture(water: bool, sky: u32, lighting: Lighting) -> Option<Frame> {
+    let mut node = hour_node(!water, water, false);
+    let vertices = match &mut node.water {
+        Some(water) => &mut water.mesh.vertices,
+        None => &mut node.mesh.vertices,
+    };
+    for v in vertices {
+        *v = v.with_sky(sky, sky);
+    }
+    let shot = Shot {
+        width: 128,
+        height: 128,
+        camera: Some((
+            glam::DVec3::new(8.0, 40.0, 8.0),
+            glam::Vec3::new(0.0, -1.0, 0.001),
+        )),
+        lighting,
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render([node], shot)
+}
+
+/// **A level of daylight is four fifths of the brightness on screen**
+/// (design §6.3): a floor whose corners hold level 14, 13 or 12 is `0.8^2.2`
+/// as bright in linear light for each level under 15, against the same floor
+/// at 15 -- which is the floor every picture had before there was light.
+/// Under the cave's floor a level makes no difference any more: 5 and 0 are
+/// one picture, dark and not black. Water dims with its light too.
+#[test]
+fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
+    let picture = |water: bool, sky: u32| daylight_picture(water, sky, clear_hour(None));
+    let Some(full) = picture(false, 15) else {
+        headless::skip_or_require_gpu("a_level_of_daylight_is_four_fifths_of_the_brightness");
+        return;
+    };
+    let full = middle_light(&full, 32);
+    for level in [14u32, 13, 12] {
+        let seen = middle_light(&picture(false, level).expect("a GPU"), 32);
+        let want = 0.8f32.powf(2.2 * (15 - level) as f32);
+        for c in 0..3 {
+            let got = seen[c] / full[c];
+            assert!(
+                (got / want - 1.0).abs() < 0.08,
+                "level {level}, channel {c}: {got} of full daylight, not {want}"
+            );
+        }
+    }
+    let (five, none) = (
+        middle_light(&picture(false, 5).expect("a GPU"), 32),
+        middle_light(&picture(false, 0).expect("a GPU"), 32),
+    );
+    for c in 0..3 {
+        assert!(
+            (five[c] - none[c]).abs() < 0.002,
+            "channel {c}: level 5 is {five:?} and level 0 {none:?}"
+        );
+        let floor = none[c] / full[c];
+        eprintln!("the darkest cave, channel {c}: {floor} of full daylight");
+        assert!(
+            (0.02..0.25).contains(&floor),
+            "channel {c}: the darkest cave is {floor} of full daylight"
+        );
+    }
+    let (open, shaded) = (
+        middle_light(&picture(true, 15).expect("a GPU"), 32),
+        middle_light(&picture(true, 12).expect("a GPU"), 32),
+    );
+    eprintln!("water at 15: {open:?}, at 12: {shaded:?}");
+    assert!(
+        (0..3).all(|c| shaded[c] < 0.9 * open[c]),
+        "water at level 12 is {shaded:?}, in the open {open:?}"
+    );
+}
+
+/// One hand-made face, 16 blocks square, that looks to `face` (a wall at the
+/// plane x = 0 for `PosX` and `NegX`, a ceiling at y = 0 for `NegY`), with the
+/// daylight `sky` on every corner, seen from straight before it.
+fn side_picture(face: cubara_voxel::Face, sky: u32, lighting: Lighting) -> Option<Frame> {
+    use cubara_voxel::{Face, Mesh, Vertex};
+    let ceiling = face == Face::NegY;
+    // `a` runs along x for a ceiling and up for a wall, z is z for both.
+    let at = |a: u32, z: u32, u_max, v_max| {
+        let (x, y) = if ceiling { (a, 0) } else { (0, a) };
+        Vertex::new(x, y, z, 3, face, 0)
+            .with_corner(u_max, v_max)
+            .with_sky(sky, sky)
+    };
+    let mut mesh = Mesh {
+        vertices: vec![
+            at(0, 0, false, false),
+            at(16, 0, true, false),
+            at(16, 16, true, true),
+            at(0, 16, false, true),
+        ],
+        indices: if face == Face::NegX {
+            vec![0, 2, 1, 0, 3, 2]
+        } else {
+            vec![0, 1, 2, 0, 2, 3]
+        },
+        ..Default::default()
+    };
+    mesh.group_by_face();
+    let (eye, look) = match face {
+        Face::PosX => ([20.0, 8.0, 8.0], glam::Vec3::NEG_X),
+        Face::NegX => ([-20.0, 8.0, 8.0], glam::Vec3::X),
+        Face::NegY => ([8.0, -20.0, 8.0], glam::Vec3::new(0.0, 1.0, 0.001)),
+        _ => panic!("no picture of a face that looks to {face:?}"),
+    };
+    let shot = Shot {
+        width: 128,
+        height: 128,
+        camera: Some((eye.into(), look)),
+        lighting,
+        ..Shot::default()
+    };
+    let node = MeshedNode {
+        mesh,
+        ..hour_node(false, false, false)
+    };
+    let _gpu = gpu_lifecycle::lock();
+    headless::render([node], shot)
+}
+
+/// **No hour shines into the dark, and the dark does not shine in the night**
+/// (design §6.3). The ground, a wall that looks to the sunset, one that looks
+/// away from it, a ceiling and water, at noon, at dusk and at midnight, from the
+/// open sky down to no daylight at all.
+///
+/// Where none reaches, each is its own colour in one and the same dark
+/// (`sky::dark`): drawn as a share of the hour's light on them, a cave is gold
+/// on one side and blue on the other while the sun sets over the mountain.
+/// Under the open sky each is in the hour's light and in nothing else, also the
+/// ceiling at midnight, which has less light than the dark. And no level is
+/// lighter than the one above it, so nothing glows out of a cave's depth.
+#[test]
+fn no_hour_shines_into_the_dark() {
+    use cubara_render::aggregate::{face_light, water_light};
+    use cubara_voxel::Face;
+    let water = cubara_render::materials::mean_color("water").expect("a texture");
+    let surfaces = [
+        "the ground",
+        "a wall to the west",
+        "a wall to the east",
+        "a ceiling",
+        "water",
+    ];
+    let picture = |what: &str, sky: u32, lighting: Lighting| match what {
+        "the ground" => daylight_picture(false, sky, lighting),
+        "a wall to the west" => side_picture(Face::NegX, sky, lighting),
+        "a wall to the east" => side_picture(Face::PosX, sky, lighting),
+        "a ceiling" => side_picture(Face::NegY, sky, lighting),
+        _ => daylight_picture(true, sky, lighting),
+    };
+    let hours_light = |what: &str, now: &Lighting| match what {
+        "the ground" => face_light(glam::Vec3::Y, now),
+        "a wall to the west" => face_light(glam::Vec3::NEG_X, now),
+        "a wall to the east" => face_light(glam::Vec3::X, now),
+        "a ceiling" => face_light(glam::Vec3::NEG_Y, now),
+        _ => water_light(glam::Vec3::Y, now) * cubara_render::sky::water_share(now, water.into()),
+    };
+    let noon = clear_hour(Some(0.5));
+    let mut red_at_dusk = Vec::new();
+    for what in surfaces {
+        let Some(open) = picture(what, 15, noon) else {
+            headless::skip_or_require_gpu("no_hour_shines_into_the_dark");
+            return;
+        };
+        // Its own colour: what noon shows of it, without noon's light.
+        let own = glam::Vec3::from(middle_light(&open, 32)) / hours_light(what, &noon);
+        for (name, t) in HOURS {
+            let now = clear_hour(Some(t));
+            let hour = hours_light(what, &now);
+            let dark = cubara_render::sky::dark(&now).min(hour);
+            let mut above = [255.0f32; 3];
+            for sky in [15u32, 14, 12, 8, 0] {
+                let frame = picture(what, sky, now).expect("a GPU");
+                let light = middle_light(&frame, 32);
+                let want = own * (hour * 0.8f32.powf(2.2 * (15 - sky) as f32)).max(dark);
+                let seen = light.map(srgb_of);
+                eprintln!("{what} at {name}, level {sky}: {light:?}, for {want}");
+                for c in 0..3 {
+                    // Chosen, not derived: a step and a half of the screen's 255.
+                    let off = (seen[c] - srgb_of(want[c])).abs();
+                    assert!(
+                        off <= 1.5,
+                        "{what} at {name}, level {sky}, channel {c}: {off} of 255 off"
+                    );
+                    assert!(
+                        seen[c] <= above[c] + 0.5,
+                        "{what} at {name}, channel {c}: {} at level {sky}, {} above it",
+                        seen[c],
+                        above[c]
+                    );
+                }
+                above = seen;
+                if name == "dusk" && sky == 15 {
+                    red_at_dusk.push(light[0] / light[2]);
+                }
+            }
+        }
+    }
+    // What makes that tell something: in the open the sunset has a side.
+    assert!(
+        red_at_dusk[1] > 2.0 * red_at_dusk[2],
+        "a wall to the west and one to the east are as red at dusk: {red_at_dusk:?}"
+    );
+}
+
+/// **A dark wall takes no haze** (design §6.3): the haze is daylight
+/// scattered on the way to the eye, and in a cave there is none. A wall 200
+/// blocks off in thick haze is paler than in clear air where it stands in
+/// daylight; where it holds no daylight it is the wall it is in clear air. The
+/// fog that hides where the drawn land ends is no light: it lies over a dark
+/// wall as over a lit one, in its own colour.
+#[test]
+fn a_dark_wall_takes_no_haze() {
+    let drawn = |sky: u32, hazy: bool, fog_end: f32| {
+        let mut node = hour_wall();
+        for v in &mut node.mesh.vertices {
+            *v = v.with_sky(sky, sky);
+        }
+        let density = if hazy { 1.0 / 200.0 } else { 0.0 };
+        let shot = Shot {
+            width: 128,
+            height: 128,
+            camera: Some((
+                glam::DVec3::new(8.0, 16.0, 200.0),
+                glam::Vec3::new(0.0, 0.0, -1.0),
+            )),
+            lighting: Lighting {
+                haze: cubara_render::haze::Haze {
+                    density,
+                    ..Default::default()
+                },
+                fog_end,
+                ..Lighting::default()
+            },
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        Some(middle_light(&headless::render([node], shot)?, 8))
+    };
+    let picture = |sky, hazy| drawn(sky, hazy, 0.0);
+    let Some(clear) = picture(15, false) else {
+        headless::skip_or_require_gpu("a_dark_wall_takes_no_haze");
+        return;
+    };
+    let off = |a: [f32; 3], b: [f32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+    let hazed = picture(15, true).expect("a GPU");
+    assert!(
+        off(clear, hazed) > 0.05,
+        "the haze does not show on a wall in daylight: {clear:?} and {hazed:?}"
+    );
+    let (dark, dark_hazed) = (
+        picture(0, false).expect("a GPU"),
+        picture(0, true).expect("a GPU"),
+    );
+    assert!(
+        off(dark, dark_hazed) < 0.004,
+        "a wall with no daylight is {dark:?} in clear air and {dark_hazed:?} in haze"
+    );
+    assert!(off(clear, dark) > 0.05, "the wall is not dark: {dark:?}");
+    let fog: [f32; 3] = Lighting::default().fog_color.into();
+    for sky in [0, 15] {
+        let fogged = drawn(sky, false, 100.0).expect("a GPU");
+        assert!(
+            off(fogged, fog) < 0.01,
+            "a wall at level {sky} in full fog is {fogged:?}, the fog {fog:?}"
+        );
+    }
+}
+
+/// The ground under a box of columns: its highest surface, plus one. Stone
+/// is laid from each column's own surface up to there, so that what is built
+/// on it stands on the land.
+fn footing(world: &mut World, x: std::ops::Range<i32>, z: std::ops::Range<i32>) -> i32 {
+    let stone = real_blocks().stone;
+    let columns = || x.clone().flat_map(|x| z.clone().map(move |z| (x, z)));
+    let top = columns()
+        .map(|(x, z)| world.surface_height(x, z))
+        .max()
+        .expect("a box has columns");
+    for (x, z) in columns() {
+        for y in world.surface_height(x, z) + 1..=top {
+            world.set_block(x, y, z, stone);
+        }
+    }
+    top + 1
+}
+
+/// The old land with a rock built on it and a tunnel dug into the rock from
+/// its west side: three blocks wide and high, 22 long. The middle of the
+/// tunnel's mouth, on its floor.
+fn land_with_a_tunnel() -> (World, glam::Vec3) {
+    let mut world = old_land();
+    let stone = real_blocks().stone;
+    let (x0, z0) = (40, 60);
+    let base = footing(&mut world, x0..x0 + 26, z0 - 5..z0 + 6);
+    for x in x0..x0 + 26 {
+        for z in z0 - 5..z0 + 6 {
+            for y in base..base + 9 {
+                world.set_block(x, y, z, stone);
+            }
+        }
+    }
+    for x in x0..x0 + 22 {
+        for z in z0 - 1..z0 + 2 {
+            for y in base + 2..base + 5 {
+                world.set_block(x, y, z, BlockId::AIR);
+            }
+        }
+    }
+    let mouth = glam::vec3(x0 as f32, (base + 2) as f32, z0 as f32 + 0.5);
+    (world, mouth)
+}
+
+/// What an eye at `eye` sees looking along `look`, of what stands within 48
+/// blocks: in the world's light, or (`lit` false) meshed without it.
+fn seen_from(world: &World, eye: glam::Vec3, look: glam::Vec3, lit: bool) -> Option<Frame> {
+    if lit {
+        return seen_at(world, eye, look, Lighting::default());
+    }
+    let shot = Shot {
+        camera: Some((eye.as_dvec3(), look)),
+        ..Shot::default()
+    };
+    let registry = real_registry();
+    let layers = TextureLayers::from_registry(&registry);
+    let layer_of = |name: &str| layers.layer_of(name);
+    let nodes = selection_within(eye, cubara_world::node::DEFAULT_RING_SCHEDULE, 48.0);
+    let blocks = real_blocks();
+    let nodes: Vec<MeshedNode> =
+        cubara_world::mesh::mesh_nodes_in(world, &registry, &layer_of, nodes, blocks, None)
+            .into_iter()
+            .filter_map(to_meshed_node)
+            .collect();
+    let _gpu = gpu_lifecycle::lock();
+    headless::render(nodes, shot)
+}
+
+/// What an eye at `eye` sees looking along `look`, of what stands within 48
+/// blocks, in the world's light and at the hour of `lighting`.
+fn seen_at(world: &World, eye: glam::Vec3, look: glam::Vec3, lighting: Lighting) -> Option<Frame> {
+    let shot = Shot {
+        camera: Some((eye.as_dvec3(), look)),
+        lighting,
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    render_selection_within(world, shot, schedule, 48.0)
+}
+
+/// **The evening and the night stay outside** (design §6.3, §7.1): the tunnel
+/// from eight blocks in, looking out to the west where the sun sets, and the
+/// house from before its window, both at 19:30 and at midnight. Outside the
+/// sky has its colours and the land takes them; inside, the rock is dark, and
+/// no redder in the evening than it is at noon. At midnight the opening is the
+/// lighter of the two from inside, and the room is no lamp from outside.
+#[test]
+fn the_evening_and_the_night_stay_outside() {
+    let (tunnel, mouth) = land_with_a_tunnel();
+    let (house, corner) = land_with_a_house(true);
+    let out = |t: f32| {
+        let eye = mouth + glam::vec3(8.0, 1.6, 0.0);
+        let look = glam::vec3(-1.0, 0.03, 0.05);
+        seen_at(&tunnel, eye, look, cubara_render::Sky::at(t))
+    };
+    let before = |t: f32| {
+        let eye = corner + glam::vec3(7.0, 1.9, -8.0);
+        let look = glam::vec3(-0.35, -0.02, 1.0);
+        seen_at(&house, eye, look, cubara_render::Sky::at(t))
+    };
+    let Some(noon) = out(0.5) else {
+        headless::skip_or_require_gpu("the_evening_and_the_night_stay_outside");
+        return;
+    };
+    // The rock at the tunnel's side by the eye: a strip at the picture's edge.
+    let rock = |frame: &Frame| {
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        let mut sum = [0.0f32; 3];
+        for y in h / 4..3 * h / 4 {
+            for x in 0..w / 16 {
+                let at = 4 * (y * w + x);
+                for (sum, value) in sum.iter_mut().zip(&frame.pixels[at..at + 3]) {
+                    *sum += linear_of(*value);
+                }
+            }
+        }
+        sum
+    };
+    let warmth = |[r, _, b]: [f32; 3]| r / b;
+    let day = warmth(rock(&noon));
+    for (name, t) in &HOURS[1..] {
+        let (inside, outside) = (out(*t).expect("a GPU"), before(*t).expect("a GPU"));
+        let rock = warmth(rock(&inside));
+        eprintln!("{name}: the rock's red against its blue is {rock:.3}, at noon {day:.3}");
+        assert_frame_golden(&format!("tunnel_looking_out_{name}"), Some(inside));
+        assert_frame_golden(&format!("house_{name}"), Some(outside));
+        assert!(
+            rock < 1.25 * day,
+            "{name}: the rock inside is {rock:.3} red against blue, at noon {day:.3}"
+        );
+    }
+}
+
+/// **A cave is dark and its mouth is not** (design §10.3), in four pictures
+/// of a tunnel dug into rock: its mouth from outside, ten blocks in and
+/// looking on, at its end, and from its end back to the daylight. Light that
+/// leaks through rock, or haze that paints a dark wall, lights the end; a
+/// floor that is too low makes it black, where a player must still tell one
+/// rock from the next (§6.3). Without light the end is as bright as the day.
+#[test]
+fn a_cave_is_dark_and_its_mouth_is_not() {
+    let (world, mouth) = land_with_a_tunnel();
+    let eyes = glam::vec3(0.0, 1.6, 0.0);
+    let (west, east) = (glam::Vec3::NEG_X, glam::Vec3::X);
+    let end = mouth + eyes + 19.5 * east;
+    let Some(outside) = seen_from(&world, mouth + eyes + 7.0 * west, east, true) else {
+        headless::skip_or_require_gpu("a_cave_is_dark_and_its_mouth_is_not");
+        return;
+    };
+    let ten_in = seen_from(&world, mouth + eyes + 10.5 * east, east, true).expect("a GPU");
+    let look = glam::vec3(1.0, -0.2, 0.3);
+    let deep = seen_from(&world, end, look, true).expect("a GPU");
+    let back = seen_from(&world, end, west, true).expect("a GPU");
+    let unlit = seen_from(&world, end, look, false).expect("a GPU");
+
+    let (day, on, dark, without) = (
+        mean_luma(&outside),
+        mean_luma(&ten_in),
+        mean_luma(&deep),
+        mean_luma(&unlit),
+    );
+    eprintln!("mean luma: outside {day:.1}, ten in {on:.1}, at the end {dark:.1}, without light {without:.1}");
+    assert_frame_golden("tunnel_mouth", Some(outside));
+    assert_frame_golden("tunnel_ten_in", Some(ten_in));
+    assert_frame_golden("tunnel_end", Some(deep));
+    assert_frame_golden("tunnel_looking_out", Some(back));
+    assert!(dark < 75.0, "the end of the tunnel is {dark:.1} of 255");
+    assert!(dark > 8.0, "the end of the tunnel is black: {dark:.1}");
+    assert!(on < day - 30.0, "ten in is {on:.1}, outside {day:.1}");
+    assert!(
+        without > dark + 30.0,
+        "without light the end is {without:.1}, with it {dark:.1}"
+    );
+}
+
+/// Lets the water of `world` run by the game's rule (`cubara_world::fluid`)
+/// until it has settled, in the box from `low` up to `high`, as if there were
+/// rock all round that.
+fn let_it_run(world: &mut World, low: [i32; 3], high: [i32; 3]) {
+    use cubara_world::fluid::{block_of, code_of, next, FluidView, OPEN, SOLID};
+    struct Cells(std::collections::BTreeMap<[i32; 3], u8>);
+    impl FluidView for Cells {
+        fn cell(&self, p: [i32; 3]) -> u8 {
+            self.0.get(&p).copied().unwrap_or(SOLID)
+        }
+        fn gen(&self, _: [i32; 3]) -> u8 {
+            OPEN
+        }
+    }
+    let blocks = real_blocks();
+    let mut cells = Cells(Default::default());
+    for x in low[0]..high[0] {
+        for y in low[1]..high[1] {
+            for z in low[2]..high[2] {
+                let code = code_of(world.block_at(x, y, z, blocks), OPEN, &blocks);
+                cells.0.insert([x, y, z], code);
+            }
+        }
+    }
+    loop {
+        let open = cells.0.iter().filter(|c| *c.1 != SOLID);
+        let after = open.map(|(&p, &was)| (p, was, next(&cells, p)));
+        let changes: Vec<_> = after.filter(|c| c.1 != c.2).collect();
+        if changes.is_empty() {
+            return;
+        }
+        for ([x, y, z], _, code) in changes {
+            cells.0.insert([x, y, z], code);
+            world.set_block(x, y, z, block_of(code, &blocks));
+        }
+    }
+}
+
+/// The old land with a rock on it and a cave through the rock, three blocks
+/// wide and high and 22 long, that comes down to its mouth in the west by a
+/// step every seven blocks. From a spring at its end a brook has run down it
+/// and out of its mouth, and falls four blocks to a flat before the rock. The
+/// middle of the mouth, on the cave's floor.
+fn land_with_a_brook() -> (World, glam::Vec3) {
+    let mut world = old_land();
+    let blocks = real_blocks();
+    let (x0, z0) = (40, 60);
+    let base = footing(&mut world, x0 - 8..x0 + 26, z0 - 5..z0 + 6);
+    let floor = |k: i32| base + 4 + k / 7;
+    for (x, z) in (x0..x0 + 26).flat_map(|x| (z0 - 5..z0 + 6).map(move |z| (x, z))) {
+        let k = x - x0;
+        for y in base..base + 12 {
+            let hollow = k < 22 && (z - z0).abs() <= 1 && (0..3).contains(&(y - floor(k)));
+            world.set_block(x, y, z, if hollow { BlockId::AIR } else { blocks.stone });
+        }
+    }
+    world.set_block(x0 + 21, floor(21), z0, blocks.water);
+    let (low, high) = ([x0 - 10, base - 10, z0 - 9], [x0 + 22, base + 12, z0 + 10]);
+    let_it_run(&mut world, low, high);
+    (
+        world,
+        glam::vec3(x0 as f32, floor(0) as f32, z0 as f32 + 0.5),
+    )
+}
+
+/// **A brook is in the light of its cave** (design §9.2), in two pictures: from
+/// near its spring down the cave to the daylight, by day; and where it falls out of
+/// the mouth, at midnight, when its foam is no lamp.
+#[test]
+fn a_brook_is_in_the_light_of_its_cave() {
+    let (world, mouth) = land_with_a_brook();
+    let inside = mouth + glam::vec3(16.5, 2.0 + 1.62, 0.9);
+    let day = seen_at(
+        &world,
+        inside,
+        glam::vec3(-1.0, -0.25, -0.03),
+        Lighting::default(),
+    );
+    assert_frame_golden("brook_in_a_cave", day);
+    let outside = mouth + glam::vec3(-6.5, 1.62 - 4.0, 4.5);
+    let look = glam::vec3(6.0, -0.4, -4.5);
+    let night = seen_at(&world, outside, look, cubara_render::Sky::at(0.0));
+    assert_frame_golden("brook_at_midnight", night);
+}
+
+/// The old land with a house of stone on it, seven blocks square inside and
+/// four high, with a window two blocks square in its north wall (or none):
+/// the corner of its floor, inside.
+fn land_with_a_house(window: bool) -> (World, glam::Vec3) {
+    let mut world = old_land();
+    let stone = real_blocks().stone;
+    let (x0, z0) = (-40, 60);
+    let base = footing(&mut world, x0 - 1..x0 + 8, z0 - 1..z0 + 8);
+    for x in x0 - 1..x0 + 8 {
+        for z in z0 - 1..z0 + 8 {
+            for y in base..base + 6 {
+                let inside = (x0..x0 + 7).contains(&x)
+                    && (z0..z0 + 7).contains(&z)
+                    && (base + 1..base + 5).contains(&y);
+                world.set_block(x, y, z, if inside { BlockId::AIR } else { stone });
+            }
+        }
+    }
+    if window {
+        for x in [x0 + 3, x0 + 4] {
+            for y in [base + 2, base + 3] {
+                world.set_block(x, y, z0 - 1, BlockId::AIR);
+            }
+        }
+    }
+    (world, glam::vec3(x0 as f32, (base + 1) as f32, z0 as f32))
+}
+
+/// **A house is lit by its window** (design §2: "light falling in through a
+/// hole"): inside a house of stone, from its south wall, the window is bright
+/// and the floor and walls beside it take its light, fading into the corners.
+/// With the window bricked up the room is the darkest cave.
+#[test]
+fn a_house_is_lit_by_its_window() {
+    let look = glam::vec3(-0.35, -0.15, -1.0);
+    let inside = |window: bool| {
+        let (world, corner) = land_with_a_house(window);
+        seen_from(&world, corner + glam::vec3(4.5, 1.6, 6.5), look, true)
+    };
+    let Some(lit) = inside(true) else {
+        headless::skip_or_require_gpu("a_house_is_lit_by_its_window");
+        return;
+    };
+    let shut = inside(false).expect("a GPU");
+    let (with, without) = (mean_luma(&lit), mean_luma(&shut));
+    eprintln!("mean luma: with the window {with:.1}, bricked up {without:.1}");
+    assert_frame_golden("house_window", Some(lit));
+    assert_frame_golden("house_no_window", Some(shut));
+    assert!(
+        with > without + 4.0,
+        "the window lights the room: {with:.1} with it, {without:.1} bricked up"
+    );
+    assert!(
+        (8.0..75.0).contains(&without),
+        "a room with no window is {without:.1} of 255"
+    );
 }
 
 /// Pixels whose brightness steps by more than [`RIDGE_STEP`] from the pixel
@@ -8088,12 +8737,11 @@ fn a_cloud_far_off_hides_the_suns_face() {
 /// A midnight at which the world of seed 7 has heavy clouds.
 const HEAVY_NIGHT: f64 = 30.0;
 
-/// Three things lying on grass: a block, a tool and a pile of three lumps,
-/// each caught at its own turn.
-#[test]
-fn things_lie_on_the_grass() {
+/// Three things lying on grass in the old land: a block, a tool and a pile of
+/// three lumps, each caught at its own turn, and each in the daylight `sky`
+/// says the place it lies at has.
+fn things_on_the_grass(world: &World, sky: &dyn Fn([f64; 3]) -> u8) -> Shot {
     use cubara_render::{FloorItem, FloorLook, FloorLooks};
-    let world = old_land();
     let blocks = real_blocks();
     let grass = real_registry().id_of("cubara:grass").expect("grass");
     // The top of the ground under a spot.
@@ -8109,15 +8757,19 @@ fn things_lie_on_the_grass() {
         );
         y + 1
     };
-    let lying = |key: u64, kind: u16, count: u8, x: f64, z: f64| FloorItem {
-        key,
-        kind,
-        count,
-        pos: [
+    let lying = |key: u64, kind: u16, count: u8, x: f64, z: f64| {
+        let pos = [
             x,
             ground(x.floor() as i32, z.floor() as i32) as f64 + 0.125,
             z,
-        ],
+        ];
+        FloorItem {
+            key,
+            kind,
+            count,
+            pos,
+            sky: sky(pos),
+        }
     };
     let tile = |name: &str| cubara_render::load_icon(name).expect(name);
     let looks = FloorLooks {
@@ -8152,7 +8804,81 @@ fn things_lie_on_the_grass() {
         ],
         time: 0.4,
     };
+    shot
+}
+
+/// **`things_on_the_grass`**: three things on the floor, each in the daylight
+/// of the block it lies in, read as the game reads it (`Game::floor_sky` in
+/// the app: the light its chunk is meshed in). This grass is in the shade of
+/// a tree, so the things are in it too.
+#[test]
+fn things_lie_on_the_grass() {
+    let world = old_land();
+    let land = cubara_world::light::FactsCache::new(real_blocks(), &real_registry());
+    let sky = |pos: [f64; 3]| {
+        let cell = pos.map(|c| c.floor() as i32);
+        let mut room = cubara_world::light::LightRoom::default();
+        cubara_world::light::light_at(&world, &land, cell, &mut room).sky
+    };
+    let shot = things_on_the_grass(&world, &sky);
+    // What the picture should show, said beside it: the light each lies in,
+    // and what stands over the middle one.
+    let lying: Vec<([f64; 3], u8)> = shot.floor.items.iter().map(|i| (i.pos, i.sky)).collect();
+    let [x, y, z] = lying[1].0.map(|c| c.floor() as i32);
+    let registry = real_registry();
+    let over: Vec<&str> = (y..y + 24)
+        .map(|y| world.block_at(x, y, z, real_blocks()))
+        .filter_map(|block| registry.name_of(block))
+        .filter(|name| *name != "cubara:air")
+        .collect();
+    eprintln!("things_on_the_grass: {lying:?}; over the middle one: {over:?}");
     assert_golden("things_on_the_grass", &world, shot);
+}
+
+/// **A thing on the floor is as dark as the block it lies in**
+/// (`docs/LIGHT.md` §9.5): drawn in full daylight whatever stands over it, a
+/// lump of ore glows on the floor of a cave. The same three things in full
+/// daylight, three levels under it and in none; the pixels the three frames
+/// differ in are the things'. Three levels are 0.8 x 0.8 x 0.8 of the
+/// brightness, as on a block's face, and no daylight is the cave's floor:
+/// far darker, and not black.
+#[test]
+fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
+    let world = old_land();
+    let drawn = |sky: u8| render_world(&world, things_on_the_grass(&world, &|_| sky));
+    let (Some(day), Some(dim), Some(dark)) = (drawn(15), drawn(12), drawn(0)) else {
+        headless::skip_or_require_gpu("a_thing_on_the_floor_is_as_dark_as_where_it_lies");
+        return;
+    };
+    let lumas = |f: &Frame| -> Vec<u32> {
+        let pixels = f.pixels.as_chunks::<4>().0;
+        pixels.iter().map(|p| luma(&p[..])).collect()
+    };
+    let (day, dim, dark) = (lumas(&day), lumas(&dim), lumas(&dark));
+    let things: Vec<usize> = (0..day.len())
+        .filter(|&i| day[i].abs_diff(dark[i]) > u32::from(TOLERANCE))
+        .collect();
+    assert!(
+        things.len() > 2000,
+        "the things' light changed {} pixels: they are not drawn in it",
+        things.len()
+    );
+    let mean = |of: &[u32]| things.iter().map(|&i| of[i] as f64).sum::<f64>() / things.len() as f64;
+    let (day, dim, dark) = (mean(&day), mean(&dim), mean(&dark));
+    eprintln!(
+        "things on the floor: {} pixels, mean luma {day:.1} in daylight, {dim:.1} three levels down, {dark:.1} in none",
+        things.len()
+    );
+    assert!(
+        (0.45..0.58).contains(&(dim / day)),
+        "three levels down a thing is {:.3} as bright, not 0.8 x 0.8 x 0.8 = 0.512",
+        dim / day
+    );
+    assert!(
+        dark < 0.45 * day && dark > 0.1 * day,
+        "in no daylight a thing is {:.3} as bright: the cave's floor is far darker and not black",
+        dark / day
+    );
 }
 
 /// A flat bit of grass in the old land.

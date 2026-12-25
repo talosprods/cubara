@@ -390,6 +390,10 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-24 | #368, the gate itself: `cargo run --release -- --bench gate`, beside main (`58e1b241`) on the same machine: **pending (lead)**, because the Mac was in use. It has no hour and so no sky; a corner that carries haze no longer works a colour out by its direction then, and a corner of a block reads its light from the frame's uniform where it worked it out | pending | pending | pending | pending | pending | *(this PR)* |
 | 2026-12-24 | #368, the sky at Low, by day and by night: `cargo run --release -- --bench gate --time 12:00 --far-quality low` and the same with `--time 00:00`, beside main (`58e1b241`) on the same machine: **pending (lead)**, because the Mac was in use. Low has no clouds unless they are chosen (`--sky clouds`). A pixel of sky is one sample of the finished sky where main has the haze's one colour; the clock stands still in this bench, so nothing of that sky is drawn anew (with it running a quarter of it at a time, whole every 0.3 s) | pending | pending | pending | pending | pending | *(this PR)* |
 | 2026-12-24 | #346, water that runs in the game (`WATER_FLOW.md` S4 and S5): `cargo run --release -- --bench edits`, its `EDITS:` line beside main's (`aeb15090`) and its four `FLUIDS:` lines; and `--bench 64` beside main, where no water is touched and nothing should move: **pending (lead)**, because other agents were running on the Mac. On one of GitHub's Linux machines, which only says how the runs compare: a flood of a hundred springs 0.043 ms a tick, p99 0.197; a river's bank dug four times a second 0.091 ms, p99 1.1; dry ground 0.011 ms | pending | pending | pending | pending | pending | *(this PR)* |
+| 2026-12-24 | **Gate eye: valley** with the light of blocks (#361, `LIGHT.md` steps 4 and 7), main `aeb15090` then the light `0eb051f0`, 2 runs each. Low: **`GATE`** missed by the peak, see the note¹⁴⁵ | -- | -- | Low 1,520 / 1,513 to 1,493 / 1,499 (-1.3%); High 1,422 / 1,422 to 1,399 / 1,407 (-1.3%) | -- | -- | *(this PR)* |
+| 2026-12-24 | Gate eye: pass, the same runs¹⁴⁵ | -- | -- | Low 1,031 / 1,029 to 1,022 / 1,021 (-0.8%); High 1,003 / 1,009 to 997 / 999 (-0.8%) | -- | -- | *(this PR)* |
+| 2026-12-24 | **Gate eye: peak**, the same runs: **under the gate at Low with the light**¹⁴⁵ | -- | -- | Low 1,001 / 1,001 to 993 / 993 (-0.8%); High 968 / 973 to 967 / 964 (-0.5%) | -- | -- | *(this PR)* |
+| 2026-12-24 | Gate eye: flight, the same runs; the Low pair is not understood yet¹⁴⁵ | 0 | -- | Low 4,706 / 4,825 to 1,236 / 1,240 (-74%); High 4,615 / 4,603 to 4,500 / 4,575 (-1.6%) | -- | -- | *(this PR)* |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 
@@ -1546,6 +1550,18 @@ the whole frame in the game's own loop (`--bench walk`) in ⁸³.
 | 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path down`); 0 holes, 0 flicker, 0 first load¹³⁸ | down, 2 runs | 0.08% / 0.08% | 0.95% / 0.94% | 0% / 0% | 3.5 / 3.5 ms | *(this PR)* |
 | 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path peak`); 0 holes, 0 flicker, 0 first load¹³⁸ | toward the peak, 2 runs | 0.04% / 0.04% | 0.23% / 0.23% | 0% / 0% | 4.8 / 3.4 ms | *(this PR)* |
 | 2026-12-24 | **macOS, Apple M3**, between a canyon's walls (`--path canyon`), 1280×720; 1 hole frame in 1,196 / 1,197¹⁴³ | canyon, 2 runs | 0.36% / 0.41% | 1.75% / 2.60% | 10% / 12% | 2.9 / 2.9 ms | `55d3730e` |
+
+### A fast flight — what a frame costs while the detail changes (`--bench flight`)
+
+Canyon walls, 73 blocks/s, 12 s. CPU a frame and the frames slower than 60 FPS
+(#492¹⁴⁶). Only the Windows laptop so far.
+
+| Date | Change | CPU/frame mean | CPU/frame p99 | Frames over 16.7 ms | Commit |
+|---|---|---|---|---|---|
+| 2026-12-24 | **Windows, RTX 4060**, main before the dissolve¹⁴⁶ | 7.95 ms | 30.1 ms | 52 of 367 | `6e082a42` |
+| 2026-12-24 | **Windows, RTX 4060**, blocks dissolve (#612)¹⁴⁶ | 7.00 ms | 28.7 ms | 41 of 445 | *(#612)* |
+| 2026-12-24 | **Windows, RTX 4060**, the far land answers a change of detail for less¹⁴⁶ | 5.04 / 5.46 ms | 19.4 / 26.1 ms | 14 of 486 / 22 of 468 | *(this PR)* |
+| 2026-12-24 | **Windows, RTX 4060**, the same with level 0 farther out, which stays off¹⁴⁶ | 8.04 / 8.21 ms | 34.3 / 32.7 ms | 50 of 413 / 55 of 409 | *(this PR, switched on)* |
 
 ### Holes while flying — nothing drawn where land belongs (`--bench flight`)
 
@@ -4199,6 +4215,12 @@ Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured
 
 ¹⁴⁴ **A strip's far patches cut from packed ones, and main at noon and at midnight, on the Windows laptop** (#589; 2026-12-24, i7-12650H / RTX 4060, Vulkan, on AC at 97%, nothing compiled, no agents; thermal state not reported by the platform). Two screens attached, the laptop's own and one of 5120x1440 at 120 Hz, the second on the RTX 4060. The flights and each first gate run: 03:36 to 04:01. The rest: 10:53 to 11:30, most likely with the screens off, each program kept off the efficiency cores from outside (see "How to record a run").
 
+¹⁴⁶ **A fast flight while the far land answers a change of detail** (#492; 2026-12-24, i7-12650H / RTX 4060 Laptop, Vulkan,
+a quiet machine). 12 s of `--bench flight` between a canyon's walls at 73 blocks/s. Main and the dissolve alone are one
+run each; the two rows of this change are two runs each, both given. Taken on the land of #606, before the sky (#615)
+and running water's look (#617) were in main, so they compare with each other and not with a later run. **Pending: the
+rows of the Apple M3 and of the Linux laptop.** Runs of this flight have differed by up to a third.
+
 - **The flight between a canyon's walls** (`--bench flight --path canyon`), before (`60ec5d7`) and after (`8660a8e`) in turn, three runs of each:
 
 | | Before, runs 1 / 2 / 3 | After, runs 1 / 2 / 3 |
@@ -4215,3 +4237,9 @@ Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured
 - **Runs thrown away**: the same measurements from 06:20 to 08:17 ran on the efficiency cores. One binary read 4,647 FPS in the valley at 03:51 and 3,081 at 06:24, and its work a frame in the canyon went from 4 to 20 ms.
 - **Older rows of this laptop**: a gate row taken on those cores would read a CPU/frame about twice as high as its neighbours. None of the gate rows of 2026-12-21 to 2026-12-24 does.
 - The M3 is not measured.
+
+¹⁴⁵ **What the light of blocks costs a frame on the Mac** (#361; 2026-12-24, 13:32 to 14:26, Apple M3, 8 GB, Metal, on AC, quiet). `--bench gate` at 1920x1080, main `aeb15090` against `0eb051f0` (the light with main's running water not yet in it), two rounds each; frames a second.
+
+- **With the light the Mac misses the gate at the peak at Low, by 0.7%** (993 where 1,000 is asked). Main had one frame in a thousand of room there (1,001). Taking that room back is a lane of its own.
+- The other three eyes hold the gate at Low with the light.
+- **The flight at Low fell to a quarter and is not understood yet**: the processor does the same work and draws the same triangles. At High it moved 1.6%. It is measured again tonight; do not build on that pair.

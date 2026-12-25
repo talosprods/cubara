@@ -289,7 +289,9 @@ space**. Two problems, one immediate and one structural:
 Phase 1 format — three `u32`, **12 bytes**, positions local to the node
 (**16 bytes, four words, since the colour morph**:
 `docs/PHASE3_ARCHITECTURE.md` §9.6; word 2's spare bits went to the distance
-morph, #380, and word 1's to its latent risers):
+morph, #380, and word 1's to its latent risers; **words 0 and 1 were packed
+anew for the light**, `docs/LIGHT.md` §6.2: positions in eight bits, no stored
+tile -- it follows from the position -- and the light in the bits that freed):
 
 ```
 word 0:  x:10  y:10  z:10  ao:2          // node-local lattice coords

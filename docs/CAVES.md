@@ -461,7 +461,7 @@ above the main levels, they should be a few percent [E]. Step 5 counts with `exa
   fall [E]. Step 5 here counts it on the game's land and hands it to LIGHT's step 7, whose own first commit wants a cave country to count on.
 - **Coarse light** (LIGHT §5.4) is weakest in a bent cave mouth at a coarse level. The coarse levels draw only sinkholes: straight, at most 24 deep.
 - Cave water is dark and changes no light (LIGHT §9.2, §9.3). No cave piece emits light: there is no lava in a cave.
-- This design leans on `CAVE_FLOOR` staying at 0.08 until the torch exists: the colours of the layers in a wall are how he reads a cave (§5).
+- This design leans on `CAVE_FLOOR` (LIGHT §6.3) staying where the rock can just be told, until the torch exists: the colours of the layers in a wall are how he reads a cave (§5).
 
 ### 8.2 Flowing water (`WATER_FLOW.md`, not in main; #345 to #347)
 

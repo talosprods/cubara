@@ -2072,6 +2072,14 @@ impl FarStreaming {
         self
     }
 
+    /// Draw the far terrain out to `radius` in place of [`FAR_VIEW_RADIUS`]:
+    /// for a test that needs patches, not the horizon.
+    #[cfg(test)]
+    pub fn with_radius(mut self, radius: f64) -> Self {
+        self.plan.radius = radius;
+        self
+    }
+
     /// Draw with the quality's quads, error bound and floor `scale` times as
     /// wide on screen as it names them, in place of [`FAR_QUAD_SCALE`]
     /// (`--far-quad-scale`). Before the first frame: patches already drawn
