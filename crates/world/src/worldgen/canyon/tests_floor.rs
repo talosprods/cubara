@@ -63,6 +63,8 @@ struct Waters {
     /// one that runs: by how many, the higher column and what the canyon says of either.
     steep: Vec<(i32, [i32; 2], Water, Water)>,
     runs_down: Vec<(i32, [i32; 2], Water, Water)>,
+    /// Where water runs that the canyon has a word in.
+    runs: Vec<[i32; 2]>,
     /// How much farther a floor has come down under the valley's ground than in the column
     /// beside it, at most, 1/256 block, and where.
     sheer: (i32, [i32; 2]),
@@ -224,6 +226,9 @@ impl Floored {
                 continue;
             };
             out.wet += 1;
+            if runs && own != Water::Land {
+                out.runs.push(p);
+            }
             for (surface, other, its) in beside.into_iter().flatten() {
                 match other {
                     Some(other) => {
@@ -316,7 +321,7 @@ impl Floored {
                 let here = at.map(|v| v.floor() as i32);
                 let gap = if p.trunk {
                     match self.lifted(here) {
-                        share if share >= 1.0 => 12.0 * r,
+                        share if share >= 1.0 => 4.0 * r,
                         _ => 1.5 * r,
                     }
                 } else {
@@ -436,6 +441,8 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
             no_cave_lies_open_under_the_river,
             a_side_river_runs_on_into_the_water,
             every_lip_can_be_waded_and_walked_up,
+            the_valley_does_not_show_through,
+            a_bank_is_not_rounded_before_the_lift,
             no_water_hangs,
             no_column_is_dry_between_two_in_the_water,
             the_bounds_hold,
@@ -460,6 +467,8 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
             no_cave_lies_open_under_the_river,
             a_side_river_runs_on_into_the_water,
             every_lip_can_be_waded_and_walked_up,
+            the_valley_does_not_show_through,
+            a_bank_is_not_rounded_before_the_lift,
             no_water_hangs,
             no_column_is_dry_between_two_in_the_water,
             the_bounds_hold,
@@ -478,19 +487,22 @@ fn a_canyon_of_the_game_with_islands_in_its_river() {
             the_islands_are_few_long_and_green,
             no_cave_opens_in_an_island_or_a_beach,
             the_rock_round_the_river_is_whole,
+            the_valley_does_not_show_through,
+            a_tree_asks_for_a_floor_only_where_a_canyon_is,
             no_water_hangs,
             no_column_is_dry_between_two_in_the_water,
         ],
     );
 }
 
-const GREEN: [Check; 11] = checks![
+const GREEN: [Check; 12] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
     it_has_a_river_of_its_own_and_red_sand_at_its_walls,
     a_side_river_runs_on_into_the_water,
     a_brook_runs_out_into_its_river,
+    a_brook_is_there_from_afar,
     no_water_hangs,
     no_column_is_dry_between_two_in_the_water,
     the_bounds_hold,
@@ -1238,6 +1250,104 @@ fn the_rivers_end_at_its_edge(c: &Floored) {
     assert!(still > 30 && dry > 1_500, "{}: {still} {dry}", c.what);
 }
 
+/// Where a river fills the canyon the valley whose ground is gone does not come up through
+/// it, however high that stood over the pool: what lies under water beside a low valley does
+/// so beside one 40 blocks high, but for the slope down to a floor.
+fn the_valley_does_not_show_through(c: &Floored) {
+    const HIGH: i32 = 40;
+    let floor = c.walls.floor().expect("a floor");
+    let (mut all, mut shows) = (0, Vec::new());
+    for lo in floor.cells() {
+        for k in 0..16 * 16 {
+            let [x, z] = [lo[0] + k % 16 * 4, lo[1] + k / 16 * 4];
+            let Water::Pool(level) = floor.under(0, x, z).water else {
+                continue;
+            };
+            let [low, high] = [2, HIGH].map(|over| floor.under((level + over) * 256, x, z));
+            if !low.inside || low.ground >= level * 256 || c.lifted([x, z]) < 1.0 {
+                continue;
+            }
+            all += 1;
+            if high.ground >= level * 256 && high.cover != Cover::Bare {
+                shows.push(([x, z], level, high.ground));
+            }
+        }
+    }
+    let some = &shows[..shows.len().min(6)];
+    eprintln!("{}: {} of {all} show the valley", c.what, shows.len());
+    assert!(shows.is_empty(), "{}: {some:?}", c.what);
+    assert!(all > 5_000, "{}: {all} places in the water", c.what);
+}
+
+/// Of the land without a canyon nothing is asked for a tree but whether a canyon lifts it:
+/// 24 rolls of a tree on every column there would ask for the floor each time.
+fn a_tree_asks_for_a_floor_only_where_a_canyon_is(c: &Floored) {
+    let (mut without, mut on_a_floor) = (0, 0);
+    for i in 0..4_000 {
+        let r = |salt: u64| ((hash(salt, i, 0) >> 20) % CELL as u64) as i32;
+        let [x, z] = [r(1) - CELL as i32, r(2)];
+        let lifted = c.f.plan.canyons.iter().any(|c| c.lift_at(x, z) != 0);
+        assert_eq!(c.gen.reads_a_floor(x, z), lifted, "at {x} {z}");
+        *(if lifted {
+            &mut on_a_floor
+        } else {
+            &mut without
+        }) += 1;
+    }
+    assert!(without > 2_000 && on_a_floor > 20, "{without} {on_a_floor}");
+}
+
+/// What runs down on a floor is water at the coarser levels too: a cell two or four blocks
+/// wide that is a river's at that width has the water of its middle column.
+fn a_brook_is_there_from_afar(c: &Floored) {
+    let (mut cells, mut drawn) = (0, 0);
+    for w in [2, 4] {
+        let mut seen = HashSet::new();
+        for p in c.water().runs.iter().step_by(7) {
+            let at = p.map(|v| v.div_euclid(w) * w);
+            let middle = at.map(|v| v + w / 2);
+            if !seen.insert(at) || c.lifted(middle) == 0.0 {
+                continue;
+            }
+            let own = c.gen.ground_at(middle[0], middle[1]);
+            let water = own.water.filter(|_| own.flow != 0);
+            let cell = c.gen.river_cell(at[0], at[1], w);
+            if cell.is_some() {
+                assert_eq!(cell, water, "{}: {w} wide at {at:?}", c.what);
+            }
+            cells += usize::from(water.is_some());
+            drawn += usize::from(cell.is_some());
+        }
+    }
+    eprintln!("{}: {drawn} of {cells} cells of a brook", c.what);
+    assert!(
+        cells > 20 && drawn * 2 > cells,
+        "{}: {drawn} of {cells} drawn",
+        c.what
+    );
+}
+
+/// The ground the lift is given of a river's bank is not a whole number of blocks: a column
+/// beside it that the river does not reach has it as the plane does, and of two rounded in
+/// another way one lies a block lower and under water, or stands out of it alone.
+fn a_bank_is_not_rounded_before_the_lift(c: &Floored) {
+    let (mut banks, mut whole) = (0, 0);
+    let r = c.by_kind(160.0, 60.0);
+    for at in c.meetings(r) {
+        let tile = c.tile(at, r);
+        for [x, z] in disc(at, r).step_by(5) {
+            let (g, river) = tile.carved_at(x, z);
+            if river.is_some_and(|b| b.water.is_none()) {
+                banks += 1;
+                whole += usize::from(g.rem_euclid(256) == 0);
+            }
+        }
+    }
+    eprintln!("{}: {whole} of {banks} banks are whole blocks", c.what);
+    assert!(banks > 400, "{}: {banks} banks", c.what);
+    assert!(whole * 10 < banks, "{}: {whole} of {banks}", c.what);
+}
+
 /// At each place where one pool runs over into the next: on foot, a step of a block at
 /// most, in water a block deep at most, from one wall's foot to the other's, and from the
 /// lower pool up to the higher.
@@ -1471,18 +1581,18 @@ fn no_water_hangs_in_eighty_canyons() {
             c.look_everywhere(&mut seen);
             canyons.fetch_add(1, Ordering::Relaxed);
             it_hangs_nowhere(&c, &seen);
+            if seen.wet > 0 {
+                no_row_of_dots_stands_in_it(&c, &seen);
+            }
         }
     });
     assert_eq!(canyons.into_inner(), 80);
 }
 
-/// Where the land's river meets the floor, and at the lips, there are no dots: a bank is a
-/// bank, and no row of columns stands dry with water on all sides. A lone one may, a stone
-/// in the shallows, where the ground is as uneven as the land's. And between water that runs
-/// by the land's rule and ground the floor may lower there is always a column where the floor
-/// has its say on the water and leaves the ground alone, which is why nothing hangs there.
-fn no_column_is_dry_between_two_in_the_water(c: &Floored) {
-    let w = c.water();
+/// There are no dots in the water: a bank is a bank, and no row of columns stands dry with
+/// water on all sides. A lone one may, a stone in the shallows, where the ground is as uneven
+/// as the land's.
+fn no_row_of_dots_stands_in_it(c: &Floored, w: &Waters) {
     let some = &w.dots[..w.dots.len().min(8)];
     eprintln!("{}: {} dry in the water, {some:?}", c.what, w.dots.len());
     for (k, a) in w.dots.iter().enumerate() {
@@ -1497,6 +1607,15 @@ fn no_column_is_dry_between_two_in_the_water(c: &Floored) {
         c.what,
         w.dots.len()
     );
+}
+
+/// Where the land's river meets the floor, and at the lips, no column stands dry between two
+/// in the water. And between water that runs by the land's rule and ground the floor may lower
+/// there is always a column where the floor has its say on the water and leaves the ground
+/// alone, which is why nothing hangs there.
+fn no_column_is_dry_between_two_in_the_water(c: &Floored) {
+    let w = c.water();
+    no_row_of_dots_stands_in_it(c, w);
     let some = &w.beside[..w.beside.len().min(6)];
     assert!(
         some.is_empty(),
@@ -1889,7 +2008,7 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
                                 let (ground, top) = own(land);
                                 return (ground, top.map(|top| Wet { top, runs: true }));
                             }
-                            let pool = (level, level * 256 + bed);
+                            let pool = (level, bed, i32::MIN / 2);
                             let (ground, word) = by_a_pool(land.0 * 256, pool, (cut, into), next);
                             word.meets(ground.div_euclid(256), land.1)
                         };
@@ -1925,6 +2044,37 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
     }
     assert!(held > 1_000_000 && wet > 500_000, "{wet} wet of {held}");
     assert!(highest > 2, "nothing came down far: {highest}");
+}
+
+/// A ford never lifts the ground out of the pool, however little of the floor is the
+/// canyon's own and however high its valley stood: where the ground is not under the water
+/// it is as it would be without the ford.
+#[test]
+fn a_ford_lies_under_the_water() {
+    const FORD: i32 = -256;
+    let mut held = 0;
+    for next in [32, 64] {
+        for cut in 0..=WHOLE {
+            for over in -6..=40 {
+                for bed in [-2_000, -700, -300] {
+                    let (level, into) = (90, 256 * cut / next + 2_560);
+                    let of = |least: i32| {
+                        let g = (level + over) * 256;
+                        by_a_pool(g, (level, bed, least), (cut, into), next)
+                    };
+                    let ((ground, word), (without, its)) = (of(FORD), of(i32::MIN / 2));
+                    assert_eq!(word, its);
+                    let under = ground <= level * 256 + FORD;
+                    assert!(
+                        under || ground == without,
+                        "cut {cut} by {next}, {over} over it, bed {bed}: {ground} and {without}"
+                    );
+                    held += usize::from(ground != without);
+                }
+            }
+        }
+    }
+    assert!(held > 5_000, "a ford made something of {held}");
 }
 
 #[test]

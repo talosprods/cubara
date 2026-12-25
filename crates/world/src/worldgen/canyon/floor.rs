@@ -455,14 +455,18 @@ fn slope(g: i32, into: i32) -> i32 {
 
 /// **What a floor with a pool makes of the valley's ground `g`** where it is `cut` of the
 /// way in and `into` (1/256 block) from where it begins: the ground, and its word on the
-/// water. The pool stands at `level` and the floor's own ground is `own`; from one column to
-/// the next `cut` differs by `next` at most, and `into` by a block.
+/// water. The pool stands at `level`; the floor's own ground is `own` against that, and at a
+/// ford `least` at the least. From one column to the next `cut` differs by `next` at most,
+/// and `into` by a block.
+///
+/// A ford lies under the water also where the floor is not all the canyon's own: a tenth of
+/// a valley that stands twenty blocks over the pool would lift it out as a bar of sand.
 ///
 /// The outermost columns are left as they are: there the land's river has the floor's word
 /// already, and the bank beside it, a column nearer to the floor, is not under its water.
 pub(super) fn by_a_pool(
     g: i32,
-    (level, own): (i32, i32),
+    (level, own, least): (i32, i32, i32),
     (cut, into): (i32, i32),
     next: i32,
 ) -> (i32, Water) {
@@ -476,7 +480,9 @@ pub(super) fn by_a_pool(
         return (g.max(level * 256), Water::Taken(level, down));
     }
     let cut = (cut - next) * WHOLE / all;
-    let ground = on_the_way(g, own, cut).max(slope(g, into));
+    let [own, ford] = [own, least].map(|bed| level * 256 + bed);
+    let ford = on_the_way(g, ford, cut).min(ford);
+    let ground = on_the_way(g, own, cut).max(ford).max(slope(g, into));
     (ground, Water::Joined(level, down))
 }
 
@@ -571,7 +577,7 @@ impl Floor {
         let mut out = Here {
             level: here.level,
             bank: here.level,
-            least: i32::MIN,
+            least: i32::MIN / 2,
         };
         if k > 0 {
             out.least = away(along - here.lip);
@@ -636,13 +642,8 @@ impl Floor {
         } else if n.cut > 0 {
             let Here { level, bank, least } = self.pool(n.along, n.ahead);
             dry = Some((level, bank));
-            let (next, pool) = (self.next(WHOLE), level * 256);
-            let by = |own: i32| by_a_pool(g, (level, pool + own), (n.cut, n.into), next);
-            (out.ground, out.water) = by(n.bed);
-            // The ford at a lip lies under the water also where the floor is not all the
-            // canyon's own yet. (The valley's ground may stand twenty blocks over the pool,
-            // and a tenth of that lifted the ford out of the river as a crumb of sand.)
-            out.ground = out.ground.max(by(least).0.min(pool + least));
+            let next = self.next(WHOLE);
+            (out.ground, out.water) = by_a_pool(g, (level, n.bed, least), (n.cut, n.into), next);
             let on_the_slope = n.cut > next && out.ground == slope(g, n.into);
             // (A river from wall to wall takes in the brooks' whole way.)
             if self.kind == FloorKind::River && n.cut == WHOLE && !on_the_slope {

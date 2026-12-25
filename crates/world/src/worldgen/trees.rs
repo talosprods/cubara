@@ -332,7 +332,7 @@ impl WorldGen {
 impl WorldGen {
     /// Whether a canyon with a floor of its own (§12.21.13) may be among what this
     /// reads at column `(x, z)`: everywhere else nothing more is asked for a tree.
-    fn reads_a_floor(&self, x: i32, z: i32) -> bool {
+    pub(super) fn reads_a_floor(&self, x: i32, z: i32) -> bool {
         match &self.canyon {
             Some(p) if p.covers(x, z) => p.has_floor(),
             _ => self.maps.has_a_floor_at(x, z),
