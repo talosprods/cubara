@@ -439,8 +439,8 @@ pub struct SceneRenderer {
     mesh_shader: wgpu::ShaderModule,
     mesh_layout: wgpu::PipelineLayout,
     /// The lamp's shader and pipeline (`docs/LIGHT.md` §6.4; `lamp.wgsl`):
-    /// `pipeline` with one value more handed to the pixel, the lamp light
-    /// at a corner, for the nodes a lamp lights
+    /// `pipeline` with the light of lamps added to a corner's own, for the
+    /// nodes a lamp lights
     /// ([`ChunkArena::encode_lamps`]). Built always, since a lamp is lit in
     /// the middle of play and a pipeline is not made in a frame; bound by
     /// no frame without a lamp in view, so those pay nothing. Rebuilt
@@ -1529,7 +1529,7 @@ impl SceneRenderer {
                 encoded.voxels = true;
                 // The nodes a lamp lights (`docs/LIGHT.md` §6.4), through
                 // the lamp's pipeline: the same vertices and the same three
-                // groups, with the lamp's light handed to the pixel. No
+                // groups, with the lamp's light in each corner's. No
                 // state change, and no draw, on a frame with no lamp in
                 // view. Under water the pipeline bound already is the
                 // lamp's (`mesh_uw`).

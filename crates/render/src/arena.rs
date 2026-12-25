@@ -292,7 +292,7 @@ struct NodeSlot {
     cover: [f32; 2],
     /// A lamp lights this node, or a block of it gives light: one of its
     /// corners carries lamp light (`docs/LIGHT.md` §6.4). Such a node is
-    /// drawn by the lamp's pipeline, which carries that light to the pixel;
+    /// drawn by the lamp's pipeline, which adds that light to the corner's own;
     /// every other node by the frame's own, which does not know of lamps.
     lamp: bool,
     /// The cover pass's own copy of this node's rising tops (issue #423;

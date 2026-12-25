@@ -440,13 +440,13 @@ out.haze_blend.x = max(haze * sky, moving_fog);     // or a black cave wall glow
 - With all levels 15 a face has the hour's light and nothing else, to the bit: `sky` is 1 there, and what is taken from the dark is no more than that light. The far terrain is always 15 and does not change.
 - `0.8 a level` is the classic game's old rule ([S: the classic game's wiki, page Light]), read as brightness on screen.
 - **The dark has no side** (`sky.rs`'s `dark`). Until the land answered the sky (§7.1) the dark was a share of the face's own light, one number for its three colours, and that was enough: the light of an hour had one colour. Now a wall that looks to the
-  sunset is gold and one that looks away is blue, and a share of that is a sunset shining into a cave through the whole mountain. So the dark is a colour a frame, the same on every face: the shade on the side away from the sun and no more of it than
-  `CAVE_FLOOR`. From sunrise to sunset that is one grey.
-- **By night a cave does not glow.** The dark is then that shade itself, (0.007, 0.0105, 0.028): seen from outside a cave, a room without a lamp and the ground under a wood are as dark as the side of a hill that looks away from the moon, and never lighter. At
-  2.9 times that a cave could be read at midnight as it can by day, and it shone blue out of a black hillside [M: both drawn]. And no face is lighter in the dark than under the open sky (the `min`): the underside of a ledge has less light by night than the dark.
-- `CAVE_FLOOR`: **0.028 until the torch is in the game (step 10), then 0.005**. It is the brightest of the dark's three colours at every hour, so a cave is as deep by day as by night: grey by day, blue by night. A texture of 0.5 shows at 31 of 255, one of 0.3 at
-  23 and one of 0.15 at 13 [C]: the rock can just be told from the ore, which is how he digs before he can make a lamp. It was 0.08 (56, 43 and 29): a flat grey, more like dusk than like a cave, and nearly three times the night outside. At 0.005 the brightest
-  of the three is 8, and 3 in a corner [M].
+  sunset is gold and one that looks away is blue, and a share of that is a sunset shining into a cave through the whole mountain. So the dark is a colour a frame, the same on every face: a share of the shade on the side away from the sun, no
+  colour of which counts for more than a night's (`NIGHT_SHADE`). From sunrise to sunset that is one grey.
+- **By night a cave does not glow.** The dark has the blue of that shade then, (0.0013, 0.0019, 0.005), and the shade itself is (0.007, 0.0105, 0.028): seen from outside, a cave, a room without a lamp and the ground under a wood are darker than the side of a
+  hill that looks away from the moon. At 2.9 times the hill's a cave could be read at midnight as it can by day, and it shone blue out of a black hillside [M: both drawn]. And no face is lighter in the dark than under the open sky (the `min`).
+- `CAVE_FLOOR`: **0.005**, the brightest of the dark's three colours at every hour, so a cave is as deep by day as by night: grey by day, blue by night. A texture of 0.5 shows at 8 of 255, and at 3 in a corner [M]: one can tell that there is a wall, and to see by
+  it takes a torch. It was 0.028 until there was a torch to make (step 10): 31 of 255, 23 for a texture of 0.3 and 13 for one of 0.15 [C], where the rock could just be told from the ore, which is how one dug in the dark. And before that 0.08 (56, 43 and 29): a flat
+  grey, more like dusk than like a cave, and nearly three times the night outside. It is a factor on the shade, so to move it moves no colour.
 - `water.wgsl`: its light is whole for a face, so all of this goes into the flat `light` in the vertex stage. No input is added.
 
 **Trees too.** Level 0 draws a tree as blocks, levels 1 and up as a model with its own shade (`PHASE3` §9.7). With light on the blocks only, each trunk would be 2.7 times brighter beyond level 0: a lone oak's trunk
@@ -479,23 +479,26 @@ gets no light from it beyond level 0; nobody will miss that at first. In the far
 
 **As built (step 9).**
 
-- **The lamp's shader is another module, made from `mesh.wgsl`'s text**, not a second pair of entry points in it: `haze.rs`'s `lamp_wgsl` is `MESH_WGSL` with three
-  edits (the value added to what the vertex stage hands on, worked out, and added to the pixel) and `lamp.wgsl` after it, as the dissolve's shader is made
-  (`dissolve_wgsl`). Each edit must find its line exactly once, and a test says so. The reason is the one this section starts with: only those pay who have a
-  lamp. `@invariant` on `clip_pos` would be on the pipeline every node is drawn with, and what it costs on Metal has no number; this way that pipeline's source
-  is byte for byte what it was, and "no lamp costs nothing" holds by construction. Both pipelines run the same position code on the same vertex words, so a
-  node a lamp lights meets its neighbour as two nodes of one pipeline do.
+- **The lamp's shader is another module, made from `mesh.wgsl`'s text**, not a second pair of entry points in it: `haze.rs`'s `lamp_wgsl` is `MESH_WGSL` with one
+  edit, which adds the lamp's light to the light of a corner, and `lamp.wgsl` after it, as the dissolve's shader is made (`dissolve_wgsl`). The edit must find its
+  line exactly once, and a test says so. The reason is the one this section starts with: only those pay who have a lamp. `@invariant` on `clip_pos` would be on
+  the pipeline every node is drawn with, and what it costs on Metal has no number; this way that pipeline's source is byte for byte what it was, and "no lamp
+  costs nothing" holds by construction. Both pipelines run the same position code on the same vertex words, so a node a lamp lights meets its neighbour as two
+  nodes of one pipeline do.
+- **No value more is handed to the pixel.** A corner's light is a smooth colour since step 7 (§6.3), and the lamp's is added to it there. The one smooth value
+  this section is careful about is not spent, also not where there is a lamp.
 - **The lists.** `prepare` lists the nodes a lamp lights after the others and before the dissolving ones, in the one indirect buffer; `encode_lamps` draws them.
   A node is marked when it is uploaded: any vertex with lamp light, which a face that gives light has too.
 - **A node a lamp lights that is dissolving is drawn by the dissolve, without the lamp's light**, for the quarter of a second of its swap. A fourth pipeline for
   that is not worth its build.
-- **Water** (`water.wgsl`): its light is whole for a face, so the lamp's goes into it in the vertex stage, with no shade and fading over level 0's band. One
-  pipeline as before; with no lamp near it adds exactly 0.
+- **Water** (`water.wgsl`): a lamp's light in each corner of its surface, as the daylight there (§9.2), so a pond by a fire is lit from corner to corner and not in
+  squares; with no shade, and fading over level 0's band. One pipeline as before; with no lamp near it adds exactly 0. Water is split into faces by the brighter
+  of the two lights.
 - **The furnace** (§4.3) is two blocks, `furnace` and `furnace_lit` (and the blast furnace's two), alike in all but light and look; the server swaps them where
   it ticks the furnace, and what is in it stays where it is, by its position. It goes out when there was no fire before the tick and none after: the fire is 0
   for one tick between two logs, and the room would blink. Its top is a texture of its own with the same pixels, since a top names the sides under it
   (`late_cover.rs`).
-- **Things on the floor, figures and the hand** take no lamp light yet: step 14, with their daylight's easing.
+- **Things on the floor** and a torch in the hand take it since step 10 (§9.6). Figures: step 14, with their daylight's easing.
 
 ## 7. The sun, the moon, the sky
 
@@ -768,6 +771,8 @@ The fluid design wants flow every 15 ticks and at most 256 moving cells a tick (
 Coarse levels draw no edits. The torch's light fades over 96 to 128 blocks, level 0's morph band (`morph.rs`), and is 0 when level 1 takes over. A house itself is still drawn a little farther, to 160 blocks, without the lamp's light: that is the price of one
 band for everything, and step 16 fills it: each lamp the client knows of, up to 1,024 blocks away, as a point of light in one draw, fading in over the same band.
 
+As built (step 10): the model of a torch goes with its light. Nothing of the pipeline that draws it can be half see-through, so it shrinks to nothing over the same band.
+
 ### 9.5 Players, items, the hand
 
 They take the light of the cell they are in: `light_at` for the client, run as a job of the mesh pool, kept for the few chunks that hold figures, eased over 0.1 s. `figure.wgsl` gets two values a vertex, sky and lamp. Only figures pay.
@@ -776,7 +781,31 @@ They take the light of the cell they are in: `light_at` for the client, run as a
 block it lies in, `floor.wgsl` draws it as `mesh.wgsl` draws a face in that light (the same `seen_light`, no haze in the dark), and under the open sky the picture is what it was.
 `Game::light_on_the_floor` reads it from the light its chunk is meshed in (`light::chunk_light`): one solve for a chunk, kept for all that lies in it, and done again when an edit names the chunk, so a roof built over a thing darkens
 it though it does not move. It runs where the effects are applied, not in the mesh pool, and nothing is eased: a thing is small, a level is a fifth of its brightness, and the solve is the one the chunk's mesh job has done
-already with the land's facts kept. Left for step 14: the figures and the hand, the lamp's value for all of them, and the job in the pool if a frame ever shows the solve.
+already with the land's facts kept. Since step 10 it is both lights: at the last value of the dark a thing that fell beside a torch would be black. Left for step 14: the figures and the hand, and the job in the pool if a frame ever shows the solve.
+
+### 9.6 The torch
+
+**What it is.** `cubara:torch`, light 14, not solid, dug with a hand and a blink. One file, `assets/blocks/torch.ron` (`shapes: [Torch]`), makes five blocks: the one on a floor and `_east`, `_south`, `_west` and `_north`, named by the side of the block that holds it.
+The five are one item.
+
+- **Where it goes**: on the face one looks at, the top of a block or one of its sides, if that block is solid and there is air before it. Under a ceiling, against another torch and in water the click does nothing and spends nothing. And nothing else goes where a torch
+  stands: one can look past it at the wall behind, and the block one puts there would be in its place.
+- **It comes off when its block goes** (`growth.rs`, `after_edit`), whoever or whatever takes that away, and lies there as the item. Not when the block becomes another solid one: a furnace that starts to burn keeps the torch on its side.
+- **Water does not come in where it stands**, and does not wash it away: `WATER_FLOW.md`, row 25.
+- **It fills a part of its block only** (`voxel/src/torch.rs`, `aim_box`): the ray that aims (`raycast`) stops where it meets that part and goes past otherwise, or in a passage one block wide each blow at the rock ahead would take the torch off. The frame drawn round
+  what one aims at is round that part. The box is written out and not worked out of the lean, since the simulation reads it and a sine is not one number on every machine; a test holds the model to it.
+- **Its light is a lamp's like any other** (§5.3, §6.4): nothing in the solver, the wire or the save knows a torch. A client that joins later is told its block and works out the light. An edit's re-mesh does not dissolve (`fades.arrive`), so nothing blinks when it is put down.
+
+**How it is drawn.** By the pipeline of the things on the floor (`render/src/floor.rs`), not by that of the props: that one is the figures', which knows neither daylight nor lamps before step 14, and this one is made for small things with a picture, placed one by one.
+So there is no new pipeline, and every torch in sight is in **one draw**: the ones that stand, the ones that lie about as an item (the same model at half the size) and the one in the hand. No torch in sight, no draw.
+
+- The level-0 job of a chunk lists its torches with the daylight each stands in (`Mesh::torches`); the arena keeps the list beside the node's faces, so it comes, goes and is veiled with them. A coarse level shows no block a player put (§9.4) and lists none.
+- The model (`render/src/torch.rs`) is three boxes and a tip, in texels of the block's own size: a stick, a wrap of charred cloth and a flame, 13 of 16 high; against a wall it leans out by 23 degrees. The flame is as bright as its light at any hour. The rest is lit by the
+  light of its own block, 14. **No flicker and no glow round it**: the light is what falls on the floor.
+- **In the hand** it is low on the right, the same by day and by night, and gives no light: it lights what stands round it when it is put down, as in the classic game. It is nearer the eye than a wall can be, so it goes into none. Nothing else one holds is drawn yet, and
+  another player's figure holds nothing.
+
+**Made of**: one coal or one charcoal over one stick gives four. **Charcoal** is a log from the furnace, one for one in 200 ticks, and burns as long as coal, 1,600 ticks (`ORES_AND_TOOLS.md` §7.5).
 
 ## 10. Budgets, saves, tests
 
@@ -884,7 +913,13 @@ Each is seen red once, with the defect beside it put in, in the PR that brings i
 | `a_level_swap_changes_no_light` (in `lod_consistency`; day, night, a wood, a cave mouth, a lake, **a house of placed blocks with a torch**). **Not built in step 7**: under the land the swap does change light (§6.2, as built). Over it, `every_corner_is_the_mean_of_the_open_cells_that_touch_it` holds every corner none of whose cells is under the bare land to turning into daylight (13,072 of them, round a pit and under a tree), and `a_tunnel_dims_a_level_a_block_from_its_mouth` does on a dug floor | the parent's light is missing where nothing morphs |
 | `a_covered_face_shows_the_light_it_is_given`, `a_face_its_neighbour_covers_takes_the_light_it_is_told` (voxel), and the 454 corners of such faces in `every_corner_is_the_mean_of_the_open_cells_that_touch_it` (§6.1, as built) | a wall at the edge of what is loaded is black, or is asked of the wrong cell |
 | `a_tree_is_the_same_tree_at_every_distance` (exists; now reads light) | a model's shade differs from its blocks' |
-| `a_torch_lights_across_a_chunk_corner` (golden, where eight chunks meet), `a_torch_fades_before_the_swap` | one neighbour is not relit; the glow pops at 128 blocks |
+| `a_torch_lights_all_eight_chunks_that_meet_by_it` (world: every cell of a room round the corner, and every corner of its floor), `a_torch_taken_away_leaves_no_light` (every chunk whose light changed is named, both times), `a_torch_behind_rock_lights_nothing` | a chunk across an edge or a corner is dark; the light of a torch that is gone stays on the screen; light goes through a wall |
+| `a_torch_fades_before_the_swap` (from past the band not one pixel is another than without a torch) | the light or the model pops at 128 blocks |
+| `a_torch_goes_on_the_face_one_looks_at`, `a_torch_comes_off_when_its_block_goes`, `four_torches_from_coal_or_from_charcoal` (server, on the shipped assets) | a torch under a ceiling, in water or in place of another; one that hangs on nothing, or falls because the block beside it went; a click that spends one for nothing |
+| `one_aims_past_a_torch_and_at_it`, `the_node_a_torch_stands_in_lists_it` (world) | a torch in a passage is in the way of every blow; a torch on the next chunk's wall is not drawn |
+| `a_client_that_joins_later_stands_in_the_same_light` (app) | a torch from before one came is not told, and the room is dark for one player |
+| `no_torch_in_sight_no_draw` (counts draws: none, behind the eye, in a node that is veiled or gone, in the hand) | everybody pays for torches; a torch stays when its node goes |
+| `a_torch_lights_a_gallery`, `a_torch_in_a_house_lights_its_window`, `a_torch_in_a_mouth_is_seen_from_the_canyon`, `a_torch_is_the_same_in_the_hand_by_day_and_by_night` (five goldens) | the light is not warm, or is where it should not be; the model is a dark bar |
 | `no_lamp_no_second_draw` (counts draws and pipelines at the gate's eyes) | everybody pays for lamps |
 | `lava_glows_at_every_level` (levels 0 to 3 and the far kind, at midnight) | a volcano is black at night |
 | `a_client_under_a_far_roof_sees_the_servers_tops` (enter; dig; **the roof goes while he is away**) | `SkyTop` is not sent, or only where it differs from the land |
@@ -1000,12 +1035,14 @@ pub fn share_of_day(tick: f64, seconds: f64) -> f32;   // (START_TICKS / DAY_TIC
 - §6.4: the lamp's pipeline, its list, `glow`. `cubara:furnace_lit` (13). For every furnace that ticks, the block follows `burning > 0`, so one that burned in an old save glows too. Its goods stay by position; it breaks and drops as a furnace.
   Lighting up is now an edit, so the world's hash moves: a replay with a furnace gets a new pinned hash, said in the PR.
 - Files: `assets/blocks/furnace_lit.ron` and a texture, `server/src/lib.rs`, `render/src/{arena,scene,render}.rs`, `mesh.wgsl`, `water.wgsl`. After 7. Costs: 0 without a lamp; with one, a smooth value on the nodes it reaches.
+- Built, in one pull request with step 10: §6.4, "As built".
 
 **Step 10. The torch.** Sees: it in his hand and on the wall. `CAVE_FLOOR` goes to its last value in this PR.
 - Level 14, not solid, on a floor or one of four walls: five ids. It falls when its support goes. Recipe: one coal or one charcoal above one stick gives four, as the classic game ([S: the classic game's wiki, page Torch]). Coal comes with #570. Charcoal is a log
   smelted in the furnace. This step takes charcoal, so it does not wait for #570: steps 7, 9 and 10 follow each other with nothing between them. Wood as the only fuel (`PHASE2` §7) is over since §12.22.6.
 - Drawn as a small instanced model, since the packed vertex knows whole blocks only: `render/src/props.rs` (new). A level-0 job lists its torches.
 - Files: those, `assets/{blocks,items,recipes,textures}`, `world/src/raycast.rs`, `server/src/lib.rs`. After 9; block, recipe and model can start any time. Costs: one draw, only with a torch in sight.
+- Built: §9.6. By `render/src/{torch,floor}.rs` and not `props.rs`, which was made for the saplings in the meantime and draws in full daylight.
 
 **Step 11. Sun, moon and stars** (§7.3). Files: `render/src/sky_pass.rs`, `shaders/sky.wgsl` (new), `scene.rs`. After 1, and built right behind it: a sky of one flat colour looked like a wall behind the hill. The gradient comes with it. Costs: quads only.
 
@@ -1072,14 +1109,17 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 | Where the sun stands at noon | 73.3 degrees; today's light is 10:04 | The only even path through the sun he knows | `LEAN`, `RISE` in `sky.rs` |
 | Length of a day | 50 minutes | The middle of his 40 to 60; #367 | `day_ticks` (`DAY_TICKS` until step 2) |
 | The hour a new world starts | 04:30, first daylight | He starts with a whole day before him; #367 | `START_TICKS` |
-| How dark a cave is without a lamp | As dark as the far side of a hill at midnight, by day and by night, and the rock can just be told; nearly black once there is a torch | At night nothing out there may look like a lamp; he digs for half an hour before he meets anything | `CAVE_FLOOR` in `sky.rs` |
+| How dark a cave is without a lamp | Nearly black, by day and by night: one can tell that there is a wall | There is a torch to make; nothing out there may look like a lamp, and it should not feel welcome | `CAVE_FLOOR` in `sky.rs` |
 | The colour of the dark | Grey on every side by day, the night's own blue by night | A sunset must not shine through a mountain | `dark` in `sky.rs` |
 | How fast light fades | 0.8 a level on screen, 15 levels | The classic game | `sky_curve` in `light.wgsl` and its CPU twin |
 | Deep water | One level darker a block, black at 15 | The classic game | `light: Dim` in `water.ron` |
 | Strength of lamps | Torch 14, burning furnace 13, lava 15 | The classic game | `emits` in each block's file |
 | Colour of lamps | One warm colour (1.0, 0.72, 0.42) | All lamps are fire | `LAMP_COLOUR` in `light.wgsl` |
-| What a torch is made of | One coal or charcoal and one stick give four | §12.22.6: coal is fuel; the classic game | `assets/recipes/torch.ron` |
-| Where a torch stands | On the floor or a wall; falls without support | The classic game | `server/src/lib.rs` |
+| What a torch is made of | One coal or charcoal and one stick give four | §12.22.6: coal is fuel; the classic game | `assets/recipes/torch.ron`, `torch_from_charcoal.ron` |
+| Where charcoal comes from, and how long it burns | A log in the furnace, 200 ticks; as long as coal, 1,600 | The classic game; so that nobody has to find coal before he can make light | `assets/smelting/charcoal.ron`, `assets/items/charcoal.ron` |
+| Where a torch stands | On the floor or a wall, in air; comes off without support | The classic game | `place_held_as` in `server/src/lib.rs` |
+| What a torch looks like | A stick, a wrap of charred cloth, a flame of two boxes that stands still; no glow round it (§9.6) | Even light and no tricks | `PARTS` in `render/src/torch.rs`, `texture_art.rs` |
+| The torch in the hand | Seen low on the right; gives no light until it is put down | The classic game; a light that walks is a relight each step | `in_hand` in `render/src/torch.rs` |
 | How much a night takes off the sky's light, for rules | 11 levels | The classic game | `NIGHT_LOSS`, when a rule asks |
 | Which shadows | In classic under things, mountains later; sharp ones in the other modes | *"op een gegeven moment"*; the M3's room | step 13, §1.1 |
 | Lamps from afar | Yes, as points of light, last | A base at night is something to walk home to | step 16 |

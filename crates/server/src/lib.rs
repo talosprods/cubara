@@ -2845,6 +2845,11 @@ impl Server {
             hit.block[1] + hit.normal[1],
             hit.block[2] + hit.normal[2],
         ];
+        // One looks past a torch at what is behind it, so the way to that can be
+        // through the torch's own block: nothing is put where one stands.
+        if self.world.torch_at(target, self.terrain()).is_some() {
+            return None;
+        }
 
         // A sapling goes on the ground its species grows on, from above, into
         // air; anywhere else the click does nothing and spends nothing

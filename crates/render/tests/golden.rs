@@ -8354,7 +8354,6 @@ fn a_torch_fades_before_the_swap() {
         });
         meshed(&world, around.collect())
     };
-    let (with, without) = (slab(torch), slab(BlockId::AIR));
     // How many pixels the torch and its light change, from `away` blocks.
     let changed = |away: f32| {
         let middle = glam::vec3(8.5, 481.0, 8.5);
@@ -8368,9 +8367,10 @@ fn a_torch_fades_before_the_swap() {
             morph: Some(cubara_render::late::LateBands::drawn(game_morph())),
             ..Shot::default()
         };
+        let [with, without] = [torch, BlockId::AIR].map(slab);
         let _gpu = gpu_lifecycle::lock();
-        let [a, b] = [&with, &without].map(|nodes| headless::render(nodes.clone(), shot.clone()));
-        let (a, b) = (a?.pixels, b?.pixels);
+        let a = headless::render(with, shot.clone())?.pixels;
+        let b = headless::render(without, shot)?.pixels;
         let pairs = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
         Some(pairs.filter(|(a, b)| a != b).count())
     };

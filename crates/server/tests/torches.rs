@@ -42,12 +42,17 @@ impl Rig {
         *s.sim.player_mut(who) = players.find(looks_back).expect("one of the four");
         let mut rig = Rig { s, who };
         rig.put(HOLDER, "cubara:stone");
-        let torch = rig.item("cubara:torch");
-        let stack = rig.s.items.as_ref().unwrap().new_stack(torch, 3).unwrap();
-        let slot = rig.slot();
-        let inventory = &mut rig.s.sim.player_mut(who).inventory;
-        inventory.set_slot(slot, Some(stack));
+        rig.hold("cubara:torch");
         rig
+    }
+
+    /// Three of an item in the hand, and nothing else.
+    fn hold(&mut self, name: &str) {
+        let item = self.item(name);
+        let stack = self.s.items.as_ref().unwrap().new_stack(item, 3).unwrap();
+        let slot = self.slot();
+        let inventory = &mut self.s.sim.player_mut(self.who).inventory;
+        inventory.set_slot(slot, Some(stack));
     }
 
     fn slot(&self) -> usize {
@@ -103,8 +108,8 @@ fn before(face: Face) -> [i32; 3] {
 
 /// **It goes on the face one looks at**: the floor and each of four walls, each
 /// its own block, one of the three spent, and one walks through it. Under a
-/// ceiling, where another block is, in water and against another torch the
-/// click does nothing and spends nothing.
+/// ceiling, in water and against another torch the click does nothing and spends
+/// nothing; nor does it put another block where a torch stands.
 #[test]
 fn a_torch_goes_on_the_face_one_looks_at() {
     for (face, _) in TORCH_FACES {
@@ -119,6 +124,23 @@ fn a_torch_goes_on_the_face_one_looks_at() {
         // The torch is what one looks at now.
         rig.s.apply_as(rig.who, Action::Place);
         assert_eq!(rig.held(), 2, "against a torch, on {face:?}");
+
+        // And past it at the block that holds it, with a stone in the hand,
+        // which would go where the torch is.
+        let aside = match face {
+            Face::PosX | Face::NegX => [0, 0, 1],
+            _ => [1, 0, 0],
+        };
+        let aside = aside.map(|v| Fixed::from_raw(v * cubara_voxel::fixed::ONE * 7 / 20));
+        let eye = &mut rig.s.sim.player_mut(rig.who).pos;
+        *eye += FixedVec3::new(aside[0], aside[1], aside[2]);
+        rig.hold("cubara:cobble");
+        rig.s.apply_as(rig.who, Action::Place);
+        assert_eq!(rig.at(at), rig.torch(face), "a stone over it, on {face:?}");
+        assert_eq!(rig.held(), 3, "and the stone is not spent, on {face:?}");
+        rig.put(at, "");
+        rig.s.apply_as(rig.who, Action::Place);
+        assert_eq!(rig.held(), 2, "it was the torch that kept it out");
     }
 
     let mut rig = Rig::looking_at(Face::NegY);
