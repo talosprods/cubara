@@ -916,10 +916,10 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
 ///
-/// **10** (issue #357): the rock is in the climb, so mountains have cliffs and ledges;
-/// summits stand alone, and hills are steep in patches (`docs/MOUNTAINS.md` §8). A
-/// canyon's narrow ledges are bare rock.
-pub const WORLDGEN_VERSION: u32 = 10;
+/// **15** (issue #357; 10 to 14 are of the branches beside this one): the rock is in the
+/// climb, so mountains have cliffs and ledges; summits stand alone, and hills are steep in
+/// patches (`docs/MOUNTAINS.md` §8). A canyon's narrow ledges are bare rock.
+pub const WORLDGEN_VERSION: u32 = 15;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -7585,7 +7585,7 @@ pub(crate) mod tests {
         // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
         // 0x80be_c620_ad93_3d8e before #569 (`WORLDGEN_VERSION` 9): the land
         // as the owner decided it, so the coast these chunks lie on is another.
-        // 0x66e0_cc4c_4671_8bc7 before #357 (`WORLDGEN_VERSION` 10): the rock in the
+        // 0x66e0_cc4c_4671_8bc7 before #357 (`WORLDGEN_VERSION` 15): the rock in the
         // climb and the summits move the rivers' beds.
         assert_eq!(hash, 0x407b_7e5c_b944_682b, "the water pin: {hash:#018x}");
     }

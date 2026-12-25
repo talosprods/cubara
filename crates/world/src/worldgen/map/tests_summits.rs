@@ -59,6 +59,10 @@ fn of_each_kind() -> Vec<(u64, Arc<Maps>, Summit)> {
     out
 }
 
+fn length(x: f64, z: f64) -> f64 {
+    (x * x + z * z).sqrt()
+}
+
 /// The highest ground within `r` blocks of `(x, z)` along both axes, at 32 blocks, and where.
 fn top_near(maps: &Maps, (x, z): (f64, f64), r: i32) -> (f64, i32, i32) {
     let (x0, z0) = (x as i32 - r, z as i32 - r);
@@ -257,7 +261,7 @@ fn a_summit_has_room_and_is_never_far() {
                 land >= ON_LAND
                     && (range <= OFF_RANGES || steep.on_a_crest(s.x, s.z))
                     && ring == 0.0
-                    && s.x.hypot(s.z) >= OFF_THE_START,
+                    && length(s.x, s.z) >= OFF_THE_START,
                 "seed {seed} {s:?}: land {land}, range {range}, ring {ring}"
             );
         }
@@ -272,7 +276,7 @@ fn a_summit_has_room_and_is_never_far() {
             let near = (-1..=1)
                 .flat_map(|b| (-1..=1).map(move |a| (cell.0 + a, cell.1 + b)))
                 .filter_map(|(i, j)| steep.summit(i, j))
-                .any(|s| (s.x - x).hypot(s.z - z) < 20_000.0);
+                .any(|s| length(s.x - x, s.z - z) < 20_000.0);
             all += 1;
             close += i32::from(near);
         }
@@ -350,15 +354,24 @@ fn a_summit_stands_clear_from_the_hills() {
             hills += 1;
             sees += usize::from(tops.iter().any(|&[tx, tz, top]| {
                 let (dx, dz) = (tx - x, tz - z);
-                let d = dx.hypot(dz);
+                let d = length(dx, dz);
                 let up = (top - eye) / d;
                 if !(2_000.0..SEEN).contains(&d) || up < skyline([dx / d, dz / d]) - 0.002 {
                     return false;
                 }
+                // The sines and cosines of 0 to 15 degrees, one degree turned on each time.
+                let mut degrees = [(0.0f64, 1.0f64); 16];
+                for k in 1..16 {
+                    let ((s, c), one) = (
+                        degrees[k - 1],
+                        (0.017_452_406_437_283_5, 0.999_847_695_156_391_2),
+                    );
+                    degrees[k] = (s * one.1 + c * one.0, c * one.1 - s * one.0);
+                }
                 // 2 degrees down on both sides, looked for degree by degree.
                 [1.0, -1.0].iter().all(|side| {
-                    let beside = (1..=15).map(|k| {
-                        let (s, c) = (side * f64::from(k)).to_radians().sin_cos();
+                    let beside = (1..=15usize).map(|k| {
+                        let (s, c) = (side * degrees[k].0, degrees[k].1);
                         skyline([(dx * c - dz * s) / d, (dz * c + dx * s) / d])
                     });
                     let mut lower = beside.take_while(|&s| s <= up + 0.002);
@@ -391,7 +404,7 @@ fn a_world_starts_gentle() {
         for k in 0..100i64 {
             let h = hash(seed + 9, k, 6);
             let turned = [2.0 * lo01(h) - 1.0, 2.0 * hi01(h) - 1.0];
-            let r = turned[0].hypot(turned[1]).max(1e-3);
+            let r = length(turned[0], turned[1]).max(1e-3);
             let at = |d: f64| (turned[0] / r * d, turned[1] / r * d);
             let (x, z) = at(k as f64 / 100.0 * GENTLE[0]);
             assert_eq!(hills_weight(seed, x, z), 0.0, "seed {seed} at ({x}, {z})");
