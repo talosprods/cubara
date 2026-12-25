@@ -307,7 +307,8 @@ fn sight(maps: &Maps, seed: u64, places: usize, walks: usize) {
         middle(seen.iter().map(|s| s.uneven).collect()),
     );
     println!("share that sees a summit standing clear, by degrees and how far off (km):");
-    let kinds: [(&str, fn(&Seen) -> bool); 3] = [
+    type Places = (&'static str, fn(&Seen) -> bool);
+    let kinds: [Places; 3] = [
         ("all of them", |_| true),
         ("on hilly land", Seen::hilly),
         ("on hilly land, with a view", |s| s.hilly() && s.open()),
@@ -417,9 +418,13 @@ fn summits(maps: &Maps) {
     let found = lone(maps, 100_000.0);
     let rows = each(found.len(), |k| {
         let Summit {
-            x: cx, z: cz, kind, ..
+            x: cx,
+            z: cz,
+            kind,
+            high,
+            foot: r,
+            ..
         } = found[k];
-        let r = kind.radius;
         let m = 1.6 * r;
         let v = maps.view_lod(
             8,
@@ -476,8 +481,8 @@ fn summits(maps: &Maps) {
             .map(|d| format!("{:.0}", top.0 - ring(*d)))
             .collect();
         format!(
-            "summit at {cx:.0},{cz:.0} r {r:.0} long {} steep {}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, most in 1152: {most:.0}, falls {}",
-            kind.long, kind.steep, top.0, top.1, top.2, middle(rim), middle(slopes), falls.join(" ")
+            "summit at {cx:.0},{cz:.0} kind {kind} high {high:.0} foot {r:.0}: top {:.0} at {:.0},{:.0}, land round it {}, slope {} deg, most in 1152: {most:.0}, falls {}",
+            top.0, top.1, top.2, middle(rim), middle(slopes), falls.join(" ")
         )
     });
     for r in rows {
@@ -586,10 +591,10 @@ fn views(gen: &WorldGen) {
     let mut best: Vec<(f64, String)> = each(lone.len() * 48, |k| {
         let s = lone[k / 48];
         let (c, r) = (turn((k % 16) as f64 / 16.0), k % 48 / 16);
-        let away = [1.7, 2.3, 3.2][r] * s.kind.radius;
+        let away = [1.7, 2.3, 3.2][r] * s.foot;
         let (x, z) = (s.x + away * c.0, s.z + away * c.1);
         let seen = look(maps, far, x, z).filter(|seen| seen.hilly() && seen.open() && dry(x, z))?;
-        let on_it = |c: &&Clear| (c.at[0] - s.x).hypot(c.at[1] - s.z) < s.kind.radius;
+        let on_it = |c: &&Clear| (c.at[0] - s.x).hypot(c.at[1] - s.z) < s.foot;
         let by = |a: &&Clear, b: &&Clear| a.by.total_cmp(&b.by);
         let c = (seen.summits.iter()).filter(on_it).max_by(by)?;
         let to = [
@@ -664,7 +669,7 @@ fn views(gen: &WorldGen) {
 
     println!("From a summit, towards another one or the lowest skyline:");
     for s in lone.iter().take(6) {
-        let half = s.kind.radius as i32 / 2;
+        let half = s.foot as i32 / 2;
         let (x0, z0) = (s.x as i32 - half, s.z as i32 - half);
         let view = maps.view_lod(1, [x0, z0], [x0 + 2 * half, z0 + 2 * half]);
         let place = |k: i32| (x0 + k % 100 * half / 50, z0 + k / 100 * half / 50);
