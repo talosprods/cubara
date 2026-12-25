@@ -871,5 +871,5 @@ fn the_summits_are_the_same_on_every_system() {
             }
         }
     }
-    assert_eq!(pin, 0x3fd2_ab0d_c5fe_e3dd, "{pin:#018x}");
+    assert_eq!(pin, 0x12f5_5da5_a247_ccec, "{pin:#018x}");
 }

@@ -1555,6 +1555,37 @@ mod tests {
         }
     }
 
+    /// **The winner may stand behind the lines that are put in order** ([`SORTED`]): with
+    /// hundreds of lines through one cell, all about as low, the nearest pulls a point lowest,
+    /// and that is any of them. The search finds it as the full one does.
+    #[test]
+    fn the_winner_may_stand_behind_the_lines_in_order() {
+        let mut state = 1u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as f64 / f64::from(1u32 << 31)
+        };
+        let mut reach = river(0.0, 0.0, 0.25, 600, 0.0);
+        for seg in &mut reach.segs {
+            (seg.x, seg.z, seg.len) = (46.0 * next() - 10.0, 40.0 * next() - 4.0, 6.0);
+            seg.h = 10.0 + 0.01 * next();
+        }
+        let climb = reach.climb(0.5, [0.0, 0.0], [32.0, 32.0]);
+        let mut behind = 0;
+        for (x, z) in (0..25).map(|k| (f64::from(k % 5 * 8), f64::from(k / 5 * 8))) {
+            let want = reach.winner(&climb, x, z, None, false);
+            assert_eq!(reach.winner(&climb, x, z, None, true), want, "{x} {z}");
+            let is_it = |o: &Near1| climb.idx[o.k as usize] == want;
+            behind += usize::from(climb.ord.iter().position(is_it) >= Some(climb.sorted));
+        }
+        assert!(
+            climb.sorted < climb.ord.len() && behind >= 5,
+            "{behind} of 25"
+        );
+    }
+
     #[test]
     fn a_reach_without_lines_gives_the_plane_back_to_the_bit() {
         let reach = Reach::default();

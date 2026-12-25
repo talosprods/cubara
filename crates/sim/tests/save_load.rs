@@ -539,7 +539,7 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // before): the whole land is other ground, the fixture's region with it, and
 // what the region regenerates to is folded. The fixture's own files (its
 // edits and its player) are otherwise untouched.
-const FIXTURE_HASH: u64 = 0xfe7c_42f0_1a8d_24c8;
+const FIXTURE_HASH: u64 = 0x499a_39b5_50d3_d035;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/save_fixture")

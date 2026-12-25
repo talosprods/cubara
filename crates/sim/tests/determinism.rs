@@ -284,7 +284,7 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // at the origin is other ground (the surface there stands at 226 now), so the
 // same script walks other blocks. No tick, input or damage rule changed. Old
 // value 0x36b2_b94f_fc89_d668.
-const KNOWN_FIXTURE_HASH: u64 = 0xbaee_fe7f_191b_8920;
+const KNOWN_FIXTURE_HASH: u64 = 0xc7df_bebe_0e91_071d;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {

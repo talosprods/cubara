@@ -651,7 +651,16 @@ impl Fixture {
     /// Surface blocks of `name` with open sky directly above — somewhere a block
     /// can actually be put down. Nearest first, and at least `apart` blocks from
     /// each other so one placement cannot block the approach to the next.
-    fn building_spots(&self, name: &str, radius: i32, apart: i32, want: usize) -> Vec<[i32; 3]> {
+    ///
+    /// Each can be seen from somewhere beside it: on the slope a world starts on since the
+    /// land with mountains (#357) the nearest patch of all cannot.
+    fn building_spots(
+        &mut self,
+        name: &str,
+        radius: i32,
+        apart: i32,
+        want: usize,
+    ) -> Vec<[i32; 3]> {
         let mut spots: Vec<[i32; 3]> = Vec::new();
         for b in self.find(name, radius) {
             let above = [b[0], b[1] + 1, b[2]];
@@ -663,6 +672,9 @@ impl Fixture {
                     && (s[2] - b[2]).abs() < apart
                     && (s[1] - b[1]).abs() < apart
             }) {
+                continue;
+            }
+            if !self.aim(b, Some([0, 1, 0])) {
                 continue;
             }
             spots.push(b);
