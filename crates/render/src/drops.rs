@@ -184,7 +184,7 @@ fn near(low: glam::Vec3, eye: glam::Vec3) -> bool {
 }
 
 /// The drops' pipeline, how they look a constant of it.
-pub(crate) fn build_pipeline(
+pub fn build_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     camera_bgl: &wgpu::BindGroupLayout,
