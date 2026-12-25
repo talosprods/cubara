@@ -2310,7 +2310,7 @@ mod tests {
 
     /// **Over the highest block beside a chunk there is open air**
     /// ([`WorldSnapshot::highest_beside`]): a chunk's border takes it for that without a
-    /// look. In a wood, whose crowns stand over the highest the ground can be; and on the
+    /// look. In flat land, where crowns stand over the highest the ground can be; and on the
     /// open sea, whose own water is the highest there. A player's block beside the chunk
     /// takes the answer away.
     #[test]
@@ -2319,8 +2319,16 @@ mod tests {
         let blocks = tree_blocks();
         let mut world = World::with_seed(0x5EA5);
         let size = Chunk::SIZE as i32;
-        // By how much the highest block in the columns one step outside the chunk under a
-        // column lies under the answer, and stands over the highest their ground can be.
+        // The highest the ground can be in the columns round the chunk of a column, and in
+        // those of the trees that reach into them.
+        let bound = |world: &World, (x, z): (i32, i32)| {
+            let reach = 1 + blocks.oak.unwrap().canopy_radius;
+            let from = [x, z].map(|v| v.div_euclid(size) * size - reach);
+            let to = from.map(|v| v + size - 1 + 2 * reach);
+            crate::SEA_LEVEL + world.worldgen.surface_bound(from, to).1.div_euclid(256)
+        };
+        // Of the chunk at the ground of a column the answer, and the highest block there is
+        // in the columns one step outside it.
         let look = |world: &World, (x, z): (i32, i32)| {
             let y = world.surface_height(x, z);
             let node = NodeKey::new(0, [x, y, z].map(|v| v.div_euclid(size)));
@@ -2332,29 +2340,31 @@ mod tests {
                 .filter(|at| at.iter().any(|v| [-1, size].contains(v)))
                 .collect();
             let open = |y: i32| {
-                let air = |[x, z]: &[i32; 2]| job.unnamed_block_at([x0 + x, y, z0 + z], blocks);
-                ring.iter().all(|at| air(at) == BlockId::AIR)
+                let at = |[x, z]: &[i32; 2]| job.unnamed_block_at([x0 + x, y, z0 + z], blocks);
+                ring.iter().all(|column| at(column) == BlockId::AIR)
             };
             let highest = job.highest_beside(node, blocks);
             let top = (highest - 60..=highest + 20).rev().find(|&y| !open(y));
             let top = top.unwrap_or(highest - 61);
             assert!(top <= highest, "{node:?}: {top} is not under {highest}");
-            let reach = 1 + blocks.oak.unwrap().canopy_radius;
-            let from = [x0 - reach, z0 - reach];
-            let to = from.map(|v| v + size - 1 + 2 * reach);
-            let ground = job.worldgen.surface_bound(from, to).1.div_euclid(256);
-            (highest - top, top - (crate::SEA_LEVEL + ground))
+            (highest, top)
         };
-        let (_, [x, _, z]) = find_a_log(&world, blocks);
-        let wood = rings(16, 6).map(|(dx, dz)| look(&world, (x + dx, z + dz)));
-        let crowns = wood.filter(|&(_, over)| over > 0).count();
-        let (cx, cz) = world.worldgen.shore_chunk();
-        let round = rings(size, 40).map(|(dx, dz)| (cx * size + dx, cz * size + dz));
-        let deep = |&(x, z): &(i32, i32)| world.surface_height(x, z) < crate::SEA_LEVEL - 4;
-        let sea = round.filter(deep).take(100).map(|at| look(&world, at).0);
-        let brim_full = sea.filter(|&under| under == 0).count();
+        let height = |(x, z): (i32, i32)| world.surface_height(x, z);
+        let is_flat = |at: &(i32, i32)| {
+            let y = height(*at);
+            y > crate::SEA_LEVEL + 1 && bound(&world, *at) <= y + 3
+        };
+        let flat = rings(size, 200).filter(is_flat).take(300);
+        let crowns = flat.filter(|at| look(&world, *at).1 > bound(&world, *at));
+        let crowns = crowns.take(10).count();
+        let deep = |at: &(i32, i32)| height(*at) < crate::SEA_LEVEL - 8;
+        let sea = rings(1_024, 40).filter(deep).take(100);
+        let brim_full = sea
+            .map(|at| look(&world, at))
+            .filter(|(high, top)| high == top);
+        let brim_full = brim_full.take(10).count();
         println!("{crowns} chunks with a crown over the ground, {brim_full} on the sea");
-        assert!(crowns >= 10 && brim_full >= 10, "{crowns} {brim_full}");
+        assert_eq!([crowns, brim_full], [10, 10]);
 
         let highest = |world: &World, cy: i32| {
             let node = NodeKey::new(0, [0, cy, 0]);

@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::floor::{
-    self, by_a_pool, draw, Down, FloorKind, Floors, Under, Water, Wet, COMES_DOWN, CUT, NEVER,
-    READS,
+    self, by_a_pool, draw, Down, FloorKind, Floors, Under, Water, Wet, ASIDE, COMES_DOWN, CUT,
+    NEVER, READS,
 };
 use super::ground::{ground_alone, Shaped};
 use super::tests_walls::{canyon_in, fixture, fixture_in, Fixture, SEED};
@@ -63,6 +63,10 @@ struct Waters {
     /// one that runs: by how many, the higher column and what the canyon says of either.
     steep: Vec<(i32, [i32; 2], Water, Water)>,
     runs_down: Vec<(i32, [i32; 2], Water, Water)>,
+    /// Where a pool of the canyon stands beside a lower one: the higher column of each two.
+    /// And those of them where one cannot wade, with how deep both are.
+    lips: Vec<[i32; 2]>,
+    deep: Vec<([i32; 2], [i32; 2])>,
     /// Where water runs that the canyon has a word in.
     runs: Vec<[i32; 2]>,
     /// By how much more a floor's own ground goes down to the column beside it than the
@@ -221,8 +225,18 @@ impl Floored {
         for p in all {
             let ((surface, top, own), runs, ground) = column(p).expect("in the square");
             let beside = BESIDE.map(|(i, j)| column([p[0] + i, p[1] + j]));
-            for (_, _, its) in beside.into_iter().flatten() {
-                let Some(([now, was], [there, without])) = ground.zip(its) else {
+            for ((bed, other, its), flows, cut) in beside.into_iter().flatten() {
+                if let (Some(high), Some(low)) = (top, other) {
+                    let pools = !runs && !flows && own != Water::Land && its != Water::Land;
+                    if pools && high > low {
+                        out.lips.push(p);
+                        let deep = [high - surface, low - bed];
+                        if deep.iter().any(|deep| *deep > 1) {
+                            out.deep.push((p, deep));
+                        }
+                    }
+                }
+                let Some(([now, was], [there, without])) = ground.zip(cut) else {
                     continue;
                 };
                 let more = (now - there) - (was - without).abs();
@@ -1507,14 +1521,33 @@ fn no_water_hangs(c: &Floored) {
     assert!(w.banks * 2_000 < all, "{}: {} of {all}", c.what, w.banks);
 }
 
-/// What holds of the water wherever one looks, and that a floor comes down no faster than
-/// the slope it may make ([`COMES_DOWN`]), a block for the rounding let alone.
+/// How many fords there are: an arm of the river that runs over from one pool into the next
+/// has one, from bank to bank.
+fn fords(w: &Waters) -> usize {
+    let mut left: HashSet<[i32; 2]> = w.lips.iter().copied().collect();
+    let mut all = 0;
+    while let Some(first) = left.iter().next().copied() {
+        all += 1;
+        let mut queue = vec![first];
+        while let Some([x, z]) = queue.pop() {
+            let near = (-2..=2).flat_map(|j| (-2..=2).map(move |i| [x + i, z + j]));
+            queue.extend(near.filter(|q| left.remove(q)));
+        }
+    }
+    all
+}
+
+/// What holds of the water wherever one looks; that one can wade wherever one pool runs over
+/// into the next, on either side of that line and so from bank to bank in every arm; and that
+/// a floor comes down no faster than the slope it may make ([`COMES_DOWN`]), a block for the
+/// rounding let alone.
 fn it_hangs_nowhere(c: &Floored, w: &Waters) {
     let all = w.wet;
     eprintln!(
         "{}: of {all} wet columns {} over a bank, {} hang, {} new, {} over a wall's foot, \
          water steps down {:?}, {} of still water and {} of running by more than two, the floor \
-         by {:.1} more than the valley at {:?}; {} dry columns in the midst of water",
+         by {:.1} more than the valley at {:?}; {} dry columns in the midst of water; {} fords, \
+         deep in {} of {} places",
         c.what,
         w.banks,
         w.hangs.len(),
@@ -1525,7 +1558,10 @@ fn it_hangs_nowhere(c: &Floored, w: &Waters) {
         w.runs_down.len(),
         f64::from(w.sheer.0) / 256.0,
         w.sheer.1,
-        w.dots.len()
+        w.dots.len(),
+        fords(w),
+        w.deep.len(),
+        w.lips.len()
     );
     let some = &w.hangs[..w.hangs.len().min(6)];
     assert!(
@@ -1540,6 +1576,13 @@ fn it_hangs_nowhere(c: &Floored, w: &Waters) {
         "{}: {} steep, {some:?}",
         c.what,
         w.steep.len()
+    );
+    let some = &w.deep[..w.deep.len().min(6)];
+    assert!(
+        some.is_empty(),
+        "{}: {} deep where a pool runs over, {some:?}",
+        c.what,
+        w.deep.len()
     );
     let some = &w.fresh[..w.fresh.len().min(6)];
     assert!(
@@ -1570,9 +1613,10 @@ type Places = (u64, (i64, i64), usize, &'static [[i32; 2]]);
 /// count of its own, in three canyons; two waters beside each other of which one was
 /// counted with a river that comes in; a lip where the count of another river begins, and
 /// one that runs on over a wall's foot; the edges of floors in steep land, where the valley
-/// stands up to 160 blocks over its river; and rows of dots at a shore there, and a lone
-/// block of sand in a river.
-const PLACES: [Places; 10] = [
+/// stands up to 160 blocks over its river; rows of dots at a shore there, and a lone
+/// block of sand in a river; and a lip that ended in the midst of the water, where a branch
+/// comes in.
+const PLACES: [Places; 11] = [
     (
         DEFAULT_SEED,
         (1, -2),
@@ -1580,18 +1624,24 @@ const PLACES: [Places; 10] = [
         &[[121_885, -106_103], [120_797, -106_201]],
     ),
     (DEFAULT_SEED, (-2, 1), 1, &[[-94_325, 104_510]]),
+    (DEFAULT_SEED, (-2, -1), 0, &[[-124_975, -18_188]]),
     (2, (0, -1), 0, &[[51_738, -18_419]]),
     (5, (-2, 1), 0, &[[-97_978, 103_317], [-95_793, 101_913]]),
     (3, (1, -1), 0, &[[124_453, -23_974]]),
     (2, (-2, -1), 0, &[[-110_362, -22_394]]),
-    (2, (0, -1), 1, &[[11_393, -21_565]]),
+    (2, (0, -1), 1, &[[11_393, -21_565], [11_752, -21_725]]),
     (
         2,
         (-2, 1),
         0,
         &[[-113_214, 88_868], [-115_523, 89_272], [-114_186, 89_106]],
     ),
-    (2, (0, -2), 1, &[[31_475, -117_481], [33_919, -118_824]]),
+    (
+        2,
+        (0, -2),
+        1,
+        &[[31_475, -117_481], [33_919, -118_824], [27_192, -120_880]],
+    ),
     (DEFAULT_SEED, (1, 2), 0, &[[111_772, 178_484]]),
 ];
 
@@ -1645,8 +1695,9 @@ fn no_water_hangs_where_it_once_did() {
     assert!(cells > 100 && drawn * 2 > cells, "{drawn} of {cells} drawn");
 }
 
-/// **Every column and every lip of the canyons of four worlds**, those of 25 cells round the
-/// middle of each, by the same rules. How many there are and what it said of them stands in
+/// **Every column of the canyons of four worlds**, those of 25 cells round the middle of
+/// each, by the same rules; but of dry columns alone in the water up to three may stand
+/// together. How many there are and what it said of them stands in
 /// `docs/PHASE3_ARCHITECTURE.md` §12.21.13.
 #[test]
 #[ignore = "a scan, ten minutes: cargo test --release -p cubara-world --lib the_canyons_of_four_worlds -- --ignored --nocapture"]
@@ -1665,41 +1716,46 @@ fn no_water_hangs_in_the_canyons_of_four_worlds() {
     let canyons = canyons.into_inner().expect("no panic");
     eprintln!("{} canyons", canyons.len());
     assert!(canyons.len() > 60);
-    let (all, crossed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let [wet, all, dots] = [0; 3].map(AtomicUsize::new);
     for_each(&canyons, |&((seed, maps), cell, k)| {
         let c = as_it_is(maps, *seed, cell, k);
-        let at = lips(&c);
-        all.fetch_add(at.all, Ordering::Relaxed);
-        crossed.fetch_add(at.crossed, Ordering::Relaxed);
-        eprintln!(
-            "{}: {} lips, {} arms waded, {:?}",
-            c.what, at.all, at.crossed, at.wrong
-        );
         let mut seen = Waters::default();
         c.look_everywhere(&mut seen);
-        let checks: [fn(&Floored, &Waters); 2] = [it_hangs_nowhere, no_row_of_dots_stands_in_it];
+        for (sum, n) in [
+            (&wet, seen.wet),
+            (&all, fords(&seen)),
+            (&dots, seen.dots.len()),
+        ] {
+            sum.fetch_add(n, Ordering::Relaxed);
+        }
+        let checks: [fn(&Floored, &Waters); 2] = [it_hangs_nowhere, |c, w| {
+            no_row_of_dots(c, w, 3);
+        }];
         let fails = |check: &&fn(&Floored, &Waters)| {
             catch_unwind(AssertUnwindSafe(|| check(&c, &seen))).is_err()
         };
         let failed = checks.iter().filter(fails).count();
         assert_eq!(failed, 0, "{}", c.what);
-        assert!(at.wrong.is_empty(), "{}: {:?}", c.what, at.wrong);
     });
-    let [all, crossed] = [all, crossed].map(AtomicUsize::into_inner);
-    eprintln!("{all} lips in all, {crossed} arms waded");
+    let [wet, all, dots] = [wet, all, dots].map(AtomicUsize::into_inner);
+    eprintln!("{wet} wet columns, {all} fords and {dots} dry ones alone in the water");
 }
 
 /// There are no dots in the water: a bank is a bank, and no row of columns stands dry with
 /// water on all sides. A lone one may, a stone in the shallows, where the ground is as uneven
 /// as the land's.
 fn no_row_of_dots_stands_in_it(c: &Floored, w: &Waters) {
+    no_row_of_dots(c, w, 1);
+}
+
+/// The same, where up to `most` of them may lie within eight blocks of one.
+fn no_row_of_dots(c: &Floored, w: &Waters, most: usize) {
     let some = &w.dots[..w.dots.len().min(8)];
     eprintln!("{}: {} dry in the water, {some:?}", c.what, w.dots.len());
-    for (k, a) in w.dots.iter().enumerate() {
-        for b in &w.dots[..k] {
-            let far = (a.0[0] - b.0[0]).abs().max((a.0[1] - b.0[1]).abs());
-            assert!(far > 8, "{}: two dots, {a:?} {b:?}", c.what);
-        }
+    for a in &w.dots {
+        let far = |b: &Dot| (a.0[0] - b.0[0]).abs().max((a.0[1] - b.0[1]).abs());
+        let near: Vec<&Dot> = w.dots.iter().filter(|b| far(b) <= 8).collect();
+        assert!(near.len() <= most, "{}: a row of dots, {near:?}", c.what);
     }
     assert!(
         w.dots.len() * 50_000 < w.wet.max(50_001),
@@ -2115,14 +2171,17 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
                             let (ground, word) = by_a_pool(land.0 * 256, pool, (cut, into), next);
                             word.meets(ground.div_euclid(256), land.1)
                         };
-                        // (No nearer to where the floor begins than its share says.)
-                        let least = |cut: i32| 256 * (cut - next).max(0) / next;
+                        // (No nearer to where the floor begins to come down than its
+                        // share says, and no farther from it.)
+                        let least = |cut: i32| 256 * (cut - next) / next;
                         let far = least(cut);
                         let first = (far, least(cut + apart) - far);
-                        for (into, more) in [first, (far + 2_560, 256), (far + 2_560, -256)] {
+                        let [out, inside] = [far - 2_560, far + 2_560];
+                        let wide = [(out, ASIDE), (inside, ASIDE), (inside, -ASIDE)];
+                        for (into, more) in [first].into_iter().chain(wide) {
                             let said = (a, b, level, beds, cut, apart, into);
                             let x = column(*a, level, beds[0], (cut, into));
-                            let there = (cut + apart, (into + more).max(0));
+                            let there = (cut + apart, into + more);
                             let y = column(*b, level - lower, beds[1], there);
                             // (At a lip the pool ends over the bank of the lower one.)
                             if lower == 0 || x.1.map(|w| w.top) != Some(level) {

@@ -11,7 +11,9 @@
 //! **The islands are a list** ([`Isle`]), a few to a canyon, at its bends. A noise
 //! with a threshold makes many small ones and never says how many.
 
-use super::{Floor, FloorKind, Node, Pool, ALONG, DEEP, GREEN_FROM, NO_CELL, UNDER_RIVER, WHOLE};
+use super::{
+    Floor, FloorKind, Node, Pool, ALONG, BEFORE, DEEP, GREEN_FROM, NO_CELL, UNDER_RIVER, WHOLE,
+};
 use crate::worldgen::canyon::lift::{Course, Lifts};
 use crate::worldgen::canyon::walls::LIST;
 use crate::worldgen::canyon::{lerp, smoothstep, Canyon, Kind};
@@ -1123,8 +1125,14 @@ fn lattice(canyon: &Canyon, shape: &Shape, trunk: &[Seg]) -> Option<Lattice> {
 /// blocks)`: one a block over the next, each from where the river has risen to it and at
 /// least `least` blocks after the one below. So the water never stands over the river's
 /// own, and under it only where the river falls faster than that. The lowest is `start`,
-/// or as high as the river there.
-fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>) -> Vec<Pool> {
+/// or as high as the river there. None ends so near to one of the `mouths`, the counts where
+/// a branch gets one of its own: over there nobody knows of the lip, and its ford would end
+/// in the midst of the water.
+fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>, mouths: &[f64]) -> Vec<Pool> {
+    let clear = |lip: i32| {
+        let mut off = mouths.iter().map(|m| (f64::from(lip) - 2.0 * m).abs());
+        off.all(|off| off >= 2.0 * least)
+    };
     river.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
     // From the top down: the lowest the river is from here up.
     let mut low = f64::MAX;
@@ -1145,7 +1153,7 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>) -> Vec<Pool
             last = lip;
             continue;
         };
-        if level > below && f64::from(lip - last) >= 2.0 * least {
+        if level > below && f64::from(lip - last) >= 2.0 * least && clear(lip) {
             let level = below + 1;
             out.push(Pool { lip, level });
             last = lip;
@@ -1154,8 +1162,12 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>) -> Vec<Pool
     // A river that never falls has no lip, so no way across: one in its middle.
     if let ([only], [(far, _), .., (near, _)]) = (&out[..], &river[..]) {
         let level = only.level;
-        let lip = (far + near) as i32;
-        out.push(Pool { lip, level });
+        let middle = (far + near) as i32;
+        let lip = (middle..(2.0 * far) as i32).find(|lip| clear(*lip));
+        out.push(Pool {
+            lip: lip.unwrap_or(middle),
+            level,
+        });
     }
     out
 }
@@ -1186,13 +1198,14 @@ pub(crate) fn make(
                 rivers[of].push((at, m.level));
             }
         }
+        let mouths: Vec<f64> = (0..lines.len()).filter_map(|k| count.mouth(k)).collect();
         for (k, river) in rivers.into_iter().enumerate() {
             // A branch begins as high as the water it runs into stands there.
             let start = count.mouth(k).and_then(|at| {
                 let above = pool.partition_point(|p| f64::from(p.lip) <= 2.0 * at);
                 pool[..above].last().map(|p| p.level)
             });
-            pool.extend(pools(river, shape.pool, start));
+            pool.extend(pools(river, shape.pool, start, &mouths));
         }
         if pool.is_empty() {
             return None;
@@ -1325,37 +1338,62 @@ fn sink_crumbs(lat: &Lattice, nodes: &mut [Node]) {
     }
 }
 
-/// Says of each of `nodes` how far it lies from the nearest whose ground is the valley's
-/// ([`Node::into`]), a share of `outer` at most cut: from node to node, straight on or over
-/// the corner.
+/// Says of each of `nodes` how far it lies inside the line where the ground is first lowered
+/// ([`Node::into`]), a share of `outer` of the way: that line runs between two nodes, and
+/// from it on it is counted from node to node, straight on or over the corner.
 fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32) {
-    let (far, over) = (lat.step as usize, lat.step as usize * 181 / 128);
-    let most = usize::from(u8::MAX);
-    let mut found: Vec<Vec<usize>> = vec![Vec::new(); most + 1];
-    for (n, node) in nodes.iter_mut().enumerate() {
-        let as_it_was = i32::from(node.cut) <= outer;
-        node.into = if as_it_was { 0 } else { u8::MAX };
-        if as_it_was {
-            found[0].push(n);
+    // (In 1/16 block.)
+    const PART: i32 = 16;
+    let most = (i32::from(u8::MAX) - BEFORE) * PART / 2;
+    let (far, over) = (lat.step * PART, lat.step * PART * 181 / 128);
+    let round = |n: usize| {
+        let (i, j) = lat.at(n);
+        let all = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b)));
+        all.filter_map(move |(a, b)| {
+            let gap = if a != 0 && b != 0 { over } else { far };
+            Some((lat.node(i + a, j + b)?, gap))
+        })
+    };
+    let mut into = vec![most; nodes.len()];
+    let mut found: Vec<Vec<usize>> = vec![Vec::new(); most as usize];
+    for (n, here) in nodes.iter().enumerate() {
+        let cut = i32::from(here.cut);
+        let others = round(n).map(|(m, gap)| (i32::from(nodes[m].cut), gap));
+        if cut <= outer {
+            // As far before that line as the nearest way over it says.
+            let lowered = others.filter(|(there, _)| *there > outer);
+            let before = lowered.map(|(there, gap)| gap * (outer - cut) / (there - cut));
+            into[n] = -before.min().unwrap_or(over);
+        } else {
+            let as_it_was = others.filter(|(there, _)| *there <= outer);
+            let from = as_it_was.map(|(there, gap)| gap * (cut - outer) / (cut - there));
+            if let Some(d) = from.min().filter(|d| *d < most) {
+                into[n] = d;
+                found[d as usize].push(n);
+            }
         }
     }
     for d in 0..most {
-        for n in std::mem::take(&mut found[d]) {
-            if usize::from(nodes[n].into) != d {
+        for n in std::mem::take(&mut found[d as usize]) {
+            if into[n] != d {
                 continue;
             }
-            let (i, j) = lat.at(n);
-            for (a, b) in (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))) {
-                let next = d + if a != 0 && b != 0 { over } else { far };
-                let Some(m) = lat.node(i + a, j + b).filter(|_| next < most) else {
-                    continue;
-                };
-                if next < usize::from(nodes[m].into) {
-                    nodes[m].into = next as u8;
-                    found[next].push(m);
+            for (m, gap) in round(n) {
+                if d + gap < into[m] {
+                    into[m] = d + gap;
+                    found[(d + gap) as usize].push(m);
                 }
             }
         }
+    }
+    // (And on the way to that line two differ by no more than they lie apart either.)
+    let first = into.clone();
+    for (n, into) in into.iter_mut().enumerate().filter(|(_, into)| **into < 0) {
+        let near = round(n).map(|(m, gap)| first[m] - gap);
+        *into = near.fold(*into, i32::max);
+    }
+    for (node, into) in nodes.iter_mut().zip(into) {
+        node.into = ((into * 2 + PART - 1).div_euclid(PART) + BEFORE) as u8;
     }
 }
 

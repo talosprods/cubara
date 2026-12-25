@@ -163,6 +163,10 @@ const UNDER: i32 = DEEP as i32 + 1;
 /// rock goes down to it, no steeper than a wall, and a river of the land runs down over that.
 pub(super) const COMES_DOWN: i32 = 2;
 
+/// How far before the line where a floor begins to come down [`Node::into`] still counts,
+/// half blocks: two nodes, over the corner, lie no farther apart.
+const BEFORE: i32 = 24;
+
 /// How much more along one node than the next says that they lie beside two rivers, in
 /// steps of [`Node::along`].
 const TWO_RIVERS: i32 = 512;
@@ -202,8 +206,8 @@ struct Node {
     cut: u8,
     /// How far inside the floor's edge it lies, blocks: under 0 beyond it.
     edge: i8,
-    /// How far it lies from the nearest node whose ground is the valley's, blocks: that is
-    /// how far the floor has come down there at most ([`COMES_DOWN`]).
+    /// How far it lies inside the line where the ground is first lowered, half blocks, and
+    /// [`BEFORE`] more: so far the floor has come down there at most ([`COMES_DOWN`]).
     into: u8,
     /// How much [`along`](Node::along) differs from that of a node beside it, at most; the
     /// most there is where that one is counted with another river.
@@ -462,7 +466,7 @@ struct Mixed {
     /// Of [`CUT`].
     cut: i32,
     edge: i32,
-    /// 1/256 block.
+    /// 1/256 block, and under 0 before the floor begins to come down.
     into: i32,
 }
 
@@ -478,8 +482,13 @@ fn on_the_way(g: i32, own: i32, cut: i32) -> i32 {
     (i64::from(g) + all.div_euclid(i64::from(CUT))) as i32
 }
 
-/// The lowest a floor has the ground, 1/256 block, where the valley's is `g` and the nearest
-/// column that the floor leaves as it is lies `into` away ([`COMES_DOWN`]).
+/// How much farther in from the line where the floor begins to come down the column beside
+/// one may lie, 1/256 block: a block, and what the half blocks of [`Node::into`] leave out.
+pub(super) const ASIDE: i32 = 256 + 32;
+
+/// The lowest a floor has the ground, 1/256 block, where the valley's is `g` and the line
+/// where it begins to come down lies `into` from here: the first block in is as it was, and
+/// from there on it goes down by [`COMES_DOWN`].
 fn slope(g: i32, into: i32) -> i32 {
     g - COMES_DOWN * (into - 256).max(0)
 }
@@ -488,7 +497,7 @@ fn slope(g: i32, into: i32) -> i32 {
 /// way in and `into` (1/256 block) from where it begins: the ground, and its word on the
 /// water. The pool stands at `level`; the floor's own ground is `own` against that, and at a
 /// ford `least` at the least. From one column to the next `cut` differs by `next` at most,
-/// and `into` by a block.
+/// and `into` by a block and a bit ([`ASIDE`]).
 ///
 /// A ford lies under the water also where the floor is not all the canyon's own: a tenth of
 /// a valley that stands twenty blocks over the pool would lift it out as a bar of sand.
@@ -502,11 +511,12 @@ pub(super) fn by_a_pool(
     next: i32,
 ) -> (i32, Water) {
     let all = CUT - next;
-    // How far the ground in a column beside this one may be on its way. (And one more: in
-    // steep land a river's bank lies here and there a block under its water.)
+    // How far the ground in a column beside this one may be on its way ([`slope`]). (And one
+    // more: in steep land a river's bank lies here and there a block under its water.)
+    let most = (COMES_DOWN * (into + ASIDE - 256).max(0) + 255) / 256 + 1;
     let down = Down {
         way: ((cut * WAY + all - 1) / all).min(WAY) as u8,
-        most: ((COMES_DOWN * into + 255) / 256 + 1).min(i32::from(u8::MAX)) as u8,
+        most: most.min(i32::from(u8::MAX)) as u8,
     };
     if cut <= next {
         return (g.max(level * 256), Water::Taken(level, down));
@@ -585,7 +595,7 @@ impl Floor {
             own: mix(|n| i32::from(n.own)) / all,
             cut: mix(|n| i32::from(n.cut)) * 256 / all,
             edge: mix(|n| i32::from(n.edge)).div_euclid(all),
-            into: mix(|n| i32::from(n.into)) * 256 / all,
+            into: mix(|n| i32::from(n.into)) * 128 / all - BEFORE * 128,
         })
     }
 
@@ -607,9 +617,12 @@ impl Floor {
     }
 
     /// The least the bed of pool `k` may lie against its level at `along`, 1/256 block: a
-    /// block under it at a lip, and deeper away from one.
-    fn least(&self, k: usize, along: i32) -> i32 {
-        let away = |half_blocks: i32| -256 - (half_blocks - FORD).max(0) * 128 / self.shoal;
+    /// block under it at a lip, and deeper away from one. And not in the column beside the
+    /// lip either, `ahead` half blocks from here at most: between two arms the count may run
+    /// faster than a ford is wide.
+    fn least(&self, k: usize, along: i32, ahead: i32) -> i32 {
+        let ford = FORD.max(ahead);
+        let away = |half_blocks: i32| -256 - (half_blocks - ford).max(0) * 128 / self.shoal;
         let mut least = i32::MIN / 2;
         if k > 0 {
             least = away(along - self.pools[k].lip);
@@ -683,11 +696,11 @@ impl Floor {
             }
         } else if n.cut > 0 {
             let k = self.pool_of(n.along);
-            let (level, least) = (self.pools[k].level, self.least(k, n.along));
+            let (level, least) = (self.pools[k].level, self.least(k, n.along, n.ahead));
             out.pools = [level, self.beside(k, &n)].map(|v| v * 256);
             let next = self.next(CUT);
             (out.ground, out.water) = by_a_pool(g, (level, n.bed, least), (n.cut, n.into), next);
-            let on_the_slope = n.cut > next && out.ground == slope(g, n.into);
+            let on_the_slope = n.cut > next && out.ground < g && out.ground == slope(g, n.into);
             // A river from wall to wall is all there is of the valley's own one, but a brook
             // that comes down the wall runs on over the sand to the water.
             let instead = self.kind == FloorKind::River && n.own < 128;
