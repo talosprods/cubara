@@ -633,8 +633,13 @@ fn envelope_samples(key: PatchKey) -> i32 {
 /// the next finer far level -- the one that replaces it -- and not against
 /// a level two or more finer, which reads columns this does not.
 pub fn quad_envelope(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
-    let (top, _, stand) = quad_drawn(gen, key, i, j);
-    let top = stand.map_or(top, |stand| stand.top + 1);
+    let top = if gen.wood().is_some() {
+        let (top, _, stand) = quad_drawn(gen, key, i, j);
+        stand.map_or(top, |stand| stand.top + 1)
+    } else {
+        // Without its water, which is not asked here and costs a pass over the columns.
+        quad_top(gen, key, i, j)
+    };
     highest_sample(gen, key, i, j).max(top)
 }
 

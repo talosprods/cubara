@@ -61,6 +61,7 @@ use cubara_sim::REACH;
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
 use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
+use cubara_world::wood::Wood;
 use cubara_world::{
     placed_edits, BlockEntity, ChestStack, ChunkEdits, ChunkState, Furnace, SmeltCtx,
     TerrainBlocks, TimedProcess, World, SEA_LEVEL,
@@ -257,6 +258,9 @@ pub struct Server {
     /// chunks were last recomputed. The memo that skips the recompute keys off
     /// the player's chunk, which does not move when an assignment does.
     assigned_changed: bool,
+    /// The woods over every world this server makes or loads
+    /// ([`grow_woods`](Self::grow_woods)); none in the game.
+    wood: Option<Wood>,
     /// What the water is run with (`docs/WATER_FLOW.md` §6.4). Of the world's state
     /// nothing is here.
     fluids: fluid::Fluids,
@@ -596,6 +600,7 @@ impl Server {
             recipes: None,
             smelting: None,
             sim_centre: None,
+            wood: None,
             fluids: fluid::Fluids::default(),
             homes: homes::Homes::default(),
             views: BTreeMap::new(),
@@ -617,6 +622,23 @@ impl Server {
         // -- it is one whose edits never reach the screen.
         server.open_view(PlayerId::LOCAL);
         server
+    }
+
+    /// Put the world of this server under woods, and every one it makes or loads from
+    /// here on (`--biomes wood`, `docs/BIOMES.md` step 1). Before
+    /// [`set_assets`](Self::set_assets), which stands the player on its ground.
+    pub fn grow_woods(&mut self, wood: Wood) {
+        self.wood = Some(wood);
+        self.world = Arc::new(self.untouched(self.world.seed()));
+    }
+
+    /// The world of `seed` as nobody has touched it, on this server's land.
+    fn untouched(&self, seed: u64) -> World {
+        let world = World::with_seed(seed);
+        match self.wood {
+            Some(wood) => world.in_a_wood(wood),
+            None => world,
+        }
     }
 
     /// A server with every definition loaded and the save at `dir` restored, if
@@ -647,9 +669,13 @@ impl Server {
         items: ItemRegistry,
         recipes: RecipeBook,
     ) {
+        let mut structures = assets::load_structure_registry();
+        if self.wood.is_some() {
+            structures = structures.in_a_wood();
+        }
         self.terrain = Some(
             TerrainBlocks::from_registry(&registry)
-                .with_oak(&assets::load_structure_registry(), &registry)
+                .with_oak(&structures, &registry)
                 .with_ores(&assets::load_ore_registry(), &registry),
         );
         self.blocks_registry = Some(registry);
@@ -1387,7 +1413,8 @@ impl Server {
         if !dir.join("level.ron").exists() {
             return false;
         }
-        match cubara_sim::load_world(dir, registry, items, blocks) {
+        let land = |seed| self.untouched(seed);
+        match cubara_sim::load_world_on(dir, registry, items, blocks, land) {
             Ok((mut sim, world)) => {
                 // **Whoever is watching keeps a body.** A load replaces every
                 // player with the save's, and a client already seated here --
@@ -1482,7 +1509,7 @@ impl Server {
             sim.leave(PlayerId::LOCAL);
         }
         self.sim = sim;
-        self.world = Arc::new(World::with_seed(seed));
+        self.world = Arc::new(self.untouched(seed));
         self.fluids = fluid::Fluids::default();
         self.sim_centre = None;
         self.mining.clear();

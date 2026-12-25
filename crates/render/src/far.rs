@@ -241,8 +241,9 @@ impl FarFace {
     /// The three words `far.wgsl` unpacks: `i0:6 j0:6 i1:6 j1:6 dir:3
     /// border:1 kind:4`, then `top + 131072 : 18, rise : 14`, then `surface:8
     /// soil:8 open:8 trees:8`. `kind` is what the face is made of: 0 ground
-    /// whose stone is plain stone, 1 water, and 2 to 12 ground whose stone is
-    /// the rock of colour `kind - 2` ([`rock`](Self::rock) plus one). How much of the
+    /// whose stone is plain stone, 1 water, 2 to 12 ground whose stone is the
+    /// rock of colour `kind - 2` ([`rock`](Self::rock) plus one), 13 a wood's leaves
+    /// and 14 its trunks. How much of the
     /// [`mean`](Self::mean) is in it stands, for a wall, in the low five bits of
     /// `trees`, which only a top has, and for a top in those of `rise`, which only a
     /// wall has. A height or a step beyond what fits is clamped -- the terrain's own

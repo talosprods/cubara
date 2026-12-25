@@ -795,6 +795,15 @@ impl Game {
             .server
     }
 
+    /// Host a world under woods ([`Server::grow_woods`]): asked before the assets are
+    /// loaded.
+    pub fn grow_woods(&mut self, wood: cubara_world::wood::Wood) {
+        self.server_mut().grow_woods(wood);
+        let world = &self.server().world;
+        let world = World::with_maps(world.seed(), Arc::clone(world.maps()));
+        self.world = Arc::new(world);
+    }
+
     fn server_mut(&mut self) -> &mut Server {
         &mut self
             .host
@@ -1254,11 +1263,12 @@ impl Game {
         // socket there is nothing to share, and a client holding an `Arc` into
         // the server's registry would be an in-process shortcut that stops
         // existing the moment somebody connects.
+        let in_a_wood = self.world.generator().wood().is_some();
         self.assets = Some(ClientAssets {
             // With the trees and ores, as the server has it: the outline aims
             // through this, and a joined client walks into it.
             terrain: TerrainBlocks::from_registry(&registry)
-                .with_oak(&load_structure_registry(), &registry)
+                .with_oak(&crate::lands::structures(in_a_wood), &registry)
                 .with_ores(&load_ore_registry(), &registry),
             blocks: Arc::clone(&registry),
             smelting: cubara_server::assets::load_smelt_book(&items),
@@ -5463,6 +5473,33 @@ mod tests {
             world.exists(),
             "the new world was not saved in the given dir"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A world under woods stays under them** (`--world DIR --biomes wood`): the
+    /// server's and the client's own copy of it, made anew and loaded again.
+    #[test]
+    fn a_world_under_woods_stays_so_new_and_loaded() {
+        let root = scratch_dir("woods");
+        let mut game = Game::with_paths(crate::paths::SavePaths::for_world(root.join("world")));
+        let forest = crate::lands::forest();
+        game.grow_woods(forest);
+        let items = load_item_registry();
+        let recipes = load_recipe_book(&items);
+        let registry = std::sync::Arc::new(cubara_render::load_registry());
+        game.set_assets(registry, items, recipes);
+        game.settle();
+        let under_woods = |game: &Game| {
+            let worlds = [game.world(), &game.server().world];
+            worlds.map(|w| w.generator().wood()) == [Some(forest); 2]
+        };
+        assert!(under_woods(&game), "as it opens");
+        let seed = game.world().seed() ^ 1;
+        assert!(game.new_world(seed, "test").is_some());
+        assert!(under_woods(&game), "made anew");
+        assert!(game.load(), "the save did not load");
+        assert_eq!(game.world().seed(), seed);
+        assert!(under_woods(&game), "loaded");
         let _ = std::fs::remove_dir_all(&root);
     }
 

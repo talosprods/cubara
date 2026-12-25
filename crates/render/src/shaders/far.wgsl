@@ -143,7 +143,7 @@ fn vs_main(
     // that, and shows the water's colour.
     // What the face is made of (`FarFace::pack`): 0 ground whose stone is
     // plain stone, 1 water, 2 to 12 ground whose stone is the rock of
-    // colour `kind - 2`.
+    // colour `kind - 2`, 13 a wood's leaves and 14 its trunks.
     let kind = word0 >> 28u;
     let water = kind == KIND_WATER;
     let wall = dir != DIR_TOP;

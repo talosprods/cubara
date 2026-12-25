@@ -851,6 +851,18 @@ pub fn load_world(
     items: &ItemRegistry,
     blocks: TerrainBlocks,
 ) -> Result<(Sim, World), LoadError> {
+    load_world_on(dir, registry, items, blocks, World::with_seed)
+}
+
+/// [`load_world`] over another land than the game's: the one `untouched` makes of the
+/// save's seed.
+pub fn load_world_on(
+    dir: &Path,
+    registry: &BlockRegistry,
+    items: &ItemRegistry,
+    blocks: TerrainBlocks,
+    untouched: impl FnOnce(u64) -> World,
+) -> Result<(Sim, World), LoadError> {
     let text = std::fs::read_to_string(dir.join("level.ron")).map_err(LoadError::Io)?;
     let header: SavedHeader = ron::from_str(&text).map_err(LoadError::Ron)?;
 
@@ -877,7 +889,7 @@ pub fn load_world(
         remap.insert(*saved_id, runtime_id);
     }
 
-    let mut world = World::with_seed(header.seed);
+    let mut world = untouched(header.seed);
 
     let region_dir = dir.join("region");
     if region_dir.is_dir() {

@@ -76,9 +76,7 @@ use std::sync::Arc;
 use cubara_render::{grab_cursor, HotbarView, Hud, PanelView, Profiler, Renderer};
 
 use crate::capture::CaptureEvent;
-use crate::game::{
-    load_item_registry, load_ore_registry, load_recipe_book, load_structure_registry, Game,
-};
+use crate::game::{load_item_registry, load_ore_registry, load_recipe_book, Game};
 use crate::streaming::NodeStreaming;
 
 use winit::application::ApplicationHandler;
@@ -137,6 +135,8 @@ struct App {
     far: Option<far_streaming::FarStreaming>,
     /// Where the world and the settings live (`--world`, else the standard).
     paths: paths::SavePaths,
+    /// `--biomes wood`: the world hosted here is under one giant forest (`lands.rs`).
+    wood: bool,
     /// This PC's settings (`settings.rs`), read when the window opens.
     settings: settings::Settings,
     /// The options screen is open, over the pause menu.
@@ -742,6 +742,10 @@ impl ApplicationHandler for App {
             // out of scope).
             window_use == present::WindowUse::Play,
             arena_capacity::capacity_for(rings.schedule(), streaming::VERTICAL_LOD_SQUASH),
+            &cubara_render::materials::Palette {
+                wood: self.wood,
+                ..Default::default()
+            },
         );
         if let Some(m) = wanted.filter(|m| Some(*m) != renderer.present_mode()) {
             log::warn!("--present {m:?} is not offered here");
@@ -793,7 +797,7 @@ impl ApplicationHandler for App {
                 self.game.load();
             }
         }
-        let structures = load_structure_registry();
+        let structures = lands::structures(self.wood);
         let ores = load_ore_registry();
         // Every background pool's size, decided once (issue #454).
         let threads = threads::ThreadBudget::of_this_machine();
@@ -1581,7 +1585,8 @@ fn main() {
         },
     };
     // `--biomes wood` (docs/BIOMES.md step 1): the land under one giant forest, for a
-    // screenshot from an eye and the benches. Off, the game is what it is without it.
+    // screenshot from an eye, the benches and a window on a world of its own
+    // (`--world`). Off, the game is what it is without it.
     let wood = match args.iter().position(|a| a == "--biomes") {
         None => false,
         Some(i) => match args.get(i + 1).map(String::as_str) {
@@ -2199,11 +2204,18 @@ fn main() {
             }
         });
 
+    // The game's own saves never open with a land that is only being tried.
+    if wood && (connect_to.is_some() || paths == paths::SavePaths::standard()) {
+        eprintln!("--biomes wood in a window needs --world <dir>, and a world of its own");
+        std::process::exit(2);
+    }
+
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
         game: Game::with_paths(paths.clone()),
         paths,
+        wood,
         bench,
         no_tune,
         far_quad_scale,
@@ -2224,6 +2236,9 @@ fn main() {
         hour: day::Hour::of_flags(hour.map(|m| m.days), day_seconds, window_walk),
         ..App::default()
     };
+    if wood {
+        app.game.grow_woods(lands::forest());
+    }
     // A benchmark is not somebody's game: it keeps nothing.
     if app.bench.is_some() {
         app.game.no_autosave();

@@ -1169,12 +1169,15 @@ impl Renderer {
     /// `time_gpu` asks for the GPU work reading ([`gpu_work_ms`](Self::gpu_work_ms))
     /// where the adapter has timestamps: pass-scoped timestamp writes on the
     /// scene pass, so a window that is itself a measurement says `false`.
+    ///
+    /// `palette` is what the world is made of ([`load_mesh_assets_in`]).
     pub fn new(
         window: Arc<Window>,
         camera: CameraPose,
         choose_present: impl FnOnce(&[wgpu::PresentMode]) -> wgpu::PresentMode,
         time_gpu: bool,
         arena_capacity: ArenaCapacity,
+        palette: &materials::Palette,
     ) -> (Self, MeshAssets) {
         let size = window.inner_size();
 
@@ -1263,7 +1266,7 @@ impl Renderer {
             (format, width, height),
             camera,
             time_gpu,
-            arena_capacity,
+            (arena_capacity, palette),
         )
     }
 
@@ -1314,7 +1317,7 @@ impl Renderer {
             camera,
             // A measurement's renderer is left exactly as it was.
             false,
-            arena_capacity,
+            (arena_capacity, &materials::Palette::default()),
         ))
     }
 
@@ -1326,9 +1329,9 @@ impl Renderer {
         (format, width, height): (wgpu::TextureFormat, u32, u32),
         camera: CameraPose,
         time_gpu: bool,
-        arena_capacity: ArenaCapacity,
+        (arena_capacity, palette): (ArenaCapacity, &materials::Palette),
     ) -> (Self, MeshAssets) {
-        let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets(&device, &queue);
+        let (mesh_assets, tex_view, tex_sampler) = load_mesh_assets_in(&device, &queue, palette);
         let tree_models = load_tree_models(&device, &queue, &mesh_assets);
         // Same `assets/structures` read `load_tree_models` already did
         // internally (it has no way to hand the registry back out) -- cheap,

@@ -147,7 +147,7 @@ pub fn node_trees(
     // (The game's few trees by every node of their column that draws anything.)
     if world.generator().wood().is_some() {
         let floor = node.world_origin()[1];
-        let rows = floor..floor + node.extent_chunks() * Chunk::SIZE as i32;
+        let rows = floor..floor + node.extent_chunks() * cubara_voxel::Chunk::SIZE as i32;
         sites.retain(|site| rows.contains(&(site.base - 1)));
     }
     if sites.is_empty() {
