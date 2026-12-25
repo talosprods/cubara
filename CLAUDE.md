@@ -149,11 +149,12 @@ dialog, a reboot the session does not come back from) without saying so beforeha
 standing permission** (2026-11-10). Check the conditions; do not ask him again, and do
 not decide that they do not apply tonight. It covers only the *action* he allowed.
 
-**The Mac has to stay usable for him** (2026-12-23). It has 8 GB, he works on it,
-and it went down under our builds while he did. Heavy work goes to GitHub and the
-Linux laptop, which may run at full power at any hour; the Windows laptop joins when
-he has switched it on for that. What still has to run on the Mac, such as a benchmark
-under the list below, is one heavy thing at a time, while he is not using it.
+**Every machine gets on with its own work** (2026-12-25: *"Soms heb ik er 1 en wil ik
+daar gwn ver mee komen"*). There is no division of work between the laptops. Never
+wait for one that is off or has a queue: do it here, or on GitHub.
+
+**The Mac has to stay usable while he works on it** (2026-12-23): it has 8 GB and went
+down under our builds. Heavy things run there one at a time, when he is not using it.
 
 **`--bench` on the Mac (M3)** needs no fresh offer when all of these hold, and is
 not run when any one does not:
