@@ -309,11 +309,10 @@ fn a_far_patch_of_layers_is_prepared_whole() {
         assert_eq!(gen.maps().made_by_others(), before, "{key:?}");
         let beds = patch.beds.as_ref().expect("a world with layers");
         assert!(patch.tilts.is_empty());
-        assert_ne!(
-            *beds,
-            crate::far_rock::Beds::none(),
-            "{key:?} shows no rock"
-        );
+        // The two widest show no rock: no pit of a cave is drawn that far, and on
+        // their plain ground no stone is bare.
+        let shows = *beds != crate::far_rock::Beds::none();
+        assert_eq!(shows, level <= 8, "{key:?}: beds {shows}");
     }
 }
 

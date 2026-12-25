@@ -1123,10 +1123,15 @@ fn selection_within(eye: glam::Vec3, schedule: &[(u32, i32)], reach: f32) -> Vec
 
 /// `nodes`, meshed by the game's own mesher, as the renderer takes them.
 fn meshed(world: &World, nodes: Vec<NodeKey>) -> Vec<MeshedNode> {
+    meshed_of(world, nodes, real_blocks())
+}
+
+/// That, of these blocks.
+fn meshed_of(world: &World, nodes: Vec<NodeKey>, blocks: TerrainBlocks) -> Vec<MeshedNode> {
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
-    mesh_nodes(world, &registry, &layer_of, nodes, real_blocks())
+    mesh_nodes(world, &registry, &layer_of, nodes, blocks)
         .into_iter()
         .filter_map(to_meshed_node)
         .collect()
@@ -1274,6 +1279,10 @@ fn the_near_field_is_level_0_in_every_direction() {
 /// may a pixel of sky with land directly above and below it be one where
 /// level 0 has ground, by a raycast through the pixel. Goes red with either
 /// path's culling blind to the morph again.
+///
+/// **The ground alone, without its trees**: a tree's crown hangs over the land, so sky
+/// lies between the two, and the morph moves the crown's outline by a part of a pixel.
+/// That is no crack.
 #[test]
 fn the_morph_opens_no_crack_at_the_cliff() {
     // On the old land, at the cliff the cracks were seen at; and on the
@@ -1320,13 +1329,14 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
     };
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
     let nodes = selection_within(eye.as_vec3(), schedule, REACH);
+    let blocks = real_blocks_without_trees();
     let one_shot = {
-        let meshed = meshed(world, nodes.clone());
+        let meshed = meshed_of(world, nodes.clone(), blocks);
         let _gpu = gpu_lifecycle::lock();
         headless::render(meshed, shot).expect("the adapter that drew the sky")
     };
     let window = {
-        let meshed = meshed(world, nodes);
+        let meshed = meshed_of(world, nodes, blocks);
         let (vertices, indices) = meshed.iter().fold((0u64, 0u64), |(v, i), n| {
             (
                 v + n.mesh.vertices.len() as u64,
@@ -1370,7 +1380,6 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
         look,
     )
     .inverse();
-    let blocks = real_blocks();
     let (w, h) = (width as usize, height as usize);
     for (path, frame) in [("one-shot", &one_shot), ("window", &window)] {
         let px = |x: usize, y: usize| &frame.pixels[(y * w + x) * 4..][..4];
@@ -7106,7 +7115,6 @@ fn cave_gallery() {
 #[test]
 fn cave_mouth_in_a_wall() {
     let (world, gen) = old_canyon_world();
-    let (world, gen) = (world.with_cracks(), gen.with_cracks());
     let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
     let ([x, y, z], out) = mouth.expect("a cave opens within 300 blocks");
     eprintln!("cave_mouth_in_a_wall: at ({x}, {y}, {z}), open towards {out:?}");
@@ -7122,6 +7130,48 @@ fn cave_mouth_in_a_wall() {
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
     let frame = render_selection_within(&world, shot, schedule, 200.0);
     assert_frame_golden("cave_mouth_in_a_wall", frame);
+}
+
+/// The sinkhole nearest to the origin of the old land, seen from over a place so far
+/// up its slope and so far to the side of that, in blocks from the cave's mouth.
+fn sinkhole_frame(along: f64, aside: f64, up: f64) -> Option<Frame> {
+    let world = World::over_test_land(DEFAULT_SEED).with_cracks();
+    let gen = cubara_world::WorldGen::over_test_land(DEFAULT_SEED).with_cracks();
+    let hole = cubara_world::places::sinkhole(&gen).expect("a sinkhole by the origin");
+    eprintln!("the sinkhole: {hole:?}");
+    // From the end of the slope.
+    let [along, aside] = [along, aside].map(|blocks| (blocks * 16.0) as i64);
+    let [x, z] = hole.place(hole.slope_ends() + along, aside);
+    let [x, z] = [x, z].map(|v| v.div_euclid(16) as i32);
+    let ground = f64::from(gen.surface_height(x, z)) + 1.0;
+    let eye = glam::DVec3::new(f64::from(x) + 0.5, ground + up, f64::from(z) + 0.5);
+    let [x, z] = hole.mouth.map(|v| v as f64 / 16.0);
+    let mouth = glam::DVec3::new(x, f64::from(hole.floor) + 2.5, z);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, (mouth - eye).as_vec3())),
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    render_selection_within(&world, shot, schedule, 160.0)
+}
+
+/// **`sinkhole_from_the_ground`**: where the land sank into a cave (`docs/CAVES.md`
+/// §4.6), from a player's eyes at the top of its slope: grass all the way down between
+/// walls of rock in ledges, and in the foot of the last wall the cave, dark inside.
+#[test]
+fn sinkhole_from_the_ground() {
+    let frame = sinkhole_frame(-8.0, 0.0, 1.62);
+    assert_frame_golden("sinkhole_from_the_ground", frame);
+}
+
+/// **`sinkhole_from_the_air`**: the same one from over the land behind its slope: a
+/// gully along the crack, longer than wide, that the land's own grass runs down into.
+#[test]
+fn sinkhole_from_the_air() {
+    let frame = sinkhole_frame(25.0, 20.0, 38.0);
+    assert_frame_golden("sinkhole_from_the_air", frame);
 }
 
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,

@@ -662,6 +662,9 @@ quietly becomes order-dependent.
 
 ### 8.3 Caves are a noise field, not carved tunnels
 
+*(Since worldgen 11 the game's caves lie along cracks in the rock: [`CAVES.md`](CAVES.md). They keep
+§8.1 another way. What follows is how they were, and how the picture tests' land still has them.)*
+
 Caves are a second 3D noise field subtracted from the terrain density. The
 alternative — walking a worm along a path and carving it out — is rejected
 specifically because it breaks §8.1: a tunnel that starts in one chunk and ends

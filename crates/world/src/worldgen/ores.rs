@@ -1,6 +1,7 @@
 //! Ore: the material substitution that replaces deep stone (block 2.3b).
 
 use super::*;
+use crate::noise::fbm3;
 
 /// The ores a world generates, as a fixed-size set.
 ///

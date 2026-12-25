@@ -396,21 +396,6 @@ impl RangeSteepness {
         self
     }
 
-    /// The layers with only some of the tilts (the prototype's `ROCK` modes 1, 5
-    /// and 9): `folds`, `faults`. For the comparison and nothing else.
-    pub fn with_rock_parts(mut self, folds: bool, faults: bool) -> Self {
-        self.rock = Some(Stack::new(self.seed, false));
-        self.parts = (folds, faults);
-        self
-    }
-
-    /// The same land with rock layers all of hardness 1: the proof that the rock's
-    /// machinery adds nothing of its own (the maps equal the plain ones).
-    pub fn with_uniform_rock(mut self) -> Self {
-        self.rock = Some(Stack::new(self.seed, true));
-        self
-    }
-
     /// The same steepness again, for other maps of this land.
     pub fn anew(&self) -> Self {
         let fresh = Self {
@@ -425,6 +410,21 @@ impl RangeSteepness {
         } else {
             fresh.with_rules(rules)
         }
+    }
+
+    /// The layers with only some of the tilts (the prototype's `ROCK` modes 1, 5
+    /// and 9): `folds`, `faults`. For the comparison and nothing else.
+    pub fn with_rock_parts(mut self, folds: bool, faults: bool) -> Self {
+        self.rock = Some(Stack::new(self.seed, false));
+        self.parts = (folds, faults);
+        self
+    }
+
+    /// The same land with rock layers all of hardness 1: the proof that the rock's
+    /// machinery adds nothing of its own (the maps equal the plain ones).
+    pub fn with_uniform_rock(mut self) -> Self {
+        self.rock = Some(Stack::new(self.seed, true));
+        self
     }
 
     fn fold_of(&self, x: f64, z: f64, r: (f64, f64, f64, f64, f64)) -> f64 {

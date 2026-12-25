@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use cubara_server::Server;
-use cubara_world::World;
 
 /// An empty folder for one test's worlds.
 fn root(what: &str) -> PathBuf {
@@ -131,34 +130,5 @@ fn a_world_of_this_session_is_saved_where_it_was() {
     assert_eq!(again.save_to(&dir).as_deref().map(files), Some(files(&dir)));
     let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
     assert_eq!(left.len(), 1, "something was moved: {left:?}");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// **A world that is loaded, and one that is made anew, has the caves of the world
-/// the server was made over**: a save's edits stand against the blocks its own world
-/// was made with.
-#[test]
-fn a_loaded_world_and_a_new_one_keep_the_caves() {
-    let root = root("caves");
-    for has_cracks in [true, false] {
-        let made = || {
-            let world = World::new();
-            let world = if has_cracks {
-                world.with_cracks()
-            } else {
-                world
-            };
-            let mut s = Server::over(world);
-            s.open(Path::new("cubara-nonexistent-save-home"));
-            s
-        };
-        let dir = root.join(has_cracks.to_string());
-        assert!(made().save_to(&dir).is_some());
-        let mut s = made();
-        assert!(s.load_from(&dir));
-        assert_eq!(s.world.maps().has_cracks(), has_cracks, "loaded");
-        s.new_world(5);
-        assert_eq!(s.world.maps().has_cracks(), has_cracks, "made anew");
-    }
     let _ = std::fs::remove_dir_all(&root);
 }

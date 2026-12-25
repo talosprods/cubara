@@ -20,7 +20,7 @@ use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
 use cubara_world::mesh::{mesh_nodes_at_rest, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
-use cubara_world::WorldGen;
+use cubara_world::{World, WorldGen};
 
 use crate::streaming::{to_meshed_node, VERTICAL_LOD_SQUASH};
 
@@ -115,9 +115,8 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
-    cracks: bool,
 ) {
-    let world = crate::caves::world(cracks);
+    let world = World::new();
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
