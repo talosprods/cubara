@@ -1795,11 +1795,16 @@ fn main() {
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
                 return;
             }
-            // `--bench wood [--turns N]`: what a wood costs a frame, the wood off and on
-            // by turns, three times each (`docs/BIOMES.md` §11).
+            // `--bench wood [--turns N]`: what a wood costs the workers and then a frame,
+            // the wood off and on by turns, three times each (`docs/BIOMES.md` §11). With
+            // 0 turns the workers alone, and no GPU is asked for.
             bench::Target::Wood => {
                 let turns = flag("--turns").and_then(|t| t.parse().ok()).unwrap_or(3);
                 let eye = bench::wood_eye();
+                log::info!("{}", worldgen_cost::wood_run(eye.eye).line());
+                if turns == 0 {
+                    return;
+                }
                 let quality = far_quality_of(&args).unwrap_or(bench::WOOD_QUALITY);
                 let runs = bench::wood_runs(turns, |wood| {
                     let tries = bench::try_qualities(

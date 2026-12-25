@@ -22,7 +22,9 @@
 use std::time::{Duration, Instant};
 
 use cubara_world::far::{self, PatchKey};
+use cubara_world::light::FactsCache;
 use cubara_world::map::maps::Maps;
+use cubara_world::mesh::build_node_lit;
 use cubara_world::node::NodeKey;
 use cubara_world::{maps_seed, TerrainBlocks, WorldGen};
 
@@ -768,6 +770,118 @@ pub fn layers_run(seed: u64, blocks: TerrainBlocks, eyes: &[[f32; 3]; 4]) -> Lay
         cost
     });
     LayersReport { places }
+}
+
+/// What the jobs round one eye cost without a wood and with one: `--bench wood`.
+#[derive(Clone, Debug)]
+pub struct WoodReport {
+    /// By kind of job: how many of them, and the seconds of one without and with it.
+    pub jobs: Vec<(String, usize, [f64; 2])>,
+}
+
+impl WoodReport {
+    pub fn line(&self) -> String {
+        let job = |(name, n, [off, on]): &(String, usize, [f64; 2])| {
+            let more = (on / off - 1.0) * 100.0;
+            let [off, on] = [off, on].map(|s| s * 1e3);
+            format!("{name} ({n}) {off:.3} > {on:.3} ms ({more:+.0}%)")
+        };
+        let jobs: Vec<String> = self.jobs.iter().map(job).collect();
+        format!(
+            "WOOD JOBS: {} | one job without > with, the fastest of {WOOD_ROUNDS} rounds by turns",
+            jobs.join(", ")
+        )
+    }
+}
+
+/// Rounds of [`wood_run`], each side once a round: of a side the fastest counts.
+pub const WOOD_ROUNDS: usize = 5;
+/// Nodes and patches a side of [`wood_run`], round the eye.
+const WOOD_NODES: i32 = 5;
+const WOOD_PATCHES: i32 = 3;
+
+/// Times what a wood asks of the workers round `eye` (`docs/BIOMES.md` §11), in the
+/// game's land without it and with it, one after the other: whole jobs of the levels 0
+/// to 3, ground, blocks, light and mesh, over the nodes that hold the surface and the
+/// ones over those; and far patches with their trees at quads of 8 to 64 blocks. A round
+/// asks all of one kind with the facts of the land not known yet, as a game that streams
+/// there does.
+pub fn wood_run(eye: [f32; 3]) -> WoodReport {
+    let layer_of = |_: &str| 0;
+    let sides = [false, true].map(|wood| {
+        let structures = crate::lands::structures(wood);
+        let mut registry = cubara_render::load_registry();
+        if wood {
+            registry = registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+        }
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(&structures, &registry)
+            .with_ores(&crate::game::load_ore_registry(), &registry);
+        (crate::lands::new_world(wood), registry, blocks)
+    });
+    let (x, z) = (eye[0] as i32, eye[2] as i32);
+    let around = |n: i32| (0..n * n).map(move |k| [k % n - n / 2, k / n - n / 2]);
+    let mut jobs = Vec::new();
+    let mut by_turns = |name: String, n: usize, job: &dyn Fn(usize) -> f64| {
+        let mut fastest = [f64::MAX; 2];
+        for _ in 0..WOOD_ROUNDS {
+            for (side, fastest) in fastest.iter_mut().enumerate() {
+                *fastest = fastest.min(job(side) / n as f64);
+            }
+        }
+        jobs.push((name, n, fastest));
+    };
+    let clocked = |work: &dyn Fn()| {
+        let started = Instant::now();
+        work();
+        started.elapsed().as_secs_f64()
+    };
+    for level in 0..=3 {
+        let wide = 16 << level;
+        let nodes: Vec<NodeKey> = around(WOOD_NODES)
+            .flat_map(|[dx, dz]| {
+                let at = [x + dx * wide, z + dz * wide];
+                let y = sides[0].0.column(at[0], at[1]).surface.div_euclid(wide);
+                let pos = |up| [at[0].div_euclid(wide), y + up, at[1].div_euclid(wide)];
+                [0, 1].map(|up| NodeKey::new(level, pos(up)))
+            })
+            .collect();
+        by_turns(format!("level {level}"), nodes.len(), &|side| {
+            let (world, registry, blocks) = &sides[side];
+            let (snapshot, land) = (world.snapshot(), FactsCache::new(*blocks, registry));
+            clocked(&|| {
+                for &node in &nodes {
+                    std::hint::black_box(build_node_lit(
+                        &snapshot,
+                        registry,
+                        &layer_of,
+                        node,
+                        *blocks,
+                        Some(&land),
+                    ));
+                }
+            })
+        });
+    }
+    for level in 3..=6 {
+        let middle = PatchKey::containing(level, x.into(), z.into());
+        let keys: Vec<PatchKey> = around(WOOD_PATCHES)
+            .map(|[dx, dz]| PatchKey::new(level, middle.x + dx, middle.z + dz))
+            .collect();
+        by_turns(format!("quads of {}", 1 << level), keys.len(), &|side| {
+            let (world, _, blocks) = &sides[side];
+            let trees = far::WithTrees {
+                blocks: *blocks,
+                up_to_level: level,
+            };
+            clocked(&|| {
+                for &key in &keys {
+                    std::hint::black_box(far::generate_with(world.generator(), key, Some(trees)));
+                }
+            })
+        });
+    }
+    WoodReport { jobs }
 }
 
 #[cfg(test)]
