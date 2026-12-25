@@ -3207,11 +3207,11 @@ mod tests {
         // A river as high as it stands: the same answer as to who looks.
         let gen = crate::WorldGen::with_maps(world.seed(), world.maps().clone());
         let [x, z] = places::shore(&gen, places::Water::River);
+        let top = gen.column(x, z).water_top.expect("a river");
         let (mut held, mut wet) = (0, 0);
         for (dx, dz) in places::rings(size, 6) {
-            let at = (x + dx, z + dz);
-            let top = world.surface_height(at.0, at.1);
-            let node = NodeKey::containing(ChunkCoord::from_block(at.0, top, at.1), 0);
+            let at = ChunkCoord::from_block(x + dx, top, z + dz);
+            let node = NodeKey::containing(at, 0);
             let job = world.snapshot().tiled_for(node);
             let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
             for &[x, z] in &round {

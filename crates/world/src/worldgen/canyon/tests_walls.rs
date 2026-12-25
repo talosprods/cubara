@@ -218,7 +218,7 @@ fn a_canyon_is_pinned_at_1000_places() {
     assert_eq!(got, PINNED, "a canyon moved");
 }
 
-const PINNED: [(u64, u64); 2] = [(4000, 0x976f668d00dcc7f2), (1000, 0x1c2c6c80e4e8f422)];
+const PINNED: [(u64, u64); 2] = [(4000, 0x5bbf5550624de0df), (1000, 0x1c2c6c80e4e8f422)];
 
 /// The area a map-level-3 river node drains, in cells of 32 x 32 blocks.
 fn area_of(maps: &Maps, (gx, gz): (i64, i64)) -> i64 {

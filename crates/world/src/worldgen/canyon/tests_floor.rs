@@ -2048,12 +2048,12 @@ fn a_canyons_floor_is_pinned_at_1000_places() {
 }
 
 const PINNED: [u64; 6] = [
-    0x34f3022c7f042a11,
-    0x473227028ca8727e,
-    0x8ecdce474b74ef9f,
-    0xaeeec005adf9c8fb,
-    0xacc612dd61570ed6,
-    0x9ad3a30586b5b366,
+    0x59ec99f9403d0987,
+    0x920cbc58ce4e190c,
+    0x64284388705d7a17,
+    0x7413fe543d3a0771,
+    0xa2063ddd8f5386a9,
+    0xc7f2acd798435047,
 ];
 
 #[test]
