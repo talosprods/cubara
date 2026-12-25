@@ -43,6 +43,10 @@ pub(super) const ON_A_CREST: f64 = 0.9;
 /// No summit's middle lies nearer the middle of the map than this, blocks: a world starts
 /// some kilometres from there, with a peak to walk to and not on its foot.
 pub(super) const OFF_THE_START: f64 = 6_000.0;
+/// **One near every start**: the four cells round the middle of the map try nearer to it, from
+/// [`MARGIN`] to this share of a cell off along both axes (some 5 to 13 km in all), and three
+/// times as often. A goal for the first day.
+const BY_THE_START: f64 = 0.38;
 
 /// A ridge that runs down from a summit's top.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -270,11 +274,23 @@ impl Summit {
     /// a function of the seed and the cell.
     pub(super) fn tried(seed: u64, i: i64, j: i64) -> impl Iterator<Item = Place> {
         let kind = Self::kind_of(seed, i, j);
-        (0..TRIES).map(move |k| {
+        let by_the_start = [i, j].iter().all(|cell| (-1..=0).contains(cell));
+        let (tries, last) = if by_the_start {
+            (3 * TRIES, BY_THE_START)
+        } else {
+            (TRIES, 1.0 - MARGIN)
+        };
+        (0..tries).map(move |k| {
             let h = hash3(seed + salts::SUMMIT, i, k + 1, j);
             let node = |cell: i64, at: f64| {
-                let at = cell as f64 + MARGIN + (1.0 - 2.0 * MARGIN) * at;
-                (at * CELL / SPACING[1]).floor() as i64
+                let at = MARGIN + (last - MARGIN) * at;
+                // From the side of the cell that the middle of the map is on.
+                let at = if by_the_start && cell < 0 {
+                    1.0 - at
+                } else {
+                    at
+                };
+                ((cell as f64 + at) * CELL / SPACING[1]).floor() as i64
             };
             let node = [node(i, lo01(h)), node(j, hi01(h))];
             let (x, z) = node_position(seed, 1, node[0], node[1], SPACING[1]);
