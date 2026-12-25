@@ -47,6 +47,8 @@ pub struct Encoded {
     /// The voxel water's draws were encoded (issue #341): only for a
     /// frame that holds water.
     pub water: bool,
+    /// How many places drops jump up from were drawn (`crate::drops`).
+    pub splashes: u32,
     /// Draws of the sky (`sky_pass.rs`): none for a frame without an hour.
     pub sky: u32,
     /// Tiles of the clouds' next map drawn before the pass (`clouds.rs`):
@@ -446,6 +448,8 @@ pub struct SceneRenderer {
     /// eye is in the air, so those pay nothing.
     mesh_uw: wgpu::RenderPipeline,
     water_uw: [wgpu::RenderPipeline; 2],
+    /// The drops over water that falls (`drops.wgsl`).
+    drops_pipeline: wgpu::RenderPipeline,
     water_shader: wgpu::ShaderModule,
     water_layout: wgpu::PipelineLayout,
     /// The water's texture layers and how it looks where it runs: constants
@@ -673,6 +677,13 @@ impl SceneRenderer {
             &water::pipeline_constants(&constants, water_paint),
             false,
         );
+        let drops_pipeline = crate::drops::build_pipeline(
+            device,
+            format,
+            &camera_bgl,
+            &origins_bgl,
+            &water_paint.look,
+        );
         let tint_pipeline = water::build_tint_pipeline(device, format);
         let (mesh_uw, water_uw) = build_uw_pipelines(
             device,
@@ -694,6 +705,7 @@ impl SceneRenderer {
             water_pipelines,
             water_shader,
             water_layout,
+            drops_pipeline,
             water_paint,
             tint_pipeline,
             water_mean: crate::materials::mean_color("water")
@@ -920,6 +932,13 @@ impl SceneRenderer {
             false,
         );
         self.rebuild_uw_pipelines(device, &constants);
+        self.drops_pipeline = crate::drops::build_pipeline(
+            device,
+            self.format,
+            &camera_bind_group_layout(device),
+            &origins_bind_group_layout(device),
+            &look,
+        );
     }
 
     pub fn aspect(&self) -> f32 {
@@ -1617,6 +1636,14 @@ impl SceneRenderer {
 
             // What lies on the floor, depth-tested like the figures.
             self.floor.encode(&mut pass, &self.camera_bind_group);
+
+            // The drops that jump up where water falls, before the water, like
+            // all that is opaque.
+            if let Some(w) = water.filter(|w| w.view.drops) {
+                let with = (&self.drops_pipeline, &self.camera_bind_group);
+                let each = self.water_paint.look.drops;
+                encoded.splashes = w.arena.encode_drops(&mut pass, with, self.eye, each);
+            }
 
             // What stands in the sky, after everything opaque: only pixels
             // nothing was drawn in are shaded. None for an eye in water,

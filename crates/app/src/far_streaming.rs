@@ -82,6 +82,12 @@ impl FarQuality {
         }
     }
 
+    /// Whether drops jump up where water falls: from Medium on, as the clouds.
+    /// Low is for a machine that has nothing to spare.
+    pub fn shows_drops(self) -> bool {
+        matches!(self, Self::Medium | Self::High)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Off => "Off",
@@ -2587,6 +2593,13 @@ fn face_bytes(faces: &[FarFace]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drops jump up under a fall from Medium on.
+    #[test]
+    fn low_has_no_drops() {
+        let shows = FarQuality::BEST_FIRST.map(FarQuality::shows_drops);
+        assert_eq!(shows, [true, true, false, false]);
+    }
 
     /// What one strip patch costs the thread that draws before its write, in
     /// parts (#589).

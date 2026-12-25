@@ -274,6 +274,7 @@ impl Scene {
                 vertices: b.vertices.clone(),
                 indices: b.indices.clone(),
                 face_indices: b.face_indices,
+                ..Default::default()
             },
             late_cover: cubara_voxel::LateCover::default(),
             local_aabb: b.local_aabb,
