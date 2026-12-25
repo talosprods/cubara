@@ -268,8 +268,9 @@ fn covered(faces: &[far::Face]) -> Vec<far::Face> {
 #[test]
 fn a_chunk_that_asks_once_is_right() {
     let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
-    // Borders along a line of columns, a chunk's width out of four apart.
-    let at = |x: i32| gen.biome_at(x, 0);
+    let at_row = |x: i32, z: i32| gen.biome_at(x, z);
+    // Borders along a line of columns, far apart.
+    let at = |x: i32| at_row(x, 0);
     let mut borders = Vec::new();
     let mut last = at(0);
     let mut x = 0;
@@ -286,10 +287,23 @@ fn a_chunk_that_asks_once_is_right() {
     }
     assert!(borders.len() >= 4, "{} borders", borders.len());
     let (mut once, mut per_column, mut mixed) = (0, 0, 0);
-    for (k, &border) in borders.iter().enumerate() {
-        for c in 0..40 {
-            let x0 = (border + (c - 20) * 48).div_euclid(16) * 16;
-            let z0 = (k as i32 % 5 - 2) * 16;
+    // Along each border, row after row: the chunks right at it, where only
+    // the bend says which side a column is on.
+    for &border in borders.iter().take(8) {
+        for (row, c) in (0..24).flat_map(|row| (-3..=3).map(move |c| (row, c))) {
+            let z0 = (row - 12) * 48;
+            // Where the biome changes along this row, to the column.
+            let (mut west, mut east) = (border - 384, border + 384);
+            let first = at_row(west, z0);
+            while east - west > 1 {
+                let mid = west + (east - west) / 2;
+                if at_row(mid, z0) == first {
+                    west = mid;
+                } else {
+                    east = mid;
+                }
+            }
+            let x0 = (east + c * 16).div_euclid(16) * 16;
             let tile = gen.tiled([x0, z0], [x0 + 15, z0 + 15]);
             let columns = (0..256).map(|i| (x0 + i % 16, z0 + i / 16));
             let heights: Vec<i32> = columns
