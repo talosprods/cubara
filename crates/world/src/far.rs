@@ -680,6 +680,12 @@ pub struct QuadGround {
     /// far terrain tints a top by where its trees are no longer drawn one by
     /// one (issue #433 item 1). 0 in a world without trees.
     pub trees: u8,
+    /// **The ground the quad wears** ([`WorldGen::surface_at`]), 0 in a world
+    /// without biomes: whose colours the surface's and the soil's share of
+    /// [`top`](Self::top) and [`sides`](Self::sides) are drawn in
+    /// (`docs/BIOMES.md` §10). Bare rock is not named here: it is the stone's
+    /// share, in the face's own colour of rock.
+    pub surface: u8,
 }
 
 impl QuadGround {
@@ -691,6 +697,7 @@ impl QuadGround {
         sides: [[255, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        surface: 0,
     };
 
     /// What a wet quad shows ([`standing`]): none of its ground is drawn.
@@ -702,6 +709,7 @@ impl QuadGround {
         sides: [[0, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        surface: 0,
     };
 
     /// **The one place a face's material and occlusion are decided**, on
@@ -738,7 +746,7 @@ impl QuadGround {
         let [ox, oz] = key.origin();
         let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
         // `top - 1`: the top block, which the top face is one above.
-        let (layer, trees) = gen.top_cover(
+        let cover = gen.top_wears(
             x0 as i32,
             z0 as i32,
             q as i32,
@@ -746,13 +754,15 @@ impl QuadGround {
             top - 1,
             blocks,
         );
-        let wears = match layer {
-            GroundLayer::Surface => [255, 0],
-            GroundLayer::Soil => [0, 255],
+        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        // A wide quad's bare rock is a share of its top (§10).
+        let loose = unit(1.0 - cover.bare);
+        let wears = match cover.layer {
+            GroundLayer::Surface => [loose, 0],
+            GroundLayer::Soil => [0, loose],
             GroundLayer::Stone => [0, 0],
         };
         let faces = gen.ground_faces(x0 as i32, z0 as i32, q as i32, face_samples(key));
-        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let all: [f32; 3] = [0, 1, 2].map(|l| faces.sides.iter().map(|s| s[l]).sum());
         let total: f32 = all.iter().sum();
         let fallback = if total > 0.0 {
@@ -774,7 +784,8 @@ impl QuadGround {
             top_open: unit(faces.top_open),
             sides,
             side_open: faces.side_open.map(unit),
-            trees: unit(trees),
+            trees: unit(cover.trees),
+            surface: cover.surface.0,
         }
     }
 }
@@ -1168,6 +1179,9 @@ pub struct Face {
     /// drawn standing in it by the voxels, and tints the far water as it
     /// would the ground (`a_fading_wood_keeps_its_colour_out_to_20_km`).
     pub water: bool,
+    /// The ground the face's quad wears ([`QuadGround::surface`]); 0 for
+    /// water.
+    pub surface: u8,
     /// **The colour of the face's stone** (§12.21.9): 0 for plain stone, else
     /// one more than the index into `cubara_voxel::rock::ROCKS` of the
     /// rock the face shows -- the layer of its top block for a top,
@@ -1389,6 +1403,7 @@ fn mesh_walls(
             && ga.top == gb.top
             && ga.top_open == gb.top_open
             && ga.trees == gb.trees
+            && ga.surface == gb.surface
             && top_rock(a % N, a / N) == top_rock(b % N, b / N)
             && stand((a % N) as i32, (a / N) as i32) == stand((b % N) as i32, (b / N) as i32)
     };
@@ -1427,6 +1442,7 @@ fn mesh_walls(
                 open: shown.top_open,
                 trees: shown.trees,
                 water,
+                surface: shown.surface,
                 rock,
                 mean,
             });
@@ -1464,7 +1480,7 @@ fn mesh_walls(
             let rock = rock
                 .filter(|_| !wet && shows_stone(g.sides[d]))
                 .and_then(|rock| rock.wall([i, j], [oi, oj], lower));
-            (g.sides[d], g.side_open[d], rock)
+            (g.sides[d], g.side_open[d], g.surface, rock)
         };
         for line in 0..=N as i32 {
             // The wall on this line beside quad `k` of the run, if any:
@@ -1507,16 +1523,16 @@ fn mesh_walls(
                     k += 1;
                     continue;
                 };
-                let (dir, top, rise, border, water, (mix, open, rock)) = this;
+                let (dir, top, rise, border, water, (mix, open, surface, rock)) = this;
                 let foot = top - rise as i32;
                 // The wall goes on along the run where the next is the same one.
                 let goes_on = |next: usize| {
                     let Some(next) = wall(next) else {
                         return false;
                     };
-                    let (.., (next_mix, next_open, next_rock)) = next;
+                    let (.., (next_mix, next_open, next_surface, next_rock)) = next;
                     (next.0, next.1, next.2, next.3, next.4) == (dir, top, rise, border, water)
-                        && (next_mix, next_open) == (mix, open)
+                        && (next_mix, next_open, next_surface) == (mix, open, surface)
                         && match (rock, next_rock) {
                             (None, None) => true,
                             (Some(rock), Some(next)) => {
@@ -1548,6 +1564,7 @@ fn mesh_walls(
                     open,
                     trees: 0,
                     water,
+                    surface,
                     rock,
                     mean,
                 };
@@ -4197,6 +4214,7 @@ mod block_tests {
                 open: 255,
                 trees: 0,
                 water: false,
+                surface: 0,
                 rock: 0,
                 mean: 0,
             }),
@@ -4229,6 +4247,7 @@ mod block_tests {
             open: 255,
             trees: 0,
             water: false,
+            surface: 0,
             rock: 0,
             mean: 0,
         };

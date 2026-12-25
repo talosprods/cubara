@@ -3364,6 +3364,7 @@ fn render_world_with_far(
     let params = FarParams {
         hole: Some(([-edge, 0, -edge], [edge + 16, 48, edge + 16])),
         materials: far_materials(),
+        grounds: Default::default(),
     };
     let _gpu = gpu_lifecycle::lock();
     headless::render_with_far(meshed, &patches, Some(params), shot)
@@ -3579,6 +3580,7 @@ fn far_pixels_from_inside_the_box(
     let params = FarParams {
         hole: Some((min, max)),
         materials: far_materials(),
+        grounds: Default::default(),
     };
     let _gpu = gpu_lifecycle::lock();
     // The sky is one colour whichever way the eye looks: an empty frame's.
@@ -3865,6 +3867,7 @@ fn no_sky_over(
         let params = FarParams {
             hole: None,
             materials: far_materials(),
+            grounds: Default::default(),
         };
         for (dx, dz) in [(1.0, 0.3), (-0.3, 1.0), (-1.0, -0.3), (0.3, -1.0)] {
             let look = glam::vec3(dx, pitch, dz);
@@ -4028,6 +4031,7 @@ fn every_level_of_far_culling_draws_the_same_pixels() {
         let params = FarParams {
             hole: Some((min, max)),
             materials: far_materials(),
+            grounds: Default::default(),
         };
         for (dx, dz) in [(1.0, 0.3), (-0.3, 1.0), (-1.0, -0.3), (0.3, -1.0)] {
             let look = glam::vec3(dx, pitch, dz);
@@ -4211,6 +4215,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
+                surface: 0,
                 rock,
                 mean: 0,
             },
@@ -4227,6 +4232,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
+                surface: 0,
                 rock,
                 mean: 0,
             },
@@ -4243,6 +4249,7 @@ fn far_shading_is_the_face_reference() {
                 open,
                 trees: 0,
                 water: false,
+                surface: 0,
                 rock,
                 mean: 0,
             },
@@ -4269,6 +4276,7 @@ fn far_shading_is_the_face_reference() {
         let params = FarParams {
             hole: None,
             materials,
+            grounds: Default::default(),
         };
         let frame = {
             let _gpu = gpu_lifecycle::lock();
@@ -4341,6 +4349,7 @@ fn a_far_runs_padding_draws_nothing() {
         open: 255,
         trees: 0,
         water: false,
+        surface: 0,
         rock: 0,
         mean: 0,
     };
@@ -4372,6 +4381,7 @@ fn a_far_runs_padding_draws_nothing() {
     let params = FarParams {
         hole: None,
         materials: far_materials(),
+        grounds: Default::default(),
     };
     let centre = |at: glam::Vec3| {
         let _gpu = gpu_lifecycle::lock();
@@ -4421,6 +4431,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         open: 255,
         trees: 0,
         water: false,
+        surface: 0,
         rock: 0,
         mean: 0,
     };
@@ -4434,6 +4445,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
     let params = FarParams {
         hole: None,
         materials: far_materials(),
+        grounds: Default::default(),
     };
     let shot = Shot {
         width: 65,
@@ -4517,6 +4529,7 @@ fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
             open: 255,
             trees: 0,
             water: false,
+            surface: 0,
             rock: 9,
             mean,
         };
@@ -4542,6 +4555,7 @@ fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
         let params = FarParams {
             hole: None,
             materials,
+            grounds: Default::default(),
         };
         let frame = {
             let _gpu = gpu_lifecycle::lock();
@@ -4606,6 +4620,7 @@ fn far_faces_are_hazed_by_distance() {
         open: 255,
         trees: 0,
         water: false,
+        surface: 0,
         rock: 0,
         mean: 0,
     };
@@ -4628,6 +4643,7 @@ fn far_faces_are_hazed_by_distance() {
     let params = FarParams {
         hole: None,
         materials,
+        grounds: Default::default(),
     };
     let frame = {
         let _gpu = gpu_lifecycle::lock();
@@ -4845,6 +4861,7 @@ fn render_anchored(
     let params = FarParams {
         hole: Some(scene.hole),
         materials: far_materials(),
+        grounds: Default::default(),
     };
     let shot = Shot {
         anchor,
@@ -5771,6 +5788,7 @@ fn render_far_with_trees(
     let params = cubara_render::far::FarParams {
         hole: None,
         materials: far_materials(),
+        grounds: Default::default(),
     };
     let _gpu = gpu_lifecycle::lock();
     headless::render_with_far_trees(Vec::new(), &patches, Some(params), trees, shot)
@@ -6729,6 +6747,7 @@ fn far_around(
     let params = cubara_render::far::FarParams {
         hole,
         materials: far_materials(),
+        grounds: Default::default(),
     };
     (build(gen, &view), params)
 }
@@ -7173,6 +7192,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         open: 255,
         trees: 0,
         water: element == "far water",
+        surface: 0,
         rock: 0,
         mean: 0,
     };
@@ -7186,6 +7206,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
     let params = cubara_render::far::FarParams {
         hole: None,
         materials: far_materials(),
+        grounds: Default::default(),
     };
     let far_tree = [cubara_render::FarTreePlacement {
         base: [8, 11, 8],

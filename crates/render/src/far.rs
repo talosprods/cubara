@@ -122,6 +122,11 @@ pub struct FarFace {
     /// upper edge is drawn [`WATER_SURFACE`] above it; it shows the water's
     /// colour ([`face_colour`]) whatever `mix` says.
     pub water: bool,
+    /// The ground the face wears (`cubara_world::far::Face::surface`), under
+    /// [`FAR_GROUNDS`]: the row of [`FarGrounds`] its surface's and soil's
+    /// shares are drawn in. 0, the ground the materials name, for water and
+    /// in a world without biomes.
+    pub surface: u8,
     /// **The colour of the face's stone** (`cubara_world::far::Face::rock`;
     /// `docs/PHASE3_ARCHITECTURE.md` §12.21.9): 0 for plain stone, else one
     /// more than the index into `cubara_voxel::rock::ROCKS` of the
@@ -165,10 +170,49 @@ pub struct FarVertex {
     pub water: bool,
 }
 
-/// The heights a face can carry: 18 bits, biased.
-pub const FAR_TOP_RANGE: std::ops::RangeInclusive<i32> = -131_072..=131_071;
-/// The tallest step a face can carry: 14 bits.
-pub const FAR_MAX_RISE: u32 = 16_383;
+/// The heights a face can carry: 14 bits, biased (`docs/PHASE3_ARCHITECTURE.md`
+/// §12.27.2).
+pub const FAR_TOP_RANGE: std::ops::RangeInclusive<i32> = -8_192..=8_191;
+/// The tallest step a face can carry: 13 bits.
+pub const FAR_MAX_RISE: u32 = 8_191;
+/// How many grounds a face can name: 5 bits.
+pub const FAR_GROUNDS: usize = 32;
+
+/// The colours of one ground, linear light.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FarGround {
+    /// Of its surface block, from above and from the side.
+    pub top: Vec3,
+    pub side: Vec3,
+    /// Of the blocks under it.
+    pub soil: Vec3,
+}
+
+/// The colours of the grounds of a world with biomes, by id (`docs/BIOMES.md`
+/// §10). Row 0 is never read: the first ground is the one the
+/// [`Materials`] name. Empty in a world without biomes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FarGrounds(pub [FarGround; FAR_GROUNDS]);
+
+/// [`FarGrounds`] of the grounds whose textures are `textures` -- the top of the
+/// surface block, its side and the side of the blocks under it, by ground id
+/// from 0 on -- as the voxels wear them under `palette`. A ground whose texture
+/// is missing shows the colour of the plain one.
+pub fn far_grounds(textures: &[[&str; 3]], palette: &crate::materials::Palette) -> FarGrounds {
+    let mut grounds = FarGrounds::default();
+    let plain = ground_materials_in(0.0, palette);
+    for (row, names) in grounds.0.iter_mut().zip(textures) {
+        let mean = |name: &str, fallback: Vec3| {
+            crate::materials::mean_color_in(name, palette).map_or(fallback, Vec3::from)
+        };
+        *row = FarGround {
+            top: mean(names[0], plain.top),
+            side: mean(names[1], plain.side),
+            soil: mean(names[2], plain.soil),
+        };
+    }
+    grounds
+}
 
 impl FarVertex {
     /// The corner's height, in blocks, in a patch whose skirt is `skirt`
@@ -235,7 +279,7 @@ impl FarFace {
     }
 
     /// The three words `far.wgsl` unpacks: `i0:6 j0:6 i1:6 j1:6 dir:3
-    /// border:1 kind:4`, then `top + 131072 : 18, rise : 14`, then `surface:8
+    /// border:1 kind:4`, then `top + 8192 : 14, rise : 13, ground : 5`, then `surface:8
     /// soil:8 open:8 trees:8`. `kind` is what the face is made of: 0 ground
     /// whose stone is plain stone, 1 water, and 2 to 12 ground whose stone is
     /// the rock of colour `kind - 2` ([`rock`](Self::rock) plus one). How much of the
@@ -246,6 +290,7 @@ impl FarFace {
     pub fn pack(&self) -> [u32; 3] {
         let top = self.top.clamp(*FAR_TOP_RANGE.start(), *FAR_TOP_RANGE.end());
         debug_assert!(self.mean <= MEAN_WHOLE && (self.rock != 0 || self.mean == 0));
+        debug_assert!(usize::from(self.surface) < FAR_GROUNDS);
         let (rise, byte) = if self.dir == FarDir::Top {
             debug_assert_eq!(self.rise, 0, "a top has no rise");
             (u32::from(self.mean), self.trees)
@@ -261,7 +306,7 @@ impl FarFace {
                 | (self.dir as u32) << 24
                 | (self.border as u32) << 27
                 | self.kind() << 28,
-            (top - FAR_TOP_RANGE.start()) as u32 | rise << 18,
+            (top - FAR_TOP_RANGE.start()) as u32 | rise << 14 | u32::from(self.surface) << 27,
             self.mix[0] as u32
                 | (self.mix[1] as u32) << 8
                 | (self.open as u32) << 16
@@ -286,7 +331,7 @@ impl FarFace {
     pub fn unpack([w0, w1, w2]: [u32; 3]) -> Self {
         let six = |shift: u32| ((w0 >> shift) & 0x3F) as u8;
         let dir = FarDir::ALL[((w0 >> 24) & 0x7) as usize];
-        let (high, byte) = (w1 >> 18, (w2 >> 24) as u8);
+        let (high, byte) = ((w1 >> 14) & 0x1FFF, (w2 >> 24) as u8);
         let (rise, trees, mean) = match dir {
             FarDir::Top => (0, byte, high as u8),
             _ => (high, 0, byte),
@@ -300,7 +345,8 @@ impl FarFace {
             border: (w0 >> 27) & 1 != 0,
             water: w0 >> 28 == 1,
             rock: (w0 >> 28).saturating_sub(1) as u8,
-            top: (w1 & 0x3_FFFF) as i32 + FAR_TOP_RANGE.start(),
+            top: (w1 & 0x3FFF) as i32 + FAR_TOP_RANGE.start(),
+            surface: (w1 >> 27) as u8,
             rise,
             mix: [(w2 & 0xFF) as u8, ((w2 >> 8) & 0xFF) as u8],
             open: ((w2 >> 16) & 0xFF) as u8,
@@ -412,13 +458,26 @@ pub const QUAD_INDICES: [u16; 6] = [0, 2, 1, 1, 2, 3];
 /// **A rock's colour has as much of the mean of all rock in it** as the face says
 /// ([`FarFace::mean`]).
 pub fn face_colour(materials: &Materials, face: &FarFace) -> Vec3 {
+    face_colour_on(materials, &FarGrounds::default(), face)
+}
+
+/// [`face_colour`] in a world whose grounds are `grounds`.
+pub fn face_colour_on(materials: &Materials, grounds: &FarGrounds, face: &FarFace) -> Vec3 {
     if face.water {
         return materials.water;
     }
+    let ground = match face.surface {
+        0 => FarGround {
+            top: materials.top,
+            side: materials.side,
+            soil: materials.soil,
+        },
+        row => grounds.0[usize::from(row)],
+    };
     let shown = if face.dir == FarDir::Top {
-        materials.top
+        ground.top
     } else {
-        materials.side
+        ground.side
     };
     let surface = face.mix[0] as f32 / 255.0;
     let soil = face.mix[1] as f32 / 255.0;
@@ -427,7 +486,7 @@ pub fn face_colour(materials: &Materials, face: &FarFace) -> Vec3 {
         0 => materials.stone,
         colour => materials.rock[colour as usize - 1].lerp(materials.rock_mean, mean),
     };
-    shown * surface + materials.soil * soil + stone * (1.0 - surface - soil)
+    shown * surface + ground.soil * soil + stone * (1.0 - surface - soil)
 }
 
 /// How much of its light a face keeps: `mesh.wgsl`'s ambient occlusion for
@@ -514,6 +573,8 @@ pub struct FarParams {
     /// ([`crate::materials::mean_color`]) and the soil's depth, for
     /// [`face_colour`].
     pub materials: Materials,
+    /// The colours of the grounds a face may name ([`FarFace::surface`]).
+    pub grounds: FarGrounds,
 }
 
 /// What the ground is made of, from the block textures: each face's texture
@@ -595,6 +656,11 @@ struct ParamsGpu {
     rock_mean: [f32; 4],
     /// The far trees' tint of the tops (`crate::far_trees::TintGpu`).
     tint: crate::far_trees::TintGpu,
+    /// The colours of each ground a face may name, by id: its surface from
+    /// above, from the side, and the soil under it.
+    ground_top: [[f32; 4]; FAR_GROUNDS],
+    ground_side: [[f32; 4]; FAR_GROUNDS],
+    ground_soil: [[f32; 4]; FAR_GROUNDS],
 }
 
 impl ParamsGpu {
@@ -624,8 +690,19 @@ impl ParamsGpu {
             rock_color: m.rock.map(|c| c.extend(1.0).to_array()),
             rock_mean: m.rock_mean.extend(1.0).to_array(),
             tint: *tint,
+            ground_top: rows(m.top, p.grounds, |g| g.top),
+            ground_side: rows(m.side, p.grounds, |g| g.side),
+            ground_soil: rows(m.soil, p.grounds, |g| g.soil),
         }
     }
+}
+
+/// One colour of every ground, the first the plain ground's `own`.
+fn rows(own: Vec3, grounds: FarGrounds, of: fn(&FarGround) -> Vec3) -> [[f32; 4]; FAR_GROUNDS] {
+    std::array::from_fn(|row| {
+        let colour = if row == 0 { own } else { of(&grounds.0[row]) };
+        colour.extend(1.0).to_array()
+    })
 }
 
 /// The order a patch's faces are stored in, by direction, so that the
@@ -1410,6 +1487,7 @@ impl FarTerrain {
         let params_world = FarParams {
             hole: None,
             materials: PLACEHOLDER_MATERIALS,
+            grounds: FarGrounds::default(),
         };
         queue.write_buffer(
             &params,
@@ -2351,6 +2429,7 @@ mod tests {
             open: next(256) as u8,
             trees: if wall { 0 } else { next(256) as u8 },
             water,
+            surface: 0,
             rock,
             mean,
         }
@@ -2444,7 +2523,7 @@ mod tests {
         let shader = include_str!("shaders/far.wgsl");
         for line in [
             "rock_mean: vec4<f32>,",
-            "let mean = f32(select(word1 >> 18u, word2 >> 24u, wall) & 31u) / 31.0;",
+            "let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & 31u) / 31.0;",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }
@@ -2480,6 +2559,7 @@ mod tests {
             open: 255,
             trees: 0,
             water: false,
+            surface: 0,
             rock: 0,
             mean: 0,
         };
@@ -2925,6 +3005,7 @@ mod tests {
             open: 255,
             trees: 0,
             water: false,
+            surface: 0,
             rock: 0,
             mean: 0,
         }
@@ -2948,6 +3029,7 @@ mod tests {
                 open: 255,
                 trees: 0,
                 water: false,
+                surface: 0,
                 rock: 0,
                 mean: 0,
             },
@@ -3424,6 +3506,7 @@ mod tests {
                             open: 255,
                             trees: 0,
                             water: false,
+                            surface: 0,
                             rock: 0,
                             mean: 0,
                         };
@@ -3489,6 +3572,7 @@ mod tests {
             open: 255,
             trees: 0,
             water: false,
+            surface: 0,
             rock: 0,
             mean: 0,
         };
@@ -4085,6 +4169,7 @@ mod tests {
             open: 255,
             trees: 0,
             water: false,
+            surface: 0,
             rock: 0,
             mean: 0,
         };

@@ -35,7 +35,10 @@ pub mod watertight;
 
 pub use angle::Angle;
 pub use aniso::{AnisoChunk, NodeChunk, NO_WATER};
-pub use biome::{Biome, BiomeDef, BiomeError, BiomePoint, BiomeRegistry, MAX_BIOMES};
+pub use biome::{
+    Biome, BiomeDef, BiomeError, BiomePoint, BiomeRegistry, SurfaceRules, SurfaceRulesDef,
+    MAX_BIOMES,
+};
 pub use block::BlockId;
 pub use bounds::{
     build_mesh_bounded, build_mesh_bounded_occluded, build_mesh_bounded_occluded_node,

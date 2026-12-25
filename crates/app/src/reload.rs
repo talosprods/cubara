@@ -1254,6 +1254,7 @@ pub(crate) fn reload_walking_on(
         s.renderer.set_far_params(cubara_render::FarParams {
             hole: None,
             materials: crate::far_streaming::far_materials(),
+            grounds: Default::default(),
         });
         probe_overlap(&mut s, flight, home)
     });

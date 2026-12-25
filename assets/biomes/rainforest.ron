@@ -1,10 +1,9 @@
-// Stone stands in for a bed of gravel (step 3); the oak for jungle tree 4 and
-// giant 1 (step 5).
+// The oak stands in for jungle tree 4 and giant 1 (step 5).
 Biome(
     name:   "cubara:rainforest",
     at:     Climate(t: 2600, wet: 850),
     ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 5),
     patch:  None,
-    bed:    "cubara:stone",
+    bed:    "cubara:gravel",
     trees:  (share: 750, mix: [("cubara:oak", 1)]),
 )

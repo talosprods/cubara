@@ -109,7 +109,6 @@ pub(crate) const SHADOW_STEPS: i32 = 8;
 /// The issue asked for 80%: not met (section 12.16). Chosen, not derived;
 /// PROVISIONAL: how strong the rain shadow is, the owner's.
 const SHADOW_QUARTERS: i32 = 3;
-const SHADOW_STEP_LATTICE: i64 = (SHADOW_STEP / LATTICE) as i64;
 
 /// The wavelength of the temperature field, in blocks (chosen, not derived: the
 /// issue's; `examples/climate_map.rs -- compare` sets it beside the prototype's).
@@ -361,11 +360,11 @@ pub fn at_point(
     }
 }
 
-/// Bilinear in integers: weights from the column's offset in its cell, out of
-/// 256 x 256, rounded half up by `div_euclid`. Exact where the four agree.
-fn bilinear(p: [i32; 4], fx: i32, fz: i32) -> i32 {
+/// Bilinear in integers: weights from the column's offset in its cell of side
+/// `n`, out of `n` x `n`, rounded half up by `div_euclid`. Exact where the four
+/// agree.
+fn bilinear(p: [i32; 4], fx: i32, fz: i32, n: i64) -> i32 {
     let (wx, wz) = (fx as i64, fz as i64);
-    let n = LATTICE as i64;
     let s = (n - wx) * (n - wz) * p[0] as i64
         + wx * (n - wz) * p[1] as i64
         + (n - wx) * wz * p[2] as i64
@@ -384,6 +383,8 @@ pub struct ClimateView {
     m: usize,
     points: Vec<Climate>,
     lapse: i32,
+    /// Blocks between two points: [`LATTICE`], or a multiple of it.
+    step: i64,
 }
 
 impl ClimateView {
@@ -395,15 +396,24 @@ impl ClimateView {
     /// ... columns west, taken once), plus the noise. A chunk is 2 x 2 points, a
     /// map region of map level 2 (16 km) 65 x 65.
     pub fn over(maps: &Maps, min: [i32; 2], max: [i32; 2]) -> Self {
-        let reach = SHADOW_STEP * SHADOW_STEPS + LATTICE;
+        Self::stepped(maps, min, max, LATTICE)
+    }
+
+    /// [`over`](Self::over) with its points `apart` blocks apart, rounded down
+    /// to whole lattice cells and never under [`LATTICE`]: what a far patch of
+    /// wide quads takes (`docs/BIOMES.md` §10). At [`LATTICE`] it is `over`.
+    pub fn stepped(maps: &Maps, min: [i32; 2], max: [i32; 2], apart: i32) -> Self {
+        let step = (apart / LATTICE).max(1) * LATTICE;
+        let reach = SHADOW_STEP * SHADOW_STEPS + step;
         let heights = maps.view(
             0,
-            [min[0] - reach, min[1] - LATTICE],
-            [max[0] + LATTICE, max[1] + LATTICE],
+            [min[0] - reach, min[1] - step],
+            [max[0] + step, max[1] + step],
         );
-        let near = NearSeas::over(min, [max[0] + LATTICE, max[1] + LATTICE]);
+        let near = NearSeas::over(min, [max[0] + step, max[1] + step]);
         let sampler = LandSampler::new(maps.land(), &near);
-        Self::over_with(
+        Self::made(
+            step,
             maps.climate_rules(),
             maps.seed(),
             &|x, z| sampler.sample(x, z).0,
@@ -426,28 +436,53 @@ impl ClimateView {
         min: [i32; 2],
         max: [i32; 2],
     ) -> Self {
-        let l = LATTICE as i64;
+        Self::made(LATTICE, rules, seed, land, ground, min, max)
+    }
+
+    fn made(
+        step: i32,
+        rules: ClimateRules,
+        seed: u64,
+        land: &dyn Fn(f64, f64) -> f64,
+        ground: &dyn Fn(i32, i32) -> i32,
+        min: [i32; 2],
+        max: [i32; 2],
+    ) -> Self {
+        let l = step as i64;
         let (i0, j0) = ((min[0] as i64).div_euclid(l), (min[1] as i64).div_euclid(l));
         let (i1, j1) = (
             (max[0] as i64).div_euclid(l) + 1,
             (max[1] as i64).div_euclid(l) + 1,
         );
         let (n, m) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
-        let reach = SHADOW_STEP_LATTICE * SHADOW_STEPS as i64;
+        // Where the upwind steps fall on points of the view, each height of a
+        // row is read once; wider apart than that they fall between them.
+        let stride = if SHADOW_STEP as i64 % l == 0 {
+            SHADOW_STEP as i64 / l
+        } else {
+            0
+        };
+        let reach = stride * SHADOW_STEPS as i64;
         let mut points = Vec::with_capacity(n * m);
         for j in j0..=j1 {
-            // The ground of this row's lattice points, from `reach` columns west
-            // of the first: each is read once, and only if a point needs it.
+            // The ground of this row's points, from `reach` columns west of the
+            // first: each is read once, and only if a point needs it.
             let mut row: Vec<Option<i32>> = vec![None; n + reach as usize];
-            let mut height = |i: i64| -> i32 {
-                let slot = &mut row[(i - (i0 - reach)) as usize];
-                *slot.get_or_insert_with(|| ground((i * l) as i32, (j * l) as i32).max(0))
-            };
+            let read = |x: i64| ground(x as i32, (j * l) as i32).max(0);
             for i in i0..=i1 {
+                let mut height = |i: i64| -> i32 {
+                    let slot = &mut row[(i - (i0 - reach)) as usize];
+                    *slot.get_or_insert_with(|| read(i * l))
+                };
                 let here = height(i);
                 let mut shadow = 0;
                 for k in 1..=SHADOW_STEPS as i64 {
-                    shadow = shadow.max(height(i - SHADOW_STEP_LATTICE * k) - here);
+                    let upwind = if stride > 0 {
+                        height(i - stride * k)
+                    } else {
+                        read(i * l - SHADOW_STEP as i64 * k)
+                    };
+                    shadow = shadow.max(upwind - here);
                 }
                 let (x, z) = ((i * l) as i32, (j * l) as i32);
                 let c = land(x as f64, z as f64);
@@ -461,6 +496,7 @@ impl ClimateView {
             m,
             points,
             lapse: rules.lapse,
+            step: l,
         }
     }
 
@@ -469,7 +505,17 @@ impl ClimateView {
         self.points.len()
     }
 
-    /// The lattice point `(i, j)` (at `(256 i, 256 j)` blocks).
+    /// Whether a column lies among the view's points.
+    pub fn covers(&self, x: i32, z: i32) -> bool {
+        let (a, b) = (
+            (x as i64).div_euclid(self.step) - self.i0,
+            (z as i64).div_euclid(self.step) - self.j0,
+        );
+        (0..self.n as i64 - 1).contains(&a) && (0..self.m as i64 - 1).contains(&b)
+    }
+
+    /// The view's point `(i, j)` (at `(256 i, 256 j)` blocks where its points
+    /// lie a lattice cell apart).
     pub fn point(&self, i: i64, j: i64) -> Climate {
         let (a, b) = (i - self.i0, j - self.j0);
         assert!(
@@ -482,7 +528,7 @@ impl ClimateView {
     /// The climate at a column: the four lattice points round it, bilinear in
     /// integers.
     pub fn at(&self, x: i32, z: i32) -> Climate {
-        let l = LATTICE as i64;
+        let l = self.step;
         let (i, j) = ((x as i64).div_euclid(l), (z as i64).div_euclid(l));
         let (fx, fz) = ((x as i64 - i * l) as i32, (z as i64 - j * l) as i32);
         let p = [
@@ -491,7 +537,9 @@ impl ClimateView {
             self.point(i, j + 1),
             self.point(i + 1, j + 1),
         ];
-        let f = |g: fn(&Climate) -> i32| bilinear([g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])], fx, fz);
+        let f = |g: fn(&Climate) -> i32| {
+            bilinear([g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])], fx, fz, l)
+        };
         Climate {
             t_sl: f(|c| c.t_sl),
             amp: f(|c| c.amp),
@@ -527,6 +575,12 @@ type KeptSquares = Vec<([i32; 2], Arc<ClimateView>)>;
 impl KeptClimate {
     /// The climate at a column of the maps' world.
     pub fn at(&self, maps: &Maps, x: i32, z: i32) -> Climate {
+        self.square(maps, x, z).at(x, z)
+    }
+
+    /// The kept view of the square column `(x, z)` lies in: what a job holds
+    /// for its columns.
+    pub fn square(&self, maps: &Maps, x: i32, z: i32) -> Arc<ClimateView> {
         let key = [x.div_euclid(KEPT_SIDE), z.div_euclid(KEPT_SIDE)];
         let kept = {
             let mut squares = self.squares.lock().unwrap_or_else(|e| e.into_inner());
@@ -553,6 +607,6 @@ impl KeptClimate {
             squares.push((key, Arc::clone(&view)));
             view
         });
-        view.at(x, z)
+        view
     }
 }

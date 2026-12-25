@@ -708,7 +708,10 @@ fn loose_grounds() -> [(&'static str, Vec<Rgba>); 3] {
     ];
     [
         ("sand", sand([219, 202, 148], 0xCD_0001)),
-        ("gravel", stones(17, &tones, [100, 93, 86], false, 0xCD_0002)),
+        (
+            "gravel",
+            stones(17, &tones, [100, 93, 86], false, 0xCD_0002),
+        ),
         ("red_sand", sand([205, 133, 84], 0xCD_0003)),
     ]
 }

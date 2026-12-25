@@ -344,15 +344,23 @@ impl WorldGen {
     ) -> bool {
         blocks.oak.is_some_and(|oak| {
             let own = self.ground_at(x, z);
-            !carved
-                && !own.in_a_river()
-                && self.material_of(
-                    [x, surface, z],
-                    surface,
-                    own.cover,
-                    own.water.is_some(),
-                    &Rocks::unnamed(self, blocks),
-                ) == oak.grows_on
+            if carved || own.in_a_river() {
+                return false;
+            }
+            // With biomes the trees stand where their biome says and on no
+            // beach or rock; without, on the block the oak grows on.
+            if let Some(surfaces) = self.surfaces() {
+                return own.water.is_none()
+                    && surfaces.get(self.wears_over(x, z, own, None)).grows;
+            }
+            self.material_of(
+                [x, surface, z],
+                surface,
+                own.cover,
+                own.water.is_some(),
+                super::biome::SurfaceId::PLAIN,
+                &Rocks::unnamed(self, blocks),
+            ) == oak.grows_on
         })
     }
 }

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use cubara_voxel::biome::BiomeRegistry;
 use cubara_voxel::{BlockRegistry, StructureRegistry};
-use cubara_world::biome::{bend_at, Biomes};
+use cubara_world::biome::{bend_at, Biomes, Surfaces};
 use cubara_world::climate::{Climate, ClimateRules, ClimateView};
 use cubara_world::hydro::{Hydro, Near};
 use cubara_world::map::maps::{Maps, View};
@@ -491,9 +491,11 @@ pub fn lands_shares() {
 /// What a column costs with the switch off and on, in nanoseconds: the median of
 /// five passes over the same 64 chunks.
 pub fn cost(seed: u64) {
-    let (_, biomes) = games();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let blocks = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+    let surfaces = Surfaces::load(&assets, &blocks).expect("surfaces");
     let off = WorldGen::new(seed);
-    let on = off.clone().with_biomes(Arc::new(biomes));
+    let on = off.clone().with_biomes(Arc::new(surfaces));
     let chunks: Vec<[i32; 2]> = (0..64).map(|k| [(k % 8) * 16, (k / 8) * 16]).collect();
     let columns = (chunks.len() * 256) as f64;
     let time = |f: &dyn Fn()| {

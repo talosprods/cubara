@@ -30,6 +30,11 @@ fn games() -> (BiomeRegistry, Biomes) {
     (registry, biomes)
 }
 
+fn surfaces() -> Surfaces {
+    let blocks = BlockRegistry::load(&assets().join("blocks")).expect("assets/blocks");
+    Surfaces::load(&assets(), &blocks).expect("surfaces")
+}
+
 fn name(registry: &BiomeRegistry, id: BiomeId) -> &str {
     &registry.all()[id.0 as usize].name
 }
@@ -368,7 +373,7 @@ fn a_biome_is_the_same_from_every_question() {
     let (_, biomes) = games();
     let plain = WorldGen::new(7);
     assert_eq!(plain.biome_at(0, 0), None, "biomes with the switch off");
-    let gen = plain.clone().with_biomes(Arc::new(biomes.clone()));
+    let gen = plain.clone().with_biomes(Arc::new(surfaces()));
     assert_eq!(gen.maps().seed(), maps_seed(7));
     assert_eq!(plain.maps().climate_rules(), ClimateRules::AS_BUILT);
     assert_eq!(gen.maps().climate_rules(), ClimateRules::BIOMES);

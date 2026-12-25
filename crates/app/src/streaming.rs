@@ -6585,6 +6585,7 @@ mod tests {
                         open: 255,
                         trees: 0,
                         water: false,
+                        surface: 0,
                         rock: 0,
                         mean: 0,
                     };

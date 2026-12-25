@@ -10,7 +10,11 @@
 //! of a lattice of [`BEND_NODE`] blocks, rounded once to sixteenths, and mixed
 //! in integers, as the climate is.
 
-use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
+use std::path::Path;
+use std::sync::OnceLock;
+
+use cubara_voxel::biome::{BiomeError, BiomePoint, BiomeRegistry, SurfaceRules};
+use cubara_voxel::{BlockId, BlockRegistry, StructureRegistry};
 
 use super::climate::Climate;
 use super::map::gradient::gradient_noise;
@@ -88,7 +92,11 @@ impl Biomes {
                 self.too_cold_for_trees
             };
         }
-        let wet = climate.wet * SIXTEEN + bend.wet;
+        self.nearest(t, climate.wet * SIXTEEN + bend.wet)
+    }
+
+    /// The nearest of the points, `t` and `wet` in sixteenths.
+    fn nearest(&self, t: i32, wet: i32) -> BiomeId {
         let distance = |&(pt, pw, _): &(i32, i32, BiomeId)| {
             let (dt, dw) = ((t - pt) as i64, (wet - pw) as i64);
             dt * dt + WET_WEIGHT * dw * dw
@@ -99,6 +107,286 @@ impl Biomes {
             .iter()
             .min_by_key(|p| distance(p))
             .map_or(self.too_cold_for_trees, |p| p.2)
+    }
+
+    /// **The biome of everything within bounds**, or `None` where the bounds do
+    /// not settle it (§6.3, "a chunk asks once"): every column whose climate
+    /// lies field by field between `lo` and `hi`, whose ground stands between
+    /// `y_lo` and `y_hi`, with whatever bend. Where it answers, [`pick`](Self::pick)
+    /// gives that biome for each of them: the cells round the points are convex, so
+    /// one nearest point at the four corners of the box is one inside it.
+    pub fn certain(&self, lo: &Climate, hi: &Climate, y_lo: i32, y_hi: i32) -> Option<BiomeId> {
+        let (most_t, most_wet) = (BEND_T * SIXTEEN, BEND_WET * SIXTEEN);
+        let need = TREES_NEED * SIXTEEN;
+        // Colder going up, so the coldest stands highest.
+        let t_lo = lo.t_at(y_hi.max(SEA_LEVEL)) * SIXTEEN - most_t;
+        let t_hi = hi.t_at(y_lo.max(SEA_LEVEL)) * SIXTEEN + most_t;
+        if t_hi + hi.amp * SIXTEEN < need {
+            let sea_lo = (lo.t_sl + lo.amp) * SIXTEEN - most_t;
+            let sea_hi = (hi.t_sl + hi.amp) * SIXTEEN + most_t;
+            return if sea_lo >= need {
+                Some(self.above_the_trees)
+            } else if sea_hi < need {
+                Some(self.too_cold_for_trees)
+            } else {
+                None
+            };
+        }
+        if t_lo + lo.amp * SIXTEEN < need {
+            return None;
+        }
+        let (w_lo, w_hi) = (lo.wet * SIXTEEN - most_wet, hi.wet * SIXTEEN + most_wet);
+        let one = self.nearest(t_lo, w_lo);
+        [(t_hi, w_lo), (t_lo, w_hi), (t_hi, w_hi)]
+            .into_iter()
+            .all(|(t, w)| self.nearest(t, w) == one)
+            .then_some(one)
+    }
+}
+
+/// Which of the world's grounds a column wears (§7.3). Worked out from the files
+/// at load, never saved. Under [`MAX_SURFACES`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SurfaceId(pub u8);
+
+impl SurfaceId {
+    /// The ground of a world without biomes: the terrain's own grass, soil and
+    /// stone.
+    pub const PLAIN: SurfaceId = SurfaceId(0);
+}
+
+/// How many grounds there may be: 5 bits of a far face (§10).
+pub const MAX_SURFACES: usize = 32;
+
+/// One ground: the block on top, and `sub_depth` blocks of `sub` under it; under
+/// that, the rock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Surface {
+    pub top: BlockId,
+    pub sub: BlockId,
+    pub sub_depth: u8,
+    /// Bare rock from the surface down: `top` and `sub` are not read.
+    pub rock: bool,
+    /// Its top is grass, which does not grow under water.
+    pub turf: bool,
+    /// Trees may stand on it.
+    pub grows: bool,
+}
+
+/// What the rules of [`Surfaces::pick`] are asked with: one column, and its four
+/// neighbours' surfaces.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    /// The `y` of the column's surface block.
+    pub surface: i32,
+    /// The `y` of its highest block of water, if it holds water.
+    pub water: Option<i32>,
+    /// The `y` of the four neighbours' surface blocks.
+    pub beside: [i32; 4],
+}
+
+/// **The table of grounds** of a world with biomes, and the rules that go before
+/// the biome (§7.2). Built once from the registries.
+#[derive(Clone, Debug)]
+pub struct Surfaces {
+    biomes: Biomes,
+    /// By [`SurfaceId`]; the first is [`SurfaceId::PLAIN`], whose blocks are the
+    /// terrain's and not the table's.
+    list: Vec<Surface>,
+    /// By [`BiomeId`]: the ground under water, and whether its shore is its own.
+    beds: Vec<SurfaceId>,
+    no_beach: Vec<bool>,
+    beach: SurfaceId,
+    cold_beach: SurfaceId,
+    rock: SurfaceId,
+    above: i32,
+    inland: i32,
+    gravel_under: i32,
+    shallows: i32,
+    step: i32,
+}
+
+impl Surfaces {
+    /// `grass` is the block that does not grow under water.
+    pub fn new(registry: &BiomeRegistry, blocks: &BlockRegistry, rules: &SurfaceRules) -> Self {
+        let grass = blocks.id_of("cubara:grass");
+        let ground = |top, sub, sub_depth, grows| Surface {
+            top,
+            sub,
+            sub_depth,
+            rock: false,
+            turf: Some(top) == grass,
+            grows,
+        };
+        // The plain ground, then the biomes' own in the order of their ids.
+        let mut list = vec![ground(BlockId::AIR, BlockId::AIR, 0, true)];
+        for b in registry.all() {
+            list.push(ground(b.top, b.sub, b.sub_depth, b.trees.share > 0));
+        }
+        let mut loose = |list: &mut Vec<Surface>, block, depth| {
+            let surface = ground(block, block, depth, false);
+            let own = registry.all().len() + 1;
+            let found = list[own..].iter().position(|s| *s == surface);
+            let at = own
+                + found.unwrap_or_else(|| {
+                    list.push(surface);
+                    list.len() - 1 - own
+                });
+            SurfaceId(at as u8)
+        };
+        let beds = registry
+            .all()
+            .iter()
+            .map(|b| loose(&mut list, b.bed, b.sub_depth))
+            .collect();
+        let beach = loose(&mut list, rules.sand, rules.beach_depth);
+        let cold_beach = loose(&mut list, rules.gravel, rules.beach_depth);
+        let rock = SurfaceId(list.len() as u8);
+        list.push(Surface {
+            top: BlockId::AIR,
+            sub: BlockId::AIR,
+            sub_depth: 0,
+            rock: true,
+            turf: false,
+            grows: false,
+        });
+        assert!(
+            list.len() <= MAX_SURFACES,
+            "{} grounds, and a far face names {MAX_SURFACES}",
+            list.len()
+        );
+        Self {
+            biomes: Biomes::new(registry),
+            no_beach: registry
+                .all()
+                .iter()
+                .map(|b| rules.beach_never.contains(&b.name))
+                .collect(),
+            list,
+            beds,
+            beach,
+            cold_beach,
+            rock,
+            above: rules.beach_above,
+            inland: rules.beach_inland,
+            gravel_under: rules.gravel_under,
+            shallows: rules.shallows,
+            step: rules.rock_step,
+        }
+    }
+
+    /// The table of the files under `assets`: the biomes and the rules before
+    /// them.
+    pub fn load(assets: &Path, blocks: &BlockRegistry) -> Result<Self, BiomeError> {
+        let trees = StructureRegistry::load(&assets.join("structures"))
+            .map_err(|e| BiomeError::Set(e.to_string()))?;
+        let biomes = BiomeRegistry::load(&assets.join("biomes"), blocks, &trees)?;
+        let rules = SurfaceRules::load(&assets.join("worldgen").join("surfaces.ron"), blocks)?;
+        Ok(Self::new(&biomes, blocks, &rules))
+    }
+
+    pub fn biomes(&self) -> &Biomes {
+        &self.biomes
+    }
+
+    /// The ground `id` names.
+    pub fn get(&self, id: SurfaceId) -> Surface {
+        self.list[usize::from(id.0)]
+    }
+
+    /// Every ground, by its id.
+    pub fn all(&self) -> &[Surface] {
+        &self.list
+    }
+
+    /// The ground a biome has of its own.
+    pub fn of_biome(&self, biome: BiomeId) -> SurfaceId {
+        SurfaceId(biome.0 + 1)
+    }
+
+    /// The most blocks of loose ground any of them has over its rock.
+    pub fn deepest(&self) -> i32 {
+        self.list.iter().map(|s| i32::from(s.sub_depth)).max().unwrap_or(0)
+    }
+
+    /// **The first rule that holds** (§7.2): bed, beach, rock, the biome.
+    /// `bend` is asked only where the beach's sand or gravel hangs on it, so
+    /// that the border between the two winds as the biomes' do.
+    pub fn pick(
+        &self,
+        biome: BiomeId,
+        climate: &Climate,
+        at: Place,
+        bend: impl FnOnce() -> Bend,
+    ) -> SurfaceId {
+        let b = usize::from(biome.0);
+        let shore = |bend: Bend| {
+            let cold = climate.t_at(at.surface.max(SEA_LEVEL)) * SIXTEEN + bend.t
+                < self.gravel_under * SIXTEEN;
+            if cold {
+                self.cold_beach
+            } else {
+                self.beach
+            }
+        };
+        if let Some(water) = at.water {
+            let shallow = water == SEA_LEVEL
+                && at.surface < SEA_LEVEL
+                && SEA_LEVEL - at.surface <= self.shallows;
+            return if shallow && !self.no_beach[b] {
+                shore(bend())
+            } else {
+                self.beds[b]
+            };
+        }
+        let steep = at.beside.iter().any(|&n| (at.surface - n).abs() >= self.step);
+        if steep {
+            return self.rock;
+        }
+        let low = (SEA_LEVEL..=SEA_LEVEL + self.above).contains(&at.surface);
+        if low && climate.inland < self.inland && !self.no_beach[b] {
+            return shore(bend());
+        }
+        // The volcano's rule (§7.2, rule 4) comes here, in step 7.
+        self.of_biome(biome)
+    }
+}
+
+/// The bend over an area: the points of its lattice, made as they are first
+/// asked and kept. A chunk is 3 x 3 of them.
+pub struct BendView {
+    seed: u64,
+    i0: i32,
+    j0: i32,
+    n: usize,
+    nodes: Vec<OnceLock<Bend>>,
+}
+
+impl BendView {
+    /// Of the columns `[min, max]` (blocks, inclusive) of the maps' seed.
+    pub fn over(seed: u64, min: [i32; 2], max: [i32; 2]) -> Self {
+        let [i0, j0] = min.map(|v| v.div_euclid(BEND_NODE));
+        let [i1, j1] = max.map(|v| v.div_euclid(BEND_NODE) + 1);
+        let (n, m) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+        Self {
+            seed,
+            i0,
+            j0,
+            n,
+            nodes: std::iter::repeat_with(OnceLock::new).take(n * m).collect(),
+        }
+    }
+
+    /// [`bend_at`] of a column, the points kept where it lies in the area.
+    pub fn at(&self, x: i32, z: i32) -> Bend {
+        mixed(x, z, |i, j| {
+            let (a, b) = ((i - self.i0) as usize, (j - self.j0) as usize);
+            let node = || bend_node(self.seed, i * BEND_NODE, j * BEND_NODE);
+            match self.nodes.get(b.wrapping_mul(self.n).wrapping_add(a)) {
+                Some(kept) if a < self.n => *kept.get_or_init(node),
+                _ => node(),
+            }
+        })
     }
 }
 
@@ -126,11 +414,15 @@ fn bend_node(seed: u64, x: i32, z: i32) -> Bend {
 /// The bend at a column of the maps' seed: the four points round it, mixed in
 /// integers.
 pub fn bend_at(seed: u64, x: i32, z: i32) -> Bend {
+    mixed(x, z, |i, j| bend_node(seed, i * BEND_NODE, j * BEND_NODE))
+}
+
+/// The one mix: `node(i, j)` is the bend at lattice point `(i, j)`.
+fn mixed(x: i32, z: i32, node: impl Fn(i32, i32) -> Bend) -> Bend {
     let n = BEND_NODE;
     let (i, j) = (x.div_euclid(n), z.div_euclid(n));
     let (u, v) = (x - i * n, z - j * n);
-    let p =
-        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| bend_node(seed, (i + a) * n, (j + b) * n));
+    let p = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| node(i + a, j + b));
     let mix = |f: fn(&Bend) -> i32| {
         let s = (n - u) * (n - v) * f(&p[0])
             + u * (n - v) * f(&p[1])

@@ -34,6 +34,7 @@ pub fn far_faces(faces: &[Face]) -> Vec<FarFace> {
             open: f.open,
             trees: f.trees,
             water: f.water,
+            surface: f.surface,
             rock: f.rock,
             mean: f.mean,
         })
