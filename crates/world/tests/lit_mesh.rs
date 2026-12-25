@@ -1176,3 +1176,40 @@ fn a_wood_that_stands_up_is_no_black_wall() {
     // `the_land_under_a_wood_darkens_a_level_a_block`'s.
     assert!(deep_in_the_wood > 100 && in_the_land[usize::from(UNDER_LEAVES)] > 0);
 }
+
+/// **On a coarse node a wood stands from the top of its ground**, to the block, though a
+/// stored row of level 3 is four blocks tall (`AnisoChunk::with_stands`): no row of the
+/// ground is drawn as wood, and the wood begins on the block over it.
+#[test]
+fn a_coarse_wood_stands_from_the_top_of_its_ground() {
+    use cubara_world::coarse_light::CellTop;
+    let (world, _, blocks) = a_wood();
+    let snapshot = world.snapshot();
+    let oak = blocks.oak.expect("an oak");
+    let (x, z) = places::rings(16, 60)
+        .find(|&(x, z)| snapshot.generator().is_wooded(x, z))
+        .expect("a wood within 960 blocks of the origin");
+    let node = NodeKey::containing(ChunkCoord::from_block(x, world.column(x, z).surface, z), 3);
+    let chunk = snapshot
+        .tiled_for(node)
+        .node_at(node, blocks)
+        .expect("a chunk");
+    let ([x0, y0, z0], w) = (node.world_origin(), node.extent_chunks());
+    let rows = chunk.mesh_dims()[1] as i32;
+    let mut within_a_stored_row = 0;
+    for (i, k) in (0..16).flat_map(|k| (0..16).map(move |i| (i, k))) {
+        let top = CellTop::from(&snapshot.cell_ground(x0 + i * w, z0 + k * w, w));
+        let land = top.land - y0;
+        if top.ground == top.land || land < 0 || land + 1 >= rows {
+            continue;
+        }
+        let wood = |row: i32| {
+            let block = chunk.drawn(i as usize, row as usize, k as usize);
+            block == oak.log || block == oak.leaves
+        };
+        assert!(!wood(land), "cell ({i}, {k}): the ground's top is wood");
+        assert!(wood(land + 1), "cell ({i}, {k}): no wood on the ground");
+        within_a_stored_row += usize::from((land + 1) % 4 != 0);
+    }
+    assert!(within_a_stored_row > 10, "{within_a_stored_row} cells");
+}
