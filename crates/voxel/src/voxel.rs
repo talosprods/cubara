@@ -1112,8 +1112,10 @@ fn meet_higher_water(
     plane: i32,
     stands: impl Fn(i32, i32, i32) -> bool,
 ) {
-    // The tops of a slice lie in one row, and over nearly all water there is none.
-    if d == 1 && !(-1..=nv).any(|x| (-1..=nu).any(|z| stands(x, plane, z))) {
+    // Only a lowered face has a corner to leave up. And the tops of a slice lie in one
+    // row: over nearly all water there is no more.
+    let higher = || (-1..=nv).any(|x| (-1..=nu).any(|z| stands(x, plane, z)));
+    if mask.iter().all(|cell| cell.drop == 0) || (d == 1 && !higher()) {
         return;
     }
     for j in 0..nv {

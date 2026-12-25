@@ -40,7 +40,7 @@ impl Fixture {
 
     /// A generator over these maps.
     pub(crate) fn gen(&self) -> WorldGen {
-        WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, self.maps.clone())
+        WorldGen::with_maps(self.maps.seed() ^ CONTINENT_SEED_MIX, self.maps.clone())
     }
 
     /// The ground without the canyons, 1/256 block above the sea.
@@ -142,6 +142,7 @@ pub(crate) fn fixture_with_layers(kind: Kind) -> Fixture {
     fixture_in(Maps::with_layers(SEED), kind)
 }
 
+/// Canyon `k` of cell `(ci, cj)` of `maps`.
 pub(super) fn canyon_in(maps: Arc<Maps>, (ci, cj): (i64, i64), k: usize) -> Fixture {
     let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
     assert!(k < plan.canyons.len(), "cell {ci} {cj} has no canyon {k}");
