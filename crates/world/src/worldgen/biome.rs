@@ -167,7 +167,9 @@ pub struct Surface {
     pub sub_depth: u8,
     /// Bare rock from the surface down: `top` and `sub` are not read.
     pub rock: bool,
-    /// Its top is grass, which does not grow under water.
+    /// Under water its top row reads as soil: grass does not grow there, and a
+    /// ground that is one block all the way down has no top of its own to show.
+    /// So a bed of the soil block reads as the terrain's soil, near and far.
     pub turf: bool,
     /// Trees may stand on it.
     pub grows: bool,
@@ -215,7 +217,7 @@ impl Surfaces {
             sub,
             sub_depth,
             rock: false,
-            turf: Some(top) == grass,
+            turf: Some(top) == grass || top == sub,
             grows,
         };
         // The plain ground, then the biomes' own in the order of their ids.
