@@ -284,11 +284,14 @@ fn a_frames_time_has_the_skys_own_passes_in_it() {
     let _gpu = gpu_lifecycle::lock();
     // A clear sky under a clock that stands still, and jumps by an hour now and
     // then: the first frame of each hour draws the finished sky, the next one
-    // nothing.
+    // nothing. Many of them: a graphics chip that is waking up, or that draws
+    // for another program too, has stretched three empty frames out of three.
     let hour = |hour: u8| Sky::at(f32::from(hour) / 24.0);
     let mut frames: Vec<_> = [10, 10, 11, 11, 12, 12, 13, 13]
+        .repeat(5)
+        .into_iter()
         .map(|h| (hour(h), false))
-        .into();
+        .collect();
     // Then clouds, to an eye in water, which sees no sky: their noise for 24
     // frames, and tiles of their first map. In those the water has the last pass,
     // so the main one has neither end of the time.
