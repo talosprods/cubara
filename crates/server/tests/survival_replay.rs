@@ -219,7 +219,12 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // ids. None of the five is in this world: no canyon lies near its start. Taking the ten
 // files away again gives the old value back, with every line of code as it is now (run so,
 // 2026-12).
-const KNOWN_SURVIVAL_HASH: u64 = 0xDB5A_521C_BEA8_A657;
+//
+// Updated for #365 (the ten grounds of the lands; `0xDB5A_521C_BEA8_A657` before it): **ids
+// only, again.** `cubara:dry_grass`, `cubara:podzol` and `cubara:mud` are blocks and items
+// now, and none of them is in a world without biomes. Without their six files this test
+// gives the old value, with every line of code as it is now (run so, 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0xD3AA_69E0_9C7B_89B9;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
