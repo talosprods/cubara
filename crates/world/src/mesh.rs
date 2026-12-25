@@ -27,6 +27,7 @@ use cubara_voxel::{
     WallLayers,
 };
 
+use crate::coarse_light::CellTop;
 use crate::light::FactsCache;
 use crate::node::{desired_nodes, node_dist_sq, NodeKey, RingSchedule};
 use crate::node_light::{node_light, Around, NodeLight};
@@ -558,6 +559,35 @@ impl<'a> NeighbourBlocks<'a> {
         let found = self.look_up(g);
         self.seen[slot].set(Some(found));
         found
+    }
+
+    /// **Where the bare land ends over the lattice's cell `(x, z)`, as the neighbours at
+    /// another level of detail draw it: its ground or its water, the lowest there is.** Those
+    /// are the cell of the level above that holds it, and the cells of the level below that
+    /// touch the node there ([`border_samples`]). A face that rock of the node's own level
+    /// covers is seen over that ground, and lit by it (`NodeLight::covered`).
+    pub(crate) fn lowest_top(&self, x: i32, z: i32) -> i32 {
+        let (g, level, w) = ([x, 0, z], self.node.level, self.node.extent_chunks());
+        let [ox, _, oz] = self.node.world_origin();
+        let mut ground = self.ground.borrow_mut();
+        let mut top = |[dx, dz]: [i32; 2], at: u32| {
+            let (x, z) = (ox + x * w + dx, oz + z * w + dz);
+            if at == 0 {
+                let column = self.world.column(x, z);
+                return column.water_top.map_or(column.top, |w| w.max(column.top));
+            }
+            CellTop::from(&ground.cell(self.world, x, z, at).ground).highest()
+        };
+        let above = top([0, 0], level + 1);
+        if level == 0 {
+            return above;
+        }
+        let half = w / 2;
+        [[0, 0], [half, 0], [0, half], [half, half]]
+            .into_iter()
+            .filter(|finer| side_of(g).is_none() || finer_halves(g, half).contains(finer))
+            .map(|finer| top(finer, level - 1))
+            .fold(above, i32::min)
     }
 
     /// Where [`seen`](Self::seen) keeps the cell `g`: across the ground one

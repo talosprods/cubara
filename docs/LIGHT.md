@@ -347,8 +347,10 @@ the same `==` that keeps shade apart. Whole levels merge better than finer ones:
 
 **As built (step 7): a face whose front cell is rock.** There is one on a node's border only: the neighbour of its own level covers it, and it is drawn for a neighbour
 at another level of detail that draws its ground lower there (`cubara_world::mesh`, "a face is dropped only when the outside is solid for *every* neighbour"). It is seen at
-a change of level and where the land is still loading. It has no `f` to read, and counted as dark it was a black wall at the edge of what is loaded. So it is lit **as the
-level above would show it**: 15 at the top of the bare land and one level less for each block under it (`NodeLight::covered`), with `a`, `b` and `c` counted as for any face.
+a change of level and where the land is still loading. It has no `f` to read, and counted as dark it was a black wall at the edge of what is loaded. So it is lit **as that
+neighbour would show it**: 15 at the top of the bare land and one level less for each block under it (`NodeLight::covered`), with `a`, `b` and `c` counted as for any face.
+The top is the lowest that any of them draws there: its own level's, the level above's and, where they touch the node, the level below's. With its own level's alone it was
+right on gentle land, where they lie a block or two apart. On a cliff they lie tens of blocks apart, and a wall in the open air was a black strip a block wide (#357).
 The side of a block of the surface is in daylight; a face 15 blocks under the land is dark, cave or not. Two things it gets wrong, both only while a neighbour is at another
 level: in a cave less than 15 blocks under the land such a face is lit by its depth and not by the cave; and a node with daylight in every open cell answers 15 at any depth,
 because asking cell by cell for these faces alone would take the short way from most nodes (§5.3).

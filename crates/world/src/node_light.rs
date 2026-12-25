@@ -68,23 +68,28 @@ impl NodeLight<'_> {
     /// another level of detail that draws its ground lower there. It is seen
     /// at a change of level and where the land is still loading.
     ///
-    /// **As the level above would show it** (`docs/LIGHT.md` §6.1, as built):
+    /// **As that neighbour would show it** (`docs/LIGHT.md` §6.1, as built):
     /// daylight at the top of the bare land, and a level less for each block
     /// under it, so the side of a block of the surface is in daylight and one
-    /// deep under the land is dark, cave or not. The same sum at every level,
-    /// from the tops each level has anyway. A node with one light everywhere
-    /// shows that light on these faces too, whatever their depth: asking
-    /// cell by cell for them alone would take the short way from most nodes.
+    /// deep under the land is dark, cave or not. The top is the lowest that
+    /// any of them draws there, the node's own level with them: they lie a
+    /// block or two apart on gentle land, and tens of blocks on a cliff,
+    /// where the own level's alone made a black strip of a wall in the open
+    /// air (#357). The same sum at every level. A node with one light
+    /// everywhere shows that light on these faces too, whatever their depth:
+    /// asking cell by cell for them alone would take the short way from most
+    /// nodes.
     pub(crate) fn covered(&self, x: i32, y: i32, z: i32) -> CellLight {
-        let over_the_top = match self {
+        let (around, floor, own) = match self {
             NodeLight::Uniform(all) => return *all,
-            NodeLight::Fine(fine) => fine.floor + y - fine.bare_top(x, z),
+            NodeLight::Fine(fine) => (&fine.around, fine.floor, fine.bare_top(x, z)),
             NodeLight::Coarse(coarse) => {
-                let top = coarse.top(x, z);
-                coarse.corner[1] + y - top.water.map_or(top.ground, |water| water.max(top.ground))
+                let own = coarse.top(x, z).highest();
+                (&coarse.around, coarse.corner[1], own)
             }
         };
-        let sky = covered_sky(over_the_top);
+        let top = own.min(around.neighbours.lowest_top(x, z));
+        let sky = covered_sky(floor + y - top);
         CellLight {
             sky,
             parent_sky: sky,
@@ -198,9 +203,15 @@ impl Fine<'_> {
 
     /// Whether every cell the chunk's faces read is so far under the top of
     /// the bare land in its column that a face rock covers is dark there
-    /// ([`NodeLight::covered`]): as many blocks as light has levels.
+    /// ([`NodeLight::covered`]): as many blocks as light has levels. Under
+    /// this level's top first, and only then under the others', which are
+    /// more to ask.
     fn is_deep_under_the_land(&self) -> bool {
-        (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| is_deep_under(self.floor, self.bare_top(x, z))))
+        let is_deep = |top: &dyn Fn(i32, i32) -> i32| {
+            (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| is_deep_under(self.floor, top(x, z))))
+        };
+        is_deep(&|x, z| self.bare_top(x, z))
+            && is_deep(&|x, z| self.around.neighbours.lowest_top(x, z))
     }
 
     fn cell(&self, x: i32, y: i32, z: i32) -> Option<CellLight> {
