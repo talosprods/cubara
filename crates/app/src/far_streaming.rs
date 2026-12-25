@@ -2327,10 +2327,7 @@ impl FarStreaming {
         // voxels want while the stand-in draws the strip, else the box they
         // draw.
         let hole = self.plan.hole().unwrap_or(voxels.drawn);
-        renderer.set_far_params(FarParams {
-            grounds: self.grounds,
-            ..to_far_params(hole, self.materials)
-        });
+        renderer.set_far_params(to_far_params(hole, self.materials));
         for key in step.standin_leave {
             if let Some(slot) = self.standin_slots.remove(&key) {
                 laps.count(Count::FarFreed, 1);
