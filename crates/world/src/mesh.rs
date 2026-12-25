@@ -142,7 +142,14 @@ pub fn node_trees(
     columns: Option<&MorphColumns>,
     envelope: Option<&Envelope>,
 ) -> Vec<NodeTree> {
-    let sites = world.node_trees(node, blocks);
+    let mut sites = world.node_trees(node, blocks);
+    // A tree of a wood is drawn by one node, the one that draws the ground under it.
+    // (The game's few trees by every node of their column that draws anything.)
+    if world.generator().wood().is_some() {
+        let floor = node.world_origin()[1];
+        let rows = floor..floor + node.extent_chunks() * Chunk::SIZE as i32;
+        sites.retain(|site| rows.contains(&(site.base - 1)));
+    }
     if sites.is_empty() {
         return Vec::new();
     }

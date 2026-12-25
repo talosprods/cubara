@@ -80,15 +80,22 @@ fn one_tree_from_every_question() {
         over_an_edge > 500,
         "{over_an_edge} blocks over a chunk's edge"
     );
-    // The coarse levels: the same trunks and heights over the same ground.
+    // The coarse levels: the same trunks and heights, and of all the nodes of a column
+    // one draws a tree, the one with the ground under it. From level 2 on as boxes.
+    let snapshot = world.snapshot();
     for level in 1..=2 {
         let w = 16 << level;
-        let node = crate::node::NodeKey::new(level, [0, 0, 0]);
-        let mut theirs: Vec<_> = gen
-            .node_trees(node, blocks)
-            .iter()
-            .map(|t| (t.x, t.z, t.height))
-            .collect();
+        let ground = (0..w * w).map(|k| gen.surface_height(k % w, k / w));
+        let (lo, hi) = ground.fold((i32::MAX, i32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        let mut theirs = Vec::new();
+        for y in lo.div_euclid(w)..=hi.div_euclid(w) {
+            let node = crate::node::NodeKey::new(level, [0, y, 0]);
+            for t in crate::mesh::node_trees(&snapshot, node, blocks, None, None) {
+                let trunk = [t.site.x, t.site.z];
+                assert_eq!(t.boxes, level == 2 && gen.stands_in_a_wood(trunk));
+                theirs.push((t.site.x, t.site.z, t.site.height));
+            }
+        }
         let inside = |t: &&PlacedTree| (0..w).contains(&t.x) && (0..w).contains(&t.z);
         let mut ours: Vec<_> = all
             .iter()

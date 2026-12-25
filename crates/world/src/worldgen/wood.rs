@@ -123,7 +123,7 @@ impl WorldGen {
     /// Whether a node of `level` draws the tree as three boxes: one of a wood's, from
     /// [`BOXES_FROM`] on. Outside a wood a tree keeps its model.
     pub(crate) fn as_boxes(&self, level: u32, site: &TreeSite) -> bool {
-        level >= BOXES_FROM && self.stands_in_a_wood(site)
+        level >= BOXES_FROM && self.stands_in_a_wood([site.x, site.z])
     }
 
     /// Whether the square stands in a wood, where wide cells stand up; outside one a
@@ -134,7 +134,7 @@ impl WorldGen {
 
     /// Where the trunk of the square would stand and how tall it is, before anybody
     /// has looked at the ground: `None` where the draw leaves the square empty.
-    fn drawn_in(&self, [i, j]: [i32; 2]) -> Option<(i32, i32, i32)> {
+    pub(super) fn drawn_in(&self, [i, j]: [i32; 2]) -> Option<(i32, i32, i32)> {
         let wood = self.wood?;
         let h = crate::noise::hash(self.seed ^ 0x300D, i, 0, j);
         if (h % 1000) as i32 >= self.square_share([i, j]) {

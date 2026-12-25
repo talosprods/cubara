@@ -53,22 +53,24 @@ pub fn patch_trees(
     let [ox, oz] = key.origin();
     let (q, chunks) = (key.quad(), key.size() / chunk);
     let (cx0, cz0) = (ox.div_euclid(chunk), oz.div_euclid(chunk));
+    // The quad a trunk stands on, by its place in `tops`.
+    let quad_of = |x: i32, z: i32| {
+        let i = (x as i64 - ox).div_euclid(q) as usize;
+        let j = (z as i64 - oz).div_euclid(q) as usize;
+        (j + 1) * TOPS_SIDE + i + 1
+    };
     let mut out = Vec::new();
     for cz in cz0..cz0 + chunks {
         for cx in cx0..cx0 + chunks {
-            gen.trees_of_column(cx as i32, cz as i32, blocks, |site| {
-                let i = (site.x as i64 - ox).div_euclid(q) as usize;
-                let j = (site.z as i64 - oz).div_euclid(q) as usize;
-                let at = (j + 1) * TOPS_SIDE + i + 1;
-                // (A quad that stands up as a wood is its trees.)
-                if !stands(at) {
-                    out.push(FarTree {
-                        x: site.x,
-                        z: site.z,
-                        base: tops[at],
-                        height: site.height,
-                    });
-                }
+            // (A quad that stands up as a wood is its trees.)
+            let wanted = |x: i32, z: i32| !stands(quad_of(x, z));
+            gen.trees_of_column([cx as i32, cz as i32], blocks, wanted, |site| {
+                out.push(FarTree {
+                    x: site.x,
+                    z: site.z,
+                    base: tops[quad_of(site.x, site.z)],
+                    height: site.height,
+                });
             });
         }
     }

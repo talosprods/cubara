@@ -2,7 +2,7 @@
 //! that stands up wears its leaves, and at the wood's edge its trunks show under them.
 
 use crate::far::{Face, FaceDir, PatchKey, PATCH_QUADS, TOPS_SIDE};
-use crate::worldgen::wood::Stand;
+use crate::worldgen::wood::{Stand, SQUARE};
 use cubara_voxel::rock::ROCKS;
 
 /// The colour of a face of leaves, and of trunks, as [`Face::rock`] counts them: the
@@ -18,6 +18,9 @@ const UNDER_THE_CROWN: u8 = 110;
 /// `faces`, the mesh of the patch's `tops`, in the colours of what stands on it. A wall
 /// at the edge of a wood is cut where the crowns end and where the ground begins; one
 /// between two standing quads is a slope of crowns, leaves from top to foot.
+///
+/// Where quads are wider than two squares a tree is a pixel or two tall, and no wall is
+/// cut: it is leaves, or the ground's where that is most of it.
 pub(crate) fn clad(
     key: PatchKey,
     faces: Vec<Face>,
@@ -54,6 +57,15 @@ pub(crate) fn clad(
         let foot = face.top - face.rise as i32;
         if face.rise == 0 || stands[at(beside)].is_some() {
             out.push(of(LEAVES, CROWN_SIDE, face));
+            continue;
+        }
+        if key.quad() > 2 * i64::from(SQUARE) {
+            let of_ground = ground - foot > face.top - ground;
+            out.push(if of_ground {
+                face
+            } else {
+                of(LEAVES, CROWN_SIDE, face)
+            });
             continue;
         }
         // From the top down: leaves, trunks, the ground it stands on.
@@ -94,7 +106,7 @@ fn top_open(key: PatchKey, [i, j]: [i32; 2], tops: &[i32]) -> u8 {
     let solid = |bx: i32, by: i32, bz: i32| by < top(bx, bz);
     let ao = cubara_voxel::face_ao_of(&solid, 1, 2, 0, own, j, i);
     let open = ao.iter().map(|&a| u32::from(a)).sum::<u32>() * 255 / 12;
-    if key.quad() <= crate::worldgen::wood::SQUARE as i64 {
+    if key.quad() <= i64::from(SQUARE) {
         return open as u8;
     }
     let (x, z) = (key.x * n + i, key.z * n + j);

@@ -37,7 +37,7 @@ use std::path::Path;
 use cubara_voxel::{BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry, StructureRegistry};
 use cubara_world::far::{generate_with, PatchKey, WithTrees};
 use cubara_world::light::FactsCache;
-use cubara_world::mesh::{build_node_lit, mesh_node, mesh_node_lit};
+use cubara_world::mesh::{build_node_lit, mesh_node, mesh_node_lit, mesh_nodes_at_rest};
 use cubara_world::node::{
     desired_nodes, desired_nodes_3d, schedule_for_radius, NodeKey, DEFAULT_RING_SCHEDULE,
 };
@@ -479,6 +479,7 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
     let [x, y, z] = eye.map(|c| (c.floor() as i32).div_euclid(16));
     let centre = ChunkCoord::new(x, y, z);
     let nodes = desired_nodes_3d(centre, 2, DEFAULT_RING_SCHEDULE);
+    let desired: std::collections::HashSet<_> = nodes.iter().copied().collect();
 
     // A node's level, its box, and what it draws: land, models, boxes.
     type Held = (usize, [f64; 3], [f64; 3], [u64; 3]);
@@ -489,23 +490,34 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
         for (on, world) in worlds.iter().enumerate() {
             let snapshot = world.snapshot();
             let facts = FactsCache::new(blocks[on], registry);
+            let mut built = Vec::new();
             for (level, best) in best[on].iter_mut().enumerate() {
-                let mut built = Vec::new();
+                let of_level = nodes.iter().filter(|n| n.level as usize == level);
+                let of_level = of_level.copied().collect();
                 let started = std::time::Instant::now();
-                for &node in nodes.iter().filter(|n| n.level as usize == level) {
-                    let lit = Some(&facts);
-                    built.push(build_node_lit(
-                        &snapshot, registry, &layer_of, node, blocks[on], lit,
-                    ));
-                }
+                let lit = Some(&facts);
+                // As the game draws them at rest: without the morph.
+                let new =
+                    mesh_nodes_at_rest(&snapshot, registry, &layer_of, of_level, blocks[on], lit);
                 let took = started.elapsed().as_secs_f64() * 1e3;
-                let drawn: Vec<_> = built.iter().filter(|b| b.geometry.is_some()).collect();
-                *best = best.min(took / drawn.len().max(1) as f64);
-                if round > 0 {
-                    continue;
-                }
-                for node in drawn {
-                    let geometry = node.geometry.as_ref().expect("filtered");
+                let drawn = new.iter().filter(|b| b.geometry.is_some()).count();
+                *best = best.min(took / drawn.max(1) as f64);
+                built.extend(new);
+            }
+            if round == 0 {
+                // What the game draws of these: the nodes the eye could see.
+                let links: std::collections::HashMap<_, _> =
+                    built.iter().map(|b| (b.node, b.links)).collect();
+                let sight = cubara_world::visibility::search(
+                    &[centre],
+                    &desired,
+                    |n| links.get(&n).copied(),
+                    |_| false,
+                );
+                for node in built.iter().filter(|b| sight.nodes.contains(&b.node)) {
+                    let Some(geometry) = node.geometry.as_ref() else {
+                        continue;
+                    };
                     let b = geometry.world_aabb();
                     let mut lo = [b.min.x, b.min.y, b.min.z].map(f64::from);
                     let mut hi = [b.max.x, b.max.y, b.max.z].map(f64::from);
@@ -518,7 +530,7 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
                     let boxed = node.trees.iter().filter(|t| t.boxes).count() as u64;
                     let models = node.trees.len() as u64 - boxed;
                     let land = geometry.mesh.indices.len() as u64 / 3;
-                    held[on].push((level, lo, hi, [land, models, boxed]));
+                    held[on].push((node.node.level as usize, lo, hi, [land, models, boxed]));
                 }
             }
         }

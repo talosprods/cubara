@@ -212,10 +212,8 @@ impl WorldGen {
         let squares = w >= wood::SQUARE;
         for cz in origin.z..origin.z + extent {
             for cx in origin.x..origin.x + extent {
-                this.trees_of_column(cx, cz, blocks, |site| {
-                    if squares && this.stands_in_a_wood(&site) {
-                        return;
-                    }
+                let wanted = |x: i32, z: i32| !squares || !this.stands_in_a_wood([x, z]);
+                this.trees_of_column([cx, cz], blocks, wanted, |site| {
                     // The cell of this node that draws the ground under the trunk.
                     let (cx, cz) = (site.x.div_euclid(w) * w, site.z.div_euclid(w) * w);
                     let top = this.cell_top(cx, cz, w);
@@ -232,11 +230,13 @@ impl WorldGen {
 
 impl WorldGen {
     /// Every tree with its trunk in the chunk column: one at most, in a wood four.
+    /// Of a world of woods only those whose trunk's column is `wanted`: it is asked
+    /// before the ground is, which is what a tree costs.
     pub fn trees_of_column(
         &self,
-        chunk_x: i32,
-        chunk_z: i32,
+        [chunk_x, chunk_z]: [i32; 2],
         blocks: TerrainBlocks,
+        wanted: impl Fn(i32, i32) -> bool,
         mut each: impl FnMut(TreeSite),
     ) {
         if self.wood.is_none() || blocks.oak.is_none() {
@@ -247,15 +247,19 @@ impl WorldGen {
         }
         let n = Chunk::SIZE as i32 / wood::SQUARE;
         for (i, j) in (0..n * n).map(|k| (chunk_x * n + k % n, chunk_z * n + k / n)) {
-            if let Some(tree) = self.tree_in_square([i, j]) {
-                each(tree.site());
+            let drawn = self.drawn_in([i, j]);
+            if drawn.is_some_and(|(x, z, _)| wanted(x, z)) {
+                if let Some(tree) = self.tree_in_square([i, j]) {
+                    each(tree.site());
+                }
             }
         }
     }
 
-    /// Whether the tree is one of a wood's, which wide cells draw as squares.
-    pub(crate) fn stands_in_a_wood(&self, site: &TreeSite) -> bool {
-        self.in_a_wood([site.x, site.z].map(|v| v.div_euclid(wood::SQUARE)))
+    /// Whether a tree with its trunk in the column is one of a wood's, which wide
+    /// cells draw as squares.
+    pub(crate) fn stands_in_a_wood(&self, trunk: [i32; 2]) -> bool {
+        self.in_a_wood(trunk.map(|v| v.div_euclid(wood::SQUARE)))
     }
 
     /// The trees with a block in the column `(x, z)`, for a query of one block.

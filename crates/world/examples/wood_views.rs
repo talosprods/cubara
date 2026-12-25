@@ -57,9 +57,12 @@ fn main() {
         memo.entry(key)
             .or_insert_with(|| {
                 let mut out = Vec::new();
-                gen.trees_of_column(key.0, key.1, blocks, |t| {
-                    out.push((t.x, t.z, t.base, t.height))
-                });
+                gen.trees_of_column(
+                    [key.0, key.1],
+                    blocks,
+                    |_, _| true,
+                    |t| out.push((t.x, t.z, t.base, t.height)),
+                );
                 out
             })
             .clone()
@@ -112,8 +115,8 @@ fn main() {
             }
         }
     }
-    inside.sort();
-    clearings.sort();
+    inside.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    clearings.sort_by(|a, b| a.partial_cmp(b).unwrap());
     println!("inside (score, x, z, trees within 40, relief, closest):");
     inside
         .iter()
