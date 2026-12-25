@@ -89,15 +89,7 @@ impl NodeLight<'_> {
         let sky = match self {
             NodeLight::Uniform(all) => return *all,
             NodeLight::Fine(fine) => covered_sky(fine.floor + y - fine.bare_top(x, z)),
-            NodeLight::Coarse(coarse) => {
-                let (row, top) = (coarse.corner[1] + y, coarse.top(x, z));
-                let highest = top.water.map_or(top.ground, |water| water.max(top.ground));
-                covered_sky(match row - top.land {
-                    _ if top.ground == top.land => row - highest,
-                    in_the_wood if in_the_wood > 0 => 0,
-                    in_the_land => in_the_land - SHADE,
-                })
-            }
+            NodeLight::Coarse(coarse) => coarse_covered_sky(coarse.corner[1] + y, coarse.top(x, z)),
         };
         CellLight {
             sky,
@@ -113,6 +105,17 @@ impl NodeLight<'_> {
 /// something built, in the open.
 fn covered_sky(over_the_top: i32) -> u8 {
     (i32::from(MAX_LIGHT) + over_the_top.min(0)).max(0) as u8
+}
+
+/// [`covered_sky`] in a coarse cell that draws `top`, for the face whose front cell is in the
+/// block row `row`: over the top of its water too, and in the shade where a wood stands up.
+fn coarse_covered_sky(row: i32, top: CellTop) -> u8 {
+    let highest = top.water.map_or(top.ground, |water| water.max(top.ground));
+    covered_sky(match row - top.land {
+        _ if top.ground == top.land => row - highest,
+        in_the_wood if in_the_wood > 0 => 0,
+        in_the_land => in_the_land - SHADE,
+    })
 }
 
 /// Whether a chunk whose lowest row is `floor` lies so far under
@@ -392,5 +395,26 @@ mod tests {
             [3, 0, -1, -14, -15, -40].map(covered_sky),
             [15, 15, 14, 1, 0, 0]
         );
+    }
+
+    /// **The land under a wood that stands up darkens from the shade of its crowns on, a level
+    /// a block** (`docs/BIOMES.md` §8.3), and what stands on it has the daylight of a side in
+    /// the open. Without a wood the top of the land is in daylight.
+    #[test]
+    fn the_land_under_a_wood_darkens_a_level_a_block() {
+        let top = |ground, land| CellTop {
+            ground,
+            land,
+            water: None,
+        };
+        let (wood, bare) = (top(30, 20), top(20, 20));
+        for under in 0..20 {
+            let want = |lit: u8| lit.saturating_sub(under as u8);
+            assert_eq!(coarse_covered_sky(20 - under, wood), want(UNDER_LEAVES));
+            assert_eq!(coarse_covered_sky(20 - under, bare), want(MAX_LIGHT));
+        }
+        for over in 1..=10 {
+            assert_eq!(coarse_covered_sky(20 + over, wood), MAX_LIGHT);
+        }
     }
 }

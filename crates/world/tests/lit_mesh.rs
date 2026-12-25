@@ -1172,5 +1172,7 @@ fn a_wood_that_stands_up_is_no_black_wall() {
         }
     }
     println!("{deep_in_the_wood} corners deep in a wood; in the land by light {in_the_land:?}");
-    assert!(deep_in_the_wood > 100 && in_the_land[0] > 0);
+    // Between levels a face of the land stands one row deep here; the rows further down are
+    // `the_land_under_a_wood_darkens_a_level_a_block`'s.
+    assert!(deep_in_the_wood > 100 && in_the_land[usize::from(UNDER_LEAVES)] > 0);
 }
