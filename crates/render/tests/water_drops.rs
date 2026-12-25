@@ -263,6 +263,7 @@ fn where_nothing_falls_nothing_changes() {
 
     // The same chunk meshed anew, its fall gone.
     put(&mut renderer, foot, 8);
+    assert!(seen(&mut renderer, 5.0) > 0);
     let calm = sea_node(NODE, [0; 3], sea_quad_at(SURFACE, Vec::new()));
     renderer.apply_node_updates([], [calm]);
     assert_eq!(seen(&mut renderer, 5.0), 0, "drops of a fall that is gone");

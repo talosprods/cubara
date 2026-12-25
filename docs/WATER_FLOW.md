@@ -1236,6 +1236,8 @@ to 7 blocks by a number the player cannot see (section 15, W3).
 ### 7.7 Loose drops where water falls
 
 The owner, 2026-12-24, on the fall: drops that splash loose would make it beautiful.
+Not built: a faint mist where the water lands, which the second opinion asked for beside
+the drops (`Sheet::Mist` is there and nothing lays it in a world yet).
 
 - **Where** (`Splash`, `crates/voxel/src/stream.rs`): once for every block of wall a
   running chunk has, at its foot where it comes down on water or on bare ground, and at
@@ -1252,7 +1254,9 @@ The owner, 2026-12-24, on the fall: drops that splash loose would make it beauti
   from four blocks on; over a lip a quarter of it, further out, and then down as deep as
   the water below lies. A drop is gone once it is under the water again.
 - **What it is**: a square three quarters of a texel wide, one in four twice that, facing
-  the eye, opaque, pale blue to nearly white, lit by the light the water's top is lit by.
+  the eye, opaque, from the blue of a fall's streaks to that of its foam and never white,
+  lit by the light the water's top is lit by. It shrinks to nothing at the end of its
+  throw.
   Drawn in the main pass before the water, so water in front covers it.
 - **How far**: all of them to 16 blocks, fewer from there, none past 40. None at the far
   terrain's Low and Off settings.

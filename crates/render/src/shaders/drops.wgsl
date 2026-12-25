@@ -37,12 +37,13 @@ const LOOKS = array<vec2<f32>, 4>(
     vec2<f32>(0.0, -1.0),
 );
 const FACE_UP: u32 = 2u;
-// Over which share of its throw, the last of it, a drop goes to nothing; and
-// how far from the foam's blue to white the whitest is. Chosen: the owner finds
-// the white of the water a little much, and a loose square of it is seen as
-// whiter than the threads of it in a fall are.
+// Over which share of its throw, the last of it, a drop goes to nothing.
 const WANES: f32 = 0.35;
-const WHITEST: f32 = 0.4;
+// The darkest a drop is, as a share of the foam's blue, which is the lightest:
+// from the streaks of the fall beside it to its foam. Chosen, and no white: the
+// owner finds the white of the water a little much, and a loose square of it
+// over brown soil is seen as snow.
+const DARKEST: f32 = 0.5;
 
 // 0 to 1 by the number `n`, another for every `salt`.
 fn chance(n: u32, salt: u32) -> f32 {
@@ -116,7 +117,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec2<u32>) ->
         out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     }
     // Lit as the water's top is.
-    let lit = mix(FOAM_COLOUR, WHITE, WHITEST * chance(own, 9u)) * water_light(FACE_UP);
+    let lit = FOAM_COLOUR * mix(DARKEST, 1.0, chance(own, 9u)) * water_light(FACE_UP);
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
     out.color = mix(lit, haze_colour(frame.eye.xyz, world_pos), haze);
     return out;
