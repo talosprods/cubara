@@ -357,8 +357,7 @@ mod tests {
             "fn fs_main(",
             "out.light = seen_light(sky, block_light(face)) * lit_ao\n        + LAMP_COLOUR * lamp_light(",
             "fn lamp_light(",
-            // The colour of fire (`docs/LIGHT.md` §6.4).
-            "const LAMP_COLOUR: vec3<f32> = vec3<f32>(1.0, 0.72, 0.42);",
+            "const LAMP_COLOUR: vec3<f32>",
         ] {
             assert_eq!(source.matches(once).count(), 1, "`{once}`");
         }
@@ -370,5 +369,24 @@ mod tests {
         for word in ["lamp_light", "LAMP_COLOUR"] {
             assert!(!MESH_WGSL.contains(word), "mesh.wgsl knows of `{word}`");
         }
+    }
+
+    /// A lamp has the colour of fire and is as bright as noon on level ground
+    /// (`docs/LIGHT.md` §6.4), so a level is worth the same of either light.
+    #[test]
+    fn a_lamp_is_the_colour_of_fire_and_as_bright_as_noon() {
+        let source = lamp_wgsl();
+        let colour = source.split_once("const LAMP_COLOUR: vec3<f32> = vec3<f32>(");
+        let (numbers, _) = colour.and_then(|c| c.1.split_once(')')).expect("a colour");
+        let numbers = numbers.split(',').map(|n| n.trim().parse::<f32>());
+        let numbers: Vec<f32> = numbers.collect::<Result<_, _>>().expect("numbers");
+        let [r, g, b] = numbers[..] else {
+            panic!("{numbers:?} is no colour");
+        };
+        assert!(r > g && g > b, "{numbers:?} is not the colour of fire");
+        let bright = |c: glam::Vec3| c.dot(glam::vec3(0.2126, 0.7152, 0.0722));
+        let noon = crate::aggregate::face_light(glam::Vec3::Y, &crate::Sky::at(0.5));
+        let share = bright(glam::vec3(r, g, b)) / bright(noon);
+        assert!((0.93..1.07).contains(&share), "{share} of noon's light");
     }
 }

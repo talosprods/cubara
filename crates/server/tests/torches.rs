@@ -107,9 +107,10 @@ fn before(face: Face) -> [i32; 3] {
 }
 
 /// **It goes on the face one looks at**: the floor and each of four walls, each
-/// its own block, one of the three spent, and one walks through it. Under a
-/// ceiling, in water and against another torch the click does nothing and spends
-/// nothing; nor does it put another block where a torch stands.
+/// its own block; one of the three is spent, one walks through it, and dug it is
+/// back in the hand. Under a ceiling, in water and against another torch the
+/// click does nothing and spends nothing; nor does it put another block where a
+/// torch stands.
 #[test]
 fn a_torch_goes_on_the_face_one_looks_at() {
     for (face, _) in TORCH_FACES {
@@ -124,6 +125,11 @@ fn a_torch_goes_on_the_face_one_looks_at() {
         // The torch is what one looks at now.
         rig.s.apply_as(rig.who, Action::Place);
         assert_eq!(rig.held(), 2, "against a torch, on {face:?}");
+        // Dug, it is the item again, whichever of the five it was.
+        assert_eq!(rig.s.break_looked_at_as(rig.who), Some(at));
+        let after = (rig.at(at), rig.held());
+        assert_eq!(after, (BlockId::AIR, 3), "dug, on {face:?}");
+        rig.s.apply_as(rig.who, Action::Place);
 
         // And past it at the block that holds it, with a stone in the hand,
         // which would go where the torch is.

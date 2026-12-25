@@ -475,7 +475,7 @@ let lit = tex.rgb * (in.light + LAMP_COLOUR * in.lamp);
 **A block that emits is drawn at least as bright as its own light, at every level** (`glow`). Lava in a volcano is land, not an edit: it is there at every distance, and a coarse node of it is in the lamp list. The slope round it
 gets no light from it beyond level 0; nobody will miss that at first. In the far terrain lava is **face kind 13** of `FarFace`; the rocks use 2 to 12 (`PHASE3_ARCHITECTURE.md` §12.27.2). `far.wgsl` works out colours per vertex already, so there it costs nothing.
 
-`LAMP_COLOUR` is `(1.0, 0.72, 0.42)`. Cost where lamps are: that one value, on those nodes. Reported at an extra eye, not a gate.
+`LAMP_COLOUR` is `(1.45, 1.04, 0.61)`: the colour of fire, as bright as noon on level ground. Cost where lamps are: that one value, on those nodes. Reported at an extra eye, not a gate.
 
 **As built (step 9).**
 
@@ -1114,7 +1114,7 @@ He left these open and asked for them to be filled logically. All PROVISIONAL. T
 | How fast light fades | 0.8 a level on screen, 15 levels | The classic game | `sky_curve` in `light.wgsl` and its CPU twin |
 | Deep water | One level darker a block, black at 15 | The classic game | `light: Dim` in `water.ron` |
 | Strength of lamps | Torch 14, burning furnace 13, lava 15 | The classic game | `emits` in each block's file |
-| Colour of lamps | One warm colour (1.0, 0.72, 0.42) | All lamps are fire | `LAMP_COLOUR` in `light.wgsl` |
+| Colour and strength of lamps | One warm colour, (1.45, 1.04, 0.61): as bright as noon on level ground | All lamps are fire. A level of a lamp is then worth a level of daylight, as in the classic game; at (1.0, 0.72, 0.42) the rock beside a torch had two thirds of that light, and a cave with one was still a dark place [M: both drawn] | `LAMP_COLOUR` in `lamp.wgsl` |
 | What a torch is made of | One coal or charcoal and one stick give four | §12.22.6: coal is fuel; the classic game | `assets/recipes/torch.ron`, `torch_from_charcoal.ron` |
 | Where charcoal comes from, and how long it burns | A log in the furnace, 200 ticks; as long as coal, 1,600 | The classic game; so that nobody has to find coal before he can make light | `assets/smelting/charcoal.ron`, `assets/items/charcoal.ron` |
 | Where a torch stands | On the floor or a wall, in air; comes off without support | The classic game | `place_held_as` in `server/src/lib.rs` |

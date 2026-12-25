@@ -173,8 +173,8 @@ pub fn standing(at: Vec3, on: Face) -> Placed {
 /// beyond the plane nearest the eye that is drawn at all.
 pub fn in_hand(eye: Vec3, look: Vec3) -> Placed {
     // Right, up and back.
-    const FOOT: Vec3 = Vec3::new(0.135, -0.125, -0.185);
-    const SIZE: f32 = 0.115;
+    const FOOT: Vec3 = Vec3::new(0.135, -0.135, -0.185);
+    const SIZE: f32 = 0.105;
     const INWARD: f32 = 0.2;
     const AWAY: f32 = 0.25;
     let right = look.cross(Vec3::Y).normalize_or(Vec3::X);

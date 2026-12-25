@@ -5,8 +5,9 @@
 // (`ChunkArena::encode_lamps`); `mesh.wgsl`'s own, which every other node is
 // drawn by, is byte for byte what it was. And the water's (`water.wgsl`).
 
-// Fire: every lamp in the game is one.
-const LAMP_COLOUR: vec3<f32> = vec3<f32>(1.0, 0.72, 0.42);
+// Fire: every lamp in the game is one. As bright as noon on level ground, so a
+// level of lamp light is worth a level of daylight.
+const LAMP_COLOUR: vec3<f32> = vec3<f32>(1.45, 1.04, 0.61);
 
 // How much lamp light a corner shows, 0 to 1. `packed1` is the vertex's word
 // 1 (`cubara_voxel::Vertex::with_block_light`: the level in bits 18-21, the

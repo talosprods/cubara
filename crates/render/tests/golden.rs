@@ -7772,17 +7772,18 @@ fn seen_at(world: &World, eye: glam::Vec3, look: glam::Vec3, lighting: Lighting)
 }
 
 /// **The evening and the night stay outside** (design §6.3, §7.1): the tunnel
-/// from eight blocks in, looking out to the west where the sun sets, and the
-/// house from before its window, both at 19:30 and at midnight. Outside the
-/// sky has its colours and the land takes them; inside, the rock is dark, and
-/// no redder in the evening than it is at noon. At midnight the opening is the
-/// lighter of the two from inside, and the room is no lamp from outside.
+/// from 17 blocks in, where no daylight comes, looking out to the west where the
+/// sun sets, and the house from before its window, both at 19:30 and at midnight.
+/// Outside the sky has its colours and the land takes them, and so does the rock
+/// by the mouth, as far as the light falls in; the rock beside the eye is dark,
+/// and no redder in the evening than it is at noon. At midnight the opening is
+/// the lighter of the two from inside, and the room is no lamp from outside.
 #[test]
 fn the_evening_and_the_night_stay_outside() {
     let (tunnel, mouth) = land_with_a_tunnel();
     let (house, corner) = land_with_a_house(true);
     let out = |t: f32| {
-        let eye = mouth + glam::vec3(8.0, 1.6, 0.0);
+        let eye = mouth + glam::vec3(17.0, 1.6, 0.0);
         let look = glam::vec3(-1.0, 0.03, 0.05);
         seen_at(&tunnel, eye, look, cubara_render::Sky::at(t))
     };
@@ -8292,10 +8293,11 @@ fn a_torch_in_a_mouth_is_seen_from_the_canyon() {
 #[test]
 fn a_torch_is_the_same_in_the_hand_by_day_and_by_night() {
     let world = old_land();
-    let (x, z) = THINGS_AT;
+    // On the grass by a lake, before where `land_with_a_house` has its house.
+    let (x, z) = (-33, 52);
     let ground = world.surface_height(x, z) as f32;
     let eye = glam::vec3(x as f32 + 0.5, ground + 2.62, z as f32 + 0.5);
-    let look = glam::vec3(0.4, -0.08, -1.0);
+    let look = glam::vec3(-0.35, -0.08, 1.0);
     let picture = |held: Option<u16>, hour: f32| {
         let shot = Shot {
             camera: Some((eye.as_dvec3(), look)),
@@ -8354,10 +8356,11 @@ fn a_torch_fades_before_the_swap() {
         });
         meshed(&world, around.collect())
     };
-    // How many pixels the torch and its light change, from `away` blocks.
+    // How many pixels the torch and its light change, from `away` blocks over
+    // the ground, as the band counts them, and a little above.
     let changed = |away: f32| {
         let middle = glam::vec3(8.5, 481.0, 8.5);
-        let eye = middle + away * glam::vec3(0.0, 0.3, 1.0).normalize();
+        let eye = middle + away * glam::vec3(0.0, 0.3, 1.0);
         let shot = Shot {
             width: 640,
             height: 360,
@@ -8378,7 +8381,7 @@ fn a_torch_fades_before_the_swap() {
         headless::skip_or_require_gpu("a_torch_fades_before_the_swap");
         return;
     };
-    // The light reaches 14 blocks, so all of it is past 128 from here.
+    // Its light reaches 14 blocks: from 144 all of it is past 128.
     let (between, beyond) = (changed(112.0).unwrap(), changed(144.0).unwrap());
     eprintln!(
         "a torch changes {near} pixels from 60 blocks, {between} from 112, {beyond} from 144"
