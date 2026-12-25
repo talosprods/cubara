@@ -44,8 +44,10 @@ pub use bounds::{
 };
 pub use connectivity::FaceLinks;
 pub use coord::ChunkCoord;
-pub use crowns::{turned, Crown, CrownBox, CrownDef, Crowns, TreeLook, CROWN_REACH, LEAF_SHADES};
-pub use face_light::{CellLight, MeshLight};
+pub use crowns::{
+    turned, Crown, CrownBox, CrownDef, Crowns, TreeLook, CROWN_REACH, LEAF_SHADES, UNDER_LEAVES,
+};
+pub use face_light::{sky_share, CellLight, MeshLight};
 pub use fixed::{Fixed, FixedVec3, FRAC_BITS};
 pub use item::{
     ItemDef, ItemId, ItemRegistry, ItemRegistryError, ItemStack, ItemState, Rarity, StackError,

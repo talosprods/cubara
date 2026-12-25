@@ -170,7 +170,9 @@ fn tree_colour(in: VsOut) -> vec4<f32> {
     // which branch is actually used -- never an out-of-range read.
     let safe_layer = u32(max(in.layer, 0));
     let sampled = textureSample(tree_textures, tree_sampler, in.uv, safe_layer).rgb;
-    let base = select(in.color, sampled, in.layer >= 0);
+    // (Of a texture `color.y` is the share of the daylight it stands in: 1, but in the
+    // shade of a wood's crowns.)
+    let base = select(in.color, sampled * in.color.y, in.layer >= 0);
 
     let lit = base * in.light * in.shade;
 

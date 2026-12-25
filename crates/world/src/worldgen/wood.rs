@@ -116,6 +116,7 @@ impl Canopy {
     }
 
     /// How green the leaf in the block is, if a leaf of the wood's is there.
+    #[cfg(test)]
     pub(crate) fn shade(&self, [x, y, z]: [i32; 3]) -> Option<u8> {
         let row = self.rows.get(usize::try_from(y - self.low).ok()?)?;
         let (k, i) = self.place([x, z]);
@@ -402,6 +403,40 @@ impl WorldGen {
                 }
             }
         }
+    }
+
+    /// **How much of the ground lies under crowns**: of the `n` by `n` cells `w` blocks
+    /// wide from the column `min` on, `x` first, how many columns have a leaf over them.
+    /// `None` where none has.
+    pub(crate) fn crowned(&self, min: [i32; 2], w: i32, n: i32) -> Option<Vec<u16>> {
+        let crowns = &*self.wood.as_ref()?.crowns;
+        let side = w * n;
+        debug_assert!(side <= 128, "a row of columns is one number");
+        let mut rows = vec![0u128; side as usize];
+        self.trees_reaching(min, min.map(|v| v + side - 1), |tree| {
+            let crown = crowns.get(tree.look);
+            let shift = tree.x - CROWN_REACH - min[0];
+            for dz in -crown.reach()..=crown.reach() {
+                let row = usize::try_from(tree.z + dz - min[1]);
+                if let Some(row) = row.ok().and_then(|row| rows.get_mut(row)) {
+                    let bits = u128::from(crown.cover(tree.look.turn, dz));
+                    *row |= if shift < 0 {
+                        bits >> -shift
+                    } else {
+                        bits << shift
+                    };
+                }
+            }
+        });
+        if rows.iter().all(|&row| row == 0) {
+            return None;
+        }
+        let cell = |k: i32| {
+            let (x, z) = (k % n * w, (k / n * w) as usize);
+            let of_a_row = |row: &u128| (row >> x & ((1 << w) - 1)).count_ones() as u16;
+            rows[z..z + w as usize].iter().map(of_a_row).sum()
+        };
+        Some((0..n * n).map(cell).collect())
     }
 
     /// What the wood fills of the columns `min..=max`, at most a chunk of them; `None`

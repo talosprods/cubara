@@ -5,8 +5,9 @@
 //! or two each, and a wood has thousands of trees in view. So a crown is drawn as the
 //! boxes that take in most of it (`cubara_voxel::Crown::boxes`): [`NEAR`] of them in the
 //! first ring of models, [`WIDE`] further out, two on the far terrain. Each face is as
-//! open to the sky as the crown's own faces are that way inside its box, so a crown keeps
-//! its shade where it changes form, and it wears the same texture, so its colour.
+//! open to the sky and in as much daylight as the crown's own faces are that way inside
+//! its box, so a crown keeps its shade where it changes form, and it wears the same
+//! texture, so its colour.
 //!
 //! One model a crown: it stands on the tallest trunk that crown has, and a tree with a
 //! shorter one is drawn that much lower, its foot in the ground
@@ -14,7 +15,10 @@
 
 use crate::far_trees::{StandIn, StandInBox, StandInFace};
 use crate::trees::{mark_upper, model_quads, tree_mesh, TreeModelMesh, TreeVertex};
-use cubara_voxel::{BlockId, BlockRegistry, Crown, CrownBox, Face, StructureRegistry, TreePart};
+use cubara_voxel::{
+    sky_share, BlockId, BlockRegistry, Crown, CrownBox, Face, StructureRegistry, TreePart,
+    UNDER_LEAVES,
+};
 
 /// How many boxes a crown is in the first ring of models, and further out.
 pub const NEAR: usize = 5;
@@ -41,8 +45,9 @@ const DIRECTIONS: [Face; 6] = [
 struct Shown {
     lo: [i32; 3],
     hi: [i32; 3],
-    /// Per direction how open the face is, if it is drawn.
-    faces: [Option<f32>; 6],
+    /// Per direction, if the face is drawn, how open it is and the share of the daylight
+    /// it stands in.
+    faces: [Option<[f32; 2]>; 6],
     /// The direction's texture layer.
     layers: [u32; 6],
     leaves: bool,
@@ -76,32 +81,48 @@ fn shown(
         ..b
     });
     let boxes: Vec<CrownBox> = boxes.collect();
-    // The mean openness of the tree's own faces that way inside the box, or anywhere.
-    let open = |d: usize, layer: u32, within: &CrownBox| {
-        let (mut near, mut all) = ([0.0; 2], [0.0; 2]);
+    // The share of the daylight in a cell: a leaf over it takes most of that, as in the
+    // blocks near by.
+    let share = |[x, y, z]: [i32; 3]| {
+        let top = crown.top_at(0, [x, z]).map(|dy| dy + topmost);
+        match top.is_some_and(|top| y < top) {
+            true => f64::from(sky_share(UNDER_LEAVES)),
+            false => 1.0,
+        }
+    };
+    // The light of the tree's own faces that way inside the box, or anywhere, in the mean:
+    // how open they are, each counted by the share of the daylight it stands in.
+    let light = |d: usize, layer: u32, within: &CrownBox| {
+        let (mut near, mut all) = ([0.0; 3], [0.0; 3]);
         for q in model_quads(&whole).filter(|q| q.dir == d && q.layer == layer) {
             let (axis, u, v) = (d / 2, (d / 2 + 1) % 3, (d / 2 + 2) % 3);
             for (a, b) in (q.lo[0]..q.hi[0]).flat_map(|a| (q.lo[1]..q.hi[1]).map(move |b| (a, b))) {
                 let mut cell = [0; 3];
-                cell[axis] = q.plane - i32::from(d % 2 == 0);
+                cell[axis] = q.plane - i32::from(d.is_multiple_of(2));
                 (cell[u], cell[v]) = (a, b);
-                all = [all[0] + q.open, all[1] + 1.0];
+                let mut front = cell;
+                front[axis] = if d.is_multiple_of(2) {
+                    q.plane
+                } else {
+                    q.plane - 1
+                };
+                let day = share(front);
+                let add = |sum: [f64; 3]| [sum[0] + q.open * day, sum[1] + day, sum[2] + 1.0];
+                all = add(all);
                 if within.holds(cell) {
-                    near = [near[0] + q.open, near[1] + 1.0];
+                    near = add(near);
                 }
             }
         }
-        let [sum, count] = if near[1] > 0.0 { near } else { all };
-        if count > 0.0 {
-            (sum / count) as f32
-        } else {
-            1.0
+        match if near[2] > 0.0 { near } else { all } {
+            [_, _, 0.0] => [1.0; 2],
+            [open, day, n] => [(open / day) as f32, (day / n) as f32],
         }
     };
     let show = |within: &CrownBox, layers: [u32; 6], leaves| Shown {
         lo: within.lo,
         hi: within.hi,
-        faces: std::array::from_fn(|d| within.seen[d].then(|| open(d, layers[d], within))),
+        faces: std::array::from_fn(|d| within.seen[d].then(|| light(d, layers[d], within))),
         layers,
         leaves,
     };
@@ -141,9 +162,9 @@ pub fn models(
     let model = |crown: &Crown| {
         let mut out = TreeModelMesh::default();
         for part in shown(registry, blocks, layer_of, crown, n) {
-            for (d, open) in part.faces.iter().enumerate() {
-                if let Some(open) = *open {
-                    push_face(&mut out, &part, d, open);
+            for (d, light) in part.faces.iter().enumerate() {
+                if let Some(light) = *light {
+                    push_face(&mut out, &part, d, light);
                 }
             }
         }
@@ -154,9 +175,9 @@ pub fn models(
 }
 
 /// The face `d` of the box, in its texture: a tile a block.
-fn push_face(out: &mut TreeModelMesh, part: &Shown, d: usize, open: f32) {
+fn push_face(out: &mut TreeModelMesh, part: &Shown, d: usize, [open, day]: [f32; 2]) {
     let (axis, u, v) = (d / 2, (d / 2 + 1) % 3, (d / 2 + 2) % 3);
-    let plane = if d % 2 == 0 {
+    let plane = if d.is_multiple_of(2) {
         part.hi[axis]
     } else {
         part.lo[axis]
@@ -174,7 +195,7 @@ fn push_face(out: &mut TreeModelMesh, part: &Shown, d: usize, open: f32) {
         corner(lo[u], hi[v]),
     ];
     // Counter-clockwise from outside: `u`, `v` and the axis turn one way round.
-    if d % 2 == 1 {
+    if !d.is_multiple_of(2) {
         corners.reverse();
     }
     let first = out.vertices.len() as u32;
@@ -188,8 +209,9 @@ fn push_face(out: &mut TreeModelMesh, part: &Shown, d: usize, open: f32) {
             _ => [position[0], position[1]],
         },
         layer: part.layers[d] as f32,
-        // Which of the leaves' shades is the instance's (`trees.wgsl`'s `WOODS`).
-        color: [f32::from(u8::from(part.leaves)), 1.0, 1.0],
+        // Whether the texture is one of the leaves' greens, and the share of the daylight
+        // (`trees.wgsl`'s `as_it_looks`).
+        color: [f32::from(u8::from(part.leaves)), day, day],
         open,
         upper: 0.0,
     }));
@@ -214,8 +236,10 @@ pub fn stand_ins(
                 min: part.lo.map(|v| v as f32),
                 max: part.hi.map(|v| v as f32),
                 faces: std::array::from_fn(|d| {
-                    let colour = colour_of(part.layers[d]);
-                    part.faces[d].map(|open| StandInFace { colour, open })
+                    part.faces[d].map(|[open, day]| StandInFace {
+                        colour: colour_of(part.layers[d]).map(|c| c * day),
+                        open,
+                    })
                 }),
             })
             .collect(),

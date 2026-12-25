@@ -36,6 +36,7 @@ pub mod raycast;
 pub mod region;
 pub mod streaming;
 pub mod visibility;
+mod wood_shade;
 mod world;
 mod worldgen;
 

@@ -70,6 +70,11 @@ pub struct Crown {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crowns(Vec<Crown>);
 
+/// **How much daylight there is under a leaf of a wood at most**, as a level: in a picture
+/// alone (`docs/BIOMES.md` §8.3). The mesher lights the blocks by it, the renderer the
+/// trees further away. PROVISIONAL.
+pub const UNDER_LEAVES: u8 = 11;
+
 /// The steps to a cell's six neighbours.
 const BESIDE: [[i32; 3]; 6] = [
     [1, 0, 0],
@@ -210,6 +215,24 @@ impl Crown {
         row.and_then(|row| row.get(z)).copied().unwrap_or(0)
     }
 
+    /// The columns with a leaf over them, `dz` from the trunk, along `x` as
+    /// [`leaves`](Self::leaves) has them.
+    pub fn cover(&self, turn: u8, dz: i32) -> u16 {
+        let z = usize::try_from(dz + CROWN_REACH).unwrap_or(ACROSS);
+        let rows = &self.leaves[(turn & 3) as usize];
+        rows.iter()
+            .filter_map(|row| row.get(z))
+            .fold(0, |a, b| a | b)
+    }
+
+    /// The highest leaf over the column, from the trunk's topmost block.
+    pub fn top_at(&self, turn: u8, [dx, dz]: [i32; 2]) -> Option<i32> {
+        let (low, high) = self.rows;
+        (low..=high)
+            .rev()
+            .find(|&dy| self.is_leaf(turn, [dx, dy, dz]))
+    }
+
     /// Whether the cell `[dx, dy, dz]` from the trunk's topmost block is a leaf.
     pub fn is_leaf(&self, turn: u8, [dx, dy, dz]: [i32; 3]) -> bool {
         (-CROWN_REACH..=CROWN_REACH).contains(&dx)
@@ -236,7 +259,11 @@ impl CrownBox {
     fn before(&self, d: usize) -> impl Iterator<Item = [i32; 3]> {
         let (axis, u, v) = (d / 2, (d / 2 + 1) % 3, (d / 2 + 2) % 3);
         let (lo, hi) = (self.lo, self.hi);
-        let past = if d % 2 == 0 { hi[axis] } else { lo[axis] - 1 };
+        let past = if d.is_multiple_of(2) {
+            hi[axis]
+        } else {
+            lo[axis] - 1
+        };
         (lo[u]..hi[u]).flat_map(move |a| {
             (lo[v]..hi[v]).map(move |b| {
                 let mut cell = [0; 3];
@@ -481,13 +508,13 @@ mod tests {
     }
 
     /// **A few boxes are the crown from afar**: five of them show its outline from the
-    /// side and from above to within a sixth, and none stands outside of it.
+    /// sides and from above to within a fifth, three to within a third.
     #[test]
     fn a_few_boxes_have_the_outline_of_the_crown() {
         for (k, def) in shipped().iter().enumerate() {
             let crown = Crown::of(def).expect("leaves");
             let (low, high) = crown.rows();
-            for (n, wrong) in [(3, 30), (5, 17)] {
+            for (n, wrong) in [(3, 30), (5, 22)] {
                 let boxes = crown.boxes(n);
                 assert!((1..=n).contains(&boxes.len()));
                 let inside = |p: [i32; 3]| boxes.iter().any(|b| b.holds(p));

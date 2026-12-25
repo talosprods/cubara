@@ -24,18 +24,24 @@
 //!
 //! Between two coarse levels there is no such difference over the ground, so
 //! a coarse node's parent light is its own.
+//!
+//! **Under a wood** (`wood_shade`) the ground is dim at every level: each block of it at
+//! level 0, each cell in the mean of its columns at the levels that draw trees over it, and
+//! there the level above shows its own cell's mean.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 use cubara_voxel::{
     BlockRegistry, CellLight, Channel, Chunk, ChunkLight, LightPass, NodeChunk, MAX_LIGHT,
+    UNDER_LEAVES,
 };
 
 use crate::coarse_light::{coarse_sky, CellTop};
 use crate::light::{chunk_light, FactsCache, LandTops, LightRoom};
 use crate::mesh::NeighbourBlocks;
 use crate::node::NodeKey;
+use crate::wood_shade::mean_level;
 use crate::world::WorldSnapshot;
 
 const SIZE: i32 = Chunk::SIZE as i32;
@@ -191,9 +197,29 @@ impl Fine<'_> {
     /// The top of the bare land in the column `(x, z)`, -1 to 16 each from
     /// the chunk's corner.
     fn bare_top(&self, x: i32, z: i32) -> i32 {
+        let (tops, [x, z]) = self.column(x, z);
+        tops.bare_at(x, z)
+    }
+
+    /// The tops the column is one of, and its place there.
+    fn column(&self, x: i32, z: i32) -> (&LandTops, [usize; 2]) {
         let [x, z] = [x, z].map(|c| (c + SIZE) as usize);
         let tops = &self.bare[z / Chunk::SIZE * 3 + x / Chunk::SIZE];
-        tops.bare_at(x % Chunk::SIZE, z % Chunk::SIZE)
+        (tops, [x % Chunk::SIZE, z % Chunk::SIZE])
+    }
+
+    /// The highest block of a wood over the column, if there is one.
+    fn crown(&self, x: i32, z: i32) -> Option<i32> {
+        let (tops, [x, z]) = self.column(x, z);
+        tops.crown_at(x, z)
+    }
+
+    /// What level 1 shows on the ground of the column: its cell is two blocks wide.
+    fn mean_of_the_cell(&self, x: i32, z: i32) -> u8 {
+        let [x, z] = [x, z].map(|c| c.div_euclid(2) * 2);
+        let columns = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dz]| [x + dx, z + dz]);
+        let under = columns.iter().filter(|[x, z]| self.crown(*x, *z).is_some());
+        mean_level(under.count() as u32, 4)
     }
 
     /// Whether every cell the chunk's faces read is so far under the top of
@@ -208,14 +234,33 @@ impl Fine<'_> {
             return None;
         }
         let sky = self.light.sky.at([x, y, z]);
-        let over_the_land = self.floor + y > self.bare_top(x, z);
+        let over_the_land = self.floor + y - self.bare_top(x, z);
+        let block = self.light.block.at([x, y, z]);
+        if over_the_land <= 0 {
+            return Some(CellLight {
+                sky,
+                parent_sky: sky,
+                block,
+            });
+        }
+        let crown = self.crown(x, z);
+        let dim = crown.is_some_and(|top| self.floor + y < top);
+        let under = |light: u8| if dim { light.min(UNDER_LEAVES) } else { light };
         Some(CellLight {
-            sky,
-            parent_sky: if over_the_land { MAX_LIGHT } else { sky },
-            block: self.light.block.at([x, y, z]),
+            sky: under(sky),
+            // On the ground the level above has its own cell's; higher up it draws the
+            // trees themselves, trunks and all, as dim as they are here.
+            parent_sky: match self.around.world.generator().wood() {
+                Some(_) if over_the_land == 1 => self.mean_of_the_cell(x, z),
+                _ => under(MAX_LIGHT),
+            },
+            block,
         })
     }
 }
+
+/// The last level that draws a wood's trees as trees.
+const MODELS_TO: u32 = 2;
 
 /// How many cells beyond the node's own a coarse node's light asks the tops
 /// of: one for the cells its faces read, and as far as light goes sideways
@@ -235,7 +280,13 @@ pub(crate) struct Coarse<'a> {
     /// The tops of its cells and of those round them, each asked once: most
     /// are never asked for, since a cell over its own ground asks no other.
     tops: Vec<Cell<Option<CellTop>>>,
+    /// How many of the columns of its cells, and of the two round them, stand under a
+    /// crown; `None` where no tree stands as a tree ([`shade`](Self::shade)).
+    crowned: OnceCell<Option<Vec<u16>>>,
 }
+
+/// The cells along a side of [`Coarse::crowned`].
+const CROWNED: i32 = SIZE + 4;
 
 impl<'a> Coarse<'a> {
     fn of(around: Around<'a>) -> Self {
@@ -243,6 +294,7 @@ impl<'a> Coarse<'a> {
             w: around.node.extent_chunks(),
             corner: around.node.world_origin(),
             tops: vec![Cell::new(None); (SIDE * SIDE) as usize],
+            crowned: OnceCell::new(),
             around,
         }
     }
@@ -259,6 +311,24 @@ impl<'a> Coarse<'a> {
         top
     }
 
+    /// The daylight on the ground of the cell `(x, z)` under the crowns of a wood, and
+    /// what the level above has there.
+    fn shade(&self, x: i32, z: i32) -> [u8; 2] {
+        let gen = self.around.world.generator();
+        let crowned = self.crowned.get_or_init(|| {
+            let corner = [self.corner[0], self.corner[2]].map(|v| v - 2 * self.w);
+            (self.around.node.level <= MODELS_TO).then(|| gen.crowned(corner, self.w, CROWNED))?
+        });
+        let Some(crowned) = crowned else {
+            return [MAX_LIGHT; 2];
+        };
+        let at = |x: i32, z: i32| u32::from(crowned[((z + 2) * CROWNED + x + 2) as usize]);
+        let [x0, z0] = [x, z].map(|c| c.div_euclid(2) * 2);
+        let four = at(x0, z0) + at(x0 + 1, z0) + at(x0, z0 + 1) + at(x0 + 1, z0 + 1);
+        let of = (self.w * self.w) as u32;
+        [mean_level(at(x, z), of), mean_level(four, 4 * of)]
+    }
+
     fn cell(&self, x: i32, y: i32, z: i32) -> Option<CellLight> {
         if !self.around.passes(x, y, z) {
             return None;
@@ -271,9 +341,14 @@ impl<'a> Coarse<'a> {
             |[dx, dz]| self.top(x + dx, z + dz),
             |row| self.around.passes(x, row - floor, z),
         );
+        let on_the_ground = || self.top(x, z).ground + 1 == floor + y;
+        let [own, parent] = match self.around.world.generator().wood() {
+            Some(_) if sky == MAX_LIGHT && on_the_ground() => self.shade(x, z),
+            _ => [sky; 2],
+        };
         Some(CellLight {
-            sky,
-            parent_sky: sky,
+            sky: own,
+            parent_sky: parent,
             block: 0,
         })
     }

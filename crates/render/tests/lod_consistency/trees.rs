@@ -318,7 +318,8 @@ pub fn model_tree(setup: &Setup, model: &cubara_render::TreeModelMesh, at: Vec3)
         let vs = &model.vertices[base..base + 4];
         let normal = Vec3::from(vs[0].normal);
         let colour = if vs[0].layer >= 0.0 {
-            setup.colour(vs[0].layer as u32)
+            // (The share of the daylight: 1, but in the shade of a wood's crowns.)
+            setup.colour(vs[0].layer as u32) * vs[0].color[1]
         } else {
             Vec3::from(vs[0].color)
         };
