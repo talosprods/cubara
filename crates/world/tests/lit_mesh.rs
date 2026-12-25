@@ -466,15 +466,25 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
 /// With its own level's top alone it was dark from 15 blocks under that on, a black strip
 /// down the whole cliff (#357).
 ///
-/// Held round the nearest cliff of 40 blocks, at every level, on the corners that rock of
-/// the node's own level covers and a neighbour at another level leaves in the open.
+/// Held on the cliff of 40 blocks nearest the highest summit, at every level, on the corners
+/// that rock of the node's own level covers and a neighbour at another level leaves in the
+/// open.
 #[test]
 fn a_cliff_is_in_daylight_where_two_levels_meet() {
     let (world, registry, blocks) = setup();
     let gen = WorldGen::new(DEFAULT_SEED);
     let land = FactsCache::new(blocks, &registry);
     let snapshot = world.snapshot();
-    let (x, z) = places::cliff(&gen, 32, 250, 40).expect("a cliff of 40 blocks");
+    let (peak_x, peak_z) = places::peaks(&gen, 1)[0];
+    let (x, z) = places::rings(8, 100)
+        .map(|(dx, dz)| (peak_x + dx, peak_z + dz))
+        .find(|&(x, z)| {
+            let height = |dx: i32, dz: i32| gen.surface_height(x + dx, z + dz);
+            [(1, 0), (0, 1)]
+                .iter()
+                .any(|&(dx, dz)| (height(dx, dz) - height(0, 0)).abs() >= 40)
+        })
+        .expect("a cliff of 40 blocks");
     // The top a level draws over the column: a block of level 0, or its cell's.
     let top = |[x, z]: [i32; 2], level: u32| {
         let (ground, water) = if level == 0 {
@@ -773,7 +783,9 @@ fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
             };
             // The nine nodes round the place, and then ring by ring until
             // there is enough to hold: a vertex is put on an edge where tops
-            // of two sizes meet, and on land without pits few do.
+            // of two sizes meet, and on land without pits few do. Each node is
+            // the one its own ground is in: on the flank of a summit that is
+            // soon another row than the summit's, which holds hardly a top.
             let mut sum = CoarseHeld::default();
             let mut ring = 0;
             while ring < 4 && !enough(&sum) {
@@ -782,7 +794,10 @@ fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
                     .flat_map(|dz| (-ring..=ring).map(move |dx| (dx, dz)))
                     .filter(|&(dx, dz): &(i32, i32)| ring == 1 || dx.abs().max(dz.abs()) == ring)
                     .map(|(dx, dz)| {
-                        NodeKey::new(level, [mid.pos[0] + dx, mid.pos[1], mid.pos[2] + dz])
+                        let w = SIZE << level;
+                        let [x, z] = [mid.pos[0] + dx, mid.pos[2] + dz].map(|v| v * w + w / 2);
+                        let ground = world.column(x, z).surface;
+                        NodeKey::containing(ChunkCoord::from_block(x, ground, z), level)
                     })
                     .collect();
                 for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
