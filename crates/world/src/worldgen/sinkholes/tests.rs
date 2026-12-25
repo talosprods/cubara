@@ -210,7 +210,7 @@ fn a_sinkhole_lies_well_on_the_land() {
         assert!((left - right).abs() <= 6, "{rim:?}: {hole:?}");
         assert!(left.max(right) <= wall + 6, "{rim:?}: {hole:?}");
         assert!((13..=25).contains(&wall), "{rim:?}: {hole:?}");
-        assert!((4..=18).contains(&end), "{rim:?}: {hole:?}");
+        assert!((-9..=18).contains(&end), "{rim:?}: {hole:?}");
     }
 }
 
@@ -658,7 +658,7 @@ fn the_sinkholes_are_the_same_on_every_system() {
         let numbers = [
             [hole.floor.into(), shape.floor, shape.slope, shape.wall],
             [shape.sides, shape.wide, shape.bend, shape.skew],
-            [shape.high.into(), shape.crags as i64, 0, 0],
+            [shape.high.into(), shape.crags as i64, shape.end, 0],
         ];
         let places = [hole.mouth, hole.up, hole.into, shape.ledges];
         let numbers = numbers.iter().flatten().chain(places.iter().flatten());

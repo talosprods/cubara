@@ -31,39 +31,44 @@ const UNIT: i64 = 1_024;
 /// How many blocks the land over the mouth has sunk: the least and the most.
 const DEPTH: [i32; 2] = [11, 18];
 /// How high the land may stand over the floor at the end of the slope, and at the
-/// wall. A slope that climbs less is no way down, and a longer one is a valley.
-const SLOPE_END: [i32; 2] = [5, 17];
+/// wall. On a hillside it may lie lower than the floor there: the gully runs out open.
+const SLOPE_END: [i32; 2] = [-8, 17];
 const WALL: [i32; 2] = [14, 24];
 /// The land on one side of the slope may stand so much higher than on the other, and on
 /// either side so much higher than over the cave: on a hillside that falls to one side a
 /// sinkhole is a scar and no hollow, and in a saddle the cave lies in its lowest wall.
 const TILT: i32 = 5;
+/// How high it stands on either side at the least.
+const SIDE: i32 = 5;
 /// Nowhere in a sinkhole has the land sunk by more than this.
 const DEEPEST: i32 = DISTANT_CAVE_DEPTH;
 
 /// From the middle of the floor to its side, sixteenths of a block; so many blocks of it
 /// lie level before the wall.
-const FLOOR: [i32; 2] = [48, 72];
-const LEVEL: i64 = 4 * BLOCK;
+const FLOOR: [i32; 2] = [56, 76];
+const LEVEL: i64 = 6 * BLOCK;
 /// How far the slope runs for each block that it climbs, in sixteenths, and the
-/// shortest and the longest it is.
-const SLOPE: i64 = 35;
-const SLOPE_RUN: [i64; 2] = [16 * BLOCK, 36 * BLOCK];
+/// shortest and the longest it is. Two to three times as long as wide: a crack in the
+/// land, and no pit.
+const SLOPE: i64 = 40;
+const SLOPE_RUN: [i64; 2] = [20 * BLOCK, 40 * BLOCK];
+/// From this share of the slope on it is blended into the land.
+const BLENDS: i64 = 6 * UNIT / 10;
 /// How far the rim stands back from the foot of a wall, sixteenths: of the one across, of
-/// those at the sides beside the mouth, and of the sides at the end of the slope. So
-/// they are sheer rock below, and lean back into the land on the way up.
+/// those at the sides beside the mouth, and of the sides at the end of the slope.
 const WALL_RUN: [i32; 2] = [20, 40];
 const SIDE_RUN: [i32; 2] = [32, 56];
-const WIDE_RUN: [i32; 2] = [128, 192];
+const WIDE_RUN: [i32; 2] = [80, 112];
 /// How far the gully's line has bent to one side at the end of its slope, sixteenths, and
 /// how much farther on the wall across stands for each block to the side: a crack is
 /// never straight, and nothing stands square to it.
 const BEND: i64 = 7 * BLOCK;
 const SKEW: i64 = 460;
-/// By how much the rock stands out or back, and how far apart that is drawn. On the
-/// slope a third of it is left, or its steps would be two blocks high.
-const CRAG: i64 = 3 * BLOCK / 2;
+/// By how much the rock stands out or back, and how far apart that is drawn.
+const CRAG: i64 = BLOCK;
 const CRAGS: i64 = 9 * BLOCK / 2;
+/// Rock goes by the middle of a cell of so many blocks each way: neighbours stand as high.
+const ROCK: i32 = 3;
 /// The walls stand in ledges so high.
 const LEDGE: [i32; 2] = [3, 5];
 /// The slope is even but for this share of it at either end, where it rounds off into
@@ -133,8 +138,10 @@ pub struct Sinkhole {
 struct Shape {
     /// From the middle of the floor to its side.
     floor: i64,
-    /// How far the slope runs, from the end of the level floor to its own.
+    /// How far the slope runs, from the end of the level floor to its own, and how high
+    /// the land stands there over the floor.
     slope: i64,
+    end: i64,
     /// How far the rim stands back: across, at the sides by the mouth, and at the sides
     /// by the end of the slope.
     wall: i64,
@@ -162,6 +169,7 @@ impl Shape {
         Self {
             floor: size(0, FLOOR),
             slope: 0,
+            end: 0,
             wall: size(1, WALL_RUN),
             sides: size(2, SIDE_RUN),
             wide: size(3, WIDE_RUN),
@@ -206,6 +214,15 @@ fn crag(number: u64, which: i64, at: Place) -> i64 {
     };
     let row = |j| drawn(0, j) * (UNIT - across) + drawn(1, j) * across;
     (row(0) * (UNIT - down) + row(1) * down) / (UNIT * UNIT)
+}
+
+/// The middle of the cell of rock that a column belongs to: cells of [`ROCK`] blocks each
+/// way, every row of them moved along by a draw of its own.
+fn rock_cell(number: u64, [x, z]: [i32; 2]) -> Place {
+    let row = z.div_euclid(ROCK);
+    let moved = one_of(hash3(number, row.into(), 3, 0), 0, ROCK.into()) as i32;
+    let first = [(x + moved).div_euclid(ROCK) * ROCK - moved, row * ROCK];
+    first.map(|v| (i64::from(2 * v + ROCK) * BLOCK) / 2)
 }
 
 impl Sinkhole {
@@ -254,60 +271,78 @@ impl Sinkhole {
         }
     }
 
-    /// How much of the land's height over the floor is left at a place: none on the
-    /// floor, and all of it ([`UNIT`]) outside.
+    /// How far a place has gone from the floor into the land, across or to a side: not at
+    /// all on the floor, and all the way ([`UNIT`]) outside.
     fn left(&self, at: Place) -> i64 {
-        self.form(at).map_or(UNIT, |[left, _]| left)
+        self.lie(at)[0]
     }
 
-    /// That, and how far the place lies before the wall across; `None` outside.
+    /// That, how far the place lies before the wall across, and how much of the climb of
+    /// the slope lies under it.
     ///
-    /// What lies along the line climbs from the floor to the land, and so does what lies
+    /// What lies along the line goes from the floor into the land, and so does what lies
     /// to its side. The one takes its share of what the other leaves. So the rows of the
     /// slope run up into the walls as those of a valley do, and no two of them are rings
     /// round one middle.
-    fn form(&self, at: Place) -> Option<[i64; 2]> {
+    fn lie(&self, at: Place) -> [i64; 3] {
         let shape = &self.shape;
         let [along, aside] = self.lies(at);
         if aside.abs() >= WIDEST {
-            return None;
+            return [UNIT, along, 0];
         }
-        let part = |way: i64, run: i64| eased((way * UNIT / run).clamp(0, UNIT));
-        let up = shape.up(along);
-        let run = shape.sides + (shape.wide - shape.sides) * up / UNIT;
-        let out = aside.abs() + crag(shape.crags, 0, at) * (2 * UNIT - up) / (2 * UNIT);
-        let side = part(out - shape.floor, run);
-        // The full crags at the wall, and a third of them from twelve blocks on.
-        let rough = UNIT - (along * UNIT / (18 * BLOCK)).clamp(0, 2 * UNIT / 3);
-        let before = along + aside * shape.skew / UNIT + crag(shape.crags, 1, at) * rough / UNIT;
+        let part = |way: i64, run: i64| (way * UNIT / run).clamp(0, UNIT);
+        let run = shape.sides + (shape.wide - shape.sides) * shape.up(along) / UNIT;
+        let out = aside.abs() + crag(shape.crags, 0, at);
+        let side = eased(part(out - shape.floor, run));
+        let before = along + aside * shape.skew / UNIT + crag(shape.crags, 1, at);
+        let up = part(before - LEVEL, shape.slope);
         let ahead = if before < 0 {
-            part(-before, shape.wall)
+            eased(part(-before, shape.wall))
         } else {
-            part(before - LEVEL, shape.slope)
+            eased(part(up - BLENDS, UNIT - BLENDS))
         };
         let left = UNIT - (UNIT - ahead) * (UNIT - side) / UNIT;
-        (left < UNIT).then_some([left, before])
+        [left, before, eased(up)]
+    }
+
+    /// How high a place stands over the floor, in parts of [`UNIT`], where the land stood
+    /// so many blocks over it. The floor climbs evenly from the mouth to the land at the
+    /// end of the slope, whatever the land does over it, and never over the land: on a
+    /// hillside it runs out open.
+    fn height(&self, at: Place, over: i64) -> i64 {
+        let [left, _, climb] = self.lie(at);
+        let floor = (self.shape.end * climb).min(over * UNIT);
+        floor + (over * UNIT - floor) * left / UNIT
     }
 
     /// The land of a column whose surface block would lie at `land`: where it lies
-    /// now, and what it wears. `None` for a column outside.
+    /// now, and what it wears. `None` for a column outside, and where the land lies no
+    /// higher than the floor.
     pub(super) fn sunk(&self, x: i32, z: i32, land: i32) -> Option<(i32, Cover)> {
         let at = middle(x, z);
         let low = self.floor - 1;
-        let [left, before] = self.form(at)?;
         let over = i64::from(land - low);
-        let height = |dx: i64, dz: i64| over * self.left([at[0] + dx, at[1] + dz]);
-        // (Over two blocks.)
-        let climb = [
-            height(BLOCK, 0) - height(-BLOCK, 0),
-            height(0, BLOCK) - height(0, -BLOCK),
-        ];
-        let is_steep = climb[0] * climb[0] + climb[1] * climb[1] >= 4 * STEEP * STEEP;
-        // Rock stands in ledges, all round at the same rows.
-        let stands = if is_steep {
-            self.shape.ledge(over * left)
+        let [left, before, _] = self.lie(at);
+        if left >= UNIT || over <= 0 {
+            return None;
+        }
+        let is_steep = |[x, z]: Place| {
+            let height = |dx: i64, dz: i64| self.height([x + dx, z + dz], over);
+            // (Over two blocks.)
+            let climb = [
+                height(BLOCK, 0) - height(-BLOCK, 0),
+                height(0, BLOCK) - height(0, -BLOCK),
+            ];
+            climb[0] * climb[0] + climb[1] * climb[1] >= 4 * STEEP * STEEP
+        };
+        // Rock stands in blocks some columns wide, and in ledges, all round at the same
+        // rows: with each column at its own height a wall looks like organ pipes.
+        let cell = rock_cell(self.shape.crags, [x, z]);
+        let is_rock = is_steep(at) || is_steep(cell);
+        let stands = if is_rock {
+            self.shape.ledge(self.height(cell, over))
         } else {
-            over * left
+            self.height(at, over)
         };
         let surface = low + ((stands + UNIT / 2) / UNIT).min(over) as i32;
         // And before the mouth the floor is the cave's, up to a ragged edge.
@@ -315,7 +350,7 @@ impl Sinkhole {
             let edge = 5 * BLOCK / 2 + crag(self.shape.crags, 2, at);
             left < UNIT / 8 && before < edge
         };
-        let cover = if surface < land && (is_steep || is_before()) {
+        let cover = if surface < land && (is_rock || is_before()) {
             Cover::Bare
         } else {
             Cover::Land
@@ -550,16 +585,16 @@ impl WorldGen {
         let first = climbing(over(hole.mouth));
         let end = over(first.place(first.slope_ends(), 0));
         let wall = over(first.place(-hole.shape.wall - 3 * BLOCK, 0));
-        let hole = climbing(end);
+        let mut hole = climbing(end);
+        let end = over(hole.place(hole.slope_ends(), 0));
+        hole.shape.end = end.max(0).into();
         let sides = hole.sides().map(over);
         let tilt = (sides[0] - sides[1]).abs();
         let fits = |v: i32, [least, most]: [i32; 2]| (least..=most).contains(&v);
         let is_fit = fits(end, SLOPE_END)
             && fits(wall, WALL)
             && tilt <= TILT
-            && sides
-                .iter()
-                .all(|&side| fits(side, [SLOPE_END[0], wall + TILT]));
+            && sides.iter().all(|&side| fits(side, [SIDE, wall + TILT]));
         is_fit.then_some((end + 2 * tilt - wall, hole))
     }
 
@@ -608,8 +643,7 @@ impl WorldGen {
             }
             let own = land.ground_at(x, z);
             let is_dry = own.water.is_none() && !own.in_a_river();
-            let is_fit =
-                own.cover == Cover::Land && (low + 3..=low + DEEPEST).contains(&own.surface);
+            let is_fit = own.cover == Cover::Land && own.surface <= low + DEEPEST;
             is_dry && (is_fit || !is_sunk)
         })
     }
