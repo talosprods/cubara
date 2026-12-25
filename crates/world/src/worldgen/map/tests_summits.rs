@@ -179,7 +179,7 @@ fn down_to(seed: u64, s: &Summit, (dx, dz): (f64, f64), up: f64) -> f64 {
 /// than the hollows between them. Forty of each kind.
 #[test]
 fn a_summit_is_a_peak() {
-    let round = super::tests_ranges::circle(96);
+    let round = super::tests_ranges::circle(128);
     for (k, kind) in KINDS.iter().enumerate() {
         let (mut upper, mut lower, mut foot, mut ridges, mut n) = (0.0, 0.0, 0.0, 0, 0);
         for (seed, (i, j)) in (0..4u64).flat_map(|s| {

@@ -686,6 +686,10 @@ fn run_survival_script() -> Fixture {
     // a ray's reach, the others stand inside their leaves.) The script goes as
     // far round as it takes to find trees it can reach: at the start on the
     // land with mountains (#357) the one tree within 40 blocks offers two logs.
+    // (Chopping stands the player by the trees; the stations after it are built
+    // where the player started, so the script walks back.)
+    let who = f.server.local.expect("a local client");
+    let start = f.server.sim.player(who).pos;
     let mut felled = Vec::new();
     let mut logs = Vec::new();
     for radius in (40..=88).step_by(16) {
@@ -705,6 +709,10 @@ fn run_survival_script() -> Fixture {
             felled.push(*log);
         }
     }
+    let p = f.server.sim.player_mut(who);
+    p.pos = start;
+    p.velocity = FixedVec3::ZERO;
+    p.fall_distance = Fixed::ZERO;
     assert_eq!(
         f.carrying("cubara:oak_log"),
         LOGS_WANTED as u32,

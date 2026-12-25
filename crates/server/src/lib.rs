@@ -874,8 +874,9 @@ impl Server {
             })
     }
 
-    /// The relief round `(cx, cz)`: highest minus lowest ground over the grid.
-    fn relief_round(&self, cx: i32, cz: i32) -> i32 {
+    /// The relief round `(cx, cz)`: highest minus lowest ground over the grid, or what
+    /// it has reached when that is `enough` or more.
+    fn relief_round(&self, cx: i32, cz: i32, enough: i32) -> i32 {
         let (mut lo, mut hi) = (i32::MAX, i32::MIN);
         let reach = SPAWN_GENTLE_REACH;
         for dz in (-reach..=reach).step_by(SPAWN_GENTLE_GRID as usize) {
@@ -883,6 +884,9 @@ impl Server {
                 let h = self.world.surface_height(cx + dx, cz + dz);
                 lo = lo.min(h);
                 hi = hi.max(h);
+                if hi - lo >= enough {
+                    return hi - lo;
+                }
             }
         }
         hi - lo
@@ -943,7 +947,15 @@ impl Server {
                     }
                     seen += 1;
                     if asked {
-                        let relief = self.relief_round(cx, cz);
+                        // What it has to stay under to be the best: past that the rest of
+                        // the ground is not read. A gentle place by a coast beats an
+                        // inland one whatever its relief.
+                        let enough = match best {
+                            None => i32::MAX,
+                            Some(((false, b), _)) => b,
+                            Some(((true, b), _)) => b.max(SPAWN_GENTLE + 1),
+                        };
+                        let relief = self.relief_round(cx, cz, enough);
                         let by_a_coast =
                             relief <= SPAWN_GENTLE && (further || self.sea_near(&mut sea, cx, cz));
                         let rank = (!by_a_coast, relief);
