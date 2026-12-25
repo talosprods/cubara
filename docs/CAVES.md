@@ -30,8 +30,8 @@ openings §12.22.9 allows. Decisions 2 to 5 of #535 were replaced by the giant c
 
 ## 2. What the player gets
 
-1. **Whole land.** No round pits. The ground is closed, but for the mouths in cliffs. Now and then (one or two a square kilometre of land) it has
-   sunk: a hollow with a grass slope to walk down, a wall of rock across from that, and a cave in the foot of the wall.
+1. **Whole land.** No round pits. The ground is closed, but for the mouths in cliffs. Now and then (some two to a square kilometre of land) it has
+   sunk: a gully with grass to walk in over, between walls of rock, and in the foot of the last wall a dark mouth as wide as the floor.
 2. **Mouths in walls.** In a canyon wall and in a cliff: openings as high as the passage behind them. Where a great hall lies in a canyon's wall, the wall
    is open over its whole width: a floor under a roof of rock, with the canyon before it.
 3. **Galleries he can walk.** Three to six blocks wide, three to five high, with a floor that is level from side to side and rises and falls
@@ -43,7 +43,7 @@ openings §12.22.9 allows. Decisions 2 to 5 of #535 were replaced by the giant c
 6. **Water.** Pools and lakes in rooms low down, and on one level under the valley floor a stream in the floor that runs from pool to pool.
    Here and there the bed of a sea or a lake has a round hole: who dives in finds the cave under it full of water, and behind one block
    of rock the rest of that cave is dry. No cave lets a sea, a lake or a river run empty.
-7. **Dark**, once the light engine's step 7 is in (`LIGHT.md`): daylight reaches 14 blocks in from a mouth.
+7. **Dark** (`LIGHT.md`): daylight reaches 14 blocks in from a mouth.
 
 Most caves take a few minutes to walk through. One in ten goes on for half an hour. Between two caves there is rock: he digs.
 
@@ -448,7 +448,7 @@ rock asks twice as many. So: **at most 27 µs a surface chunk and some 50 µs a 
 | A column | less than before | no cave sample; the pit walk only in an open wall. A test of the distance to a sinkhole, in the jobs that one reaches. (Asked alone at a place where nothing has been asked before it decides the sinkholes near it first: 2.5 µs a column over the first hundred, against 0.9 [M, GitHub's Linux]) |
 | A coarse node | less than today | `open` is a box test; today one noise sample a cell |
 | A block asked alone | **30 ns** with the memo warm | one probe and a box test [E]; today one noise sample, some 10 ns [C] |
-| A node, for its sinkhole | **0.05 ms**, once [M, GitHub's Linux] | one read of the ground; for one in seven some twenty more [E], and for the few that are left a look over 128 by 128 blocks. The last 4,096 are kept |
+| A node, for its sinkhole | **0.05 ms**, once [M, GitHub's Linux] | one read of the ground; for one in seven some twenty more [E], and for the few that are left one look over 128 by 128 blocks, whichever way the slope lies. The last 4,096 are kept |
 | A drowned node | **36 µs**, once | one node in 20: one read of its column, and eight hashes more for a node that passes. A block in its cell: three compares, and the four columns beside, which the seal reads already [E] |
 | A volcano's pipe | one compare a job outside its reach | within 500 blocks of an axis the price is `VOLCANOES.md`'s (its PR 3 measures a chunk with a pipe) |
 | `valley_level` | **1 µs** a square, once | a few reads of the minima kept per region [R: `Maps::node_range_in`]. It may make a level-3 region the tile needs anyway |
@@ -646,6 +646,7 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
 - No level of detail had to learn anything: the coarse nodes, the far patches, the morph, the light and a step on foot read the ground.
 - Tests: `sinkholes_are_few` (1.5 to 2.5 a km² of land, and no two meet). `a_sinkhole_keeps_to_its_reach`. `the_ground_is_whole_but_for_sinkholes`.
   `a_sinkhole_lies_well_on_the_land` (grass down the whole slope, rock over the cave, both sides as high). `a_sinkhole_is_dry`.
+  `a_sinkholes_walls_are_rock_in_ledges_and_cells`. `a_node_asks_for_the_land_round_it_once` (however many ways its slope could lie).
   `a_sinkholes_cave_has_a_mouth_to_walk_into`. `who_comes_down_a_sinkhole_looks_into_its_cave` (from half way down the slope, eight blocks behind the foot of the wall and more).
   `a_sinkhole_can_be_walked_in_and_out` (all of 17 km²: down the slope and 100 blocks on under the ground, by steps of one).
   `every_level_stands_in_a_sinkhole`. `no_tree_stands_in_a_sinkhole`. `a_prepared_job_finds_its_sinkholes_decided`.
