@@ -82,10 +82,11 @@ struct Seen {
 // levels swap. A coarse level's two are the same.
 fn water_sky(in: VsIn, origin: vec4<f32>) -> f32 {
     let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
-    let parent_sky = sky_curve(f32((in.packed0 >> 28u) & 0xFu));
+    let parent_sky = sky_curve(f32(in.packed0 >> 28u));
     let on_lattice = origin.xyz + vertex_local_pos(in) * origin.w;
     let metric = morph_metric(on_lattice, node_floor(origin.y), 0u);
-    return own_sky + (parent_sky - own_sky) * light_turned(metric);
+    let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);
+    return sky;
 }
 
 // A water vertex drawn at `world_pos`, of any water: a lake's and a river's
@@ -200,7 +201,8 @@ fn vs_main(in: VsIn) -> WaterOut {
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = at.haze_color;
     out.haze_alpha = vec2<f32>(at.haze, mix(water_alpha, 1.0, at.toward_join));
-    out.uv = vertex_tile(vertex_local_pos(in), face);
+    let local_pos = vertex_local_pos(in);
+    out.uv = vertex_tile(local_pos, face);
     return out;
 }
 

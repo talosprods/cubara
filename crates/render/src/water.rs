@@ -2053,7 +2053,7 @@ mod tests {
                 6,
             ),
             (
-                "let parent_sky = sky_curve(f32((in.packed0 >> 28u) & 0xFu));",
+                "let parent_sky = sky_curve(f32(in.packed0 >> 28u));",
                 still.with_sky(0, 9),
                 9,
             ),
@@ -2068,7 +2068,13 @@ mod tests {
             let words: [u32; 4] = bytemuck::cast(v);
             let word = (0..4).find(|w| read.contains(&format!("in.packed{w} ")));
             let word = words[word.expect("it reads one word")];
-            assert_eq!((word >> number(">> ")) & number("& "), value, "{read}");
+            // The last field of a word has nothing over it to mask off.
+            let mask = if read.contains("& ") {
+                number("& ")
+            } else {
+                u32::MAX
+            };
+            assert_eq!((word >> number(">> ")) & mask, value, "{read}");
         }
         // The shift has a sign: its bits go to the top of an i32 and back.
         let read = "vec2<i32>(vec2<u32>(in.packed3 << 23u, in.packed3 << 18u)) >> vec2<u32>(27u)";
