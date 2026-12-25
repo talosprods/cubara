@@ -109,8 +109,8 @@ mod tests {
     /// window's wiring (`FarStreaming::update` hands the renderer each
     /// patch's trees with the patch, `Renderer::far_remove` drops them with
     /// it). Streamed round the gate's hill eye until settled, and again a
-    /// kilometre on, the renderer holds exactly the trees of the patches it draws, and some; a new
-    /// world holds none.
+    /// kilometre on, the renderer holds exactly the trees of the patches it
+    /// draws, and some; a new world holds none.
     #[test]
     fn a_patchs_trees_come_and_go_with_it() {
         // First, so it drops last -- after the device it protects (#475).
