@@ -1,0 +1,785 @@
+//! The light a mesh carries is the light of the world (`docs/LIGHT.md` §6.1,
+//! step 7): what the mesher writes on a corner is held to the rule, worked
+//! out here from the world's own light and blocks and not from the node's.
+//!
+//! - a tunnel dug by hand dims a level a block from its mouth, through two
+//!   chunk borders, and is black past fifteen;
+//! - on the game's own land, at a pit and under a tree, every corner of
+//!   every face of level 0 is the mean of the open cells that touch it;
+//! - the order nodes are meshed in, and what the cache of the land's facts
+//!   already holds, change no vertex;
+//! - without light every corner is in full daylight, and a node in the open
+//!   is the same mesh with light and without.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use cubara_voxel::{
+    BlockId, BlockRegistry, Channel, ChunkCoord, ChunkLight, Face, LightPass, OreRegistry,
+    StructureRegistry, Vertex,
+};
+use cubara_world::light::{chunk_light, FactsCache, LightRoom};
+use cubara_world::mesh::{build_node_lit, BuiltNode};
+use cubara_world::node::NodeKey;
+use cubara_world::{places, TerrainBlocks, World, WorldGen, DEFAULT_SEED};
+
+/// A chunk's side, in blocks.
+const SIZE: i32 = 16;
+
+fn setup() -> (World, BlockRegistry, TerrainBlocks) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let registry = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
+    let structures =
+        StructureRegistry::load(&root.join("assets/structures")).expect("assets/structures");
+    let ores = OreRegistry::load(&root.join("assets/ores")).expect("assets/ores");
+    let blocks = TerrainBlocks::from_registry(&registry)
+        .with_oak(&structures, &registry)
+        .with_ores(&ores, &registry);
+    (World::with_seed(DEFAULT_SEED), registry, blocks)
+}
+
+/// The level-0 nodes of the chunks from `low` to `high`, both counted.
+fn nodes_of(low: [i32; 3], high: [i32; 3]) -> Vec<NodeKey> {
+    let mut nodes = Vec::new();
+    for y in low[1]..=high[1] {
+        for z in low[2]..=high[2] {
+            for x in low[0]..=high[0] {
+                nodes.push(NodeKey::containing(ChunkCoord::new(x, y, z), 0));
+            }
+        }
+    }
+    nodes
+}
+
+/// `nodes` meshed in the light `land` gives, in the order given.
+fn meshed(
+    world: &World,
+    registry: &BlockRegistry,
+    blocks: TerrainBlocks,
+    nodes: &[NodeKey],
+    land: Option<&FactsCache>,
+) -> Vec<BuiltNode> {
+    let snapshot = world.snapshot();
+    let layer_of = |_: &str| 0;
+    nodes
+        .iter()
+        .map(|&node| build_node_lit(&snapshot, registry, &layer_of, node, blocks, land))
+        .collect()
+}
+
+/// Where a vertex of `built` stands, in blocks of the world.
+fn place(built: &BuiltNode, v: Vertex) -> [i32; 3] {
+    let origin = built.geometry.as_ref().expect("a mesh").origin;
+    [
+        origin[0] + v.x() as i32,
+        origin[1] + v.y() as i32,
+        origin[2] + v.z() as i32,
+    ]
+}
+
+/// The first block of the tunnel, and the row its floor's top is at.
+const MOUTH: [i32; 3] = [104, 404, 40];
+/// How many blocks long the tunnel is.
+const LENGTH: i32 = 30;
+
+/// A world with a block of stone in the open sky, 36 by 10 by 9, and a tunnel
+/// into it from its west side: one block wide, two high, [`LENGTH`] long,
+/// through the chunk borders at x = 112 and x = 128.
+fn world_with_a_tunnel(blocks: TerrainBlocks) -> World {
+    let mut world = World::with_seed(DEFAULT_SEED);
+    let [x0, y0, z0] = MOUTH;
+    for x in x0..x0 + 36 {
+        for y in y0 - 4..y0 + 6 {
+            for z in z0 - 4..z0 + 5 {
+                world.set_block(x, y, z, blocks.stone);
+            }
+        }
+    }
+    for x in x0..x0 + LENGTH {
+        for y in [y0, y0 + 1] {
+            world.set_block(x, y, z0, BlockId::AIR);
+        }
+    }
+    world
+}
+
+/// **A tunnel dims a level a block from its mouth** (§4.1, §6.1): the cell
+/// outside is in daylight, the first inside has 14, and a corner of the floor
+/// `k` blocks in, between two of them, has the brighter of the two, `15 - k`.
+/// So it does across both chunk borders, where each node reads the cells of
+/// its neighbour; and from fifteen in, floor, walls and ceiling are black.
+#[test]
+fn a_tunnel_dims_a_level_a_block_from_its_mouth() {
+    let (_, registry, blocks) = setup();
+    let world = world_with_a_tunnel(blocks);
+    let land = FactsCache::new(blocks, &registry);
+    let [x0, y0, z0] = MOUTH;
+    let chunk = |x: i32| ChunkCoord::from_block(x, y0, z0);
+    let (west, east) = (chunk(x0), chunk(x0 + LENGTH));
+    let nodes = nodes_of([west.x, west.y, west.z], [east.x, east.y, east.z]);
+    assert_eq!(nodes.len(), 3, "the tunnel runs through three chunks");
+
+    let (mut floor, mut dark) = (0usize, 0usize);
+    for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+        let mesh = &built.geometry.as_ref().expect("stone").mesh;
+        for quad in mesh.quads() {
+            let at: Vec<[i32; 3]> = quad.iter().map(|&v| place(&built, v)).collect();
+            let inside = |p: &[i32; 3]| {
+                (x0..=x0 + LENGTH).contains(&p[0])
+                    && (y0..=y0 + 2).contains(&p[1])
+                    && (z0..=z0 + 1).contains(&p[2])
+            };
+            if !at.iter().all(inside) {
+                continue;
+            }
+            for (&v, p) in quad.iter().zip(&at) {
+                let k = p[0] - x0;
+                if quad[0].face() == Face::PosY {
+                    assert_eq!(
+                        v.sky() as i32,
+                        (15 - k).max(0),
+                        "the floor {k} blocks in, at {p:?}"
+                    );
+                    floor += 1;
+                }
+                if at.iter().all(|p| p[0] - x0 >= 15) {
+                    assert_eq!(v.sky(), 0, "{:?} at {p:?}", quad[0].face());
+                    dark += 1;
+                }
+                // The stone hangs over the land: the level above draws none
+                // of it, and shows daylight here.
+                assert_eq!(v.parent_sky(), 15, "at {p:?}");
+            }
+        }
+    }
+    assert!(floor >= 64, "only {floor} corners of the floor");
+    assert!(dark >= 16, "only {dark} corners in the dark");
+}
+
+/// **A brook is as dark as the cave it runs in** (§9.2): every corner of its
+/// sheet has the light the tunnel's bare floor has there
+/// (`a_tunnel_dims_a_level_a_block_from_its_mouth`), a level less a block, and
+/// from fifteen in none; and where it comes out of the mouth and falls it is in
+/// full daylight, down to its foot. The stone hangs over the land, so the level
+/// above draws none of it: there the brook goes on into daylight, as the stone
+/// does.
+#[test]
+fn a_brook_is_as_dark_as_the_cave_it_runs_in() {
+    let (_, registry, blocks) = setup();
+    let named = |name: &str| registry.id_of(name).expect("a block of the game's");
+    let mut world = world_with_a_tunnel(blocks);
+    let [x0, y0, z0] = MOUTH;
+    for x in x0 - 1..x0 + LENGTH {
+        world.set_block(x, y0, z0, named("cubara:water_flowing_1"));
+    }
+    for y in y0 - 4..y0 {
+        world.set_block(x0 - 1, y, z0, named("cubara:water_falling"));
+    }
+    let land = FactsCache::new(blocks, &registry);
+    let chunk = |x: i32| ChunkCoord::from_block(x, y0, z0);
+    let (west, east) = (chunk(x0 - 1), chunk(x0 + LENGTH));
+    let nodes = nodes_of([west.x, west.y, west.z], [east.x, east.y, east.z]);
+
+    let mut corners = 0usize;
+    for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+        let water = built.water.as_ref().expect("the brook is in all of them");
+        for &v in &water.vertices {
+            let at = place(&built, v);
+            let has = (v.sky() as i32, v.parent_sky(), v.block_light());
+            let level = (15 - (at[0] - x0)).clamp(0, 15);
+            assert_eq!(has, (level, 15, 0), "{:?} at {at:?}", v.face());
+            corners += 1;
+        }
+    }
+    // A top a block; and outside a top, five rows of three walls, an underside.
+    assert_eq!(corners, 4 * (LENGTH as usize + 1 + 5 * 3 + 1));
+}
+
+/// The light of the world's chunks, each solved once.
+struct WorldLight<'a> {
+    world: &'a World,
+    registry: &'a BlockRegistry,
+    blocks: TerrainBlocks,
+    land: &'a FactsCache,
+    room: LightRoom,
+    chunks: HashMap<ChunkCoord, ChunkLight>,
+    /// The top of the bare land by column, each looked for once.
+    bare: HashMap<[i32; 2], i32>,
+}
+
+impl WorldLight<'_> {
+    /// Whether light passes the block at `p`.
+    fn open(&self, p: [i32; 3]) -> bool {
+        let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
+        self.registry.light(block).0 != LightPass::Opaque
+    }
+
+    /// Whether the block at `p` is solid: one that has faces.
+    fn solid(&self, p: [i32; 3]) -> bool {
+        let block = self.world.block_at(p[0], p[1], p[2], self.blocks);
+        self.registry.is_solid(block)
+    }
+
+    /// The daylight of the cell `p`, read from its own chunk's light.
+    fn sky(&mut self, p: [i32; 3]) -> u32 {
+        let coord = ChunkCoord::from_block(p[0], p[1], p[2]);
+        let (world, land, room) = (self.world, self.land, &mut self.room);
+        let light = self
+            .chunks
+            .entry(coord)
+            .or_insert_with(|| chunk_light(world, land, coord, room));
+        u32::from(light.sky.at(p.map(|c| c.rem_euclid(SIZE))))
+    }
+
+    /// The top of the bare land in a column: its highest block that is not
+    /// air, looked for from its surface down (so no tree is found, and a
+    /// pit's floor is), or the top of its water. Read off the blocks, not
+    /// asked of the light.
+    fn bare_top(&mut self, x: i32, z: i32) -> i32 {
+        if let Some(&top) = self.bare.get(&[x, z]) {
+            return top;
+        }
+        let column = self.world.column(x, z);
+        let mut ground = column.surface;
+        while self
+            .registry
+            .light(self.world.block_at(x, ground, z, self.blocks))
+            .0
+            == LightPass::Clear
+        {
+            ground -= 1;
+        }
+        let top = column.water_top.map_or(ground, |water| water.max(ground));
+        self.bare.insert([x, z], top);
+        top
+    }
+
+    /// Whether the cell `p` is over the bare land.
+    fn over_the_land(&mut self, p: [i32; 3]) -> bool {
+        p[1] > self.bare_top(p[0], p[2])
+    }
+
+    /// The light of a face of the chunk `of` whose front cell `p` lets none
+    /// through: daylight at the top of the bare land, a level less a block
+    /// under it. A chunk with daylight in every open cell shows daylight.
+    fn covered(&mut self, of: ChunkCoord, p: [i32; 3]) -> u32 {
+        let (world, land, room) = (self.world, self.land, &mut self.room);
+        let own = self
+            .chunks
+            .entry(of)
+            .or_insert_with(|| chunk_light(world, land, of, room));
+        if own.sky == Channel::Uniform(15) {
+            return 15;
+        }
+        (15 + (p[1] - self.bare_top(p[0], p[2])).min(0)).max(0) as u32
+    }
+
+    /// The four cells that touch the corner of a face whose front cell is
+    /// `front`, with the cells `u` and `v` beside it.
+    fn round([front, u, v]: [[i32; 3]; 3]) -> [[i32; 3]; 4] {
+        let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        let (a, b) = (add(front, u), add(front, v));
+        [front, a, b, add(a, v)]
+    }
+
+    /// §6.1 for the corner of a face whose front cell is `front`, with the
+    /// cells `u` and `v` beside it: the front cell always, a side that light
+    /// passes, the cell between them if light passes it and at least one side;
+    /// their mean, a half rounded up. A front cell light does not pass counts
+    /// with the light such a face of the chunk `of` is given.
+    fn corner(&mut self, of: ChunkCoord, front: [i32; 3], u: [i32; 3], v: [i32; 3]) -> u32 {
+        let [_, a, b, between] = Self::round([front, u, v]);
+        let first = if self.open(front) {
+            self.sky(front)
+        } else {
+            self.covered(of, front)
+        };
+        let mut cells = Vec::new();
+        cells.extend([a, b].into_iter().filter(|&p| self.open(p)));
+        if self.open(between) && !cells.is_empty() {
+            cells.push(between);
+        }
+        let n = cells.len() as u32 + 1;
+        let sum: u32 = first + cells.into_iter().map(|p| self.sky(p)).sum::<u32>();
+        (2 * sum + n) / (2 * n)
+    }
+}
+
+/// How many corners of `built`'s faces were held to §6.1; how many of them
+/// are not in full daylight; how many are of a face whose front cell is rock;
+/// and how many were held to turning into daylight, all of the cells round
+/// them being over the bare land. Every one of the first is asserted.
+fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 4] {
+    let Some(geometry) = &built.geometry else {
+        return [0; 4];
+    };
+    let (mut held, mut shaded, mut covered, mut daylit) = (0, 0, 0, 0);
+    for quad in geometry.mesh.quads() {
+        // A latent riser has no height until the morph opens it, and takes the
+        // light of the cell it looks into whole.
+        if quad[0].is_latent() {
+            continue;
+        }
+        let normal = quad[0].face().normal().map(|n| n as i32);
+        let axis = (0..3)
+            .find(|&k| normal[k] != 0)
+            .expect("a face has a normal");
+        let at: Vec<[i32; 3]> = quad.iter().map(|&v| place(built, v)).collect();
+        let sum = [0, 1, 2].map(|k| at.iter().map(|p| p[k]).sum::<i32>());
+        for (&v, p) in quad.iter().zip(&at) {
+            // The cell of the quad at this corner, a step out of the block it
+            // is a face of; and the steps away from the quad's middle.
+            let (mut front, mut steps) = (*p, Vec::new());
+            for k in 0..3 {
+                if k == axis {
+                    front[k] -= i32::from(normal[k] < 0);
+                    continue;
+                }
+                let outward = if 4 * p[k] > sum[k] { 1 } else { -1 };
+                front[k] -= i32::from(outward > 0);
+                let mut step = [0; 3];
+                step[k] = outward;
+                steps.push(step);
+            }
+            // A skirt hangs from a wall on the border over cells that have
+            // no face of their own, in the wall's light: there is no block
+            // behind it, and it has no light of its own to hold to.
+            let behind: [i32; 3] = std::array::from_fn(|k| front[k] - normal[k]);
+            if !light.solid(behind) {
+                continue;
+            }
+            // A face on a node's border is drawn wherever the mesher is not
+            // sure its neighbour covers it: where rock does, it is held to
+            // the light such a face is given.
+            covered += usize::from(!light.open(front));
+            let want = light.corner(built.node.chunk_origin(), front, steps[0], steps[1]);
+            assert_eq!(
+                v.sky(),
+                want,
+                "{:?}: the corner at {p:?} of a {:?} face",
+                built.node,
+                quad[0].face()
+            );
+            assert!(v.parent_sky() >= v.sky(), "{:?}: {p:?}", built.node);
+            held += 1;
+            shaded += usize::from(want < 15);
+            // Over the bare land the level above shows daylight, shade of a
+            // tree or not: a corner none of whose cells is under that land
+            // turns into daylight, and a swap of levels changes no light.
+            let round = WorldLight::round([front, steps[0], steps[1]]);
+            if round.into_iter().all(|cell| light.over_the_land(cell)) {
+                assert_eq!(
+                    v.parent_sky(),
+                    15,
+                    "{:?}: over the land at {p:?}, a {:?} face with {} of its own",
+                    built.node,
+                    quad[0].face(),
+                    v.sky()
+                );
+                daylit += 1;
+            }
+        }
+    }
+    [held, shaded, covered, daylit]
+}
+
+/// A column of dry land with a tree's leaves over it, near the origin.
+fn under_a_tree(world: &World, registry: &BlockRegistry, blocks: TerrainBlocks) -> (i32, i32) {
+    places::rings(3, 60)
+        .find(|&(x, z)| {
+            let column = world.column(x, z);
+            let over = world.block_at(x, column.surface + 4, z, blocks);
+            column.water_top.is_none() && registry.light(over).0 == LightPass::Dim
+        })
+        .expect("a tree within 180 blocks of the origin")
+}
+
+/// **Every corner is the mean of the open cells that touch it** (§6.1), on
+/// the game's own land: round a pit, whose walls and floor are lit from its
+/// mouth, and under a tree, whose leaves dim the light and whose trunk stops
+/// it. The cells are read from the world's light chunk by chunk, so a corner
+/// on a node's border is held to what its neighbour holds it to: a seam
+/// between two nodes is a corner that fails here.
+///
+/// **And over the bare land every corner turns into daylight** (§6.2, as
+/// built): what the level above shows there, so the shade under a tree fades
+/// out over level 0's band and a swap changes nothing.
+#[test]
+fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    let land = FactsCache::new(blocks, &registry);
+    let (pit_x, pit_z) = places::pits(&gen, 1)[0];
+    let pit = gen.column(pit_x, pit_z);
+    let (tree_x, tree_z) = under_a_tree(&world, &registry, blocks);
+    let tree = world.column(tree_x, tree_z).surface + 3;
+    let spots = [
+        ("pit", [pit_x, (pit.top + pit.surface) / 2, pit_z]),
+        ("tree", [tree_x, tree, tree_z]),
+    ];
+    for (name, [x, y, z]) in spots {
+        let c = ChunkCoord::from_block(x, y, z);
+        let nodes = nodes_of([c.x - 1, c.y - 1, c.z - 1], [c.x + 1, c.y + 1, c.z + 1]);
+        let mut light = WorldLight {
+            world: &world,
+            registry: &registry,
+            blocks,
+            land: &land,
+            room: LightRoom::default(),
+            chunks: HashMap::new(),
+            bare: HashMap::new(),
+        };
+        let mut sums = [0; 4];
+        for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+            let counts = held_to_the_rule(&built, &mut light);
+            sums = std::array::from_fn(|i| sums[i] + counts[i]);
+        }
+        let [held, shaded, covered, daylit] = sums;
+        println!(
+            "{name} at {x} {y} {z}: {held} corners, {shaded} not in full daylight, \
+             {covered} of faces rock covers, {daylit} that turn into daylight"
+        );
+        assert!(held > 2_000, "{name}: only {held} corners");
+        assert!(shaded > 100, "{name}: only {shaded} corners in any shade");
+        assert!(
+            covered > 40,
+            "{name}: only {covered} corners of covered faces"
+        );
+        assert!(
+            daylit > 1_000,
+            "{name}: only {daylit} corners over the land"
+        );
+    }
+}
+
+/// The level whose light is nearest what is drawn `t` of the way from a
+/// corner of level `from` to one of level `to`: between two corners the
+/// light is a straight line, by the shader's curve (§6.2, §6.3).
+fn level_between(from: u32, to: u32, t: f64) -> u32 {
+    let light = |level: u32| 2f64.powf(-0.70823 * (15.0 - f64::from(level)));
+    let drawn = light(from) + (light(to) - light(from)) * t;
+    let off = |level: &u32| (light(*level) - drawn).abs();
+    (0..=15)
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .expect("sixteen levels")
+}
+
+/// What [`a_coarse_node_is_lit_by_the_tops_of_its_cells`] held of one node:
+/// corners of its tops, those of them not in full daylight, the vertices put
+/// on its quads' edges, and those of them on an edge that is not in full
+/// daylight from end to end.
+#[derive(Default, Clone, Copy, Debug)]
+struct CoarseHeld {
+    corners: usize,
+    dim: usize,
+    put: usize,
+    put_dim: usize,
+}
+
+/// One coarse node held to its light (see the test under it).
+fn coarse_held(
+    world: &World,
+    registry: &BlockRegistry,
+    blocks: TerrainBlocks,
+    built: &BuiltNode,
+) -> CoarseHeld {
+    use cubara_world::coarse_light::{coarse_sky, CellTop};
+    let mut held = CoarseHeld::default();
+    let Some(geometry) = &built.geometry else {
+        return held;
+    };
+    let snapshot = world.snapshot();
+    let w = built.node.extent_chunks();
+    let origin = built.node.world_origin();
+    let chunk = snapshot
+        .node_at(built.node, blocks)
+        .expect("a node with a mesh has blocks");
+    let dims = chunk.mesh_dims().map(|n| n as i32);
+    // Whether light passes the cell of the node's lattice that holds the
+    // block `p`, read off what the node draws; not known outside the node.
+    let passes = |p: [i32; 3]| -> Option<bool> {
+        let cell = [
+            (p[0] - origin[0]).div_euclid(w),
+            p[1] - origin[1],
+            (p[2] - origin[2]).div_euclid(w),
+        ];
+        (0..3).all(|k| (0..dims[k]).contains(&cell[k])).then(|| {
+            let block = chunk.drawn(cell[0] as usize, cell[1] as usize, cell[2] as usize);
+            registry.light(block).0 != LightPass::Opaque
+        })
+    };
+    // The daylight of the open cell whose corner block is `p`, from the tops
+    // of the cells of the world there; not known where it needs a row
+    // outside the node.
+    let sky = |p: [i32; 3]| -> Option<u32> {
+        let outside = std::cell::Cell::new(false);
+        let light = coarse_sky(
+            w,
+            p[1],
+            |[dx, dz]| CellTop::from(&snapshot.cell_ground(p[0] + dx * w, p[2] + dz * w, w)),
+            |row| {
+                passes([p[0], row, p[2]]).unwrap_or_else(|| {
+                    outside.set(true);
+                    false
+                })
+            },
+        );
+        (!outside.get()).then_some(u32::from(light))
+    };
+
+    for quad in geometry.mesh.quads() {
+        if quad[0].face() != Face::PosY || quad[0].is_latent() {
+            continue;
+        }
+        let at: Vec<[i32; 3]> = quad.iter().map(|&v| place(built, v)).collect();
+        let sum = [0, 2].map(|k| at.iter().map(|p| p[k]).sum::<i32>());
+        for (&v, p) in quad.iter().zip(&at) {
+            // The cell of the quad at this corner, over the block the face is
+            // of, and the cells beside it away from the quad's middle.
+            let out = [0, 1].map(|k| if 4 * p[2 * k] > sum[k] { 1 } else { -1 });
+            let front = [
+                p[0] - w * i32::from(out[0] > 0),
+                p[1],
+                p[2] - w * i32::from(out[1] > 0),
+            ];
+            let a = [front[0] + w * out[0], front[1], front[2]];
+            let b = [front[0], front[1], front[2] + w * out[1]];
+            let between = [a[0], front[1], b[2]];
+            let (Some(true), Some(first)) = (passes(front), sky(front)) else {
+                continue;
+            };
+            let (Some(open_a), Some(open_b), Some(open_between)) =
+                (passes(a), passes(b), passes(between))
+            else {
+                continue;
+            };
+            // §6.1: the front cell, a side light passes, and the cell
+            // between them if light passes it and at least one side.
+            let mut cells = Vec::new();
+            cells.extend([(a, open_a), (b, open_b)].into_iter().filter(|c| c.1));
+            if open_between && !cells.is_empty() {
+                cells.push((between, true));
+            }
+            let lights: Option<Vec<u32>> = cells.iter().map(|&(cell, _)| sky(cell)).collect();
+            let Some(lights) = lights else {
+                continue;
+            };
+            let n = lights.len() as u32 + 1;
+            let want = (2 * (first + lights.iter().sum::<u32>()) + n) / (2 * n);
+            assert_eq!(
+                v.sky(),
+                want,
+                "{:?}: the corner at {p:?} of a top",
+                built.node
+            );
+            // A coarse level turns into nothing brighter or darker: the
+            // level above is asked the same question a cell wider.
+            assert_eq!(v.parent_sky(), want, "{:?}: {p:?}", built.node);
+            held.corners += 1;
+            held.dim += usize::from(want < 15);
+        }
+    }
+
+    // What the watertight pass put on an edge has the light drawn there:
+    // of the edges it lies on, one gives exactly its two levels.
+    for &v in geometry.mesh.vertices.iter().filter(|v| v.is_inserted()) {
+        let p = place(built, v);
+        let mut drawn = Vec::new();
+        for quad in geometry.mesh.quads().filter(|q| q[0].face() == v.face()) {
+            for i in 0..4 {
+                let (from, to) = (quad[i], quad[(i + 1) % 4]);
+                let (f, t) = (place(built, from), place(built, to));
+                let along: Vec<usize> = (0..3).filter(|&k| f[k] != t[k]).collect();
+                let &[k] = along.as_slice() else {
+                    continue;
+                };
+                let on_it =
+                    (0..3).all(|j| j == k || f[j] == p[j]) && (p[k] - f[k]) * (p[k] - t[k]) < 0;
+                if on_it {
+                    let part = f64::from(p[k] - f[k]) / f64::from(t[k] - f[k]);
+                    drawn.push((
+                        level_between(from.sky(), to.sky(), part),
+                        level_between(from.parent_sky(), to.parent_sky(), part),
+                        from.sky().min(to.sky()),
+                    ));
+                }
+            }
+        }
+        assert!(
+            drawn
+                .iter()
+                .any(|d| (d.0, d.1) == (v.sky(), v.parent_sky())),
+            "{:?}: the vertex put at {p:?} has {} and {}; its edges draw {drawn:?}",
+            built.node,
+            v.sky(),
+            v.parent_sky()
+        );
+        held.put += 1;
+        held.put_dim += usize::from(drawn.iter().any(|d| d.2 < 15));
+    }
+    held
+}
+
+/// **A coarse node is lit by the tops of its cells** (§6.2, §9.4), at
+/// levels 1 to 3, on a shore and on a mountain of the game's own land. A
+/// corner of a top face is the mean of the open cells round it (§6.1), and
+/// a cell's light is asked of the tops of the world's cells where it
+/// stands: all of it over its own ground, a level less for each block of
+/// water over it, so a bed darkens with its depth, step by step. Read from
+/// the wrong cell, a cell or a row off, the bed's steps are in the wrong
+/// places and this fails.
+///
+/// **And a vertex the watertight pass puts on an edge has the light drawn
+/// there** (§6.2): not full daylight, which on a wall in the dark is a
+/// bright fan at every place the wall is split.
+#[test]
+fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    let land = FactsCache::new(blocks, &registry);
+    let spots = [
+        ("shore", places::coast(&gen, 32)),
+        // The highest summit: `places::mountain` finds a flank so smooth that
+        // its nodes at level 1 hold two vertices put on an edge.
+        ("mountain", places::peaks(&gen, 1)[0]),
+    ];
+    for (name, (x, z)) in spots {
+        let at = ChunkCoord::from_block(x, world.column(x, z).surface, z);
+        for level in 1..=3u32 {
+            let mid = NodeKey::containing(at, level);
+            let nodes: Vec<NodeKey> = (-1..=1)
+                .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+                .map(|(dx, dz)| NodeKey::new(level, [mid.pos[0] + dx, mid.pos[1], mid.pos[2] + dz]))
+                .collect();
+            let mut sum = CoarseHeld::default();
+            for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+                let held = coarse_held(&world, &registry, blocks, &built);
+                sum.corners += held.corners;
+                sum.dim += held.dim;
+                sum.put += held.put;
+                sum.put_dim += held.put_dim;
+            }
+            println!("{name} at {x} {z}, level {level}: {sum:?}");
+            // About half of what each place and level holds (in the pull
+            // request): fewer means the test no longer looks where it did.
+            assert!(
+                sum.corners > 2_000,
+                "{name}, level {level}: only {} corners held",
+                sum.corners
+            );
+            assert!(
+                sum.put > 25,
+                "{name}, level {level}: only {} vertices on an edge",
+                sum.put
+            );
+            // The shore is where light varies at a coarse level: its bed
+            // under water, and the walls of its steps. On the mountain next
+            // to everything is in daylight.
+            if name == "shore" {
+                assert!(
+                    sum.dim > 1_000,
+                    "level {level}: only {} corners under water",
+                    sum.dim
+                );
+                assert!(
+                    sum.put_dim > 7,
+                    "level {level}: only {} vertices on an edge that is not in daylight",
+                    sum.put_dim
+                );
+            }
+        }
+    }
+}
+
+/// **The order of the jobs changes no vertex**, nor what the cache of the
+/// land's facts holds when a job starts (§10.3): the nodes round a pit meshed
+/// one after another with one cache, the other way round with another, and
+/// each with a cache of its own, are the same vertices.
+#[test]
+fn the_order_of_the_jobs_changes_no_vertex() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    let (x, z) = places::pits(&gen, 1)[0];
+    let pit = gen.column(x, z);
+    let c = ChunkCoord::from_block(x, (pit.top + pit.surface) / 2, z);
+    let nodes = nodes_of([c.x - 1, c.y - 1, c.z], [c.x + 1, c.y + 1, c.z]);
+    let vertices = |built: &BuiltNode| {
+        let land = built.geometry.as_ref().map(|g| g.mesh.vertices.clone());
+        let water = built.water.as_ref().map(|w| w.vertices.clone());
+        (built.node, land, water)
+    };
+
+    let shared = FactsCache::new(blocks, &registry);
+    let forward: Vec<_> = meshed(&world, &registry, blocks, &nodes, Some(&shared))
+        .iter()
+        .map(vertices)
+        .collect();
+    let reversed: Vec<NodeKey> = nodes.iter().rev().copied().collect();
+    let other = FactsCache::new(blocks, &registry);
+    let mut backward: Vec<_> = meshed(&world, &registry, blocks, &reversed, Some(&other))
+        .iter()
+        .map(vertices)
+        .collect();
+    backward.reverse();
+    assert!(forward == backward, "the other way round");
+    // Warm, a second time; and each node cold, alone.
+    let again: Vec<_> = meshed(&world, &registry, blocks, &nodes, Some(&shared))
+        .iter()
+        .map(vertices)
+        .collect();
+    assert!(forward == again, "with the cache filled");
+    for (node, was) in nodes.iter().zip(&forward) {
+        let alone = FactsCache::new(blocks, &registry);
+        let built = meshed(&world, &registry, blocks, &[*node], Some(&alone));
+        assert!(vertices(&built[0]) == *was, "{node:?} alone");
+    }
+}
+
+/// **Without light every corner is in full daylight** (`--light off`), in a
+/// pit as anywhere; and a node of dry land that nothing shades is, in the
+/// world's light, that same mesh bit for bit -- so light costs the open land
+/// not one quad and turns no diagonal (§6.3: "with all levels 15 the sum is
+/// what step 1 left").
+#[test]
+fn without_light_and_in_the_open_a_mesh_is_the_mesh_it_was() {
+    let (world, registry, blocks) = setup();
+    let gen = WorldGen::new(DEFAULT_SEED);
+    let land = FactsCache::new(blocks, &registry);
+
+    let (x, z) = places::pits(&gen, 1)[0];
+    let pit = gen.column(x, z);
+    let c = ChunkCoord::from_block(x, (pit.top + pit.surface) / 2, z);
+    let nodes = nodes_of([c.x, c.y - 1, c.z], [c.x, c.y + 1, c.z]);
+    let mut corners = 0;
+    for built in meshed(&world, &registry, blocks, &nodes, None) {
+        let faces = built.geometry.iter().flat_map(|g| &g.mesh.vertices);
+        for v in faces.chain(built.water.iter().flat_map(|w| &w.vertices)) {
+            assert_eq!((v.sky(), v.parent_sky()), (15, 15), "{:?}", built.node);
+            assert_eq!(v.block_light(), 0, "{:?}", built.node);
+            corners += 1;
+        }
+    }
+    assert!(corners > 500, "only {corners} corners in the pit");
+
+    // On dry land: every node all of whose corners stand in daylight.
+    let (x, z) = places::dry_land(&gen);
+    let c = ChunkCoord::from_block(x, world.column(x, z).surface, z);
+    let nodes = nodes_of([c.x - 2, c.y, c.z - 2], [c.x + 2, c.y, c.z + 2]);
+    let lit = meshed(&world, &registry, blocks, &nodes, Some(&land));
+    let unlit = meshed(&world, &registry, blocks, &nodes, None);
+    let mut open = 0;
+    for (lit, unlit) in lit.iter().zip(&unlit) {
+        let (Some(lit), Some(unlit)) = (&lit.geometry, &unlit.geometry) else {
+            continue;
+        };
+        let (lit, unlit) = (&lit.mesh, &unlit.mesh);
+        let daylight = |v: &Vertex| (v.sky(), v.parent_sky()) == (15, 15);
+        if lit.vertices.len() < 100 || !lit.vertices.iter().all(daylight) {
+            continue;
+        }
+        assert!(lit.vertices == unlit.vertices, "the vertices");
+        assert!(lit.indices == unlit.indices, "the triangles");
+        open += 1;
+    }
+    assert!(open >= 3, "only {open} nodes of dry land in the open");
+}

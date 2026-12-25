@@ -24,15 +24,40 @@
 // `morph_eye[1].w` -- so a vertex fewer than `NEAR_EXACT` blocks away in a
 // straight line is never in level 0's band.
 fn morph_factor(at: vec3<f32>, row: f32, level: u32) -> f32 {
-    let band_pair = frame.morph_band[level >> 1u];
-    let band = select(band_pair.xy, band_pair.zw, (level & 1u) == 1u);
+    return morph_over(morph_metric(at, row, level), level);
+}
+
+// The metric itself: `cubara_world::morph::morph_metric`.
+fn morph_metric(at: vec3<f32>, row: f32, level: u32) -> f32 {
     let eye = frame.morph_eye[level].xyz;
     let slab = f32(32u << level);
     let slab_floor = floor(row / slab) * slab;
     let v = max(max(slab_floor - eye.y, eye.y - (slab_floor + slab)), 0.0);
     let vertical = max(v, frame.morph_eye[0].w * (v - frame.morph_eye[1].w));
-    let metric = max(length(at.xz - eye.xz), vertical);
+    return max(length(at.xz - eye.xz), vertical);
+}
+
+// How far through `level`'s band `metric` is.
+fn morph_over(metric: f32, level: u32) -> f32 {
+    let band_pair = frame.morph_band[level >> 1u];
+    return through(metric, select(band_pair.xy, band_pair.zw, (level & 1u) == 1u));
+}
+
+fn through(metric: f32, band: vec2<f32>) -> f32 {
     return clamp((metric - band.x) / max(band.y - band.x, 1e-6), 0.0, 1.0);
+}
+
+// How far, 0 to 1, the daylight of a vertex at `metric` has turned into what
+// the level above shows there (`docs/LIGHT.md` §6.2): over level 0's band of
+// the ring schedule, from `morph_eye[2].w` to `morph_eye[3].w` -- **also
+// where no height moves over it**. Where a swap dissolves (issue #492) every
+// level stands at its own heights and its band above is never reached, but
+// the shade under a wood is still the finest level's alone: whole at the
+// ring's edge, it would dissolve into the daylight of the level above. Only
+// level 0's vertices hold two different lights, so one band is enough, and
+// the metric may be that of the vertex's own level.
+fn light_turned(metric: f32) -> f32 {
+    return through(metric, vec2<f32>(frame.morph_eye[2].w, frame.morph_eye[3].w));
 }
 
 // The floor of the node whose origin, relative to the anchor, is `y` --

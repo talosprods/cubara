@@ -24,6 +24,11 @@ pub struct FloorItem {
     pub count: u8,
     /// The centre of its little collision box.
     pub pos: [f64; 3],
+    /// The daylight in the block it lies in, 0 to 15 (`docs/LIGHT.md` §9.5):
+    /// it is drawn as dark as the ground under it, or it would glow in a
+    /// cave. [`cubara_voxel::MAX_LIGHT`] where nothing is drawn in the light
+    /// of the world.
+    pub sky: u8,
 }
 
 /// How one kind of item looks on the floor, as layers of [`FloorLooks::tiles`].
@@ -75,6 +80,9 @@ pub struct Pile {
     pub key: u64,
     pub kind: u16,
     pub pos: [f64; 3],
+    /// The daylight where that one lies ([`FloorItem::sky`]): a pile is in
+    /// one block's space, so it is every copy's.
+    pub sky: u8,
     /// How many are drawn: one, two, or three for that many and more.
     pub copies: u8,
 }
@@ -93,6 +101,7 @@ pub fn piles(items: &[FloorItem]) -> Vec<Pile> {
                 key: item.key,
                 kind: item.kind,
                 pos: item.pos,
+                sky: item.sky,
                 copies: 0,
             });
             out.len() - 1
@@ -120,6 +129,8 @@ pub struct FloorInstance {
     pub angle: f32,
     /// Six layers, two to a word.
     pub layers: [u32; 3],
+    /// The daylight where it lies, 0 to 15.
+    pub sky: u32,
 }
 
 /// The shape of a look: the cube's is 0, a picture's its own.
@@ -167,6 +178,7 @@ pub fn instances(
                     ],
                     angle,
                     layers,
+                    sky: pile.sky.into(),
                 });
         }
     }
@@ -413,8 +425,8 @@ pub fn shapes(looks: &FloorLooks) -> (Vec<FloorVertex>, BTreeMap<u32, Range<u32>
 
 const VERTEX_ATTRS: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Uint32];
-const INSTANCE_ATTRS: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![4 => Float32x3, 5 => Float32, 6 => Uint32x3];
+const INSTANCE_ATTRS: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![4 => Float32x3, 5 => Float32, 6 => Uint32x3, 7 => Uint32];
 
 /// The pictures and shapes on the GPU, made once per [`FloorLooks`].
 struct Models {
@@ -615,6 +627,7 @@ mod tests {
             kind,
             count,
             pos: [x, 10.125, 0.5],
+            sky: cubara_voxel::MAX_LIGHT,
         }
     }
 
@@ -627,6 +640,19 @@ mod tests {
 
     fn drawn(items: &[FloorItem], time: f64) -> (Vec<FloorInstance>, Vec<(u32, Range<u32>)>) {
         instances(items, &LOOKS, time, ORIGIN, glam::Vec3::new(0.0, 11.0, 0.0))
+    }
+
+    #[test]
+    fn every_copy_of_a_pile_has_the_light_of_where_it_lies() {
+        // Two piles, one in a dark place: were the light not carried from
+        // the item to each copy drawn, a thing in a cave would glow.
+        let dark = FloorItem {
+            sky: 3,
+            ..item(0, 1, 3, 0.5)
+        };
+        let (all, _) = drawn(&[dark, item(1, 1, 2, 4.5)], 0.0);
+        let skies: Vec<u32> = all.iter().map(|i| i.sky).collect();
+        assert_eq!(skies, [3, 3, 3, 15, 15]);
     }
 
     #[test]

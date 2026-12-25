@@ -111,6 +111,11 @@ pub struct View {
     /// How water that runs looks: the game's, or `--water-look`'s, to measure
     /// what another costs.
     pub water_look: cubara_voxel::WaterLook,
+    /// Whether the region is meshed in the light of the world
+    /// (`docs/LIGHT.md` step 7): yes, unless `--light off` asks for the same
+    /// build's world as it was before there was light, to measure what light
+    /// costs against it.
+    pub light: bool,
 }
 
 impl View {
@@ -277,6 +282,8 @@ fn floor_heap(n: usize, pose: &CameraPose, items: &[u16]) -> Vec<cubara_render::
                 kind: items[i % items.len()],
                 count: 3,
                 pos: at.to_array(),
+                // A heap to time the drawing of, wherever it hangs.
+                sky: cubara_voxel::MAX_LIGHT,
             }
         })
         .collect()
@@ -347,17 +354,22 @@ pub fn run(
         None => desired_nodes(center, (center.y - 2)..=(center.y + 2), &schedule),
     };
     let meshing = Instant::now();
+    let blocks = cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
+        .with_oak(
+            &crate::game::load_structure_registry(),
+            &mesh_assets.registry,
+        )
+        .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry);
+    let land = view
+        .light
+        .then(|| cubara_world::light::FactsCache::new(blocks, &mesh_assets.registry));
     let meshed = mesh_nodes_at_rest(
         &world,
         &mesh_assets.registry,
         &layer_of,
         nodes,
-        cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
-            .with_oak(
-                &crate::game::load_structure_registry(),
-                &mesh_assets.registry,
-            )
-            .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry),
+        blocks,
+        land.as_ref(),
     );
     log::info!(
         "meshed in {:.2} s (single thread)",
@@ -1030,7 +1042,7 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees): (f64, bool),
+    (far_quad_scale, far_trees, light): (f64, bool, bool),
     asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
@@ -1064,6 +1076,7 @@ pub fn try_qualities(
                     hour,
                     // The gate and the tuning judge the game.
                     water_look: cubara_voxel::WaterLook::GAME,
+                    light,
                 };
                 (
                     *gate_eye,
@@ -1465,6 +1478,7 @@ mod tests {
                     seed: 7,
                     sky: None,
                 }),
+                light: true,
                 water_look: cubara_voxel::WaterLook::GAME,
             };
             let heavens = view.at_hour().heavens.expect("an hour has a sky");

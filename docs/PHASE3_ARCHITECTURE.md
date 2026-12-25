@@ -119,7 +119,9 @@ built on the head block 3.1c ([#341](../../issues/341)) lands on:
 
 | bits              | opaque-vertex owner                                                        | water-vertex owner                  | issue             |
 |-------------------|-----------------------------------------------------------------------------|--------------------------------------|-------------------|
-| word 1 bit 31     | `latent`: a riser with no height until the morph opens it                    | unused                               | #380              |
+| word 0 bits 24–31 | `sky`, `parent_sky`: daylight, the face's own and the level above's, 4 each   | the same                             | #366              |
+| word 1 bit 15     | `latent`: a riser with no height until the morph opens it                    | unused                               | #380              |
+| word 1 bits 18–22 | `block_light` 4 and `glow`: lamps                                            | `block_light`                        | #366              |
 | word 2 bits 16–17 | `corner_u`, `corner_v`: which corner of its quad this is (R1's shade)        | unused                               | #327              |
 | word 2 bits 18–19 | `ao_width_log2`: the cell's width the shade is scaled by                     | `speed`, 0–3                         | #327 / `WATER_FLOW.md` L2 |
 | word 2 bits 20–21 | `morph_level`: the level whose band moves this vertex                        | `drop_16ths` bits 0–1 (of bits 20–23)| #380 / #341 d2    |
@@ -127,6 +129,13 @@ built on the head block 3.1c ([#341](../../issues/341)) lands on:
 | word 2 bits 24–27 | `morph_delta` bits 2–5                                                       | `flow_dir`, 0–13                     | #380 / #347 d2, `WATER_FLOW.md` L2 |
 | word 2 bits 28–31 | `morph_delta` bits 6–9                                                       | unused                               | #380              |
 | word 3            | the parent's `tex_layer` and light, the face's own, `rest_flip`              | `foam` 4, `shift_x` 5, `shift_z` 5, `sheet` 2, `run` or `lane` 4, `beside` 8, `thin` 4, from bit 0 up | §9.6 / `WATER_FLOW.md` 7.3 |
+
+**Amended by the light by the block ([#366](../../issues/366)).** A vertex holds
+no place on its tile any more: it follows from where the vertex is
+(`LIGHT.md` §6.2). That gave the light its bits in words 0 and 1, moved `latent` to
+bit 15 and left bits 23–31 of word 1 free. The whole table, with every bit in it, is
+at `cubara_voxel::Vertex`, and `what_a_water_vertex_carries_does_not_overlap`
+holds water's column.
 
 **Amended in block 3.1c ([#341](../../issues/341)).** This table was written
 on 2026-11-10 for the season window of [#371](../../issues/371): its kind in

@@ -496,9 +496,9 @@ pub(crate) fn wide_river(
 
 /// A place a river runs by, found by rule: the first column, nearest the origin
 /// on a lattice of 128, within `reach` blocks of a wet line of map level 3 whose
-/// bed is at least 4 blocks over the sea. Where a test of rivers stands.
-#[cfg(test)]
-pub(crate) fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
+/// bed is at least 4 blocks over the sea. Where a test of rivers stands, and
+/// the census of what light costs in quads (`examples/geometry_census.rs`).
+pub fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
     let hydro = Hydro::new(gen.maps().clone());
     let mut near = Near::default();
     rings(128, 80).find(|&(x, z)| {

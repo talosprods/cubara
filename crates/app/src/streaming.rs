@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
+use cubara_world::light::FactsCache;
 use cubara_world::mesh::{job_order, sort_batch, BuiltNode, Eye, MeshPool};
 use cubara_world::node::{self, node_box, ChunkBox, FastHash, NodeKey, NodeSet};
 use cubara_world::visibility;
@@ -2099,16 +2100,21 @@ impl NodeStreaming {
             threads.search, SEARCH_THREADS,
             "the visibility search is one thread ({threads:?})"
         );
+        // Resolved once, here, and carried with every meshing job.
+        // Meshing used to re-derive this per node from the registry, which
+        // was both wasted work and blind to structures (block 2.3a).
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(structures, &registry)
+            .with_ores(ores, &registry);
+        // In the light of the world (`docs/LIGHT.md`), as the game is played:
+        // `with_light(false)` is `--light off`.
+        let mut mesh_pool = MeshPool::new(threads.mesh, threads.slow);
+        mesh_pool.light(Some(Arc::new(FactsCache::new(blocks, &registry))));
         Self {
-            // Resolved once, here, and carried with every meshing job.
-            // Meshing used to re-derive this per node from the registry, which
-            // was both wasted work and blind to structures (block 2.3a).
-            blocks: TerrainBlocks::from_registry(&registry)
-                .with_oak(structures, &registry)
-                .with_ores(ores, &registry),
+            blocks,
             registry,
             layer_of: Arc::new(layer_of),
-            mesh_pool: MeshPool::new(threads.mesh, threads.slow),
+            mesh_pool,
             resident: NodeSet::default(),
             held: NodeSet::default(),
             beyond: NodeSet::default(),
@@ -2159,6 +2165,29 @@ impl NodeStreaming {
         self
     }
 
+    /// Mesh in the light of the world or without it (`--light on|off`,
+    /// `docs/LIGHT.md` step 7). Without it every face is as bright as under
+    /// the open sky and light keeps no two faces apart: the game as it was
+    /// before there was light, in the same build, so that what light costs
+    /// can be measured against it. Asked for before the first
+    /// [`update`](Self::update).
+    pub fn with_light(mut self, on: bool) -> Self {
+        if on != self.mesh_pool.land().is_some() {
+            let land = on.then(|| Arc::new(FactsCache::new(self.blocks, &self.registry)));
+            self.mesh_pool.light(land);
+        }
+        self
+    }
+
+    /// What the land is to light, as the mesh jobs read it, or `None` without
+    /// light. The game asks it what an edit changed of the light
+    /// (`Game::light_by`), so both read one cache: round a player the jobs
+    /// have filled it, and an edit there makes no land a second time. Another
+    /// one after [`reset`](Self::reset).
+    pub fn land(&self) -> Option<Arc<FactsCache>> {
+        self.mesh_pool.land().cloned()
+    }
+
     /// **Stream by `rings` from now on, in play** (the quality changed,
     /// [`Rings::at`]): the next search picks by them, and what is drawn stays
     /// until what replaces it is there, as for any swap -- a machine that
@@ -2168,9 +2197,20 @@ impl NodeStreaming {
         let has = renderer.arena_usage();
         if let Some(needed) = self.take_rings(rings, (has.vertices_capacity, has.indices_capacity))
         {
-            self.reset(renderer);
+            self.forget_nodes();
+            renderer.clear_nodes();
             renderer.set_arena_capacity(needed);
         }
+    }
+
+    /// [`forget_world`](Self::forget_world), to stream **the same world**
+    /// anew: what its land is to light stays, and stays the one the game asks
+    /// ([`land`](Self::land)).
+    fn forget_nodes(&mut self) -> Vec<NodeId> {
+        let land = self.land();
+        let unload = self.forget_world();
+        self.mesh_pool.light(land);
+        unload
     }
 
     /// [`set_rings`](Self::set_rings)'s bookkeeping, apart from the GPU, for
@@ -2292,13 +2332,20 @@ impl NodeStreaming {
     /// is drawn coarser (`docs/WATER_FLOW.md` §6.3), four times a second, and
     /// a node asked for later is meshed from the world as it is then.
     ///
+    /// **What was in flight for any of them is forgotten**, drawn or not: a
+    /// mesh of before the change must not land after it. An edit names every
+    /// chunk its light reaches (`docs/LIGHT.md` §5.5), and most of those are
+    /// rock or sky that nobody draws, whose mesh would be thrown away when it
+    /// came (`take_meshes`); selected again, such a chunk is meshed from the
+    /// world as it is then.
+    ///
     /// The jobs share one [`World::snapshot`] taken now (issue #387): the
     /// edits are in it, and the tick that follows does not copy the world for
     /// it.
     pub fn invalidate(&mut self, world: &World, chunks: &[ChunkCoord]) {
-        let nodes: Vec<(NodeKey, Option<NodeKey>)> = chunks
-            .iter()
-            .map(|&cc| NodeKey::containing(cc, 0))
+        let changed = || chunks.iter().map(|&cc| NodeKey::containing(cc, 0));
+        self.mesh_pool.cancel(changed());
+        let nodes: Vec<(NodeKey, Option<NodeKey>)> = changed()
             .filter(|n| self.selection.contains(n) || self.resident.contains(n))
             // Its own earlier mesh, if it has one, waits for it: what was just
             // broken or placed is what the player looks at.
@@ -2307,7 +2354,6 @@ impl NodeStreaming {
         if nodes.is_empty() {
             return;
         }
-        self.mesh_pool.cancel(nodes.iter().map(|&(n, _)| n));
         let snapshot = Arc::new(world.snapshot());
         self.mesh_pool.request_all(
             &snapshot,
@@ -2343,6 +2389,13 @@ impl NodeStreaming {
         let unload = self.resident.drain().map(to_node_id).collect();
         self.held.clear();
         self.beyond.clear();
+        // What the old world's land was to light is not the new one's. A new
+        // cache rather than this one emptied: a job of the old world that is
+        // still running would put its land into it.
+        if self.mesh_pool.land().is_some() {
+            let land = FactsCache::new(self.blocks, &self.registry);
+            self.mesh_pool.light(Some(Arc::new(land)));
+        }
         // Pending swaps are for terrain that no longer exists either; none of
         // them landed, so none is counted.
         self.swap_pending.clear();
@@ -4081,7 +4134,7 @@ mod tests {
                 for &node in &asked {
                     let began = Instant::now();
                     let built = build_node_shared(
-                        &snapshot, &registry, &layer_of, node, blocks, &cache, true,
+                        &snapshot, &registry, &layer_of, node, blocks, &cache, true, None,
                     );
                     let took = began.elapsed().as_secs_f64() * 1000.0;
                     cost.insert(node, took);
@@ -7089,6 +7142,22 @@ mod tests {
         assert_eq!(needed.map(size), Some(wide));
     }
 
+    /// **Streamed anew for wider rings, the world is the same one**: every
+    /// node goes, and what the land is to light stays the very one the game
+    /// asks what an edit changed (`Game::light_by`). Another world has
+    /// another.
+    #[test]
+    fn the_same_world_streamed_anew_keeps_what_its_land_is_to_light() {
+        let mut s = real_streaming();
+        let land = s.land().expect("lit, as the game is");
+        s.resident.insert(NodeKey::new(0, [12, 3, 0]));
+        assert_eq!(s.forget_nodes().len(), 1);
+        assert!(s.resident.is_empty());
+        assert!(Arc::ptr_eq(&land, &s.land().expect("still lit")));
+        s.forget_world();
+        assert!(!Arc::ptr_eq(&land, &s.land().expect("still lit")));
+    }
+
     const VOXEL_EDGE: f32 = 1024.0;
     const FAR_REACH: f32 = crate::far_streaming::FAR_VIEW_RADIUS as f32;
 
@@ -8255,7 +8324,7 @@ mod tests {
                         let job = *jobs.entry(n).or_insert_with(|| {
                             let began = Instant::now();
                             let built = build_node_shared(
-                                &snapshot, &registry, &layer_of, n, blocks, &cache, true,
+                                &snapshot, &registry, &layer_of, n, blocks, &cache, true, None,
                             );
                             let ms = began.elapsed().as_secs_f64() * 1000.0;
                             let bytes = built.geometry.as_ref().map_or(0, |g| {
@@ -8608,6 +8677,42 @@ mod tests {
         }
         assert_ne!(placed, sky, "a block placed is not drawn");
         assert_eq!(broken, sky, "a block broken is still on screen");
+    }
+
+    /// An edit names every chunk its light reaches (`docs/LIGHT.md` §5.5),
+    /// and most of those are neither drawn nor selected: no mesh is asked
+    /// for such a chunk, which would be thrown away when it came, and one
+    /// in flight for it from before the edit is forgotten. A chunk that is
+    /// selected, or drawn, is asked for as ever.
+    #[test]
+    fn a_change_to_a_chunk_nobody_draws_asks_for_no_mesh() {
+        let mut s = real_streaming();
+        let world = World::new();
+        let changed = ChunkCoord::new(5, 4, -2);
+        let there = NodeKey::containing(changed, 0);
+        s.invalidate(&world, &[changed]);
+        assert!(!s.mesh_pool.is_in_flight(there), "a mesh nobody would take");
+
+        // Asked for before the edit, by a selection that has moved on since.
+        let before = Arc::new(world.snapshot());
+        s.mesh_pool
+            .request_all(&before, &s.registry, &s.layer_of, [(there, None)], s.blocks);
+        assert!(s.mesh_pool.is_in_flight(there));
+        s.invalidate(&world, &[changed]);
+        assert!(
+            !s.mesh_pool.is_in_flight(there),
+            "the mesh of before the edit"
+        );
+
+        s.selection = Selection::of([there]);
+        s.invalidate(&world, &[changed]);
+        assert!(s.mesh_pool.is_in_flight(there), "a selected chunk");
+
+        s.mesh_pool.cancel([there]);
+        s.selection = Selection::of(std::iter::empty());
+        s.resident.insert(there);
+        s.invalidate(&world, &[changed]);
+        assert!(s.mesh_pool.is_in_flight(there), "a drawn chunk");
     }
 
     /// a block changed in a chunk that is drawn and not in sight just
