@@ -112,10 +112,12 @@ const SPAWN_LAND_REACH: i32 = 65_536;
 
 /// How spawn picks the gentlest of the nearby land (#350 decision 9): of the
 /// first `SPAWN_CANDIDATES` land points of the rings (no pit opening within
-/// `SPAWN_NO_PIT_REACH` of them), the one with the lowest relief -- highest
-/// minus lowest ground over a 9 x 9 grid of columns `SPAWN_GENTLE_GRID` apart
-/// out to `SPAWN_GENTLE_REACH` each way --, the first in ring order on a tie,
-/// and the walk stops early at `SPAWN_GENTLE_ENOUGH`. **Chosen, not derived**:
+/// `SPAWN_NO_PIT_REACH` of them), the one with the lowest relief, the first in
+/// ring order on a tie, and the walk stops early at `SPAWN_GENTLE_ENOUGH`. The
+/// relief is that of **the nodes of map level 3** within `SPAWN_GENTLE_REACH`
+/// each way: the highest less the lowest of the 64. (Until #357 it was read off the
+/// ground of 81 columns, which costs a thousand times as much; the ground is a plane
+/// through those nodes.) **Chosen, not derived**:
 /// the world has no flat land (the relief over 500 random dry places within
 /// 16 km is 41 at the 5th percentile and 71 at the median on the default
 /// seed; 23 / 47 on another map), so this takes the gentlest there is in
@@ -126,7 +128,6 @@ const SPAWN_LAND_REACH: i32 = 65_536;
 const SPAWN_CANDIDATES: u32 = 64;
 const SPAWN_GENTLE_ENOUGH: i32 = 24;
 const SPAWN_GENTLE_REACH: i32 = 128;
-const SPAWN_GENTLE_GRID: i32 = 32;
 const SPAWN_NO_PIT_REACH: i32 = 32;
 
 /// **By a coast where that is gentle** (#350 decision 9: the start is gentle, by a coast,
@@ -137,13 +138,11 @@ const SPAWN_NO_PIT_REACH: i32 = 32;
 /// to 49) lie 300 to 570 high and 5,500 to 7,500 blocks from the sea, beside 50 on the
 /// coast. While none of the first `SPAWN_CANDIDATES` is one, the walk goes on to
 /// `SPAWN_COAST_CANDIDATES`. **Chosen, not derived**: the corner of the largest ring is
-/// 4,950 off.
+/// 4,950 off. The sea is looked for at places `SPAWN_COAST_STEP` apart.
 const SPAWN_GENTLE: i32 = 60;
 const SPAWN_COAST_CANDIDATES: u32 = 512;
 const SPAWN_COAST_REACH: i32 = 3_500;
-/// The sea is looked for on one lattice of the whole search, blocks: a point of it is asked
-/// of the land field once, however many places it is near.
-const SPAWN_COAST_STEP: i32 = 512;
+const SPAWN_COAST_STEP: usize = 500;
 
 /// How far above the sea a column must stand for spawn to count it land.
 const SPAWN_LAND_ABOVE_SEA: i32 = 2;
@@ -874,57 +873,33 @@ impl Server {
             })
     }
 
-    /// The relief round `(cx, cz)`: highest minus lowest ground over the grid, or what
-    /// it has reached when that is `enough` or more.
-    fn relief_round(&self, cx: i32, cz: i32, enough: i32) -> i32 {
-        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-        let reach = SPAWN_GENTLE_REACH;
-        for dz in (-reach..=reach).step_by(SPAWN_GENTLE_GRID as usize) {
-            for dx in (-reach..=reach).step_by(SPAWN_GENTLE_GRID as usize) {
-                let h = self.world.surface_height(cx + dx, cz + dz);
-                lo = lo.min(h);
-                hi = hi.max(h);
-                if hi - lo >= enough {
-                    return hi - lo;
-                }
-            }
-        }
-        hi - lo
-    }
-
-    /// Whether the sea comes within `SPAWN_COAST_REACH` of `(cx, cz)`, looked for at the
-    /// points of a lattice `SPAWN_COAST_STEP` apart: the land field alone, which makes no
-    /// region. `known` holds the points asked so far.
-    fn sea_near(&self, known: &mut BTreeMap<(i32, i32), bool>, cx: i32, cz: i32) -> bool {
+    /// Whether the sea comes within `SPAWN_COAST_REACH` of `(cx, cz)`: the land field alone,
+    /// which makes no region.
+    fn sea_near(&self, cx: i32, cz: i32) -> bool {
         let land = self.world.maps().land();
-        let points = |c: i32| {
-            let first = (c - SPAWN_COAST_REACH + SPAWN_COAST_STEP - 1).div_euclid(SPAWN_COAST_STEP);
-            first..=(c + SPAWN_COAST_REACH).div_euclid(SPAWN_COAST_STEP)
+        let round = |c: i32| {
+            (c - SPAWN_COAST_REACH..=c + SPAWN_COAST_REACH)
+                .step_by(SPAWN_COAST_STEP)
+                .map(f64::from)
         };
-        points(cz).any(|j| {
-            points(cx).any(|i| {
-                let at = |v: i32| f64::from(v * SPAWN_COAST_STEP);
-                *known
-                    .entry((i, j))
-                    .or_insert_with(|| land.sample(at(i), at(j)).0 < 0.0)
-            })
-        })
+        round(cz).any(|z| round(cx).any(|x| land.sample(x, z).0 < 0.0))
     }
 
     /// The best candidate of the rings (`SPAWN_LAND_STEP`, out to
-    /// `SPAWN_TEMPERATE_REACH`), temperate land all
-    /// ([`is_temperate_land`](Self::is_temperate_land)): the one with the lowest relief
-    /// of the gentle ones by a coast (`SPAWN_GENTLE`) among the first
-    /// `SPAWN_CANDIDATES`, else the first such one of `SPAWN_COAST_CANDIDATES`, else the
-    /// one with the lowest relief of those asked; the first in ring order on a tie; early
-    /// at `SPAWN_GENTLE_ENOUGH` by a coast. A point that does not beat the best so far
-    /// is not asked about pits (it could not win), and one that does must have none
-    /// within `SPAWN_NO_PIT_REACH`.
+    /// `SPAWN_TEMPERATE_REACH`): the one with the lowest relief of the gentle ones by a
+    /// coast (`SPAWN_GENTLE`) among the first `SPAWN_CANDIDATES`, else the first such one
+    /// of `SPAWN_COAST_CANDIDATES`, else the one with the lowest relief of those; the
+    /// first in ring order on a tie; early at `SPAWN_GENTLE_ENOUGH` by a coast.
+    ///
+    /// A candidate is temperate land by the node of map level 3 it stands by. The ground
+    /// itself is asked only of one that would be the best so far: it has to be temperate
+    /// land there too ([`is_temperate_land`](Self::is_temperate_land)), with no pit within
+    /// `SPAWN_NO_PIT_REACH`.
     fn gentlest_land(&self) -> Option<(i32, i32)> {
         // Whether it is another than a gentle place by a coast, and its relief: the
         // least is the best.
         let mut best: Option<((bool, i32), (i32, i32))> = None;
-        let (mut seen, mut sea) = (0, BTreeMap::new());
+        let mut seen = 0;
         for land_ring in 0..=SPAWN_TEMPERATE_REACH / SPAWN_LAND_STEP {
             for lz in -land_ring..=land_ring {
                 for lx in -land_ring..=land_ring {
@@ -932,37 +907,29 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    // Past the first `SPAWN_CANDIDATES` only a place by a coast wins, and
-                    // the land field alone says which are: the others count, and make no
-                    // region.
-                    let further = seen >= SPAWN_CANDIDATES;
-                    let asked = !further || self.sea_near(&mut sea, cx, cz);
-                    let temperate = if asked {
-                        self.is_temperate_land(cx, cz)
-                    } else {
-                        self.may_be_temperate_land(cx, cz).is_some()
+                    let Some(climate) = self.may_be_temperate_land(cx, cz) else {
+                        continue;
                     };
-                    if !temperate {
+                    let maps = self.world.maps();
+                    let (own, low, high) = maps.nodes_round(cx, cz, SPAWN_GENTLE_REACH);
+                    let ground = SEA_LEVEL + own.div_euclid(256);
+                    if ground < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA || !climate.is_temperate(ground) {
                         continue;
                     }
-                    seen += 1;
-                    if asked {
-                        // What it has to stay under to be the best: past that the rest of
-                        // the ground is not read. A gentle place by a coast beats an
-                        // inland one whatever its relief.
-                        let enough = match best {
-                            None => i32::MAX,
-                            Some(((false, b), _)) => b,
-                            Some(((true, b), _)) => b.max(SPAWN_GENTLE + 1),
-                        };
-                        let relief = self.relief_round(cx, cz, enough);
-                        let by_a_coast =
-                            relief <= SPAWN_GENTLE && (further || self.sea_near(&mut sea, cx, cz));
-                        let rank = (!by_a_coast, relief);
-                        if best.is_none_or(|(b, _)| rank < b) && !self.pit_near(cx, cz) {
-                            best = Some((rank, (cx, cz)));
-                        }
+                    let relief = (high - low).div_euclid(256);
+                    let beats = |rank: (bool, i32)| best.is_none_or(|(b, _)| rank < b);
+                    let by_a_coast =
+                        relief <= SPAWN_GENTLE && beats((false, relief)) && self.sea_near(cx, cz);
+                    let rank = (!by_a_coast, relief);
+                    // Past the first `SPAWN_CANDIDATES` only a gentle place by a coast wins.
+                    if (by_a_coast || seen < SPAWN_CANDIDATES)
+                        && beats(rank)
+                        && self.is_temperate_land(cx, cz)
+                        && !self.pit_near(cx, cz)
+                    {
+                        best = Some((rank, (cx, cz)));
                     }
+                    seen += 1;
                     let found = best.is_some_and(|((inland, relief), _)| {
                         !inland && (relief <= SPAWN_GENTLE_ENOUGH || seen >= SPAWN_CANDIDATES)
                     });

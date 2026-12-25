@@ -2187,6 +2187,26 @@ impl Maps {
             .expect("made on demand")
     }
 
+    /// The land round a column by the nodes of map level 3 as they stand, 1/256 block: the
+    /// height of the node the column belongs to, and the lowest and the highest within
+    /// `reach` blocks along both axes. The regions are found once, and no plane is fitted
+    /// through the nodes nor a fold of the rock made for it, so a search asks it of hundreds
+    /// of places for what a few reads of the ground cost.
+    pub fn nodes_round(&self, x: i32, z: i32, reach: i32) -> (i32, i32, i32) {
+        let view = self.view(3, [x - reach, z - reach], [x + reach, z + reach]);
+        let node = |v: i32| (f64::from(v) / SPACING[3]).floor() as i64;
+        let height = |i: i64, j: i64| Some(view.node(i, j)).filter(|n| !n.bad).map(|n| n.h);
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        for j in node(z - reach)..node(z + reach) {
+            for h in (node(x - reach)..node(x + reach)).filter_map(|i| height(i, j)) {
+                (low, high) = (low.min(h), high.max(h));
+            }
+        }
+        [height(node(x), node(z)).unwrap_or(low), low, high]
+            .map(|h| (h * 256.0) as i32)
+            .into()
+    }
+
     /// [`surface_bound`](Self::surface_bound) from the regions that are made and
     /// nothing else: `None` if one it needs is not. Never makes a region and never
     /// waits, so the render thread may call it.
