@@ -31,11 +31,12 @@ use std::sync::Arc;
 use super::hydro::Pool;
 use super::hydro::{bed_height, Hydro, Near, PiecePoint, KM2};
 use super::map::lakes::{Lake, LAKE_REACH};
-use super::map::maps::{Maps, Steep};
+use super::map::lattice::Corners;
+use super::map::maps::{Maps, Steep, LATTICE};
 use super::map::node::wet_state;
 use super::map::rivers::river_width;
 use super::map::rock::Stack;
-use super::map::steepness::Steepness;
+use super::map::steepness::{Steepness, LIFTS_WITHIN};
 use super::map::tilts::Tilts;
 
 /// How far from a column a line segment can still pull its ground down, blocks.
@@ -96,6 +97,9 @@ struct Seg {
     /// The line's height at its start, blocks; `g` the blocks it falls per block.
     h: f64,
     g: f64,
+    /// How high of that a mountain's own form carries it, and what of the fall is the form's.
+    form: f64,
+    form_g: f64,
     /// Half the channel's width, blocks.
     hw: f64,
     wet: bool,
@@ -125,6 +129,13 @@ impl Seg {
         let gx = (lo[0] - bx1).max(bx0 - hi[0]).max(0.0);
         let gz = (lo[1] - bz1).max(bz0 - hi[1]).max(0.0);
         (gx * gx + gz * gz).sqrt()
+    }
+
+    /// No point of the segment lies lower than this over what carries it, blocks (a hair
+    /// under, so that no rounding turns it round).
+    fn least_of_its_own(&self) -> f64 {
+        let end = (self.h - self.g * self.len) - (self.form - self.form_g * self.len);
+        (self.h - self.form).min(end) - 1e-6
     }
 }
 
@@ -258,6 +269,7 @@ impl Reach {
             let bed = p1.state == wet_state::DRY;
             let area = p1.area as f64 / KM2;
             let (h0, h1) = (f64::from(p0.bed) / 256.0, f64::from(p1.bed) / 256.0);
+            let (f0, f1) = (f64::from(p0.lift) / 256.0, f64::from(p1.lift) / 256.0);
             self.segs.push(Seg {
                 x: p0.x,
                 z: p0.z,
@@ -266,6 +278,8 @@ impl Reach {
                 len,
                 h: h0,
                 g: (h0 - h1) / len,
+                form: f0,
+                form_g: (f0 - f1) / len,
                 // (A line that is neither wet nor a dry bed is 0.2 across.)
                 hw: if wet || bed {
                     f64::from(p1.half_width)
@@ -301,18 +315,20 @@ impl Reach {
     #[cfg(test)]
     pub fn climb(&self, sv: f64, lo: [f64; 2], hi: [f64; 2]) -> Climb {
         let all: Vec<u32> = (0..self.segs.len() as u32).collect();
-        self.climb_among(&all, sv, lo, hi, None)
+        self.climb_among(&all, sv, lo, hi, 0.0, None)
     }
 
     /// [`climb`](Self::climb) over the segments `among` (ascending indices of a
-    /// superset of those within [`PAD`] of the rectangle): the same list. `rock` is the
-    /// rock world's stack and its tilt at the middle of the cell.
+    /// superset of those within [`PAD`] of the rectangle): the same list. `form` is how high a
+    /// mountain's form carries the middle of the cell, `rock` the rock world's stack and its
+    /// tilt there.
     pub fn climb_among(
         &self,
         among: &[u32],
         sv: f64,
         lo: [f64; 2],
         hi: [f64; 2],
+        form: f64,
         rock: Option<(&Stack, i64)>,
     ) -> Climb {
         let (mut idx, mut reads) = (Vec::new(), Vec::new());
@@ -329,7 +345,7 @@ impl Reach {
             if (s.wet && e < NEAR_REACH) || (s.bed && e <= 0.0) {
                 reads.push(idx.len() as u32);
             }
-            let from = mark(s.h.min(s.h - s.g * s.len), rock);
+            let from = mark(s.least_of_its_own() + form, rock);
             from_least = from_least.min(from);
             e0_most = e0_most.max(s.e0);
             let low = from + bank(BANK_RISE * sv, e, s.e0);
@@ -359,6 +375,8 @@ impl Reach {
                     from,
                     h: s.h,
                     g: s.g,
+                    form: s.form,
+                    form_g: s.form_g,
                     e0: s.e0,
                     r2,
                     ci,
@@ -368,6 +386,7 @@ impl Reach {
             .collect();
         Climb {
             sv,
+            form,
             idx,
             reads,
             ord,
@@ -389,14 +408,17 @@ const SORTED: usize = 128;
 #[derive(Debug)]
 pub struct Climb {
     sv: f64,
+    /// How high a mountain's form carries the middle of the cell, blocks: the marks of the
+    /// list are those of its lines carried there.
+    form: f64,
     /// The segments of the reach this climb reads.
     idx: Vec<u32>,
     /// Positions in `idx` of the wet segments within [`NEAR_REACH`] of the cell and
     /// the dry beds that reach it, in `idx` order: what the channel, the bank's lift
     /// and a dry bed are read from.
     reads: Vec<u32>,
-    /// The lowest [`mark`] of any segment's line, and the greatest `e0` of the list:
-    /// what a column's reach is bounded by ([`Climb::reach_for`]).
+    /// The lowest [`mark`] of any segment's line carried to the cell, and the greatest `e0` of
+    /// the list: what a column's reach is bounded by ([`Climb::reach_for`]).
     from_least: f64,
     e0_most: f64,
     /// What a column's pass over the list reads of each segment, side by side in memory:
@@ -422,11 +444,14 @@ struct Near1 {
     dz: f64,
     len: f64,
     hw: f64,
-    /// The least [`mark`] it gives a column of the cell, and that of its line's lowest point.
+    /// The least [`mark`] it gives a column of the cell, and that of its line's lowest point
+    /// carried there.
     low: f64,
     from: f64,
     h: f64,
     g: f64,
+    form: f64,
+    form_g: f64,
     e0: f64,
     r2: f64,
     ci: f64,
@@ -451,13 +476,15 @@ impl Climb {
         (t + (t * t + 4.0 * a * t * self.e0_most).sqrt()) / (2.0 * a) * (1.0 + 1e-9) + 1e-6
     }
 
-    /// How much a height's [`mark`] at a point lies over the one the list was made with, at
-    /// least and at whatever height: the rock's tilt there is not quite the cell's.
-    fn apart(&self, rock: Option<(&Stack, i64)>) -> f64 {
+    /// How much a line's [`mark`] at a point lies over the one the list was made with, at
+    /// least and at whatever height: a mountain's form carries it `form` high there and not
+    /// quite as high as the cell's middle, and the rock's tilt is not quite the cell's.
+    fn apart(&self, form: f64, rock: Option<(&Stack, i64)>) -> f64 {
+        let higher = form - self.form;
         let (Some((own, [least, most])), Some((_, tilt))) = (self.tilt, rock) else {
-            return 0.0;
+            return higher;
         };
-        let higher = (own - tilt) as f64 / 256.0;
+        let higher = higher + (own - tilt) as f64 / 256.0;
         higher * if higher > 0.0 { least } else { most }
     }
 }
@@ -488,6 +515,18 @@ fn mark(h: f64, rock: Option<(&Stack, i64)>) -> f64 {
 #[inline]
 fn bank(rise: f64, e: f64, e0: f64) -> f64 {
     BANK_LIFT + rise * e * e / (e + e0)
+}
+
+/// **The height of a river's line as a place on a mountain sees it**, blocks. The mountain's
+/// own form ([`Steepness::lift`]) carries the line's point `of_line` high and the place `form`:
+/// all it rises between the two lies under the climb from the one to the other, and a place
+/// lower on it gets nothing back. The rule of the maps' own climb
+/// ([`climb`](super::map::climb::climb)): a bank that climbed at the land's steepness alone lay
+/// up to 235 blocks under the flank it is cut in, and a block past [`PAD`] stood the rest of it
+/// as a wall. Off every mountain both are 0, and the line stands where it is.
+#[inline]
+fn carried(line: f64, of_line: f64, form: f64) -> f64 {
+    line + (form - of_line).max(0.0)
 }
 
 #[cfg(test)]
@@ -561,9 +600,17 @@ pub(crate) enum Pulls<'a> {
 
 impl Reach {
     /// What segment `s` pulls the column `(x, z)` up to, blocks above the sea: the
-    /// line's height at the cheapest point of its climb plus the climb's cost
-    /// ([`Stack::up`] through the rock world's layers); `None` out of [`PAD`].
-    fn pull(&self, s: &Seg, sv: f64, x: f64, z: f64, rock: Option<(&Stack, i64)>) -> Option<f64> {
+    /// line's height at the cheapest point of its climb, [`carried`] to the column, which a
+    /// mountain's form lifts `form` high, plus the climb's cost ([`Stack::up`] through the rock
+    /// world's layers); `None` out of [`PAD`].
+    fn pull(
+        &self,
+        s: &Seg,
+        sv: f64,
+        (x, z): (f64, f64),
+        form: f64,
+        rock: Option<(&Stack, i64)>,
+    ) -> Option<f64> {
         let (r2, ci) = s.slope(sv);
         let (px, pz) = (x - s.x, z - s.z);
         let a = px * s.dx + pz * s.dz;
@@ -579,7 +626,8 @@ impl Reach {
         let b = (a + (r2 + q2 * (ci - 1.0)).sqrt()).clamp(0.0, s.len);
         let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
         let cost = bank(BANK_RISE * sv, e, s.e0);
-        Some(climbed(s.h - s.g * b, cost, rock))
+        let line = carried(s.h - s.g * b, s.form - s.form_g * b, form);
+        Some(climbed(line, cost, rock))
     }
 
     /// **The segment that pulls the point `(x, z)` lowest** (an index into the
@@ -592,8 +640,8 @@ impl Reach {
     pub(crate) fn winner(
         &self,
         climb: &Climb,
-        x: f64,
-        z: f64,
+        (x, z): (f64, f64),
+        form: f64,
         rock: Option<(&Stack, i64)>,
         prune: bool,
     ) -> u32 {
@@ -609,14 +657,14 @@ impl Reach {
         };
         if !prune {
             for &gi in &climb.idx {
-                if let Some(p) = self.pull(&self.segs[gi as usize], climb.sv, x, z, rock) {
+                if let Some(p) = self.pull(&self.segs[gi as usize], climb.sv, (x, z), form, rock) {
                     consider(gi, p, &mut up, &mut best);
                 }
             }
             return best;
         }
         // The mark a segment's least must stay under to give the point no more than `up`.
-        let apart = climb.apart(rock);
+        let apart = climb.apart(form, rock);
         let beyond = |up: f64| {
             if up == f64::MAX {
                 return f64::INFINITY; // Nothing is held yet.
@@ -625,7 +673,7 @@ impl Reach {
         };
         let hint = climb.last.load(Relaxed);
         if (hint as usize) < self.segs.len() {
-            if let Some(p) = self.pull(&self.segs[hint as usize], climb.sv, x, z, rock) {
+            if let Some(p) = self.pull(&self.segs[hint as usize], climb.sv, (x, z), form, rock) {
                 consider(hint, p, &mut up, &mut best);
             }
         }
@@ -661,7 +709,8 @@ impl Reach {
             }
             let b = (a + (o.r2 + q2 * (o.ci - 1.0)).sqrt()).clamp(0.0, o.len);
             let e = ((q2 + (a - b) * (a - b)).sqrt() - o.hw).max(0.0);
-            let p = climbed(o.h - o.g * b, bank(rise, e, o.e0), rock);
+            let line = carried(o.h - o.g * b, o.form - o.form_g * b, form);
+            let p = climbed(line, bank(rise, e, o.e0), rock);
             if consider(gi, p, &mut up, &mut best) {
                 most = beyond(up);
                 reach = climb.reach_for(most - climb.from_least);
@@ -691,17 +740,18 @@ impl Reach {
         t: f64,
         rock: Option<(&Stack, i64)>,
     ) -> Raised {
-        self.column_with(climb, x, z, t, rock, Pulls::All, &climb.reads)
+        self.column_with(climb, (x, z), t, 0.0, rock, Pulls::All, &climb.reads)
     }
 
-    /// [`column`](Self::column) pulled by the segments `from` says.
+    /// [`column`](Self::column) pulled by the segments `from` says, on a mountain whose form
+    /// carries the column `form` high.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn column_with(
         &self,
         climb: &Climb,
-        x: f64,
-        z: f64,
+        (x, z): (f64, f64),
         t: f64,
+        form: f64,
         rock: Option<(&Stack, i64)>,
         from: Pulls,
         reads: &[u32],
@@ -724,7 +774,9 @@ impl Reach {
         match from {
             Pulls::All => {
                 for &gi in &climb.idx {
-                    if let Some(p) = self.pull(&self.segs[gi as usize], climb.sv, x, z, rock) {
+                    if let Some(p) =
+                        self.pull(&self.segs[gi as usize], climb.sv, (x, z), form, rock)
+                    {
                         up = up.min(p);
                     }
                 }
@@ -734,7 +786,9 @@ impl Reach {
                     if gi == NO_SEG || ws[..n].contains(&gi) {
                         continue;
                     }
-                    if let Some(p) = self.pull(&self.segs[gi as usize], climb.sv, x, z, rock) {
+                    if let Some(p) =
+                        self.pull(&self.segs[gi as usize], climb.sv, (x, z), form, rock)
+                    {
                         up = up.min(p);
                     }
                 }
@@ -1155,6 +1209,9 @@ pub struct Rivers {
     /// The rock's tilt over the cells, for the climbs through its layers; `None` without a
     /// line in reach, or without rock.
     tilts: Option<Tilts>,
+    /// How high a mountain's own form carries the land over the cells; `None` without a line in
+    /// reach, or where no mountain reaches the area.
+    forms: Option<Corners>,
     /// The highest water of the wet segments of the reach.
     highest: i32,
     /// Every column of the area, worked out once, when first asked: the rule is
@@ -1341,6 +1398,7 @@ impl Rivers {
                 grid: Grid::default(),
                 steep: None,
                 tilts: None,
+                forms: None,
                 highest: 0,
                 area: (min, [w, h]),
                 memo: Vec::new(),
@@ -1383,6 +1441,7 @@ impl Rivers {
                 grid: Grid::default(),
                 steep: Some(steep),
                 tilts: None,
+                forms: None,
                 highest,
                 area: (min, [w, h]),
                 memo: if w <= MEMO_SIDE && h <= MEMO_SIDE {
@@ -1416,6 +1475,12 @@ impl Rivers {
             [f64::from(c0[0] * CELL), f64::from(c0[1] * CELL)],
             [f64::from((c1[0] + 1) * CELL), f64::from((c1[1] + 1) * CELL)],
         );
+        let (first, last) = (c0.map(|c| c * CELL), c1.map(|c| (c + 1) * CELL));
+        let [wide, high] = [0, 1].map(|k| f64::from(last[k] - first[k]));
+        let far = (wide * wide + high * high).sqrt();
+        let middle = [0, 1].map(|k| 0.5 * (f64::from(first[k]) + f64::from(last[k])));
+        let on_a_mountain =
+            far > LIFTS_WITHIN || steep_s.lifts_within(&steep, middle[0], middle[1], far);
         let climbs: Vec<std::sync::OnceLock<Climb>> = (0..cells[0] * cells[1])
             .map(|_| std::sync::OnceLock::new())
             .collect();
@@ -1460,7 +1525,8 @@ impl Rivers {
                 .collect(),
             grid,
             steep: Some(steep),
-            tilts: steep_s.tilts(c0.map(|c| c * CELL), c1.map(|c| (c + 1) * CELL)),
+            tilts: steep_s.tilts(first, last),
+            forms: on_a_mountain.then(|| Corners::over(LATTICE, first, last)),
             highest,
             area: (min, [w, h]),
             memo: if w <= MEMO_SIDE && h <= MEMO_SIDE {
@@ -1643,9 +1709,22 @@ impl Rivers {
             pz.div_euclid(CELL) - self.cell0[1],
         );
         let climb = self.climb_of(ci as usize, cj as usize);
-        let (fx, fz) = (f64::from(px), f64::from(pz));
-        self.reach
-            .winner(climb, fx, fz, self.rock_at(px, pz), prune)
+        let at = (f64::from(px), f64::from(pz));
+        let (form, rock) = (self.form_at(px, pz), self.rock_at(px, pz));
+        self.reach.winner(climb, at, form, rock, prune)
+    }
+
+    /// How high a mountain's own form carries the column `(x, z)`, blocks, 0 off every mountain:
+    /// its own where the maps' ground is fitted ([`LATTICE`]), and between those the mix of
+    /// theirs, as the ground is. In whole 1/256 blocks there, as a line's point has it.
+    fn form_at(&self, x: i32, z: i32) -> f64 {
+        let (Some(forms), Some(near)) = (&self.forms, &self.steep) else {
+            return 0.0;
+        };
+        let steep = self.maps.steepness();
+        forms.at(x, z, |x, z| {
+            (steep.lift(near, 3, x, z) * 256.0).floor() / 256.0
+        })
     }
 
     /// The rock a climb to the column `(x, z)` goes through, and its tilt there: the tilt
@@ -1664,11 +1743,14 @@ impl Rivers {
             f64::from(cell.0 * CELL) + f64::from(CELL) / 2.0,
             f64::from(cell.1 * CELL) + f64::from(CELL) / 2.0,
         );
-        let rock = self.rock_at(mx as i32, mz as i32);
+        let (form, rock) = (
+            self.form_at(mx as i32, mz as i32),
+            self.rock_at(mx as i32, mz as i32),
+        );
         let near = self.steep.as_ref().expect("lines are in reach");
         let among = self.grid.near(lo, hi);
-        self.reach
-            .climb_among(&among, steep.steep(near, 3, mx, mz, 1.0), lo, hi, rock)
+        let sv = steep.steep(near, 3, mx, mz, 1.0);
+        self.reach.climb_among(&among, sv, lo, hi, form, rock)
     }
 
     /// [`wet_cell`](Self::wet_cell) over every segment of the reach: the rule's
@@ -1707,6 +1789,17 @@ impl Rivers {
     #[cfg(test)]
     pub fn worked(&self) -> u64 {
         self.worked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How far the column `(x, z)` is from the nearest river line, blocks (`f64::MAX` without
+    /// one): within [`PAD`] a line may pull it.
+    #[cfg(test)]
+    pub fn to_a_line(&self, x: i32, z: i32) -> f64 {
+        let at = [f64::from(x), f64::from(z)];
+        let end = |s: &Seg| [s.x + s.dx * s.len, s.z + s.dz * s.len];
+        (self.reach.segs.iter())
+            .map(|s| super::hydro::segment_distance(at, [s.x, s.z], end(s)))
+            .fold(f64::MAX, f64::min)
     }
 
     /// How many column slots the area keeps (0 for an area wider than
@@ -1766,9 +1859,9 @@ impl Rivers {
         self.reach
             .column_with(
                 climb,
-                fx,
-                fz,
+                (fx, fz),
                 f64::from(plane) / 256.0,
+                self.form_at(x, z),
                 rock,
                 from,
                 self.reads_of(climb, si, sj),
@@ -1806,7 +1899,8 @@ impl Rivers {
             _ => Pulls::Only(&winners),
         };
         let reads = self.reads_of(climb, si, sj);
-        let mut r = self.reach.column_with(climb, fx, fz, t, rock, from, reads);
+        let form = self.form_at(x, z);
+        let mut r = (self.reach).column_with(climb, (fx, fz), t, form, rock, from, reads);
         let lines = Some((climb, reads));
         // A plane under the sea is the sea floor: no lake is cut in it.
         if t >= 0.0 && !self.reach.lakes.is_empty() {
@@ -1893,6 +1987,8 @@ mod tests {
                 len: 32.0,
                 h: h - g * 32.0 * i as f64,
                 g,
+                form: 0.0,
+                form_g: 0.0,
                 hw,
                 wet: true,
                 bed: false,
@@ -1928,8 +2024,12 @@ mod tests {
         let climb = reach.climb(0.5, [0.0, 0.0], [32.0, 32.0]);
         let mut behind = 0;
         for (x, z) in (0..25).map(|k| (f64::from(k % 5 * 8), f64::from(k / 5 * 8))) {
-            let want = reach.winner(&climb, x, z, None, false);
-            assert_eq!(reach.winner(&climb, x, z, None, true), want, "{x} {z}");
+            let want = reach.winner(&climb, (x, z), 0.0, None, false);
+            assert_eq!(
+                reach.winner(&climb, (x, z), 0.0, None, true),
+                want,
+                "{x} {z}"
+            );
             let is_it = |o: &Near1| climb.idx[o.k as usize] == want;
             behind += usize::from(climb.ord.iter().position(is_it) >= Some(climb.sorted));
         }
@@ -2082,6 +2182,7 @@ mod tests {
             x: hi + d,
             z,
             bed: (bed * 256.0) as i32,
+            lift: 0,
             q: 1,
             state: wet_state::WET,
             half_width: hw,

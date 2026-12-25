@@ -7,14 +7,9 @@
 //! [`FOLD_LATTICE`] blocks (a few hundredths of a block from its own); a fault is sharp, so its
 //! throw is the column's own.
 
-use std::sync::OnceLock;
-
-use super::maps::{fold_mix, FOLD_LATTICE};
+use super::lattice::Corners;
+use super::maps::FOLD_LATTICE;
 use super::rock::{fault_bend, faults_over, FaultLine, FAULT_CELL};
-
-/// The most corners an area keeps: some 4 km square. In a wider one a corner is worked out
-/// again for every column that asks it.
-const KEPT: usize = 1 << 16;
 
 /// **The tilt of the rock over an area** of map level 3, the one definition of it that the
 /// ground's fits, the rivers' banks and a lone column share.
@@ -22,11 +17,7 @@ pub struct Tilts {
     seed: u64,
     /// The columns the faults were looked up for (blocks, inclusive).
     area: ([i32; 2], [i32; 2]),
-    /// The first corner of the folds, in cells, how many each way, and each, worked out when
-    /// it is first asked.
-    first: [i32; 2],
-    side: [usize; 2],
-    folds: Vec<OnceLock<f64>>,
+    folds: Corners,
     /// The faults that can throw the rock in the area, each with its throw; `None` for a rock
     /// without faults.
     faults: Option<Vec<(FaultLine, f64)>>,
@@ -37,16 +28,10 @@ impl Tilts {
     /// other is answered as well, only not as fast.
     pub fn over(seed: u64, min: [i32; 2], max: [i32; 2], faults: bool) -> Self {
         let area = (min.map(|v| v - LEEWAY), max.map(|v| v + LEEWAY));
-        let first = area.0.map(|v| v.div_euclid(FOLD_LATTICE));
-        let last = area.1.map(|v| v.div_euclid(FOLD_LATTICE) + 1);
-        let side = [0, 1].map(|k| (last[k] - first[k] + 1) as usize);
-        let kept = Some(side[0] * side[1]).filter(|&n| n <= KEPT);
         Self {
             seed,
             area,
-            first,
-            side,
-            folds: (0..kept.unwrap_or(0)).map(|_| OnceLock::new()).collect(),
+            folds: Corners::over(FOLD_LATTICE, area.0, area.1),
             faults: faults.then(|| faults_over(seed, area.0, area.1)),
         }
     }
@@ -58,26 +43,7 @@ impl Tilts {
     }
 
     fn fold(&self, x: i32, z: i32, fold: impl Fn(f64, f64) -> f64) -> f64 {
-        let [i, j] = [x, z].map(|v| v.div_euclid(FOLD_LATTICE));
-        let [u, v] =
-            [x, z].map(|v| f64::from(v.rem_euclid(FOLD_LATTICE)) / f64::from(FOLD_LATTICE));
-        let corner = |i: i32, j: i32| {
-            let make = || fold(f64::from(i * FOLD_LATTICE), f64::from(j * FOLD_LATTICE));
-            let [di, dj] = [i - self.first[0], j - self.first[1]].map(|d| d as u32 as usize);
-            // (A negative one is past the end as well, unsigned.)
-            if di >= self.side[0] || dj >= self.side[1] {
-                return make();
-            }
-            let kept = self.folds.get(dj * self.side[0] + di);
-            kept.map_or_else(make, |slot| *slot.get_or_init(make))
-        };
-        let corners = [
-            corner(i, j),
-            corner(i + 1, j),
-            corner(i, j + 1),
-            corner(i + 1, j + 1),
-        ];
-        fold_mix(corners, u, v)
+        self.folds.at(x, z, fold)
     }
 
     /// The throw of the faults at a column, blocks: [`fault`](super::rock::fault)'s, to the

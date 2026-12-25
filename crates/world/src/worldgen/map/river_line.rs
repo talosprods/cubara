@@ -25,6 +25,9 @@ pub struct LinePoint {
     pub z: f64,
     /// Height in 1/256 block.
     pub h: i64,
+    /// How high of that a mountain's own form carries it
+    /// ([`Steepness::lift`]), 1/256 block.
+    pub lift: i32,
     /// Path length, the low bits of the climb's key.
     pub s: i64,
     /// Area drained at this point.
@@ -280,6 +283,7 @@ pub fn river_line<S: Steepness>(
             x,
             z,
             h: 0,
+            lift: 0,
             s: 0,
             a: area,
             q,
@@ -330,6 +334,9 @@ pub fn river_line<S: Steepness>(
     } else {
         Vec::new()
     };
+    for (p, &l) in out.iter_mut().zip(&lift) {
+        p.lift = l as i32;
+    }
 
     // Heights: from the key where the line starts to the key where it ends,
     // spread in proportion to the cost of the climb along each piece.
