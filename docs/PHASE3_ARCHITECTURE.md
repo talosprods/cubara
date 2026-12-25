@@ -10305,8 +10305,9 @@ a flowing surface as wide as a canyon would need a slope in every block; a pool 
 lake is. Where one runs over into the next the bed rises to a block under the surface from wall
 to wall, so whoever has no boat can wade across there and walk on up
 (`every_lip_can_be_waded_and_walked_up`): wherever two pools touch, both are a block deep, in
-every arm of the river (`it_hangs_nowhere`). Where the river falls faster than its pools can
-follow, it keeps its own channel.
+every arm of the river and between two bends of it that touch (`it_hangs_nowhere`). Only at the
+canyon's two ends, where the river still lies in the land's own bed, is it as deep as that. Where
+the river falls faster than its pools can follow, the floor fades out and it keeps its own channel.
 
 *What is one water has one count.* How far up the canyon a place lies says in which pool it is.
 A river that runs into the trunk is counted with the trunk up to the last place where the two have
@@ -10331,11 +10332,14 @@ film of its water would run out over the sand.
 
 *In steep land* the valley may stand many blocks over the pool. A floor goes down from it by two
 blocks a column at the most (`COMES_DOWN`), in bare rock, however short the way in, counted from the
-line where the ground is first lowered: 46 blocks in ten columns it was. A river that comes in so high runs down that slope, two blocks a step, in as
-many columns as it takes and running all the way, as the land's own rivers do in steep land; the
-pool begins where it is down
-(`where_two_rules_of_water_meet_nothing_hangs`, up to 150 blocks). A fall with a curtain of falling
-water is for all rivers at once, when the generator can make one (`WATER_FLOW.md` §10, G0 and L6).
+line where the ground is first lowered: 46 blocks in ten columns it was. The ridge that stays
+between two rivers' floors comes down in the same way on both its sides, and so does the ground
+where a floor fades out along a river that falls faster than its pools (`Rise`,
+`a_floor_fades_out_evenly`). A river that comes in so high runs down that slope, two blocks a step,
+in as many columns as it takes and running all the way, as the land's own rivers do in steep land;
+the pool begins where it is down (`where_two_rules_of_water_meet_nothing_hangs`, up to 150 blocks).
+A fall with a curtain of falling water is for all rivers at once, when the generator can make one
+(`WATER_FLOW.md` §10, G0 and L6).
 
 **What runs into it.** On the floor the floor alone says what stands in a column, and the land's
 river hands its water over at the edge (`floor::Water`). That word goes ahead of what the floor does

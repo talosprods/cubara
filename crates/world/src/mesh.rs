@@ -3206,7 +3206,7 @@ mod tests {
 
         // A river as high as it stands: the same answer as to who looks.
         let gen = crate::WorldGen::with_maps(world.seed(), world.maps().clone());
-        let (x, z) = places::river(&gen, 4_096.0).expect("a river");
+        let [x, z] = places::shore(&gen, places::Water::River);
         let (mut held, mut wet) = (0, 0);
         for (dx, dz) in places::rings(size, 6) {
             let at = (x + dx, z + dz);

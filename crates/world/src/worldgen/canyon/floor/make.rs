@@ -1172,17 +1172,52 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>, mouths: &[f
     out
 }
 
-/// How high the pools of a floor stand on the whole at `along` (half blocks): rising all the
-/// way from each to the next, through the middle of the step at a lip. By their `knots`, a
-/// count and a height, those of one river after another's.
-fn rising(knots: &[(i32, f64)], along: i32) -> f64 {
-    let k = knots.partition_point(|knot| knot.0 <= along);
-    match (knots[..k].last(), knots.get(k)) {
-        (Some(&(a, low)), Some(&(b, high))) => {
-            lerp((low, high), f64::from(along - a) / f64::from(b - a))
+/// How high the pools of a floor stand on the whole: a line that rises all the way from each
+/// to the next, through the middle of the step at a lip.
+#[derive(Default)]
+struct Rise {
+    /// A count (half blocks) and a height each, those of one river after another's.
+    knots: Vec<(i32, f64)>,
+}
+
+impl Rise {
+    /// Adds a river by its pools `own`, each `least` blocks long or longer. A branch runs into
+    /// a river that was added before it, at `mouth`, and begins as high as that one is there.
+    fn add(&mut self, own: &[Pool], least: f64, mouth: Option<f64>) {
+        let (Some(first), Some(last)) = (own.first(), own.last()) else {
+            return;
+        };
+        let low = |p: &Pool| f64::from(p.level) - 0.5;
+        let from = mouth.map_or(low(first), |at| self.at((2.0 * at) as i32));
+        if let Some(&(_, level)) = self.knots.last() {
+            self.knots.push((first.lip - 1, level));
         }
-        (Some(&(_, level)), None) | (None, Some(&(_, level))) => level,
-        (None, None) => unreachable!("a floor with a river has pools"),
+        // (The lip of its first pool lies out of the way, under its end: see `pools`.)
+        let begins = first.lip + (0.5 * APART) as i32;
+        self.knots.extend([(first.lip, from), (begins, from)]);
+        self.knots.extend(own[1..].iter().map(|p| (p.lip, low(p))));
+        let ends = last.lip.max(begins) + (2.0 * least) as i32;
+        self.knots.push((ends, low(last) + 1.0));
+    }
+
+    /// At `along`, half blocks.
+    fn at(&self, along: i32) -> f64 {
+        let k = self.knots.partition_point(|knot| knot.0 <= along);
+        match (self.knots[..k].last(), self.knots.get(k)) {
+            (Some(&(a, low)), Some(&(b, high))) => {
+                lerp((low, high), f64::from(along - a) / f64::from(b - a))
+            }
+            (Some(&(_, level)), None) | (None, Some(&(_, level))) => level,
+            (None, None) => unreachable!("a floor with a river has pools"),
+        }
+    }
+
+    /// The share of the floor that is left at `along` where its river stands `level` high.
+    /// Where the river falls faster than its pools can follow it keeps its own channel: none
+    /// is left [`UNDER_RIVER`] under it. (By each pool itself a third of the floor came or
+    /// went at once at every lip there.)
+    fn left(&self, level: f64, along: i32) -> f64 {
+        clamp01((UNDER_RIVER - (level - self.at(along))) / 3.0)
     }
 }
 
@@ -1203,7 +1238,7 @@ pub(crate) fn make(
     let share = |x: i32, z: i32| f64::from(canyon.lift_at(x, z)) / f64::from(canyon.lift);
 
     let mut pool: Vec<Pool> = Vec::new();
-    let mut knots: Vec<(i32, f64)> = Vec::new();
+    let mut rise = Rise::default();
     let mut islands = Vec::new();
     if kind != FloorKind::Dry {
         let mut rivers = vec![Vec::new(); lines.len()];
@@ -1222,17 +1257,7 @@ pub(crate) fn make(
                 pool[..above].last().map(|p| p.level)
             });
             let own = pools(river, shape.pool, start, &mouths);
-            let (Some(first), Some(last)) = (own.first(), own.last()) else {
-                continue;
-            };
-            let low = |p: &Pool| f64::from(p.level) - 0.5;
-            let from = mouth.map_or(low(first), |at| rising(&knots, (2.0 * at) as i32));
-            if let Some(&(_, level)) = knots.last() {
-                knots.push((first.lip - 1, level));
-            }
-            knots.push((first.lip, from));
-            knots.extend(own[1..].iter().map(|p| (p.lip, low(p))));
-            knots.push((last.lip + (2.0 * shape.pool) as i32, low(last) + 1.0));
+            rise.add(&own, shape.pool, mouth);
             pool.extend(own);
         }
         if pool.is_empty() {
@@ -1289,13 +1314,8 @@ pub(crate) fn make(
             };
             let mut node = node(seed, &shape, kind, &islands, &count, &spot);
             if node.cut > 0 && !floor.pools.is_empty() {
-                // Where the river falls faster than its pools it keeps its own. (By how high
-                // they stand on the whole: a block more at a lip would cut the floor deeper
-                // there at once, by a third of all that the valley stands over it.)
-                let along = i32::from(node.along) * 2 * ALONG;
-                let under = spot.mid.level - rising(&knots, along);
-                let keep = clamp01((UNDER_RIVER - under) / 3.0);
-                node.cut = (f64::from(node.cut) * keep).floor() as u8;
+                let left = rise.left(spot.mid.level, i32::from(node.along) * 2 * ALONG);
+                node.cut = (f64::from(node.cut) * left).floor() as u8;
                 if kind == FloorKind::River {
                     node.own = node.own.min(node.cut);
                 }
@@ -1307,11 +1327,12 @@ pub(crate) fn make(
         sink_crumbs(&lat, &mut made);
     }
     // (Of a floor with a pool the outermost columns are the valley's still.)
-    let outer = match kind {
-        FloorKind::Dry => 0,
-        _ => floor.next(WHOLE),
+    let (outer, edge) = match kind {
+        FloorKind::River => (floor.next(WHOLE), shape.blend.0),
+        FloorKind::Green => (floor.next(WHOLE), shape.blend.1),
+        FloorKind::Dry => (0, shape.blend.1),
     };
-    how_far_in(&lat, &mut made, outer);
+    how_far_in(&lat, &mut made, outer, edge);
     how_far_ahead(&lat, &mut made);
 
     let row = lat.per + 1;
@@ -1371,9 +1392,16 @@ fn sink_crumbs(lat: &Lattice, nodes: &mut [Node]) {
 /// Says of each of `nodes` how far it lies inside the line where the ground is first lowered
 /// ([`Node::into`]), a share of `outer` of the way: that line runs between two nodes, and
 /// from it on it is counted from node to node, straight on or over the corner.
-fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32) {
+///
+/// In the midst of a floor too a part may be only partly the canyon's own: the ridge between
+/// two rivers' floors, or where a river falls faster than its pools. It lies no farther in
+/// than such a share does at the floor's edge, `edge` blocks wide. By its way to that line
+/// alone it lay so far in that nothing held the ground on both sides of it: where the valley
+/// stands a hundred blocks over the pool a ridge went down by five blocks a column.
+fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32, edge: f64) {
     // (In 1/16 block.)
     const PART: i32 = 16;
+    let edge = (edge * f64::from(PART)) as i32;
     let most = (i32::from(u8::MAX) - BEFORE) * PART;
     let (far, over) = (lat.step * PART, lat.step * PART * 181 / 128);
     let round = |n: usize| {
@@ -1397,7 +1425,10 @@ fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32) {
         } else {
             let as_it_was = others.filter(|(there, _)| *there <= outer);
             let from = as_it_was.map(|(there, gap)| gap * (cut - outer) / (cut - there));
-            if let Some(d) = from.min().filter(|d| *d < most) {
+            // (And a block, as the first one in is the valley's still: see `slope`.)
+            let partly = PART + edge * (cut - outer) / (WHOLE - outer);
+            let partly = (cut < WHOLE).then_some(partly);
+            if let Some(d) = from.chain(partly).min().filter(|d| *d < most) {
                 into[n] = d;
                 found[d as usize].push(n);
             }
@@ -1627,4 +1658,46 @@ fn node(
     let scree = if foot < 0.5 { -1.0 } else { scree };
     out.scree = (scree * 16.0).clamp(-64.0, 32_000.0).floor() as i16;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where a river falls faster than its pools can follow the floor fades out evenly, past
+    /// every lip and into a branch: what is left of it changes no faster than the river gets
+    /// away from them. By each pool itself a third of it came or went at once at a lip.
+    #[test]
+    fn a_floor_fades_out_evenly() {
+        // A block up in thirty, and a pool 48 blocks long at the least.
+        let (least, far) = (48.0, 800);
+        let level = |count: i32| 100.0 + f64::from(count) / 30.0;
+        let points = |from: i32, up: i32| (0..=far / 4).map(move |k| (from + 4 * k, up + 4 * k));
+        let river = |from: i32, up: i32, start: Option<i32>| {
+            let points = points(from, up).map(|(at, up)| (f64::from(at), level(up)));
+            pools(points.collect(), least, start, &[])
+        };
+        let trunk = river(0, 0, None);
+        let mut rise = Rise::default();
+        rise.add(&trunk, least, None);
+        // One that comes in 460 blocks up, in the midst of a pool, is counted from 4,000 on.
+        let mouth = trunk[..trunk.partition_point(|p| p.lip <= 920)].last();
+        let branch = river(4_000, 460, mouth.map(|p| p.level));
+        assert!(branch.len() > 5 && trunk.len() > 12);
+        rise.add(&branch, least, Some(460.0));
+
+        let left = |at: i32, up: i32| rise.left(level(up), 2 * at);
+        let mut most: f64 = 0.0;
+        for (from, up) in [(0, 0), (4_000, 460)] {
+            for ((a, low), (b, high)) in points(from, up).zip(points(from, up).skip(1)) {
+                most = most.max((left(a, low) - left(b, high)).abs());
+            }
+        }
+        assert!(most < 0.05, "{most} of the floor at once");
+        let there = left(460, 460);
+        let into = (there - left(4_000, 460)).abs();
+        assert!(into < 0.05, "{into} of it at the branch's mouth");
+        assert_eq!([left(0, 0), left(4_800, 1_260)], [1.0, 0.0]);
+        assert!((0.1..0.9).contains(&there), "{there} of it is left there");
+    }
 }

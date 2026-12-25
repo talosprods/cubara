@@ -1648,8 +1648,8 @@ type Places = (u64, (i64, i64), usize, &'static [[i32; 2]]);
 /// one that runs on over a wall's foot; the edges of floors in steep land, where the valley
 /// stands up to 160 blocks over its river, and its bank two blocks under the water; rows of
 /// dots at a shore there, and a lone block of sand in a river; a lip that ended in the midst
-/// of the water, where a branch comes in; and two bends of one river that touch, with pools a
-/// block apart and eight blocks deep between them.
+/// of the water, where a branch comes in; two bends of one river that touch, with pools a
+/// block apart and eight blocks deep between them; and the ridge between two rivers' floors.
 const PLACES: [Places; 12] = [
     (
         DEFAULT_SEED,
@@ -1674,6 +1674,7 @@ const PLACES: [Places; 12] = [
             [-114_186, 89_106],
             [-112_488, 88_516],
             [-112_150, 88_436],
+            [-126_402, 91_225],
         ],
     ),
     (
