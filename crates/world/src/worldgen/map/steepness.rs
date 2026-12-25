@@ -396,6 +396,22 @@ impl RangeSteepness {
         self
     }
 
+    /// The same steepness again, for other maps of this land.
+    pub fn anew(&self) -> Self {
+        let fresh = Self {
+            rock: self.rock.clone(),
+            parts: self.parts,
+            ..Self::build(self.seed, self.plateaus)
+        };
+        // On the same land: the plateaus ask it, and the islands' floor.
+        let rules = self.shared.lock().unwrap().land.rules();
+        if rules == LandRules::AS_BUILT {
+            fresh
+        } else {
+            fresh.with_rules(rules)
+        }
+    }
+
     /// The layers with only some of the tilts (the prototype's `ROCK` modes 1, 5
     /// and 9): `folds`, `faults`. For the comparison and nothing else.
     pub fn with_rock_parts(mut self, folds: bool, faults: bool) -> Self {
