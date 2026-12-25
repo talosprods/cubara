@@ -200,8 +200,9 @@ impl Floored {
             ((0..side).contains(&i) && (0..side).contains(&j)).then(|| (j * side + i) as usize)
         };
         // Of each column its surface, its water and what the canyon says of that; whether
-        // the water runs; and where its ground is the floor's own that and the valley's.
-        type Seen = (Column, bool, Option<[i32; 2]>);
+        // the water runs; where its ground is the floor's own that and the valley's; and its
+        // surface and its water without the canyon.
+        type Seen = (Column, bool, Option<[i32; 2]>, (i32, Option<i32>));
         let mut columns: Vec<Option<Seen>> = vec![None; (side * side) as usize];
         for &p in &all {
             let own = tile.ground_at(p[0], p[1]);
@@ -220,13 +221,15 @@ impl Floored {
             let ground = word && shaped.cover != Cover::Rubble;
             let ground = ground.then_some([shaped.ground, g]);
             let column = (own.surface, own.water, shaped.water);
-            columns[place(p).expect("in the square")] = Some((column, own.flow != 0, ground));
+            let land = river.map_or((g.div_euclid(256), None), |b| (b.surface, b.water));
+            let land = (SEA_LEVEL + land.0, land.1.map(|(top, _)| SEA_LEVEL + top));
+            columns[place(p).expect("in the square")] = Some((column, own.flow != 0, ground, land));
         }
         let column = |p: [i32; 2]| place(p).and_then(|k| columns[k]);
         for p in all {
-            let ((surface, top, own), runs, ground) = column(p).expect("in the square");
+            let ((surface, top, own), runs, ground, was) = column(p).expect("in the square");
             let beside = BESIDE.map(|(i, j)| column([p[0] + i, p[1] + j]));
-            for ((bed, other, its), flows, cut) in beside.into_iter().flatten() {
+            for ((bed, other, its), flows, cut, _) in beside.into_iter().flatten() {
                 if let (Some(high), Some(low)) = (top, other) {
                     let the_floors = |w| matches!(w, Water::Pool(_) | Water::Joined(..));
                     let pools = !runs && !flows && the_floors(own) && the_floors(its);
@@ -246,7 +249,6 @@ impl Floored {
                     out.sheer = out.sheer.max((more, p));
                 }
             }
-            let beside = beside.map(|n| n.map(|(column, ..)| column));
             let Some(top) = top else {
                 let is_wet = |q: [i32; 2]| matches!(column(q), Some(((_, Some(_), _), ..)));
                 let round = (-1..=1).flat_map(|j| (-1..=1).map(move |i| [p[0] + i, p[1] + j]));
@@ -257,6 +259,7 @@ impl Floored {
                 let four = BESIDE.map(|(i, j)| [p[0] + i, p[1] + j]);
                 let stone = || !flows(p) && four.into_iter().all(flows);
                 if alone && own != Water::Land && !known && !stone() {
+                    let beside = beside.map(|n| n.map(|(column, ..)| column));
                     out.dots.push((p, (surface, top, own), beside));
                 }
                 continue;
@@ -265,7 +268,7 @@ impl Floored {
             if runs && own != Water::Land {
                 out.runs.push(p);
             }
-            for (surface, other, its) in beside.into_iter().flatten() {
+            for ((surface, other, its), _, _, without) in beside.into_iter().flatten() {
                 match other {
                     Some(other) => {
                         out.falls[(top - other).clamp(0, 5) as usize] += 1;
@@ -279,7 +282,12 @@ impl Floored {
                         }
                     }
                     None if surface < top => {
-                        if (own, its) == (Water::Land, Water::Land) {
+                        // (A bank of the land's own river lies a block under its water here
+                        // and there in steep land, and no less so where the edge of a floor
+                        // has a word in it but leaves both as they were.)
+                        let as_ever =
+                            top - surface == 1 && was.1 == Some(top) && without == (surface, None);
+                        if as_ever || (own, its) == (Water::Land, Water::Land) {
                             out.banks += 1;
                         } else {
                             out.hangs.push((top - surface, p, own, its));
@@ -660,8 +668,14 @@ fn the_walls_and_the_land_are_as_they_were(c: &Floored) {
                 higher += usize::from(own.ground > was.ground);
                 lower += usize::from(own.ground < was.ground);
                 // The floor's own, and not a wall's where the floor has a say on the water.
-                let of_the_floor = !matches!(own.water, Water::Land | Water::Wall(..))
-                    && !matches!(own.cover, Cover::Bench | Cover::Bare);
+                // (On the floor the way down to its pool from high land is bare rock too.)
+                let of_a_wall = match own.cover {
+                    Cover::Bench => true,
+                    Cover::Bare => beyond >= 0.0,
+                    _ => false,
+                };
+                let of_the_floor =
+                    !matches!(own.water, Water::Land | Water::Wall(..)) && !of_a_wall;
                 // (Where the lift ends a floor is no higher than the land there.)
                 let laid = own.ground == top
                     || own.cover == Cover::Rubble
@@ -1472,44 +1486,19 @@ fn lips(c: &Floored) -> Lips {
                 wrong("a wall");
                 continue;
             }
-            let r = half.ceil() as i32 + 40;
-            let [x0, z0] = block(at);
-            let tile = c.gen.tiled([x0 - r, z0 - r], [x0 + r, z0 + r]);
-            let stand = |[x, z]: [i32; 2]| {
-                let inside = (x - x0).abs() < r && (z - z0).abs() < r;
-                let col = tile.column(x, z);
-                let shallow = col.water_top.is_none_or(|top| top - col.surface <= 1);
-                (inside && shallow).then_some(col.surface)
-            };
-            // From the shallowest column beside the line's own.
-            let Some(start) = disc(*at, 8.0).find(|p| stand(*p).is_some()) else {
+            let r = half.ceil() as i32;
+            let mut walk = walk_over(c, at, *half, (lip, below), r + 40);
+            if walk.is_some_and(|walk| walk.sides != [true; 2] && walk.at_the_edge) {
+                // (A ford that lies askew: it goes on past what was looked at.)
+                walk = walk_over(c, at, *half, (lip, below), 2 * r + 40);
+            }
+            let Some(walk) = walk else {
                 wrong("too deep");
                 continue;
             };
-            let mut seen = HashSet::from([start]);
-            let mut queue = VecDeque::from([start]);
-            let (mut sides, mut both) = ([false; 2], [false; 2]);
-            let trunk = c.trunk(*at, f64::from(r) + 200.0);
-            while let Some(p) = queue.pop_front() {
-                let h = stand(p).expect("one stood here");
-                let By { d, side, .. } = by(&trunk, p);
-                if d >= half * 0.9 - 2.0 {
-                    sides[usize::from(side)] = true;
-                }
-                let own = along(p).map_or(0, |a| a - lip);
-                // In the lower pool's water or beside it, and in the higher pool.
-                both[0] |= own < 0 && h <= SEA_LEVEL + below;
-                both[1] |= own >= 0;
-                for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let q = [p[0] + i, p[1] + j];
-                    if stand(q).is_some_and(|n| (n - h).abs() <= 1) && seen.insert(q) {
-                        queue.push_back(q);
-                    }
-                }
-            }
-            if sides != [true; 2] {
+            if walk.sides != [true; 2] {
                 wrong("no way across");
-            } else if both != [true; 2] {
+            } else if walk.both != [true; 2] {
                 wrong("no way up");
             } else {
                 out.crossed += 1;
@@ -1517,6 +1506,66 @@ fn lips(c: &Floored) -> Lips {
         }
     }
     out
+}
+
+/// Where a walk from a lip gets.
+#[derive(Clone, Copy)]
+struct Walk {
+    /// To the foot of the wall on either side.
+    sides: [bool; 2],
+    /// Into the lower pool or to its shore, and into the higher.
+    both: [bool; 2],
+    /// As far as was looked.
+    at_the_edge: bool,
+}
+
+/// From lip `lip` at `at`, over the pool `below` blocks high, wherever one comes on foot within
+/// `r` blocks of it. `None` where the water at the lip is too deep to stand in.
+fn walk_over(
+    c: &Floored,
+    at: &[f64; 2],
+    half: f64,
+    (lip, below): (i32, i32),
+    r: i32,
+) -> Option<Walk> {
+    let floor = c.walls.floor().expect("a floor");
+    let [x0, z0] = at.map(|v| v.floor() as i32);
+    let tile = c.gen.tiled([x0 - r, z0 - r], [x0 + r, z0 + r]);
+    let far = |[x, z]: [i32; 2]| (x - x0).abs().max((z - z0).abs());
+    let stand = |[x, z]: [i32; 2]| {
+        let col = tile.column(x, z);
+        let shallow = col.water_top.is_none_or(|top| top - col.surface <= 1);
+        (far([x, z]) < r && shallow).then_some(col.surface)
+    };
+    // From the shallowest column beside the line's own.
+    let start = disc(*at, 8.0).find(|p| stand(*p).is_some())?;
+    let mut seen = HashSet::from([start]);
+    let mut queue = VecDeque::from([start]);
+    let mut out = Walk {
+        sides: [false; 2],
+        both: [false; 2],
+        at_the_edge: false,
+    };
+    let trunk = c.trunk(*at, f64::from(r) + 200.0);
+    while let Some(p) = queue.pop_front() {
+        let h = stand(p).expect("one stood here");
+        let By { d, side, .. } = by(&trunk, p);
+        if d >= half * 0.9 - 2.0 {
+            out.sides[usize::from(side)] = true;
+        }
+        out.at_the_edge |= far(p) == r - 1;
+        let own = floor.along(p[0], p[1]).map_or(0, |a| a - lip);
+        // In the lower pool's water or beside it, and in the higher pool.
+        out.both[0] |= own < 0 && h <= SEA_LEVEL + below;
+        out.both[1] |= own >= 0;
+        for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let q = [p[0] + i, p[1] + j];
+            if stand(q).is_some_and(|n| (n - h).abs() <= 1) && seen.insert(q) {
+                queue.push_back(q);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// What [`lips`] finds in a canyon is all right.
@@ -1651,8 +1700,9 @@ type Places = (u64, (i64, i64), usize, &'static [[i32; 2]]);
 /// stands up to 160 blocks over its river, and its bank two blocks under the water; rows of
 /// dots at a shore there, and a lone block of sand in a river; a lip that ended in the midst
 /// of the water, where a branch comes in; two bends of one river that touch, with pools a
-/// block apart and eight blocks deep between them; and the ridge between two rivers' floors.
-const PLACES: [Places; 12] = [
+/// block apart and eight blocks deep between them; a trench along a fault of the rock, and the
+/// river over it; and a river whose bank lies a block under it, as the land has them.
+const PLACES: [Places; 14] = [
     (
         DEFAULT_SEED,
         (1, -2),
@@ -1666,27 +1716,17 @@ const PLACES: [Places; 12] = [
     (3, (1, -1), 0, &[[124_453, -23_974]]),
     (2, (-2, -1), 0, &[[-110_362, -22_394]]),
     (2, (0, -1), 1, &[[11_393, -21_565], [11_752, -21_725]]),
-    (
-        2,
-        (-2, 1),
-        0,
-        &[
-            [-113_214, 88_868],
-            [-115_523, 89_272],
-            [-114_186, 89_106],
-            [-112_488, 88_516],
-            [-112_150, 88_436],
-            [-126_402, 91_225],
-        ],
-    ),
+    (2, (-2, 1), 0, &[[-113_136, 86_877], [-117_267, 86_439]]),
     (
         2,
         (0, -2),
         1,
         &[[31_475, -117_481], [33_919, -118_824], [27_192, -120_880]],
     ),
-    (2, (-1, -2), 0, &[[-29_012, -96_122]]),
+    (2, (-1, 0), 1, &[[-54_534, 53_224]]),
     (DEFAULT_SEED, (1, 2), 0, &[[111_772, 178_484]]),
+    (DEFAULT_SEED, (2, 1), 0, &[[181_800, 104_244]]),
+    (1, (-1, 2), 0, &[[-15_752, 139_214]]),
 ];
 
 /// Canyon `k` of a cell of the game's land from this seed, as it is.
