@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use cubara_world::far::{self, PatchKey};
 use cubara_world::light::FactsCache;
 use cubara_world::map::maps::Maps;
-use cubara_world::mesh::build_node_lit;
+use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::NodeKey;
 use cubara_world::{maps_seed, TerrainBlocks, WorldGen};
 
@@ -849,17 +849,12 @@ pub fn wood_run(eye: [f32; 3]) -> WoodReport {
         by_turns(format!("level {level}"), nodes.len(), &|side| {
             let (world, registry, blocks) = &sides[side];
             let (snapshot, land) = (world.snapshot(), FactsCache::new(*blocks, registry));
+            // As the game draws them: at rest, so with no parent made beside them.
             clocked(&|| {
-                for &node in &nodes {
-                    std::hint::black_box(build_node_lit(
-                        &snapshot,
-                        registry,
-                        &layer_of,
-                        node,
-                        *blocks,
-                        Some(&land),
-                    ));
-                }
+                let nodes = nodes.clone();
+                let land = Some(&land);
+                let made = mesh_nodes_at_rest(&snapshot, registry, &layer_of, nodes, *blocks, land);
+                std::hint::black_box(made);
             })
         });
     }
