@@ -168,7 +168,7 @@ fn pool(way: u32, middle: [i32; 3], foam: u32) -> MeshedNode {
         };
         halves[axis] = halves[axis].clamp(-15, 15);
         let [x, z] = at.map(|v| v as u32);
-        river(way, 0)(Vertex::new(x, 0, z, 3, Face::PosY, 0, 0, 0))
+        river(way, 0)(Vertex::new(x, 0, z, 3, Face::PosY, 0))
             .with_foam(foam)
             .with_from_foot(halves)
     });
