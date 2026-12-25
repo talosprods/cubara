@@ -140,16 +140,21 @@ mod tests {
         )
         .with_far_trees(blocks());
         let hole = voxel_hole(eye);
-        // A slow runner generates the patches slowly; a few seconds here.
+        // A few seconds in a release build. In a debug build GitHub's machine
+        // takes 280 s, so a fixed 300 was red on a day it was a little slower.
+        let patience = crate::reload::patience(std::time::Duration::from_secs(60));
         let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(300) {
+        while started.elapsed() < patience {
             far.update(&mut renderer, eye, VoxelBox::settled(hole));
             if far.settled() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(far.settled(), "the far terrain did not settle in 300 s");
+        assert!(
+            far.settled(),
+            "the far terrain did not settle in {patience:?}"
+        );
         let held = renderer.far_trees_counts().1;
         assert_eq!(held, far.trees_of_drawn_patches());
         assert!(held > 10_000, "only {held} far trees held");
