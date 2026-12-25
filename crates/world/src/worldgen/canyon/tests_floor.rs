@@ -1640,3 +1640,343 @@ fn a_word_on_the_water_survives_its_packing() {
         assert_eq!(Water::unpack(word.pack()), word);
     }
 }
+
+/// What opens at the foot of a canyon's wall: blocks of a cave that touch each other, in the
+/// wall's bare columns beside lower ground of the floor or its water.
+struct Mouth {
+    /// Its blocks, and before each the highest row of what is there to stand on or swim in.
+    blocks: BTreeMap<[i32; 3], Before>,
+}
+
+/// What lies before a block of a [`Mouth`].
+#[derive(Clone, Copy, Debug)]
+struct Before {
+    /// The highest row of the ground or the water there, and whether it is water.
+    row: i32,
+    wet: bool,
+    /// The level of the canyon's pool there, if it has one.
+    level: Option<i32>,
+    /// The lowest row of the cave within a few blocks behind.
+    low: i32,
+}
+
+impl Mouth {
+    /// The rows open in the column at `(x, z)`, from the lowest on, as far as they touch.
+    fn high(&self, [x, y, z]: [i32; 3]) -> i32 {
+        (y..)
+            .take_while(|y| self.blocks.contains_key(&[x, *y, z]))
+            .count() as i32
+    }
+
+    /// Whether one walks in from the ground before it, a step up at most, or out of the water.
+    fn is_on_foot(&self) -> bool {
+        self.blocks.iter().any(|(at, before)| {
+            at[1] - before.row <= if before.wet { 1 } else { 2 } && self.high(*at) >= 2
+        })
+    }
+
+    /// Whether the cave behind it lies under the level of the river before it.
+    fn is_under_the_river(&self) -> bool {
+        let under = |b: &Before| b.level.is_some_and(|level| b.low <= level);
+        self.blocks.values().any(under)
+    }
+}
+
+impl Floored {
+    /// The squares of 64 columns, by their first, in which the trunk's floor comes to its walls.
+    fn feet(&self) -> Vec<[i32; 2]> {
+        const SIDE: i32 = 64;
+        let mut squares: HashSet<[i32; 2]> = HashSet::new();
+        for p in self.walls.pieces().iter().filter(|p| p.trunk) {
+            for q in self.walls.points_of(p) {
+                let r = q.f + 100.0;
+                let [i, j] = [q.x, q.z].map(|v| {
+                    let at = |v: f64| (v / f64::from(SIDE)).floor() as i32;
+                    at(v - r)..=at(v + r)
+                });
+                squares.extend(j.flat_map(|j| i.clone().map(move |i| [i * SIDE, j * SIDE])));
+            }
+        }
+        let mut squares: Vec<[i32; 2]> = squares.into_iter().collect();
+        squares.sort_unstable();
+        squares.retain(|at| {
+            let middle = at.map(|v| v + SIDE / 2);
+            let trunk = self.trunk(middle.map(f64::from), 700.0);
+            !trunk.is_empty() && (-60.0..95.0).contains(&by(&trunk, middle).beyond)
+        });
+        squares
+    }
+
+    /// The blocks of caves that open at the foot of the trunk's walls in a square of
+    /// [`feet`](Self::feet), into `open`; and how many pairs of a column of the wall and one of
+    /// the floor beside it there are.
+    fn openings(&self, at: [i32; 2], open: &mut BTreeMap<[i32; 3], Before>) -> usize {
+        const BESIDE: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+        const BEHIND: i32 = 6;
+        let last = at.map(|v| v + 63);
+        let tile = self.gen.tiled(at.map(|v| v - 8), last.map(|v| v + 8));
+        let trunk = self.trunk(at.map(|v| f64::from(v) + 32.0), 700.0);
+        let hollow = |[x, y, z]: [i32; 3]| {
+            let top = tile.surface_height(x, z);
+            y <= top && !tile.solid_on(x, y, z, top)
+        };
+        let mut pairs = 0;
+        for z in at[1]..=last[1] {
+            for x in at[0]..=last[0] {
+                let own = tile.ground_at(x, z);
+                if own.cover != Cover::Bare || own.water.is_some() {
+                    continue;
+                }
+                for [dx, dz] in BESIDE {
+                    let q = [x + dx, z + dz];
+                    let foot = tile.ground_at(q[0], q[1]);
+                    if matches!(foot.cover, Cover::Bare | Cover::Bench)
+                        || foot.surface >= own.surface
+                        || by(&trunk, q).beyond.abs() > 40.0
+                    {
+                        continue;
+                    }
+                    pairs += 1;
+                    let row = foot.water.map_or(foot.surface, |w| w.max(foot.surface));
+                    for y in row + 1..=own.surface {
+                        if !hollow([x, y, z]) {
+                            continue;
+                        }
+                        let (g, _) = tile.carved_at(q[0], q[1]);
+                        let level = match tile.with_canyons(g, q[0], q[1]).water {
+                            Water::Taken(l, _)
+                            | Water::Pool(l)
+                            | Water::Joined(l, _)
+                            | Water::Wall(l)
+                                if l != NEVER =>
+                            {
+                                Some(SEA_LEVEL + l)
+                            }
+                            _ => None,
+                        };
+                        // What the cave comes down to within a few blocks.
+                        let mut seen = HashSet::from([[x, y, z]]);
+                        let mut next = VecDeque::from([[x, y, z]]);
+                        let mut low = y;
+                        while let Some([i, j, k]) = next.pop_front() {
+                            low = low.min(j);
+                            let beside = BESIDE.map(|[a, b]| [i + a, j, k + b]);
+                            for at in beside.into_iter().chain([[i, j - 1, k], [i, j + 1, k]]) {
+                                let far = (at[0] - x).abs().max((at[2] - z).abs());
+                                if far <= BEHIND && hollow(at) && seen.insert(at) {
+                                    next.push_back(at);
+                                }
+                            }
+                        }
+                        let wet = foot.water.is_some_and(|w| w > foot.surface);
+                        let before = Before {
+                            row,
+                            wet,
+                            level,
+                            low,
+                        };
+                        let kept = open.entry([x, y, z]).or_insert(before);
+                        if row > kept.row {
+                            *kept = before;
+                        }
+                    }
+                }
+            }
+        }
+        pairs
+    }
+
+    /// The mouths those blocks are: put together where they touch, by a side, an edge or a
+    /// corner.
+    fn mouths(mut open: BTreeMap<[i32; 3], Before>) -> Vec<Mouth> {
+        let mut all = Vec::new();
+        while let Some((first, before)) = open.pop_first() {
+            let mut blocks = BTreeMap::from([(first, before)]);
+            let mut next = VecDeque::from([first]);
+            while let Some([x, y, z]) = next.pop_front() {
+                for k in 0..27 {
+                    let near = [x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1];
+                    if let Some(before) = open.remove(&near) {
+                        blocks.insert(near, before);
+                        next.push_back(near);
+                    }
+                }
+            }
+            all.push(Mouth { blocks });
+        }
+        all
+    }
+}
+
+/// **The mouths at the foot of the test canyons' walls**, on the valley's ground and on
+/// every floor: how many there are along the whole trunk, how many of them one walks into,
+/// and how many have the cave behind them under the level of the river before them.
+#[test]
+#[ignore = "a measurement, minutes: cargo test --release -p cubara-world --lib the_mouths_at_the_foot_of_the_walls_measured -- --ignored --nocapture"]
+fn the_mouths_at_the_foot_of_the_walls_measured() {
+    use FloorKind::{Dry, Green, River};
+    for kind in [Kind::Narrow, Kind::Wide] {
+        std::thread::scope(|scope| {
+            for floors in [
+                Floors::Valley,
+                Floors::All(River),
+                Floors::All(Green),
+                Floors::All(Dry),
+            ] {
+                scope.spawn(move || {
+                    let f = fixture_in(Maps::with_canyon_floors(SEED, floors), kind);
+                    let c = Floored::of(format!("{kind:?} {floors:?}"), f, Dry);
+                    let (mut open, mut pairs) = (BTreeMap::new(), 0);
+                    let squares = c.feet();
+                    for at in &squares {
+                        pairs += c.openings(*at, &mut open);
+                    }
+                    let mouths = Floored::mouths(open);
+                    let count =
+                        |is: &dyn Fn(&Mouth) -> bool| mouths.iter().filter(|m| is(m)).count();
+                    let tall = |m: &Mouth| m.blocks.keys().any(|at| m.high(*at) >= 2);
+                    let wet = |m: &Mouth| m.blocks.values().any(|b| b.wet);
+                    let mut text = format!(
+                        "{}: {} squares, {pairs} pairs at the foot, {} mouths, {} two rows high, \
+                         {} on foot; at water {}, {} of them on foot; the cave behind under the \
+                         river {}, {} of them on foot\n",
+                        c.what,
+                        squares.len(),
+                        mouths.len(),
+                        count(&tall),
+                        count(&|m| m.is_on_foot()),
+                        count(&wet),
+                        count(&|m| wet(m) && m.is_on_foot()),
+                        count(&|m| m.is_under_the_river()),
+                        count(&|m| m.is_under_the_river() && m.is_on_foot()),
+                    );
+                    for (what, is) in [
+                        (
+                            "on foot",
+                            &(|m: &Mouth| m.is_on_foot()) as &dyn Fn(&Mouth) -> bool,
+                        ),
+                        ("under the river", &|m: &Mouth| m.is_under_the_river()),
+                    ] {
+                        for m in mouths.iter().filter(|m| is(m)).take(12) {
+                            let (at, before) = m.blocks.first_key_value().expect("a block");
+                            text += &format!(
+                                "  {what}: {at:?}, {} blocks, {} high, {before:?}\n",
+                                m.blocks.len(),
+                                m.blocks.keys().map(|at| m.high(*at)).max().unwrap_or(0),
+                            );
+                        }
+                    }
+                    eprint!("{text}");
+                });
+            }
+        });
+    }
+}
+
+/// **The land's own still water and its sinkholes by the game's canyons**: the columns on a
+/// canyon's floor where a lake's or a basin's water would stand or its bank (§12.32), what the
+/// floor makes of the water round them, and the sinkholes that take ground a canyon has cut.
+#[test]
+#[ignore = "a measurement, minutes: cargo test --release -p cubara-world --lib the_still_water_and_the_sinkholes_at_the_games_canyons_measured -- --ignored --nocapture"]
+fn the_still_water_and_the_sinkholes_at_the_games_canyons_measured() {
+    std::thread::scope(|scope| {
+        for seed in [DEFAULT_SEED, 1, 2, 3] {
+            scope.spawn(move || {
+                let maps = Maps::for_the_game(maps_seed(seed));
+                let hydro = Hydro::new(maps.clone());
+                let mut near = Near::default();
+                let mut sum = [0usize; 6];
+                for (ci, cj) in (-2..=2).flat_map(|j| (-2..=2).map(move |i| (i, j))) {
+                    let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
+                    for k in 0..plan.canyons.len() {
+                        let f = canyon_in(maps.clone(), (ci, cj), k);
+                        let bottom = f.canyon().bottom.expect("a floor");
+                        let what = format!("seed {seed} cell ({ci}, {cj}) canyon {k} {bottom:?}");
+                        let c = Floored::of(what, f, bottom);
+                        sum[0] += 1;
+                        let (mut still, mut banks, mut places) = (0, 0, Vec::<[i32; 2]>::new());
+                        for at in c.walls.floor().into_iter().flat_map(|floor| floor.cells()) {
+                            let last = at.map(|v| v + 63);
+                            hydro.near_area(at.map(f64::from), last.map(f64::from), 1, &mut near);
+                            let basin = near.pools().iter().any(|p| p.level.is_finite());
+                            if near.lakes().is_empty() && !basin {
+                                continue;
+                            }
+                            let tile = c.gen.tiled(at, last);
+                            for i in 0..64 * 64 {
+                                let p = [at[0] + i % 64, at[1] + i / 64];
+                                let (g, river) = tile.carved_at(p[0], p[1]);
+                                let Some(b) = river else { continue };
+                                let is_still = b.water.is_some() && b.dir == 0;
+                                if !is_still && b.bank.is_none() {
+                                    continue;
+                                }
+                                if tile.with_canyons(g, p[0], p[1]).water == Water::Land {
+                                    continue;
+                                }
+                                still += usize::from(is_still);
+                                banks += usize::from(b.bank.is_some());
+                                let far = |o: &[i32; 2]| {
+                                    (o[0] - p[0]).abs().max((o[1] - p[1]).abs()) > 60
+                                };
+                                if places.iter().all(far) {
+                                    places.push(p);
+                                }
+                            }
+                        }
+                        let mut water = Waters::default();
+                        for at in &places {
+                            c.look(at.map(f64::from), 45.0, &mut water);
+                        }
+                        let (lo, hi) = c.f.canyon().lifted_area();
+                        let holes = c.gen.sinkholes(lo, hi);
+                        let before = c.gen.without_caves();
+                        let in_it = |hole: &crate::worldgen::sinkholes::Sinkhole| {
+                            let at = hole.mouth.map(|v| v.div_euclid(16) as i32);
+                            let land = before.tiled(at.map(|v| v - 66), at.map(|v| v + 66));
+                            (0..133 * 133).any(|i| {
+                                let [x, z] = [at[0] - 66 + i % 133, at[1] - 66 + i / 133];
+                                let lift = c.f.canyon().lift_at(x, z);
+                                let (g, _) = land.carved_at(x, z);
+                                let shaped = land.with_canyons(g, x, z);
+                                let is_cut = lift != 0 && shaped.ground < g.saturating_add(lift);
+                                is_cut && hole.sunk(x, z, land.ground_at(x, z).surface).is_some()
+                            })
+                        };
+                        let cut: Vec<[i32; 2]> = holes
+                            .iter()
+                            .filter(|hole| in_it(hole))
+                            .map(|hole| hole.mouth.map(|v| v.div_euclid(16) as i32))
+                            .collect();
+                        sum[1] += still;
+                        sum[2] += banks;
+                        sum[3] += water.hangs.len();
+                        sum[4] += holes.len();
+                        sum[5] += cut.len();
+                        if still + banks + cut.len() > 0 {
+                            eprintln!(
+                                "{}: {still} columns of the land's still water on its floor, \
+                                 {banks} of its banks at {:?}: {} hang {:?}, {} steep, {} dots; \
+                                 {} sinkholes on the lifted land, {} in the canyon {:?}",
+                                c.what,
+                                &places[..places.len().min(4)],
+                                water.hangs.len(),
+                                &water.hangs[..water.hangs.len().min(3)],
+                                water.steep.len(),
+                                water.dots.len(),
+                                holes.len(),
+                                cut.len(),
+                                &cut[..cut.len().min(6)],
+                            );
+                        }
+                    }
+                }
+                eprintln!(
+                    "seed {seed}: {} canyons; {} columns of still water and {} of its banks on \
+                     their floors, {} hang; {} sinkholes on their land, {} in the canyons",
+                    sum[0], sum[1], sum[2], sum[3], sum[4], sum[5]
+                );
+            });
+        }
+    });
+}

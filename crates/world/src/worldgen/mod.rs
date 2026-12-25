@@ -354,11 +354,6 @@ pub const SURFACE_MAX: i32 = 4096;
 /// lake's level in its bank, blocks. *Chosen, not derived*: the lead's "at least 4".
 const RIVER_SEAL: i32 = 4;
 
-/// What [`Ground::flow`] says of the dry ground on a canyon's floor that its river made
-/// (an island, a beach): it is the river's, so no cave opens in it, though trees stand
-/// on it.
-const SHORE: u8 = 15;
-
 /// The sea's level as a bound: no sea water stands above it. **Not a bound on
 /// all generated water** (issue #354 decision 15): a river or a lake stands
 /// above the sea, and what lets a cell skip the question is
@@ -468,8 +463,7 @@ pub struct Column {
     /// ([`river_ground::blocks`]). 0 for a dry column.
     pub fill16: u8,
     /// The direction a river's water runs in, 1 to 8 counter-clockwise from
-    /// east ([`river_ground::compass`]); 0 where it does not run, and 15 on the dry
-    /// ground a canyon's river made ([`SHORE`]).
+    /// east ([`river_ground::compass`]); 0 where it does not run.
     pub flow: u8,
     /// What its surface wears ([`Cover`]): the land's own cover but on a
     /// giant canyon's wall (§12.21.2), where it is grass on the rock or bare
@@ -506,7 +500,7 @@ pub(crate) struct Ground {
 impl Ground {
     /// Whether the column is a river's: under its water, or in its dry bed.
     pub(crate) const fn in_a_river(&self) -> bool {
-        self.flow != 0 && self.flow != SHORE || self.dry_bed
+        self.flow != 0 || self.dry_bed
     }
 
     /// A column known by its surface and its water top: what a node's records
@@ -575,7 +569,7 @@ impl Column {
         };
         debug_assert!(self.water_top.is_none() || self.bank.is_none());
         debug_assert!(self.flow < 16, "a flow of {}", self.flow);
-        // Bits 49..=53 the water's fill (0..=16), 54..=57 its flow (0..=8, or [`SHORE`]),
+        // Bits 49..=53 the water's fill (0..=16), 54..=57 its flow (0..=8),
         // 58..=61 what the surface wears, 62 a bank.
         1 << 63
             | u64::from(self.bank.is_some()) << 62
@@ -1525,7 +1519,6 @@ impl WorldGen {
             // becomes of a river of the land.
             let land = river.and_then(|b| b.water.map(|(top, fill)| (b.surface, top, fill)));
             let (ground, water) = shaped.water.meets(lifted, land);
-            let beach = water.is_none() && shaped.water.has_a_beach();
             let cover = match ground.cmp(&lifted) {
                 std::cmp::Ordering::Less => Cover::Sand,
                 std::cmp::Ordering::Greater if cover == Cover::Land => Cover::RedSand,
@@ -1538,10 +1531,11 @@ impl WorldGen {
                 surface: SEA_LEVEL + ground,
                 water: water.map(|top| SEA_LEVEL + top),
                 fill16: if water.is_some() { 16 } else { 0 },
-                flow: if beach { SHORE } else { 0 },
+                flow: 0,
                 dry_bed: false,
                 cover,
                 bank: bank.map(|y| SEA_LEVEL + y),
+                sunk: false,
             };
         }
         let Some(b) = river.filter(|b| b.surface == lifted) else {
@@ -1835,15 +1829,12 @@ impl WorldGen {
     }
 
     /// Whether a river may be in the columns this generator answers for: a tile
-    /// asks it of its lines, a generator with no tile has no way to say. A canyon's own
-    /// river (§12.21.13) is as wide as its floor: its beaches may lie farther from the line
-    /// than a tile looks for one ([`river_ground::PAD`]).
+    /// asks it of its lines, a generator with no tile has no way to say.
     fn may_hold_rivers(&self) -> bool {
-        let floor = || self.canyon.as_ref().is_some_and(|c| c.has_floor());
         match (&self.tile, &self.rivers) {
             _ if self.on_test_land() => false,
-            (Some(_), Some(r)) => !r.is_empty() || floor(),
-            (Some(_), None) => floor(),
+            (Some(_), Some(r)) => !r.is_empty(),
+            (Some(_), None) => false,
             (None, _) => true,
         }
     }

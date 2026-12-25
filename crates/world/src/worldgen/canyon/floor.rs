@@ -259,15 +259,6 @@ impl Water {
         }
     }
 
-    /// Whether the dry ground beside this water is the canyon's river's: its beach.
-    pub(crate) fn has_a_beach(self) -> bool {
-        match self {
-            Water::Taken(..) | Water::Joined(..) => true,
-            Water::Pool(level) => level != NEVER,
-            _ => false,
-        }
-    }
-
     /// **The surface block of a column, and the highest block of the water on it**: its
     /// ground is `ground` by the canyon's rule, and `land` is the river of the land in it,
     /// if there is one: its bed, its highest block and how full that is, sixteenths.
@@ -591,6 +582,15 @@ impl Floor {
             [self.x0, self.z0],
             [last(self.x0, self.w), last(self.z0, self.h)],
         ]
+    }
+
+    /// The first column of every cell of [`LIST`] blocks that the record has nodes for.
+    pub(crate) fn cells(&self) -> impl Iterator<Item = [i32; 2]> + '_ {
+        let known = (0..self.at.len()).filter(|k| self.at[*k] != NO_CELL);
+        known.map(|k| {
+            let [i, j] = [k % self.w, k / self.w].map(|v| v as i32 * LIST);
+            [self.x0 + i, self.z0 + j]
+        })
     }
 
     /// How far up the canyon column `(x, z)` lies, half blocks, where the canyon's
