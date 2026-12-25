@@ -1727,7 +1727,7 @@ mod tests {
         // the origin stands at 226 on a slope. Before it: 35, 32 and 8, with
         // 40 chunks and 11,844 triangles, round a surface in layer 8.)
         //
-        // On that land with the caves along cracks (world version 11, #535): 33 with air
+        // On that land with the caves along cracks (world version 10, #535): 33 with air
         // and 6 solid, and 12,404 triangles for 15,370. Five chunks more are solid: the
         // only air in them was that of the caves of before.
         assert_eq!((with_sky, solid), (33, 6));
