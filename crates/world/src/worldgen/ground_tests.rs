@@ -11,7 +11,9 @@ use cubara_voxel::{BlockRegistry, Chunk, StructureRegistry};
 
 use super::biome::{Bend, BiomeId, Place, Surface, SurfaceId, Surfaces};
 use super::climate::{Climate, LAPSE};
-use super::{places, Cover, GroundLayer, TerrainBlocks, WorldGen, SEA_LEVEL, SOIL_DEPTH};
+use super::{
+    places, Cover, GroundLayer, TerrainBlocks, WorldGen, PICKED_GROUND, SEA_LEVEL, SOIL_DEPTH,
+};
 use crate::far::{self, PatchKey};
 
 fn assets() -> PathBuf {
@@ -565,7 +567,14 @@ fn a_wide_quad_is_the_land_under_it() {
         let [x, _, z] = eye.expect("a place").at;
         [x as i64, z as i64]
     };
+    // The highest place, where wide quads fall the most.
+    let high = (0..64 * 64)
+        .map(|k| [(k % 64 - 32) * 1_024, (k / 64 - 32) * 1_024])
+        .max_by_key(|&[x, z]| gen.surface_height(x, z))
+        .map(|[x, z]| [i64::from(x), i64::from(z)])
+        .expect("places");
     let spots = [
+        ("high ground", high),
         ("a border", place(places::biome_border(&gen))),
         ("a flank", place(places::bare_flank(&gen))),
         ("a coast", place(places::beach(&gen).map(|(from, _)| from))),
@@ -579,12 +588,34 @@ fn a_wide_quad_is_the_land_under_it() {
             let [ox, oz] = key.origin().map(|v| v as i32);
             let (mut dry, mut foreign, mut most) = (0, 0, 0);
             let [mut bare, mut shown] = [0.0; 2];
+            // The walls, by their area: how much of them is stone, as the voxels have
+            // them and as the far quads say.
+            let [mut walls, mut stone, mut drops, mut far_stone] = [0.0f64; 4];
             for k in 0..256 {
                 let [i, j] = [k % 16 * 2, k / 16 * 2];
                 if patch.water_at(i, j).is_some() {
                     continue;
                 }
                 let own = patch.ground[(j * 32 + i) as usize];
+                let faces = gen.ground_faces(ox + i * q, oz + j * q, q, 6);
+                walls += faces
+                    .sides
+                    .iter()
+                    .flatten()
+                    .map(|&a| f64::from(a))
+                    .sum::<f64>();
+                stone += faces.sides.iter().map(|s| f64::from(s[2])).sum::<f64>();
+                let at = (j as usize + 1) * far::TOPS_SIDE + i as usize + 1;
+                let row = far::TOPS_SIDE;
+                for (beside, side) in [at + 1, at - 1, at + row, at - row]
+                    .into_iter()
+                    .zip(own.sides)
+                {
+                    let drop = f64::from((patch.tops[at] - patch.tops[beside]).max(0));
+                    let loose = f64::from(side[0]) + f64::from(side[1]);
+                    drops += drop;
+                    far_stone += drop * (1.0 - loose / 255.0);
+                }
                 let mut wear = [0; super::biome::MAX_SURFACES];
                 for (x, z) in WorldGen::sample_columns(ox + i * q, oz + j * q, q, 6) {
                     wear[usize::from(gen.surface_at(x, z).0)] += 1;
@@ -607,6 +638,12 @@ fn a_wide_quad_is_the_land_under_it() {
             eprintln!(
                 "quads of {q} at {name}: {dry} dry, {most} wear what most of their columns do, \
                  {foreign} what under a quarter does; bare {shown:.3} for {bare:.3}"
+            );
+            let [stone, far_stone] = [stone / walls.max(1.0), far_stone / drops.max(1.0)];
+            eprintln!("  stone walls {far_stone:.3} for {stone:.3}");
+            assert!(
+                (stone - far_stone).abs() <= 0.1,
+                "quads of {q} at {name}: walls {far_stone} for {stone}"
             );
             assert!(
                 foreign * 50 <= dry,
@@ -634,6 +671,26 @@ fn every_ground_has_a_number_under_32() {
     assert_eq!(all.iter().filter(|s| s.rock).count(), 1);
     let distinct: Vec<&Surface> = all.iter().collect();
     eprintln!("{} grounds", distinct.len());
+}
+
+/// **A wide quad turns to rock with its fall** (§10): none up to one block a block,
+/// all of it from three, by the steeper of its two ways, and a quad whose columns are
+/// asked one by one none at all. No land of today falls so steeply over a wide quad
+/// ([`what_a_slope_bares`]), so no place can hold this and the numbers are.
+#[test]
+fn a_wide_quad_turns_to_rock_with_its_fall() {
+    let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
+    // Tops to the east, west, south and north of a quad of 64: a fall of `f` blocks a
+    // block stands `128 f` between two of them.
+    let east_to_west = |f: i32| gen.bare_rock(64, [128 * f, 0, 7, 7]);
+    assert_eq!(east_to_west(0), [0.0, 0.0]);
+    assert_eq!(east_to_west(1), [0.0, 0.0]);
+    assert_eq!(east_to_west(2), [0.5, 0.5]);
+    assert_eq!(east_to_west(3), [1.0, 1.0]);
+    assert_eq!(east_to_west(9), [1.0, 1.0]);
+    assert_eq!(gen.bare_rock(64, [7, 7, 0, 256]), [0.5, 0.5]);
+    assert_eq!(gen.bare_rock(PICKED_GROUND, [999, 0, 0, 0]), [0.0, 0.0]);
+    assert_eq!(WorldGen::new(7).bare_rock(64, [999, 0, 0, 0]), [0.0, 0.0]);
 }
 
 /// **How much bare rock a slope of level 0 shows, by the fall of the wide quad over
