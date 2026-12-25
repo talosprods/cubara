@@ -378,13 +378,13 @@ impl Rig {
     }
 }
 
-/// With the caves along the cracks (`docs/CAVES.md` §4.7) one under a river is dry, until
-/// somebody digs down to it through the bed: the water falls onto its floor and runs on from
-/// there. It is dry again once the bed is closed.
+/// A cave under a river is dry (`docs/CAVES.md` §4.7) until somebody digs down to it through
+/// the bed: the water falls onto its floor and runs on from there. It is dry again once the
+/// bed is closed.
 #[test]
 fn a_cave_under_a_river_is_dry_until_it_is_dug_open() {
     let seed = SEEDS[0];
-    let mut rig = Rig::over(World::with_seed(seed).with_cracks());
+    let mut rig = Rig::of_seed(seed);
     for shaft in rig.shafts_to_caves(3) {
         let name = format!("seed {seed}, {} down from {:?}", shaft.len(), shaft[0]);
         let [x, lowest, z] = shaft[shaft.len() - 1];

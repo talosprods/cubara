@@ -198,12 +198,7 @@ fn pick_head(s: &mut Sprite, head: [u8; 3], light: [u8; 3], dark: [u8; 3]) {
             s.set(x, ny, head);
         }
     }
-    mirror_over_handle(s);
-}
-
-/// The other arm of a pick: every pixel of one side, mirrored over the handle's
-/// line, where nothing is drawn yet.
-fn mirror_over_handle(s: &mut Sprite) {
+    // The other arm: the same pixels, mirrored over the handle's line.
     let n = N as i32;
     for y in 0..n {
         for x in 0..n {
@@ -251,6 +246,16 @@ const WOODEN: Metal = Metal {
     head: WOOD_LIGHT,
     light: [196, 150, 96],
     dark: WOOD_DARK,
+};
+const COPPER_TOOLS: Metal = Metal {
+    head: [214, 104, 50],
+    light: [255, 190, 142],
+    dark: [122, 48, 22],
+};
+const DIAMOND_TOOLS: Metal = Metal {
+    head: [98, 212, 202],
+    light: [240, 255, 252],
+    dark: [30, 110, 116],
 };
 const STONE: Metal = Metal {
     head: [132, 135, 143],
@@ -329,35 +334,34 @@ fn axe(m: Metal) -> Vec<Rgba> {
     s.outlined()
 }
 
-/// A shovel: the handle, and a rounded blade at its top end.
+/// A shovel: the handle, and a spade's blade at its top end, with square
+/// shoulders and a rounded end, lit along its upper side.
 fn shovel(m: Metal) -> Vec<Rgba> {
     let mut s = Sprite::new();
     handle(&mut s, 2, 9);
-    // The blade, a rounded spade whose axis is the handle's (1, -1).
-    for (dx, dy, c) in [
-        (0, 0, m.light),
-        (1, -1, m.light),
-        (-1, -1, m.head),
-        (0, -1, m.head),
-        (1, 0, m.head),
-        (2, -2, m.light),
-        (0, -2, m.head),
-        (-1, -2, m.dark),
-        (1, -2, m.head),
-        (2, -1, m.dark),
-        (-1, 0, m.dark),
-        (-2, -1, m.dark),
-        (3, -3, m.light),
-        (2, -3, m.head),
-        (1, -3, m.head),
-        (0, -3, m.dark),
-        (3, -2, m.dark),
-        (4, -4, m.light),
-        (3, -4, m.head),
-        (2, -4, m.dark),
-        (4, -3, m.dark),
-    ] {
-        s.set(10 + dx - 1, 5 + dy + 3, c);
+    for y in 0..N as i32 {
+        for x in 0..N as i32 {
+            // `along` runs up the handle, `across` over it; the handle and its
+            // shadow lie at 15 and 16 across.
+            let (along, across) = (x - y, x + y);
+            let half = match along {
+                2..=8 => 3,
+                9 | 10 => 11 - along,
+                11 => 1,
+                _ => continue,
+            };
+            if !(15 - half..=16 + half).contains(&across) {
+                continue;
+            }
+            let colour = if across <= 12 || (along >= 10 && across <= 15) {
+                m.light
+            } else if across >= 18 || along == 2 {
+                m.dark
+            } else {
+                m.head
+            };
+            s.set(x, y, colour);
+        }
     }
     s.outlined()
 }
@@ -708,9 +712,8 @@ fn ore(rock_index: usize, lump: [u8; 3], lit: f32) -> Vec<Rgba> {
 
 // Copper, gold, gems and coal (`ORES_AND_TOOLS.md` steps 5 and 6) are drawn texel
 // by texel: a row of letters a row of texels, `.` for none, the colours in a
-// palette beside them. A tool's head has a shape of its own as well as its
-// colour (§14): copper is thick with blunt square ends, diamond thin and sharp
-// with a white edge.
+// palette beside them. Their tools are not: a tool has one shape, whatever it
+// is made of, and the metal is its colour.
 
 /// The colour each letter of a drawing stands for.
 type Palette = &'static [(u8, [u8; 3])];
@@ -726,12 +729,6 @@ const GOLD: Palette = &[
     (b'L', [255, 238, 120]),
     (b'D', [168, 112, 4]),
     (b'W', [255, 252, 220]),
-];
-const DIAMOND: Palette = &[
-    (b'M', [112, 220, 200]),
-    (b'L', [204, 255, 240]),
-    (b'D', [36, 138, 138]),
-    (b'W', [255, 255, 255]),
 ];
 const COPPER_BLOCK_TONES: Palette = &[
     (b'M', [214, 104, 52]),
@@ -772,120 +769,6 @@ const COAL_TONES: Palette = &[
     (b'D', [12, 12, 16]),
     (b'L', [92, 108, 134]),
     (b'W', [200, 220, 248]),
-];
-
-const COPPER_PICK: [&str; 16] = [
-    "................",
-    "................",
-    "................",
-    "..LL............",
-    "..MMLLLLLL......",
-    "..DDMMMMMWL.....",
-    "......DDMMWL....",
-    "..........MML...",
-    "..........DMML..",
-    "...........DML..",
-    "...........DML..",
-    "...........DML..",
-    "...........MMML.",
-    "...........DDDD.",
-    "................",
-    "................",
-];
-
-const DIAMOND_PICK: [&str; 16] = [
-    "................",
-    "................",
-    "......WWL.......",
-    "........MWWW....",
-    ".........MMMW...",
-    "..........DMMW..",
-    "...........DMW..",
-    "...........DMW..",
-    "............DML.",
-    "............DML.",
-    "............DML.",
-    "............DMM.",
-    ".............DW.",
-    "..............W.",
-    "................",
-    "................",
-];
-
-const COPPER_AXE: [&str; 16] = [
-    "................",
-    "................",
-    "............LL..",
-    ".........LLLMWL.",
-    ".......LLMMMMWL.",
-    ".......MMMMMMWL.",
-    ".......DDMMMMWL.",
-    ".........DDDMWL.",
-    "............DD..",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-];
-
-const DIAMOND_AXE: [&str; 16] = [
-    "................",
-    "............WW..",
-    ".........LLMMW..",
-    ".........MMMW...",
-    ".........MMW....",
-    ".........MMW....",
-    ".........MMMW...",
-    ".........DMMMW..",
-    ".........DDDDW..",
-    "............DW..",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-];
-
-const COPPER_SHOVEL: [&str; 16] = [
-    "...........W....",
-    "..........LWW...",
-    ".........LLMWW..",
-    "........LLMMMWL.",
-    ".......LLMMMMMLL",
-    "........MMDMMDD.",
-    "........MDMMDD..",
-    ".........MMDD...",
-    "...........D....",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-];
-
-const DIAMOND_SHOVEL: [&str; 16] = [
-    "..............WW",
-    "............WWMW",
-    "..........WWMMMD",
-    ".........LMMWMD.",
-    ".........LMWMMD.",
-    ".........MWMMD..",
-    ".........WMMD...",
-    ".........MDD....",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
-    "................",
 ];
 
 const COPPER_BLOCK: [&str; 16] = [
@@ -1067,29 +950,6 @@ fn face(rows: &[&str; N], palette: Palette) -> Vec<Rgba> {
     s.0.to_vec()
 }
 
-/// A pick from one arm of its head, mirrored over the handle as [`pick_head`] is.
-fn drawn_pick(arm: &[&str; N], palette: Palette) -> Vec<Rgba> {
-    let mut head = Sprite::new();
-    draw(&mut head, arm, palette);
-    mirror_over_handle(&mut head);
-    let mut s = Sprite::new();
-    handle(&mut s, 2, 9);
-    for (dst, src) in s.0.iter_mut().zip(head.0) {
-        if src[3] != 0 {
-            *dst = src;
-        }
-    }
-    s.outlined()
-}
-
-/// An axe or a shovel: the handle up to `to`, and the drawn head over it.
-fn drawn_tool(head: &[&str; N], palette: Palette, to: i32) -> Vec<Rgba> {
-    let mut s = Sprite::new();
-    handle(&mut s, 2, to);
-    draw(&mut s, head, palette);
-    s.outlined()
-}
-
 /// What a chest is made of (`shots/chest`): the same frame, lid seam and latch,
 /// in three looks that are judged side by side. `CHEST_VARIANT=a|b|c`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1269,31 +1129,14 @@ fn main() {
     // blocks of coal, copper, gold, diamond and emerald.
     save(&dir, "item_copper_ingot", &drawn(&COPPER_INGOT, COPPER));
     save(&dir, "item_gold_ingot", &drawn(&GOLD_INGOT, GOLD));
-    for (metal, palette, pick, axe, shovel) in [
-        ("copper", COPPER, &COPPER_PICK, &COPPER_AXE, &COPPER_SHOVEL),
-        (
-            "diamond",
-            DIAMOND,
-            &DIAMOND_PICK,
-            &DIAMOND_AXE,
-            &DIAMOND_SHOVEL,
-        ),
-    ] {
+    for (name, m) in [("copper", COPPER_TOOLS), ("diamond", DIAMOND_TOOLS)] {
         save(
             &dir,
-            &format!("item_{metal}_pick"),
-            &drawn_pick(pick, palette),
+            &format!("item_{name}_pick"),
+            &pick(m.head, m.light, m.dark),
         );
-        save(
-            &dir,
-            &format!("item_{metal}_axe"),
-            &drawn_tool(axe, palette, 10),
-        );
-        save(
-            &dir,
-            &format!("item_{metal}_shovel"),
-            &drawn_tool(shovel, palette, 9),
-        );
+        save(&dir, &format!("item_{name}_axe"), &axe(m));
+        save(&dir, &format!("item_{name}_shovel"), &shovel(m));
     }
     save(
         &dir,

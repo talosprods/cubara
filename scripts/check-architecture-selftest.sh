@@ -131,6 +131,7 @@ check_fixture rule3_climate_inputs "$ARCH_SCRIPT" crates/world/src/worldgen/clim
 check_fixture rule3_water_before_biomes "$ARCH_SCRIPT" crates/world/src/worldgen/map/maps.rs offending.rs "the maps or the climate read a biome"
 check_fixture rule2_static "$ARCH_SCRIPT" crates/server/src/lib.rs offending.rs "global mutable state"
 check_fixture rule2_test_land_module "$ARCH_SCRIPT" crates/world/src/worldgen/mod.rs offending.rs "the picture tests' old land compiled into the game"
+check_fixture rule2_test_caves_module "$ARCH_SCRIPT" crates/world/src/worldgen/mod.rs offending.rs "the picture tests' old land compiled into the game"
 check_fixture rule2_test_land_dep "$ARCH_SCRIPT" crates/server/Cargo.toml offending.toml "the picture tests' old land switched on outside the tests"
 check_fixture rule2_test_land_default "$ARCH_SCRIPT" crates/world/Cargo.toml offending.toml "the picture tests' old land switched on outside the tests"
 check_fixture rule3_4_cargo_dep "$ARCH_SCRIPT" crates/sim/Cargo.toml offending.toml "GPU/windowing dependency in a data or simulation crate"
