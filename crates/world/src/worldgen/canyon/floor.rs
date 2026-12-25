@@ -586,8 +586,8 @@ impl Floor {
 
     /// The first column of every cell of [`LIST`] blocks that the record has nodes for.
     pub(crate) fn cells(&self) -> impl Iterator<Item = [i32; 2]> + '_ {
-        let known = (0..self.at.len()).filter(|k| self.at[*k] != NO_CELL);
-        known.map(|k| {
+        let known = (0..self.at.len()).filter(move |k| self.at[*k] != NO_CELL);
+        known.map(move |k| {
             let [i, j] = [k % self.w, k / self.w].map(|v| v as i32 * LIST);
             [self.x0 + i, self.z0 + j]
         })
