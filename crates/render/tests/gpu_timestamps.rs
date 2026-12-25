@@ -84,6 +84,10 @@ impl Timed {
 /// Frames in a row of a scene with nothing in it, each under its light and seen
 /// by an eye that is in water or not. `None`, and said out loud, without a card
 /// that can time them. The caller holds `gpu_lifecycle::lock`.
+///
+/// Each has its own two queries, and nothing waits for one before the last is
+/// handed in: a card that waits goes to sleep, and an Apple chip then takes
+/// 0.4 ms over a frame with nothing in it.
 fn timed_frames(test_name: &str, frames: &[(Lighting, bool)]) -> Option<Vec<Timed>> {
     let (device, queue) = match test_device() {
         TestDevice::Device(device, queue) => (device, queue),
@@ -100,17 +104,18 @@ fn timed_frames(test_name: &str, frames: &[(Lighting, bool)]) -> Option<Vec<Time
     let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
         label: Some("test-query-set"),
         ty: wgpu::QueryType::Timestamp,
-        count: 2,
+        count: 2 * frames.len() as u32,
     });
+    let size = 16 * frames.len() as u64;
     let resolve_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("test-resolve"),
-        size: wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT,
+        size,
         usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let read_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("test-read"),
-        size: 16,
+        size,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -152,7 +157,7 @@ fn timed_frames(test_name: &str, frames: &[(Lighting, bool)]) -> Option<Vec<Time
         tree_models,
         mesh_assets.water_paint(cubara_voxel::WaterLook::GAME),
     );
-    let mut frame = |lighting: Lighting, under_water: bool| {
+    let mut frame = |k: u32, lighting: Lighting, under_water: bool| {
         scene.set_camera(
             &device,
             &queue,
@@ -195,62 +200,73 @@ fn timed_frames(test_name: &str, frames: &[(Lighting, bool)]) -> Option<Vec<Time
                 crosshair: false,
                 gpu_timestamps: Some(GpuTimestamps {
                     query_set: &query_set,
-                    begin: 0,
-                    end: 1,
+                    begin: 2 * k,
+                    end: 2 * k + 1,
                 }),
             },
         );
-        encoder.resolve_query_set(&query_set, 0..2, &resolve_buffer, 0);
-        encoder.copy_buffer_to_buffer(&resolve_buffer, 0, &read_buffer, 0, 16);
         queue.submit(std::iter::once(encoder.finish()));
-
-        // One write, one read: `TimestampRing`'s own unit tests (`gpu_timer.rs`)
-        // already pin the multi-slot bookkeeping; this drives its single-slot
-        // can_write/begin_mapping/mark_ready/take_ready protocol against a real
-        // `map_async` this time, via a flag the callback sets (the same shape
-        // `bench.rs`'s `GpuTimer::begin_read` uses with `Arc<Mutex<TimestampRing>>`,
-        // simplified to one slot here since this test is about the timestamps,
-        // not the ring).
-        let mut ring = TimestampRing::new(1);
-        ring.begin_mapping(0);
-        let mapped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mapped_writer = std::sync::Arc::clone(&mapped);
-        read_buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| {
-                r.expect("map readback");
-                mapped_writer.store(true, std::sync::atomic::Ordering::Release);
-            });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !mapped.load(std::sync::atomic::Ordering::Acquire) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "GPU map did not complete within 10s -- likely hung"
-            );
-            let _ = device.poll(wgpu::PollType::Poll);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        ring.mark_ready(0);
-        assert!(ring.take_ready(0));
-
-        let data = read_buffer
-            .slice(..)
-            .get_mapped_range()
-            .expect("read back mapped range");
-        let raw: &[u64] = bytemuck::cast_slice(&data);
-        let (begin, end) = (raw[0], raw[1]);
-        drop(data);
-        read_buffer.unmap();
-        Timed {
-            encoded,
-            begin,
-            end,
-        }
+        encoded
     };
+    let encoded: Vec<_> = (0..)
+        .zip(frames)
+        .map(|(k, &(light, wet))| frame(k, light, wet))
+        .collect();
+
+    // Metal does not wait for the passes before it resolves what they write: in
+    // a frame's own encoder it read the frame before, or nothing.
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the frames are drawn");
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("test-resolve-encoder"),
+    });
+    encoder.resolve_query_set(&query_set, 0..2 * frames.len() as u32, &resolve_buffer, 0);
+    encoder.copy_buffer_to_buffer(&resolve_buffer, 0, &read_buffer, 0, size);
+    queue.submit(std::iter::once(encoder.finish()));
+
+    // One write, one read: `TimestampRing`'s own unit tests (`gpu_timer.rs`)
+    // already pin the multi-slot bookkeeping; this drives its single-slot
+    // can_write/begin_mapping/mark_ready/take_ready protocol against a real
+    // `map_async` this time, via a flag the callback sets (the same shape
+    // `bench.rs`'s `GpuTimer::begin_read` uses with `Arc<Mutex<TimestampRing>>`,
+    // simplified to one slot here since this test is about the timestamps,
+    // not the ring).
+    let mut ring = TimestampRing::new(1);
+    ring.begin_mapping(0);
+    let mapped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mapped_writer = std::sync::Arc::clone(&mapped);
+    read_buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |r| {
+            r.expect("map readback");
+            mapped_writer.store(true, std::sync::atomic::Ordering::Release);
+        });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !mapped.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "GPU map did not complete within 10s -- likely hung"
+        );
+        let _ = device.poll(wgpu::PollType::Poll);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    ring.mark_ready(0);
+    assert!(ring.take_ready(0));
+
+    let data = read_buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("read back mapped range");
+    let times: &[[u64; 2]] = bytemuck::cast_slice(&data);
+    let timed = encoded.into_iter().zip(times);
     Some(
-        frames
-            .iter()
-            .map(|&(light, wet)| frame(light, wet))
+        timed
+            .map(|(encoded, &[begin, end])| Timed {
+                encoded,
+                begin,
+                end,
+            })
             .collect(),
     )
 }
@@ -284,8 +300,8 @@ fn a_frames_time_has_the_skys_own_passes_in_it() {
     let _gpu = gpu_lifecycle::lock();
     // A clear sky under a clock that stands still, and jumps by an hour now and
     // then: the first frame of each hour draws the finished sky, the next one
-    // nothing. Many of them: a graphics chip that is waking up, or that draws
-    // for another program too, has stretched three empty frames out of three.
+    // nothing. Many of them, for a graphics chip that draws for another program
+    // too stretches some.
     let hour = |hour: u8| Sky::at(f32::from(hour) / 24.0);
     let mut frames: Vec<_> = [10, 10, 11, 11, 12, 12, 13, 13]
         .repeat(5)
