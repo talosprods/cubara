@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:diamond_axe_left",
+    pattern: [
+        "MM",
+        "SM",
+        "S ",
+    ],
+    key: { 'M': "cubara:diamond", 'S': "cubara:stick" },
+    output: (item: "cubara:diamond_axe", count: 1),
+)

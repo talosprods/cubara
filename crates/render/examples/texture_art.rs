@@ -198,7 +198,12 @@ fn pick_head(s: &mut Sprite, head: [u8; 3], light: [u8; 3], dark: [u8; 3]) {
             s.set(x, ny, head);
         }
     }
-    // The other arm: the same pixels, mirrored over the handle's line.
+    mirror_over_handle(s);
+}
+
+/// The other arm of a pick: every pixel of one side, mirrored over the handle's
+/// line, where nothing is drawn yet.
+fn mirror_over_handle(s: &mut Sprite) {
     let n = N as i32;
     for y in 0..n {
         for x in 0..n {
@@ -701,6 +706,390 @@ fn ore(rock_index: usize, lump: [u8; 3], lit: f32) -> Vec<Rgba> {
     out
 }
 
+// Copper, gold, gems and coal (`ORES_AND_TOOLS.md` steps 5 and 6) are drawn texel
+// by texel: a row of letters a row of texels, `.` for none, the colours in a
+// palette beside them. A tool's head has a shape of its own as well as its
+// colour (§14): copper is thick with blunt square ends, diamond thin and sharp
+// with a white edge.
+
+/// The colour each letter of a drawing stands for.
+type Palette = &'static [(u8, [u8; 3])];
+
+const COPPER: Palette = &[
+    (b'M', [222, 108, 52]),
+    (b'L', [255, 172, 112]),
+    (b'D', [146, 60, 28]),
+    (b'W', [255, 224, 190]),
+];
+const GOLD: Palette = &[
+    (b'M', [240, 188, 24]),
+    (b'L', [255, 238, 120]),
+    (b'D', [168, 112, 4]),
+    (b'W', [255, 252, 220]),
+];
+const DIAMOND: Palette = &[
+    (b'M', [112, 220, 200]),
+    (b'L', [204, 255, 240]),
+    (b'D', [36, 138, 138]),
+    (b'W', [255, 255, 255]),
+];
+const COPPER_BLOCK_TONES: Palette = &[
+    (b'M', [214, 104, 52]),
+    (b'm', [200, 94, 46]),
+    (b'L', [252, 160, 104]),
+    (b'D', [132, 54, 26]),
+    (b'W', [255, 214, 180]),
+];
+const GOLD_BLOCK_TONES: Palette = &[
+    (b'M', [236, 184, 22]),
+    (b'm', [222, 168, 16]),
+    (b'L', [255, 236, 112]),
+    (b'D', [164, 108, 4]),
+    (b'W', [255, 252, 220]),
+];
+const COAL_BLOCK_TONES: Palette = &[
+    (b'M', [30, 30, 36]),
+    (b'D', [10, 10, 14]),
+    (b'L', [96, 110, 136]),
+    (b'W', [196, 216, 244]),
+];
+const DIAMOND_BLOCK_TONES: Palette = &[
+    (b'M', [112, 214, 196]),
+    (b'm', [84, 188, 176]),
+    (b'L', [186, 250, 234]),
+    (b'D', [42, 134, 136]),
+    (b'W', [244, 255, 253]),
+];
+const EMERALD_BLOCK_TONES: Palette = &[
+    (b'M', [32, 168, 84]),
+    (b'm', [22, 136, 68]),
+    (b'L', [118, 228, 156]),
+    (b'D', [10, 86, 44]),
+    (b'W', [214, 255, 228]),
+];
+const COAL_TONES: Palette = &[
+    (b'M', [30, 30, 36]),
+    (b'D', [12, 12, 16]),
+    (b'L', [92, 108, 134]),
+    (b'W', [200, 220, 248]),
+];
+
+const COPPER_PICK: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    "..LL............",
+    "..MMLLLLLL......",
+    "..DDMMMMMWL.....",
+    "......DDMMWL....",
+    "..........MML...",
+    "..........DMML..",
+    "...........DML..",
+    "...........DML..",
+    "...........DML..",
+    "...........MMML.",
+    "...........DDDD.",
+    "................",
+    "................",
+];
+
+const DIAMOND_PICK: [&str; 16] = [
+    "................",
+    "................",
+    "......WWL.......",
+    "........MWWW....",
+    ".........MMMW...",
+    "..........DMMW..",
+    "...........DMW..",
+    "...........DMW..",
+    "............DML.",
+    "............DML.",
+    "............DML.",
+    "............DMM.",
+    ".............DW.",
+    "..............W.",
+    "................",
+    "................",
+];
+
+const COPPER_AXE: [&str; 16] = [
+    "................",
+    "................",
+    ".........LLLLL..",
+    ".........MMMMML.",
+    ".......LLMWMMML.",
+    ".......MMMMMMML.",
+    ".......DDMWMMML.",
+    ".........MMMMMD.",
+    ".........DDDDD..",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+const DIAMOND_AXE: [&str; 16] = [
+    "................",
+    "............WW..",
+    ".........LLMMW..",
+    ".........MMMW...",
+    ".........MMW....",
+    ".........MMW....",
+    ".........MMMW...",
+    ".........DMMMW..",
+    ".........DDDDW..",
+    "............DW..",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+const COPPER_SHOVEL: [&str; 16] = [
+    "................",
+    "................",
+    "...........LL...",
+    "..........LMML..",
+    ".........LMWMML.",
+    "........LMMMMMD.",
+    ".........MMMMD..",
+    "..........MMD...",
+    "...........D....",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+const DIAMOND_SHOVEL: [&str; 16] = [
+    "..............WW",
+    "............WWMW",
+    "..........WWMMMD",
+    ".........LMMWMD.",
+    ".........LMWMMD.",
+    ".........MWMMD..",
+    ".........WMMD...",
+    ".........MDD....",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+const COPPER_BLOCK: [&str; 16] = [
+    "LLLLLLLDLLLLLLLD",
+    "LMMMMmmDLMMMmMMD",
+    "LMMmMmMDLmMMMMMD",
+    "LmMWDmmDLMmWDMMD",
+    "LmMDDMMDLMMDDmmD",
+    "LmMMMMmDLMMMMMMD",
+    "LMMMmMMDLMmmMMmD",
+    "DDDDDDDDDDDDDDDD",
+    "LLLLLLLDLLLLLLLD",
+    "LMMMMMMDLMMmMMMD",
+    "LMMMMMmDLMmMmMMD",
+    "LMMWDMMDLMMWDMMD",
+    "LMmDDMmDLMMDDMMD",
+    "LMmMMMMDLMmMmMMD",
+    "LmMMMMmDLMMmmMMD",
+    "DDDDDDDDDDDDDDDD",
+];
+
+const GOLD_BLOCK: [&str; 16] = [
+    "LLLLLLLLLLLLLLLL",
+    "LmmMMMMMMmMMmMMD",
+    "LmMMmMMMmMMMMMMD",
+    "LMMDDDDDDDDDDMmD",
+    "LMMDMMLLMmMMLMMD",
+    "LMMDMLLMmMMMLmmD",
+    "LMmDLLMmMMMMLmMD",
+    "LMMDLMmMMMMMLMmD",
+    "LMMDMmMMMMMMLmMD",
+    "LMMDmMMMMMMMLMMD",
+    "LMMDMMMMMMMMLMMD",
+    "LMMDMMMMMMMMLMmD",
+    "LMmDLLLLLLLLLmMD",
+    "LmMMmMMmMMMMMmMD",
+    "LmMMmMMmmmmmMMMD",
+    "LDDDDDDDDDDDDDDD",
+];
+
+const COAL_BLOCK: [&str; 16] = [
+    "DDDDDDDDDDDDDDDD",
+    "DMMMLDDDMMMMMDDD",
+    "DMMWMMDDMMWLMMDD",
+    "DMMMMMDDMMMMMMMD",
+    "DDMMMDDDDMMMMMDD",
+    "DDDDDDLLDDDDDDDD",
+    "DDDMMMMMMDDDMMLD",
+    "DDMMWLMMMMDMMWMD",
+    "DMMMMMMMMDDMMMMD",
+    "DMMMMMMDDDDMMMDD",
+    "DDMMMDDDDDDDDDDD",
+    "DDDDDDDMMMMDDDMM",
+    "DMLMDDMMWLMMDDMM",
+    "DMMMDDMMMMMMDDMD",
+    "DDMDDDDMMMMDDDDD",
+    "DDDDDDDDDDDDDDDD",
+];
+
+const DIAMOND_BLOCK: [&str; 16] = [
+    "WWWWWWWWWWWWWWWW",
+    "WLLLLLLDLMMMMMMD",
+    "WLLLLLDLMLMMMMMD",
+    "WLLLLDLLMMLMMMMD",
+    "WLLLDLLLMMMLMMMD",
+    "WLLDLLLLMMMMLMMD",
+    "WLDLLLLWLMMMMLMD",
+    "WDLLLLWWLLMMMMLD",
+    "WDMMMMLLLLmmmmDD",
+    "WMDMMMMLLmmmmDmD",
+    "WMMDMMMMmmmmDmmD",
+    "WMMMDMMMmmmDmmmD",
+    "WMMMMDMMmmDmmmmD",
+    "WMMMMMDMmDmmmmmD",
+    "WMMMMMMDDmmmmmmD",
+    "WDDDDDDDDDDDDDDD",
+];
+
+const EMERALD_BLOCK: [&str; 16] = [
+    "DDDLLLLLLLLLLDDD",
+    "DDMMMMMMMMMMMMDD",
+    "DMMMMMMMMMMMMmmD",
+    "LMMDDDDDDDDDLmmD",
+    "LMMDMMMMMMMMLmmD",
+    "LMMDMWWMMMMMLmmD",
+    "LMMDMWMMMMMmLmmD",
+    "LMMDMMMMMMmmLmmD",
+    "LMMDMMMMMmmmLmmD",
+    "LMMDMMMMmmmmLmmD",
+    "LMMDMMMmmmmmLmmD",
+    "LMMDMMmmmmmmLmmD",
+    "LMMLLLLLLLLLLmmD",
+    "DMmmmmmmmmmmmmmD",
+    "DDmmmmmmmmmmmmDD",
+    "DDDDDDDDDDDDDDDD",
+];
+
+const COPPER_INGOT: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "....LLLLLLLL....",
+    "...LWWLLLLLLL...",
+    "..LLLLLLLLLLLL..",
+    "..MMMMMMMMMMMM..",
+    "..MMDMMMMMMDMM..",
+    "...DDDDDDDDDD...",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+const GOLD_INGOT: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    "................",
+    ".....LLLLLL.....",
+    "....LWWLLLLL....",
+    "....LLLLLLLL....",
+    "...MMMMMMMMMM...",
+    "...MMMDDDDMMM...",
+    "..MMMMDLLDMMMM..",
+    "..MMMMMMMMMMMM..",
+    ".DDDDDDDDDDDDDD.",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+const COAL: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    "................",
+    "......LLL.......",
+    "....LLMMWL......",
+    "...LMWMMMDLL....",
+    "...LMMMMDMMWM...",
+    "...MMMMDMMMMMD..",
+    "...DMMDMMMMMDD..",
+    "....DDLMWMMDD...",
+    ".....MMMMMDD....",
+    "......DDDD......",
+    "................",
+    "................",
+    "................",
+];
+
+/// Draws `rows` onto `s`; a `.` leaves what is there.
+fn draw(s: &mut Sprite, rows: &[&str; N], palette: Palette) {
+    for (y, row) in rows.iter().enumerate() {
+        for (x, letter) in row.bytes().enumerate().filter(|&(_, c)| c != b'.') {
+            let (_, colour) = palette
+                .iter()
+                .find(|(l, _)| *l == letter)
+                .unwrap_or_else(|| panic!("no colour for {}", letter as char));
+            s.set(x as i32, y as i32, *colour);
+        }
+    }
+}
+
+/// An ingot or a lump: the drawing alone, with the icons' dark rim.
+fn drawn(rows: &[&str; N], palette: Palette) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    draw(&mut s, rows, palette);
+    s.outlined()
+}
+
+/// A block's face: the drawing fills the tile, with no rim.
+fn face(rows: &[&str; N], palette: Palette) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    draw(&mut s, rows, palette);
+    s.0.to_vec()
+}
+
+/// A pick from one arm of its head, mirrored over the handle as [`pick_head`] is.
+fn drawn_pick(arm: &[&str; N], palette: Palette) -> Vec<Rgba> {
+    let mut head = Sprite::new();
+    draw(&mut head, arm, palette);
+    mirror_over_handle(&mut head);
+    let mut s = Sprite::new();
+    handle(&mut s, 2, 9);
+    for (dst, src) in s.0.iter_mut().zip(head.0) {
+        if src[3] != 0 {
+            *dst = src;
+        }
+    }
+    s.outlined()
+}
+
+/// An axe or a shovel: the handle up to `to`, and the drawn head over it.
+fn drawn_tool(head: &[&str; N], palette: Palette, to: i32) -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    handle(&mut s, 2, to);
+    draw(&mut s, head, palette);
+    s.outlined()
+}
+
 /// What a chest is made of (`shots/chest`): the same frame, lid seam and latch,
 /// in three looks that are judged side by side. `CHEST_VARIANT=a|b|c`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -873,14 +1262,60 @@ fn main() {
         [140, 122, 96],
     ];
     save(&dir, "item_raw_gold", &nugget(0x0012_0A20, raw_gold));
-    let coal = [[26, 26, 30], [42, 42, 48], [62, 62, 70], [34, 32, 36]];
-    save(&dir, "item_coal", &nugget(0x0012_0A21, coal));
+    save(&dir, "item_coal", &drawn(&COAL, COAL_TONES));
     let power = [[150, 10, 14], [214, 20, 24], [255, 74, 60]];
     save(&dir, "item_power_dust", &dust(0x0012_0A22, power));
+    // Steps 5 and 6: copper with its tools, gold, the diamond tools and the
+    // blocks of coal, copper, gold, diamond and emerald.
+    save(&dir, "item_copper_ingot", &drawn(&COPPER_INGOT, COPPER));
+    save(&dir, "item_gold_ingot", &drawn(&GOLD_INGOT, GOLD));
+    for (metal, palette, pick, axe, shovel) in [
+        ("copper", COPPER, &COPPER_PICK, &COPPER_AXE, &COPPER_SHOVEL),
+        (
+            "diamond",
+            DIAMOND,
+            &DIAMOND_PICK,
+            &DIAMOND_AXE,
+            &DIAMOND_SHOVEL,
+        ),
+    ] {
+        save(
+            &dir,
+            &format!("item_{metal}_pick"),
+            &drawn_pick(pick, palette),
+        );
+        save(
+            &dir,
+            &format!("item_{metal}_axe"),
+            &drawn_tool(axe, palette, 10),
+        );
+        save(
+            &dir,
+            &format!("item_{metal}_shovel"),
+            &drawn_tool(shovel, palette, 9),
+        );
+    }
+    save(
+        &dir,
+        "copper_block",
+        &face(&COPPER_BLOCK, COPPER_BLOCK_TONES),
+    );
+    save(&dir, "gold_block", &face(&GOLD_BLOCK, GOLD_BLOCK_TONES));
+    save(&dir, "coal_block", &face(&COAL_BLOCK, COAL_BLOCK_TONES));
+    save(
+        &dir,
+        "diamond_block",
+        &face(&DIAMOND_BLOCK, DIAMOND_BLOCK_TONES),
+    );
+    save(
+        &dir,
+        "emerald_block",
+        &face(&EMERALD_BLOCK, EMERALD_BLOCK_TONES),
+    );
     save(
         &dir,
         "item_diamond",
-        &gem(false, [190, 242, 252], [92, 206, 236], [36, 138, 190]),
+        &gem(false, [210, 255, 244], [120, 226, 212], [44, 150, 150]),
     );
     save(
         &dir,

@@ -104,30 +104,38 @@ impl Rig {
     }
 }
 
-/// `(held, block, ticks)`: §4.1's ladder from the shipped files. Tier 3 is the
-/// iron pick of before, which stays until RL 7 (§12.3).
+/// `(held, block, ticks)`: §4.1's ladder from the shipped files. Tier 3 is copper's,
+/// and the iron pick of before, which stays until RL 7 (§12.3).
 const LADDER: &[(Option<&str>, &str, u32)] = &[
     // Rock (135): the pick.
     (None, "cubara:stone", 135),
     (Some("cubara:wooden_pick"), "cubara:stone", 68),
     (Some("cubara:stone_pick"), "cubara:stone", 34),
     (Some("cubara:iron_pick"), "cubara:stone", 23),
+    (Some("cubara:copper_pick"), "cubara:stone", 23),
+    (Some("cubara:diamond_pick"), "cubara:stone", 14),
     (Some("cubara:steel_pick"), "cubara:stone", 17),
     // Ore (210).
     (None, "cubara:iron_ore", 210),
     (Some("cubara:wooden_pick"), "cubara:iron_ore", 105),
     (Some("cubara:stone_pick"), "cubara:iron_ore", 53),
     (Some("cubara:iron_pick"), "cubara:iron_ore", 35),
+    (Some("cubara:copper_pick"), "cubara:iron_ore", 35),
+    (Some("cubara:diamond_pick"), "cubara:iron_ore", 21),
     (Some("cubara:steel_pick"), "cubara:iron_ore", 27),
     // Wood (90): the axe.
     (None, "cubara:oak_log", 90),
     (Some("cubara:wooden_axe"), "cubara:oak_log", 45),
     (Some("cubara:stone_axe"), "cubara:oak_log", 23),
     (Some("cubara:steel_axe"), "cubara:oak_log", 12),
+    (Some("cubara:copper_axe"), "cubara:oak_log", 15),
+    (Some("cubara:diamond_axe"), "cubara:oak_log", 9),
     // Soil (45): the shovel.
     (None, "cubara:soil", 45),
     (Some("cubara:wooden_shovel"), "cubara:soil", 23),
     (Some("cubara:stone_shovel"), "cubara:soil", 12),
+    (Some("cubara:copper_shovel"), "cubara:soil", 8),
+    (Some("cubara:diamond_shovel"), "cubara:soil", 5),
     (Some("cubara:steel_shovel"), "cubara:soil", 6),
 ];
 
