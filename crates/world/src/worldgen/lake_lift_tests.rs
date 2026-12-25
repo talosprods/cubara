@@ -8,6 +8,15 @@ use super::map::cache::RegionKey;
 use super::map::lakes::{Lake, LAKE_LIFT_REACH, LAKE_REACH};
 use super::map::maps::Maps;
 use super::{WorldGen, SEA_LEVEL};
+use crate::canyon::floor::Floors;
+
+/// The game's world without the canyons' floors. These rules are the lakes' and the
+/// lift's, and a floor brings water of its own (a river) or takes the river's away (a
+/// dry one), which would read as theirs.
+fn without_floors(seed: u64) -> WorldGen {
+    let maps = Maps::with_canyon_floors(super::maps_seed(seed), Floors::Valley);
+    WorldGen::with_maps(seed, maps)
+}
 
 /// The lakes of map levels 0 to 2 round the origin that are not dry, each once.
 fn lakes_round(gen: &WorldGen) -> Vec<Lake> {
@@ -79,7 +88,7 @@ fn every_lake_under_a_canyons_lift_holds_no_water_and_all_beside_it_are_whole() 
 fn the_rule_of_the_lift(under: usize, beside: usize) {
     let mut whole_all = 0;
     for seed in [1000u64, 2000, 3000] {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let (lifted, left): (Vec<Lake>, Vec<Lake>) = lakes_round(&gen)
             .into_iter()
             .partition(|l| meets(&gen, l, 0.0));
@@ -230,7 +239,7 @@ fn river_under_dropped(
     use crate::worldgen::map::node::wet_state;
     let (mut points, mut dry, mut plateau, mut lakes_looked_at) = (0usize, 0usize, 0usize, 0);
     for &seed in seeds {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let mut near = Near::default();
         let mut taken: Vec<Lake> = lakes_round(&gen)
@@ -365,7 +374,7 @@ fn the_joints_into_the_lakes_measured() {
     let mut rows = [[0usize; 4]; 4];
     let mut worst = [0i32; 4];
     for seed in [1000u64, 2000, 3000] {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let mut near = hydro::Near::default();
         for l in wet_lakes(&gen) {
@@ -589,7 +598,7 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
     use crate::worldgen::map::SPACING;
     let (mut judged, mut raised, mut valley) = (0usize, 0usize, 0usize);
     for seed in [1000u64, 2000] {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let old = hy.clone().walking(0);
         let (mut near, mut was) = (hydro::Near::default(), hydro::Near::default());
