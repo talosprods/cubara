@@ -972,7 +972,7 @@ fn meeting(gen: &WorldGen, x: i32, z: i32) -> Option<(i32, i32)> {
             let o = gen.column(x + dx * r, z + dz * r);
             if let (0, Some(t)) = (o.flow, o.water_top) {
                 if t != SEA_LEVEL
-                    && best.map_or(true, |b| (t - river_top).abs() > (b.0 - b.1).abs())
+                    && best.is_none_or(|b| (t - river_top).abs() > (b.0 - b.1).abs())
                 {
                     best = Some((t, river_top));
                 }
@@ -1370,7 +1370,6 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
             }
         }
     }
-    let t0 = std::time::Instant::now();
     let (mut lshore, mut own_shore, mut census) = (Vec::new(), Vec::new(), Census::default());
     for l in &lakes {
         let mut pts = shore(l, ((l.r / 40.0) as usize).clamp(24, 160));
@@ -1402,7 +1401,6 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
         }
         lshore.extend(pts);
     }
-    eprintln!("lakes' shores: {:.1} s", t0.elapsed().as_secs_f64());
     let mut bshore = Vec::new();
     for p in pan_list
         .iter()
@@ -1417,16 +1415,13 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
         bshore.extend(pan_shore(gen, &part));
     }
     bshore.retain(inside);
-    eprintln!("basins' shores: {:.1} s", t0.elapsed().as_secs_f64());
-    let out = Square {
+    Square {
         lakes: places_of_meeting(gen, &lshore),
         basins: places_of_meeting(gen, &bshore),
         lake_pits: pits_round(gen, &own_shore),
         basin_pits: pits_round(gen, &bshore),
         census,
-    };
-    eprintln!("counted: {:.1} s", t0.elapsed().as_secs_f64());
-    out
+    }
 }
 
 /// The basins that hold water and touch the square of `half` blocks each way round `c`.
@@ -1544,16 +1539,9 @@ fn no_still_water_stands_two_blocks_off_a_river_beside_it() {
     let mut wrong = Vec::new();
     for (seed, c, least) in SQUARES {
         let gen = WorldGen::new(seed);
-        let t0 = std::time::Instant::now();
         let pan_list = wet_pans_in(&gen, c, SQUARE_HALF);
-        eprintln!(
-            "{} basins: {:.1} s",
-            pan_list.len(),
-            t0.elapsed().as_secs_f64()
-        );
         let sq = square(&gen, &pan_list, c, SQUARE_HALF);
         report_square("", seed, SQUARE_HALF, &sq);
-        println!("seed {seed}: {:.1} s", t0.elapsed().as_secs_f64());
         let all: Vec<Meeting> = sq.lakes.iter().chain(&sq.basins).copied().collect();
         assert!(
             all.len() >= least && sq.lake_pits.0 >= 1_000 && sq.census.mouths >= 5,
@@ -1750,13 +1738,9 @@ fn the_still_water_beside_rivers_measured() {
             areas = vec![("site", [v[0], v[1]])];
         }
         for (name, c) in areas {
-            let t0 = std::time::Instant::now();
             let sq = square(&gen, &pan_list, c, half);
             report_square(name, seed, half, &sq);
-            println!(
-                "{name} seed {seed} round {c:?}: {:.0} s",
-                t0.elapsed().as_secs_f64()
-            );
+            println!("{name} seed {seed} round {c:?}");
         }
     }
 }
