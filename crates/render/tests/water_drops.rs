@@ -1,4 +1,4 @@
-//! The drops that jump up where water falls (`docs/WATER_FLOW.md` section 7.8),
+//! The drops that jump up where water falls (`docs/WATER_FLOW.md` section 7.7),
 //! on screen: each comes down where the water is, one clock is one picture, and
 //! there are none far off, none where nothing falls, and none unless asked for.
 
@@ -129,10 +129,11 @@ fn a_drop_goes_up_and_comes_back_into_the_water() {
                     throws += 1;
                 }
                 (Some([_, y]), None) => {
-                    // The last seen of it is a hundredth of a second old, and
-                    // the picture ends two blocks under the water.
+                    // The last seen of it is up to a twelfth of a second old,
+                    // for it goes to nothing on its way in, and the picture
+                    // ends two blocks under the water.
                     let ends = f64::max(-below, -2.0);
-                    let step = 0.12 + 0.01 * (2.0 * 16.0 * (most - ends)).sqrt();
+                    let step = 0.12 + 0.08 * (2.0 * 16.0 * (most - ends)).sqrt();
                     assert!(
                         (y - ends).abs() < step,
                         "{kind:?}: gone at {y} over the water"
@@ -260,7 +261,67 @@ fn where_nothing_falls_nothing_changes() {
     renderer.apply_node_updates([], [over]);
     assert_eq!(seen(&mut renderer, 5.0), 0, "drops of water not drawn");
 
+    // The same chunk meshed anew, its fall gone.
     put(&mut renderer, foot, 8);
-    put(&mut renderer, foot, 0);
+    let calm = sea_node(NODE, [0; 3], sea_quad_at(SURFACE, Vec::new()));
+    renderer.apply_node_updates([], [calm]);
     assert_eq!(seen(&mut renderer, 5.0), 0, "drops of a fall that is gone");
+}
+
+/// The drops go dark with the water: none glows at night.
+#[test]
+fn drops_are_as_dark_as_the_night() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("drops_are_as_dark_as_the_night") else {
+        return;
+    };
+    put(&mut renderer, SplashKind::Foot { blocks: 4 }, 16);
+    // The brightest of the pixels that are drops, noon over midnight.
+    let [noon, night] = [0.5, 0.0].map(|hour| {
+        renderer.set_hour(hour);
+        let bare = from(&mut renderer, 3.0, NO_JOIN);
+        let shot = from(&mut renderer, 3.0, drops(1.25));
+        let (shot, bare) = (shot.as_chunks::<4>().0, bare.as_chunks::<4>().0);
+        let theirs = shot.iter().zip(bare).filter(|(a, b)| a != b);
+        theirs.map(|(p, _)| p[1]).max().expect("drops")
+    });
+    assert!(noon > 180, "{noon} at noon");
+    assert!(night < noon / 2, "{night} at midnight, {noon} at noon");
+}
+
+/// Ground between the eye and the drops hides them.
+#[test]
+fn ground_hides_drops() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("ground_hides_drops") else {
+        return;
+    };
+    put(&mut renderer, SplashKind::Foot { blocks: 4 }, 16);
+    assert!(seen(&mut renderer, 5.0) > 0);
+    // A wall two blocks in front of them, wider and higher than the view.
+    let corner = |x, y| {
+        let z = 8 + 2;
+        cubara_voxel::Vertex::new(x, y, z, 3, cubara_voxel::Face::PosZ, 0, 0, 0)
+    };
+    let mut mesh = cubara_voxel::Mesh {
+        vertices: vec![corner(0, 0), corner(16, 0), corner(16, 16), corner(0, 16)],
+        indices: vec![0, 1, 2, 2, 3, 0],
+        ..Default::default()
+    };
+    mesh.group_by_face();
+    let wall = cubara_render::MeshedNode {
+        mesh,
+        water: None,
+        local_aabb: cubara_render::culling::Aabb::new(Vec3::ZERO, Vec3::splat(16.0)),
+        ..sea_node(
+            NodeId {
+                pos: [1, 0, 0],
+                ..NODE
+            },
+            [0; 3],
+            sea_quad_at(1, Vec::new()),
+        )
+    };
+    renderer.apply_node_updates([], [wall]);
+    assert_eq!(seen(&mut renderer, 5.0), 0, "drops through the ground");
 }

@@ -1,4 +1,4 @@
-// Loose drops over water that breaks (`docs/WATER_FLOW.md` 7.8).
+// Loose drops over water that breaks (`docs/WATER_FLOW.md` 7.7).
 //
 // A drop has no memory. Where it is follows from its number, the clock of the
 // water that runs and the place it is thrown from: a throw under gravity,
@@ -37,6 +37,12 @@ const LOOKS = array<vec2<f32>, 4>(
     vec2<f32>(0.0, -1.0),
 );
 const FACE_UP: u32 = 2u;
+// Over which share of its throw, the last of it, a drop goes to nothing; and
+// how far from the foam's blue to white the whitest is. Chosen: the owner finds
+// the white of the water a little much, and a loose square of it is seen as
+// whiter than the threads of it in a fall are.
+const WANES: f32 = 0.35;
+const WHITEST: f32 = 0.4;
 
 // 0 to 1 by the number `n`, another for every `salt`.
 fn chance(n: u32, salt: u32) -> f32 {
@@ -88,11 +94,12 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec2<u32>) ->
     let some = clamp((drops_far - off) / (drops_far - drops_near), 0.0, 1.0);
     let shows = since < life && chance(own, 7u) < some;
 
-    // A square that faces the eye, about a texel of a block wide. One that
-    // falls further than is known goes to nothing on its way.
+    // A square that faces the eye, about a texel of a block wide. It goes to
+    // nothing at the end of its throw, and one that falls further than is known
+    // on all of its way.
     let lost = lip && deep > 7.0;
     let wide = select(0.75, 1.5, chance(throw_, 8u) > 0.75) / 16.0
-        * select(1.0, 1.0 - since / life, lost);
+        * min((1.0 - since / life) * select(1.0 / WANES, 1.0, lost), 1.0);
     let to_eye = normalize(frame.eye.xyz - at);
     let right = normalize(cross(vec3<f32>(0.001, 1.0, 0.0), to_eye));
     var corners = array<vec2<f32>, 6>(
@@ -108,9 +115,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec2<u32>) ->
     if shows {
         out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     }
-    // Lit as the water's top is, and none as white as water that breaks: a
-    // little of it is not seen as white, a loose square of it is.
-    let lit = mix(FOAM_COLOUR, WHITE, 0.7 * chance(own, 9u)) * water_light(FACE_UP);
+    // Lit as the water's top is.
+    let lit = mix(FOAM_COLOUR, WHITE, WHITEST * chance(own, 9u)) * water_light(FACE_UP);
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
     out.color = mix(lit, haze_colour(frame.eye.xyz, world_pos), haze);
     return out;

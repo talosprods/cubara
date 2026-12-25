@@ -1,5 +1,5 @@
 //! The drops that jump up where water falls and where it goes over an edge
-//! (`docs/WATER_FLOW.md` section 7.8).
+//! (`docs/WATER_FLOW.md` section 7.7).
 //!
 //! The mesh of a chunk's water says where ([`Splash`]), and those places are
 //! all there is: `drops.wgsl` works every drop out of its place and the clock.
@@ -93,7 +93,7 @@ impl Drops {
         }
     }
 
-    /// `id`'s places from now on, its corner at the block `origin`.
+    /// `id`'s places in place of any it had, its corner at the block `origin`.
     pub(crate) fn insert(
         &mut self,
         queue: &wgpu::Queue,

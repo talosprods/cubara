@@ -144,6 +144,39 @@ fn before(middle: [i32; 3]) -> (DVec3, Vec3) {
     (at + DVec3::new(0.3, 0.2, 3.0), Vec3::new(0.3, -0.2, -1.0))
 }
 
+/// Water that spreads `way` from a fall's foot, eight blocks of it round
+/// `middle`, and at each corner as far from the foot as it is.
+///
+/// Not one distance for all of a [`sheet`]: that shows the same row of the
+/// tile's texels everywhere, and each time the water has run a texel all of it
+/// changes at once. At a whole block the row is told by the last bit of a sum,
+/// and the frames of two clocks 1/2048 s apart were 10% of the pixels different
+/// on an RTX 4060 -- 9% where the clock starts again, up to 21% at second 100.
+fn pool(way: u32, middle: [i32; 3], foam: u32) -> MeshedNode {
+    let (axis, back) = [(0, false), (1, false), (0, true), (1, true)][(way - SPREADING) as usize];
+    let corners = [[0, 0], [0, 8], [8, 8], [8, 0]].map(|at: [i32; 2]| {
+        let mut halves = [0; 2];
+        halves[axis] = if back {
+            2 * at[axis] - 17
+        } else {
+            2 * at[axis] + 1
+        };
+        halves[axis] = halves[axis].clamp(-15, 15);
+        let [x, z] = at.map(|v| v as u32);
+        river(way, 0)(Vertex::new(x, 0, z, 3, Face::PosY, 0, 0, 0))
+            .with_foam(foam)
+            .with_from_foot(halves)
+    });
+    let mesh = Mesh {
+        vertices: corners.into(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    let origin = [middle[0] - 4, middle[1], middle[2] - 4];
+    let coarser = Vec::new();
+    sea_node(node(0), origin, WaterMesh { mesh, coarser })
+}
+
 /// Every kind of water that runs, with `foam`, and the eye that sees it.
 fn every_running(foam: u32, middle: [i32; 3]) -> Vec<(String, MeshedNode, (DVec3, Vec3))> {
     let mut all = Vec::new();
@@ -152,12 +185,8 @@ fn every_running(foam: u32, middle: [i32; 3]) -> Vec<(String, MeshedNode, (DVec3
         let node = sheet(Face::PosY, middle, |v| water(v).with_foam(foam));
         all.push((format!("way {way}"), node, over(middle)));
     }
-    for (way, halves) in (SPREADING..).zip([[9, 0], [0, 9], [-9, 0], [0, -9]]) {
-        let water = river(way, 0);
-        let node = sheet(Face::PosY, middle, |v| {
-            water(v).with_foam(foam).with_from_foot(halves)
-        });
-        all.push((format!("way {way}"), node, over(middle)));
+    for way in SPREADING..SPREADING + 4 {
+        all.push((format!("way {way}"), pool(way, middle, foam), over(middle)));
     }
     let falls = [Sheet::Fall, Sheet::Strands, Sheet::Mist];
     for (lane, kind) in (0..16).zip(falls.into_iter().cycle()) {
