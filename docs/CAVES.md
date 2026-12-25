@@ -208,7 +208,7 @@ next leave no way round.
   - None where the slope could not be walked, where water is near (64 blocks), on a canyon's own ground, where the floor would lie under the sea's level, or where the
     land would sink by more than `DISTANT_CAVE_DEPTH` (24), which is what the far land allows for. Of nodes beside each other that are all fit, the one with the lowest
     number has it. So no two meet.
-  - That makes about two a square kilometre of land, as many round each of the four eyes of the gate [M]: 1.6 to 1.8, and 1.9 on the tests' land.
+  - That makes about two a square kilometre of land, as many round each of the four eyes of the gate [M]: 1.9 to 2.3, and 2.45 on the tests' land.
   - It is decided once for each node, from the maps alone, and kept. No draw stands before it: the land is choosy enough.
   - *Before this form* it was a bowl: every row of its slope a ring round one middle, a wall of columns each at its own height, and a room of the cave behind its foot. From the
     ground one saw a round pit with organ pipes, and not that a cave went on there.

@@ -224,7 +224,8 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
     let ways = TURNS.map(|(up, _)| [up, up.map(|v| -v)]).concat();
     let (mut asked, mut taken, mut too_deep) = (0, 0, 0);
     let nodes = net.nodes_near([-SIDE / 2; 2], [SIDE / 2 - 1; 2], 0);
-    let depths = [DEPTH[0], (DEPTH[0] + DEPTH[1]) / 2, DEPTH[1]];
+    // (The last is deeper than any: there the land beside the mouth can lie too high.)
+    let depths = [DEPTH[0], (DEPTH[0] + DEPTH[1]) / 2, DEPTH[1], DEEPEST - 2];
     for (depth, (node, mouth)) in depths
         .into_iter()
         .flat_map(|depth| nodes.iter().map(move |&node| (depth, node)))
@@ -647,8 +648,7 @@ fn the_valleys_of_a_jobs_sinkholes_are_made_ready() {
     }
 }
 
-/// The sinkholes and the land in them, bit for bit. (32 of them and `0xbe19_7124_6eac_1b83`
-/// on the land before world version 9.)
+/// The sinkholes and the land in them, bit for bit.
 #[test]
 fn the_sinkholes_are_the_same_on_every_system() {
     let (gen, holes) = land();
@@ -673,5 +673,5 @@ fn the_sinkholes_are_the_same_on_every_system() {
             sum = hash(sum, ground.surface.into(), is_rock);
         }
     }
-    assert_eq!((holes.len(), sum), (35, 0x9e42_04d2_51c6_9764), "{sum:#x}");
+    assert_eq!((holes.len(), sum), (41, 0x49a2_3f2f_ba89_2b4f), "{sum:#x}");
 }
