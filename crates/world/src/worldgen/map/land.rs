@@ -1063,8 +1063,8 @@ impl LandField {
     /// Whether no land but islands lies within [`ISLAND_CLEAR`] of corner
     /// `(i, j)` of the cells of [`STAND_CELL`] blocks: sixteen directions at
     /// eight distances, a quarter further out than a lone island asks. Decided
-    /// once and kept: asked at every place of an island's beach, its 128 reads
-    /// of the field were 0.6 ms a place.
+    /// once and kept: it is 128 reads of the field, which asked at every place
+    /// of an island were most of what its ground cost.
     fn clear_of_land(&self, i: i64, j: i64) -> bool {
         if let Some(&known) = self.clears.lock().unwrap().get(&(i, j)) {
             return known;

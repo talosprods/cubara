@@ -917,10 +917,10 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// one, so every column changes.
 ///
 /// **12** (issue #614, `docs/LAND.md` §4.2): the islands of the new land repaired.
-/// A group island's beach runs down in a shelf, its streams end in the sea, no
-/// island is a few blocks on a spike, and a beach reads the land near it once for
-/// each cell of 32 blocks. The land field, the shores of the islands' streams and
-/// so the columns near an island change. (10 and 11 belong to the mountains and
+/// The sea floor off an island's beach goes down as on any other coast, its
+/// streams end in the sea, and no island of a group is under 32 blocks across. The
+/// land field, the shores of the islands' streams and so the columns near an
+/// island change. (10 and 11 belong to the mountains and
 /// the caves.)
 pub const WORLDGEN_VERSION: u32 = 12;
 

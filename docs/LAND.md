@@ -574,8 +574,6 @@ the mouths and broke more than it mended); an island rule by the field's depth.
   6 to 11 in 2,200).
 - Not done from step 0: the table of §5.4 on today's land, the young range from its foot, the
   passes of today's ranges, the two runs of `--bench worldgen`.
-- Looking for land round a group's island costs up to 128 reads of the field for a place on
-  one; not measured in a frame.
 
 **Measured.**
 
@@ -673,6 +671,8 @@ Only what a player would notice. Every value is one constant.
 | How fast is a boat, for "three minutes"? | 8 blocks a second: 1,440 blocks | Whatever boats get later; the islands' cell follows it | `provisional.rs`, `BOAT_BLOCKS` |
 | When is land "in sight"? | When it stands 6 blocks high for every 1,000 away | By distance alone: twice the islands, also in front of mountains | `provisional.rs`, `SIGHT_SLOPE` |
 | How many islands, how large? | One in about every 8 km of open sea, 400 to 1,400 blocks across, 40 to 150 high | Every 4 km and lower: never lost at sea. Every 16 km and larger (2 to 3 km): fewer, each a place to live | `provisional.rs`, `ISLAND_CELL`, `ISLAND_RADIUS`, `ISLAND_STEEP` |
+| How small may an island of a group be? | 32 blocks across: what is smaller is a shoal two blocks under the water | 16: more rocks to land on. 64: every one a place to build | `land.rs`, `GROUP_WIDE` |
+| How does the sea floor fall off an island's beach? | As on any other coast: a block down for every 14 out over the first 64 blocks, then steeper, on the sea's floor at 300 | A narrower shelf: deep water nearer the beach. A wider one: an island stands on a broad bank | `provisional.rs`, `SHELF_FALL`, `SHELF_WIDE`, `SHELF_END` |
 | How much water in the wettest land? | About 2% open water: a lake of 3 to 7 km every 50 km, a small one every 6 km, ponds every kilometre; never over 30% in a square of 4 km | Half as many pans: 1%. Lakes twice as wide: 5%, and lakes of 14 km | `lakes.rs`, `LAKE_CHANCE`, `LAKE_MIN_CELLS` |
 | What stands in a pan when the land is half dry? | A smaller lake in the middle of a flat bare pan; under a sixteenth of the pan, nothing | Full or dry and nothing between; a lake that keeps its shore and gets shallow | `level.rs`, `SMALL_LAKE_FLOOR` |
 | A lake where a giant canyon is lifted, or where a volcano stands? | None: a flat dry pan, with the river running on through it. Canyons and volcanoes are the rare ones, so they win | The lake wins: with a pan every 6 km hardly a canyon or a volcano is left | `hydro/mod.rs`, `lake_ground` |
