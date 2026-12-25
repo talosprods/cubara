@@ -7,7 +7,7 @@
 //! what it holds, and [`check`] runs them all, whichever fail.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -20,8 +20,11 @@ use crate::worldgen::hydro::Near;
 use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::{Maps, VALLEY_SQUARE};
 use crate::worldgen::river_ground::Rivers;
-use crate::worldgen::{maps_seed, Cover, WorldGen, SEA_LEVEL};
+use crate::worldgen::{maps_seed, Cover, Ground, Level0, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
 use crate::DEFAULT_SEED;
+
+/// The side of a chunk, blocks.
+const CHUNK: i32 = cubara_voxel::Chunk::SIZE as i32;
 
 /// A test canyon with a floor of its own, and what every check asks of it.
 struct Floored {
@@ -375,6 +378,7 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
             it_does_not_wear_the_plains_grass,
             a_river_fills_its_canyon_is_deep_and_can_be_left,
             no_cave_opens_in_an_island_or_a_beach,
+            the_rock_round_the_river_is_whole,
             a_side_river_runs_on_into_the_water,
             every_lip_can_be_waded_and_walked_up,
             no_water_hangs,
@@ -397,6 +401,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
             it_does_not_wear_the_plains_grass,
             a_river_fills_its_canyon_is_deep_and_can_be_left,
             no_cave_opens_in_an_island_or_a_beach,
+            the_rock_round_the_river_is_whole,
             a_side_river_runs_on_into_the_water,
             every_lip_can_be_waded_and_walked_up,
             no_water_hangs,
@@ -416,6 +421,7 @@ fn a_canyon_of_the_game_with_islands_in_its_river() {
         &checks![
             the_islands_are_few_long_and_green,
             no_cave_opens_in_an_island_or_a_beach,
+            the_rock_round_the_river_is_whole,
             no_water_hangs,
             no_column_is_dry_between_two_in_the_water,
         ],
@@ -852,13 +858,9 @@ fn it_has_a_river_of_its_own_and_red_sand_at_its_walls(c: &Floored) {
 }
 
 /// The dry ground a canyon's river made is whole: no pit in it, near or in the record far
-/// terrain is drawn from. Trees do stand on it. Asked a chunk at a time, as the game does,
-/// and each chunk once more with no river's line in reach: a floor may lie 500 blocks from
-/// its line and a tile knows the lines within 256, but no test canyon is as wide.
+/// terrain is drawn from. Trees do stand on it. Asked a chunk at a time, as the game does.
 fn no_cave_opens_in_an_island_or_a_beach(c: &Floored) {
-    const CHUNK: i32 = cubara_voxel::Chunk::SIZE as i32;
-    let (mut dry, mut alone) = (0usize, 0usize);
-    let mut near = Near::default();
+    let mut dry = 0usize;
     for (at, half) in c.places(1_600.0) {
         let r = half + 10.0;
         let tile = c.tile(at, r);
@@ -872,40 +874,119 @@ fn no_cave_opens_in_an_island_or_a_beach(c: &Floored) {
         }
         for (chunk, columns) in chunks {
             let min = chunk.map(|v| v * CHUNK);
-            let max = min.map(|v| v + CHUNK - 1);
-            let own = c.gen.tiled(min, max);
-            let no_line = Rivers::over_lakes(&c.f.maps, &mut near, min, max, 1);
-            let far = WorldGen {
-                rivers: Some(Arc::new(no_line)),
-                canyon: c.f.maps.canyon_patch(min, max, true, 0.0),
-                ..own.clone()
-            };
+            let own = c.gen.tiled(min, min.map(|v| v + CHUNK - 1));
             for [x, z] in columns {
                 let col = own.column(x, z);
                 dry += 1;
-                // (Where the floor alone says what stands there, not a river beside it.)
-                if far.ground_at(x, z) == own.ground_at(x, z) {
-                    let col = far.column(x, z);
-                    assert_eq!(col.top, col.surface, "a pit at {x} {z}, no line in reach");
-                    alone += 1;
-                }
                 assert_eq!(col.top, col.surface, "a pit at {x} {z}");
                 assert_eq!(col, tile.column(x, z), "a chunk's own at {x} {z}");
                 assert!(!own.ground_at(x, z).in_a_river(), "no tree at {x} {z}");
             }
         }
     }
-    eprintln!(
-        "{}: {dry} columns of sand and green, whole, {alone} of them the floor's alone",
-        c.what
-    );
-    assert!(alone * 10 >= dry * 9, "{}: {alone} of {dry}", c.what);
+    eprintln!("{}: {dry} columns of sand and green, whole", c.what);
     // (A test canyon's river from wall to wall has beaches and no island.)
     let least = match c.bottom {
         FloorKind::River => c.by_kind(7_000.0, 450.0),
         _ => c.by_kind(25_000.0, 450.0),
     };
     assert!(dry > least as usize, "{}: {dry}", c.what);
+}
+
+/// **The rock round a river from wall to wall is whole**, over its whole width: eight blocks
+/// of it under the bed, and no hollow beside the water, at the foot of a wall or under a
+/// beach. Caves do run below and behind it. Asked a chunk at a time, as the game does, and
+/// once more with no river's line in reach: a floor may lie 500 blocks from its line and a
+/// tile knows the lines within 256, but no test canyon is as wide.
+fn the_rock_round_the_river_is_whole(c: &Floored) {
+    /// How far under the water's top is looked, and how many chunks at a place.
+    const DEEP: i32 = 40;
+    const CHUNKS: f64 = 40.0;
+    let mut near = Near::default();
+    // Of the river's middle half and of the rest: its columns, and those over a cave that
+    // comes up to the roof.
+    let (mut wet, mut over) = ([0usize; 2], [0usize; 2]);
+    // The blocks of a cave that only the water beside them closes, the hollow ones no higher
+    // than the water in the dry columns by it, and all that were asked without a line.
+    let (mut closed, mut behind, mut alone) = (0usize, 0usize, 0usize);
+    for (at, half) in c.places(1_600.0) {
+        let r = half + 24.0;
+        let trunk = c.trunk(at, r + 100.0);
+        let every = (std::f64::consts::PI * r * r / f64::from(CHUNK * CHUNK) / CHUNKS).max(1.0);
+        let chunks: BTreeSet<[i32; 2]> = disc(at, r)
+            .map(|p| p.map(|v| v.div_euclid(CHUNK)))
+            .filter(|[i, j]| (3 * i + 5 * j).rem_euclid(every.round() as i32) == 0)
+            .collect();
+        for chunk in chunks {
+            let min = chunk.map(|v| v * CHUNK);
+            let max = min.map(|v| v + CHUNK - 1);
+            let (lo, hi) = (min.map(|v| v - 1), max.map(|v| v + 1));
+            let own = c.gen.tiled(lo, hi);
+            let round = (lo[1]..=hi[1]).flat_map(|z| (lo[0]..=hi[0]).map(move |x| [x, z]));
+            let Some(top) = round.filter_map(|p| own.ground_at(p[0], p[1]).water).max() else {
+                continue;
+            };
+            let own = own.over_caves([min[0], top - DEEP, min[1]], [max[0], top, max[1]]);
+            let no_line = Rivers::over_lakes(&c.f.maps, &mut near, lo, hi, 1);
+            let far = WorldGen {
+                rivers: Some(Arc::new(no_line)),
+                canyon: c.f.maps.canyon_patch(lo, hi, true, 0.0),
+                ..own.clone()
+            };
+            for [x, z] in (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| [x, z])) {
+                let of = |gen: &WorldGen| {
+                    let beside = GROUND_DIRECTIONS.map(|[i, j]| gen.ground_at(x + i, z + j));
+                    (gen.ground_at(x, z), beside)
+                };
+                let (ground, beside) = of(&own);
+                let outer = usize::from(by(&trunk, [x, z]).beyond > -half / 2.0);
+                let is_alone = of(&far) == (ground, beside);
+                wet[outer] += usize::from(ground.water.is_some());
+                let mut comes_up = false;
+                for y in top - DEEP..=top.min(ground.surface) {
+                    let its = own.level0(x, y, z, ground, &|d| beside[d]);
+                    if is_alone {
+                        let same = far.level0(x, y, z, ground, &|d| beside[d]);
+                        assert_eq!(same, its, "no line in reach, at {x} {y} {z}");
+                        alone += 1;
+                    }
+                    closed += usize::from(its == Level0::Sealed);
+                    if matches!(its, Level0::Ground | Level0::Sealed) {
+                        continue;
+                    }
+                    let by_water = |g: &Ground| y > g.surface && g.water.is_some_and(|w| y <= w);
+                    assert!(
+                        !beside.iter().any(by_water),
+                        "water beside a hollow at {x} {y} {z}"
+                    );
+                    if ground.water.is_some() {
+                        let rock = ground.surface - y;
+                        assert!(
+                            rock >= 8,
+                            "{rock} blocks of rock under the bed at {x} {y} {z}"
+                        );
+                        comes_up |= rock < 16;
+                    } else {
+                        behind += 1;
+                    }
+                }
+                over[outer] += usize::from(comes_up);
+            }
+        }
+    }
+    eprintln!(
+        "{}: {wet:?} columns of the river, in its middle and outside that, {over:?} of them over \
+         a cave; {closed} blocks closed by the water beside them, {behind} hollow behind the \
+         shore under its level; {alone} asked with no line in reach",
+        c.what
+    );
+    assert!(
+        over.iter().all(|n| *n > 0),
+        "{}: no cave under it, {over:?}",
+        c.what
+    );
+    assert!(closed > 0 && behind > 0, "{}: no cave comes to it", c.what);
+    assert!(alone > 0, "{}: a line everywhere", c.what);
 }
 
 /// Where the land's own side rivers run over the floor of the valley, a floor with water

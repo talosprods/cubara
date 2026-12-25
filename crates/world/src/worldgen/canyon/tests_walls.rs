@@ -2002,7 +2002,7 @@ fn a_canyon_is_an_obstacle() {
             }
         }
         let per_10km = ways.len() as f64 * 10_000.0 / length;
-        let kind = (kind, c.bottom);
+        let kind = (kind, f.canyon().bottom);
         eprintln!(
             "{kind:?}: walked {walked} columns over {:.1} km of wall, came to {rim} rim columns in {} squares of {WAY}: {per_10km:.2} ways per 10 km",
             length / 1000.0,
