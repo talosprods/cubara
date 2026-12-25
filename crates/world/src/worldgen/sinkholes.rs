@@ -260,7 +260,7 @@ impl Sinkhole {
 
     /// Whether `ground`, the land of the columns round the mouth before any of it
     /// sank, is dry and the land's own where the sinkhole takes it: no water in what
-    /// sinks or round it.
+    /// sinks or round it, and none of it a bank that holds a lake's water back.
     fn lies_dry(&self, ground: impl Fn(i32, i32) -> Ground) -> bool {
         let at = column_of(self.mouth);
         let (min, max) = (at.map(|v| v - REACH), at.map(|v| v + REACH));
@@ -289,7 +289,7 @@ impl Sinkhole {
                 return true;
             }
             let own = ground(x, z);
-            let is_dry = own.water.is_none() && !own.in_a_river();
+            let is_dry = own.water.is_none() && !own.in_a_river() && own.bank.is_none();
             let is_fit = own.cover == Cover::Land && own.surface <= low + DEEPEST;
             is_dry && (is_fit || !is_sunk)
         })

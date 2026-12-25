@@ -312,8 +312,8 @@ fn a_sinkhole_is_dry() {
     }
 }
 
-/// **Wet land is refused**: water standing or a river running in what would sink, right
-/// beside it, or farther off where the look round falls. No sinkhole of the tested land
+/// **Wet land is refused**: water standing, a river running or a lake's bank in what would
+/// sink, right beside it, or farther off where the look round falls. No sinkhole of the tested land
 /// lies near water, so a column of its own real ground is wetted by hand. (Farther off,
 /// between the columns that are looked at, water is not seen.)
 #[test]
@@ -353,20 +353,23 @@ fn a_sinkhole_with_wet_land_is_refused() {
     ];
     assert!(hole.lies_dry(|x, z| before.ground_at(x, z)), "{hole:?}");
     for (name, wet, is_taken) in cases {
-        for in_a_river in [false, true] {
+        for wetness in ["standing", "a river", "a bank"] {
             let ground = |x: i32, z: i32| {
                 let own = before.ground_at(x, z);
                 if [x, z] != wet {
                     own
-                } else if in_a_river {
+                } else if wetness == "a river" {
                     Ground { flow: 1, ..own }
+                } else if wetness == "a bank" {
+                    let bank = Some(own.surface);
+                    Ground { bank, ..own }
                 } else {
                     let water = Some(own.surface + 1);
                     Ground { water, ..own }
                 }
             };
             let taken = hole.lies_dry(ground);
-            assert_eq!(taken, is_taken, "water {name}, a river: {in_a_river}");
+            assert_eq!(taken, is_taken, "{wetness} {name}");
         }
     }
 }
