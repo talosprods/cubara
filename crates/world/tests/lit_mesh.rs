@@ -1056,8 +1056,7 @@ fn under_a_wood_every_level_lies_in_the_same_shade() {
                 }
                 let rounded = |levels: [u32; 4]| (levels.iter().sum::<u32>() + 2) / 4;
                 let above = |v: i32| v.div_euclid(2 * w) * 2 * w;
-                // (Where two crowns run into each other a leaf may count for both: a level
-                // at most, and seldom.)
+                // (A corner is the mean of four, rounded: here and there a level off.)
                 let mut is = |got: u32, want: u32, what: &str| {
                     let at = format!("level {level} at {px} {py} {pz}: {what}");
                     assert!(got.abs_diff(want) <= 1, "{at}: {got} for {want}");
@@ -1136,8 +1135,13 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                 front[along] -= if p[along] > low[along] { w } else { 0 };
                 front[1] -= i32::from(p[1] > low[1]);
                 let top = CellTop::from(&snapshot.cell_ground(front[0], front[2], w));
-                // (Without a wood on it, or where nothing covers the face, no matter.)
-                if top.ground == top.land || front[1] > top.ground {
+                // (Without a wood on it, or where nothing covers the face, no matter. Nor
+                // where leaves stand against the land: those have a light of their own.)
+                let mut own = front;
+                own[d] += if out == 0 { -w } else { w };
+                let own = CellTop::from(&snapshot.cell_ground(own[0], own[2], w));
+                let of_leaves = front[1] > own.land && front[1] <= top.land;
+                if top.ground == top.land || front[1] > top.ground || of_leaves {
                     continue;
                 }
                 let under_the_land = top.land - front[1];
