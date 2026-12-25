@@ -181,9 +181,18 @@ fn a_far_wood_costs_what_its_hill_costs() {
             "quads of {}: {n} against {was}",
             key.quad()
         );
+        // The few trees outside the woods are listed, and none of those that a quad
+        // already stands up for.
+        let [ox, oz] = key.origin();
+        let along = |v: i32, o: i64| (i64::from(v) - o).div_euclid(key.quad()) as usize + 1;
+        for t in &ours.trees {
+            let quad = along(t.z, oz) * TOPS_SIDE + along(t.x, ox);
+            assert!(ours.stands[quad].is_none(), "{t:?} is drawn twice");
+        }
+        let squares = (key.size() / i64::from(SQUARE)).pow(2) as usize;
         assert!(
-            ours.trees.len() < 200,
-            "{} trees one by one",
+            ours.trees.len() * 20 < squares,
+            "{} trees one by one on {squares} squares",
             ours.trees.len()
         );
     }
