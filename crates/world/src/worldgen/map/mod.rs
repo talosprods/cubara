@@ -65,6 +65,7 @@ pub mod rock;
 pub mod seeds;
 pub mod steepness;
 pub mod summits;
+pub mod tilts;
 pub mod water;
 
 #[cfg(test)]

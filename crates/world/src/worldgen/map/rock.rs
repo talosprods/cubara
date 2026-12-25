@@ -658,6 +658,25 @@ impl FaultLine {
     }
 }
 
+/// The faults that can throw the rock somewhere in `[lo, hi]`, blocks, in the order
+/// a place reads them, each with its throw.
+pub(crate) fn faults_over(seed: u64, lo: [i32; 2], hi: [i32; 2]) -> Vec<(FaultLine, f64)> {
+    let fc = |v: i32| (f64::from(v) / FAULT_CELL).floor() as i64;
+    let mut faults = Vec::new();
+    // A column reads the lines of its own cell of faults and the eight round it,
+    // these in the order the rock's `fault` reads them.
+    for j in fc(lo[1]) - 1..=fc(hi[1]) + 1 {
+        for i in fc(lo[0]) - 1..=fc(hi[0]) + 1 {
+            if let Some(line) = FaultLine::of_cell(seed, i, j) {
+                if line.may_reach(lo.map(f64::from), hi.map(f64::from)) {
+                    faults.push((line, line.amp()));
+                }
+            }
+        }
+    }
+    faults
+}
+
 /// How far the faults bend from their straight lines at a place, blocks: one
 /// field for every line.
 pub fn fault_bend(seed: u64, x: f64, z: f64) -> f64 {

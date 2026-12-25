@@ -16,6 +16,7 @@ use super::land::{LandField, LandRules};
 use super::provisional::{GROUP_STEEP, ISLAND_STEEP};
 use super::rock::{fault, fold_tilt, Stack};
 use super::summits::{self, Summit, FLANK, HILLS, STEEPEST};
+use super::tilts::Tilts;
 use super::{LEVELS, SPACING};
 
 /// What the climb asks of the land. A pure function of the seed it was made
@@ -827,9 +828,23 @@ impl RangeSteepness {
         self.folds(near, x, z)
     }
 
+    /// What the tilt of map level 3 is read from over the columns `[min, max]`
+    /// ([`tilt_over`](Self::tilt_over)); `None` for a land without rock.
+    pub(crate) fn tilts(&self, min: [i32; 2], max: [i32; 2]) -> Option<Tilts> {
+        let rock = self.rock.as_ref();
+        rock.map(|_| Tilts::over(self.seed, min, max, self.parts.1))
+    }
+
+    /// The tilt of the rock at a column of map level 3, 1/256 block, by `tilts`.
+    pub(crate) fn tilt_over(&self, tilts: &Tilts, near: &RangeNear, x: i32, z: i32) -> i32 {
+        tilts.at(x, z, |x, z| self.fold(near, 3, x, z))
+    }
+
     /// The folds' tilt at a place, blocks. Beside every range there is none, and the
     /// ribbon alone says so: the rest of the relief is not asked for there.
     fn folds(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        #[cfg(test)]
+        FOLDS.set(FOLDS.get() + 1);
         let (middle, strong) = ribbon(self.seed, warped(self.seed, x, z));
         if middle * strong == 0.0 {
             return 0.0;
@@ -854,6 +869,12 @@ impl RangeSteepness {
     pub fn ring_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
         self.ring(near, x / 1000.0, z / 1000.0).0
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread worked out the folds at a place.
+    pub(crate) static FOLDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl Steepness for RangeSteepness {

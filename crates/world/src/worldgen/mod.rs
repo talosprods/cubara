@@ -5297,6 +5297,37 @@ pub(crate) mod tests {
         (rivers, [cx, cz])
     }
 
+    /// **A chunk among the lines of a mountain works out few climbs and few folds of the rock**
+    /// (#357): of the hundred lines and more in reach of a point only those that can pull it
+    /// lowest, and the folds once for each corner of a cell of 16 blocks. Going through every
+    /// line and folding the rock for every column, a chunk there cost four times what it does.
+    #[test]
+    fn a_chunk_in_the_mountains_works_out_few_climbs_and_folds() {
+        use super::{map::steepness::FOLDS, river_ground::CLIMBS};
+        let blocks = test_blocks();
+        let gen = WorldGen::new(1000);
+        let mut most = (0, 0);
+        // The dearest of 160 places tried, and four more of a range near it.
+        for (x, z) in [
+            (-6944, -2432),
+            (-6912, -2432),
+            (-6944, -2336),
+            (-7040, -2432),
+            (-6800, -2400),
+        ] {
+            let y = gen.surface_height(x + 8, z + 8).div_euclid(16) * 16;
+            // The ground's own fits are made with the first, once for all jobs.
+            gen.generate([x, y, z], 1, blocks);
+            let before = (CLIMBS.get(), FOLDS.get());
+            gen.generate([x, y, z], 1, blocks);
+            let (climbs, folds) = (CLIMBS.get() - before.0, FOLDS.get() - before.1);
+            eprintln!("chunk {x} {y} {z}: {climbs} climbs, {folds} folds");
+            most = (climbs.max(most.0), folds.max(most.1));
+        }
+        assert!(most.0 > 300, "no lines there: {most:?}");
+        assert!(most.0 <= 2_000 && most.1 <= 16, "{most:?}");
+    }
+
     /// **The winner at a lattice point is the full search's, to the bit**: the pruned
     /// search (start from the last winner, the segments in the order of the least
     /// they can give, a segment out of reach passed) names the segment going through

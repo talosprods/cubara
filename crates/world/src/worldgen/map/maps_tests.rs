@@ -711,6 +711,30 @@ fn a_map_level_3_region_keeps_its_ground_only_and_exactly() {
     assert!(maps.made(RegionKey::new(2, 0, 0)).rivers.is_some());
 }
 
+/// **A column asked alone is the same from the fits the jobs share as from its own**, and
+/// opens no view where they are made: at every place in a cell of the lattice, and where the
+/// cell lies over the border of two patches of fits.
+#[test]
+fn a_lone_column_reads_the_shared_fits() {
+    for maps in [Maps::new(1000), Maps::for_the_game(1000)] {
+        let p = maps
+            .land()
+            .find_place(0.25, 0.40, 1_024.0)
+            .expect("a place");
+        let [x0, z0] = [p.0, p.1].map(|v| (v as i32).div_euclid(64) * 64);
+        let columns = || (0..40).map(|k| (x0 + 44 + k, z0 + 50 + (k * 7) % 31));
+        let alone: Vec<i32> = columns().map(|(x, z)| maps.ground(x, z)).collect();
+        assert_eq!(maps.fits().made(), 0, "a lone column makes no patch");
+        let tile = maps.tile([x0, z0], [x0 + 127, z0 + 127]);
+        let views = maps.views_opened();
+        for ((x, z), alone) in columns().zip(alone) {
+            assert_eq!(maps.ground(x, z), alone, "{x} {z}");
+            assert_eq!(tile.ground(x, z), alone, "{x} {z}");
+        }
+        assert_eq!(maps.views_opened(), views, "read from the shared fits");
+    }
+}
+
 /// **The nodes round a place are those its regions hold** ([`Maps::nodes_round`]): the one its
 /// column belongs to, and the lowest and the highest of the 64 within 128 blocks, at a coast
 /// and inland, and where the square lies over the border of two regions or four.

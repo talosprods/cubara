@@ -29,7 +29,7 @@ use crate::worldgen::map::cache::RegionKey;
 use crate::worldgen::map::maps::{fold_mix, Maps, FOLD_LATTICE};
 use crate::worldgen::map::node::wet_state;
 use crate::worldgen::map::rivers::RiverNode;
-use crate::worldgen::map::rock::{fault_bend, FaultLine, Stack, FAULT_CELL};
+use crate::worldgen::map::rock::{fault_bend, faults_over, FaultLine, Stack, FAULT_CELL};
 use crate::worldgen::map::steepness::Steepness;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 use crate::worldgen::Cover;
@@ -961,25 +961,6 @@ pub(super) fn tilt_of(corners: &[f64], faults: &[(FaultLine, f64)], x: i32, z: i
         }
     }
     ((fold + throw) * 256.0).floor() as i64
-}
-
-/// The faults that can throw the rock somewhere in `[lo, hi]`, blocks, in the order
-/// a place reads them, each with its throw.
-pub(super) fn faults_over(seed: u64, lo: [i32; 2], hi: [i32; 2]) -> Vec<(FaultLine, f64)> {
-    let fc = |v: i32| (f64::from(v) / FAULT_CELL).floor() as i64;
-    let mut faults = Vec::new();
-    // A column reads the lines of its own cell of faults and the eight round it,
-    // these in the order the rock's `fault` reads them.
-    for j in fc(lo[1]) - 1..=fc(hi[1]) + 1 {
-        for i in fc(lo[0]) - 1..=fc(hi[0]) + 1 {
-            if let Some(line) = FaultLine::of_cell(seed, i, j) {
-                if line.may_reach(lo.map(f64::from), hi.map(f64::from)) {
-                    faults.push((line, line.amp()));
-                }
-            }
-        }
-    }
-    faults
 }
 
 /// What a cell of [`LIST`] blocks from the corner `low` keeps for [`tilt_of`], for a

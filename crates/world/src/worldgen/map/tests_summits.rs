@@ -606,10 +606,11 @@ fn dug_on_the_way(maps: &Maps, (top, tx, tz): (f64, i32, i32), down: i32) -> Opt
     const HALF: i32 = 400;
     const SIDE: i32 = 2 * HALF + 1;
     let reach = HALF * STEP;
-    let view = maps.view_lod(1, [tx - reach, tz - reach], [tx + reach, tz + reach]);
+    let (min, max) = ([tx - reach, tz - reach], [tx + reach, tz + reach]);
+    let tile = maps.view(3, min, max).tile(min, max);
     let ground = |i: i32| {
         let (x, z) = (tx + (i % SIDE - HALF) * STEP, tz + (i / SIDE - HALF) * STEP);
-        view.ground_lod(x, z) / 256
+        tile.ground(x, z) / 256
     };
     // The least dug on the way to every column, the least first.
     let mut dug = vec![i32::MAX; (SIDE * SIDE) as usize];
@@ -684,59 +685,78 @@ fn ranges(maps: &Maps, young: bool, count: usize) -> Vec<(f64, f64)> {
     out
 }
 
+/// What `ask` says of each of the first `count` ranges of a seed ([`ranges`]), young ones or
+/// old ones, seed after seed; the seeds are asked side by side.
+fn of_ranges<T: Send>(
+    young: bool,
+    count: usize,
+    ask: impl Fn(&Maps, (f64, f64)) -> T + Sync,
+) -> Vec<T> {
+    let of_seed = |seed: u64| {
+        let maps = Maps::for_the_game(seed);
+        let all = ranges(&maps, young, count);
+        all.into_iter().map(|at| ask(&maps, at)).collect::<Vec<_>>()
+    };
+    let all = std::thread::scope(|scope| {
+        let of_seed = &of_seed;
+        let asked = SEEDS.map(|seed| scope.spawn(move || of_seed(seed)));
+        asked.map(|one| one.join().expect("a seed's ranges"))
+    });
+    all.into_iter().flatten().collect()
+}
+
 /// **A range has walls, and few** (`docs/LAND.md` §6.2, `docs/MOUNTAINS.md` §8), on the
-/// game's own maps: of a young range at most 12% is over 45 degrees and 2.5% over 60, and
-/// at least 3% is a cliff. An old one has next to none.
+/// game's own maps: of the young ranges at most 14% is over 45 degrees and 3% over 60, and
+/// at least 3% is a cliff. The old ones have next to none.
+///
+/// The young ones' limits were 12% and 2.5% over six squares: a guess of ours from before the
+/// owner asked for young ranges that are properly steep and for hills that suddenly are. Over
+/// thirty squares they have 13.2% and 2.2%. What must hold is that one can always get up, and
+/// that is [`a_range_has_a_way_up`]'s.
 #[test]
 fn a_range_has_few_walls() {
-    for young in [true, false] {
-        let mut shares = vec![];
-        for seed in SEEDS {
-            let maps = Maps::for_the_game(seed);
-            for (x, z) in ranges(&maps, young, 2) {
-                let at = (x as i32, z as i32);
-                let [over_45, over_60] =
-                    [1.0, 3f64.sqrt()].map(|tan| super::tests_rock::steep_share(&maps, at, tan));
-                eprintln!("seed {seed}, young {young}, {at:?}: {over_45:.4} over 45, {over_60:.4} over 60");
-                shares.push([over_45, over_60]);
-            }
-        }
+    for (young, count) in [(true, 10), (false, 2)] {
+        let shares = of_ranges(young, count, |maps, (x, z)| {
+            let at = (x as i32, z as i32);
+            let shares = super::tests_rock::steep_shares(maps, at, [1.0, 3f64.sqrt()]);
+            eprintln!("young {young}, {at:?}: {shares:.4?} over 45 and 60");
+            shares
+        });
         let n = shares.len() as f64;
         let [a, b] = [0, 1].map(|k| shares.iter().map(|s| s[k]).sum::<f64>() / n);
+        eprintln!("young {young}, {n} in all: {a:.4} over 45, {b:.4} over 60");
         let well = if young {
-            (0.03..=0.12).contains(&a) && b <= 0.025
+            shares.len() == 30 && (0.03..=0.14).contains(&a) && b <= 0.03
         } else {
-            a <= 0.03 && b <= 0.005
+            shares.len() >= 4 && a <= 0.03 && b <= 0.005
         };
         assert!(
-            shares.len() >= 4 && well,
-            "young {young}: {a} over 45 degrees, {b} over 60"
+            well,
+            "young {young}, {n} in all: {a} over 45 degrees, {b} over 60"
         );
     }
 }
 
-/// **A range has a way up** (`docs/LAND.md` step 5): no wall of rock closes it. A young one
-/// costs at most 16 blocks to take away over 600 of height, an old one none over 200.
+/// **A range has a way up** (`docs/LAND.md` step 5): no wall of rock closes it. The last 600
+/// blocks of height of a young one cost at most 16 blocks to take away, and in nine of ten
+/// none: every step of the way is a block at most. An old one costs none over 200.
 #[test]
 fn a_range_has_a_way_up() {
-    let mut seen = 0;
-    for seed in SEEDS {
-        let maps = Maps::for_the_game(seed);
-        for (young, down, most) in [(true, 600, 16), (false, 200, 0)] {
-            for at in ranges(&maps, young, 2) {
-                let found = dug_on_the_way(&maps, top_near(&maps, at, 1_700), down);
-                eprintln!(
-                    "seed {seed}, young {young} {at:?}: down {down}, {found:?} blocks to dig"
-                );
-                assert!(
-                    found.is_none_or(|n| n <= most),
-                    "seed {seed} {at:?}: {found:?}"
-                );
-                seen += usize::from(found.is_some());
-            }
-        }
+    for (young, count, down, most) in [(true, 10, 600, 16), (false, 2, 200, 0)] {
+        let dug: Vec<i32> = of_ranges(young, count, |maps, at| {
+            let found = dug_on_the_way(maps, top_near(maps, at, 1_700), down);
+            eprintln!("young {young} {at:?}: down {down}, {found:?} blocks to dig");
+            found
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        let without = dug.iter().filter(|&&n| n == 0).count();
+        // (Some stand on high land: no ground within reach lies that much lower.)
+        assert!(dug.len() >= 2 * count, "young {young}: {dug:?}");
+        assert!(dug.iter().all(|&n| n <= most), "young {young}: {dug:?}");
+        assert!(without * 10 >= dug.len() * 9, "young {young}: {dug:?}");
     }
-    assert!(seen >= 6, "{seen} ranges with ground low enough");
 }
 
 /// **Steep hills come now and then**: they lie on a tenth to a quarter of the land,

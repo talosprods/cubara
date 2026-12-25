@@ -156,29 +156,38 @@ fn what_margin_the_faults_need() {
     }
 }
 
-/// The share of mountain columns (range weight over 0.5) of a 6 km square at 4
-/// blocks whose ground is steeper than `tan`.
-pub(super) fn steep_share(maps: &super::maps::Maps, at: (i32, i32), tan: f64) -> f64 {
-    const N: i32 = 1500;
-    let near = maps.steepness().near([0.0, 0.0], [0.0, 0.0]);
-    let (x0, z0) = (at.0 - N * 2, at.1 - N * 2);
-    let view = maps.view(3, [x0, z0], [x0 + N * 4 + 8, z0 + N * 4 + 8]);
-    let g = |i: i32, j: i32| view.ground_fit(x0 + i * 4, z0 + j * 4) as f64 / 256.0;
-    let (mut mountain, mut over) = (0u32, 0u32);
-    for j in 0..N {
-        for i in 0..N {
-            let (x, z) = ((x0 + i * 4) as f64, (z0 + j * 4) as f64);
-            if maps.steepness().range_weight(&near, x, z) <= 0.5 {
+/// The shares of the mountain columns (range weight over 0.5) of a 6 km square whose
+/// ground is steeper than each of `tans` over four blocks, asked at every 20th block.
+pub(super) fn steep_shares<const K: usize>(
+    maps: &super::maps::Maps,
+    at: (i32, i32),
+    tans: [f64; K],
+) -> [f64; K] {
+    const HALF: i32 = 3_000;
+    const STEP: usize = 20;
+    let (min, max) = ([at.0 - HALF, at.1 - HALF], [at.0 + HALF, at.1 + HALF]);
+    let near = maps
+        .steepness()
+        .near(min.map(f64::from), max.map(f64::from));
+    let view = maps.view(3, min, max.map(|v| v + 4));
+    let g = |x: i32, z: i32| f64::from(view.ground_fit(x, z)) / 256.0;
+    let (mut mountain, mut over) = (0u32, [0u32; K]);
+    for z in (min[1]..max[1]).step_by(STEP) {
+        for x in (min[0]..max[0]).step_by(STEP) {
+            let range = maps.steepness();
+            if range.range_weight(&near, f64::from(x), f64::from(z)) <= 0.5 {
                 continue;
             }
             mountain += 1;
-            let (dx, dz) = (g(i + 1, j) - g(i, j), g(i, j + 1) - g(i, j));
-            if (dx * dx + dz * dz).sqrt() / 4.0 > tan {
-                over += 1;
+            let here = g(x, z);
+            let (dx, dz) = (g(x + 4, z) - here, g(x, z + 4) - here);
+            let slope = (dx * dx + dz * dz).sqrt() / 4.0;
+            for (over, tan) in over.iter_mut().zip(tans) {
+                *over += u32::from(slope > tan);
             }
         }
     }
-    over as f64 / mountain.max(1) as f64
+    over.map(|n| f64::from(n) / f64::from(mountain.max(1)))
 }
 
 #[test]
@@ -194,7 +203,7 @@ fn cliffs_exist() {
             super::maps::Maps::new(seed),
             super::maps::Maps::with_rock(seed),
         );
-        let (a, b) = (steep_share(&plain, at, 1.0), steep_share(&rock, at, 1.0));
+        let [[a], [b]] = [&plain, &rock].map(|maps| steep_shares(maps, at, [1.0]));
         eprintln!("seed {seed} at {at:?}: over 45 degrees {a:.4} -> {b:.4}");
         assert!(b >= 2.0 * a && b > 0.005, "seed {seed}: {a} -> {b}");
     }
