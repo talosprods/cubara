@@ -1,0 +1,10 @@
+// A log burnt in the furnace: coal for whoever has wood and has not found any
+// (docs/LIGHT.md 9.6).
+ItemDef(
+    name:       "cubara:charcoal",
+    max_stack:  64,
+    durability: None,
+    // As long as coal: 8 smelts of 200 ticks. One log in the fire makes eight
+    // more, where the log itself burns for four.
+    burn_ticks: Some(1600),
+)

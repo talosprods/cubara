@@ -1,0 +1,13 @@
+// The same with charcoal, for whoever has not found coal yet.
+Recipe(
+    name:    "cubara:torch_from_charcoal",
+    pattern: [
+        "C",
+        "S",
+    ],
+    key: {
+        'C': "cubara:charcoal",
+        'S': "cubara:stick",
+    },
+    output: (item: "cubara:torch", count: 4),
+)

@@ -15,6 +15,7 @@ fn water_of(own: Ground, y: i32) -> GenWater {
             top,
             fill16: own.fill16,
             flow: own.flow,
+            pool: own.pool,
         }
     } else {
         // Under the bed: a drowned cave, whose water stands whatever runs over it.
@@ -22,6 +23,7 @@ fn water_of(own: Ground, y: i32) -> GenWater {
             top,
             fill16: 16,
             flow: 0,
+            pool: false,
         }
     }
 }

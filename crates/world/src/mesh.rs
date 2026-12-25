@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use cubara_voxel::{
     build_node_bounded, Aabb, Beside, BlockId, BlockRegistry, ChunkCoord, Envelope, LateCover,
     LightPass, Mesh, MeshContext, MeshLight, MorphColumns, NodeChunk, ParentFaces, ParentView,
-    WallLayers,
+    Torch, WallLayers, MAX_LIGHT,
 };
 
 use crate::coarse_light::CellTop;
@@ -500,6 +500,9 @@ pub struct NeighbourBlocks<'a> {
     /// for one not asked yet. With it, whether light passes the cell: a
     /// leaf is solid and light passes it.
     seen: Vec<std::cell::Cell<Option<(Beside, bool)>>>,
+    /// The highest water there may be in and round a node of level 0
+    /// ([`WorldSnapshot::highest_water_beside`]), once it was asked.
+    highest_water: std::cell::OnceCell<i32>,
     ground: std::cell::RefCell<BorderGround>,
 }
 
@@ -517,6 +520,7 @@ impl<'a> NeighbourBlocks<'a> {
             node,
             blocks,
             seen: vec![std::cell::Cell::new(None); layers * RING_CELLS * RING_CELLS],
+            highest_water: std::cell::OnceCell::new(),
             ground: std::cell::RefCell::new(BorderGround::around(node)),
         }
     }
@@ -537,6 +541,18 @@ impl<'a> NeighbourBlocks<'a> {
             self.node
         );
         self.found(g).0
+    }
+
+    /// [`beside`](Self::beside) for the faces of the node's own water. In a row over that
+    /// they ask of a cell only whether it is water, and at the sea's surface they do so of
+    /// every cell round every chunk: over the highest there can be nobody looks.
+    pub fn beside_water(&self, gx: i32, gy: i32, gz: i32) -> Beside {
+        let highest = || self.world.highest_water_beside(self.node);
+        let y = self.node.world_origin()[1] + gy;
+        if self.node.level == 0 && y > *self.highest_water.get_or_init(highest) {
+            return Beside::Open;
+        }
+        self.beside(gx, gy, gz)
     }
 
     /// Whether light passes the lattice cell `(gx, gy, gz)` outside the node
@@ -795,8 +811,19 @@ fn mesh_faces_with(
     };
     let springs = with_springs_running(world, registry, node, chunk, block);
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
-    let may_be_solid =
-        |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
+    // Where a skirt may be needed: beside a neighbour that may be solid, and in
+    // a chunk only over its own rock. Where the chunk has air there itself, a
+    // neighbour that is solid beside that air draws its own face to it, at
+    // whichever level it is, so there is no crack to close and the strip would
+    // hang in the open: a slab under each step of a cave's roof on a border.
+    let may_be_solid = |gx: i32, gy: i32, gz: i32| {
+        let size = cubara_voxel::Chunk::SIZE as i32;
+        let hangs = node.level == 0 && {
+            let [x, y, z] = [gx, gy, gz].map(|v| v.clamp(0, size - 1) as usize);
+            !blocks.is_solid(chunk.get(x, y, z))
+        };
+        !hangs && border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any)
+    };
     // The light its faces stand in (`docs/LIGHT.md` §6.1), where there is
     // light to work out: asked for cell by cell, and only for the cells a
     // face reads.
@@ -829,12 +856,17 @@ fn mesh_faces_with(
         covered,
         may_be_solid,
         |gx, gy, gz| neighbours.solid(gx, gy, gz),
-        |gx, gy, gz| neighbours.beside(gx, gy, gz),
+        |gx, gy, gz| neighbours.beside_water(gx, gy, gz),
         columns,
         lit,
     );
-    let geometry = built.opaque.map(|(mesh, local_aabb)| NodeGeometry {
-        mesh,
+    let torches = torches_of(world, node, blocks, light.as_ref());
+    let faces = built.opaque.or_else(|| {
+        // A torch against a wall that is the next chunk's: nothing but it here.
+        (!torches.is_empty()).then(|| (Mesh::default(), Aabb::NOTHING))
+    });
+    let geometry = faces.map(|(mesh, local_aabb)| NodeGeometry {
+        mesh: Mesh { torches, ..mesh },
         local_aabb,
         origin,
         scale,
@@ -845,6 +877,35 @@ fn mesh_faces_with(
         cubara_voxel::stream::lay(water.get_or_insert_default(), registry, block, lit);
     }
     (geometry, water.filter(|w| !w.indices.is_empty()))
+}
+
+/// The torches that stand in `node`, each with the daylight in its block:
+/// blocks the mesher draws no face of. None on a coarse level, which shows no
+/// block a player put (and whose mesh is made anew by the watertight pass,
+/// which knows of no torch).
+fn torches_of(
+    world: &WorldSnapshot,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    light: Option<&NodeLight>,
+) -> Vec<Torch> {
+    if node.level > 0 {
+        return Vec::new();
+    }
+    let origin = node.world_origin();
+    let coord = ChunkCoord::new(node.pos[0], node.pos[1], node.pos[2]);
+    let torches = world.torches_in(coord, blocks).map(|(at, on)| {
+        let at: [i32; 3] = std::array::from_fn(|k| at[k] - origin[k]);
+        let sky = light.map_or(MAX_LIGHT, |light| {
+            light.cell(at[0], at[1], at[2]).map_or(0, |cell| cell.sky)
+        });
+        Torch {
+            at: at.map(|v| v as u8),
+            on,
+            sky,
+        }
+    });
+    torches.collect()
 }
 
 /// `chunk` with every spring in it as water that runs, for the greedy pass: it
@@ -3166,6 +3227,80 @@ mod tests {
             }
         }
         assert!(water > 100, "only {water} cells of water beside a node");
+    }
+
+    /// **Over the highest water there can be nobody looks for it**
+    /// ([`NeighbourBlocks::beside_water`]). Round a chunk of open sea no cell over its
+    /// surface is looked at; a player's water there is seen all the same; and along a river
+    /// that comes down, where water does stand over water, the answer is what is there.
+    #[test]
+    fn over_the_highest_water_nobody_looks_for_it() {
+        use crate::worldgen::{places, SEA_LEVEL};
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let mut world = World::new();
+        let size = cubara_voxel::Chunk::SIZE as i32;
+        let round: Vec<[i32; 2]> = (0..(size + 2) * (size + 2))
+            .map(|k| [k % (size + 2) - 1, k / (size + 2) - 1])
+            .filter(|at| at.iter().any(|v| [-1, size].contains(v)))
+            .collect();
+
+        // Open sea, with no river in reach.
+        let at_the_surface =
+            |(x, z): (i32, i32)| NodeKey::containing(ChunkCoord::from_block(x, SEA_LEVEL, z), 0);
+        let sea = places::rings(1_024, 60)
+            .filter(|&(x, z)| world.surface_height(x, z) < SEA_LEVEL - 8)
+            .map(at_the_surface)
+            .filter(|n| world.snapshot().tiled_for(*n).highest_water_beside(*n) == SEA_LEVEL)
+            .take(4);
+        let sea: Vec<NodeKey> = sea.collect();
+        assert_eq!(sea.len(), 4);
+        for &node in &sea {
+            let job = world.snapshot().tiled_for(node);
+            let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+            let row = SEA_LEVEL - node.world_origin()[1];
+            for &[x, z] in &round {
+                assert_eq!(reads.beside_water(x, row, z), Beside::Water, "{node:?}");
+                assert_eq!(reads.beside_water(x, row + 1, z), Beside::Open, "{node:?}");
+                let slot = reads.slot([x, row + 1, z]).expect("a cell round the node");
+                assert!(
+                    reads.seen[slot].get().is_none(),
+                    "{node:?}: {x} {z} was asked"
+                );
+            }
+        }
+
+        // A player's water one block over the sea, in the column beside the chunk.
+        let node = sea[0];
+        let [x, y, z] = node.world_origin();
+        let row = SEA_LEVEL + 1 - y;
+        world.set_block(x - 1, SEA_LEVEL + 1, z + 3, blocks.water);
+        let job = world.snapshot().tiled_for(node);
+        let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+        assert_eq!(reads.beside_water(-1, row, 3), Beside::Water);
+        assert_eq!(reads.beside_water(-1, row, 4), Beside::Open);
+
+        // A river as high as it stands: the same answer as to who looks.
+        let gen = crate::WorldGen::with_maps(world.seed(), world.maps().clone());
+        let [x, z] = places::shore(&gen, places::Water::River);
+        let top = gen.column(x, z).water_top.expect("a river");
+        let (mut held, mut wet) = (0, 0);
+        for (dx, dz) in places::rings(size, 6) {
+            let at = ChunkCoord::from_block(x + dx, top, z + dz);
+            let node = NodeKey::containing(at, 0);
+            let job = world.snapshot().tiled_for(node);
+            let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+            for &[x, z] in &round {
+                for y in 0..=size {
+                    let is = reads.beside(x, y, z) == Beside::Water;
+                    let said = reads.beside_water(x, y, z) == Beside::Water;
+                    assert_eq!(said, is, "{node:?}: {x} {y} {z}");
+                    held += 1;
+                    wet += usize::from(is);
+                }
+            }
+        }
+        assert!(held > 100_000 && wet > 100, "{wet} wet of {held}");
     }
 
     /// **A cell a face is shaded from is looked up once**, then read from the

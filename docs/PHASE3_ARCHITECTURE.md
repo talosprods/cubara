@@ -10301,10 +10301,11 @@ floor always goes first, also where the line of a side canyon runs on over it.
 
 **One record, four nodes a column.** The worker that makes a canyon's walls works the floor out
 once, on a lattice of 8 blocks (4 in the narrow kind), only in the cells it reaches. A node
-holds ten bytes: how far up the canyon it lies, the bed, the fallen rock, how green it is, and
-how much of the floor is the canyon's own there. A column mixes the four nodes round it in whole
-numbers. It asks no noise and no line, so a tile, a coarse cell, a far quad and a lone column
-have one answer (`it_is_the_same_from_every_question`, `it_costs_one_read_a_column_and_no_noise`).
+holds twelve bytes: how far up the canyon it lies, the bed, the fallen rock, how green it is, how
+much of the floor is the canyon's own there, and how far that is from where the floor begins. A
+column mixes the four nodes round it in whole numbers. It asks no noise and no line, so a tile, a
+coarse cell, a far quad and a lone column have one answer (`it_is_the_same_from_every_question`,
+`it_costs_one_read_a_column_and_no_noise`).
 
 **Two lines.** Where the floor ends follows the river's own line, with its small bends: that is
 where the wall's foot is. What lies on it follows the canyon's middle, the same line without the
@@ -10316,8 +10317,42 @@ many small ones and never says how many.
 a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
 lake is. Where one runs over into the next the bed rises to a block under the surface from wall
 to wall, so whoever has no boat can wade across there and walk on up
-(`every_lip_can_be_waded_and_walked_up`). Where the river falls faster than its pools can follow,
-it keeps its own channel.
+(`every_lip_can_be_waded_and_walked_up`): wherever two pools touch, both are a block deep, in
+every arm of the river and between two bends of it that touch (`it_hangs_nowhere`). Only at the
+canyon's two ends, where the river still lies in the land's own bed, is it as deep as that. Where
+the river falls faster than its pools can follow, the floor fades out and it keeps its own channel.
+
+*What is one water has one count.* How far up the canyon a place lies says in which pool it is.
+A river that runs into the trunk is counted with the trunk up to the last place where the two have
+one floor. Only from there on has it pools of its own, and an arm round an island, which comes back
+to the trunk at its head, has none at all: with a count of its own its pool stood three blocks over
+the trunk's with nothing between them, in 19 of 50 narrow canyons. And since the ways along two
+rivers are not as long, the count goes over from the one into the other between them: without that a
+lip jumped up or down at the seam and ended in the midst of the water. No lip lies near the place
+where a branch begins a count of its own: the branch knows nothing of it, so there it ended in the
+same way.
+
+*A pool is no source.* It stands, and it heals as still water does, but in the rule of running
+water it has a class of its own that never makes a source (`Pool`, `WATER_FLOW.md` D4). As still
+water it made one of an open cell over the lower pool at every ford: one block of the bed dug there,
+and 9,333 blocks of water had come when it stopped. Now what is dug there fills, or some water runs
+down to the pool below, and that is all (`what_is_dug_at_a_ford_stays_small`, on all six floors;
+`the_river_in_a_canyon_is_at_rest`).
+
+*At a lip* the higher pool ends over whatever is lower beside it. Under water that is the ford; dry
+ground there is as high as the higher pool, on the floor and at a wall's foot (`Under::held`), or a
+film of its water would run out over the sand.
+
+*In steep land* the valley may stand many blocks over the pool. A floor goes down from it by two
+blocks a column at the most (`COMES_DOWN`), in bare rock, however short the way in, counted from the
+line where the ground is first lowered: 46 blocks in ten columns it was. The ridge that stays
+between two rivers' floors comes down in the same way on both its sides, and so does the ground
+where a floor fades out along a river that falls faster than its pools (`Rise`,
+`a_floor_fades_out_evenly`). A river that comes in so high runs down that slope, two blocks a step,
+in as many columns as it takes and running all the way, as the land's own rivers do in steep land;
+the pool begins where it is down (`where_two_rules_of_water_meet_nothing_hangs`, up to 150 blocks).
+A fall with a curtain of falling water is for all rivers at once, when the generator can make one
+(`WATER_FLOW.md` §10, G0 and L6).
 
 **What runs into it.** On the floor the floor alone says what stands in a column, and the land's
 river hands its water over at the edge (`floor::Water`). That word goes ahead of what the floor does
@@ -10325,14 +10360,16 @@ to the ground: in the outermost columns the land's river already has it and its 
 land's, and only from the next column on is the ground cut. Where both began in one column, a bank
 was lowered beside water that ran on by the land's rule, and the water hung over it. A side river
 may come in some blocks over the pool: then its water goes down to it over the edge of the floor, in
-each column as low as the floor may have made the bank beside it, and by two blocks a step at most. The rule alone is held for every pair of columns (`where_two_rules_of_water_meet_nothing_hangs`)
-and each canyon at every place where waters meet (`no_water_hangs`,
-`no_column_is_dry_between_two_in_the_water`): water stands over the ground beside it only at a lip,
-where the higher pool ends a block over the lower one's bank.
+each column as low as the floor may have made the bank beside it. The rule alone is held for every
+pair of columns (`where_two_rules_of_water_meet_nothing_hangs`) and each canyon at every place where
+waters meet (`no_water_hangs`, `no_column_is_dry_between_two_in_the_water`): no water stands over
+the ground beside it.
 
 So a side river that comes in from outside the lifted land runs on into the pool
 (`a_side_river_runs_on_into_the_water`), and so does every brook of the land that crosses a green
-floor, in a channel a block deep (`a_brook_runs_out_into_its_river`). On a dry floor the land's river
+floor, or the sand between the wall and a river that fills the canyon, in a channel with its water at
+the pool's level (`a_brook_runs_out_into_its_river`). Of the valley's own river nothing is left where
+such a river takes its place: a bar over its old bed lies whole. On a dry floor the land's river
 stands still at the edge and ends against a bar a block over it, at both ends of the canyon and where
 a side river comes in (`the_rivers_end_at_its_edge`). At a wall's foot and under fallen rock no water
 of the land stands any more. A side canyon that begins on the lifted land brings none.
@@ -10365,7 +10402,13 @@ says it in four bits of its second word, where §12.27.2 has room for five.
 their own and nowhere else (`the_bounds_hold`).
 
 **The tests** (`canyon::tests_floor`) make each test canyon once with each floor, which takes four
-seconds, and ask all of the above of it: the names in this section are those checks.
+seconds, and ask all of the above of it: the names in this section are those checks. The places of
+the game's own land where a rule went wrong once are looked at every time (`PLACES`), and an ignored
+test looks at every column of 80 canyons in four worlds, in some ten minutes
+(`no_water_hangs_in_the_canyons_of_four_worlds`). On the land of this version it found 299 million
+columns of water and none that hangs, 3,481 fords, each a block deep on both sides, and 62 stones
+alone in a river. **That holds for the land it was run on:** a rule that makes the land steeper runs
+it again.
 
 ### 12.22 What the owner decided on 21 and 22 December 2026
 

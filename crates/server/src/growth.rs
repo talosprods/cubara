@@ -1,6 +1,7 @@
 //! What the trees do (`docs/SEASONS.md` §8): leaves that lose their trunk fall
 //! and sometimes leave a sapling, and a sapling is planted on the ground its
-//! species grows on.
+//! species grows on. And what else comes off when its block goes: a sapling,
+//! and a torch (`docs/LIGHT.md` §9.6).
 //!
 //! Everything here runs from one place, [`Server::after_edit`], which every
 //! block change passes through, and from one line of [`Server::tick_world`]. No
@@ -10,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use cubara_voxel::{BlockId, BlockRegistry, DropRule, FixedVec3, Wood};
+use cubara_voxel::{BlockId, BlockRegistry, DropRule, FixedVec3, Wood, TORCH_FACES};
 use cubara_world::due::What;
 
 use crate::{drop_centre, Server};
@@ -84,7 +85,17 @@ impl Server {
             && terrain.is_plant(self.world.block_at(above[0], above[1], above[2], terrain))
             && !terrain.is_solid(new)
         {
-            self.drop_sapling(above, &registry);
+            self.come_off(above, &registry);
+        }
+        // Nor does a torch hang on nothing: each that is on a face of this block
+        // comes off with it, the one on its top and the ones against its sides.
+        if new != old && !terrain.is_solid(new) {
+            for (face, _) in TORCH_FACES {
+                let beside = step(pos, face.normal().map(|n| n as i32));
+                if self.world.torch_at(beside, terrain) == Some(face) {
+                    self.come_off(beside, &registry);
+                }
+            }
         }
         let touches_tree = |b: BlockId| registry.wood(b) != Wood::None;
         if touches_tree(old) || touches_tree(new) {
@@ -92,8 +103,8 @@ impl Server {
         }
     }
 
-    /// A sapling comes off the ground as the item it is.
-    fn drop_sapling(&mut self, at: [i32; 3], registry: &BlockRegistry) {
+    /// What stands at `at` comes off what held it, as the item it is.
+    fn come_off(&mut self, at: [i32; 3], registry: &BlockRegistry) {
         let Some(terrain) = self.terrain else {
             return;
         };
@@ -102,8 +113,14 @@ impl Server {
         let Some(items) = self.items.as_ref() else {
             return;
         };
-        let stack = registry
-            .name_of(block)
+        // A torch against a wall is another block than the one on the floor and
+        // the same item, which its file names.
+        let drops = registry.drops(block);
+        let name = match &drops {
+            DropRule::Item(drop) => Some(drop.item.as_str()),
+            _ => registry.name_of(block),
+        };
+        let stack = name
             .and_then(|name| items.id_of(name))
             .and_then(|item| items.new_stack(item, 1).ok());
         if let Some(stack) = stack {

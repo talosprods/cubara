@@ -126,12 +126,15 @@ impl Fixture {
     }
 }
 
-/// The seed and the maps of a world with a giant canyon in it, and `n` places on the
-/// canyon's floor.
-pub(crate) fn floor_of_a_canyon(n: usize) -> (u64, Arc<Maps>, Vec<[i32; 2]>) {
-    let canyon = fixture(Kind::Wide);
-    let floor = canyon.floor_points(n);
-    (SEED ^ CONTINENT_SEED_MIX, canyon.maps, floor)
+/// The seed and the maps of a world whose canyons all have this floor, and the first column
+/// of every cell of 64 blocks that the test canyon of `kind` has it in: each far from the
+/// one before.
+pub(crate) fn floor_of_a_canyon(kind: Kind, floor: FloorKind) -> (u64, Arc<Maps>, Vec<[i32; 2]>) {
+    let canyon = fixture_in(Maps::with_canyon_floors(SEED, Floors::All(floor)), kind);
+    let walls = canyon.walls();
+    let cells: Vec<[i32; 2]> = walls.floor().expect("a floor").cells().collect();
+    let apart = (0..cells.len()).map(|k| cells[k * 7919 % cells.len()]);
+    (SEED ^ CONTINENT_SEED_MIX, canyon.maps, apart.collect())
 }
 
 /// The test canyon of `kind`: the narrow one lies across a range, the wide
@@ -221,7 +224,7 @@ fn a_canyon_is_pinned_at_1000_places() {
     assert_eq!(got, PINNED, "a canyon moved");
 }
 
-const PINNED: [(u64, u64); 2] = [(4000, 0x976f668d00dcc7f2), (1000, 0x1c2c6c80e4e8f422)];
+const PINNED: [(u64, u64); 2] = [(4000, 0x5bbf5550624de0df), (1000, 0x1c2c6c80e4e8f422)];
 
 /// The area a map-level-3 river node drains, in cells of 32 x 32 blocks.
 fn area_of(maps: &Maps, (gx, gz): (i64, i64)) -> i64 {

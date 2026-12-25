@@ -394,6 +394,7 @@ read CPU/frame high and FPS low by about the amounts in ⁷⁵.
 | 2026-12-24 | Gate eye: pass, the same runs¹⁴⁵ | -- | -- | Low 1,031 / 1,029 to 1,022 / 1,021 (-0.8%); High 1,003 / 1,009 to 997 / 999 (-0.8%) | -- | -- | *(this PR)* |
 | 2026-12-24 | **Gate eye: peak**, the same runs: **under the gate at Low with the light**¹⁴⁵ | -- | -- | Low 1,001 / 1,001 to 993 / 993 (-0.8%); High 968 / 973 to 967 / 964 (-0.5%) | -- | -- | *(this PR)* |
 | 2026-12-24 | Gate eye: flight, the same runs; the Low pair is not understood yet¹⁴⁵ | 0 | -- | Low 4,706 / 4,825 to 1,236 / 1,240 (-74%); High 4,615 / 4,603 to 4,500 / 4,575 (-1.6%) | -- | -- | *(this PR)* |
+| 2026-12-25 | #366, lamps and the torch (`LIGHT.md` steps 9 and 10): `cargo run --release -- --bench gate`, beside main on the same machine: **pending (lead)**, because the Mac was in use. No lamp is in its pictures, so nothing should move: what draws a block no lamp lights is the shader it was, to the byte, and a frame with no lamp and no torch in view binds and draws nothing more (`no_lamp_no_second_draw`, `no_torch_in_sight_no_draw`). With a torch in sight: one draw for all of them together, 40 triangles each, and one more bind and one more multi-draw for the nodes they light, at most the 27 chunks round each | pending | pending | pending | pending | pending | *(this PR)* |
 
 ### Linux — Intel i7-8750H / NVIDIA GTX 1060 Max-Q Design (Vulkan)
 

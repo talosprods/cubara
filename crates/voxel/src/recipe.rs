@@ -76,6 +76,11 @@ impl Recipe {
     pub fn height(&self) -> usize {
         self.height
     }
+
+    /// What the grid must hold, one entry for every cell that is not empty.
+    pub fn inputs(&self) -> impl Iterator<Item = ItemId> + '_ {
+        self.cells.iter().flatten().copied()
+    }
 }
 
 #[derive(Debug)]
@@ -750,6 +755,8 @@ mod tests {
             ("wooden", "cubara:plank"),
             ("stone", "cubara:cobble"),
             ("steel", "cubara:steel_ingot"),
+            ("copper", "cubara:copper_ingot"),
+            ("diamond", "cubara:diamond"),
         ] {
             let m = id(stuff);
             let want = items.id_of(&format!("cubara:{metal}_axe")).unwrap();

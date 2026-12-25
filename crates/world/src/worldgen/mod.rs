@@ -10,7 +10,8 @@
 
 use cubara_voxel::rock::{LOOSE, ROCKS};
 use cubara_voxel::{
-    AnisoChunk, BlockId, BlockRegistry, Chunk, FluidState, OreRegistry, StructureRegistry, NO_WATER,
+    AnisoChunk, BlockId, BlockRegistry, Chunk, Face, FluidState, OreRegistry, StructureRegistry,
+    NO_WATER, TORCH_FACES,
 };
 
 pub mod biome;
@@ -99,6 +100,10 @@ pub struct TerrainBlocks {
     /// nor solid, which the ray can still find (to dig it) and the body walks
     /// through. `AIR` in a world with no plants. One id for now, as `oak` is.
     pub plant: BlockId,
+    /// The torch on each of the faces of [`TORCH_FACES`], in that order: found
+    /// by the ray and walked through, as the sapling is.
+    /// [`NO_TORCHES`](Self::NO_TORCHES) for a world that has none.
+    pub torches: [BlockId; TORCH_FACES.len()],
 }
 
 impl TerrainBlocks {
@@ -137,8 +142,17 @@ impl TerrainBlocks {
             }),
             loose: LOOSE.map(|it| registry.id_of(it.block).unwrap_or(id("cubara:soil"))),
             plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
+            torches: TORCH_FACES.map(|(face, _)| {
+                let floor = registry.id_of("cubara:torch");
+                let torch = floor.and_then(|floor| registry.torch_on(floor, face));
+                torch.unwrap_or(BlockId::AIR)
+            }),
         }
     }
+
+    /// No torch is a block of this world: for a set of blocks made without the
+    /// registry (a test's).
+    pub const NO_TORCHES: [BlockId; TORCH_FACES.len()] = [BlockId::AIR; TORCH_FACES.len()];
 
     /// Water that never moves: for a set of blocks made without the registry
     /// (a test's), which has no block for it.
@@ -167,20 +181,33 @@ impl TerrainBlocks {
         }
     }
 
-    /// Whether `block` is solid: anything but air, water and a plant.
+    /// Whether `block` is solid: anything but air, water, a plant and a torch.
     ///
     /// **Solidity without a registry** (issue #340 decision 6). `World` is
-    /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and
-    /// water and plants are all that is not solid, so their ids answer it.
+    /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and those
+    /// are all that is not solid, so their ids answer it.
     /// Every reader of a block that asks "is something standing here" asks
     /// this, an edit and a generated cell alike.
     pub fn is_solid(self, block: BlockId) -> bool {
-        block != BlockId::AIR && !self.is_water(block) && !self.is_plant(block)
+        block != BlockId::AIR
+            && !self.is_water(block)
+            && !self.is_plant(block)
+            && self.torch_face(block).is_none()
     }
 
     /// Whether `block` is a plant: there to be seen and dug, not stood on.
     pub fn is_plant(self, block: BlockId) -> bool {
         block != BlockId::AIR && block == self.plant
+    }
+
+    /// The face of the block that holds it which the torch `block` is on;
+    /// `None` for a block that is no torch.
+    pub fn torch_face(self, block: BlockId) -> Option<Face> {
+        if block == BlockId::AIR {
+            return None;
+        }
+        let at = self.torches.iter().position(|&torch| torch == block)?;
+        Some(TORCH_FACES[at].0)
     }
 
     /// Whether `block` is water (issue #343 decision 1), standing or moving.
@@ -489,6 +516,8 @@ pub(crate) struct Ground {
     pub(crate) water: Option<i32>,
     pub(crate) fill16: u8,
     pub(crate) flow: u8,
+    /// Whether that water is a pool of a canyon's river ([`cubara_voxel::GenWater::pool`]).
+    pub(crate) pool: bool,
     /// A river's dry bed (water it has lost): no tree stands in it.
     pub(crate) dry_bed: bool,
     /// Whether the land has sunk here into a cave ([`sinkholes`]): no tree stands in
@@ -515,6 +544,7 @@ impl Ground {
             water,
             fill16: if water.is_some() { 16 } else { 0 },
             flow,
+            pool: false,
             dry_bed: false,
             sunk: false,
             cover: Cover::Land,
@@ -530,6 +560,7 @@ impl Ground {
             water: WorldGen::sea_water_top(surface),
             fill16: if surface < SEA_LEVEL { 16 } else { 0 },
             flow: 0,
+            pool: false,
             dry_bed: false,
             sunk: false,
             cover: Cover::Land,
@@ -1558,10 +1589,12 @@ impl WorldGen {
         let shaped = self.with_canyons(carved, x, z);
         let (lifted, cover) = (shaped.ground.div_euclid(256), shaped.cover);
         if shaped.water != canyon::floor::Water::Land {
-            // A canyon's own floor (§12.21.13): it says what stands here, still, and what
-            // becomes of a river of the land.
+            // A canyon's own floor (§12.21.13): it says what stands here and what becomes of
+            // a river of the land, which runs on until it is down at the canyon's own.
             let land = river.and_then(|b| b.water.map(|(top, fill)| (b.surface, top, fill)));
             let (ground, water) = shaped.water.meets(lifted, land);
+            let runs = river.filter(|b| b.dir != 0 && water.is_some_and(|w| w.runs));
+            let full = if water.is_some() { 16 } else { 0 };
             let cover = match ground.cmp(&lifted) {
                 std::cmp::Ordering::Less => Cover::Sand,
                 std::cmp::Ordering::Greater if cover == Cover::Land => Cover::RedSand,
@@ -1573,9 +1606,10 @@ impl WorldGen {
             let bank = bank.filter(|_| water.is_none());
             return Ground {
                 surface: SEA_LEVEL + ground,
-                water: water.map(|top| SEA_LEVEL + top),
-                fill16: if water.is_some() { 16 } else { 0 },
-                flow: 0,
+                water: water.map(|w| SEA_LEVEL + w.top),
+                fill16: runs.and_then(|b| b.water).map_or(full, |(_, fill)| fill),
+                flow: runs.map_or(0, |b| b.dir),
+                pool: water.is_some() && runs.is_none(),
                 dry_bed: false,
                 cover,
                 bank: bank.map(|y| SEA_LEVEL + y),
@@ -1594,6 +1628,7 @@ impl WorldGen {
                 water: Some(SEA_LEVEL + top),
                 fill16: fill,
                 flow: b.dir,
+                pool: false,
                 dry_bed: false,
                 sunk: false,
                 cover,
@@ -1635,7 +1670,7 @@ impl WorldGen {
         } else {
             self.lone_rivers(x, z).column(x, z, plane)
         };
-        (river.map_or(plane, |b| b.surface * 256), river)
+        (river.map_or(plane, |b| b.ground), river)
     }
 
     /// Whether the giant canyons' lift raises the surface block of column
@@ -1793,7 +1828,8 @@ impl WorldGen {
     /// giant canyons' lift raises ([`lifted_at`](Self::lifted_at)): that column
     /// holds no river's water either, until the water is lifted with the land
     /// (§12.21.11's 3b), and the cell would otherwise be cut down to where the
-    /// river was before the lift.
+    /// river was before the lift. Where the river runs down on a canyon's own floor
+    /// (§12.21.13) the cell's water stands as high as in that column.
     pub(crate) fn river_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
         if w < 2 || self.on_test_land() || self.lod.is_some() {
             return None;
@@ -1810,8 +1846,10 @@ impl WorldGen {
             }))
         });
         let y = rivers.wet_cell(x0, z0, w)?;
-        if self.maps.has_canyons() && self.lifted_at(x0 + w / 2, z0 + w / 2) {
-            return None;
+        let (mx, mz) = (x0 + w / 2, z0 + w / 2);
+        if self.maps.has_canyons() && self.lifted_at(mx, mz) {
+            let own = self.ground_at(mx, mz);
+            return own.water.filter(|_| own.flow != 0);
         }
         Some(SEA_LEVEL + y)
     }
@@ -1874,7 +1912,7 @@ impl WorldGen {
 
     /// Whether a river may be in the columns this generator answers for: a tile
     /// asks it of its lines, a generator with no tile has no way to say.
-    fn may_hold_rivers(&self) -> bool {
+    pub(crate) fn may_hold_rivers(&self) -> bool {
         match (&self.tile, &self.rivers) {
             _ if self.on_test_land() => false,
             (Some(_), Some(r)) => !r.is_empty(),
@@ -4070,6 +4108,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
@@ -4353,6 +4392,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }

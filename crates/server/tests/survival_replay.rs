@@ -199,7 +199,20 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // Updated for #535 (`WORLDGEN_VERSION` 16, `0x20B7_F58D_62DC_8BE8` before it): the
 // caves lie along cracks, and the region's chunks held some of the caves of before.
 //
-// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 17; `0xA297_34EE_3FBD_8123`
+// Updated for steps 5 and 6 of `docs/ORES_AND_TOOLS.md`, on top of the caves
+// (`0xA297_34EE_3FBD_8123` with them alone): **new item and block names, nothing
+// the script does.** Copper, gold, the gems, coal's block and the diamond tools
+// add files, and ids go by sorted name, so ids after them move and the digest
+// folds ids.
+//
+// Updated for steps 9 and 10 of `docs/LIGHT.md` (`0x3108_9E40_EF88_C355` before
+// them): **a furnace that burns is another block, and there are new names.** The
+// script smelts, so its furnace turns into `cubara:furnace_lit` and back, which
+// are edits the world keeps. The torch's five blocks and the items torch and
+// charcoal move every id after them, and the digest folds ids; the script makes
+// no torch.
+//
+// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 17; `0x6497_DFA8_3540_4AA9`
 // before it): **the world is the same, its block and item ids moved.** The assets gained
 // five blocks and their items (`cubara:sand`, `cubara:gravel`, `cubara:red_sand`,
 // `cubara:rubble`, `cubara:cracked_mud`), ids follow the sorted names, and the digest folds
@@ -207,7 +220,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // files away again gives the old value back, with every line of code as it is now (run so,
 // 2026-12).
 //
-// Updated for #357 (the mountains, `WORLDGEN_VERSION` 18; `0xB111_71FC_06F9_3E45` before
+// Updated for #357 (the mountains, `WORLDGEN_VERSION` 18; `0x6314_2DB4_59F9_5C3C` before
 // it): every column moved, a world starts elsewhere, and the script walks as far as it
 // takes to reach three trees and back.
 const KNOWN_SURVIVAL_HASH: u64 = 0xB111_71FC_06F9_3E45;
