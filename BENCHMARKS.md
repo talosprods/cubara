@@ -4245,3 +4245,13 @@ rows of the Apple M3 and of the Linux laptop.** Runs of this flight have differe
 - **With the light the Mac misses the gate at the peak at Low, by 0.7%** (993 where 1,000 is asked). Main had one frame in a thousand of room there (1,001). Taking that room back is a lane of its own.
 - The other three eyes hold the gate at Low with the light.
 - **The flight at Low fell to a quarter and is not understood yet**: the processor does the same work and draws the same triangles. At High it moved 1.6%. It is measured again tonight; do not build on that pair.
+
+¹⁴⁷ **The gate's eyes moved with the mountains (#357, world version 18).** The rules that find them and the gate's numbers are as they were; the land under them is another. The highest ground of the gate's seed is a lone summit of 1,586 blocks now, and the eyes stand round it. So rows from before world version 18 are **not comparable** with rows after it at these eyes. No row belongs to this footnote: the first ones on this land are taken by the lead on quiet machines.
+
+| Eye | Before (x, z, surface) | After (x, z, surface) |
+|---|---|---|
+| peak | -15,936, -2,688, 1,100 | 5,760, 6,861, 1,586 |
+| second peak | -16,320, -6,080, 1,068 | -7,040, 5,120, 1,447 |
+| valley | -11,783, -6,648, 511 | 7,788, 2,816, 201 |
+| pass | -16,000, -2,624, 1,073 | -6,976, 5,056, 1,359 |
+| flight | y = 3,000 | y = 3,077 |

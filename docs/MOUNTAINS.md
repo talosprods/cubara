@@ -426,6 +426,20 @@ Counted now: 42, 52, 52 and 60% of the places on the land of four worlds see one
 in sight every 2.5 to 8 km (the middle of four walks, per world) [M]. Of 20 worlds, 15 have a summit standing clear within 1,300 blocks of
 where they start [M].
 
+### 8.2 What the caves and the canyons make of it
+
+- **Caves open high in a mountain.** 36 mouths in the square kilometre round the lone peak of the default world, the highest 1,450 up [M].
+  Most come out of a cliff, under the whole roof of eight blocks. What is left over a mouth holds on to the rest
+  (`nothing_hangs_in_the_air_on_a_steep_flank`).
+- **The land sinks onto fewer of them.** A sinkhole's slope climbs 26 to 46 blocks, and on a hillside the land's own climb comes on top.
+  Where the two together would be bare rock it goes another way, or there is none: 9 in 17 km² round that peak, 27 to 34 on
+  gentler land [M].
+- **Fewer caves go round.** Deeper valleys cut more of them in two: of all passage on five worlds' land 26% lies in a cave with a loop,
+  29% on the same land without the mountains [M].
+- **A canyon keeps its walls and its floor.** Its wall is told from the wall's own line, not from how steep the land is, for a steep hill is
+  as steep as a wall. Where a canyon has a floor of its own that goes first. A ledge under 8 blocks wide is bare rock.
+- **A canyon runs past a summit, never through it**: it lies along a trunk river, and that one's line goes round the foot (§8.1).
+
 ## 9. The data, and who makes it
 
 | What | Where it lives | Who makes it | Size |
@@ -543,6 +557,8 @@ Every one is seen red once before its pull request, with the table "injected, ca
 |---|---|---|
 | 1 | `a_range_has_few_walls`, `a_range_has_a_way_up` (`LAND.md`), on the game's own maps | the rock goes out of the climb; the hard layers get their top back; a wall closes a valley |
 | 1 | `a_summit_stands_high_over_the_land_round_it`, `a_summit_has_a_way_up`, `a_summit_has_no_seam_where_a_cell_ends`, `a_summit_is_a_peak`, `summits_side_by_side_are_never_alike`, `a_summit_has_room_and_is_never_far`, `steep_hills_add_steepness_and_a_flank_is_the_summits_own`, `hills_are_steep_in_patches`, `a_basin_does_not_start_on_a_summit` | §8.1 goes out, gets too steep to walk or for the voxels, shows its cells, stands at full height on a beach, or gets a lake without a way out on top |
+| 1 | `a_summits_foot_is_not_cut_off`, `no_summit_stands_on_a_plateau`, `a_cell_with_room_has_its_summit` | a bend reaches further than the form is asked for; a plateau is not looked at; only one place is tried in a cell |
+| 1 | `nothing_hangs_in_the_air_on_a_steep_flank` | the roof over a cave gets so thin that the rock between two steps of a flank holds on to nothing |
 | 1 | `the_same_nodes_from_two_windows_with_summits` | map level 3 is not steep enough beside map level 2, and two regions do not meet at their border |
 | 1 | `every_node_is_lower_than_the_one_above_it_with_summits` | a trunk river's line that goes round a summit skips a cell, and the land above it drains nowhere |
 | 2 | `a_piece_of_river_keeps_its_ends`: at both ends of every stair the level is the old height | the drop is gathered from the wrong end, or rounding eats a block |

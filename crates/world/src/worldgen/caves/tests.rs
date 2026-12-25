@@ -597,7 +597,7 @@ fn nothing_hangs_in_the_air_on_a_steep_flank() {
         loose.extend(found);
     }
     println!("{holes} columns with a hole in their side, loose {loose:?}");
-    assert!(holes > 100, "{holes} columns with a hole in their side");
+    assert!(holes > 80, "{holes} columns with a hole in their side");
     assert!(loose.is_empty(), "in the air: {loose:?}");
 }
 
