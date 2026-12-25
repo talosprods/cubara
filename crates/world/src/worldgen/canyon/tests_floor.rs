@@ -865,6 +865,8 @@ fn no_cave_opens_in_an_island_or_a_beach(c: &Floored) {
         for (chunk, columns) in chunks {
             let min = chunk.map(|v| v * CHUNK);
             let own = c.gen.tiled(min, min.map(|v| v + CHUNK - 1));
+            // (A chunk that says no asks none of its columns whether a cave may open.)
+            assert!(own.may_hold_rivers(), "{}: the chunk at {min:?}", c.what);
             for [x, z] in columns {
                 let col = own.column(x, z);
                 dry += 1;
@@ -1514,7 +1516,7 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
                         continue;
                     }
                     for (beds, lower) in [
-                        ([-2_048, -2_048], 0),
+                        ([-2_048, -2_048], 1),
                         ([-2_048, -1_792], 1),
                         ([-256, -512], 0),
                         ([-512, 300], 1),
