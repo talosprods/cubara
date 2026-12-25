@@ -109,10 +109,9 @@ active phase block by block, until it ends or a stop condition holds:
 
 ## When several sessions work on this at once
 
-Sessions run on the Mac, the Windows laptop and the Linux laptop. `ListAgents`
-finds them. One can be offline for days while messages queue, so silence is not
-agreement. **This file holds every rule that binds all of them**; a session's own
-memory keeps only what is about its own machine.
+Sessions run on a Mac, a Windows and a Linux laptop (`ListAgents` finds them). One can
+be offline for days, so silence is not agreement. **Every rule that binds all of them
+stands here**; a session's own memory keeps only what is about its own machine.
 
 - **One session is the point of contact.** Questions go to it, not to the owner
   directly. It decides what is genuinely his and passes that on.
@@ -153,8 +152,8 @@ not decide that they do not apply tonight. It covers only the *action* he allowe
 daar gwn ver mee komen"*). There is no division of work between the laptops. Never
 wait for one that is off or has a queue: do it here, or on GitHub.
 
-**The Mac has to stay usable while he works on it** (2026-12-23): it has 8 GB and went
-down under our builds. Heavy things run there one at a time, when he is not using it.
+**The Mac has to stay usable while he works on it** (2026-12-23): 8 GB, and it went down
+under our builds. Heavy things run there one at a time, when he is not using it.
 
 **`--bench` on the Mac (M3)** needs no fresh offer when all of these hold, and is
 not run when any one does not:
