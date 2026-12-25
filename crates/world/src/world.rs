@@ -1168,6 +1168,18 @@ impl WorldSnapshot {
         !self.is_edited(node)
     }
 
+    /// **The highest block that water may stand at** in the space of `node`, of level 0, and
+    /// one block round it: over it there is none, whatever else there is, and nobody has to
+    /// look. No bound where a player has changed something there, or where this world is not
+    /// `node`'s own ([`over_ground`](Self::over_ground)).
+    pub(crate) fn highest_water_beside(&self, node: NodeKey) -> i32 {
+        let (o, size) = (node.world_origin(), Chunk::SIZE as i32);
+        if (self.edits).any_in_box(o.map(|v| v - 1), o.map(|v| v + size + 1)) {
+            return i32::MAX;
+        }
+        self.worldgen.water_bound()
+    }
+
     /// Whether anything in the space of `node` is not as the generator made it.
     pub fn is_edited(&self, node: NodeKey) -> bool {
         let o = node.world_origin();
@@ -1635,6 +1647,7 @@ mod tests {
             stone: BlockId::STONE,
             rock: TerrainBlocks::plain_rock(BlockId::STONE),
             ore: TerrainBlocks::plain_rock(BlockId::STONE),
+            loose: TerrainBlocks::no_loose(BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -1714,6 +1727,7 @@ mod tests {
             grass: stone,
             rock: TerrainBlocks::plain_rock(stone),
             ore: TerrainBlocks::plain_rock(stone),
+            loose: TerrainBlocks::no_loose(stone),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             soil: stone,
@@ -1790,6 +1804,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -2311,6 +2326,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -2499,6 +2515,7 @@ mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),

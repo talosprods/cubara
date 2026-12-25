@@ -110,20 +110,25 @@ shortest distance over it; that is the proof of section 5. A rule that makes las
 water from passing states is refused by this decision: "a pit under falling water
 becomes sources" reads falling cells and is out.
 
-**D4. Generated water is pinned, in two classes.** A water cell whose block is
+**D4. Generated water is pinned, in three classes.** A water cell whose block is
 the one the generator has there (with or without an overlay entry saying so, D13) is never changed by the rule and never
 scheduled for its own sake; it only feeds its neighbours. Its class is read, not
 stored, from the one function that says what generated water stands in a cell,
 `WorldGen::generated_water(x, y, z)` (7.1): above the column's bed that is the column
 record's water, below it the cave's. `Still` where its `flow` is 0 (the sea, a lake, a
-pool or a drowned cave under the ground) or `River(f)` where it is not (a river, and a
-stream in a cave, which has its own direction there), where `f` says how far its water
-reaches (D6).
+pool or a drowned cave under the ground), `Pool` where that is a giant canyon's own water
+(`PHASE3_ARCHITECTURE.md` §12.21.13: its river stands in pools a block apart), or
+`River(f)` where it is not 0 (a river, and a stream in a cave, which has its own direction
+there), where `f` says how far its water reaches (D6).
 *Rejected:* every generated water cell a plain source (#344 decision 4). Measured on a
 river with one-block steps and a fall of 5: one touch, and 948 water cells become 1,109
 under rule (b) and 1,139 under rule (c), with 21 new sources (the classic prototype,
 `issue_rules_on_a_river`, rerun for this document). *Rejected:* block ids for river
 fills (16 more ids in every river chunk's palette for a value the column already has).
+*Rejected:* a canyon's pool that is `Still`, as it was at first. Over the lower pool an
+open cell in a corner of the higher one has two of its cells beside it and still water
+under it, which is a source by rule (c), and then the next: one block of the bed dug at a
+ford, and 9,333 blocks of water had come over the pool below when it stopped, for good.
 
 **D5. The generated world is at rest, and a test says so.** For every cell of the
 untouched world, `next(cell) == cell`. Three things make it so:
@@ -131,8 +136,9 @@ untouched world, `next(cell) == cell`. Three things make it so:
 - *No film on standing water.* An open cell directly over standing water takes no water
   from its sides. This keeps a river's upper stretch from spreading a sheet over the
   stretch one block lower, and ends a fall at the surface of the pool it lands in.
-- *River cells never count for the two-source rule,* and no source is ever made in a
-  cell the generator filled with water (such a cell heals instead, D7).
+- *River cells never count for the two-source rule,* nor do the cells of a canyon's
+  pools, and no source is ever made in a cell the generator filled with water (such a
+  cell heals instead, D7).
 - *At a waterfall the generator emits the cells the rule would make* (D8).
 
 *Rejected:* "generated water reads as solid to a cell the generator left open". It
@@ -372,6 +378,7 @@ overlay and the column record:
 | 1 | `Solid` | any other block that is not water; and any cell a volcano's lava holds at the tick of the step (`holds`, `VOLCANOES.md` §6.4), whatever block is there |
 | 2 | `Source` | `cubara:water` in the overlay where the generator has none |
 | 3 | `Still` | generated sea or lake water, untouched: pinned |
+| 4 | `Pool` | generated water of a giant canyon's own floor, untouched: pinned; it stands and heals as `Still` and is no source |
 | 8 to 14 | `River(f)`, `f = code - 8` | generated river water, untouched: pinned; reach `f` (D6) |
 | 17 to 23 | `Flowing(d)`, `d = code - 16` | moving water, `d` blocks from what feeds it |
 | 24 | `Falling` | moving water with water above it |
@@ -395,10 +402,10 @@ stream; seen red with `holds` left out of the code).
 
 ```
 water(c)        c >= 2
-standing(c)     Source, Still or River(_)
-pinned(c)       Still or River(_)
+standing(c)     Source, Still, Pool or River(_)
+pinned(c)       Still, Pool or River(_)
 source_like(c)  Source or Still            // what the two-source rule counts
-feed(c)         0 for Source, Still, Falling;  f for River(f);  d for Flowing(d)
+feed(c)         0 for Source, Still, Pool, Falling;  f for River(f);  d for Flowing(d)
 gen(p)          the code the generator alone gives at p: the class of generated_water(p) (D4), else Solid or Open
 ```
 
@@ -410,9 +417,9 @@ fn standing_next(view, p) -> code or NONE:             // stratum 1. Reads Solid
     if c == Solid or standing(c):  return NONE
     below = view.cell(p - y);  g = view.gen(p)
     if pinned(g):                                       // heal (D7)
-        n = the horizontal neighbours q with standing(cell(q))  if g is Still
+        n = the horizontal neighbours q with standing(cell(q))  if g is Still or Pool
             else river_beside(view, p)
-        need = HEAL_STILL (2) if g is Still else HEAL_RIVER (1)
+        need = HEAL_STILL (2) if g is Still or Pool else HEAL_RIVER (1)
         if n >= need and (below == Solid or standing(below)):  return g
     else if not water(g):                               // two sources (classic)
         n = the horizontal neighbours that are source_like
@@ -1348,7 +1355,7 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T1 | `what_is_generated_is_at_rest`: every cell round the river, the coast and the lake nearest the origin and in the caves under them, on three seeds: `next == cell`, and no water under a bed, for those caves are dry (`CAVES.md` §4.7). They are found by rule (`places::shore`, which the server's tests of digging use too), so that a change of the land takes the tests along. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
+| T1 | `what_is_generated_is_at_rest`: every cell round the river, the coast and the lake nearest the origin and in the caves under them, on three seeds: `next == cell`, and no water under a bed, for those caves are dry (`CAVES.md` §4.7). They are found by rule (`places::shore`, which the server's tests of digging use too), so that a change of the land takes the tests along. `the_river_in_a_canyon_is_at_rest`: the same on each kind of a canyon's own floors, at its fords, where a river of the land comes in and where water stands on dry ground. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
 | T2 | `a_source_on_flat_ground_spreads_seven_blocks`: 113 cells, levels by distance | an off-by-one in `feed` |
 | T3 | `water_goes_to_a_pit_within_reach_and_nowhere_else` | rule (b) missing, or its tie rule |
 | T4 | `a_pit_dug_beside_a_stream_turns_it` | dependents too narrow |
@@ -1361,7 +1368,7 @@ ported as fixtures)
 | T11 | `every_disturbance_settles_within_the_bound`: the stated bound, in ticks, with the budget on | an oscillation; a counterexample is reported, not hidden by a larger bound |
 | T12 | `a_dam_built_and_taken_out_leaves_the_river_as_generated`, on a level stretch and on a brook one block deep with a step every column; `a_brook_takes_its_bed_back_over_steps_and_corners`, every stretch of one of the generator's; `a_pit_walled_off_in_a_river_stays_dry` and `a_pit_walled_off_on_a_step_stays_dry`; `a_river_runs_as_far_as_it_is_full` | healing wrong; a step up, a step down or a corner not counted; a corner counted that the river goes round, or a river that runs on under a wall; a brook that runs 7 whatever it is drawn at |
 | T13 | `a_lake_cannot_be_emptied_by_a_breach`; `a_cell_taken_from_the_sea_comes_back`; `a_leak_into_an_underwater_room_goes_when_plugged` | pinned water changed; the heal thresholds |
-| T14 | `a_river_never_makes_a_source` | the two-source creep (21 sources measured) |
+| T14 | `a_river_never_makes_a_source`; `a_river_in_pools_makes_no_source_either`; `what_is_dug_at_a_ford_stays_small`: on each floor of a giant canyon the bed dug out at six fords | the two-source creep (21 sources measured; 9,333 at a ford) |
 | T15 | `a_fall_into_a_lake_ends_at_its_surface` | "supported: solid or source": a diamond of film on the lake |
 | T16 | `a_gap_of_one_block_lets_the_right_levels_through` | distance counted through walls |
 | T40 | `the_budget_does_not_decide_how_many_sources_are_made`: an L of 21 sources, a stone in its corner two steps later, at moving budgets of 8, 64 and 256 | standing water under the moving budget (measured: 120, 30 and 21 sources). The random volumes cannot see it (0 differences in 1,000) |

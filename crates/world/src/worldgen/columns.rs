@@ -92,7 +92,7 @@ mod tests {
                 for (water_top, bank) in wet.into_iter().chain(banks).chain([(None, None)]) {
                     // A river's flow is a compass point, 0 to 8, in 4 bits.
                     for (fill16, flow) in [(0u8, 0u8), (16, 0), (7, 8), (16, 15)] {
-                        for cover in [Cover::Land, Cover::Bench, Cover::Bare] {
+                        for cover in (0..9).map(Cover::from_u8) {
                             let column = Column {
                                 surface,
                                 top,

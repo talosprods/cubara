@@ -34,6 +34,17 @@ pub(super) const ROLL: u64 = 690;
 /// rough edge.
 pub(super) const ORE_PLACE: u64 = 730;
 pub(super) const ORE_EDGE: u64 = 731;
+/// Which floor a canyon has (`canyon/floor.rs`), and the noises that shape it: how
+/// its river bends, its shore, its islands, where it is lush, the beds a dry one
+/// had, and its fans of fallen rock.
+pub(super) const FLOOR_KIND: u64 = 2_110;
+pub(super) const FLOOR_BEND: u64 = 2_111;
+pub(super) const FLOOR_SHORE: u64 = 2_112;
+pub(super) const FLOOR_ISLE: u64 = 2_113;
+pub(super) const FLOOR_GROWTH: u64 = 2_114;
+pub(super) const FLOOR_SCREE: u64 = 2_116;
+pub(super) const FLOOR_GRAVEL: u64 = 2_117;
+pub(super) const FLOOR_PAN: u64 = 2_118;
 
 /// The cracks (`cracks.rs`): where a node lies, and how the cracks along the grid's
 /// first axis and those along its second bend.
@@ -95,13 +106,24 @@ const ELSEWHERE: [(std::ops::RangeInclusive<u64>, &str); 28] = [
 mod tests {
     use super::*;
 
-    /// **No two random choices draw the same numbers**: not two of the rock's and its
-    /// cracks', and none of theirs with a stream elsewhere in the generator.
+    /// **No two random choices draw the same numbers**: not two of the rock's, its
+    /// cracks' and the canyons' floors', and none of theirs with a stream elsewhere in
+    /// the generator.
     #[test]
     fn no_two_salts_are_equal() {
         let own = [
             PAGE_ORDER, WEIGHTS, BED_ROCK, LENS_ROCK, LENS_COUNT, LENS_PLACE, FOLD_1, FOLD_2,
             FOLD_3, SHIFT, ROLL, ORE_PLACE, ORE_EDGE,
+        ];
+        let floors = [
+            FLOOR_KIND,
+            FLOOR_BEND,
+            FLOOR_SHORE,
+            FLOOR_ISLE,
+            FLOOR_GROWTH,
+            FLOOR_SCREE,
+            FLOOR_GRAVEL,
+            FLOOR_PAN,
         ];
         let [bend, open] = [CRACK_BEND, CRACK_OPEN];
         let cracks = [
@@ -117,6 +139,7 @@ mod tests {
         ];
         let mut all: Vec<_> = own.map(|salt| (salt..=salt, "the rock's")).to_vec();
         all.extend(cracks.map(|salt| (salt..=salt, "the cracks'")));
+        all.extend(floors.map(|salt| (salt..=salt, "the canyons' floors'")));
         all.extend(ELSEWHERE);
         all.sort_by_key(|(salts, _)| *salts.start());
         for two in all.windows(2) {

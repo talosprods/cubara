@@ -211,7 +211,15 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // are edits the world keeps. The torch's five blocks and the items torch and
 // charcoal move every id after them, and the digest folds ids; the script makes
 // no torch.
-const KNOWN_SURVIVAL_HASH: u64 = 0x6497_DFA8_3540_4AA9;
+//
+// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 17; `0x6497_DFA8_3540_4AA9`
+// before it): **the world is the same, its block and item ids moved.** The assets gained
+// five blocks and their items (`cubara:sand`, `cubara:gravel`, `cubara:red_sand`,
+// `cubara:rubble`, `cubara:cracked_mud`), ids follow the sorted names, and the digest folds
+// ids. None of the five is in this world: no canyon lies near its start. Taking the ten
+// files away again gives the old value back, with every line of code as it is now (run so,
+// 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0xDB5A_521C_BEA8_A657;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

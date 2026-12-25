@@ -30,6 +30,7 @@
 use crate::far_rock::{Beds, Rock};
 use crate::far_trees::FarTree;
 use crate::worldgen::map::maps::lod_level;
+use crate::worldgen::Cover;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -657,6 +658,10 @@ fn highest_sample(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
     ) + 1
 }
 
+/// [`QuadGround::surface`] of the land's grass on a canyon's lush floor, where
+/// [`LUSH_TREES`](crate::LUSH_TREES) times as many trees stand.
+pub const LUSH: u8 = cubara_voxel::rock::LOOSE.len() as u8 + 1;
+
 /// What a quad's faces show besides their height, from what level 0 shows
 /// over the same ground ([`WorldGen::ground_faces`]), in 255ths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -680,6 +685,11 @@ pub struct QuadGround {
     /// far terrain tints a top by where its trees are no longer drawn one by
     /// one (issue #433 item 1). 0 in a world without trees.
     pub trees: u8,
+    /// What the surface block is: 0 for the land's grass, one more than the index
+    /// into `cubara_voxel::rock::LOOSE` for what lies on a canyon's own floor
+    /// (§12.21.13), and [`LUSH`] for grass whose trees stand closer; the same
+    /// column's as the top's.
+    pub surface: u8,
 }
 
 impl QuadGround {
@@ -691,6 +701,7 @@ impl QuadGround {
         sides: [[255, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        surface: 0,
     };
 
     /// What a wet quad shows ([`standing`]): none of its ground is drawn.
@@ -702,6 +713,7 @@ impl QuadGround {
         sides: [[0, 0]; 4],
         side_open: [255; 4],
         trees: 0,
+        surface: 0,
     };
 
     /// **The one place a face's material and occlusion are decided**, on
@@ -738,7 +750,7 @@ impl QuadGround {
         let [ox, oz] = key.origin();
         let (x0, z0) = (ox + i as i64 * q, oz + j as i64 * q);
         // `top - 1`: the top block, which the top face is one above.
-        let (layer, trees) = gen.top_cover(
+        let (layer, cover, trees) = gen.top_wears(
             x0 as i32,
             z0 as i32,
             q as i32,
@@ -775,6 +787,11 @@ impl QuadGround {
             sides,
             side_open: faces.side_open.map(unit),
             trees: unit(trees),
+            surface: match cover.loose() {
+                Some(k) => k as u8 + 1,
+                None if cover == Cover::Lush => LUSH,
+                None => 0,
+            },
         }
     }
 }
@@ -1175,6 +1192,9 @@ pub struct Face {
     /// the bands' edges). Always 0 for a face that shows no stone, and for
     /// water.
     pub rock: u8,
+    /// **What the face's surface block is** ([`QuadGround::surface`]): 0 for grass,
+    /// and for a face that shows none of it.
+    pub surface: u8,
     /// How much of the mean of all rock is in that colour, of
     /// [`MEAN_WHOLE`](crate::far_rock::MEAN_WHOLE) (`docs/ROCK_LAYERS.md` §3); the rest
     /// is the rock's own. A far face in rock that winds covers more beds than one, and
@@ -1389,6 +1409,7 @@ fn mesh_walls(
             && ga.top == gb.top
             && ga.top_open == gb.top_open
             && ga.trees == gb.trees
+            && ga.surface == gb.surface
             && top_rock(a % N, a / N) == top_rock(b % N, b / N)
             && stand((a % N) as i32, (a / N) as i32) == stand((b % N) as i32, (b / N) as i32)
     };
@@ -1429,6 +1450,7 @@ fn mesh_walls(
                 water,
                 rock,
                 mean,
+                surface: if shown.top[0] > 0 { shown.surface } else { 0 },
             });
         }
     }
@@ -1464,7 +1486,10 @@ fn mesh_walls(
             let rock = rock
                 .filter(|_| !wet && shows_stone(g.sides[d]))
                 .and_then(|rock| rock.wall([i, j], [oi, oj], lower));
-            (g.sides[d], g.side_open[d], rock)
+            // (A side has no trees: lush grass is grass there.)
+            let own = g.sides[d][0] > 0 && g.surface != LUSH;
+            let surface = if own { g.surface } else { 0 };
+            ((g.sides[d], surface), g.side_open[d], rock)
         };
         for line in 0..=N as i32 {
             // The wall on this line beside quad `k` of the run, if any:
@@ -1507,16 +1532,16 @@ fn mesh_walls(
                     k += 1;
                     continue;
                 };
-                let (dir, top, rise, border, water, (mix, open, rock)) = this;
+                let (dir, top, rise, border, water, ((mix, surface), open, rock)) = this;
                 let foot = top - rise as i32;
                 // The wall goes on along the run where the next is the same one.
                 let goes_on = |next: usize| {
                     let Some(next) = wall(next) else {
                         return false;
                     };
-                    let (.., (next_mix, next_open, next_rock)) = next;
+                    let (.., (shows, next_open, next_rock)) = next;
                     (next.0, next.1, next.2, next.3, next.4) == (dir, top, rise, border, water)
-                        && (next_mix, next_open) == (mix, open)
+                        && (shows, next_open) == ((mix, surface), open)
                         && match (rock, next_rock) {
                             (None, None) => true,
                             (Some(rock), Some(next)) => {
@@ -1549,6 +1574,7 @@ fn mesh_walls(
                     trees: 0,
                     water,
                     rock,
+                    surface,
                     mean,
                 };
                 match rock {
@@ -3843,6 +3869,7 @@ mod block_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -4226,6 +4253,7 @@ mod block_tests {
                 trees: 0,
                 water: false,
                 rock: 0,
+                surface: 0,
                 mean: 0,
             }),
             "{flat:?}"
@@ -4258,6 +4286,7 @@ mod block_tests {
             trees: 0,
             water: false,
             rock: 0,
+            surface: 0,
             mean: 0,
         };
         assert_eq!(inner, vec![wall(0, 16), wall(16, 32)]);
@@ -4926,6 +4955,7 @@ mod water_tests {
             sides: [[150, 40]; 4],
             side_open: [120; 4],
             trees: 77,
+            surface: 0,
         };
         // Wooded ground west of quad line 16, bare ground east of it; a lake
         // at 20 over both, with one island at (20, 20).
@@ -5237,6 +5267,7 @@ mod join_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: BlockId(u16::MAX),

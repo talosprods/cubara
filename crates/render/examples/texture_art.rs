@@ -625,6 +625,127 @@ fn rock(colour: usize) -> Vec<Rgba> {
         .collect()
 }
 
+/// How far apart two places of a texture that tiles are along one axis.
+fn wrapped(d: f32) -> f32 {
+    let d = d.abs();
+    d.min(N as f32 - d)
+}
+
+/// Quiet sand in `base` (`docs/BIOMES.md` §7.4): a fine grain, four faint wavy lines
+/// a shade darker, and a few light grains.
+fn sand(base: [u8; 3], seed: u32) -> Vec<Rgba> {
+    // How far a line hangs at each texel; it ends where it begins.
+    const WAVE: [usize; N] = [0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0];
+    (0..N * N)
+        .map(|i| {
+            let (x, y) = (i % N, i / N);
+            let line = (0..4).any(|k| y == 4 * k + 1 + WAVE[(x + 5 * k + 3 * (k % 2)) % N]);
+            let grain = 0.985 + 0.05 * unit(seed, x as u32, y as u32);
+            let by = if line {
+                0.93
+            } else if hash(seed ^ 0x11, x as u32, y as u32).is_multiple_of(31) {
+                1.09
+            } else {
+                1.0
+            };
+            shade(base, grain * by)
+        })
+        .collect()
+}
+
+/// Loose stones, `n` of them in `tones` with dark gaps `gap` between: round pebbles,
+/// or `broken` ones with corners. They lie as far apart as twelve tries each make
+/// it, so in no rows, and over the edges of the tile.
+fn stones(n: usize, tones: &[[u8; 3]], gap: [u8; 3], broken: bool, seed: u32) -> Vec<Rgba> {
+    let mut centres: Vec<[f32; 2]> = Vec::new();
+    for i in 0..n as u32 {
+        let tries = (0..12u32).map(|t| [0, 1].map(|a| unit(seed, i, 100 + 2 * t + a) * N as f32));
+        let room = |p: &[f32; 2]| {
+            let to = |q: &[f32; 2]| wrapped(p[0] - q[0]).powi(2) + wrapped(p[1] - q[1]).powi(2);
+            centres.iter().map(to).fold(f32::MAX, f32::min)
+        };
+        let best = tries.max_by(|a, b| room(a).total_cmp(&room(b)));
+        centres.push(best.expect("twelve tries"));
+    }
+    let wide = if broken { 0.6 } else { 0.55 };
+    (0..N * N)
+        .map(|i| {
+            let (x, y) = (i % N, i / N);
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut near: Vec<(f32, usize)> = centres
+                .iter()
+                .map(|c| {
+                    let (dx, dy) = (wrapped(px - c[0]), wrapped(py - c[1]));
+                    if broken {
+                        0.55 * dx.max(dy) + 0.45 * (dx + dy)
+                    } else {
+                        (dx * dx + dy * dy).sqrt()
+                    }
+                })
+                .zip(0..)
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let grain = 0.95 + 0.1 * unit(seed, x as u32, y as u32);
+            if near[1].0 - near[0].0 < wide {
+                return shade(gap, grain);
+            }
+            // Each stone its own tone, lit from the top-left.
+            let stone = near[0].1;
+            let tone = tones[hash(seed ^ 0x5EED, stone as u32, 0) as usize % tones.len()];
+            let half = N as f32 / 2.0;
+            let from = |p: f32, c: f32| (p - c + 1.5 * N as f32) % N as f32 - half;
+            let lit = match from(px, centres[stone][0]) + from(py, centres[stone][1]) {
+                d if d < -1.0 => 1.08,
+                d if d > 1.6 => 0.9,
+                _ => 1.0,
+            };
+            shade(tone, grain * lit)
+        })
+        .collect()
+}
+
+/// What lies loose on a canyon's floor (`cubara_voxel::rock::LOOSE`).
+fn loose(k: usize) -> Vec<Rgba> {
+    let table = cubara_voxel::rock::LOOSE[k];
+    let seed = 0xCD_0001 + k as u32;
+    match table.texture {
+        "gravel" => {
+            let tones = [
+                [152, 144, 133],
+                [140, 133, 124],
+                [130, 124, 116],
+                [168, 161, 150],
+                [146, 120, 98],
+                [122, 117, 111],
+            ];
+            stones(17, &tones, [100, 93, 86], false, seed)
+        }
+        // The canyon's own rock, broken: its warm bands, a little greyer.
+        "rubble" => {
+            let tones = [
+                [188, 126, 98],
+                [174, 120, 96],
+                [160, 106, 84],
+                [178, 130, 106],
+                [152, 106, 86],
+                [170, 112, 86],
+            ];
+            stones(9, &tones, [118, 74, 58], true, seed + 0x10)
+        }
+        // Plates of dried mud, the cracks between them dark.
+        "cracked_mud" => {
+            let tones = [
+                [164, 108, 80],
+                [156, 102, 75],
+                [170, 114, 84],
+                [150, 98, 72],
+            ];
+            stones(7, &tones, [88, 54, 42], false, seed + 0x20)
+        }
+        _ => sand(table.srgb, seed),
+    }
+}
+
 /// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
 /// The block draws it as two crossed pictures; the item shows it flat.
 fn sapling() -> Vec<Rgba> {
@@ -1161,6 +1282,10 @@ fn main() {
         for (name, lump, lit) in LUMPS.iter().filter(|lumps| Some(lumps.0) == texture) {
             save(&dir, name, &ore(k, *lump, *lit));
         }
+    }
+
+    for (k, table) in cubara_voxel::rock::LOOSE.iter().enumerate() {
+        save(&dir, table.texture, &loose(k));
     }
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no

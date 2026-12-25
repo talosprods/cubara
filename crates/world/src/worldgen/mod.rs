@@ -8,7 +8,7 @@
 //! unedited chunk be regenerated instead of saved (§7.4) and a far LOD node
 //! sample its own volume with no neighbours to ask (§6).
 
-use cubara_voxel::rock::ROCKS;
+use cubara_voxel::rock::{LOOSE, ROCKS};
 use cubara_voxel::{
     AnisoChunk, BlockId, BlockRegistry, Chunk, Face, FluidState, OreRegistry, StructureRegistry,
     NO_WATER, TORCH_FACES,
@@ -45,7 +45,7 @@ mod waters;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
 use self::rocks::Rocks;
-pub use self::trees::{Oak, TreeSite};
+pub use self::trees::{Oak, TreeSite, LUSH_TREES};
 #[allow(unused_imports)]
 use self::{caves::*, ores::*, trees::*};
 
@@ -93,6 +93,9 @@ pub struct TerrainBlocks {
     /// The ore whose clusters lie in each of those rocks, where the rock lies in
     /// layers; the rock itself where it holds none.
     pub ore: [BlockId; ROCKS.len()],
+    /// **What lies loose on a canyon's own floor** (§12.21.13), one block for each of
+    /// `cubara_voxel::rock::LOOSE`. [`no_loose`](Self::no_loose) for a world without.
+    pub loose: [BlockId; LOOSE.len()],
     /// **The sapling** (`docs/SEASONS.md` §8.2): a block that is neither air
     /// nor solid, which the ray can still find (to dig it) and the body walks
     /// through. `AIR` in a world with no plants. One id for now, as `oak` is.
@@ -137,6 +140,7 @@ impl TerrainBlocks {
                 let block = rock.ore.unwrap_or(rock.block);
                 registry.id_of(block).unwrap_or(id("cubara:stone"))
             }),
+            loose: LOOSE.map(|it| registry.id_of(it.block).unwrap_or(id("cubara:soil"))),
             plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
             torches: TORCH_FACES.map(|(face, _)| {
                 let floor = registry.id_of("cubara:torch");
@@ -159,6 +163,22 @@ impl TerrainBlocks {
     /// the registry (a test's), in which a canyon's wall is plain stone.
     pub const fn plain_rock(stone: BlockId) -> [BlockId; ROCKS.len()] {
         [stone; ROCKS.len()]
+    }
+
+    /// What lies loose on a canyon's floor when it is all `soil`: for a set of blocks
+    /// made without the registry (a test's).
+    pub const fn no_loose(soil: BlockId) -> [BlockId; LOOSE.len()] {
+        [soil; LOOSE.len()]
+    }
+
+    /// The surface block of a column that wears `cover`: grass, or what lies loose on
+    /// a canyon's own floor.
+    #[inline]
+    pub const fn surface(&self, cover: Cover) -> BlockId {
+        match cover.loose() {
+            Some(k) => self.loose[k],
+            None => self.grass,
+        }
     }
 
     /// Whether `block` is solid: anything but air, water, a plant and a torch.
@@ -232,6 +252,16 @@ pub enum Cover {
     Bench = 1,
     /// Rock from the surface down.
     Bare = 2,
+    /// The floor of a giant canyon (§12.21.13): pale sand, gravel, red sand, the rock
+    /// that fell from its walls and (`Mud`) the cracked mud of a pool that dried up,
+    /// each [`SOIL_DEPTH`] deep over the canyon's rock, under water as above it.
+    Sand = 3,
+    Gravel = 4,
+    RedSand = 5,
+    Rubble = 6,
+    /// The land's own cover where a canyon's floor is lush: its trees stand closer.
+    Lush = 7,
+    Mud = 8,
 }
 
 impl Cover {
@@ -240,7 +270,26 @@ impl Cover {
         match v {
             1 => Cover::Bench,
             2 => Cover::Bare,
+            3 => Cover::Sand,
+            4 => Cover::Gravel,
+            5 => Cover::RedSand,
+            6 => Cover::Rubble,
+            7 => Cover::Lush,
+            8 => Cover::Mud,
             _ => Cover::Land,
+        }
+    }
+
+    /// Which of `cubara_voxel::rock::LOOSE` it is; `None` for a cover whose surface
+    /// block is the land's grass.
+    pub const fn loose(self) -> Option<usize> {
+        match self {
+            Cover::Sand => Some(0),
+            Cover::Gravel => Some(1),
+            Cover::RedSand => Some(2),
+            Cover::Rubble => Some(3),
+            Cover::Mud => Some(4),
+            Cover::Land | Cover::Bench | Cover::Bare | Cover::Lush => None,
         }
     }
 }
@@ -467,6 +516,8 @@ pub(crate) struct Ground {
     pub(crate) water: Option<i32>,
     pub(crate) fill16: u8,
     pub(crate) flow: u8,
+    /// Whether that water is a pool of a canyon's river ([`cubara_voxel::GenWater::pool`]).
+    pub(crate) pool: bool,
     /// A river's dry bed (water it has lost): no tree stands in it.
     pub(crate) dry_bed: bool,
     /// Whether the land has sunk here into a cave ([`sinkholes`]): no tree stands in
@@ -493,6 +544,7 @@ impl Ground {
             water,
             fill16: if water.is_some() { 16 } else { 0 },
             flow,
+            pool: false,
             dry_bed: false,
             sunk: false,
             cover: Cover::Land,
@@ -508,6 +560,7 @@ impl Ground {
             water: WorldGen::sea_water_top(surface),
             fill16: if surface < SEA_LEVEL { 16 } else { 0 },
             flow: 0,
+            pool: false,
             dry_bed: false,
             sunk: false,
             cover: Cover::Land,
@@ -535,7 +588,7 @@ impl Column {
     /// The column in one word, never 0: what a job remembers of it
     /// ([`columns::Columns`]). From the low bits: the surface, the top and
     /// the water's height (16 bits each), whether there is water, the water's
-    /// fill (5 bits) and flow (4 bits), the cover (2 bits), whether it is a bank, and
+    /// fill (5 bits) and flow (4 bits), the cover (4 bits), whether it is a bank, and
     /// bit 63 always set. A bank is dry, so the height of the water it holds back stands
     /// where a wet column has its own.
     fn packed(self) -> u64 {
@@ -551,9 +604,9 @@ impl Column {
         debug_assert!(self.water_top.is_none() || self.bank.is_none());
         debug_assert!(self.flow < 16, "a flow of {}", self.flow);
         // Bits 49..=53 the water's fill (0..=16), 54..=57 its flow (0..=8),
-        // 58..=59 what the surface wears, 60 a bank.
+        // 58..=61 what the surface wears, 62 a bank.
         1 << 63
-            | u64::from(self.bank.is_some()) << 60
+            | u64::from(self.bank.is_some()) << 62
             | (self.cover as u64) << 58
             | u64::from(self.flow) << 54
             | u64::from(self.fill16) << 49
@@ -571,14 +624,14 @@ impl Column {
             water_top: (word >> 48 & 1 == 1).then(|| height(32)),
             fill16: (word >> 49 & 0x1f) as u8,
             flow: (word >> 54 & 0xf) as u8,
-            cover: Cover::from_u8((word >> 58 & 3) as u8),
-            bank: (word >> 60 & 1 == 1).then(|| height(32)),
+            cover: Cover::from_u8((word >> 58 & 0xf) as u8),
+            bank: (word >> 62 & 1 == 1).then(|| height(32)),
         }
     }
 }
 
-// Every cover fits the 2 bits a column packs it in.
-const _: () = assert!((Cover::Bare as u64) < 4);
+// Every cover fits the 4 bits a column packs it in.
+const _: () = assert!((Cover::Mud as u64) < 16);
 
 // Every height a column can hold fits the 16 bits it is packed in.
 const _: () = assert!(
@@ -996,7 +1049,11 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// one. The tunnels of a noise are gone, and with them the round pits they opened in the
 /// ground. A cave under a sea or a lake is dry. Every chunk that holds rock may change.
 /// (14 and 15 are other work's numbers.)
-pub const WORLDGEN_VERSION: u32 = 16;
+///
+/// **17** (issue #348, §12.21.13): every giant canyon has a floor of its own, a
+/// river from wall to wall, a green valley or red sand. Only columns inside a
+/// canyon change.
+pub const WORLDGEN_VERSION: u32 = 17;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -1524,8 +1581,36 @@ impl WorldGen {
             return Ground::of_surface(test_land::surface_height(self.seed, x, z));
         }
         let (carved, river) = self.carved_at(x, z);
-        let (g, cover) = self.with_canyons(carved, x, z);
-        let lifted = g.div_euclid(256);
+        let shaped = self.with_canyons(carved, x, z);
+        let (lifted, cover) = (shaped.ground.div_euclid(256), shaped.cover);
+        if shaped.water != canyon::floor::Water::Land {
+            // A canyon's own floor (§12.21.13): it says what stands here and what becomes of
+            // a river of the land, which runs on until it is down at the canyon's own.
+            let land = river.and_then(|b| b.water.map(|(top, fill)| (b.surface, top, fill)));
+            let (ground, water) = shaped.water.meets(lifted, land);
+            let runs = river.filter(|b| b.dir != 0 && water.is_some_and(|w| w.runs));
+            let full = if water.is_some() { 16 } else { 0 };
+            let cover = match ground.cmp(&lifted) {
+                std::cmp::Ordering::Less => Cover::Sand,
+                std::cmp::Ordering::Greater if cover == Cover::Land => Cover::RedSand,
+                _ => cover,
+            };
+            // Where the land's own still water ends at a canyon (a lake's shore, a basin's
+            // bank, §12.32) what is dry holds it back here too, and a wall the canyon's own.
+            let bank = river.and_then(|b| b.bank).max(shaped.water.sill());
+            let bank = bank.filter(|_| water.is_none());
+            return Ground {
+                surface: SEA_LEVEL + ground,
+                water: water.map(|w| SEA_LEVEL + w.top),
+                fill16: runs.and_then(|b| b.water).map_or(full, |(_, fill)| fill),
+                flow: runs.map_or(0, |b| b.dir),
+                pool: water.is_some() && runs.is_none(),
+                dry_bed: false,
+                cover,
+                bank: bank.map(|y| SEA_LEVEL + y),
+                sunk: false,
+            };
+        }
         let Some(b) = river.filter(|b| b.surface == lifted) else {
             return Ground {
                 cover,
@@ -1538,6 +1623,7 @@ impl WorldGen {
                 water: Some(SEA_LEVEL + top),
                 fill16: fill,
                 flow: b.dir,
+                pool: false,
                 dry_bed: false,
                 sunk: false,
                 cover,
@@ -1579,17 +1665,20 @@ impl WorldGen {
         } else {
             self.lone_rivers(x, z).column(x, z, plane)
         };
-        (river.map_or(plane, |b| b.surface * 256), river)
+        (river.map_or(plane, |b| b.ground), river)
     }
 
     /// Whether the giant canyons' lift raises the surface block of column
     /// `(x, z)` above where the rivers left it (§12.21.1). Such a column holds
     /// no river's water ([`ground_at`](Self::ground_at)), and a cell whose
     /// middle it is draws none ([`river_cell`](Self::river_cell)), until the
-    /// water is lifted with the land (§12.21.11's 3b).
+    /// water is lifted with the land (§12.21.11's 3b). Nor does one on a canyon's own
+    /// floor whose water is the canyon's (§12.21.13).
     fn lifted_at(&self, x: i32, z: i32) -> bool {
         let (carved, _) = self.carved_at(x, z);
-        self.with_canyons(carved, x, z).0.div_euclid(256) != carved.div_euclid(256)
+        let shaped = self.with_canyons(carved, x, z);
+        shaped.water != canyon::floor::Water::Land
+            || shaped.ground.div_euclid(256) != carved.div_euclid(256)
     }
 
     /// The ground at a column with the giant canyons (§12.21.2), `g` without
@@ -1597,9 +1686,9 @@ impl WorldGen {
     /// patch where it covers the column, else for the column alone; `g` and
     /// the land's own cover for maps without canyons.
     #[inline]
-    fn with_canyons(&self, g: i32, x: i32, z: i32) -> (i32, Cover) {
+    fn with_canyons(&self, g: i32, x: i32, z: i32) -> canyon::ground::Shaped {
         match &self.canyon {
-            Some(p) if p.covers(x, z) => p.column(g, x, z),
+            Some(p) if p.covers(x, z) => p.shaped(g, x, z),
             _ => self.maps.canyon_column(g, x, z),
         }
     }
@@ -1734,7 +1823,8 @@ impl WorldGen {
     /// giant canyons' lift raises ([`lifted_at`](Self::lifted_at)): that column
     /// holds no river's water either, until the water is lifted with the land
     /// (§12.21.11's 3b), and the cell would otherwise be cut down to where the
-    /// river was before the lift.
+    /// river was before the lift. Where the river runs down on a canyon's own floor
+    /// (§12.21.13) the cell's water stands as high as in that column.
     pub(crate) fn river_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
         if w < 2 || self.on_test_land() || self.lod.is_some() {
             return None;
@@ -1751,8 +1841,10 @@ impl WorldGen {
             }))
         });
         let y = rivers.wet_cell(x0, z0, w)?;
-        if self.maps.has_canyons() && self.lifted_at(x0 + w / 2, z0 + w / 2) {
-            return None;
+        let (mx, mz) = (x0 + w / 2, z0 + w / 2);
+        if self.maps.has_canyons() && self.lifted_at(mx, mz) {
+            let own = self.ground_at(mx, mz);
+            return own.water.filter(|_| own.flow != 0);
         }
         Some(SEA_LEVEL + y)
     }
@@ -1815,7 +1907,7 @@ impl WorldGen {
 
     /// Whether a river may be in the columns this generator answers for: a tile
     /// asks it of its lines, a generator with no tile has no way to say.
-    fn may_hold_rivers(&self) -> bool {
+    pub(crate) fn may_hold_rivers(&self) -> bool {
         match (&self.tile, &self.rivers) {
             _ if self.on_test_land() => false,
             (Some(_), Some(r)) => !r.is_empty(),
@@ -1830,10 +1922,14 @@ impl WorldGen {
     /// tile. A cell above it needs no question about water. A generator with no
     /// tile answers for any column, and so for none in particular: no bound.
     pub(crate) fn water_bound(&self) -> i32 {
+        // A canyon's own water stands no higher than its river did, but where no
+        // river's line may be in reach (§12.21.13).
+        let pools = self.canyon.as_ref().and_then(|c| c.highest_water());
+        let pools = pools.map_or(SEA_WATER, |y| SEA_LEVEL + y);
         match (&self.tile, &self.rivers) {
             _ if self.on_test_land() => SEA_WATER,
-            (Some(_), Some(r)) => SEA_WATER.max(SEA_LEVEL + r.highest_water()),
-            (Some(_), None) => SEA_WATER,
+            (Some(_), Some(r)) => SEA_WATER.max(SEA_LEVEL + r.highest_water()).max(pools),
+            (Some(_), None) => SEA_WATER.max(pools),
             (None, _) => i32::MAX,
         }
     }
@@ -2059,7 +2155,7 @@ impl WorldGen {
                             // block elsewhere on the riser.
                             let [x, z] = rocks.column([x, z], c.at);
                             return Some(match self.layer_at(c.surface, c.cover, wet, at) {
-                                GroundLayer::Surface => rocks.blocks.grass,
+                                GroundLayer::Surface => rocks.blocks.surface(c.cover),
                                 GroundLayer::Soil => rocks.blocks.soil,
                                 GroundLayer::Stone => rocks.stone([x, at, z], row),
                             });
@@ -2168,7 +2264,7 @@ impl WorldGen {
             };
         }
         match self.layer_at(top, c.cover, wet, top) {
-            GroundLayer::Surface => rocks.blocks.grass,
+            GroundLayer::Surface => rocks.blocks.surface(c.cover),
             GroundLayer::Soil => rocks.blocks.soil,
             GroundLayer::Stone if rocks.in_layers() && !far_off => rock_at(c.top),
             GroundLayer::Stone => rock_at(top),
@@ -2226,6 +2322,21 @@ impl WorldGen {
         top: i32,
         blocks: Option<TerrainBlocks>,
     ) -> (GroundLayer, f32) {
+        let (layer, _, share) = self.top_wears(x0, z0, w, n, top, blocks);
+        (layer, share)
+    }
+
+    /// [`top_cover`](Self::top_cover), and the [`Cover`] of the column whose top the
+    /// cell shows: which block its surface layer is.
+    pub fn top_wears(
+        &self,
+        x0: i32,
+        z0: i32,
+        w: i32,
+        n: i32,
+        top: i32,
+        blocks: Option<TerrainBlocks>,
+    ) -> (GroundLayer, Cover, f32) {
         let mut columns: Vec<(i32, i32, i32, i32, bool, Cover)> =
             Self::sample_columns(x0, z0, w, n)
                 .map(|(x, z)| {
@@ -2253,7 +2364,7 @@ impl WorldGen {
         let share = grows as f32 / columns.len() as f32;
         columns.sort_unstable();
         let (floor, _, _, surface, wet, cover) = columns[self.top_pick(x0, z0, top, columns.len())];
-        (self.layer_at(surface, cover, wet, floor), share)
+        (self.layer_at(surface, cover, wet, floor), cover, share)
     }
 
     /// What level 0 shows from directly above `column`, the column at
@@ -2829,12 +2940,20 @@ impl WorldGen {
     ///
     /// **A giant canyon's wall** (§12.21.2) has no soil: where its column's
     /// [`Cover`] is `Bench` the surface block lies straight on stone, and
-    /// where it is `Bare` the column is stone from its surface down.
+    /// where it is `Bare` the column is stone from its surface down. **On a canyon's
+    /// own floor** (§12.21.13) what lies loose is as deep as soil, and the same under
+    /// water.
     pub fn layer_at(&self, surface: i32, cover: Cover, wet: bool, y: i32) -> GroundLayer {
         let layer = match cover {
-            Cover::Land => Self::ground_layer(surface - y),
+            Cover::Land | Cover::Lush => Self::ground_layer(surface - y),
             Cover::Bench if surface - y <= 0 => GroundLayer::Surface,
             Cover::Bench | Cover::Bare => GroundLayer::Stone,
+            Cover::Sand | Cover::Gravel | Cover::RedSand | Cover::Rubble | Cover::Mud => {
+                return match surface - y <= SOIL_DEPTH {
+                    true => GroundLayer::Surface,
+                    false => GroundLayer::Stone,
+                };
+            }
         };
         match layer {
             GroundLayer::Surface if wet && !self.on_test_land() => GroundLayer::Soil,
@@ -3308,7 +3427,7 @@ impl WorldGen {
         rocks: &Rocks,
     ) -> BlockId {
         match self.layer_at(surface, cover, wet, y) {
-            GroundLayer::Surface => rocks.blocks.grass,
+            GroundLayer::Surface => rocks.blocks.surface(cover),
             GroundLayer::Soil => rocks.blocks.soil,
             GroundLayer::Stone => rocks.stone([x, y, z], y),
         }
@@ -3982,6 +4101,7 @@ pub(crate) mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
@@ -4250,6 +4370,7 @@ pub(crate) mod tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),

@@ -36,6 +36,7 @@ use crate::worldgen::map::rivers::RiverNode;
 use crate::worldgen::map::{REGION_NODES, SPACING};
 
 pub mod calm;
+pub mod floor;
 pub mod ground;
 pub mod lift;
 mod most;
@@ -47,6 +48,8 @@ mod tests;
 mod tests_calm;
 #[cfg(test)]
 mod tests_far;
+#[cfg(test)]
+mod tests_floor;
 #[cfg(test)]
 mod tests_lift;
 #[cfg(test)]
@@ -177,6 +180,9 @@ pub struct Canyon {
     pub area: i64,
     /// The map-level-1 lines that join the stretch from outside the lifted land.
     pub joins: u32,
+    /// What lies between its walls (§12.21.13): `None` for the valley the river
+    /// had, in a world whose canyons have no floor of their own.
+    pub bottom: Option<floor::FloorKind>,
     /// `P` on its lattice.
     field: PField,
 }
@@ -439,6 +445,20 @@ pub fn plan_cell(hydro: &Hydro, ci: i64, cj: i64) -> CellPlan {
     plan_cell_with(hydro, ci, cj, A_TRUNK, &KEEP)
 }
 
+/// [`plan_cell`], every canyon with the floor `floors` gives it (§12.21.13): the
+/// climate asked where its stretch has its middle.
+fn plan_cell_floors(hydro: &Hydro, ci: i64, cj: i64, floors: floor::Floors) -> CellPlan {
+    let mut plan = plan_cell(hydro, ci, cj);
+    let maps = hydro.maps().as_ref();
+    for canyon in &mut plan.canyons {
+        let [x, z] = canyon.stretch[canyon.stretch.len() / 2];
+        canyon.bottom = floors.of(maps.seed(), canyon.start, || {
+            crate::worldgen::climate::climate(maps, x.floor() as i32, z.floor() as i32).wet
+        });
+    }
+    plan
+}
+
 /// [`plan_cell`] with another least area and other chances: what the tests
 /// tune the two from.
 fn plan_cell_with(hydro: &Hydro, ci: i64, cj: i64, a_trunk: i64, keep: &[f64]) -> CellPlan {
@@ -602,6 +622,7 @@ fn candidate(
         stretch,
         area: n.area,
         joins: 0,
+        bottom: None,
         field: PField::new(0, 0, 0, 0, Vec::new()),
     };
     canyon.joins = joins(nodes, &canyon, &path);
@@ -752,8 +773,9 @@ fn field(canyon: &Canyon) -> PField {
 /// Chosen, not derived: the view's 262 km reach about 64 cells.
 const KEEP_CELLS: usize = 256;
 
-/// The walls (part 3) the maps keep. Chosen, not derived: a view holds a canyon
-/// or two, and a record is 1 to 3 MB (§12.21.7).
+/// The walls (part 3) the maps keep, and the floors between them. Chosen, not derived: a
+/// view holds a canyon or two, and a record is 1 to 3 MB (§12.21.7) with a floor of 2 to 8
+/// (§12.21.13).
 const KEEP_WALLS: usize = 8;
 
 /// What the maps of a world with canyons keep of them (§12.21.4): the cells
@@ -771,20 +793,27 @@ pub struct Store {
     /// The climb every canyon's walls take: the stack of the maps' seed, made
     /// with the first record.
     climb: std::sync::OnceLock<Arc<walls::Climb>>,
+    /// Which floors the canyons have.
+    floors: floor::Floors,
 }
 
-impl Default for Store {
-    fn default() -> Self {
+impl Store {
+    /// Nothing kept yet, for canyons with `floors`.
+    pub(crate) fn new(floors: floor::Floors) -> Self {
         Self {
             cells: keep::Keep::new(KEEP_CELLS),
             walls: keep::Keep::new(KEEP_WALLS),
             calms: keep::Keep::new(KEEP_WALLS),
             climb: std::sync::OnceLock::new(),
+            floors,
         }
     }
-}
 
-impl Store {
+    /// Which floors the canyons have.
+    pub(crate) fn floors(&self) -> floor::Floors {
+        self.floors
+    }
+
     /// The canyons of cell `(ci, cj)`, decided by `hydro`'s maps if they are
     /// not yet; and whether this call decided them.
     pub(crate) fn cell(
@@ -793,7 +822,8 @@ impl Store {
         cj: i64,
         hydro: impl FnOnce() -> Hydro,
     ) -> (Arc<CellPlan>, bool) {
-        self.cells.get((ci, cj), || plan_cell(&hydro(), ci, cj))
+        self.cells
+            .get((ci, cj), || plan_cell_floors(&hydro(), ci, cj, self.floors))
     }
 
     /// The canyons of cell `(ci, cj)` if they are decided.

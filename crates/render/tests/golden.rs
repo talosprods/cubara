@@ -4338,6 +4338,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                surface: 0,
                 mean: 0,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
@@ -4354,6 +4355,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                surface: 0,
                 mean: 0,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
@@ -4370,6 +4372,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                surface: 0,
                 mean: 0,
             },
         };
@@ -4468,6 +4471,7 @@ fn a_far_runs_padding_draws_nothing() {
         trees: 0,
         water: false,
         rock: 0,
+        surface: 0,
         mean: 0,
     };
     // One face in a corner; and fifteen that cover the middle, a hundred
@@ -4548,6 +4552,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         trees: 0,
         water: false,
         rock: 0,
+        surface: 0,
         mean: 0,
     };
     let faces = [face];
@@ -4592,15 +4597,36 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
     }
 }
 
-/// **The mean in a rock's colour is drawn as the reference says**
-/// (`cubara_render::far::face_colour`, `docs/ROCK_LAYERS.md` §3): a wall of bare rock
-/// and a top, in its own colour, with some of the mean of all rock in it and in the
-/// mean whole.
-#[test]
-fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
+/// A far face 64 blocks a side in the middle of its patch, of bare rock: the darkest, the one
+/// farthest from the mean of all.
+fn a_far_quad(dir: cubara_render::FarDir) -> cubara_render::FarFace {
+    let wall = dir != cubara_render::FarDir::Top;
+    cubara_render::FarFace {
+        dir,
+        i0: 16,
+        j0: 16,
+        i1: 17,
+        j1: if wall { 16 } else { 17 },
+        top: 600,
+        rise: if wall { 64 } else { 0 },
+        border: false,
+        mix: [0, 0],
+        open: 255,
+        trees: 0,
+        water: false,
+        rock: 9,
+        surface: 0,
+        mean: 0,
+    }
+}
+
+/// Draws each of these ([`a_far_quad`]) and looks at it from straight before it: its colour
+/// is the reference's (`cubara_render::far::face_colour`), and no two of a wall or of a top
+/// are the same.
+fn they_are_drawn_as_the_reference_says(test: &str, faces: &[cubara_render::FarFace]) {
     use cubara_render::aggregate::face_light;
-    use cubara_render::far::{face_colour, face_open, FarParams, FarPatch, MEAN_WHOLE};
-    use cubara_render::{FarDir, FarFace, Lighting};
+    use cubara_render::far::{face_colour, face_open, FarParams, FarPatch};
+    use cubara_render::{FarDir, Lighting};
 
     let srgb = |c: f32| {
         let v = if c <= 0.0031308 {
@@ -4619,37 +4645,12 @@ fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
         ..Lighting::default()
     };
     let mut seen = std::collections::BTreeSet::new();
-    for (dir, mean) in [
-        (FarDir::NegZ, 0),
-        (FarDir::NegZ, 11),
-        (FarDir::NegZ, MEAN_WHOLE),
-        (FarDir::Top, 0),
-        (FarDir::Top, 19),
-        (FarDir::Top, MEAN_WHOLE),
-    ] {
-        let wall = dir != FarDir::Top;
-        // A quad of 64 blocks a side seen from straight before it, of the darkest rock,
-        // the one farthest from the mean.
-        let face = FarFace {
-            dir,
-            i0: 16,
-            j0: 16,
-            i1: 17,
-            j1: if wall { 16 } else { 17 },
-            top: 600,
-            rise: if wall { 64 } else { 0 },
-            border: false,
-            mix: [0, 0],
-            open: 255,
-            trees: 0,
-            water: false,
-            rock: 9,
-            mean,
-        };
+    for face in faces {
+        let wall = face.dir != FarDir::Top;
         let patch = FarPatch {
             origin: [0, 0],
             quad: 64.0,
-            faces: &[face],
+            faces: &[*face],
             skirt: 0.0,
         };
         let centre = if wall {
@@ -4657,7 +4658,7 @@ fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
         } else {
             glam::vec3(1_056.0, 600.0, 1_056.0)
         };
-        let v = (dir.normal() + glam::vec3(0.02, 0.02, 0.01)).normalize();
+        let v = (face.dir.normal() + glam::vec3(0.02, 0.02, 0.01)).normalize();
         let shot = Shot {
             width: 129,
             height: 129,
@@ -4674,25 +4675,71 @@ fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
             headless::render_with_far(Vec::new(), &[patch], Some(params), shot)
         };
         let Some(frame) = frame else {
-            headless::skip_or_require_gpu("the_mean_in_a_rock_is_drawn_as_the_reference_says");
+            headless::skip_or_require_gpu(test);
             return;
         };
         let at = ((64 * frame.width + 64) * 4) as usize;
         let got = &frame.pixels[at..at + 3];
-        let want = (face_colour(&materials, &face)
-            * face_open(&face, lighting.ao_floor)
-            * face_light(dir.normal(), &lighting))
+        let want = (face_colour(&materials, face)
+            * face_open(face, lighting.ao_floor)
+            * face_light(face.dir.normal(), &lighting))
         .to_array()
         .map(srgb);
         for c in 0..3 {
             assert!(
                 (got[c] as i32 - want[c]).abs() <= 2,
-                "{dir:?}, {mean} parts of the mean: {got:?}, reference {want:?}"
+                "{got:?}, reference {want:?}: {face:?}"
             );
         }
         seen.insert((wall, want));
     }
-    assert_eq!(seen.len(), 6, "{seen:?} tell nothing apart");
+    assert_eq!(seen.len(), faces.len(), "{seen:?} tell nothing apart");
+}
+
+/// **The mean in a rock's colour is drawn as the reference says**
+/// (`docs/ROCK_LAYERS.md` §3): a wall of bare rock and a top, in its own colour, with some
+/// of the mean of all rock in it and in the mean whole.
+#[test]
+fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
+    use cubara_render::far::MEAN_WHOLE;
+    use cubara_render::{FarDir, FarFace};
+
+    let faces = [
+        (FarDir::NegZ, 0),
+        (FarDir::NegZ, 11),
+        (FarDir::NegZ, MEAN_WHOLE),
+        (FarDir::Top, 0),
+        (FarDir::Top, 19),
+        (FarDir::Top, MEAN_WHOLE),
+    ]
+    .map(|(dir, mean)| FarFace {
+        mean,
+        ..a_far_quad(dir)
+    });
+    they_are_drawn_as_the_reference_says(
+        "the_mean_in_a_rock_is_drawn_as_the_reference_says",
+        &faces,
+    );
+}
+
+/// **What lies loose on a canyon's floor is drawn in its own colour** far away too
+/// (`docs/PHASE3_ARCHITECTURE.md` §12.21.13): sand, gravel, red sand, rubble and mud, on a top
+/// and on a side, whatever rock lies under it and however much of the mean is in that.
+#[test]
+fn what_lies_loose_is_drawn_as_the_reference_says() {
+    use cubara_render::far::LUSH;
+    use cubara_render::{FarDir, FarFace};
+
+    let faces: Vec<FarFace> = (1..LUSH)
+        .flat_map(|surface| [(FarDir::NegZ, surface), (FarDir::Top, surface)])
+        .map(|(dir, surface)| FarFace {
+            mix: [255, 0],
+            surface,
+            mean: 7,
+            ..a_far_quad(dir)
+        })
+        .collect();
+    they_are_drawn_as_the_reference_says("what_lies_loose_is_drawn_as_the_reference_says", &faces);
 }
 
 /// **The far terrain is behind the same haze as everything else** (F5): a
@@ -4733,6 +4780,7 @@ fn far_faces_are_hazed_by_distance() {
         trees: 0,
         water: false,
         rock: 0,
+        surface: 0,
         mean: 0,
     };
     let patch = FarPatch {
@@ -7341,6 +7389,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         trees: 0,
         water: element == "far water",
         rock: 0,
+        surface: 0,
         mean: 0,
     };
     let faces = [face];

@@ -636,6 +636,7 @@ impl Game {
                 stone: cubara_voxel::BlockId::AIR,
                 rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
                 ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+                loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::AIR),
                 plant: cubara_voxel::BlockId::AIR,
                 torches: TerrainBlocks::NO_TORCHES,
                 water: cubara_voxel::BlockId::AIR,

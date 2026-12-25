@@ -2110,9 +2110,27 @@ fn main() {
             eprintln!("--stand and --eye both place the eye: give one of them");
             std::process::exit(2);
         }
+        // `--canyon-floor drawn|river|green|dry`: one kind of floor in every canyon,
+        // for the owner to judge. A shot from an eye only, and refused rather than
+        // defaulted, as above.
+        let floors = args.iter().any(|a| a == "--canyon-floor").then(|| {
+            value("--canyon-floor")
+                .and_then(screenshot::parse_floors)
+                .unwrap_or_else(|| {
+                    eprintln!("--canyon-floor needs drawn, river, green or dry");
+                    std::process::exit(2);
+                })
+        });
+        if floors.is_some() && stand.is_none() && !args.iter().any(|a| a == "--eye") {
+            eprintln!("--canyon-floor needs an eye: give --eye X,Y,Z or --stand X,Z");
+            std::process::exit(2);
+        }
+        let floors = floors.unwrap_or_default();
         let eye = match stand {
             Some((x, z)) => {
-                let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
+                let world = screenshot::world_with(floors);
+                let maps = std::sync::Arc::clone(world.maps());
+                let gen = cubara_world::WorldGen::with_maps(world.seed(), maps);
                 let eye = screenshot::standing_eye(&gen, x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
@@ -2155,6 +2173,7 @@ fn main() {
                 .unwrap_or((1920, 1080)),
             far_quad_scale,
             far_trees,
+            floors,
             palette,
             water_look,
             light,

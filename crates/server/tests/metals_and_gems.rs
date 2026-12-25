@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use cubara_server::Server;
-use cubara_voxel::rock::ROCKS;
+use cubara_voxel::rock::{LOOSE, ROCKS};
 use cubara_voxel::{
     BlockRegistry, DropRule, ItemId, ItemRegistry, RecipeBook, SmeltBook, Station, ToolKind,
 };
@@ -35,8 +35,9 @@ fn load(assets: &Path) -> Data {
     }
 }
 
-/// What lies in the world or grows in it: today's ground, and the rocks and ores
-/// of the layers (`ROCKS`), which RL 7 switches on.
+/// What lies in the world or grows in it: today's ground, what lies loose on a
+/// canyon's floor (`LOOSE`), and the rocks and ores of the layers (`ROCKS`), which
+/// RL 7 switches on.
 fn ground() -> Vec<&'static str> {
     let mut ground = vec![
         "cubara:stone",
@@ -45,6 +46,7 @@ fn ground() -> Vec<&'static str> {
         "cubara:oak_log",
         "cubara:oak_leaves",
     ];
+    ground.extend(LOOSE.iter().map(|loose| loose.block));
     ground.extend(ROCKS.iter().map(|rock| rock.block));
     ground.extend(ROCKS.iter().filter_map(|rock| rock.ore));
     ground

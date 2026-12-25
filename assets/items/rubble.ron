@@ -1,0 +1,8 @@
+// What fell from a canyon's walls and lies at their foot.
+//
+// Every block needs an item of the same name to drop anything at all.
+ItemDef(
+    name:       "cubara:rubble",
+    max_stack:  64,
+    durability: None,
+)

@@ -6586,6 +6586,7 @@ mod tests {
                         trees: 0,
                         water: false,
                         rock: 0,
+                        surface: 0,
                         mean: 0,
                     };
                     let moved = face.corners().iter().any(|v| {

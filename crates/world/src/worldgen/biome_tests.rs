@@ -7,6 +7,7 @@ use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 
 use super::biome::{bend_at, Bend, BiomeId, Biomes, BEND_T, BEND_WET};
+use super::canyon::floor::{FloorKind, Floors};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
 use super::map::maps::Maps;
 use super::map::water::runoff;
@@ -403,9 +404,10 @@ fn the_kept_climate_is_the_climate() {
     }
 }
 
-/// The switch of the biomes makes its generator anew: the caves stay as they were.
+/// The switch of the biomes makes its generator anew, and its maps: the caves stay as they
+/// were, and so do the canyons' floors.
 #[test]
-fn biomes_keep_the_caves() {
+fn biomes_keep_the_caves_and_the_floors() {
     let (_, biomes) = games();
     let biomes = Arc::new(biomes);
     let plain = WorldGen::new(7);
@@ -413,4 +415,9 @@ fn biomes_keep_the_caves() {
     assert!(with.cracks.is_some(), "the game's caves are gone");
     let with = plain.without_caves().with_biomes(biomes);
     assert!(with.cracks.is_none(), "caves where there were none");
+
+    for floors in [Floors::Valley, Floors::Drawn, Floors::All(FloorKind::Dry)] {
+        let maps = Maps::with_canyon_floors(7, floors);
+        assert_eq!(maps.with_biomes().floors(), floors);
+    }
 }

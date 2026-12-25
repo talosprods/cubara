@@ -25,6 +25,11 @@ pub struct Oak {
     pub leaf_reach: u32,
 }
 
+/// How many times as many trees stand on the lush floor of a canyon
+/// ([`Cover::Lush`], `docs/PHASE3_ARCHITECTURE.md` §12.21.13) as on the land's own
+/// grass. PROVISIONAL.
+pub const LUSH_TREES: u32 = 4;
+
 /// One placed tree: where its trunk stands, and how tall it is.
 ///
 /// Resolved from a hash of `(seed, chunk column)` alone, so it is a pure
@@ -273,7 +278,9 @@ impl WorldGen {
         // A separate hash stream from the terrain's, so retuning one cannot
         // silently move the other.
         let h = crate::noise::hash(self.seed ^ 0x7EE5, chunk_x, 0, chunk_z);
-        if !h.is_multiple_of(oak.density as u64) {
+        // The land's own trees, and those that stand on lush ground alone.
+        let nth = h % oak.density as u64;
+        if nth >= LUSH_TREES as u64 {
             return None;
         }
         // Where in the column, kept clear of the chunk edge by the canopy
@@ -284,6 +291,9 @@ impl WorldGen {
         let span = (size - margin * 2).max(1) as u64;
         let x = chunk_x * size + margin + ((h >> 8) % span) as i32;
         let z = chunk_z * size + margin + ((h >> 24) % span) as i32;
+        if nth > 0 && !(self.reads_a_floor(x, z) && self.ground_at(x, z).cover == Cover::Lush) {
+            return None;
+        }
 
         let surface = self.surface_height(x, z);
         // Only on the block it grows on, which keeps trees off stone and out
@@ -320,6 +330,15 @@ impl WorldGen {
 }
 
 impl WorldGen {
+    /// Whether a canyon with a floor of its own (§12.21.13) may be among what this
+    /// reads at column `(x, z)`: everywhere else nothing more is asked for a tree.
+    pub(super) fn reads_a_floor(&self, x: i32, z: i32) -> bool {
+        match &self.canyon {
+            Some(p) if p.covers(x, z) => p.has_floor(),
+            _ => self.maps.has_a_floor_at(x, z),
+        }
+    }
+
     /// **Whether a tree may grow on the column `(x, z)`** whose surface
     /// block is at `surface`, `carved` whether a cave has carved that block
     /// away: on the block the oak grows on, and on ground that is there.

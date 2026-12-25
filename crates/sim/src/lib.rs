@@ -364,6 +364,7 @@ mod tests {
             stone: cubara_voxel::BlockId::STONE,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
+            loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
