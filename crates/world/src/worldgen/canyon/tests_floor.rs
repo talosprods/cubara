@@ -449,6 +449,7 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
             the_rock_round_the_river_is_whole,
             no_cave_lies_open_under_the_river,
             a_side_river_runs_on_into_the_water,
+            a_brook_runs_out_into_its_river,
             every_lip_can_be_waded_and_walked_up,
             a_bank_is_not_rounded_before_the_lift,
             no_water_hangs,
@@ -474,6 +475,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
             the_rock_round_the_river_is_whole,
             no_cave_lies_open_under_the_river,
             a_side_river_runs_on_into_the_water,
+            a_brook_runs_out_into_its_river,
             every_lip_can_be_waded_and_walked_up,
             the_valley_does_not_show_through,
             a_bank_is_not_rounded_before_the_lift,
@@ -1112,8 +1114,9 @@ fn a_side_river_runs_on_into_the_water(c: &Floored) {
 }
 
 /// Of the brooks that run over the valley's floor into its river, each still hangs
-/// together with the river of the green floor: none ends on the sand beside it. (Where a
-/// wall's fallen rock lies over one, it comes out from under that.)
+/// together with the river of a green floor, or with one from wall to wall: none ends on the
+/// sand beside it. (Where a wall's fallen rock lies over one, it comes out from under that.
+/// And where a river fills the canyon no more is left of the valley's own.)
 fn a_brook_runs_out_into_its_river(c: &Floored) {
     let mut met = 0;
     for (at, half) in c.places(900.0) {
@@ -1143,7 +1146,11 @@ fn a_brook_runs_out_into_its_river(c: &Floored) {
         met += was.iter().filter(|p| by(&trunk, **p).d > 40.0).count();
         let covered = |p: &[i32; 2]| tile.column(p[0], p[1]).cover == Cover::Rubble;
         let mut lost: Vec<_> = was.iter().filter(|p| !now.contains(*p)).collect();
-        lost.retain(|p| !covered(p));
+        let off = match c.bottom {
+            FloorKind::River => c.by_kind(40.0, 16.0),
+            _ => 0.0,
+        };
+        lost.retain(|p| !covered(p) && by(&trunk, **p).d >= off);
         lost.sort_unstable();
         assert!(
             lost.is_empty(),

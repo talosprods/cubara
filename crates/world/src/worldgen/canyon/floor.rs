@@ -189,7 +189,9 @@ struct Node {
     /// How lush it is: there where it is above 0. In a dry floor's bed gravel lies there,
     /// and mud where it is under half the least.
     growth: i8,
-    /// The share of the canyon's own floor in what the ground wears, 0 to 255.
+    /// The share of the canyon's own floor in what the ground wears, 0 to 255. Where a river
+    /// fills the canyon it wears nothing else, and this says where the valley's own river ran:
+    /// under a half.
     own: u8,
     /// The share of the canyon's own bed in the ground against the valley's, 0 to 255.
     cut: u8,
@@ -680,8 +682,10 @@ impl Floor {
             let next = self.next(WHOLE);
             (out.ground, out.water) = by_a_pool(g, (level, n.bed, least), (n.cut, n.into), next);
             let on_the_slope = n.cut > next && out.ground == slope(g, n.into);
-            // (A river from wall to wall takes in the brooks' whole way.)
-            if self.kind == FloorKind::River && n.cut == WHOLE && !on_the_slope {
+            // A river from wall to wall is all there is of the valley's own one, but a brook
+            // that comes down the wall runs on over the sand to the water.
+            let instead = self.kind == FloorKind::River && n.own < 128;
+            if instead && n.cut == WHOLE && !on_the_slope {
                 out.water = Water::Pool(level);
             }
             // Its bed, the sand along its edge, and what is green behind that.

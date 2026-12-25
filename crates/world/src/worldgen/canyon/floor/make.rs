@@ -1278,7 +1278,7 @@ pub(crate) fn make(
                 let keep = clamp01((UNDER_RIVER - under) / 3.0);
                 node.cut = (f64::from(node.cut) * keep).floor() as u8;
                 if kind == FloorKind::River {
-                    node.own = node.cut;
+                    node.own = node.own.min(node.cut);
                 }
             }
             made.push(node);
@@ -1504,7 +1504,9 @@ fn node(
             let beside = clamp01(1.0 - (p.d - wide) / shape.blend.0);
             let share = beside.min(clamp01(4.0 * open)).min(within);
             out.cut = percent(share);
-            out.own = out.cut;
+            // Nothing of the valley's own river, whose bed it was, runs on over a bar.
+            let off = (p.d - own) / f64::from(2 * shape.step);
+            out.own = percent(off).min(out.cut);
             0.45 * wide
         }
         FloorKind::Green => {
