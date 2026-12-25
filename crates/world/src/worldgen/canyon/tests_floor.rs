@@ -665,6 +665,9 @@ fn a_river_fills_its_canyon_is_deep_and_can_be_left(c: &Floored) {
 /// and each then asked of the game.
 fn the_islands_are_few_long_and_green(c: &Floored) {
     const APART: i32 = 4;
+    // The land round the floor, higher than any water: where it goes over into the floor
+    // a beach is the land's and no island.
+    const LAND: i32 = 1_000 * 256;
     #[derive(Clone, Copy, PartialEq)]
     enum Is {
         Wet,
@@ -678,7 +681,7 @@ fn the_islands_are_few_long_and_green(c: &Floored) {
         ((0..w).contains(&i) && (0..h).contains(&j)).then(|| (j * w + i) as usize)
     };
     let of = |k: i32| {
-        let u = floor.under(0, lo[0] + k % w * APART, lo[1] + k / w * APART);
+        let u = floor.under(LAND, lo[0] + k % w * APART, lo[1] + k / w * APART);
         match u.water {
             _ if !u.inside => Is::AtAWall,
             Water::Pool(level) | Water::Joined(level, _) if u.ground < level * 256 => Is::Wet,
@@ -725,28 +728,20 @@ fn the_islands_are_few_long_and_green(c: &Floored) {
         ]
     };
     let mut middles: Vec<[i32; 2]> = Vec::new();
-    let mut crumbs = Vec::new();
     for island in &islands {
         let (x, z) = (span(island, 0), span(island, 1));
         let long = (x[1] - x[0]).max(z[1] - z[0]);
         let columns = island.len() as i32 * APART * APART;
-        let over = |p: &[i32; 2]| floor.under(0, p[0], p[1]);
-        let high = island.iter().map(|p| match over(p).water {
-            Water::Pool(level) | Water::Joined(level, _) => over(p).ground - level * 256,
-            _ => i32::MIN,
-        });
         eprintln!(
-            "{}: {columns} columns, {long} long, from {:?}, {:?} high",
-            c.what,
-            island[0],
-            high.max()
+            "{}: {columns} columns, {long} long, from {:?}",
+            c.what, island[0]
         );
-        if long < 100 {
-            crumbs.push(island);
-            continue;
-        }
         middles.push([(x[0] + x[1]) / 2, (z[0] + z[1]) / 2]);
-        assert!(columns > 6_000, "a thin one: {columns} columns");
+        // Longer than a hundred blocks, and thirty wide over all of that.
+        assert!(
+            long >= 100 && columns > 30 * long,
+            "a crumb: {columns} columns, {long} long"
+        );
         let tile = c.gen.tiled([x[0], z[0]], [x[1], z[1]]);
         let of = |cover| {
             let wears = |p: &&[i32; 2]| {
@@ -766,9 +761,8 @@ fn the_islands_are_few_long_and_green(c: &Floored) {
         }
     }
     // A few to a canyon: fewer than one to eight hundred blocks of it.
-    let (count, places) = (middles.len(), c.places(800.0).len());
+    let (count, places) = (islands.len(), c.places(800.0).len());
     assert!((3..=places).contains(&count), "{count} islands, {places}");
-    assert!(crumbs.is_empty(), "crumbs: {crumbs:?}");
 }
 
 /// The river 20 to 30 blocks wide in a wide canyon and half that in a narrow one, or a
@@ -1373,12 +1367,12 @@ fn a_canyons_floor_is_pinned_at_1000_places() {
 }
 
 const PINNED: [u64; 6] = [
-    0x9051c502daf4a87f,
-    0xe4027493b488f253,
-    0x51682540103d4cb6,
-    0xde1965c1aabfedf6,
-    0x0b6584f92a9568bb,
-    0x6c640a912f4c88b1,
+    0x34f3022c7f042a11,
+    0x473227028ca8727e,
+    0x8ecdce474b74ef9f,
+    0xaeeec005adf9c8fb,
+    0xacc612dd61570ed6,
+    0x9ad3a30586b5b366,
 ];
 
 #[test]

@@ -10305,10 +10305,11 @@ it keeps its own channel.
 
 **What runs into it.** On the floor the floor alone says what stands in a column, and the land's
 river hands its water over at the edge (`floor::Water`). That word goes ahead of what the floor does
-to the ground: in the outermost columns the land's river already stands at the floor's level and its
-banks are still the land's, and only from the next column on is the ground cut. Where both began in
-one column, a bank was lowered beside water that ran on by the land's rule, and the water hung over
-it. The rule alone is held for every pair of columns (`where_two_rules_of_water_meet_nothing_hangs`)
+to the ground: in the outermost columns the land's river already has it and its banks are still the
+land's, and only from the next column on is the ground cut. Where both began in one column, a bank
+was lowered beside water that ran on by the land's rule, and the water hung over it. A side river
+may come in some blocks over the pool: then its water goes down to it over the edge of the floor, in
+each column as low as the floor may have made the bank beside it, and by two blocks a step at most. The rule alone is held for every pair of columns (`where_two_rules_of_water_meet_nothing_hangs`)
 and each canyon at every place where waters meet (`no_water_hangs`,
 `no_column_is_dry_between_two_in_the_water`): water stands over the ground beside it only at a lip,
 where the higher pool ends a block over the lower one's bank.
