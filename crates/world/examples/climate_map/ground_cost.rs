@@ -30,8 +30,11 @@ fn time(f: impl Fn()) -> f64 {
     took[3]
 }
 
+/// One part of a table: its name, and what it asks of a generator.
+type Part<'a> = (&'a str, &'a dyn Fn(&WorldGen));
+
 /// Prints `name | without | with | the grounds'` for each part, `per` a pass.
-fn table(parts: &[(&str, &dyn Fn(&WorldGen))], bare: &WorldGen, on: &WorldGen, per: f64) {
+fn table(parts: &[Part], bare: &WorldGen, on: &WorldGen, per: f64) {
     println!("| part | without | with | the grounds' |\n|---|--:|--:|--:|");
     for (name, part) in parts {
         let [without, with] = [bare, on].map(|gen| time(|| part(gen)) / per);
@@ -127,7 +130,7 @@ fn chunks(name: &str, [x, z]: [i32; 2], bare: &WorldGen, on: &WorldGen, blocks: 
             ));
         }
     };
-    let parts: [(&str, &dyn Fn(&WorldGen)); 6] = [
+    let parts: [Part; 6] = [
         ("its tile", &|gen| {
             each(&|o| {
                 black_box(tile(gen, o));
@@ -156,7 +159,7 @@ fn chunks(name: &str, [x, z]: [i32; 2], bare: &WorldGen, on: &WorldGen, blocks: 
     ];
     table(&parts, bare, on, 64.0);
     println!();
-    let nodes: [(&str, &dyn Fn(&WorldGen)); 3] = [
+    let nodes: [Part; 3] = [
         ("a node of level 1", &|gen| node(gen, 1)),
         ("a node of level 2", &|gen| node(gen, 2)),
         ("a node of level 3", &|gen| node(gen, 3)),
@@ -193,7 +196,7 @@ fn patch(
     let views = [bare, on].map(area);
     let made = |gen: &WorldGen| &views[usize::from(gen.surfaces().is_some())];
     println!("\n{name}, a far patch of level {level}, microseconds\n");
-    let parts: [(&str, &dyn Fn(&WorldGen)); 6] = [
+    let parts: [Part; 6] = [
         ("its generator", &|gen| {
             black_box(area(gen));
         }),
