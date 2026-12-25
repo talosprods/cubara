@@ -167,13 +167,21 @@ enum Grouped {
 /// without the island is `c`: the shelf (`docs/LAND.md` §8.1). It falls by
 /// [`SHELF_FALL`] a block whatever the sea's depth for [`SHELF_WIDE`] blocks,
 /// and eases down to the sea's own floor by [`SHELF_END`].
+///
+/// A sea deeper than [`EXACT`] steps by itself, by hundreds of blocks, where a
+/// sample stops early. What lies under that depth is eased in from twice as
+/// far out, so that no step of it comes up to where the floor is seen.
 fn shelf(c: f64, off: f64) -> f64 {
     let near = -off * SHELF_FALL / SEA_FLOOR_PER_FIELD;
     if near <= c {
         return c;
     }
-    let u = clamp01((off - SHELF_WIDE) / (SHELF_END - SHELF_WIDE));
-    near + u * u * (3.0 - 2.0 * u) * (c - near)
+    let ease = |from: f64| {
+        let u = clamp01((off - from) / (SHELF_END - from));
+        u * u * (3.0 - 2.0 * u)
+    };
+    let exact = c.max(-EXACT);
+    near + ease(SHELF_WIDE) * (exact - near) + ease(2.0 * SHELF_WIDE) * (c - exact)
 }
 
 /// A lone island with its shape: see [`LandField::lone`].
@@ -281,6 +289,15 @@ fn ease(c: f64) -> f64 {
     } else {
         1.0 - 2.0 * (1.0 - c) * (1.0 - c)
     }
+}
+
+/// Where the next octave of the base field is read: the last one's place,
+/// turned and doubled.
+fn next_octave_at(u: f64, v: f64) -> (f64, f64) {
+    (
+        (0.8 * u - 0.6 * v) * 2.0 + 17.3,
+        (0.6 * u + 0.8 * v) * 2.0 - 9.1,
+    )
 }
 
 /// The inverse of [`ease`].
@@ -488,13 +505,8 @@ impl LandField {
     /// whole one. `top` 0 is the early stop the field always had.
     fn base_up_to(&self, qx: f64, qz: f64, octaves: u64, top: f64) -> Base {
         let s = self.seed;
-        let wx = qx
-            + 75.0 * gradient_noise(s + 1, qx / 310.0, qz / 310.0)
-            + 16.0 * gradient_noise(s + 2, qx / 75.0, qz / 75.0);
-        let wz = qz
-            + 75.0 * gradient_noise(s + 3, qx / 310.0, qz / 310.0)
-            + 16.0 * gradient_noise(s + 4, qx / 75.0, qz / 75.0);
-        let (mut u, mut v, mut a, mut c) = (wx / 260.0, wz / 260.0, 1.0, self.bias);
+        let (mut u, mut v) = self.first_octave_at(qx, qz);
+        let (mut a, mut c) = (1.0, self.bias);
         let mut broad = c;
         for i in 0..octaves {
             c += a * gradient_noise(s + 10 + i, u, v);
@@ -509,15 +521,39 @@ impl LandField {
                     fine: (i + 1 == octaves).then_some(c - broad),
                 };
             }
-            // Each octave is the last one, turned and doubled.
-            let t = (0.8 * u - 0.6 * v) * 2.0 + 17.3;
-            v = (0.6 * u + 0.8 * v) * 2.0 - 9.1;
-            u = t;
+            (u, v) = next_octave_at(u, v);
         }
         Base {
             sum: c,
             fine: Some(c - broad),
         }
+    }
+
+    /// Where the first octave of the base field is read for a place in km: the
+    /// place pulled about by two slow noises.
+    fn first_octave_at(&self, qx: f64, qz: f64) -> (f64, f64) {
+        let s = self.seed;
+        let wx = qx
+            + 75.0 * gradient_noise(s + 1, qx / 310.0, qz / 310.0)
+            + 16.0 * gradient_noise(s + 2, qx / 75.0, qz / 75.0);
+        let wz = qz
+            + 75.0 * gradient_noise(s + 3, qx / 310.0, qz / 310.0)
+            + 16.0 * gradient_noise(s + 4, qx / 75.0, qz / 75.0);
+        (wx / 260.0, wz / 260.0)
+    }
+
+    /// The broad octaves of the base field alone, never stopped early: how far
+    /// out at sea a place lies, without the steps the field itself takes where
+    /// it is deep.
+    fn broad(&self, qx: f64, qz: f64) -> f64 {
+        let (mut u, mut v) = self.first_octave_at(qx, qz);
+        let (mut a, mut c) = (1.0, self.bias);
+        for i in 0..BROAD_OCTAVES {
+            c += a * gradient_noise(self.seed + 10 + i, u, v);
+            a *= GAIN;
+            (u, v) = next_octave_at(u, v);
+        }
+        c
     }
 
     /// The inland sea of cell `(i, j)`, if the rule puts one there.
@@ -939,9 +975,7 @@ impl LandField {
         }
         // How open the sea is, by the field's broad octaves: the field itself
         // stops early out there and so steps, and a shore must not.
-        let open = -self
-            .base_up_to(x / KM, z / KM, BROAD_OCTAVES, f64::INFINITY)
-            .sum;
+        let open = -self.broad(x / KM, z / KM);
         let far = 1.0 - 0.7 * clamp01((open - 0.30) / 0.30);
         // `most` is the boost and the blob less the level: the boost shrinks.
         // By the land it goes down to where there is no shelf.
@@ -1053,7 +1087,10 @@ impl LandField {
         if inside <= -GROUP_SHOAL {
             return Grouped::Off(-inside);
         }
-        let reach = self.group_reach(x, z, inside.min(GROUP_EASE));
+        // What is asked of the reach: on the ground that it is past the ease,
+        // off it that it is no nearer the shore than the field says.
+        let enough = if v > 0.0 { GROUP_EASE } else { inside };
+        let reach = self.group_reach(x, z, enough);
         if v > 0.0 && reach > 0.0 {
             return Grouped::Land(GROUP_PEAK * v * clamp01(reach / GROUP_EASE));
         }

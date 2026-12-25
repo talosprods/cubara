@@ -281,8 +281,8 @@ fn no_island_far_out_at_sea_steps() {
                     for d in -300..300 {
                         let (from, to) = (f64::from(d) * 2.0, f64::from(d + 1) * 2.0);
                         let next = ground(to);
-                        // On the island or its shelf, and not in the deep.
-                        if last.max(next) > -0.005 && (next - last).abs() * PER_FIELD > 5.0 {
+                        // On the island or down to 100 blocks of water.
+                        if last.max(next) > -0.02 && (next - last).abs() * PER_FIELD > 5.0 {
                             let (mut a, mut b) = (from, to);
                             for _ in 0..14 {
                                 let mid = 0.5 * (a + b);
