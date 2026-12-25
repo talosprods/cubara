@@ -658,6 +658,102 @@ fn sapling() -> Vec<Rgba> {
     s.0.to_vec()
 }
 
+/// A torch as an item: the stick, the charred cloth round its end, and a flame
+/// that points up out of it, hot in the middle.
+fn torch_icon() -> Vec<Rgba> {
+    let mut s = Sprite::new();
+    handle(&mut s, 2, 8);
+    for y in 5..=7 {
+        for x in 8..=10 {
+            let thread = (x - y) % 3 == 1;
+            s.set(x, y, if thread { [74, 60, 52] } else { [44, 35, 32] });
+        }
+    }
+    // Row by row from the tip down: the flame, its hot part, its core.
+    type Run = (i32, i32);
+    const NONE: Run = (16, 0);
+    const ROWS: [[Run; 3]; 6] = [
+        [(12, 12), NONE, NONE],
+        [(11, 12), (11, 11), NONE],
+        [(10, 13), (11, 12), NONE],
+        [(9, 13), (10, 12), (11, 11)],
+        [(9, 13), (10, 12), (11, 11)],
+        [(11, 12), (11, 11), NONE],
+    ];
+    const HOT: [[u8; 3]; 3] = [[240, 112, 28], [255, 184, 58], [255, 236, 160]];
+    for (y, runs) in ROWS.iter().enumerate() {
+        for (&(from, to), tone) in runs.iter().zip(HOT) {
+            for x in from..=to {
+                s.set(x, y as i32 + 1, tone);
+            }
+        }
+    }
+    s.outlined()
+}
+
+/// Charcoal: a piece of a branch burnt black, its bark still in ridges, with ash
+/// in them. Coal is a round lump.
+fn charcoal() -> Vec<Rgba> {
+    const TONES: [[u8; 3]; 3] = [[30, 26, 26], [46, 40, 38], [66, 58, 54]];
+    const ASH: [u8; 3] = [92, 84, 78];
+    let mut s = Sprite::new();
+    for y in 0..N as i32 {
+        for x in 0..N as i32 {
+            // Twice how far along it, from the bottom left, and how far across.
+            let (along, across) = (x + 15 - y, x - (15 - y));
+            if !(7..=23).contains(&along) || across.abs() > 4 {
+                continue;
+            }
+            // Ridges along it, lit from the top left.
+            let ridge = (across + 4) / 2;
+            let tone = TONES[[1, 2, 1, 0, 0][ridge as usize]];
+            let ash = (along + ridge) % 5 == 0;
+            s.set(x, y, if ash { ASH } else { tone });
+        }
+    }
+    s.outlined()
+}
+
+/// The stick of a torch's model (`cubara_render::torch`): a light and a dark
+/// column by turns, so that the two that make a side of it have a lit edge.
+fn torch_wood() -> Vec<Rgba> {
+    let tone = |x: u32, _: u32| if x % 2 == 1 { WOOD_LIGHT } else { WOOD_DARK };
+    grained(0x0012_0A30, 0.08, tone)
+}
+
+/// The cloth round its end, charred, a thread of it still showing here and there.
+fn torch_wrap() -> Vec<Rgba> {
+    let thread = |x: u32, y: u32| (x + y).is_multiple_of(4);
+    let tone = |x, y| {
+        if thread(x, y) {
+            [78, 62, 52]
+        } else {
+            [46, 37, 33]
+        }
+    };
+    grained(0x0012_0A31, 0.1, tone)
+}
+
+/// Its flame: hot down the middle of each side, and redder at the tip. It is
+/// drawn in the lamps' own colour, which makes it warmer still.
+fn torch_flame() -> Vec<Rgba> {
+    let tone = |x: u32, y: u32| match (matches!(x % 4, 0 | 3), y < 5) {
+        (true, false) => [255, 238, 160],
+        (true, true) => [255, 206, 96],
+        (false, false) => [255, 172, 58],
+        (false, true) => [250, 136, 38],
+    };
+    grained(0x0012_0A32, 0.03, tone)
+}
+
+/// A whole tile of `tone`, each texel up to `by` lighter or darker.
+fn grained(seed: u32, by: f32, tone: impl Fn(u32, u32) -> [u8; 3]) -> Vec<Rgba> {
+    let texels = (0..N as u32).flat_map(|y| (0..N as u32).map(move |x| (x, y)));
+    texels
+        .map(|(x, y)| shade(tone(x, y), 1.0 - by + 2.0 * by * unit(seed, x, y)))
+        .collect()
+}
+
 /// The colour of each ore's lumps, by the ore's texture, and how far their lit edge
 /// goes to white: coal's farther, or that edge would be its rock's own colour. Iron ore is not among them:
 /// it keeps the texture it has until the world lays it in its rock.
@@ -1071,6 +1167,11 @@ fn main() {
     // block can ever pick one up as a face texture by accident.
     save(&dir, "oak_sapling", &sapling());
     save(&dir, "item_stick", &stick());
+    save(&dir, "item_torch", &torch_icon());
+    save(&dir, "item_charcoal", &charcoal());
+    save(&dir, "torch_wood", &torch_wood());
+    save(&dir, "torch_wrap", &torch_wrap());
+    save(&dir, "torch_flame", &torch_flame());
     save(
         &dir,
         "item_wooden_pick",

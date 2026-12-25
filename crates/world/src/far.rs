@@ -3844,6 +3844,7 @@ mod block_tests {
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         };
@@ -5237,6 +5238,7 @@ mod join_tests {
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         };

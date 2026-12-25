@@ -204,7 +204,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // the script does.** Copper, gold, the gems, coal's block and the diamond tools
 // add files, and ids go by sorted name, so ids after them move and the digest
 // folds ids.
-const KNOWN_SURVIVAL_HASH: u64 = 0x3108_9E40_EF88_C355;
+//
+// Updated for steps 9 and 10 of `docs/LIGHT.md` (`0x3108_9E40_EF88_C355` before
+// them): **a furnace that burns is another block, and there are new names.** The
+// script smelts, so its furnace turns into `cubara:furnace_lit` and back, which
+// are edits the world keeps. The torch's five blocks and the items torch and
+// charcoal move every id after them, and the digest folds ids; the script makes
+// no torch.
+const KNOWN_SURVIVAL_HASH: u64 = 0x6497_DFA8_3540_4AA9;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
