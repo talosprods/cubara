@@ -1228,6 +1228,14 @@ impl WorldGen {
         gen
     }
 
+    /// This land under woods. For the picture tests' land, whose maps are not asked: the
+    /// game's woods are in the maps ([`map::maps::Maps::with_wood`]).
+    #[cfg(feature = "test-land")]
+    pub fn with_wood(mut self, wood: wood::Wood) -> Self {
+        self.wood = Some(wood);
+        self
+    }
+
     /// Whether this is the old land ([`over_test_land`](Self::over_test_land)):
     /// always `false` without the `test-land` feature.
     #[cfg(feature = "test-land")]

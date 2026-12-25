@@ -415,6 +415,20 @@ impl Setup {
         }
     }
 
+    /// The same land under the game's giant forest (`--biomes wood`).
+    pub fn in_a_wood() -> Self {
+        let mut setup = Self::new();
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/biomes");
+        let biomes = cubara_voxel::BiomeRegistry::load(&assets, &setup.registry, &setup.structures)
+            .expect("assets/biomes must be valid");
+        setup.structures = setup.structures.in_a_wood();
+        let wood = cubara_world::wood::Wood::giant_forest(&biomes, &setup.structures)
+            .expect("a giant forest of oaks");
+        setup.world = setup.world.with_wood(wood);
+        setup.gen = setup.gen.with_wood(wood);
+        setup
+    }
+
     /// Over the world `seed` with its rock in layers (`docs/ROCK_LAYERS.md`), and
     /// **only the rock has a colour**: soil and grass are black and nothing is dark in a
     /// corner, so what is lit of a measurement over its stone is the rock's own colour,

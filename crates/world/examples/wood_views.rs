@@ -175,7 +175,7 @@ fn main() {
     for &(seen, x, z, h, _) in hills.iter().rev().take(4000) {
         let a = f64::from(h) * std::f64::consts::PI / 8.0;
         // The best column within 24 blocks: no crown over the line of sight nearby.
-        let mut best = None;
+        let mut best: Option<(i32, i32, i32, i32)> = None;
         for u in (-24..=24).step_by(4) {
             for v in (-24..=24).step_by(4) {
                 let (x, z) = (x + u, z + v);

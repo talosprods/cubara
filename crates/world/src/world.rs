@@ -378,6 +378,13 @@ impl World {
         self
     }
 
+    /// The land of the picture tests under woods ([`WorldGen::with_wood`]).
+    #[cfg(feature = "test-land")]
+    pub fn with_wood(mut self, wood: crate::worldgen::wood::Wood) -> Self {
+        self.terrain.worldgen = self.terrain.worldgen.with_wood(wood);
+        self
+    }
+
     /// This world's land with woods on it (`docs/BIOMES.md` step 1, `--biomes wood`),
     /// and none of its edits: asked before anybody plays on it.
     pub fn in_a_wood(&self, wood: crate::worldgen::wood::Wood) -> Self {
