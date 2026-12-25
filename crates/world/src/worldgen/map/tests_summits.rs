@@ -82,43 +82,73 @@ fn top_near(maps: &Maps, (x, z): (f64, f64), r: i32) -> (f64, i32, i32) {
 /// **A summit is one mountain, whichever cell a place lies in**: a place is carried by the
 /// summit that carries it highest of all, not of those the short cut happens to look at, and
 /// an area's memory gives what the shared path gives. And it goes on smoothly.
+///
+/// A summit's middle lies 3.6 km or more inside its cell, so few reach over a side of it:
+/// they are looked for, and most of the places tried lie past that side.
 #[test]
 fn a_summit_has_no_seam_where_a_cell_ends() {
-    let mut outside = 0;
+    let (mut outside, mut over) = (0, 0);
     for seed in SEEDS {
         let steep = steep(seed);
         let elsewhere = steep.near([0.0, 0.0], [0.0, 0.0]);
-        for k in 0..4000i64 {
-            // Places spread over a summit, whose own cell need not be theirs.
-            let h = hash(seed + 9, k, 1);
-            let (i, j) = (k % 20 - 10, k / 20 % 20 - 10);
+        for (i, j) in (-20..20).flat_map(|j| (-20..20).map(move |i| (i, j))) {
             let Some(s) = steep.summit(i, j) else {
                 continue;
             };
             let reach = 1.5 * s.foot;
-            let x = s.x + (2.0 * lo01(h) - 1.0) * reach;
-            let z = s.z + (2.0 * hi01(h) - 1.0) * reach;
-            let cell = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
-            let most = (-2..=2)
-                .flat_map(|b| (-2..=2).map(move |a| (cell.0 + a, cell.1 + b)))
-                .filter_map(|(i, j)| steep.summit(i, j))
-                .map(|s| s.high * s.form(seed, x, z).0)
-                .fold(0.0, f64::max);
-            let near = steep.near([x, z], [x, z]);
-            for near in [&near, &elsewhere] {
-                let lift = steep.lift(near, 3, x, z);
-                assert_eq!(lift, most, "seed {seed} at ({x}, {z})");
+            let two = |k: i64| {
+                let h = hash(seed + 9, 256 * i + k, j);
+                (2.0 * lo01(h) - 1.0, 2.0 * hi01(h) - 1.0)
+            };
+            let mut places: Vec<(f64, f64)> = (0..2)
+                .map(two)
+                .map(|(a, b)| (s.x + a * reach, s.z + b * reach))
+                .collect();
+            let [west, north] = [i, j].map(|cell| cell as f64 * CELL);
+            // Each side, by how far off it is, and the way out over it.
+            for (side, (off, dx, dz)) in [
+                (s.x - west, -1.0, 0.0),
+                (west + CELL - s.x, 1.0, 0.0),
+                (s.z - north, 0.0, -1.0),
+                (north + CELL - s.z, 0.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if off < reach {
+                    over += 1;
+                    places.extend((0..24).map(|k| {
+                        let (a, b) = two(2 + 24 * side as i64 + k);
+                        let out = off + a.abs() * (reach - off);
+                        let along = b * s.foot;
+                        (s.x + dx * out + dz * along, s.z + dz * out + dx * along)
+                    }));
+                }
             }
-            outside += usize::from(cell != (i, j) && most > 0.0);
-            for (dx, dz) in [(1.0, 0.0), (0.0, 1.0)] {
-                let next = steep.lift(&near, 3, x + dx, z + dz);
-                assert!(
-                    (next - most).abs() < STEEPEST,
-                    "seed {seed}: from {most} to {next} in one block at ({x}, {z})"
-                );
+            for (x, z) in places {
+                let cell = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
+                let most = (-2..=2)
+                    .flat_map(|b| (-2..=2).map(move |a| (cell.0 + a, cell.1 + b)))
+                    .filter_map(|(i, j)| steep.summit(i, j))
+                    .map(|s| s.high * s.form(seed, x, z).0)
+                    .fold(0.0, f64::max);
+                let near = steep.near([x, z], [x, z]);
+                for near in [&near, &elsewhere] {
+                    let lift = steep.lift(near, 3, x, z);
+                    assert_eq!(lift, most, "seed {seed} at ({x}, {z})");
+                }
+                outside += usize::from(cell != (i, j) && most > 0.0);
+                for (dx, dz) in [(1.0, 0.0), (0.0, 1.0)] {
+                    let next = steep.lift(&near, 3, x + dx, z + dz);
+                    assert!(
+                        (next - most).abs() < STEEPEST,
+                        "seed {seed}: from {most} to {next} in one block at ({x}, {z})"
+                    );
+                }
             }
         }
     }
+    eprintln!("{outside} places in a cell beside the summit's own, past {over} sides");
     assert!(
         outside > 100,
         "{outside} places in a cell beside the summit's own"

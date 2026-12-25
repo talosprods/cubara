@@ -463,8 +463,9 @@ impl RangeSteepness {
             return s;
         }
         let (shore, (lift, form)) = (shore(level, coast), self.summit_form(near, x, z));
+        // (None inside a range: it has walls of its own, and an old one is gentle.)
         let hills = if HILLS[level] > 0.0 {
-            summits::hills_weight(self.seed, x, z)
+            summits::hills_weight(self.seed, x, z) * (1.0 - r.0)
         } else {
             0.0
         };

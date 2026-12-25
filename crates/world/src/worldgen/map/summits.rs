@@ -13,7 +13,8 @@
 //!   disagreed there, and the top came out broad and flat.
 //! - **A patch of steep hills** is where a slow noise is high: map levels 2 and 3
 //!   climb steeply there, which makes the hills themselves steep and leaves the
-//!   height of the country alone. There is none where a world starts ([`GENTLE`]).
+//!   height of the country alone. There is none where a world starts ([`GENTLE`]), nor
+//!   inside a range.
 //!
 //! What stands where is [`RangeSteepness::summit`](super::steepness::RangeSteepness::summit)'s:
 //! it knows the land. PROVISIONAL, all numbers: ours, until the owner has seen them.
@@ -380,8 +381,11 @@ impl Summit {
         let (dx, dz, least) = (x - self.x, z - self.z, ROUND * self.foot);
         let d = (dx * dx + dz * dz).sqrt();
         let left = 1.0 - d / (2.0 * least);
-        if left <= 0.0 || d < 1e-6 {
+        if left <= 0.0 {
             return (x, z);
+        }
+        if d < 1e-6 {
+            return (self.x + least, self.z); // the top itself, to one side of its two
         }
         let by = (d + least * left * left) / d;
         (self.x + dx * by, self.z + dz * by)
