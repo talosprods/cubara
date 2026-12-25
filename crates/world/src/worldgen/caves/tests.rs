@@ -493,6 +493,114 @@ fn the_ground_is_whole() {
     assert!(opened > 60, "{opened} opened");
 }
 
+/// What of the ground in a square of `side` blocks holds on neither to what lies under it
+/// nor to what lies beyond the square, as a block of it and how many; and how many of its
+/// columns have a hole in their side.
+fn loose_ground(gen: &WorldGen, first: [i32; 2], side: i32) -> (usize, Vec<([i32; 3], i32)>) {
+    let last = first.map(|v| v + side - 1);
+    let tile = gen.tiled(first.map(|v| v - 1), last.map(|v| v + 1));
+    let at = |k: i32| [first[0] + k % side, first[1] + k / side];
+    let own: Vec<Ground> = (0..side * side)
+        .map(|k| tile.ground_at(at(k)[0], at(k)[1]))
+        .collect();
+    let surfaces = || own.iter().map(|g| g.surface);
+    let low = surfaces().min().expect("columns") - 48;
+    // (The rows a job asks its caves for are bits of one word.)
+    let slabs: Vec<WorldGen> = (low..=surfaces().max().expect("columns"))
+        .step_by(48)
+        .map(|y| {
+            let (min, max) = ([first[0], y, first[1]], [last[0], y + 47, last[1]]);
+            tile.clone().over_caves(min, max)
+        })
+        .collect();
+    // The runs of ground in each column, from the lowest up.
+    let mut holes = 0;
+    let column = |k: i32| {
+        let ([x, z], g) = (at(k), own[k as usize]);
+        let beside = tile.beside(x, z);
+        let is_ground = |y: i32| {
+            let of = &slabs[((y - low) / 48) as usize];
+            matches!(
+                of.level0(x, y, z, g, &beside),
+                Level0::Ground | Level0::Sealed
+            )
+        };
+        let mut runs: Vec<[i32; 2]> = Vec::new();
+        for y in (low..=g.surface).filter(|&y| is_ground(y)) {
+            match runs.last_mut().filter(|r| r[1] == y - 1) {
+                Some(run) => run[1] = y,
+                None => runs.push([y, y]),
+            }
+        }
+        let bare = (0..4).map(|d| beside(d).surface).min().expect("four") + 1;
+        let left: i32 = runs
+            .iter()
+            .map(|r| (r[1] - r[0].max(bare) + 1).max(0))
+            .sum();
+        holes += usize::from(left < g.surface - bare + 1);
+        runs
+    };
+    let runs: Vec<Vec<[i32; 2]>> = (0..side * side).map(column).collect();
+    // From below and from beyond, to whatever touches what holds.
+    let mut holds: Vec<Vec<bool>> = runs.iter().map(|r| vec![false; r.len()]).collect();
+    let mut next = Vec::new();
+    for k in 0..side * side {
+        let is_edge = [k % side, k / side]
+            .iter()
+            .any(|&v| v == 0 || v == side - 1);
+        for n in 0..runs[k as usize].len() {
+            if n == 0 || is_edge {
+                holds[k as usize][n] = true;
+                next.push((k, n));
+            }
+        }
+    }
+    while let Some((k, n)) = next.pop() {
+        let [a, b] = runs[k as usize][n];
+        for [dx, dz] in GROUND_DIRECTIONS {
+            let [x, z] = [k % side + dx, k / side + dz];
+            if x < 0 || z < 0 || x >= side || z >= side {
+                continue;
+            }
+            let q = z * side + x;
+            for (m, &[c, d]) in runs[q as usize].iter().enumerate() {
+                if c <= b && a <= d && !holds[q as usize][m] {
+                    holds[q as usize][m] = true;
+                    next.push((q, m));
+                }
+            }
+        }
+    }
+    let mut loose = Vec::new();
+    for k in 0..side * side {
+        for (n, &[a, b]) in runs[k as usize].iter().enumerate() {
+            if !holds[k as usize][n] {
+                loose.push(([at(k)[0], a, at(k)[1]], b - a + 1));
+            }
+        }
+    }
+    (holes, loose)
+}
+
+/// **Nothing hangs in the air on a mountain's flank** (#357): where a passage comes out of
+/// one that is steep, every block of the rock that is left over it holds on to the rest. On
+/// the north side of the default world's lone peak, some 1,000 blocks up, where two mouths
+/// open.
+#[test]
+fn nothing_hangs_in_the_air_on_a_steep_flank() {
+    const SIDE: i32 = 96;
+    let gen = WorldGen::new(crate::DEFAULT_SEED);
+    let (mut holes, mut loose) = (0, Vec::new());
+    for k in 0..11 * 6 {
+        let (n, found) = loose_ground(&gen, [5_088 + k % 11 * SIDE, 5_904 + k / 11 * SIDE], SIDE);
+        holes += n;
+        loose.extend(found);
+    }
+    println!("{holes} columns with a hole in their side, loose {loose:?}");
+    assert!(holes > 60, "{holes} columns with a hole in their side");
+    assert!(loose.is_empty(), "in the air: {loose:?}");
+}
+
 /// **A block is cave, or it is not, whoever asks**: the chunk it lies in, the block
 /// alone from a generator that has kept nothing yet and from one that has, a job over
 /// more than the chunk, and every question of whether it is solid.
