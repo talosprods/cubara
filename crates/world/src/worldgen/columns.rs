@@ -77,8 +77,8 @@ mod tests {
     use super::*;
 
     /// A column comes out of its word as it went in: the deepest and the
-    /// highest the world makes, dry and under water, on both sides of zero,
-    /// with a river's fill and flow, in every cover.
+    /// highest the world makes, dry, under water and holding water back, on both sides of
+    /// zero, with a river's fill and flow, in every cover.
     #[test]
     fn a_column_survives_its_packing() {
         let (lo, hi) = WorldGen::surface_range();
@@ -86,7 +86,10 @@ mod tests {
         let mut words = std::collections::HashSet::new();
         for surface in [lo, -1, 0, 1, SEA_LEVEL, hi] {
             for top in [lo - PIT_FLOOR_SEARCH, -1, 0, surface] {
-                for water_top in [None, Some(lo), Some(-1), Some(0), Some(SEA_LEVEL), Some(hi)] {
+                let heights = [lo, -1, 0, SEA_LEVEL, hi];
+                let wet = heights.map(|y| (Some(y), None));
+                let banks = heights.map(|y| (None, Some(y)));
+                for (water_top, bank) in wet.into_iter().chain(banks).chain([(None, None)]) {
                     // A river's flow is a compass point, 0 to 8, in 4 bits.
                     for (fill16, flow) in [(0u8, 0u8), (16, 0), (7, 8), (16, 15)] {
                         for cover in (0..9).map(Cover::from_u8) {
@@ -97,12 +100,13 @@ mod tests {
                                 fill16,
                                 flow,
                                 cover,
+                                bank,
                             };
                             assert_ne!(column.packed(), 0, "{column:?} reads as not asked");
                             assert_eq!(Column::unpacked(column.packed()), column);
                             words.insert((
                                 column.packed(),
-                                (surface, top, water_top, fill16, flow, cover),
+                                (surface, top, water_top, fill16, flow, cover, bank),
                             ));
                         }
                     }

@@ -75,7 +75,7 @@ impl FloorKind {
 /// Which floors the canyons of a world have: the switch of §12.21.13.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Floors {
-    /// The valley the river had: the world before `WORLDGEN_VERSION` 18, which the
+    /// The valley the river had: the world before `WORLDGEN_VERSION` 17, which the
     /// proofs about the walls are kept on.
     Valley,
     /// Each canyon its own, drawn from the seed and the climate: the game's.

@@ -251,7 +251,7 @@ impl Maps {
     /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8), over the land as the
     /// owner decided it, as far as it is built: the sea's share and arms and the
     /// islands (`docs/LAND.md` steps 1 and 2; `WORLDGEN_VERSION` 9), and every
-    /// canyon with a floor of its own (§12.21.13; `WORLDGEN_VERSION` 18).
+    /// canyon with a floor of its own (§12.21.13; `WORLDGEN_VERSION` 17).
     pub fn for_the_game(seed: u64) -> Arc<Self> {
         Self::game_on(seed, LandRules::DECIDED)
     }

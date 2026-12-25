@@ -541,7 +541,7 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // edits and its player) are otherwise untouched.
 // Issue #614, `WORLDGEN_VERSION` 12 (the islands repaired): the same hand edit,
 // 9 to 12, and the hash did not move: no island lies near the fixture's region.
-// Issue #348, `WORLDGEN_VERSION` 18 (the canyons' floors): the same hand edit, 12 to 18,
+// Issue #348, `WORLDGEN_VERSION` 17 (the canyons' floors): the same hand edit, 12 to 18,
 // and the hash did not move: no canyon lies near the fixture's region.
 const FIXTURE_HASH: u64 = 0xfe7c_42f0_1a8d_24c8;
 
