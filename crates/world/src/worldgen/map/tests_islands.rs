@@ -3,6 +3,7 @@
 
 use super::hashing::{hash, hi01};
 use super::land::{IslandKind, ISLAND_LEVEL};
+use super::provisional::SHELF_END;
 use super::tests_land::mouths_of;
 use super::*;
 
@@ -122,60 +123,152 @@ fn depth(f: &LandField, x: f64, z: f64) -> f64 {
     -f.sample(x, z).0 * PER_FIELD
 }
 
-#[test]
-fn the_sea_off_every_kind_of_beach_is_a_shelf() {
-    // Four, eight and sixteen blocks off a beach the floor lies as on a
-    // mainland coast, where the median is under a block at four: a swimmer
-    // walks down. Before, a group island's beach fell 75 to 98 blocks at four.
-    let found = std::sync::Mutex::new(vec![]);
+/// The beaches of the three kinds of coast on three seeds, each with its field.
+fn every_kind_of_beach(look: &(dyn Fn(&LandField, u64, Coast, (f64, f64)) + Sync)) {
     std::thread::scope(|sc| {
         for seed in [1000u64, 2000, 3000] {
-            let found = &found;
             sc.spawn(move || {
                 let f = LandField::with_rules(seed, ISLES);
                 let mut all = beaches(&f, 20_000.0, 400, seed);
                 all.extend(lone_beaches(&f, 12, 20));
                 all.extend(group_beaches(&f, 80_000.0, 25));
-                for (kind, (x, z)) in all {
-                    let d = [4.0, 8.0, 16.0].map(|d| depth(&f, x + d - 1.0, z));
-                    found.lock().unwrap().push((kind, seed, x, z, d));
+                for (kind, at) in all {
+                    look(&f, seed, kind, at);
                 }
             });
         }
     });
+}
+
+#[test]
+fn the_sea_off_every_kind_of_beach_is_a_shelf() {
+    // Off an island's beach, a lone one's or one of a group, the floor goes
+    // down as on a coast of the mainland, which is measured here beside them:
+    // the middle one no steeper than nine in ten of the mainland's, and nine in
+    // ten no steeper than its steepest. Before, a lone island's floor fell 7
+    // blocks at four off in the middle and 27 at one in ten; a group's stood 5
+    // blocks under the water's edge at once.
+    const OFF: [f64; 3] = [4.0, 8.0, 16.0];
+    let found = std::sync::Mutex::new(vec![]);
+    every_kind_of_beach(&|f, seed, kind, (x, z)| {
+        let d = OFF.map(|d| depth(f, x + d - 1.0, z));
+        found.lock().unwrap().push((kind, seed, x, z, d));
+    });
     let found = found.into_inner().unwrap();
-    for kind in [Coast::Mainland, Coast::Lone, Coast::Group] {
-        let mut mine: Vec<_> = found.iter().filter(|b| b.0 == kind).collect();
-        mine.sort_by(|a, b| a.4[0].total_cmp(&b.4[0]));
+    // The median, one in ten and the deepest of a kind of coast.
+    let of = |kind: Coast, k: usize| {
+        let mut v: Vec<_> = found.iter().filter(|b| b.0 == kind).collect();
+        assert!(v.len() >= 15, "{kind:?}: only {} beaches", v.len());
+        v.sort_by(|a, b| a.4[k].total_cmp(&b.4[k]));
+        let worst = v[v.len() - 1];
         eprintln!(
-            "{kind:?}: {} beaches; at 4 blocks median {:.2}, worst {:?}",
-            mine.len(),
-            mine.get(mine.len() / 2).map_or(0.0, |b| b.4[0]),
-            mine.last()
+            "{kind:?}, {} beaches, {} blocks off: median {:.2}, p90 {:.2}, worst {:.2} (seed {}, {:.0}, {:.0})",
+            v.len(),
+            OFF[k],
+            v[v.len() / 2].4[k],
+            v[v.len() * 9 / 10].4[k],
+            worst.4[k],
+            worst.1,
+            worst.2,
+            worst.3
         );
-        assert!(mine.len() >= 15, "{kind:?}: only {} beaches", mine.len());
-        let col = |k: usize| {
-            let mut v: Vec<f64> = mine.iter().map(|b| b.4[k]).collect();
-            v.sort_by(|a, b| a.total_cmp(b));
-            (v[v.len() / 2], v[v.len() * 9 / 10], v[v.len() - 1])
-        };
-        let (c4, c8, c16) = (col(0), col(1), col(2));
-        eprintln!("{kind:?}: (median, p90, max) at 4 {c4:?}, 8 {c8:?}, 16 {c16:?}");
-        // A lone island's shelf is the steepest of the coasts that were
-        // right: 55 at the worst, at four blocks. A fall of 95 is not a shelf.
-        assert!(
-            c4.0 < 20.0,
-            "{kind:?}: median {:.1} blocks down at 4 off",
-            c4.0
-        );
-        assert!(
-            c4.2 < 60.0 && c8.2 < 125.0 && c16.2 < 260.0,
-            "{kind:?}: the deepest at 4, 8 and 16 off: {:.0}, {:.0}, {:.0}",
-            c4.2,
-            c8.2,
-            c16.2
-        );
+        (v[v.len() / 2].4[k], v[v.len() * 9 / 10].4[k], worst.4[k])
+    };
+    let mut wrong = vec![];
+    for (k, off) in OFF.into_iter().enumerate() {
+        let coast = of(Coast::Mainland, k);
+        for kind in [Coast::Lone, Coast::Group] {
+            let isle = of(kind, k);
+            // The worst of an island is a block for each block out at most.
+            if isle.0 > coast.1 || isle.1 > coast.2 || isle.2 > off {
+                wrong.push((kind, off, isle, coast));
+            }
+        }
     }
+    assert!(
+        wrong.is_empty(),
+        "steeper than a coast of the mainland (kind, blocks off, its and the mainland's median, p90 and worst): {wrong:.2?}"
+    );
+}
+
+#[test]
+fn the_floor_off_an_island_goes_down_without_a_jump() {
+    // From the beach out to the sea floor: where the floor falls most within a
+    // block, the block is halved again and again, and a floor that only is
+    // steep there falls less and less. A jump stays.
+    let found = std::sync::Mutex::new(vec![]);
+    every_kind_of_beach(&|f, seed, kind, (x, z)| {
+        if kind == Coast::Mainland {
+            return;
+        }
+        // Out to where the floor is the sea's own.
+        let at = |d: f64| depth(f, x + d, z).max(0.0);
+        let (mut most, mut from) = (0.0f64, 0.0);
+        for k in 0..SHELF_END as i32 {
+            let fall = (at(f64::from(k + 1)) - at(f64::from(k))).abs();
+            if fall > most {
+                (most, from) = (fall, f64::from(k));
+            }
+        }
+        let (mut a, mut b) = (from, from + 1.0);
+        for _ in 0..14 {
+            let mid = 0.5 * (a + b);
+            if (at(mid) - at(a)).abs() > (at(b) - at(mid)).abs() {
+                b = mid;
+            } else {
+                a = mid;
+            }
+        }
+        // (Deep down the sea's field stops early and steps by itself, with or
+        // without an island: that is not the shelf's.)
+        let sea = |d: f64| f.seas(x + d, z).0 * PER_FIELD;
+        let jump = (at(b) - at(a)).abs() - (sea(b) - sea(a)).abs();
+        found
+            .lock()
+            .unwrap()
+            .push((jump, most, from, kind, seed, x, z));
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut steep: Vec<f64> = found.iter().map(|f| f.1).collect();
+    steep.sort_by(|a, b| a.total_cmp(b));
+    eprintln!(
+        "{} beaches; the steepest block of each: median {:.1}, worst {:.1}; the largest jumps {:.2?}",
+        found.len(),
+        steep[steep.len() / 2],
+        steep[steep.len() - 1],
+        &found[..4]
+    );
+    let jumps = found.iter().filter(|f| f.0 > 0.5).count();
+    assert!(
+        jumps == 0,
+        "{jumps} of {} floors jump, the worst (jump, fall in its block, blocks off, coast, seed, x, z): {:.2?}",
+        found.len(),
+        found[0]
+    );
+}
+
+/// How wide an island is at its widest: twice the most that lies between a
+/// place on it and the water in the nearest of sixteen directions, looked for
+/// block by block. `at` is a place on it far from its shore, on a grid of
+/// `step`; wider than 80 blocks is not told apart.
+fn across(f: &LandField, at: (f64, f64), step: f64) -> f64 {
+    const EIGHTH: [(f64, f64); 4] = [(1.0, 0.0), (0.92, 0.38), (0.71, 0.71), (0.38, 0.92)];
+    let clear = |x: f64, z: f64| {
+        let round = |d: f64| {
+            EIGHTH.iter().all(|&(a, b)| {
+                [(a, b), (-b, a), (-a, -b), (b, -a)]
+                    .iter()
+                    .all(|&(u, v)| f.sample(x + u * d, z + v * d).0 >= 0.0)
+            })
+        };
+        (0..=40).take_while(|&d| round(f64::from(d))).count() as f64
+    };
+    let n = step as i32;
+    (-n..=n)
+        .flat_map(|i| (-n..=n).map(move |j| (i, j)))
+        .map(|(i, j)| 2.0 * clear(at.0 + f64::from(i), at.1 + f64::from(j)))
+        .fold(0.0, f64::max)
 }
 
 #[test]
@@ -234,14 +327,15 @@ fn every_stream_of_an_island_ends_in_the_sea() {
 }
 
 /// The islands of groups in a square of `half` blocks round `(cx, cz)`, on a
-/// grid of `step` blocks: for each, the cells it covers (4-connected) and the
-/// highest value of the field on it.
+/// grid of `step` blocks: for each, the cells it covers (4-connected), the
+/// highest value of the field on it and where, and the place on it with the most
+/// of the island round it.
 fn group_islands_in(
     f: &LandField,
     (cx, cz): (f64, f64),
     half: f64,
     step: f64,
-) -> Vec<(usize, f64, (f64, f64))> {
+) -> Vec<(usize, f64, (f64, f64), (f64, f64))> {
     let n = (2.0 * half / step) as usize;
     let at = |i: usize, j: usize| (cx - half + i as f64 * step, cz - half + j as f64 * step);
     let dry: Vec<Option<f64>> = (0..n * n)
@@ -250,6 +344,25 @@ fn group_islands_in(
             (f.on_island(ISLAND_LEVEL, x, z) == Some(IslandKind::Group)).then(|| f.sample(x, z).0)
         })
         .collect();
+    // How many cells each lies from the nearest wet one, along the grid's rows,
+    // columns and diagonals.
+    let mut deep = vec![0u32; n * n];
+    for back in [false, true] {
+        for k in 0..n * n {
+            let k = if back { n * n - 1 - k } else { k };
+            let (i, j) = (k % n, k / n);
+            if dry[k].is_none() || i == 0 || j == 0 || i + 1 == n || j + 1 == n {
+                continue;
+            }
+            let near = if back {
+                [k + 1, k + n, k + n + 1, k + n - 1]
+            } else {
+                [k - 1, k - n, k - n - 1, k - n + 1]
+            };
+            let least = near.iter().map(|&m| deep[m]).min().unwrap_or(0) + 1;
+            deep[k] = if back { deep[k].min(least) } else { least };
+        }
+    }
     let mut seen = vec![false; n * n];
     let mut out = vec![];
     for s in 0..n * n {
@@ -257,10 +370,13 @@ fn group_islands_in(
             continue;
         }
         let (mut stack, mut cells, mut peak, mut top) = (vec![s], 0, 0.0f64, (0.0, 0.0));
-        let mut rim = false;
+        let (mut rim, mut inner) = (false, s);
         seen[s] = true;
         while let Some(k) = stack.pop() {
             cells += 1;
+            if deep[k] > deep[inner] {
+                inner = k;
+            }
             if dry[k].unwrap_or(0.0) >= peak {
                 peak = dry[k].unwrap_or(0.0);
                 top = at(k % n, k / n);
@@ -281,7 +397,7 @@ fn group_islands_in(
         }
         // An island the window cuts is not looked at.
         if !rim {
-            out.push((cells, peak, top));
+            out.push((cells, peak, top, at(inner % n, inner / n)));
         }
     }
     out
@@ -289,9 +405,9 @@ fn group_islands_in(
 
 #[test]
 fn no_island_of_a_group_is_a_needle() {
-    // An island has a least size: what is smaller is a shoal. Before, a few
-    // blocks across stood on a spike some 90 blocks high. The least is 16
-    // blocks across both ways.
+    // An island has a least size, 32 blocks across: what is smaller is a
+    // shoal. Before, a few blocks across stood on a spike some 90 blocks high.
+    const STEP: f64 = 6.0;
     let all = std::sync::Mutex::new(vec![]);
     std::thread::scope(|sc| {
         for seed in [1000u64, 2000, 3000] {
@@ -299,22 +415,36 @@ fn no_island_of_a_group_is_a_needle() {
             sc.spawn(move || {
                 let f = LandField::with_rules(seed, ISLES);
                 for b in group_beaches(&f, 80_000.0, 12) {
-                    let mut found = group_islands_in(&f, b.1, 1500.0, 6.0);
-                    all.lock()
-                        .unwrap()
-                        .extend(found.drain(..).map(|i| (i.0, i.1, i.2, seed)));
+                    for (cells, peak, top, inner) in group_islands_in(&f, b.1, 1500.0, STEP) {
+                        // A round island this large is far over the least size,
+                        // and a thin one of as many cells is still measured.
+                        let wide = across(&f, inner, STEP);
+                        all.lock()
+                            .unwrap()
+                            .push((cells, peak, top, wide, inner, seed));
+                    }
                 }
             });
         }
     });
     let mut all = all.into_inner().unwrap();
-    all.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert!(all.len() >= 30, "{} islands looked at", all.len());
+    all.sort_by(|a, b| a.3.total_cmp(&b.3));
     eprintln!(
-        "{} islands; the lowest (cells, peak, place, seed): {:?}",
+        "{} islands, {} under 32 blocks across; the narrowest (cells, peak, top, blocks across, where, seed): {:?}",
         all.len(),
+        all.iter().filter(|i| i.3 < 32.0).count(),
         &all[..all.len().min(6)]
     );
-    assert!(all.len() >= 30, "{} islands looked at", all.len());
+    let narrowest = all[0];
+    all.sort_by(|a, b| a.1.total_cmp(&b.1));
+    eprintln!("the lowest: {:?}", &all[..all.len().min(6)]);
+    // The size in blocks: the widest circle the island holds.
+    assert!(
+        narrowest.3 >= 32.0,
+        "an island {} blocks across (cells, peak, top, blocks across, where, seed): {narrowest:?}",
+        narrowest.3
+    );
     // The field on an island is its height: one a few millionths over the
     // water's edge is a pebble that the ground makes a spike (before, 1e-7 and
     // 6e-5 on these seeds).
@@ -332,7 +462,7 @@ fn a_chunk_column_at_a_beach_decides_a_few_cells() {
     // world-aligned cell of 32 blocks and kept: a column of 16 by 16 blocks
     // at a beach touches at most four cells, each 128 reads of the field,
     // where it was 128 reads for each of the 256 places.
-    let mut worst = 0;
+    let mut worst = (0, 0);
     for seed in [1000u64, 2000, 3000] {
         for (_, (x, z)) in group_beaches(&LandField::with_rules(seed, ISLES), 80_000.0, 6) {
             let f = LandField::with_rules(seed, ISLES);
@@ -341,13 +471,17 @@ fn a_chunk_column_at_a_beach_decides_a_few_cells() {
                     f.sample(x - 8.0 + f64::from(i), z - 8.0 + f64::from(j));
                 }
             }
-            worst = worst.max(f.cells_decided());
+            let (stands, clears) = f.cells_decided();
             assert!(
-                f.cells_decided() >= 1,
-                "seed {seed} at {x}, {z}: no cell decided"
+                stands >= 1 && clears >= 1,
+                "seed {seed} at {x}, {z}: nothing decided"
             );
+            worst = (worst.0.max(stands), worst.1.max(clears));
         }
     }
-    eprintln!("a column decides at most {worst} cells");
-    assert!((1..=4).contains(&worst), "{worst} cells decided");
+    eprintln!("a column decides at most {worst:?} cells and corners");
+    assert!(
+        worst.0 <= 6 && worst.1 <= 12,
+        "{worst:?} cells and corners decided"
+    );
 }

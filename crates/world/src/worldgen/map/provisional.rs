@@ -185,3 +185,17 @@ pub const GROUP_KM: f64 = 90.0;
 ///
 /// PROVISIONAL: filled in by us (#569).
 pub const GROUP_LEVEL: f64 = 0.62;
+/// **The shelf off an island's beach** (#614, `docs/LAND.md` §8.1): how many
+/// blocks the sea floor falls for each block out, whatever the sea's depth.
+/// A coast of the mainland falls as much in the middle of all its beaches.
+///
+/// PROVISIONAL: filled in by us (#614).
+pub const SHELF_FALL: f64 = 0.07;
+/// How many blocks that shelf runs out before the floor eases down.
+///
+/// PROVISIONAL: filled in by us (#614).
+pub const SHELF_WIDE: f64 = 64.0;
+/// How many blocks off the beach the floor is the sea's own.
+///
+/// PROVISIONAL: filled in by us (#614).
+pub const SHELF_END: f64 = 300.0;

@@ -530,16 +530,29 @@ an even grid of dots. What stands now:
   a lone island, to 3 km for a group's), not by the field at its middle being under -0.03: the
   field falls off a coast at very different rates, and that rule left an island within 2 km of
   116 mouths in 1,436. A group's island that may not stand is a shoal.
-- **Repaired in world version 12 (#614).** (a) The sea floor round a group's island comes up
-  to zero at its outline from both sides: the shelf's factor runs from 0.01 (it was held at
-  0.2, so the floor fell 75 to 98 blocks four blocks off a beach); a refused island is still a
-  shoal. (b) The shore on an edge from an island's land node to a sea node is found by halving
-  the edge on the field (`LandSampler::shore_along`), not on the straight line between two
-  values that jump: an island's streams end in the sea. (c) An island of a group stands only
-  where the field is over `GROUP_LEAST` (0.01 of its own units) and the same holds 16 blocks to
-  each side (`GROUP_WIDE`); its field is `GROUP_PEAK * (v - GROUP_LEAST)`, so it is continuous.
-  (d) Whether no land lies near is decided once for each world-aligned cell of 32 blocks
-  (`CLEAR_CELL`, at its middle) and kept, as `isles` is.
+- **Repaired in world version 12 (#614).**
+  - **The beach is a shelf, as on any other coast.** The owner's words are "as on any other
+    coast"; the numbers are filled in by us. Off an island, a lone one or one of a group, the
+    sea floor goes down by the distance to the shore and not by the sea's own depth: 0.07 block
+    for each block out (`SHELF_FALL`, which is the middle of the mainland's beaches) for 64
+    blocks (`SHELF_WIDE`), then it eases down to the sea's own floor by 300 blocks
+    (`SHELF_END`), without a jump. All three stand in `map/provisional.rs`. **The target:**
+    at 4, 8 and 16 blocks off, the middle island's beach is no deeper than nine in ten of the
+    mainland's, nine in ten no deeper than the mainland's deepest, and none more than a block
+    for each block out (`the_sea_off_every_kind_of_beach_is_a_shelf`).
+  - **An island of a group is at least 32 blocks across.** It stands within 40 blocks of a
+    world-aligned place (every 16 blocks) where the field is over the water's edge there and at
+    the eight places round it (`GROUP_WIDE`, `LandField::standing`). What the field lets over
+    the water elsewhere is a shoal some two blocks deep.
+  - **The field of the groups is continuous.** The land is `GROUP_PEAK * (v - GROUP_LEAST)`,
+    zero at the shore as the shelf is. How open the sea is comes from the field's three broad
+    octaves (the whole field stops early far out and steps there, and so did the shores), and
+    at the edge of the waters with islands the noise goes down instead of stopping.
+  - **An island's streams end in the sea**: the shore on an edge from an island's land node to a
+    sea node is found by halving the edge on the field (`LandSampler::shore_along`).
+  - **What is asked of a place is kept for its cell** of 128 blocks: where an island stands, one
+    bit for each of 64 places, and at the cell's corners whether land lies near. Between a
+    corner that has land near and one that has not the limit winds.
 - **The steepness floor** is 0.55 on a lone island and 0.16 on a group's, on map level 3
   (`ISLAND_STEEP`, `GROUP_STEEP`): a lone island is at least 0.29 of its half width high.
 - **A bound over the sea** from a map level that does not see the islands is raised to the
