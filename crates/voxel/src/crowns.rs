@@ -78,16 +78,23 @@ pub const WIDE_BY: u32 = 25;
 /// ...and how many boxes a crown is at most.
 const MOST_BOXES: usize = 8;
 
-/// **How much daylight there is under the leaves of a wood at most**, of 15: under a roof
-/// of [`ROOF`] of them. By day some two fifths of the light in the open, on the screen.
-/// PROVISIONAL.
-pub const UNDER_LEAVES: u8 = 11;
+/// **How much daylight there is under the leaves of a wood**, of 15: under a roof of
+/// [`ROOF`] of them. By day half of the light in the open, on the screen. PROVISIONAL.
+pub const UNDER_LEAVES: u8 = 12;
 /// How many leaves over a block close the roof: under a stray bunch and at the rim of a
 /// crown the sun comes through.
 pub const ROOF: u32 = 3;
 /// How much a leaf has that hangs under such a roof: leaves let light through, so that a
 /// crown is dark green from below and not black. PROVISIONAL.
 const LEAF_IN_THE_SHADE: u8 = 13;
+
+/// The daylight under such a roof where the solve has `sky`, which knows only what comes
+/// in from beside the crown: the leaves let it through, so that it is as light round a
+/// large tree's trunk as at the rim of its crown. In a cave's mouth or behind a wall it
+/// goes out within a few blocks.
+pub fn under_a_roof(sky: u8) -> u8 {
+    (2 * sky).min(UNDER_LEAVES)
+}
 
 /// The daylight a leaf of a wood is drawn in where there is `sky` before it: all of it,
 /// or the one shade leaves have; in a dark place what there is. Two steps and not eleven,
@@ -581,17 +588,26 @@ mod tests {
         assert_eq!(turned([2, 1], 4), [2, 1]);
     }
 
-    /// Leaves have two lights by day, the brighter one in the open, and in a dark place
-    /// what there is; and a leaf is never darker than what is under it.
+    /// Under a roof of leaves it is as light everywhere, but in a cave's mouth; leaves have
+    /// two lights by day, the brighter one in the open; and neither makes the dark bright,
+    /// nor a leaf darker than what is under it.
     #[test]
-    fn leaves_have_two_lights() {
-        let lights: Vec<u8> = (0..=crate::MAX_LIGHT).map(leaf_light).collect();
-        assert_eq!(lights[..6], [0, 1, 2, 3, 4, 5], "in the dark");
-        assert_eq!(lights[6..=UNDER_LEAVES as usize], [LEAF_IN_THE_SHADE; 6]);
-        assert!(lights[UNDER_LEAVES as usize + 1..]
-            .iter()
-            .all(|&light| light == crate::MAX_LIGHT));
-        assert!((0..).zip(&lights).all(|(sky, &light)| sky <= light));
+    fn a_roof_has_one_shade_and_its_leaves_a_lighter_one() {
+        let all = 0..=crate::MAX_LIGHT;
+        let under: Vec<u8> = all.clone().map(under_a_roof).collect();
+        assert_eq!(
+            under[..6],
+            [0, 2, 4, 6, 8, 10],
+            "it goes out in a few blocks"
+        );
+        assert!(under[6..].iter().all(|&light| light == UNDER_LEAVES));
+
+        let leaves: Vec<u8> = all.map(leaf_light).collect();
+        assert_eq!(leaves[..6], [0, 1, 2, 3, 4, 5], "in the dark");
+        let (shade, open) = leaves[6..].split_at(UNDER_LEAVES as usize - 5);
+        assert!(shade.iter().all(|&light| light == LEAF_IN_THE_SHADE));
+        assert!(open.iter().all(|&light| light == crate::MAX_LIGHT));
+        assert!((0..).zip(&leaves).all(|(sky, &light)| sky <= light));
     }
 
     /// **A few boxes are the crown from afar**: as many as its outline asks, and few.

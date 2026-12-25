@@ -33,8 +33,8 @@ use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 use cubara_voxel::{
-    BlockRegistry, CellLight, Channel, Chunk, ChunkLight, LightPass, NodeChunk, MAX_LIGHT,
-    UNDER_LEAVES,
+    under_a_roof, BlockRegistry, CellLight, Channel, Chunk, ChunkLight, LightPass, NodeChunk,
+    MAX_LIGHT,
 };
 
 use crate::coarse_light::{coarse_sky, CellTop};
@@ -246,7 +246,7 @@ impl Fine<'_> {
         // (Where all of the daylight falls, whoever felled the trees over it.)
         let roofed = || self.roof(x, z).is_some_and(|roof| self.floor + y < roof);
         let dim = sky < MAX_LIGHT && roofed();
-        let under = |light: u8| if dim { light.min(UNDER_LEAVES) } else { light };
+        let under = |light: u8| if dim { under_a_roof(light) } else { light };
         Some(CellLight {
             sky: under(sky),
             // On the ground the level above has its own cell's; higher up it draws the

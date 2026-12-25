@@ -328,7 +328,7 @@ fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u
 }
 
 /// **The shades of green of a wood's leaves**, each the leaves' own texture times this in
-/// linear light: warm, as it is, cool, deep. A tree has one of them, in blocks and as a
+/// linear light: as it is, warm, cool, deep. A tree has one of them, in blocks and as a
 /// model alike, and together they are the texture's own green in the mean, which is what
 /// a wood far away shows. And after those the dark under the crowns, as a wood's edge
 /// shows it from afar between its trunks. PROVISIONAL.
@@ -341,9 +341,9 @@ const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES + 1] = [
 ];
 /// The bark in a wood, lighter and greyer than a lone tree's: it stands in the shade of its
 /// crown, where the oak's own bark is a dark red post. PROVISIONAL.
-const WOOD_BARK: [f32; 3] = [1.5, 2.0, 2.9];
+const WOOD_BARK: [f32; 3] = [2.2, 3.0, 4.3];
 /// The grass of a wood's floor: moss, warmer and darker than a field's. PROVISIONAL.
-const WOOD_GRASS: [f32; 3] = [1.55, 0.79, 0.34];
+const WOOD_GRASS: [f32; 3] = [1.6, 0.62, 0.3];
 
 /// Each texel of the tile times `by`, in linear light.
 fn tint(tile: &mut [u8], by: [f32; 3]) {
