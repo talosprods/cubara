@@ -73,6 +73,10 @@ pub enum SplashKind {
 /// The fall whose foot throws the highest. Chosen: past it a fall looks no
 /// heavier from its foot.
 pub const HIGHEST_FALL: u32 = 4;
+/// The lowest that throws any. Chosen: more than the thickest water on a step
+/// of one block stands over the thinnest under it, for down such steps a stream
+/// would be striped with drops.
+const LOWEST_FALL_16THS: i32 = 28;
 
 /// Whether `state` is that of water this module lays.
 pub fn runs(state: Option<FluidState>) -> bool {
@@ -351,33 +355,31 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
         ]
     }
 
-    /// The splash of the wall of `p` that looks toward `out`, whose upper edge
-    /// is `high` and whose foot is `low`: at its foot where the water there is
-    /// `landed` on, else at its lip, where the wall begins in `p`.
+    /// The splash of the wall of `p` that looks toward `out`, and whether it is
+    /// at its foot: where the water comes down `onto` something there, else at
+    /// its lip if the wall begins in `p`. `None` too where it comes down less
+    /// than [`LOWEST_FALL_16THS`].
     fn splash(
         &self,
         [x, y, z]: [i32; 3],
         out: [i32; 3],
-        [low, high]: [i32; 2],
-        landed: bool,
-    ) -> Option<(i32, SplashKind)> {
-        if landed {
-            // The blocks of it that stand over the water it lands in.
-            let over = |k: &i32| self.wet([x, y + k, z]);
-            let blocks = (0..=HIGHEST_FALL as i32)
-                .take_while(over)
-                .filter(|k| 16 * (y + k + 1) > low + 8)
-                .count()
-                .clamp(1, HIGHEST_FALL as usize) as u32;
-            return Some((low, SplashKind::Foot { blocks }));
+        onto: Option<i32>,
+    ) -> Option<(bool, SplashKind)> {
+        if let Some(onto) = onto {
+            let top = (0..=HIGHEST_FALL as i32).find_map(|k| self.top([x, y + k, z]));
+            let high = top.map_or(16 * HIGHEST_FALL as i32, |top| top - onto);
+            let blocks = (high / 16).clamp(1, HIGHEST_FALL as i32) as u32;
+            let falls = high >= LOWEST_FALL_16THS;
+            return falls.then_some((true, SplashKind::Foot { blocks }));
         }
-        self.top([x, y, z])?;
+        let top = self.top([x, y, z])?;
         let lands = (1..=ABOVE)
             .map(|k| [out[0], y - k, out[2]])
             .find(|&q| self.at(q) != Is::Open);
-        let half_blocks =
-            lands.map(|q| (high - self.top(q).unwrap_or(16 * (q[1] + 1))).max(0) as u32 / 8);
-        Some((high, SplashKind::Lip { half_blocks }))
+        let deep = lands.map(|q| top - self.top(q).unwrap_or(16 * (q[1] + 1)));
+        let falls = deep.is_none_or(|deep| deep >= LOWEST_FALL_16THS);
+        let half_blocks = deep.map(|deep| deep as u32 / 8);
+        falls.then_some((false, SplashKind::Lip { half_blocks }))
     }
 
     /// Lay the faces of the water in `p`.
@@ -467,16 +469,25 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                 });
             if low_a.1.high < high_a.1.high || low_b.1.high < high_b.1.high {
                 push(water, face, looks, [low_a, low_b, high_b, high_a]);
-                // Where it lands on the ground alone it has not run on yet.
+                // Water that has come down on bare ground and not run on yet;
+                // else a wall that ends on the ground is the sheet's rim. And
+                // of the rows of a fall only the lowest comes down on water.
                 let on_ground = ground && beside.is_none();
-                if on_ground && (top.is_some() || below != Is::Solid) {
-                    continue;
-                }
-                // Of the rows of a fall only the lowest comes down on it.
-                let landed = (beside.is_some() && !lifted) || on_ground;
-                let mean = |a: Corner, b: Corner| (a.high + b.high).div_euclid(2);
-                let edge = [mean(low_a.1, low_b.1), mean(high_a.1, high_b.1)];
-                if let Some((high, kind)) = self.splash(p, out, edge, landed) {
+                let onto = if on_ground {
+                    if top.is_some() || below != Is::Solid {
+                        continue;
+                    }
+                    Some(16 * y)
+                } else {
+                    beside.filter(|_| !lifted)
+                };
+                if let Some((foot, kind)) = self.splash(p, out, onto) {
+                    let [a, b] = if foot {
+                        [low_a, low_b]
+                    } else {
+                        [high_a, high_b]
+                    };
+                    let high = (a.1.high + b.1.high).div_euclid(2);
                     water.splashes.push(Splash {
                         at: [16 * x + 8 + 8 * dx, high, 16 * z + 8 + 8 * dz],
                         looks: side,
@@ -1033,6 +1044,18 @@ mod tests {
     fn no_drops_where_nothing_falls() {
         assert_eq!(laid(steps(1)).splashes, []);
         assert_eq!(laid(poured).splashes, []);
+        // Thick water over a step of one block, thin water under it: a wall
+        // between the two, and no fall.
+        let step = laid(|[x, y, z]| match (y, x) {
+            _ if z != 5 => "stone",
+            (..=3, _) | (4, ..=7) => "stone",
+            (5, ..=7) => "1",
+            (4, _) => "7",
+            _ => "",
+        });
+        let wall = |q: &[([i32; 3], Vertex); 4]| q[0].1.face() == Face::PosX;
+        assert!(quads(&step).iter().any(wall));
+        assert_eq!(step.splashes, []);
         // Of the lake with its fall the foot of the one fall, on its three open
         // sides, and its lip and the edge to either side of it: nothing along
         // the brook that leads there.

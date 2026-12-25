@@ -149,7 +149,11 @@ fn a_drop_goes_up_and_comes_back_into_the_water() {
             last = seen;
         }
         assert!(throws >= 6, "{kind:?}: {throws} throws seen");
-        assert!(highest < most + 0.05, "{kind:?}: {highest} of {most}");
+        // One that flies toward the eye is seen up to a quarter larger.
+        assert!(
+            highest < 1.25 * most + 0.05,
+            "{kind:?}: {highest} of {most}"
+        );
         assert!(highest > 0.4 * most, "{kind:?}: {highest} of {most}");
     }
 }
