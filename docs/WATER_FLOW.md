@@ -1119,6 +1119,11 @@ or dry ground is on one side, the side across from it counts for both, so the bl
 a wall run as those beside them do and water that spreads is a fan. Counted as level, each
 turned by 45 degrees from the next, and the pattern was parquet.
 
+**No wall stands out of a sheet.** A block with water above it draws its walls only up
+to where the sheet over it comes down: down a step in shallow water the sheet slants into
+the block below, and a wall up to the block's top stood out of it as a white dash at every
+step.
+
 **The way is asked of the corner**: the four by four columns round it are pulled *together*,
 of each the surface no more than a block up or down for every block aside. Whoever has the
 corner gets one answer, and the shader lets the streaks of one way go over into those of
@@ -1175,6 +1180,14 @@ default: opaque (it was 0.65, the shore's own alpha, before round 2 of the look)
 it (D18), so that is what the player sees, whether the sheet hangs free or runs down
 rock. (The first draft counted on a front and a back face of 0.41 each; against rock
 there is no back face, and the soil behind turned the fall mauve.)
+
+**What runs is as dense whatever lies under it.** A lake's opacity follows the way
+through it to the ground behind. Under a slanting sheet lie the tops and the sides of the
+steps, grass and soil, and through a sheet that let a third through they were read: dark
+triangles in rows across every stream. So running water has `run_alpha` (0.88) over its
+whole width, and is clear only where it is thin, toward its banks. A corner that barely
+runs comes to that from a lake's opacity, so no line shows where a lake becomes a river;
+falls stay opaque, and from under water nothing changed.
 
 ### 7.4 Falls by distance
 
@@ -1793,6 +1806,7 @@ not built as variants.
 | L-b | Foam at a fall's foot | every still top cell within one block of a foot cell at foam 3, within two at foam 1, drifting outward | B: the inner ring only; C: no drift (the foam stands still); D: none on the pool | `foot_foam: [u8; 2]` (inner, ring), `foot_drift: bool`; L6, from the eye of `a_fall_near` |
 | L-c | How white a fall's sheet is | foam 2 all the way down, the same at every level of detail | B: foam 1 (bluer, near and far alike); C: foam 0 near and far (the classic blue sheet, lost against rock from afar) | `fall_foam: u8`, one value for level 0, the coarse wall and the far wall; L6 and L7 |
 | L-c2 | How see-through a fall's sheet is | its own alpha, 1, whatever stands behind | 0.65 (the first default); B: 0.41 (the rock shows through, and brown soil turns the water mauve); C: the sea's rule kept (solid against the sky, changing with the background) | `fall_alpha`; L2 and L6, `a_fall_against_the_sky` |
+| L-c3 | How see-through running water is | 0.88, whatever lies under it | B: by the way to the ground behind, as a lake (the first build: every step was read through it) | `run_alpha` |
 | L-d | The lip of a fall | the rule's flowing lip, drawn as a slope from the river into the fall, as white as the river there and at least foam 1 | B: the lip drawn full height (a square shoulder) | `lip_full: bool`; L6, `a_fall_near` |
 | L-e | Foam on rapids and against blocks | `rapid` 1 and 2 give foam 1 and 2; a player's flowing water piling against a block, and a river against a block a player put in it, foam 2; a river's own banks none | B: rapids only; C: none (foam at falls only) | `rapid_foam: [u8; 3]`, `pile_foam: u8`; L4, `a_river_runs` |
 | L-f | How white foam is | light blue, `FOAM_COLOUR` (0.37, 0.61, 0.83) mixed at 0.75, white (0.86, 0.93, 1.0) only in thin threads where there is most of it (`white` 0.5), alpha lifted to 0.85 | B: one white, mixed at 0.85 (the first default: too white for the owner, who saw it run on 2026-12-24); C: one white, mixed at 1.0, alpha 1 (solid white) | `foam`, `white`, `foam_alpha`; L2, a hand-built mesh |
