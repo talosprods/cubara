@@ -211,7 +211,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // are edits the world keeps. The torch's five blocks and the items torch and
 // charcoal move every id after them, and the digest folds ids; the script makes
 // no torch.
-const KNOWN_SURVIVAL_HASH: u64 = 0;
+const KNOWN_SURVIVAL_HASH: u64 = 0x6497_DFA8_3540_4AA9;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

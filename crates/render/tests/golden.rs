@@ -8229,6 +8229,58 @@ fn a_burning_furnace_lights_the_night_and_not_the_noon() {
     );
 }
 
+/// **Water takes a lamp's light** (design §6.4): at midnight a pool is brighter
+/// with a torch at its edge than without one, whether it stands or runs. The
+/// pool is so deep that none of the light comes to its bottom, so what is seen
+/// is the light on the water, not on the ground through it.
+#[test]
+fn a_torch_lights_the_water_by_it() {
+    let registry = real_registry();
+    let id = |name: &str| registry.id_of(name).expect("a block of the game");
+    let pool = |surface: BlockId, torch: BlockId| {
+        let mut world = old_land();
+        let (x0, z0) = (-40, 60);
+        let base = footing(&mut world, x0 - 6..x0 + 7, z0 - 6..z0 + 7);
+        for (x, z) in (x0 - 3..x0 + 4).flat_map(|x| (z0 - 3..z0 + 4).map(move |z| (x, z))) {
+            for y in base - 16..base - 1 {
+                world.set_block(x, y, z, real_blocks().water);
+            }
+            world.set_block(x, base - 1, z, surface);
+        }
+        world.set_block(x0 - 4, base, z0, torch);
+        let eye = glam::vec3(x0 as f32 + 0.5, base as f32 + 3.0, z0 as f32 + 0.5);
+        let down = glam::vec3(0.0, -1.0, -0.01);
+        let frame = seen_at(&world, eye, down, clear_hour(Some(0.0)))?;
+        // The middle, where the view goes to the bottom and meets no side.
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        let mut middle = Vec::new();
+        for row in h * 7 / 16..h * 9 / 16 {
+            let from = (row * w + w / 2 - h / 16) * 4;
+            middle.extend_from_slice(&frame.pixels[from..from + h / 8 * 4]);
+        }
+        Some(mean_colour(&Frame {
+            width: (h / 8) as u32,
+            height: (h * 9 / 16 - h * 7 / 16) as u32,
+            pixels: middle,
+        }))
+    };
+    for (which, surface) in [
+        ("stands", id("cubara:water")),
+        ("runs", id("cubara:water_flowing_1")),
+    ] {
+        let Some(with) = pool(surface, id("cubara:torch")) else {
+            headless::skip_or_require_gpu("a_torch_lights_the_water_by_it");
+            return;
+        };
+        let without = pool(surface, BlockId::AIR).expect("a GPU");
+        eprintln!("water that {which}: {with:.1?} by a torch, {without:.1?} without");
+        assert!(
+            (0..3).all(|part| with[part] > without[part] + 4.0),
+            "water that {which} is {with:.1?} by a torch and {without:.1?} without"
+        );
+    }
+}
+
 /// How a torch is drawn, from the pictures of its block as the game has them
 /// (`Game::floor_looks`), and nothing lying about: a land's torches are drawn by
 /// this.
@@ -8474,15 +8526,19 @@ fn a_torch_fades_before_the_swap() {
         for i in 0..48 * 48 {
             world.set_block(i % 48 - 16, 480, i / 48 - 16, real_blocks().stone);
         }
-        world.set_block(8, 481, 8, torch);
+        // A field of them: from far away one is a fifth of a pixel wide, and
+        // may stand between two.
+        for i in 0..16 * 16 {
+            world.set_block(i % 16, 481, i / 16, torch);
+        }
         let around = (0..9).map(|i| {
             let at = ChunkCoord::new(chunk.x + i % 3 - 1, chunk.y, chunk.z + i / 3 - 1);
             NodeKey::containing(at, 0)
         });
         meshed(&world, around.collect())
     };
-    // How many pixels the torch and its light change, from `away` blocks over
-    // the ground, as the band counts them, and a little above.
+    // How many pixels the torches and their light change, from `away` blocks
+    // over the ground, as the band counts them, and a little above.
     let changed = |away: f32| {
         let middle = glam::vec3(8.5, 481.0, 8.5);
         let eye = middle + away * glam::vec3(0.0, 0.3, 1.0);
@@ -8506,12 +8562,12 @@ fn a_torch_fades_before_the_swap() {
         headless::skip_or_require_gpu("a_torch_fades_before_the_swap");
         return;
     };
-    // Its light reaches 14 blocks: from 144 all of it is past 128.
+    // The nearest stands 8 blocks nearer: from 144 all of them are past 128.
     let (between, beyond) = (changed(112.0).unwrap(), changed(144.0).unwrap());
     eprintln!(
-        "a torch changes {near} pixels from 60 blocks, {between} from 112, {beyond} from 144"
+        "the torches change {near} pixels from 60 blocks, {between} from 112, {beyond} from 144"
     );
-    assert!(near > 1_000, "it lights {near} pixels from 60 blocks");
+    assert!(near > 1_000, "they light {near} pixels from 60 blocks");
     assert_eq!(beyond, 0, "past where the next level takes over");
 }
 
