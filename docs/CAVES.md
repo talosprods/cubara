@@ -311,7 +311,7 @@ cuts the two highest storeys off in every valley, so the chance went up from 0.3
 | **In the deep** | Half of the passage lies in pieces under 420 blocks, a tenth in caves over 3,900. Short lone passages, found by digging |
 | **Dead ends, rooms, loops** | Of the nodes on the main levels that have a passage 44% are dead ends, 38% lead on, and at 18% three or four ways meet in a room. 34% of all passage lies in a cave with a loop |
 | **Seeing ahead** | A crack bends every 33 blocks. At half of the places in a gallery one sees no farther on than 27 blocks, at one in ten over 52, and nowhere more than 127 |
-| **Ways in** | The mouths of a canyon's wall (15 a kilometre of wall, §10 step 2) and one or two sinkholes a square kilometre of land (2.0 round the origin, 1.6 round the gate's valley, 1.0 and 0.9 in its mountains). Each leads on under the ground for a hundred blocks and more |
+| **Ways in** | The mouths of a canyon's wall (15 a kilometre of wall, §10 step 2) and two sinkholes a square kilometre of land (1.9 to 2.3 round the four eyes of the gate, 2.45 on the tests' land). Each leads on under the ground for a hundred blocks and more |
 | **Where he must dig** | Inside a system: only where the roof cuts a gallery short under rising ground. Between systems: always. From a dead end, 100 blocks on along the same line stands the next node, and three times in four it has a cave [C] |
 | **Why 0.33** | At 0.25, 0.30, 0.33 and 0.35 half of the passage lies in caves under 470, 750, 1,160 and 1,920 blocks, and a tenth in caves over 1,800, 4,200, 10,300 and 24,900. 0.33 gives the minutes §2 promises; at 0.35 one in ten goes on for over an hour |
 
@@ -758,7 +758,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 ## 14. Where this design is weakest
 
 1. **Ways in may be too few.** A canyon has plenty. Outside one the ways in are natural cliffs, which are so rare that step 2 found no mouth in
-   4 km² round the gate eyes, and one or two sinkholes a square kilometre of land: from a random place the nearest is some 350 to 500 blocks off. He sees one from its own side
+   4 km² round the gate eyes, and two sinkholes a square kilometre of land: from a random place the nearest is some 350 to 500 blocks off. He sees one from its own side
    of the hill only. The levers: `DEPTH` and `TILT`, which let more places sink, and the open wall's rule under any steep column. How many are enough is the owner's to see.
 2. **The grid may still show.** At 25 degrees it no longer looks like streets (§11, set 1), but every crack runs roughly one of two ways, and nodes
    lie some 96 apart. The levers that are left cost little: more jitter, a diagonal in one cell in four.
