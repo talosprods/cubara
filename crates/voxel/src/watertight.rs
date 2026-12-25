@@ -486,6 +486,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
         vertices: mesh.vertices.clone(),
         indices: Vec::with_capacity(mesh.indices.len() + 3 * splits.len()),
         face_indices: [0; 6],
+        ..Default::default()
     };
     for (k, q) in quads.iter().enumerate() {
         let key = (q.face as u8, q.plane);
@@ -958,6 +959,7 @@ mod tests {
                 vertices: m.vertices.clone(),
                 indices: m.indices.clone(),
                 face_indices: m.face_indices,
+                ..Default::default()
             };
             if diagonal {
                 // The other diagonal, as `push_quad` picks it by the AO.

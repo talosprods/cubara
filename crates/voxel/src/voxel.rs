@@ -3280,6 +3280,7 @@ mod tests {
             vertices,
             indices: vec![0, 1, 2, 0, 2, 3],
             face_indices: [0; 6],
+            ..Default::default()
         };
         let parent = || {
             ParentView::new(
@@ -3321,6 +3322,7 @@ mod tests {
             vertices: parent_mesh.vertices.clone(),
             indices: parent_mesh.indices.clone(),
             face_indices: [0; 6],
+            ..Default::default()
         };
         for (rows, layer) in [((1, 2), 11), ((2, 5), 12)] {
             let start = wall.vertices.len() as u32;

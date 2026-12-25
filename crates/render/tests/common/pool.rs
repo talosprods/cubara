@@ -229,6 +229,7 @@ pub fn whole(join_at: f32) -> cubara_render::WaterView {
         depth: 0.0,
         join: Some(join_at),
         clock: 0.0,
+        drops: false,
     }
 }
 
@@ -237,6 +238,7 @@ pub const NO_JOIN: cubara_render::WaterView = cubara_render::WaterView {
     depth: 0.0,
     join: None,
     clock: 0.0,
+    drops: false,
 };
 
 /// Where the eye is for the two views of a pool: from above and at a low

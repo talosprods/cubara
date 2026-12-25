@@ -863,6 +863,7 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
         depth: 0.0,
         join: Some(8.0),
         clock: 0.0,
+        drops: false,
     });
 
     let sky = sea_frame(&mut renderer, camera);
@@ -1012,6 +1013,7 @@ fn the_water_is_opaque_by_the_join_on_screen() {
         depth: 0.0,
         join,
         clock: 0.0,
+        drops: false,
     };
     // Every corner of the sheet is under 26 blocks from the eye and over
     // 10: nearer than half of 64, and past a join of 8.
@@ -1119,6 +1121,7 @@ fn the_view_is_the_airs_again_once_the_eye_is_out_of_the_water() {
         depth: 0.0,
         join: None,
         clock: 0.0,
+        drops: false,
     };
 
     let air = sea_frame(&mut renderer, camera);
@@ -1305,6 +1308,7 @@ fn seen_from_under_the_water_the_surface_keeps_its_opacity() {
         depth: 1.0,
         join,
         clock: 0.0,
+        drops: false,
     };
     let none = pool.frame(8, None, false, under(None));
     let alone = pool.frame(8, None, true, under(None));

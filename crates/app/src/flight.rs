@@ -1847,7 +1847,10 @@ pub fn walk(
         renderer.set_far_shown(nodes.far_in_sight(eye));
         let fog = nodes.fog_reach(far.drawn_to(), Duration::from_secs_f32(dt.max(0.0)));
         // The view of the water, asked as the game's frame asks it (#341).
-        renderer.set_water_view(nodes.water_view(game.world(), nodes.blocks(), camera.eye, true));
+        renderer.set_water_view(cubara_render::WaterView {
+            drops: true,
+            ..nodes.water_view(game.world(), nodes.blocks(), camera.eye, true)
+        });
         renderer.render(
             camera,
             game.selected_block(),
@@ -2123,12 +2126,12 @@ impl Streamed {
         // The view of the water, asked as the game's frame asks it (#341):
         // a flight that dips under the sea is hazed and tinted as the game
         // is, and its water is opaque by where the far terrain takes over.
-        self.renderer.set_water_view(self.nodes.water_view(
-            &self.world,
-            self.nodes.blocks(),
-            pose.eye,
-            true,
-        ));
+        self.renderer.set_water_view(cubara_render::WaterView {
+            drops: flight.quality.shows_drops(),
+            ..self
+                .nodes
+                .water_view(&self.world, self.nodes.blocks(), pose.eye, true)
+        });
         self.renderer.render(
             pose,
             None,
