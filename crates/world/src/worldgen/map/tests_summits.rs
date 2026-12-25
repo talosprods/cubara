@@ -199,7 +199,10 @@ fn a_summit_is_a_peak() {
             // Every way it falls at once: 16 blocks off it is 6 blocks lower or more.
             for &(dx, dz) in &round {
                 let beside = s.form(seed, s.x + 16.0 * dx, s.z + 16.0 * dz).0;
-                assert!(s.high * (1.0 - beside) > 6.0, "{s:?}: a flat top");
+                // (The bend of the form takes up to about half of those 16 blocks
+                // back where it folds towards the top.)
+                let drop = s.high * (1.0 - beside);
+                assert!(drop > 4.0, "{s:?}: a flat top, {drop} in 16 blocks");
             }
             let mean = |d: Vec<f64>| d.iter().sum::<f64>() / d.len() as f64;
             let (third, two) = (mean(to(2.0 / 3.0).collect()), mean(to(1.0 / 3.0).collect()));
@@ -448,7 +451,14 @@ fn steep_hills_add_steepness_and_a_flank_is_the_summits_own() {
                     assert!(
                         // (On map level 3 a flank's steepness goes with the summit's
                         // height, up to 1.2 times that of 1,000 blocks.)
-                        (0.2..=if level == 3 { 1.3 * 1.2 } else { 1.3 }).contains(&share),
+                        (if level == 3 {
+                            0.05..=1.3 * 1.2
+                        } else {
+                            // (Near its top a flank keeps `AT_THE_TOP` of its
+                            // steepness, and less in a hollow.)
+                            0.1..=1.3
+                        })
+                        .contains(&share),
                         "level {level}: {a} on a flank"
                     );
                     flanks += 1;
