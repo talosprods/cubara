@@ -6910,8 +6910,8 @@ fn sinkhole_frame(along: f64, aside: f64, up: f64) -> Option<Frame> {
 }
 
 /// **`sinkhole_from_the_ground`**: where the land sank into a cave (`docs/CAVES.md`
-/// §4.6), from a player's eyes at the top of its slope: grass all the way down, and
-/// across from it bare rock with the cave open at its foot.
+/// §4.6), from a player's eyes at the top of its slope: grass all the way down between
+/// walls of rock in ledges, and in the foot of the last wall the cave, dark inside.
 #[test]
 fn sinkhole_from_the_ground() {
     let frame = sinkhole_frame(-8.0, 0.0, 1.62);
@@ -6919,7 +6919,7 @@ fn sinkhole_from_the_ground() {
 }
 
 /// **`sinkhole_from_the_air`**: the same one from over the land behind its slope: a
-/// hollow with the land's own grass on it, and no hole that was cut.
+/// gully along the crack, longer than wide, that the land's own grass runs down into.
 #[test]
 fn sinkhole_from_the_air() {
     let frame = sinkhole_frame(25.0, 20.0, 38.0);
