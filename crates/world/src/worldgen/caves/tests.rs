@@ -583,21 +583,21 @@ fn loose_ground(gen: &WorldGen, first: [i32; 2], side: i32) -> (usize, Vec<([i32
 }
 
 /// **Nothing hangs in the air on a mountain's flank** (#357): where a passage comes out of
-/// one that is steep, every block of the rock that is left over it holds on to the rest. On
-/// the north side of the default world's lone peak, some 1,000 blocks up, where two mouths
-/// open.
+/// one that is steep, every block of the rock that is left over it holds on to the rest.
+/// Round the top of the default world's lone peak, where some thirty mouths open.
 #[test]
 fn nothing_hangs_in_the_air_on_a_steep_flank() {
     const SIDE: i32 = 96;
     let gen = WorldGen::new(crate::DEFAULT_SEED);
     let (mut holes, mut loose) = (0, Vec::new());
-    for k in 0..11 * 6 {
-        let (n, found) = loose_ground(&gen, [5_088 + k % 11 * SIDE, 5_904 + k / 11 * SIDE], SIDE);
+    for k in 0..6 * 5 {
+        let first = [5_520 + k % 6 * SIDE, 6_640 + k / 6 * SIDE];
+        let (n, found) = loose_ground(&gen, first, SIDE);
         holes += n;
         loose.extend(found);
     }
     println!("{holes} columns with a hole in their side, loose {loose:?}");
-    assert!(holes > 60, "{holes} columns with a hole in their side");
+    assert!(holes > 100, "{holes} columns with a hole in their side");
     assert!(loose.is_empty(), "in the air: {loose:?}");
 }
 
