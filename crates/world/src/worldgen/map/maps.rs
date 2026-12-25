@@ -246,7 +246,7 @@ impl Maps {
     /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8), over the land as the
     /// owner decided it, as far as it is built: the sea's share and arms and the
     /// islands (`docs/LAND.md` steps 1 and 2; version 9), with the rock in the climb and
-    /// summits ([`steep_of_the_game`](Self::steep_of_the_game), version 10).
+    /// summits ([`steep_of_the_game`](Self::steep_of_the_game), version 17).
     pub fn for_the_game(seed: u64) -> Arc<Self> {
         Self::game_on(seed, LandRules::DECIDED)
     }

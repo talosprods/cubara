@@ -916,10 +916,16 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
 ///
-/// **15** (issue #357; 10 to 14 are of the branches beside this one): the rock is in the
-/// climb, so mountains have cliffs and ledges; summits stand alone, and hills are steep in
-/// patches (`docs/MOUNTAINS.md` §8). A canyon's narrow ledges are bare rock.
-pub const WORLDGEN_VERSION: u32 = 15;
+/// **12** (issue #614, `docs/LAND.md` §4.2): the islands of the new land repaired.
+/// The sea floor off an island's beach goes down as on any other coast, its
+/// streams end in the sea, and no island of a group is under 32 blocks across. The
+/// land field, the shores of the islands' streams and so the columns near an
+/// island change.
+///
+/// **17** (issue #357; 16 is the caves', and the numbers between were never on `main`): the
+/// rock is in the climb, so mountains have cliffs and ledges; summits stand alone, and hills
+/// are steep in patches (`docs/MOUNTAINS.md` §8). A canyon's narrow ledges are bare rock.
+pub const WORLDGEN_VERSION: u32 = 17;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
@@ -4031,7 +4037,7 @@ pub(crate) mod tests {
             medians[1] += median(high);
         }
         // **Chosen, not derived**, and over the three seeds together since the
-        // mountains of version 10: they measure 1.13, 1.56 and 1.06 times, 1.23
+        // mountains of version 17: they measure 1.13, 1.56 and 1.06 times, 1.23
         // together (1.20, 2.0 and 1.55 before). The rock in the climb makes the
         // land between steeper too, which is what it is for.
         let [low, high] = medians;
@@ -4133,7 +4139,7 @@ pub(crate) mod tests {
         // edge), and the bound of the finest level adds a share of its nodes'
         // spread (`OVERSHOOT`), so a steep top is bounded looser. 420 is
         // **chosen, not derived**, as 130 was. A summit is a point with flanks
-        // of 45 degrees and more since version 15, so the nodes round its top
+        // of 45 degrees and more since version 17, so the nodes round its top
         // are spread wider still: 193 to 495, so 540.
         assert!(
             slack.iter().all(|&s| s <= 540),

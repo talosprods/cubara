@@ -533,7 +533,7 @@ fn no_river_rises_downstream_across_a_joint_near_a_lake() {
     // steps up 5.05 blocks at a joint. The other 1,100 lakes of these seeds
     // hold the rule; on the land before, all did. It is #599's kind of step
     // and wants #599's kind of fix in the rivers, which this land did not
-    // touch (#609). **On the steep land of version 10 (#357) it is two of 1,067
+    // touch (#609). **On the steep land of version 17 (#357) it is two of 1,067
     // lakes, the worst 11.10 blocks**: a steeper climb makes the same step
     // higher. A third one fails here.
     assert!(

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::check::{downhill, sea_shape, shows, sites, SeaShape};
 use super::hashing::{hash, hi01, lo01};
 use super::lakes::Lake;
-use super::land::{lake_island, Field, Island, LandRules, LandSampler, NearSeas};
+use super::land::{lake_island, Field, Island, IslandKind, LandRules, LandSampler, NearSeas};
 use super::maps::Maps;
 use super::node::{flag, NO_KEY};
 use super::provisional::{
@@ -116,6 +116,43 @@ fn arm_sites(seed: u64, b: &mut RegionBuilder<RangeSteepness>) -> Vec<(usize, i6
     let f = field(seed);
     for p in arm_places(seed, 3) {
         out.extend(regions_at(shore_east(&f, p)));
+    }
+    out
+}
+
+/// The regions of map levels 2 and 3 that hold a lone island and a group's
+/// island, found by rule: of the first six lone islands of a fixed scatter
+/// of cells, and of the first six islands of a group that a grid finds from
+/// the origin outwards, the one whose region of map level 2 holds the fewest
+/// river nodes. (A region with a mainland river basin in it can differ
+/// by a fraction of a block in a river's bounding box between two windows,
+/// which is not the islands' and is looked at in its own issue.)
+fn isle_sites(seed: u64) -> Vec<(usize, i64, i64)> {
+    let f = field(seed);
+    let mut b = decided(seed);
+    let lone: Vec<(f64, f64)> = some_islands(&f, seed, 40, 6)
+        .iter()
+        .map(|i| (i.1.x, i.1.z))
+        .collect();
+    // Out from the origin in widening squares until a group's island stands.
+    let group: Vec<(f64, f64)> = [80_000.0, 250_000.0]
+        .into_iter()
+        .map(|half| super::tests_islands::group_beaches(&f, half, 6))
+        .find(|g| !g.is_empty())
+        .expect("a group's island")
+        .into_iter()
+        .map(|g| g.1)
+        .collect();
+    let mut out = vec![];
+    for candidates in [lone, group] {
+        let pick = candidates
+            .iter()
+            .min_by_key(|&&p| {
+                let (_, rx, rz) = regions_at(p)[1];
+                b.region(2, rx, rz).water.nodes.len()
+            })
+            .expect("an island");
+        out.extend(regions_at(*pick).into_iter().filter(|r| r.0 >= 2));
     }
     out
 }
@@ -401,7 +438,7 @@ fn the_same_nodes_from_two_windows() {
             let compared = &compared;
             sc.spawn(move || {
                 let mut b = decided(seed);
-                for (level, rx, rz) in arm_sites(seed, &mut b) {
+                for (level, rx, rz) in arm_sites(seed, &mut b).into_iter().chain(isle_sites(seed)) {
                     let a = b.region(level, rx, rz);
                     let c = b.build(level, rx, rz, MARGIN[level] + 8);
                     assert!(
@@ -417,7 +454,7 @@ fn the_same_nodes_from_two_windows() {
             });
         }
     });
-    assert_eq!(compared.into_inner(), 3 * 21);
+    assert_eq!(compared.into_inner(), 3 * (21 + 4));
 }
 
 #[test]
@@ -426,7 +463,7 @@ fn the_same_nodes_from_two_windows_with_lakes() {
         for seed in SEEDS {
             sc.spawn(move || {
                 let mut b = decided(seed).with_lakes();
-                for (level, rx, rz) in arm_sites(seed, &mut b) {
+                for (level, rx, rz) in arm_sites(seed, &mut b).into_iter().chain(isle_sites(seed)) {
                     let a = b.region(level, rx, rz);
                     let c = b.build(level, rx, rz, MARGIN[level] + 8);
                     assert!(
@@ -1000,8 +1037,24 @@ fn an_island_shows() {
 fn mouths(
     b: &mut RegionBuilder<RangeSteepness>,
     level: usize,
-    (x, z): (f64, f64),
+    at: (f64, f64),
 ) -> Vec<((f64, f64), (f64, f64))> {
+    mouths_of(b, level, at, false)
+        .into_iter()
+        .map(|m| (m.0, m.1))
+        .collect()
+}
+
+/// The mouths as [`mouths`] finds them, of the rivers of the land (`isle`
+/// false) or of the streams of the islands (`isle` true), each with the
+/// distance in blocks from the end of its line to the shore.
+#[allow(clippy::type_complexity)]
+pub(super) fn mouths_of(
+    b: &mut RegionBuilder<RangeSteepness>,
+    level: usize,
+    (x, z): (f64, f64),
+    isle: bool,
+) -> Vec<((f64, f64), (f64, f64), f64)> {
     let sp = SPACING[level];
     let (i0, j0) = ((x / sp).floor() as i64 - 6, (z / sp).floor() as i64 - 6);
     let grid = b.patch(level, i0, j0, 13, 13);
@@ -1028,8 +1081,9 @@ fn mouths(
                 continue;
             }
             let to = &grid.nodes[grid.step(v, nd.down)];
-            // A river of the land: an island's own stream ends at its own shore.
-            if !to.is_sea() || b.land().seas(nd.x, nd.z).0 < 0.0 {
+            // A river of the land, or an island's own stream, which ends at its
+            // own shore.
+            if !to.is_sea() || (b.land().seas(nd.x, nd.z).0 < 0.0) != isle {
                 continue;
             }
             let up = grid.ups(v);
@@ -1056,7 +1110,23 @@ fn mouths(
                         dry = mid;
                     }
                 }
-                out.push((sea, (to.x, to.z)));
+                // A line that ends in the water has reached the sea.
+                let end = (nd.x + f64::from(nd.mx), nd.z + f64::from(nd.mz));
+                let gap = if wet(&end) {
+                    0.0
+                } else {
+                    let (mut dry, mut wet_at) = (end, (to.x, to.z));
+                    for _ in 0..16 {
+                        let mid = (0.5 * (dry.0 + wet_at.0), 0.5 * (dry.1 + wet_at.1));
+                        if wet(&mid) {
+                            wet_at = mid;
+                        } else {
+                            dry = mid;
+                        }
+                    }
+                    ((end.0 - wet_at.0).powi(2) + (end.1 - wet_at.1).powi(2)).sqrt()
+                };
+                out.push((sea, (to.x, to.z), gap));
             }
         }
     }
@@ -1374,15 +1444,17 @@ fn a_lake_has_an_island_one_time_in_three() {
 }
 
 /// The fingerprints of regions of the decided land: an arm's shore on each
-/// map level and the region of an island, seed 1000. The pins of the land the
+/// map level, the region of a lone island and one with islands of a group,
+/// seed 1000. The pins of the land the
 /// game has stay where they are (`docs/LAND.md` §7); these are the new land's
 /// own, blessed again whenever a step moves it on purpose.
-const PINNED_DECIDED: [(usize, i64, i64, u64); 5] = [
+const PINNED_DECIDED: [(usize, i64, i64, u64); 6] = [
     (0, 0, -1, 0xe6b5_3359_3b92_2efa),
     (1, 0, -1, 0x78dc_e442_763b_49c5),
     (2, 2, -1, 0xb282_cbdc_54bb_0e8c),
     (3, 20, -4, 0x7023_cf30_e66a_b39c),
-    (3, 113, 61, 0x0385_b08f_8334_d3ad),
+    (3, 113, 61, 0x96bb_4a0b_0e81_97c3),
+    (3, 65, -123, 0x86e3_a054_58dd_d86b),
 ];
 
 #[test]
@@ -1404,6 +1476,11 @@ fn a_region_of_the_decided_land_is_the_same_on_every_system() {
         (isle.x / side).floor() as i64,
         (isle.z / side).floor() as i64,
     ));
+    let group = PINNED_DECIDED[5];
+    places.push((group.0, group.1, group.2));
+    let nodes = &b.region(group.0, group.1, group.2).grid.nodes;
+    let on = |n: &&MapNode| f.on_island(3, n.x, n.z) == Some(IslandKind::Group);
+    assert!(nodes.iter().filter(on).count() > 20, "a group's islands");
     let found: Vec<(usize, i64, i64, u64)> = places
         .iter()
         .map(|&(level, rx, rz)| (level, rx, rz, b.region(level, rx, rz).fingerprint()))
