@@ -8289,7 +8289,8 @@ fn a_torch_in_a_mouth_is_seen_from_the_canyon() {
 
 /// **`torch_in_the_hand`**: held low on the right, on open ground by day. It is
 /// drawn by its own flame and not by the hour, so it is the same in the night:
-/// in the hand of someone in a dark cave its stick is no black bar.
+/// in the hand of someone in a dark cave its stick is no black bar. Of anything
+/// else one holds nothing is drawn.
 #[test]
 fn a_torch_is_the_same_in_the_hand_by_day_and_by_night() {
     let world = old_land();
@@ -8299,13 +8300,15 @@ fn a_torch_is_the_same_in_the_hand_by_day_and_by_night() {
     let eye = glam::vec3(x as f32 + 0.5, ground + 2.62, z as f32 + 0.5);
     let look = glam::vec3(-0.35, -0.08, 1.0);
     let picture = |held: Option<u16>, hour: f32| {
+        let mut floor = torch_looks();
+        let charcoal = cubara_render::load_icon("item_charcoal").expect("its picture");
+        floor.looks.tiles.push(charcoal);
+        let charcoal = cubara_render::FloorLook::Flat(3);
+        floor.looks.looks.push(Some(charcoal));
         let shot = Shot {
             camera: Some((eye.as_dvec3(), look)),
             lighting: clear_hour(Some(hour)),
-            floor: headless::Floor {
-                held,
-                ..torch_looks()
-            },
+            floor: headless::Floor { held, ..floor },
             ..Shot::default()
         };
         let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
@@ -8316,6 +8319,11 @@ fn a_torch_is_the_same_in_the_hand_by_day_and_by_night() {
         return;
     };
     let empty = picture(None, 0.5).expect("a GPU");
+    let charcoal = picture(Some(1), 0.5).expect("a GPU");
+    assert!(
+        charcoal.pixels == empty.pixels,
+        "charcoal in the hand is drawn"
+    );
     let night = picture(Some(0), 0.0).expect("a GPU");
     let pixels = |f: &Frame| f.pixels.as_chunks::<4>().0.to_vec();
     let (seen, empty, night) = (pixels(&day), pixels(&empty), pixels(&night));
