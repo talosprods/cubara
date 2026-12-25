@@ -374,7 +374,7 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
 4. The kind goes by the weights, the height is one of its three (the oak's: §7.5). Where a wood is thin only the small crowns stand.
 5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359).
 
-Seen from above the crowns cover about 45% of the giant forest (**as built @@UNDER@@%**), 55% of the jungle, 30% of the taiga, 3% of the savanna [C]. From inside a trunk
+Seen from above the crowns cover about 45% of the giant forest (**as built 45%**), 55% of the jungle, 30% of the taiga, 3% of the savanna [C]. From inside a trunk
 stands every ten steps. Today's oak wood is one tree in 48 squares.
 
 ### 8.2 Near, and in open land: as now
@@ -422,6 +422,10 @@ fewer trees.
 - **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
   nothing merged. A leaf now has one shade a face, by how deep it sits (`leaf_ao`), and one of two lights: in the open, or under other leaves (`leaf_light`). And
   a crown is ragged by tufts of two blocks, not by crumbs of one.
+- **A crown's boxes are lit alike**: each face that way as open and as much in daylight as the crown's own faces are that way in the mean. Box by box,
+  two sets of boxes of one crown differed by 2.6 of 255 at 288. **Their tops go a step toward the next form** (`TOPS_OPEN`, PROVISIONAL): a top in blocks
+  is a stair that shades itself, about 0.83 of the square's open top in the mean; the boxes to 288 go a quarter of the way from there to the open sky
+  (about 0.87), those to 512 half of it (about 0.91), and the square is 1. The three brightnesses are of the shade in the corners alone and are rough.
 - **The shade under the crowns** (`under_a_roof`, `wood_shade.rs`). Under three leaves or more the ground lies in the shade, as light at the trunk as at the
   edge of the crown, with the sun on it wherever there are fewer over it. By the rule of `LIGHT.md` alone it was full daylight or, between the trunks, a black
   cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. Levels 1 and 2 give their ground the mean of the same shade, so nothing
@@ -430,7 +434,7 @@ fewer trees.
 - **A wood's own colours**: the four greens, a lighter bark, a floor of moss, and a tile of leaves without the lattice that the lone oak's shows by the hundred.
 - **A tree does not bend into its next form.** The game changes level by dissolving one form into the other, each at its own height. The morph above ("no tree
   jumps") is for `--transition morph` alone: there a tree moves with its ground, and its form changes at the ring.
-- At the rings of 288 and 512 a tree and its next form differ by at most @@RING288@@ and @@RING512@@ of 255 in colour, on the same ground.
+- At the rings of 288 and 512 a tree and its next form differ by at most 1.9 and 6.3 of 255 in colour, on the same ground.
 
 | Triangles in view from the wood eye (40 blocks up, the mean of ten directions) | No wood | A wood: land + leaves + trunks | More |
 |---|--:|--:|--:|

@@ -6,8 +6,10 @@
 //! boxes that take in most of it (`cubara_voxel::Crown::boxes_within`): as many as its
 //! outline asks in the first ring of models, fewer further out, two on the far terrain.
 //! Each face is as open to the sky and in as much daylight as the crown's own faces are
-//! that way inside its box, so a crown keeps its shade where it changes form, and it wears
-//! the same texture, so its colour.
+//! that way in the mean, so a crown keeps its shade where it changes form, and it wears
+//! the same texture, so its colour. The tops are the exception, a step toward the next
+//! form each time ([`TOPS_OPEN`]): in blocks a crown's top is a stair and shades itself,
+//! and from 512 blocks on it is a square under the open sky.
 //!
 //! One model a form of crown ([`cubara_voxel::Crowns::forms`]): it stands on the tallest
 //! trunk that form has, and a tree with a shorter one is drawn that much lower, its foot in
@@ -23,6 +25,10 @@ use cubara_voxel::{
 /// How many boxes a crown is on the far terrain, where a few trees stand alone outside
 /// the woods; the trunk is the third of a stand-in's boxes.
 const FAR: usize = crate::far_trees::MAX_BOXES - 1;
+
+/// How much of the way from the blocks' own shade to the open sky the tops of a model's
+/// leaves go: where it takes the place of blocks, and further out. PROVISIONAL.
+const TOPS_OPEN: [f32; 2] = [0.25, 0.5];
 
 /// How tall a tree of a wood counts as on the far terrain, in blocks, for where it fades
 /// ([`StandIn::seen`]): the tallest lone oak's height, so that no tree is drawn, or its
@@ -57,6 +63,7 @@ fn shown(
     layer_of: &dyn Fn(&str) -> u32,
     crown: &Crown,
     boxes: Vec<CrownBox>,
+    tops_open: f32,
 ) -> Vec<Shown> {
     let topmost = crown.trunk().1 - 1;
     let r = crown.reach();
@@ -91,32 +98,26 @@ fn shown(
             false => 1.0,
         }
     };
-    // The light of the tree's own faces that way inside the box, or anywhere, in the mean:
-    // how open they are, each counted by the share of the daylight it stands in.
-    let light = |d: usize, of: BlockId, within: &CrownBox| {
+    // The light of the tree's own faces that way, in the mean: how open they are, each
+    // counted by the share of the daylight it stands in.
+    let light = |d: usize, of: BlockId| {
         let layer = layers(of)[d];
-        let (mut near, mut all) = ([0.0; 3], [0.0; 3]);
+        let mut sum = [0.0; 3];
         for q in model_quads(&whole).filter(|q| q.dir == d && q.layer == layer) {
             let (axis, u, v) = (d / 2, (d / 2 + 1) % 3, (d / 2 + 2) % 3);
             for (a, b) in (q.lo[0]..q.hi[0]).flat_map(|a| (q.lo[1]..q.hi[1]).map(move |b| (a, b))) {
-                let mut cell = [0; 3];
-                cell[axis] = q.plane - i32::from(d.is_multiple_of(2));
-                (cell[u], cell[v]) = (a, b);
-                let mut front = cell;
+                let mut front = [0; 3];
                 front[axis] = if d.is_multiple_of(2) {
                     q.plane
                 } else {
                     q.plane - 1
                 };
+                (front[u], front[v]) = (a, b);
                 let day = share(front, of);
-                let add = |sum: [f64; 3]| [sum[0] + q.open * day, sum[1] + day, sum[2] + 1.0];
-                all = add(all);
-                if within.holds(cell) {
-                    near = add(near);
-                }
+                sum = [sum[0] + q.open * day, sum[1] + day, sum[2] + 1.0];
             }
         }
-        match if near[2] > 0.0 { near } else { all } {
+        match sum {
             [_, _, 0.0] => [1.0; 2],
             [open, day, n] => [(open / day) as f32, (day / n) as f32],
         }
@@ -124,7 +125,14 @@ fn shown(
     let show = |within: &CrownBox, of: BlockId| Shown {
         lo: within.lo,
         hi: within.hi,
-        faces: std::array::from_fn(|d| within.seen[d].then(|| light(d, of, within))),
+        faces: std::array::from_fn(|d| {
+            let lift = match DIRECTIONS[d] {
+                Face::PosY if of == leaves => tops_open,
+                _ => 0.0,
+            };
+            let lit = |[open, day]: [f32; 2]| [open + (1.0 - open) * lift, day];
+            within.seen[d].then(|| lit(light(d, of)))
+        }),
         layers: layers(of),
         leaves: of == leaves,
     };
@@ -165,7 +173,8 @@ pub fn models(
     let model = |crown: &Crown| {
         let mut out = TreeModelMesh::default();
         let boxes = crown.boxes_within(hundredths);
-        for part in shown(registry, blocks, layer_of, crown, boxes) {
+        let tops_open = TOPS_OPEN[usize::from(hundredths >= cubara_voxel::WIDE_BY)];
+        for part in shown(registry, blocks, layer_of, crown, boxes, tops_open) {
             for (d, light) in part.faces.iter().enumerate() {
                 if let Some(light) = *light {
                     push_face(&mut out, &part, d, light);
@@ -234,7 +243,7 @@ pub fn stand_ins(
         return Vec::new();
     };
     let stand_in = |crown: &Crown| StandIn {
-        boxes: shown(registry, blocks, layer_of, crown, crown.boxes(FAR))
+        boxes: shown(registry, blocks, layer_of, crown, crown.boxes(FAR), 0.0)
             .into_iter()
             .map(|part| StandInBox {
                 min: part.lo.map(|v| v as f32),

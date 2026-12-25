@@ -22,11 +22,11 @@ const EACH: usize = 4;
 
 /// How far a tree's outline may differ at 288 blocks in its worst view, as a share of it:
 /// a little over what is measured, which is what the two sets of boxes may be off.
-const OUTLINE: f64 = 0.3;
+const OUTLINE: f64 = 0.25;
 /// How far its colour may differ per direction at 288 and at 512 blocks (/255), a little
-/// over what is measured. The boxes are as dim as the crown's own faces are in the mean,
-/// some of which hang under others; a square stands in the open light.
-const COLOUR: [f64; 2] = [2.5, 6.5];
+/// over what is measured (1.88 and 6.26). The boxes are as dim as the crown's own faces are
+/// in the mean, their tops a step more open; a square stands in the open light.
+const COLOUR: [f64; 2] = [2.0, 6.5];
 
 /// `EACH` trees of a wood with every form of crown, around the origin.
 fn sample(setup: &Setup) -> Vec<TreeSite> {
