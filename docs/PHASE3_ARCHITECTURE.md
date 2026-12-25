@@ -10289,9 +10289,10 @@ floor always goes first, also where the line of a side canyon runs on over it.
 **One record, four nodes a column.** The worker that makes a canyon's walls works the floor out
 once, on a lattice of 8 blocks (4 in the narrow kind), only in the cells it reaches. A node
 holds twelve bytes: how far up the canyon it lies, the bed, the fallen rock, how green it is, how
-much of the floor is the canyon's own there, and how far that is from where the floor begins. A column mixes the four nodes round it in whole
-numbers. It asks no noise and no line, so a tile, a coarse cell, a far quad and a lone column
-have one answer (`it_is_the_same_from_every_question`, `it_costs_one_read_a_column_and_no_noise`).
+much of the floor is the canyon's own there, and how far that is from where the floor begins. A
+column mixes the four nodes round it in whole numbers. It asks no noise and no line, so a tile, a
+coarse cell, a far quad and a lone column have one answer (`it_is_the_same_from_every_question`,
+`it_costs_one_read_a_column_and_no_noise`).
 
 **Two lines.** Where the floor ends follows the river's own line, with its small bends: that is
 where the wall's foot is. What lies on it follows the canyon's middle, the same line without the
@@ -10312,7 +10313,8 @@ one floor. Only from there on has it pools of its own, and an arm round an islan
 to the trunk at its head, has none at all: with a count of its own its pool stood three blocks over
 the trunk's with nothing between them, in 19 of 50 narrow canyons. And since the ways along two
 rivers are not as long, the count goes over from the one into the other between them: without that a
-lip jumped up or down at the seam and ended in the midst of the water.
+lip jumped up or down at the seam and ended in the midst of the water. Where a branch's own count
+begins its first pool is the one it runs into, and a ford there goes on in it.
 
 *A pool is no source.* It stands, and it heals as still water does, but in the rule of running
 water it has a class of its own that never makes a source (`Pool`, `WATER_FLOW.md` D4). As still
@@ -10346,7 +10348,9 @@ the ground beside it.
 
 So a side river that comes in from outside the lifted land runs on into the pool
 (`a_side_river_runs_on_into_the_water`), and so does every brook of the land that crosses a green
-floor, in a channel a block deep (`a_brook_runs_out_into_its_river`). On a dry floor the land's river
+floor, or the sand between the wall and a river that fills the canyon, in a channel with its water at
+the pool's level (`a_brook_runs_out_into_its_river`). Of the valley's own river nothing is left where
+such a river takes its place: a bar over its old bed lies whole. On a dry floor the land's river
 stands still at the edge and ends against a bar a block over it, at both ends of the canyon and where
 a side river comes in (`the_rivers_end_at_its_edge`). At a wall's foot and under fallen rock no water
 of the land stands any more. A side canyon that begins on the lifted land brings none.
