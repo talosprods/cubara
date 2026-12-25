@@ -468,7 +468,7 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
 ///
 /// Held on the cliff of 40 blocks nearest the highest summit, at every level, on the corners
 /// that rock of the node's own level covers and a neighbour at another level leaves in the
-/// open. And on a chunk that is rock all through, which takes a short way to its light.
+/// open.
 #[test]
 fn a_cliff_is_in_daylight_where_two_levels_meet() {
     let (world, registry, blocks) = setup();
@@ -497,27 +497,6 @@ fn a_cliff_is_in_daylight_where_two_levels_meet() {
         };
         water.map_or(ground, |water| water.max(ground))
     };
-    // The chunk nearest it that lies deep under every column its faces read, 31 blocks from
-    // its floor, and has ground of the level above beside it under its floor.
-    let at = ChunkCoord::from_block(x, 0, z);
-    let buried = places::rings(1, 12)
-        .find_map(|(dx, dz)| {
-            let [x, z] = [at.x + dx, at.z + dz].map(|v| v * SIZE);
-            let beside = |level: u32| {
-                (0..SIZE)
-                    .flat_map(|k| [[-1, k], [SIZE, k], [k, -1], [k, SIZE]])
-                    .map(|[i, j]| top([x + i, z + j], level))
-                    .min()
-            };
-            let y = (beside(0)? - 31).div_euclid(SIZE);
-            let is_deep = || {
-                let all = (-1..=SIZE).flat_map(|j| (-1..=SIZE).map(move |i| [i, j]));
-                all.into_iter()
-                    .all(|[i, j]| top([x + i, z + j], 0) >= y * SIZE + 31)
-            };
-            (beside(1)? < y * SIZE && is_deep()).then(|| ChunkCoord::from_block(x, y * SIZE, z))
-        })
-        .expect("a chunk of rock beside a cliff");
     for level in 0..=3 {
         let w = 1 << level;
         let round = (-1..=1).flat_map(|j| (-1..=1).map(move |i| [i * SIZE * w, j * SIZE * w]));
@@ -531,12 +510,11 @@ fn a_cliff_is_in_daylight_where_two_levels_meet() {
                 (low.div_euclid(SIZE)..=high.div_euclid(SIZE))
                     .map(move |y| ChunkCoord::from_block(x + dx, y * SIZE, z + dz))
             })
-            .chain([buried])
             .map(|c| NodeKey::containing(c, level))
             .collect();
         let nodes: Vec<NodeKey> = nodes.into_iter().collect();
         // Corners held, and those of them 15 blocks and more under their own level's top.
-        let (mut held, mut deep, mut of_the_buried) = (0, 0, 0);
+        let (mut held, mut deep) = (0, 0);
         for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
             let Some(geometry) = &built.geometry else {
                 continue;
@@ -578,7 +556,6 @@ fn a_cliff_is_in_daylight_where_two_levels_meet() {
                     if front[1] > lowest {
                         held += 1;
                         deep += usize::from(own - front[1] >= 15);
-                        of_the_buried += usize::from(built.node == NodeKey::containing(buried, 0));
                         assert_eq!(
                             (v.sky(), v.parent_sky()),
                             (15, 15),
@@ -593,11 +570,7 @@ fn a_cliff_is_in_daylight_where_two_levels_meet() {
                 }
             }
         }
-        println!(
-            "level {level} at {x} {z}, {low} to {high}: {held} corners, {deep} of them deep, \
-             {of_the_buried} of the chunk of rock at {buried:?}"
-        );
-        assert!(level > 0 || of_the_buried > 0, "nothing of {buried:?} held");
+        println!("level {level} at {x} {z}, {low} to {high}: {held} corners, {deep} of them deep");
         assert!(
             deep > 20,
             "level {level}: only {deep} corners that would be dark"

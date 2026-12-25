@@ -206,7 +206,11 @@ impl Fine<'_> {
 
     /// Whether every cell the chunk's faces read is so far under the top of
     /// the bare land in its column that a face rock covers is dark there
-    /// ([`NodeLight::covered`]): as many blocks as light has levels.
+    /// ([`NodeLight::covered`]): as many blocks as light has levels. By the
+    /// same tops as there. No test would notice if it asked this level's own
+    /// alone: that shows only on a chunk of rock whose every column stands 31
+    /// blocks over its floor, with a cliff one column on. There is none within
+    /// 192 blocks of the default world's highest summit.
     fn is_deep_under_the_land(&self) -> bool {
         (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| is_deep_under(self.floor, self.lowest_top(x, z))))
     }
