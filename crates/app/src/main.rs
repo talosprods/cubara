@@ -18,6 +18,7 @@
 
 mod arena_capacity;
 mod bench;
+mod biomes;
 mod caps;
 mod capture;
 mod caves;
@@ -1433,6 +1434,16 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // `--biomes on` (`biomes.rs`).
+    let biomes = biomes::asked_for(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    if biomes && args.iter().any(|a| a == "--bench") {
+        eprintln!("--biomes on goes with --screenshot and with a window, not with --bench");
+        std::process::exit(2);
+    }
+
     // `--caves cracks` (`caves.rs`).
     let cracks = caves::asked_for(&args).unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -2132,11 +2143,8 @@ fn main() {
         }
         let eye = match stand {
             Some((x, z)) => {
-                let mut gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
-                if cracks {
-                    gen = gen.with_cracks();
-                }
-                let eye = screenshot::standing_eye(&gen, x, z);
+                let world = biomes::world(caves::world(cracks), biomes);
+                let eye = screenshot::standing_eye(world.worldgen(), x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
             }
@@ -2187,13 +2195,15 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, &hours, cracks);
+        screenshot::run(path, view, menu, &paths, &hours, (cracks, biomes));
         return;
     }
 
     // The window keeps what it plays: never in the owner's own world.
-    if cracks && present::refuse_owners_world(&paths).is_err() {
-        eprintln!("--caves cracks in a window needs --world <dir>: a test's own world");
+    if (cracks || biomes) && present::refuse_owners_world(&paths).is_err() {
+        eprintln!(
+            "--caves cracks and --biomes on in a window need --world <dir>: a test's own world"
+        );
         std::process::exit(2);
     }
     let event_loop = EventLoop::new().expect("create event loop");
@@ -2217,7 +2227,7 @@ fn main() {
         connect_to,
         game: Game::over(
             paths.clone(),
-            cubara_server::Server::over(caves::world(cracks)),
+            cubara_server::Server::over(biomes::world(caves::world(cracks), biomes)),
         ),
         paths,
         bench,

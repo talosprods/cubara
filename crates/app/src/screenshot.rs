@@ -115,9 +115,9 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
-    cracks: bool,
+    (cracks, biomes): (bool, bool),
 ) {
-    let world = crate::caves::world(cracks);
+    let world = crate::biomes::world(crate::caves::world(cracks), biomes);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -208,10 +208,10 @@ pub fn run(
                 );
                 far_trees = v.far_trees;
             }
-            far_params = Some(crate::far_streaming::to_far_params(
-                hole,
-                crate::far_streaming::far_materials(),
-            ));
+            far_params = Some(cubara_render::FarParams {
+                grounds: crate::biomes::far_grounds(world.worldgen(), &Default::default()),
+                ..crate::far_streaming::to_far_params(hole, crate::far_streaming::far_materials())
+            });
             palette = v.palette;
             water_look = v.water_look;
             // Fog where the drawn land ends, as in the game (#491): the

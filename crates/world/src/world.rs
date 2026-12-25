@@ -379,6 +379,14 @@ impl World {
         self
     }
 
+    /// This world **with the biomes** ([`WorldGen::with_biomes`]). Asked where
+    /// a world is made, as [`with_cracks`](Self::with_cracks) is.
+    pub fn with_biomes(mut self, surfaces: Arc<crate::biome::Surfaces>) -> Self {
+        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its ground");
+        self.terrain.worldgen = self.terrain.worldgen.with_biomes(surfaces);
+        self
+    }
+
     fn with_worldgen(worldgen: WorldGen) -> Self {
         Self {
             terrain: WorldSnapshot {
@@ -716,6 +724,10 @@ impl WorldSnapshot {
     }
 
     /// The maps of this world's seed, shared with every clone.
+    pub fn worldgen(&self) -> &WorldGen {
+        &self.terrain.worldgen
+    }
+
     pub fn maps(&self) -> &Arc<crate::worldgen::map::maps::Maps> {
         self.worldgen.maps()
     }

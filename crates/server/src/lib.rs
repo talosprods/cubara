@@ -1449,7 +1449,10 @@ impl Server {
 
     /// An unedited world of `seed` with the caves this server's world has.
     fn unedited(&self, seed: u64) -> World {
-        let world = World::with_seed(seed);
+        let mut world = World::with_seed(seed);
+        if let Some(surfaces) = self.world.worldgen().surfaces() {
+            world = world.with_biomes(surfaces.clone());
+        }
         if self.world.maps().has_cracks() {
             world.with_cracks()
         } else {

@@ -40,6 +40,7 @@ use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
 use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
+use crate::worldgen::biome::Surfaces;
 use crate::worldgen::canyon::calm::{self, Calm, Calms};
 use crate::worldgen::canyon::ground::{ground_alone, Patch};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
@@ -119,6 +120,8 @@ pub struct Maps {
     /// ([`with_cracks`](Maps::with_cracks)). The maps read nothing of it: it stands
     /// here because they are what every reader of one world shares.
     cracks: bool,
+    /// The table of grounds of a world with biomes; empty in every other.
+    grounds: std::sync::OnceLock<Arc<Surfaces>>,
     /// The climate of the squares last asked column by column.
     kept_climate: KeptClimate,
     /// These maps themselves, for what makes a canyon's record: the river query
@@ -334,6 +337,7 @@ impl Maps {
             layers: layers.then(Layered::default),
             cracks,
             kept_climate: Default::default(),
+            grounds: Default::default(),
             me: me.clone(),
         })
     }
@@ -342,17 +346,39 @@ impl Maps {
     /// climate by [`ClimateRules::BIOMES`], so the water on them too. Made anew
     /// with every other switch as it stands here.
     pub fn with_biomes(&self) -> Arc<Self> {
+        self.anew_with_biomes(None)
+    }
+
+    /// [`with_biomes`](Self::with_biomes), and **the table of grounds travels
+    /// with them**, as the caves' switch does: whoever builds a generator over
+    /// these maps (the far terrain, a client's copy of the world) has the same
+    /// ground.
+    pub(crate) fn with_grounds(&self, grounds: Arc<Surfaces>) -> Arc<Self> {
+        self.anew_with_biomes(Some(grounds))
+    }
+
+    /// The table of grounds of a world with biomes.
+    pub(crate) fn grounds(&self) -> Option<Arc<Surfaces>> {
+        self.grounds.get().cloned()
+    }
+
+    fn anew_with_biomes(&self, grounds: Option<Arc<Surfaces>>) -> Arc<Self> {
         let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         let mut rules = self.land.rules();
         rules.climate = true;
-        Self::build_on(
+        let maps = Self::build_on(
             self.seed,
             self.steep.anew(),
             KEEP,
             self.reach,
             [lakes, canyons, layers, self.cracks],
             rules,
-        )
+        );
+        if let Some(grounds) = grounds {
+            // New maps: nothing has been set.
+            let _ = maps.grounds.set(grounds);
+        }
+        maps
     }
 
     /// The numbers the climate of these maps is made with.

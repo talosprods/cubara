@@ -1962,6 +1962,8 @@ pub struct FarStreaming {
     /// generated it, for as long as the plan holds the patch.
     trees: HashMap<PatchKey, Vec<TreeSite>>,
     materials: Materials,
+    /// The colours of the grounds a face may name, in a world with biomes.
+    grounds: cubara_render::FarGrounds,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
     /// The world's trees, drawn on the far terrain (issue #433 item 1), and
@@ -2025,6 +2027,7 @@ impl FarStreaming {
     ) -> Self {
         let gen = WorldGen::with_maps(seed, Arc::clone(&maps));
         let plan_gen = WorldGen::with_maps(seed, maps);
+        let grounds = crate::biomes::far_grounds(&gen, &Default::default());
         Self {
             gen,
             seed,
@@ -2048,6 +2051,7 @@ impl FarStreaming {
             blocks: None,
             trees: HashMap::new(),
             materials: far_materials(),
+            grounds,
             warned_full: false,
             far_trees: None,
             density_told: false,
@@ -2148,6 +2152,7 @@ impl FarStreaming {
         self.generation += 1;
         self.gen = WorldGen::with_maps(seed, Arc::clone(&maps));
         self.plan.gen = Some(WorldGen::with_maps(seed, maps));
+        self.grounds = crate::biomes::far_grounds(&self.gen, &Default::default());
         self.seed = seed;
     }
 
@@ -2335,7 +2340,10 @@ impl FarStreaming {
         // voxels want while the stand-in draws the strip, else the box they
         // draw.
         let hole = self.plan.hole().unwrap_or(voxels.drawn);
-        renderer.set_far_params(to_far_params(hole, self.materials));
+        renderer.set_far_params(FarParams {
+            grounds: self.grounds,
+            ..to_far_params(hole, self.materials)
+        });
         for key in step.standin_leave {
             if let Some(slot) = self.standin_slots.remove(&key) {
                 laps.count(Count::FarFreed, 1);
