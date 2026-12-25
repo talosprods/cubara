@@ -4913,6 +4913,7 @@ mod water_tests {
     fn a_wet_quad_keeps_the_trees_that_stand_in_it() {
         let key = PatchKey::new(4, 0, 0);
         let wooded = QuadGround {
+            surface: [0, 0],
             top: [200, 100],
             top_open: 90,
             sides: [[150, 40]; 4],

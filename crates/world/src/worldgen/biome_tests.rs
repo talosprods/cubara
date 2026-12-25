@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
+use cubara_voxel::biome::{BiomePoint, BiomeRegistry, Surfaces};
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 
 use super::biome::{bend_at, Bend, BiomeId, Biomes, BEND_T, BEND_WET};

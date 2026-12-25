@@ -1186,6 +1186,16 @@ impl WorldGen {
         with
     }
 
+    /// This world without its grounds, over the same maps: the climate's water
+    /// is kept, what the ground wears is not. What `climate_map -- cost` takes
+    /// from the world with them to get what the grounds cost.
+    #[doc(hidden)]
+    pub fn without_grounds(&self) -> Self {
+        let mut bare = self.clone();
+        bare.surfaces = None;
+        bare
+    }
+
     /// The table of grounds over **the maps as they are**: what a test compares
     /// with the same world without it, the climate's water left where it was.
     #[cfg(test)]

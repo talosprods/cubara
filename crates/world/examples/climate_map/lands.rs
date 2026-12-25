@@ -499,6 +499,8 @@ pub fn cost(seed: u64) {
     let surfaces = Surfaces::load(&assets, &blocks).expect("surfaces");
     let off = WorldGen::new(seed);
     let on = off.clone().with_biomes(Arc::new(surfaces));
+    // The same maps as `on` with nothing worn: `on` less this is the grounds'.
+    let bare = on.without_grounds();
     let chunks: Vec<[i32; 2]> = (0..64).map(|k| [(k % 8) * 16, (k / 8) * 16]).collect();
     let columns = (chunks.len() * 256) as f64;
     let time = |f: &dyn Fn()| {
@@ -570,7 +572,8 @@ pub fn cost(seed: u64) {
     );
     // A chunk that holds the surface, made: what its ground costs (§11).
     let terrain = TerrainBlocks::from_registry(&blocks);
-    for (name, gen) in [("off", &off), ("on", &on)] {
+    let worlds = [("off", &off), ("on, grounds left out", &bare), ("on", &on)];
+    for (name, gen) in worlds {
         let origins: Vec<[i32; 3]> = chunks
             .iter()
             .map(|&[x, z]| {
@@ -588,7 +591,7 @@ pub fn cost(seed: u64) {
             made / chunks.len() as f64 / 1e3
         );
     }
-    for (name, gen) in [("off", &off), ("on", &on)] {
+    for (name, gen) in worlds {
         for level in [1u32, 4, 7] {
             let key = PatchKey::new(level, 3, 3);
             let made = time(&|| {
@@ -600,6 +603,20 @@ pub fn cost(seed: u64) {
             );
         }
     }
+    // The heights a kept square's rain shadow walks: 17 rows of its 17 points
+    // and the 128 lattice points upwind, from map level 0.
+    let walk = time(&|| {
+        let view = off.maps().view(0, [4096 - 32_768, 4096], [8448, 8448]);
+        for j in 0..17 {
+            for i in -128..17 {
+                std::hint::black_box(view.ground_lod(4096 + i * 256, 4096 + j * 256));
+            }
+        }
+    });
+    println!(
+        "the 2,465 heights of one square's shadow walk: {:.2} ms",
+        walk / 1e6
+    );
     let bend = time(&|| {
         over(&on, &|g, x, z| {
             std::hint::black_box(bend_at(g.maps().seed(), x, z));
