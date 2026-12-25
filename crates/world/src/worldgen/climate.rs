@@ -360,16 +360,40 @@ pub fn at_point(
     }
 }
 
-/// Bilinear in integers: weights from the column's offset in its cell of side
-/// `n`, out of `n` x `n`, rounded half up by `div_euclid`. Exact where the four
-/// agree.
-fn bilinear(p: [i32; 4], fx: i32, fz: i32, n: i64) -> i32 {
-    let (wx, wz) = (fx as i64, fz as i64);
-    let s = (n - wx) * (n - wz) * p[0] as i64
-        + wx * (n - wz) * p[1] as i64
-        + (n - wx) * wz * p[2] as i64
-        + wx * wz * p[3] as i64;
-    (s + n * n / 2).div_euclid(n * n) as i32
+/// The climate along one row of columns of a lattice cell
+/// ([`ClimateView::row`]): **bilinear in integers**, weights from a column's place in
+/// its cell out of the cell's columns, rounded half up. Exact where the four points
+/// round it agree. Along a row that is a line, so a column costs an addition and a
+/// shift a field.
+#[derive(Clone, Copy, Debug)]
+pub struct ClimateRow {
+    /// The first column of the cell.
+    x0: i32,
+    /// Of each field, in the order of [`ClimateRow::at`], what it is at `x0` and what
+    /// it changes by with every column, times the columns of a cell.
+    from: [i64; 5],
+    by: [i64; 5],
+    /// The columns of a cell, as a power of two.
+    shift: u32,
+    lapse: i32,
+}
+
+impl ClimateRow {
+    /// The climate at column `x`, one of the cell's.
+    #[inline]
+    pub fn at(&self, x: i32) -> Climate {
+        let dx = i64::from(x - self.x0);
+        debug_assert!((0..1 << (self.shift / 2)).contains(&dx), "{x} in this row");
+        let f = |k: usize| ((self.from[k] + dx * self.by[k]) >> self.shift) as i32;
+        Climate {
+            t_sl: f(0),
+            amp: f(1),
+            wet: f(2),
+            wet_amp: f(3),
+            inland: f(4),
+            lapse: self.lapse,
+        }
+    }
 }
 
 /// The climate of an area, made once: the lattice points of the area's cells.
@@ -383,7 +407,7 @@ pub struct ClimateView {
     m: usize,
     points: Vec<Climate>,
     lapse: i32,
-    /// Blocks between two points: [`LATTICE`], or a multiple of it.
+    /// Blocks between two points: [`LATTICE`], doubled some times.
     step: i64,
 }
 
@@ -400,10 +424,10 @@ impl ClimateView {
     }
 
     /// [`over`](Self::over) with its points `apart` blocks apart, rounded down
-    /// to whole lattice cells and never under [`LATTICE`]: what a far patch of
+    /// to a doubling of [`LATTICE`] and never under it: what a far patch of
     /// wide quads takes (`docs/BIOMES.md` §10). At [`LATTICE`] it is `over`.
     pub fn stepped(maps: &Maps, min: [i32; 2], max: [i32; 2], apart: i32) -> Self {
-        let step = (apart / LATTICE).max(1) * LATTICE;
+        let step = LATTICE << (apart / LATTICE).max(1).ilog2();
         let reach = SHADOW_STEP * SHADOW_STEPS + step;
         let heights = maps.view(
             0,
@@ -526,25 +550,28 @@ impl ClimateView {
     }
 
     /// The climate at a column: the four lattice points round it, bilinear in
-    /// integers.
+    /// integers. For many columns of a row take the [`row`](Self::row) once.
     pub fn at(&self, x: i32, z: i32) -> Climate {
+        self.row(x, z).at(x)
+    }
+
+    /// The row `z` of the lattice cell that holds column `(x, z)`: good for the columns
+    /// of that cell and no others.
+    pub fn row(&self, x: i32, z: i32) -> ClimateRow {
         let l = self.step;
         let (i, j) = ((x as i64).div_euclid(l), (z as i64).div_euclid(l));
-        let (fx, fz) = ((x as i64 - i * l) as i32, (z as i64 - j * l) as i32);
-        let p = [
-            self.point(i, j),
-            self.point(i + 1, j),
-            self.point(i, j + 1),
-            self.point(i + 1, j + 1),
-        ];
-        let f =
-            |g: fn(&Climate) -> i32| bilinear([g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])], fx, fz, l);
-        Climate {
-            t_sl: f(|c| c.t_sl),
-            amp: f(|c| c.amp),
-            wet: f(|c| c.wet),
-            wet_amp: f(|c| c.wet_amp),
-            inland: f(|c| c.inland),
+        let w = z as i64 - j * l;
+        let [a, b, c, d] = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(u, v)| {
+            let p = self.point(i + u, j + v);
+            [p.t_sl, p.amp, p.wet, p.wet_amp, p.inland].map(i64::from)
+        });
+        let first = |k: usize| (l - w) * a[k] + w * c[k];
+        let last = |k: usize| (l - w) * b[k] + w * d[k];
+        ClimateRow {
+            x0: (i * l) as i32,
+            from: std::array::from_fn(|k| l * first(k) + l * l / 2),
+            by: std::array::from_fn(|k| last(k) - first(k)),
+            shift: 2 * l.ilog2(),
             lapse: self.lapse,
         }
     }

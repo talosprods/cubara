@@ -11,7 +11,7 @@ use cubara_voxel::{BlockRegistry, Chunk, StructureRegistry};
 
 use super::biome::{Bend, BiomeId, Place, Surface, SurfaceId, Surfaces};
 use super::climate::{Climate, LAPSE};
-use super::{Cover, GroundLayer, TerrainBlocks, WorldGen, SEA_LEVEL, SOIL_DEPTH};
+use super::{places, Cover, GroundLayer, TerrainBlocks, WorldGen, SEA_LEVEL, SOIL_DEPTH};
 use crate::far::{self, PatchKey};
 
 fn assets() -> PathBuf {
@@ -64,9 +64,10 @@ fn rules_come_before_biomes() {
             surface,
             water,
             cover: Cover::Land,
-            beside: [surface, surface, beside, surface],
         };
-        surfaces.get(surfaces.pick(biome, climate, at, Bend::default))
+        let beside = || [surface, surface, beside, surface];
+        let climate = || *climate;
+        surfaces.get(surfaces.pick(at, Some(biome), beside, climate, Bend::default))
     };
     let top = |biome, climate: &Climate, surface, water, beside| {
         pick(biome, climate, surface, water, beside).top
@@ -126,11 +127,10 @@ fn a_canyons_floor_is_its_own_in_every_land() {
     let surfaces = Arc::new(surfaces());
     let plain = WorldGen::new(7);
     let lands = plain.clone().with_grounds_only(surfaces.clone());
-    let place = |cover, water, step| Place {
+    let place = |cover, water| Place {
         surface: SEA_LEVEL + 40,
         water,
         cover,
-        beside: [SEA_LEVEL + 40 + step; 4],
     };
     let deserts = biome(&registry, "cubara:desert").0;
     let meadows = biome(&registry, "cubara:alpine_meadow").0;
@@ -143,9 +143,10 @@ fn a_canyons_floor_is_its_own_in_every_land() {
             .flat_map(|b| [(b, false, 0), (b, true, 0), (b, false, 5), (b, true, -5)])
         {
             let water = wet.then_some(SEA_LEVEL + 42);
-            let at = place(cover, water, step);
-            let mild = climate(1200, 380, 100);
-            let wears = surfaces.pick(BiomeId(biome), &mild, at, Bend::default);
+            let at = place(cover, water);
+            let mild = || climate(1200, 380, 100);
+            let beside = || [at.surface + step; 4];
+            let wears = surfaces.pick(at, Some(BiomeId(biome)), beside, mild, Bend::default);
             match (own, cover) {
                 (Some(own), _) => assert_eq!(wears, own, "{at:?} in {biome}"),
                 (None, Cover::Bare) => assert!(surfaces.get(wears).rock, "{at:?}"),
@@ -396,7 +397,7 @@ fn a_chunk_that_asks_once_is_right() {
                 .collect();
             let lo = *heights.iter().min().expect("256 columns");
             let hi = *heights.iter().max().expect("256 columns");
-            let answer = tile.biome_of_chunk(x0, z0, lo, hi);
+            let answer = tile.biome_of_square([x0, z0], 16, lo, hi);
             let all: std::collections::BTreeSet<u8> = columns
                 .map(|(x, z)| tile.biome_at(x, z).expect("a biome").0)
                 .collect();
@@ -418,6 +419,60 @@ fn a_chunk_that_asks_once_is_right() {
     assert!(once > 50 && mixed > 0, "once {once}, mixed {mixed}");
 }
 
+/// **A chunk's columns wear what they wear alone**: the chunk asks its biome once, its
+/// climate by the row and the columns round it only where a rule comes to them, and
+/// none of that may show. The chunks from the lowest ground to the highest over a beach
+/// and its sea, a border, a cliff (whose top lies far over a chunk that holds its foot)
+/// and a bank.
+#[test]
+fn a_chunk_wears_what_its_columns_do() {
+    let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
+    let deepest = gen.deepest_loose();
+    let place = |eye: Option<places::Eye>| {
+        let [x, _, z] = eye.expect("a place").at;
+        [x as i32, z as i32]
+    };
+    let (from, to) = places::beach(&gen).expect("a beach");
+    let bank = (0..)
+        .map(|k| [k * 48, 9_000])
+        .find(|&[x, z]| gen.column(x, z).flow > 0)
+        .expect("a river");
+    let spots = [
+        place(Some(from)),
+        place(Some(to)),
+        place(places::biome_border(&gen)),
+        place(places::bare_flank(&gen)),
+        bank,
+    ];
+    let (mut wore, mut sheer) = (std::collections::BTreeSet::new(), 0);
+    for [x, z] in spots {
+        for (dx, dz) in (-2..3).flat_map(|i| (-2..3).map(move |j| (i, j))) {
+            let [x0, z0] = [x + dx * 32, z + dz * 32].map(|v| v.div_euclid(16) * 16);
+            let columns = (0..256).map(|i| [x0 + i % 16, z0 + i / 16]);
+            let tile = gen.tiled([x0 - 1, z0 - 1], [x0 + 16, z0 + 16]);
+            let alone: Vec<(i32, SurfaceId)> = columns
+                .map(|[x, z]| (tile.surface_height(x, z), tile.surface_at(x, z)))
+                .collect();
+            let lowest = alone.iter().map(|c| c.0).min().expect("256 columns");
+            let highest = alone.iter().map(|c| c.0).max().expect("256 columns");
+            let chunks = (lowest - deepest).div_euclid(16)..=highest.div_euclid(16);
+            for y0 in chunks.map(|y| y * 16) {
+                let worn = gen.chunk_wears([x0, y0, z0]);
+                let shown = |surface: i32| (y0..y0 + 16 + deepest).contains(&surface);
+                sheer += usize::from(alone.iter().any(|c| shown(c.0)) && !shown(highest));
+                for (i, &(surface, own)) in alone.iter().enumerate() {
+                    if shown(surface) {
+                        let at = (i % 16, i / 16);
+                        assert_eq!(worn[i], own, "{at:?} of the chunk at {x0}, {y0}, {z0}");
+                        wore.insert(own);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wore.len() >= 5 && sheer > 0, "{wore:?}, {sheer} on a cliff");
+}
+
 /// The table holds every ground the files name, and the far face can name each.
 #[test]
 fn every_ground_has_a_number_under_32() {
@@ -427,4 +482,97 @@ fn every_ground_has_a_number_under_32() {
     assert_eq!(all.iter().filter(|s| s.rock).count(), 1);
     let distinct: Vec<&Surface> = all.iter().collect();
     eprintln!("{} grounds", distinct.len());
+}
+
+/// **How much bare rock a slope of level 0 shows, by the fall of the wide quad over
+/// it**: what the far quads' line is drawn through ([`super::wears::bare_rock`]). In four
+/// worlds, the quads of a patch round each of the eight highest places of a coarse
+/// search; of each the share of its columns that wear bare rock and the share of
+/// the risers that is stone, beside what the quad itself says.
+#[test]
+#[ignore = "a measurement; prints its table"]
+fn what_a_slope_bares() {
+    let grounds = Arc::new(surfaces());
+    for level in [5, 6, 7, 8, 9] {
+        let q = 1i32 << level;
+        // By the fall in quarters of a block a block: quads, the sums of the shares and of their squares.
+        let mut bins = std::collections::BTreeMap::<i32, [f64; 6]>::new();
+        for seed in [7, 77, 1_234, 9_001] {
+            let gen = WorldGen::new(seed).with_biomes(Arc::clone(&grounds));
+            let mut spots: Vec<_> = (0..64 * 64)
+                .map(|k| [(k % 64 - 32) * 1_024, (k / 64 - 32) * 1_024])
+                .map(|[x, z]| (gen.surface_height(x, z), x, z))
+                .collect();
+            spots.sort_unstable_by_key(|spot| std::cmp::Reverse(spot.0));
+            let mut high: Vec<(i32, i32)> = Vec::new();
+            for (_, x, z) in spots {
+                let far = |&(a, b): &(i32, i32)| (a - x).abs().max((b - z).abs()) > 4_096;
+                if high.len() < 8 && high.iter().all(far) {
+                    high.push((x, z));
+                }
+            }
+            for (x, z) in high {
+                let key = PatchKey::new(level, x.div_euclid(32 * q), z.div_euclid(32 * q));
+                let patch = far::generate(&gen, key);
+                let [ox, oz] = key.origin().map(|v| v as i32);
+                for k in 0..64 {
+                    let (i, j) = (k % 8 * 4 + 1, k / 8 * 4 + 1);
+                    let at = (j as usize + 1) * far::TOPS_SIDE + i as usize + 1;
+                    let top = |k: usize| f64::from(patch.tops[k]);
+                    let along = |step: usize| (top(at + step) - top(at - step)).abs();
+                    let fall = along(1).max(along(far::TOPS_SIDE)) / f64::from(2 * q);
+                    let [x0, z0] = [ox + i * q, oz + j * q];
+                    let tile = gen.tiled([x0 - 2, z0 - 2], [x0 + q + 1, z0 + q + 1]);
+                    let tile = tile.remembering();
+                    let n = q.min(32);
+                    let bare = WorldGen::sample_columns(x0, z0, q, n)
+                        .filter(|&(x, z)| grounds.get(tile.surface_at(x, z)).rock)
+                        .count();
+                    let faces = tile.ground_faces(x0, z0, q, n);
+                    let area: f32 = faces.sides.iter().flatten().sum();
+                    let stone: f32 = faces.sides.iter().map(|s| s[2]).sum();
+                    if area == 0.0 {
+                        continue;
+                    }
+                    let own = patch.ground[(j * 32 + i) as usize];
+                    let stone_of = |[surface, soil]: [u8; 2]| {
+                        1.0 - (f64::from(surface) + f64::from(soil)) / 255.0
+                    };
+                    let row = far::TOPS_SIDE;
+                    let down = [at + 1, at - 1, at + row, at - row];
+                    let down = down.map(|beside| (top(at) - top(beside)).max(0.0));
+                    let shown: f64 = down.iter().sum();
+                    let walls = down.iter().zip(own.sides);
+                    let far_wall: f64 = walls.map(|(d, side)| d * stone_of(side)).sum();
+                    let far_top = stone_of(own.top);
+                    let share = bare as f64 / f64::from(n * n);
+                    let bin = bins.entry((fall * 4.0).floor() as i32).or_default();
+                    let far_wall = if shown > 0.0 { far_wall / shown } else { 0.0 };
+                    let add = [
+                        1.0,
+                        share,
+                        share * share,
+                        f64::from(stone / area),
+                        far_top,
+                        far_wall,
+                    ];
+                    bin.iter_mut().zip(add).for_each(|(sum, v)| *sum += v);
+                }
+            }
+        }
+        println!(
+            "\nquads of {q}: fall | quads | bare tops, sd | stone walls | the quad's: tops, walls"
+        );
+        for (fall, [quads, bare, squares, stone, top, wall]) in bins {
+            let mean = bare / quads;
+            println!(
+                "{:.2} | {quads} | {mean:.3} {:.3} | {:.3} | {:.3} {:.3}",
+                f64::from(fall) / 4.0,
+                (squares / quads - mean * mean).max(0.0).sqrt(),
+                stone / quads,
+                top / quads,
+                wall / quads,
+            );
+        }
+    }
 }

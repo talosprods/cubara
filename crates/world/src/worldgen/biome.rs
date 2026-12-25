@@ -96,6 +96,12 @@ impl Biomes {
         self.nearest(t, climate.wet * SIXTEEN + bend.wet)
     }
 
+    /// [`pick`](Self::pick), the bend asked only where it can turn the answer.
+    pub fn pick_asking(&self, climate: &Climate, y: i32, bend: impl FnOnce() -> Bend) -> BiomeId {
+        self.certain(climate, climate, y, y)
+            .unwrap_or_else(|| self.pick(climate, y, bend()))
+    }
+
     /// The nearest of the points, `t` and `wet` in sixteenths.
     fn nearest(&self, t: i32, wet: i32) -> BiomeId {
         let distance = |&(pt, pw, _): &(i32, i32, BiomeId)| {
@@ -221,18 +227,15 @@ impl Surface {
     }
 }
 
-/// What the rules of [`Surfaces::pick`] are asked with: one column, and its four
-/// neighbours' surfaces.
+/// The column the rules of [`Surfaces::pick`] are asked about.
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
-    /// The `y` of the column's surface block.
+    /// The `y` of its surface block.
     pub surface: i32,
     /// The `y` of its highest block of water, if it holds water.
     pub water: Option<i32>,
     /// What a giant canyon makes of it.
     pub cover: Cover,
-    /// The `y` of the four neighbours' surface blocks.
-    pub beside: [i32; 4],
 }
 
 /// **The table of grounds** of a world with biomes, and the rules that go before
@@ -379,14 +382,20 @@ impl Surfaces {
     }
 
     /// **The first rule that holds** (§7.2): a canyon's own floor or bare wall, bed,
-    /// beach, rock, the biome. `bend` is asked only where the beach's sand or gravel
-    /// hangs on it, so that the border between the two winds as the biomes' do.
+    /// beach, rock, the biome.
+    ///
+    /// The four neighbours' surfaces, the climate and the bend are asked **only where
+    /// a rule comes to them**, for each costs more than all the rules together: the
+    /// neighbours of a dry column that is no canyon's, the climate at a shore or where
+    /// the `biome` is not known, the bend where the biome or a shore's sand hangs on it
+    /// (so that the border between sand and gravel winds as the biomes' do).
     pub fn pick(
         &self,
-        biome: BiomeId,
-        climate: &Climate,
         at: Place,
-        bend: impl FnOnce() -> Bend,
+        biome: Option<BiomeId>,
+        beside: impl FnOnce() -> [i32; 4],
+        climate: impl FnOnce() -> Climate,
+        bend: impl Fn() -> Bend,
     ) -> SurfaceId {
         if let Some(floor) = SurfaceId::of_floor(at.cover) {
             return floor;
@@ -394,39 +403,48 @@ impl Surfaces {
         if at.cover == Cover::Bare {
             return self.rock;
         }
-        let b = usize::from(biome.0);
-        let shore = |bend: Bend| {
-            let cold = climate.t_at(at.surface.max(SEA_LEVEL)) * SIXTEEN + bend.t
-                < self.gravel_under * SIXTEEN;
-            if cold {
-                self.cold_beach
-            } else {
-                self.beach
+        let over = at.surface - SEA_LEVEL;
+        let on_a_shore = match at.water {
+            Some(water) => water == SEA_LEVEL && (1..=self.shallows).contains(&-over),
+            None => {
+                if self.is_steep(at.surface, beside()) {
+                    return self.rock;
+                }
+                (0..=self.above).contains(&over)
             }
         };
-        if let Some(water) = at.water {
-            let shallow = water == SEA_LEVEL
-                && at.surface < SEA_LEVEL
-                && SEA_LEVEL - at.surface <= self.shallows;
-            return if shallow && !self.no_beach[b] {
-                shore(bend())
-            } else {
-                self.beds[b]
-            };
+        let has_beach = |biome: BiomeId| on_a_shore && !self.no_beach[usize::from(biome.0)];
+        // The volcano's rule (§7.2, rule 4) comes before the biome's, in step 7.
+        let of_the_land = |biome: BiomeId| match at.water {
+            Some(_) => self.beds[usize::from(biome.0)],
+            None => self.of_biome(biome),
+        };
+        if let Some(biome) = biome.filter(|&b| !has_beach(b)) {
+            return of_the_land(biome);
         }
-        let steep = at
-            .beside
-            .iter()
-            .any(|&n| (at.surface - n).abs() >= self.step);
-        if steep {
-            return self.rock;
+        let climate = climate();
+        let biome = biome.unwrap_or_else(|| self.biomes.pick_asking(&climate, at.surface, &bend));
+        if !has_beach(biome) || (at.water.is_none() && climate.inland >= self.inland) {
+            return of_the_land(biome);
         }
-        let low = (SEA_LEVEL..=SEA_LEVEL + self.above).contains(&at.surface);
-        if low && climate.inland < self.inland && !self.no_beach[b] {
-            return shore(bend());
+        let t = climate.t_at(at.surface.max(SEA_LEVEL)) * SIXTEEN + bend().t;
+        if t < self.gravel_under * SIXTEEN {
+            self.cold_beach
+        } else {
+            self.beach
         }
-        // The volcano's rule (§7.2, rule 4) comes here, in step 7.
-        self.of_biome(biome)
+    }
+
+    /// Whether a column whose surface lies at `surface` stands
+    /// [`step`](Self::step) blocks or more over or under one of those `beside` it:
+    /// bare rock.
+    pub fn is_steep(&self, surface: i32, beside: [i32; 4]) -> bool {
+        beside.iter().any(|&n| (surface - n).abs() >= self.step)
+    }
+
+    /// The step to a neighbour, in blocks, from which on a column is bare rock.
+    pub fn step(&self) -> i32 {
+        self.step
     }
 }
 

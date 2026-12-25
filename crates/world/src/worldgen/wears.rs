@@ -8,9 +8,13 @@
 
 use std::sync::Arc;
 
+use cubara_voxel::Chunk;
+
 use super::biome::{bend_at, Bend, BendView, BiomeId, Place, Surface, SurfaceId, Surfaces};
-use super::climate::{Climate, ClimateView};
-use super::{Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, SOIL_DEPTH};
+use super::climate::{Climate, ClimateRow, ClimateView, LATTICE};
+use super::{
+    ChunkCells, Column, Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, PICKED_GROUND, SOIL_DEPTH,
+};
 
 /// The widest area a job keeps the points of its bend for, blocks a side
 /// (chosen: the nodes' and the finer far patches' areas; beyond it the columns
@@ -37,15 +41,67 @@ impl std::fmt::Debug for Skies {
     }
 }
 
+/// What a wide far quad asks **once**, at its middle, for all of its columns
+/// (`docs/BIOMES.md` §10): no border of two biomes shows inside a quad.
+pub(super) struct QuadSky<'a> {
+    gen: &'a WorldGen,
+    surfaces: &'a Surfaces,
+    middle: [i32; 2],
+    climate: Climate,
+    biome: BiomeId,
+}
+
+impl QuadSky<'_> {
+    /// What the quad's column `at` wears on level ground: the bare rock of a slope is
+    /// a share of the whole quad ([`WorldGen::bare_rock`]).
+    pub(super) fn wears(&self, at: Place) -> SurfaceId {
+        let [x, z] = self.middle;
+        let level = || [at.surface; 4];
+        let bend = || self.gen.bend_here(x, z);
+        self.surfaces
+            .pick(at, Some(self.biome), level, || self.climate, bend)
+    }
+}
+
+/// **The falls between which a wide quad's faces turn to rock**, in blocks a block:
+/// none of its top or of its walls is bare up to the first, all of it from the second.
+/// Of level 0's columns the ones with a step of three beside them are bare, and how
+/// many those are hangs on how steep the land is over a quad: the lines through what
+/// `what_a_slope_bares` prints.
+const BARE_TOPS: [f32; 2] = [1.0, 3.0];
+const BARE_WALLS: [f32; 2] = [1.0, 3.0];
+
+impl From<&Ground> for Place {
+    fn from(own: &Ground) -> Self {
+        Self {
+            surface: own.surface,
+            water: own.water,
+            cover: own.cover,
+        }
+    }
+}
+
+impl From<&Column> for Place {
+    fn from(own: &Column) -> Self {
+        Self {
+            surface: own.surface,
+            water: own.water_top,
+            cover: own.cover,
+        }
+    }
+}
+
 impl WorldGen {
     /// The skies of a chunk's or a node's tile: the kept square of the climate
-    /// its lowest corner lies in. Nothing in a world without biomes.
+    /// its middle lies in, which is all of the chunk's or the node's own (the
+    /// tile's rim may lie in the next). Nothing in a world without biomes.
     pub(crate) fn skies_of_tile(&self, min: [i32; 2], max: [i32; 2]) -> Skies {
         if self.surfaces.is_none() {
             return Skies::default();
         }
+        let [x, z] = [0, 1].map(|a| min[a] + (max[a] - min[a]) / 2);
         Skies {
-            climate: Some(self.maps.climate_square(min[0], min[1])),
+            climate: Some(self.maps.climate_square(x, z)),
             bend: self.bend_over(min, max),
         }
     }
@@ -70,9 +126,14 @@ impl WorldGen {
 
     /// The climate at a column, from the job's view where it covers it.
     pub(crate) fn climate_here(&self, x: i32, z: i32) -> Climate {
+        self.climate_row(x, z).at(x)
+    }
+
+    /// The climate along the row `z` of the lattice cell column `(x, z)` lies in.
+    fn climate_row(&self, x: i32, z: i32) -> ClimateRow {
         match &self.skies.climate {
-            Some(view) if view.covers(x, z) => view.at(x, z),
-            _ => self.maps.climate_at(x, z),
+            Some(view) if view.covers(x, z) => view.row(x, z),
+            _ => self.maps.climate_square(x, z).row(x, z),
         }
     }
 
@@ -88,85 +149,107 @@ impl WorldGen {
         self.surfaces.as_ref()
     }
 
-    /// The biome of a column whose surface block is at `surface`. The bend is
-    /// made only where it can turn the answer.
-    fn biome_of(
-        &self,
-        surfaces: &Surfaces,
-        [x, z]: [i32; 2],
-        surface: i32,
-        climate: &Climate,
-    ) -> BiomeId {
-        let biomes = surfaces.biomes();
-        biomes
-            .certain(climate, climate, surface, surface)
-            .unwrap_or_else(|| biomes.pick(climate, surface, self.bend_here(x, z)))
-    }
-
     /// The biome of a column, or `None` in a world without them: by the ground
     /// this generator has there (a far patch's own for a far quad).
     pub fn biome_at(&self, x: i32, z: i32) -> Option<BiomeId> {
-        let surfaces = self.surfaces.as_ref()?;
+        let biomes = self.surfaces.as_ref()?.biomes();
         let climate = self.climate_here(x, z);
-        Some(self.biome_of(surfaces, [x, z], self.surface_height(x, z), &climate))
+        let surface = self.surface_height(x, z);
+        Some(biomes.pick_asking(&climate, surface, || self.bend_here(x, z)))
     }
 
     /// **What the column `(x, z)` wears** (§7.3): the one answer for a block, a
     /// coarse cell, a far quad and a tree. In a world without biomes what the
     /// canyons make of it ([`SurfaceId::of_cover`]).
     pub fn surface_at(&self, x: i32, z: i32) -> SurfaceId {
-        self.wears_over(x, z, self.ground_at(x, z), None)
+        self.wears_over(x, z, self.ground_at(x, z))
     }
 
-    /// [`surface_at`](Self::surface_at) of a column whose ground is known,
-    /// its neighbours' asked.
-    pub(super) fn wears_over(
+    /// [`surface_at`](Self::surface_at) of a column whose ground is known.
+    pub(super) fn wears_over(&self, x: i32, z: i32, own: Ground) -> SurfaceId {
+        self.wears([x, z], Place::from(&own), || self.surfaces_beside(x, z))
+    }
+
+    /// [`surface_at`](Self::surface_at) of the column `at`, its neighbours' surfaces
+    /// asked where a rule comes to them.
+    pub(super) fn wears(
         &self,
-        x: i32,
-        z: i32,
-        own: Ground,
-        biome: Option<BiomeId>,
+        [x, z]: [i32; 2],
+        at: Place,
+        beside: impl FnOnce() -> [i32; 4],
     ) -> SurfaceId {
-        if self.surfaces.is_none() {
-            return SurfaceId::of_cover(own.cover);
-        }
-        let beside = GROUND_DIRECTIONS.map(|[dx, dz]| self.ground_at(x + dx, z + dz).surface);
-        self.wears(
-            [x, z],
-            Place {
-                surface: own.surface,
-                water: own.water,
-                cover: own.cover,
-                beside,
-            },
-            biome,
-        )
-    }
-
-    /// [`surface_at`](Self::surface_at) of a column known with its neighbours;
-    /// `biome` where the caller has asked for its whole area at once.
-    pub(super) fn wears(&self, [x, z]: [i32; 2], at: Place, biome: Option<BiomeId>) -> SurfaceId {
         let Some(surfaces) = &self.surfaces else {
             return SurfaceId::of_cover(at.cover);
         };
-        let climate = self.climate_here(x, z);
-        let biome = biome.unwrap_or_else(|| self.biome_of(surfaces, [x, z], at.surface, &climate));
-        surfaces.pick(biome, &climate, at, || self.bend_here(x, z))
+        let climate = || self.climate_here(x, z);
+        surfaces.pick(at, None, beside, climate, || self.bend_here(x, z))
     }
 
-    /// **A chunk asks once** (§6.3): the one biome of every column of the chunk
-    /// whose lowest column is `(x0, z0)` and whose ground stands between `lo`
-    /// and `hi`, or `None` where a border may run through it. The climate is
-    /// bilinear inside its cell of 256 blocks, which a chunk on its lattice
-    /// does not leave: its extremes are at the chunk's four corners.
-    pub(crate) fn biome_of_chunk(&self, x0: i32, z0: i32, lo: i32, hi: i32) -> Option<BiomeId> {
+    /// The surface of a column, out of what the job remembers
+    /// ([`remembering`](Self::remembering)) where it remembers.
+    fn surface_known(&self, x: i32, z: i32) -> i32 {
+        match self.columns {
+            Some(_) => self.column(x, z).surface,
+            None => self.ground_at(x, z).surface,
+        }
+    }
+
+    /// The surfaces of the four columns beside a column.
+    pub(super) fn surfaces_beside(&self, x: i32, z: i32) -> [i32; 4] {
+        GROUND_DIRECTIONS.map(|[dx, dz]| self.surface_known(x + dx, z + dz))
+    }
+
+    /// **The sky of the wide far quad** over the `w` x `w` columns from `(x0, z0)`,
+    /// its ground some `y` high; `None` for a quad of up to [`PICKED_GROUND`] blocks,
+    /// whose columns are asked one by one, and in a world without biomes.
+    pub(super) fn sky_of_quad(&self, [x0, z0]: [i32; 2], w: i32, y: i32) -> Option<QuadSky<'_>> {
+        let surfaces = self.surfaces.as_deref().filter(|_| w > PICKED_GROUND)?;
+        let [x, z] = [x0 + w / 2, z0 + w / 2];
+        let climate = self.climate_here(x, z);
+        let bend = || self.bend_here(x, z);
+        Some(QuadSky {
+            biome: surfaces.biomes().pick_asking(&climate, y, bend),
+            surfaces,
+            climate,
+            gen: self,
+            middle: [x, z],
+        })
+    }
+
+    /// **How much of a wide quad's top and of its walls is bare rock** for its slope, 0
+    /// to 1: by its fall, half that between the tops of the quads on both sides of it
+    /// (`beside`, in the order of [`GROUND_DIRECTIONS`]), the steeper of the two ways. No
+    /// column of a quad `q` wide is asked for its neighbours. Nothing in a world without
+    /// biomes, and nothing for a quad of up to [`PICKED_GROUND`] blocks.
+    pub fn bare_rock(&self, q: i32, [east, west, south, north]: [i32; 4]) -> [f32; 2] {
+        if self.surfaces.is_none() || q <= PICKED_GROUND {
+            return [0.0; 2];
+        }
+        let fall = (east - west).abs().max((south - north).abs()) as f32 / (2 * q) as f32;
+        let share = |[from, to]: [f32; 2]| ((fall - from) / (to - from)).clamp(0.0, 1.0);
+        [share(BARE_TOPS), share(BARE_WALLS)]
+    }
+
+    /// **A chunk asks once** (§6.3): the one biome of every column of the square of
+    /// `w` blocks whose lowest column is `(x0, z0)` and whose ground stands between
+    /// `lo` and `hi`, or `None` where a border may run through it. The climate is
+    /// bilinear inside its cell of 256 blocks, which a chunk on its lattice does not
+    /// leave: its extremes are at the square's four corners.
+    pub(crate) fn biome_of_square(
+        &self,
+        [x0, z0]: [i32; 2],
+        w: i32,
+        lo: i32,
+        hi: i32,
+    ) -> Option<BiomeId> {
         let surfaces = self.surfaces.as_ref()?;
-        let size = cubara_voxel::Chunk::SIZE as i32;
-        if x0.rem_euclid(size) != 0 || z0.rem_euclid(size) != 0 {
+        let [x1, z1] = [x0, z0].map(|v| v + w - 1);
+        let is_split = |a: i32, b: i32| a.div_euclid(LATTICE) != b.div_euclid(LATTICE);
+        if is_split(x0, x1) || is_split(z0, z1) {
             return None;
         }
-        let corners = [(0, 0), (1, 0), (0, 1), (1, 1)]
-            .map(|(a, b)| self.climate_here(x0 + a * (size - 1), z0 + b * (size - 1)));
+        let (near, far) = (self.climate_row(x0, z0), self.climate_row(x0, z1));
+        let corners = [near.at(x0), near.at(x1), far.at(x0), far.at(x1)];
         let bound = |of: fn(i32, i32) -> i32| {
             let mut c = corners[0];
             for o in &corners[1..] {
@@ -212,5 +295,66 @@ impl WorldGen {
     pub(super) fn deepest_loose(&self) -> i32 {
         let own = self.surfaces.as_ref().map_or(0, |s| s.deepest());
         own.max(SOIL_DEPTH)
+    }
+}
+
+impl ChunkCells {
+    /// **What each of the chunk's columns wears**, row by row:
+    /// [`surface_at`](WorldGen::surface_at) of every column whose loose ground lies in
+    /// the chunk, [`SurfaceId::PLAIN`] for the others, which show none of it.
+    ///
+    /// The biome is asked once for the chunk where no border of two can lie in it, and
+    /// a column outside it only where a dry column stands beside it.
+    pub(super) fn wears(&self) -> [SurfaceId; Chunk::SIZE * Chunk::SIZE] {
+        const SIZE: usize = Chunk::SIZE;
+        let own = |i: usize| self.columns[i / SIZE + 1][i % SIZE + 1];
+        let Some(surfaces) = &self.gen.surfaces else {
+            return std::array::from_fn(|i| SurfaceId::of_cover(own(i).cover));
+        };
+        let [x0, y0, z0] = self.origin;
+        let size = SIZE as i32;
+        let shown = y0..y0 + size + self.gen.deepest_loose();
+        let mut out = [SurfaceId::PLAIN; SIZE * SIZE];
+        let heights = (0..SIZE * SIZE).map(|i| own(i).surface);
+        let heights = heights.filter(|y| shown.contains(y));
+        let (Some(lo), Some(hi)) = (heights.clone().min(), heights.max()) else {
+            return out;
+        };
+        let once = self.gen.biome_of_square([x0, z0], size, lo, hi);
+        for (row, z) in out.chunks_exact_mut(SIZE).zip(z0..) {
+            let climate = self.gen.climate_row(x0, z);
+            for (wears, x) in row.iter_mut().zip(x0..) {
+                let column = self.column(x, z);
+                if !shown.contains(&column.surface) {
+                    continue;
+                }
+                let bend = || self.gen.bend_here(x, z);
+                let biome = once.unwrap_or_else(|| {
+                    surfaces
+                        .biomes()
+                        .pick(&climate.at(x), column.surface, bend())
+                });
+                let beside = || GROUND_DIRECTIONS.map(|[dx, dz]| self.surface(x + dx, z + dz));
+                let climate = || climate.at(x);
+                *wears = surfaces.pick(Place::from(&column), Some(biome), beside, climate, bend);
+            }
+        }
+        out
+    }
+
+    /// The ground of a column of the chunk or of the apron it asked for.
+    fn column(&self, x: i32, z: i32) -> Ground {
+        let [ax, az] = [x - self.origin[0] + 1, z - self.origin[2] + 1];
+        self.columns[az as usize][ax as usize]
+    }
+
+    /// The surface of a column of the chunk or beside it.
+    fn surface(&self, x: i32, z: i32) -> i32 {
+        let inside = |v: i32, from: i32| (from..from + Chunk::SIZE as i32).contains(&v);
+        if self.has_apron || inside(x, self.origin[0]) && inside(z, self.origin[2]) {
+            self.column(x, z).surface
+        } else {
+            self.gen.surface_known(x, z)
+        }
     }
 }

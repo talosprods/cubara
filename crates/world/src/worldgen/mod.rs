@@ -199,8 +199,12 @@ pub struct TopWears {
     /// The share of the sampled columns a tree may grow on.
     pub trees: f32,
     pub surface: biome::SurfaceId,
-    /// The share of the face that is bare rock besides what `layer` says.
+    /// Of a wide cell (over [`PICKED_GROUND`]) in a world with biomes: the share of
+    /// the sampled columns that is a canyon's bare rock, besides what `layer` says,
+    /// and the share a slope can bare ([`WorldGen::bare_rock`]), the land's own dry
+    /// ground. 0 for any other cell.
     pub bare: f32,
+    pub sloping: f32,
 }
 
 /// What a column of unedited ground is made of at one depth below **its own**
@@ -396,6 +400,8 @@ struct ChunkCells {
     /// water beside it. Only a chunk that reaches down to the water asks, so one
     /// above it works out its own 256 columns only.
     columns: [[Ground; APRON]; APRON],
+    /// Whether the apron was asked for.
+    has_apron: bool,
 }
 
 impl ChunkCells {
@@ -409,15 +415,13 @@ impl ChunkCells {
                 [origin[0] + size, origin[2] + size],
             )
             .over_caves(origin, origin.map(|v| v + size - 1));
-        let reaches_water = origin[1] <= gen.water_bound();
-        // With biomes a column's ground asks its neighbours' surfaces too.
-        let apron = reaches_water || gen.surfaces.is_some();
+        let has_apron = origin[1] <= gen.water_bound();
         let mut columns = [[Ground::of_surface(i32::MAX); APRON]; APRON];
         for (az, row) in columns.iter_mut().enumerate() {
             let z = origin[2] + az as i32 - 1;
             for (ax, column) in row.iter_mut().enumerate() {
                 let inside = (1..=Chunk::SIZE).contains(&ax) && (1..=Chunk::SIZE).contains(&az);
-                if inside || apron {
+                if inside || has_apron {
                     *column = gen.ground_at(origin[0] + ax as i32 - 1, z);
                 }
             }
@@ -426,55 +430,8 @@ impl ChunkCells {
             gen,
             origin,
             columns,
+            has_apron,
         }
-    }
-
-    /// What each of the chunk's columns wears, row by row: asked once for the
-    /// whole chunk where no border of two biomes can lie in it, and not at all
-    /// for a column whose loose ground lies above the chunk.
-    fn wears(&self) -> [biome::SurfaceId; Chunk::SIZE * Chunk::SIZE] {
-        let size = Chunk::SIZE;
-        let mut out = [biome::SurfaceId::PLAIN; Chunk::SIZE * Chunk::SIZE];
-        let own = |lx: usize, lz: usize| self.columns[lz + 1][lx + 1];
-        if self.gen.surfaces.is_none() {
-            for (i, wears) in out.iter_mut().enumerate() {
-                *wears = biome::SurfaceId::of_cover(own(i % size, i / size).cover);
-            }
-            return out;
-        }
-        let all = (0..size * size).map(|i| own(i % size, i / size).surface);
-        let (lo, hi) = (all.clone().min(), all.max());
-        let [x0, y0, z0] = self.origin;
-        let highest = y0 + size as i32 - 1;
-        let deepest = self.gen.deepest_loose();
-        if hi.is_none_or(|hi| hi - highest > deepest) {
-            return out;
-        }
-        let once = self
-            .gen
-            .biome_of_chunk(x0, z0, lo.unwrap_or(0), hi.unwrap_or(0));
-        for (i, wears) in out.iter_mut().enumerate() {
-            let (lx, lz) = (i % size, i / size);
-            let column = own(lx, lz);
-            if column.surface - highest > deepest {
-                continue;
-            }
-            let beside = GROUND_DIRECTIONS.map(|[dx, dz]| {
-                let (ax, az) = ((lx + 1) as i32 + dx, (lz + 1) as i32 + dz);
-                self.columns[az as usize][ax as usize].surface
-            });
-            *wears = self.gen.wears(
-                [x0 + lx as i32, z0 + lz as i32],
-                biome::Place {
-                    surface: column.surface,
-                    water: column.water,
-                    cover: column.cover,
-                    beside,
-                },
-                once,
-            );
-        }
-        out
     }
 
     /// Where the chunk's cell `l` is in the world.
@@ -2256,16 +2213,13 @@ impl WorldGen {
 
     /// What the column `c` of the coarse cell at `(x, z)` wears.
     fn wears_of_covered(&self, [x, z]: [i32; 2], c: &Covered) -> biome::SurfaceId {
-        self.wears(
-            [x + i32::from(c.at[0]), z + i32::from(c.at[1])],
-            biome::Place {
-                surface: c.surface,
-                water: c.water(),
-                cover: c.cover,
-                beside: c.beside,
-            },
-            None,
-        )
+        let at = biome::Place {
+            surface: c.surface,
+            water: c.water(),
+            cover: c.cover,
+        };
+        let [x, z] = [x + i32::from(c.at[0]), z + i32::from(c.at[1])];
+        self.wears([x, z], at, || c.beside)
     }
 
     /// The block a coarse cell's top wears, its top face being most of what
@@ -2337,9 +2291,8 @@ impl WorldGen {
                 surface: top,
                 water: None,
                 cover: c.cover,
-                beside: [top; 4],
             };
-            self.wears(from_above, flat, None)
+            self.wears(from_above, flat, || [top; 4])
         } else {
             wears
         };
@@ -2408,11 +2361,11 @@ impl WorldGen {
     /// [`top_cover`](Self::top_cover), and **which ground the cell's top wears**
     /// (`docs/BIOMES.md` §10): the picked column's, as in the voxel cell beside it
     /// ([`top_pick`](Self::top_pick)). In a world with biomes that holds up to cells
-    /// of [`PICKED_GROUND`] blocks; a wider one wears the ground most of the sampled
-    /// columns have (equal: the lower id), and the bare rock among them is a share of
-    /// the face, so that no quad of a hundred blocks stands out as a speck. Where the
-    /// answer is bare rock, the ground named is the loose one the others wear: the
-    /// rock itself is the face's stone.
+    /// of [`PICKED_GROUND`] blocks; a wider one asks the climate once and wears the
+    /// ground most of the sampled columns have (equal: the lower id), and its bare
+    /// rock is a share of the face, so that no quad of a hundred blocks stands out as
+    /// a speck. Where the answer is bare rock, the ground named is the loose one the
+    /// others wear: the rock itself is the face's stone.
     pub fn top_wears(
         &self,
         x0: i32,
@@ -2422,79 +2375,74 @@ impl WorldGen {
         top: i32,
         blocks: Option<TerrainBlocks>,
     ) -> TopWears {
-        let mut columns: Vec<(i32, i32, i32, i32, Option<i32>, Cover)> =
-            Self::sample_columns(x0, z0, w, n)
-                .map(|(x, z)| {
-                    let column = self.column(x, z);
-                    (
-                        column.top,
-                        z,
-                        x,
-                        column.surface,
-                        column.water_top,
-                        column.cover,
-                    )
-                })
-                .collect();
+        let mut columns: Vec<(Column, i32, i32)> = Self::sample_columns(x0, z0, w, n)
+            .map(|(x, z)| (self.column(x, z), z, x))
+            .collect();
+        let sky = self.sky_of_quad([x0, z0], w, top);
+        let wears = |x: i32, z: i32, at: biome::Place| match &sky {
+            Some(sky) => sky.wears(at),
+            None => self.wears([x, z], at, || self.surfaces_beside(x, z)),
+        };
         let grows = blocks.map_or(0, |blocks| {
             columns
                 .iter()
-                .filter(|&&(floor, z, x, surface, _, _)| {
+                .filter(|&&(c, z, x)| {
                     // `column`'s top is under its surface exactly where a
                     // cave has carved the surface block away (`pit_floor`).
-                    self.tree_may_grow(x, z, surface, floor < surface, blocks)
+                    let carved = c.top < c.surface;
+                    self.tree_may_grow_on([x, z], c.surface, carved, blocks, |own| {
+                        wears(x, z, biome::Place::from(&own))
+                    })
                 })
                 .count()
         });
         let trees = grows as f32 / columns.len() as f32;
-        columns.sort_unstable();
-        let (floor, z, x, surface, water, cover) =
-            columns[self.top_pick(x0, z0, top, columns.len())];
-        let Some(surfaces) = self.surfaces.clone() else {
-            let own = biome::SurfaceId::of_cover(cover);
-            return TopWears {
-                layer: self.layer_on(own, surface, cover, water.is_some(), floor),
-                trees,
-                surface: own,
-                bare: 0.0,
-            };
+        columns.sort_unstable_by_key(|&(c, z, x)| (c.top, z, x));
+        let worn = |&(c, z, x): &(Column, i32, i32)| wears(x, z, biome::Place::from(&c));
+        let picked = columns[self.top_pick(x0, z0, top, columns.len())];
+        let layer = |ground, cover| {
+            let (c, wet) = (picked.0, picked.0.water_top.is_some());
+            self.layer_on(ground, c.surface, cover, wet, c.top)
         };
-        let own = self.surface_at(x, z);
-        let mut wears = own;
-        let mut bare = 0.0;
-        let picked = w <= PICKED_GROUND;
-        if !picked || surfaces.get(wears).rock {
-            let mut counts = [0u32; biome::MAX_SURFACES];
-            for &(_, z, x, ..) in &columns {
-                counts[usize::from(self.surface_at(x, z).0)] += 1;
-            }
-            let rock = |id: usize| surfaces.all()[id].rock;
-            let most = (0..surfaces.all().len())
-                .filter(|&id| !rock(id) && counts[id] > 0)
-                .max_by_key(|&id| (counts[id], std::cmp::Reverse(id)));
-            if !picked {
-                let of_rock: u32 = (0..surfaces.all().len())
-                    .filter(|&id| rock(id))
-                    .map(|id| counts[id])
-                    .sum();
-                bare = of_rock as f32 / columns.len() as f32;
-            }
-            // All of them rock: the picked column's, which shows nowhere.
-            if let Some(id) = most {
-                wears = biome::SurfaceId(id as u8);
-            }
-        }
-        // A cell that picks a column shows that column's layer, rock and all; a
-        // wider one the layer of the ground most of them wear, the rock a share
-        // of it.
-        let shown = if picked { own } else { wears };
-        let layer = self.layer_on(shown, surface, cover, water.is_some(), floor);
-        TopWears {
-            layer,
+        let own = worn(&picked);
+        let mut out = TopWears {
+            layer: layer(own, picked.0.cover),
             trees,
-            surface: wears,
-            bare,
+            surface: own,
+            bare: 0.0,
+            sloping: 0.0,
+        };
+        let Some(surfaces) = &self.surfaces else {
+            return out;
+        };
+        if sky.is_none() && !surfaces.get(own).rock {
+            return out;
         }
+        let mut counts = [0u32; biome::MAX_SURFACES];
+        for column in &columns {
+            counts[usize::from(worn(column).0)] += 1;
+        }
+        let grounds = || (0..).map(biome::SurfaceId).zip(surfaces.all()).zip(counts);
+        let most = grounds()
+            .filter(|((_, ground), count)| !ground.rock && *count > 0)
+            .max_by_key(|&((id, _), count)| (count, std::cmp::Reverse(id)));
+        // (All of them rock: the picked column's, which shows nowhere.)
+        let Some(((most, _), _)) = most else {
+            return out;
+        };
+        out.surface = most;
+        if sky.is_some() {
+            let rock = grounds().filter(|((_, ground), _)| ground.rock);
+            let rock: u32 = rock.map(|(_, count)| count).sum();
+            out.bare = rock as f32 / columns.len() as f32;
+            let sloping = |c: &Column| c.cover == Cover::Land && c.water_top.is_none();
+            let sloping = columns.iter().filter(|(c, ..)| sloping(c)).count();
+            out.sloping = sloping as f32 / columns.len() as f32;
+            // The rock is a share of the face and not the layer it wears.
+            let cover = Some(picked.0.cover).filter(|cover| *cover != Cover::Bare);
+            out.layer = layer(most, cover.unwrap_or(Cover::Land));
+        }
+        out
     }
 
     /// What level 0 shows from directly above `column`, the column at
@@ -3499,45 +3447,36 @@ impl WorldGen {
 
         let mut out = GroundFaces::default();
         let (mut top_open, mut side_open) = (0f64, [0f64; 4]);
+        // A wide quad's, once it is asked for.
+        let sky = std::cell::OnceCell::new();
         for (x, z) in Self::sample_columns(x0, z0, w, n) {
             {
                 // The nine tops this column's faces can be occluded by.
                 let own = column(x, z);
-                let mut near = [[0i32; 3]; 3];
+                let (mut near, mut surfaces) = ([[0i32; 3]; 3], [[0i32; 3]; 3]);
                 for (dz, row) in near.iter_mut().enumerate() {
                     for (dx, h) in row.iter_mut().enumerate() {
-                        *h = if (dx, dz) == (1, 1) {
-                            own.top
+                        let c = if (dx, dz) == (1, 1) {
+                            own
                         } else {
-                            column(x + dx as i32 - 1, z + dz as i32 - 1).top
+                            column(x + dx as i32 - 1, z + dz as i32 - 1)
                         };
+                        *h = c.top;
+                        surfaces[dz][dx] = c.surface;
                     }
                 }
                 let h = own.top;
                 // What the column wears, asked only where it shows a side.
-                let shows = GROUND_DIRECTIONS
-                    .iter()
-                    .any(|&[dx, dz]| near[(1 + dz) as usize][(1 + dx) as usize] < h);
-                let wears = if self.surfaces.is_none() {
-                    biome::SurfaceId::of_cover(own.cover)
-                } else if shows {
-                    let beside = GROUND_DIRECTIONS.map(|[dx, dz]| {
-                        if exact {
-                            column(x + dx, z + dz).surface
-                        } else {
-                            self.ground_at(x + dx, z + dz).surface
-                        }
-                    });
-                    self.wears(
-                        [x, z],
-                        biome::Place {
-                            surface: own.surface,
-                            water: own.water_top,
-                            cover: own.cover,
-                            beside,
-                        },
-                        None,
-                    )
+                let beside = |of: &[[i32; 3]; 3]| {
+                    GROUND_DIRECTIONS.map(|[dx, dz]| of[(1 + dz) as usize][(1 + dx) as usize])
+                };
+                let wears = if beside(&near).into_iter().any(|below| below < h) {
+                    let at = biome::Place::from(&own);
+                    let sky = sky.get_or_init(|| self.sky_of_quad([x0, z0], w, own.surface));
+                    match sky {
+                        Some(sky) => sky.wears(at),
+                        None => self.wears([x, z], at, || beside(&surfaces)),
+                    }
                 } else {
                     biome::SurfaceId::PLAIN
                 };
@@ -3707,7 +3646,7 @@ impl WorldGen {
         let own = self.ground_at(x, z);
         debug_assert_eq!(own.surface, surface, "the surface of this column");
         let wears = if own.surface - y <= self.deepest_loose() {
-            self.wears_over(x, z, own, None)
+            self.wears_over(x, z, own)
         } else {
             biome::SurfaceId::PLAIN
         };

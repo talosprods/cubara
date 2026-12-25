@@ -629,6 +629,41 @@ fn the_view_is_the_lattice_interpolated_in_integers() {
     );
 }
 
+/// **A row is its columns**: every field of every column of a cell is the four points
+/// round it, weighed by how near each lies and rounded half up, whichever column of the
+/// cell the row was asked with; also where the points lie wider apart.
+#[test]
+fn a_row_is_the_mix_of_its_four_points() {
+    let fields = |c: Climate| [c.t_sl, c.amp, c.wet, c.wet_amp, c.inland].map(i64::from);
+    let maps = Maps::for_the_game(5000);
+    let wide = ClimateView::stepped(&maps, [-9_000, 4_000], [-4_000, 9_000], 512);
+    let views = [
+        (plain(5000, [-1000, -1000], [3000, 3000]), 256, [-3, 1]),
+        (wide, 512, [-14, 11]),
+    ];
+    for (view, l, [i, j]) in views {
+        let points =
+            [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(u, v)| fields(view.point(i + u, j + v)));
+        let mut changes = 0;
+        for w in [0, 1, l / 2, l - 1] {
+            let (x0, z) = (i * l, j * l + w);
+            let row = view.row((x0 + l - 7) as i32, z as i32);
+            for u in 0..l {
+                let near = [(l - u) * (l - w), u * (l - w), (l - u) * w, u * w];
+                let mixed: [i64; 5] = std::array::from_fn(|k| {
+                    let sum: i64 = near.iter().zip(points).map(|(n, p)| n * p[k]).sum();
+                    (2 * sum + l * l).div_euclid(2 * l * l)
+                });
+                let here = row.at((x0 + u) as i32);
+                assert_eq!(fields(here), mixed, "column {u}, {w} of the cell");
+                assert_eq!(here, view.at((x0 + u) as i32, z as i32));
+                changes += usize::from(here != row.at(x0 as i32));
+            }
+        }
+        assert!(changes > 100, "a cell of one climate shows nothing");
+    }
+}
+
 #[test]
 fn the_fields_stay_in_their_ranges() {
     for seed in SEEDS {

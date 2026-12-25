@@ -31,6 +31,7 @@ use crate::far_rock::{Beds, Rock};
 use crate::far_trees::FarTree;
 use crate::worldgen::biome::SurfaceId;
 use crate::worldgen::map::maps::lod_level;
+use crate::worldgen::GROUND_DIRECTIONS;
 use crate::{TerrainBlocks, WorldGen};
 
 /// Quads along one side of a patch.
@@ -738,12 +739,15 @@ impl QuadGround {
     /// **How wooded the quad is** ([`trees`](Self::trees)) is read off the
     /// same columns, in the same pass ([`WorldGen::top_cover`]), for a
     /// world with trees (`blocks`).
+    ///
+    /// **How much of a wide quad is bare rock** its own fall says, to the tops of
+    /// the four quads `beside` it ([`WorldGen::bare_rock`], `docs/BIOMES.md` §10).
     pub fn of(
         gen: &WorldGen,
         key: PatchKey,
-        i: i32,
-        j: i32,
+        [i, j]: [i32; 2],
         top: i32,
+        beside: [i32; 4],
         blocks: Option<TerrainBlocks>,
     ) -> Self {
         use crate::worldgen::GroundLayer;
@@ -760,8 +764,12 @@ impl QuadGround {
             blocks,
         );
         let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        // A wide quad's bare rock is a share of its top (§10).
-        let loose = unit(1.0 - cover.bare);
+        // A wide quad's bare rock is a share of its faces: what a canyon bares, and
+        // what the quad's fall does of the land's own.
+        let [bare_top, bare_wall] = gen
+            .bare_rock(q as i32, beside)
+            .map(|bare| bare * cover.sloping);
+        let loose = unit(1.0 - cover.bare - bare_top);
         let wears = match cover.layer {
             GroundLayer::Surface => [loose, 0],
             GroundLayer::Soil => [0, loose],
@@ -770,17 +778,19 @@ impl QuadGround {
         let faces = gen.ground_faces(x0 as i32, z0 as i32, q as i32, face_samples(key));
         let all: [f32; 3] = [0, 1, 2].map(|l| faces.sides.iter().map(|s| s[l]).sum());
         let total: f32 = all.iter().sum();
+        let not_bare = 1.0 - bare_wall;
+        let mix = |surface: f32, soil: f32| [unit(surface * not_bare), unit(soil * not_bare)];
         let fallback = if total > 0.0 {
-            [unit(all[0] / total), unit(all[1] / total)]
+            mix(all[0] / total, all[1] / total)
         } else {
-            [255, 0]
+            mix(1.0, 0.0)
         };
         let sides = [0, 1, 2, 3].map(|d| {
             match (
                 faces.share(d, GroundLayer::Surface),
                 faces.share(d, GroundLayer::Soil),
             ) {
-                (Some(surface), Some(soil)) => [unit(surface), unit(soil)],
+                (Some(surface), Some(soil)) => mix(surface, soil),
                 _ => fallback,
             }
         });
@@ -789,7 +799,7 @@ impl QuadGround {
             top_open: unit(faces.top_open),
             sides,
             side_open: faces.side_open.map(unit),
-            trees: unit(cover.trees),
+            trees: unit(cover.trees * (1.0 - bare_top)),
             surface: cover.surface.0,
         }
     }
@@ -917,14 +927,11 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
             // A wet quad's too: at rest none of it is drawn (`mesh` shows
             // water's, `QuadGround::WATER`), but a quad standing in on its
             // envelope may stand out of its water, and then wears it.
-            ground.push(QuadGround::of(
-                gen,
-                key,
-                i,
-                j,
-                tops[at],
-                trees.map(|t| t.blocks),
-            ));
+            let beside = GROUND_DIRECTIONS.map(|[dx, dz]| {
+                tops[at.wrapping_add_signed((dz * TOPS_SIDE as i32 + dx) as isize)]
+            });
+            let blocks = trees.map(|t| t.blocks);
+            ground.push(QuadGround::of(gen, key, [i, j], tops[at], beside, blocks));
         }
     }
     let min = heights.iter().copied().fold(f32::INFINITY, f32::min);
@@ -3981,8 +3988,8 @@ mod block_tests {
                             ((x0 as i64 - px) / step as i64) as i32,
                             ((z0 as i64 - pz) / step as i64) as i32,
                         );
-                        let far =
-                            QuadGround::of(gen, key, i, j, quad_top(gen, key, i, j), None).top;
+                        let top = quad_top(gen, key, i, j);
+                        let far = QuadGround::of(gen, key, [i, j], top, [top; 4], None).top;
                         let voxel = match block {
                             b if b == blocks.grass => [255, 0],
                             b if b == blocks.soil => [0, 255],
@@ -4059,7 +4066,8 @@ mod block_tests {
                     ((x0 as i64 - px) / q as i64) as i32,
                     ((z0 as i64 - pz) / q as i64) as i32,
                 );
-                let wears = QuadGround::of(&gen, key, i, j, quad_top(&gen, key, i, j), None).top;
+                let top = quad_top(&gen, key, i, j);
+                let wears = QuadGround::of(&gen, key, [i, j], top, [top; 4], None).top;
                 shown += (wears != [255, 0]) as u32;
             }
             println!(
@@ -4093,8 +4101,9 @@ mod block_tests {
                     .all(|&(dx, dz)| gen.column_top(x + dx, z + dz) >= h);
                 if level {
                     found += 1;
+                    let top = quad_top(&gen, key, i, j);
                     assert_eq!(
-                        QuadGround::of(&gen, key, i, j, quad_top(&gen, key, i, j), None).sides,
+                        QuadGround::of(&gen, key, [i, j], top, [top; 4], None).sides,
                         [[255, 0]; 4],
                         "the column at ({x}, {z})"
                     );
