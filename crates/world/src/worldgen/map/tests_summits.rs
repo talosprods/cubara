@@ -255,7 +255,7 @@ fn a_summit_has_room_and_is_never_far() {
             let (land, range, ring) = off(s.x, s.z);
             assert!(
                 land >= ON_LAND
-                    && range <= OFF_RANGES
+                    && (range <= OFF_RANGES || steep.on_a_crest(s.x, s.z))
                     && ring == 0.0
                     && s.x.hypot(s.z) >= OFF_THE_START,
                 "seed {seed} {s:?}: land {land}, range {range}, ring {ring}"

@@ -626,7 +626,11 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
             / 256.0
             / ((nd.tx * nd.tx + nd.tz * nd.tz) as f64).sqrt().max(1.0);
         let flat = 1.0 - clamp01(((f.steep[v] + f.steep[t]) * 0.5 + form) / winding_yardstick(lv));
-        nd.amp = (1.0 + 1.2 * flat) as f32;
+        nd.amp = if lift(v) > 0 {
+            0.35 // a river down a mountain's flank runs down it, and not along it and over
+        } else {
+            (1.0 + 1.2 * flat) as f32
+        };
         let bend = (0.17 + 0.14 * flat) * (0.35 + 0.65 * hi01(h));
         let (ox, oz) = opp.map_or((0.0, 0.0), |o| ((px[o] - mx) * bend, (pz[o] - mz) * bend));
         nd.mx = (mx + ox - px[v]) as f32;

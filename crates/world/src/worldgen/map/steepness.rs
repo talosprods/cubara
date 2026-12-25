@@ -194,6 +194,19 @@ fn warped(seed: u64, x: f64, z: f64) -> (f64, f64, f64, f64) {
     (wx, wz, 0.8 * wx - 0.6 * wz, 0.6 * wx + 0.8 * wz)
 }
 
+/// The ribbon of a range at a warped place: how near its middle, 0 beside it to 1 along the
+/// middle, and how much of a range there is, 0 to 1. Together its weight.
+fn ribbon(s: u64, (wx, wz, rx, rz): (f64, f64, f64, f64)) -> (f64, f64) {
+    let r = gradient_noise(s + 33, rx / 190.0, rz / 190.0)
+        + 0.30 * gradient_noise(s + 34, wx / 62.0, wz / 62.0)
+        + 0.12 * gradient_noise(s + 35, rx / 21.0, rz / 21.0)
+        + 0.05 * gradient_noise(s + 36, wx / 8.0, wz / 8.0);
+    (
+        smooth((1.0 - r.abs() / 0.27) * 1.25),
+        smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4),
+    )
+}
+
 /// The plain roughness at a turned, warped place (`rx`, `rz` of [`warped`]):
 /// gentle in most places, hillier in a few.
 fn roughness(seed: u64, rx: f64, rz: f64) -> f64 {
@@ -449,7 +462,7 @@ impl RangeSteepness {
         if !self.summits || level == 0 {
             return s;
         }
-        let (shore, form) = (shore(level, coast), self.summit_form(near, x, z).1);
+        let (shore, (lift, form)) = (shore(level, coast), self.summit_form(near, x, z));
         let hills = if HILLS[level] > 0.0 {
             summits::hills_weight(self.seed, x, z)
         } else {
@@ -457,7 +470,7 @@ impl RangeSteepness {
         };
         let s = summits::raised(level, shore, s, hills);
         if form.0 > 0.0 {
-            summits::on_the_flank(level, shore, s, form)
+            summits::on_the_flank(level, shore, s, lift / form.0, form)
         } else {
             s
         }
@@ -474,19 +487,20 @@ impl RangeSteepness {
         found
     }
 
-    /// The summit at `at` if one may stand there: on land all round, off the ranges and the
-    /// plateaus, and not where a world starts.
+    /// The summit at `at` if one may stand there: on land all round, on a range's crest or off
+    /// the ranges, off the plateaus, and not where a world starts.
     fn with_room(&self, at: summits::Place) -> Option<Summit> {
         let (x, z) = (at.x, at.z);
         let near = self.near([x, z], [x, z]);
         let range = self.relief(&near, x, z).0;
+        let on_a_crest = self.on_a_crest(x, z);
         if (x * x + z * z).sqrt() < summits::OFF_THE_START
-            || range > summits::OFF_RANGES
+            || (range > summits::OFF_RANGES && !on_a_crest)
             || self.ring(&near, x / 1000.0, z / 1000.0) != (0.0, 0.0)
         {
             return None;
         }
-        let summit = Summit::at(self.seed, at, 0.0);
+        let summit = Summit::at(self.seed, at, if on_a_crest { range } else { 0.0 });
         let shared = self.shared.lock().unwrap();
         let dry = |x: f64, z: f64, least: f64| shared.land.seas(x, z).0 >= least;
         let round = RING_DIRECTIONS.iter().step_by(4);
@@ -495,6 +509,11 @@ impl RangeSteepness {
                 .map(|(gx, gz)| (x + summit.foot * gx, z + summit.foot * gz))
                 .all(|(x, z)| dry(x, z, 0.0));
         on_land.then_some(summit)
+    }
+
+    /// Whether a place lies along the middle of a range.
+    pub(super) fn on_a_crest(&self, x: f64, z: f64) -> bool {
+        ribbon(self.seed, warped(self.seed, x, z)).0 >= summits::ON_A_CREST
     }
 
     /// `each` of the summits that may carry a place within `within` blocks of `(x, z)`.
@@ -783,12 +802,8 @@ impl RangeSteepness {
     fn relief(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64, f64, f64, f64) {
         let s = self.seed;
         let (wx, wz, rx, rz) = warped(s, x, z);
-        let r = gradient_noise(s + 33, rx / 190.0, rz / 190.0)
-            + 0.30 * gradient_noise(s + 34, wx / 62.0, wz / 62.0)
-            + 0.12 * gradient_noise(s + 35, rx / 21.0, rz / 21.0)
-            + 0.05 * gradient_noise(s + 36, wx / 8.0, wz / 8.0);
-        let m = smooth((1.0 - r.abs() / 0.27) * 1.25)
-            * smooth((gradient_noise(s + 37, rx / 430.0, rz / 430.0) + 0.25) / 0.4);
+        let (middle, strong) = ribbon(s, (wx, wz, rx, rz));
+        let m = middle * strong;
         let (band, inside) = self.ring(near, x / 1000.0, z / 1000.0);
         // Inside a plateau the land is plain: a range does not cross it.
         let m = if self.shaped {
@@ -930,7 +945,9 @@ impl Steepness for RangeSteepness {
 
     fn round_a_mountain(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64) {
         let mut at = (x, z);
-        self.summits_by(near, (x, z), 0.0, |s| at = s.round(at.0, at.1));
+        self.summits_by(near, (x, z), summits::ROUND_WITHIN, |s| {
+            at = s.round(at.0, at.1)
+        });
         at
     }
 

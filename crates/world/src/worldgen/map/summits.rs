@@ -33,11 +33,16 @@ const MARGIN: f64 = 0.15;
 const TRIES: i64 = 4;
 /// The least the land field is where a summit stands: some 2.6 km from the sea.
 pub(super) const ON_LAND: f64 = 0.02;
-/// The most a range weighs there: in a range it would be one peak of many.
+/// The most a range weighs there, unless it stands on the range's crest: on its side it would
+/// be one peak of many.
 pub(super) const OFF_RANGES: f64 = 0.3;
+/// How near the middle of a range is its crest: the ribbon's own weight there, some 6 km to
+/// both sides. **A range has a summit of its own** in every cell its crest runs through, as
+/// far as there is room: one in some 25 km.
+pub(super) const ON_A_CREST: f64 = 0.9;
 /// No summit's middle lies nearer the middle of the map than this, blocks: a world starts
-/// some kilometres from there, and not on the foot of a mountain.
-pub(super) const OFF_THE_START: f64 = 15_000.0;
+/// some kilometres from there, with a peak to walk to and not on its foot.
+pub(super) const OFF_THE_START: f64 = 6_000.0;
 
 /// A ridge that runs down from a summit's top.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,9 +144,11 @@ pub const KINDS: [Kind; 5] = [
 ];
 /// The most ridges a kind has.
 const MOST_RIDGES: usize = 5;
-/// How much higher and wider a summit in the middle of a young range is than one on plain
-/// land: it has to stand out from the crest.
+/// How much higher and wider a summit on a range is than one on plain land, and the least it
+/// is there: it has to stand out from the crest, whose own tops rise some hundreds of blocks
+/// over its valleys.
 const IN_A_RANGE: f64 = 0.35;
+const LEAST_IN_A_RANGE: f64 = 900.0;
 /// How far a slow noise bends the ridges, as a share of the foot, and how long its waves are.
 /// It moves nothing at the top.
 const BEND: f64 = 0.13;
@@ -149,8 +156,11 @@ const BEND_WAVES: f64 = 0.6;
 /// The most the bend can move a place, in [`BEND`]s: two values of a noise of at most 1.2.
 const BEND_MOST: f64 = 2.4;
 /// How near a summit's top a trunk river comes at most, as a share of its foot
-/// ([`Summit::round`]).
-const ROUND: f64 = 0.7;
+/// ([`Summit::round`]): out where the form has all but ended. A river that cut through a
+/// ridge would take the climb over it down with it, and the whole top.
+const ROUND: f64 = 1.1;
+/// How far from a summit's edge a place may still be pushed by it, blocks.
+pub(super) const ROUND_WITHIN: f64 = 4_000.0;
 /// The steepest a summit's own flank is, blocks up per block: what a bound adds between two
 /// nodes.
 pub(super) const STEEPEST: f64 = 2.0;
@@ -163,15 +173,17 @@ pub(super) const STEEPEST: f64 = 2.0;
 /// Where it does not, a node's cheapest climb starts at a low river far off and not at
 /// the high one beside it, and a region depends on more nodes than its window holds
 /// (`the_same_nodes_from_two_windows_with_summits`).
-pub const FLANK: [f64; LEVELS] = [0.0, 0.05, 0.05, 0.5];
+///
+/// The last is that of a summit of 1,000 blocks; a smaller one has smaller spurs.
+pub const FLANK: [f64; LEVELS] = [0.0, 0.05, 0.05, 0.42];
 const _: () = assert!(FLANK[3] >= 2.0 * FLANK[2] && HILLS[3] >= 2.0 * HILLS[2]);
 /// How far up a summit its flank has taken over from the land it stands on, as a share of its
 /// height.
 const TAKES_OVER: f64 = 0.12;
 /// The part of a flank's steepness that is left at the top, which is a point and no knob, and
 /// how far up it begins to fade.
-const AT_THE_TOP: f64 = 0.3;
-const FADES_FROM: f64 = 0.55;
+const AT_THE_TOP: f64 = 0.15;
+const FADES_FROM: f64 = 0.3;
 
 /// No summit reaches half a cell: a place looks at the cells on its own side alone
 /// ([`first_cell`]).
@@ -180,7 +192,12 @@ const _: () = {
     while k < KINDS.len() {
         let kind = &KINDS[k];
         assert!(kind.ridges.len() <= MOST_RIDGES);
-        let foot = kind.high * HIGHER * (1.0 + IN_A_RANGE) * kind.foot;
+        let least = if kind.high < LEAST_IN_A_RANGE {
+            LEAST_IN_A_RANGE
+        } else {
+            kind.high
+        };
+        let foot = least * HIGHER * (1.0 + IN_A_RANGE) * kind.foot;
         let mut out = kind.between;
         let mut r = 0;
         while r < kind.ridges.len() {
@@ -266,7 +283,7 @@ impl Summit {
     }
 
     /// The summit at `place`, where a range weighs `range` (0 on plain land, 1 in the middle
-    /// of a young range).
+    /// of a full one).
     pub(super) fn at(seed: u64, place: Place, range: f64) -> Self {
         let kind = &KINDS[place.kind];
         let [gx, gz] = place.node;
@@ -282,7 +299,8 @@ impl Summit {
         // of a kind look the same.
         let own = hash3(seed + salts::SUMMIT, gx, -1, gz);
         let side = if own & 1 == 0 { 1.0 } else { -1.0 };
-        let high = kind.high * (2.0 - HIGHER + 2.0 * (HIGHER - 1.0) * hi01(own));
+        let high = kind.high + range * (LEAST_IN_A_RANGE - kind.high).max(0.0);
+        let high = high * (2.0 - HIGHER + 2.0 * (HIGHER - 1.0) * hi01(own));
         let high = high * (1.0 + IN_A_RANGE * range);
         let foot = high * kind.foot;
         let mut ridges = [ridge([1.0, 0.0], 0.0, 1.0); MOST_RIDGES];
@@ -390,11 +408,23 @@ impl Summit {
 }
 
 /// The steepness of map level `level` where the land has `s` and a summit's
-/// [`form`](Summit::form) is `(up, crest)`: its flank's own from a little way up. The ridges
-/// cost more than the hollows, so the streams run in the hollows. `shore` as in [`raised`].
-pub(super) fn on_the_flank(level: usize, shore: f64, s: f64, (up, crest): (f64, f64)) -> f64 {
+/// [`form`](Summit::form) is `(up, crest)` and it stands `high`: its flank's own from a little
+/// way up. The ridges cost more than the hollows, so the streams run in the hollows. `shore`
+/// as in [`raised`].
+pub(super) fn on_the_flank(
+    level: usize,
+    shore: f64,
+    s: f64,
+    high: f64,
+    (up, crest): (f64, f64),
+) -> f64 {
     let fade = 1.0 - (1.0 - AT_THE_TOP) * smooth((up - FADES_FROM) / (1.0 - FADES_FROM));
-    let flank = FLANK[level] * shore * (0.7 + 0.6 * crest) * fade;
+    let size = if level == 3 {
+        (high / 1_000.0).min(1.2)
+    } else {
+        1.0
+    };
+    let flank = FLANK[level] * size * shore * (0.7 + 0.6 * crest) * fade;
     s + smooth(up / TAKES_OVER) * (flank - s)
 }
 
