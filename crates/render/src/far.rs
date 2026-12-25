@@ -2984,6 +2984,20 @@ mod tests {
         assert!((half - 0.52).abs() < 1e-6, "{half}");
     }
 
+    /// **A palette's change keeps the grounds of the biomes**: no texture here says
+    /// which those are, so they are carried over, and the rest is made anew.
+    #[test]
+    fn a_new_palette_keeps_the_biomes_grounds() {
+        let plain = ground_materials(3.0);
+        let grounds = [(LUSH + 1, ["sand", "gravel", "soil"])];
+        let with = with_grounds(plain, grounds, &Default::default());
+        let row = usize::from(LUSH + 1);
+        assert_ne!(with.grounds.0[row], plain.grounds.0[row]);
+        let again = in_palette(with, &Default::default());
+        assert_eq!(again.grounds.0[row], with.grounds.0[row]);
+        assert_eq!(again, with);
+    }
+
     /// **The grounds every world has** (`docs/PHASE3_ARCHITECTURE.md` §12.21.13): what
     /// lies loose on a canyon's floor in the colour of its texture, on every side, the
     /// soil beside it the land's own; and lush grass, which is grass with more trees
