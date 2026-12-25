@@ -1,0 +1,9 @@
+ItemDef(
+    name:       "cubara:copper_pick",
+    max_stack:  1,
+    durability: Some(400),
+    tier:       3,
+    speed:      Some(6),
+    tool:       Some(Pick),
+    rarity:     Uncommon,
+)
