@@ -425,8 +425,8 @@ built (`examples/landmarks.rs`; a summit *stands clear* when the skyline falls 2
 **Steep hills** lie where a noise of 6 km is high: map levels 2 and 3 climb at 0.25 and 0.8 there. That is 23 degrees on average,
 beside 8 on the land round them, on some 20% of the land [M]. There are none inside a range: it has walls of its own.
 
-Counted now: 42, 52, 52 and 60% of the places on the land of four worlds see one, 2 to 40 km off, and on a walk of 40 km a new one comes
-in sight every 2.5 to 8 km (the middle of four walks, per world) [M]. Of 20 worlds, 15 have a summit standing clear within 1,300 blocks of
+Counted now: 40, 55, 55 and 54% of the places on the land of four worlds see one, 2 to 40 km off, and on a walk of 40 km a new one comes
+in sight every 3.5 to 7.5 km (the middle of six walks, per world) [M]. Of 20 worlds, 15 have a summit standing clear within 1,300 blocks of
 where they start [M].
 
 ### 8.2 What the caves and the canyons make of it
