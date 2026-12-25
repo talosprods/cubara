@@ -115,10 +115,6 @@ pub struct Maps {
     /// then those layers, and the ground's heights that say how far rock is from the
     /// open. Off in the game, and then no job reads or prepares more than without.
     layers: Option<Layered>,
-    /// Whether the worlds over these maps have the caves along the cracks
-    /// ([`with_cracks`](Maps::with_cracks)). The maps read nothing of it: it stands
-    /// here because they are what every reader of one world shares.
-    cracks: bool,
     /// These maps themselves, for what makes a canyon's record: the river query
     /// takes a share of the maps. Weak, so the maps do not keep themselves.
     me: Weak<Maps>,
@@ -196,25 +192,7 @@ impl Maps {
     /// (`WorldGen::surface_height`), and the bounds, `prepare` and `ready` know
     /// them. Off in the game until §12.21.11's last pull request.
     pub fn with_canyons(seed: u64) -> Arc<Self> {
-        Self::build_with(
-            seed,
-            Steep::new(seed),
-            KEEP,
-            REACH,
-            [false, true, false, false],
-        )
-    }
-
-    /// Maps of the same land for a world with the caves along the cracks
-    /// (`docs/CAVES.md`, `WorldGen::with_cracks`), made anew with every other switch
-    /// as it stands here.
-    pub fn with_cracks(&self) -> Arc<Self> {
-        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
-        let switches = [lakes, canyons, layers, true];
-        let floors = self.canyons.as_ref().map_or(Floors::Valley, Store::floors);
-        let rules = self.land.rules();
-        let steep = self.steep.anew();
-        Self::build_floors(self.seed, steep, KEEP, self.reach, switches, rules, floors)
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [false, true, false])
     }
 
     /// [The game's maps](Self::for_the_game) with the canyons' floors chosen
@@ -223,7 +201,7 @@ impl Maps {
     pub fn with_canyon_floors(seed: u64, floors: Floors) -> Arc<Self> {
         let rules = LandRules::DECIDED;
         let steep = Steep::new(seed).with_rules(rules);
-        let on = [true, true, false, false];
+        let on = [true, true, false];
         Self::build_floors(seed, steep, KEEP, REACH, on, rules, floors)
     }
 
@@ -238,13 +216,7 @@ impl Maps {
     /// layers coming in: `the_layers_come_with_all_that_the_game_has` goes red when the
     /// two differ.
     pub fn with_layers(seed: u64) -> Arc<Self> {
-        Self::build_with(
-            seed,
-            Steep::new(seed),
-            KEEP,
-            REACH,
-            [true, true, true, false],
-        )
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [true, true, true])
     }
 
     /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
@@ -277,7 +249,7 @@ impl Maps {
             Steep::new(seed).with_rules(rules),
             keep,
             REACH,
-            [true, true, false, false],
+            [true, true, false],
             rules,
             floors,
         )
@@ -293,7 +265,7 @@ impl Maps {
             Steep::new(seed).with_rules(rules),
             KEEP,
             REACH,
-            [false, false, false, false],
+            [false, false, false],
             rules,
         )
     }
@@ -307,7 +279,7 @@ impl Maps {
 
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
-        Self::build_with(seed, steep, keep, reach, [lakes, false, false, false])
+        Self::build_with(seed, steep, keep, reach, [lakes, false, false])
     }
 
     fn build_with(
@@ -315,7 +287,7 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        switches: [bool; 4],
+        switches: [bool; 3],
     ) -> Arc<Self> {
         Self::build_on(seed, steep, keep, reach, switches, LandRules::AS_BUILT)
     }
@@ -325,7 +297,7 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        switches: [bool; 4],
+        switches: [bool; 3],
         rules: LandRules,
     ) -> Arc<Self> {
         Self::build_floors(seed, steep, keep, reach, switches, rules, Floors::Valley)
@@ -336,7 +308,7 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        [lakes, canyons, layers, cracks]: [bool; 4],
+        [lakes, canyons, layers]: [bool; 3],
         rules: LandRules,
         floors: Floors,
     ) -> Arc<Self> {
@@ -355,7 +327,6 @@ impl Maps {
             canyons: canyons.then(|| Store::new(floors)),
             basin_levels: Default::default(),
             layers: layers.then(Layered::default),
-            cracks,
             me: me.clone(),
         })
     }
@@ -371,11 +342,6 @@ impl Maps {
     /// Whether the windows make lakes (§12.18).
     pub fn has_lakes(&self) -> bool {
         self.lakes
-    }
-
-    /// Whether the caves of these worlds lie along the cracks.
-    pub fn has_cracks(&self) -> bool {
-        self.cracks
     }
 
     pub fn land(&self) -> &LandField {

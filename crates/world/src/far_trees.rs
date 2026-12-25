@@ -202,11 +202,13 @@ mod tests {
                     );
                     // Wide quads are drawn from the plain ground and `quad_top` here
                     // reads the carved one: they differ where a river is in reach,
-                    // until #355 draws rivers on wide quads.
+                    // until #355 draws rivers on wide quads, and where a sinkhole is.
                     let q = key.quad() as i32;
-                    let (qx, qz) = (ox as i32 + i * q, oz as i32 + j * q);
+                    let min = [ox as i32 + i * q, oz as i32 + j * q];
+                    let max = min.map(|v| v + q - 1);
                     let plain = !WorldGen::far_quad_is_carved(q)
-                        && gen.has_a_river_in_reach([qx, qz], [qx + q - 1, qz + q - 1]);
+                        && (gen.has_a_river_in_reach(min, max)
+                            || !gen.sinkholes(min, max).is_empty());
                     if !plain {
                         looked += 1;
                         assert_eq!(t.base, quad_top(&gen, key, i, j), "{t:?} in {key:?}");
@@ -339,7 +341,8 @@ mod tests {
                         for dx in 0..8 {
                             let (x, z) = (x0 + dx, z0 + dz);
                             let surface = gen.surface_height(x, z);
-                            if gen.solid_on(x, surface, z, surface) && !gen.in_a_river(x, z) {
+                            let is_land = !gen.in_a_river(x, z) && !gen.has_sunk(x, z);
+                            if is_land && gen.solid_on(x, surface, z, surface) {
                                 grows += 1;
                             }
                         }

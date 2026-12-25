@@ -474,11 +474,6 @@ impl Game {
 
     /// A game that saves to, and loads from, `paths`.
     pub fn with_paths(paths: crate::paths::SavePaths) -> Self {
-        Self::over(paths, Server::new())
-    }
-
-    /// [`with_paths`](Self::with_paths), around a server made elsewhere.
-    pub fn over(paths: crate::paths::SavePaths, server: Server) -> Self {
         // **No server yet, and no world.** A client is constructed before the
         // window exists, and a world cannot open until assets are loaded --
         // which happens once the renderer has validated its textures. Until
@@ -505,7 +500,7 @@ impl Game {
         // there are none until `set_assets`. So the world exists and this
         // client is not in it yet, which is exactly the state a client waiting
         // to connect is in.
-        let mut host = Session::around(server, &cfg);
+        let mut host = Session::around(Server::new(), &cfg);
         // Joined immediately, over a link, exactly as a connected client is.
         // A world with no assets still has somewhere to stand, so there is no
         // reason to make this client wait for the renderer.
@@ -2508,16 +2503,16 @@ mod tests {
     fn breaking_clears_the_targeted_block() {
         // No GPU involved — this is why gameplay does not belong on the renderer.
         let mut game = Game::new();
+        let hit = game
+            .world()
+            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .expect("ground below");
         // Look straight down from above the terrain.
         *game.host_player_mut() = Player::new(
-            cubara_voxel::FixedVec3::from_f32([0.5, 60.0, 0.5]),
+            cubara_voxel::FixedVec3::from_f32([0.5, hit.block[1] as f32 + 60.0, 0.5]),
             Angle::ZERO,
             Angle::from_radians(-1.5),
         );
-        let hit = game
-            .world()
-            .raycast([0.5, 60.0, 0.5], [0.0, -1.0, 0.0], 100.0, game.terrain())
-            .expect("ground below");
 
         // Out of reach from 60 blocks up: nothing changes.
         assert_eq!(game.break_block(), None);

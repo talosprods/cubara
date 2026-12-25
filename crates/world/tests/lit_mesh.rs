@@ -647,46 +647,43 @@ fn a_coarse_node_is_lit_by_the_tops_of_its_cells() {
         let at = ChunkCoord::from_block(x, world.column(x, z).surface, z);
         for level in 1..=3u32 {
             let mid = NodeKey::containing(at, level);
-            let nodes: Vec<NodeKey> = (-1..=1)
-                .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
-                .map(|(dx, dz)| NodeKey::new(level, [mid.pos[0] + dx, mid.pos[1], mid.pos[2] + dz]))
-                .collect();
-            let mut sum = CoarseHeld::default();
-            for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
-                let held = coarse_held(&world, &registry, blocks, &built);
-                sum.corners += held.corners;
-                sum.dim += held.dim;
-                sum.put += held.put;
-                sum.put_dim += held.put_dim;
-            }
-            println!("{name} at {x} {z}, level {level}: {sum:?}");
-            // About half of what each place and level holds (in the pull
-            // request): fewer means the test no longer looks where it did.
-            assert!(
-                sum.corners > 2_000,
-                "{name}, level {level}: only {} corners held",
-                sum.corners
-            );
-            assert!(
-                sum.put > 25,
-                "{name}, level {level}: only {} vertices on an edge",
-                sum.put
-            );
             // The shore is where light varies at a coarse level: its bed
             // under water, and the walls of its steps. On the mountain next
             // to everything is in daylight.
-            if name == "shore" {
-                assert!(
-                    sum.dim > 1_000,
-                    "level {level}: only {} corners under water",
-                    sum.dim
-                );
-                assert!(
-                    sum.put_dim > 7,
-                    "level {level}: only {} vertices on an edge that is not in daylight",
-                    sum.put_dim
-                );
+            let enough = |held: &CoarseHeld| {
+                held.corners > 2_000
+                    && held.put > 25
+                    && (name != "shore" || (held.dim > 1_000 && held.put_dim > 7))
+            };
+            // The nine nodes round the place, and then ring by ring until
+            // there is enough to hold: a vertex is put on an edge where tops
+            // of two sizes meet, and on land without pits few do.
+            let mut sum = CoarseHeld::default();
+            let mut ring = 0;
+            while ring < 4 && !enough(&sum) {
+                ring += 1;
+                let nodes: Vec<NodeKey> = (-ring..=ring)
+                    .flat_map(|dz| (-ring..=ring).map(move |dx| (dx, dz)))
+                    .filter(|&(dx, dz): &(i32, i32)| ring == 1 || dx.abs().max(dz.abs()) == ring)
+                    .map(|(dx, dz)| {
+                        NodeKey::new(level, [mid.pos[0] + dx, mid.pos[1], mid.pos[2] + dz])
+                    })
+                    .collect();
+                for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+                    let held = coarse_held(&world, &registry, blocks, &built);
+                    sum.corners += held.corners;
+                    sum.dim += held.dim;
+                    sum.put += held.put;
+                    sum.put_dim += held.put_dim;
+                }
             }
+            println!("{name} at {x} {z}, level {level}, rings {ring}: {sum:?}");
+            // Still too little that far out: the test no longer looks at a
+            // place where it holds anything.
+            assert!(
+                enough(&sum),
+                "{name}, level {level}, rings {ring}: too little to hold, {sum:?}"
+            );
         }
     }
 }

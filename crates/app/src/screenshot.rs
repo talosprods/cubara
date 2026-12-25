@@ -87,20 +87,16 @@ pub fn parse_floors(text: &str) -> Option<Floors> {
     })
 }
 
-/// The world a shot shows: the default seed's, with `floors` in its canyons, and
-/// with the caves along the `cracks` or without.
-pub fn world_with(floors: Floors, cracks: bool) -> World {
+/// The world a shot shows: the default seed's, with `floors` in its canyons.
+pub fn world_with(floors: Floors) -> World {
     if floors == Floors::Drawn {
-        return crate::caves::world(cracks);
+        return World::new();
     }
     let seed = cubara_world::DEFAULT_SEED;
-    let maps = Maps::with_canyon_floors(cubara_world::maps_seed(seed), floors);
-    let world = World::with_maps(seed, maps);
-    if cracks {
-        world.with_cracks()
-    } else {
-        world
-    }
+    World::with_maps(
+        seed,
+        Maps::with_canyon_floors(cubara_world::maps_seed(seed), floors),
+    )
 }
 
 /// `--stand X,Z`: a block column, as two whole numbers.
@@ -150,9 +146,8 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
-    cracks: bool,
 ) {
-    let world = world_with(view.map_or(Floors::Drawn, |v| v.floors), cracks);
+    let world = world_with(view.map_or(Floors::Drawn, |v| v.floors));
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);

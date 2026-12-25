@@ -370,11 +370,10 @@ impl World {
         Self::with_worldgen(WorldGen::with_maps(seed, maps))
     }
 
-    /// This world **with the caves along the cracks**
-    /// ([`WorldGen::with_cracks`]). Asked where a world is made: its edits stand
-    /// against the blocks it was made with.
+    /// The land of the picture tests with the game's caves
+    /// ([`WorldGen::with_cracks`]).
+    #[cfg(feature = "test-land")]
     pub fn with_cracks(mut self) -> Self {
-        debug_assert_eq!(self.edit_count(), 0, "a world with edits keeps its caves");
         self.terrain.worldgen = self.terrain.worldgen.with_cracks();
         self
     }
@@ -1729,8 +1728,12 @@ mod tests {
         // under open sky and 1 is solid. (On the land of world version 9, #569:
         // the origin stands at 226 on a slope. Before it: 35, 32 and 8, with
         // 40 chunks and 11,844 triangles, round a surface in layer 8.)
-        assert_eq!((with_sky, solid), (38, 1));
-        assert_eq!((chunks, tris), (39, 15370));
+        //
+        // On that land with the caves along cracks (world version 16, #535): 33 with air
+        // and 6 solid, and 12,404 triangles for 15,370. Five chunks more are solid: the
+        // only air in them was that of the caves of before.
+        assert_eq!((with_sky, solid), (33, 6));
+        assert_eq!((chunks, tris), (39, 12404));
     }
 
     #[test]
@@ -1781,9 +1784,9 @@ mod tests {
 
     /// Rule 1 on water (issue #340): the same seed gives the same world in
     /// any chunk order. Chunks and coarse nodes along a coast -- the sea,
-    /// flooded caves and the seal in them -- built by one world front to
-    /// back and by another back to front, compared block for block and by a
-    /// hash of all of them.
+    /// the caves under it, and on the picture tests' land the flooded ones and
+    /// the seal in them -- built by one world front to back and by another
+    /// back to front, compared block for block and by a hash of all of them.
     ///
     /// **What it can catch, said plainly** (the review of #507): today
     /// nothing is kept between two calls -- `node_at` is a pure function of
@@ -1797,16 +1800,24 @@ mod tests {
     /// `WorldGen::column` (the PR's table).
     #[test]
     fn water_is_the_same_in_any_chunk_order() {
+        same_in_any_order(World::with_seed);
+        same_in_any_order(World::over_test_land);
+    }
+
+    /// That, on one land.
+    fn same_in_any_order(land: fn(u64) -> World) {
         let blocks = layered_blocks();
         let seed = 0x5EA5;
-        // Nodes of every level around the first columns under the sea (not a
-        // river's: its water stands over the sea, in a strip a few blocks wide).
-        let probe = World::with_seed(seed);
+        // Nodes of every level around the deepest sea near a shore (not a river's: its
+        // water stands over the sea, in a strip a few blocks wide).
+        let probe = land(seed);
         let (cx, cz) = probe.worldgen.shore_chunk();
-        let (x, z) = (0..4000)
+        let depth = |x: i32, z: i32| crate::SEA_LEVEL - probe.column(x, z).surface;
+        let near = (0..4000)
             .map(|k| (cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8))
-            .find(|&(x, z)| probe.column(x, z).surface < crate::SEA_LEVEL)
-            .expect("the sea within 256 blocks of the shore");
+            .filter(|&(x, z)| depth(x, z) > 0);
+        let place = near.max_by_key(|&(x, z)| depth(x, z));
+        let (x, z) = place.expect("the sea within 256 blocks of the shore");
         let at = ChunkCoord::from_block(x, crate::SEA_LEVEL, z);
         let mut keys = Vec::new();
         for level in 0..=3u32 {
@@ -1824,7 +1835,7 @@ mod tests {
             }
         }
         let build = |order: &[NodeKey]| -> std::collections::BTreeMap<NodeKey, Option<NodeChunk>> {
-            let world = World::with_seed(seed);
+            let world = land(seed);
             order
                 .iter()
                 .map(|&n| (n, world.node_at(n, blocks)))
@@ -1879,8 +1890,9 @@ mod tests {
 
     /// Issue #343 decision 1: `is_water_at` is `block_at` being water, cell
     /// for cell, along a coast -- the sea, its bed, the land beside it and
-    /// the flooded and sealed caves under both -- without trees, with an oak
-    /// on the grass, and with an oak that grows on the seabed.
+    /// the caves under both, flooded and sealed on the picture tests' land and
+    /// dry in the game -- without trees, with an oak on the grass, and with an
+    /// oak that grows on the seabed.
     /// (It is asked ~13 times a tick for every player, so it does not build
     /// the block; this is what keeps it the same answer.)
     ///
@@ -1909,49 +1921,78 @@ mod tests {
             }),
             ..dry
         };
-        let world = World::with_seed(0x5EA5);
-        let (cx, cz) = world.worldgen.shore_chunk();
-        // Per case: cells of water, of anything else, of a tree, and of a
-        // tree where there is water without it.
-        let mut counted = [[0u32; 4]; 3];
-        for (case, blocks) in [dry, oak(dry.grass), oak(dry.soil)].into_iter().enumerate() {
-            for z in cz * 16 - 24..cz * 16 + 24 {
-                for x in cx * 16 - 24..cx * 16 + 24 {
-                    for y in crate::SEA_LEVEL - 28..crate::SEA_LEVEL + 12 {
-                        let block = world.block_at(x, y, z, blocks);
-                        let is = block == blocks.water;
-                        assert_eq!(
-                            world.is_water_at(x, y, z, blocks),
-                            is,
-                            "({x}, {y}, {z}), case {case}"
-                        );
-                        let of_a_tree = block == LOG || block == LEAVES;
-                        let drowned = of_a_tree && world.block_at(x, y, z, dry) == dry.water;
-                        for (n, yes) in [is, !is, of_a_tree, drowned].into_iter().enumerate() {
-                            counted[case][n] += yes as u32;
-                        }
+        // Cells of water, of anything else, of a tree, of a tree where there is
+        // water without it, and of water under the ground.
+        let cases = [dry, oak(dry.grass), oak(dry.soil)];
+        let compared = |world: &World, [x0, z0]: [i32; 2], case: usize| {
+            let blocks = cases[case];
+            let mut counted = [0u32; 5];
+            for (z, x) in (z0 - 24..z0 + 24).flat_map(|z| (x0 - 24..x0 + 24).map(move |x| (z, x))) {
+                let surface = world.column(x, z).surface;
+                for y in crate::SEA_LEVEL - 28..crate::SEA_LEVEL + 12 {
+                    let block = world.block_at(x, y, z, blocks);
+                    let is = block == blocks.water;
+                    assert_eq!(
+                        world.is_water_at(x, y, z, blocks),
+                        is,
+                        "({x}, {y}, {z}), case {case}"
+                    );
+                    let of_a_tree = block == LOG || block == LEAVES;
+                    let drowned = of_a_tree && world.block_at(x, y, z, dry) == dry.water;
+                    let seen = [is, !is, of_a_tree, drowned, is && y <= surface];
+                    for (n, yes) in counted.iter_mut().zip(seen) {
+                        *n += yes as u32;
                     }
                 }
             }
-        }
-        // Counted on the branch, 2026-12-23: 1,483 of the 92,160 cells are
-        // water with no oak (a shallow shore); the oak on the seabed has 211
-        // blocks here, 4 of them where the sea is without it. Four cells are
-        // few, and they are what the tree's rule is judged on: each is one
+            counted
+        };
+        // The picture tests' land, round the first flooded cave by its shore.
+        let old = World::over_test_land(0x5EA5);
+        let (cx, cz) = old.worldgen.shore_chunk();
+        let at = (0..4_096)
+            .map(|k| [cx * 16 - 256 + k % 64 * 8, cz * 16 - 256 + k / 64 * 8])
+            .find(|&[x, z]| {
+                let mut rows = crate::SEA_LEVEL - 28..=old.column(x, z).surface;
+                rows.any(|y| old.is_water_at(x, y, z, dry))
+            })
+            .expect("a flooded cave by the shore");
+        let flooded = [0, 1, 2].map(|case| compared(&old, at, case));
+        assert!(flooded.iter().all(|n| n[4] > 20), "{flooded:?}");
+
+        // The game's, on the square by its shore with the most even shares of sea and land.
+        let world = World::with_seed(0x5EA5);
+        let (cx, cz) = world.worldgen.shore_chunk();
+        let is_wet = |x: i32, z: i32| world.column(x, z).water_top.is_some();
+        let even = |&[x, z]: &[i32; 2]| {
+            let looks = (0..49).map(|k| [x - 24 + k % 7 * 8, z - 24 + k / 7 * 8]);
+            let wet = looks.filter(|&[x, z]| is_wet(x, z)).count();
+            wet.min(49 - wet)
+        };
+        let squares = (0..81).map(|k| [cx * 16 - 64 + k % 9 * 16, cz * 16 - 64 + k / 9 * 16]);
+        let at = squares.max_by_key(even).expect("a square");
+        let counted = [0, 1, 2].map(|case| compared(&world, at, case));
+        // Of the 92,160 cells 1,712 are water with no oak; the oak on the
+        // seabed has 235 blocks here, 9 of them where the sea is without it.
+        // They are what the tree's rule is judged on: each is one
         // `is_water_at` says "water" of once that rule is gone.
         let [bare, on_grass, on_the_bed] = counted;
-        // (731 cells of water on the land of world version 9: the shore the
-        // rule finds there is steeper. Over 500 is still a shore.)
+        println!(
+            "{bare:?}, on grass {on_grass:?}, on the bed {on_the_bed:?}, in caves {flooded:?}"
+        );
+        // (Asked round the shore chunk itself until the caves lay along cracks:
+        // 731 cells of water there on the land of world version 9, 459 of them
+        // the sea's and 272 in flooded caves, which the game has no more.)
         assert!(
-            bare[0] > 500 && bare[1] > 1000,
+            bare[0] > 1000 && bare[1] > 1000,
             "{bare:?}: too little water, or too little of anything else"
         );
         assert_eq!(bare[2], 0, "no oak, no tree");
+        assert_eq!(bare[4], 0, "{bare:?}: water in a cave of the game");
         assert!(on_grass[2] > 100, "{on_grass:?}: hardly a tree on the land");
         assert_eq!(on_grass[3], 0, "{on_grass:?}: an oak on grass in the sea");
-        // (2 on the shore of the land of world version 9, 4 before it.)
         assert!(
-            on_the_bed[3] >= 2,
+            on_the_bed[3] >= 4,
             "{on_the_bed:?}: no block of a tree stands in the sea, so nothing here \
              tells that a tree wins over the water"
         );
@@ -2516,8 +2557,14 @@ mod tests {
                                 at_the_surface += 1;
                             }
                             // Grass, or the floor of a pit under one of its
-                            // columns (`WorldGen::top_block`).
+                            // columns (`WorldGen::top_block`), or the rock of one in
+                            // the steep side of a sinkhole.
+                            let is_bare = |k: i32| {
+                                let column = world.column(x + k % step_h, z + k / step_h);
+                                column.cover == crate::worldgen::Cover::Bare
+                            };
                             if block == blocks.grass
+                                || block == blocks.stone && (0..step_h * step_h).any(is_bare)
                                 || world
                                     .worldgen
                                     .a_pit_under_shows(x, z, step_h, block, blocks)
