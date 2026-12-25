@@ -441,9 +441,8 @@ where they start [M].
 
 ### 8.2 What the caves and the canyons make of it
 
-- **Caves open high in a mountain.** 36 mouths in the square kilometre round the lone peak of the default world, the highest 1,450 up [M].
-  Most come out of a cliff, under the whole roof of eight blocks. What is left over a mouth holds on to the rest
-  (`nothing_hangs_in_the_air_on_a_steep_flank`).
+- **Caves open high in a mountain, but seldom.** Three mouths in the square kilometre round the lone peak of the default world, together at
+  one place, 1,450 up [M]. What is left over a mouth holds on to the rest (`nothing_hangs_in_the_air_on_a_steep_flank`).
 - **The land sinks onto fewer of them.** A sinkhole's slope climbs 26 to 46 blocks, and on a hillside the land's own climb comes on top.
   Where the two together would be bare rock it goes another way, or there is none: 9 in 17 km² round that peak, 27 to 34 on
   gentler land [M].

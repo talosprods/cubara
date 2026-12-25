@@ -585,20 +585,39 @@ fn loose_ground(gen: &WorldGen, first: [i32; 2], side: i32) -> (usize, Vec<([i32
 
 /// **Nothing hangs in the air on a mountain's flank** (#357): where a passage comes out of
 /// one that is steep, every block of the rock that is left over it holds on to the rest.
-/// Round the top of the default world's lone peak, where some thirty mouths open.
+/// Of the squares round the eight highest summits of eight worlds the ones with the most
+/// mouths, and two where a passage runs close under the slope: a roof of one block would
+/// hang there.
 #[test]
 fn nothing_hangs_in_the_air_on_a_steep_flank() {
     const SIDE: i32 = 96;
-    let gen = WorldGen::new(crate::DEFAULT_SEED);
+    let worlds: [(u64, &[[i32; 2]]); 5] = [
+        (crate::DEFAULT_SEED, &[[5_952, 6_848]]),
+        (3, &[[4_608, -2_656]]),
+        (5, &[[-3_392, 7_968], [-3_488, 7_968]]),
+        (6, &[[-4_992, 7_264], [-4_992, 7_456]]),
+        (
+            7,
+            &[
+                [6_368, -4_352],
+                [6_368, -4_256],
+                [-64, 8_032],
+                [-640, 7_648],
+                [-768, 8_640],
+            ],
+        ),
+    ];
     let (mut holes, mut loose) = (0, Vec::new());
-    for k in 0..6 * 5 {
-        let first = [5_520 + k % 6 * SIDE, 6_640 + k / 6 * SIDE];
-        let (n, found) = loose_ground(&gen, first, SIDE);
-        holes += n;
-        loose.extend(found);
+    for (seed, squares) in worlds {
+        let gen = WorldGen::new(seed);
+        for &first in squares {
+            let (n, found) = loose_ground(&gen, first, SIDE);
+            holes += n;
+            loose.extend(found.into_iter().map(|at| (seed, at)));
+        }
     }
     println!("{holes} columns with a hole in their side, loose {loose:?}");
-    assert!(holes > 80, "{holes} columns with a hole in their side");
+    assert!(holes > 150, "{holes} columns with a hole in their side");
     assert!(loose.is_empty(), "in the air: {loose:?}");
 }
 
