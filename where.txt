@@ -1,0 +1,13 @@
+World seed 7 (the maps seed is maps_seed(7)). Drawn by examples/climate_map.rs.
+
+Picture 1, how large a land is: 200 x 200 km centred on (0, 0) km, 1000 px = 200 m a pixel.
+  lands_a_as_built.png   the two climate maps at the built scale
+  lands_b_half.png       half the scale (bold, built)
+  lands_c_third.png      a third
+  All three use a fall of 1.5 degrees per 100 blocks. The rivers and lakes are those of B.
+
+Picture 8, a mountain in summer: a 14 x 14 km square centred on (-118000, 119000) blocks, seen from side 0,
+493 to 2046 blocks high, 16.6 degrees at sea level, drawn twice as high as wide.
+  mountain_a_065.png     0.65 degrees per 100 blocks
+  mountain_b_100.png     1.0
+  mountain_c_150.png     1.5 (bold, built)
