@@ -662,4 +662,49 @@ pub fn places(seed: u64) {
     say("coast", beach.map(|b| b.1));
     say("border", places::biome_border(&gen));
     say("flank", places::bare_flank(&gen));
+    // The ground round the beach's eye, seen from above (x east, z down): what
+    // the top block is, and how high it stands over the sea.
+    let Some((eye, _)) = beach else { return };
+    let table = gen.surfaces().expect("surfaces");
+    let [ex, ez] = [eye.at[0].floor() as i32, eye.at[2].floor() as i32];
+    let stone = blocks.id_of("cubara:gravel");
+    let grass = blocks.id_of("cubara:grass");
+    for heights in [false, true] {
+        for z in (ez - 24..=ez + 24).step_by(2) {
+            let line: String = (ex - 32..=ex + 32)
+                .map(|x| {
+                    let ground = table.get(gen.surface_at(x, z));
+                    let over = gen.surface_height(x, z) - SEA_LEVEL;
+                    if (x, z) == (ex, ez) {
+                        '@'
+                    } else if heights {
+                        match over {
+                            ..=-1 => char::from(b'a' + (-over - 1).min(25) as u8),
+                            _ => char::from(b'0' + over.min(9) as u8),
+                        }
+                    } else if ground.rock {
+                        'R'
+                    } else if ground.top == table.sand() {
+                        if over < 0 {
+                            '~'
+                        } else {
+                            's'
+                        }
+                    } else if Some(ground.top) == stone {
+                        if over < 0 {
+                            '='
+                        } else {
+                            'v'
+                        }
+                    } else if Some(ground.top) == grass {
+                        'G'
+                    } else {
+                        '.'
+                    }
+                })
+                .collect();
+            println!("{line}");
+        }
+        println!();
+    }
 }
