@@ -478,10 +478,10 @@ impl Walls {
         self.climb.stack.up_cliff(t, l.floor() as i64, self.cost(e))
     }
 
-    /// What a column whose ground is a wall of this record at `w` wears, at
-    /// tilt `t`, where the wall climbs from a line at `l` (all 1/256 block; §12.21.2): bare rock where the wall climbs
-    /// `s * H >= 1` a block (45 degrees or more), grass on the rock where it
-    /// climbs less (a bench) and on a hard layer's top (a ledge) of at least
+    /// What a column whose ground is a wall of this record at `w` wears, at tilt `t`,
+    /// where the wall climbs from a line at `l` (all 1/256 block; §12.21.2): bare rock
+    /// where the wall climbs `s * H >= 1` a block (45 degrees or more), grass on the rock
+    /// where it climbs less (a bench) and on a hard layer's top (a ledge) of at least
     /// [`GRASS_LEDGE`].
     pub fn cover(&self, w: i32, l: i64, t: i64) -> Cover {
         let h = i64::from(w) - t;
@@ -667,12 +667,12 @@ impl Walls {
     }
 
     /// [`term`](Self::term), and the level of the line the wall there climbs from
-    /// (1/256 block), or `None` where the term is the land's own ground lifted by `u`
-    /// (on the floor, or where the wall stands under it): what the column wears comes
-    /// from it (§12.21.2, "What covers it"). Where the canyon
-    /// has a floor of its own `own` is the ground that floor makes of `g` (§12.21.13):
-    /// only a line at the trunk's level stands on it. A lifted line is a side canyon's
-    /// and climbs from the land, or the trunk's floor would come up inside it.
+    /// (1/256 block), or `None` where the term is the land's own ground lifted by `u` (on
+    /// the floor, or where the wall stands under it): what the column wears comes from it
+    /// (§12.21.2, "What covers it"). Where the canyon has a floor of its own `own` is the
+    /// ground that floor makes of `g` (§12.21.13): only a line at the trunk's level stands
+    /// on it. A lifted line is a side canyon's and climbs from the land, or the trunk's
+    /// floor would come up inside it.
     pub fn term_of(
         &self,
         i: u32,
