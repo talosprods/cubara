@@ -147,6 +147,7 @@ fn land_of(biomes: &Biomes, seed: u64, x: i32, z: i32, c: &Column) -> (usize, bo
 pub fn lands(seed: u64, cx: f64, cz: f64, out: &str) {
     const KM: f64 = 200.0;
     const PX: usize = 1000;
+    std::fs::create_dir_all(out).expect("the folder for the pictures");
     let (registry, biomes) = games();
     let maps = Maps::for_the_game(cubara_world::maps_seed(seed)).with_biomes();
     let side = KM * 1000.0;
@@ -269,6 +270,7 @@ pub fn mountain(seed: u64, out: &str) {
     const W: usize = 1200;
     const H: usize = 700;
     const SPAN: f64 = 24_000.0;
+    std::fs::create_dir_all(out).expect("the folder for the pictures");
     let (registry, biomes) = games();
     let maps = Maps::for_the_game(cubara_world::maps_seed(seed)).with_biomes();
     let rules = ClimateRules::BIOMES;
