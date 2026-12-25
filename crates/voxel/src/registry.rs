@@ -40,18 +40,58 @@ pub enum Shape {
     /// (`cubara_render::props`). A material's one shape names the block, as
     /// `Full` does.
     Cross,
+    /// A torch (`docs/LIGHT.md` §9.6): small, not solid, and on one face of
+    /// the block that holds it. One id for each face it can be on
+    /// ([`TORCH_FACES`]), so where it stands is what it is. The terrain's
+    /// mesher draws nothing for it; it has a model of its own
+    /// ([`crate::torch`]).
+    Torch,
+}
+
+/// The faces of a block that a torch can be on, and how the name of the block
+/// it is there ends: on top of the floor, which is the torch itself, and
+/// against a wall, named for the way it leans. Never under a ceiling.
+pub const TORCH_FACES: [(Face, &str); 5] = [
+    (Face::PosY, ""),
+    (Face::PosX, "_east"),
+    (Face::NegX, "_west"),
+    (Face::PosZ, "_south"),
+    (Face::NegZ, "_north"),
+];
+
+/// One of the blocks a material and a shape become: its name, what it is of a
+/// fluid, and the face a torch is on.
+struct Form {
+    name: String,
+    fluid: Option<FluidState>,
+    torch: Option<Face>,
 }
 
 impl Shape {
-    /// The blocks this material+shape pair becomes: the name of each, and what
-    /// it is of a fluid. `Full` and a fluid's source are a material's base
-    /// form, so they take the material's own name; the others append a suffix.
-    fn expand(self, material_name: &str) -> Vec<(String, Option<FluidState>)> {
+    /// The blocks this material+shape pair becomes. `Full`, a fluid's source
+    /// and a torch on the floor are a material's base form, so they take the
+    /// material's own name; the others append a suffix.
+    fn expand(self, material_name: &str) -> Vec<Form> {
+        let form = |name: String| Form {
+            name,
+            fluid: None,
+            torch: None,
+        };
         match self {
-            Shape::Full | Shape::Cross => vec![(material_name.to_string(), None)],
+            Shape::Full | Shape::Cross => vec![form(material_name.to_string())],
             Shape::Fluid => FluidState::ALL
                 .iter()
-                .map(|&state| (state.name_of(material_name), Some(state)))
+                .map(|&state| Form {
+                    fluid: Some(state),
+                    ..form(state.name_of(material_name))
+                })
+                .collect(),
+            Shape::Torch => TORCH_FACES
+                .iter()
+                .map(|&(face, end)| Form {
+                    torch: Some(face),
+                    ..form(format!("{material_name}{end}"))
+                })
                 .collect(),
         }
     }
@@ -406,6 +446,9 @@ struct Entry {
     name: String,
     /// What this block is of a fluid; `None` for a block that is none.
     fluid: Option<FluidState>,
+    /// The face of the block that holds it a torch is on; `None` for a block
+    /// that is no torch.
+    torch: Option<Face>,
     solid: bool,
     /// `None` only for air, which isn't authored as a [`Material`].
     faces: Option<Faces>,
@@ -478,6 +521,7 @@ impl BlockRegistry {
         struct Expanded {
             name: String,
             fluid: Option<FluidState>,
+            torch: Option<Face>,
             solid: bool,
             faces: Faces,
             file: PathBuf,
@@ -512,9 +556,9 @@ impl BlockRegistry {
             }
             let blocks = material.shapes.iter().flat_map(|&shape| {
                 let blocks = shape.expand(&material.name).into_iter();
-                blocks.map(move |(name, fluid)| (shape, name, fluid))
+                blocks.map(move |form| (shape, form))
             });
-            for (shape, name, fluid) in blocks {
+            for (shape, Form { name, fluid, torch }) in blocks {
                 if let Some(first) = first_seen.get(&name) {
                     return Err(RegistryError::DuplicateName {
                         name,
@@ -526,6 +570,7 @@ impl BlockRegistry {
                 expanded.push(Expanded {
                     name,
                     fluid,
+                    torch,
                     solid: material.solid,
                     faces: material.faces.clone(),
                     file: file.clone(),
@@ -551,6 +596,7 @@ impl BlockRegistry {
         let mut entries = vec![Entry {
             name: "cubara:air".to_string(),
             fluid: None,
+            torch: None,
             solid: false,
             faces: None,
             file: PathBuf::new(),
@@ -577,6 +623,7 @@ impl BlockRegistry {
             entries.push(Entry {
                 name: e.name,
                 fluid: e.fluid,
+                torch: e.torch,
                 solid: e.solid,
                 faces: Some(e.faces),
                 file: e.file,
@@ -676,6 +723,25 @@ impl BlockRegistry {
     pub fn fluid_block(&self, material: &str, state: FluidState) -> Option<BlockId> {
         self.id_of(&state.name_of(material))
             .filter(|&id| self.fluid_state(id) == Some(state))
+    }
+
+    /// The face of the block that holds it which the torch `id` is on
+    /// ([`Shape::Torch`]): [`Face::PosY`] for one on the floor. `None` for a
+    /// block that is no torch.
+    pub fn torch_face(&self, id: BlockId) -> Option<Face> {
+        self.entries.get(id.0 as usize).and_then(|e| e.torch)
+    }
+
+    /// The torch `id`, as it is on `face` of a block: what a player who holds
+    /// it and looks at that face puts there. `None` for a face that holds no
+    /// torch (a ceiling), and for a block that is no torch on the floor.
+    pub fn torch_on(&self, id: BlockId, face: Face) -> Option<BlockId> {
+        if self.torch_face(id) != Some(Face::PosY) {
+            return None;
+        }
+        let (_, end) = TORCH_FACES.into_iter().find(|&(on, _)| on == face)?;
+        self.id_of(&format!("{}{end}", self.name_of(id)?))
+            .filter(|&id| self.torch_face(id) == Some(face))
     }
 
     /// How much work breaking `id` takes, or `None` if it cannot be broken
@@ -1349,6 +1415,11 @@ mod tests {
         "cubara:oak_leaves",
         "cubara:oak_leaves_placed",
         "cubara:oak_sapling",
+        "cubara:torch",
+        "cubara:torch_east",
+        "cubara:torch_north",
+        "cubara:torch_south",
+        "cubara:torch_west",
     ];
 
     #[test]
@@ -1374,6 +1445,46 @@ mod tests {
         for name in FOR_THE_HAND {
             let id = blocks.id_of(name).expect("a block of the short list");
             assert_eq!(blocks.tool(id), None, "{name} is for the hand");
+        }
+    }
+
+    #[test]
+    fn a_burning_furnace_is_its_furnace_in_all_but_light_and_look() {
+        // `docs/LIGHT.md` step 9, over the shipped files: the server swaps a
+        // furnace for its lit twin while it burns. A twin that differed in
+        // anything but its light and its picture would make a furnace another
+        // thing for as long as it burns: softer, or a plain furnace where it
+        // was a blast furnace, or dropping a block nobody can hold.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let blocks = BlockRegistry::load(&root.join("assets/blocks")).expect("assets/blocks");
+        let id = |n: &str| blocks.id_of(n).unwrap_or_else(|| panic!("no {n}"));
+        for plain in ["cubara:furnace", "cubara:blast_furnace"] {
+            let (cold, lit) = (id(plain), id(&format!("{plain}_lit")));
+            assert_eq!(blocks.light(cold), (LightPass::Opaque, 0), "{plain}");
+            // 13, the classic voxel game's burning furnace (§4.3).
+            assert_eq!(blocks.light(lit), (LightPass::Opaque, 13), "{plain}");
+            assert_eq!(blocks.interact(lit), blocks.interact(cold), "{plain}");
+            assert_eq!(blocks.hardness(lit), blocks.hardness(cold), "{plain}");
+            assert_eq!(blocks.tool(lit), blocks.tool(cold), "{plain}");
+            assert_eq!(
+                blocks.requires_tier(lit),
+                blocks.requires_tier(cold),
+                "{plain}"
+            );
+            assert_eq!(blocks.is_solid(lit), blocks.is_solid(cold), "{plain}");
+            assert_eq!(
+                blocks.drops(lit),
+                DropRule::Item(ItemDrop {
+                    item: plain.to_string(),
+                    count: 1
+                }),
+                "{plain}: it drops as the furnace it is"
+            );
+            assert_ne!(
+                blocks.texture_for_face(lit, Face::PosX),
+                blocks.texture_for_face(cold, Face::PosX),
+                "{plain}: the fire shows on its side"
+            );
         }
     }
 

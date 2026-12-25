@@ -1,0 +1,7 @@
+// A log that chars instead of burning.
+SmeltRecipe(
+    name:   "cubara:charcoal",
+    input:  "cubara:oak_log",
+    output: (item: "cubara:charcoal", count: 1),
+    ticks:  200,
+)

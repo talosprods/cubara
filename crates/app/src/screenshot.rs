@@ -280,7 +280,16 @@ pub fn run(
             (shot, built)
         }
     };
-    let shot = Shot { menu, ..shot };
+    let looks = crate::game::floor_looks(&crate::game::load_item_registry(), &registry);
+    let shot = Shot {
+        menu,
+        // For the torches that stand in the world.
+        floor: headless::Floor {
+            looks,
+            ..Default::default()
+        },
+        ..shot
+    };
     let meshed = built.into_iter().filter_map(to_meshed_node);
     let faces: Vec<_> = far.iter().map(crate::far_streaming::to_far_faces).collect();
     let patches: Vec<_> = far
