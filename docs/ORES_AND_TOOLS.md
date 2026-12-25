@@ -547,7 +547,7 @@ hash of `crates/server/tests/survival_replay.rs`; step 4 also moves `crates/sim/
 **Step 7. Compass and clock.** *Sees: the way home, and whether it is still night up there.* Waits for: 5, RL 7; the clock for `LIGHT.md` 2.
 - Two pure functions in `crates/app/src/dials.rs` (new): `needle(from, yaw, home) -> 0..16` and `hour(share_of_day) -> 0..16`; 16 pictures each. Test: `the_needle_points_home` (16 places round home, 16 looks: the sign of the yaw); `the_clock_reads_the_servers_hour`.
 
-**Step 8. The lantern.** *Sees: a light worth hanging over a door.* Waits for: 2, `LIGHT.md` 10 (torch, `props.rs`). `emits: 15`, two ids: it stands or hangs. Nugget and lantern, three recipes. Test: `a_lantern_needs_a_floor_or_a_ceiling`; golden: a room with one.
+**Step 8. The lantern.** *Sees: a light worth hanging over a door.* Waits for: 2, `LIGHT.md` 10 (torch, `render/src/torch.rs`). `emits: 15`, two ids: it stands or hangs. Nugget and lantern, three recipes. Test: `a_lantern_needs_a_floor_or_a_ceiling`; golden: a room with one.
 
 ## 14. Pictures before building
 

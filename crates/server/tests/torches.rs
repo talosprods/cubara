@@ -18,14 +18,14 @@ struct Rig {
 
 impl Rig {
     /// A block of stone in the air, and a player with three torches who looks at
-    /// `face` of it from three blocks away.
+    /// `face` of it from four blocks away: his feet are not where the torch goes.
     fn looking_at(face: Face) -> Rig {
         let mut s = Server::new();
         s.open(std::path::Path::new("cubara-nonexistent-torches-fixture"));
         let who = s.local.expect("a local client");
         let out = face.normal().map(|n| n as i32);
         let half = Fixed::from_raw(cubara_voxel::fixed::ONE / 2);
-        let [x, y, z] = [0, 1, 2].map(|k| HOLDER[k] + 3 * out[k]);
+        let [x, y, z] = [0, 1, 2].map(|k| HOLDER[k] + 4 * out[k]);
         let eye = FixedVec3::from_blocks(x, y, z) + FixedVec3::new(half, half, half);
         // The turn that looks back at it: found, and not worked out, so that
         // nothing here knows which way a yaw goes round.
