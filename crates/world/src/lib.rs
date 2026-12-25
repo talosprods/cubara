@@ -47,6 +47,7 @@ pub use world::{
     placed_edits, simulation_box, ChunkEdits, EditMap, RegionEdits, RegionKey, World,
     WorldSnapshot, DEFAULT_SEED,
 };
+pub use worldgen::biome;
 pub use worldgen::canyon;
 pub use worldgen::climate;
 pub use worldgen::cracks;

@@ -6,6 +6,10 @@
 //! cargo run --release -p cubara-world --example climate_map -- time [seed]
 //! cargo run --release -p cubara-world --example climate_map -- shares
 //! cargo run --release -p cubara-world --example climate_map -- compare
+//! cargo run --release -p cubara-world --example climate_map -- lands <world seed> <x km> <z km> <dir>
+//! cargo run --release -p cubara-world --example climate_map -- mountain <world seed> <dir>
+//! cargo run --release -p cubara-world --example climate_map -- lands-shares
+//! cargo run --release -p cubara-world --example climate_map -- cost <world seed>
 //! cargo run --release -p cubara-world --example climate_map -- map <seed> <x km> <z km> <km> <dir>
 //! cargo run --release -p cubara-world --example climate_map -- --seed <n> --km 512 [--out <dir>]
 //! ```
@@ -20,7 +24,14 @@
 //! seed of the maps; `--seed <n> --km <km>` (the issue's form, decision 6) takes
 //! the seed of a *world*, as a player types it, and draws the `<km>` square round
 //! that world's origin into `--out` (default `.`).
+//!
+//! `lands`, `mountain`, `lands-shares` and `cost` are the biomes'
+//! (`docs/BIOMES.md`, `climate_map/lands.rs`): the ten lands from above, a
+//! mountain from the side, the shares of the lands over eight worlds and the
+//! cost of a column with the switch on and off.
 
+#[path = "climate_map/lands.rs"]
+mod lands;
 #[path = "map_regions/png.rs"]
 mod png;
 
@@ -548,6 +559,17 @@ fn main() {
         Some("quantiles") => quantiles(),
         Some("time") => time(arg(&a, 1, 1000u64)),
         Some("shares") => shares(),
+        Some("lands") => lands::lands(
+            arg(&a, 1, 7u64),
+            arg(&a, 2, 0.0),
+            arg(&a, 3, 0.0),
+            a.get(4).map_or(".", String::as_str),
+        ),
+        Some("mountain") => {
+            lands::mountain(arg(&a, 1, 7u64), a.get(2).map_or(".", String::as_str))
+        }
+        Some("lands-shares") => lands::lands_shares(),
+        Some("cost") => lands::cost(arg(&a, 1, 7u64)),
         Some("compare") => compare(),
         Some("strip") => strip(),
         Some("map") => map(
@@ -558,7 +580,8 @@ fn main() {
             a.get(5).map_or(".", String::as_str),
         ),
         _ => eprintln!(
-            "modes: quantiles | time [seed] | shares | compare | map <seed> <x km> <z km> <km> <dir> \
+            "modes: quantiles | time [seed] | shares | lands <world seed> <x km> <z km> <dir> \
+             | mountain <world seed> <dir> | lands-shares | cost <world seed> | compare | map <seed> <x km> <z km> <km> <dir> \
              | --seed <world seed> --km <km> [--out <dir>]"
         ),
     }
