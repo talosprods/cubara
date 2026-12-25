@@ -9818,10 +9818,10 @@ fn ten_grounds() {
         .collect();
     let shot = Shot {
         width: 1280,
-        height: 640,
+        height: 600,
         camera: Some((
-            glam::DVec3::new(41.0, 33.0, 57.0),
-            glam::Vec3::new(0.0, -0.66, -1.0),
+            glam::DVec3::new(41.0, 36.0, 50.0),
+            glam::Vec3::new(0.0, -1.0, -1.0),
         )),
         ..Shot::default()
     };
