@@ -693,39 +693,36 @@ fn a_wide_quad_turns_to_rock_with_its_fall() {
     assert_eq!(WorldGen::new(7).bare_rock(64, [999, 0, 0, 0]), [0.0, 0.0]);
 }
 
+/// The steepest wide quads the land itself has, by seed, as a search through 49 km
+/// square of each found them: they fall two and a half blocks a block over 32 blocks,
+/// where no other land of these worlds passes one.
+const STEEPEST: [(u64, [i32; 2]); 3] = [
+    (9_001, [21_024, -4_896]),
+    (77, [-14_464, -24_064]),
+    (1_234, [20_384, -24_512]),
+];
+
 /// **How much bare rock a slope of level 0 shows, by the fall of the wide quad over
-/// it**: what the far quads' line is drawn through ([`super::wears::bare_rock`]). In four
-/// worlds, the quads of a patch round each of the eight highest places of a coarse
-/// search; of each the share of its columns that wear bare rock and the share of
-/// the risers that is stone, beside what the quad itself says.
+/// it**: what the far quads' line is drawn through ([`super::wears::bare_rock`]). In three
+/// worlds, the patch round each one's steepest wide quad ([`STEEPEST`]); of each quad that
+/// is the land's own, no canyon's, the share of its columns that wear bare rock and the
+/// share of the risers that is stone, beside what the quad itself says.
 #[test]
 #[ignore = "a measurement; prints its table"]
 fn what_a_slope_bares() {
     let grounds = Arc::new(surfaces());
-    for level in [5, 6, 7, 8, 9] {
+    for level in [5, 6, 7] {
         let q = 1i32 << level;
         // By the fall in quarters of a block a block: quads, the sums of the shares and of their squares.
         let mut bins = std::collections::BTreeMap::<i32, [f64; 6]>::new();
-        for seed in [7, 77, 1_234, 9_001] {
+        for (seed, [x, z]) in STEEPEST {
             let gen = WorldGen::new(seed).with_biomes(Arc::clone(&grounds));
-            let mut spots: Vec<_> = (0..64 * 64)
-                .map(|k| [(k % 64 - 32) * 1_024, (k / 64 - 32) * 1_024])
-                .map(|[x, z]| (gen.surface_height(x, z), x, z))
-                .collect();
-            spots.sort_unstable_by_key(|spot| std::cmp::Reverse(spot.0));
-            let mut high: Vec<(i32, i32)> = Vec::new();
-            for (_, x, z) in spots {
-                let far = |&(a, b): &(i32, i32)| (a - x).abs().max((b - z).abs()) > 4_096;
-                if high.len() < 8 && high.iter().all(far) {
-                    high.push((x, z));
-                }
-            }
-            for (x, z) in high {
+            {
                 let key = PatchKey::new(level, x.div_euclid(32 * q), z.div_euclid(32 * q));
                 let patch = far::generate(&gen, key);
                 let [ox, oz] = key.origin().map(|v| v as i32);
-                for k in 0..64 {
-                    let (i, j) = (k % 8 * 4 + 1, k / 8 * 4 + 1);
+                for k in 0..256 {
+                    let (i, j) = (k % 16 * 2, k / 16 * 2);
                     let at = (j as usize + 1) * far::TOPS_SIDE + i as usize + 1;
                     let top = |k: usize| f64::from(patch.tops[k]);
                     let along = |step: usize| (top(at + step) - top(at - step)).abs();
@@ -734,6 +731,12 @@ fn what_a_slope_bares() {
                     let tile = gen.tiled([x0 - 2, z0 - 2], [x0 + q + 1, z0 + q + 1]);
                     let tile = tile.remembering();
                     let n = q.min(32);
+                    let own_land = WorldGen::sample_columns(x0, z0, q, 8)
+                        .filter(|&(x, z)| tile.column(x, z).cover == Cover::Land)
+                        .count();
+                    if own_land < 58 {
+                        continue;
+                    }
                     let bare = WorldGen::sample_columns(x0, z0, q, n)
                         .filter(|&(x, z)| grounds.get(tile.surface_at(x, z)).rock)
                         .count();
