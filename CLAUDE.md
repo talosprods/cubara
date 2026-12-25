@@ -88,8 +88,7 @@ active phase block by block, until it ends or a stop condition holds:
 1. `./scripts/next-block.sh` prints the next block and its issues. That is the
    order; do not derive your own.
 2. Read the issue. Its **Design decisions** are binding. A decision it lacks is a
-   defect in the issue: fix the issue first, also when the gap is in the gameplay
-   ("Who decides").
+   defect in the issue: fix the issue first ("Who decides").
 3. Branch, implement, test, `cargo fmt`, clippy, the check scripts above, PR, wait
    for CI, merge, delete the branch, close the issue.
 4. Does the block matter for speed? `cargo run --release -- --bench 64`, and the
@@ -99,8 +98,7 @@ active phase block by block, until it ends or a stop condition holds:
 
 **Stop and report, rather than pushing through, when:**
 
-- no work is left that can go on without the owner. A gap in the design is not
-  that: fill it ("Who decides");
+- no work is left that can go on without the owner (a gap in the design is not that);
 - the exit gate is out of reach and the design doc's levers are used up;
 - a block needs a decision that contradicts the phase's design doc. Say so in the
   PR and change the doc in that PR, with the reasoning; never diverge silently;
@@ -130,8 +128,11 @@ stands here**; a session's own memory keeps only what is about its own machine.
   another one asks.
 - **Never break off running work**, also not for "wrap up" or "switch off": finish
   the piece, push, then stop. Commit and push after every step.
-- **Fetch before you start**, and bring a checkout that is only behind up to date:
-  fast-forward only, in a clean folder, never the folder of a game that is running.
+- **Syncing with GitHub is the first and the last thing every session does**
+  (2026-12-25), so that nothing is done twice. First: fetch, look which branches and
+  PRs are open, and fast-forward a checkout that is only behind (clean, and not the
+  folder of a game that is running). Last: push everything. What does not work yet
+  goes to a branch `wip/<topic>`, with what is missing in the commit message.
 
 ## Talking to him
 
@@ -206,8 +207,7 @@ keystrokes such as AppleScript that land on whatever has focus.
   `saves/settings.ron`: `cargo run --release -- --world "$TEMP/cubara-gui-test/world"`
   (settings go beside it, in `<dir>/../settings.ron`).
 - **Only in a window you started yourself.** He may be playing in his.
-- **It finds things; it does not prove them.** What it turns up becomes an automated
-  test or a golden image before the fix lands.
+- **It finds things, it proves nothing**: a test or a golden image comes with the fix.
 - **Look before you call it better**: a change a player sees is looked at from the
   ground, where a player stands, and the report starts with its flaws.
 
