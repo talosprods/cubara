@@ -1199,7 +1199,9 @@ impl WorldGen {
         debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         let rock = maps.canyon_rock();
         let cracks = Some(CrackCaves::over(&maps));
-        let surfaces = maps.grounds();
+        let surfaces = maps
+            .rider()
+            .and_then(|r| r.downcast::<biome::Surfaces>().ok());
         Self {
             seed,
             maps,
@@ -1223,7 +1225,7 @@ impl WorldGen {
     /// the water on it too, and a biome for every column. Without it not one bit
     /// differs. Asked where a generator is made, before any job's share of it.
     pub fn with_biomes(self, surfaces: std::sync::Arc<biome::Surfaces>) -> Self {
-        let mut with = Self::with_maps(self.seed, self.maps.with_grounds(surfaces));
+        let mut with = Self::with_maps(self.seed, self.maps.with_rider(surfaces));
         // A generator without caves (the picture tests' land) keeps none.
         if self.cracks.is_none() {
             with.cracks = None;

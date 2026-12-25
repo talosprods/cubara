@@ -40,7 +40,6 @@ use super::river_line::LineEnv;
 use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
 use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
-use crate::worldgen::biome::Surfaces;
 use crate::worldgen::canyon::calm::{self, Calm, Calms};
 use crate::worldgen::canyon::ground::{ground_alone, Patch};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
@@ -79,6 +78,9 @@ pub fn lod_level(q: i32) -> usize {
     }
 }
 
+/// Something the maps carry and never look into.
+pub(crate) type Rider = Arc<dyn std::any::Any + Send + Sync>;
+
 /// The maps of one seed: its steepness, its land field and the cache of regions.
 pub struct Maps {
     seed: u64,
@@ -116,8 +118,9 @@ pub struct Maps {
     /// then those layers, and the ground's heights that say how far rock is from the
     /// open. Off in the game, and then no job reads or prepares more than without.
     layers: Option<Layered>,
-    /// The table of grounds of a world with biomes; empty in every other.
-    grounds: std::sync::OnceLock<Arc<Surfaces>>,
+    /// What a world over these maps carries along for its generators; empty in
+    /// most. The maps do not know what it is, so they cannot read it.
+    rider: std::sync::OnceLock<Rider>,
     /// The climate of the squares last asked column by column.
     kept_climate: KeptClimate,
     /// These maps themselves, for what makes a canyon's record: the river query
@@ -303,7 +306,7 @@ impl Maps {
             basin_levels: Default::default(),
             layers: layers.then(Layered::default),
             kept_climate: Default::default(),
-            grounds: Default::default(),
+            rider: Default::default(),
             me: me.clone(),
         })
     }
@@ -315,20 +318,19 @@ impl Maps {
         self.anew_with_biomes(None)
     }
 
-    /// [`with_biomes`](Self::with_biomes), and **the table of grounds travels
-    /// with them**, as the caves' switch does: whoever builds a generator over
-    /// these maps (the far terrain, a client's copy of the world) has the same
-    /// ground.
-    pub(crate) fn with_grounds(&self, grounds: Arc<Surfaces>) -> Arc<Self> {
-        self.anew_with_biomes(Some(grounds))
+    /// [`with_biomes`](Self::with_biomes), and **`rider` travels with them**:
+    /// whoever builds a generator over these maps (the far terrain, a client's
+    /// copy of the world) is handed the same.
+    pub(crate) fn with_rider(&self, rider: Rider) -> Arc<Self> {
+        self.anew_with_biomes(Some(rider))
     }
 
-    /// The table of grounds of a world with biomes.
-    pub(crate) fn grounds(&self) -> Option<Arc<Surfaces>> {
-        self.grounds.get().cloned()
+    /// What travels with these maps.
+    pub(crate) fn rider(&self) -> Option<Rider> {
+        self.rider.get().cloned()
     }
 
-    fn anew_with_biomes(&self, grounds: Option<Arc<Surfaces>>) -> Arc<Self> {
+    fn anew_with_biomes(&self, rider: Option<Rider>) -> Arc<Self> {
         let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         let mut rules = self.land.rules();
         rules.climate = true;
@@ -340,9 +342,9 @@ impl Maps {
             [lakes, canyons, layers],
             rules,
         );
-        if let Some(grounds) = grounds {
+        if let Some(rider) = rider {
             // New maps: nothing has been set.
-            let _ = maps.grounds.set(grounds);
+            let _ = maps.rider.set(rider);
         }
         maps
     }

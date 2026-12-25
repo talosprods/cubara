@@ -166,7 +166,7 @@ fn plain_surfaces(registry: &BlockRegistry) -> Surfaces {
 /// **The new path carries what there is and changes nothing**: the same blocks
 /// and the same far faces, the ground's number aside.
 #[test]
-fn the_world_is_unchanged_with_one_biome() {
+fn one_biome_leaves_every_block_as_it_was() {
     let registry = blocks();
     let terrain = terrain(&registry);
     let plain = WorldGen::new(7);

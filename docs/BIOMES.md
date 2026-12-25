@@ -559,7 +559,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 2 | `the_lines_on_a_mountain` (the table of §4.3, to 10 blocks) | the fall is written down twice, or the swing grows with height again |
 | 2 | `a_range_dries_the_land_behind_it` (§4.4) | the shadow's term is lost |
 | 2 | `a_new_biome_is_one_file`, `the_nearest_biome_wins` | a name or an order stands in the code |
-| 3 | `the_world_is_unchanged_with_one_biome` (to the bit) | the new path changes what it should only carry |
+| 3 | `one_biome_leaves_every_block_as_it_was` (to the bit) | the new path changes what it should only carry |
 | 3 | `the_far_ground_is_the_near_ground_at_the_join` (95% the same surface, colour within 3 of 255) | the far terrain gets a rule of its own |
 | 3 | `a_far_face_keeps_its_fields` (32 ids at the lowest and the highest ground) | the 5 bits run into their neighbour |
 | 3 | `rules_come_before_biomes` | a bed or a beach is grass |
