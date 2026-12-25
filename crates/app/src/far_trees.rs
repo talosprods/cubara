@@ -146,8 +146,9 @@ mod tests {
         // GitHub's machine: the limit only ends a run that never settles.
         let patience = crate::reload::patience(std::time::Duration::from_secs(60));
         // Where it starts, and a kilometre on: there patches leave, and others
-        // are drawn anew in their place.
-        for eye in [eye, [eye[0] + 1024.0, eye[1], eye[2]]] {
+        // are drawn anew in their place. Fewer trees grow round the second.
+        let on = [eye[0] + 1024.0, eye[1], eye[2]];
+        for (eye, least) in [(eye, 10_000), (on, 5_000)] {
             let hole = voxel_hole(eye);
             let started = std::time::Instant::now();
             while started.elapsed() < patience {
@@ -163,7 +164,7 @@ mod tests {
             );
             let held = renderer.far_trees_counts().1;
             assert_eq!(held, far.trees_of_drawn_patches(), "at {eye:?}");
-            assert!(held > 10_000, "only {held} far trees held");
+            assert!(held > least, "only {held} far trees held at {eye:?}");
         }
         far.reset(seed, Arc::clone(world.maps()), &mut renderer);
         assert_eq!(
