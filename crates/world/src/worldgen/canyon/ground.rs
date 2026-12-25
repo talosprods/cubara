@@ -29,7 +29,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use super::floor::Under;
+use super::floor::{Under, Water};
 use super::walls::Walls;
 use super::{Canyon, CellPlan};
 use crate::worldgen::Cover;
@@ -50,19 +50,16 @@ const UNSET: i64 = i64::MIN;
 /// A kept tilt of a column no canyon lifts.
 const NO_ROCK: i64 = i64::MAX;
 
-/// **What the canyons make of a column**: its ground, what that wears, and the
-/// canyon's own water.
+/// **What the canyons make of a column**: its ground, what that wears, and what they say
+/// of the water on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shaped {
     /// The ground, 1/256 block above the sea.
     pub ground: i32,
     pub cover: Cover,
-    /// The highest block of the canyon's own water, blocks above the sea, where the
-    /// canyon's floor decides the water ([`Under::level`]): the column holds that
-    /// water where its ground lies under it, and never a river's.
-    pub level: Option<i32>,
-    /// A brook of the land runs out into that water here ([`Under::brooks`]).
-    pub brooks: bool,
+    /// [`Water::Land`]: a river of the land stands here where the ground is its own bed.
+    /// Else the canyon alone says what stands here ([`Water::meets`]).
+    pub water: Water,
 }
 
 impl Shaped {
@@ -71,8 +68,7 @@ impl Shaped {
         Shaped {
             ground,
             cover: Cover::Land,
-            level: None,
-            brooks: false,
+            water: Water::Land,
         }
     }
 
@@ -84,28 +80,21 @@ impl Shaped {
         Shaped {
             ground: under.ground,
             cover: under.cover,
-            level: under.level,
-            brooks: under.brooks,
+            water: under.water,
         }
     }
 
-    /// In one word, as a patch keeps it: the cover's byte, whether the canyon
-    /// decides the water, that water's height and whether brooks run out into it, and
-    /// the ground.
+    /// In one word, as a patch keeps it: the cover's byte, the water's 19 bits, and from
+    /// bit 32 on the ground.
     fn pack(self) -> i64 {
-        let water = self
-            .level
-            .map_or(0, |y| 1 << 16 | i64::from(y as i16 as u16));
-        let brooks = i64::from(self.brooks) << 17;
-        i64::from(self.ground) << 32 | (brooks | water) << 8 | self.cover as i64
+        i64::from(self.ground) << 32 | i64::from(self.water.pack()) << 8 | self.cover as i64
     }
 
     fn unpack(v: i64) -> Shaped {
         Shaped {
             ground: (v >> 32) as i32,
             cover: Cover::from_u8((v & 0xff) as u8),
-            level: ((v >> 24) & 1 != 0).then_some(i32::from((v >> 8) as u16 as i16)),
-            brooks: (v >> 25) & 1 != 0,
+            water: Water::unpack((v >> 8 & 0xff_ffff) as u32),
         }
     }
 }
@@ -113,7 +102,9 @@ impl Shaped {
 /// The lowest of the terms of pieces `wins` and the lifted land `plateau` at a
 /// column of tilt `t` over a floor `under`: the floor where a term of the land gives
 /// it, and else the wall. On the trunk's own floor that floor goes first, whichever
-/// line won the column's square: a side canyon's line runs on over it to the river.
+/// line won the column's square: a side canyon's line runs on over it to the river. What
+/// the floor says of the water holds at the wall's foot too, or a river of the land would
+/// stand there beside it.
 fn settle(
     walls: &Walls,
     wins: &[u32],
@@ -132,8 +123,9 @@ fn settle(
         return Shaped::floor(under, plateau);
     }
     Shaped {
+        ground,
         cover,
-        ..Shaped::land(ground)
+        water: under.water.at_a_wall(),
     }
 }
 

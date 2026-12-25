@@ -97,8 +97,10 @@ pub enum Beside {
 }
 
 /// One cell of a slice's **water** mask: which way the water's face looks,
-/// and how far its upper edge is lowered. Two cells merge only when they are
-/// equal, so faces with different drops never share a quad.
+/// how far its upper edge is lowered, and at which corners it is not. Two
+/// cells merge only when they are equal, so faces with different drops never
+/// share a quad; and two side by side with the same corners up have them along
+/// the whole edge, which is one line still.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WaterCell {
     /// 0 = no water face here, +1 = faces toward +axis, -1 = toward -axis.
@@ -107,9 +109,17 @@ struct WaterCell {
     /// not water, else 0. On a top face every corner is lowered by it, on a
     /// side face the two upper corners; a bottom face has none.
     drop: u8,
+    /// The corners that stay at the top of the cell all the same
+    /// ([`meet_higher_water`]), a bit each: 1 for a step along the slice's `u`
+    /// and 2 for one along its `v`, counted together.
+    up: u8,
 }
 
-const NO_WATER_FACE: WaterCell = WaterCell { sign: 0, drop: 0 };
+const NO_WATER_FACE: WaterCell = WaterCell {
+    sign: 0,
+    drop: 0,
+    up: 0,
+};
 
 /// What a node's mesh needs to morph toward the next coarser level of detail
 /// (issue #380's study, 2026-11-20: CDLOD geomorphing on the height field):
@@ -729,6 +739,19 @@ pub(crate) fn greedy_mesh_morph(
         }
     };
 
+    // Whether water stands in a cell of the lattice or beside it. Water that
+    // runs does not: its sheet comes down to the lower surface itself
+    // (`stream.rs`). (Across a border the neighbour's word is all there is, and
+    // that is one for both.)
+    let stands = |x: i32, y: i32, z: i32| -> bool {
+        if x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2] {
+            return beside(x, y, z) == Beside::Water;
+        }
+        let id = block_at(x, y, z);
+        let runs = || scale == [1; 3] && crate::stream::runs(ctx.registry.fluid_state(id));
+        ctx.registry.is_water(id) && !runs()
+    };
+
     // Whether a cell solidly shades its neighbours' faces: the lattice's own
     // blocks inside it, and across its edge -- on one axis or several, for a
     // corner diagonal to the node -- what `outside_solid` says the neighbour
@@ -939,6 +962,7 @@ pub(crate) fn greedy_mesh_morph(
             // And the water's, the same way; the merge leaves the mask
             // empty for the next slice.
             if any_water {
+                meet_higher_water(&mut water_mask, (d, u, v), (nu, nv), pos[d], &stands);
                 merge_mask(
                     &mut water_mask,
                     (nu, nv),
@@ -1069,12 +1093,58 @@ fn water_face(
         } else {
             0
         },
+        up: 0,
+    }
+}
+
+/// **Where two waters stand a block apart, the lower one comes up to the foot
+/// of the higher.** Lowered there as everywhere else, it leaves the top of the
+/// higher one's bed bare between the two, two sixteenths of a block all along
+/// the step: from near by a line of sand across the river, and from far off a
+/// row of single dots. So of every lowered face in `mask` the corners stay at
+/// the top of the cell where water `stands` in the row above, in one of the
+/// four columns round the corner: a corner belongs to all of them, and every
+/// face that ends there says the same of it.
+fn meet_higher_water(
+    mask: &mut [WaterCell],
+    (d, u, v): (usize, usize, usize),
+    (nu, nv): (i32, i32),
+    plane: i32,
+    stands: impl Fn(i32, i32, i32) -> bool,
+) {
+    // The tops of a slice lie in one row, and over nearly all water there is none.
+    if d == 1 && !(-1..=nv).any(|x| (-1..=nu).any(|z| stands(x, plane, z))) {
+        return;
+    }
+    for j in 0..nv {
+        for i in 0..nu {
+            let cell = &mut mask[(j * nu + i) as usize];
+            if cell.drop == 0 {
+                continue;
+            }
+            for (bit, (a, b)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                // A side's row is its cell's: only its upper corners lie at the surface.
+                let upper = match d {
+                    0 => a == 1,
+                    1 => true,
+                    _ => b == 1,
+                };
+                let mut at = [0; 3];
+                (at[d], at[u], at[v]) = (plane, i + a, j + b);
+                let [x, y, z] = at;
+                let round = [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)];
+                if upper && round.into_iter().any(|(x, z)| stands(x, y, z)) {
+                    cell.up |= 1 << bit;
+                }
+            }
+        }
     }
 }
 
 /// Emit one merged quad of the water mesh: [`push_quad`]'s corners and tile
 /// coordinates, as water vertices ([`Vertex::with_drop`]). A top face is
-/// lowered whole, a side face along its upper edge.
+/// lowered whole, a side face along its upper edge, but for the corners that
+/// stay up.
 fn push_water_quad(
     mesh: &mut Mesh,
     (d, u, v): (usize, usize, usize),
@@ -1088,7 +1158,9 @@ fn push_water_quad(
     let top = verts.iter().map(|c| c[1]).max().unwrap_or(0);
     let start = mesh.vertices.len() as u32;
     for (c, (cu, cv)) in verts.iter().zip(uvs) {
-        let drop = if d == 1 || c[1] == top {
+        let bit = u8::from(c[u] > i) + 2 * u8::from(c[v] > j);
+        let up = cell.up >> bit & 1 == 1;
+        let drop = if (d == 1 || c[1] == top) && !up {
             cell.drop as u32
         } else {
             0
@@ -4258,6 +4330,97 @@ mod tests {
                 assert!(!v.is_latent());
                 assert_eq!(v.tex_layer(), 0);
             }
+        }
+
+        /// Two waters a block apart, the higher one over a bed that ends with
+        /// it. All along the step and round its corner the lower one comes up to
+        /// the foot of the higher one's side, so nothing of that bed shows
+        /// between the two; everywhere else it is lowered.
+        #[test]
+        fn the_lower_of_two_waters_comes_up_to_the_foot_of_the_higher() {
+            let (registry, water, _) = wet_registry();
+            let pools = Chunk::from_fn(|x, y, z| match (x < 6 && z < 9, y) {
+                (true, 0..=3) | (false, 0..=2) => BlockId::STONE,
+                (true, 4) | (false, 3) => water,
+                _ => BlockId::AIR,
+            });
+            let mesh = pools.build_node_mesh(&ctx(&registry)).water;
+            let on_the_step = |v: &Vertex| (v.x() == 6 && v.z() <= 9) || (v.z() == 9 && v.x() <= 6);
+            let mut met = 0;
+            for v in &mesh.vertices {
+                let want = match (v.face(), v.y()) {
+                    (Face::PosY, 4) if on_the_step(v) => {
+                        met += 1;
+                        0
+                    }
+                    (Face::PosY, _) => WATER_SURFACE_DROP_16THS,
+                    // The sides: the step's from the lower surface to the higher, and
+                    // the chunk's own from the lower one's bed or the higher's.
+                    (_, 5) => WATER_SURFACE_DROP_16THS,
+                    (_, 4) if on_the_step(v) => 0,
+                    (_, 4) if v.x() < 6 && v.z() < 9 => 0,
+                    (_, 4) => WATER_SURFACE_DROP_16THS,
+                    _ => 0,
+                };
+                assert_eq!(
+                    v.drop_16ths(),
+                    want,
+                    "{:?} {} {} {}",
+                    v.face(),
+                    v.x(),
+                    v.y(),
+                    v.z()
+                );
+            }
+            // One quad along either side of the step and one at its corner: what has the
+            // same corners up is still one face.
+            assert_eq!(met, 5, "corners on the step");
+            // The whole of either surface, once.
+            let area = |y: u32| -> u32 {
+                let tops = facing(&mesh, Face::PosY);
+                let at = tops.iter().filter(|q| q.2 == [y, y]);
+                at.map(|q| (q.1[1] - q.1[0]) * (q.3[1] - q.3[0])).sum()
+            };
+            assert_eq!((area(4), area(5)), (256 - 54, 54));
+        }
+
+        /// The same where the higher water is the neighbour's, and only where it
+        /// stands: at the border's corners and no farther in.
+        #[test]
+        fn a_neighbours_higher_water_is_met_at_the_border() {
+            let (registry, water, _) = wet_registry();
+            let inside = |v: i32| (0..16).contains(&v);
+            let mesh = greedy_mesh_morph(
+                [16; 3],
+                [1; 3],
+                |x, y, z| {
+                    if y == 3 && inside(x) && inside(z) {
+                        water
+                    } else {
+                        BlockId::AIR
+                    }
+                },
+                |_, _, _| false,
+                |_, _, _| false,
+                |_, _, _| false,
+                |x, y, z| match (x, y, z) {
+                    (-1, 4, 0..=7) | (_, 3, _) => Beside::Water,
+                    _ => Beside::Open,
+                },
+                &ctx(&registry),
+                None,
+            )
+            .water;
+            let mut met = std::collections::HashSet::new();
+            for v in mesh.vertices.iter().filter(|v| v.face() == Face::PosY) {
+                let up = v.x() == 0 && v.z() <= 8;
+                let want = if up { 0 } else { WATER_SURFACE_DROP_16THS };
+                assert_eq!(v.drop_16ths(), want, "at {} {}", v.x(), v.z());
+                if up {
+                    met.insert(v.z());
+                }
+            }
+            assert!(met.contains(&0) && met.contains(&8), "{met:?}");
         }
 
         /// Water under a ceiling has no top face -- the stone above draws

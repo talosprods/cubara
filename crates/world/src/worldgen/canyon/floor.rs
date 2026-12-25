@@ -29,6 +29,12 @@
 //! block under the surface from wall to wall, which is the way across for who has no
 //! boat.
 //!
+//! **The word on the water goes ahead of the hand on the ground** ([`Water`]). Where the
+//! land's river comes to a floor two rules of water meet, and a bank that the one lowers
+//! beside the water of the other lets it hang in the air. So from the edge of the floor
+//! inwards the floor first says how the land's water stands, and only from the next
+//! column on may it lower the land ([`Floor::next`]).
+//!
 //! Floats with `+ - * /`, `sqrt` and `floor` only (Rule 1). Every number is chosen,
 //! not derived, and those that decide the look are PROVISIONAL.
 
@@ -134,9 +140,8 @@ const DEEP: f64 = 8.0;
 /// The level of a floor without water ([`Under::level`]): no ground lies under it.
 pub(crate) const NEVER: i32 = i16::MIN as i32;
 
-/// What [`Node::along`] counts from on a dry floor, where it holds the level of the river
-/// that ends there, 1/16 block, and 0 where no water ever stands: blocks above the sea.
-const LOW: i32 = -1_024;
+/// All of a share: of the floor in the ground, and of a dry one in the water.
+const WHOLE: i32 = 255;
 
 /// How much more along one node than the next says that they lie beside two rivers, in
 /// steps of [`Node::along`].
@@ -153,7 +158,9 @@ const GREEN_FROM: i32 = 300;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Node {
     /// How far up the canyon it lies from where the water leaves it, in steps of
-    /// [`ALONG`] blocks.
+    /// [`ALONG`] blocks. On a dry floor how far inside its edge: the land's river comes no
+    /// farther than [`WHOLE`], and there the bed it left begins to be cut, to its full depth
+    /// at twice that.
     along: u16,
     /// The river's bed, or a bar's ground, against the water's level, 1/16 block; on
     /// a dry floor the bed the river left, against the sea's.
@@ -204,6 +211,118 @@ pub struct Floor {
 /// A cell the floor does not reach.
 const NO_CELL: u32 = u32::MAX;
 
+/// What the canyon says of the water in a column, all heights in blocks above the sea.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Water {
+    /// Nothing: a river of the land runs there as it does without the canyon.
+    Land,
+    /// The edge of a floor with water: a river of the land goes on at this level, and the
+    /// ground beside it is its bank.
+    Taken(i32),
+    /// The canyon's own up to this level, wherever the ground lies under it.
+    Pool(i32),
+    /// The same, and a brook of the land comes to it in a channel a block under its level,
+    /// or it would end on the sand beside it.
+    Joined(i32),
+    /// The edge of a dry floor: a river of the land stands still.
+    Stands,
+    /// Behind that, and under fallen rock: a bar a block over the river of the land.
+    Bar,
+    /// A wall, or the floor of a side canyon: a pool may reach it, a river of the land no
+    /// more.
+    Wall(i32),
+}
+
+impl Water {
+    /// The same for a column whose ground the walls' rule gives and not the floor.
+    pub(super) fn at_a_wall(self) -> Water {
+        match self {
+            Water::Land => Water::Land,
+            Water::Taken(_) | Water::Stands | Water::Bar => Water::Bar,
+            Water::Pool(level) | Water::Joined(level) | Water::Wall(level) => Water::Wall(level),
+        }
+    }
+
+    /// The same under rock that fell from the walls.
+    fn under_rock(self) -> Water {
+        match self {
+            Water::Pool(level) | Water::Joined(level) => Water::Pool(level),
+            _ => Water::Bar,
+        }
+    }
+
+    /// Whether the dry ground beside this water is the canyon's river's: its beach.
+    pub(crate) fn has_a_beach(self) -> bool {
+        match self {
+            Water::Taken(_) | Water::Joined(_) => true,
+            Water::Pool(level) => level != NEVER,
+            _ => false,
+        }
+    }
+
+    /// **The surface block of a column, and the highest block of the water on it**: its
+    /// ground is `ground` by the canyon's rule, and `land` is the river of the land in it,
+    /// if there is one: its bed, its highest block and how full that is, sixteenths.
+    ///
+    /// Beside a river of the land its bank stands as high as its water, and its water falls
+    /// a block at a step. So whatever is dry here stands over the water next to it:
+    /// a bank that is not lowered, and in the river's own bed a bar a block over it.
+    pub(crate) fn meets(self, ground: i32, land: Option<(i32, i32, u8)>) -> (i32, Option<i32>) {
+        let stands = |level: i32| {
+            if ground < level {
+                (ground, Some(level))
+            } else {
+                (ground, None)
+            }
+        };
+        match (self, land) {
+            (Water::Land, _) => unreachable!("the land's own river"),
+            // Never over its own level: its banks are no higher.
+            (Water::Taken(level), Some((bed, top, _))) => {
+                let level = level.min(top);
+                (bed.min(level - 1), Some(level))
+            }
+            (Water::Taken(level), None) => (ground.max(level), None),
+            (Water::Joined(level), Some(_)) => (ground.min(level - 1), Some(level)),
+            (Water::Pool(level) | Water::Joined(level) | Water::Wall(level), _) => stands(level),
+            // It stands full where it ran in part: at the block nearest to that.
+            (Water::Stands, Some((_, top, fill))) if ground <= top => {
+                let level = if fill <= 8 { top - 1 } else { top };
+                (ground.min(level - 1), Some(level))
+            }
+            (Water::Stands | Water::Bar, Some((_, top, _))) => (ground.max(top + 1), None),
+            (Water::Stands | Water::Bar, None) => (ground, None),
+        }
+    }
+
+    /// In 19 bits, as a patch keeps it.
+    pub(super) fn pack(self) -> u32 {
+        let (kind, level) = match self {
+            Water::Land => (0, 0),
+            Water::Taken(level) => (1, level),
+            Water::Pool(level) => (2, level),
+            Water::Joined(level) => (3, level),
+            Water::Stands => (4, 0),
+            Water::Bar => (5, 0),
+            Water::Wall(level) => (6, level),
+        };
+        kind << 16 | u32::from(level as i16 as u16)
+    }
+
+    pub(super) fn unpack(v: u32) -> Water {
+        let level = i32::from(v as u16 as i16);
+        match v >> 16 & 7 {
+            0 => Water::Land,
+            1 => Water::Taken(level),
+            2 => Water::Pool(level),
+            3 => Water::Joined(level),
+            4 => Water::Stands,
+            5 => Water::Bar,
+            _ => Water::Wall(level),
+        }
+    }
+}
+
 /// The land under a canyon's walls at one column, for the walls' rule to start from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Under {
@@ -213,12 +332,8 @@ pub(crate) struct Under {
     pub ground: i32,
     /// What it wears.
     pub cover: Cover,
-    /// The highest block of the canyon's own water, blocks above the sea, where the
-    /// canyon decides the water: the river's own is then not drawn.
-    pub level: Option<i32>,
-    /// A brook of the land runs out into that water in a channel a block under its
-    /// level, or it would end on the sand beside it.
-    pub brooks: bool,
+    /// What the floor says of the water.
+    pub water: Water,
     /// The column lies on the trunk's own floor, whole blocks inside its edge.
     pub inside: bool,
 }
@@ -230,8 +345,7 @@ impl Under {
             land: g,
             ground: g,
             cover: Cover::Land,
-            level: None,
-            brooks: false,
+            water: Water::Land,
             inside: false,
         }
     }
@@ -313,6 +427,12 @@ impl Floor {
         })
     }
 
+    /// The most a share that goes from 0 to `all` differs between a column and the next: it
+    /// is mixed from the nodes, [`Floor::step`] blocks apart, and rounded down.
+    fn next(&self, all: i32) -> i32 {
+        all / self.step + 1
+    }
+
     /// The pool at `along`, and the least its bed may lie against its level there,
     /// 1/256 block: a block under it at a lip, and deeper away from one.
     fn pool(&self, along: i32) -> (i32, i32) {
@@ -342,9 +462,10 @@ impl Floor {
         // (Inside a sharp bend of the line the mix lies nearer to it than the column, a
         // quarter of a step at most: so much is left to the walls' rule.)
         out.inside = n.edge >= self.step / 4;
-        let share = |own: i32| {
-            let all = (i64::from(own) - i64::from(g)) * i64::from(n.cut);
-            (i64::from(g) + all.div_euclid(255)) as i32
+        // The ground `cut` of the way from the valley's to the floor's own.
+        let share = |own: i32, cut: i32| {
+            let all = (i64::from(own) - i64::from(g)) * i64::from(cut);
+            (i64::from(g) + all.div_euclid(i64::from(WHOLE))) as i32
         };
         // What the floor wears away from its water.
         let away = match self.kind {
@@ -363,20 +484,34 @@ impl Floor {
                     _ => Cover::RedSand,
                 };
             }
-            out.ground = share(n.bed);
-            if n.cut.max(n.own) > 0 {
-                // Where a river ends: still, and as high as it ran in.
-                out.level = Some(match n.along / (2 * ALONG) {
-                    0 => NEVER,
-                    still => still.div_euclid(16) + LOW,
-                });
-            }
+            let inside = n.along / (2 * ALONG);
+            out.water = match inside {
+                0 => Water::Land,
+                _ if inside < WHOLE - self.next(2 * WHOLE) => Water::Stands,
+                _ if inside < WHOLE => Water::Bar,
+                _ => Water::Pool(NEVER),
+            };
+            // Not a bank lowered where the land's river still stands, and from there on
+            // little by little.
+            let bed = share(n.bed, n.cut);
+            out.ground = if bed < g {
+                share(bed, (inside - WHOLE).clamp(0, WHOLE))
+            } else {
+                bed
+            };
         } else if n.cut > 0 {
             let (level, least) = self.pool(n.along);
-            out.ground = share(level * 256 + n.bed.max(least));
-            out.level = Some(level);
-            // (A river from wall to wall takes in the brooks' whole way.)
-            out.brooks = self.kind == FloorKind::Green;
+            let edge = self.next(WHOLE);
+            (out.ground, out.water) = if n.cut <= edge {
+                (g.max(level * 256), Water::Taken(level))
+            } else {
+                let cut = (n.cut - edge) * WHOLE / (WHOLE - edge);
+                let ground = share(level * 256 + n.bed.max(least), cut);
+                // (A river from wall to wall takes in the brooks' whole way.)
+                let joined = self.kind == FloorKind::Green || n.cut < WHOLE;
+                let water = if joined { Water::Joined } else { Water::Pool };
+                (ground, water(level))
+            };
             // Its bed, the sand along its edge, and what is green behind that.
             let over = out.ground - level * 256;
             if n.cut >= 128 {
@@ -391,7 +526,7 @@ impl Floor {
         if n.scree >= 128 {
             out.ground = out.ground.saturating_add(n.scree);
             out.cover = Cover::Rubble;
-            out.brooks = false;
+            out.water = out.water.under_rock();
         }
         out
     }
@@ -417,6 +552,15 @@ impl Floor {
 
 #[cfg(test)]
 impl Floor {
+    /// The first and the last column the record lies over.
+    pub(crate) fn area(&self) -> [[i32; 2]; 2] {
+        let last = |o: i32, n: usize| o + n as i32 * LIST - 1;
+        [
+            [self.x0, self.z0],
+            [last(self.x0, self.w), last(self.z0, self.h)],
+        ]
+    }
+
     /// How far up the canyon column `(x, z)` lies, half blocks, where the canyon's
     /// own river is.
     pub(crate) fn along(&self, x: i32, z: i32) -> Option<i32> {

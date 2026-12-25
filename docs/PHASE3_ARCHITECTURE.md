@@ -10275,14 +10275,27 @@ to wall, so whoever has no boat can wade across there and walk on up
 (`every_lip_can_be_waded_and_walked_up`). Where the river falls faster than its pools can follow,
 it keeps its own channel.
 
-**What runs into it.** A side river that comes in from outside the lifted land runs on into the
-pool (`a_side_river_runs_on_into_the_water`), and so does every brook of the land that crosses a
-green floor: from where the floor's own river begins to shape the ground, the brook's channel
-holds that river's water (`a_brook_runs_out_into_its_river`). On a dry floor a side river ends in
-still water behind a bar at the canyon's edge, as the river itself does at both ends of the canyon
-(`the_rivers_end_at_its_edge`). A side canyon that begins on the lifted land brings no water, so
-it has no such bar before its mouth. No water stands over the ground beside it, but at a lip,
-where the higher pool ends a block over the lower one's bank (`no_water_hangs`).
+**What runs into it.** On the floor the floor alone says what stands in a column, and the land's
+river hands its water over at the edge (`floor::Water`). That word goes ahead of what the floor does
+to the ground: in the outermost columns the land's river already stands at the floor's level and its
+banks are still the land's, and only from the next column on is the ground cut. Where both began in
+one column, a bank was lowered beside water that ran on by the land's rule, and the water hung over
+it. The rule alone is held for every pair of columns (`where_two_rules_of_water_meet_nothing_hangs`)
+and each canyon at every place where waters meet (`no_water_hangs`,
+`no_column_is_dry_between_two_in_the_water`): water stands over the ground beside it only at a lip,
+where the higher pool ends a block over the lower one's bank.
+
+So a side river that comes in from outside the lifted land runs on into the pool
+(`a_side_river_runs_on_into_the_water`), and so does every brook of the land that crosses a green
+floor, in a channel a block deep (`a_brook_runs_out_into_its_river`). On a dry floor the land's river
+stands still at the edge and ends against a bar a block over it, at both ends of the canyon and where
+a side river comes in (`the_rivers_end_at_its_edge`). At a wall's foot and under fallen rock no water
+of the land stands any more. A side canyon that begins on the lifted land brings none.
+
+**At a lip** two waters stand a block apart. The lower one's surface comes up to the foot of the
+higher one's side there (`voxel.rs`, `meet_higher_water`): lowered by two sixteenths as everywhere
+else, it left that much of the ford's sand bare, from far off a row of single dots across the river.
+The same goes for every step of a river of the land.
 
 **Caves and trees.** No cave opens in the sand or in an island of such a river
 (`no_cave_opens_in_an_island_or_a_beach`); one under its bed is flooded, as the sea's are. Trees

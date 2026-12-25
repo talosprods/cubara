@@ -1451,22 +1451,22 @@ impl WorldGen {
         let (carved, river) = self.carved_at(x, z);
         let shaped = self.with_canyons(carved, x, z);
         let (lifted, cover) = (shaped.ground.div_euclid(256), shaped.cover);
-        if let Some(level) = shaped.level {
-            // A canyon's own floor, and its own water: still, in the pools of its
-            // river (§12.21.13), and in the mouth of a brook that comes to them.
-            let brook = shaped.brooks && river.is_some_and(|b| b.water.is_some());
-            let (lifted, cover) = if brook && lifted >= level {
-                (level - 1, Cover::Sand)
-            } else {
-                (lifted, cover)
+        if shaped.water != canyon::floor::Water::Land {
+            // A canyon's own floor (§12.21.13): it says what stands here, still, and what
+            // becomes of a river of the land.
+            let land = river.and_then(|b| b.water.map(|(top, fill)| (b.surface, top, fill)));
+            let (ground, water) = shaped.water.meets(lifted, land);
+            let beach = water.is_none() && shaped.water.has_a_beach();
+            let cover = match ground.cmp(&lifted) {
+                std::cmp::Ordering::Less => Cover::Sand,
+                std::cmp::Ordering::Greater if cover == Cover::Land => Cover::RedSand,
+                _ => cover,
             };
-            let wet = lifted < level;
-            let shore = !wet && level != canyon::floor::NEVER;
             return Ground {
-                surface: SEA_LEVEL + lifted,
-                water: wet.then_some(SEA_LEVEL + level),
-                fill16: if wet { 16 } else { 0 },
-                flow: if shore { SHORE } else { 0 },
+                surface: SEA_LEVEL + ground,
+                water: water.map(|top| SEA_LEVEL + top),
+                fill16: if water.is_some() { 16 } else { 0 },
+                flow: if beach { SHORE } else { 0 },
                 dry_bed: false,
                 cover,
             };
@@ -1533,7 +1533,8 @@ impl WorldGen {
     fn lifted_at(&self, x: i32, z: i32) -> bool {
         let (carved, _) = self.carved_at(x, z);
         let shaped = self.with_canyons(carved, x, z);
-        shaped.level.is_some() || shaped.ground.div_euclid(256) != carved.div_euclid(256)
+        shaped.water != canyon::floor::Water::Land
+            || shaped.ground.div_euclid(256) != carved.div_euclid(256)
     }
 
     /// The ground at a column with the giant canyons (§12.21.2), `g` without
