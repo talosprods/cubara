@@ -717,6 +717,56 @@ pub(crate) fn greedy_mesh(
     .opaque
 }
 
+/// The blocks of a mesher's lattice, read once: its three sweeps ask for each of them six
+/// times, and the shades of its faces for more. Kept with one step round it, where every
+/// block is air to the mesher ([`Beside`] and the light say what is really there).
+struct Cells {
+    dims: [i32; 3],
+    /// How far on the next cell is along each axis.
+    step: [usize; 3],
+    /// Each cell's block, and whether that is solid.
+    cells: Vec<(BlockId, bool)>,
+}
+
+impl Cells {
+    fn read(
+        dims: [i32; 3],
+        registry: &BlockRegistry,
+        block_at: impl Fn(i32, i32, i32) -> BlockId,
+    ) -> Self {
+        let round = dims.map(|n| n as usize + 2);
+        let mut read = Self {
+            dims,
+            step: [1, round[0] * round[2], round[0]],
+            cells: vec![(BlockId::AIR, false); round.iter().product()],
+        };
+        for y in 0..dims[1] {
+            for z in 0..dims[2] {
+                let row = read.place([0, y, z]);
+                for (x, cell) in (0..dims[0]).zip(&mut read.cells[row..]) {
+                    let block = block_at(x, y, z);
+                    *cell = (block, registry.is_solid(block));
+                }
+            }
+        }
+        read
+    }
+
+    /// Where a cell is kept: one of the lattice, or a step outside it.
+    fn place(&self, p: [i32; 3]) -> usize {
+        (0..3).map(|k| (p[k] + 1) as usize * self.step[k]).sum()
+    }
+
+    /// The block of any cell: air outside the lattice.
+    fn block(&self, p: [i32; 3]) -> BlockId {
+        let inside = (0..3).all(|k| (0..self.dims[k]).contains(&p[k]));
+        match inside {
+            true => self.cells[self.place(p)].0,
+            false => BlockId::AIR,
+        }
+    }
+}
+
 /// [`greedy_mesh`], baking the distance morph into every vertex when
 /// `morph` is given (issue #380's study): each face is keyed by how the
 /// morph moves it ([`Morph`]); a face that moves is not merged across cells
@@ -762,6 +812,8 @@ pub(crate) fn greedy_mesh_morph(
     let mut mesh = Mesh::default();
     let mut water = Mesh::default();
     let mut runs = false;
+    let cells = Cells::read(dims, ctx.registry, block_at);
+    let block_at = |x: i32, y: i32, z: i32| cells.block([x, y, z]);
 
     // Whether the cell above a water cell of the lattice is water too --
     // where it is not, the water cell holds the surface, and is drawn
@@ -784,7 +836,7 @@ pub(crate) fn greedy_mesh_morph(
         if x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2] {
             outside_solid(x, y, z)
         } else {
-            ctx.registry.is_solid(block_at(x, y, z))
+            cells.cells[cells.place([x, y, z])].1
         }
     };
 
@@ -851,12 +903,8 @@ pub(crate) fn greedy_mesh_morph(
         let mut any_water;
 
         // Sweep the slice boundaries from -1 to nd-1; the face plane is at pos[d]+1.
-        // One past nd would still compile and loop (`<=` instead of `<`) but is a
-        // true no-op, not just an untested one: both `block_at` calls at pos[d] ==
-        // nd land out of range on both sides (`nd` itself and `nd + 1`), `block_at`
-        // treats out-of-range as air on every caller, so `a == b == false` and
-        // `sign` is always 0 there -- no mask cell, no quad, regardless of
-        // `occluded`/`may_be_solid`. That is why no test pins `<` specifically.
+        // Past nd there is nothing to read: a step outside the lattice every block is
+        // air to the mesher ([`Cells`]), and two of those have no face between them.
         pos[d] = -1;
         while pos[d] < nd {
             // Build the mask for this slice boundary.
@@ -864,12 +912,13 @@ pub(crate) fn greedy_mesh_morph(
             any_water = false;
             for vv in 0..nv {
                 pos[v] = vv;
+                pos[u] = 0;
+                let row = cells.place(pos);
                 for uu in 0..nu {
                     pos[u] = uu;
-                    let a_id = block_at(pos[0], pos[1], pos[2]);
-                    let b_id = block_at(pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]);
-                    let a = ctx.registry.is_solid(a_id);
-                    let b = ctx.registry.is_solid(b_id);
+                    let here = row + uu as usize * cells.step[u];
+                    let (a_id, a) = cells.cells[here];
+                    let (b_id, b) = cells.cells[here + cells.step[d]];
                     // The water face of this pair, if it has one: neither
                     // cell solid, and the two different (the common pairs --
                     // air on air, stone on stone -- stop here).
@@ -1520,13 +1569,15 @@ pub fn face_ao_of(
         p[v] = vv + dv;
         solid(p[0], p[1], p[2])
     };
-    let mut ao = [3u8; 4];
-    for (k, (cu, cv)) in [(0, 0), (1, 0), (1, 1), (0, 1)].iter().enumerate() {
-        let su = if *cu == 1 { 1 } else { -1 };
-        let sv = if *cv == 1 { 1 } else { -1 };
-        ao[k] = vertex_ao(occluded(su, 0), occluded(0, sv), occluded(su, sv));
-    }
-    ao
+    // The four cells beside it, each of them beside two corners, and the one between two of
+    // them only where it can still shade the corner more: eight cells at most.
+    let beside_u = [occluded(-1, 0), occluded(1, 0)];
+    let beside_v = [occluded(0, -1), occluded(0, 1)];
+    [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(cu, cv)| {
+        let (side_u, side_v) = (beside_u[cu], beside_v[cv]);
+        let between = || occluded(2 * cu as i32 - 1, 2 * cv as i32 - 1);
+        vertex_ao(side_u, side_v, !(side_u && side_v) && between())
+    })
 }
 
 /// How open a whole face of a wood's leaf is, whose corners are `mean` in the mean: a top
@@ -4110,6 +4161,40 @@ mod tests {
             0,
             "two solid sides fully occlude"
         );
+    }
+
+    /// **A face's shade is the corner rule of the cells round it**, whichever of the eight
+    /// are solid, along each axis; and no cell is asked for twice.
+    #[test]
+    fn a_faces_shade_asks_each_cell_round_it_once() {
+        const ROUND: [[i32; 2]; 8] = [
+            [-1, -1],
+            [0, -1],
+            [1, -1],
+            [-1, 0],
+            [1, 0],
+            [-1, 1],
+            [0, 1],
+            [1, 1],
+        ];
+        for (d, held) in (0..3).flat_map(|d| (0..256u32).map(move |held| (d, held))) {
+            let (u, v) = ((d + 1) % 3, (d + 2) % 3);
+            let is = |du: i32, dv: i32| {
+                let k = ROUND.iter().position(|&c| c == [du, dv]);
+                held >> k.expect("a cell round the face") & 1 == 1
+            };
+            let asked = std::cell::RefCell::new(Vec::new());
+            let solid = |x: i32, y: i32, z: i32| {
+                let p = [x, y, z];
+                assert_eq!(p[d], 7, "not before the face");
+                assert!(!asked.borrow().contains(&p), "{p:?} asked for twice");
+                asked.borrow_mut().push(p);
+                is(p[u] - 4, p[v] - 9)
+            };
+            let want = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+                .map(|[su, sv]| vertex_ao(is(su, 0), is(0, sv), is(su, sv)));
+            assert_eq!(face_ao_of(&solid, d, u, v, 7, 4, 9), want, "{held:08b}");
+        }
     }
 
     #[test]

@@ -1095,8 +1095,8 @@ fn under_a_wood_every_level_lies_in_the_same_shade() {
 
 /// **A wood that stands up is no black wall where a node ends** (`docs/BIOMES.md` §8.3):
 /// beside a level that draws its trees one by one, one sees the side of what stands on the
-/// next node's cells, and no row of it is darker than it is under the crowns. The land
-/// under it darkens from there, a level a block, as everywhere.
+/// next node's cells, as light as where nothing covers it. The land under it darkens from
+/// the shade under the crowns on, a level a block.
 #[test]
 fn a_wood_that_stands_up_is_no_black_wall() {
     use cubara_voxel::{MAX_LIGHT, UNDER_LEAVES};
@@ -1140,19 +1140,17 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                 if top.ground == top.land || front[1] > top.ground {
                     continue;
                 }
-                let under_the_land = (top.land - front[1]).max(0) as u32;
-                let least = u32::from(UNDER_LEAVES).saturating_sub(under_the_land);
-                let deep = (top.ground - front[1]) as u32;
-                assert_eq!(
-                    v.sky(),
-                    least.max(u32::from(MAX_LIGHT).saturating_sub(deep)),
-                    "{:?}: at {front:?}, {deep} under the top of a wood",
-                    built.node
-                );
-                if front[1] <= top.land {
-                    in_the_land[v.sky() as usize] += 1;
+                let under_the_land = top.land - front[1];
+                let want = match under_the_land {
+                    0.. => u32::from(UNDER_LEAVES).saturating_sub(under_the_land as u32),
+                    _ => u32::from(MAX_LIGHT),
+                };
+                let at = format!("{:?}: at {front:?}, the land {}", built.node, top.land);
+                assert_eq!(v.sky(), want, "{at}");
+                if under_the_land >= 0 {
+                    in_the_land[want as usize] += 1;
                 } else {
-                    deep_in_the_wood += usize::from(v.sky() == least);
+                    deep_in_the_wood += usize::from(top.ground - front[1] >= 8);
                 }
             }
         }

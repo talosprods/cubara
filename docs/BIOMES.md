@@ -417,16 +417,19 @@ fewer trees.
 
 **As built** (step 1, #364). The first two levers are in, the third is not.
 
-- **Boxes from level 1 on**, in the leaves' own texture: as many as the outline of the crown asks, six in the mean near by and three further out
-  (`Crown::boxes_within`). So levels 1 and 2 cost much the same a tree, and no tree is drawn as a model of its blocks.
+- **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
+  triangles at level 1 and some 30 at level 2, and no tree is drawn as a model of its blocks.
 - **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
   nothing merged. A leaf now has one shade a face, by how deep it sits (`leaf_ao`), and one of two lights: in the open, or under other leaves (`leaf_light`). And
   a crown is ragged by tufts of two blocks, not by crumbs of one.
 - **The shade under the crowns** (`under_a_roof`, `wood_shade.rs`). Under three leaves or more the ground lies in the shade, as light at the trunk as at the
   edge of the crown, with the sun on it wherever there are fewer over it. By the rule of `LIGHT.md` alone it was full daylight or, between the trunks, a black
   cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. Levels 1 and 2 give their ground the mean of the same shade, so nothing
-  jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none.
+  jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the
+  side they have everywhere: a level of light less a block, as rock has it there, was a black hole in a green hillside.
 - **A wood's own colours**: the four greens, a lighter bark, a floor of moss, and a tile of leaves without the lattice that the lone oak's shows by the hundred.
+- **A tree does not bend into its next form.** The game changes level by dissolving one form into the other, each at its own height. The morph above ("no tree
+  jumps") is for `--transition morph` alone: there a tree moves with its ground, and its form changes at the ring.
 - At the rings of 288 and 512 a tree and its next form differ by at most @@RING288@@ and @@RING512@@ of 255 in colour, on the same ground.
 
 | Triangles in view from the wood eye (40 blocks up, the mean of ten directions) | No wood | A wood: land + leaves + trunks | More |
@@ -609,9 +612,9 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Between two lands runs one clean edge, with bays | both grounds mixed over a strip | the bend in `biome.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
-| Trees are big: an oak 7 to 9 blocks, a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
+| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); in the jungle a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
 | Every kind of wood gives planks of its own colour, and a recipe takes any of them | the same planks from every tree | the item files, `group:` in the recipes |
-| From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `trees.rs` |
+| From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `wood.rs` |
 | In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
 | A desert river has 55 to 160 blocks of green on both sides | a narrow line, or nothing | `soak` |
 | A swamp lies only beside the water of the wettest forests, and is rare | a land as large as the others | `swamp.ron` |

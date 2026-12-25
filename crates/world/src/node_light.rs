@@ -82,9 +82,9 @@ impl NodeLight<'_> {
     /// shows that light on these faces too, whatever their depth: asking
     /// cell by cell for them alone would take the short way from most nodes.
     ///
-    /// **Where a wood stands up** (`docs/BIOMES.md` §8.3) it is nowhere darker over the
-    /// land than under its crowns, and the land darkens from there: the level beside draws
-    /// the trees one by one, and one sees in between them.
+    /// **Where a wood stands up** (`docs/BIOMES.md` §8.3) its side is the side it has where
+    /// nothing covers it, and the land under it darkens from the shade of the crowns on: the
+    /// level beside draws the trees one by one, and one sees in between them.
     pub(crate) fn covered(&self, x: i32, y: i32, z: i32) -> CellLight {
         let sky = match self {
             NodeLight::Uniform(all) => return *all,
@@ -92,13 +92,11 @@ impl NodeLight<'_> {
             NodeLight::Coarse(coarse) => {
                 let (row, top) = (coarse.corner[1] + y, coarse.top(x, z));
                 let highest = top.water.map_or(top.ground, |water| water.max(top.ground));
-                let sky = covered_sky(row - highest);
-                if top.ground > top.land {
-                    let under_leaves = (row - top.land).min(0) - SHADE;
-                    sky.max(covered_sky(under_leaves))
-                } else {
-                    sky
-                }
+                covered_sky(match row - top.land {
+                    _ if top.ground == top.land => row - highest,
+                    in_the_wood if in_the_wood > 0 => 0,
+                    in_the_land => in_the_land - SHADE,
+                })
             }
         };
         CellLight {
