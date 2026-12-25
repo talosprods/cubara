@@ -299,6 +299,11 @@ impl Surfaces {
         &self.list
     }
 
+    /// The block of a warm beach.
+    pub fn sand(&self) -> BlockId {
+        self.get(self.beach).top
+    }
+
     /// The ground a biome has of its own.
     pub fn of_biome(&self, biome: BiomeId) -> SurfaceId {
         SurfaceId(biome.0 + 1)

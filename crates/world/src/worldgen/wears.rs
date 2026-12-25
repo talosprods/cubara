@@ -25,6 +25,18 @@ pub(crate) struct Skies {
     bend: Option<Arc<BendView>>,
 }
 
+impl std::fmt::Debug for Skies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let held = |some: bool| if some { "held" } else { "none" };
+        write!(
+            f,
+            "Skies(climate {}, bend {})",
+            held(self.climate.is_some()),
+            held(self.bend.is_some())
+        )
+    }
+}
+
 impl WorldGen {
     /// The skies of a chunk's or a node's tile: the kept square of the climate
     /// its lowest corner lies in. Nothing in a world without biomes.

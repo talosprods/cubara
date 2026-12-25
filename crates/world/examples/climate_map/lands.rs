@@ -14,6 +14,7 @@ use cubara_world::far::{self, PatchKey};
 use cubara_world::hydro::{Hydro, Near};
 use cubara_world::map::maps::{Maps, View};
 use cubara_world::map::node::wet_state;
+use cubara_world::places::{self, Eye};
 use cubara_world::TerrainBlocks;
 use cubara_world::WorldGen;
 
@@ -619,4 +620,29 @@ pub fn cost(seed: u64) {
             view / 1e6
         );
     }
+}
+
+/// Where step 3's pictures are taken from, as `--screenshot` takes it.
+pub fn places(seed: u64) {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let blocks = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+    let surfaces = Surfaces::load(&assets, &blocks).expect("surfaces");
+    let gen = WorldGen::new(seed).with_biomes(Arc::new(surfaces));
+    let say = |name: &str, eye: Option<Eye>| match eye {
+        Some(Eye { at, look }) => println!(
+            "{name}: --eye {:.1},{:.1},{:.1} --look {:.2},{:.2},{:.2}",
+            at[0],
+            at[1],
+            at[2],
+            look[0] / 100.0,
+            look[1] / 100.0,
+            look[2] / 100.0
+        ),
+        None => println!("{name}: none found"),
+    };
+    let beach = places::beach(&gen);
+    say("beach", beach.map(|b| b.0));
+    say("coast", beach.map(|b| b.1));
+    say("border", places::biome_border(&gen));
+    say("flank", places::bare_flank(&gen));
 }

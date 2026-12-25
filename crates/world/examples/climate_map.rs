@@ -570,6 +570,7 @@ fn main() {
         }
         Some("lands-shares") => lands::lands_shares(),
         Some("cost") => lands::cost(arg(&a, 1, 7u64)),
+        Some("places") => lands::places(arg(&a, 1, 7u64)),
         Some("compare") => compare(),
         Some("strip") => strip(),
         Some("map") => map(
