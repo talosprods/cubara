@@ -7,7 +7,7 @@ Issue 614, pull request 620. Made with the real renderer at 1600x900, noon, the 
 - The beach is grass down to the water. There is no sand, here or on the mainland.
 - The bed shows through the shallows in bands of colour, one for each block of depth, with hard edges.
 - The shore runs in straight, blocky stretches.
-- There are holes with straight edges in the bed off the shore (`group-above-after`, left). Probably mouths of caves; not looked into.
+- There are holes with straight edges in the bed off the shore (`group-above-after`, left). Caves open there: the bed is at 18, the floor of the pit at -8 (issue 626).
 - Before only: small dark triangles stand in the grass.
 
 One of a group of islands, a beach that faces east at (-4687, 28800):
