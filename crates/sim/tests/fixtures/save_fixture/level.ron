@@ -1,6 +1,6 @@
 (
     format_version: 4,
-    worldgen_version: 10,
+    worldgen_version: 16,
     seed: 71755617007496449,
     tick: 120,
     rng: (

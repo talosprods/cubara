@@ -539,9 +539,11 @@ fn saving_the_same_world_twice_produces_byte_identical_files() {
 // before): the whole land is other ground, the fixture's region with it, and
 // what the region regenerates to is folded. The fixture's own files (its
 // edits and its player) are otherwise untouched.
+// Issue #614, `WORLDGEN_VERSION` 12 (the islands repaired): the same hand edit,
+// 9 to 12, and the hash did not move: no island lies near the fixture's region.
 //
-// Issue #535, `WORLDGEN_VERSION` 10 (the caves along cracks): the
-// same hand edit, 9 to 10. The hash moved (0xfe7c_42f0_1a8d_24c8 before): the region's
+// Issue #535, `WORLDGEN_VERSION` 16 (the caves along cracks): the
+// same hand edit, 12 to 16. The hash moved (0xfe7c_42f0_1a8d_24c8 before): the region's
 // unedited chunks held some of the caves of before.
 const FIXTURE_HASH: u64 = 0x5079_80cc_47c7_6acd;
 

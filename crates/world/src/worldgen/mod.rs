@@ -922,11 +922,18 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
 ///
-/// **10** (issue #535, `docs/CAVES.md`): the caves lie along cracks
+/// **12** (issue #614, `docs/LAND.md` §4.2): the islands of the new land repaired.
+/// The sea floor off an island's beach goes down as on any other coast, its
+/// streams end in the sea, and no island of a group is under 32 blocks across. The
+/// land field, the shores of the islands' streams and so the columns near an
+/// island change.
+///
+/// **16** (issue #535, `docs/CAVES.md`): the caves lie along cracks
 /// in the rock, under a roof, and open in walls of rock and where the land has sunk onto
 /// one. The tunnels of a noise are gone, and with them the round pits they opened in the
 /// ground. A cave under a sea or a lake is dry. Every chunk that holds rock may change.
-pub const WORLDGEN_VERSION: u32 = 10;
+/// (10, 11 and 13 to 15 are other work's numbers.)
+pub const WORLDGEN_VERSION: u32 = 16;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
