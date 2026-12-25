@@ -1086,6 +1086,9 @@ parent:
 | 2 | `speed` 2 bits, `drop_16ths` 4, `flow_dir` 4 (0 stands, 1 to 8 the compass, 9 falls, 10 to 13 spreads from a fall's foot) |
 | 3 | `foam` 4, `shift_x` and `shift_z` 5 each, `sheet` 2, `run` or a fall's `lane` 4, `beside` 8, `thin` 4 |
 
+The light it is in lies where a block's vertex has it, in words 0 and 1, and belongs to
+the corner too (`LIGHT.md` section 9.2).
+
 `speed`, `sheet`, `lane` and `beside` are one for a face; **`foam`, `run`, `thin` and, over
 the ground, `flow_dir` belong to the corner** and go evenly from corner to corner, as its
 height does (7.2).

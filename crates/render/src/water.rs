@@ -1528,7 +1528,7 @@ mod tests {
         let water = |way| {
             let mut mesh = Mesh::default();
             for (q, face) in (0..).zip(faces) {
-                let vertex = Vertex::new(0, 0, 0, 3, face, 0, 0, 0);
+                let vertex = Vertex::new(0, 0, 0, 3, face, 0);
                 mesh.vertices.extend([vertex.with_flow(way, 0); 4]);
                 mesh.indices.extend(QUAD.map(|i| i + 4 * q));
             }
@@ -1556,7 +1556,7 @@ mod tests {
             Sheet::Fall,
         ];
         for (q, sheet) in (0..).zip(sheets) {
-            let vertex = Vertex::new(0, 0, 0, 3, Face::PosX, 0, 0, 0).with_sheet(sheet);
+            let vertex = Vertex::new(0, 0, 0, 3, Face::PosX, 0).with_sheet(sheet);
             fall.vertices.extend([vertex.with_flow(FALLING, 3); 4]);
             fall.indices.extend(QUAD.map(|i| i + 4 * q));
         }
@@ -1565,7 +1565,7 @@ mod tests {
         // one it falls into can be in one node.
         let mut stairs = Mesh::default();
         for (q, (y, drop)) in (0..).zip([(9, 0), (2, 5), (5, 9), (5, 2), (2, 7)]) {
-            let vertex = Vertex::new(0, y, 0, 3, Face::PosY, 0, 0, 0).with_drop(drop);
+            let vertex = Vertex::new(0, y, 0, 3, Face::PosY, 0).with_drop(drop);
             stairs.vertices.extend([vertex.with_flow(1, 0); 4]);
             stairs.indices.extend(QUAD.map(|i| i + 4 * q));
         }
@@ -2005,7 +2005,7 @@ mod tests {
         // And what only a water vertex carries is read where `Vertex` packs
         // it.
         let source = include_str!("shaders/water.wgsl");
-        let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0, 0, 0);
+        let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0);
         for (read, v, value) in [
             (
                 "let drop = f32((in.packed2 >> 20u) & 0xFu) / 16.0;",
@@ -2047,6 +2047,16 @@ mod tests {
                 still.with_thin(9),
                 9,
             ),
+            (
+                "let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));",
+                still.with_sky(6, 0),
+                6,
+            ),
+            (
+                "let parent_sky = sky_curve(f32(in.packed0 >> 28u));",
+                still.with_sky(0, 9),
+                9,
+            ),
         ] {
             assert_eq!(source.matches(read).count(), 1, "{read}");
             let number = |after: &str| {
@@ -2056,8 +2066,15 @@ mod tests {
                 u32::from_str_radix(&text[..end], if after == ">> " { 10 } else { 16 }).unwrap()
             };
             let words: [u32; 4] = bytemuck::cast(v);
-            let word = words[if read.contains("packed3") { 3 } else { 2 }];
-            assert_eq!((word >> number(">> ")) & number("& "), value, "{read}");
+            let word = (0..4).find(|w| read.contains(&format!("in.packed{w} ")));
+            let word = words[word.expect("it reads one word")];
+            // The last field of a word has nothing over it to mask off.
+            let mask = if read.contains("& ") {
+                number("& ")
+            } else {
+                u32::MAX
+            };
+            assert_eq!((word >> number(">> ")) & mask, value, "{read}");
         }
         // The shift has a sign: its bits go to the top of an i32 and back.
         let read = "vec2<i32>(vec2<u32>(in.packed3 << 23u, in.packed3 << 18u)) >> vec2<u32>(27u)";

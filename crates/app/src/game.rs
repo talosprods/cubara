@@ -24,7 +24,7 @@ use cubara_sim::{
 };
 use cubara_sim::{SlotRef, HOTBAR_WIDTH};
 use cubara_voxel::{Angle, BlockRegistry, ChunkCoord, FixedVec3, ItemRegistry, RecipeBook};
-use cubara_world::{Furnace, TerrainBlocks, World};
+use cubara_world::{light, Furnace, TerrainBlocks, World};
 
 use cubara_server::headless::{Config, Session};
 use cubara_server::net::Link;
@@ -140,6 +140,10 @@ pub struct Game {
     others: OtherPlayers,
     /// What lies on the floor in sight, by entity key, as the server told it.
     floor: std::collections::BTreeMap<u64, FloorItem>,
+    /// The light of each chunk a thing on the floor lies in
+    /// ([`Game::floor_sky`]): solved once for all that lie there, and again
+    /// when an edit's light reaches the chunk.
+    floor_light: std::collections::BTreeMap<ChunkCoord, cubara_voxel::ChunkLight>,
     /// The client's own world (`RESEARCH_MULTIPLAYER.md` §8.2).
     ///
     /// **A replica, not a cache, and not the server's.** The instinct is to
@@ -155,6 +159,11 @@ pub struct Game {
     ///
     /// It may be wrong, briefly, and nothing may treat it as authority.
     world: Arc<World>,
+    /// What the land is to light, the meshing's own ([`Game::light_by`]): an
+    /// edit asks it which chunks its light reaches. `None` where nothing is
+    /// drawn in the light of the world -- a headless game, `--light off` --
+    /// and an edit then names the chunks whose blocks it touches, as before.
+    light: Option<Arc<light::FactsCache>>,
     /// The player's pose as of the *previous* completed tick -- together with
     /// `sim.player` (the current tick), what [`Game::camera_pose`] interpolates
     /// between for smooth rendering of a 60 Hz sim at any frame rate (§9).
@@ -515,9 +524,11 @@ impl Game {
         Self {
             paths,
             world,
+            light: None,
             me: Prediction::new(World::new().seed(), player),
             others: OtherPlayers::new(),
             floor: Default::default(),
+            floor_light: Default::default(),
             host: Some(host),
             link: Some(link),
             cfg,
@@ -550,6 +561,59 @@ impl Game {
             scroll_pending: 0.0,
             fly_notch: 0,
         }
+    }
+
+    /// Draw the world in the light `land` knows (`NodeStreaming::land`), or in
+    /// none: from here on an edit names every chunk its light reaches as well
+    /// as those whose blocks it touches, so that each is meshed again.
+    pub fn light_by(&mut self, land: Option<Arc<light::FactsCache>>) {
+        self.light = land;
+        // What lies on the floor already was lit by the light there was.
+        self.relight_floor(|_| true);
+    }
+
+    /// The daylight in the block `pos` lies in, for a thing on the floor
+    /// (`docs/LIGHT.md` §9.5): the light its chunk's faces are meshed in, so
+    /// a thing is as dark as the ground under it. Full where nothing is drawn
+    /// in the light of the world.
+    ///
+    /// One solve for a chunk, kept for everything that lies in it: a thing
+    /// that falls or is pulled along asks every tick, and most ticks it has
+    /// only moved inside its chunk.
+    fn floor_sky(&mut self, pos: [f64; 3]) -> u8 {
+        let Some(land) = self.light.as_deref() else {
+            return cubara_voxel::MAX_LIGHT;
+        };
+        let cell = pos.map(|c| c.floor() as i32);
+        let coord = ChunkCoord::from_block(cell[0], cell[1], cell[2]);
+        let world = &self.world;
+        let light = self.floor_light.entry(coord).or_insert_with(|| {
+            light::chunk_light(world, land, coord, &mut light::LightRoom::default())
+        });
+        light
+            .sky
+            .at(cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32)))
+    }
+
+    /// Light the things on the floor anew that lie in a chunk `changed` says
+    /// yes to, and forget the light of every chunk that holds none.
+    fn relight_floor(&mut self, changed: impl Fn(ChunkCoord) -> bool) {
+        let chunk_of = |pos: [f64; 3]| {
+            let [x, y, z] = pos.map(|c| c.floor() as i32);
+            ChunkCoord::from_block(x, y, z)
+        };
+        self.floor_light.retain(|coord, _| !changed(*coord));
+        let lying: Vec<(u64, [f64; 3])> = self.floor.values().map(|i| (i.key, i.pos)).collect();
+        for &(key, pos) in &lying {
+            if changed(chunk_of(pos)) {
+                let sky = self.floor_sky(pos);
+                if let Some(item) = self.floor.get_mut(&key) {
+                    item.sky = sky;
+                }
+            }
+        }
+        self.floor_light
+            .retain(|coord, _| lying.iter().any(|&(_, pos)| chunk_of(pos) == *coord));
     }
 
     /// Which ids the terrain is made of, from the client's own definitions.
@@ -1416,11 +1480,22 @@ impl Game {
         let mut dirty = Vec::new();
         let mut named = std::collections::BTreeSet::new();
         let mut changed = Vec::new();
+        // What the edits change of light, asked once for all of them and not
+        // for each block, nor for each chunk's: a server sends a chunk a layer
+        // at a time, most of what it sends is what the replica has, and running
+        // water changes several chunks in one tick.
+        let mut relit = light::EditLight::default();
+        // Whether a thing on the floor came, moved or went.
+        let mut floor_moved = false;
         for e in effects {
             match e {
                 Effect::Edit { .. } | Effect::Edits { .. } => {
                     let world = Arc::make_mut(&mut self.world);
+                    let land = self.light.as_deref();
                     for (pos, block) in e.edits() {
+                        if let Some(land) = land {
+                            relit.note(world, land, pos, block);
+                        }
                         world.set_block(pos[0], pos[1], pos[2], block);
                         changed.push(pos);
                         // Its neighbours too: a chunk hides border faces its
@@ -1517,6 +1592,7 @@ impl Game {
                 } => {
                     let pos = pos.to_f64();
                     let kind = item.0;
+                    let sky = self.floor_sky(pos);
                     self.floor.insert(
                         key,
                         FloorItem {
@@ -1524,11 +1600,14 @@ impl Game {
                             kind,
                             count,
                             pos,
+                            sky,
                         },
                     );
+                    floor_moved = true;
                 }
                 Effect::FloorGone { key } => {
                     self.floor.remove(&key);
+                    floor_moved = true;
                 }
                 Effect::SelfState { seq, state } => {
                     let blocks = self.terrain();
@@ -1536,6 +1615,22 @@ impl Game {
                         .reconcile(seq, state, Arc::make_mut(&mut self.world), blocks);
                 }
             }
+        }
+        // And every chunk the edits' light reaches: a wall fifteen blocks from
+        // a hole in the roof is a chunk further on, and it is lit by that hole
+        // (`docs/LIGHT.md` §5.5).
+        if let Some(land) = self.light.as_deref() {
+            for cc in relit.chunks(&self.world, land) {
+                if named.insert(cc) {
+                    dirty.push(cc);
+                }
+            }
+        }
+        // An edit changes the light of every chunk it named, and a thing
+        // that lies in one did not move to hear of it: a roof built over it,
+        // or dug away.
+        if floor_moved || !named.is_empty() {
+            self.relight_floor(|coord| named.contains(&coord));
         }
         // A sheet of running water reads further past its chunk's border than
         // a block's faces do.
@@ -4178,6 +4273,76 @@ mod tests {
         assert!(game.things_on_the_floor().is_empty(), "and gone from sight");
     }
 
+    /// A thing on the floor has the daylight of the block it lies in
+    /// (`docs/LIGHT.md` §9.5), and hears of a roof built over it though it
+    /// does not move: on a floor of stone in the open air, under a roof whose
+    /// edge is four steps away on every side, and with the roof gone again.
+    #[test]
+    fn a_thing_on_the_floor_has_the_light_of_where_it_lies() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let land = Arc::new(light::FactsCache::new(terrain, &registry));
+        game.light_by(Some(Arc::clone(&land)));
+        // Over everything the land has here, and out of the player's reach.
+        let y = ground[1] + 20;
+        let slab = |game: &mut Game, y: i32, half: i32, block: BlockId| {
+            for z in -half..=half {
+                for x in -half..=half {
+                    game.server_mut().set_block([6 + x, y, z], block);
+                }
+            }
+            game.settle();
+        };
+        let drop_at = |game: &mut Game, x: f32| {
+            let stack = {
+                let items = game.server().items.as_ref().unwrap();
+                items
+                    .new_stack(items.id_of("cubara:cobble").unwrap(), 1)
+                    .unwrap()
+            };
+            let at = FixedVec3::from_f32([x, y as f32 + 1.4, 0.5]);
+            game.server_mut()
+                .sim
+                .entities
+                .spawn_item(stack, at, FixedVec3::ZERO);
+            for _ in 0..30 {
+                game.advance(TICK_DT);
+            }
+        };
+        let skies = |game: &Game| -> Vec<u8> {
+            let lying = game.things_on_the_floor();
+            assert!(
+                lying.iter().all(|i| i.pos[1].floor() as i32 == y + 1),
+                "they lie on the floor of stone: {lying:?}"
+            );
+            lying.iter().map(|i| i.sky).collect()
+        };
+
+        slab(&mut game, y, 4, terrain.stone);
+        drop_at(&mut game, 6.5);
+        assert_eq!(skies(&game), [15], "under the open sky");
+
+        // A roof one block over it, seven across: the nearest place the sky
+        // lights is four steps off.
+        slab(&mut game, y + 2, 3, terrain.stone);
+        assert_eq!(skies(&game), [11], "four steps in under a roof");
+        // One more, a step from the roof's edge: it asks the light its chunk
+        // has already, and reads its own block of it.
+        drop_at(&mut game, 9.5);
+        assert_eq!(skies(&game), [11, 14], "and one step in");
+
+        // Drawn without the light of the world, nothing is darker; with it
+        // again, what lies there is lit anew.
+        game.light_by(None);
+        assert_eq!(skies(&game), [15, 15], "with the light off");
+        game.light_by(Some(land));
+        assert_eq!(skies(&game), [11, 14], "with the light on again");
+
+        slab(&mut game, y + 2, 3, BlockId::AIR);
+        assert_eq!(skies(&game), [15, 15], "the roof is gone");
+    }
+
     #[test]
     fn walking_over_a_dropped_item_picks_it_up() {
         let (mut game, _) = game_looking_at_ground();
@@ -5498,6 +5663,43 @@ mod tests {
         );
     }
 
+    /// In the light of the world an edit names more than the chunks whose
+    /// blocks it touches: every chunk its light reaches too, each once and
+    /// after those (`docs/LIGHT.md` §5.5). A stone put in the air, well
+    /// inside its chunk, touches that chunk alone; it shades what is under
+    /// it and beside it, in the chunks round it too.
+    #[test]
+    fn an_edit_names_the_chunks_its_light_reaches() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let land = Arc::new(light::FactsCache::new(terrain, &registry));
+        game.light_by(Some(Arc::clone(&land)));
+        // The ground looked at lies on a corner of its chunk.
+        let stone = [ground[0] + 3, ground[1] + 8, ground[2] + 3];
+        let before = light::edit_facts(game.world(), &land, stone);
+
+        game.server_mut().set_block(stone, terrain.stone);
+        let dirty = game.settle_dirty();
+
+        let after = light::edit_facts(game.world(), &land, stone);
+        assert_ne!(before, after, "the stone stops light and is a top");
+        let touched = cubara_world::mesh::chunks_affected_by_edit(stone).to_vec();
+        assert_eq!(touched.len(), 1, "inside its chunk: {touched:?}");
+        let lit = light::chunks_lit_by_edit(before.0, after.0, stone, (before.1, after.1));
+        assert!(
+            lit.iter().any(|cc| !touched.contains(cc)),
+            "its light reaches a chunk its blocks do not touch: {lit:?}"
+        );
+        let mut expected = touched;
+        for cc in lit {
+            if !expected.contains(&cc) {
+                expected.push(cc);
+            }
+        }
+        assert_eq!(dirty, expected, "touched first, then lit, each once");
+    }
+
     /// A change two blocks past a border makes the running water on this side
     /// of it anew, which reads that far, and nothing where no water runs.
     #[test]
@@ -5516,6 +5718,41 @@ mod tests {
         edit(14, brook);
         assert_eq!(edit(17, BlockId::AIR), [east, west]);
         assert_eq!(edit(19, stone), [east], "further than it reads");
+    }
+
+    /// **What an edit lights and whose running water reads it, each chunk
+    /// once.** A stone put two blocks past the border of a brook's chunk takes
+    /// daylight from that chunk and is read by its sheet: named for the one, it
+    /// is not named again for the other. Soil in its place is as dark, so then
+    /// it is named for its water alone.
+    #[test]
+    fn an_edit_by_a_brook_names_each_chunk_once() {
+        let (mut game, _) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let blocks = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let named = |name: &str| blocks.id_of(name).expect(name);
+        let land = Arc::new(light::FactsCache::new(terrain, &blocks));
+        game.light_by(Some(Arc::clone(&land)));
+        // High over the land, in the middle of a layer of chunks.
+        let edit = |game: &mut Game, x: i32, block| {
+            let pos = [x, 408, 8];
+            game.apply_effects(vec![Effect::Edit { pos, block }])
+        };
+        let [west, east] = [0, 1].map(|x| ChunkCoord::new(x, 25, 0));
+        edit(&mut game, 14, named("cubara:water_flowing_1"));
+
+        let at = [17, 408, 8];
+        let before = light::edit_facts(game.world(), &land, at);
+        let dirty = edit(&mut game, at[0], terrain.stone);
+        let after = light::edit_facts(game.world(), &land, at);
+        let lit = light::chunks_lit_by_edit(before.0, after.0, at, (before.1, after.1));
+        assert!(lit.contains(&west), "the brook's chunk is lit: {lit:?}");
+        let mut expected = vec![east];
+        expected.extend(lit.into_iter().filter(|cc| *cc != east));
+        assert_eq!(dirty, expected, "for its light, and once");
+
+        let dirty = edit(&mut game, at[0], named("cubara:soil"));
+        assert_eq!(dirty, [east, west], "for its water alone");
     }
 
     /// A batch of one chunk's blocks (`docs/WATER_FLOW.md` D21) lands whole in the
@@ -5547,6 +5784,115 @@ mod tests {
         assert!(named.contains(&chunk));
         let above = ChunkCoord::new(chunk.x, chunk.y + 1, chunk.z);
         assert!(!named.contains(&above), "nothing touches the chunk above");
+    }
+
+    /// **A batch that changes nothing asks where no daylight falls**
+    /// (`docs/LIGHT.md` §5.5; `light::EditLight`). A server sends a chunk's
+    /// blocks again when a player comes back to it, a layer at a time, and
+    /// the replica has them already: that names the chunks its blocks touch
+    /// and none for its light, and works out no column's tops. A layer that
+    /// does change is asked about once before and once after, not twice a
+    /// block.
+    #[test]
+    fn a_batch_that_changes_nothing_asks_for_no_tops() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let land = Arc::new(light::FactsCache::new(terrain, &registry));
+        game.light_by(Some(Arc::clone(&land)));
+        // A whole layer of a chunk in the air over the ground.
+        let chunk = ChunkCoord::from_block(ground[0], ground[1] + 40, ground[2]);
+        let [x, y, z] = chunk.world_block();
+        let layer = || Effect::Edits {
+            chunk,
+            cells: (0..256)
+                .map(|n| [x + n % 16, y + 5, z + n / 16])
+                .map(|pos| (ChunkCoord::local_index(pos), terrain.stone))
+                .collect(),
+        };
+
+        let first = game.apply_effects(vec![layer()]);
+        assert_eq!(
+            land.edit_walks(),
+            2,
+            "a layer into the air: its chunk column's tops before, and after"
+        );
+        let again = game.apply_effects(vec![layer()]);
+        assert_eq!(land.edit_walks(), 2, "the same layer again asked for tops");
+        // Its own chunk and the eight beside it, whose borders it lies on.
+        assert_eq!(again.len(), 9, "{again:?}");
+        assert!(
+            first.len() > again.len(),
+            "the layer shades more chunks than it touches: {first:?}"
+        );
+
+        // Two chunks' layers that come together are one batch too: one over
+        // the other, their chunk column is asked about once, not once each.
+        let column = ChunkCoord::new(chunk.x + 3, chunk.y, chunk.z);
+        let over = [column, ChunkCoord::new(column.x, column.y + 1, column.z)];
+        game.apply_effects(
+            over.map(|chunk| {
+                let [x, y, z] = chunk.world_block();
+                Effect::Edits {
+                    chunk,
+                    cells: (0..256)
+                        .map(|n| [x + n % 16, y + 5, z + n / 16])
+                        .map(|pos| (ChunkCoord::local_index(pos), terrain.stone))
+                        .collect(),
+                }
+            })
+            .to_vec(),
+        );
+        assert_eq!(
+            land.edit_walks(),
+            4,
+            "two layers of one column in one batch"
+        );
+    }
+
+    /// **Running water relights what it covers and what it uncovers**
+    /// (`docs/LIGHT.md` §5.5, `docs/WATER_FLOW.md` §6.3). Water takes a level a
+    /// block, so what runs over the ground and what drains from it both change
+    /// the light round them, further than the chunks whose faces they change.
+    #[test]
+    fn running_water_relights_what_it_covers_and_uncovers() {
+        let (mut game, ground) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let registry = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        game.light_by(Some(Arc::new(light::FactsCache::new(terrain, &registry))));
+        let pour = [ground[0], ground[1] + 3, ground[2]];
+        let water = |world: &World| -> std::collections::BTreeSet<[i32; 3]> {
+            let edits = world.edits().filter(|&(_, block)| terrain.is_water(block));
+            edits.map(|(pos, _)| pos).collect()
+        };
+        for (source, what) in [(terrain.water, "covers"), (BlockId::AIR, "uncovers")] {
+            game.server_mut().set_block(pour, source);
+            // The source itself is an edit like any other; what follows it is
+            // the water's own.
+            for _ in 0..60 {
+                if !game.advance(TICK_DT).is_empty() {
+                    break;
+                }
+            }
+            let mut before = water(game.world());
+            let (mut named, mut touched) = (
+                std::collections::BTreeSet::new(),
+                std::collections::BTreeSet::new(),
+            );
+            for _ in 0..240 {
+                named.extend(game.advance(TICK_DT));
+                let after = water(game.world());
+                for &pos in before.symmetric_difference(&after) {
+                    touched.extend(cubara_world::mesh::chunks_affected_by_edit(pos));
+                }
+                before = after;
+            }
+            assert!(!touched.is_empty(), "no water ran as it {what}");
+            assert!(
+                named.difference(&touched).next().is_some(),
+                "water that {what} relit nothing: {named:?}"
+            );
+        }
     }
 
     /// `docs/WATER_FLOW.md` §6.3 (T41): the water runs on the server alone. The
