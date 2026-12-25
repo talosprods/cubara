@@ -130,6 +130,7 @@ fn everything_can_be_made_from_nothing() {
     let missing: BTreeSet<&str> = data
         .items
         .ids()
+        .filter(|&i| i != ItemId::NONE)
         .filter_map(|i| data.items.name_of(i))
         .filter(|n| round_of(&reached, n).is_none())
         .collect();

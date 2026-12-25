@@ -84,14 +84,14 @@ fn every_ore_drops_what_the_table_says_with_its_tool() {
     let (mut s, who) = fixture();
     for (block, tier, item, count) in table.into_iter().chain(rocks) {
         assert!(block.contains("rock_") || ores.contains(&block), "{block}");
-        for held in 0..PICKS.len() {
+        for (held, pick) in PICKS.iter().enumerate() {
             let want = if held >= tier {
                 BTreeMap::from([(item.to_string(), count)])
             } else {
                 BTreeMap::new()
             };
             assert_eq!(
-                broken(&mut s, who, block, PICKS[held]),
+                broken(&mut s, who, block, pick),
                 want,
                 "{block}, tier {held}"
             );
