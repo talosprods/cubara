@@ -1166,7 +1166,8 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, on: Option<Foot>) -> Vec<Pool> 
             });
             // Its lip lies out of the way, under its end.
             out.push(Pool {
-                lip: lip - on.ford.min((0.5 * APART) as i32),
+                // (A place is counted up to a step of the nodes further down than it is.)
+                lip: lip - on.ford.clamp(2 * ALONG, (0.5 * APART) as i32),
                 level: on.level.min(level),
             });
             last = lip;
@@ -1287,7 +1288,12 @@ pub(crate) fn make(
     if kind != FloorKind::Dry {
         sink_crumbs(&lat, &mut made);
     }
-    how_far_in(&lat, &mut made);
+    // (Of a floor with a pool the outermost columns are the valley's still.)
+    let outer = match kind {
+        FloorKind::Dry => 0,
+        _ => floor.next(WHOLE),
+    };
+    how_far_in(&lat, &mut made, outer);
     how_far_ahead(&lat, &mut made);
 
     let row = lat.per + 1;
@@ -1345,14 +1351,16 @@ fn sink_crumbs(lat: &Lattice, nodes: &mut [Node]) {
 }
 
 /// Says of each of `nodes` how far it lies from the nearest whose ground is the valley's
-/// ([`Node::into`]), from node to node: straight on, or over the corner.
-fn how_far_in(lat: &Lattice, nodes: &mut [Node]) {
+/// ([`Node::into`]), a share of `outer` at most cut: from node to node, straight on or over
+/// the corner.
+fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32) {
     let (far, over) = (lat.step as usize, lat.step as usize * 181 / 128);
     let most = usize::from(u8::MAX);
     let mut found: Vec<Vec<usize>> = vec![Vec::new(); most + 1];
     for (n, node) in nodes.iter_mut().enumerate() {
-        node.into = if node.cut == 0 { 0 } else { u8::MAX };
-        if node.cut == 0 {
+        let as_it_was = i32::from(node.cut) <= outer;
+        node.into = if as_it_was { 0 } else { u8::MAX };
+        if as_it_was {
             found[0].push(n);
         }
     }

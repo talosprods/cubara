@@ -146,6 +146,11 @@ pub(crate) const NEVER: i32 = i16::MIN as i32;
 /// All of a share: of the floor in the ground, and of a dry one in the water.
 pub(super) const WHOLE: i32 = 255;
 
+/// All of the way from the valley's ground to a floor's own, as a column has it: 1/256 of a
+/// step of [`Node::cut`]. In whole steps the ground of a floor far under its valley goes up
+/// and down by a fifth of a block, and stands out of the water in a row of dots.
+pub(super) const CUT: i32 = WHOLE * 256;
+
 /// All of the way a river of the land comes down to a pool ([`Water::Taken`]): five bits.
 const WAY: i32 = 31;
 
@@ -454,6 +459,7 @@ struct Mixed {
     scree: i32,
     growth: i32,
     own: i32,
+    /// Of [`CUT`].
     cut: i32,
     edge: i32,
     /// 1/256 block.
@@ -466,10 +472,10 @@ thread_local! {
     pub(crate) static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The ground `cut` (of [`WHOLE`]) of the way from the valley's, `g`, to the floor's `own`.
+/// The ground `cut` (of [`CUT`]) of the way from the valley's, `g`, to the floor's `own`.
 fn on_the_way(g: i32, own: i32, cut: i32) -> i32 {
     let all = (i64::from(own) - i64::from(g)) * i64::from(cut);
-    (i64::from(g) + all.div_euclid(i64::from(WHOLE))) as i32
+    (i64::from(g) + all.div_euclid(i64::from(CUT))) as i32
 }
 
 /// The lowest a floor has the ground, 1/256 block, where the valley's is `g` and the nearest
@@ -495,7 +501,7 @@ pub(super) fn by_a_pool(
     (cut, into): (i32, i32),
     next: i32,
 ) -> (i32, Water) {
-    let all = WHOLE - next;
+    let all = CUT - next;
     // How far the ground in a column beside this one may be on its way. (And one more: in
     // steep land a river's bank lies here and there a block under its water.)
     let down = Down {
@@ -505,7 +511,7 @@ pub(super) fn by_a_pool(
     if cut <= next {
         return (g.max(level * 256), Water::Taken(level, down));
     }
-    let cut = (cut - next) * WHOLE / all;
+    let cut = (i64::from(cut - next) * i64::from(CUT) / i64::from(all)) as i32;
     let [own, ford] = [own, least].map(|bed| level * 256 + bed);
     let ford = on_the_way(g, ford, cut).min(ford);
     let ground = on_the_way(g, own, cut).max(ford).max(slope(g, into));
@@ -577,7 +583,7 @@ impl Floor {
             scree: (mix(|n| i32::from(n.scree)) * 16).div_euclid(all),
             growth: mix(|n| i32::from(n.growth)).div_euclid(all),
             own: mix(|n| i32::from(n.own)) / all,
-            cut: mix(|n| i32::from(n.cut)) / all,
+            cut: mix(|n| i32::from(n.cut)) * 256 / all,
             edge: mix(|n| i32::from(n.edge)).div_euclid(all),
             into: mix(|n| i32::from(n.into)) * 256 / all,
         })
@@ -649,7 +655,7 @@ impl Floor {
             out.cover = away;
         }
         if self.kind == FloorKind::Dry {
-            if n.cut >= 128 {
+            if n.cut >= CUT / 2 {
                 out.cover = match n.growth {
                     1.. => Cover::Gravel,
                     ..=-64 => Cover::Mud,
@@ -667,7 +673,7 @@ impl Floor {
             // little by little.
             let bed = on_the_way(g, n.bed, n.cut);
             out.ground = if bed < g {
-                on_the_way(g, bed, (inside - WHOLE).clamp(0, WHOLE))
+                on_the_way(g, bed, (inside - WHOLE).clamp(0, WHOLE) * 256)
             } else {
                 bed
             };
@@ -679,20 +685,20 @@ impl Floor {
             let k = self.pool_of(n.along);
             let (level, least) = (self.pools[k].level, self.least(k, n.along));
             out.pools = [level, self.beside(k, &n)].map(|v| v * 256);
-            let next = self.next(WHOLE);
+            let next = self.next(CUT);
             (out.ground, out.water) = by_a_pool(g, (level, n.bed, least), (n.cut, n.into), next);
             let on_the_slope = n.cut > next && out.ground == slope(g, n.into);
             // A river from wall to wall is all there is of the valley's own one, but a brook
             // that comes down the wall runs on over the sand to the water.
             let instead = self.kind == FloorKind::River && n.own < 128;
-            if instead && n.cut == WHOLE && !on_the_slope {
+            if instead && n.cut == CUT && !on_the_slope {
                 out.water = Water::Pool(level);
             }
             // Its bed, the sand along its edge, and what is green behind that.
             let over = out.ground - level * 256;
             if on_the_slope {
                 out.cover = Cover::Bare;
-            } else if n.cut >= 128 {
+            } else if n.cut >= CUT / 2 {
                 out.cover = match self.kind {
                     _ if over < GREEN_FROM => Cover::Sand,
                     _ if n.growth > 0 => Cover::Lush,
