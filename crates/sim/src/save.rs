@@ -889,7 +889,7 @@ pub fn load_world_into(
         remap.insert(*saved_id, runtime_id);
     }
 
-    let mut world = World::with_seed(header.seed);
+    let mut world = unedited(header.seed);
 
     let region_dir = dir.join("region");
     if region_dir.is_dir() {

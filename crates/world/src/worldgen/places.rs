@@ -591,7 +591,7 @@ enum Shows {
 /// front of the eye, the water on one side and green land on the other. `None`
 /// where it is not so. Counted in columns of a wedge as wide as the picture.
 fn beach_view(
-    shows: &mut impl FnMut(i32, i32) -> Shows,
+    shows: &mut impl FnMut(i32, i32) -> (Shows, i32),
     (x, z): (i32, i32),
     (hx, hz): (i32, i32),
 ) -> Option<(u32, i32)> {
@@ -604,7 +604,11 @@ fn beach_view(
             // `quarter` of the distance to the side: to 45 degrees each way.
             let side = d * quarter / 4;
             let at = (x + (hx * d - hz * side) / 10, z + (hz * d + hx * side) / 10);
-            let what = shows(at.0, at.1);
+            let (what, rise) = shows(at.0, at.1);
+            // Nothing close by stands up in front of the eye.
+            if d <= 10 && rise > 1 {
+                return None;
+            }
             count[(quarter.signum() + 1) as usize][what as usize] += 1;
             if d <= 18 && quarter.abs() <= 1 {
                 near += 1;
@@ -645,11 +649,20 @@ pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
         !ground.rock && ground.top == surfaces.sand()
     };
     let dry = |x: i32, z: i32| gen.surface_height(x, z) >= SEA_LEVEL;
-    for (cx, cz) in coasts(gen).take(400) {
+    // A desert's shore is sand all over: the beach looked for is one with
+    // something else behind it, and a desert's only where there is none.
+    let green = |x: i32, z: i32| {
+        gen.biome_at(x, z)
+            .is_some_and(|b| surfaces.get(surfaces.of_biome(b)).top != surfaces.sand())
+    };
+    let coasts_with = [true, false]
+        .into_iter()
+        .flat_map(|behind| coasts(gen).take(400).map(move |c| (c, behind)));
+    for ((cx, cz), behind) in coasts_with {
         // The land field's coast is a node or two off the blocks': look round.
         let stands: Vec<(i32, i32)> = rings(4, 24)
             .map(|(dx, dz)| (cx + dx, cz + dz))
-            .filter(|&(x, z)| dry(x, z) && sand(x, z))
+            .filter(|&(x, z)| dry(x, z) && sand(x, z) && (!behind || green(x, z)))
             // A few blocks from the water: not on its edge.
             .filter(|&(x, z)| {
                 GROUND_DIRECTIONS.iter().all(|&d| {
@@ -670,7 +683,7 @@ pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
                 let (height, sandy) = *seen
                     .entry((x, z))
                     .or_insert_with(|| (gen.surface_height(x, z), sand(x, z)));
-                if height > eye + 3 {
+                let what = if height > eye + 3 {
                     Shows::Wall
                 } else if height < SEA_LEVEL {
                     Shows::Water
@@ -678,7 +691,8 @@ pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
                     Shows::Sand
                 } else {
                     Shows::Land
-                }
+                };
+                (what, height - eye)
             };
             for heading in HEADINGS {
                 if let Some((score, sea)) = beach_view(&mut shows, (x, z), heading) {
