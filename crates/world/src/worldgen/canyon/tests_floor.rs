@@ -1568,9 +1568,10 @@ type Places = (u64, (i64, i64), usize, &'static [[i32; 2]]);
 /// Places of the game's own land where this went wrong once: an arm round an islet with a
 /// count of its own, in three canyons; two waters beside each other of which one was
 /// counted with a river that comes in; a lip where the count of another river begins, and
-/// one that runs on over a wall's foot; and the edges of floors in steep land, where the
-/// valley stands up to 160 blocks over its river.
-const PLACES: [Places; 8] = [
+/// one that runs on over a wall's foot; the edges of floors in steep land, where the valley
+/// stands up to 160 blocks over its river; and rows of dots at a shore there, and a lone
+/// block of sand in a river.
+const PLACES: [Places; 10] = [
     (
         DEFAULT_SEED,
         (1, -2),
@@ -1583,7 +1584,14 @@ const PLACES: [Places; 8] = [
     (3, (1, -1), 0, &[[124_453, -23_974]]),
     (2, (-2, -1), 0, &[[-110_362, -22_394]]),
     (2, (0, -1), 1, &[[11_393, -21_565]]),
-    (2, (-2, 1), 0, &[[-113_214, 88_868], [-115_523, 89_272]]),
+    (
+        2,
+        (-2, 1),
+        0,
+        &[[-113_214, 88_868], [-115_523, 89_272], [-114_186, 89_106]],
+    ),
+    (2, (0, -2), 1, &[[31_475, -117_481], [33_919, -118_824]]),
+    (DEFAULT_SEED, (1, 2), 0, &[[111_772, 178_484]]),
 ];
 
 /// Canyon `k` of a cell of the game's land from this seed, as it is.
@@ -1612,7 +1620,8 @@ fn for_each<T: Sync>(jobs: &[T], work: impl Fn(&T) + Sync) {
     assert_eq!(failed.into_inner(), 0, "failed, of {}", jobs.len());
 }
 
-/// And what runs down there on a floor is water at the coarser levels too.
+/// Nor does a column stand alone in the water there, and what runs down on a floor is water
+/// at the coarser levels too.
 #[test]
 fn no_water_hangs_where_it_once_did() {
     let brooks = [0, 1].map(|_| AtomicUsize::new(0));
@@ -1628,6 +1637,7 @@ fn no_water_hangs_where_it_once_did() {
             all.fetch_add(n, Ordering::Relaxed);
         }
         it_hangs_nowhere(&c, &seen);
+        assert!(seen.dots.is_empty(), "{}: {:?}", c.what, seen.dots);
     });
     let [cells, drawn] = brooks.map(AtomicUsize::into_inner);
     eprintln!("{drawn} of {cells} cells of a brook on a floor are drawn");
