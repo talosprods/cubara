@@ -18,7 +18,7 @@ use super::walls::{Walls, TERMS};
 use super::*;
 use crate::worldgen::hydro::Near;
 use crate::worldgen::map::hashing::{hash, ASKED};
-use crate::worldgen::map::maps::Maps;
+use crate::worldgen::map::maps::{Maps, VALLEY_SQUARE};
 use crate::worldgen::river_ground::Rivers;
 use crate::worldgen::{maps_seed, Cover, WorldGen, SEA_LEVEL};
 use crate::DEFAULT_SEED;
@@ -381,6 +381,7 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
             no_column_is_dry_between_two_in_the_water,
             the_bounds_hold,
             it_costs_one_read_a_column_and_no_noise,
+            the_valleys_level_is_its_rivers,
         ],
     );
 }
@@ -402,6 +403,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
             no_column_is_dry_between_two_in_the_water,
             the_bounds_hold,
             it_costs_one_read_a_column_and_no_noise,
+            the_valleys_level_is_its_rivers,
         ],
     );
 }
@@ -420,7 +422,7 @@ fn a_canyon_of_the_game_with_islands_in_its_river() {
     );
 }
 
-const GREEN: [Check; 10] = checks![
+const GREEN: [Check; 11] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -431,6 +433,7 @@ const GREEN: [Check; 10] = checks![
     no_column_is_dry_between_two_in_the_water,
     the_bounds_hold,
     it_costs_one_read_a_column_and_no_noise,
+    the_valleys_level_is_its_rivers,
 ];
 
 #[test]
@@ -444,7 +447,7 @@ fn a_wide_canyon_with_a_green_floor() {
 }
 
 /// What is asked of a dry one.
-const DRY: [Check; 9] = checks![
+const DRY: [Check; 10] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -454,6 +457,7 @@ const DRY: [Check; 9] = checks![
     no_column_is_dry_between_two_in_the_water,
     the_bounds_hold,
     it_costs_one_read_a_column_and_no_noise,
+    the_valleys_level_is_its_rivers,
 ];
 
 #[test]
@@ -1364,6 +1368,37 @@ fn it_costs_one_read_a_column_and_no_noise(c: &Floored) {
     let bytes = floor.bytes();
     eprintln!("{}: {} KB", c.what, bytes / 1024);
     assert!(bytes < 6 << 20, "{}: a floor of {bytes} bytes", c.what);
+}
+
+/// The valley's level, which the caves go by, is the one it had without a floor of the
+/// canyon's own: the river's where the river runs, not its new bed's. So the same caves lie
+/// behind the walls.
+fn the_valleys_level_is_its_rivers(c: &Floored) {
+    let (lo, hi) = c.f.canyon().lifted_area();
+    let [first, last] = [lo, hi].map(|at| at.map(|v| v.div_euclid(VALLEY_SQUARE)));
+    let (mut all, mut floored) = (0, 0);
+    for square in (first[1]..=last[1]).flat_map(|z| (first[0]..=last[0]).map(move |x| [x, z])) {
+        let [x, z] = square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
+        let lowest = c.f.maps.lowest_node(square);
+        if c.f.canyon().lift_at(x, z) == 0 {
+            continue;
+        }
+        let was = c.plain(lowest, x, z).ground.div_euclid(256);
+        let level = c.f.maps.valley_level(square);
+        assert_eq!(level, SEA_LEVEL + was, "{}: {square:?}", c.what);
+        all += 1;
+        let now = c.f.maps.canyon_ground(lowest, x, z).div_euclid(256);
+        floored += usize::from(now != was);
+    }
+    eprintln!(
+        "{}: {all} squares, {floored} with their middle on its floor",
+        c.what
+    );
+    assert!(
+        floored > 0,
+        "{}: no square has its middle on the floor",
+        c.what
+    );
 }
 
 #[test]

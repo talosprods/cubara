@@ -42,9 +42,9 @@ use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 use crate::worldgen::canyon::calm::{self, Calm, Calms};
 use crate::worldgen::canyon::floor::Floors;
-use crate::worldgen::canyon::ground::{ground_alone, Patch, Shaped};
+use crate::worldgen::canyon::ground::{ground_alone, valley_alone, Patch, Shaped};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
-use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
+use crate::worldgen::canyon::{cells_meeting, lifts, Canyon, CellPlan, Store};
 use crate::worldgen::hydro::{bed_height, Hydro};
 use crate::worldgen::layers::{Layers, Squares};
 use crate::worldgen::SEA_LEVEL;
@@ -985,15 +985,29 @@ impl Maps {
     /// sea's level, so the caves of a coast follow the water line. Land that a canyon
     /// lifts carries its level up with it, by the ground rule at the square's middle.
     pub fn valley_level(&self, square: [i32; 2]) -> i32 {
+        let lowest = self.lowest_node(square);
+        // (Over the valley's own ground: the caves of a canyon are the same whatever floor
+        // it has, §12.21.13.)
+        let [x, z] = middle(square);
+        let level = self.canyon_at(x, z, |canyon, walls| {
+            valley_alone(canyon, walls, lowest, x, z)
+        });
+        SEA_LEVEL + level.unwrap_or(lowest).div_euclid(256)
+    }
+
+    /// The lowest node of a square of the land, 1/256 block above the sea.
+    pub(crate) fn lowest_node(&self, square: [i32; 2]) -> i32 {
         let first = square.map(|v| i64::from(v) << VALLEY_NODES);
         let [rx, rz] = first.map(|v| v.div_euclid(REGION_NODES as i64));
         let [i, j] = first.map(|v| v.rem_euclid(REGION_NODES as i64) as usize);
         let made = self.made(RegionKey::new(3, rx, rz));
         let (lowest, highest, _) = made.ground.square(VALLEY_NODES - 1, i, j);
         // (A square that the climb never came to has no node to read.)
-        let lowest = if lowest <= highest { lowest } else { 0 };
-        let [x, z] = middle(square);
-        SEA_LEVEL + self.canyon_ground(lowest, x, z).div_euclid(256)
+        if lowest <= highest {
+            lowest
+        } else {
+            0
+        }
     }
 
     /// Make what [`valley_level`](Self::valley_level) reads in the squares from
@@ -1139,13 +1153,13 @@ impl Maps {
     /// the canyon's own water (§12.21.13): the land as it is for maps without
     /// canyons.
     pub fn canyon_column(&self, g: i32, x: i32, z: i32) -> Shaped {
-        if self.canyons.is_none() {
-            return Shaped::land(g);
-        }
-        self.canyon_ground_alone(g, x, z)
+        let ask = |canyon: &Canyon, walls: &Walls| ground_alone(canyon, walls, g, x, z);
+        self.canyon_at(x, z, ask).unwrap_or(Shaped::land(g))
     }
 
-    fn canyon_ground_alone(&self, g: i32, x: i32, z: i32) -> Shaped {
+    /// What `ask` says of the canyon that lifts a column and its walls, if one does.
+    fn canyon_at<T>(&self, x: i32, z: i32, ask: impl FnOnce(&Canyon, &Walls) -> T) -> Option<T> {
+        self.canyons.as_ref()?;
         let plan = self.canyon_cell_by(
             i64::from(x).div_euclid(crate::worldgen::canyon::CELL),
             i64::from(z).div_euclid(crate::worldgen::canyon::CELL),
@@ -1156,9 +1170,9 @@ impl Maps {
                 continue;
             }
             let walls = self.canyon_walls_by(&plan, k, false);
-            return ground_alone(canyon, &walls, g, x, z);
+            return Some(ask(canyon, &walls));
         }
-        Shaped::land(g)
+        None
     }
 
     /// **The tilt of a canyon's rock at a column**, 1/256 block (§12.21.9),

@@ -200,6 +200,17 @@ pub(crate) fn ground_in(
     let Some(walls) = walls else {
         return Shaped::land(plateau);
     };
+    let (terms, n) = winners(winner, x, z);
+    if n == 0 {
+        return Shaped::land(plateau);
+    }
+    let under = under(walls, g, x, z);
+    settle(walls, &terms[..n], &under, plateau, x, z, walls.tilt(x, z))
+}
+
+/// The pieces that win the corners of a column's square and, where those are not one, its
+/// middle, and how many they are.
+fn winners(winner: &mut dyn FnMut(i32, i32) -> Option<u32>, x: i32, z: i32) -> ([u32; 5], usize) {
     let (x0, z0) = (x.div_euclid(WIN) * WIN, z.div_euclid(WIN) * WIN);
     let corners = [
         winner(x0, z0),
@@ -223,11 +234,7 @@ pub(crate) fn ground_in(
     if corners.iter().any(|w| *w != corners[0]) {
         add(winner(x0 + WIN / 2, z0 + WIN / 2), &mut terms, &mut n);
     }
-    if n == 0 {
-        return Shaped::land(plateau);
-    }
-    let under = under(walls, g, x, z);
-    settle(walls, &terms[..n], &under, plateau, x, z, walls.tilt(x, z))
+    (terms, n)
 }
 
 /// What the walls' rule starts from at a column whose ground without canyons is
@@ -572,6 +579,18 @@ pub(crate) fn ground_alone(canyon: &Canyon, walls: &Walls, g: i32, x: i32, z: i3
         x,
         z,
     )
+}
+
+/// The ground at one column over the valley's own, whatever floor the canyon has
+/// (§12.21.13): where the canyon's river runs, that river's.
+pub(crate) fn valley_alone(canyon: &Canyon, walls: &Walls, g: i32, x: i32, z: i32) -> i32 {
+    let plateau = g.saturating_add(canyon.lift_at(x, z));
+    let (terms, n) = winners(&mut |px, pz| walls.winner(px, pz), x, z);
+    if n == 0 {
+        return plateau;
+    }
+    let (under, t) = (Under::valley(g), walls.tilt(x, z));
+    settle(walls, &terms[..n], &under, plateau, x, z, t).ground
 }
 
 #[cfg(test)]
