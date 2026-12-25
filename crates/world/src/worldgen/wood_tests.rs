@@ -4,17 +4,17 @@ use super::wood::{Wood, SQUARE};
 use super::*;
 use crate::far::{generate_with, PatchKey, WithTrees, PATCH_QUADS, TOPS_SIDE};
 use crate::World;
-use cubara_voxel::ChunkCoord;
+use cubara_voxel::{BiomeRegistry, BlockRegistry, ChunkCoord};
 
-/// The giant forest with the crowns the game has.
+/// The giant forest the game ships, with its crowns.
 fn forest() -> Wood {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
-    let structures = StructureRegistry::load(&dir).expect("assets/structures");
-    let structures = structures.in_a_wood();
-    Wood {
-        share: 650,
-        crowns: structures.woods().expect("the crowns of a wood").clone(),
-    }
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let registry = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+    let structures =
+        StructureRegistry::load(&assets.join("structures")).expect("assets/structures");
+    let biomes =
+        BiomeRegistry::load(&assets.join("biomes"), &registry, &structures).expect("assets/biomes");
+    Wood::giant_forest(&biomes, &structures.in_a_wood()).expect("a giant forest of oaks")
 }
 
 fn blocks() -> TerrainBlocks {
@@ -179,6 +179,12 @@ fn a_wood_stands_as_high_as_its_trees() {
 fn a_far_wood_costs_what_its_hill_costs() {
     let (world, blocks) = (wood(), blocks());
     let bare = World::new();
+    // Wider than two squares a cell goes by how thick the wood is, not by its draws:
+    // none of its many trees is looked for.
+    for w in [4, 8].map(|n| n * SQUARE) {
+        let stand = world.generator().stand_over([0, 0], w, 100, || 0);
+        assert_eq!(stand, None, "{w} wide, and no wood there");
+    }
     for level in 5..=8 {
         let key = PatchKey::new(level, 0, 0);
         let with = Some(WithTrees {
