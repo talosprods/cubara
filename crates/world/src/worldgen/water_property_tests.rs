@@ -971,8 +971,7 @@ fn meeting(gen: &WorldGen, x: i32, z: i32) -> Option<(i32, i32)> {
         ] {
             let o = gen.column(x + dx * r, z + dz * r);
             if let (0, Some(t)) = (o.flow, o.water_top) {
-                if t != SEA_LEVEL
-                    && best.is_none_or(|b| (t - river_top).abs() > (b.0 - b.1).abs())
+                if t != SEA_LEVEL && best.is_none_or(|b| (t - river_top).abs() > (b.0 - b.1).abs())
                 {
                     best = Some((t, river_top));
                 }
