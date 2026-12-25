@@ -2,6 +2,7 @@
 
 use super::*;
 use cubara_voxel::TreeLook;
+use std::borrow::Cow;
 
 /// The oak, resolved: ids instead of names, and the shape numbers from
 /// `assets/structures/oak.ron`.
@@ -289,16 +290,28 @@ impl WorldGen {
         self.in_a_wood(trunk.map(|v| v.div_euclid(wood::SQUARE)))
     }
 
+    /// [`trees_near`](Self::trees_near), in a job worked out once ([`columns::Columns::trees`]).
+    pub(crate) fn trees_of_chunk(
+        &self,
+        chunk: [i32; 2],
+        blocks: TerrainBlocks,
+    ) -> Cow<'_, TreeSet> {
+        let near = || self.trees_near(chunk[0], chunk[1], blocks);
+        let kept = self.columns.as_ref().zip(blocks.oak);
+        let kept = kept.and_then(|(kept, oak)| kept.trees(chunk, oak, near));
+        kept.map_or_else(|| Cow::Owned(near()), Cow::Borrowed)
+    }
+
     /// The trees with a block in the column `(x, z)`, for a query of one block.
-    pub(crate) fn trees_over(&self, x: i32, z: i32, blocks: TerrainBlocks) -> TreeSet {
-        if self.wood.is_none() || blocks.oak.is_none() {
-            let size = Chunk::SIZE as i32;
-            return self.trees_near(x.div_euclid(size), z.div_euclid(size), blocks);
+    pub(crate) fn trees_over(&self, x: i32, z: i32, blocks: TerrainBlocks) -> Cow<'_, TreeSet> {
+        let in_a_job = self.columns.is_some();
+        if in_a_job || self.wood.is_none() || blocks.oak.is_none() {
+            return self.trees_of_chunk(columns::chunk_of([x, z]), blocks);
         }
-        TreeSet {
+        Cow::Owned(TreeSet {
             canopy: self.canopy_over([x, z], [x, z]),
             ..TreeSet::new()
-        }
+        })
     }
 }
 

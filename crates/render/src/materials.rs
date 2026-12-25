@@ -348,7 +348,7 @@ const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES + 1] = [
 const LEAF_TILE: &str = "forest_leaves";
 /// The bark in a wood, lighter and greyer than a lone tree's: it stands in the shade of its
 /// crown, where the oak's own bark is a dark red post. PROVISIONAL.
-const WOOD_BARK: [f32; 3] = [2.5, 3.5, 4.9];
+const WOOD_BARK: [f32; 3] = [2.2, 3.0, 4.3];
 /// The grass of a wood's floor: moss, warmer and darker than a field's. PROVISIONAL.
 const WOOD_GRASS: [f32; 3] = [1.6, 0.62, 0.3];
 

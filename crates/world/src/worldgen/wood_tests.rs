@@ -211,6 +211,42 @@ fn a_far_wood_costs_what_its_hill_costs() {
     }
 }
 
+/// **A job works its trees out once**: asked for the blocks round a chunk one at a time, as
+/// a mesh asks past its border, it gives the ones the world has, and has looked for the
+/// trees of the eight chunk columns round it once. In a wood, and in the land with its lone trees.
+#[test]
+fn a_job_works_its_trees_out_once() {
+    let size = Chunk::SIZE as i32;
+    for (name, world, blocks) in [
+        ("a wood", wood(), blocks()),
+        ("the land", World::new(), super::tests::tree_blocks()),
+    ] {
+        let oak = blocks.oak.expect("an oak");
+        let mut in_trees = 0;
+        for chunk in (0..12).map(|k| [k * 7 - 40, 30 - k * 5]) {
+            let [x0, z0] = chunk.map(|c| c * size);
+            let job = world.generator();
+            let job = job.tiled([x0 - 22, z0 - 22], [x0 + size + 22, z0 + size + 22]);
+            let job = job.remembering();
+            let ring = (-1..=size).flat_map(|z| (-1..=size).map(move |x| [x, z]));
+            let at_the_edge = |v: i32| v == -1 || v == size;
+            for [x, z] in ring.filter(|c| c.iter().any(|&v| at_the_edge(v))) {
+                let (x, z) = (x0 + x, z0 + z);
+                let surface = world.column(x, z).surface;
+                for y in surface..surface + 26 {
+                    let block = job.block_at(x, y, z, blocks);
+                    let own = world.generator().block_at(x, y, z, blocks);
+                    assert_eq!(block, own, "{name}: at {x} {y} {z}");
+                    in_trees += usize::from([oak.log, oak.leaves].map(Some).contains(&own));
+                }
+            }
+            assert_eq!(job.trees_worked_out(), Some(8), "{name}: chunk {chunk:?}");
+        }
+        println!("{name}: {in_trees} blocks of trees");
+        assert!(in_trees > 0, "{name}: no tree stands there");
+    }
+}
+
 /// How thickly the forest stands: 45% of the ground under leaves is what §8.1 asks; and
 /// a wood of many heights, the large ones in its heart.
 #[test]

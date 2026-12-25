@@ -598,6 +598,58 @@ mod tests {
         assert_eq!(shares, 100);
     }
 
+    /// **No two crowns of a form are alike, and all of them are that form**: a leaf more or
+    /// less here and there, one block out or in at most, and no hole to look through.
+    #[test]
+    fn a_crown_strays_a_block_from_its_form() {
+        let beside = |[x, y, z]: [i32; 3]| {
+            let next = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+            let next = next.into_iter().flat_map(|d| [d, d.map(|v: i32| -v)]);
+            next.map(move |[dx, dy, dz]| [x + dx, y + dy, z + dz])
+        };
+        for (k, def) in shipped().iter().enumerate() {
+            let round = CrownDef {
+                ragged: 0,
+                ..def.clone()
+            };
+            let round = grown(&round, 0);
+            let inside = |c: [i32; 3]| round.contains(&c) || (c[0], c[2]) == (0, 0) && c[1] <= 0;
+            let mut seen = BTreeSet::new();
+            for &grain in &def.grains {
+                let own = grown(def, grain);
+                for &leaf in own.difference(&round) {
+                    let near = beside(leaf).any(inside);
+                    assert!(near, "form {k}, grain {grain}: a leaf far out at {leaf:?}");
+                }
+                for &gap in round.difference(&own) {
+                    let near = beside(gap).any(|c| !inside(c));
+                    assert!(near, "form {k}, grain {grain}: a gap deep in at {gap:?}");
+                }
+                // From each side: no empty square with leaves on all four sides of it.
+                for axis in 0..3 {
+                    let flat = |[x, y, z]: [i32; 3]| [[y, z], [x, z], [x, y]][axis];
+                    let outline: BTreeSet<[i32; 2]> = own.iter().copied().map(flat).collect();
+                    let any = |at: &dyn Fn([i32; 2]) -> bool| outline.iter().any(|&c| at(c));
+                    let across = -2 * CROWN_REACH..2 * CROWN_REACH;
+                    let squares = across
+                        .clone()
+                        .flat_map(|a| across.clone().map(move |b| (a, b)));
+                    for (a, b) in squares.filter(|&(a, b)| !outline.contains(&[a, b])) {
+                        let hole = any(&|c| c[1] == b && c[0] < a)
+                            && any(&|c| c[1] == b && c[0] > a)
+                            && any(&|c| c[0] == a && c[1] < b)
+                            && any(&|c| c[0] == a && c[1] > b);
+                        assert!(
+                            !hole,
+                            "form {k}, grain {grain}, axis {axis}: open at {a} {b}"
+                        );
+                    }
+                }
+                assert!(seen.insert(own), "form {k}: grain {grain} is another's");
+            }
+        }
+    }
+
     /// A quarter turn moves every leaf and loses none; four of them are none.
     #[test]
     fn a_turned_crown_is_the_same_crown() {

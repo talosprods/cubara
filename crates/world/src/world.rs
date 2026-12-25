@@ -1189,7 +1189,7 @@ impl WorldSnapshot {
         // depends only on its chunk column, so this is the hoist the structure
         // pass was designed around -- doing it per voxel instead costs nine
         // hashes 8,192 times over and takes radius-64 from ~3,500 FPS to ~500.
-        let trees = blocks.oak.map(|_| gen.trees_near(coord.x, coord.z, blocks));
+        let trees = gen.trees_of_chunk([coord.x, coord.z], blocks);
 
         // The terrain of the whole chunk at once: one tile, one river query for
         // its 16 x 16 columns (issue #354), not one per block.
@@ -1209,8 +1209,8 @@ impl WorldSnapshot {
                     return edits[at].1;
                 }
             }
-            if let (Some(trees), Some(oak)) = (trees.as_ref(), blocks.oak) {
-                if let Some(block) = gen.tree_block_at(trees, wx, wy, wz, oak) {
+            if let Some(oak) = blocks.oak {
+                if let Some(block) = gen.tree_block_at(&trees, wx, wy, wz, oak) {
                     return block;
                 }
             }

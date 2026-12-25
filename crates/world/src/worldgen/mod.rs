@@ -1472,6 +1472,12 @@ impl WorldGen {
         self.columns.as_ref().map(|c| c.worked_out())
     }
 
+    /// ...and of how many chunk columns the trees.
+    #[cfg(test)]
+    pub(crate) fn trees_worked_out(&self) -> Option<usize> {
+        self.columns.as_ref().map(|c| c.trees_worked_out())
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed
     }
