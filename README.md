@@ -1,0 +1,14 @@
+# The islands of the new land: before and after
+
+Issue 614, pull request 620. Made with the real renderer at 1600x900, noon, the default world, no text in the pictures. **Before** is main (198bd67a), **after** is the branch `fix/605-islands` with that main merged in (60056ece, world version 12), so a pair differs in the islands only. Both eyes of a pair stand at the same place and look the same way.
+
+**What is not good yet, seen first:**
+
+- The beach is grass down to the water. There is no sand, here or on the mainland.
+- The bed shows through the shallows in bands of colour, one for each block of depth, with hard edges.
+- The shore runs in straight, blocky stretches.
+- Before only: small dark triangles stand in the grass.
+
+One of a group of islands, a beach that faces east at (-4687, 28800):
+
+- `group-beach`: standing on the beach at a player's eye height, looking out to sea (`--stand -4696,28800 --look 1,-0.16,0.35`). Before, the ground stops at a wall and the water behind it is some 95 blocks deep at once. After, the bed goes down slowly from the beach and shines through.
