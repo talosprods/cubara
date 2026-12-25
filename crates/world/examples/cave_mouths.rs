@@ -519,6 +519,7 @@ fn costs(land: &Land) {
         rock: TerrainBlocks::plain_rock(BlockId(3)),
         ore: TerrainBlocks::plain_rock(BlockId(3)),
         plant: BlockId::AIR,
+        torches: TerrainBlocks::NO_TORCHES,
         water: BlockId(4),
         moving_water: TerrainBlocks::STILL_WATER,
     };

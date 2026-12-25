@@ -95,6 +95,8 @@ pub(crate) const FLOOR_WGSL: &str = concat!(
     include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/light.wgsl"),
+    include_str!("shaders/morph.wgsl"),
+    include_str!("shaders/lamp.wgsl"),
     include_str!("shaders/floor.wgsl")
 );
 

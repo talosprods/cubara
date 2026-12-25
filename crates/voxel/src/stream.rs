@@ -1022,8 +1022,9 @@ mod tests {
     }
 
     /// A quad is cut in two along the diagonal whose ends are the most alike, in
-    /// height and, where that is all one, in light: a corner that differs from
-    /// the three others lies on the cut, or it would show over half the quad.
+    /// height and, where that is all one, in light, the day's or a lamp's,
+    /// whichever is brighter: a corner that differs from the three others lies on
+    /// the cut, or it would show over half the quad.
     #[test]
     fn a_quad_is_cut_between_the_corners_most_alike() {
         let mesh = laid_by_cell(lake_and_fall, light_of);
@@ -1035,7 +1036,8 @@ mod tests {
             let quad = &quads[six[0] as usize / 4];
             let apart = |a: usize| {
                 let ((from, one), (to, other)) = (quad[a % 4], quad[(a + 2) % 4]);
-                (from[1].abs_diff(to[1]), one.sky().abs_diff(other.sky()))
+                let [one, other] = [one, other].map(|v| v.sky().max(v.block_light()));
+                (from[1].abs_diff(to[1]), one.abs_diff(other))
             };
             let (cut, across) = (apart(a), apart(a + 1));
             assert!(cut <= across, "cut along {cut:?}, not {across:?}");

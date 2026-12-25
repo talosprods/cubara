@@ -566,6 +566,9 @@ impl SlabAllocator {
 /// Every resident node's geometry in shared vertex/index buffers, drawn with one
 /// indirect submit (or a `draw_indexed` loop on backends without MDI).
 pub struct ChunkArena {
+    /// The torches that stand in the resident nodes, which are not faces of
+    /// theirs.
+    torches: crate::torch::Torches,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     /// One `DrawIndexedIndirect` per visible node, rewritten each frame.
@@ -910,6 +913,7 @@ impl ChunkArena {
             covers: vec![crate::dissolve::FULL; MAX_NODES as usize],
             covered: Some((0, MAX_NODES - 1)),
             dissolving: Vec::new(),
+            torches: Default::default(),
             dissolving_draws: 0,
             lamps: Vec::new(),
             lamp_draws: 0,
@@ -1184,6 +1188,7 @@ impl ChunkArena {
         // subtraction, then a small number the GPU's `f32` holds exactly.
         let place = NodeBox::new(origin, local_aabb);
         let o = anchor::offset(origin, self.anchor);
+        self.torches.set(id, origin, &mesh.torches);
         // Drawn everywhere, whatever the last node of this slot was: while a swap
         // dissolves, every tree in the frame reads its node's cover.
         self.write_cover(node_index, crate::dissolve::FULL);
@@ -1344,6 +1349,7 @@ impl ChunkArena {
     /// renderer's anchor (`--bench flight`'s pops). `None`, and a no-op, if
     /// not resident.
     pub fn remove(&mut self, id: NodeId) -> Option<Aabb> {
+        self.torches.remove(id);
         let slot = self.slots.remove(&id)?;
         // The node's own and its late cover's: one allocation (`insert_covered`).
         self.vertices
@@ -1362,6 +1368,25 @@ impl ChunkArena {
         for id in ids {
             self.remove(id);
         }
+        self.torches.clear();
+    }
+
+    /// The torches that stand in node `id` ([`Mesh::torches`]), whose low corner
+    /// is the block `origin`, from now on. [`insert`](Self::insert) does it for a
+    /// node with faces; this is for one that has nothing else, which has no slot
+    /// here.
+    pub(crate) fn stand_torches(
+        &mut self,
+        id: NodeId,
+        origin: [i32; 3],
+        torches: &[cubara_voxel::Torch],
+    ) {
+        self.torches.set(id, origin, torches);
+    }
+
+    /// The torches in view of the frame last [`prepare`](Self::prepare)d.
+    pub(crate) fn torches_in_sight(&self) -> &[crate::torch::InSight] {
+        self.torches.in_sight()
     }
 
     pub fn contains(&self, id: NodeId) -> bool {
@@ -1473,6 +1498,7 @@ impl ChunkArena {
         self.visible.clear();
         self.dissolving.clear();
         self.lamps.clear();
+        self.torches.look(frustum, self.anchor, veil);
         self.visible_nodes = 0;
         self.visible_triangles = 0;
         let eye = frustum.eye();
@@ -1851,6 +1877,7 @@ impl ChunkArena {
             // A node of nothing but water (issue #341) has no blocks to
             // place here: its water is the water arena's.
             if node.mesh.indices.is_empty() {
+                arena.stand_torches(node.id, node.origin, &node.mesh.torches);
                 continue;
             }
             if arena.insert_covered(

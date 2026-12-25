@@ -544,6 +544,8 @@ pub struct SceneRenderer {
     floor: crate::floor::FloorRenderer,
     /// The eye of this frame's camera, relative to its anchor.
     eye: glam::Vec3,
+    /// Where it looks.
+    look: glam::Vec3,
     prop_tile: Option<Vec<u8>>,
     outline_pipeline: wgpu::RenderPipeline,
     outline_vertex_buffer: wgpu::Buffer,
@@ -753,6 +755,7 @@ impl SceneRenderer {
             props: Vec::new(),
             floor: crate::floor::FloorRenderer::new(device, format, &camera_bgl),
             eye: glam::Vec3::ZERO,
+            look: glam::Vec3::NEG_Z,
             prop_tile: None,
             outline_pipeline,
             outline_vertex_buffer,
@@ -860,6 +863,18 @@ impl SceneRenderer {
     /// What lies on the floor from now on, at `time` seconds.
     pub fn set_floor(&mut self, items: Vec<crate::floor::FloorItem>, time: f64) {
         self.floor.set_items(items, time);
+    }
+
+    /// What the one who looks holds from now on, as a kind of the floor's looks;
+    /// a torch is drawn in the hand, and nothing else is yet.
+    pub fn set_held(&mut self, kind: Option<u16>) {
+        self.floor.set_held(kind);
+    }
+
+    /// How many draws the last frame made of what lies on the floor, the torches
+    /// that stand in the land and the one in the hand.
+    pub fn floor_draws(&self) -> usize {
+        self.floor.draws()
     }
 
     pub fn set_icons(
@@ -1177,6 +1192,9 @@ impl SceneRenderer {
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
         self.eye = eye;
+        // A view that draws in perspective has it in its last row: how far a
+        // thing is before the eye, which is what `w` is there.
+        self.look = view_proj.row(3).truncate().normalize_or(self.look);
         let height = eye.y + anchor[1] as f32;
         self.sky.set(height, lighting.fog_end, lighting.heavens);
         self.set_lighting(device, lighting);
@@ -1355,7 +1373,9 @@ impl SceneRenderer {
             );
         }
 
-        self.floor.prepare(device, queue, anchor, self.eye);
+        let from = (self.eye, self.look);
+        let torches = arena.torches_in_sight();
+        self.floor.prepare(device, queue, anchor, from, torches);
 
         if let Some(block) = selected_block {
             queue.write_buffer(

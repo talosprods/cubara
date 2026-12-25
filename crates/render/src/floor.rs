@@ -1,12 +1,15 @@
-//! What lies on the floor: a dropped block as a small turning cube, anything
-//! else as its picture, a thin flat thing.
+//! What lies on the floor: a dropped block as a small turning cube, a torch as
+//! its own model, anything else as its picture, a thin flat thing. And the
+//! torches that stand in the land and the one in the hand, which are that same
+//! model ([`crate::torch`]).
 //!
 //! What is drawn is decided by pure functions, testable with no GPU: [`piles`]
 //! (which things, and how many copies), [`instances`] (where, turned how, in
 //! which picture) and [`flat_mesh`] (the shape of a picture). The GPU half,
 //! [`FloorRenderer`], only uploads that and draws it inside the one scene pass:
 //! one instanced draw per shape present -- one for all the cubes together, one
-//! per kind of flat thing -- and nothing at all when nothing lies anywhere.
+//! for all the torches, one per kind of flat thing -- and nothing at all when
+//! there is none of it in sight.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -29,6 +32,8 @@ pub struct FloorItem {
     /// cave. [`cubara_voxel::MAX_LIGHT`] where nothing is drawn in the light
     /// of the world.
     pub sky: u8,
+    /// The light of lamps in that block, 0 to 15.
+    pub lamp: u8,
 }
 
 /// How one kind of item looks on the floor, as layers of [`FloorLooks::tiles`].
@@ -38,6 +43,9 @@ pub enum FloorLook {
     Cube([u16; 6]),
     /// A picture stood upright, one texel thick.
     Flat(u16),
+    /// A torch ([`crate::torch::model`]): the layers of its flame, its stick
+    /// and the cloth between them.
+    Torch([u16; 3]),
 }
 
 /// The pictures, and which one each item wears.
@@ -62,6 +70,8 @@ pub const SPIN: f64 = std::f64::consts::TAU / 6.0;
 pub const BOB_PERIOD: f64 = 3.0;
 /// How high it rises above where it rests, in blocks. PROVISIONAL.
 pub const BOB_HEIGHT: f32 = 0.1;
+/// The size of a torch that lies about, against one that stands. PROVISIONAL.
+pub const TORCH_SIZE: f32 = 0.5;
 /// Beyond this a quarter-block is a few pixels and is not drawn. PROVISIONAL.
 pub const DRAW_DISTANCE: f32 = 48.0;
 /// The phase from one key to the next (the golden angle).
@@ -80,9 +90,10 @@ pub struct Pile {
     pub key: u64,
     pub kind: u16,
     pub pos: [f64; 3],
-    /// The daylight where that one lies ([`FloorItem::sky`]): a pile is in
-    /// one block's space, so it is every copy's.
+    /// The light where that one lies ([`FloorItem::sky`], [`FloorItem::lamp`]):
+    /// a pile is in one block's space, so it is every copy's.
     pub sky: u8,
+    pub lamp: u8,
     /// How many are drawn: one, two, or three for that many and more.
     pub copies: u8,
 }
@@ -102,6 +113,7 @@ pub fn piles(items: &[FloorItem]) -> Vec<Pile> {
                 kind: item.kind,
                 pos: item.pos,
                 sky: item.sky,
+                lamp: item.lamp,
                 copies: 0,
             });
             out.len() - 1
@@ -126,17 +138,36 @@ pub fn motion(key: u64, time: f64) -> (f32, f32) {
 pub struct FloorInstance {
     /// Relative to the render anchor.
     pub at: [f32; 3],
-    pub angle: f32,
+    pub size: f32,
+    /// How it is turned, as a quaternion.
+    pub turn: [f32; 4],
     /// Six layers, two to a word.
     pub layers: [u32; 3],
-    /// The daylight where it lies, 0 to 15.
-    pub sky: u32,
+    /// The light where it is ([`light_word`]).
+    pub light: u32,
 }
+
+/// The daylight and the lamps' light where a thing is, 0 to 15 each, as
+/// `floor.wgsl` reads them: the lamps' in the bits a block's vertex has it in
+/// (`cubara_voxel::Vertex::with_block_light`), for `lamp.wgsl` to read both
+/// alike.
+pub fn light_word(sky: u8, lamp: u8) -> u32 {
+    u32::from(sky) | u32::from(lamp) << 18
+}
+
+/// Six layers as an instance has them.
+fn packed(layers: [u16; 6]) -> [u32; 3] {
+    [0, 2, 4].map(|i| u32::from(layers[i]) | u32::from(layers[i + 1]) << 16)
+}
+
+/// The shape every torch is drawn in.
+const TORCH: u32 = u32::MAX;
 
 /// The shape of a look: the cube's is 0, a picture's its own.
 pub fn shape_of(look: FloorLook) -> u32 {
     match look {
         FloorLook::Cube(_) => 0,
+        FloorLook::Torch(_) => TORCH,
         FloorLook::Flat(tile) => 1 + tile as u32,
     }
 }
@@ -160,12 +191,17 @@ pub fn instances(
             continue;
         }
         let (angle, rise) = motion(pile.key, time);
-        let (offsets, f) = match look {
-            FloorLook::Cube(f) => (CUBE_PILE, f),
-            FloorLook::Flat(tile) => (FLAT_PILE, [tile; 6]),
+        // The cube and the picture are made about the middle of the box an item
+        // falls with; a torch from its foot, which rests where that box does.
+        let (offsets, layers, size, foot) = match look {
+            FloorLook::Cube(f) => (CUBE_PILE, f, 1.0, 0.0),
+            FloorLook::Flat(tile) => (FLAT_PILE, [tile; 6], 1.0, 0.0),
+            FloorLook::Torch([a, b, c]) => (FLAT_PILE, [a, b, c, 0, 0, 0], TORCH_SIZE, -HALF),
         };
-        let layers = [0, 2, 4].map(|i| f[i] as u32 | (f[i + 1] as u32) << 16);
+        let layers = packed(layers);
         let (sin, cos) = angle.sin_cos();
+        // As `at` turns below: from x towards z.
+        let turn = glam::Quat::from_rotation_y(-angle).to_array();
         for [x, y, z] in offsets.into_iter().take(pile.copies as usize) {
             by_shape
                 .entry(shape_of(look))
@@ -173,12 +209,13 @@ pub fn instances(
                 .push(FloorInstance {
                     at: [
                         centre.x + x * cos - z * sin,
-                        centre.y + y + rise,
+                        centre.y + y + rise + foot,
                         centre.z + x * sin + z * cos,
                     ],
-                    angle,
+                    size,
+                    turn,
                     layers,
-                    sky: pile.sky.into(),
+                    light: light_word(pile.sky, pile.lamp),
                 });
         }
     }
@@ -199,13 +236,17 @@ pub struct FloorVertex {
     pub pos: [f32; 3],
     pub uv: [f32; 2],
     pub normal: [f32; 3],
-    /// Which of the instance's six layers it wears.
+    /// Which of the instance's six layers it wears; and [`SHINES`].
     pub face: u32,
 }
 
+/// Set in [`FloorVertex::face`] on what gives light itself, a torch's flame: as
+/// bright at every hour and in the dark.
+pub const SHINES: u32 = 8;
+
 /// Each face's normal and the two axes its picture runs along (right, down),
 /// with right x up = normal, so the two triangles face out.
-const FACES: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
+pub(crate) const FACES: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
     ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]),
     ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
     ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
@@ -411,12 +452,13 @@ pub fn shapes(looks: &FloorLooks) -> (Vec<FloorVertex>, BTreeMap<u32, Range<u32>
     cube_mesh(&mut vertices);
     ranges.insert(0, 0..vertices.len() as u32);
     for look in looks.looks.iter().flatten() {
-        let FloorLook::Flat(tile) = *look else {
-            continue;
-        };
         ranges.entry(shape_of(*look)).or_insert_with(|| {
             let start = vertices.len() as u32;
-            flat_mesh(&looks.tiles[tile as usize], &mut vertices);
+            match *look {
+                FloorLook::Cube(_) => unreachable!("its shape is there from the start"),
+                FloorLook::Flat(tile) => flat_mesh(&looks.tiles[tile as usize], &mut vertices),
+                FloorLook::Torch(_) => crate::torch::model(&mut vertices),
+            }
             start..vertices.len() as u32
         });
     }
@@ -426,7 +468,7 @@ pub fn shapes(looks: &FloorLooks) -> (Vec<FloorVertex>, BTreeMap<u32, Range<u32>
 const VERTEX_ATTRS: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Uint32];
 const INSTANCE_ATTRS: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![4 => Float32x3, 5 => Float32, 6 => Uint32x3, 7 => Uint32];
+    wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Uint32x3, 7 => Uint32];
 
 /// The pictures and shapes on the GPU, made once per [`FloorLooks`].
 struct Models {
@@ -436,12 +478,25 @@ struct Models {
     looks: Vec<Option<FloorLook>>,
 }
 
-/// Draws what lies on the floor, inside the scene pass.
+impl Models {
+    /// The layers of a torch, if these looks have one.
+    fn torch(&self) -> Option<[u32; 3]> {
+        self.looks.iter().flatten().find_map(|look| match *look {
+            FloorLook::Torch([a, b, c]) => Some(packed([a, b, c, 0, 0, 0])),
+            _ => None,
+        })
+    }
+}
+
+/// Draws what lies on the floor, the torches of the land and the one in the
+/// hand, inside the scene pass.
 pub(crate) struct FloorRenderer {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     models: Option<Models>,
     items: Vec<FloorItem>,
+    /// The kind of item in the hand of the one who looks.
+    held: Option<u16>,
     time: f64,
     instances: Option<wgpu::Buffer>,
     capacity: usize,
@@ -516,6 +571,7 @@ impl FloorRenderer {
             layout,
             models: None,
             items: Vec::new(),
+            held: None,
             time: 0.0,
             instances: None,
             capacity: 0,
@@ -557,20 +613,54 @@ impl FloorRenderer {
         self.time = time;
     }
 
-    /// Before the pass: this frame's copies, uploaded. Nothing to do, and
-    /// nothing done, when nothing lies anywhere.
+    /// What is in the hand from now on. Only a torch is drawn there.
+    pub(crate) fn set_held(&mut self, kind: Option<u16>) {
+        self.held = kind;
+    }
+
+    /// Before the pass: this frame's copies, uploaded; `torches` are the ones
+    /// that stand in sight, and `look` where the eye looks. Nothing to do, and
+    /// nothing done, when there is nothing of it all.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         anchor: Anchor,
-        eye: glam::Vec3,
+        (eye, look): (glam::Vec3, glam::Vec3),
+        torches: &[crate::torch::InSight],
     ) {
         self.runs.clear();
-        let Some(models) = self.models.as_ref().filter(|_| !self.items.is_empty()) else {
+        if self.items.is_empty() && torches.is_empty() && self.held.is_none() {
+            return;
+        }
+        let Some(models) = &self.models else {
             return;
         };
-        let (copies, runs) = instances(&self.items, &models.looks, self.time, anchor, eye);
+        let (mut copies, mut runs) = instances(&self.items, &models.looks, self.time, anchor, eye);
+        // The torch's shape is the last there is, so what stands and what is
+        // held goes behind the ones that lie about, in one draw with them.
+        if let Some(layers) = models.torch() {
+            let from = copies.len() as u32;
+            let held = self.held.and_then(|kind| *models.looks.get(kind as usize)?);
+            let held = held.filter(|look| shape_of(*look) == TORCH);
+            let held = held.map(|_| crate::torch::InSight {
+                placed: crate::torch::in_hand(eye, look),
+                sky: 0,
+            });
+            copies.extend(torches.iter().chain(&held).map(|torch| FloorInstance {
+                at: torch.placed.foot.to_array(),
+                size: torch.placed.size,
+                turn: torch.placed.turn.to_array(),
+                layers,
+                light: light_word(torch.sky, crate::torch::LEVEL),
+            }));
+            let to = copies.len() as u32;
+            match runs.last_mut() {
+                Some((TORCH, lying)) => lying.end = to,
+                _ if to > from => runs.push((TORCH, from..to)),
+                _ => {}
+            }
+        }
         if copies.is_empty() {
             return;
         }
@@ -587,6 +677,11 @@ impl FloorRenderer {
             queue.write_buffer(buffer, 0, bytemuck::cast_slice(&copies));
             self.runs = runs;
         }
+    }
+
+    /// How many draws this frame makes of it all.
+    pub(crate) fn draws(&self) -> usize {
+        self.runs.len()
     }
 
     pub(crate) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
@@ -628,6 +723,7 @@ mod tests {
             count,
             pos: [x, 10.125, 0.5],
             sky: cubara_voxel::MAX_LIGHT,
+            lamp: 0,
         }
     }
 
@@ -644,15 +740,18 @@ mod tests {
 
     #[test]
     fn every_copy_of_a_pile_has_the_light_of_where_it_lies() {
-        // Two piles, one in a dark place: were the light not carried from
-        // the item to each copy drawn, a thing in a cave would glow.
+        // Two piles, one in a dark place by a lamp: were the light not carried
+        // from the item to each copy drawn, a thing in a cave would glow, and
+        // one by a torch would be black.
         let dark = FloorItem {
             sky: 3,
+            lamp: 13,
             ..item(0, 1, 3, 0.5)
         };
         let (all, _) = drawn(&[dark, item(1, 1, 2, 4.5)], 0.0);
-        let skies: Vec<u32> = all.iter().map(|i| i.sky).collect();
-        assert_eq!(skies, [3, 3, 3, 15, 15]);
+        let lit: Vec<u32> = all.iter().map(|i| i.light).collect();
+        let [dim, open] = [light_word(3, 13), light_word(15, 0)];
+        assert_eq!(lit, [dim, dim, dim, open, open]);
     }
 
     #[test]
@@ -680,6 +779,23 @@ mod tests {
         );
         let p = piles(&[item(5, 1, 1, 0.9), item(2, 1, 1, 0.1)]);
         assert_eq!((p[0].key, p[0].pos[0]), (2, 0.1), "the lowest key leads");
+    }
+
+    /// A torch that lies about is the torch's own model in its three pictures, a
+    /// size smaller, resting where a cube of a block does; and all torches are
+    /// one shape, the last, which what stands in the land is drawn with.
+    #[test]
+    fn a_torch_is_its_own_model_at_half_its_size() {
+        let looks = [None, LOOKS[2], Some(FloorLook::Torch([5, 6, 7]))];
+        let eye = glam::Vec3::new(0.0, 11.0, 0.0);
+        let items = [item(0, 2, 2, 0.5), item(1, 1, 1, 2.5)];
+        let (copies, runs) = instances(&items, &looks, 0.0, ORIGIN, eye);
+        assert_eq!(runs, [(4, 0..1), (TORCH, 1..3)]);
+        let torch = copies[1];
+        assert_eq!(torch.layers, [5 | 6 << 16, 7, 0]);
+        assert_eq!(torch.size, TORCH_SIZE);
+        let (_, rise) = motion(0, 0.0);
+        assert!((torch.at[1] - rise - 10.0).abs() < 1e-5, "{torch:?}");
     }
 
     #[test]

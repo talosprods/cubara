@@ -31,7 +31,7 @@ use crate::uploads::{Leaving, Sink, Uploads};
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Camera near/far planes. See `FAR_PLANE` for why the far one is so large.
-const NEAR_PLANE: f32 = 0.1;
+pub(crate) const NEAR_PLANE: f32 = 0.1;
 // Far enough for the far terrain (`docs/PROPOSAL_FAR_VIEW.md`), which reaches
 // hundreds of kilometres. Free with reversed-Z: depth precision is spent near
 // the camera, where the near plane is, not out here.
@@ -2293,6 +2293,16 @@ impl Renderer {
         self.scene.set_floor(items, time);
     }
 
+    /// See [`crate::SceneRenderer::set_held`].
+    pub fn set_held(&mut self, kind: Option<u16>) {
+        self.scene.set_held(kind);
+    }
+
+    /// See [`crate::SceneRenderer::floor_draws`].
+    pub fn floor_draws(&self) -> usize {
+        self.scene.floor_draws()
+    }
+
     /// Give the HUD its item icons; see [`crate::SceneRenderer::set_icons`].
     pub fn set_icons(&mut self, icons: &[Option<Vec<u8>>]) {
         self.scene.set_icons(&self.device, &self.queue, icons);
@@ -3801,6 +3811,8 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // A node of nothing but water (issue #341) has nothing for this
         // arena: only its water is placed, below.
         if node.mesh.indices.is_empty() {
+            self.arena
+                .stand_torches(id, node.origin, &node.mesh.torches);
             self.fades.forget(id);
             self.placed += 1;
             self.place_water(id, &node);
@@ -3886,6 +3898,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // rule), and its water shows the moment this one's is gone.
         self.water.remove(self.queue, id);
         if !self.arena.contains(id) {
+            self.arena.remove(id);
             self.removed += 1;
             self.fades.forget(id);
             self.trees.remove(id);

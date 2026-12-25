@@ -24,6 +24,7 @@ fn blocks() -> TerrainBlocks {
         rock: std::array::from_fn(|k| BlockId(10 + k as u16)),
         ore: std::array::from_fn(|k| BlockId(50 + k as u16)),
         plant: cubara_voxel::BlockId::AIR,
+        torches: TerrainBlocks::NO_TORCHES,
     }
 }
 
@@ -214,6 +215,7 @@ fn a_canyons_rock_holds_the_ores_of_stone() {
         rock: TerrainBlocks::plain_rock(coloured.stone),
         ore: TerrainBlocks::plain_rock(coloured.stone),
         plant: cubara_voxel::BlockId::AIR,
+        torches: TerrainBlocks::NO_TORCHES,
         ..coloured
     };
     let f = fixture(Kind::Narrow);

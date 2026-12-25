@@ -803,8 +803,14 @@ fn mesh_faces_with(
         columns,
         lit,
     );
-    let geometry = built.opaque.map(|(mesh, local_aabb)| NodeGeometry {
-        mesh,
+    let torches = torches_of(world, node, blocks, light.as_ref());
+    let faces = built.opaque.or_else(|| {
+        // A torch against a wall that is the next chunk's: nothing but it here.
+        let nothing = Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO);
+        (!torches.is_empty()).then(|| (Mesh::default(), nothing))
+    });
+    let geometry = faces.map(|(mesh, local_aabb)| NodeGeometry {
+        mesh: Mesh { torches, ..mesh },
         local_aabb,
         origin,
         scale,
@@ -815,6 +821,34 @@ fn mesh_faces_with(
         cubara_voxel::stream::lay(water.get_or_insert_default(), registry, block, lit);
     }
     (geometry, water.filter(|w| !w.indices.is_empty()))
+}
+
+/// The torches that stand in `node`, each with the daylight in its block:
+/// blocks the mesher draws no face of. None on a coarse level, which shows no
+/// block a player put.
+fn torches_of(
+    world: &WorldSnapshot,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    light: Option<&NodeLight>,
+) -> Vec<Torch> {
+    if node.level > 0 {
+        return Vec::new();
+    }
+    let origin = node.world_origin();
+    let coord = ChunkCoord::new(node.pos[0], node.pos[1], node.pos[2]);
+    let torches = world.torches_in(coord, blocks).map(|(at, on)| {
+        let at: [i32; 3] = std::array::from_fn(|k| at[k] - origin[k]);
+        let sky = light.map_or(MAX_LIGHT, |light| {
+            light.cell(at[0], at[1], at[2]).map_or(0, |cell| cell.sky)
+        });
+        Torch {
+            at: at.map(|v| v as u8),
+            on,
+            sky,
+        }
+    });
+    torches.collect()
 }
 
 /// `chunk` with every spring in it as water that runs, for the greedy pass: it

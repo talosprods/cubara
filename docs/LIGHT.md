@@ -774,7 +774,7 @@ They take the light of the cell they are in: `light_at` for the client, run as a
 
 **As built (step 7): things on the floor take daylight already.** They came into the game while step 7 was built, and a thing that is drawn in full daylight glows on the floor of a cave. So `FloorItem` carries the daylight of the
 block it lies in, `floor.wgsl` draws it as `mesh.wgsl` draws a face in that light (the same `seen_light`, no haze in the dark), and under the open sky the picture is what it was.
-`Game::floor_sky` reads it from the light its chunk is meshed in (`light::chunk_light`): one solve for a chunk, kept for all that lies in it, and done again when an edit names the chunk, so a roof built over a thing darkens
+`Game::light_on_the_floor` reads it from the light its chunk is meshed in (`light::chunk_light`): one solve for a chunk, kept for all that lies in it, and done again when an edit names the chunk, so a roof built over a thing darkens
 it though it does not move. It runs where the effects are applied, not in the mesh pool, and nothing is eased: a thing is small, a level is a fifth of its brightness, and the solve is the one the chunk's mesh job has done
 already with the land's facts kept. Left for step 14: the figures and the hand, the lamp's value for all of them, and the job in the pool if a frame ever shows the solve.
 

@@ -9046,6 +9046,7 @@ fn things_on_the_grass(world: &World, sky: &dyn Fn([f64; 3]) -> u8) -> Shot {
             count,
             pos,
             sky: sky(pos),
+            lamp: 0,
         }
     };
     let tile = |name: &str| cubara_render::load_icon(name).expect(name);
@@ -9079,13 +9080,14 @@ fn things_on_the_grass(world: &World, sky: &dyn Fn([f64; 3]) -> u8) -> Shot {
             lying(2, 2, 1, x + 0.5, z + 0.45),
             lying(3, 3, 5, x + 1.15, z + 0.55),
         ],
+        held: None,
         time: 0.4,
     };
     shot
 }
 
 /// **`things_on_the_grass`**: three things on the floor, each in the daylight
-/// of the block it lies in, read as the game reads it (`Game::floor_sky` in
+/// of the block it lies in, read as the game reads it (`Game::light_on_the_floor` in
 /// the app: the light its chunk is meshed in). This grass is in the shade of
 /// a tree, so the things are in it too.
 #[test]

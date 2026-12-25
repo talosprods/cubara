@@ -60,7 +60,7 @@ use cubara_sim::REACH;
 /// *centre* of a legitimately reachable block can be. See
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
-use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
+use cubara_voxel::{BlockId, DropRule, Face, FixedVec3, Interact, ItemId, ItemStack, ItemState};
 use cubara_world::{
     placed_edits, BlockEntity, ChestStack, ChunkEdits, ChunkState, Furnace, SmeltCtx,
     TerrainBlocks, TimedProcess, World, SEA_LEVEL,
@@ -2290,6 +2290,7 @@ impl Server {
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId::AIR,
             moving_water: TerrainBlocks::STILL_WATER,
         })
@@ -2862,6 +2863,23 @@ impl Server {
                 return None;
             }
         }
+
+        // A torch goes on the face one looks at, the top of a block or a side of
+        // it, where a solid block holds it and there is air for it. Under a
+        // ceiling, against another torch or in water the click does nothing and
+        // spends nothing.
+        let block = if registry.torch_face(block).is_some() {
+            let terrain = self.terrain?;
+            let at = |[x, y, z]: [i32; 3]| self.world.block_at(x, y, z, terrain);
+            let axis = hit.normal.iter().position(|&n| n != 0)?;
+            let on = Face::from_axis_sign(axis, hit.normal[axis] as i8);
+            if !terrain.is_solid(at(hit.block)) || at(target) != BlockId::AIR {
+                return None;
+            }
+            registry.torch_on(block, on)?
+        } else {
+            block
+        };
 
         // Not into anybody: it would stand round their head or their legs.
         if registry.is_solid(block)

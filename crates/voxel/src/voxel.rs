@@ -904,7 +904,7 @@ pub(crate) fn greedy_mesh_morph(
                         water_mask[idx] = match cell.sign {
                             0 => cell,
                             _ => WaterCell {
-                                light: water_light(&lit, front, (u, v)),
+                                light: water_light(lit, front, (u, v)),
                                 ..cell
                             },
                         };
@@ -1188,19 +1188,16 @@ fn water_face(
 }
 
 /// The light of a water face that looks into the cell `front`, `u` and `v`
-/// being the axes it lies along ([`WaterCell::light`]). `lit` is the light of a
-/// cell, `None` where none passes. A face with no lamp's light before it has
-/// none at its corners either: what a corner would take from the cells beside
-/// it there is a level too faint to see.
+/// being the axes it lies along ([`WaterCell::light`]): one daylight for the
+/// face, and the lamps' at each corner as an opaque face has it
+/// ([`corner_light`]), so the faces round a corner agree. `lit` is the light of
+/// a cell, `None` where none passes.
 fn water_light(
     lit: impl Fn([i32; 3]) -> Option<CellLight>,
     front: [i32; 3],
     (u, v): (usize, usize),
 ) -> CornerLight {
     let own = lit(front).unwrap_or(CellLight::DARK);
-    if own.block == 0 {
-        return CornerLight::flat(own);
-    }
     let round = |du: i32, dv: i32| {
         let mut p = front;
         p[u] += du;

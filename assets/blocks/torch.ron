@@ -1,0 +1,16 @@
+// A torch (docs/LIGHT.md 9.6): on a floor or against one of four walls, one
+// block for each, and never under a ceiling. It comes off as an item when what
+// holds it goes. The brightest light there is but lava's; a burning furnace
+// gives one level less.
+Material(
+    name:   "cubara:torch",
+    solid:  false,
+    // The three pictures of its model: the flame, the stick, and the charred
+    // cloth between them.
+    faces:  Sided(top: "torch_flame", side: "torch_wood", bottom: "torch_wrap"),
+    shapes: [Torch],
+    drops:  Item((item: "cubara:torch", count: 1)),
+    // Instant: it comes off with a hand and a blink.
+    hardness: Some(0),
+    emits: 14,
+)

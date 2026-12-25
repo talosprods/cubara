@@ -141,7 +141,7 @@ pub struct Game {
     /// What lies on the floor in sight, by entity key, as the server told it.
     floor: std::collections::BTreeMap<u64, FloorItem>,
     /// The light of each chunk a thing on the floor lies in
-    /// ([`Game::floor_sky`]): solved once for all that lie there, and again
+    /// ([`Game::light_on_the_floor`]): solved once for all that lie there, and again
     /// when an edit's light reaches the chunk.
     floor_light: std::collections::BTreeMap<ChunkCoord, cubara_voxel::ChunkLight>,
     /// The client's own world (`RESEARCH_MULTIPLAYER.md` §8.2).
@@ -350,8 +350,9 @@ fn item_icon(name: &str, blocks: &BlockRegistry) -> Option<Vec<u8>> {
 ///
 /// **A solid block is a small cube** with its own six faces. **Everything else
 /// is its picture**, flat: what has an `item_<name>` drawing, and a plant, by
-/// its block's tile. An item with no art at all is a cube of its swatch colour,
-/// so nothing that lies there is invisible.
+/// its block's tile -- but for a torch, which is the model that stands in the
+/// land. An item with no art at all is a cube of its swatch colour, so nothing
+/// that lies there is invisible.
 pub fn floor_looks(items: &ItemRegistry, blocks: &BlockRegistry) -> FloorLooks {
     use cubara_voxel::Face;
     let mut out = FloorLooks::default();
@@ -381,8 +382,15 @@ pub fn floor_looks(items: &ItemRegistry, blocks: &BlockRegistry) -> FloorLooks {
         };
         let block = blocks.id_of(name);
         let solid = block.filter(|&b| blocks.is_solid(b));
+        let torch = block.filter(|&b| blocks.torch_face(b).is_some());
         let drawing = format!("item_{bare}");
-        let look = if let Some(b) = solid {
+        let look = if let Some(b) = torch {
+            // Its flame, its stick and the cloth between them (`torch.ron`).
+            FloorLook::Torch([Face::PosY, Face::PosZ, Face::NegY].map(|face| {
+                let tile = blocks.texture_for_face(b, face).unwrap_or(bare);
+                layer(tile, swatch_color(name))
+            }))
+        } else if let Some(b) = solid {
             // The renderer's order of faces.
             FloorLook::Cube(
                 [
@@ -567,17 +575,18 @@ impl Game {
         self.relight_floor(|_| true);
     }
 
-    /// The daylight in the block `pos` lies in, for a thing on the floor
-    /// (`docs/LIGHT.md` §9.5): the light its chunk's faces are meshed in, so
-    /// a thing is as dark as the ground under it. Full where nothing is drawn
-    /// in the light of the world.
+    /// The daylight in the block `pos` lies in and the light of lamps there, for
+    /// a thing on the floor (`docs/LIGHT.md` §9.5): the light its chunk's faces
+    /// are meshed in, so a thing is as dark as the ground under it, and as warm
+    /// by a torch. Full daylight where nothing is drawn in the light of the
+    /// world.
     ///
     /// One solve for a chunk, kept for everything that lies in it: a thing
     /// that falls or is pulled along asks every tick, and most ticks it has
     /// only moved inside its chunk.
-    fn floor_sky(&mut self, pos: [f64; 3]) -> u8 {
+    fn light_on_the_floor(&mut self, pos: [f64; 3]) -> (u8, u8) {
         let Some(land) = self.light.as_deref() else {
-            return cubara_voxel::MAX_LIGHT;
+            return (cubara_voxel::MAX_LIGHT, 0);
         };
         let cell = pos.map(|c| c.floor() as i32);
         let coord = ChunkCoord::from_block(cell[0], cell[1], cell[2]);
@@ -585,9 +594,8 @@ impl Game {
         let light = self.floor_light.entry(coord).or_insert_with(|| {
             light::chunk_light(world, land, coord, &mut light::LightRoom::default())
         });
-        light
-            .sky
-            .at(cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32)))
+        let cell = cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32));
+        (light.sky.at(cell), light.block.at(cell))
     }
 
     /// Light the things on the floor anew that lie in a chunk `changed` says
@@ -601,9 +609,9 @@ impl Game {
         let lying: Vec<(u64, [f64; 3])> = self.floor.values().map(|i| (i.key, i.pos)).collect();
         for &(key, pos) in &lying {
             if changed(chunk_of(pos)) {
-                let sky = self.floor_sky(pos);
+                let light = self.light_on_the_floor(pos);
                 if let Some(item) = self.floor.get_mut(&key) {
-                    item.sky = sky;
+                    (item.sky, item.lamp) = light;
                 }
             }
         }
@@ -629,6 +637,7 @@ impl Game {
                 rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
                 ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
                 plant: cubara_voxel::BlockId::AIR,
+                torches: TerrainBlocks::NO_TORCHES,
                 water: cubara_voxel::BlockId::AIR,
                 moving_water: TerrainBlocks::STILL_WATER,
             })
@@ -855,6 +864,16 @@ impl Game {
     /// ticks and the part of one since the last.
     pub fn floor_time(&self) -> f64 {
         self.server_tick as f64 * TICK_DT as f64 + self.since_tick
+    }
+
+    /// What the player holds, as a kind of [`Game::floor_looks`], for the hand:
+    /// nothing in an empty one, nor in that of a spectator, who has none.
+    pub fn held(&self) -> Option<u16> {
+        if self.is_spectating() {
+            return None;
+        }
+        let stack = self.me.player().inventory.selected_stack()?;
+        Some(stack.item().0)
     }
 
     /// How every item looks on the floor, for the renderer.
@@ -1587,7 +1606,7 @@ impl Game {
                 } => {
                     let pos = pos.to_f64();
                     let kind = item.0;
-                    let sky = self.floor_sky(pos);
+                    let (sky, lamp) = self.light_on_the_floor(pos);
                     self.floor.insert(
                         key,
                         FloorItem {
@@ -1596,6 +1615,7 @@ impl Game {
                             count,
                             pos,
                             sky,
+                            lamp,
                         },
                     );
                     floor_moved = true;
