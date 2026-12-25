@@ -536,7 +536,10 @@ an even grid of dots. What stands now:
     sea floor goes down by the distance to the shore and not by the sea's own depth: 0.07 block
     for each block out (`SHELF_FALL`, which is the middle of the mainland's beaches) for 64
     blocks (`SHELF_WIDE`), then it eases down to the sea's own floor by 300 blocks
-    (`SHELF_END`), without a jump. All three stand in `map/provisional.rs`. **The target:**
+    (`SHELF_END`), without a jump. All three stand in `map/provisional.rs`. The open sea's own
+    floor does step, far down, where its field stops early; what lies that deep is eased in from
+    twice as far out, so no step comes within 100 blocks of the surface
+    (`no_island_far_out_at_sea_steps`). **The target:**
     at 4, 8 and 16 blocks off, the middle island's beach is no deeper than nine in ten of the
     mainland's, nine in ten no deeper than the mainland's deepest, and none more than a block
     for each block out (`the_sea_off_every_kind_of_beach_is_a_shelf`).
