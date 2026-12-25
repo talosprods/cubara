@@ -124,7 +124,7 @@ fn settle(
         return Shaped::floor(under, plateau);
     }
     Shaped {
-        ground,
+        ground: under.held(ground),
         cover,
         water: under.water.at_a_wall(under.beyond),
     }

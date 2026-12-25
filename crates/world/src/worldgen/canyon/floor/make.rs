@@ -1250,7 +1250,7 @@ pub(crate) fn make(
             if node.cut > 0 && !floor.pools.is_empty() {
                 // Where the river falls faster than its pools it keeps its own.
                 let along = i32::from(node.along) * 2 * ALONG;
-                let under = spot.mid.level - f64::from(floor.pool(along).0);
+                let under = spot.mid.level - f64::from(floor.level_at(along));
                 let keep = clamp01((UNDER_RIVER - under) / 3.0);
                 node.cut = (f64::from(node.cut) * keep).floor() as u8;
                 if kind == FloorKind::River {
@@ -1292,7 +1292,7 @@ pub(crate) fn make(
         let high = nodes
             .iter()
             .filter(|n| n.cut > 0 && !floor.pools.is_empty())
-            .map(|n| floor.pool(i32::from(n.along) * 2 * ALONG).0)
+            .map(|n| floor.level_at(i32::from(n.along) * 2 * ALONG))
             .max();
         floor.at[cj * lat.w + ci] = floor.nodes.len() as u32;
         floor.high.push(high.unwrap_or(i32::MIN));
