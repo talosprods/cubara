@@ -30,12 +30,13 @@ pub struct Clouds {
 
 /// How far the wind carries the heaps in a day, in heights of their base:
 /// straight up they pass at 0.17 degrees a second, a day being 3,000 s. The
-/// veils, 3.6 times as high, pass slower.
+/// veils, `VEILS_AT` times as high, pass slower.
 const WIND: f64 = 9.0;
-const VEIL_WIND: f64 = 0.6 * 3.6 * WIND;
+const VEIL_WIND: f64 = 0.6 * VEILS_AT * WIND;
+const VEILS_AT: f64 = 3.6;
 
-/// What one length of the noise is, in the same measure: `cloud_map.wgsl`'s
-/// `PERIOD` and `VEIL_PERIOD`.
+/// What one length of the noise is, in the same measure, for the heaps and for
+/// the veils. `cloud_map.wgsl` has these and `VEILS_AT` too.
 const PERIOD: f64 = 2.4;
 const VEIL_PERIOD: f64 = 10.0;
 
@@ -303,6 +304,18 @@ const fn tiles_of(side: u32) -> u32 {
 /// draws some, and one of 1,000 in sixty.
 const MOST: u32 = 16;
 
+/// Two maps that show, the second taking over from the first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pair {
+    /// Their moments. There is no first one where clouds come up out of a clear
+    /// sky, and one moment twice is one map alone.
+    pub(crate) from: Option<f64>,
+    pub(crate) to: f64,
+    /// The second has other clouds, not the same ones a while on: where they
+    /// come up, and after a jump of the clock.
+    pub(crate) others: bool,
+}
+
 /// Which moments the maps show, and what of the next one is drawn. While the
 /// second map takes over from the first, a third is drawn, of the moment at
 /// which it will have taken over in its turn.
@@ -310,20 +323,20 @@ const MOST: u32 = 16;
 struct Plan {
     /// How many a map has.
     tiles: u32,
-    /// The moments of the two maps that show, once there are any, and when
-    /// the second one began to take over.
-    shown: Option<[f64; 2]>,
+    /// The maps that show, once there are any, and when the second one began
+    /// to take over.
+    shown: Option<Pair>,
     since: f64,
     /// How long that takes. More than [`EVERY`] when the clock runs too fast
     /// for this machine to draw a map in that.
     every: f64,
     /// The moment of the map being drawn, how many of its tiles are, and how
-    /// many frames there have been since it was begun.
+    /// many frames there have been since the last one was whole.
     next: f64,
     done: u32,
     frames: u32,
-    /// Drawn as fast as goes: the first one, or the first after a jump.
-    hurry: bool,
+    /// The clock has jumped since then.
+    jumped: bool,
     /// The clock at the last look.
     seen: f64,
 }
@@ -350,7 +363,7 @@ impl Plan {
             next: now,
             done: 0,
             frames: 0,
-            hurry: true,
+            jumped: false,
             seen: now,
         }
     }
@@ -360,23 +373,30 @@ impl Plan {
         ((now - self.since) / self.every).clamp(0.0, 1.0) as f32
     }
 
-    /// Look at the clock. After a jump of it -- a night slept through, a
-    /// window that stood still -- the map being drawn is of no use, and one of
-    /// this moment is drawn in a hurry; the old ones show until it is there.
-    fn look(&mut self, now: f64) {
-        if (now - self.seen).abs() > JUMP {
-            *self = Self {
-                shown: self.shown,
-                ..Self::new(now, self.tiles)
-            };
+    /// Look at the clock; whether it has jumped. After a night slept through, or
+    /// a window that stood still, the maps that show are kept as if that time
+    /// had not been: no wind of it blows all at once. The next one is begun
+    /// again, of the new time, and takes over from them in its turn.
+    fn look(&mut self, now: f64) -> bool {
+        let by = now - self.seen;
+        let jumped = by.abs() > JUMP;
+        if jumped {
+            if let Some(pair) = &mut self.shown {
+                pair.from = pair.from.map(|from| from + by);
+                pair.to += by;
+            }
+            self.since += by;
+            self.next += by;
+            (self.jumped, self.done) = (true, 0);
         }
         self.seen = now;
         self.frames += 1;
+        jumped
     }
 
-    /// What this frame draws.
+    /// What this frame draws: of the first map as much as goes.
     fn step(&self, now: f64) -> Step {
-        let due = if self.hurry {
+        let due = if self.shown.is_none() {
             self.tiles
         } else {
             (f64::from(self.share(now)) * f64::from(self.tiles)) as u32
@@ -399,20 +419,31 @@ impl Plan {
         if self.done < self.tiles {
             return false;
         }
-        let from = match self.shown {
-            Some([_, to]) if !self.hurry => to,
-            _ => self.next,
+        let (from, others) = match self.shown {
+            Some(pair) => (Some(pair.to), self.jumped),
+            // Under a clock that stands still they would never come up.
+            None if now == self.since => (Some(self.next), false),
+            None => (None, true),
         };
-        self.shown = Some([from, self.next]);
+        let to = self.next;
+        self.shown = Some(Pair { from, to, others });
         // What the clock goes on in the fewest frames a map takes, and some.
         let a_frame = (now - self.since) / f64::from(self.frames);
         self.every = (1.25 * a_frame * f64::from(self.tiles / MOST)).max(EVERY);
         self.since = now;
         self.next = now + 2.0 * self.every;
-        self.done = 0;
-        self.frames = 0;
-        self.hurry = false;
+        (self.done, self.frames, self.jumped) = (0, 0, false);
         true
+    }
+
+    /// How far the second map has taken over, and how far the wind has carried
+    /// the clouds since the moment of each.
+    fn drift(&self, clouds: Clouds) -> (f32, [f32; 4]) {
+        let since = |days| (clouds.way() - Clouds { days, ..clouds }.way()).as_vec2();
+        let to = self.shown.map_or(clouds.days, |pair| pair.to);
+        let from = self.shown.and_then(|pair| pair.from).unwrap_or(to);
+        let (from, to) = (since(from), since(to));
+        (self.share(clouds.days), [from.x, from.y, to.x, to.y])
     }
 }
 
@@ -605,22 +636,25 @@ impl CloudMaps {
         }
     }
 
-    /// The clouds of the next frame. Another world's have nothing of these.
-    pub(crate) fn look(&mut self, clouds: Clouds) {
+    /// The clouds of the next frame, and whether the clock has jumped to them.
+    /// Another world's have nothing of these.
+    pub(crate) fn look(&mut self, clouds: Clouds) -> bool {
         if clouds.seed != self.clouds.seed {
             self.plan = Plan::new(clouds.days, self.plan.tiles);
         }
         self.clouds = clouds;
-        self.plan.look(clouds.days);
+        self.plan.look(clouds.days)
     }
 
     /// Draw what is due of the next map; whether another two show from now
-    /// on. How many tiles that took goes to `tiles`.
+    /// on. How many tiles that took goes to `tiles`, and the pass begins the
+    /// frame's time if nothing before it has (`begin`).
     pub(crate) fn draw(
         &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         tiles: &mut u32,
+        begin: &mut Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> bool {
         let (pipeline, group, size);
         let mut step = None;
@@ -647,7 +681,7 @@ impl CloudMaps {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("clouds"),
-            timestamp_writes: None,
+            timestamp_writes: begin.take(),
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
@@ -660,47 +694,40 @@ impl CloudMaps {
         complete
     }
 
-    /// The two maps that show, once there are any. The first map of all, and
-    /// the first after a jump, is both of them.
-    pub(crate) fn shown(&self) -> Option<[&wgpu::TextureView; 2]> {
-        let [from, to] = self.plan.shown?;
-        Some([&self.maps[usize::from(from == to)].0, &self.maps[1].0])
+    /// The two maps that show, once there are any, without a first one as
+    /// [`Pair`] says.
+    pub(crate) fn shown(&self) -> Option<(Option<&wgpu::TextureView>, &wgpu::TextureView)> {
+        let Pair { from, to, .. } = self.plan.shown?;
+        let from = from.map(|from| &self.maps[usize::from(from == to)].0);
+        Some((from, &self.maps[1].0))
     }
 
-    /// The moments of the two that show.
-    pub(crate) fn moments(&self) -> Option<[f64; 2]> {
+    /// Of what moments those are.
+    pub(crate) fn pair(&self) -> Option<Pair> {
         self.plan.shown
     }
 
     /// How far the second has taken over, and how far the wind has carried
     /// the clouds since the moment of each.
     pub(crate) fn drift(&self) -> (f32, [f32; 4]) {
-        let way = |days| {
-            Clouds {
-                days,
-                ..self.clouds
-            }
-            .way()
-        };
-        let [from, to] = self.plan.shown.unwrap_or([self.clouds.days; 2]);
-        let now = self.clouds.way();
-        let [a, b] = [now - way(from), now - way(to)].map(|v| v.as_vec2());
-        (self.plan.share(self.clouds.days), [a.x, a.y, b.x, b.y])
+        self.plan.drift(self.clouds)
     }
 
     /// Draw the whole map of exactly this moment: a single picture has no next
     /// frame to wait for.
     pub(crate) fn finish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let exact = |plan: &Plan| plan.shown == Some([self.clouds.days; 2]);
-        if exact(&self.plan) {
+        let now = self.clouds.days;
+        let exact = |pair: Pair| (pair.from, pair.to) == (Some(now), now);
+        // After a jump an old map goes by the time of now, and is not of it.
+        if !self.plan.jumped && self.plan.shown.is_some_and(exact) {
             return;
         }
-        self.plan = Plan::new(self.clouds.days, self.plan.tiles);
+        self.plan = Plan::new(now, self.plan.tiles);
         loop {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("clouds-at-once"),
             });
-            let complete = self.draw(queue, &mut encoder, &mut 0);
+            let complete = self.draw(queue, &mut encoder, &mut 0, &mut None);
             queue.submit([encoder.finish()]);
             if complete {
                 return;
@@ -759,12 +786,16 @@ mod tests {
     fn a_map_is_drawn_evenly_and_turns_unseen() {
         for fps in [1000.0, 240.0, 60.0, 30.0] {
             let mut run = Run::new(fps, 3000.0);
-            let first = (0..).find(|_| run.frame().turned).unwrap() + 1;
+            let first = (1..).find(|_| run.frame().turned).unwrap();
             assert_eq!(first, TILES / MOST, "frames until the first map");
+            // It comes up out of a clear sky, from nothing.
+            let first = run.plan.shown.unwrap();
+            assert_eq!((first.from, run.plan.share(run.now)), (None, 0.0));
+            assert!(first.others);
             let frames = (120.0 * fps) as usize;
             let (mut tiles, mut busy, mut turns, mut share) = (0, 0, 0, 0.0);
             for _ in 0..frames {
-                let [_, to] = run.plan.shown.unwrap();
+                let to = run.plan.shown.unwrap().to;
                 let seen = run.frame();
                 assert!(seen.tiles <= MOST, "{fps}: {} tiles", seen.tiles);
                 tiles += seen.tiles;
@@ -774,7 +805,8 @@ mod tests {
                     turns += 1;
                     assert!(share + step >= 1.0, "{fps}: turned at {share}");
                     assert!(seen.share <= step, "{fps}: began at {}", seen.share);
-                    assert_eq!(run.plan.shown.unwrap()[0], to);
+                    let next = run.plan.shown.unwrap();
+                    assert_eq!((next.from, next.others), (Some(to), false));
                 } else {
                     assert!((seen.share - share).abs() <= step, "{fps}: a jump");
                 }
@@ -788,37 +820,76 @@ mod tests {
     }
 
     /// A stopped clock (`--time`) has one map drawn, of exactly its moment,
-    /// and no work after it.
+    /// and no work after it. That one is there at once: by the clock it comes
+    /// up it never would.
     #[test]
     fn a_clock_that_stands_still_draws_one_map() {
         let mut run = Run::new(60.0, 3000.0);
         run.a_frame = 0.0;
         let tiles: u32 = (0..1000).map(|_| run.frame().tiles).sum();
         assert_eq!(tiles, TILES);
-        assert_eq!(run.plan.shown, Some([run.now; 2]));
+        let map = run.plan.shown.unwrap();
+        assert_eq!((map.from, map.to), (Some(run.now), run.now));
+        assert!(!map.others, "nothing goes over into it");
     }
 
-    /// After a jump of the clock, forward or back, the old maps show until one
-    /// of the new time is there, which is as soon as the first one was.
+    /// **After a jump of the clock the old clouds stay where they are, and go
+    /// over into the new time's** as one map does into the next: forward or back,
+    /// by hours or by years, and also while the first ones still come up. In no
+    /// frame do they change by more than in any other, nor does the wind of the
+    /// time in between carry them.
     #[test]
-    fn a_jump_of_the_clock_draws_the_new_time_in_a_hurry() {
-        for jump in [0.4, -0.4] {
+    fn after_a_jump_of_the_clock_the_old_clouds_go_over_into_the_new() {
+        for (frames, jump) in [(150, 0.4), (1000, 0.4), (1100, -0.4), (1000, 900.0)] {
             let mut run = Run::new(60.0, 3000.0);
-            (0..1000).for_each(|_| {
+            for _ in 0..frames {
                 run.frame();
-            });
-            let before = run.plan.shown;
+            }
+            let drift = |run: &Run| {
+                let days = run.now;
+                run.plan.drift(Clouds { seed: 7, days })
+            };
+            let old = run.plan.shown.unwrap().to;
+            let (mut share, mut way) = drift(&run);
             run.now += jump;
             let landed = run.now;
-            for _ in 1..TILES / MOST {
-                run.frame();
-                assert_eq!(run.plan.shown, before);
-            }
-            run.frame();
-            let [from, to] = run.plan.shown.unwrap();
-            assert_eq!(from, to);
-            assert!((to - landed).abs() < EVERY, "{jump}: a map of {to}");
+            let step = (run.a_frame / EVERY) as f32 * 1.01;
+            let mut tiles = 0;
+            let wait = (1..).find(|_| {
+                let seen = run.frame();
+                assert!(seen.tiles <= MOST, "{jump}: {} tiles", seen.tiles);
+                tiles += seen.tiles;
+                if !seen.turned {
+                    assert!((seen.share - share).abs() <= step, "{jump}: a leap");
+                    let (_, now) = drift(&run);
+                    let gust = now.iter().zip(way).map(|(a, b)| (a - b).abs());
+                    assert!(gust.fold(0.0, f32::max) < 1e-4, "{jump}: {way:?}, {now:?}");
+                    (share, way) = (seen.share, now);
+                }
+                seen.turned
+            });
+            assert!(share + step >= 1.0, "{jump}: turned at {share}");
+            assert_eq!(tiles, TILES, "{jump}: a map with tiles of the old time");
+            // 4 s, and the 64 frames that a map takes at least.
+            assert!(wait.unwrap() <= 4 * 60 + TILES / MOST, "{jump}: {wait:?}");
+            let pair = run.plan.shown.unwrap();
+            assert!((pair.from.unwrap() - old - jump).abs() < EVERY / 100.0);
+            let ahead = (pair.to - landed) / EVERY;
+            assert!((0.0..=2.0).contains(&ahead), "{jump}: a map {ahead} on");
+            assert!(pair.others, "{jump}: taken for the same clouds");
         }
+        // Before there is any map, the first one is the new time's.
+        let mut run = Run::new(60.0, 3000.0);
+        for _ in 0..30 {
+            run.frame();
+        }
+        run.now += 0.4;
+        let landed = run.now;
+        let wait = (1..).find(|_| run.frame().turned);
+        assert_eq!(wait, Some(TILES / MOST));
+        let first = run.plan.shown.unwrap();
+        let off = (first.to - landed).abs();
+        assert!(first.from.is_none() && off < EVERY, "{off} days off");
     }
 
     /// A day in two minutes at 60 frames a second is more than a map in
@@ -841,6 +912,22 @@ mod tests {
             share = seen.share;
         }
         assert!(turns > 25, "{turns} maps in 50 s");
+    }
+
+    /// **The shader measures as this file does**: a tile, and the clouds, whose
+    /// wind is worked out here in lengths that `cloud_map.wgsl` has for itself.
+    /// With one of those changed on one side the clouds would glide at another
+    /// pace than they are drawn at, and step back at every new map.
+    #[test]
+    fn the_shader_has_the_same_lengths() {
+        for line in [
+            format!("const TILE: u32 = {TILE}u;"),
+            format!("const PERIOD: f32 = {PERIOD:?};"),
+            format!("const VEILS_AT: f32 = {VEILS_AT:?};"),
+            format!("const VEIL_PERIOD: f32 = {VEIL_PERIOD:?};"),
+        ] {
+            assert!(MAP_WGSL.contains(&line), "cloud_map.wgsl has no: {line}");
+        }
     }
 
     /// The same world at the same time has the same clouds, to the bit; with
@@ -898,7 +985,7 @@ mod tests {
         let draw = |&clouds: &Clouds| {
             maps.look(clouds);
             maps.finish(r.device(), r.queue());
-            let map = maps.shown().expect("a finished map")[1].texture();
+            let map = maps.shown().expect("a finished map").1.texture();
             let all = wgpu::TextureAspect::All;
             crate::headless::read_texels(r.device(), r.queue(), map, all, SIDE, SIDE)
         };

@@ -63,7 +63,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::arena::NodeId;
-use crate::dissolve::{Dissolve, Transition, FULL};
+use crate::dissolve::{Changed, Dissolves, Transition};
 
 /// How long a detail swap takes, both halves (decision 1: "about 250 ms of
 /// wall time"). The game's; `Renderer::set_swap_fade` sets another (zero:
@@ -193,8 +193,14 @@ pub(crate) struct Fades {
     transition: Transition,
     /// The whole fade: what a dissolve takes.
     fade: Duration,
-    /// Every node dissolving now ([`crate::dissolve`]), in `NodeId` order.
-    dissolves: BTreeMap<NodeId, Dissolve>,
+    /// Every swap dissolving now or waiting to ([`crate::dissolve`]).
+    dissolves: Dissolves,
+    /// Dissolving: the nodes nobody sees once what hides them is drawn
+    /// ([`Leaving::UNSEEN`](crate::Leaving::UNSEEN)), and for how long they have
+    /// stood since. A coarser level closes the mouth of a cave: until it has come in
+    /// the open mouth is still seen, and the sky through it if the ground inside
+    /// had gone.
+    unseen: BTreeMap<NodeId, Duration>,
     /// The fade's length changed: the next step says every dissolving
     /// node's cover again, changed by the step or not -- a node the new
     /// length puts all the way in is otherwise forgotten with the cover of
@@ -210,7 +216,8 @@ impl Fades {
             slides: BTreeMap::new(),
             transition: Transition::Morph,
             fade: Duration::ZERO,
-            dissolves: BTreeMap::new(),
+            dissolves: Dissolves::default(),
+            unseen: BTreeMap::new(),
             resend: false,
         }
     }
@@ -238,10 +245,10 @@ impl Fades {
         self.transition == Transition::Dither
     }
 
-    /// `id`'s cover now ([`crate::dissolve`]): [`FULL`] for a node not
-    /// dissolving.
+    /// `id`'s cover now ([`crate::dissolve`]):
+    /// [`FULL`](crate::dissolve::FULL) for a node not dissolving.
     pub fn cover_of(&self, id: NodeId) -> [f32; 2] {
-        self.dissolves.get(&id).map_or(FULL, |d| d.cover(self.fade))
+        self.dissolves.cover_of(id, self.fade)
     }
 
     /// The hold's bias, for the tests that show what the issue's 0.01
@@ -257,7 +264,8 @@ impl Fades {
             .values()
             .filter(|s| s.leaving.is_some() && !s.held(self.half))
             .count()
-            + self.dissolves.values().filter(|d| d.leaving).count()
+            + self.dissolves.leaving_count()
+            + self.unseen.len()
     }
 
     pub fn is_on(&self) -> bool {
@@ -266,12 +274,12 @@ impl Fades {
 
     /// Nodes sliding now: still to settle.
     pub fn len(&self) -> usize {
-        self.slides.len() + self.dissolves.len()
+        self.slides.len() + self.dissolves.len() + self.unseen.len()
     }
 
     /// Nothing slides.
     pub fn is_empty(&self) -> bool {
-        self.slides.is_empty() && self.dissolves.is_empty()
+        self.slides.is_empty() && self.dissolves.is_empty() && self.unseen.is_empty()
     }
 
     /// Where `id` stands now, in blocks below full height.
@@ -281,10 +289,16 @@ impl Fades {
         })
     }
 
+    /// Whether `id` is on its way out: drawn until its fade is over.
+    pub fn leaving(&self, id: NodeId) -> bool {
+        self.slides.get(&id).is_some_and(|s| s.leaving.is_some())
+            || self.dissolves.leaving(id)
+            || self.unseen.contains_key(&id)
+    }
+
     /// Whether `id`'s trees are drawn now: not while it rises (amendment C).
     pub fn trees_drawn(&self, id: NodeId) -> bool {
-        self.slides.get(&id).is_none_or(|s| s.trees)
-            && self.dissolves.get(&id).is_none_or(|d| d.trees)
+        self.slides.get(&id).is_none_or(|s| s.trees) && self.dissolves.trees_drawn(id)
     }
 
     /// An Insert for `id` was placed, `rise` blocks below its place if it
@@ -302,24 +316,18 @@ impl Fades {
     ///
     /// Dissolving ([`Transition::Dither`]) it always stands at its place,
     /// and [`cover_of`](Self::cover_of) says where it shows: a new node
-    /// that replaces drawn ones comes in from nothing; one already
-    /// dissolving goes on as it was, wanted again -- if it was going out it
-    /// comes back from where it is; an edit, or a node that replaces
-    /// nothing, is drawn everywhere at once.
+    /// that replaces drawn ones nowhere yet, until its swap is complete; an
+    /// edit, or a node that replaces nothing, everywhere at once
+    /// ([`Dissolves::arrive`]).
     pub fn arrive(&mut self, id: NodeId, rise: f32, resident: bool) -> f32 {
-        if !self.is_on() {
-            self.slides.remove(&id);
-            self.dissolves.remove(&id);
+        if self.dithers() {
+            self.unseen.remove(&id);
+            let stage = self.is_on() && !resident && rise > 0.0;
+            self.dissolves.arrive(id, stage);
             return 0.0;
         }
-        if self.dithers() {
-            match self.dissolves.get_mut(&id) {
-                Some(d) => d.leaving = false,
-                None if resident || rise <= 0.0 => {}
-                None => {
-                    self.dissolves.insert(id, Dissolve::ARRIVING);
-                }
-            }
+        if !self.is_on() {
+            self.slides.remove(&id);
             return 0.0;
         }
         let (half, bias) = (self.half, self.bias);
@@ -367,21 +375,25 @@ impl Fades {
     /// smoothness (#380, cost). Returns true when it must leave now; false
     /// when it slides out ([`advance`](Self::advance) says when it has).
     ///
-    /// Dissolving, a node that slides out here goes out from where it is
-    /// over the whole fade instead, **held and drawn until it is all the
-    /// way out**.
+    /// Dissolving, a node that slides out here is **held and drawn** until
+    /// its whole swap can go, and then dissolves out; one that was never
+    /// drawn leaves now.
+    ///
+    /// One that is only no longer seen ([`Leaving::UNSEEN`](crate::Leaving::UNSEEN))
+    /// stands for two fades more: one is for the swap that hides it, the other for
+    /// that swap to be uploaded and begin. It takes no part in any swap.
     pub fn leave(&mut self, id: NodeId, sink: f32, room: bool) -> bool {
+        if self.dithers() && self.is_on() && room && sink == crate::Leaving::UNSEEN {
+            self.dissolves.forget(id);
+            self.unseen.entry(id).or_default();
+            return false;
+        }
         if !self.is_on() || sink <= 0.0 || !room {
-            self.slides.remove(&id);
-            self.dissolves.remove(&id);
+            self.forget(id);
             return true;
         }
         if self.dithers() {
-            self.dissolves
-                .entry(id)
-                .or_insert(Dissolve::standing(self.fade))
-                .leaving = true;
-            return false;
+            return self.dissolves.leave(id);
         }
         debug_assert!(
             sink < MAX_LIFT,
@@ -406,16 +418,10 @@ impl Fades {
     /// is what the slide must never open. Their trees go in at the next
     /// step.
     ///
-    /// Dissolving: every node still coming in is all the way in now.
+    /// Dissolving: every node staged or coming in is all the way in now.
     pub fn stand_all(&mut self) -> Vec<NodeId> {
         let half = self.half;
-        let mut moved = Vec::new();
-        for (&id, d) in self.dissolves.iter_mut() {
-            if !d.is_in(self.fade) {
-                d.shown = self.fade;
-                moved.push(id);
-            }
-        }
+        let mut moved = self.dissolves.stand_all();
         for (&id, s) in self.slides.iter_mut() {
             if !s.risen(half) {
                 s.from = 0.0;
@@ -428,12 +434,16 @@ impl Fades {
     /// `id` left the arena outright (or the world did): forget its slide.
     pub fn forget(&mut self, id: NodeId) {
         self.slides.remove(&id);
-        self.dissolves.remove(&id);
+        self.unseen.remove(&id);
+        if self.dithers() {
+            self.dissolves.forget(id);
+        }
     }
 
     pub fn clear(&mut self) {
         self.slides.clear();
         self.dissolves.clear();
+        self.unseen.clear();
     }
 
     /// Move every slide on by `step` (the frame's, from the caller) and say
@@ -441,24 +451,25 @@ impl Fades {
     /// that has finished -- risen and staying, or sunk -- is forgotten.
     pub fn advance(&mut self, step: Duration, out: &mut FadeStep) {
         out.clear();
-        let fade = self.fade;
         let resend = std::mem::take(&mut self.resend);
-        self.dissolves.retain(|&id, d| {
-            let before = d.cover(fade);
-            d.step(step, fade);
-            if resend || d.cover(fade) != before {
-                out.covers.push((id, d.cover(fade)));
-            }
-            if d.is_out(fade) {
-                out.gone.push(id);
-                return false;
-            }
-            if !d.trees && d.is_in(fade) {
-                d.trees = true;
-                out.trees_in.push(id);
-            }
-            !d.settled(fade)
-        });
+        if self.dithers() {
+            let changed = Changed {
+                covers: &mut out.covers,
+                trees_in: &mut out.trees_in,
+                gone: &mut out.gone,
+            };
+            self.dissolves.advance(step, self.fade, resend, changed);
+            let stands = self.fade * 2;
+            self.unseen.retain(|&id, stood| {
+                *stood += step;
+                if *stood >= stands {
+                    out.gone.push(id);
+                }
+                *stood < stands
+            });
+            out.gone.sort_unstable();
+            return;
+        }
         let (half, bias) = (self.half, self.bias);
         self.slides.retain(|&id, s| {
             let before = lift(s.from, s.rising, s.leaving, half, bias);
@@ -490,6 +501,7 @@ impl Fades {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dissolve::{FULL, HIDDEN};
 
     const HALF: Duration = Duration::from_millis(125);
     const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -743,110 +755,228 @@ mod tests {
         let mut f = Fades::new();
         f.set_transition(Transition::Dither);
         f.set_fade(crate::dissolve::DITHER_FADE);
+        // The new length has been said.
+        f.advance(Duration::ZERO, &mut FadeStep::default());
         f
     }
 
-    /// **The hold** (issue #492): a node a swap replaces is not let go
-    /// when its Remove is ready but held, drawn, until its dissolve is all
-    /// the way out -- the whole fade later, whatever the frames are -- and
-    /// its trees stay with it. It is never lowered.
-    #[test]
-    fn a_dissolving_node_is_held_until_it_is_all_the_way_out() {
-        for frame_ms in [2u64, 16, 33, 70, 250] {
-            let mut f = dithering();
-            assert!(!f.leave(id(1), 1.0, true), "it left at once");
-            assert_eq!(f.cover_of(id(1)), FULL, "it began to go before a step");
-            assert_eq!(f.holding(), 1);
-            let (mut t, mut s) = (Duration::ZERO, FadeStep::default());
-            let mut last = 0.0;
-            loop {
-                f.advance(ms(frame_ms), &mut s);
-                t += ms(frame_ms);
-                assert!(s.lifts.is_empty() && f.lift_of(id(1)) == 0.0, "lowered");
-                assert!(s.trees_out.is_empty(), "its trees left before it did");
-                if s.gone == [id(1)] {
-                    break;
-                }
-                assert!(
-                    t < crate::dissolve::DITHER_FADE,
-                    "{frame_ms} ms frames: still drawn after {t:?}"
-                );
-                assert_eq!(f.holding(), 1);
-                let hidden = f.cover_of(id(1))[1];
-                assert!(hidden > last && hidden < 1.0, "{last} -> {hidden}");
-                assert_eq!(s.covers, [(id(1), [1.0, hidden])]);
-                last = hidden;
-            }
-            assert!(
-                t >= crate::dissolve::DITHER_FADE,
-                "{frame_ms} ms frames: let go after {t:?}, before the fade was over"
-            );
-            assert!(f.is_empty());
-        }
+    /// A coarse node and the eight finer ones over its ground.
+    const COARSE: NodeId = NodeId {
+        level: 1,
+        pos: [-1, 0, 3],
+    };
+
+    fn fine() -> [NodeId; 8] {
+        std::array::from_fn(|i| NodeId {
+            level: 0,
+            pos: [-2 + (i as i32 >> 2), i as i32 >> 1 & 1, 6 + (i as i32 & 1)],
+        })
     }
 
-    /// A fade made shorter, or none, while a swap dissolves: the node
-    /// coming in is said to be drawn everywhere on the next step, though
-    /// that step did not move it -- the renderer still holds the cover of
-    /// the old length -- and the node going out goes.
+    /// `f` with [`COARSE`] drawn and settled.
+    fn dithering_over_coarse() -> Fades {
+        let mut f = dithering();
+        f.arrive(COARSE, 0.0, false);
+        assert!(f.is_empty());
+        f
+    }
+
+    /// **Nothing of a swap shows before all of it is there** (issue #492):
+    /// the finer nodes land one by one, seconds apart, and the picture is
+    /// the old one until the last has landed and the coarse node may leave.
+    /// Then every one of them comes in, and the coarse one goes out, over
+    /// the same frames.
+    #[test]
+    fn a_swap_waits_for_its_last_node_and_then_dissolves_as_one() {
+        let mut f = dithering_over_coarse();
+        let mut s = FadeStep::default();
+        for n in fine() {
+            f.arrive(n, 1.0, false);
+            for _ in 0..60 {
+                f.advance(FRAME, &mut s);
+                assert_eq!(s, FadeStep::default(), "something changed early");
+                assert_eq!((f.cover_of(n), f.cover_of(COARSE)), (HIDDEN, FULL));
+                assert!(!f.trees_drawn(n));
+            }
+        }
+        assert!(!f.leave(COARSE, 1.0, true));
+        let mut frames = 0;
+        while !f.is_empty() {
+            f.advance(FRAME, &mut s);
+            frames += 1;
+            assert!(s.lifts.is_empty() && s.trees_out.is_empty());
+            // The trees go in with the first pixels, drawn with the cover.
+            assert_eq!(s.trees_in == fine(), frames == 1, "frame {frames}");
+            assert_eq!(s.gone == [COARSE], f.is_empty(), "frame {frames}");
+            let shown = f.cover_of(fine()[0]);
+            assert!(shown[0] > 0.0 && shown[1] == 0.0, "frame {frames}");
+            assert!(fine().iter().all(|&n| f.cover_of(n) == shown));
+            if !f.is_empty() {
+                assert_eq!(f.cover_of(COARSE), [1.0, shown[0]], "out of step");
+                assert_eq!(s.covers.len(), 9);
+            }
+        }
+        assert_eq!(frames, 24, "400 ms of 1/60 s frames");
+        assert!(fine().iter().all(|&n| f.cover_of(n) == FULL));
+    }
+
+    /// The other way: the coarse node lands, and the finer ones are let go
+    /// one by one. Nothing changes until the last may go.
+    #[test]
+    fn a_coarse_node_waits_until_every_finer_one_may_go() {
+        let mut f = dithering();
+        for n in fine() {
+            f.arrive(n, 0.0, false);
+        }
+        f.arrive(COARSE, 1.0, false);
+        let mut s = FadeStep::default();
+        for n in fine() {
+            f.advance(FRAME, &mut s);
+            assert_eq!(s, FadeStep::default(), "something changed early");
+            assert!(!f.leave(n, 1.0, true));
+        }
+        f.advance(FRAME, &mut s);
+        assert_eq!(s.covers.len(), 9);
+        let shown = f.cover_of(COARSE)[0];
+        assert!(shown > 0.0 && fine().iter().all(|&n| f.cover_of(n) == [1.0, shown]));
+        let steps = run_out(&mut f, FRAME);
+        assert_eq!(steps.last().unwrap().gone, fine());
+    }
+
+    /// Another change asked for while a swap dissolves waits for its end:
+    /// the coarse node wanted back comes back after it has gone out, and
+    /// one of the fine nodes that splits again goes on coming in first.
+    #[test]
+    fn a_change_of_mind_waits_for_the_dissolve_to_end() {
+        let mut f = dithering_over_coarse();
+        for n in fine() {
+            f.arrive(n, 1.0, false);
+        }
+        assert!(!f.leave(COARSE, 1.0, true));
+        let mut s = FadeStep::default();
+        for _ in 0..12 {
+            f.advance(FRAME, &mut s);
+        }
+        f.arrive(COARSE, 1.0, true);
+        for n in fine() {
+            assert!(!f.leave(n, 1.0, true));
+        }
+        let mut before = f.cover_of(COARSE)[1];
+        for frame in 12..24 {
+            f.advance(FRAME, &mut s);
+            assert!(s.gone.is_empty(), "the node wanted back went");
+            let now = f.cover_of(COARSE);
+            assert!(now == HIDDEN || now[1] > before, "it turned round");
+            assert_eq!(now == HIDDEN, frame == 23);
+            before = now[1];
+        }
+        assert!(fine().iter().all(|&n| f.cover_of(n) == FULL));
+        let steps = run_out(&mut f, FRAME);
+        assert_eq!(steps.len(), 24, "the way back is a whole dissolve");
+        assert_eq!(steps.last().unwrap().gone, fine());
+        assert_eq!(f.cover_of(COARSE), FULL);
+    }
+
+    /// A node let go before anyone saw it leaves at once, and what it was
+    /// to replace stays as it is.
+    #[test]
+    fn a_staged_node_let_go_was_never_seen() {
+        let mut f = dithering_over_coarse();
+        let n = fine()[2];
+        f.arrive(n, 1.0, false);
+        let mut s = FadeStep::default();
+        f.advance(FRAME, &mut s);
+        assert!(f.leave(n, 1.0, true), "it was held");
+        f.advance(FRAME, &mut s);
+        assert_eq!(s, FadeStep::default());
+        assert!(f.is_empty() && f.cover_of(COARSE) == FULL);
+    }
+
+    /// Two swaps side by side do not wait for one another.
+    #[test]
+    fn swaps_over_other_ground_dissolve_by_themselves() {
+        let mut f = dithering_over_coarse();
+        let beside = NodeId {
+            level: 1,
+            pos: [0, 0, 3],
+        };
+        f.arrive(beside, 0.0, false);
+        // One swap stays incomplete.
+        f.arrive(fine()[0], 1.0, false);
+        let child = NodeId {
+            level: 0,
+            pos: [0, 0, 6],
+        };
+        f.arrive(child, 1.0, false);
+        assert!(!f.leave(beside, 1.0, true));
+        let mut s = FadeStep::default();
+        f.advance(FRAME, &mut s);
+        assert!(f.cover_of(child)[0] > 0.0);
+        assert_eq!(f.cover_of(fine()[0]), HIDDEN);
+    }
+
+    /// A fade made shorter, or none, while a swap dissolves: every cover is
+    /// said again, and the swap is over on the next step.
     #[test]
     fn a_fade_made_shorter_mid_swap_still_says_the_incoming_node_is_in() {
         for shorter in [ms(16), Duration::ZERO] {
-            let mut f = dithering();
-            f.arrive(id(2), 1.0, false);
-            assert!(!f.leave(id(1), 1.0, true));
+            let mut f = dithering_over_coarse();
+            let new = fine()[0];
+            f.arrive(new, 1.0, false);
+            assert!(!f.leave(COARSE, 1.0, true));
             let mut s = FadeStep::default();
             f.advance(ms(16), &mut s);
             f.advance(ms(16), &mut s);
-            assert!(f.cover_of(id(2))[0] < 0.1);
+            assert!(f.cover_of(new)[0] < 0.1);
             f.set_fade(shorter);
             f.advance(ms(16), &mut s);
-            assert!(
-                s.covers.contains(&(id(2), FULL)),
-                "{shorter:?}: the renderer is left with the old cover: {:?}",
-                s.covers
-            );
-            assert_eq!(s.gone, [id(1)], "{shorter:?}");
-            assert_eq!(s.trees_in, [id(2)], "{shorter:?}");
+            assert_eq!(s.covers, [(new, FULL)], "{shorter:?}");
+            assert_eq!(s.gone, [COARSE], "{shorter:?}");
             assert!(f.is_empty(), "{shorter:?}");
         }
     }
 
-    /// A swap whose two sides begin on one frame -- the streaming's one
-    /// push -- stays complementary on every frame: every pixel of a tile is
-    /// picked by exactly one of the two, and the new one's trees go in on
-    /// the step the old node goes.
+    /// **A node nobody sees any more stands until what hides it is drawn** (the
+    /// review of #612): a coarser level that closes the mouth of a cave comes in
+    /// over a whole fade, and the ground inside has to be behind it until then.
     #[test]
-    fn a_dissolving_swap_shows_each_pixel_through_exactly_one_of_its_two_nodes() {
+    fn a_node_no_longer_seen_outlives_the_swap_that_hides_it() {
         let mut f = dithering();
-        assert_eq!(
-            f.arrive(id(2), 1.0, false),
-            0.0,
-            "a dissolving node is lowered"
-        );
-        assert!(!f.trees_drawn(id(2)));
-        assert!(!f.leave(id(1), 1.0, true));
-        let mut s = FadeStep::default();
-        let mut frames = 0;
-        while !f.is_empty() {
-            let (new, old) = (f.cover_of(id(2)), f.cover_of(id(1)));
-            assert_eq!(new[0], old[1], "the two fades are out of step");
-            for y in 0..8 {
-                for x in 0..8 {
-                    let t = crate::dissolve::threshold(x, y);
-                    assert!(
-                        crate::dissolve::picked(new, t) != crate::dissolve::picked(old, t),
-                        "frame {frames}: pixel ({x}, {y}) is picked by both or neither"
-                    );
-                }
+        let mut out = FadeStep::default();
+        f.arrive(id(0), 0.0, false);
+        f.arrive(id(9), 0.0, false);
+        // The swap that hides node 9 lands one frame after 9 is let go.
+        assert!(!f.leave(id(9), crate::Leaving::UNSEEN, true));
+        assert!(f.leaving(id(9)));
+        f.advance(FRAME, &mut out);
+        f.arrive(id(1), 1.0, false);
+        assert!(!f.leave(id(0), 1.0, true));
+        let (mut swap, mut unseen) = (None, None);
+        for frame in 0..200 {
+            f.advance(FRAME, &mut out);
+            assert_eq!(f.cover_of(id(9)), FULL, "it stands whole");
+            if out.gone.contains(&id(0)) {
+                swap = Some(frame);
             }
-            f.advance(FRAME, &mut s);
-            frames += 1;
-            assert_eq!(s.trees_in == [id(2)], s.gone == [id(1)]);
+            if out.gone.contains(&id(9)) {
+                unseen = Some(frame);
+                break;
+            }
         }
-        assert_eq!(frames, 24, "400 ms of 1/60 s frames");
-        assert!(f.trees_drawn(id(2)));
-        assert_eq!(f.cover_of(id(2)), FULL);
+        let (swap, unseen) = (swap.expect("the swap ended"), unseen.expect("node 9 left"));
+        assert!(
+            swap < unseen,
+            "node 9 left on frame {unseen}, the swap ended on {swap}"
+        );
+        assert!(f.is_empty(), "nothing is kept of it");
+        // Taken back while it stands: it is a node like any other again.
+        f.arrive(id(9), 0.0, false);
+        assert!(!f.leave(id(9), crate::Leaving::UNSEEN, true));
+        f.arrive(id(9), 0.0, true);
+        assert!(!f.leaving(id(9)));
+        // No room, or no dissolve: at once.
+        assert!(f.leave(id(9), crate::Leaving::UNSEEN, false));
+        assert!(on().leave(id(9), crate::Leaving::UNSEEN, true));
     }
 
     #[test]
@@ -866,42 +996,23 @@ mod tests {
         assert!(f.is_empty());
     }
 
-    /// A full arena lets a swap's old node go at once, so every node still
-    /// coming in is all the way in on that frame: nothing it covered is
+    /// A full arena lets a swap's old node go at once, so every node staged
+    /// or coming in is all the way in on that frame: nothing it covered is
     /// left half shown.
     #[test]
     fn a_full_arena_shows_every_incoming_dissolving_node_everywhere() {
-        let mut f = dithering();
-        f.arrive(id(1), 1.0, false);
-        assert!(!f.leave(id(3), 1.0, true));
-        let mut s = FadeStep::default();
-        f.advance(FRAME, &mut s);
-        assert!(f.cover_of(id(1))[0] < 1.0);
-        assert_eq!(f.stand_all(), [id(1)]);
-        assert_eq!(f.cover_of(id(1)), FULL);
-        assert!(f.cover_of(id(3))[1] > 0.0, "a leaving node was put back");
-        f.advance(FRAME, &mut s);
-        assert_eq!(s.trees_in, [id(1)]);
-    }
-
-    /// A node wanted back while it goes out comes back from where it is.
-    #[test]
-    fn a_dissolving_node_handed_over_again_comes_back_from_where_it_is() {
-        let mut f = dithering();
-        assert!(!f.leave(id(1), 1.0, true));
-        let mut s = FadeStep::default();
-        for _ in 0..12 {
-            f.advance(FRAME, &mut s);
+        let mut f = dithering_over_coarse();
+        for n in fine() {
+            f.arrive(n, 1.0, false);
         }
-        let at = f.cover_of(id(1));
-        assert!((at[1] - 0.5).abs() < 1e-3, "{at:?}");
-        f.arrive(id(1), 1.0, true);
-        assert_eq!(f.cover_of(id(1)), at, "it jumped when it came back");
-        let steps = run_out(&mut f, FRAME);
-        assert!(steps.iter().all(|s| s.gone.is_empty()), "it left after all");
-        assert_eq!(f.cover_of(id(1)), FULL);
-        assert!(steps.len() <= 13, "back in {} frames", steps.len());
-        assert!(f.trees_drawn(id(1)));
+        assert_eq!(f.stand_all(), fine());
+        assert!(fine().iter().all(|&n| f.cover_of(n) == FULL));
+        assert!(f.leave(COARSE, 1.0, false));
+        assert!(!f.is_empty(), "their trees are still to go in");
+        let mut s = FadeStep::default();
+        f.advance(FRAME, &mut s);
+        assert_eq!(s.trees_in, fine());
+        assert!(f.is_empty());
     }
 
     #[test]
@@ -930,7 +1041,7 @@ mod property {
 
     use super::{FadeStep, Fades, FADE};
     use crate::arena::NodeId;
-    use crate::dissolve::{Transition, DITHER_FADE, FULL};
+    use crate::dissolve::{Transition, DITHER_FADE, FULL, HIDDEN};
     use crate::uploads::{Leaving, Sink, Uploads};
 
     /// A row of `CELLS` columns, tiled by nodes of a binary tree: a node at
@@ -1043,6 +1154,9 @@ mod property {
             let mut w = Self::new(0.0);
             w.drawn.fades.set_transition(Transition::Dither);
             w.drawn.fades.set_fade(DITHER_FADE);
+            for &n in &w.selection {
+                w.drawn.fades.arrive(n, 0.0, false);
+            }
             w
         }
 
@@ -1281,15 +1395,13 @@ mod property {
         }
     }
 
-    /// The same flights with the swaps dissolving (issue #492): on every
-    /// frame every column has a node drawn over it -- the hold: what a swap
-    /// replaces stays until it is all the way out, which `World::frame`
-    /// checks of every node that goes -- no cover steps by more than the
-    /// frame's share of the fade, nothing is ever lowered, and everything
-    /// settles where it is selected, drawn everywhere. Returns the most
-    /// (column, threshold) pairs of a frame that no node over the column
-    /// picks: what is then shown by a pushed-back fragment.
-    fn fly_dithering(seed: u64, frames: u32) -> usize {
+    /// The same flights with the swaps dissolving (issue #492): **on every
+    /// frame every pixel of every column shows exactly one node**, however
+    /// late the nodes land and however often the streamer changes its mind
+    /// -- no hole, and never two levels over one another. No cover steps by
+    /// more than the frame's share of the fade, nothing is lowered, and
+    /// everything settles where it is selected, drawn everywhere.
+    fn fly_dithering(seed: u64, frames: u32) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut w = World::dithering();
         let cover = |w: &World| -> BTreeMap<NodeId, [f32; 2]> {
@@ -1300,8 +1412,7 @@ mod property {
                 .collect()
         };
         let mut before = cover(&w);
-        let mut unpicked = 0;
-        for f in 0..frames + 400 {
+        for f in 0..frames + 800 {
             if f < frames {
                 for _ in 0..rng.below(3) {
                     let pick: Vec<NodeId> = w.selection.iter().copied().collect();
@@ -1316,44 +1427,47 @@ mod property {
             let step = Duration::from_millis(STEPS_MS[rng.below(STEPS_MS.len() as u64) as usize]);
             let delays: Vec<u32> = (0..64).map(|_| rng.below(5) as u32).collect();
             let mut k = 0;
-            let out = w.frame(step, |_| {
+            w.frame(step, |_| {
                 k += 1;
                 delays[k % delays.len()]
             });
-            // A node that went and is asked for again is a new arrival.
-            for gone in &out.gone {
-                before.remove(gone);
-            }
-            // Drawn over every column, and never lowered.
-            w.assert_covered(0.0);
             assert!(w.drawn.lift.values().all(|&l| l == 0.0), "seed {seed}");
             let now = cover(&w);
             let share = step.as_secs_f32() / DITHER_FADE.as_secs_f32() + 1e-5;
-            for (n, c) in &now {
-                // A node that lands comes in from nothing.
-                let b =
-                    before
-                        .get(n)
-                        .copied()
-                        .unwrap_or(if *c == FULL { FULL } else { [0.0, 0.0] });
-                assert!(
-                    (c[0] - b[0]).abs() <= share && (c[1] - b[1]).abs() <= share,
-                    "seed {seed}, frame {}: {n:?} jumped {b:?} -> {c:?}\n{:#?}",
-                    w.frame,
-                    w.log
-                );
-            }
-            let mut open = 0;
             for c in 0..CELLS {
                 for level in 0..64 {
                     let t = (level as f32 + 0.5) / 64.0;
-                    open += usize::from(!now.iter().any(|(&n, &cover)| {
-                        let (a, b) = span(n);
-                        a <= c && c < b && crate::dissolve::picked(cover, t)
-                    }));
+                    let shown: Vec<NodeId> = now
+                        .iter()
+                        .filter(|&(&n, &cover)| {
+                            let (a, b) = span(n);
+                            a <= c && c < b && crate::dissolve::picked(cover, t)
+                        })
+                        .map(|(&n, _)| n)
+                        .collect();
+                    assert!(
+                        shown.len() == 1,
+                        "seed {seed}, frame {}: column {c}, threshold {t} shows {shown:?}\n{:#?}",
+                        w.frame,
+                        w.log
+                    );
+                    // And it is the node it showed, or the new one's share
+                    // of the pixels has come to it: nothing steps.
+                    let was = before.get(&shown[0]).copied().unwrap_or(HIDDEN);
+                    let is = now[&shown[0]];
+                    let gap = if crate::dissolve::picked(was, t) {
+                        0.0
+                    } else {
+                        (is[0] - was[0]).abs().min((is[0] - was[1]).abs())
+                    };
+                    assert!(
+                        gap <= share,
+                        "seed {seed}, frame {}: {:?} jumped {was:?} -> {is:?}",
+                        w.frame,
+                        shown[0]
+                    );
                 }
             }
-            unpicked = unpicked.max(open);
             before = now;
             if f >= frames && w.settled() {
                 break;
@@ -1366,70 +1480,12 @@ mod property {
             "seed {seed}: settled on the wrong nodes"
         );
         assert!(cover(&w).values().all(|&c| c == FULL), "seed {seed}");
-        unpicked
     }
 
     #[test]
-    fn dissolving_every_column_has_a_node_drawn_over_it_until_its_replacement_is_in() {
-        let mut worst = 0;
+    fn dissolving_every_pixel_of_every_column_shows_exactly_one_node() {
         for seed in 1..=300 {
-            worst = worst.max(fly_dithering(seed, 240));
-        }
-        // Not zero, and not asked to be: a node wanted back half-way and
-        // the ones it replaces again are not in step, so some pixels are
-        // picked by neither -- and shown all the same, by the nearer of
-        // the two pushed back (`dissolve.wgsl`; the GPU test). What this
-        // pins is that such pixels exist in these flights, so the push
-        // back is not dead code under a streamer that changes its mind.
-        println!("most (column, threshold) pairs no node picks in a frame: {worst}");
-        assert!(worst > 0, "no flight left a pixel to the push back");
-    }
-
-    /// With the streamer never changing its mind mid-swap -- one split, one
-    /// merge, each left to finish -- every pixel of every column is picked
-    /// by a node on every frame: the cross-fade itself leaves nothing to
-    /// the push back where both levels have land.
-    #[test]
-    fn a_dissolving_swap_left_to_finish_picks_every_pixel_on_every_frame() {
-        for delay in [0, 1, 3, 7] {
-            let mut w = World::dithering();
-            let o = node(1, 1);
-            for turn in 0..2 {
-                if turn == 0 {
-                    w.split(o);
-                } else {
-                    w.merge(children(o)[0]);
-                }
-                let mut frames = 0;
-                loop {
-                    w.frame(FRAME, |n| delay + n.pos[0] as u32 % 2 * 2);
-                    w.assert_covered(0.0);
-                    for c in 0..CELLS {
-                        for level in 0..64 {
-                            let t = (level as f32 + 0.5) / 64.0;
-                            assert!(
-                                w.drawn.lift.keys().any(|&n| {
-                                    let (a, b) = span(n);
-                                    a <= c
-                                        && c < b
-                                        && crate::dissolve::picked(w.drawn.fades.cover_of(n), t)
-                                }),
-                                "delay {delay}, turn {turn}, frame {frames}: column {c}, \
-                                 threshold {t} is picked by no node"
-                            );
-                        }
-                    }
-                    frames += 1;
-                    if w.settled() {
-                        break;
-                    }
-                    assert!(frames < 200, "never settled");
-                }
-                assert!(
-                    frames >= 24,
-                    "the swap took {frames} frames, under the fade"
-                );
-            }
+            fly_dithering(seed, 240);
         }
     }
 

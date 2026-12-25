@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use glam::{DVec2, Vec3};
 
-use crate::clouds::{entry, lit_by, CloudMaps, Clouds, Colours, MAP};
+use crate::clouds::{entry, lit_by, CloudMaps, Clouds, Colours, Pair, MAP};
 use crate::sky::Heavens;
 
 const SKY_WGSL: &str = concat!(
@@ -62,7 +62,7 @@ const UNDER: f32 = 0.035;
 /// How far under the horizon sky can show, as a slope, to an eye at a height of
 /// `eye` blocks: past `fog_end` the land has gone over into the haze, and ends.
 /// Without fog there is no end, and the sky goes straight down.
-pub(crate) fn reaches(eye: f32, fog_end: f32) -> f32 {
+fn reaches(eye: f32, fog_end: f32) -> f32 {
     let slope = (eye + DEEPEST).max(0.0) / fog_end.max(1e-3);
     slope.clamp(UNDER, 1e3)
 }
@@ -70,11 +70,7 @@ pub(crate) fn reaches(eye: f32, fog_end: f32) -> f32 {
 impl SkyUniform {
     fn new(under: f32, h: &Heavens, clouds: Option<&CloudMaps>) -> Self {
         let turn = h.star_turn();
-        // Without clouds the shader reads none of theirs.
-        let (share, way) = clouds.map_or((0.0, [0.0; 4]), CloudMaps::drift);
-        let colours = Colours::at(h.hour);
-        let (body, _) = lit_by(h);
-        Self {
+        let bare = Self {
             sun: vec4(h.sun, crate::sky::SUN_HALF),
             moon: vec4(h.moon, crate::sky::MOON_HALF),
             sun_color: vec4(h.sun_color, h.air.glow_share),
@@ -83,13 +79,24 @@ impl SkyUniform {
                 vec4(turn.y_axis, 0.0),
                 vec4(turn.z_axis, 0.0),
             ],
+            drawn: [under, 0.0, 0.0, 0.0],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        // The rest is the clouds', and without them the shader reads none of it.
+        let Some(maps) = clouds else {
+            return bare;
+        };
+        let (share, way) = maps.drift();
+        let colours = Colours::at(h.hour);
+        let (body, _) = lit_by(h);
+        Self {
             heap_light: colours.light.map(|c| vec4(c, share)),
             veil: colours.veil.map(|c| vec4(c, 0.0)),
             heap_shade: vec4(colours.shade, 0.0),
             shine: colours.shine.map(|s| vec4(s, 0.0)),
             way,
             lit_by: vec4(body, 0.0),
-            drawn: [under, 0.0, 0.0, 0.0],
+            ..bare
         }
     }
 }
@@ -109,16 +116,20 @@ const WHOLE_SHOWN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// carries the picture on between two ([`SkyUniform::drawn`]).
 const SHOWS: f32 = 1.0 / 10_000.0;
 
+/// The same while one sky goes over into another ([`Pair`]): so much more of it
+/// changes then that it would show in steps.
+const TO_OTHERS: f32 = SHOWS / 4.0;
+
 /// One that is older than this is no use any more: the clock has jumped, or no
 /// eye has looked at the sky for a while.
 const TOO_OLD: f32 = 4.0 * SHOWS;
 
 /// What the finished sky is made of: the air's colours, or none, and the clouds
-/// of these two moments.
+/// of two maps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shown {
     gradient: bool,
-    clouds: Option<[f64; 2]>,
+    clouds: Option<Pair>,
 }
 
 /// **Which strips of the next map a frame draws**: as many as the clock has gone
@@ -142,13 +153,15 @@ impl Redraw {
     /// the others keep to it; with the last one it is whole, and shows.
     fn step(&mut self, hour: f32, of: Shown) -> Range<u32> {
         let turned = self.of.replace(of) != Some(of);
-        // One map twice is the clouds' first, or their first after a jump.
-        let others = turned && of.clouds.is_none_or(|[from, to]| from == to);
+        // One map alone is there all at once.
+        let alone = turned && of.clouds.is_none_or(|pair| pair.from == Some(pair.to));
         let old = self.shows.is_none_or(|of| (hour - of).abs() > TOO_OLD);
-        let due = if others || old {
+        let due = if alone || old {
             STRIPS
         } else {
-            let share = (hour - self.since) / SHOWS;
+            let to_others = of.clouds.is_some_and(|pair| pair.others);
+            let shows = if to_others { TO_OTHERS } else { SHOWS };
+            let share = (hour - self.since) / shows;
             ((share * STRIPS as f32).max(0.0) as u32).min(STRIPS)
         };
         // Strips of other clouds, or of another day, do not fit the rest.
@@ -185,9 +198,9 @@ struct Whole {
     /// Bound as the one to draw.
     target: wgpu::BindGroup,
     /// The moment it is drawn for: the pass's uniform then, and how far the
-    /// wind had carried the clouds.
+    /// wind had carried the clouds, if there are any in it.
     uniform: SkyUniform,
-    way: DVec2,
+    way: Option<DVec2>,
 }
 
 /// The sky's pipelines, its uniform and the maps.
@@ -210,7 +223,8 @@ pub(crate) struct SkyPass {
     /// What the second is drawn from: its moment's uniform, with the clouds.
     next_buffer: wgpu::Buffer,
     next_group: wgpu::BindGroup,
-    /// Stands in for the maps while there are none; nothing reads it then.
+    /// An empty map of the clouds: what the first ones come up out of. While
+    /// there are none it is bound as well, and nothing reads it.
     blank: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     clear: Pipelines,
@@ -220,6 +234,8 @@ pub(crate) struct SkyPass {
     /// How far under the horizon the frame's sky is drawn, and what it holds
     /// ([`SkyPass::set`]).
     now: Option<(f32, Heavens)>,
+    /// The height of the frame's eye.
+    eye: f32,
 }
 
 impl SkyPass {
@@ -329,7 +345,7 @@ impl SkyPass {
                     ],
                 }),
                 uniform: bytemuck::Zeroable::zeroed(),
-                way: DVec2::ZERO,
+                way: None,
             }
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -393,13 +409,22 @@ impl SkyPass {
             sampler,
             blank,
             now: None,
+            eye: 0.0,
         }
     }
 
-    /// What the next frame's sky holds; `None` draws nothing. `under`: how far
-    /// under the horizon it is drawn ([`reaches`]).
-    pub(crate) fn set(&mut self, under: f32, now: Option<Heavens>) {
-        self.now = now.map(|h| (under, h));
+    /// What the next frame's sky holds; `None` draws nothing. It goes down to
+    /// where the land ends ([`reaches`]) for an eye at a height of `eye` blocks.
+    pub(crate) fn set(&mut self, eye: f32, fog_end: f32, now: Option<Heavens>) {
+        self.eye = eye;
+        self.now = now.map(|h| (reaches(eye, fog_end), h));
+    }
+
+    /// The fog of the next frame ends here instead, and the land with it.
+    pub(crate) fn set_fog_end(&mut self, fog_end: f32) {
+        if let Some((under, _)) = &mut self.now {
+            *under = reaches(self.eye, fog_end);
+        }
     }
 
     /// The clouds of the frame ([`SkyPass::set`]), their maps made if there
@@ -424,14 +449,19 @@ impl SkyPass {
                 ),
             )
         });
-        maps.look(clouds);
+        if maps.look(clouds) {
+            // The finished sky is of the time before the jump, also where that
+            // was the same hour of another day.
+            self.redraw = Redraw::default();
+        }
         Some(maps)
     }
 
     /// Bind the maps that show.
     fn bind(&mut self, device: &wgpu::Device) {
         let clouds = self.clouds.as_ref().and_then(|(maps, _)| maps.shown());
-        let [from, to] = clouds.unwrap_or([&self.blank; 2]);
+        let (from, to) = clouds.unwrap_or((None, &self.blank));
+        let from = from.unwrap_or(&self.blank);
         let group =
             |buffer, whole| bind(device, &self.bgl, buffer, [from, to, whole], &self.sampler);
         // The one being drawn is not to be read.
@@ -441,7 +471,8 @@ impl SkyPass {
 
     /// Before the scene's pass: hand the frame's sky over, and draw what is due
     /// of the clouds' next map and, `seen` (by an eye that is not in water), of
-    /// the finished sky's. How many tiles and strips that took.
+    /// the finished sky's. How many tiles and strips that took. The first pass
+    /// it begins takes `begin`: the frame's time on the card is from there on.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -449,11 +480,12 @@ impl SkyPass {
         encoder: &mut wgpu::CommandEncoder,
         camera: &wgpu::BindGroup,
         seen: bool,
+        begin: &mut Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> (u32, u32) {
         let mut tiles = 0;
         let turned = self
             .clouds(device)
-            .is_some_and(|maps| maps.draw(queue, encoder, &mut tiles));
+            .is_some_and(|maps| maps.draw(queue, encoder, &mut tiles, begin));
         if turned {
             self.bind(device);
         }
@@ -462,12 +494,13 @@ impl SkyPass {
         };
         let maps = self.clouds.as_ref().map(|(maps, _)| maps);
         let mut uniform = SkyUniform::new(under, &h, maps);
-        let way = h.clouds.map_or(DVec2::ZERO, Clouds::way);
+        let of = Shown {
+            gradient: h.gradient,
+            clouds: maps.and_then(CloudMaps::pair),
+        };
+        // Until a map of the clouds shows there is nothing the wind could carry.
+        let way = of.clouds.and(h.clouds).map(Clouds::way);
         let strips = if seen {
-            let of = Shown {
-                gradient: h.gradient,
-                clouds: maps.and_then(CloudMaps::moments),
-            };
             self.redraw.step(h.hour, of)
         } else {
             0..0
@@ -482,7 +515,7 @@ impl SkyPass {
             queue.write_buffer(&self.next_buffer, 0, bytemuck::bytes_of(&next.uniform));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("whole-sky"),
-                timestamp_writes: None,
+                timestamp_writes: begin.take(),
             });
             pass.set_bind_group(0, camera, &[]);
             pass.set_bind_group(1, &self.next_group, &[]);
@@ -500,8 +533,9 @@ impl SkyPass {
             self.whole.swap(0, 1);
             self.bind(device);
         }
-        // The wind goes on between two maps.
-        let since = (way - self.whole[0].way).as_vec2();
+        // The wind goes on between two maps that have clouds in them.
+        let since = way.zip(self.whole[0].way).map(|(now, then)| now - then);
+        let since = since.unwrap_or_default().as_vec2();
         uniform.drawn[2..].copy_from_slice(&since.to_array());
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
         let drawn = if h.gradient { strips.len() } else { 0 };
@@ -690,12 +724,19 @@ impl Pipelines {
 mod tests {
     use super::*;
 
-    fn with(clouds: Option<[f64; 2]>) -> Shown {
+    fn with(clouds: Option<Pair>) -> Shown {
         Shown {
             gradient: true,
             clouds,
         }
     }
+
+    /// Two maps of the same clouds.
+    const TWO: Pair = Pair {
+        from: Some(0.5),
+        to: 0.6,
+        others: false,
+    };
 
     /// **The sky is drawn down to where the land ends**, however high the eye and
     /// however near the fog, and no further than it needs to at a far one.
@@ -713,46 +754,49 @@ mod tests {
     }
 
     /// **The finished sky is drawn by the clock** (§7.4): all of it at first, a
-    /// quarter at a time after that, at most as often as [`SHOWS`] says, and
-    /// nothing while the clock stands still.
+    /// quarter at a time after that, at most as often as [`SHOWS`] says, or
+    /// [`TO_OTHERS`] while other clouds take over, and nothing while the clock
+    /// stands still.
     #[test]
     fn the_finished_sky_is_drawn_in_step_with_the_clock() {
-        let clouds = with(Some([0.5, 0.6]));
-        // Frames of 1/60 s of the game's day: 18 to a map.
+        // Frames of 1/60 s of the game's day: 18 to a map, or 5.
         let frame = 1.0 / 60.0 / 3000.0;
-        let mut plan = Redraw::default();
-        let mut hour = 0.5;
-        assert_eq!(plan.step(hour, clouds), 0..STRIPS, "the first of all");
-        for _ in 0..5 {
-            assert_eq!(
-                plan.step(hour, clouds).len(),
-                0,
-                "a clock that stands still"
-            );
-        }
-        let (mut next, mut whole, mut busy) = (0, 0, 0);
-        for _ in 0..180 {
-            hour += frame;
-            let strips = plan.step(hour, clouds);
-            if strips.is_empty() {
-                continue;
+        for (others, maps) in [(false, 9..=10), (true, 35..=40)] {
+            let clouds = with(Some(Pair { others, ..TWO }));
+            let mut plan = Redraw::default();
+            let mut hour = 0.5;
+            assert_eq!(plan.step(hour, clouds), 0..STRIPS, "the first of all");
+            for _ in 0..5 {
+                assert_eq!(
+                    plan.step(hour, clouds).len(),
+                    0,
+                    "a clock that stands still"
+                );
             }
-            assert_eq!(strips.start, next, "a strip left out or drawn twice");
-            assert!(strips.len() <= 1, "{strips:?} in one frame");
-            busy += 1;
-            next = strips.end % STRIPS;
-            whole += u32::from(next == 0);
-            let of = plan.shows.unwrap();
-            assert!(hour - of < 2.0 * SHOWS, "a map of {of} at {hour}");
-        }
-        assert!((9..=10).contains(&whole), "{whole} maps in 3 s");
-        assert!(busy <= 40, "{busy} of 180 frames drew some");
-        // A frame rate far below the maps' own: every frame has a new one.
-        for _ in 0..4 {
-            hour += 1.5 * SHOWS;
-            plan.step(hour, clouds);
-            let of = plan.shows.unwrap();
-            assert!(hour - of < 2.0 * SHOWS, "a map of {of} at {hour}");
+            let (mut next, mut whole, mut busy) = (0, 0, 0);
+            for _ in 0..180 {
+                hour += frame;
+                let strips = plan.step(hour, clouds);
+                if strips.is_empty() {
+                    continue;
+                }
+                assert_eq!(strips.start, next, "a strip left out or drawn twice");
+                assert!(strips.len() <= 1, "{strips:?} in one frame");
+                busy += 1;
+                next = strips.end % STRIPS;
+                whole += u32::from(next == 0);
+                let of = plan.shows.unwrap();
+                assert!(hour - of < 2.0 * SHOWS, "a map of {of} at {hour}");
+            }
+            assert!(maps.contains(&whole), "{whole} maps in 3 s, {others}");
+            assert!(busy <= 4 * maps.end(), "{busy} of 180 frames drew some");
+            // A frame rate far below the maps' own: every frame has a new one.
+            for _ in 0..4 {
+                hour += 1.5 * SHOWS;
+                plan.step(hour, clouds);
+                let of = plan.shows.unwrap();
+                assert!(hour - of < 2.0 * SHOWS, "a map of {of} at {hour}");
+            }
         }
     }
 
@@ -761,7 +805,11 @@ mod tests {
     /// anew. Strips of what was before do not get into it.
     #[test]
     fn a_jump_of_the_clock_shows_no_old_sky() {
-        let clouds = with(Some([0.5, 0.6]));
+        let clouds = with(Some(TWO));
+        let alone = Pair {
+            from: Some(0.6),
+            ..TWO
+        };
         let flat = Shown {
             gradient: false,
             clouds: None,
@@ -771,7 +819,7 @@ mod tests {
             (0.3, clouds),
             (-0.2, clouds),
             (0.0, with(None)),
-            (0.0, with(Some([0.7, 0.7]))),
+            (0.0, with(Some(alone))),
             (0.0, flat),
         ] {
             let mut plan = Redraw::default();
@@ -786,7 +834,11 @@ mod tests {
         let mut plan = Redraw::default();
         plan.step(0.5, clouds);
         plan.step(0.5 + 2.4 * quarter, clouds);
-        let next = with(Some([0.6, 0.7]));
+        let next = with(Some(Pair {
+            from: Some(0.6),
+            to: 0.7,
+            others: false,
+        }));
         assert_eq!(plan.step(0.5 + 2.5 * quarter, next), 0..2);
         assert_eq!(plan.step(0.5 + 3.4 * quarter, next), 2..3);
     }

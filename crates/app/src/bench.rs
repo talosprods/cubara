@@ -33,7 +33,7 @@ use cubara_render::{
     TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
-use cubara_world::mesh::mesh_nodes;
+use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
 use crate::streaming::to_meshed_node;
@@ -347,7 +347,7 @@ pub fn run(
         None => desired_nodes(center, (center.y - 2)..=(center.y + 2), &schedule),
     };
     let meshing = Instant::now();
-    let meshed = mesh_nodes(
+    let meshed = mesh_nodes_at_rest(
         &world,
         &mesh_assets.registry,
         &layer_of,
@@ -1031,17 +1031,19 @@ pub fn try_qualities(
     gpu_timing: GpuTimingMode,
     fog: bool,
     (far_quad_scale, far_trees): (f64, bool),
-    rings: crate::ring_schedule::Rings,
+    asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
     held: Option<crate::far_streaming::FarQuality>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
         if held.is_some_and(|held| held != quality) {
             continue;
         }
+        // As the game would stream at this quality, unless `asked` otherwise.
+        let rings = crate::ring_schedule::Rings::at(quality, asked);
+        let view_radius = rings.reach_chunks();
         let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {
@@ -1249,9 +1251,10 @@ fn report(
     let cpu_p50 = cpu_ms[n / 2];
     let cpu_p99 = cpu_ms[((n as f64 * 0.99) as usize).min(n - 1)];
 
-    // GPU/frame: how long the main scene pass itself took on the GPU,
-    // separate from `CPU submit / frame` above -- at high resolutions the
-    // two move together (submit stalls on a full GPU), which is exactly the
+    // GPU/frame: how long the scene's passes took on the GPU, with what the
+    // frame drew of the sky's maps before them (`GpuTimestamps`), separate
+    // from `CPU submit / frame` above -- at high resolutions the two move
+    // together (submit stalls on a full GPU), which is exactly the
     // GPU-backpressure `CPU/frame` alone can't tell apart from real CPU cost.
     // `None` when the device has no `TIMESTAMP_QUERY`, or
     // (in principle) if every readback is still in flight at report time.
