@@ -962,7 +962,7 @@ pub(crate) fn greedy_mesh_morph(
             // And the water's, the same way; the merge leaves the mask
             // empty for the next slice.
             if any_water {
-                meet_higher_water(&mut water_mask, (d, u, v), (nu, nv), pos[d], &stands);
+                meet_higher_water(&mut water_mask, (d, u, v), (nu, nv), pos[d], stands);
                 merge_mask(
                     &mut water_mask,
                     (nu, nv),
@@ -4565,11 +4565,17 @@ mod tests {
             });
             assert_eq!(quads(&banked), quads(&in_a_sea));
 
-            // Every cell asked about is one step outside on one axis.
+            // Every cell asked about is one step outside on one axis, but in the row
+            // over the node: there a corner of its surface asks all four columns
+            // round it, also those that touch the node at an edge or a corner only.
             mesh_with(&|x, y, z| {
                 let out = [x, y, z].iter().filter(|&&c| c == -1 || c == n).count();
                 let within = [x, y, z].iter().filter(|&&c| (0..n).contains(&c)).count();
-                assert_eq!((out, within), (1, 2), "asked about ({x}, {y}, {z})");
+                assert_eq!(out + within, 3, "asked about ({x}, {y}, {z})");
+                assert!(
+                    out == 1 || (out > 1 && y == n),
+                    "asked about ({x}, {y}, {z})"
+                );
                 Beside::Open
             });
         }
@@ -4636,7 +4642,8 @@ mod tests {
                 |_, _, _| false,
                 |_, _, _| true,
                 |_, _, _| false,
-                |_, _, _| Beside::Water,
+                // (The same water beside it, and none higher.)
+                |_, y, _| if y < 5 { Beside::Water } else { Beside::Open },
                 &ctx(&registry),
                 None,
             )

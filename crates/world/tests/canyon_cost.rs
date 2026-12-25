@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use cubara_voxel::{BlockRegistry, DropRule, Faces, Interact, Material, Shape};
+use cubara_world::canyon::floor::{FloorKind, Floors};
 use cubara_world::canyon::{CellPlan, Kind};
 use cubara_world::far::{self, PatchKey};
 use cubara_world::map::maps::Maps;
@@ -200,6 +201,102 @@ fn a_node_job_in_a_canyon_costs_at_most_a_quarter_more() {
         }
     }
     assert!(worst <= 1.25, "a node job in a canyon costs {worst:.3}x");
+}
+
+/// What a floor of its own costs a canyon (§12.21.13): all nodes of a square on the
+/// trunk's floor, a chunk column at level 0 and one node wide at level 2, over the
+/// valley's own ground as the canyons had it before and over each of the three floors.
+#[test]
+#[ignore = "a measurement: release build"]
+fn a_node_job_on_a_canyons_floor() {
+    let registry = registry();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let layer_of = |_: &str| 0u32;
+    let floors = [
+        Floors::Valley,
+        Floors::All(FloorKind::River),
+        Floors::All(FloorKind::Green),
+        Floors::All(FloorKind::Dry),
+    ];
+    for kind in [Kind::Wide, Kind::Narrow] {
+        let mut worlds = Vec::new();
+        let mut squares: Vec<[i32; 2]> = Vec::new();
+        for floor in floors {
+            let maps = Maps::with_canyon_floors(SEED, floor);
+            let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+            let of_kind = plan.canyons.iter().position(|c| c.kind == kind);
+            let k = of_kind.expect("a test canyon of each kind");
+            let (c, walls) = (&plan.canyons[k], maps.canyon_walls(&plan, k));
+            if squares.is_empty() {
+                // In the middle of the floor and half way to either wall.
+                let trunk = walls.pieces().iter().filter(|p| p.trunk);
+                let points: Vec<_> = trunk
+                    .flat_map(|p| walls.points_of(p))
+                    .filter(|q| c.lift_at(q.x as i32, q.z as i32) >= c.lift)
+                    .collect();
+                squares = (0..24)
+                    .map(|i| {
+                        let q = points[i * points.len() / 24];
+                        let aside = (i % 3) as f64 - 1.0;
+                        [(q.x + 0.5 * aside * q.f) as i32, q.z as i32]
+                    })
+                    .collect();
+            }
+            worlds.push(World::with_maps(SEED ^ CONTINENT_SEED_MIX, maps));
+        }
+        for level in [0, 2u32] {
+            let side = 16 << level;
+            let jobs: Vec<Vec<NodeKey>> = worlds
+                .iter()
+                .map(|world| {
+                    let mut jobs = Vec::new();
+                    for [x, z] in &squares {
+                        let (x0, z0) = (x.div_euclid(side) * side, z.div_euclid(side) * side);
+                        let ground: Vec<i32> = (0..side * side)
+                            .step_by(7)
+                            .map(|i| world.surface_height(x0 + i % side, z0 + i / side))
+                            .collect();
+                        let lo = ground.iter().min().expect("a square");
+                        // (With the deepest river's water.)
+                        let hi = ground.iter().max().expect("a square") + 10;
+                        for y in lo.div_euclid(side)..=hi.div_euclid(side) {
+                            let node = NodeKey::new(level, [x0 / side, y, z0 / side]);
+                            world.prepare_node(node);
+                            jobs.push(node);
+                        }
+                    }
+                    jobs
+                })
+                .collect();
+            let mut took = vec![Duration::MAX; worlds.len()];
+            let mut vertices = vec![0usize; worlds.len()];
+            for round in 0..9 {
+                for (w, world) in worlds.iter().enumerate() {
+                    let snap = world.snapshot();
+                    let t = Instant::now();
+                    let mut n = 0;
+                    for &node in &jobs[w] {
+                        let built = build_node(&snap, &registry, &layer_of, node, blocks);
+                        n += built.geometry.as_ref().map_or(0, |g| g.mesh.vertices.len());
+                    }
+                    if round > 0 {
+                        took[w] = took[w].min(t.elapsed());
+                    }
+                    vertices[w] = n;
+                }
+            }
+            let per = |w: usize| took[w].as_secs_f64() * 1e3 / squares.len() as f64;
+            for (w, floor) in floors.iter().enumerate() {
+                eprintln!(
+                    "{kind:?}, level {level}, {floor:?}: {:.3} ms a square ({:.2}x), {} nodes, {} vertices",
+                    per(w),
+                    per(w) / per(0),
+                    jobs[w].len(),
+                    vertices[w],
+                );
+            }
+        }
+    }
 }
 
 /// What the morph is of a node job along a canyon's walls (issue #492): a

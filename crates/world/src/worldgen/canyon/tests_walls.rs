@@ -142,7 +142,7 @@ pub(crate) fn fixture_with_layers(kind: Kind) -> Fixture {
     fixture_in(Maps::with_layers(SEED), kind)
 }
 
-pub(super) fn canyon_in(maps: Arc<Maps>, (ci, cj): (i32, i32), k: usize) -> Fixture {
+pub(super) fn canyon_in(maps: Arc<Maps>, (ci, cj): (i64, i64), k: usize) -> Fixture {
     let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
     assert!(k < plan.canyons.len(), "cell {ci} {cj} has no canyon {k}");
     Fixture { maps, plan, k }
