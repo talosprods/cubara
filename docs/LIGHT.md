@@ -402,7 +402,7 @@ The one table of who has which bits, a block's vertex beside water's, is at `cub
     under a wood would stand whole at the ring's edge and dissolve into daylight in 0.4 s. `light_turned` (`morph.wgsl`) takes level 0's band from the ring schedule whatever is drawn (`LateBands::light`), so both kinds of swap find
     the two levels lit alike. A node that is drawn again in other light is no swap and dissolves nothing.
 - **`morph_level` is stamped on every vertex**, also on faces that do not move. Today those hold 0 and would read level 0's band on a level-1 node.
-- **Water** uses the same words 0 and 1. Its light is one value a face, from the front cell, and is in `WaterCell`'s merge key. Which cell is in front of a sheet that runs: §9.2.
+- **Water** uses the same words 0 and 1. Of water that stands its light is one value a face, from the front cell, and is in `WaterCell`'s merge key. Of water that runs it is the corner's: §9.2.
 - **`CoverVertex`** builds its words through `Vertex::new` today, with the face's *extent* in the tile fields. It gets a packer of its own, which keeps today's bits. Its rise needs 10 of 16, so its sky goes in the 6 left over.
 
 **9 bits stay free.** The seasons (#371) asked for 13 and lost their place before (`PHASE3` §5 [R]). Light does not take what they need: there were 0 free bits before it.
@@ -721,11 +721,12 @@ Effect::SkyTop { x: i32, z: i32, y: i32 }        // 12 bytes and the tag
 - A level-0 chunk with a sea bed in it is not skipped by §5.3: it takes a solve, 0.11 ms. If a wide lake shows in the cold start, the lever is `15 - depth` by row where all the columns of the box have open water and no roof.
 - Water's own surface: one level a face, 15 in the open. So a wide sea stays one quad a node. An underground lake is dark.
 - As built (step 7): water's vertex carries `parent_sky` as the land's does, and `water.wgsl` goes from `sky` to it over level 0's band: a pond in a tree's shade fades into the open water of the level above instead of jumping at the swap.
-- **Water that runs** (as built, when it became one sheet, `WATER_FLOW.md` §7). A sheet stands lower than its block, slants, and hangs over its neighbour's, so the cell in front of a face is not read off where its corners are but off its block:
-  a top has the light of the cell over its block, and a wall that of the cell beside it. Its own cell would not do: water is Dim, so a brook in the open would be a level darker than the lake it comes from.
-  Where rock lies on its block a top has the block's own light, and where the cell beside has water of its own a wall has the light over that (`stream.rs`, `Cells::over` and `on_wall`).
-- One place says what is seen of it, `water.wgsl`'s `seen`: `seen_light(sky, hour)` with the hour's light on a lake, on a sheet's top, on its wall and on a fall. Foam and streaks are colours of the water and are multiplied by the same light, so foam in a cave is as dark as the cave, and in the open all of it is what it was before there was light.
-- Its light goes in steps of a block, one value a face, where the ground under it goes evenly. To make it even takes the light by the corner, which the vertex has room for, and one more value between the two stages of `water.wgsl`.
+- **Water that runs** (as built, when it became one sheet, `WATER_FLOW.md` §7) has a light at each corner, as the ground beside it has: the mean of the open cells round the corner in the row over the water there (`stream.rs`, `Cells::lit`).
+  Whoever has a corner says the same of its light, as of its height and its foam, so a brook that comes out of a cave grows lighter without an edge on each block's border.
+  - Water in that row is not asked. It is Dim, so a brook in the open would be a level darker beside a fall than the lake it comes from.
+  - Where rock lies on all of it the water has the light it has inside. Light does not come to a corner between two rocks, as on the land (`corner_light`).
+- What is seen of it is `seen_light` of that and of the hour's light (`water.wgsl`), of a lake, a sheet's top, its wall and a fall alike. Foam and streaks are colours of the water and are multiplied by the same light, so foam in a cave is as dark as the cave, and in the open all of it is what it was before there was light.
+- A lake still goes in steps of a block where the shade on it changes. To make that even too, `WaterCell` takes the four corners' light as a block's face does.
 - Not built: the cover a late node stands on (`cover.wgsl`, `PHASE3` §9.25) draws its tops in full daylight, so a bed under water is too bright for the moments its node is late. Its vertex has a layout of its own, with no room given to light yet.
 - From step 14 the haze under water is also multiplied by `sky_curve` of the eye's own cell.
 

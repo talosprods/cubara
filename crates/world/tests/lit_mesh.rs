@@ -156,12 +156,13 @@ fn a_tunnel_dims_a_level_a_block_from_its_mouth() {
     assert!(dark >= 16, "only {dark} corners in the dark");
 }
 
-/// **A brook is as dark as the cave it runs in** (§9.2): down the tunnel's
-/// floor every top of its sheet has the light of the air over its block, a
-/// level less a block, and from fifteen in none; and where it comes out of the
-/// mouth and falls it is in full daylight, its walls too. The stone hangs over
-/// the land, so the level above draws none of it: there the brook goes on into
-/// daylight, as the stone does.
+/// **A brook is as dark as the cave it runs in** (§9.2): every corner of its
+/// sheet has the light the tunnel's bare floor has there
+/// (`a_tunnel_dims_a_level_a_block_from_its_mouth`), a level less a block, and
+/// from fifteen in none; and where it comes out of the mouth and falls it is in
+/// full daylight, down to its foot. The stone hangs over the land, so the level
+/// above draws none of it: there the brook goes on into daylight, as the stone
+/// does.
 #[test]
 fn a_brook_is_as_dark_as_the_cave_it_runs_in() {
     let (_, registry, blocks) = setup();
@@ -179,28 +180,19 @@ fn a_brook_is_as_dark_as_the_cave_it_runs_in() {
     let (west, east) = (chunk(x0 - 1), chunk(x0 + LENGTH));
     let nodes = nodes_of([west.x, west.y, west.z], [east.x, east.y, east.z]);
 
-    let (mut inside, mut outside) = (0usize, 0usize);
+    let mut corners = 0usize;
     for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
         let water = built.water.as_ref().expect("the brook is in all of them");
-        for quad in water.vertices.as_chunks::<4>().0 {
-            let at = quad.map(|v| place(&built, v));
-            let k = at.iter().map(|p| p[0] - x0).min().expect("four corners");
-            let level = match quad[0].face() {
-                Face::PosY if k >= 0 => (14 - k).max(0),
-                // Under the fall it comes from beside.
-                Face::NegY if k < 0 => 14,
-                _ if k < 0 => 15,
-                face => panic!("a wall in the tunnel, {face:?}, {k} blocks in"),
-            };
-            for v in quad {
-                let has = (v.sky() as i32, v.parent_sky(), v.block_light());
-                assert_eq!(has, (level, 15, 0), "{:?} {k} blocks in", v.face());
-            }
-            *if k < 0 { &mut outside } else { &mut inside } += 1;
+        for &v in &water.vertices {
+            let at = place(&built, v);
+            let has = (v.sky() as i32, v.parent_sky(), v.block_light());
+            let level = (15 - (at[0] - x0)).clamp(0, 15);
+            assert_eq!(has, (level, 15, 0), "{:?} at {at:?}", v.face());
+            corners += 1;
         }
     }
     // A top a block; and outside a top, five rows of three walls, an underside.
-    assert_eq!((inside, outside), (LENGTH as usize, 1 + 5 * 3 + 1));
+    assert_eq!(corners, 4 * (LENGTH as usize + 1 + 5 * 3 + 1));
 }
 
 /// The light of the world's chunks, each solved once.

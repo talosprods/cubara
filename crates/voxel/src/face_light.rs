@@ -127,6 +127,25 @@ impl CornerLight {
     }
 }
 
+/// The mean of `cells`, rounded half up to a whole level; `None` of none.
+pub(crate) fn mean(cells: impl IntoIterator<Item = CellLight>) -> Option<CellLight> {
+    let (mut sum, mut n) = ([0u32; 3], 0);
+    for cell in cells {
+        for (sum, level) in sum.iter_mut().zip([cell.sky, cell.parent_sky, cell.block]) {
+            *sum += u32::from(level);
+        }
+        n += 1;
+    }
+    (n > 0).then(|| {
+        let [sky, parent_sky, block] = sum.map(|sum| ((2 * sum + n) / (2 * n)) as u8);
+        CellLight {
+            sky,
+            parent_sky,
+            block,
+        }
+    })
+}
+
 /// The light at the four corners of a face (`docs/LIGHT.md` §6.1). `cell` is
 /// the light of the cell so many steps along the face's two axes from the one
 /// in front of it, in the layer on its open side, and `None` where no light
@@ -170,14 +189,10 @@ pub(crate) fn corner_light(
         let (a, b) = (round[1][2 * cu], round[2 * cv][1]);
         let c = round[2 * cv][2 * cu].filter(|_| a.is_some() || b.is_some());
         let used = [Some(front), a, b, c];
-        let mean = |of: fn(&CellLight) -> u8| {
-            let lights = used.iter().flatten();
-            let (sum, n) = lights.fold((0u32, 0u32), |(sum, n), l| (sum + of(l) as u32, n + 1));
-            ((2 * sum + n) / (2 * n)) as u8
-        };
-        out.sky[k] = mean(|l| l.sky);
-        out.parent_sky[k] = mean(|l| l.parent_sky);
-        out.block[k] = mean(|l| l.block);
+        let lit = mean(used.into_iter().flatten()).unwrap_or(front);
+        out.sky[k] = lit.sky;
+        out.parent_sky[k] = lit.parent_sky;
+        out.block[k] = lit.block;
     }
     out
 }

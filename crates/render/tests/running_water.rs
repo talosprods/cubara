@@ -652,8 +652,9 @@ fn there_is_as_much_foam_from_afar_as_from_near() {
         mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)))[0]
     };
     // What foam adds to the bare water, whatever haze lies between: from
-    // where a texel is several pixels, a tenth of one, and a thirtieth.
-    let heights = [8.0, 40.0, 200.0];
+    // where a texel is several pixels, a tenth of one, and a twentieth. From
+    // higher up one sees past the sheet's sides.
+    let heights = [8.0, 40.0, 140.0];
     let bare = heights.map(|height| whitened(height, 0));
     let mut less = [0.0; 3];
     for foam in 1..=MAX_FOAM {
@@ -703,7 +704,10 @@ fn foam_goes_dark_with_the_water_at_night() {
 /// What the hour of `now` lays on the water of `v`: a top is lit from above,
 /// and so is most of a sheet's wall (`water.wgsl`'s `LEAN`).
 fn hours_light(v: Vertex, now: &Lighting) -> Vec3 {
-    let [up, side] = [Vec3::Y, Vec3::Z].map(|n| cubara_render::aggregate::water_light(n, now));
+    let own = cubara_render::materials::mean_color("water").expect("a texture");
+    let kept = cubara_render::sky::water_share(now, own.into());
+    let light = |n| kept * cubara_render::aggregate::water_light(n, now);
+    let [up, side] = [Vec3::Y, Vec3::Z].map(light);
     match (v.face(), v.flow().0) {
         (Face::PosY, _) => up,
         (_, FALLING) => side,
@@ -776,6 +780,33 @@ fn running_water_is_in_the_light_of_its_cell() {
                 }
             }
         }
+    }
+}
+
+/// The light on a sheet goes evenly from one corner to the next, as over the
+/// ground beside it: half way it is half way, and not the light of either.
+#[test]
+fn the_light_on_a_sheet_goes_evenly_from_corner_to_corner() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("the_light_on_a_sheet_goes_evenly_from_corner_to_corner")
+    else {
+        return;
+    };
+    renderer.set_hour(0.25);
+    let mut seen = |of: fn(Vertex) -> u32| {
+        let node = sheet(Face::PosY, [0; 3], |v| {
+            river(1, 0)(v).with_foam(7).with_sky(of(v), of(v))
+        });
+        mean_light(&frame(&mut renderer, vec![node], over([0; 3]), whole(1.0)))
+    };
+    let (open, shade) = (seen(|_| 15), seen(|_| 12));
+    let between = seen(|v| if v.x() == 0 { 12 } else { 15 });
+    for c in 0..3 {
+        let share = (between[c] - shade[c]) / (open[c] - shade[c]);
+        assert!(
+            (share - 0.5).abs() < 0.04,
+            "channel {c}: {share} of the way"
+        );
     }
 }
 

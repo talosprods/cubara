@@ -7,10 +7,9 @@
 //! and down a slope of one-block steps the water is one slanting sheet. Only
 //! where it drops further than a block does a wall stand between the two.
 //!
-//! **A face has one light**, as all water has (`docs/LIGHT.md` section 9.2): of
-//! the cell it looks into. A sheet stands lower than its block and may hang
-//! over another's, so that cell is not where its corners are but where its
-//! block is (`Cells::over`, `Cells::on_wall`).
+//! So is its light (`docs/LIGHT.md` section 9.2): the mean of the open air over
+//! the corner, as the ground beside it has it. Where a brook comes out of a
+//! cave it grows lighter as the cave's floor does.
 //!
 //! Water that stands is not laid here: the greedy pass merges it as it did
 //! before water could run (`voxel.rs`), and this one ends on its level. But for
@@ -18,7 +17,7 @@
 
 use std::cell::Cell;
 
-use crate::face_light::{CellLight, MeshLight};
+use crate::face_light::{mean, CellLight, MeshLight};
 use crate::mesh::{Face, Mesh, Vertex};
 use crate::registry::{BlockRegistry, FluidState};
 use crate::voxel::WATER_SURFACE_DROP_16THS;
@@ -167,23 +166,40 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
         }
     }
 
-    /// The light on the water in `p` from over it: that of the cell above, and
-    /// where rock lies on its block, of its own, whose top it does not reach.
-    fn over(&self, [x, y, z]: [i32; 3]) -> CellLight {
-        let above = self.light.at([x, y + 1, z]);
-        above
-            .or_else(|| self.light.at([x, y, z]))
-            .unwrap_or(CellLight::DARK)
-    }
-
-    /// The light on a wall of water that looks into the cell `out`. Water that
-    /// has its surface there is under what shows of the wall.
-    fn on_wall(&self, out: [i32; 3]) -> CellLight {
-        if self.wet(out) {
-            self.over(out)
-        } else {
-            self.light.at(out).unwrap_or(CellLight::DARK)
+    /// The light on the water at the corner `at` of a face, where it stands
+    /// `high`: the mean of the cells round the corner in the row over it that
+    /// are open, by the rule a block's corner has (`face_light::corner_light`).
+    /// `own` is the cell the face is seen from; light comes to the corner from
+    /// the two beside that one, and past one of those from the one behind.
+    ///
+    /// Water in the row over it is not asked: it takes light, and beside a fall
+    /// a brook under the open sky would be darker than the lake it comes from.
+    /// Where rock lies on all of it the water has the light it has inside.
+    fn lit(&self, own: [i32; 3], at: [i32; 2], high: i32) -> CellLight {
+        if let MeshLight::Uniform(all) = self.light {
+            return all;
         }
+        // The light is known one step round the chunk.
+        let over = ((high - 1).div_euclid(16) + 1).clamp(0, SIZE);
+        let (x, z) = (own[0], own[2]);
+        let (far_x, far_z) = (2 * at[0] - 1 - x, 2 * at[1] - 1 - z);
+        let round = |row: i32, in_water: bool| {
+            let cell = |x: i32, z: i32| {
+                let asked = in_water || !self.wet([x, row, z]);
+                self.light.at([x, row, z]).filter(|_| asked)
+            };
+            let beside = [cell(far_x, z), cell(x, far_z)];
+            let behind = cell(far_x, far_z).filter(|_| beside != [None; 2]);
+            mean(
+                [cell(x, z), beside[0], beside[1], behind]
+                    .into_iter()
+                    .flatten(),
+            )
+        };
+        round(over, false)
+            .or_else(|| round(over - 1, true))
+            .or_else(|| self.light.at(own))
+            .unwrap_or(CellLight::DARK)
     }
 
     /// The water at the corner `[x, z]` of a surface that is `of` high in one
@@ -364,7 +380,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             })
         });
         if let Some(corners) = surface {
-            push(water, Face::PosY, 0, corners, self.over(p));
+            self.push(water, Face::PosY, 0, p, corners);
         }
         // Water in the air, for the moment before it has fallen on.
         if below == Is::Open {
@@ -372,7 +388,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                 let at = [x + dx, z + dz];
                 (at, self.wall([x, z], [x, z], y))
             });
-            push(water, Face::NegY, 0, corners, self.on_wall([x, y - 1, z]));
+            self.push(water, Face::NegY, 0, [x, y - 1, z], corners);
         }
         // Each side, from its foot at `a` and `b` up, and the way it looks.
         let sides = [
@@ -435,9 +451,55 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                 });
             if low_a.1.high < high_a.1.high || low_b.1.high < high_b.1.high {
                 let corners = [low_a, low_b, high_b, high_a];
-                push(water, face, looks, corners, self.on_wall(out));
+                self.push(water, face, looks, out, corners);
             }
         }
+    }
+
+    /// One quad, its corners to the left round it as seen from outside, in the
+    /// cell `own`; split where that bends it least, and where it bends as
+    /// little both ways where its light does. Of a wall that looks the way
+    /// `looks`, or level where that is 0.
+    fn push(
+        &self,
+        water: &mut Mesh,
+        face: Face,
+        looks: u32,
+        own: [i32; 3],
+        corners: [([i32; 2], Corner); 4],
+    ) {
+        let start = water.vertices.len() as u32;
+        let lit = corners.map(|(at, corner)| self.lit(own, at, corner.high));
+        for (([x, z], corner), light) in corners.into_iter().zip(lit) {
+            let way = match looks {
+                0 => corner.way.max(1),
+                _ => down(looks, corner.way),
+            };
+            let lattice = (corner.high + 15).div_euclid(16).max(0);
+            // A surface a little under the chunk's floor: the next chunk's sheet
+            // meets it there.
+            let drop = (lattice * 16 - corner.high).clamp(0, 15);
+            water.vertices.push(
+                Vertex::new(x as u32, lattice as u32, z as u32, 3, face, 0)
+                    .with_drop(drop as u32)
+                    .with_flow(way, SPEED)
+                    .with_foam(corner.foam)
+                    .with_run(corner.run)
+                    .with_thin(corner.thin)
+                    .with_sky(light.sky.into(), light.parent_sky.into())
+                    .with_block_light(light.block.into(), false),
+            );
+        }
+        let bends = |a: usize, b: usize| {
+            let high = (corners[a].1.high - corners[b].1.high).abs();
+            (high, lit[a].sky.abs_diff(lit[b].sky))
+        };
+        let split = if bends(0, 2) <= bends(1, 3) {
+            [0, 1, 2, 0, 2, 3]
+        } else {
+            [1, 2, 3, 1, 3, 0]
+        };
+        water.indices.extend(split.map(|corner| start + corner));
     }
 }
 
@@ -471,46 +533,6 @@ fn down(looks: u32, way: u32) -> u32 {
         0 | 1 | 7 if way > 0 => way,
         _ => looks,
     }
-}
-
-/// One quad, its corners to the left round it as seen from outside, split
-/// where that bends it least: of a wall that looks the way `looks`, or level
-/// where that is 0. In the light `light`, all of it.
-fn push(
-    water: &mut Mesh,
-    face: Face,
-    looks: u32,
-    corners: [([i32; 2], Corner); 4],
-    light: CellLight,
-) {
-    let start = water.vertices.len() as u32;
-    for ([x, z], corner) in corners {
-        let way = match looks {
-            0 => corner.way.max(1),
-            _ => down(looks, corner.way),
-        };
-        let lattice = (corner.high + 15).div_euclid(16).max(0);
-        // A surface a little under the chunk's floor: the next chunk's sheet
-        // meets it there.
-        let drop = (lattice * 16 - corner.high).clamp(0, 15);
-        water.vertices.push(
-            Vertex::new(x as u32, lattice as u32, z as u32, 3, face, 0)
-                .with_drop(drop as u32)
-                .with_flow(way, SPEED)
-                .with_foam(corner.foam)
-                .with_run(corner.run)
-                .with_thin(corner.thin)
-                .with_sky(light.sky.into(), light.parent_sky.into())
-                .with_block_light(light.block.into(), false),
-        );
-    }
-    let bends = |a: usize, b: usize| (corners[a].1.high - corners[b].1.high).abs();
-    let split = if bends(0, 2) <= bends(1, 3) {
-        [0, 1, 2, 0, 2, 3]
-    } else {
-        [1, 2, 3, 1, 3, 0]
-    };
-    water.indices.extend(split.map(|corner| start + corner));
 }
 
 /// Add to `water`, the mesh of a chunk's water that stands, the faces of all
@@ -797,69 +819,133 @@ mod tests {
         }
     }
 
-    /// What the one face of `scene` that looks the way `face`, and has its
-    /// lowest corner in the block `at`, shows of [`light_of`], which stone
-    /// lets none of through. All four of its corners the same.
-    fn light_on(scene: fn([i32; 3]) -> &'static str, face: Face, at: [i32; 3]) -> CellLight {
+    /// The sheet of `scene` in the light `of` gives each of its cells but
+    /// stone, which lets none through.
+    fn laid_by_cell(
+        scene: impl Fn([i32; 3]) -> &'static str,
+        of: impl Fn([i32; 3]) -> CellLight,
+    ) -> Mesh {
         let cell = |x: i32, y: i32, z: i32| {
             let p = [x, y, z];
-            (scene(p) != "stone").then(|| light_of(p))
+            (scene(p) != "stone").then(|| of(p))
         };
         let covered = |_: i32, _: i32, _: i32| -> CellLight { panic!("no water is covered") };
         let light = MeshLight::Cells {
             cell: &cell,
             covered: &covered,
         };
-        let quads = quads(&laid_in(scene, light));
-        let mut there = quads.iter().filter(|q| {
-            let lowest = |k: usize| q.iter().map(|c| c.0[k]).min().unwrap();
-            q[0].1.face() == face && [0, 1, 2].map(|k| lowest(k).div_euclid(16)) == at
-        });
-        let shows = there.next().expect("a face").map(|(_, v)| CellLight {
+        laid_in(&scene, light)
+    }
+
+    fn light_on(v: Vertex) -> CellLight {
+        CellLight {
             sky: v.sky() as u8,
             parent_sky: v.parent_sky() as u8,
             block: v.block_light() as u8,
-        });
-        assert!(there.next().is_none(), "two faces {face:?} at {at:?}");
-        assert_eq!(shows, [shows[0]; 4], "{face:?} at {at:?}: one light");
-        shows[0]
+        }
     }
 
-    /// **Every face is in the light of the cell it looks into** (`docs/LIGHT.md`
-    /// section 9.2): a top in that over its block, however far under that the
-    /// sheet stands, and a wall in that beside it. Under a stone that lies on
-    /// its block a top has its block's own light: from beside it is seen, and
-    /// black it would be a hole. And where the cell beside has water in it, whose
-    /// surface the wall comes down to, that over the water there.
+    /// **A corner is in the light of the open air over it** (`docs/LIGHT.md`
+    /// section 9.2): the mean of the cells there, as the ground beside it has
+    /// it. A cell with rock or water in it is left out, and one that is only to
+    /// be come at between two rocks. Under a roof that lies on all of it the
+    /// water has the light it has inside.
     #[test]
-    fn a_face_is_in_the_light_of_the_cell_it_looks_into() {
-        let roofed = |p: [i32; 3]| match p {
+    fn a_corner_is_in_the_light_of_the_open_air_over_it() {
+        type Scene = fn([i32; 3]) -> &'static str;
+        // Every corner over the point `x`, `z` in the row `y`.
+        let is_of = |scene: Scene, [x, y, z]: [i32; 3], cells: &[[i32; 3]]| {
+            let quads = quads(&laid_by_cell(scene, light_of));
+            let all = quads.iter().flatten();
+            let there = all.filter(|(at, _)| {
+                (at[0], (at[1] - 1).div_euclid(16), at[2]) == (16 * x, y, 16 * z)
+            });
+            let level = |of: fn(CellLight) -> u8| {
+                let sum: f64 = cells.iter().map(|&p| f64::from(of(light_of(p)))).sum();
+                (sum / cells.len() as f64 + 0.5) as u8
+            };
+            let expected = CellLight {
+                sky: level(|l| l.sky),
+                parent_sky: level(|l| l.parent_sky),
+                block: level(|l| l.block),
+            };
+            let shows: Vec<CellLight> = there.map(|(_, v)| light_on(*v)).collect();
+            assert!(!shows.is_empty(), "no corner at {x}, {y}, {z}");
+            assert!(
+                shows.iter().all(|light| *light == expected),
+                "at {x}, {y}, {z}: {shows:?}, not {expected:?}"
+            );
+        };
+        let stream = [[5, 10, 4], [6, 10, 4], [5, 10, 5], [6, 10, 5]];
+        is_of(lake_and_fall, [6, 9, 5], &stream);
+        let roofed: Scene = |p| match p {
             [6, 10, 5] => "stone",
             _ => lake_and_fall(p),
         };
-        let top = |x| light_on(roofed, Face::PosY, [x, 9, 5]);
-        assert_eq!(top(5), light_of([5, 10, 5]), "a top");
-        assert_eq!(top(6), light_of([6, 9, 5]), "a top under a stone");
-        // The fall's wall toward +x stands in the plane x = 9.
-        for y in 5..=7 {
-            let wall = light_on(roofed, Face::PosX, [9, y, 5]);
-            assert_eq!(wall, light_of([9, y, 5]), "a wall, at {y}");
-        }
-        // Of its lowest block a strip shows, over the lake it stands in.
-        let in_a_lake = |[x, y, z]: [i32; 3]| match [x, z] {
-            [5, 5] if (6..=12).contains(&y) => "falls",
-            _ if y <= 6 => "lake",
-            _ => "",
-        };
-        let strip = light_on(in_a_lake, Face::PosX, [6, 6, 5]);
-        assert_eq!(strip, light_of([6, 7, 5]), "a wall over the water beside");
-        // Water in the air, before it has fallen on.
-        let in_the_air = |p: [i32; 3]| match p {
+        is_of(roofed, [6, 9, 5], &stream[..3]);
+        // An edge of the fall, with air on three sides of it.
+        is_of(lake_and_fall, [9, 6, 5], &[[8, 7, 4], [9, 7, 4], [9, 7, 5]]);
+        // Water in the air, before it has fallen on, from below.
+        let hangs: Scene = |p| match p {
             [5, 6..=12, 5] => "falls",
             _ => "",
         };
-        let under = light_on(in_the_air, Face::NegY, [5, 6, 5]);
-        assert_eq!(under, light_of([5, 5, 5]), "from below");
+        is_of(hangs, [6, 5, 6], &[[6, 6, 5], [5, 6, 6], [6, 6, 6]]);
+        let full: Scene = |p| if p[1..] == [5, 5] { "1" } else { "stone" };
+        is_of(full, [6, 5, 5], &[[5, 5, 5], [6, 5, 5]]);
+        let crack: Scene = |p| match p {
+            [5, 5, 5] => "1",
+            [5, 6, 5] | [6, 6, 6] => "",
+            _ => "stone",
+        };
+        is_of(crack, [6, 5, 6], &[[5, 6, 5]]);
+    }
+
+    /// A quad is cut in two along the diagonal whose ends are the most alike, in
+    /// height and, where that is all one, in light: a corner that differs from
+    /// the three others lies on the cut, or it would show over half the quad.
+    #[test]
+    fn a_quad_is_cut_between_the_corners_most_alike() {
+        let mesh = laid_by_cell(lake_and_fall, light_of);
+        let quads = quads(&mesh);
+        let mut by_light = 0;
+        for six in mesh.indices.as_chunks::<6>().0 {
+            let on_cut = |k: &usize| six.iter().filter(|i| **i as usize % 4 == *k).count() == 2;
+            let a = (0..4).find(on_cut).expect("two corners on the cut");
+            let quad = &quads[six[0] as usize / 4];
+            let apart = |a: usize| {
+                let ((from, one), (to, other)) = (quad[a % 4], quad[(a + 2) % 4]);
+                (from[1].abs_diff(to[1]), one.sky().abs_diff(other.sky()))
+            };
+            let (cut, across) = (apart(a), apart(a + 1));
+            assert!(cut <= across, "cut along {cut:?}, not {across:?}");
+            by_light += usize::from(cut.0 == across.0 && cut.1 < across.1);
+        }
+        assert!(by_light > 4, "only {by_light} cut for their light");
+    }
+
+    /// Under the open sky all of it is in full daylight, down a fall and at its
+    /// foot, though the water takes a level of it: there it is drawn as it was
+    /// before there was light.
+    #[test]
+    fn under_the_open_sky_all_of_it_is_in_full_daylight() {
+        type Scene = Box<dyn Fn([i32; 3]) -> &'static str>;
+        let scenes: [Scene; 3] = [
+            Box::new(steps(1)),
+            Box::new(steps(3)),
+            Box::new(lake_and_fall),
+        ];
+        for scene in scenes {
+            let of = |p: [i32; 3]| match scene(p) {
+                "" => CellLight::FULL,
+                _ => CellLight::DARK,
+            };
+            let mesh = laid_by_cell(&scene, of);
+            assert!(mesh
+                .vertices
+                .iter()
+                .all(|v| light_on(*v) == CellLight::FULL));
+        }
     }
 
     /// In one light all of it is in that, and none of it glows.
@@ -926,17 +1012,21 @@ mod tests {
         }
     }
 
-    /// Whoever has a corner says the same of it: how high, which way, how much
-    /// it runs, foams and thins out. So nothing on a sheet ends on a block's
+    /// Whoever has a corner says the same of it: how high, how light, which way,
+    /// how much it runs, foams and thins out. So nothing on a sheet ends on a block's
     /// border, and where its way turns it turns from corner to corner. And a
     /// wall never shows water that passes along it.
     #[test]
     fn whoever_has_a_corner_says_the_same_of_it() {
         let mut ways = std::collections::BTreeSet::new();
-        for mesh in [laid(kinked), laid(steps(2)), laid(lake_and_fall)] {
+        let steps = laid_by_cell(steps(2), light_of);
+        let fall = laid_by_cell(lake_and_fall, light_of);
+        for mesh in [laid_by_cell(kinked, light_of), steps, fall] {
             let quads = quads(&mesh);
-            let mut said = BTreeMap::new();
+            let (mut said, mut lit) = (BTreeMap::new(), BTreeMap::new());
             for (at, v) in quads.iter().flatten() {
+                let light = light_on(*v);
+                assert_eq!(*lit.entry(*at).or_insert(light), light, "at {at:?}");
                 let looks = [1, 5, 0, 0, 3, 7][v.face() as usize];
                 let way = v.flow().0;
                 if looks == 0 {

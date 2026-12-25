@@ -7724,13 +7724,13 @@ fn let_it_run(world: &mut World, low: [i32; 3], high: [i32; 3]) {
 /// The old land with a rock on it and a cave through the rock, three blocks
 /// wide and high and 22 long, that comes down to its mouth in the west by a
 /// step every seven blocks. From a spring at its end a brook has run down it
-/// and out of its mouth, four blocks over the ground. The middle of the mouth,
-/// on the cave's floor.
+/// and out of its mouth, and falls four blocks to a flat before the rock. The
+/// middle of the mouth, on the cave's floor.
 fn land_with_a_brook() -> (World, glam::Vec3) {
     let mut world = old_land();
     let blocks = real_blocks();
     let (x0, z0) = (40, 60);
-    let base = footing(&mut world, x0..x0 + 26, z0 - 5..z0 + 6);
+    let base = footing(&mut world, x0 - 8..x0 + 26, z0 - 5..z0 + 6);
     let floor = |k: i32| base + 4 + k / 7;
     for (x, z) in (x0..x0 + 26).flat_map(|x| (z0 - 5..z0 + 6).map(move |z| (x, z))) {
         let k = x - x0;
@@ -7762,10 +7762,8 @@ fn a_brook_is_in_the_light_of_its_cave() {
         Lighting::default(),
     );
     assert_frame_golden("brook_in_a_cave", day);
-    let (x, z) = (mouth.x - 7.5, mouth.z + 5.0);
-    let ground = world.surface_height(x.floor() as i32, z.floor() as i32) + 1;
-    let outside = glam::vec3(x, ground as f32 + 1.62, z);
-    let look = mouth - glam::vec3(0.5, 1.5, 0.0) - outside;
+    let outside = mouth + glam::vec3(-6.5, 1.62 - 4.0, 4.5);
+    let look = glam::vec3(6.0, -0.4, -4.5);
     let night = seen_at(&world, outside, look, cubara_render::Sky::at(0.0));
     assert_frame_golden("brook_at_midnight", night);
 }
