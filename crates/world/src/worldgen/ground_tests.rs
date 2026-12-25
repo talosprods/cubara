@@ -116,6 +116,86 @@ fn rules_come_before_biomes() {
     assert_eq!(top(grassland, &mild, 40, None, 40), grass);
 }
 
+/// **A rule is asked only where it can hold** (§11): the four columns beside, the
+/// climate and the bend cost more than all the rules together, and most columns come
+/// to none of the rules that want them.
+#[test]
+fn a_rule_is_asked_only_where_it_can_hold() {
+    let registry = blocks();
+    let surfaces = surfaces();
+    let grassland = biome(&registry, "cubara:grassland");
+    let asked = |surface: i32, water, cover, biome, inland| {
+        let asked = [0; 3].map(std::cell::Cell::new);
+        let ask = |k: usize| asked[k].set(asked[k].get() + 1);
+        let at = Place {
+            surface,
+            water,
+            cover,
+        };
+        let beside = || {
+            ask(0);
+            [surface; 4]
+        };
+        let here = || {
+            ask(1);
+            climate(1200, 380, inland)
+        };
+        let bend = || {
+            ask(2);
+            Bend::default()
+        };
+        surfaces.pick(at, biome, beside, here, bend);
+        asked.map(|asks| asks.get())
+    };
+    let (hill, sea) = (SEA_LEVEL + 40, Some(SEA_LEVEL));
+    let known = Some(grassland);
+    let cases = [
+        (
+            "a canyon's sand",
+            asked(hill, None, Cover::Sand, None, 0),
+            [0, 0, 0],
+        ),
+        (
+            "a canyon's wall",
+            asked(hill, None, Cover::Bare, None, 0),
+            [0, 0, 0],
+        ),
+        (
+            "a deep bed",
+            asked(SEA_LEVEL - 9, sea, Cover::Land, known, 0),
+            [0, 0, 0],
+        ),
+        (
+            "the shallows",
+            asked(SEA_LEVEL - 2, sea, Cover::Land, known, 0),
+            [0, 1, 1],
+        ),
+        (
+            "a hill",
+            asked(hill, None, Cover::Land, known, 0),
+            [1, 0, 0],
+        ),
+        (
+            "a beach",
+            asked(SEA_LEVEL, None, Cover::Land, known, 0),
+            [1, 1, 1],
+        ),
+        (
+            "low land",
+            asked(SEA_LEVEL, None, Cover::Land, known, 9_000),
+            [1, 1, 0],
+        ),
+        (
+            "a lone hill",
+            asked(hill, None, Cover::Land, None, 0),
+            [1, 1, 0],
+        ),
+    ];
+    for (what, asks, want) in cases {
+        assert_eq!(asks, want, "{what} asked its neighbours, climate and bend");
+    }
+}
+
 /// **A canyon's own floor is the same in every land** (`docs/PHASE3_ARCHITECTURE.md`
 /// §12.21.13): sand, gravel, rubble and lush grass lie there whatever the climate, wet
 /// or dry and beside a step, in the blocks and to the depth they have in a world
@@ -471,6 +551,78 @@ fn a_chunk_wears_what_its_columns_do() {
         }
     }
     assert!(wore.len() >= 5 && sheer > 0, "{wore:?}, {sheer} on a cliff");
+}
+
+/// **A wide far quad is the land that lies under it** (§10): it asks its climate once
+/// and no column of it for its neighbours, so what it names is held against 36 of its
+/// columns as the voxels have them. The ground it names is one that a good part of them
+/// wear, and over a patch as much of its tops is bare rock as of theirs.
+#[test]
+fn a_wide_quad_is_the_land_under_it() {
+    let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
+    let grounds = Arc::clone(gen.surfaces().expect("biomes"));
+    let place = |eye: Option<places::Eye>| {
+        let [x, _, z] = eye.expect("a place").at;
+        [x as i64, z as i64]
+    };
+    let spots = [
+        ("a border", place(places::biome_border(&gen))),
+        ("a flank", place(places::bare_flank(&gen))),
+        ("a coast", place(places::beach(&gen).map(|(from, _)| from))),
+    ];
+    let mut named = std::collections::BTreeSet::new();
+    for level in [5, 7, 9] {
+        for (name, [x, z]) in spots {
+            let key = PatchKey::containing(level, x, z);
+            let patch = far::generate(&gen, key);
+            let q = key.quad() as i32;
+            let [ox, oz] = key.origin().map(|v| v as i32);
+            let (mut dry, mut foreign, mut most) = (0, 0, 0);
+            let [mut bare, mut shown] = [0.0; 2];
+            for k in 0..256 {
+                let [i, j] = [k % 16 * 2, k / 16 * 2];
+                if patch.water_at(i, j).is_some() {
+                    continue;
+                }
+                let own = patch.ground[(j * 32 + i) as usize];
+                let mut wear = [0; super::biome::MAX_SURFACES];
+                for (x, z) in WorldGen::sample_columns(ox + i * q, oz + j * q, q, 6) {
+                    wear[usize::from(gen.surface_at(x, z).0)] += 1;
+                }
+                let rock = (0..).zip(grounds.all()).filter(|(_, ground)| ground.rock);
+                let rock: i32 = rock
+                    .map(|(id, _): (usize, _)| std::mem::take(&mut wear[id]))
+                    .sum();
+                bare += f64::from(rock) / 36.0;
+                shown += 1.0 - f64::from(own.top[0].max(own.top[1])) / 255.0;
+                if rock < 30 {
+                    let has = wear[usize::from(own.surface)];
+                    dry += 1;
+                    foreign += i32::from(4 * has < 36 - rock);
+                    most += i32::from(Some(&has) == wear.iter().max());
+                    named.insert(own.surface);
+                }
+            }
+            let [bare, shown] = [bare, shown].map(|sum| sum / f64::from(dry.max(1)));
+            eprintln!(
+                "quads of {q} at {name}: {dry} dry, {most} wear what most of their columns do, \
+                 {foreign} what under a quarter does; bare {shown:.3} for {bare:.3}"
+            );
+            assert!(
+                foreign * 50 <= dry,
+                "quads of {q} at {name}: {foreign} of {dry}"
+            );
+            assert!(
+                most * 10 >= dry * 9,
+                "quads of {q} at {name}: {most} of {dry}"
+            );
+            assert!(
+                (bare - shown).abs() <= 0.05,
+                "quads of {q} at {name}: {shown} for {bare}"
+            );
+        }
+    }
+    assert!(named.len() >= 5, "only {named:?} were named");
 }
 
 /// The table holds every ground the files name, and the far face can name each.

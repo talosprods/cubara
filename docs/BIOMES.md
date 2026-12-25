@@ -439,18 +439,23 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 
 ## 10. The far terrain wears the same
 
-- **One question.** A far quad reads columns for its top already: all of them up to quads of 8, 16 a quad beyond (`top_cover`). Each of these is
-  asked `surface_at`. There is no second rule for far away.
-- **Which one shows.** Up to quads of 16 the picked column's, as in the voxel cell beside it (`top_pick`). Wider: the biome most of them have (equal: the
-  lower id), and the bare rock among them goes into the share of stone a face carries already (`mix`). So a range turns greyer as it gets steeper,
+- **One set of rules.** A far quad reads columns for its top already: all of them up to quads of 8, 16 a quad beyond (`top_cover`). Each of these is
+  asked by the rules of §7.2. There is no second rule for far away.
+- **Which one shows.** Up to quads of 16 the picked column's, as in the voxel cell beside it (`top_pick`). Wider: the ground most of them have (equal: the
+  lower id), and bare rock goes into the share of stone a face carries already (`mix`). So a range turns greyer as it gets steeper,
   and no quad of 100 blocks stands out as a speck.
+- **A quad wider than 16 asks once.** Its climate and its biome are those of its middle; no border is narrower than such a quad. Its columns are asked only
+  what they are, not what lies beside them: how much of the quad is bare rock its own fall says, the difference between the tops of the quads on both sides
+  of it (`WorldGen::bare_rock`). Two lines, one for its top and one for its walls, drawn through what the voxels bare on slopes of that fall
+  (`what_a_slope_bares` prints it).
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
   4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 30, namely the seven every world has (§7.3; sand and gravel for beds and
   beaches are among them), ten biomes, two patches, the swamp's mud, the leaves of six trees and the mixed leaves of four woods. Bare rock has a number in the
   generator's table that no face names: rock and volcano are the face's kind (`PHASE3_ARCHITECTURE.md` §12.27.2). The table refuses the 33rd.
 - **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). Top, side and soil become a table of 32 rows,
   1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
-- **The climate of a patch** is one `ClimateView`. Its points lie 256 blocks apart, or a quad apart where quads are wider: at most 33 x 33 points, 1.6 ms.
+- **The climate of a patch** is one `ClimateView`. Its points are the columns' own, 256 blocks apart, up to quads of 128; two quads apart beyond: at most
+  some 20 x 20 points. The rain shadow goes by heights four points apart, near and far (`ClimateRules::relief`): reading them is nearly all a view costs.
 - **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.3).
 
 ## 11. Cost

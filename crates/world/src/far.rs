@@ -848,9 +848,12 @@ fn finer_reads_other_ground(q: i64) -> bool {
 
 /// [`patch_gen`] over the area of `key`, for quads `read` blocks wide: the
 /// patch's own, or the next finer level's, which the error is measured against.
+/// Where it reads the ground of the voxels it works each column out once
+/// ([`WorldGen::remembering`]): a top, the faces beside it and its ground ask the
+/// same ones over and over.
 fn patch_gen_for(gen: &WorldGen, key: PatchKey, read: i64) -> WorldGen {
     let (min, max) = patch_area(key);
-    gen.lod(read as i32, min, max)
+    gen.lod(read as i32, min, max).remembering()
 }
 
 /// The columns a patch's generator is made for: its own, a quad's rim and

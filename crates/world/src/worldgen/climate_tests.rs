@@ -601,6 +601,71 @@ fn every_height_is_read_once() {
     assert_eq!(reads.get(), 2 * (101 + 128));
 }
 
+/// **With the biomes a view reads a tenth of the heights** it would read at every point
+/// (§11: they are nearly all of what it costs), and between the ones it reads they are
+/// mixed: over ground that rises evenly behind a ridge that does, whose mix is the
+/// ground itself, every column's climate is the one with every height read.
+#[test]
+fn the_heights_between_those_a_view_reads_are_mixed() {
+    // A ridge west of the area, higher the further south; the ground rises eastward. (A
+    // shadow of 800 blocks is the most that counts.)
+    let ground = |x: i32, z: i32| match x < -20_000 {
+        true => (400 + z / 32) * 256,
+        false => (100 + x / 64 + z / 128) * 256,
+    };
+    let view = |relief: i32| {
+        let reads = Cell::new(0);
+        let read = |x: i32, z: i32| {
+            reads.set(reads.get() + 1);
+            ground(x, z)
+        };
+        let rules = ClimateRules {
+            relief,
+            ..ClimateRules::AS_BUILT
+        };
+        let (min, max) = ([-300, -300], [4_400, 4_400]);
+        let made = ClimateView::over_with(rules, 1000, &|_, _| 0.5, &read, min, max);
+        (made, reads.get())
+    };
+    let (mixed, few) = view(ClimateRules::BIOMES.relief);
+    let (whole, all) = view(256);
+    assert!(few * 10 <= all, "{few} heights read of {all}");
+    for z in (-300..=4_400).step_by(47) {
+        for x in (-300..=4_400).step_by(47) {
+            assert_eq!(mixed.at(x, z), whole.at(x, z), "at {x}, {z}");
+            assert!(whole.at(x, z).wet > 0, "too dry for a shadow at {x}, {z}");
+        }
+    }
+}
+
+/// **A far quad has the climate of the columns under it** up to 128 blocks wide: its
+/// view's points are theirs. Wider ones have two quads between two points; and never
+/// does an upwind height lie between two of those that are read.
+#[test]
+fn a_far_quads_climate_has_the_columns_own_points() {
+    let rules = ClimateRules::BIOMES;
+    assert_eq!(rules.apart(1), [256, 1_024], "a column's own");
+    for q in [32, 64, 128, 256, 512, 1_024, 2_048, 4_096] {
+        let [step, relief] = rules.apart(q);
+        assert_eq!(step, (2 * q).max(256), "quads of {q}");
+        assert!(relief <= 4 * step, "quads of {q}: heights {relief} apart");
+        assert_eq!(4_096 % relief, 0, "quads of {q}: heights {relief} apart");
+    }
+    let maps = Maps::new(5).with_biomes();
+    let (min, max) = ([-7_000, 2_000], [-2_000, 7_000]);
+    let own = ClimateView::over(&maps, min, max);
+    let far = ClimateView::of_quads(&maps, min, max, 128);
+    let wide = ClimateView::of_quads(&maps, min, max, 256);
+    let mut moved = 0;
+    for z in (min[1]..=max[1]).step_by(331) {
+        for x in (min[0]..=max[0]).step_by(331) {
+            assert_eq!(far.at(x, z), own.at(x, z), "at {x}, {z}");
+            moved += i32::from(wide.at(x, z) != own.at(x, z));
+        }
+    }
+    assert!(moved > 100, "points 512 apart change nothing: {moved}");
+}
+
 #[test]
 fn the_view_is_the_lattice_interpolated_in_integers() {
     let seed = 5000;
@@ -636,7 +701,7 @@ fn the_view_is_the_lattice_interpolated_in_integers() {
 fn a_row_is_the_mix_of_its_four_points() {
     let fields = |c: Climate| [c.t_sl, c.amp, c.wet, c.wet_amp, c.inland].map(i64::from);
     let maps = Maps::for_the_game(5000);
-    let wide = ClimateView::stepped(&maps, [-9_000, 4_000], [-4_000, 9_000], 512);
+    let wide = ClimateView::of_quads(&maps, [-9_000, 4_000], [-4_000, 9_000], 256);
     let views = [
         (plain(5000, [-1000, -1000], [3000, 3000]), 256, [-3, 1]),
         (wide, 512, [-14, 11]),

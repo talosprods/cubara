@@ -106,15 +106,14 @@ impl WorldGen {
         }
     }
 
-    /// The skies of a far patch of quads `q` wide: **one view of its own**
-    /// (§10), its points 256 blocks apart, or a quad apart where quads are
-    /// wider.
+    /// The skies of a far patch of quads `q` wide: **one view of its own** (§10,
+    /// [`ClimateView::of_quads`]).
     pub(crate) fn skies_of_patch(&self, q: i32, min: [i32; 2], max: [i32; 2]) -> Skies {
         if self.surfaces.is_none() {
             return Skies::default();
         }
         Skies {
-            climate: Some(Arc::new(ClimateView::stepped(&self.maps, min, max, q))),
+            climate: Some(Arc::new(ClimateView::of_quads(&self.maps, min, max, q))),
             bend: self.bend_over(min, max),
         }
     }

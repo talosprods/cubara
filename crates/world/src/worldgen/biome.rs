@@ -441,11 +441,6 @@ impl Surfaces {
     pub fn is_steep(&self, surface: i32, beside: [i32; 4]) -> bool {
         beside.iter().any(|&n| (surface - n).abs() >= self.step)
     }
-
-    /// The step to a neighbour, in blocks, from which on a column is bare rock.
-    pub fn step(&self) -> i32 {
-        self.step
-    }
 }
 
 /// The bend over an area: the points of its lattice, made as they are first
