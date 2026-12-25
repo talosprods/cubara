@@ -1,61 +1,29 @@
-# A build machine for a branch that has none.
-#
-# It runs the cargo commands it is given on one branch, on a runner of GitHub's,
-# from the cache `main` fills: about three minutes from asking to the first test.
-# The machines at hand build one thing at a time; this builds as many as there
-# are runners. It judges nothing: no pull request waits for it, and none lands
-# by it (`ci.yml` does that, and runs the whole suite).
-#
-#   gh workflow run try.yml --ref <branch> -f cargo='test -p cubara-sim water ;; clippy --workspace'
-#
-# `;;` separates commands. Each of them runs, also after one that failed, and one
-# failure fails the run. Words are split at spaces and nothing is quoted.
-#
-# Only somebody who may push to this repository can start it, and it may read the
-# repository and nothing else.
+# Made by the lead's `try` script for one run; the branch goes away after it.
 name: Try
 
-run-name: Try ${{ inputs.tag || github.ref_name }}
+run-name: Try a9016464-022239-19059
 
 on:
-  workflow_dispatch:
-    inputs:
-      cargo:
-        description: "What follows `cargo`; commands are separated by ;;"
-        required: true
-      os:
-        description: "The system"
-        type: choice
-        options: [ubuntu-latest, windows-latest, macos-latest]
-        default: ubuntu-latest
-      keep:
-        description: "A folder whose files are kept for a week (pictures, tables)"
-        default: ""
-      tag:
-        description: "A name for this run, to find it by"
-        default: ""
+  push:
+    branches: ["try/a9016464-022239-19059"]
 
 permissions:
   contents: read
 
-# As in `ci.yml`: the cache is found by them too.
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
 jobs:
-  # The job is called `check` and the keys below are those of `ci.yml`'s jobs,
-  # because a cache is found by both. It is read here and never written.
   check:
-    name: ${{ inputs.cargo }}
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
     env:
       CUBARA_REQUIRE_GPU: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Linux windowing + Vulkan dependencies
-        if: inputs.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -65,18 +33,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      # Linux has a cache per part of the suite: `game`'s holds what the game and
-      # all it is made of need, `world`'s is small, and the one with no key is for
-      # a command on the whole workspace. Windows and the Mac have one.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ (inputs.os == 'ubuntu-latest' && !contains(inputs.cargo, '--workspace')) && (contains(inputs.cargo, '-p cubara-world') && 'world' || 'game') || '' }}
+          key: "world"
           save-if: false
       - name: Run
+        # A step that runs out of time fails, and the files after it are kept; a job that does is cut, and they are lost.
+        timeout-minutes: 55
         shell: bash
         env:
-          COMMANDS: ${{ inputs.cargo }}
-          KEEP: ${{ inputs.keep }}
+          COMMANDS: |
+            test -p cubara-world --no-fail-fast -- -Z unstable-options --report-time
+          KEEP: ""
         run: |
           [ -z "$KEEP" ] || mkdir -p "$KEEP"
           failed=0
@@ -84,15 +52,44 @@ jobs:
           while IFS= read -r line; do
             read -r -a words <<< "$line"
             [ "${#words[@]}" -gt 0 ] || continue
+            # NAME=value in front of a command is its environment.
+            with=(TRY=1)
+            while [[ "${words[0]:-}" =~ ^[A-Z_][A-Z0-9_]*= ]]; do with+=("${words[0]}"); words=("${words[@]:1}"); done
+            [ "${#words[@]}" -gt 0 ] || continue
             echo "== cargo ${words[*]}"
-            cargo "${words[@]}" || { failed=1; echo "== FAILED: cargo ${words[*]}"; }
+            env "${with[@]}" cargo "${words[@]}" || { failed=1; echo "== FAILED: cargo ${words[*]}"; }
           done <<< "${COMMANDS//;;/$newline}"
           exit $failed
+      # Faults put in on purpose, one at a time: each patch is applied, the first
+      # command runs, and a fault nothing noticed is named.
+      - name: Faults
+        timeout-minutes: 55
+        if: ${{ !cancelled() && hashFiles('.try/faults/*.patch') != '' }}
+        shell: bash
+        env:
+          COMMANDS: |
+            test -p cubara-world --no-fail-fast -- -Z unstable-options --report-time
+        run: |
+          read -r -a words <<< "${COMMANDS%%;;*}"
+          survived=0
+          for p in .try/faults/*.patch; do
+            name=$(basename "$p" .patch)
+            git apply "$p" || { echo "== FAULT $name: the patch does not apply"; survived=1; continue; }
+            if cargo "${words[@]}" > fault.log 2>&1; then
+              echo "== FAULT $name: SURVIVED"; survived=1
+            elif grep -q '^test .* FAILED' fault.log; then
+              echo "== FAULT $name: caught by $(grep '^test .* \.\.\. FAILED' fault.log | awk '{print $2}' | sort -u | head -5 | tr '\n' ' ')"
+            else
+              echo "== FAULT $name: DOES NOT BUILD"; grep -m3 -A6 '^error' fault.log || tail -5 fault.log; survived=1
+            fi
+            git apply -R "$p"
+          done
+          exit $survived
       - name: Keep the files
-        if: inputs.keep != '' && !cancelled()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: kept
-          path: ${{ inputs.keep }}
-          retention-days: 7
-          if-no-files-found: warn
+          path: "kept"
+          retention-days: 3
+          if-no-files-found: ignore
