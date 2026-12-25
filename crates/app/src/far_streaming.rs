@@ -754,6 +754,7 @@ pub fn standin_trees<'a>(
             morph: 0,
             rise: 0,
             drop: 0,
+            boxes: false,
         })
         .collect();
     crate::streaming::tree_placements(&trees)

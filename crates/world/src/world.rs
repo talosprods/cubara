@@ -1204,9 +1204,7 @@ impl WorldSnapshot {
             }
             if let (Some(trees), Some(oak)) = (trees.as_ref(), blocks.oak) {
                 if let Some(block) = gen.tree_block_at(trees, wx, wy, wz, oak) {
-                    if !gen.keeps_its_ground(wy, || gen.surface_height(wx, wz)) {
-                        return block;
-                    }
+                    return block;
                 }
             }
             terrain.get(lx, ly, lz)

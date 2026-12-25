@@ -23,6 +23,9 @@ const WAVES: [(i32, i64); 2] = [(256, 3), (64, 2)];
 const STEEPER: i64 = 21;
 /// The ground a tree stands on steps less than this to every side (#359).
 const STEP: i32 = 2;
+/// From this level on a wood's tree is three boxes and not its model (§8.3). Level 1
+/// is the first of the design's levers.
+const BOXES_FROM: u32 = 2;
 
 /// The woods of a world (`docs/BIOMES.md` step 1: one forest of oaks over the whole
 /// land): how many trees stand, and how they are shaped.
@@ -33,6 +36,30 @@ pub struct Wood {
     /// The trunk's height, least and most.
     pub height: (i32, i32),
     pub crown: Crown,
+}
+
+impl Wood {
+    /// One giant forest of oaks: as many trees as that biome has, each as the
+    /// structures of a world of woods have it
+    /// ([`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood)).
+    /// `None` where either is missing.
+    pub fn giant_forest(
+        biomes: &cubara_voxel::BiomeRegistry,
+        structures: &cubara_voxel::StructureRegistry,
+    ) -> Option<Self> {
+        let biome = biomes
+            .all()
+            .iter()
+            .find(|b| b.name == "cubara:giant_forest")?;
+        let oak = structures
+            .get("cubara:oak")
+            .filter(|_| structures.has_woods())?;
+        Some(Self {
+            share: biome.trees.share,
+            height: oak.trunk.height,
+            crown: oak.canopy.crown(),
+        })
+    }
 }
 
 /// What a wide cell draws of the wood on it: the blocks `from..=top` are leaves,
@@ -82,9 +109,21 @@ impl WorldGen {
         })
     }
 
+    /// Whether a wood stands at the column: thick enough to be one, on ground that
+    /// carries trees.
+    pub fn is_wooded(&self, x: i32, z: i32) -> bool {
+        self.wooded(x, z) >= WOOD_FROM && self.wears_its_surface(&self.column(x, z))
+    }
+
     /// [`wooded`](Self::wooded) of a whole square: asked at its middle.
     fn square_share(&self, [i, j]: [i32; 2]) -> i32 {
         self.wooded(i * SQUARE + SQUARE / 2, j * SQUARE + SQUARE / 2)
+    }
+
+    /// Whether a node of `level` draws the tree as three boxes: one of a wood's, from
+    /// [`BOXES_FROM`] on. Outside a wood a tree keeps its model.
+    pub(crate) fn as_boxes(&self, level: u32, site: &TreeSite) -> bool {
+        level >= BOXES_FROM && self.stands_in_a_wood(site)
     }
 
     /// Whether the square stands in a wood, where wide cells stand up; outside one a
@@ -122,11 +161,11 @@ impl WorldGen {
         })
     }
 
-    /// Whether a row at or under the ground of its column stays the ground's where a
+    /// Whether a block at or under the ground of its column stays the ground's where a
     /// crown reaches into it: a wood's crowns are wide, and hang against banks. (The
     /// game's own small oaks cut into them, as they always have.)
-    pub(crate) fn keeps_its_ground(&self, y: i32, surface: impl FnOnce() -> i32) -> bool {
-        self.wood.is_some() && y <= surface()
+    pub(super) fn keeps_its_ground(&self, [x, y, z]: [i32; 3]) -> bool {
+        self.wood.is_some() && y <= self.surface_height(x, z)
     }
 
     /// This generator over one tile that holds a chunk column and every tree that

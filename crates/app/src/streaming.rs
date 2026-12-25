@@ -1500,6 +1500,7 @@ pub(crate) fn tree_placements(
             morph: t.morph,
             rise: t.rise,
             drop: t.drop,
+            boxes: t.boxes,
         })
         .collect()
 }
@@ -4368,6 +4369,7 @@ mod tests {
             morph,
             rise: morph.abs() + 1,
             drop: 0,
+            boxes: false,
         };
         let placed = tree_placements(&[tree(10, -20, 31, 4, -2), tree(-7, 3, 55, 6, 3)]);
         assert_eq!(placed.len(), 2);

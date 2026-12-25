@@ -429,7 +429,8 @@ impl WorldGen {
     /// [`cubara_voxel::tree_part_at`], not duplicated here (issue #332) --
     /// this function's own job is only the part that needs trees' absolute
     /// positions: which of several overlapping trees wins where they
-    /// disagree.
+    /// disagree, and in a wood that a crown ends at the bank it hangs against
+    /// ([`keeps_its_ground`](Self::keeps_its_ground)).
     pub(crate) fn tree_block_at(
         &self,
         trees: &TreeSet,
@@ -447,6 +448,6 @@ impl WorldGen {
                 None => {}
             }
         }
-        leaves.then_some(oak.leaves)
+        (leaves && !self.keeps_its_ground([x, y, z])).then_some(oak.leaves)
     }
 }

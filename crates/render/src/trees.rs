@@ -56,7 +56,9 @@ pub enum TreeModel {
 /// [`crate::late`]), in blocks: **up**, its cell's envelope less the top it
 /// stands on (`cubara_world::mesh::NodeTree::rise`), and **down**, that top
 /// less its cell's lowest column (`NodeTree::drop`) -- the heights between
-/// which the same tree stands at any finer level.
+/// which the same tree stands at any finer level. `boxes`: a tree of a wood that
+/// is far enough to be three boxes in place of its node's model
+/// (`NodeTree::boxes`, `docs/BIOMES.md` §8.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreePlacement {
     pub base: [i32; 3],
@@ -64,10 +66,13 @@ pub struct TreePlacement {
     pub morph: i32,
     pub rise: i32,
     pub drop: i32,
+    pub boxes: bool,
 }
 
 /// The shapes every tree model is built for, from `assets/structures`: the
-/// oak's trunk heights, one model of each, and its canopy radius.
+/// oak's trunk heights, one model of each, and its canopy radius. In a world of
+/// woods each height has a second model of either kind, three boxes
+/// ([`TreePlacement::boxes`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeShapes {
     pub heights: RangeInclusive<i32>,
@@ -86,17 +91,32 @@ impl TreeShapes {
                 #[allow(clippy::reversed_empty_ranges)]
                 heights: 1..=0,
                 canopy_radius: 0,
+                boxes: false,
             },
             |def| Self {
                 heights: def.trunk.height.0..=def.trunk.height.1,
                 canopy_radius: def.canopy.radius,
+                boxes: structures.has_woods(),
             },
         )
     }
 
-    /// How many models of each kind there are.
+    /// How many trunk heights there are.
     pub fn count(&self) -> usize {
         self.heights.clone().count()
+    }
+
+    /// How many models of each kind there are: one a height, and after those one of
+    /// boxes a height where there are any.
+    pub fn forms(&self) -> usize {
+        self.count() * (1 + usize::from(self.boxes))
+    }
+
+    /// Which of the [`forms`](Self::forms) draws `tree`.
+    pub fn form(&self, tree: &TreePlacement) -> usize {
+        debug_assert!(self.boxes || !tree.boxes, "boxes there is no model of");
+        let boxes = usize::from(self.boxes && tree.boxes);
+        self.index(tree.height) + boxes * self.count()
     }
 
     /// Which model draws a trunk `height` blocks tall: its index in
@@ -636,7 +656,7 @@ fn upload_model(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &TreeModelMesh
 
 /// Every model's GPU buffers, built once when the renderer starts
 /// ([`crate::SceneRenderer::new`]): per kind, one per trunk height, in
-/// [`TreeShapes::heights`] order -- the order [`TreeArena`]'s height ranges
+/// [`TreeShapes::form`] order -- the order [`TreeArena`]'s ranges
 /// are in. Both empty only when `assets/structures/oak.ron`'s data is
 /// missing, and then no tree is ever placed either.
 pub struct TreeModels {
@@ -645,7 +665,7 @@ pub struct TreeModels {
 }
 
 impl TreeModels {
-    /// The models of `kind`, one per height.
+    /// The models of `kind`, by [`TreeShapes::form`].
     pub fn of(&self, kind: TreeModel) -> &[TreeModelGpu] {
         match kind {
             TreeModel::Oak => &self.oak,
@@ -669,16 +689,36 @@ pub fn build_tree_models(
     layer_of: &dyn Fn(&str) -> u32,
 ) -> TreeModels {
     let (oaks, silhouettes) = tree_model_meshes(registry, structures, layer_of);
+    let boxes = box_model_meshes(registry, structures, layer_of);
+    let upload = |models: &[TreeModelMesh]| {
+        let all = models.iter().chain(&boxes);
+        all.map(|m| upload_model(device, queue, m)).collect()
+    };
     TreeModels {
-        oak: oaks
-            .iter()
-            .map(|m| upload_model(device, queue, m))
-            .collect(),
-        silhouette: silhouettes
-            .iter()
-            .map(|m| upload_model(device, queue, m))
-            .collect(),
+        oak: upload(&oaks),
+        silhouette: upload(&silhouettes),
     }
+}
+
+/// The models a wood's trees are drawn with from some distance on
+/// ([`TreePlacement::boxes`]), one per trunk height: the three boxes a tree on the
+/// far terrain is ([`crate::far_trees::StandIn`]). None in a world without woods.
+fn box_model_meshes(
+    registry: &BlockRegistry,
+    structures: &StructureRegistry,
+    layer_of: &dyn Fn(&str) -> u32,
+) -> Vec<TreeModelMesh> {
+    if !structures.has_woods() {
+        return Vec::new();
+    }
+    crate::far_trees::stand_ins(registry, structures, layer_of)
+        .iter()
+        .map(|boxes| {
+            let mut model = boxes.mesh();
+            mark_upper(&mut model);
+            model
+        })
+        .collect()
 }
 
 /// Grow-on-demand instance buffer bookkeeping, one per model kind -- the
@@ -688,8 +728,8 @@ pub fn build_tree_models(
 struct InstanceBuffer {
     buffer: Option<wgpu::Buffer>,
     capacity: usize,
-    /// Per trunk height (in [`TreeShapes::heights`] order), the instances
-    /// that height's model draws: consecutive, in height order.
+    /// Per model (in [`TreeShapes::form`] order), the instances that model
+    /// draws: consecutive, in that order.
     ranges: Vec<Range<u32>>,
 }
 
@@ -1062,17 +1102,17 @@ impl TreeArena {
     /// height, in the order given.
     fn standin_instances(&self) -> Vec<Vec<TreeInstance>> {
         let s = &self.standin;
-        let mut by_height = vec![Vec::new(); self.shapes.count()];
+        let mut by_form = vec![Vec::new(); self.shapes.forms()];
         for t in &s.trees {
             let foot = crate::anchor::offset(t.base, self.anchor);
-            by_height[self.shapes.index(t.height)].push(TreeInstance::new(
+            by_form[self.shapes.form(t)].push(TreeInstance::new(
                 foot.to_array(),
                 0,
                 s.level,
                 t.morph,
             ));
         }
-        by_height
+        by_form
     }
 
     /// Record (or replace) `id`'s trees: each [`TreePlacement`]'s base (the
@@ -1138,7 +1178,7 @@ impl TreeArena {
                 min = min.min(rel + local_min).min(lifted + local_min);
                 max = max.max(rel + local_max).max(lifted + local_max);
                 (
-                    self.shapes.index(t.height),
+                    self.shapes.form(t),
                     TreeInstance::new(rel.to_array(), node_index, id.level, t.morph)
                         .with_sweep(t.rise, t.drop),
                 )
@@ -1146,7 +1186,7 @@ impl TreeArena {
             .collect();
         // Filed per height, each height's in the order given: what a
         // height's model draws of this node is then one run, copied whole.
-        let mut ends = vec![0u32; self.shapes.count()];
+        let mut ends = vec![0u32; self.shapes.forms()];
         for &(h, _) in &tagged {
             ends[h] += 1;
         }
@@ -1270,7 +1310,7 @@ impl TreeArena {
     ) {
         puffin::profile_function!();
         let started = Instant::now();
-        let heights = self.shapes.count();
+        let heights = self.shapes.forms();
         let picked = cull(
             &self.by_node,
             frustum,
@@ -1383,7 +1423,7 @@ impl TreeArena {
             &crate::veil::Veil::default(),
             [&mut oak, &mut silhouette],
         );
-        let heights = self.shapes.count();
+        let heights = self.shapes.forms();
         let list = |ids: Vec<NodeId>, picked: &[&TreeNode]| {
             let slices = |h: usize, run: &mut dyn FnMut(&[TreeInstance])| slices_of(picked, h, run);
             let mut ranges = Vec::new();
@@ -1941,6 +1981,7 @@ mod tests {
             TreeShapes {
                 heights: 4..=6,
                 canopy_radius: 2,
+                boxes: false,
             },
             crate::anchor::ORIGIN,
         );
@@ -1955,6 +1996,7 @@ mod tests {
             morph: 0,
             rise: 0,
             drop: 0,
+            boxes: false,
         }
     }
 
@@ -2064,6 +2106,7 @@ mod tests {
         let shapes = TreeShapes {
             heights: 4..=6,
             canopy_radius: 2,
+            boxes: false,
         };
         let local_bounds = shapes.local_bounds();
         assert_eq!(
@@ -2087,6 +2130,7 @@ mod tests {
             morph: 3,
             rise: 0,
             drop: 0,
+            boxes: false,
         };
         let sunk = TreePlacement {
             base: [1, 1, 1],
@@ -2094,6 +2138,7 @@ mod tests {
             morph: -5,
             rise: 0,
             drop: 0,
+            boxes: false,
         };
         arena.insert(id, 0, [0; 3], TreeModel::Oak, vec![tall, sunk], node_aabb);
         let stored = arena.aabb_of(id).expect("just inserted");
@@ -2112,6 +2157,7 @@ mod tests {
         let shapes = TreeShapes {
             heights: 3..=5,
             canopy_radius: 2,
+            boxes: false,
         };
         let (min, max) = shapes.local_bounds();
         let (expect_min, expect_max) = cubara_voxel::tree_bounds(5, 2);
@@ -2165,6 +2211,7 @@ mod tests {
                     morph: -2,
                     rise: 0,
                     drop: 0,
+                    boxes: false,
                 },
                 TreePlacement {
                     base: [255, 9, -1],
@@ -2172,6 +2219,7 @@ mod tests {
                     morph: 0,
                     rise: 0,
                     drop: 0,
+                    boxes: false,
                 },
             ],
             node_local_aabb,
@@ -2207,6 +2255,7 @@ mod tests {
         let shapes = TreeShapes {
             heights: 4..=6,
             canopy_radius: 2,
+            boxes: false,
         };
         let anchor: crate::anchor::Anchor = [2_048 * 731, 0, -2_048 * 409];
         let origin = [anchor[0] + 1_920, -128, anchor[2] - 3_968];
@@ -2217,6 +2266,7 @@ mod tests {
                 morph: 0,
                 rise: 0,
                 drop: 0,
+                boxes: false,
             },
             TreePlacement {
                 base: [origin[0] + 127, 140, origin[2]],
@@ -2224,6 +2274,7 @@ mod tests {
                 morph: 0,
                 rise: 0,
                 drop: 0,
+                boxes: false,
             },
         ];
         let id = NodeId {
@@ -2325,6 +2376,7 @@ mod tests {
         let shapes = TreeShapes {
             heights: 4..=6,
             canopy_radius: 2,
+            boxes: false,
         };
         let mut arena = TreeArena::new(shapes, crate::anchor::ORIGIN);
         let mut given = Vec::new();
@@ -2347,6 +2399,7 @@ mod tests {
                     morph: rng.range(-3, 4),
                     rise: 0,
                     drop: 0,
+                    boxes: false,
                 })
                 .collect();
             let model = if level == 3 {

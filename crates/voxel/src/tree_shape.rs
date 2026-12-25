@@ -25,8 +25,8 @@ pub enum TreePart {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Crown {
     pub radius: i32,
-    /// Per cent of the trunk under the lowest leaves (`docs/BIOMES.md` §7.5);
-    /// `None`: the crown hangs down its radius from the top.
+    /// Per cent of the trunk under the lowest leaves, at least (`docs/BIOMES.md`
+    /// §7.5); `None`: the crown hangs down its radius from the top.
     pub bare: Option<u8>,
 }
 
@@ -41,7 +41,7 @@ impl Crown {
     /// the trunk's base.
     pub fn lowest(self, height: i32) -> i32 {
         match self.bare {
-            Some(share) => height * i32::from(share) / 100,
+            Some(share) => (height * i32::from(share) + 99) / 100,
             None => height - 1 - self.radius,
         }
     }
@@ -182,15 +182,15 @@ mod tests {
         }
     }
 
-    /// The oak of a wood: half of its trunk is bare, whatever its height, so a
-    /// player walks under the lowest leaves of the smallest one.
+    /// The oak of a wood: at least half of its trunk is bare, so a player walks and
+    /// looks under the lowest leaves of the smallest one.
     #[test]
     fn a_bare_share_sets_the_lowest_leaves() {
         let crown = Crown {
             radius: 3,
             bare: Some(50),
         };
-        for (height, lowest) in [(5, 2), (6, 3), (7, 3)] {
+        for (height, lowest) in [(5, 3), (6, 3), (7, 4)] {
             assert_eq!(crown.lowest(height), lowest);
             assert_eq!(tree_part_at(1, 0, lowest - 1, height, crown), None);
             assert_eq!(

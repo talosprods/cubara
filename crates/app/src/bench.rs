@@ -361,10 +361,7 @@ pub fn run(
     };
     let meshing = Instant::now();
     let blocks = cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
-        .with_oak(
-            &crate::game::load_structure_registry(),
-            &mesh_assets.registry,
-        )
+        .with_oak(&mesh_assets.structures, &mesh_assets.registry)
         .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry);
     let land = view
         .light
@@ -514,10 +511,7 @@ pub fn run(
         (Some(hole), Some(view)) => {
             let building = Instant::now();
             let tree_blocks = cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
-                .with_oak(
-                    &crate::game::load_structure_registry(),
-                    &mesh_assets.registry,
-                );
+                .with_oak(&mesh_assets.structures, &mesh_assets.registry);
             let with_trees =
                 crate::far_trees::with_trees(tree_blocks, &view, height).filter(|_| far_trees_on);
             let patches = cubara_world::far::build_with(

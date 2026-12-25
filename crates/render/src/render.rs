@@ -4218,6 +4218,7 @@ mod tests {
                     morph: 0,
                     rise: 0,
                     drop: 0,
+                    boxes: false,
                 })
                 .collect(),
             id,
@@ -5215,6 +5216,7 @@ mod tests {
                 morph: 0,
                 rise: 5,
                 drop: 7,
+                boxes: false,
             }],
             local,
         );

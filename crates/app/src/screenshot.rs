@@ -116,12 +116,13 @@ pub fn run(
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
 ) {
-    let world = crate::lands::new_world(view.as_ref().is_some_and(|v| v.palette.wood));
+    let wood = view.as_ref().is_some_and(|v| v.palette.wood);
+    let world = crate::lands::new_world(wood);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
-        .with_oak(&crate::game::load_structure_registry(), &registry)
+        .with_oak(&crate::lands::structures(wood), &registry)
         .with_ores(&crate::game::load_ore_registry(), &registry);
     // This PC's quality, as the game would draw it: the far terrain's, and
     // whether the sky has clouds.

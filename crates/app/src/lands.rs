@@ -1,36 +1,30 @@
 //! `--biomes wood` (`docs/BIOMES.md` §15, step 1): the land under one giant forest of
 //! oaks. Off, the game is what it is without it, to the bit.
 
+use cubara_voxel::StructureRegistry;
 use cubara_world::wood::Wood;
 use cubara_world::World;
 
-/// The forest: as many trees as `giant_forest.ron` says, shaped as `forest_oak.ron`.
-/// `None` where either file is gone.
-pub fn giant_forest() -> Option<Wood> {
+/// What grows in the world: with `wood` its oak is the larger one of the woods.
+pub fn structures(wood: bool) -> StructureRegistry {
     let structures = crate::game::load_structure_registry();
-    let registry = cubara_server::assets::load_block_registry();
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/biomes");
-    let biomes = cubara_voxel::BiomeRegistry::load(&dir, &registry, &structures).ok()?;
-    let share = biomes
-        .all()
-        .iter()
-        .find(|b| b.name == "cubara:giant_forest")?
-        .trees
-        .share;
-    let structures = structures.in_a_wood();
-    let oak = structures.get("cubara:oak")?;
-    Some(Wood {
-        share,
-        height: oak.trunk.height,
-        crown: oak.canopy.crown(),
-    })
+    if wood {
+        structures.in_a_wood()
+    } else {
+        structures
+    }
 }
 
 /// A new world: the game's own, or with `wood` that land under the forest.
 pub fn new_world(wood: bool) -> World {
     let world = World::new();
-    match giant_forest().filter(|_| wood) {
-        Some(forest) => world.in_a_wood(forest),
-        None => world,
+    if !wood {
+        return world;
     }
+    let registry = cubara_server::assets::load_block_registry();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/biomes");
+    let biomes = cubara_voxel::BiomeRegistry::load(&dir, &registry, &structures(false))
+        .expect("assets/biomes must load");
+    let forest = Wood::giant_forest(&biomes, &structures(true)).expect("a giant forest of oaks");
+    world.in_a_wood(forest)
 }

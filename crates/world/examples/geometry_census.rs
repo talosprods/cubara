@@ -27,13 +27,21 @@
 //!
 //! **`CENSUS_GATE=1` counts the same round the gate's four eyes**: every
 //! node the game holds there, with its own rings, without light and with it.
+//!
+//! **`CENSUS_WOOD=1` counts what a wood costs** (`docs/BIOMES.md` §8.3 and §11), with
+//! the wood off and on: the triangles in view from the wood eye per level, and the
+//! time of a chunk, of the nodes of each level and of a far patch.
 
 use std::path::Path;
 
 use cubara_voxel::{BlockRegistry, ChunkCoord, Face, MeshContext, OreRegistry, StructureRegistry};
+use cubara_world::far::{generate_with, PatchKey, WithTrees};
 use cubara_world::light::FactsCache;
 use cubara_world::mesh::{build_node_lit, mesh_node, mesh_node_lit};
-use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_for_radius, NodeKey};
+use cubara_world::node::{
+    desired_nodes, desired_nodes_3d, schedule_for_radius, NodeKey, DEFAULT_RING_SCHEDULE,
+};
+use cubara_world::wood::Wood;
 use cubara_world::{places, TerrainBlocks, World, WorldGen};
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -72,6 +80,16 @@ fn main() {
     let layer_of = |_: &str| 0;
     if std::env::var_os("CENSUS_GATE").is_some() {
         gate_census(&world, &registry, blocks);
+        return;
+    }
+    if std::env::var_os("CENSUS_WOOD").is_some() {
+        let dir = root.join("assets/biomes");
+        let biomes =
+            cubara_voxel::BiomeRegistry::load(&dir, &registry, &structures).expect("assets/biomes");
+        let structures = structures.in_a_wood();
+        let wood = Wood::giant_forest(&biomes, &structures).expect("a giant forest");
+        let blocks = [blocks, blocks.with_oak(&structures, &registry)];
+        wood_census([&world, &world.in_a_wood(wood)], &registry, blocks);
         return;
     }
     if std::env::var_os("CENSUS_LIGHT").is_some() {
@@ -388,6 +406,188 @@ fn gate_census(world: &World, registry: &BlockRegistry, blocks: TerrainBlocks) {
             line(&level.to_string(), *row);
         }
         line("all", all);
+    }
+}
+
+/// The directions the wood eye looks in, as the bench turns: level by level round
+/// a third of a circle, a quarter down.
+const LOOKS: usize = 10;
+/// The game's screen: 1920 x 1080 with 60 degrees from top to bottom.
+const ASPECT: f64 = 1920.0 / 1080.0;
+
+/// Whether the box is in the view from `eye` along the bench's look `n`: outside if it
+/// lies wholly behind one of the view's four sides.
+fn in_view(n: usize, eye: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
+    let yaw = 0.25 + 2.5 * (n as f64 + 0.5) / LOOKS as f64;
+    let long = (1.0f64 + 0.25 * 0.25).sqrt();
+    let ahead = [yaw.cos() / long, -0.25 / long, yaw.sin() / long];
+    let right = [-yaw.sin(), 0.0, yaw.cos()];
+    let up = [
+        right[1] * ahead[2] - right[2] * ahead[1],
+        right[2] * ahead[0] - right[0] * ahead[2],
+        right[0] * ahead[1] - right[1] * ahead[0],
+    ];
+    let tall = 30f64.to_radians().tan();
+    let sides = [(right, tall * ASPECT), (up, tall)].map(|(across, half)| {
+        [1.0, -1.0].map(|s| std::array::from_fn::<f64, 3, _>(|a| ahead[a] * half + s * across[a]))
+    });
+    sides.iter().flatten().all(|side| {
+        // The corner furthest to the inside.
+        let far = |a: usize| if side[a] > 0.0 { hi[a] } else { lo[a] };
+        (0..3).map(|a| (far(a) - eye[a]) * side[a]).sum::<f64>() >= 0.0
+    })
+}
+
+/// The triangles of the oak's model, a trunk `height` blocks tall: meshed as
+/// `cubara-render`'s `build_oak_mesh` meshes it, on its own.
+fn oak_triangles(ctx: &MeshContext, oak: [cubara_voxel::BlockId; 2], wood: Wood) -> u64 {
+    let model = |height: i32| {
+        let (min, max) = cubara_voxel::tree_bounds(height, wood.crown);
+        let dims = std::array::from_fn(|a| (max[a] - min[a] + 1) as usize);
+        let chunk = cubara_voxel::AnisoChunk::from_fn(dims, [1, 1, 1], |x, y, z| {
+            let [x, y, z] = [x as i32 + min[0], y as i32, z as i32 + min[2]];
+            match cubara_voxel::tree_part_at(x.abs(), z.abs(), y, height, wood.crown) {
+                Some(cubara_voxel::TreePart::Trunk) => oak[0],
+                Some(cubara_voxel::TreePart::Canopy) => oak[1],
+                None => cubara_voxel::BlockId::AIR,
+            }
+        });
+        let mesh = chunk.build_mesh_with_neighbours(ctx, |_, _, _| false, |_, _, _| false);
+        mesh.indices.len() as u64 / 3
+    };
+    let (lo, hi) = wood.height;
+    (lo..=hi).map(model).sum::<u64>() / (hi - lo + 1) as u64
+}
+
+/// What a wood costs (`docs/BIOMES.md` §8.3, §11): `worlds` without and with it.
+fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBlocks; 2]) {
+    let gen = worlds[1].generator();
+    let wood = gen.wood().expect("a wood");
+    let eye = cubara_world::eyes::wood_eye(gen).expect("a wood eye");
+    let at = eye.map(f64::from);
+    println!("the wood eye: {eye:?}");
+    let layer_of = |_: &str| 0;
+    let ctx = MeshContext {
+        registry,
+        layer_of: &layer_of,
+    };
+    let oak = blocks[1].oak.expect("an oak");
+    let model = oak_triangles(&ctx, [oak.log, oak.leaves], wood);
+    // Two arms and a trunk; half of it faces the eye.
+    let boxes = 32;
+    println!("an oak's model has {model} triangles, three boxes {boxes}");
+    let [x, y, z] = eye.map(|c| (c.floor() as i32).div_euclid(16));
+    let centre = ChunkCoord::new(x, y, z);
+    let nodes = desired_nodes_3d(centre, 2, DEFAULT_RING_SCHEDULE);
+
+    // A node's level, its box, and what it draws: land, models, boxes.
+    type Held = (usize, [f64; 3], [f64; 3], [u64; 3]);
+    let mut held: [Vec<Held>; 2] = Default::default();
+    // Milliseconds a node that draws something, per level; the best of three rounds.
+    let mut best = [[f64::MAX; 4]; 2];
+    for round in 0..3 {
+        for (on, world) in worlds.iter().enumerate() {
+            let snapshot = world.snapshot();
+            let facts = FactsCache::new(blocks[on], registry);
+            for (level, best) in best[on].iter_mut().enumerate() {
+                let mut built = Vec::new();
+                let started = std::time::Instant::now();
+                for &node in nodes.iter().filter(|n| n.level as usize == level) {
+                    let lit = Some(&facts);
+                    built.push(build_node_lit(
+                        &snapshot, registry, &layer_of, node, blocks[on], lit,
+                    ));
+                }
+                let took = started.elapsed().as_secs_f64() * 1e3;
+                let drawn: Vec<_> = built.iter().filter(|b| b.geometry.is_some()).collect();
+                *best = best.min(took / drawn.len().max(1) as f64);
+                if round > 0 {
+                    continue;
+                }
+                for node in drawn {
+                    let geometry = node.geometry.as_ref().expect("filtered");
+                    let b = geometry.world_aabb();
+                    let mut lo = [b.min.x, b.min.y, b.min.z].map(f64::from);
+                    let mut hi = [b.max.x, b.max.y, b.max.z].map(f64::from);
+                    if !node.trees.is_empty() {
+                        let r = f64::from(wood.crown.radius);
+                        (lo[0], lo[2]) = (lo[0] - r, lo[2] - r);
+                        (hi[0], hi[2]) = (hi[0] + r, hi[2] + r);
+                        hi[1] += f64::from(wood.height.1 + 2);
+                    }
+                    let boxed = node.trees.iter().filter(|t| t.boxes).count() as u64;
+                    let models = node.trees.len() as u64 - boxed;
+                    let land = geometry.mesh.indices.len() as u64 / 3;
+                    held[on].push((level, lo, hi, [land, models, boxed]));
+                }
+            }
+        }
+    }
+    println!("in view, the mean of {LOOKS} directions as the bench turns:");
+    println!("level | wood | nodes | land | trees as models | as boxes | their triangles | all");
+    for (on, held) in held.iter().enumerate() {
+        let mut sums = [0u64; 5];
+        for level in 0..4 {
+            let mut row = [0u64; 4];
+            for n in 0..LOOKS {
+                for (_, lo, hi, [land, models, boxed]) in held.iter().filter(|h| h.0 == level) {
+                    if in_view(n, at, *lo, *hi) {
+                        let add = [1, *land, *models, *boxed];
+                        row = std::array::from_fn(|i| row[i] + add[i]);
+                    }
+                }
+            }
+            let [nodes, land, models, boxed] = row.map(|v| v / LOOKS as u64);
+            let trees = models * model + boxed * boxes;
+            let all = [nodes, land, models, boxed, trees];
+            sums = std::array::from_fn(|i| sums[i] + all[i]);
+            println!(
+                "{level} | {on} | {nodes} | {land} | {models} | {boxed} | {trees} | {}",
+                land + trees
+            );
+        }
+        let [nodes, land, models, boxed, trees] = sums;
+        println!(
+            "all | {on} | {nodes} | {land} | {models} | {boxed} | {trees} | {}",
+            land + trees
+        );
+    }
+    println!("ms a node that draws something, one thread, the best of three:");
+    for level in 0..4 {
+        let [off, on] = [best[0][level], best[1][level]];
+        println!(
+            "level {level} | {off:.3} | {on:.3} | {:+.1}%",
+            100.0 * (on - off) / off
+        );
+    }
+    println!("a far patch over the eye: faces, trees one by one, ms (the best of three)");
+    for level in 3..=8u32 {
+        let size = 32i64 << level;
+        let key = PatchKey::new(
+            level,
+            (at[0] as i64).div_euclid(size) as i32,
+            (at[2] as i64).div_euclid(size) as i32,
+        );
+        let of = |on: usize| {
+            let with = Some(WithTrees {
+                blocks: blocks[on],
+                up_to_level: 6,
+            });
+            let mut ms = f64::MAX;
+            let mut last = None;
+            for _ in 0..3 {
+                let started = std::time::Instant::now();
+                last = Some(generate_with(worlds[on].generator(), key, with));
+                ms = ms.min(started.elapsed().as_secs_f64() * 1e3);
+            }
+            let patch = last.expect("three rounds");
+            (patch.faces.len(), patch.trees.len(), ms)
+        };
+        let ((f0, t0, ms0), (f1, t1, ms1)) = (of(0), of(1));
+        println!(
+            "quads of {} | {f0} and {t0}, {ms0:.2} ms | {f1} and {t1}, {ms1:.2} ms",
+            key.quad()
+        );
     }
 }
 

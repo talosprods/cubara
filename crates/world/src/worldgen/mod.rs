@@ -3623,10 +3623,7 @@ impl WorldGen {
             // and lose to nothing -- a trunk is never inside solid ground,
             // because it starts one block above the surface.
             if let Some(block) = self.tree_block_at(&trees, x, y, z, oak) {
-                // But a wood's wide crowns lose to the bank they hang against.
-                if !self.keeps_its_ground(y, || self.surface_height(x, z)) {
-                    return Some(block);
-                }
+                return Some(block);
             }
         }
         self.block_at_on_surface([x, y, z], self.surface_height(x, z), rocks)

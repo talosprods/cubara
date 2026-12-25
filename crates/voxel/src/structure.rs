@@ -145,6 +145,8 @@ impl std::error::Error for StructureError {}
 #[derive(Debug, Default)]
 pub struct StructureRegistry {
     by_name: HashMap<String, StructureDef>,
+    /// Whether its trees stand in woods ([`in_a_wood`](Self::in_a_wood)).
+    woods: bool,
 }
 
 impl StructureRegistry {
@@ -207,7 +209,10 @@ impl StructureRegistry {
             files.insert(def.name.clone(), file);
             by_name.insert(def.name.clone(), def);
         }
-        Ok(Self { by_name })
+        Ok(Self {
+            by_name,
+            woods: false,
+        })
     }
 
     pub fn get(&self, name: &str) -> Option<&StructureDef> {
@@ -225,8 +230,15 @@ impl StructureRegistry {
         if let Some(mut oak) = self.by_name.remove(FOREST_OAK) {
             oak.name = "cubara:oak".to_string();
             self.by_name.insert(oak.name.clone(), oak);
+            self.woods = true;
         }
         self
+    }
+
+    /// Whether these are the structures of a world of woods, whose trees are drawn
+    /// as three boxes from some distance on (`docs/BIOMES.md` §8.3).
+    pub fn has_woods(&self) -> bool {
+        self.woods
     }
 }
 

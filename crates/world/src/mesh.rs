@@ -125,6 +125,9 @@ pub struct NodeTree {
     /// cell's lowest column. Swept up alone, the late tree left a finer
     /// tree's lowest leaves bare wherever that one stood lower.
     pub drop: i32,
+    /// A wood's tree at a level that draws it as three boxes
+    /// (`docs/BIOMES.md` §8.3); never in a world without woods.
+    pub boxes: bool,
 }
 
 /// The trees `node` draws as instances ([`NodeTree`]), their morph read off
@@ -191,6 +194,7 @@ pub fn node_trees(
                 morph,
                 rise,
                 drop,
+                boxes: world.generator().as_boxes(node.level, &site),
             }
         })
         .collect()

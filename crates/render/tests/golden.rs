@@ -125,6 +125,7 @@ fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
                 morph: t.morph,
                 rise: t.rise,
                 drop: t.drop,
+                boxes: t.boxes,
             })
             .collect(),
         tree_model,
@@ -4859,6 +4860,7 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
                 morph: 0,
                 rise: 0,
                 drop: 0,
+                boxes: false,
             });
             node.tree_model = TreeModel::Oak;
             planted += 1;
@@ -7275,6 +7277,7 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
                 morph: 0,
                 rise: 0,
                 drop: 0,
+                boxes: false,
             }]
         } else {
             Vec::new()
