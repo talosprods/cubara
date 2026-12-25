@@ -88,10 +88,10 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec2<u32>) ->
     let some = clamp((drops_far - off) / (drops_far - drops_near), 0.0, 1.0);
     let shows = since < life && chance(own, 7u) < some;
 
-    // A square that faces the eye, one texel of a block wide or two. One that
+    // A square that faces the eye, about a texel of a block wide. One that
     // falls further than is known goes to nothing on its way.
     let lost = lip && deep > 7.0;
-    let wide = select(1.0, 2.0, chance(throw_, 8u) > 0.75) / 16.0
+    let wide = select(0.75, 1.5, chance(throw_, 8u) > 0.75) / 16.0
         * select(1.0, 1.0 - since / life, lost);
     let to_eye = normalize(frame.eye.xyz - at);
     let right = normalize(cross(vec3<f32>(0.001, 1.0, 0.0), to_eye));
@@ -108,8 +108,9 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec2<u32>) ->
     if shows {
         out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     }
-    // Lit as the water's top is.
-    let lit = mix(FOAM_COLOUR, WHITE, chance(own, 9u)) * water_light(FACE_UP);
+    // Lit as the water's top is, and none as white as water that breaks: a
+    // little of it is not seen as white, a loose square of it is.
+    let lit = mix(FOAM_COLOUR, WHITE, 0.7 * chance(own, 9u)) * water_light(FACE_UP);
     let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
     out.color = mix(lit, haze_colour(frame.eye.xyz, world_pos), haze);
     return out;
