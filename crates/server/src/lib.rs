@@ -116,8 +116,8 @@ const SPAWN_LAND_REACH: i32 = 65_536;
 /// ring order on a tie, and the walk stops early at `SPAWN_GENTLE_ENOUGH`. The
 /// relief is that of **the nodes of map level 3** within `SPAWN_GENTLE_REACH`
 /// each way: the highest less the lowest of the 64. (Until #357 it was read off the
-/// ground of 81 columns, which costs a thousand times as much; the ground is a plane
-/// through those nodes.) **Chosen, not derived**:
+/// ground of 81 columns, which is far dearer: each is a plane fitted through 25 of
+/// those nodes, and turned through the layers of the rock.) **Chosen, not derived**:
 /// the world has no flat land (the relief over 500 random dry places within
 /// 16 km is 41 at the 5th percentile and 71 at the median on the default
 /// seed; 23 / 47 on another map), so this takes the gentlest there is in
