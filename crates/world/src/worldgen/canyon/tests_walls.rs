@@ -16,6 +16,7 @@ use crate::worldgen::hydro::{Hydro, Near};
 use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::Maps;
 use crate::worldgen::map::rock::Stack;
+use crate::worldgen::places;
 use crate::worldgen::rocks::Rocks;
 use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
 
@@ -151,17 +152,20 @@ pub(super) fn canyon_in(maps: Arc<Maps>, (ci, cj): (i64, i64), k: usize) -> Fixt
     Fixture { maps, plan, k }
 }
 
-/// The test canyon of `kind` in `maps`.
+/// The test canyon of `kind` in `maps`: the nearest one to the test cell. In that cell
+/// itself lie both kinds on the land without mountains; on the game's the rivers run
+/// elsewhere since #357, and its narrow one lies in a cell beside it.
 pub(super) fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
     let (ci, cj) = cells_of(&maps)[0];
     assert_eq!((ci, cj), (0, -2), "the test cell moved");
-    let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
-    let k = plan
-        .canyons
-        .iter()
-        .position(|c| c.kind == kind)
-        .expect("a test canyon of each kind");
-    Fixture { maps, plan, k }
+    for (i, j) in places::rings(1, 2) {
+        let cell = (ci + i64::from(i), cj + i64::from(j));
+        let plan = maps.canyon_cell(cell.0, cell.1).expect("maps with canyons");
+        if let Some(k) = plan.canyons.iter().position(|c| c.kind == kind) {
+            return Fixture { maps, plan, k };
+        }
+    }
+    panic!("no test canyon of each kind");
 }
 
 /// **A canyon is the same on every system**: 1,000 places in it and round it, in
