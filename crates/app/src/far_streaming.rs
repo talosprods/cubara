@@ -2586,6 +2586,13 @@ fn face_bytes(faces: &[FarFace]) -> u64 {
 mod tests {
     use super::*;
 
+    /// Drops jump up under a fall from Medium on.
+    #[test]
+    fn low_has_no_drops() {
+        let shows = FarQuality::BEST_FIRST.map(FarQuality::shows_drops);
+        assert_eq!(shows, [true, true, false, false]);
+    }
+
     /// What one strip patch costs the thread that draws before its write, in
     /// parts (#589).
     #[test]

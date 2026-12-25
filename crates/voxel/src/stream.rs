@@ -362,8 +362,13 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
         landed: bool,
     ) -> Option<(i32, SplashKind)> {
         if landed {
+            // The blocks of it that stand over the water it lands in.
             let over = |k: &i32| self.wet([x, y + k, z]);
-            let blocks = (0..HIGHEST_FALL as i32).take_while(over).count() as u32;
+            let blocks = (0..=HIGHEST_FALL as i32)
+                .take_while(over)
+                .filter(|k| 16 * (y + k + 1) > low + 8)
+                .count()
+                .clamp(1, HIGHEST_FALL as usize) as u32;
             return Some((low, SplashKind::Foot { blocks }));
         }
         self.top([x, y, z])?;
@@ -464,10 +469,11 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                 if on_ground && (top.is_some() || below != Is::Solid) {
                     continue;
                 }
+                // Of the rows of a fall only the lowest comes down on it.
+                let landed = beside.is_some_and(|of| of >= floor) || on_ground;
                 let mean = |a: Corner, b: Corner| (a.high + b.high).div_euclid(2);
                 let edge = [mean(low_a.1, low_b.1), mean(high_a.1, high_b.1)];
-                if let Some((high, kind)) = self.splash(p, out, edge, beside.is_some() || on_ground)
-                {
+                if let Some((high, kind)) = self.splash(p, out, edge, landed) {
                     water.splashes.push(Splash {
                         at: [16 * x + 8 + 8 * dx, high, 16 * z + 8 + 8 * dz],
                         looks: side,
@@ -569,7 +575,7 @@ pub fn lay(water: &mut Mesh, registry: &BlockRegistry, block: impl Fn([i32; 3]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn registry() -> BlockRegistry {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocks");
@@ -863,7 +869,7 @@ mod tests {
     /// wall never shows water that passes along it.
     #[test]
     fn whoever_has_a_corner_says_the_same_of_it() {
-        let mut ways = std::collections::BTreeSet::new();
+        let mut ways = BTreeSet::new();
         for mesh in [laid(kinked), laid(steps(2)), laid(lake_and_fall)] {
             let quads = quads(&mesh);
             let mut said = BTreeMap::new();
@@ -977,6 +983,83 @@ mod tests {
         assert!(!still.runs && running.runs);
         assert_eq!(widest(&still.water), Some(16));
         assert_eq!(widest(&running.water), Some(8), "the lake's faces alone");
+    }
+
+    /// Drops jump up at the foot of a fall, the higher the fall the higher, and
+    /// over its lip by as much as it is deep: once a block of its edge, on the
+    /// edge itself.
+    #[test]
+    fn drops_jump_up_at_a_falls_foot_and_over_its_lip() {
+        for (rise, blocks) in [(2, 2), (3, 3), (4, 4), (7, 4)] {
+            let mesh = laid(steps(rise));
+            let quads = quads(&mesh);
+            let edges: BTreeSet<_> = quads
+                .iter()
+                .filter(|q| q[0].1.face() == Face::PosX)
+                .flat_map(|[low, _, _, high]| [low.0, high.0])
+                .collect();
+            let (mut feet, mut lips) = (0, 0);
+            for splash in &mesh.splashes {
+                assert_eq!(splash.looks, 0, "down the steps");
+                let [x, y, z] = splash.at;
+                assert_eq!([x.rem_euclid(16), z], [0, 5 * 16 + 8]);
+                match splash.kind {
+                    SplashKind::Foot { blocks: fall } => {
+                        assert_eq!(fall, blocks, "steps of {rise}");
+                        feet += 1;
+                    }
+                    SplashKind::Lip { half_blocks } => {
+                        // From the bent lip to the water a step lower.
+                        let deep = (16 * rise - BEND_16THS) / 8;
+                        let known = rise < 7;
+                        let near = half_blocks.is_some_and(|h| (h as i32 - deep).abs() <= 1);
+                        assert_eq!(near, known, "{half_blocks:?} for {rise}");
+                        lips += 1;
+                    }
+                }
+                assert!(edges.contains(&[x, y, 5 * 16]), "{splash:?} on no edge");
+            }
+            assert!(feet > 0 && lips > 0, "steps of {rise}: {feet}, {lips}");
+        }
+    }
+
+    /// Nothing splashes where the water is one sheet, nor round the rim of one
+    /// on open ground, nor in a lake: not over steps of a block, not where
+    /// water poured on the flat ends.
+    #[test]
+    fn no_drops_where_nothing_falls() {
+        assert_eq!(laid(steps(1)).splashes, []);
+        assert_eq!(laid(poured).splashes, []);
+        // Of the lake with its fall the foot of the one fall, on its three open
+        // sides, and its lip and the edge to either side of it: nothing along
+        // the brook that leads there.
+        let mesh = laid(lake_and_fall);
+        assert!(mesh.splashes.iter().all(|s| s.at[0] >= 8 * 16));
+        let foot = |s: &&Splash| matches!(s.kind, SplashKind::Foot { .. });
+        let feet = mesh.splashes.iter().filter(foot).count();
+        assert_eq!([feet, mesh.splashes.len() - feet], [3, 5]);
+    }
+
+    /// Water that comes down on bare stone splashes there, before it has run on.
+    #[test]
+    fn it_splashes_on_stone() {
+        let mesh = laid(|p| match p {
+            [_, ..=3, _] => "stone",
+            [5, 4..=9, 5] => "falls",
+            _ => "",
+        });
+        let (feet, lips): (Vec<Splash>, Vec<Splash>) = mesh.splashes.iter().partition(|s| {
+            s.kind
+                == SplashKind::Foot {
+                    blocks: HIGHEST_FALL,
+                }
+        });
+        // The top of a fall is a lip too.
+        assert_eq!((feet.len(), lips.len()), (4, 4));
+        let feet: BTreeSet<_> = feet.iter().map(|s| (s.at, s.looks)).collect();
+        let on = |x: i32, z: i32, looks| ([x, 4 * 16, z], looks);
+        let all = [on(96, 88, 0), on(88, 96, 1), on(80, 88, 2), on(88, 80, 3)];
+        assert_eq!(feet, all.into());
     }
 
     /// The eight ways, and none.

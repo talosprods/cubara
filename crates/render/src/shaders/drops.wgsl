@@ -25,10 +25,10 @@ const GRAVITY: f32 = 16.0;
 // How long the clock counts (`cubara_voxel::water::CLOCK_SECONDS`).
 const CLOCK_SECONDS: f32 = 256.0;
 // How many times a drop is thrown while it counts, at least, and how many more
-// at most. The most is a throw every 1.15 s, and none lasts longer: 1.11 s of
-// the highest over the deepest drop there is (`no_throw_outlasts_its_turn`).
-const THROWS: f32 = 160.0;
-const MORE_THROWS: f32 = 63.0;
+// at most. The most is a throw every 1.25 s, and none lasts longer: 1.21 s over
+// the deepest edge (`no_throw_outlasts_its_turn`).
+const THROWS: f32 = 144.0;
+const MORE_THROWS: f32 = 60.0;
 // The way a wall looks, by its number.
 const LOOKS = array<vec2<f32>, 4>(
     vec2<f32>(1.0, 0.0),

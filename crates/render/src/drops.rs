@@ -45,7 +45,8 @@ impl Place {
             SplashKind::Lip { half_blocks } => (1, 0, half_blocks.map_or(15, |n| n.min(14))),
         };
         // Of its place in the world, so that a chunk made anew throws the same.
-        let own = (0..3).fold(splash.looks, |all, k| {
+        let looks = (splash.looks + 1).wrapping_mul(0x2545_F491);
+        let own = (0..3).fold(looks, |all, k| {
             let v = (origin[k] * 16).wrapping_add(splash.at[k]) as u32;
             (all.rotate_left(5) ^ v).wrapping_mul(0x9E37_79B1)
         });
@@ -243,4 +244,82 @@ pub(crate) fn build_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cubara_voxel::stream::ABOVE;
+    use cubara_voxel::water::{MAX_DROPS, MAX_DROPS_HIGH};
+
+    /// `name`'s value as `drops.wgsl` writes it.
+    fn written(name: &str) -> f32 {
+        let source = include_str!("shaders/drops.wgsl");
+        let line = source
+            .lines()
+            .find(|l| l.contains(&format!(" {name}: f32 = ")));
+        let line = line.unwrap_or_else(|| panic!("{name} is declared"));
+        let value = line.rsplit("= ").next().unwrap().trim_end_matches(';');
+        value.parse().unwrap()
+    }
+
+    /// A drop is down before it is thrown again, at any height that can be
+    /// asked for and over any edge: else it would be gone in the air. And the
+    /// clock and the reach are the ones the shader was given.
+    #[test]
+    fn no_throw_outlasts_its_turn() {
+        let gravity = written("GRAVITY");
+        let turn = written("CLOCK_SECONDS") / (written("THROWS") + written("MORE_THROWS"));
+        let life = |high: f32, below: f32| {
+            let up = (2.0 * gravity * high).sqrt();
+            (up + (up * up + 2.0 * gravity * below).sqrt()) / gravity
+        };
+        // The deepest a lip's drop falls: 15 half blocks, for one past what a
+        // sheet knows.
+        assert!(ABOVE as f32 + 1.0 < 7.5);
+        assert!(life(MAX_DROPS_HIGH, 0.125) < turn);
+        assert!(life(0.25 * MAX_DROPS_HIGH, 7.5) < turn);
+        let clock = cubara_voxel::water::CLOCK_SECONDS as f32;
+        assert_eq!(written("CLOCK_SECONDS"), clock);
+        assert_eq!(written("drops_far"), DROPS_FAR);
+        assert_eq!(written("drops_near"), DROPS_NEAR);
+        assert_eq!(written("drops_high"), WaterLook::GAME.drops_high);
+        // `own` counts sixteen drops a place.
+        assert!(MAX_DROPS <= 16);
+    }
+
+    /// The chunks that are asked are those with a place in reach, and a surface
+    /// a little under a chunk's floor counts as the chunk's.
+    #[test]
+    fn a_chunk_is_near_while_any_of_it_is() {
+        let far = DROPS_FAR;
+        let eye = glam::vec3(8.0, 8.0, 8.0);
+        for way in [glam::Vec3::X, glam::Vec3::Z, glam::Vec3::NEG_X] {
+            // From side to side: half a chunk of each.
+            assert!(near(way * (far + 7.9), eye));
+            assert!(!near(way * (far + 8.1), eye));
+        }
+        assert!(near(glam::Vec3::Y * (far + 8.9), eye));
+        assert!(!near(glam::Vec3::Y * (far + 9.1), eye));
+    }
+
+    /// A place keeps its drops when its chunk is made anew, whatever slot it
+    /// gets, and no two places near each other have the same.
+    #[test]
+    fn a_place_throws_its_own_drops() {
+        let splash = |x: i32, looks: u32| Splash {
+            at: [x, 64, 72],
+            looks,
+            kind: SplashKind::Foot { blocks: 2 },
+        };
+        let own = |x, looks, origin, node| Place::new(&splash(x, looks), origin, node).0[1] >> 18;
+        assert_eq!(own(16, 0, [32, 0, 0], 3), own(16, 0, [32, 0, 0], 9));
+        // The same block of the world, seen from two chunks.
+        assert_eq!(own(256, 0, [32, 0, 0], 3), own(0, 0, [48, 0, 0], 3));
+        let all: std::collections::BTreeSet<u32> = (0..16)
+            .flat_map(|x| (0..4).map(move |looks| (16 * x, looks)))
+            .map(|(x, looks)| own(x, looks, [32, 0, -64], 3))
+            .collect();
+        assert!(all.len() > 62, "{} of 64 differ", all.len());
+    }
 }
