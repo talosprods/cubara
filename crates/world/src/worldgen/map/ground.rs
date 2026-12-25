@@ -275,6 +275,9 @@ impl Made {
     }
 }
 
+/// Every node that [`fit_plane`] gives a weight lies within this many spacings.
+pub(crate) const FIT_REACH: f64 = 1.65;
+
 /// Fit a plane through the nodes around `(x, z)` on a map level of spacing `sp`
 /// and read it at the point: the prototype's `column` before its noise.
 ///

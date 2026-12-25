@@ -8342,6 +8342,12 @@ the owner's; every number below is provisional and none was changed for taste.
    **the fitted plane of the ground**, fitted through the nodes' `R` and turned back
    with the tilt of the column (`Maps::ground_parts_with`). The region bytes carry the
    tilts only where there are any, so a plain world's bytes are unchanged.
+   **Across a fault a node is seen in the rock of the column's own side** (`rock::Side`,
+   #357): the tilt goes over by 50 to 300 blocks within 50 there, and with each node in
+   its own side's layers level land got a trench of up to 50 blocks along the fault and a
+   ridge of up to 80 beside it. Of 160 km2 of land in four worlds up to 0.25% lay more
+   than half a block under every node that it is fitted through; now 0.001% at most does.
+   Farther than some 110 blocks from a fault nothing changed, to the bit.
 6. **The fold on a coarse lattice (map level 3).** The fit is made every 4 blocks; the
    tilt it needs is the folds (smooth over kilometres) plus the throw of the faults (a
    step over 50 blocks). The folds are made at the corners of 16-block cells and mixed

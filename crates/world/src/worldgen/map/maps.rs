@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 use super::basin::Basin;
 use super::cache::{Cache, Lookup, MakerGuard, RegionKey, KEEP};
 use super::fits::{self, Fits};
-use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS};
+use super::ground::{fit_plane, Ground, GroundNode, Made, BOUND_LEVELS, FIT_REACH};
 use super::lakes::LAKE_REACH;
 use super::land::{
     Field, LandField, LandRules, LandSampler, NearSeas, GROUP_LEVEL_SEEN, ISLAND_LEVEL,
@@ -37,6 +37,7 @@ use super::node::KEY_SHIFT;
 use super::provisional::{ISLAND_RADIUS, ISLAND_WOBBLE};
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
+use super::rock::{FaultLine, Side};
 use super::steepness::{RangeSteepness, Steepness, LIFTS_WITHIN, REACH, TOP};
 use super::tilts::Tilts;
 use super::water::{ground0_area, ClimateSource, WaterEnv};
@@ -726,6 +727,7 @@ impl Maps {
             area: (min, max),
             land: OnceLock::new(),
             tilts: OnceLock::new(),
+            faults: OnceLock::new(),
             #[cfg(test)]
             exact_land: false,
         }
@@ -1636,6 +1638,9 @@ pub struct View<'a> {
     /// The rock's tilt over the area, from the first read of map level 3 on
     /// ([`View::tilt`]); `None` on a land without rock.
     tilts: OnceLock<Option<Tilts>>,
+    /// The faults that throw the rock where a fit of the area reads a node, from the first
+    /// fit on ([`View::side`]).
+    faults: OnceLock<Vec<(FaultLine, f64)>>,
     /// A test reads the land field exactly, to measure the lattice against.
     #[cfg(test)]
     exact_land: bool,
@@ -1693,6 +1698,20 @@ impl View<'_> {
             .map_or(0, |tilts| steep.tilt_over(tilts, near, x, z))
     }
 
+    /// The side of the rock's faults that a column lies on, for the nodes its fit reads;
+    /// `None` where no fault throws them apart.
+    fn side(&self, x: f64, z: f64) -> Option<Side<'_>> {
+        let reach = FIT_REACH * SPACING[self.level];
+        // (The lattice of a tile reaches a cell past the area.)
+        let faults = self.faults.get_or_init(|| {
+            let ([x0, z0], [x1, z1]) = self.area;
+            let min = [x0 - LATTICE, z0 - LATTICE];
+            let max = [x1 + LATTICE, z1 + LATTICE];
+            self.maps.steep.faults(min, max, reach)
+        });
+        Side::of(self.maps.steep.seed(), faults, (x, z), reach)
+    }
+
     /// The plane fitted through the 5 x 5 nodes round a column, each as `seen` gives it:
     /// they lie in one region almost everywhere, so find it once and read them by index (the
     /// same nodes in the same order, so the same bits) instead of working the
@@ -1732,11 +1751,16 @@ impl View<'_> {
             Some(stack) => {
                 // The plane is fitted through the nodes' R (the height within the
                 // stack) and turned back with the tilt of the column itself:
-                // ledges stay sharp at the layer's own edge (§12.15).
+                // ledges stay sharp at the layer's own edge (§12.15). A node across a fault
+                // is seen in the rock of the column's own side, or level land would be as
+                // rough there as the fault throws the rock.
                 const R_UNIT: f64 = 256.0 * 65536.0;
+                let side = self.side(x, z);
                 let (r, coast) = self.fit_nodes(x, z, |mut n| {
                     let h = ((n.h - n.lift + lift) * 256.0).round() as i64;
-                    n.h = stack.r(h - n.tilt as i64) as f64 / R_UNIT;
+                    let moved = side.as_ref().map_or(0.0, |side| side.moved(n.x, n.z));
+                    let tilt = i64::from(n.tilt) + (moved * 256.0).round() as i64;
+                    n.h = stack.r(h - tilt) as f64 / R_UNIT;
                     n
                 });
                 let up = i64::from(tilt()) + stack.rinv((r * R_UNIT).floor() as i64);
@@ -1839,6 +1863,24 @@ impl View<'_> {
             h,
             k: (0..w * h).map(|_| OnceLock::new()).collect(),
         }
+    }
+
+    /// The lowest and the highest of the nodes that the ground of a column is fitted through,
+    /// each carried to the column along the mountain's form, blocks.
+    #[cfg(test)]
+    pub(crate) fn nodes_round(&self, x: i32, z: i32) -> [f64; 2] {
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let lift = self.maps.steep.lift(&self.steep_near, self.level, fx, fz);
+        let between = std::cell::Cell::new([f64::MAX, f64::MIN]);
+        let reach = FIT_REACH * SPACING[self.level];
+        self.fit_nodes(fx, fz, |n| {
+            if !n.bad && (n.x - fx).hypot(n.z - fz) < reach {
+                let (h, [low, high]) = (n.h - n.lift + lift, between.get());
+                between.set([low.min(h), high.max(h)]);
+            }
+            n
+        });
+        between.get()
     }
 
     /// [`ground_fit`](Self::ground_fit) with the fold made exactly at the column

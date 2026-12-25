@@ -194,19 +194,27 @@ pub(super) fn steep_shares<const K: usize>(
 fn cliffs_exist() {
     // In the mountains of each seed the share of columns over 45 degrees is at
     // least twice what it is without rock (the prototype, on its three squares:
-    // 6.2, 0.1 and 0.0% before; 18.9, 13.8 and 11.9% after).
+    // 6.2, 0.1 and 0.0% before; 18.9, 13.8 and 11.9% after). An old range has
+    // hardly any with rock either, and all of seed 3000's near the origin are
+    // old: how many there are is asked of the three seeds together.
+    let mut all = 0.0;
     for seed in SEEDS {
-        let (rx, rz) = mountain_regions(seed, 3, 1)[0];
         let size = (REGION_NODES as f64 * SPACING[3]) as i32;
-        let at = (rx as i32 * size + size / 2, rz as i32 * size + size / 2);
         let (plain, rock) = (
             super::maps::Maps::new(seed),
             super::maps::Maps::with_rock(seed),
         );
-        let [[a], [b]] = [&plain, &rock].map(|maps| steep_shares(maps, at, [1.0]));
-        eprintln!("seed {seed} at {at:?}: over 45 degrees {a:.4} -> {b:.4}");
-        assert!(b >= 2.0 * a && b > 0.005, "seed {seed}: {a} -> {b}");
+        let (mut a, mut b) = (0.0, 0.0);
+        for (rx, rz) in mountain_regions(seed, 3, 2) {
+            let at = (rx as i32 * size + size / 2, rz as i32 * size + size / 2);
+            let [[was], [is]] = [&plain, &rock].map(|maps| steep_shares(maps, at, [1.0]));
+            eprintln!("seed {seed} at {at:?}: over 45 degrees {was:.4} -> {is:.4}");
+            (a, b) = (a + was / 2.0, b + is / 2.0);
+        }
+        assert!(b > 2.0 * a, "seed {seed}: {a} -> {b}");
+        all += b / SEEDS.len() as f64;
     }
+    assert!(all > 0.02, "{all} of the mountains over 45 degrees");
 }
 
 /// Fingerprints of regions with rock, pinned: integer climb, integer layers, only
@@ -258,6 +266,53 @@ fn the_folds_on_a_coarse_lattice_move_the_ground_by_less_than_a_block_and_a_tile
     eprintln!("coarse fold: worst {worst} of 256 per block, tile off at {tile_off}");
     assert!(worst < 256, "the ground moved by {worst}/256 block");
     assert_eq!(tile_off, 0);
+}
+
+/// **The land keeps its height where a fault runs under it.** A fault throws the rock by up to
+/// 300 blocks within 50, and the ground is fitted in the layers of the rock (§12.15): with the
+/// nodes beyond the fault read in their own side's layers, level land beside a river had a
+/// trench of up to 50 blocks along the fault, and beside that a ridge of up to 80. So nowhere
+/// does the ground stand clear of all the nodes that it is made of.
+#[test]
+fn the_land_keeps_its_height_across_a_fault() {
+    // Where it stood out most, and three giant canyons that a fault runs under.
+    const PLACES: [(u64, [i32; 2]); 6] = [
+        (crate::DEFAULT_SEED, [-69_428, 113_112]),
+        (crate::DEFAULT_SEED, [102_756, 182_605]),
+        (crate::DEFAULT_SEED, [181_800, 104_244]),
+        (1, [-112_652, -10_122]),
+        (2, [-33_015, 90_590]),
+        (3, [-77_856, 110_769]),
+    ];
+    let mut out = vec![];
+    for (world, [x0, z0]) in PLACES {
+        let maps = maps::Maps::for_the_game(crate::worldgen::maps_seed(world));
+        let view = maps.view(3, [x0 - 96, z0 - 96], [x0 + 96, z0 + 96]);
+        let (mut under, mut over) = ((0.0f64, [0; 2]), (0.0f64, [0; 2]));
+        for (x, z) in (-24..=24).flat_map(|i| (-24..=24).map(move |j| (x0 + 4 * i, z0 + 4 * j))) {
+            let ground = f64::from(view.ground_fit(x, z)) / 256.0;
+            let [low, high] = view.nodes_round(x, z);
+            if low - ground > under.0 {
+                under = (low - ground, [x, z]);
+            }
+            if ground - high > over.0 {
+                over = (ground - high, [x, z]);
+            }
+        }
+        println!(
+            "world {world} {x0} {z0}: under every node {under:.1?}, over every node {over:.1?}"
+        );
+        out.extend(
+            [under, over]
+                .iter()
+                .filter(|(by, _)| *by > 1.5)
+                .map(|&o| (world, o)),
+        );
+    }
+    assert!(
+        out.is_empty(),
+        "the ground stands clear of its nodes: {out:.1?}"
+    );
 }
 
 /// **A node at sea carries the tilt of its rock, as the land beside it does.** The

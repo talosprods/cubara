@@ -14,7 +14,7 @@ use super::hashing::{hash, hi01, lo01};
 use super::land::{Field, IslandKind};
 use super::land::{LandField, LandRules};
 use super::provisional::{GROUP_STEEP, ISLAND_STEEP};
-use super::rock::{fault, fold_tilt, Stack};
+use super::rock::{fault, fold_tilt, FaultLine, Side, Stack};
 use super::summits::{self, Summit, FLANK, HILLS, STEEPEST};
 use super::tilts::Tilts;
 use super::{LEVELS, SPACING};
@@ -838,6 +838,20 @@ impl RangeSteepness {
     pub(crate) fn tilts(&self, min: [i32; 2], max: [i32; 2]) -> Option<Tilts> {
         let rock = self.rock.as_ref();
         rock.map(|_| Tilts::over(self.seed, min, max, self.parts.1))
+    }
+
+    /// The faults of the rock this land climbs through, to find by the side of any column of
+    /// `[min, max]` for places at most `reach` blocks away.
+    pub(crate) fn faults(&self, min: [i32; 2], max: [i32; 2], reach: f64) -> Vec<(FaultLine, f64)> {
+        match self.rock {
+            Some(_) if self.parts.1 => Side::faults(self.seed, min, max, reach),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The seed the faults bend by.
+    pub(crate) fn seed(&self) -> u64 {
+        self.seed
     }
 
     /// The tilt of the rock at a column of map level 3, 1/256 block, by `tilts`.
