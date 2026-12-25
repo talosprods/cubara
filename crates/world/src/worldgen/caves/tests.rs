@@ -548,9 +548,9 @@ fn loose_ground(gen: &WorldGen, first: [i32; 2], side: i32) -> (usize, Vec<([i32
         let is_edge = [k % side, k / side]
             .iter()
             .any(|&v| v == 0 || v == side - 1);
-        for n in 0..runs[k as usize].len() {
+        for (n, held) in holds[k as usize].iter_mut().enumerate() {
             if n == 0 || is_edge {
-                holds[k as usize][n] = true;
+                *held = true;
                 next.push((k, n));
             }
         }
