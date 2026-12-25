@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use super::biome::BiomeId;
 use super::cracks::{apart2, Piece, BLOCK, WHOLE};
 use super::hydro::{Hydro, Near};
 use super::map::lakes::{Lake, LAKE_REACH};
@@ -767,6 +768,22 @@ pub fn border_of_two_lands(gen: &WorldGen) -> Option<([i32; 2], [i32; 2])> {
         }
     }
     None
+}
+
+/// The dry ground nearest to the origin, on a grid of 512 blocks, that lies in a land that
+/// is `wanted`, and with it the corners of the square of 256 round it. `None` in a world
+/// without biomes, and where none lies within 100 km.
+pub fn in_land(gen: &WorldGen, wanted: impl Fn(BiomeId) -> bool) -> Option<[i32; 2]> {
+    let is = |x: i32, z: i32| {
+        height(gen, x, z) > SEA_LEVEL + 4 && gen.biome_at(x, z).is_some_and(&wanted)
+    };
+    gen.surfaces()?;
+    rings(512, 200)
+        .find(|&(x, z)| {
+            let round = [(0, 0), (-128, -128), (128, -128), (-128, 128), (128, 128)];
+            round.iter().all(|(dx, dz)| is(x + dx, z + dz))
+        })
+        .map(|(x, z)| [x, z])
 }
 
 /// **The border of two lands that look different**, from a height on one side

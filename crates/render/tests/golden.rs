@@ -9887,11 +9887,10 @@ fn two_biomes_reach_the_horizon() {
     maps_far_picture("two_biomes_reach_the_horizon", &gen, at, look, 40_000.0);
 }
 
-/// **The far ground is the near ground where they meet** (§10): over a warm
-/// coast and over a mountainside of bare rock, the far quads of 8 blocks
-/// against the voxel cells of 8 over the same columns -- 95 in 100 wear the
-/// same block on top, and the mean colour of all of them is within 3 of 255.
-/// No GPU.
+/// **The far ground is the near ground where they meet** (§10): over a warm coast, over
+/// a mountainside of bare rock, in a cold land with its patches and in a desert, the far
+/// quads of 8 blocks against the voxel cells of 8 over the same columns -- 95 in 100 wear
+/// the same block on top, and the mean colour of all of them is within 3 of 255. No GPU.
 #[test]
 fn the_far_ground_is_the_near_ground_at_the_join() {
     use cubara_world::far::{generate, FaceDir, PatchKey};
@@ -9902,6 +9901,15 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
     let table = gen.surfaces().expect("biomes").clone();
     let beach = cubara_world::places::beach(&gen).expect("a warm beach").0;
     let flank = cubara_world::places::bare_flank(&gen).expect("bare rock");
+    // A cold land with its patches, and a dry one.
+    let cold = cubara_world::places::in_land(&gen, |b| {
+        table
+            .get(table.from_afar(b))
+            .mixed
+            .is_some_and(|m| m.1 < 500)
+    });
+    let dry =
+        cubara_world::places::in_land(&gen, |b| table.get(table.of_biome(b)).top == table.sand());
     let stone = |id: BlockId| id == blocks.stone || blocks.rock.contains(&id);
     let colour = |id: BlockId| {
         let texture = registry
@@ -9918,12 +9926,14 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
             }
     };
     let mut wore = std::collections::BTreeSet::new();
-    for (name, eye) in [("beach", beach), ("flank", flank)] {
-        let key = PatchKey::new(
-            3,
-            (eye.at[0] as i32).div_euclid(256),
-            (eye.at[2] as i32).div_euclid(256),
-        );
+    let under = |eye: cubara_world::places::Eye| [eye.at[0], eye.at[2]].map(|v| v as i32);
+    for (name, [x, z]) in [
+        ("beach", under(beach)),
+        ("flank", under(flank)),
+        ("tundra", cold.expect("a cold plain")),
+        ("desert", dry.expect("a desert")),
+    ] {
+        let key = PatchKey::new(3, x.div_euclid(256), z.div_euclid(256));
         let [ox, oz] = key.origin().map(|v| v as i32);
         let far = generate(&gen, key);
         let mut far_cells = vec![None; 32 * 32];
@@ -9998,5 +10008,5 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
             assert!((far[c] - near[c]).abs() <= 3.0, "{name}: {far:?} {near:?}");
         }
     }
-    assert!(wore.len() >= 3, "only {wore:?} was seen");
+    assert!(wore.len() >= 5, "only {wore:?} was seen");
 }
