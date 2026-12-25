@@ -983,15 +983,16 @@ impl Reach {
         })
     }
 
-    /// Whether `(x, z)`, outside the outline of `l`, lies on the lake's side of the mouth of
-    /// a river that falls away from it (or into it), beside the notch.
+    /// Whether `(x, z)`, outside the outline of `l`, lies in the channel's round end at the
+    /// mouth of a river that falls away from it (or into it), beside the notch. (Which side
+    /// of the mouth is not asked: the first piece of a line is short and points its own way.)
     fn beside_a_notch(&self, l: &Lake, x: f64, z: f64) -> bool {
         self.mouths
             .iter()
             .filter(|m| m.falls && m.lake == l.id)
             .any(|m| {
                 let (along, beside) = m.seen_from(x, z);
-                along <= 0.0 && beside > m.half && along * along + beside * beside <= m.hw * m.hw
+                beside > m.half && along * along + beside * beside <= m.hw * m.hw
             })
     }
 }
@@ -1982,8 +1983,9 @@ mod tests {
     }
 
     /// The lake of [`a_lake`] and the river that leaves it on the +x axis, `hw` half wide: it
-    /// starts at the shore at the lake's level, 30, and lies at `bed(d)` `d` blocks on. With
-    /// it where the shore is.
+    /// starts at the shore at the lake's level, 30, and lies at `bed(d)` `d` blocks on. Its
+    /// first piece is short and points another way, as the maps' own lines do. With it where
+    /// the shore is.
     fn a_lake_and_its_river(hw: f32, bed: impl Fn(f64) -> f64) -> (Reach, f64) {
         let mut reach = a_lake(false);
         let (mut lo, mut hi) = (0.0, 4000.0);
@@ -1995,18 +1997,18 @@ mod tests {
                 hi = mid;
             }
         }
-        let at = |d: f64, bed: f64| PiecePoint {
+        let at = |d: f64, z: f64, bed: f64| PiecePoint {
             x: hi + d,
-            z: 0.0,
+            z,
             bed: (bed * 256.0) as i32,
             q: 1,
             state: wet_state::WET,
             half_width: hw,
             area: 4096,
         };
-        let on = (0..60).map(|k| 0.2 + f64::from(k) * 2.0);
-        let mut pts = vec![at(0.0, 30.0)];
-        pts.extend(on.map(|d| at(d, bed(d))));
+        let on = (1..60).map(|k| 0.2 + f64::from(k) * 2.0);
+        let mut pts = vec![at(0.0, 0.0, 30.0), at(0.2, 0.2, bed(0.2))];
+        pts.extend(on.map(|d| at(d, 0.0, bed(d))));
         reach.add(&pts);
         (reach, hi)
     }

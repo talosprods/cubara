@@ -1656,8 +1656,35 @@ fn the_river_that_leaves_the_lake_of_fault_c_runs_on() {
             m.line[0].z
         );
     }
-    // What the bank takes of the lake there.
+    // No water at the lake's level stands on the cliff cut off from the lake.
     let l = all[0].lake;
+    let top = super::hydro::lake_top(&l).map(|t| SEA_LEVEL + t.div_euclid(256));
+    let (side, near_by) = (81, gen.tiled([x - 41, z - 41], [x + 41, z + 41]));
+    let at = |k: i32| (x - 40 + k % side, z - 40 + k / side);
+    let mut level: std::collections::BTreeSet<(i32, i32)> = (0..side * side)
+        .map(at)
+        .filter(|&(x, z)| near_by.column(x, z).water_top == top)
+        .collect();
+    let mut next: Vec<(i32, i32)> = level
+        .iter()
+        .copied()
+        .filter(|&(x, z)| near_by.column(x, z).flow == 0)
+        .collect();
+    assert!(
+        next.len() > 500,
+        "{name}: {} columns of the lake",
+        next.len()
+    );
+    while let Some((x, z)) = next.pop() {
+        level.remove(&(x, z));
+        let round = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (x + dx, z + dz)));
+        next.extend(round.filter(|p| level.remove(p)));
+    }
+    assert!(
+        level.is_empty(),
+        "{name}: water at the lake's level cut off from the lake at {level:?}"
+    );
+    // What the bank takes of the lake there.
     let tiles = shore_tiles(&l, [x - 128, z - 128, x + 128, z + 128]);
     let took: usize = side_by_side(&gen, &tiles, |hydro, near, &(l, x, z)| {
         at_rivers(&gen, hydro, near, &l, [x, z]).drawn_in
