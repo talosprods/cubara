@@ -802,6 +802,7 @@ So there is no new pipeline, and every torch in sight is in **one draw**: the on
 - The level-0 job of a chunk lists its torches with the daylight each stands in (`Mesh::torches`); the arena keeps the list beside the node's faces, so it comes, goes and is veiled with them. A coarse level shows no block a player put (§9.4) and lists none.
 - The model (`render/src/torch.rs`) is three boxes and a tip, in texels of the block's own size: a stick, a wrap of charred cloth and a flame, 13 of 16 high; against a wall it leans out by 23 degrees. The flame is as bright as its light at any hour. The rest is lit by the
   light of its own block, 14. **No flicker and no glow round it**: the light is what falls on the floor.
+- **No strip hangs from a cave's roof.** A step of the roof on a chunk's border had a skirt under it (`PHASE1_ARCHITECTURE.md` §6.4), a slab in the open air, and a torch showed it as a dark square. A chunk lays none over its own air now (`mesh.rs`, `lit_mesh.rs`).
 - **In the hand** it is low on the right, the same by day and by night, and gives no light: it lights what stands round it when it is put down, as in the classic game. It is nearer the eye than a wall can be, so it goes into none. Nothing else one holds is drawn yet, and
   another player's figure holds nothing.
 
