@@ -156,7 +156,7 @@ pub fn lands(seed: u64, cx: f64, cz: f64, out: &str) {
     let mpp = f64::from(step);
     let hydro = Hydro::new(Arc::clone(&maps));
     let mut near = Near::default();
-    hydro.near_area_of_level([x0, z0], [x0 + side, z0 + side], 2, &mut near);
+    hydro.near_area_of_level([x0, z0], [x0 + side, z0 + side], 1, &mut near);
     for (file, shrink) in [
         ("lands_a_as_built", 1.0),
         ("lands_b_half", 2.0),
@@ -210,8 +210,8 @@ pub fn lands(seed: u64, cx: f64, cz: f64, out: &str) {
                 }
             }
         }
-        // The trunk and main rivers: every brook would cover the land.
-        for (_, points) in near.pieces().filter(|(piece, _)| piece.level <= 1) {
+        // The rivers of map level 1: every brook would cover the land.
+        for (_, points) in near.pieces() {
             for s in points.windows(2) {
                 if s[0].state != wet_state::WET || s[1].state != wet_state::WET {
                     continue;
@@ -265,9 +265,9 @@ fn put(rgb: &mut [u8], width: usize, i: usize, j: usize, c: [f64; 3]) {
 
 /// **Question 8: a mountain in summer**, from its foot to its top, seen from the
 /// side and a little from above, with the fall of 0.65, 1.0 and 1.5 degrees in
-/// 100 blocks. The mountain is the one of 200 km round the world's origin that
+/// 100 blocks. The mountain is the one of 400 km round the world's origin that
 /// stands highest over its own valleys, where the year at sea level is mild
-/// (8 to 18 °C) and not dry; it is looked at from its lowest side.
+/// (13 to 19 °C) and not dry; it is looked at from its lowest side.
 pub fn mountain(seed: u64, out: &str) {
     const W: usize = 1200;
     const H: usize = 760;
@@ -279,13 +279,15 @@ pub fn mountain(seed: u64, out: &str) {
     let (registry, biomes) = games();
     let maps = Maps::for_the_game(cubara_world::maps_seed(seed)).with_biomes();
     let rules = ClimateRules::BIOMES;
-    let wide = columns(rules, &maps, 2, (-100_000, -100_000), 500, WIDE);
+    const APART: i32 = 1000;
+    let origin = -APART * (WIDE as i32 - 1) / 2;
+    let wide = columns(rules, &maps, 2, (origin, origin), APART, WIDE);
     // The lowest ground within 7 km of a place.
     let foot_of = |at: usize| {
         let (i, j) = (at % WIDE, at / WIDE);
         let mut low = f64::MAX;
-        for b in j.saturating_sub(14)..(j + 15).min(WIDE) {
-            for a in i.saturating_sub(14)..(i + 15).min(WIDE) {
+        for b in j.saturating_sub(7)..(j + 8).min(WIDE) {
+            for a in i.saturating_sub(7)..(i + 8).min(WIDE) {
                 low = low.min(wide[b * WIDE + a].g.max(0.0));
             }
         }
@@ -294,14 +296,14 @@ pub fn mountain(seed: u64, out: &str) {
     let (best, _) = (0..wide.len())
         .filter(|&k| {
             let c = &wide[k];
-            !c.sea && c.g > 1400.0 && (800..1800).contains(&c.climate.t_sl) && c.climate.wet > 450
+            !c.sea && c.g > 1400.0 && (1300..1900).contains(&c.climate.t_sl) && c.climate.wet > 500
         })
         .map(|k| (k, wide[k].g - foot_of(k)))
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .expect("a mild mountain in 200 km");
     let (px, pz) = (
-        -100_000 + (best % WIDE) as i32 * 500,
-        -100_000 + (best / WIDE) as i32 * 500,
+        origin + (best % WIDE) as i32 * APART,
+        origin + (best / WIDE) as i32 * APART,
     );
     let step = (SPAN / W as f64) as i32;
     let n = W + 1;
@@ -337,9 +339,16 @@ pub fn mountain(seed: u64, out: &str) {
         let cols = columns(rules, &maps, 3, (x0, z0), step, n);
         let top = cols.iter().map(|c| c.g).fold(0.0, f64::max);
         let foot = cols.iter().map(|c| c.g.max(0.0)).fold(top, f64::min);
+        // The picture stands on the lowest ground of the side it is seen from.
+        let front = (0..n)
+            .map(|i| {
+                let (a, b) = turned(side, i, W);
+                cols[b * n + a].g.max(0.0)
+            })
+            .fold(top, f64::min);
         let up = UP / f64::from(step);
         let tilt = 0.28;
-        let base = (H as f64 - 24.0) + foot * up;
+        let base = (H as f64 - 24.0) + front * up;
         let mut rgb = vec![0u8; W * H * 3];
         for j in 0..H {
             let t = j as f64 / H as f64;
@@ -414,9 +423,10 @@ pub fn mountain(seed: u64, out: &str) {
         }
         std::fs::write(format!("{out}/{file}.png"), png::encode(W, H, &rgb)).expect("write");
         println!(
-            "{file}: world seed {seed}, {} km square round ({px}, {pz}), side {side}, \
-             {foot:.0} to {top:.0} blocks",
-            SPAN / 1000.0
+            "{file}: world seed {seed}, {} km square round ({px}, {pz}), seen from side {side}, \
+             {foot:.0} to {top:.0} blocks, warmth at sea level there {:.1} °C",
+            SPAN / 1000.0,
+            f64::from(wide[best].climate.t_sl) / 100.0
         );
     }
 }

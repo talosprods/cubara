@@ -87,25 +87,38 @@ fn biomes_are_large() {
     // 15 km or more. The sea ends a stretch.
     const STEP: i32 = 500;
     const LEAST: i32 = 15_000 / STEP;
-    let (mut long, mut all, mut lengths) = (0, 0, Vec::new());
-    for seed in &SEEDS[..4] {
-        let land = Land::new(*seed);
-        for z in [-300_000, -100_000, 100_000, 300_000] {
-            let row = land.row(-500_000, z, STEP, 2000);
-            let mut run = 0;
-            for (i, here) in row.iter().enumerate() {
-                run += 1;
-                if row.get(i + 1) != Some(here) {
-                    if here.is_some() {
-                        all += run;
-                        long += if run >= LEAST { run } else { 0 };
-                        lengths.push(run);
+    // The stretches of land of each world, each on a thread of its own.
+    let worlds = std::thread::scope(|s| {
+        SEEDS[..4]
+            .iter()
+            .map(|&seed| {
+                s.spawn(move || {
+                    let land = Land::new(seed);
+                    let mut lengths = Vec::new();
+                    for z in [-300_000, -100_000, 100_000, 300_000] {
+                        let row = land.row(-500_000, z, STEP, 2000);
+                        let mut run = 0;
+                        for (i, here) in row.iter().enumerate() {
+                            run += 1;
+                            if row.get(i + 1) != Some(here) {
+                                if here.is_some() {
+                                    lengths.push(run);
+                                }
+                                run = 0;
+                            }
+                        }
                     }
-                    run = 0;
-                }
-            }
-        }
-    }
+                    lengths
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|w| w.join().expect("a world"))
+            .collect::<Vec<Vec<i32>>>()
+    });
+    let mut lengths = worlds.concat();
+    let all: i32 = lengths.iter().sum();
+    let long: i32 = lengths.iter().filter(|&&l| l >= LEAST).sum();
     // The stretch half of all ground lies in or above.
     lengths.sort_unstable_by(|a, b| b.cmp(a));
     let mut sum = 0;
@@ -128,15 +141,30 @@ fn every_biome_occurs() {
     const N: i32 = 64;
     const STEP: i32 = 8_192;
     let (registry, _) = games();
-    for seed in SEEDS {
-        let land = Land::new(seed);
-        let mut count = vec![0; registry.all().len()];
-        for j in 0..N {
-            let z = (j - N / 2) * STEP;
-            for id in land.row(-(N / 2) * STEP, z, STEP, N).into_iter().flatten() {
-                count[id.0 as usize] += 1;
-            }
-        }
+    // Each world on a thread of its own, told in the order of the seeds.
+    let worlds = std::thread::scope(|s| {
+        SEEDS
+            .iter()
+            .map(|&seed| {
+                let kinds = registry.all().len();
+                s.spawn(move || {
+                    let land = Land::new(seed);
+                    let mut count = vec![0; kinds];
+                    for j in 0..N {
+                        let z = (j - N / 2) * STEP;
+                        for id in land.row(-(N / 2) * STEP, z, STEP, N).into_iter().flatten() {
+                            count[id.0 as usize] += 1;
+                        }
+                    }
+                    count
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|w| w.join().expect("a world"))
+            .collect::<Vec<Vec<i32>>>()
+    });
+    for (seed, count) in SEEDS.iter().zip(worlds) {
         let all: i32 = count.iter().sum();
         let shares: Vec<String> = count
             .iter()
