@@ -10,6 +10,7 @@
 use glam::Vec3;
 
 use crate::aniso::NodeChunk;
+use crate::face_light::MeshLight;
 use crate::mesh::{Mesh, NodeMesh};
 use crate::voxel::{Beside, Chunk, MeshContext};
 
@@ -134,6 +135,7 @@ pub fn build_mesh_bounded_occluded_node(
         |_, _, _| false,
         |_, _, _| Beside::Open,
         None,
+        MeshLight::FULL,
     )
     .opaque
 }
@@ -161,7 +163,9 @@ pub struct BoundedNode {
 /// then hold every vertex both where it is built and where the morph can
 /// take it -- the ambient occlusion shaded across the border by
 /// `outside_solid`, and the node's water, with `beside` the neighbours' word
-/// on the cells just outside it ([`Beside`]).
+/// on the cells just outside it ([`Beside`]). `light` is the light its cells
+/// stand in ([`MeshLight`]).
+#[allow(clippy::too_many_arguments)]
 pub fn build_node_bounded(
     chunk: &NodeChunk,
     ctx: &MeshContext,
@@ -170,12 +174,21 @@ pub fn build_node_bounded(
     outside_solid: impl Fn(i32, i32, i32) -> bool,
     beside: impl Fn(i32, i32, i32) -> Beside,
     morph: Option<&crate::voxel::MorphColumns>,
+    light: MeshLight,
 ) -> BoundedNode {
     let NodeMesh {
         opaque,
         water,
         runs,
-    } = chunk.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph);
+    } = chunk.build_mesh_lit(
+        ctx,
+        occluded,
+        may_be_solid,
+        outside_solid,
+        beside,
+        morph,
+        light,
+    );
     BoundedNode {
         opaque: (!opaque.indices.is_empty()).then(|| {
             let aabb = mesh_aabb(&opaque, Vec3::ONE);

@@ -84,6 +84,16 @@ impl LateBands {
         }
     }
 
+    /// **Where the finest level's daylight turns into what the level above
+    /// shows** (`docs/LIGHT.md` §6.2): the `(start, end)` of level 0's band,
+    /// with the params its metric is taken by. The band that is drawn, or
+    /// where none is the schedule's: a swap that dissolves (issue #492) moves
+    /// no height, and the shade under a wood, which level 1 does not have,
+    /// has to be gone by then all the same.
+    pub fn light(&self) -> Option<((f32, f32), &MorphParams)> {
+        self.band(1).map(|(band, by, _)| (band, by))
+    }
+
     /// The largest morph metric at which a level-`level` node can stand
     /// late: its finer level's band's end, or `None` where it never does.
     /// The metric is never under the horizontal distance to the node, so a

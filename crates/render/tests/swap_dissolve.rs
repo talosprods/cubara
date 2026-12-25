@@ -22,6 +22,11 @@
 //!   in that frame, with nothing seen through it.
 //! - `a_swap_that_is_not_complete_changes_no_pixel`: half of what replaces a
 //!   node has landed, and the frame is the frame before, bit for bit.
+//! - `a_dissolving_pair_is_lit_alike_on_both_sides`: the shade that only the
+//!   finest level has is gone before its swap, and what is dark at rest is as
+//!   dark while it dissolves (`docs/LIGHT.md` §6.2).
+//! - `a_relit_node_is_in_its_new_light_at_once`: a drawn node handed over
+//!   again in other light is no swap.
 
 /// Serialises instance/device creation and teardown across this binary's
 /// test threads (issues #265 and #412; see the module's own doc comment).
@@ -33,8 +38,8 @@ use std::time::Duration;
 use cubara_render::dissolve::{picked, threshold};
 use cubara_render::TreePlacement;
 use cubara_render::{
-    ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, NodeId, Renderer, Transition, TreeModel,
-    DITHER_FADE,
+    ArenaCapacity, CameraPose, Hud, Leaving, MeshedNode, MorphParams, NodeId, Renderer, Transition,
+    TreeModel, DITHER_FADE,
 };
 use cubara_voxel::{build_mesh_bounded_occluded, BlockId, Chunk, MeshContext};
 
@@ -461,6 +466,131 @@ fn the_gpu_picks_the_pixels_the_cpu_twin_picks() {
         "the new level's share fell"
     );
     assert!(shares[0] < 0.1 && *shares.last().unwrap() > 0.9);
+}
+
+/// `node` with every face in daylight of level `sky`, where the level above
+/// shows `parent` (`docs/LIGHT.md` §6.2).
+fn lit(mut node: MeshedNode, (sky, parent): (u32, u32)) -> MeshedNode {
+    for v in &mut node.mesh.vertices {
+        *v = v.with_sky(sky, parent);
+    }
+    node
+}
+
+/// From beside node 0 and over it, down on its top: all of it 10 to 27
+/// blocks away along the ground, in the rows the eye is in.
+const OVER_IT: CameraPose = CameraPose {
+    eye: glam::DVec3::new(-10.0, 30.0, 8.0),
+    look_dir: glam::Vec3::new(1.0, -0.9, 0.02),
+};
+
+/// **A dissolving pair is lit alike on both sides.** One ground is swapped
+/// for itself, so whatever changes is its light:
+///
+/// - the shade under a wood is the finest level's alone. Past that level's
+///   band it has turned into the daylight the level above shows, although
+///   nothing is drawn morphed, so no frame of its swap shows a change, going
+///   out or coming in;
+/// - short of the band it is there to be seen, or that says nothing;
+/// - two dark meshes are as dark while they dissolve as they are at rest: the
+///   dissolve has a pipeline of its own, with the light in it.
+#[test]
+fn a_dissolving_pair_is_lit_alike_on_both_sides() {
+    let _gpu = gpu_lifecycle::lock();
+    const TEST: &str = "a_dissolving_pair_is_lit_alike_on_both_sides";
+    // Every frame of the finest level's mesh going out for the level above's
+    // and coming in again, with the finest ring's band at `band`.
+    let swaps = |fine: (u32, u32), coarse: (u32, u32), band: (f32, f32)| {
+        let (mut renderer, assets) = offscreen(OVER_IT, Some(DITHER_FADE), TEST)?;
+        renderer.set_late_bands(MorphParams {
+            bands: [Some(band), None, None, None],
+            ..MorphParams::OFF
+        });
+        assert_eq!(renderer.morph(), MorphParams::OFF, "a height moves");
+        let ground = |n, light, rise| {
+            let node = hill(&assets, n, [0, 0, 0], BlockId::STONE, old_top, 8, rise);
+            lit(node, light)
+        };
+        renderer.apply_node_updates([], [ground(1, fine, 0.0)]);
+        draw(&mut renderer, OVER_IT);
+        let mut frames = Vec::new();
+        for (old, new) in [(1, ground(0, coarse, 1.0)), (0, ground(1, fine, 1.0))] {
+            let (drawn, dissolving) = swap_frames(&mut renderer, OVER_IT, id(old), new);
+            assert!(dissolving.iter().any(|&d| d > 0), "nothing dissolved");
+            frames.extend(drawn);
+        }
+        Some(frames)
+    };
+    let (day, shade, dark) = ((15, 15), (4, 15), (4, 4));
+    let (passed, ahead) = ((4.0, 8.0), (100.0, 200.0));
+    let Some(gone) = swaps(shade, day, passed) else {
+        return;
+    };
+    let Some(there) = swaps(shade, day, ahead) else {
+        return;
+    };
+    let Some(cave) = swaps(dark, dark, passed) else {
+        return;
+    };
+    for (what, frames) in [("a shade past its band", &gone), ("a cave", &cave)] {
+        for (i, frame) in frames.iter().enumerate() {
+            let px = changed(&frames[0], frame);
+            assert_eq!(
+                px,
+                0,
+                "{what}, frame {i} of {}: another light",
+                frames.len()
+            );
+        }
+    }
+    let (shaded, darkened) = (changed(&gone[0], &there[0]), changed(&gone[0], &cave[0]));
+    println!("{shaded} px in the shade short of the band, {darkened} px in the cave");
+    assert!(shaded > 5000, "the shade is not seen: {shaded} px");
+    assert!(darkened > 5000, "the cave is not dark: {darkened} px");
+}
+
+/// **A relit node is not a swap.** Light that changes -- an edit's, or that
+/// of an edit beside it -- hands a drawn node over again (`docs/LIGHT.md`
+/// §5.5). It is in its new light, whole, on the frame it lands, and nothing
+/// dissolves: also where the node is said to `rise`, as one is while what it
+/// replaced is still held.
+#[test]
+fn a_relit_node_is_in_its_new_light_at_once() {
+    let _gpu = gpu_lifecycle::lock();
+    const TEST: &str = "a_relit_node_is_in_its_new_light_at_once";
+    let Some((mut renderer, assets)) = offscreen(OVER_IT, Some(DITHER_FADE), TEST) else {
+        return;
+    };
+    let ground = |sky, rise| {
+        let node = hill(&assets, 1, [0, 0, 0], BlockId::STONE, old_top, 8, rise);
+        lit(node, (sky, sky))
+    };
+    renderer.apply_node_updates([], [ground(15, 0.0)]);
+    draw(&mut renderer, OVER_IT);
+    let mut was = draw(&mut renderer, OVER_IT);
+    for (sky, rise) in [(4, 0.0), (15, 1.0), (4, 1.0)] {
+        renderer.apply_node_updates([], [ground(sky, rise)]);
+        let mut frames = Vec::new();
+        while frames.is_empty() || renderer.uploads_pending() > 0 {
+            assert!(frames.len() < 120, "the relit node never landed");
+            frames.push(draw(&mut renderer, OVER_IT));
+            assert_eq!(
+                (renderer.dissolving_draws(), renderer.fades_pending()),
+                (0, 0),
+                "relit to {sky}, rise {rise}: it dissolves"
+            );
+        }
+        let now = draw(&mut renderer, OVER_IT);
+        let px = changed(&was, &now);
+        assert!(px > 5000, "relit to {sky}, rise {rise}: {px} px changed");
+        for (i, frame) in frames.iter().enumerate() {
+            assert!(
+                changed(&was, frame) == 0 || changed(&now, frame) == 0,
+                "relit to {sky}, rise {rise}: frame {i} is in neither light"
+            );
+        }
+        was = now;
+    }
 }
 
 /// Frames until nothing is queued or dissolving.
