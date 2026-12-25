@@ -274,6 +274,18 @@ fn climb(before: i32, own: i32, behind: i32) -> i32 {
     }
 }
 
+/// Four places of a quad `q` wide whose lowest corner is `[x, z]`, on ground that
+/// `climbs` so much over it along x and z: each `[x, up, z]`, read as far above or below
+/// the quad's block as the slope is there, in whole [`STEP`]s.
+fn top_places([x, z]: [i32; 2], q: i32, climbs: [i32; 2]) -> [[i32; 3]; 4] {
+    let part = |far: i32| q / 4 / STEP * STEP + far * q / 2;
+    [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[a, b]| {
+        let up = ((2 * a - 1) * climbs[0] + (2 * b - 1) * climbs[1]) / 4;
+        let up = (up + STEP / 2).div_euclid(STEP) * STEP;
+        [x + part(a), up, z + part(b)]
+    })
+}
+
 /// What the rock of one patch is asked with.
 struct Ask<'a> {
     gen: &'a WorldGen,
@@ -317,12 +329,7 @@ impl<'a> Ask<'a> {
     fn top(&self, [x, z]: [i32; 2], climbs: [i32; 2], blocks: [i32; 2], bands: &mut Vec<Band>) {
         let q = self.q;
         let middle = [x + q / 2, z + q / 2];
-        let part = |far: i32| q / 4 / STEP * STEP + far * q / 2;
-        let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[a, b]| {
-            let up = ((2 * a - 1) * climbs[0] + (2 * b - 1) * climbs[1]) / 4;
-            let up = (up + STEP / 2).div_euclid(STEP) * STEP;
-            [x + part(a), up, z + part(b)]
-        });
+        let four = top_places([x, z], q, climbs);
         let one = [[middle[0], 0, middle[1]]];
         let places: &[[i32; 3]] = if q < 2 * STEP { &one } else { &four };
         self.bands(middle, places, blocks, bands);
@@ -371,7 +378,7 @@ impl<'a> Ask<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{climb, Band, Behind};
+    use super::{climb, top_places, Band, Behind};
 
     /// **A quad climbs as the gentler side of it**, and on the edge of a cliff, a ridge or
     /// in a hollow not at all.
@@ -381,6 +388,20 @@ mod tests {
         assert_eq!(climb(26, 20, 10), -6);
         assert_eq!(climb(20, 20, 90), 0);
         assert_eq!(climb(10, 20, 10), 0);
+    }
+
+    /// **A far top reads the rock as high as the slope is at each of its places**: at one
+    /// height they would mostly be one bed, and not what the slope shows.
+    #[test]
+    fn a_far_top_reads_its_rock_up_the_slope() {
+        let places = top_places([96, -64], 32, [32, -64]);
+        let want = [
+            [104, 8, -56],
+            [120, 24, -56],
+            [104, -24, -40],
+            [120, -8, -40],
+        ];
+        assert_eq!(places, want);
     }
 
     /// **One face stands for two walls only where both show the same beds**, from its
