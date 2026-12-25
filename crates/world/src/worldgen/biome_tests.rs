@@ -319,9 +319,10 @@ fn the_bend_is_small_and_without_steps() {
             let mut last = bend_at(seed, -3_000, z);
             for x in -2_999..3_000 {
                 let b = bend_at(seed, x, z);
-                // Sixteenths a block: no column stands out of its neighbours.
+                // Sixteenths a block. The points are 8 blocks apart and mixed:
+                // taken as they are, one column would stand out of its row.
                 assert!(
-                    (b.t - last.t).abs() <= 3 * 16 && (b.wet - last.wet).abs() <= 16,
+                    (b.t - last.t).abs() <= 8 && (b.wet - last.wet).abs() <= 3,
                     "seed {seed} at {x}, {z}: {last:?} to {b:?}"
                 );
                 most = [most[0].max(b.t.abs()), most[1].max(b.wet.abs())];
