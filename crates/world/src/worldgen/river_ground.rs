@@ -65,6 +65,12 @@ pub const BED_ROOT: f64 = 0.35;
 /// `water + BANK_LIFT` at least.
 pub const LIFT_REACH: f64 = 10.0;
 
+/// **How thick the bank is between still water and a river at another level**,
+/// blocks: a lake's column this near to a river's water that stands a block or more
+/// over or under the lake's is ground. Chosen, not derived: 6 is the least that leaves
+/// no still water within four columns, straight or diagonal, of such a river.
+pub const STILL_BANK: f64 = 6.0;
+
 /// How far past its extent ([`LAKE_REACH`] radii) a lake still pulls a column,
 /// blocks: the prototype's `2.2 r + 60`.
 pub const LAKE_PAD: f64 = 60.0;
@@ -627,7 +633,9 @@ impl Reach {
         }
         // (A node with no water has level -infinity: the nearest node decides.)
         if let Some((_, level)) = best {
-            if r.water.is_none() && r.ground < level {
+            // A river's water under the basin's level is the basin's water: the river has
+            // run into it (it kept a trench of lower water inside the basin, fault B of #354).
+            if r.water.is_none_or(|w| w < level) && r.ground < level {
                 r.water = Some(level);
                 r.dir = 0;
                 r.dry_bed = false;
@@ -661,6 +669,16 @@ impl Reach {
                 // Overlapping lakes: the one with the highest water holds the point
                 // (`hydro::lake_over`), the same answer as the cell's and the line's.
                 if super::hydro::lake_over(&self.lakes, x, z).is_some_and(|w| w.id != l.id) {
+                    continue;
+                }
+                // **The bank toward a river at another level** (§12.32): within
+                // `STILL_BANK` of a river's water that stands a block or more off the
+                // lake's, the lake is drawn in and the column is bank, over both waters.
+                if !l.dry && r.near < STILL_BANK && (r.nearest_level - top).abs() >= 1.0 {
+                    r.ground = top.max(r.nearest_level) + BANK_LIFT;
+                    r.water = None;
+                    r.dir = 0;
+                    r.dry_bed = false;
                     continue;
                 }
                 // The lake's ground is `hydro::lake_ground`, written there once.
