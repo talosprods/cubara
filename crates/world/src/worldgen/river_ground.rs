@@ -131,11 +131,14 @@ impl Seg {
         (gx * gx + gz * gz).sqrt()
     }
 
-    /// No point of the segment lies lower than this over what carries it, blocks (a hair
-    /// under, so that no rounding turns it round).
-    fn least_of_its_own(&self) -> f64 {
-        let end = (self.h - self.g * self.len) - (self.form - self.form_g * self.len);
-        (self.h - self.form).min(end) - 1e-6
+    /// How low the segment's line lies at least, blocks, and how low over what carries it (a
+    /// hair under both, so that no rounding turns them round): a place the form carries `form`
+    /// high sees no point of it under the higher of the first and the second and `form`
+    /// ([`carried`]).
+    fn least(&self) -> (f64, f64) {
+        let end = self.h - self.g * self.len;
+        let own = (self.h - self.form).min(end - (self.form - self.form_g * self.len));
+        (self.h.min(end) - 1e-6, own - 1e-6)
     }
 }
 
@@ -345,7 +348,8 @@ impl Reach {
             if (s.wet && e < NEAR_REACH) || (s.bed && e <= 0.0) {
                 reads.push(idx.len() as u32);
             }
-            let from = mark(s.least_of_its_own() + form, rock);
+            let (line, own) = s.least();
+            let from = mark(line.max(own + form), rock);
             from_least = from_least.min(from);
             e0_most = e0_most.max(s.e0);
             let low = from + bank(BANK_RISE * sv, e, s.e0);
@@ -363,7 +367,7 @@ impl Reach {
             .iter()
             .map(|&(low, k, from)| {
                 let s = &self.segs[idx[k as usize] as usize];
-                let (r2, ci) = s.slope(sv);
+                let (line, own) = s.least();
                 Near1 {
                     x: s.x,
                     z: s.z,
@@ -371,15 +375,11 @@ impl Reach {
                     dz: s.dz,
                     len: s.len,
                     hw: s.hw,
+                    e0: s.e0,
                     low,
                     from,
-                    h: s.h,
-                    g: s.g,
-                    form: s.form,
-                    form_g: s.form_g,
-                    e0: s.e0,
-                    r2,
-                    ci,
+                    line,
+                    own,
                     k,
                 }
             })
@@ -444,17 +444,14 @@ struct Near1 {
     dz: f64,
     len: f64,
     hw: f64,
+    e0: f64,
     /// The least [`mark`] it gives a column of the cell, and that of its line's lowest point
     /// carried there.
     low: f64,
     from: f64,
-    h: f64,
-    g: f64,
-    form: f64,
-    form_g: f64,
-    e0: f64,
-    r2: f64,
-    ci: f64,
+    /// [`Seg::least`].
+    line: f64,
+    own: f64,
     k: u32,
 }
 
@@ -478,9 +475,11 @@ impl Climb {
 
     /// How much a line's [`mark`] at a point lies over the one the list was made with, at
     /// least and at whatever height: a mountain's form carries it `form` high there and not
-    /// quite as high as the cell's middle, and the rock's tilt is not quite the cell's.
+    /// quite as high as the cell's middle, and the rock's tilt is not quite the cell's. (Where
+    /// the form carries the point higher, not every line comes along: one that lies on higher
+    /// land still stands where it is.)
     fn apart(&self, form: f64, rock: Option<(&Stack, i64)>) -> f64 {
-        let higher = form - self.form;
+        let higher = (form - self.form).min(0.0);
         let (Some((own, [least, most])), Some((_, tilt))) = (self.tilt, rock) else {
             return higher;
         };
@@ -533,6 +532,8 @@ fn carried(line: f64, of_line: f64, form: f64) -> f64 {
 thread_local! {
     /// How many climbs this thread worked out.
     pub(crate) static CLIMBS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many lines its searches weighed at the point itself, having passed the list's bound.
+    pub(crate) static WEIGHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Where a climb of `cost` from the line at `line` ends, blocks above the sea: through the
@@ -663,14 +664,15 @@ impl Reach {
             }
             return best;
         }
-        // The mark a segment's least must stay under to give the point no more than `up`.
-        let apart = climb.apart(form, rock);
+        // The mark a segment's least must stay under to give the point no more than `up`; by the
+        // list's own marks `apart` less.
         let beyond = |up: f64| {
             if up == f64::MAX {
                 return f64::INFINITY; // Nothing is held yet.
             }
-            mark(up + 1.0 / 256.0, rock) + BOUND_SLACK - apart
+            mark(up + 1.0 / 256.0, rock) + BOUND_SLACK
         };
+        let apart = climb.apart(form, rock);
         let hint = climb.last.load(Relaxed);
         if (hint as usize) < self.segs.len() {
             if let Some(p) = self.pull(&self.segs[hint as usize], climb.sv, (x, z), form, rock) {
@@ -678,10 +680,10 @@ impl Reach {
             }
         }
         let mut most = beyond(up);
-        let mut reach = climb.reach_for(most - climb.from_least);
+        let mut reach = climb.reach_for(most - apart - climb.from_least);
         let rise = BANK_RISE * climb.sv;
         for (n, o) in climb.ord.iter().enumerate() {
-            if o.low >= most {
+            if o.low >= most - apart {
                 if n < climb.sorted {
                     break;
                 }
@@ -695,25 +697,25 @@ impl Reach {
             if n2 > lim * lim {
                 continue;
             }
+            // What the segment gives at best here, from its lowest point and its nearest: by the
+            // list's mark, and then by its own at this very point. Not under what is held, so no
+            // more of it.
+            let cost = bank(rise, (n2.max(0.0).sqrt() - o.hw).max(0.0), o.e0);
+            if o.from + cost >= most - apart {
+                continue;
+            }
+            #[cfg(test)]
+            WEIGHED.set(WEIGHED.get() + 1);
+            if mark(o.line.max(o.own + form), rock) + cost >= most {
+                continue;
+            }
             let gi = climb.idx[o.k as usize];
-            let q2 = (px * px + pz * pz - a * a).max(0.0);
-            let n2 = q2 + (a - an) * (a - an);
-            if n2 > PAD * PAD {
+            let Some(p) = self.pull(&self.segs[gi as usize], climb.sv, (x, z), form, rock) else {
                 continue;
-            }
-            // What the segment gives at best here, from its lowest point and
-            // its nearest: not under what is held, so no more of it.
-            let en = (n2.sqrt() - o.hw).max(0.0);
-            if o.from + bank(rise, en, o.e0) >= most {
-                continue;
-            }
-            let b = (a + (o.r2 + q2 * (o.ci - 1.0)).sqrt()).clamp(0.0, o.len);
-            let e = ((q2 + (a - b) * (a - b)).sqrt() - o.hw).max(0.0);
-            let line = carried(o.h - o.g * b, o.form - o.form_g * b, form);
-            let p = climbed(line, bank(rise, e, o.e0), rock);
+            };
             if consider(gi, p, &mut up, &mut best) {
                 most = beyond(up);
-                reach = climb.reach_for(most - climb.from_least);
+                reach = climb.reach_for(most - apart - climb.from_least);
             }
         }
         if best != NO_SEG {
