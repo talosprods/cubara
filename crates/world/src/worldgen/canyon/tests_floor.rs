@@ -13,8 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::floor::{
-    self, by_a_pool, draw, Down, FloorKind, Floors, Under, Water, Wet, ASIDE, COMES_DOWN, CUT,
-    NEVER, READS,
+    self, by_a_pool, draw, Down, FloorKind, Floors, Under, Water, Wet, ASIDE, CUT, NEVER, READS,
 };
 use super::ground::{ground_alone, Shaped};
 use super::tests_walls::{canyon_in, fixture, fixture_in, Fixture, SEED};
@@ -1677,12 +1676,12 @@ fn it_hangs_nowhere(c: &Floored, w: &Waters) {
     );
     let high = w.runs_down.iter().max_by_key(|step| step.0);
     assert!(
-        high.is_none_or(|step| step.0 <= COMES_DOWN + 2),
+        high.is_none_or(|step| step.0 <= 4),
         "{}: it runs down at once: {high:?}",
         c.what
     );
     assert!(
-        w.sheer.0 <= (COMES_DOWN + 1) * 256,
+        w.sheer.0 <= 3 * 256,
         "{}: the floor drops {:.1} blocks at {:?}",
         c.what,
         f64::from(w.sheer.0) / 256.0,
@@ -2330,8 +2329,7 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
                             highest = highest.max(step);
                             assert!(high.runs || step <= 2, "{step} of still water: {said:?}");
                             if (into, more) == first {
-                                let most = COMES_DOWN + 2;
-                                assert!(step <= most, "{step} blocks at once: {said:?}");
+                                assert!(step <= 4, "{step} blocks at once: {said:?}");
                             }
                         }
                     }
