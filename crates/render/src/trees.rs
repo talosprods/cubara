@@ -77,6 +77,8 @@ pub struct TreePlacement {
 pub struct TreeShapes {
     pub heights: RangeInclusive<i32>,
     pub canopy_radius: i32,
+    /// Whether there are models of boxes ([`forms`](Self::forms)).
+    pub boxes: bool,
 }
 
 impl TreeShapes {
