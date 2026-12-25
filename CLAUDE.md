@@ -149,8 +149,9 @@ standing permission** (2026-11-10). Check the conditions; do not ask him again, 
 not decide that they do not apply tonight. It covers only the *action* he allowed.
 
 **Every machine gets on with its own work** (2026-12-25: *"Soms heb ik er 1 en wil ik
-daar gwn ver mee komen"*). There is no division of work between the laptops. Never
-wait for one that is off or has a queue: do it here, or on GitHub.
+daar gwn ver mee komen"*). Never wait for one that is off or has a queue: do it here,
+or on GitHub. The Windows laptop is the strongest: use all of it when it is on, unless
+he is playing, but it does not stay on for weeks or run benchmark after benchmark.
 
 **The Mac has to stay usable while he works on it** (2026-12-23): 8 GB, and it went down
 under our builds. Heavy things run there one at a time, when he is not using it.
@@ -178,9 +179,8 @@ the last.
 afterwards what you closed. Never Teams: it has to stay active (2026-12-23).
 
 **The Linux laptop's power state.** He installed `/etc/sudoers.d/claude-power`
-himself, so a session there may turn the display off, suspend the laptop with a
-timed wake, or power it off. It covers `rtcwake`, `systemctl suspend` and `systemctl
-poweroff` (check with `sudo -n -l`); every other `sudo` goes to him.
+himself, so a session there may use `rtcwake`, `systemctl suspend` and `systemctl
+poweroff` (check with `sudo -n -l`). Every other `sudo` goes to him.
 
 **Usage is his to steer** (2026-12-25: *"Ik geef wel instructies over usage"*). It is
 one budget for every session. There is no standing pace and no limit on agents.
@@ -242,9 +242,9 @@ Repo facts:
 - **A PR's branch holds the current `main` when it merges.** If `main` moved, merge
   it in or rebase, and wait for green on the result: two PRs that each passed
   against an older `main` are not proof that they pass together.
-- **No approving review is required**: the lead reviews every agent's PR, CI is the gate.
-- `gh` is authenticated as `talosprods`; use it instead of asking the owner to click.
-  PR bodies go through `--body-file <path>`: PowerShell mangles multi-line strings.
+- The lead reviews every agent's PR; no approving review is required. `gh` is signed
+  in as `talosprods`: use it rather than asking him to click. PR bodies go through
+  `--body-file <path>`: PowerShell mangles multi-line strings.
 
 ## Performance: report it per feature
 
@@ -257,4 +257,4 @@ Repo facts:
 
 In small scenes FPS is noisy and climbs as the clocks rise (the warm-up is at least
 200 frames and 1 s, `BENCHMARKS.md` ⁷⁵), so compare **CPU per frame** until a feature
-makes the scene heavy. Windows rows need no asking; for the M3, see above.
+makes the scene heavy. For the M3, see "Standing permissions".
