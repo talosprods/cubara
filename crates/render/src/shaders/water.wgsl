@@ -229,6 +229,7 @@ override edge_wide: f32 = 5.0;
 override streaks: f32 = 0.24;
 override fall_shade: f32 = 0.5;
 override fall_alpha: f32 = 1.0;
+override run_alpha: f32 = 0.88;
 override strands_alpha: f32 = 0.85;
 override mist_alpha: f32 = 0.5;
 // The mean colour of the still water's tile, linear: a river is the colour of
@@ -237,10 +238,6 @@ override water_r: f32 = 0.03;
 override water_g: f32 = 0.14;
 override water_b: f32 = 0.40;
 
-// Foam's own colour and that of water that breaks, linear. Chosen: a light
-// blue, and white a little toward the sky's.
-const FOAM_COLOUR: vec3<f32> = vec3<f32>(0.37, 0.61, 0.83);
-const WHITE: vec3<f32> = vec3<f32>(0.86, 0.93, 1.0);
 // Over how much of the pattern foam comes up from nothing to whole, so that a
 // patch has a pale heart and no hard rim; and mist, which has none at all.
 const FOAM_RISE: f32 = 0.28;
@@ -527,7 +524,14 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let ray = ray_to(in.clip_pos);
     let color = hazed(foamy * light, ray, in.haze_alpha.x, in.haze_color);
     let through = alpha_through(in.clip_pos, ray, in.haze_alpha.y, 1.0 - run);
-    let body = select(mix(through, max(through, fall_alpha), run) * in.cell.z, 0.0, bare);
+    // What runs does not ask how far behind it the ground is: under a sheet that
+    // slants that jumps by a block at every step, and drew the steps. It is as
+    // dense as `run_alpha` all over, and clear only where it is thin. Where it
+    // still barely runs it comes to that from a lake's own, so no line shows.
+    // From under water the vertex's own alpha stays (`alpha_through`).
+    let steady = select(clamp(run * 15.0 / 2.0, 0.0, 1.0), 0.0, uw_haze > 0.0);
+    let own = mix(through, max(in.haze_alpha.y, run_alpha), steady);
+    let body = select(mix(own, max(own, fall_alpha), run) * in.cell.z, 0.0, bare);
     var foams = select(foam_alpha, strands_alpha, sheet == STRANDS);
     foams = select(foams, mist_alpha, sheet == MIST);
     return vec4<f32>(color, max(body, foam * foams));

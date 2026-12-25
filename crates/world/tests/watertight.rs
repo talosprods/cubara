@@ -480,6 +480,7 @@ fn the_check_sees_a_t_junction_short_ones_and_split_copies() {
         vertices: m.vertices.clone(),
         indices: m.indices.clone(),
         face_indices: m.face_indices,
+        ..Default::default()
     };
     r.vertices[1] = r.vertices[1].with_rest_corner(false, false);
     r.vertices[2] = r.vertices[2].with_rest_corner(false, true);
@@ -505,6 +506,7 @@ fn the_check_sees_a_t_junction_short_ones_and_split_copies() {
         vertices: m.vertices.clone(),
         indices: m.indices.clone(),
         face_indices: m.face_indices,
+        ..Default::default()
     };
     // (2, 0): turned to the other quad's; (2, 2): turned, but not to it.
     r.vertices[1] = r.vertices[1].with_rest_corner(false, false);
