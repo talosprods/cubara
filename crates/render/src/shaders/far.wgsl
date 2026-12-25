@@ -37,11 +37,13 @@ struct Params {
     // What a face of water shows (issue #342): the mean of the texture the
     // voxels' water wears.
     water_color: vec4<f32>,
-    // What the stone of a face of a giant canyon's rock shows, by colour
+    // What the stone of a face of coloured rock shows, by colour
     // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
-    // rock wears. After those eight, what lies loose on its floor
+    // rock wears. After those eleven, what lies loose on a canyon's floor
     // (`cubara_voxel::rock::LOOSE`).
-    rock_color: array<vec4<f32>, 13>,
+    rock_color: array<vec4<f32>, 16>,
+    // The mean of all rock, of which a face of rock has its share.
+    rock_mean: vec4<f32>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
     // `far_trees.rs`'s `TintGpu`): `.x` the trunk heights in use, `.yzw` the
     // fade (`fade.wgsl`); per height its density where every column may grow
@@ -64,11 +66,13 @@ struct Params {
 
 // One face, packed (`far.rs`'s `FarFace::pack`).
 struct Face {
-    // i0:6 j0:6 i1:6 j1:6 dir:3 border:1 water:1
+    // i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4
     word0: u32,
-    // top + 8192 : 14, rise : 14, surface : 4
+    // top + 8192 : 14, rise : 14, surface : 4; a top has no rise, and in its place how
+    // much of the mean of all is in its rock, in 31sts
     word1: u32,
-    // surface:8 soil:8 open:8 trees:8, each in 255ths
+    // surface:8 soil:8 open:8 trees:8, each in 255ths; a wall has no trees, and in
+    // their place that share of the mean
     word2: u32,
 };
 
@@ -143,7 +147,7 @@ fn vs_main(
     // of one. It stands at its water top, is drawn `WATER_SURFACE` above
     // that, and shows the water's colour.
     // What the face is made of (`FarFace::pack`): 0 ground whose stone is
-    // plain stone, 1 water, 2 to 9 ground whose stone is a canyon's rock of
+    // plain stone, 1 water, 2 to 12 ground whose stone is the rock of
     // colour `kind - 2`.
     let kind = word0 >> 28u;
     let water = kind == KIND_WATER;
@@ -337,7 +341,8 @@ fn vs_main(
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
-    let colour = select(face_colour(dir, word2, kind, wears) * face_open(word2), params.water_color.rgb, water);
+    let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & 31u) / 31.0;
+    let colour = select(face_colour(dir, word2, kind, wears, mean) * face_open(word2), params.water_color.rgb, water);
     // A side of water is lit as its surface is: from here it is a river's step from one
     // block down to the next, and lit as a wall it drew a dark line across the water.
     let looks = BLOCK_FACE[select(dir, DIR_TOP, water)];
@@ -452,18 +457,18 @@ fn tree_tint(p: vec3<f32>, wooded: f32, quad: f32) -> vec4<f32> {
 // what level 0's risers facing its way are made of (issue #423 decision 2);
 // a top's is the surface block, or the floor of a pit level 0 shows from
 // above there (`WorldGen::top_layer`).
-fn face_colour(dir: u32, word2: u32, kind: u32, wears: u32) -> vec3<f32> {
+fn face_colour(dir: u32, word2: u32, kind: u32, wears: u32, mean: f32) -> vec3<f32> {
     let surface = f32(word2 & 0xFFu) / 255.0;
     let soil = f32((word2 >> 8u) & 0xFFu) / 255.0;
     var shown = select(params.side_color.rgb, params.top_color.rgb, dir == DIR_TOP);
     if wears != 0u && wears != SURFACE_LUSH {
-        shown = params.rock_color[min(wears + 7u, 12u)].rgb;
+        shown = params.rock_color[min(wears + 10u, 15u)].rgb;
     }
-    // The stone under it: plain, or a giant canyon's rock in its layer's
-    // colour (`FarFace::rock`).
+    // The stone under it: plain, or the rock of its layer in that rock's
+    // colour (`FarFace::rock`) with its share of the `mean` of all rock.
     var stone = params.stone_color.rgb;
     if kind >= KIND_ROCK {
-        stone = params.rock_color[min(kind - KIND_ROCK, 7u)].rgb;
+        stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);
     }
     return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);
 }

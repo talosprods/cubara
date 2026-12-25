@@ -32,7 +32,14 @@ fn ridge(x0: i32, half: i32, height: i32) -> impl Fn(i32, i32) -> i32 {
 
 /// Flat inland ground and inland land field: only the noise.
 fn plain(seed: u64, min: [i32; 2], max: [i32; 2]) -> ClimateView {
-    ClimateView::over_with(seed, &|_, _| 0.5, &|_, _| 0, min, max)
+    ClimateView::over_with(
+        ClimateRules::AS_BUILT,
+        seed,
+        &|_, _| 0.5,
+        &|_, _| 0,
+        min,
+        max,
+    )
 }
 
 #[test]
@@ -49,6 +56,7 @@ fn climate_is_continuous() {
         for case in 0..2 {
             let g: &dyn Fn(i32, i32) -> i32 = if case == 0 { &flat } else { &ranged };
             let view = ClimateView::over_with(
+                ClimateRules::AS_BUILT,
                 seed,
                 &|x, z| sampler.sample(x, z).0,
                 g,
@@ -90,6 +98,8 @@ fn altitude_cools_at_the_lapse_rate() {
         amp: 0,
         wet: 500,
         wet_amp: 0,
+        inland: 0,
+        lapse: LAPSE_AS_BUILT,
     };
     assert_eq!(c.t_at(SEA_LEVEL), 1450);
     assert_eq!(c.t_at(SEA_LEVEL + 2000), 150);
@@ -104,6 +114,8 @@ fn spawn_rule_is_temperate_only() {
         amp: 0,
         wet,
         wet_amp: 0,
+        inland: 0,
+        lapse: LAPSE_AS_BUILT,
     };
     assert!(c(1450, 500).is_temperate(SEA_LEVEL));
     assert!(!c(1450, 349).is_temperate(SEA_LEVEL), "dry");
@@ -133,6 +145,8 @@ fn temperate_between_is_temperate_at_some_height_between() {
             amp: 0,
             wet: 350 + pick(23, k, 3),
             wet_amp: 0,
+            inland: 0,
+            lapse: LAPSE_AS_BUILT,
         };
         let lo = SEA_LEVEL + 500 + pick(24, k, 700);
         let hi = lo + pick(25, k, 300) + 300;
@@ -165,12 +179,12 @@ fn a_lattice_point_turned_down_by_its_noise_is_never_temperate() {
                 pick(31, k + seed as i64, 40_000) * LATTICE,
                 pick(32, k + seed as i64, 40_000) * LATTICE,
             );
-            let may = may_be_temperate_above_sea(seed, x, z);
+            let may = may_be_temperate_above_sea(ClimateRules::AS_BUILT, seed, x, z);
             for m in 0..6 {
                 let c = (m as f64 - 2.0) * 0.1; // -0.2 to 0.3: sea, coast, inland
                 let ground = (m * 600) * 256;
                 let shadow = [0, 400, 1000][m as usize % 3] * 256;
-                let point = at_point(seed, x, z, c, ground, shadow);
+                let point = at_point(ClimateRules::AS_BUILT, seed, x, z, c, ground, shadow);
                 let somewhere = point.is_temperate_between(SEA_LEVEL, SEA_LEVEL + 4000);
                 assert!(
                     may || !somewhere,
@@ -190,7 +204,7 @@ fn a_lattice_point_turned_down_by_its_noise_is_never_temperate() {
     for k in 0..200i64 {
         let (x, z) = (pick(33, k, 40_000) * LATTICE, pick(34, k, 40_000) * LATTICE);
         assert_eq!(
-            at_point(1000, x, z, 0.5, 0, 0).t_sl,
+            at_point(ClimateRules::AS_BUILT, 1000, x, z, 0.5, 0, 0).t_sl,
             t_sl_at(1000, x as f64, z as f64)
         );
     }
@@ -337,8 +351,17 @@ fn the_lee_side_is_drier_behind_a_ridge() {
             let key = k + 100 * seed as i64;
             let (x0, z0) = (pick(41, key, 2_000_000), pick(42, key, 2_000_000));
             let g = ridge(x0, 12_000, 2000);
-            let view =
-                |x: i32| ClimateView::over_with(seed, &|_, _| 0.5, &g, [x, z0], [x, z0]).at(x, z0);
+            let view = |x: i32| {
+                ClimateView::over_with(
+                    ClimateRules::AS_BUILT,
+                    seed,
+                    &|_, _| 0.5,
+                    &g,
+                    [x, z0],
+                    [x, z0],
+                )
+                .at(x, z0)
+            };
             let (up, down) = (view(x0 - 20_000), view(x0 + 20_000));
             total += 1;
             worst = worst.min(up.wet - down.wet);
@@ -353,18 +376,57 @@ fn the_lee_side_is_drier_behind_a_ridge() {
     );
 }
 
+/// One crossing of [`lee_share`]: how much drier it is 20 km behind the crest
+/// than 20 km in front, what the shadow took behind, the humidity there, and how
+/// far the crest stands over that place.
+struct Crossing {
+    d: i32,
+    shadow: i32,
+    wet: i32,
+    stands: i32,
+}
+
+#[test]
+fn a_range_dries_the_land_behind_it() {
+    // The rule itself (BIOMES.md §4.4): the same place with and without the
+    // shadow's term, 20 km behind a crest 400 blocks over it.
+    let (.., crossings) = lee_share(ClimateRules::BIOMES, &SEEDS[..4], 130, 40);
+    let behind: Vec<&Crossing> = crossings.iter().filter(|c| c.stands >= 400).collect();
+    let dried = behind
+        .iter()
+        .filter(|c| c.shadow >= 150 || c.wet < 150)
+        .count();
+    eprintln!("behind a range: {dried} of {} dried", behind.len());
+    assert!(behind.len() >= 100, "only {} crossings", behind.len());
+    assert!(
+        dried * 100 >= behind.len() * 95,
+        "{dried} of {}",
+        behind.len()
+    );
+}
+
 /// Crests of the ground of map level 0 along +x on real ranges, and the humidity
 /// 20 km upwind and downwind of each: `(drier by 150, crossings, worst, what the
 /// shadow took downwind)`. A crossing is a crest of the ground with its rise (what
 /// the climate reads): at least 600 blocks high and 400 higher than the ground 12
 /// km to either side, with land 20 km to either side of it; at most `per_seed`
 /// of them on each of `seeds`, from rows 6.7 km apart.
-fn lee_share(seeds: &[u64], rows: i32, per_seed: i32) -> (i32, i32, i32, Vec<(i32, i32)>) {
+fn lee_share(
+    rules: ClimateRules,
+    seeds: &[u64],
+    rows: i32,
+    per_seed: i32,
+) -> (i32, i32, i32, Vec<Crossing>) {
     let (mut total, mut drier, mut worst) = (0, 0, i32::MAX);
-    let mut diffs: Vec<(i32, i32)> = Vec::new();
+    let mut diffs: Vec<Crossing> = Vec::new();
     for &seed in seeds {
         let mut found = 0;
         let maps = Maps::new(seed);
+        let maps = if rules == ClimateRules::BIOMES {
+            maps.with_biomes()
+        } else {
+            maps
+        };
         for row in 0..rows {
             let z = -1_000_000 + row * 6_700;
             let heights = maps.view(0, [-1_100_000, z], [1_100_000, z]);
@@ -385,6 +447,7 @@ fn lee_share(seeds: &[u64], rows: i32, per_seed: i32) -> (i32, i32, i32, Vec<(i3
                     if land(up) && land(down) {
                         let d = wet(up) - wet(down);
                         let bare = ClimateView::over_with(
+                            rules,
                             seed,
                             &|x, z| maps.land_field(x, z).0,
                             &|_, _| 0,
@@ -393,7 +456,12 @@ fn lee_share(seeds: &[u64], rows: i32, per_seed: i32) -> (i32, i32, i32, Vec<(i3
                         )
                         .at(down, z)
                         .wet;
-                        diffs.push((d, bare - wet(down)));
+                        diffs.push(Crossing {
+                            d,
+                            shadow: bare - wet(down),
+                            wet: wet(down),
+                            stands: c - h(down),
+                        });
                         total += 1;
                         found += 1;
                         drier += (d >= 150) as i32;
@@ -417,7 +485,7 @@ fn the_lee_side_is_drier() {
     // the crossings are 150 per-mille drier behind, against 26% with no shadow at
     // all; the threshold is 55%. The issue's 80% is NOT met: the big set below
     // measures 67% (406 of 602) at three quarters.
-    let (drier, total, worst, _) = lee_share(&SEEDS[..4], 130, 40);
+    let (drier, total, worst, _) = lee_share(ClimateRules::AS_BUILT, &SEEDS[..4], 130, 40);
     eprintln!("lee side (small): {drier} of {total} drier by 150 (worst {worst})");
     assert!(total >= 100, "only {total} crossings");
     assert!(
@@ -429,14 +497,14 @@ fn the_lee_side_is_drier() {
 #[test]
 #[ignore = "the issue's 80% on 500 crossings: measured 67% (406 of 602) at three quarters, not met; run with --ignored"]
 fn the_lee_side_is_drier_on_500_crossings() {
-    let (drier, total, worst, diffs) = lee_share(&SEEDS, 400, 80);
+    let (drier, total, worst, diffs) = lee_share(ClimateRules::AS_BUILT, &SEEDS, 400, 80);
     eprintln!("lee side: {drier} of {total} drier by 150 (worst {worst})");
     // d = upwind minus downwind; the shadow's part of it is `s`. A factor f times
     // as big (cap c) would give d - s + min(c, f s).
     for (f, cap) in [(0, 600), (1, 600), (2, 600), (4, 600)] {
         let n = diffs
             .iter()
-            .filter(|&&(d, s)| d - s + (s * f).min(cap) >= 150)
+            .filter(|c| c.d - c.shadow + (c.shadow * f).min(cap) >= 150)
             .count();
         eprintln!("  shadow x{f}, cap {cap}: {n} of {}", diffs.len());
     }
@@ -455,6 +523,7 @@ fn a_range_dries_only_downwind() {
     let (x0, z0) = (0, 0);
     let with = |x| {
         ClimateView::over_with(
+            ClimateRules::AS_BUILT,
             seed,
             &|_, _| 0.5,
             &ridge(x0, 12_000, 2000),
@@ -477,9 +546,16 @@ fn a_range_dries_only_downwind() {
 #[test]
 fn the_shadow_saturates_and_the_sea_casts_none() {
     let wet = |seed: u64, z: i32, g: &dyn Fn(i32, i32) -> i32| {
-        ClimateView::over_with(seed, &|_, _| 0.5, g, [20_000, z], [20_000, z])
-            .at(20_000, z)
-            .wet
+        ClimateView::over_with(
+            ClimateRules::AS_BUILT,
+            seed,
+            &|_, _| 0.5,
+            g,
+            [20_000, z],
+            [20_000, z],
+        )
+        .at(20_000, z)
+        .wet
     };
     // A place whose humidity leaves room for the whole shadow.
     let (seed, z) = SEEDS
@@ -512,7 +588,14 @@ fn every_height_is_read_once() {
         reads.set(reads.get() + 1);
         0
     };
-    let view = ClimateView::over_with(1000, &|_, _| 0.5, &g, [0, 0], [100 * 256 - 1, 0]);
+    let view = ClimateView::over_with(
+        ClimateRules::AS_BUILT,
+        1000,
+        &|_, _| 0.5,
+        &g,
+        [0, 0],
+        [100 * 256 - 1, 0],
+    );
     let _ = view.at(5, 5);
     // Two rows (z = 0 and the next lattice row), each 101 points + 128 upwind.
     assert_eq!(reads.get(), 2 * (101 + 128));
@@ -550,6 +633,7 @@ fn the_view_is_the_lattice_interpolated_in_integers() {
 fn the_fields_stay_in_their_ranges() {
     for seed in SEEDS {
         let view = ClimateView::over_with(
+            ClimateRules::AS_BUILT,
             seed,
             &|x, z| ((x + z) / 40_000.0).sin_free(),
             &ridge(0, 30_000, 4000),
@@ -599,7 +683,7 @@ fn at_point_with_t(t_wanted: i32) -> Climate {
     for seed in 0..2000u64 {
         for k in 0..50 {
             let (x, z) = (k * 256 * 97, 0);
-            let c = at_point(seed, x, z, 0.5, 0, 0);
+            let c = at_point(ClimateRules::AS_BUILT, seed, x, z, 0.5, 0, 0);
             if (c.t_sl - t_wanted).abs() <= 3 {
                 return c;
             }
@@ -635,6 +719,7 @@ fn climate_is_bit_identical() {
     let near = NearSeas::over([0, 0], [256 * 256, 256 * 256]);
     let sampler = LandSampler::new(&field, &near);
     let view = ClimateView::over_with(
+        ClimateRules::AS_BUILT,
         seed,
         &|x, z| sampler.sample(x, z).0,
         &rolling,

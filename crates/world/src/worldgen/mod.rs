@@ -13,6 +13,9 @@ use cubara_voxel::{
     AnisoChunk, BlockId, BlockRegistry, Chunk, FluidState, OreRegistry, StructureRegistry, NO_WATER,
 };
 
+pub mod biome;
+#[cfg(test)]
+mod biome_tests;
 pub mod canyon;
 mod caves;
 pub mod climate;
@@ -1094,6 +1097,9 @@ pub struct WorldGen {
     /// ([`over_test_land`](Self::over_test_land)), and where the land is asked as it lay
     /// before any of it sank into one ([`sinkholes`]).
     cracks: Option<CrackCaves>,
+    /// The table of biomes, in a world that has them
+    /// ([`with_biomes`](Self::with_biomes)). Off in the game.
+    biomes: Option<std::sync::Arc<biome::Biomes>>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -1193,9 +1199,39 @@ impl WorldGen {
             rock,
             columns: None,
             cracks,
+            biomes: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
+    }
+
+    /// **The switch of `docs/BIOMES.md`**, off in the game until its step 8: the
+    /// climate by [`ClimateRules::BIOMES`](climate::ClimateRules::BIOMES), so
+    /// the water on it too, and a biome for every column. Without it not one bit
+    /// differs. Asked where a generator is made, before any job's share of it.
+    pub fn with_biomes(self, biomes: std::sync::Arc<biome::Biomes>) -> Self {
+        let mut with = Self::with_maps(self.seed, self.maps.with_biomes());
+        with.biomes = Some(biomes);
+        // A generator without caves (the picture tests' land) keeps none.
+        if self.cracks.is_none() {
+            with.cracks = None;
+        }
+        #[cfg(feature = "test-land")]
+        {
+            with.test_land = self.test_land;
+        }
+        with
+    }
+
+    /// The biome of a column, or `None` in a world without them: by the ground
+    /// this generator has there (a far patch's own for a far quad).
+    pub fn biome_at(&self, x: i32, z: i32) -> Option<biome::BiomeId> {
+        let biomes = self.biomes.as_ref()?;
+        Some(biomes.pick(
+            &self.maps.climate_at(x, z),
+            self.surface_height(x, z),
+            biome::bend_at(self.maps.seed(), x, z),
+        ))
     }
 
     /// This seed over **the old land**, the frozen formula of the picture
@@ -1324,6 +1360,7 @@ impl WorldGen {
             rock: self.rock.clone(),
             columns: None,
             cracks: self.cracks.clone(),
+            biomes: self.biomes.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1416,6 +1453,7 @@ impl WorldGen {
             rock: self.rock.clone(),
             columns: None,
             cracks: self.cracks_with_sinkholes(min, max),
+            biomes: self.biomes.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -2168,19 +2206,30 @@ impl WorldGen {
             cover: c.cover,
             bank: None,
         };
-        match self.pit_from_above(x + c.at[0] as i32, z + c.at[1] as i32, column, rocks) {
-            Some(floor) => floor,
-            None => match self.layer_at(top, c.cover, wet, top) {
-                GroundLayer::Surface => rocks.blocks.surface(c.cover),
-                GroundLayer::Soil => rocks.blocks.soil,
-                // The rock of the picked column's own top block, which level 0 shows
-                // from above; the cell's top may be another height.
-                GroundLayer::Stone => {
-                    let row = if rocks.in_layers() { c.top } else { top };
-                    let [x, z] = rocks.column([x, z], c.at);
-                    rocks.stone([x, top, z], row)
-                }
-            },
+        // Rock in layers. What level 0 shows from above there can lie farther above or
+        // under the cell than the cell is wide: the rim of a cliff, the floor of a pit.
+        // Its rock would be a speck of another colour on the wall; the cell shows the
+        // rock of its own height, as level 0's wall does.
+        let far_off = (c.top - top).abs() > covered.len().isqrt() as i32;
+        let rock_at = |row: i32| {
+            let [x, z] = rocks.column([x, z], c.at);
+            rocks.stone([x, top, z], row)
+        };
+        let from_above = [x + c.at[0] as i32, z + c.at[1] as i32];
+        if let Some(floor) = self.pit_from_above(from_above[0], from_above[1], column, rocks) {
+            let layer = self.layer_at(c.surface, c.cover, column.water_top.is_some(), c.top);
+            let of_rock = rocks.in_layers() && layer == GroundLayer::Stone;
+            return if of_rock && far_off {
+                rock_at(top)
+            } else {
+                floor
+            };
+        }
+        match self.layer_at(top, c.cover, wet, top) {
+            GroundLayer::Surface => rocks.blocks.surface(c.cover),
+            GroundLayer::Soil => rocks.blocks.soil,
+            GroundLayer::Stone if rocks.in_layers() && !far_off => rock_at(c.top),
+            GroundLayer::Stone => rock_at(top),
         }
     }
 

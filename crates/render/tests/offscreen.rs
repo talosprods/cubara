@@ -528,6 +528,7 @@ fn rebase_cost_report() {
             water: false,
             rock: 0,
             surface: 0,
+            mean: 0,
         })
         .collect();
     let mut far_patches = 0usize;

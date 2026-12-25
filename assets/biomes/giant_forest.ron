@@ -1,0 +1,10 @@
+// Stone stands in for a bed of gravel (step 3); the oak for oak 5, giant 3 and
+// birch 2 (step 5).
+Biome(
+    name:   "cubara:giant_forest",
+    at:     Climate(t: 1300, wet: 700),
+    ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 4),
+    patch:  None,
+    bed:    "cubara:stone",
+    trees:  (share: 650, mix: [("cubara:oak", 1)]),
+)

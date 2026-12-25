@@ -669,7 +669,10 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
   `land_that_lies_ill_is_refused_whatever_lies_under_it`, `the_valleys_of_a_jobs_sinkholes_are_made_ready`, `no_floor_lies_under_the_sea`,
   `a_job_finds_its_sinkholes_decided_after_others` (this one was in the code: a job took a node for decided that was only looked at for another).
   `a_node_only_looked_at_is_decided_by_the_next_job` asks the same of every pair of nodes beside each other.
-- Triangles, and the chunks that have both a cave's face and the open air's (for LIGHT's step 7): @CENSUS@
+- Triangles of the voxel nodes (`geometry_census`, radius 12) at the chunk columns (-737, -416), (-1000, -164), (-996, -168) and (224, -160), before and after: 1.57, 1.41, 1.35 and
+  1.44 million, and 0.50, 0.52, 0.53 and 0.55 million. Under the ground 74 to 77% of them before, 28 to 35% after.
+- Chunks with both a cave's face and the open air's, of those with a face (for LIGHT's step 7), before and after: valley 12.9% and 2.2%, pass 12.0% and 1.9%, peak 12.2% and 1.5%,
+  start 11.7% and 1.1%, low land 11.5% and 0.4%, canyon 10.6% and 0.6%.
 
 **Step 6. Lakes, streams and drowned caves.** A new `WORLDGEN_VERSION`.
 - Sees: a lake in a room, a stream along a gallery from pool to pool, a hole in a lake's bed with a cave full of water under it.

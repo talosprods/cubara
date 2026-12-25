@@ -1,0 +1,10 @@
+// Above the tree line, where trees grow lower down (docs/BIOMES.md §6.2).
+// Stone stands in for a bed of gravel until that block comes (step 3).
+Biome(
+    name:   "cubara:alpine_meadow",
+    at:     AboveTheTrees,
+    ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 1),
+    patch:  None,
+    bed:    "cubara:stone",
+    trees:  (share: 0, mix: []),
+)

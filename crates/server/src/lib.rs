@@ -813,7 +813,12 @@ impl Server {
     /// coarse ground, and the fine ground only for what is left.
     fn is_temperate_land(&self, cx: i32, cz: i32) -> bool {
         let maps = self.world.maps();
-        if !cubara_world::climate::may_be_temperate_above_sea(maps.seed(), cx, cz) {
+        if !cubara_world::climate::may_be_temperate_above_sea(
+            maps.climate_rules(),
+            maps.seed(),
+            cx,
+            cz,
+        ) {
             return false;
         }
         let coarse = self.coarse_ground(cx, cz);
@@ -3147,7 +3152,12 @@ mod tests {
                     counts[usize::from(fine)] += 1;
                     if surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA {
                         let coarse = server.coarse_ground(x, z);
-                        if !cubara_world::climate::may_be_temperate_above_sea(maps.seed(), x, z) {
+                        if !cubara_world::climate::may_be_temperate_above_sea(
+                            maps.climate_rules(),
+                            maps.seed(),
+                            x,
+                            z,
+                        ) {
                             counts[2] += 1;
                         } else if !c.is_temperate_between(
                             coarse - SPAWN_TEMPERATE_MARGIN,

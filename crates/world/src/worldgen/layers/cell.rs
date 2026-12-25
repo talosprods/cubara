@@ -21,7 +21,7 @@ use crate::worldgen::canyon::calm::{Calms, Wind};
 use crate::worldgen::rock_height;
 
 /// Blocks between two corners of the lattice.
-const CELL: i32 = 8;
+pub(super) const CELL: i32 = 8;
 /// What the mix of eight corners is a multiple of.
 const PARTS: i32 = CELL * CELL * CELL;
 /// A bed with less room than this at a place is not there, 1/256 block. The room
@@ -367,15 +367,22 @@ impl<'a> Corners<'a> {
 
     /// The bed of one block, and its height in the stack (1/256 block).
     pub(crate) fn bed_at(&mut self, block: [i32; 3]) -> (Bed, i64) {
-        let (corners, heights) = self.corners_of(block.map(|v| v.div_euclid(CELL)));
-        if is_calm(&corners) {
-            let height = rock_height(block[1]) - self.tilt(block[0], block[2]);
+        let cell = block.map(|v| v.div_euclid(CELL));
+        let [x, y, z] = block.map(|v| v.rem_euclid(CELL));
+        // The mix of eight corners of which seven count for nothing.
+        if [x, y, z] == [0; 3] {
+            let corner = self.corner(cell);
+            let height = rock_height(block[1]) - i64::from(corner.drop);
             let mut above = Above::<1>::NOTHING;
-            let holds = |boundary: &Boundary| above.is_in((height - boundary.at) as i32);
-            let found = self.layers.near(height).find(holds);
+            let holds = |boundary: &Boundary| above.is_in(over(boundary, &corner, height));
+            let found = self.layers.near(height + 1).find(holds);
             return (found.expect("the boundaries have no end").bed, height);
         }
-        let [x, y, z] = block.map(|v| v.rem_euclid(CELL));
+        let (corners, heights) = self.corners_of(cell);
+        if is_calm(&corners) {
+            let height = rock_height(block[1]) - self.tilt(block[0], block[2]);
+            return (self.layers.still(height).bed, height);
+        }
         let parts: [i32; 8] = std::array::from_fn(|q| {
             let part = |far: usize, at: i32| if far == 0 { CELL - at } else { at };
             part(q & 1, x) * part(q >> 1 & 1, y) * part(q >> 2, z)
@@ -426,6 +433,21 @@ fn is_last(boundary: &Boundary, lowest: i64) -> bool {
 }
 
 impl Layers {
+    /// The boundary that a place at `height` in the stack lies on where nothing winds.
+    fn still(&self, height: i64) -> Boundary {
+        let mut above = Above::<1>::NOTHING;
+        let holds = |boundary: &Boundary| above.is_in((height - boundary.at) as i32);
+        let found = self.near(height).find(holds);
+        found.expect("the boundaries have no end")
+    }
+
+    /// Where the bed at `height` in rock that lies still begins, 1/256 block, and its
+    /// rock.
+    pub(super) fn still_bed(&self, height: i64) -> (i64, u8) {
+        let boundary = self.still(height);
+        (boundary.at, boundary.bed.rock)
+    }
+
     /// Every boundary that a block at or under `highest` in the stack can lie on
     /// or have too near above it, the highest first, and on down without end.
     fn near(&self, highest: i64) -> super::beds::Down<'_> {

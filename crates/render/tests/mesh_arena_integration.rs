@@ -846,6 +846,7 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
         water: true,
         rock: 0,
         surface: 0,
+        mean: 0,
     }];
     let far = cubara_render::far::FarPatch {
         origin: [16, 0],

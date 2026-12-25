@@ -290,6 +290,7 @@ impl<S: Steepness> RegionBuilder<S> {
         let seed = self.seed;
         let proto = move |x: f64, z: f64| prototype_climate(seed, x, z);
         let wenv = WaterEnv {
+            rules: crate::worldgen::climate::ClimateRules::of(self.land.rules().climate),
             ground0: ground0
                 .as_ref()
                 .map(|f| f as &(dyn Fn(i32, i32) -> i32 + Sync)),

@@ -485,7 +485,9 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 - **Worlds that exist.** `WORLDGEN_VERSION` goes up twice: with the climate (step 2, because the rivers read it; in one go with #569 if that is still open) and when the
   biomes go on (step 8). The lead gives the numbers. A world of an older version is set aside untouched and a new one starts, as at every change of the land.
   Blocks are saved by name, so the new ones move nothing.
-- **Until step 8 a switch**: `WorldGen::with_biomes`, off in the game, with `--biomes on` for `--screenshot`, `--bench` and `--world <test dir>`. Off, no pin moves but step 2's.
+- **Until step 8 a switch**: `WorldGen::with_biomes`, off in the game, with `--biomes on` for `--screenshot`, `--bench` and `--world <test dir>`. Off, no pin moves.
+  **Step 2 put the climate's own numbers behind the switch too** (the halved scale, `LAPSE` 150, the one swing, and the lapse the water's evaporation reads), so
+  nothing of it shows in the game and no pin or version moved with it. Where this section and §15 say that step 2 moves the climate, the rivers or the world's version, that happens at step 8.
 - **Golden pictures.** Those on the game's own land change: `maps_coast`, `maps_horizon`, `maps_mountains` in the renderer, `fresh_world_before_the_far_terrain` and
   `fresh_world_with_the_far_terrain` in the app. Each is in the PR with both pictures and the reason. All others stand on the test land, which keeps one ground
   and a frozen copy of today's small oak: the forest pictures read `oak.ron` now, and without that copy they would move for no reason.
@@ -511,6 +513,9 @@ is built. 1 and 8 come from the map tool, the others from a scene made for the q
 
 4, 5 and 6 before step 1, 1 and 8 before step 2, 2 and 3 before step 4, 7 before step 6.
 
+**Picture 1, decided: B, the lands at half the scale.** The largest lands (A) were liked most by the second opinion, but two hours on foot through one land is too long.
+**Picture 8, decided: C, 1.5 degrees in 100 blocks**: forest, bare rock and snow stand above each other.
+
 ## 15. Building it
 
 ```
@@ -518,6 +523,9 @@ is built. 1 and 8 come from the map tool, the others from a scene made for the q
 2 climate and map --> 3 one ground, near and far --> 4 the ten grounds --+--> 6 wet ground --> 8 on in the game
                                                                          '--> 7 the dark volcano (after #351)
 ```
+
+Step 2 as built moves nothing in the game: its numbers hang on `WorldGen::with_biomes`, off until step 8 (§13). The rivers, the pins and the version move there,
+and so does the winter bound on a world's start (§12).
 
 Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
 `--bench worldgen` against §11, two runs, by the lead.
