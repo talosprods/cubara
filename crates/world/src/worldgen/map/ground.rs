@@ -289,12 +289,14 @@ pub(crate) const FIT_REACH: f64 = 1.65;
 ///
 /// `at(i, j)` gives the node of node indices `(i, j)`; the 5 x 5 nodes around the
 /// point are asked for, in a fixed order, so the sums are the same bit for bit
-/// whoever asks.
+/// whoever asks. `seen` is the height a node stands at for this point: it is asked only of
+/// those that weigh, some nine of the 25, for in the rock a height is work.
 pub fn fit_plane(
     sp: f64,
     x: f64,
     z: f64,
     at: &mut impl FnMut(i64, i64) -> GroundNode,
+    seen: impl Fn(&GroundNode) -> f64,
 ) -> (f64, bool) {
     let (cx, cz) = ((x / sp).floor() as i64, (z / sp).floor() as i64);
     let (mut w, mut sx, mut sz, mut sh) = (1e-12, 0.0, 0.0, 0.0);
@@ -312,16 +314,16 @@ pub fn fit_plane(
             if d <= 0.0 {
                 continue;
             }
-            let k = d * d * d;
+            let (k, h) = (d * d * d, seen(&n));
             w += k;
             sx += k * dx;
             sz += k * dz;
-            sh += k * n.h;
+            sh += k * h;
             xx += k * dx * dx;
             xz += k * dx * dz;
             zz += k * dz * dz;
-            xh += k * dx * n.h;
-            zh += k * dz * n.h;
+            xh += k * dx * h;
+            zh += k * dz * h;
         }
     }
     let (mx, mz, mh) = (sx / w, sz / w, sh / w);

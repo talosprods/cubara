@@ -204,7 +204,7 @@ impl Corners {
 pub fn ground_of_nodes<S: Steepness>(env: &LineEnv<S>, g: &NodeGrid, x: i32, z: i32) -> i32 {
     let (fx, fz) = (x as f64, z as f64);
     let (w, h) = (g.w as i64, g.h as i64);
-    let (t, coast) = fit_plane(SPACING[0], fx, fz, &mut |i, j| {
+    let mut node = |i: i64, j: i64| {
         let (a, b) = ((i - g.x0).clamp(0, w - 1), (j - g.z0).clamp(0, h - 1));
         let v = (b * w + a) as usize;
         let n = &g.nodes[v];
@@ -221,7 +221,8 @@ pub fn ground_of_nodes<S: Steepness>(env: &LineEnv<S>, g: &NodeGrid, x: i32, z: 
             tilt: 0,
             lift: 0.0,
         }
-    });
+    };
+    let (t, coast) = fit_plane(SPACING[0], fx, fz, &mut node, |n| n.h);
     let k = env.land.sample(fx, fz).0;
     let mut blocks = if k < 0.0 {
         k * SEA_FLOOR_PER_FIELD

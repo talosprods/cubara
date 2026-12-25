@@ -1719,11 +1719,11 @@ impl View<'_> {
         Side::of(self.maps.steep.seed(), faults, (x, z), reach)
     }
 
-    /// The plane fitted through the 5 x 5 nodes round a column, each as `seen` gives it:
+    /// The plane fitted through the 5 x 5 nodes round a column, each as high as `seen` says:
     /// they lie in one region almost everywhere, so find it once and read them by index (the
     /// same nodes in the same order, so the same bits) instead of working the
     /// region out again for every one of the 25.
-    fn fit_nodes(&self, x: f64, z: f64, seen: impl Fn(GroundNode) -> GroundNode) -> (f64, bool) {
+    fn fit_nodes(&self, x: f64, z: f64, seen: impl Fn(&GroundNode) -> f64) -> (f64, bool) {
         let sp = SPACING[self.level];
         let (i0, j0) = ((x / sp).floor() as i64 - 2, (z / sp).floor() as i64 - 2);
         let r = REGION_NODES as i64;
@@ -1735,11 +1735,11 @@ impl View<'_> {
             && (0..self.nz as i64).contains(&rz)
         {
             let ground = &self.cells[rz as usize * self.nx + rx as usize].ground;
-            fit_plane(sp, x, z, &mut |i, j| {
-                seen(ground.node((li + i - i0) as usize, (lj + j - j0) as usize))
-            })
+            let mut node =
+                |i: i64, j: i64| ground.node((li + i - i0) as usize, (lj + j - j0) as usize);
+            fit_plane(sp, x, z, &mut node, seen)
         } else {
-            fit_plane(sp, x, z, &mut |i, j| seen(self.node(i, j)))
+            fit_plane(sp, x, z, &mut |i, j| self.node(i, j), seen)
         }
     }
 
@@ -1751,10 +1751,7 @@ impl View<'_> {
         // every map level.
         let lift = self.maps.steep.lift(&self.steep_near, self.level, x, z);
         let (t, coast) = match self.maps.steep.rock().filter(|_| self.level >= 2) {
-            None => self.fit_nodes(x, z, |mut n| {
-                n.h += lift - n.lift;
-                n
-            }),
+            None => self.fit_nodes(x, z, |n| n.h + (lift - n.lift)),
             Some(stack) => {
                 // The plane is fitted through the nodes' R (the height within the
                 // stack) and turned back with the tilt of the column itself:
@@ -1763,12 +1760,11 @@ impl View<'_> {
                 // rough there as the fault throws the rock.
                 const R_UNIT: f64 = 256.0 * 65536.0;
                 let side = self.side(x, z);
-                let (r, coast) = self.fit_nodes(x, z, |mut n| {
+                let (r, coast) = self.fit_nodes(x, z, |n| {
                     let h = ((n.h - n.lift + lift) * 256.0).round() as i64;
                     let moved = |side: &Side| (side.moved(n.x, n.z) * 256.0).round() as i64;
                     let moved = side.as_ref().map_or(0, moved);
-                    n.h = stack.r(h - i64::from(n.tilt) - moved) as f64 / R_UNIT;
-                    n
+                    stack.r(h - i64::from(n.tilt) - moved) as f64 / R_UNIT
                 });
                 let up = i64::from(tilt()) + stack.rinv((r * R_UNIT).floor() as i64);
                 (up as f64 / 256.0, coast)
@@ -1879,13 +1875,10 @@ impl View<'_> {
         let (fx, fz) = (f64::from(x), f64::from(z));
         let lift = self.maps.steep.lift(&self.steep_near, self.level, fx, fz);
         let between = std::cell::Cell::new([f64::MAX, f64::MIN]);
-        let reach = FIT_REACH * SPACING[self.level];
         self.fit_nodes(fx, fz, |n| {
-            if !n.bad && (n.x - fx).powi(2) + (n.z - fz).powi(2) < reach * reach {
-                let (h, [low, high]) = (n.h - n.lift + lift, between.get());
-                between.set([low.min(h), high.max(h)]);
-            }
-            n
+            let (h, [low, high]) = (n.h - n.lift + lift, between.get());
+            between.set([low.min(h), high.max(h)]);
+            h
         });
         between.get()
     }
