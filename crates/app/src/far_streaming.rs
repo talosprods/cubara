@@ -3211,7 +3211,9 @@ mod tests {
         let (lo, hi) = far::surface_bounds();
         assert!(cubara_render::FAR_TOP_RANGE.contains(&(lo.floor() as i32 - 1)));
         assert!(cubara_render::FAR_TOP_RANGE.contains(&(hi.ceil() as i32 + 1)));
-        assert!((hi - lo).ceil() as u32 <= cubara_render::FAR_MAX_RISE);
+        // A wall can be taller than the field: the world's mesh draws it as
+        // faces one above the other, none taller than the renderer holds.
+        assert_eq!(far::FACE_MAX_RISE, cubara_render::FAR_MAX_RISE);
         // And the renderer's face is the world's, field for field. The world's
         // is taken apart whole: a field added to it does not compile here
         // until it is compared.

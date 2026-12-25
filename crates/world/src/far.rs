@@ -1316,6 +1316,28 @@ pub fn mesh(key: PatchKey, tops: &[i32], water: &[i32], ground: &[QuadGround]) -
 /// renderer's `FAR_MAX_FACES`.
 pub const PATCH_MAX_FACES: usize = 16_384;
 
+/// **The tallest one wall face says**: what the renderer's thirteen bits of a
+/// face's rise hold (`FarFace::pack`; `docs/BIOMES.md` §10). The world spans
+/// more, 10,596 blocks from the deepest sea floor to the highest ground, so a
+/// wall taller than this is drawn as faces one above the other.
+pub const FACE_MAX_RISE: u32 = 8_191;
+
+/// Put `face` in `faces`, as more than one where it is too tall for one: from
+/// the top down, only the lowest keeping `border`, for the skirt hangs from the
+/// wall's foot.
+fn push_face(faces: &mut Vec<Face>, mut face: Face) {
+    while face.rise > FACE_MAX_RISE {
+        faces.push(Face {
+            rise: FACE_MAX_RISE,
+            border: false,
+            ..face
+        });
+        face.top -= FACE_MAX_RISE as i32;
+        face.rise -= FACE_MAX_RISE;
+    }
+    faces.push(face);
+}
+
 /// Whether a face that shows the share `mix` of the surface block and of soil shows
 /// any stone.
 pub(crate) fn shows_stone(mix: [u8; 2]) -> bool {
@@ -1573,7 +1595,7 @@ fn mesh_walls(
                     // alone: the layer of the block under its foot. One that
                     // is not cut wears its top block's.
                     Some(rock) if rise == 0 || !cut => {
-                        faces.push(face(top, rise, border, rock.band(top - 1).0));
+                        push_face(&mut faces, face(top, rise, border, rock.band(top - 1).0));
                     }
                     // Rock: one face a layer, from the top down.
                     Some(rock) => {
@@ -1582,14 +1604,15 @@ fn mesh_walls(
                             let (shown, lowest) = rock.band(y);
                             let lowest = lowest.max(foot);
                             let last = lowest == foot;
-                            faces.push(face(y + 1, (y + 1 - lowest) as u32, border && last, shown));
+                            let rise = (y + 1 - lowest) as u32;
+                            push_face(&mut faces, face(y + 1, rise, border && last, shown));
                             if last {
                                 break;
                             }
                             y = lowest - 1;
                         }
                     }
-                    None => faces.push(face(top, rise, border, (0, 0))),
+                    None => push_face(&mut faces, face(top, rise, border, (0, 0))),
                 }
                 k = end;
             }
@@ -3510,6 +3533,38 @@ mod block_tests {
         // The walls of both cover the same height.
         let height = |faces: &[Face]| faces.iter().map(|f| u64::from(f.rise)).sum::<u64>();
         assert_eq!(height(&faces), height(&cut));
+    }
+
+    /// **A wall too tall for one face is two** (§10): from the deepest sea floor
+    /// beside the highest ground, every face fits the renderer's bits, the walls
+    /// cover the same height, and only the lowest keeps the skirt.
+    #[test]
+    fn a_wall_too_tall_for_a_face_is_two() {
+        let key = PatchKey {
+            level: 9,
+            x: 0,
+            z: 0,
+        };
+        let (lo, hi) = (-6_480, 4_116);
+        let tops: Vec<i32> = (0..TOPS_SIDE * TOPS_SIDE)
+            .map(|at| if at % TOPS_SIDE < 16 { hi } else { lo })
+            .collect();
+        let ground = vec![QuadGround::WATER; PATCH_QUADS * PATCH_QUADS];
+        let faces = mesh(key, &tops, &NO_WATER, &ground);
+        let walls: Vec<&Face> = faces.iter().filter(|f| f.rise > 0).collect();
+        assert!(walls.iter().all(|f| f.rise <= FACE_MAX_RISE), "{walls:?}");
+        let tall: Vec<&&Face> = walls.iter().filter(|f| f.top == hi).collect();
+        assert!(!tall.is_empty(), "no wall from the top");
+        for upper in tall {
+            let under = walls.iter().find(|f| {
+                f.top == hi - FACE_MAX_RISE as i32
+                    && (f.dir, f.i0, f.j0, f.i1, f.j1)
+                        == (upper.dir, upper.i0, upper.j0, upper.i1, upper.j1)
+            });
+            let under = under.expect("the rest of the wall");
+            assert_eq!(under.top - under.rise as i32, lo, "{under:?}");
+            assert!(!upper.border, "{upper:?}");
+        }
     }
 
     /// **A wall of a canyon's rock is one face a band, in that band's

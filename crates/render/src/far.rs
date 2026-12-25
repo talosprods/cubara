@@ -2888,7 +2888,8 @@ mod tests {
             "let kind = word0 >> 28u;",
             "stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);",
             "rock_color: array<vec4<f32>, 11>,",
-            "return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);",
+            "let shown = select(side, params.ground_top[ground].rgb, dir == DIR_TOP);",
+            "return shown * surface + params.ground_soil[ground].rgb * soil + stone * (1.0 - surface - soil);",
         ] {
             assert!(shader.contains(line), "far.wgsl lost `{line}`");
         }
@@ -3011,7 +3012,7 @@ mod tests {
             "var y = top + select(0.0, WATER_SURFACE, water);",
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
-            "let colour = select(face_colour(dir, word2, kind, mean) * face_open(word2), params.water_color.rgb, water);",
+            "let colour = select(face_colour(dir, word1 >> 27u, word2, kind, mean) * face_open(word2), params.water_color.rgb, water);",
             "out.color = shade(sealed, colour, select(block_light(looks), water_light(looks), water), tint);",
             "water_color: vec4<f32>,",
         ] {
