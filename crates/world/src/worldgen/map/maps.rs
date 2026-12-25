@@ -21,6 +21,7 @@
 //! **Heights out** are integers: the floor of 1/256 block above sea level, taken
 //! once, at the end.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
@@ -1545,16 +1546,11 @@ impl View<'_> {
         self.ground_parts_with(x, z, &|x, z| self.fold_at(x, z))
     }
 
-    /// The plane fitted through the 5 x 5 nodes round a column: they lie in one
-    /// region almost everywhere, so find it once and read them by index (the
+    /// The plane fitted through the 5 x 5 nodes round a column, each as `seen` gives it:
+    /// they lie in one region almost everywhere, so find it once and read them by index (the
     /// same nodes in the same order, so the same bits) instead of working the
     /// region out again for every one of the 25.
-    /// Each is carried by a mountain's form as the column is, which `lift` blocks carry.
-    fn fit_nodes(&self, x: f64, z: f64, lift: f64) -> (f64, bool) {
-        let carried = |mut n: GroundNode| {
-            n.h += lift - n.lift;
-            n
-        };
+    fn fit_nodes(&self, x: f64, z: f64, seen: impl Fn(GroundNode) -> GroundNode) -> (f64, bool) {
         let sp = SPACING[self.level];
         let (i0, j0) = ((x / sp).floor() as i64 - 2, (z / sp).floor() as i64 - 2);
         let r = REGION_NODES as i64;
@@ -1567,10 +1563,10 @@ impl View<'_> {
         {
             let ground = &self.cells[rz as usize * self.nx + rx as usize].ground;
             fit_plane(sp, x, z, &mut |i, j| {
-                carried(ground.node((li + i - i0) as usize, (lj + j - j0) as usize))
+                seen(ground.node((li + i - i0) as usize, (lj + j - j0) as usize))
             })
         } else {
-            fit_plane(sp, x, z, &mut |i, j| carried(self.node(i, j)))
+            fit_plane(sp, x, z, &mut |i, j| seen(self.node(i, j)))
         }
     }
 
@@ -1580,16 +1576,18 @@ impl View<'_> {
     /// vary over kilometres: the error is a few hundredths of a block, and a tile
     /// makes a corner once for sixteen fits). Elsewhere it is exact.
     fn fold_at(&self, x: f64, z: f64) -> f64 {
+        let corner = |x: f64, z: f64| self.maps.steep.fold(&self.steep_near, self.level, x, z);
         if self.level != 3 {
-            return self.maps.steep.fold(&self.steep_near, self.level, x, z);
+            return corner(x, z);
         }
+        Self::fold_between(x, z, &corner)
+    }
+
+    /// The fold at a column of map level 3, its corners given by `corner`.
+    fn fold_between(x: f64, z: f64, corner: &dyn Fn(f64, f64) -> f64) -> f64 {
         let l = FOLD_LATTICE as f64;
         let (cx, cz) = ((x / l).floor(), (z / l).floor());
-        let c = |dx: f64, dz: f64| {
-            self.maps
-                .steep
-                .fold(&self.steep_near, 3, (cx + dx) * l, (cz + dz) * l)
-        };
+        let c = |dx: f64, dz: f64| corner((cx + dx) * l, (cz + dz) * l);
         fold_mix(
             [c(0.0, 0.0), c(1.0, 0.0), c(0.0, 1.0), c(1.0, 1.0)],
             (x - cx * l) / l,
@@ -1609,14 +1607,16 @@ impl View<'_> {
         // every map level.
         let lift = self.maps.steep.lift(&self.steep_near, self.level, x, z);
         let (t, coast) = match self.maps.steep.rock().filter(|_| self.level >= 2) {
-            None => self.fit_nodes(x, z, lift),
+            None => self.fit_nodes(x, z, |mut n| {
+                n.h += lift - n.lift;
+                n
+            }),
             Some(stack) => {
                 // The plane is fitted through the nodes' R (the height within the
                 // stack) and turned back with the tilt of the column itself:
                 // ledges stay sharp at the layer's own edge (§12.15).
                 const R_UNIT: f64 = 256.0 * 65536.0;
-                let (r, coast) = fit_plane(SPACING[self.level], x, z, &mut |i, j| {
-                    let mut n = self.node(i, j);
+                let (r, coast) = self.fit_nodes(x, z, |mut n| {
                     let h = ((n.h - n.lift + lift) * 256.0).round() as i64;
                     n.h = stack.r(h - n.tilt as i64) as f64 / R_UNIT;
                     n
@@ -1756,7 +1756,28 @@ impl View<'_> {
         }
         let (i, j) = (x.div_euclid(LATTICE), z.div_euclid(LATTICE));
         let (u, v) = (x.rem_euclid(LATTICE), z.rem_euclid(LATTICE));
-        let at = |di: i32, dj: i32| self.ground_fit((i + di) * LATTICE, (j + dj) * LATTICE);
+        // The four fits lie in one cell of the folds or in the cells beside it: a corner
+        // is made once, nine of them at most.
+        let made = Cell::new([(f64::NAN, f64::NAN, 0.0); 9]);
+        let corner = |x: f64, z: f64| {
+            let mut kept = made.get();
+            for k in 0..kept.len() {
+                let slot = kept[k];
+                if slot.0 == x && slot.1 == z {
+                    return slot.2;
+                }
+                if slot.0.is_nan() {
+                    let fold = self.maps.steep.fold(&self.steep_near, 3, x, z);
+                    kept[k] = (x, z, fold);
+                    made.set(kept);
+                    return fold;
+                }
+            }
+            self.maps.steep.fold(&self.steep_near, 3, x, z)
+        };
+        let fold = |x: f64, z: f64| Self::fold_between(x, z, &corner);
+        let at =
+            |di: i32, dj: i32| self.ground_fit_with((i + di) * LATTICE, (j + dj) * LATTICE, &fold);
         if u == 0 && v == 0 {
             return at(0, 0);
         }

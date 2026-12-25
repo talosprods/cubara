@@ -823,6 +823,16 @@ impl RangeSteepness {
     /// the rock: what [`fold`](Steepness::fold) gives with the rock on. The
     /// canyons' walls show the layers either way (§12.21.8).
     pub(crate) fn rock_fold(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        self.folds(near, x, z)
+    }
+
+    /// The folds' tilt at a place, blocks. Beside every range there is none, and the
+    /// ribbon alone says so: the rest of the relief is not asked for there.
+    fn folds(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        let (middle, strong) = ribbon(self.seed, warped(self.seed, x, z));
+        if middle * strong == 0.0 {
+            return 0.0;
+        }
         let r = self.relief(near, x, z);
         fold_tilt(self.seed, x, z, r.0, r.1)
     }
@@ -900,7 +910,7 @@ impl Steepness for RangeSteepness {
 
     fn fold(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> f64 {
         match self.rock {
-            Some(_) if level >= 2 => self.fold_of(x, z, self.relief(near, x, z)),
+            Some(_) if level >= 2 && self.parts.0 => self.folds(near, x, z),
             _ => 0.0,
         }
     }

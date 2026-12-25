@@ -688,6 +688,12 @@ pub fn fault(seed: u64, x: f64, z: f64, node: f64) -> (f64, f64) {
             let Some(t) = line.along(x, z) else {
                 continue;
             };
+            // Farther off the straight line than any bend brings within reach (with
+            // room to spare), a line has no factor and no throw: the bend's two
+            // noises are not asked for.
+            if line.across(x, z, 0.0).abs() > 1.5 * FAULT_BEND + FAULT_REACH.max(0.6 * node) {
+                continue;
+            }
             // Signed distance to the line, which bends.
             // The bend does not depend on the line: made once, when a line is first
             // in reach.
