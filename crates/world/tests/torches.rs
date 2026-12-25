@@ -263,7 +263,6 @@ fn the_node_a_torch_stands_in_lists_it() {
                 sky: 0
             }]
         );
-        assert!(rig.torches(chunk_of(spot), 1).is_empty(), "a level up");
     }
     rig.put(spot, BlockId::AIR);
     assert!(rig.torches(chunk_of(spot), 0).is_empty(), "dug");
@@ -279,4 +278,15 @@ fn the_node_a_torch_stands_in_lists_it() {
     assert_eq!(geometry.mesh.indices.len(), 0, "and no faces");
     let sky: Vec<u8> = geometry.mesh.torches.iter().map(|t| t.sky).collect();
     assert_eq!(sky, [15], "under the open sky");
+
+    // A level up, the node with the numbers of a torch's chunk is another place:
+    // it has land in it, and shows no torch.
+    let mut rig = Rig::new();
+    let row = rig.world.column(8, 8).surface.div_euclid(32);
+    let spot = [8, 16 * row + 8, 8];
+    rig.put(spot, rig.torch(Face::PosY));
+    assert_eq!(rig.torches(chunk_of(spot), 0).len(), 1);
+    let land = ChunkCoord::new(0, 2 * row, 0);
+    assert!(rig.node(land, 1).geometry.is_some(), "land a level up");
+    assert!(rig.torches(land, 1).is_empty(), "a torch a level up");
 }
