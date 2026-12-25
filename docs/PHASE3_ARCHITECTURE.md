@@ -10345,7 +10345,8 @@ film of its water would run out over the sand.
 
 *In steep land* the valley may stand many blocks over the pool. A floor goes down from it by two
 blocks a column at the most (`COMES_DOWN`), in bare rock, however short the way in, counted from the
-line where the ground is first lowered: 46 blocks in ten columns it was. The ridge that stays
+line where the ground is first lowered: 46 blocks in ten columns it was. (On a dry floor that is
+where the land's river is left behind, `a_floor_comes_down_little_by_little`.) The ridge that stays
 between two rivers' floors comes down in the same way on both its sides, and so does the ground
 where a floor fades out along a river that falls faster than its pools (`Rise`,
 `a_floor_fades_out_evenly`). A river that comes in so high runs down that slope, two blocks a step,

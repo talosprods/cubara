@@ -1779,6 +1779,32 @@ fn no_water_hangs_where_it_once_did() {
     assert!(cells > 100 && drawn * 2 > cells, "{drawn} of {cells} drawn");
 }
 
+/// Where a floor came down by more than three blocks from a column to the next beyond what
+/// the valley's own ground does: on a hill between two arms of its river that stands 60
+/// blocks over it, and on a dry one, where the land's river is left behind.
+#[test]
+fn a_floor_comes_down_little_by_little() {
+    const PLACES: [Places; 2] = [
+        (2, (-2, 0), 0, &[[-101_960, 42_936]]),
+        (DEFAULT_SEED, (1, 0), 1, &[[95_223, 33_589]]),
+    ];
+    for_each(&PLACES, |&(seed, cell, k, places)| {
+        let c = as_it_is(&Maps::for_the_game(maps_seed(seed)), seed, cell, k);
+        let mut seen = Waters::default();
+        for at in places {
+            c.look(at.map(f64::from), 60.0, &mut seen);
+        }
+        let (most, at) = seen.sheer;
+        eprintln!("{}: by {:.1} at {at:?}", c.what, f64::from(most) / 256.0);
+        assert!(most > 256, "{}: no floor comes down there", c.what);
+        assert!(
+            most <= (COMES_DOWN + 1) * 256,
+            "{}: {most} at {at:?}",
+            c.what
+        );
+    });
+}
+
 /// **Every column of the canyons of four worlds**, those of 25 cells round the middle of
 /// each, by the same rules; but of dry columns alone in the water up to three may stand
 /// together. How many there are and what it said of them stands in
