@@ -345,6 +345,7 @@ impl WorldGen {
         blocks.oak.is_some_and(|oak| {
             let own = self.ground_at(x, z);
             !carved
+                && !own.sunk
                 && !own.in_a_river()
                 && self.material_of(
                     [x, surface, z],
