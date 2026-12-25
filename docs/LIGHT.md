@@ -477,6 +477,26 @@ gets no light from it beyond level 0; nobody will miss that at first. In the far
 
 `LAMP_COLOUR` is `(1.0, 0.72, 0.42)`. Cost where lamps are: that one value, on those nodes. Reported at an extra eye, not a gate.
 
+**As built (step 9).**
+
+- **The lamp's shader is another module, made from `mesh.wgsl`'s text**, not a second pair of entry points in it: `haze.rs`'s `lamp_wgsl` is `MESH_WGSL` with three
+  edits (the value added to what the vertex stage hands on, worked out, and added to the pixel) and `lamp.wgsl` after it, as the dissolve's shader is made
+  (`dissolve_wgsl`). Each edit must find its line exactly once, and a test says so. The reason is the one this section starts with: only those pay who have a
+  lamp. `@invariant` on `clip_pos` would be on the pipeline every node is drawn with, and what it costs on Metal has no number; this way that pipeline's source
+  is byte for byte what it was, and "no lamp costs nothing" holds by construction. Both pipelines run the same position code on the same vertex words, so a
+  node a lamp lights meets its neighbour as two nodes of one pipeline do.
+- **The lists.** `prepare` lists the nodes a lamp lights after the others and before the dissolving ones, in the one indirect buffer; `encode_lamps` draws them.
+  A node is marked when it is uploaded: any vertex with lamp light, which a face that gives light has too.
+- **A node a lamp lights that is dissolving is drawn by the dissolve, without the lamp's light**, for the quarter of a second of its swap. A fourth pipeline for
+  that is not worth its build.
+- **Water** (`water.wgsl`): its light is whole for a face, so the lamp's goes into it in the vertex stage, with no shade and fading over level 0's band. One
+  pipeline as before; with no lamp near it adds exactly 0.
+- **The furnace** (§4.3) is two blocks, `furnace` and `furnace_lit` (and the blast furnace's two), alike in all but light and look; the server swaps them where
+  it ticks the furnace, and what is in it stays where it is, by its position. It goes out when there was no fire before the tick and none after: the fire is 0
+  for one tick between two logs, and the room would blink. Its top is a texture of its own with the same pixels, since a top names the sides under it
+  (`late_cover.rs`).
+- **Things on the floor, figures and the hand** take no lamp light yet: step 14, with their daylight's easing.
+
 ## 7. The sun, the moon, the sky
 
 ### 7.1 One table and one path

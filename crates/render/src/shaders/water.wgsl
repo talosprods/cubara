@@ -61,8 +61,10 @@ const TAN_HALF_FOV: f32 = 0.5773502691896257;
 // What a water vertex has in the frame, running or not.
 struct Seen {
     clip_pos: vec4<f32>,
-    // How much of the daylight reaches it (`water_sky`), 0 to 1.
+    // How much of the daylight reaches it, 0 to 1, and how far that has turned
+    // into the level above's (`water_sky`).
     sky: f32,
+    turned: f32,
     haze: f32,
     haze_color: vec3<f32>,
     // How far it is on its way to the far terrain's join, 0 to 1: opaque by
@@ -79,14 +81,16 @@ struct Seen {
 // And it turns into what the level above shows there (bits 28-31) over level
 // 0's band, as the land beside it does (`mesh.wgsl`): a pond in a tree's shade
 // fades into the open water the level above draws, and does not jump when the
-// levels swap. A coarse level's two are the same.
-fn water_sky(in: VsIn, origin: vec4<f32>) -> f32 {
+// levels swap. A coarse level's two are the same. How far it has turned is the
+// second number: a lamp's light on the water fades by it, for the level above
+// draws none (`lamp.wgsl`).
+fn water_sky(in: VsIn, origin: vec4<f32>) -> vec2<f32> {
     let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));
     let parent_sky = sky_curve(f32(in.packed0 >> 28u));
     let on_lattice = origin.xyz + vertex_local_pos(in) * origin.w;
     let metric = morph_metric(on_lattice, node_floor(origin.y), 0u);
     let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);
-    return sky;
+    return vec2<f32>(sky, light_turned(metric));
 }
 
 // A water vertex drawn at `world_pos`, of any water: a lake's and a river's
@@ -95,7 +99,8 @@ fn water_sky(in: VsIn, origin: vec4<f32>) -> f32 {
 // where they can: a lake's face at its corners, for it has one light, and what
 // runs at the pixel.
 fn seen(in: VsIn, origin: vec4<f32>, world_pos: vec3<f32>) -> Seen {
-    let sky = water_sky(in, origin);
+    let daylight = water_sky(in, origin);
+    let sky = daylight.x;
     let d = distance(world_pos, frame.eye.xyz);
     // The edge fog while it moves and the haze, per vertex, as `mesh.wgsl`
     // carries them (issue #491).
@@ -108,6 +113,7 @@ fn seen(in: VsIn, origin: vec4<f32>, world_pos: vec3<f32>) -> Seen {
     var out: Seen;
     out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     out.sky = sky;
+    out.turned = daylight.y;
     out.haze = max(haze * sky, moving_fog);
     out.haze_color = haze_colour(frame.eye.xyz, world_pos);
     out.toward_join = select(
@@ -179,11 +185,26 @@ fn alpha_through(clip_pos: vec4<f32>, ray: Ray, alpha: f32, share: f32) -> f32 {
     return select(max(alpha, deep), alpha, uw_haze > 0.0);
 }
 
+// A water vertex's alpha and the lamp's light on it, in the one number handed
+// to the pixel. A lamp reaches the finest level only and its light is gone long
+// before the water starts on its way to opaque (`Seen::toward_join`), so a
+// vertex never has both, and water no lamp reaches is handed what it always
+// was. Straight from corner to corner in either.
+fn alpha_or_lamp(toward_join: f32, lamp: f32) -> f32 {
+    return mix(water_alpha - lamp, 1.0, toward_join);
+}
+
+// And the two again at the pixel: x the alpha, y the lamp's light.
+fn alpha_and_lamp(packed: f32) -> vec2<f32> {
+    return vec2<f32>(max(packed, water_alpha), max(water_alpha - packed, 0.0));
+}
+
 struct WaterOut {
     @builtin(position) clip_pos: vec4<f32>,
     // The face's light, three half floats, as `mesh.wgsl` packs it.
     @location(0) @interpolate(flat) light: vec2<u32>,
-    // x: the haze over this vertex (0..1), y: its alpha.
+    // x: the haze over this vertex (0..1), y: its alpha or the lamp's light on
+    // it (`alpha_or_lamp`).
     @location(1) haze_alpha: vec2<f32>,
     @location(2) uv: vec2<f32>,
     // The haze's colour here, as `mesh.wgsl`'s.
@@ -195,12 +216,17 @@ fn vs_main(in: VsIn) -> WaterOut {
     let origin = node_origins[vertex_node_index(in)];
     let face = vertex_face(in);
     let at = seen(in, origin, water_pos(in, origin));
-    let light = seen_light(at.sky, water_light(face));
+    let hour = water_light(face);
+    let light = seen_light(at.sky, hour);
+    // A lamp's light on it (`lamp.wgsl`; word 1, as a block's face has it), at
+    // each corner of its own: a pond beside a fire grows lighter toward it as
+    // its bank does. Water has no shade of its own.
+    let lamp = lamp_light(in.packed1, hour, at.sky, 1.0, at.turned);
     var out: WaterOut;
     out.clip_pos = at.clip_pos;
     out.light = vec2<u32>(pack2x16float(light.rg), pack2x16float(vec2<f32>(light.b, 0.0)));
     out.haze_color = at.haze_color;
-    out.haze_alpha = vec2<f32>(at.haze, mix(water_alpha, 1.0, at.toward_join));
+    out.haze_alpha = vec2<f32>(at.haze, alpha_or_lamp(at.toward_join, lamp));
     let local_pos = vertex_local_pos(in);
     out.uv = vertex_tile(local_pos, face);
     return out;
@@ -212,8 +238,9 @@ fn fs_main(in: WaterOut) -> @location(0) vec4<f32> {
     let light = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
     let tex = textureSample(block_textures, block_sampler, in.uv, water_layer);
     let ray = ray_to(in.clip_pos);
-    let color = hazed(tex.rgb * light, ray, in.haze_alpha.x, in.haze_color);
-    return vec4<f32>(color, alpha_through(in.clip_pos, ray, in.haze_alpha.y, 1.0));
+    let own = alpha_and_lamp(in.haze_alpha.y);
+    let color = hazed(tex.rgb * (light + LAMP_COLOUR * own.y), ray, in.haze_alpha.x, in.haze_color);
+    return vec4<f32>(color, alpha_through(in.clip_pos, ray, own.x, 1.0));
 }
 
 // --- Water that runs -------------------------------------------------------
@@ -278,8 +305,9 @@ struct RunsOut {
     // y the sheet. z and w: how much foam lies against each side and each corner
     // of the cell where ground stands, four bytes each.
     @location(0) @interpolate(flat) light: vec4<u32>,
-    // x: the haze over this vertex, y: the alpha still water has here, z: how
-    // much it runs, w: how much foam there is, both 0 to 1.
+    // x: the haze over this vertex, y: the alpha still water has here, or the
+    // lamp's light on it (`alpha_or_lamp`), z: how much it runs, w: how much
+    // foam there is, both 0 to 1.
     @location(1) haze_alpha: vec4<f32>,
     // Where the point is for the tile, in blocks (`on_tile`): over the ground,
     // and how far it is back along any way, for the pattern's two looks.
@@ -375,13 +403,14 @@ fn vs_runs(in: VsIn) -> RunsOut {
     let above = select(0.0, LEAN * min(f32(lane) * 0.5, 1.0), leans);
     let hour = mix(water_light(face), water_light(FACE_UP), above);
     let at = seen(in, origin, world_pos);
+    let lamp = lamp_light(in.packed1, hour, at.sky, 1.0, at.turned);
 
     var out: RunsOut;
     out.clip_pos = at.clip_pos;
     out.haze_color = at.haze_color;
     out.haze_alpha = vec4<f32>(
         at.haze,
-        mix(water_alpha, 1.0, at.toward_join),
+        alpha_or_lamp(at.toward_join, lamp),
         select(f32(lane) / 15.0, 1.0, falls),
         foam,
     );
@@ -444,7 +473,8 @@ fn vs_runs(in: VsIn) -> RunsOut {
 @fragment
 fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     let hour = vec3<f32>(unpack2x16float(in.light.x), unpack2x16float(in.light.y).x);
-    let light = seen_light(in.cell.w, hour);
+    let still = alpha_and_lamp(in.haze_alpha.y);
+    let light = seen_light(in.cell.w, hour) + LAMP_COLOUR * still.y;
     let sheet = in.light.y >> 16u;
 
     // The tile, as each way the water runs here shows it, by its share. Nearly
@@ -523,14 +553,14 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
 
     let ray = ray_to(in.clip_pos);
     let color = hazed(foamy * light, ray, in.haze_alpha.x, in.haze_color);
-    let through = alpha_through(in.clip_pos, ray, in.haze_alpha.y, 1.0 - run);
+    let through = alpha_through(in.clip_pos, ray, still.x, 1.0 - run);
     // What runs does not ask how far behind it the ground is: under a sheet that
     // slants that jumps by a block at every step, and drew the steps. It is as
     // dense as `run_alpha` all over, and clear only where it is thin. Where it
     // still barely runs it comes to that from a lake's own, so no line shows.
     // From under water the vertex's own alpha stays (`alpha_through`).
     let steady = select(clamp(run * 15.0 / 2.0, 0.0, 1.0), 0.0, uw_haze > 0.0);
-    let own = mix(through, max(in.haze_alpha.y, run_alpha), steady);
+    let own = mix(through, max(still.x, run_alpha), steady);
     let body = select(mix(own, max(own, fall_alpha), run) * in.cell.z, 0.0, bare);
     var foams = select(foam_alpha, strands_alpha, sheet == STRANDS);
     foams = select(foams, mist_alpha, sheet == MIST);

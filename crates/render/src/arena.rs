@@ -290,6 +290,11 @@ struct NodeSlot {
     /// not dissolving, which [`ChunkArena::prepare`] draws with the frame's
     /// own pipeline.
     cover: [f32; 2],
+    /// A lamp lights this node, or a block of it gives light: one of its
+    /// corners carries lamp light (`docs/LIGHT.md` §6.4). Such a node is
+    /// drawn by the lamp's pipeline, which carries that light to the pixel;
+    /// every other node by the frame's own, which does not know of lamps.
+    lamp: bool,
     /// The cover pass's own copy of this node's rising tops (issue #423;
     /// [`cubara_voxel::LateCover`]): how many vertices and indices of it
     /// follow the node's own in the two buffers -- at `base_vertex +
@@ -636,6 +641,12 @@ pub struct ChunkArena {
     dissolving: Vec<DrawIndexedIndirect>,
     /// How many of `visible`'s draws, the last ones, are dissolving nodes'.
     dissolving_draws: u32,
+    /// Per-frame scratch: the draws of the nodes in view that a lamp lights
+    /// ([`NodeSlot::lamp`]), which [`prepare`](Self::prepare) puts between
+    /// the others and the dissolving ones. Empty wherever no lamp is.
+    lamps: Vec<DrawIndexedIndirect>,
+    /// How many of `visible`'s draws, before the dissolving ones, are those.
+    lamp_draws: u32,
     /// What a node's lateness is measured by ([`crate::late::LateBands`]):
     /// the morph the frame draws, as [`set_morph`](Self::set_morph) last
     /// had it, and the ring schedule's bands
@@ -900,6 +911,8 @@ impl ChunkArena {
             covered: Some((0, MAX_NODES - 1)),
             dissolving: Vec::new(),
             dissolving_draws: 0,
+            lamps: Vec::new(),
+            lamp_draws: 0,
             late_bands: crate::late::LateBands::OFF,
             late_cover_draws: 0,
             late: vec![0.0; MAX_NODES as usize],
@@ -1131,8 +1144,13 @@ impl ChunkArena {
         // a fresh `Vec` per call would allocate, copy and free a whole mesh's
         // vertices each time, for a value that is one field wide.
         self.stamped.clear();
-        self.stamped
-            .extend(mesh.vertices.iter().map(|v| v.with_node_index(node_index)));
+        // Whether a lamp lights it, seen in the same pass: a corner with lamp
+        // light, a glowing face's among them.
+        let mut lamp = false;
+        self.stamped.extend(mesh.vertices.iter().map(|v| {
+            lamp |= v.block_light() > 0;
+            v.with_node_index(node_index)
+        }));
         // The cover's corners behind them, stamped with the same slot: 16
         // bytes each as a `Vertex` is, read by `cover.wgsl` alone.
         self.stamped.extend(
@@ -1194,6 +1212,7 @@ impl ChunkArena {
                 face_indices: mesh.is_grouped_by_face().then_some(mesh.face_indices),
                 lift: 0.0,
                 cover: crate::dissolve::FULL,
+                lamp,
                 late_vertices,
                 late_indices,
                 max_rise: late_cover.max_rise(),
@@ -1424,8 +1443,13 @@ impl ChunkArena {
     /// draw args: for each node in view, one draw per run of face directions
     /// that can face the camera ([`faces_facing`]). Returns the number of draws
     /// of the nodes drawn everywhere, [`encode`](Self::encode)'s; the nodes
-    /// a swap is dissolving (issue #492) are listed after them, for
-    /// [`encode_dissolving`](Self::encode_dissolving).
+    /// a lamp lights (`docs/LIGHT.md` §6.4) are listed after them, for
+    /// [`encode_lamps`](Self::encode_lamps), and after those the nodes a
+    /// swap is dissolving (issue #492), for
+    /// [`encode_dissolving`](Self::encode_dissolving). A node a lamp lights
+    /// that is dissolving is with the dissolving ones: for the quarter of a
+    /// second of its swap it is drawn without the lamp's light, rather than
+    /// by a fourth pipeline.
     /// Call once per frame, before beginning the render pass; then
     /// [`encode`](Self::encode). `frustum` must be built from the same
     /// anchor-relative `view_proj` the frame draws with (issue #379 decision
@@ -1448,6 +1472,7 @@ impl ChunkArena {
         puffin::profile_function!();
         self.visible.clear();
         self.dissolving.clear();
+        self.lamps.clear();
         self.visible_nodes = 0;
         self.visible_triangles = 0;
         let eye = frustum.eye();
@@ -1475,15 +1500,21 @@ impl ChunkArena {
             }
             // A node is drawn whole or not at all: never half its faces
             // because the draw list ran out part-way through it.
-            if (self.visible.len() + self.dissolving.len()) as u32 + 3 > MAX_DRAWS {
+            let listed = self.visible.len() + self.lamps.len() + self.dissolving.len();
+            if listed as u32 + 3 > MAX_DRAWS {
                 break 'nodes;
             }
             // A node of a swap that dissolves goes to the dissolve's
-            // pipeline; on every other frame this list stays empty.
-            let draws = if slot.cover == crate::dissolve::FULL {
-                &mut self.visible
-            } else {
+            // pipeline; on every other frame this list stays empty. So does
+            // the lamps' wherever no lamp is. A dissolving node needs no
+            // lamp: a lamp's light has faded out where swaps happen
+            // (`docs/LIGHT.md` §9.4).
+            let draws = if slot.cover != crate::dissolve::FULL {
                 &mut self.dissolving
+            } else if slot.lamp {
+                &mut self.lamps
+            } else {
+                &mut self.visible
             };
             self.visible_nodes += 1;
             let draw = |first_index: u32, index_count: u32| DrawIndexedIndirect {
@@ -1509,6 +1540,8 @@ impl ChunkArena {
             });
         }
         let solid = self.visible.len() as u32;
+        self.lamp_draws = self.lamps.len() as u32;
+        self.visible.append(&mut self.lamps);
         self.dissolving_draws = self.dissolving.len() as u32;
         self.visible.append(&mut self.dissolving);
         self.visible_draws = self.visible.len() as u32;
@@ -1529,6 +1562,13 @@ impl ChunkArena {
     /// listed (issue #492): 0 on every frame in which no swap dissolves.
     pub fn dissolving_draws(&self) -> u32 {
         self.dissolving_draws
+    }
+
+    /// Draws of the nodes a lamp lights that the last
+    /// [`prepare`](Self::prepare) listed (`docs/LIGHT.md` §6.4): 0 on every
+    /// frame with no lamp in view.
+    pub fn lamp_draws(&self) -> u32 {
+        self.lamp_draws
     }
 
     /// **The cover pass's draws** (issue #423, [`crate::late`]): every
@@ -1736,6 +1776,15 @@ impl ChunkArena {
     pub fn encode_dissolving(&self, pass: &mut wgpu::RenderPass<'_>) {
         let first = self.visible_draws - self.dissolving_draws;
         self.encode_draws(pass, first, self.dissolving_draws);
+    }
+
+    /// The draws of the nodes a lamp lights (`docs/LIGHT.md` §6.4), listed
+    /// by the last [`prepare`](Self::prepare) after the others and before
+    /// the dissolving ones: the same buffers, for the lamp's pipeline.
+    /// Nothing when there is none.
+    pub fn encode_lamps(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let first = self.visible_draws - self.dissolving_draws - self.lamp_draws;
+        self.encode_draws(pass, first, self.lamp_draws);
     }
 
     /// `count` of the prepared draws from `first` on.

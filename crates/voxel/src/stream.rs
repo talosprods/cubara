@@ -588,9 +588,10 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                     .with_block_light(light.block.into(), false),
             );
         }
+        let bright = |k: usize| lit[k].sky.max(lit[k].block);
         let bends = |a: usize, b: usize| {
             let high = (corners[a].1.high - corners[b].1.high).abs();
-            (high, lit[a].sky.abs_diff(lit[b].sky))
+            (high, bright(a).abs_diff(bright(b)))
         };
         let split = if bends(0, 2) <= bends(1, 3) {
             [0, 1, 2, 0, 2, 3]

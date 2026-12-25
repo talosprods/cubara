@@ -32,7 +32,9 @@ pub(crate) const MESH_WGSL: &str = concat!(
 /// light and the packed vertex prepended, as they are to `mesh.wgsl` -- one
 /// definition of each, read by both (decision 4). The morph's metric too
 /// (`morph.wgsl`): water's daylight turns into the level above's by it, as
-/// the land's does (`light_turned`).
+/// the land's does (`light_turned`). And the lamp's light (`lamp.wgsl`), which
+/// is worked out in the vertex stage and fades over the same band, and reaches
+/// the pixel in the slot the alpha has (`alpha_or_lamp`).
 pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
@@ -40,6 +42,7 @@ pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/light.wgsl"),
     include_str!("shaders/morph.wgsl"),
+    include_str!("shaders/lamp.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/foam.wgsl"),
     include_str!("shaders/water.wgsl")
@@ -110,6 +113,31 @@ const DISSOLVE_EDITS: [(&str, &str); 5] = [
         "@location(3) @interpolate(flat) layers: u32, @location(4) @interpolate(flat) cover: vec2<f32>,",
     ),
 ];
+/// The lamp's shader (`docs/LIGHT.md` §6.4; `lamp.wgsl`): [`MESH_WGSL`] with
+/// the lamp's light added to the light a corner hands to the pixel. Made from
+/// `mesh.wgsl`'s text as the dissolve's is ([`dissolve_wgsl`]), and for the
+/// same reason: only the nodes a lamp lights are drawn by it, and the
+/// pipeline every other node is drawn with stays byte for byte what it was,
+/// so a frame without a lamp pays nothing. The edit must find its line
+/// exactly once (`the_lamp_shader_is_mesh_wgsl_with_its_one_edit`).
+pub(crate) fn lamp_wgsl() -> String {
+    let (from, to) = LAMP_EDIT;
+    assert_eq!(
+        MESH_WGSL.matches(from).count(),
+        1,
+        "mesh.wgsl no longer has exactly one `{from}`"
+    );
+    MESH_WGSL.replacen(from, to, 1) + include_str!("shaders/lamp.wgsl")
+}
+
+/// [`lamp_wgsl`]'s edit of [`MESH_WGSL`]: what to find, once, and what to put
+/// there. In the vertex stage, into the three numbers that are the corner's
+/// light already: the pixel is handed no more than without a lamp.
+const LAMP_EDIT: (&str, &str) = (
+    "    out.light = seen_light(sky, block_light(face)) * lit_ao;",
+    "    out.light = seen_light(sky, block_light(face)) * lit_ao
+        + LAMP_COLOUR * lamp_light(in.packed1, block_light(face), sky, lit_ao, light_turned(metric));",
+);
 /// `haze.wgsl`, `face.wgsl` and the far trees' fade by screen size
 /// (`fade.wgsl`, the tint's, issue #433 item 1) prepended to `far.wgsl`.
 pub(crate) const FAR_WGSL: &str = concat!(
@@ -311,5 +339,34 @@ mod tests {
         assert!(source.contains("let color = mesh_colour(in);"));
         // And the frame's own shader is untouched by any of it.
         assert!(!MESH_WGSL.contains("node_covers"));
+    }
+
+    /// The lamp's shader is `mesh.wgsl` with the lamp's light added at a
+    /// corner: the edit found its line (it panics if not), the entry points are
+    /// `mesh.wgsl`'s own, nothing more is handed to the pixel, and the frame's
+    /// own shader knows of no lamp.
+    #[test]
+    fn the_lamp_shader_is_mesh_wgsl_with_its_one_edit() {
+        let source = lamp_wgsl();
+        for once in [
+            "@vertex",
+            "@fragment",
+            "fn vs_main(",
+            "fn fs_main(",
+            "out.light = seen_light(sky, block_light(face)) * lit_ao\n        + LAMP_COLOUR * lamp_light(",
+            "fn lamp_light(",
+            // The colour of fire (`docs/LIGHT.md` §6.4).
+            "const LAMP_COLOUR: vec3<f32> = vec3<f32>(1.0, 0.72, 0.42);",
+        ] {
+            assert_eq!(source.matches(once).count(), 1, "`{once}`");
+        }
+        assert_eq!(
+            source.matches("@location(").count(),
+            MESH_WGSL.matches("@location(").count(),
+            "the pixel is handed more than without a lamp"
+        );
+        for word in ["lamp_light", "LAMP_COLOUR"] {
+            assert!(!MESH_WGSL.contains(word), "mesh.wgsl knows of `{word}`");
+        }
     }
 }
