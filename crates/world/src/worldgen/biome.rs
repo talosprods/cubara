@@ -381,7 +381,7 @@ impl Surfaces {
             sub,
             sub_depth,
             rock: false,
-            turf: top != sub || top == terrain.soil,
+            turf: top != sub || [terrain.grass, terrain.soil].contains(&top),
             grows,
             mixed: None,
         };

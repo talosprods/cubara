@@ -9773,6 +9773,64 @@ fn materials_of(gen: &cubara_world::WorldGen) -> cubara_render::aggregate::Mater
     cubara_render::far::with_grounds(far_materials(), own, &real_registry(), &Default::default())
 }
 
+/// **`ten_grounds`** (`docs/BIOMES.md` §7.1): a plot of each land beside the others, by
+/// name from the left at the back, as the files and the table of grounds have it. A ditch
+/// round each shows what lies under its top, and the patches of a land lie over their
+/// share of its plot. Red when a ground gets another block or depth, or a block another
+/// picture.
+#[test]
+fn ten_grounds() {
+    use cubara_world::biome::{BiomeId, Surface, Surfaces};
+    const TOP: usize = 9;
+    const DITCH: usize = 3;
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let table = Surfaces::load(&assets, &real_registry()).expect("the grounds");
+    let stone = real_blocks().stone;
+    let block = |land: Surface, [x, y, z]: [usize; 3]| {
+        let is_ditch = x < DITCH || z >= Chunk::SIZE - DITCH;
+        if y > TOP || (is_ditch && y > TOP - 7) {
+            return BlockId::AIR;
+        }
+        let wide = Chunk::SIZE - DITCH;
+        let ground = match land.mixed {
+            Some((patch, share)) if (x.max(DITCH) - DITCH) * 1000 < share as usize * wide => {
+                Surface {
+                    top: patch,
+                    sub: patch,
+                    ..land
+                }
+            }
+            _ => land,
+        };
+        match ground.layer((TOP - y) as i32) {
+            GroundLayer::Surface => ground.top,
+            GroundLayer::Soil => ground.sub,
+            GroundLayer::Stone => stone,
+        }
+    };
+    let chunks: Vec<_> = (0..10u8)
+        .map(|k| {
+            let land = table.get(table.from_afar(BiomeId(k)));
+            let at = ChunkCoord::new(i32::from(k % 5), 0, i32::from(k / 5));
+            (at, Chunk::from_fn(|x, y, z| block(land, [x, y, z])))
+        })
+        .collect();
+    let shot = Shot {
+        width: 1280,
+        height: 640,
+        camera: Some((
+            glam::DVec3::new(41.0, 33.0, 57.0),
+            glam::Vec3::new(0.0, -0.66, -1.0),
+        )),
+        ..Shot::default()
+    };
+    let frame = {
+        let _gpu = gpu_lifecycle::lock();
+        headless::render_chunks(&chunks, shot)
+    };
+    assert_frame_golden("ten_grounds", frame);
+}
+
 /// **`beach`**: from just over the sand of a warm coast found by rule, along
 /// the shore, the sea on one side and the land behind: voxels round the eye,
 /// the far terrain beyond.

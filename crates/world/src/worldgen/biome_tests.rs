@@ -387,7 +387,7 @@ fn the_air_is_mixed_from_its_four_points() {
         let colder = f64::from(LAPSE) * 16.0 * land.max(0.0) / 100.0;
         [t_sl - colder + t, t_sl + t, swing, wet + wet_by, patch]
     };
-    let (mut under_way, mut high) = (0, 0);
+    let (mut under_way, mut high, mut lifted) = (0, 0, 0);
     for k in 0..4_000i32 {
         let [x, z] = [k * 397 % 60_000 - 30_000, k * 1_013 % 60_000 - 30_000];
         let [i, j] = [x, z].map(|v| v.div_euclid(NODE));
@@ -408,8 +408,10 @@ fn the_air_is_mixed_from_its_four_points() {
         }
         under_way += i32::from(u > 0.0 && v > 0.0);
         high += i32::from(air.t_sl - air.t > 16 * 100);
+        lifted += i32::from(maps.canyon_lift(x, z) > 0);
     }
-    assert!(under_way > 2_000 && high > 100, "{under_way}, {high} high");
+    eprintln!("{under_way} between points, {high} high, {lifted} on a canyon's land");
+    assert!(under_way > 2_000 && high > 100 && lifted > 20);
 }
 
 /// A patch of a land lies over the share of it its file says (§7.1), whatever the share.
