@@ -515,7 +515,8 @@ Not asked: waterfalls under the ground, water that rises to a level, a current t
   river's level. A wall 390 high shows the plateau's levels high up and the river's low down, with the thin deep of the plateau between.
 - **A canyon stays an obstacle.** A mouth is a hole in a wall: he climbs or builds to it, or walks in from the terrace beside it. No piece is made to join rim and floor. A chain of
   ramps and shafts down ten storeys of the deep is possible and rare [E]; `the_ways_up_a_canyon_through_its_caves` walks
-  the test canyons block by block, into every mouth and out of every other (step 5): @WAYS@
+  the test canyons block by block, into every mouth and out of every other (step 5). Along 68 km of the narrow one's wall and 54 km
+  of the wide one's there is no way up, with the caves or without.
 
 ### 8.5 The sea, rivers and lakes
 
@@ -656,8 +657,8 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
 **Step 5. On in the game.** *The land is whole and the caves are there.* **Built**, `WORLDGEN_VERSION` 11.
 - `WorldGen::with_maps` gives every world its cracks. The switch and the flag are gone. The noise's caves stand in `worldgen/test_caves.rs`, frozen, for the picture tests' land,
   and `scripts/check-architecture.sh` keeps them out of the game, with a fixture that proves it.
-- **The pits are gone.** Counted over the same 100 places of a square kilometre of flat low land, before and after: 99 of them had a round pit, and 0; 2.25% of all columns stood 6 or
-  more under their surface, and none. What is left are the sinkholes, @SUNK@ in those places, each with a slope to walk down (`a_sinkhole_can_be_walked_in_and_out`).
+- **The pits are gone.** Counted over the same 100 places of a square kilometre of flat low land, before and after: 99 of them had a round pit, and 0; 2.23% of all columns stood 6 or
+  more under their surface, and none. What is left are the sinkholes, 159 in those places, each made with a slope to walk down (`a_sinkhole_can_be_walked_in_and_out` walks all 41 on the test land).
 - A test that needs many pits, or caves in a coarse cell, stands on the picture tests' land (§9's group A). A test that needs one place where the sky sees a floor under a
   column's surface asks `places::pits`, which gives a sinkhole's open wall in the game.
 - Tests: `the_test_land_keeps_its_caves_bit_identical` (the value from before they were frozen). For four faults of step 4 that nothing had caught:
