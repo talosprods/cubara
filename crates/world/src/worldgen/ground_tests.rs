@@ -216,7 +216,20 @@ fn the_world_is_unchanged_with_one_biome() {
             .collect();
         // A wall or a top may merge less where two grounds meet; with one
         // biome the bed is another ground of the same blocks.
-        assert_eq!(covered(&a.faces), covered(&bare), "{key:?}");
+        let (one, other) = (covered(&a.faces), covered(&bare));
+        let only = |of: &[far::Face], not: &[far::Face]| {
+            let missing = of.iter().filter(|f| !not.contains(f));
+            missing
+                .take(6)
+                .map(|f| format!("{f:?}"))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            one == other,
+            "{key:?}: without grounds {:#?}, with them {:#?}",
+            only(&one, &other),
+            only(&other, &one)
+        );
     }
 }
 
