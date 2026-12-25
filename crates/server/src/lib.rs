@@ -902,7 +902,7 @@ impl Server {
     /// ([`is_temperate_land`](Self::is_temperate_land)): the one with the lowest relief
     /// of the gentle ones by a coast (`SPAWN_GENTLE`) among the first
     /// `SPAWN_CANDIDATES`, else the first such one of `SPAWN_COAST_CANDIDATES`, else the
-    /// one with the lowest relief of them all; the first in ring order on a tie; early
+    /// one with the lowest relief of those asked; the first in ring order on a tie; early
     /// at `SPAWN_GENTLE_ENOUGH` by a coast. A point that does not beat the best so far
     /// is not asked about pits (it could not win), and one that does must have none
     /// within `SPAWN_NO_PIT_REACH`.
@@ -918,15 +918,22 @@ impl Server {
                         continue;
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
-                    if !self.is_temperate_land(cx, cz) {
+                    // Past the first `SPAWN_CANDIDATES` only a place by a coast wins, and
+                    // the land field alone says which are: the others make no region.
+                    let further = seen >= SPAWN_CANDIDATES;
+                    let asked = !further || self.sea_near(cx, cz);
+                    if asked && !self.is_temperate_land(cx, cz) {
                         continue;
                     }
                     seen += 1;
-                    let relief = self.relief_round(cx, cz);
-                    let by_a_coast = relief <= SPAWN_GENTLE && self.sea_near(cx, cz);
-                    let rank = (!by_a_coast, relief);
-                    if best.is_none_or(|(b, _)| rank < b) && !self.pit_near(cx, cz) {
-                        best = Some((rank, (cx, cz)));
+                    if asked {
+                        let relief = self.relief_round(cx, cz);
+                        let by_a_coast =
+                            relief <= SPAWN_GENTLE && (further || self.sea_near(cx, cz));
+                        let rank = (!by_a_coast, relief);
+                        if best.is_none_or(|(b, _)| rank < b) && !self.pit_near(cx, cz) {
+                            best = Some((rank, (cx, cz)));
+                        }
                     }
                     let found = best.is_some_and(|((inland, relief), _)| {
                         !inland && (relief <= SPAWN_GENTLE_ENOUGH || seen >= SPAWN_CANDIDATES)
