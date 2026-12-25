@@ -9926,10 +9926,15 @@ fn the_far_ground_is_the_near_ground_at_the_join() {
             }
     };
     let mut wore = std::collections::BTreeSet::new();
-    let under = |eye: cubara_world::places::Eye| [eye.at[0], eye.at[2]].map(|v| v as i32);
+    // The ground so far ahead of an eye.
+    let ahead = |eye: cubara_world::places::Eye, by: f64| {
+        let [x, z] = [eye.look[0], eye.look[2]].map(f64::from);
+        let by = by / x.hypot(z);
+        [eye.at[0] + by * x, eye.at[2] + by * z].map(|v| v as i32)
+    };
     for (name, [x, z]) in [
-        ("beach", under(beach)),
-        ("flank", under(flank)),
+        ("beach", ahead(beach, 0.0)),
+        ("flank", ahead(flank, 450.0)),
         ("tundra", cold.expect("a cold plain")),
         ("desert", dry.expect("a desert")),
     ] {
