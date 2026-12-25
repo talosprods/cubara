@@ -1219,6 +1219,7 @@ impl ApplicationHandler for App {
                 self.water_clock += f64::from(dt.max(0.0));
                 renderer.set_water_view(cubara_render::WaterView {
                     clock: self.water_clock,
+                    drops: self.settings.far.shows_drops(),
                     ..streaming.water_view(
                         self.game.world(),
                         self.game.terrain(),

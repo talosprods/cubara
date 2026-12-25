@@ -127,7 +127,17 @@ pub struct WaterLook {
     /// How opaque the strands before it are, and the mist at its foot.
     pub strands: f32,
     pub mist: f32,
+    /// How many drops each place throws where water falls or goes over an edge
+    /// ([`Splash`](crate::stream::Splash)), up to [`MAX_DROPS`], and how high
+    /// the highest goes at the foot of a high fall, in blocks.
+    pub drops: u8,
+    pub drops_high: f32,
 }
+
+/// The most of [`WaterLook::drops`], and of [`WaterLook::drops_high`]: past it
+/// a drop would be thrown again before it is down (`drops.wgsl`).
+pub const MAX_DROPS: u8 = 16;
+pub const MAX_DROPS_HIGH: f32 = 1.5;
 
 impl WaterLook {
     /// The game's.
@@ -143,6 +153,8 @@ impl WaterLook {
         fall_alpha: 1.0,
         strands: 0.85,
         mist: 0.5,
+        drops: 6,
+        drops_high: 0.8,
     };
 
     /// `--water-look`'s `FIELD=VALUE[,FIELD=VALUE...]`: the game's look with
@@ -163,8 +175,20 @@ impl WaterLook {
                     })?;
                 continue;
             }
-            // Texels, up to the block's; the others are shares.
-            let most = if field == "edge_wide" { 16.0 } else { 1.0 };
+            if field == "drops" {
+                look.drops = value
+                    .parse()
+                    .ok()
+                    .filter(|n| *n <= MAX_DROPS)
+                    .ok_or_else(|| format!("`{part}`: a whole number up to {MAX_DROPS}"))?;
+                continue;
+            }
+            // Texels, up to the block's; blocks; the others are shares.
+            let most = match field {
+                "edge_wide" => 16.0,
+                "drops_high" => MAX_DROPS_HIGH,
+                _ => 1.0,
+            };
             let field = match field {
                 "foam" => &mut look.foam,
                 "foam_alpha" => &mut look.foam_alpha,
@@ -176,10 +200,11 @@ impl WaterLook {
                 "fall_alpha" => &mut look.fall_alpha,
                 "strands" => &mut look.strands,
                 "mist" => &mut look.mist,
+                "drops_high" => &mut look.drops_high,
                 _ => {
                     return Err(format!(
                         "no field `{field}`: speeds, foam, foam_alpha, white, edge, edge_wide, \
-                         streaks, fall, fall_alpha, strands, mist"
+                         streaks, fall, fall_alpha, strands, mist, drops, drops_high"
                     ))
                 }
             };
@@ -277,12 +302,14 @@ mod tests {
             }
         );
         assert_eq!(
-            set("fall=0.1,fall_alpha=0.2,strands=0.3,mist=0.4"),
+            set("fall=0.1,fall_alpha=0.2,strands=0.3,mist=0.4,drops=16,drops_high=1.5"),
             WaterLook {
                 fall: 0.1,
                 fall_alpha: 0.2,
                 strands: 0.3,
                 mist: 0.4,
+                drops: 16,
+                drops_high: 1.5,
                 ..game
             }
         );
@@ -296,6 +323,9 @@ mod tests {
             "speeds=1/2/x/3/4",
             "speeds=1/2/3/16",
             "waves=1",
+            "drops=17",
+            "drops=1.5",
+            "drops_high=1.6",
             "foam=0.5,",
         ] {
             assert!(WaterLook::parse(bad).is_err(), "`{bad}`");

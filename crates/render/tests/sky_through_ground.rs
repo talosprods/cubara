@@ -111,6 +111,7 @@ fn to_meshed_node(built: &cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
             vertices: geometry.mesh.vertices.clone(),
             indices: geometry.mesh.indices.clone(),
             face_indices: geometry.mesh.face_indices,
+            ..Default::default()
         },
         late_cover: cubara_voxel::LateCover::default(),
         local_aabb: geometry.local_aabb,

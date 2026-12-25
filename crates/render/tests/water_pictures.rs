@@ -142,6 +142,7 @@ fn deep_water_pictures() {
                 depth: 0.0,
                 join: None,
                 clock: 0.0,
+                drops: false,
             });
             let frame = sea_frame(&mut renderer, camera);
             save(&format!("{name}-{}", depth.min(300)), &frame);

@@ -223,6 +223,7 @@ pub fn run(
                     }),
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
                     clock: 0.0,
+                    drops: quality.shows_drops(),
                 },
                 ..shot
             };

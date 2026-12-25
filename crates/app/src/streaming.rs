@@ -2993,6 +2993,7 @@ impl NodeStreaming {
             depth: eye_water_depth(eye, |[x, y, z]| world.is_water_at(x, y, z, blocks)),
             join: far.then(|| self.voxel_edge_blocks()),
             clock: 0.0,
+            drops: false,
         }
     }
 

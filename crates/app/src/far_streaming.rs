@@ -82,6 +82,12 @@ impl FarQuality {
         }
     }
 
+    /// Whether drops jump up where water falls: from Medium on, as the clouds.
+    /// Low is for a machine that has nothing to spare.
+    pub fn shows_drops(self) -> bool {
+        matches!(self, Self::Medium | Self::High)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Off => "Off",

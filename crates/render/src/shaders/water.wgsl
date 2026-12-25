@@ -208,10 +208,6 @@ override water_r: f32 = 0.03;
 override water_g: f32 = 0.14;
 override water_b: f32 = 0.40;
 
-// Foam's own colour and that of water that breaks, linear. Chosen: a light
-// blue, and white a little toward the sky's.
-const FOAM_COLOUR: vec3<f32> = vec3<f32>(0.37, 0.61, 0.83);
-const WHITE: vec3<f32> = vec3<f32>(0.86, 0.93, 1.0);
 // Over how much of the pattern foam comes up from nothing to whole, so that a
 // patch has a pale heart and no hard rim; and mist, which has none at all.
 const FOAM_RISE: f32 = 0.28;

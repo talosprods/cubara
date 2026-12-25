@@ -181,6 +181,7 @@ fn meshed(built: &BuiltNode) -> Option<MeshedNode> {
             vertices: g.mesh.vertices.clone(),
             indices: g.mesh.indices.clone(),
             face_indices: g.mesh.face_indices,
+            ..Default::default()
         },
         late_cover: cubara_voxel::LateCover::default(),
         local_aabb: g.local_aabb,

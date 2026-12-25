@@ -48,6 +48,32 @@ const FLAT_RUN: u32 = 2;
 const FOAM_UNDER_LIP: [u32; 4] = [4, 3, 2, 2];
 const FOAM_OVER_FOOT: [u32; 4] = [9, 5, 3, 2];
 
+/// A place where drops jump up: the middle of a block's edge, where water that
+/// falls lands (section 7.7), or where it goes over an edge. The mesh says
+/// where they are, and whoever draws it throws the drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Splash {
+    /// In sixteenths of a block from the chunk's corner.
+    pub at: [i32; 3],
+    /// The way the wall over or under it looks: 0 is +x, and on toward +z in
+    /// quarter turns.
+    pub looks: u32,
+    pub kind: SplashKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SplashKind {
+    /// Under water that comes down `blocks` or more, up to [`HIGHEST_FALL`].
+    Foot { blocks: u32 },
+    /// Over a drop of so many half blocks; `None` for one deeper than a sheet
+    /// looks down ([`ABOVE`]).
+    Lip { half_blocks: Option<u32> },
+}
+
+/// The fall whose foot throws the highest. Chosen: past it a fall looks no
+/// heavier from its foot.
+pub const HIGHEST_FALL: u32 = 4;
+
 /// Whether `state` is that of water this module lays.
 pub fn runs(state: Option<FluidState>) -> bool {
     matches!(state, Some(FluidState::Flowing(_) | FluidState::Falling))
@@ -325,6 +351,30 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
         ]
     }
 
+    /// The splash of the wall of `p` that looks toward `out`, whose upper edge
+    /// is `high` and whose foot is `low`: at its foot where the water there is
+    /// `landed` on, else at its lip, where the wall begins in `p`.
+    fn splash(
+        &self,
+        [x, y, z]: [i32; 3],
+        out: [i32; 3],
+        [low, high]: [i32; 2],
+        landed: bool,
+    ) -> Option<(i32, SplashKind)> {
+        if landed {
+            let over = |k: &i32| self.wet([x, y + k, z]);
+            let blocks = (0..HIGHEST_FALL as i32).take_while(over).count() as u32;
+            return Some((low, SplashKind::Foot { blocks }));
+        }
+        self.top([x, y, z])?;
+        let lands = (1..=ABOVE)
+            .map(|k| [out[0], y - k, out[2]])
+            .find(|&q| self.at(q) != Is::Open);
+        let half_blocks =
+            lands.map(|q| (high - self.top(q).unwrap_or(16 * (q[1] + 1))).max(0) as u32 / 8);
+        Some((high, SplashKind::Lip { half_blocks }))
+    }
+
     /// Lay the faces of the water in `p`.
     fn faces(&self, p: [i32; 3], water: &mut Mesh) {
         let [x, y, z] = p;
@@ -360,7 +410,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             Is::Water { runs: false, .. } => 16 * y - WATER_SURFACE_DROP_16THS as i32,
             _ => 16 * y,
         };
-        for (face, [dx, dz], a, b, looks) in sides {
+        for (side, (face, [dx, dz], a, b, looks)) in (0..).zip(sides) {
             let out = [x + dx, y, z + dz];
             if self.at(out) == Is::Solid || (self.wet(out) && self.top(out).is_none()) {
                 continue;
@@ -409,6 +459,21 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                 });
             if low_a.1.high < high_a.1.high || low_b.1.high < high_b.1.high {
                 push(water, face, looks, [low_a, low_b, high_b, high_a]);
+                // Where it lands on the ground alone it has not run on yet.
+                let on_ground = ground && beside.is_none();
+                if on_ground && (top.is_some() || below != Is::Solid) {
+                    continue;
+                }
+                let mean = |a: Corner, b: Corner| (a.high + b.high).div_euclid(2);
+                let edge = [mean(low_a.1, low_b.1), mean(high_a.1, high_b.1)];
+                if let Some((high, kind)) = self.splash(p, out, edge, beside.is_some() || on_ground)
+                {
+                    water.splashes.push(Splash {
+                        at: [16 * x + 8 + 8 * dx, high, 16 * z + 8 + 8 * dz],
+                        looks: side,
+                        kind,
+                    });
+                }
             }
         }
     }
