@@ -725,7 +725,7 @@ impl WorldSnapshot {
 
     /// The maps of this world's seed, shared with every clone.
     pub fn worldgen(&self) -> &WorldGen {
-        &self.terrain.worldgen
+        &self.worldgen
     }
 
     pub fn maps(&self) -> &Arc<crate::worldgen::map::maps::Maps> {

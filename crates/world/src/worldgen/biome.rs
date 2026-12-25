@@ -223,7 +223,7 @@ impl Surfaces {
         for b in registry.all() {
             list.push(ground(b.top, b.sub, b.sub_depth, b.trees.share > 0));
         }
-        let mut loose = |list: &mut Vec<Surface>, block, depth| {
+        let loose = |list: &mut Vec<Surface>, block, depth| {
             let surface = ground(block, block, depth, false);
             let own = registry.all().len() + 1;
             let found = list[own..].iter().position(|s| *s == surface);
