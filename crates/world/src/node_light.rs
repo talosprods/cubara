@@ -80,16 +80,12 @@ impl NodeLight<'_> {
     /// asking cell by cell for them alone would take the short way from most
     /// nodes.
     pub(crate) fn covered(&self, x: i32, y: i32, z: i32) -> CellLight {
-        let (around, floor, own) = match self {
+        let over_the_top = match self {
             NodeLight::Uniform(all) => return *all,
-            NodeLight::Fine(fine) => (&fine.around, fine.floor, fine.bare_top(x, z)),
-            NodeLight::Coarse(coarse) => {
-                let own = coarse.top(x, z).highest();
-                (&coarse.around, coarse.corner[1], own)
-            }
+            NodeLight::Fine(fine) => fine.floor + y - fine.lowest_top(x, z),
+            NodeLight::Coarse(coarse) => coarse.corner[1] + y - coarse.lowest_top(x, z),
         };
-        let top = own.min(around.neighbours.lowest_top(x, z));
-        let sky = covered_sky(floor + y - top);
+        let sky = covered_sky(over_the_top);
         CellLight {
             sky,
             parent_sky: sky,
@@ -201,17 +197,18 @@ impl Fine<'_> {
         tops.bare_at(x % Chunk::SIZE, z % Chunk::SIZE)
     }
 
+    /// The lowest top any level a face is seen from draws there: this one's,
+    /// or a neighbour's at another level ([`NodeLight::covered`]).
+    fn lowest_top(&self, x: i32, z: i32) -> i32 {
+        let others = self.around.neighbours.lowest_top(x, z);
+        self.bare_top(x, z).min(others)
+    }
+
     /// Whether every cell the chunk's faces read is so far under the top of
     /// the bare land in its column that a face rock covers is dark there
-    /// ([`NodeLight::covered`]): as many blocks as light has levels. Under
-    /// this level's top first, and only then under the others', which are
-    /// more to ask.
+    /// ([`NodeLight::covered`]): as many blocks as light has levels.
     fn is_deep_under_the_land(&self) -> bool {
-        let is_deep = |top: &dyn Fn(i32, i32) -> i32| {
-            (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| is_deep_under(self.floor, top(x, z))))
-        };
-        is_deep(&|x, z| self.bare_top(x, z))
-            && is_deep(&|x, z| self.around.neighbours.lowest_top(x, z))
+        (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| is_deep_under(self.floor, self.lowest_top(x, z))))
     }
 
     fn cell(&self, x: i32, y: i32, z: i32) -> Option<CellLight> {
@@ -268,6 +265,13 @@ impl<'a> Coarse<'a> {
         let top = CellTop::from(&self.around.world.cell_ground(x0, z0, self.w));
         slot.set(Some(top));
         top
+    }
+
+    /// The lowest top any level a face is seen from draws there: this one's,
+    /// or a neighbour's at another level ([`NodeLight::covered`]).
+    fn lowest_top(&self, x: i32, z: i32) -> i32 {
+        let others = self.around.neighbours.lowest_top(x, z);
+        self.top(x, z).highest().min(others)
     }
 
     fn cell(&self, x: i32, y: i32, z: i32) -> Option<CellLight> {
