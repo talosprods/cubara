@@ -10389,7 +10389,13 @@ says it in four bits of its second word, where §12.27.2 has room for five.
 their own and nowhere else (`the_bounds_hold`).
 
 **The tests** (`canyon::tests_floor`) make each test canyon once with each floor, which takes four
-seconds, and ask all of the above of it: the names in this section are those checks.
+seconds, and ask all of the above of it: the names in this section are those checks. The places of
+the game's own land where a rule went wrong once are looked at every time (`PLACES`), and an ignored
+test looks at every column of 80 canyons in four worlds, in some ten minutes
+(`no_water_hangs_in_the_canyons_of_four_worlds`). On the land of this version it found 299 million
+columns of water and none that hangs, 3,481 fords, each a block deep on both sides, and 62 stones
+alone in a river. **That holds for the land it was run on:** a rule that makes the land steeper runs
+it again.
 
 ### 12.22 What the owner decided on 21 and 22 December 2026
 
