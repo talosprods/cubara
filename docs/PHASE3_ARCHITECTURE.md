@@ -8344,7 +8344,7 @@ the owner's; every number below is provisional and none was changed for taste.
    step over 50 blocks). The folds are made at the corners of 16-block cells and mixed
    bilinearly between them (a tile makes each corner once for sixteen fits); the
    faults stay exact. The same `fold_mix` serves the direct fit and the tile, so they
-   agree to the bit. The ground differs from the exact fold by at most 7/256 block
+   agree to the bit, and one `Tilts` over an area serves the fits and the rivers' banks. The ground differs from the exact fold by at most 7/256 block
    (`the_folds_on_a_coarse_lattice_...`, three seeds). Map levels 0 to 2 are exact.
 7. **Margins** (for every world, also without rock: the window is one). `MARGIN` goes
    from `[32, 24, 16, 24]` to `[32, 24, 20, 28]`. With the rock, map level 2 needs 20
@@ -9000,7 +9000,10 @@ same at every level and for a lone column:
   search that starts from the last winner, goes through the 32-block cell's list in the order
   of the least a segment can give, and passes any segment that cannot beat what it holds.
   The search is exact: a test holds it to the search through every segment of the list, to
-  the bit.
+  the bit. Through the rock's layers two climbs are compared on the scale they are paid on
+  (`mark`: the stack's `R` at the point's tilt), a line's mark and its cost against the mark
+  of what is held, so the search passes as many segments there as in the plain world
+  (`a_chunk_in_the_mountains_works_out_few_climbs_and_folds`).
 - A column is pulled by the winners at the four corners of its square, and, **where those
   four are not all the same segment**, by the winner at the square's middle (a fifth point),
   each with the same `pull` as the full rule (the rock world's layers included), and takes the
