@@ -400,6 +400,15 @@ impl Maps {
         self.kept_climate.at(self, x, z)
     }
 
+    /// The kept climate of the square column `(x, z)` lies in.
+    pub(crate) fn climate_square(
+        &self,
+        x: i32,
+        z: i32,
+    ) -> Arc<crate::worldgen::climate::ClimateView> {
+        self.kept_climate.square(self, x, z)
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed
     }

@@ -1,10 +1,9 @@
-// Grass stands in for dry grass (step 4), soil for a bed of sand (step 3), and
-// the oak for the acacia (step 5).
+// Grass stands in for dry grass (step 4), and the oak for the acacia (step 5).
 Biome(
     name:   "cubara:savanna",
     at:     Climate(t: 2600, wet: 420),
     ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 3),
     patch:  None,
-    bed:    "cubara:soil",
+    bed:    "cubara:sand",
     trees:  (share: 30, mix: [("cubara:oak", 1)]),
 )

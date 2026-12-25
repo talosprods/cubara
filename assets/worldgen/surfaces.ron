@@ -1,0 +1,21 @@
+// What goes before the biome on a column's ground (docs/BIOMES.md §7.2). The order
+// of the rules is the code's: bed, beach, rock, (the volcano, step 7), the biome.
+Surfaces(
+    // Ground at the sea's level or `above` blocks higher, less than `inland`
+    // blocks from the coast and with no step of `rock.step` beside it: `sand`,
+    // `depth` deep; `gravel` where the year is colder than `gravel_under`
+    // centi-°C. Not in the biomes of `never`.
+    beach: (
+        above: 1,
+        inland: 1500,
+        sand: "cubara:sand",
+        gravel: "cubara:gravel",
+        gravel_under: 200,
+        depth: 3,
+        never: ["cubara:swamp"],
+    ),
+    // Where the sea is at most this deep its bed is the beach's ground.
+    shallows: 4,
+    // A step of this much to one of the four neighbours is bare rock.
+    rock_step: 3,
+)

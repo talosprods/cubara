@@ -27,21 +27,16 @@ struct Params {
     // `hole_min.w`: the height vertices hidden inside it are sent to.
     hole_min: vec4<f32>,
     hole_max: vec4<f32>,
-    // What the ground is made of, in linear light (`aggregate::Materials`):
-    // the top of the surface block, its side, the soil and the stone beneath.
-    top_color: vec4<f32>,
-    // `w`: how many blocks of soil lie between the surface block and stone.
-    side_color: vec4<f32>,
-    soil_color: vec4<f32>,
+    // What the ground is made of, in linear light (`aggregate::Materials`): the
+    // plain stone under it. What lies on that is `ground_top` and on, below.
     stone_color: vec4<f32>,
     // What a face of water shows (issue #342): the mean of the texture the
     // voxels' water wears.
     water_color: vec4<f32>,
     // What the stone of a face of coloured rock shows, by colour
     // (`cubara_voxel::rock::ROCKS`): the means of the textures the voxels'
-    // rock wears. After those eleven, what lies loose on a canyon's floor
-    // (`cubara_voxel::rock::LOOSE`).
-    rock_color: array<vec4<f32>, 16>,
+    // rock wears.
+    rock_color: array<vec4<f32>, 11>,
     // The mean of all rock, of which a face of rock has its share.
     rock_mean: vec4<f32>,
     // What a top shows of the trees not drawn one by one (issue #433 item 1,
@@ -57,6 +52,13 @@ struct Params {
     tree_height: array<vec4<f32>, 8>,
     tree_colour: array<array<vec4<f32>, 5>, 8>,
     tree_open: array<array<vec4<f32>, 5>, 8>,
+    // **Each ground a face may wear, by its number** (`far.rs`'s `FarGrounds`):
+    // the colour of its surface block from above and from the side, and of the
+    // blocks under it. `.w` of the first: how many times the trees of the land's
+    // own grass stand on it.
+    ground_top: array<vec4<f32>, 32>,
+    ground_side: array<vec4<f32>, 32>,
+    ground_soil: array<vec4<f32>, 32>,
 };
 
 @group(1) @binding(0) var<storage, read> patches: array<Patch>;
@@ -68,8 +70,8 @@ struct Params {
 struct Face {
     // i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4
     word0: u32,
-    // top + 8192 : 14, rise : 14, surface : 4; a top has no rise, and in its place how
-    // much of the mean of all is in its rock, in 31sts
+    // top + 8192 : 14, rise : 13, ground : 5; a top has no rise, and in its place
+    // how much of the mean of all is in its rock, in 31sts
     word1: u32,
     // surface:8 soil:8 open:8 trees:8, each in 255ths; a wall has no trees, and in
     // their place that share of the mean
@@ -108,10 +110,6 @@ const DIR_POS_Z: u32 = 3u;
 // A face's kind (`FarFace::pack`).
 const KIND_WATER: u32 = 1u;
 const KIND_ROCK: u32 = 2u;
-// Its surface on a canyon's lush floor, and how many times the land's trees stand
-// there (`far.rs`'s `LUSH` and `LUSH_TREES`).
-const SURFACE_LUSH: u32 = 6u;
-const LUSH_TREES: f32 = 4.0;
 // Which of a block's faces each direction is, in `face.wgsl`'s order.
 const BLOCK_FACE = array<u32, 5>(2u, 0u, 1u, 4u, 5u);
 
@@ -174,10 +172,9 @@ fn vs_main(
     // eye, the hole and the voxels are all measured from it (issue #379,
     // review finding B1).
     let top = f32(i32(word1 & 0x3FFFu) - 8192) - frame.anchor.y;
-    let rise = f32((word1 >> 14u) & 0x3FFFu);
-    // What its surface block is (`FarFace::surface`): 0 grass, else what lies loose
-    // on a canyon's floor, one more than its index, or lush grass.
-    let wears = word1 >> 28u;
+    let rise = f32((word1 >> 14u) & 0x1FFFu);
+    // Which ground it wears (`FarFace::surface`).
+    let wears = word1 >> 27u;
     // A wall's lower corners hang the step below its top, and on the patch's
     // edge a skirt below that. Water's surface, and the upper edge of its
     // sides, lie over where it stands (`FarVertex::y`).
@@ -335,14 +332,14 @@ fn vs_main(
     // A top shows the trees on it no longer drawn one by one.
     var tint = vec4<f32>(0.0);
     if !wall {
-        let wooded = f32(word2 >> 24u) / 255.0 * select(1.0, LUSH_TREES, wears == SURFACE_LUSH);
+        let wooded = f32(word2 >> 24u) / 255.0 * params.ground_top[wears].w;
         tint = tree_tint(sealed, wooded, tile.quad);
     }
     // Water is its own colour, open to the sky (`far.rs`'s `face_colour`):
     // with the light and the haze below, what `water.wgsl` gives the voxels'
     // water where its alpha has reached 1, at the join.
     let mean = f32(select(word1 >> 14u, word2 >> 24u, wall) & 31u) / 31.0;
-    let colour = select(face_colour(dir, word2, kind, wears, mean) * face_open(word2), params.water_color.rgb, water);
+    let colour = select(face_colour(dir, wears, word2, kind, mean) * face_open(word2), params.water_color.rgb, water);
     // A side of water is lit as its surface is: from here it is a river's step from one
     // block down to the next, and lit as a wall it drew a dark line across the water.
     let looks = BLOCK_FACE[select(dir, DIR_TOP, water)];
@@ -457,20 +454,19 @@ fn tree_tint(p: vec3<f32>, wooded: f32, quad: f32) -> vec4<f32> {
 // what level 0's risers facing its way are made of (issue #423 decision 2);
 // a top's is the surface block, or the floor of a pit level 0 shows from
 // above there (`WorldGen::top_layer`).
-fn face_colour(dir: u32, word2: u32, kind: u32, wears: u32, mean: f32) -> vec3<f32> {
+fn face_colour(dir: u32, wears: u32, word2: u32, kind: u32, mean: f32) -> vec3<f32> {
     let surface = f32(word2 & 0xFFu) / 255.0;
     let soil = f32((word2 >> 8u) & 0xFFu) / 255.0;
-    var shown = select(params.side_color.rgb, params.top_color.rgb, dir == DIR_TOP);
-    if wears != 0u && wears != SURFACE_LUSH {
-        shown = params.rock_color[min(wears + 10u, 15u)].rgb;
-    }
+    // The colours of the ground the face wears (`FarFace::surface`).
+    let side = params.ground_side[wears].rgb;
+    let shown = select(side, params.ground_top[wears].rgb, dir == DIR_TOP);
     // The stone under it: plain, or the rock of its layer in that rock's
     // colour (`FarFace::rock`) with its share of the `mean` of all rock.
     var stone = params.stone_color.rgb;
     if kind >= KIND_ROCK {
         stone = mix(params.rock_color[min(kind - KIND_ROCK, 10u)].rgb, params.rock_mean.rgb, mean);
     }
-    return shown * surface + params.soil_color.rgb * soil + stone * (1.0 - surface - soil);
+    return shown * surface + params.ground_soil[wears].rgb * soil + stone * (1.0 - surface - soil);
 }
 
 // How much of its light a face keeps: `mesh.wgsl`'s ambient occlusion,

@@ -146,8 +146,10 @@ pub fn run(
     menu: Option<String>,
     paths: &crate::paths::SavePaths,
     hours: &[crate::day::Moment],
+    biomes: bool,
 ) {
-    let world = world_with(view.map_or(Floors::Drawn, |v| v.floors));
+    let floors = view.map_or(Floors::Drawn, |v| v.floors);
+    let world = crate::biomes::world(world_with(floors), biomes);
     let registry = load_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -232,7 +234,7 @@ pub fn run(
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
                 far = cubara_world::far::build_with(
-                    &WorldGen::with_maps(world.seed(), std::sync::Arc::clone(world.maps())),
+                    world.worldgen(),
                     &view,
                     crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
                 );
@@ -240,7 +242,7 @@ pub fn run(
             }
             far_params = Some(crate::far_streaming::to_far_params(
                 hole,
-                crate::far_streaming::far_materials(),
+                crate::biomes::far_materials(world.worldgen(), &v.palette),
             ));
             palette = v.palette;
             water_look = v.water_look;

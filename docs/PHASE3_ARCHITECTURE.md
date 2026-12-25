@@ -10395,9 +10395,12 @@ basin's bank comes to it. The land sinks onto no cave in a canyon (`no_sinkhole_
 the loose ground.
 
 **Far away** the same record gives the ground, and the far terrain wears the same blocks' mean
-colours (`far::LUSH` and the loose covers in the quad's surface byte), so a floor does not change
-colour where the voxels end (`what_lies_loose_is_drawn_as_the_reference_says`). On the card a face
-says it in four bits of its second word, where §12.27.2 has room for five.
+colours, so a floor does not change colour where the voxels end
+(`what_lies_loose_is_drawn_as_the_reference_says`). What a column wears has one number, near and far
+(`SurfaceId`), and those of a floor come first: 0 the land's own ground, 1 to 5 what lies loose, 6 the
+lush grass. After them come the lands' own (`BIOMES.md` §7.3), which only a world with biomes has. A
+face carries the number in the five bits §12.27.2 gives it, and `far.wgsl` reads its colours, and how
+close its trees stand, from one table (`FarGrounds`).
 
 **The bounds** go down by the deepest bed (`FloorKind::deepest`) in canyons that have a floor of
 their own and nowhere else (`the_bounds_hold`).
@@ -11068,7 +11071,7 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 | Word | Bits | |
 |---|---|---|
 | 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, which has none, is free |
-| 1 | `top:18 rise:14` | The low 5 bits of `rise` on a top, which has none: `mean:5`, as in word 2 of a wall. From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
+| 1 | `top:14 rise:13 surface:5` | `surface`: 0 the land's own ground, 1 to 6 a canyon's floor (§12.21.13), from 7 on the lands' (`BIOMES.md` §7.3). The low 5 bits of `rise` on a top, which has none: `mean:5`, as in word 2 of a wall, so the rock's bits and the ground's stand in one face together |
 | 2 | by what the face is, below | |
 
 | Word 2 | 0 to 7 | 8 to 15 | 16 to 23 | 24 to 31 |
@@ -11079,7 +11082,7 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 | Lava, kind 13 | free | free | `open` | free |
 
 - **`kind`**: 0 ground whose stone is plain, 1 water, 2 to 12 the eleven rocks, 13 lava, 14 basalt, 15 ash. **The sixteen are used up.** The next kind of ground is a `surface`, not a kind.
-- **`kind` and `surface` are both read.** `kind` is the colour of the face's stone, `surface` the colour of its ground, and `mix` says how much of each shows. So `surface` needs no rock and no volcano of its own: 27 of the 32 are in use.
+- **`kind` and `surface` are both read.** `kind` is the colour of the face's stone, `surface` the colour of its ground, and `mix` says how much of each shows. So `surface` needs no rock and no volcano of its own: 30 of the 32 are spoken for (`BIOMES.md` §10).
 - `top` in 14 bits is -8,192 to 8,191. The land spans -6,500 to 4,096, and a volcano adds 1,500 at most. A step taller than 8,191 is two faces.
 
 #### 12.27.3 What all of it may cost together

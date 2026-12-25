@@ -129,6 +129,91 @@ impl fmt::Display for BiomeError {
 
 impl std::error::Error for BiomeError {}
 
+/// The rules that go before the biome (`assets/worldgen/surfaces.ron`,
+/// BIOMES.md §7.2), as written.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename = "Surfaces", deny_unknown_fields)]
+pub struct SurfaceRulesDef {
+    pub beach: BeachDef,
+    /// The deepest sea whose bed is the beach's ground, in blocks.
+    pub shallows: i32,
+    /// The step to a neighbour that bares the rock, in blocks.
+    pub rock_step: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BeachDef {
+    /// Blocks above the sea's level the beach still reaches.
+    pub above: i32,
+    /// Blocks from the coast it reaches inland.
+    pub inland: i32,
+    pub sand: String,
+    pub gravel: String,
+    /// Under this annual mean, centi-°C, the beach is gravel.
+    pub gravel_under: i32,
+    pub depth: u8,
+    /// Biomes whose shore is their own ground.
+    pub never: Vec<String>,
+}
+
+/// [`SurfaceRulesDef`] with its blocks looked up.
+#[derive(Debug, Clone)]
+pub struct SurfaceRules {
+    pub beach_above: i32,
+    pub beach_inland: i32,
+    pub sand: BlockId,
+    pub gravel: BlockId,
+    pub gravel_under: i32,
+    pub beach_depth: u8,
+    pub beach_never: Vec<String>,
+    pub shallows: i32,
+    pub rock_step: i32,
+}
+
+impl SurfaceRules {
+    pub fn load(file: &Path, blocks: &BlockRegistry) -> Result<Self, BiomeError> {
+        let text = std::fs::read_to_string(file).map_err(|error| BiomeError::Io {
+            file: file.to_path_buf(),
+            error,
+        })?;
+        let def: SurfaceRulesDef = ron::from_str(&text).map_err(|error| BiomeError::Parse {
+            file: file.to_path_buf(),
+            error,
+        })?;
+        Self::from_def(&def, blocks).map_err(|what| BiomeError::Nonsense {
+            file: file.to_path_buf(),
+            name: "surfaces".into(),
+            what,
+        })
+    }
+
+    pub fn from_def(def: &SurfaceRulesDef, blocks: &BlockRegistry) -> Result<Self, String> {
+        let block = |name: &str| {
+            blocks
+                .id_of(name)
+                .ok_or_else(|| format!("there is no block {name}"))
+        };
+        if !SUB_DEPTH.contains(&def.beach.depth) {
+            return Err(format!("a beach {} deep", def.beach.depth));
+        }
+        if def.rock_step < 1 {
+            return Err("every column would be rock".into());
+        }
+        Ok(Self {
+            beach_above: def.beach.above,
+            beach_inland: def.beach.inland,
+            sand: block(&def.beach.sand)?,
+            gravel: block(&def.beach.gravel)?,
+            gravel_under: def.beach.gravel_under,
+            beach_depth: def.beach.depth,
+            beach_never: def.beach.never.clone(),
+            shallows: def.shallows,
+            rock_step: def.rock_step,
+        })
+    }
+}
+
 /// The biomes, **in the order of their names**: the index is the biome's id.
 #[derive(Debug, Clone)]
 pub struct BiomeRegistry {

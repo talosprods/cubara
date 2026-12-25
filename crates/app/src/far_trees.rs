@@ -61,7 +61,6 @@ pub fn with_trees(blocks: TerrainBlocks, view: &FarView, screen_height: u32) -> 
 mod tests {
     use super::*;
     use crate::far_streaming::{far_view, FarQuality};
-    use std::sync::Arc;
 
     fn blocks() -> TerrainBlocks {
         let registry = cubara_render::load_registry();
@@ -131,10 +130,8 @@ mod tests {
             return;
         };
         let world = cubara_world::World::new();
-        let seed = world.seed();
         let mut far = FarStreaming::new(
-            seed,
-            Arc::clone(world.maps()),
+            world.worldgen(),
             FarQuality::Medium,
             crate::threads::ThreadBudget::of_this_machine(),
         )
@@ -166,7 +163,7 @@ mod tests {
             assert_eq!(held, far.trees_of_drawn_patches(), "at {eye:?}");
             assert!(held > least, "only {held} far trees held at {eye:?}");
         }
-        far.reset(seed, Arc::clone(world.maps()), &mut renderer);
+        far.reset(world.worldgen(), &mut renderer);
         assert_eq!(
             renderer.far_trees_counts().1,
             0,
