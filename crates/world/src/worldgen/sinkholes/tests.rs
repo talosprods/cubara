@@ -29,6 +29,15 @@ fn round(hole: &Sinkhole, more: i32) -> [[i32; 2]; 2] {
     [at.map(|v| v - REACH - more), at.map(|v| v + REACH + more)]
 }
 
+/// The place so far into the cave from the foot of the wall, and so far to the side.
+fn within(hole: &Sinkhole, far: i64, aside: i64) -> Place {
+    let ([x, z], [a, b]) = (hole.mouth, hole.into);
+    [
+        x + (a * far - b * aside) / UNIT,
+        z + (b * far + a * aside) / UNIT,
+    ]
+}
+
 fn columns([min, max]: [[i32; 2]; 2]) -> impl Iterator<Item = [i32; 2]> {
     (min[1]..=max[1]).flat_map(move |z| (min[0]..=max[0]).map(move |x| [x, z]))
 }
@@ -62,33 +71,27 @@ fn sinkholes_are_few() {
     }
 }
 
-/// **None reaches farther than it says**, whatever its size and its waves: what asks for
-/// the sinkholes of an area would miss it there.
+/// **None reaches farther than it says**, whatever its size and however it bends: what
+/// asks for the sinkholes of an area would miss it there.
 #[test]
 fn a_sinkhole_keeps_to_its_reach() {
     let (_, holes) = land();
     let reach = i64::from(REACH);
     let mut farthest = 0;
     for (k, hole) in (0..).zip(holes.iter().cycle().take(120)) {
-        // The largest there can be, with waves of every kind.
-        let wave = |which: i64, most: i64| {
+        // The largest there can be, bent and slanted every way.
+        let turned = |which: i64, most: i64| {
             let h = hash(7, k, which);
             [-most, 0, most][one_of(h, 0, 3) as usize]
         };
-        let [a, b, c] = WAVES;
-        let waves = [
-            wave(0, a),
-            wave(1, a),
-            wave(2, b),
-            wave(3, b),
-            wave(4, c),
-            wave(5, c),
-        ];
         let shape = Shape {
-            floor: i64::from(FLOOR[1]) * BLOCK,
+            floor: FLOOR[1].into(),
             slope: SLOPE_RUN[1],
-            wall: i64::from(WALL_RUN[1]) * BLOCK,
-            waves,
+            wall: WALL_RUN[1].into(),
+            sides: SIDE_RUN[1].into(),
+            wide: WIDE_RUN[1].into(),
+            bend: turned(0, BEND),
+            skew: turned(1, SKEW),
             ..hole.shape
         };
         let hole = Sinkhole { shape, ..*hole };
@@ -101,7 +104,7 @@ fn a_sinkhole_keeps_to_its_reach() {
         }
     }
     println!("the farthest that one reaches: {farthest} blocks of {REACH}");
-    assert!((reach - 12..reach).contains(&farthest), "{farthest}");
+    assert!((reach - 16..reach).contains(&farthest), "{farthest}");
 }
 
 /// **What asks for those that reach a column gets it**, from its farthest column too.
@@ -176,8 +179,8 @@ fn the_ground_is_whole_but_for_sinkholes() {
     assert!(opened > 5 * holes.len(), "{opened}");
 }
 
-/// **It lies well on the land**: grass all the way down the middle of its slope, bare rock
-/// over the cave, and the land over the cave the highest, or nearly, with as much of it on
+/// **It lies well on the land**: grass all the way down the middle of its slope to the
+/// level floor before the mouth, bare rock over the cave, and the land over the cave the highest, or nearly, with as much of it on
 /// the one side as on the other.
 #[test]
 fn a_sinkhole_lies_well_on_the_land() {
@@ -187,7 +190,7 @@ fn a_sinkhole_lies_well_on_the_land() {
         let [min, max] = round(hole, 0);
         let [before, gen] = [&before, &gen].map(|gen| gen.tiled(min, max));
         let at = |blocks: i64| column_of(hole.place(blocks * BLOCK, 0));
-        for k in hole.shape.floor / BLOCK / 2..=hole.slope_ends() / BLOCK {
+        for k in LEVEL / BLOCK + 1..=hole.slope_ends() / BLOCK {
             let [x, z] = at(k);
             let cover = gen.ground_at(x, z).cover;
             assert_eq!(cover, Cover::Land, "({x}, {z}): {hole:?}");
@@ -196,9 +199,8 @@ fn a_sinkhole_lies_well_on_the_land() {
             let [x, z] = at(-k);
             gen.ground_at(x, z).cover == Cover::Bare
         };
-        // (Where the outline waves in, the wall stands before the mouth, on the floor.)
-        let foot = 1 - hole.shape.floor / BLOCK;
-        assert!((foot..=8).any(is_rock), "no wall: {hole:?}");
+        // (Where the rock stands out, the wall is before the mouth, on the floor.)
+        assert!((-2..=8).any(is_rock), "no wall: {hole:?}");
         // The land before it sank, over the cave's floor.
         let over = |[x, z]: [i32; 2]| before.ground_at(x, z).surface + 1 - hole.floor;
         let [left, right] = hole.sides().map(|at| over(column_of(at)));
@@ -207,7 +209,7 @@ fn a_sinkhole_lies_well_on_the_land() {
         let rim = [end, left, wall, right];
         assert!((left - right).abs() <= 6, "{rim:?}: {hole:?}");
         assert!(left.max(right) <= wall + 6, "{rim:?}: {hole:?}");
-        assert!((9..=23).contains(&wall), "{rim:?}: {hole:?}");
+        assert!((13..=25).contains(&wall), "{rim:?}: {hole:?}");
         assert!((4..=18).contains(&end), "{rim:?}: {hole:?}");
     }
 }
@@ -228,13 +230,14 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
         .flat_map(|depth| nodes.iter().map(move |&node| (depth, node)))
     {
         let floor = land.top_at(mouth) + 1 - depth;
-        let shape = Shape::of(net, node, floor);
+        let shape = Shape::of(net, node);
         for &up in &ways {
             asked += 1;
             let hole = Sinkhole {
                 mouth,
                 floor,
                 up,
+                into: up.map(|v| -v),
                 shape,
             };
             let Some((_, hole)) = land.lies_for(hole) else {
@@ -364,23 +367,59 @@ fn a_sinkhole_can_be_walked_in_and_out() {
     }
 }
 
-/// **And there is room under its wall**, whatever passages meet there: four blocks to
-/// every side of the mouth he can stand.
+/// **The cave has a mouth to walk into**, whatever the rock does round it: from the foot
+/// of the wall three blocks in, two to either side of its middle, and three rows high.
 #[test]
-fn there_is_room_under_the_wall_of_a_sinkhole() {
+fn a_sinkholes_cave_has_a_mouth_to_walk_into() {
     let (gen, holes) = land();
     for hole in holes {
         let [min, max] = round(&hole, 0);
         let gen = gen.tiled(min, max);
-        let [i, j] = column_of(hole.mouth);
-        for [x, z] in columns([[i - 4, j - 4], [i + 4, j + 4]]) {
-            let is_near = (x - i).pow(2) + (z - j).pow(2) <= 16;
-            for y in [hole.floor, hole.floor + 1] {
+        for (far, aside) in (0..=3).flat_map(|far| (-2..=2).map(move |aside| (far, aside))) {
+            let [x, z] = column_of(within(&hole, far * BLOCK, aside * BLOCK));
+            for y in hole.floor..hole.floor + 3 {
                 let is_open = !gen.is_solid(x, y, z);
-                assert!(is_open || !is_near, "rock at ({x}, {y}, {z}): {hole:?}");
+                assert!(is_open, "rock at ({x}, {y}, {z}): {hole:?}");
             }
         }
     }
+}
+
+/// **Who comes down looks into the cave**, and not at a hollow in the wall: from half way
+/// down the slope he sees places in it as far behind the foot of the wall as its mouth
+/// is wide.
+#[test]
+fn who_comes_down_a_sinkhole_looks_into_its_cave() {
+    let (gen, holes) = land();
+    let mut deep = Vec::new();
+    for hole in &holes {
+        let [min, max] = round(hole, 0);
+        let gen = gen.tiled(min, max);
+        let blocks = |at: Place| at.map(|v| v as f64 / BLOCK as f64);
+        let at = hole.place(LEVEL + hole.shape.slope / 2, 0);
+        let ([x, z], [i, j]) = (blocks(at), column_of(at));
+        let eye = [x, f64::from(gen.surface_height(i, j)) + 2.62, z];
+        let sees = |to: [f64; 3]| {
+            (1..=400).all(|k| {
+                let way = f64::from(k) / 400.0;
+                let [x, y, z] = [0, 1, 2]
+                    .map(|a| eye[a] + (to[a] - eye[a]) * way)
+                    .map(|v| v.floor() as i32);
+                !gen.is_solid(x, y, z)
+            })
+        };
+        let is_seen = |far: &i64| {
+            let sides = (-6..=6).map(|k| k * BLOCK / 2);
+            let mut places = sides.flat_map(|aside| (0..6).map(move |row| (aside, row)));
+            places.any(|(aside, row)| {
+                let [x, z] = blocks(within(hole, far * BLOCK, aside));
+                sees([x, f64::from(hole.floor + row) + 0.5, z])
+            })
+        };
+        deep.push((0..=30).rev().find(is_seen).unwrap_or(-1));
+    }
+    println!("so many blocks into each: {deep:?}");
+    assert!(deep.iter().all(|&far| far >= 8), "{deep:?}");
 }
 
 /// **The land has sunk for whoever asks**: a job over all of it and one whose edge runs
@@ -616,11 +655,14 @@ fn the_sinkholes_are_the_same_on_every_system() {
     let mut sum = 0;
     for hole in &holes {
         let shape = &hole.shape;
-        let numbers = [hole.floor.into(), shape.floor, shape.slope, shape.wall];
-        let numbers = numbers.iter().chain(&hole.mouth).chain(&hole.up);
-        sum = numbers
-            .chain(&shape.waves)
-            .fold(sum, |sum, &n| hash(sum, n, 1));
+        let numbers = [
+            [hole.floor.into(), shape.floor, shape.slope, shape.wall],
+            [shape.sides, shape.wide, shape.bend, shape.skew],
+            [shape.high.into(), shape.crags as i64, 0, 0],
+        ];
+        let places = [hole.mouth, hole.up, hole.into, shape.ledges];
+        let numbers = numbers.iter().flatten().chain(places.iter().flatten());
+        sum = numbers.fold(sum, |sum, &n| hash(sum, n, 1));
     }
     for hole in holes.iter().step_by(7) {
         let [min, max] = round(hole, 0);

@@ -217,7 +217,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn new(points: [Place; 4]) -> Self {
+    pub(super) fn new(points: [Place; 4]) -> Self {
         let mut along = [0; 4];
         for k in 0..3 {
             along[k + 1] = along[k] + apart2(points[k], points[k + 1]).isqrt();
