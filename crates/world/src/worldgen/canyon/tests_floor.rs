@@ -1392,7 +1392,9 @@ fn lips(c: &Floored) -> Lips {
         near.sort_by_key(|(d, _, _)| *d);
         let mut arms: Vec<(&[f64; 2], &f64)> = Vec::new();
         for (_, at, half) in near {
-            let apart = |(o, _): &(&[f64; 2], &f64)| (o[0] - at[0]).hypot(o[1] - at[1]) > 24.0;
+            let apart = |(o, _): &(&[f64; 2], &f64)| {
+                (o[0] - at[0]).powi(2) + (o[1] - at[1]).powi(2) > 24.0 * 24.0
+            };
             let runs_up = |p| along(p).is_some_and(|a| (lip - 12..lip).contains(&a));
             if arms.iter().all(apart) && disc(*at, 16.0).any(runs_up) {
                 arms.push((at, half));
