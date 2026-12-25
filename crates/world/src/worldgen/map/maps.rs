@@ -559,14 +559,9 @@ impl Maps {
         let mut lift: Vec<i32> = Vec::new();
         if level > 0 && (wide > LIFTS_WITHIN || self.steep.lifts_within(&steep_near, mx, mz, wide))
         {
-            let at = |n: &MapNode| self.steep.lift(&steep_near, level, n.x, n.z);
-            lift.extend(
-                region
-                    .grid
-                    .nodes
-                    .iter()
-                    .map(|n| (at(n) * 256.0).floor() as i32),
-            );
+            let nodes = region.grid.nodes.iter();
+            let at = |x: f64, z: f64| self.steep.lift(&steep_near, level, x, z);
+            lift.extend(nodes.map(|n| (at(n.x, n.z) * 256.0).floor() as i32));
             if lift.iter().all(|&l| l == 0) {
                 lift.clear();
             }

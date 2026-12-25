@@ -12,8 +12,8 @@ use super::check::downhill;
 use super::hashing::{hash, hi01, lo01};
 use super::maps::Maps;
 use super::summits::{
-    hills_weight, Kind, Summit, CELL, GENTLE, HILLS, KINDS, OFF_RANGES, OFF_THE_START, ON_LAND,
-    SUMMIT,
+    hills_weight, Summit, CELL, FLANK, GENTLE, HILLS, KINDS, OFF_RANGES, OFF_THE_START, ON_LAND,
+    STEEPEST,
 };
 use super::*;
 
@@ -29,7 +29,7 @@ fn game(seed: u64) -> RegionBuilder<RangeSteepness> {
 
 /// The first `count` summits of `maps` round the origin that are of a kind `of` and whose
 /// land is all land: the middle and eight places at its foot.
-fn some_on_land(maps: &Maps, of: impl Fn(&Kind) -> bool, count: usize) -> Vec<Summit> {
+fn some_on_land(maps: &Maps, of: impl Fn(usize) -> bool, count: usize) -> Vec<Summit> {
     let mut cells: Vec<(i64, i64)> = (-8..8).flat_map(|j| (-8..8).map(move |i| (i, j))).collect();
     cells.sort_by_key(|&(i, j)| (i * i + j * j, j, i));
     let land = |x: f64, z: f64| maps.land().sample(x, z).0 > 0.02;
@@ -37,10 +37,9 @@ fn some_on_land(maps: &Maps, of: impl Fn(&Kind) -> bool, count: usize) -> Vec<Su
         .into_iter()
         .filter_map(|(i, j)| maps.steepness().summit(i, j))
         .filter(|s| {
-            let r = s.kind.radius * 1.5;
+            let r = s.foot * 1.2;
             let foot = [-1.0, 0.0, 1.0].map(|a| [-1.0, 0.0, 1.0].map(|b| (a, b)));
-            of(&s.kind)
-                && (foot.as_flattened().iter()).all(|&(a, b)| land(s.x + a * r, s.z + b * r))
+            of(s.kind) && (foot.as_flattened().iter()).all(|&(a, b)| land(s.x + a * r, s.z + b * r))
         })
         .take(count)
         .collect()
@@ -50,9 +49,9 @@ fn some_on_land(maps: &Maps, of: impl Fn(&Kind) -> bool, count: usize) -> Vec<Su
 fn of_each_kind() -> Vec<(u64, Arc<Maps>, Summit)> {
     let maps = SEEDS.map(Maps::for_the_game);
     let mut out = vec![];
-    for (k, kind) in KINDS.iter().enumerate() {
+    for k in 0..KINDS.len() {
         for w in [k % 3, (k + 1) % 3] {
-            let found = some_on_land(&maps[w], |of| of == kind, 1);
+            let found = some_on_land(&maps[w], |of| of == k, 1);
             let s = *found.first().expect("a summit of every kind");
             out.push((SEEDS[w], maps[w].clone(), s));
         }
@@ -60,14 +59,13 @@ fn of_each_kind() -> Vec<(u64, Arc<Maps>, Summit)> {
     out
 }
 
-/// The highest ground of a summit at 32 blocks, and where.
-fn top_of(maps: &Maps, s: &Summit) -> (f64, i32, i32) {
-    let r = s.kind.radius as i32 / 2;
-    let (x0, z0) = (s.x as i32 - r, s.z as i32 - r);
+/// The highest ground within `r` blocks of `(x, z)` along both axes, at 32 blocks, and where.
+fn top_near(maps: &Maps, (x, z): (f64, f64), r: i32) -> (f64, i32, i32) {
+    let (x0, z0) = (x as i32 - r, z as i32 - r);
     let view = maps.view_lod(1, [x0, z0], [x0 + 2 * r, z0 + 2 * r]);
     let mut top = (f64::MIN, 0, 0);
-    for z in (z0..z0 + 2 * r).step_by(32) {
-        for x in (x0..x0 + 2 * r).step_by(32) {
+    for z in (z0..=z0 + 2 * r).step_by(32) {
+        for x in (x0..=x0 + 2 * r).step_by(32) {
             let h = f64::from(view.ground_lod(x, z)) / 256.0;
             if h > top.0 {
                 top = (h, x, z);
@@ -77,8 +75,8 @@ fn top_of(maps: &Maps, s: &Summit) -> (f64, i32, i32) {
     top
 }
 
-/// **A summit is one mountain, whichever cell a place lies in**: the weight is that of
-/// the summit that weighs most of all, not of those the short cut happens to look at, and
+/// **A summit is one mountain, whichever cell a place lies in**: a place is carried by the
+/// summit that carries it highest of all, not of those the short cut happens to look at, and
 /// an area's memory gives what the shared path gives. And it goes on smoothly.
 #[test]
 fn a_summit_has_no_seam_where_a_cell_ends() {
@@ -93,25 +91,25 @@ fn a_summit_has_no_seam_where_a_cell_ends() {
             let Some(s) = steep.summit(i, j) else {
                 continue;
             };
-            let reach = 2.0 * s.kind.radius;
+            let reach = 1.5 * s.foot;
             let x = s.x + (2.0 * lo01(h) - 1.0) * reach;
             let z = s.z + (2.0 * hi01(h) - 1.0) * reach;
             let cell = ((x / CELL).floor() as i64, (z / CELL).floor() as i64);
             let most = (-2..=2)
                 .flat_map(|b| (-2..=2).map(move |a| (cell.0 + a, cell.1 + b)))
                 .filter_map(|(i, j)| steep.summit(i, j))
-                .map(|s| s.weight(seed, x, z))
+                .map(|s| s.high * s.form(seed, x, z).0)
                 .fold(0.0, f64::max);
             let near = steep.near([x, z], [x, z]);
             for near in [&near, &elsewhere] {
-                let weight = steep.summit_weight(near, x, z);
-                assert_eq!(weight, most, "seed {seed} at ({x}, {z})");
+                let lift = steep.lift(near, 3, x, z);
+                assert_eq!(lift, most, "seed {seed} at ({x}, {z})");
             }
             outside += usize::from(cell != (i, j) && most > 0.0);
             for (dx, dz) in [(1.0, 0.0), (0.0, 1.0)] {
-                let next = steep.summit_weight(&near, x + dx, z + dz);
+                let next = steep.lift(&near, 3, x + dx, z + dz);
                 assert!(
-                    (next - most).abs() < 0.003,
+                    (next - most).abs() < STEEPEST,
                     "seed {seed}: from {most} to {next} in one block at ({x}, {z})"
                 );
             }
@@ -129,9 +127,12 @@ fn a_summit_has_no_seam_where_a_cell_ends() {
 fn summits_side_by_side_are_never_alike() {
     for (a, one) in KINDS.iter().enumerate() {
         for other in &KINDS[..a] {
-            let wider = (one.radius / other.radius).max(other.radius / one.radius);
+            let taller = (one.high / other.high).max(other.high / one.high);
             assert!(
-                wider > 1.3 || (one.long - other.long).abs() >= 0.3 || one.steep != other.steep,
+                taller > 1.3
+                    || one.ridges.len() != other.ridges.len()
+                    || one.second.is_some() != other.second.is_some()
+                    || (one.ridges[0].reach / other.ridges[0].reach - 1.0).abs() > 0.2,
                 "{one:?} and {other:?}"
             );
         }
@@ -144,9 +145,7 @@ fn summits_side_by_side_are_never_alike() {
             let Some(here) = kind(i, j) else {
                 continue;
             };
-            for (a, k) in KINDS.iter().enumerate() {
-                seen[a] += usize::from(*k == here);
-            }
+            seen[here] += 1;
             for (a, b) in [(1, 0), (0, 1), (1, 1), (1, -1)] {
                 let beside = kind(i + a, j + b);
                 assert_ne!(
@@ -161,42 +160,74 @@ fn summits_side_by_side_are_never_alike() {
     assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
 }
 
-/// **A long summit is long**: along its crest it reaches as much further than across it as
-/// its kind says, and a round one the same both ways (the mean of fifty of each: a noise
-/// bends the foot of each its own way).
+/// How far from the top of `s` the form has come down to the share `up` of its height, in the
+/// direction `(c, s)`.
+fn down_to(seed: u64, s: &Summit, (dx, dz): (f64, f64), up: f64) -> f64 {
+    (0..4_000)
+        .map(|k| 4.0 * f64::from(k))
+        .find(|d| s.form(seed, s.x + d * dx, s.z + d * dz).0 <= up)
+        .expect("a foot")
+}
+
+/// **A summit is a peak** (the owner: "a clear peak in the distance"): a point and no flat
+/// top, flanks that are hollow and 30 to 50 degrees in the upper third, a foot some two and a
+/// half times its height out, and as many ridges as its kind says, which all other outlines
+/// than the hollows between them. Forty of each kind.
 #[test]
-fn a_long_summit_is_long() {
-    for kind in KINDS {
-        let (mut along, mut across, mut n) = (0.0, 0.0, 0);
+fn a_summit_is_a_peak() {
+    let round = super::tests_ranges::circle(96);
+    for (k, kind) in KINDS.iter().enumerate() {
+        let (mut upper, mut lower, mut foot, mut ridges, mut n) = (0.0, 0.0, 0.0, 0, 0);
         for (seed, (i, j)) in (0..4u64).flat_map(|s| {
             let cells = (-12..12).flat_map(|j| (-12..12).map(move |i| (i, j)));
             cells.map(move |cell| (1000 * s + 1000, cell))
         }) {
-            let Some(s) = Summit::tried(seed, i, j).next().filter(|s| s.kind == kind) else {
+            let Some(place) = Summit::tried(seed, i, j).next().filter(|p| p.kind == k) else {
                 continue;
             };
-            if n == 50 {
+            if n == 40 {
                 break;
             }
             n += 1;
-            // How far out it weighs a tenth of what its middle does.
-            let reach = |[a, b]: [f64; 2]| {
-                let at = |d: f64| s.weight(seed, s.x + a * d, s.z + b * d);
-                (1..400)
-                    .map(|k| 50.0 * f64::from(k))
-                    .take_while(|&d| at(d) > 0.1 * kind.steep)
-                    .last()
-                    .unwrap_or(0.0)
-            };
-            let [ax, az] = s.along;
-            along += reach([ax, az]) + reach([-ax, -az]);
-            across += reach([-az, ax]) + reach([az, -ax]);
+            let s = Summit::at(seed, place, 0.0);
+            assert_eq!(s.form(seed, s.x, s.z), (1.0, 1.0), "its top is its middle");
+            let to = |up: f64| round.iter().map(move |&way| down_to(seed, &s, way, up));
+            // Every way it falls at once: 16 blocks off it is 6 blocks lower or more.
+            for &(dx, dz) in &round {
+                let beside = s.form(seed, s.x + 16.0 * dx, s.z + 16.0 * dz).0;
+                assert!(s.high * (1.0 - beside) > 6.0, "{s:?}: a flat top");
+            }
+            let mean = |d: Vec<f64>| d.iter().sum::<f64>() / d.len() as f64;
+            let (third, two) = (mean(to(2.0 / 3.0).collect()), mean(to(1.0 / 3.0).collect()));
+            let out: Vec<f64> = to(0.0).collect();
+            upper += s.high / 3.0 / third;
+            lower += s.high / 3.0 / (mean(out.clone()) - two);
+            foot += mean(out) / s.high;
+            // A ridge: a way out in which it stands higher, halfway down, than 15 degrees
+            // to both sides.
+            let half: Vec<f64> = to(0.5).collect();
+            let at = |q: usize| half[q % half.len()];
+            ridges += (0..half.len())
+                .filter(|&q| (1..=4).all(|b| at(q) > at(q + b) && at(q) >= at(q + half.len() - b)))
+                .count();
         }
-        let long = along / across;
-        eprintln!("{kind:?}: {long:.2} times as long as wide, over {n}");
+        let n = f64::from(n);
+        let (upper, lower, foot) = (upper / n, lower / n, foot / n);
+        let ridges = ridges as f64 / n;
+        eprintln!(
+            "kind {k}: {:.0} degrees in the upper third, {:.0} in the lower, foot {foot:.2} heights out, {ridges:.1} ridges",
+            upper.atan() * 57.3,
+            lower.atan() * 57.3
+        );
+        assert_eq!(n, 40.0);
         assert!(
-            n == 50 && (long / kind.long - 1.0).abs() < 0.12,
-            "{kind:?}: {long}"
+            (0.58..1.2).contains(&upper) && upper > 2.0 * lower,
+            "kind {k}"
+        );
+        assert!((2.0..3.4).contains(&foot), "kind {k}: {foot}");
+        assert!(
+            (ridges - kind.ridges.len() as f64).abs() < 1.0,
+            "kind {k}: {ridges}"
         );
     }
 }
@@ -376,11 +407,13 @@ fn a_world_starts_gentle() {
     assert!(without > 1_000, "{without}");
 }
 
-/// The land is raised by summits and steep hills and by nothing else, and never
-/// lowered: where neither lies the steepness is that of the ranges to the bit.
+/// Steep hills raise the climb and nothing else does, and off a summit it is never lowered:
+/// where neither lies the steepness is that of the ranges to the bit. A summit's flank is its
+/// own, whatever land it stands on: gentle beside its form, on map levels 1 and 2 alike, so
+/// that every level comes to its top at the same height.
 #[test]
-fn summits_and_steep_hills_only_add_steepness() {
-    let (mut raised, mut same) = ([0; LEVELS], 0);
+fn steep_hills_add_steepness_and_a_flank_is_the_summits_own() {
+    let (mut raised, mut same, mut flanks) = ([0; LEVELS], 0, 0);
     for seed in SEEDS {
         let (with, without) = (
             RangeSteepness::new(seed).with_summits(),
@@ -391,20 +424,32 @@ fn summits_and_steep_hills_only_add_steepness() {
             let h = hash(seed + 9, k, 2);
             let (x, z) = ((lo01(h) - 0.5) * 4e5, (hi01(h) - 0.5) * 4e5);
             let (peak, hills) = (with.summit_weight(&near, x, z), hills_weight(seed, x, z));
+            assert_eq!(peak > 0.0, with.lift(&near, 1, x, z) > 0.0);
+            assert_eq!(with.lift(&near, 0, x, z), 0.0, "map level 0 is too coarse");
             for level in 0..LEVELS {
                 let a = with.steep(&near, level, x, z, 0.5);
                 let b = without.steep(&near, level, x, z, 0.5);
-                assert!(a >= b, "level {level} at ({x}, {z}): {a} under {b}");
                 assert!(a <= super::steepness::TOP[level], "level {level}: {a}");
+                if peak > 0.12 && level > 0 {
+                    let share = a / FLANK[level];
+                    assert!(
+                        (0.2..=1.3).contains(&share),
+                        "level {level}: {a} on a flank"
+                    );
+                    flanks += 1;
+                    continue;
+                }
+                if peak > 0.0 && level > 0 {
+                    continue;
+                }
+                assert!(a >= b, "level {level} at ({x}, {z}): {a} under {b}");
                 // At the shore a quarter is left of what they ask, as of every steepness.
                 let [low, before] = [&with, &without].map(|s| s.steep(&near, level, x, z, 0.0));
-                let most = 0.25 * SUMMIT[level].max(HILLS[level]);
                 assert!(
-                    low <= before.max(most),
+                    low <= before.max(0.25 * HILLS[level]),
                     "level {level} at the shore: {low}, {before} without"
                 );
-                let asks = SUMMIT[level] * peak > 0.0 || HILLS[level] * hills > 0.0;
-                if !asks {
+                if HILLS[level] * hills == 0.0 {
                     assert_eq!(a.to_bits(), b.to_bits(), "level {level} at ({x}, {z})");
                     same += 1;
                 }
@@ -412,9 +457,9 @@ fn summits_and_steep_hills_only_add_steepness() {
             }
         }
     }
-    eprintln!("raised, per map level: {raised:?} of 60,000; the same: {same}");
-    assert_eq!(raised[0], 0);
-    assert!(raised[1] > 300 && raised[2] > raised[1] && raised[3] > raised[1]);
+    eprintln!("raised, per map level: {raised:?} of 60,000; the same: {same}; flanks {flanks}");
+    assert!(raised[0] == 0 && raised[1] == 0 && flanks > 1_000);
+    assert!(raised[2] > 5_000 && raised[3] > 5_000);
 }
 
 /// A closed basin starts nowhere on a summit, and elsewhere where it did.
@@ -430,7 +475,7 @@ fn a_basin_does_not_start_on_a_summit() {
         for k in 0..20_000i64 {
             let h = hash(seed + 9, k, 4);
             let (x, z) = ((lo01(h) - 0.5) * 4e5, (hi01(h) - 0.5) * 4e5);
-            let on = with.summit_weight(&near, x, z) > 0.0;
+            let on = with.lifts_within(&near, x, z, 0.0);
             let before = without.allows_basin(&near, x, z);
             assert_eq!(
                 with.allows_basin(&near, x, z),
@@ -452,15 +497,15 @@ fn a_summit_stands_high_over_the_land_round_it() {
     let plain = SEEDS.map(|seed| Maps::with_rules(seed, LandRules::DECIDED));
     for (seed, maps, s) in of_each_kind() {
         let plain = plain.iter().find(|m| m.seed() == seed).expect("a seed");
-        let (top, x, z) = top_of(&maps, &s);
-        let before = top_of(plain, &s).0;
-        let reach = 2 * s.kind.radius as i32 + 3_300;
+        let (top, x, z) = top_near(&maps, (s.x, s.z), s.foot as i32 / 4);
+        let before = top_near(plain, (s.x, s.z), s.foot as i32 / 4).0;
+        let reach = 2 * s.foot as i32 + 3_300;
         let view = maps.view_lod(8, [x - reach, z - reach], [x + reach, z + reach]);
         let ground = |x: i32, z: i32| f64::from(view.ground_lod(x, z)) / 256.0;
         let around = super::tests_ranges::circle(32);
         let mut foot: Vec<f64> = (around.iter())
             .map(|&(dx, dz)| {
-                let d = 1.4 * s.kind.radius;
+                let d = 1.3 * s.foot;
                 ground((s.x + d * dx) as i32, (s.z + d * dz) as i32)
             })
             .collect();
@@ -492,15 +537,14 @@ fn a_summit_stands_high_over_the_land_round_it() {
     );
 }
 
-/// The blocks a walker digs to come `down` blocks lower from the highest ground of `s`, at
+/// The blocks a walker digs to come `down` blocks lower from `top` ([`top_near`]), at
 /// the least: over columns that differ by one block at most he walks, and what they differ
 /// more he takes away. The same way leads up. Asked at every fourth column, with four
 /// blocks between them; `None` when no ground within 1,600 lies that low.
-fn dug_on_the_way(maps: &Maps, s: &Summit, down: i32) -> Option<i32> {
+fn dug_on_the_way(maps: &Maps, (top, tx, tz): (f64, i32, i32), down: i32) -> Option<i32> {
     const STEP: i32 = 4;
     const HALF: i32 = 400;
     const SIDE: i32 = 2 * HALF + 1;
-    let (top, tx, tz) = top_of(maps, s);
     let reach = HALF * STEP;
     let view = maps.view_lod(1, [tx - reach, tz - reach], [tx + reach, tz + reach]);
     let ground = |i: i32| {
@@ -530,15 +574,16 @@ fn dug_on_the_way(maps: &Maps, s: &Summit, down: i32) -> Option<i32> {
 }
 
 /// **A summit has a way up** (the owner: a way you find or make "by taking a few blocks
-/// away now and then"): 500 blocks of it cost at most [`DUG`] to take away, in all.
+/// away now and then"): the upper three fifths of it cost at most [`DUG`] to take away, in all.
 #[test]
 fn a_summit_has_a_way_up() {
     const DUG: i32 = 24;
     let mut most = vec![];
     for (seed, maps, s) in of_each_kind() {
-        let found = dug_on_the_way(&maps, &s, 500);
-        eprintln!("seed {seed} {s:?}: down 500, {found:?} blocks to dig");
-        most.push(found.expect("500 blocks lower ground within 1,600"));
+        let top = top_near(&maps, (s.x, s.z), s.foot as i32 / 4);
+        let found = dug_on_the_way(&maps, top, (0.6 * s.high) as i32);
+        eprintln!("seed {seed} {s:?}: {found:?} blocks to dig");
+        most.push(found.expect("lower ground within 1,600"));
     }
     assert!(
         most.len() >= 6 && most.iter().all(|&n| n <= DUG),
@@ -547,15 +592,15 @@ fn a_summit_has_a_way_up() {
 }
 
 /// The first `count` squares of 4 km in the ranges of `maps`, young ones or old ones, on
-/// land and 20 km apart: as a summit's middle.
-fn ranges(maps: &Maps, young: bool, count: usize) -> Vec<Summit> {
+/// land and 20 km apart: their middles.
+fn ranges(maps: &Maps, young: bool, count: usize) -> Vec<(f64, f64)> {
     let steep = maps.steepness();
     let near = steep.near([0.0, 0.0], [0.0, 0.0]);
     let mut cells: Vec<(i64, i64)> = (-40..=40)
         .flat_map(|j| (-40..=40).map(move |i| (i, j)))
         .collect();
     cells.sort_by_key(|&(i, j)| (i * i + j * j, j, i));
-    let mut out: Vec<Summit> = vec![];
+    let mut out: Vec<(f64, f64)> = vec![];
     for (i, j) in cells {
         let (x, z) = (i as f64 * 6_000.0, j as f64 * 6_000.0);
         let (weight, age) = steep.range_and_age(&near, x, z);
@@ -568,10 +613,9 @@ fn ranges(maps: &Maps, young: bool, count: usize) -> Vec<Summit> {
                 .iter()
                 .all(|b| maps.land().sample(x + a * 3e3, z + b * 3e3).0 > 0.02)
         });
-        let apart = |s: &Summit| (s.x - x).abs().max((s.z - z).abs()) >= 20_000.0;
+        let apart = |s: &(f64, f64)| (s.0 - x).abs().max((s.1 - z).abs()) >= 20_000.0;
         if land && out.iter().all(apart) {
-            let (kind, along) = (KINDS[0], [1.0, 0.0]);
-            out.push(Summit { x, z, kind, along });
+            out.push((x, z));
             if out.len() == count {
                 break;
             }
@@ -589,8 +633,8 @@ fn a_range_has_few_walls() {
         let mut shares = vec![];
         for seed in SEEDS {
             let maps = Maps::for_the_game(seed);
-            for s in ranges(&maps, young, 2) {
-                let at = (s.x as i32, s.z as i32);
+            for (x, z) in ranges(&maps, young, 2) {
+                let at = (x as i32, z as i32);
                 let [over_45, over_60] =
                     [1.0, 3f64.sqrt()].map(|tan| super::tests_rock::steep_share(&maps, at, tan));
                 eprintln!("seed {seed}, young {young}, {at:?}: {over_45:.4} over 45, {over_60:.4} over 60");
@@ -619,12 +663,14 @@ fn a_range_has_a_way_up() {
     for seed in SEEDS {
         let maps = Maps::for_the_game(seed);
         for (young, down, most) in [(true, 600, 16), (false, 200, 0)] {
-            for s in ranges(&maps, young, 2) {
-                let found = dug_on_the_way(&maps, &s, down);
-                eprintln!("seed {seed}, young {young} {s:?}: down {down}, {found:?} blocks to dig");
+            for at in ranges(&maps, young, 2) {
+                let found = dug_on_the_way(&maps, top_near(&maps, at, 1_700), down);
+                eprintln!(
+                    "seed {seed}, young {young} {at:?}: down {down}, {found:?} blocks to dig"
+                );
                 assert!(
                     found.is_none_or(|n| n <= most),
-                    "seed {seed} {s:?}: {found:?}"
+                    "seed {seed} {at:?}: {found:?}"
                 );
                 seen += usize::from(found.is_some());
             }
@@ -734,10 +780,12 @@ fn the_summits_are_the_same_on_every_system() {
         let steep = steep(seed);
         for j in -20..20 {
             for i in -20..20 {
-                let s = steep.summit(i, j);
-                for v in s.map_or([0.0; 5], |s| {
-                    [s.x, s.z, s.kind.radius, s.along[0], s.along[1]]
-                }) {
+                // Its place, its size, and its form off its ridges and its top.
+                let of = |s: Summit| {
+                    let (up, crest) = s.form(seed, s.x + 0.3 * s.foot, s.z - 0.2 * s.foot);
+                    [s.x, s.z, s.high, up, crest]
+                };
+                for v in steep.summit(i, j).map_or([0.0; 5], of) {
                     pin = (pin ^ v.to_bits()).wrapping_mul(0x0000_0100_0000_01b3);
                 }
             }
