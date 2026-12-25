@@ -533,8 +533,8 @@ fn fs_runs(in: RunsOut) -> @location(0) vec4<f32> {
     // dense as `run_alpha` all over, and clear only where it is thin. Where it
     // still barely runs it comes to that from a lake's own, so no line shows.
     // From under water the vertex's own alpha stays (`alpha_through`).
-    let set = select(clamp(run * 15.0 / 2.0, 0.0, 1.0), 0.0, uw_haze > 0.0);
-    let own = mix(through, max(in.haze_alpha.y, run_alpha), set);
+    let steady = select(clamp(run * 15.0 / 2.0, 0.0, 1.0), 0.0, uw_haze > 0.0);
+    let own = mix(through, max(in.haze_alpha.y, run_alpha), steady);
     let body = select(mix(own, max(own, fall_alpha), run) * in.cell.z, 0.0, bare);
     var foams = select(foam_alpha, strands_alpha, sheet == STRANDS);
     foams = select(foams, mist_alpha, sheet == MIST);
