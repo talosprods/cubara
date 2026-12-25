@@ -1723,12 +1723,12 @@ mod tests {
         println!(
             "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
         );
-        // 75 chunks in the box: 28 are all air (not counted), 35 hold ground
-        // under open sky and 12 are solid. (On the steep land of world version
-        // 10, #357: the origin stands at 196. On version 9's, #569: 36, 38 and 1,
+        // 75 chunks in the box: 24 are all air (not counted), 38 hold ground
+        // under open sky and 13 are solid. (On the steep land of world version
+        // 17, #357: the origin stands at 198. On version 9's, #569: 36, 38 and 1,
         // with 39 chunks and 15,370 triangles, round a surface at 226.)
-        assert_eq!((with_sky, solid), (35, 12));
-        assert_eq!((chunks, tris), (47, 11794));
+        assert_eq!((with_sky, solid), (38, 13));
+        assert_eq!((chunks, tris), (51, 12508));
     }
 
     #[test]
