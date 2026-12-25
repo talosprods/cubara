@@ -11,13 +11,14 @@ use cubara_voxel::{Angle, FixedVec3};
 /// High enough that nothing is there.
 const SKY: i32 = 400;
 
-/// The picks, by their tier. The third is iron's until copper has one.
-const PICKS: [&str; 5] = [
+/// The picks, by their tier.
+const PICKS: [&str; 6] = [
     "",
     "cubara:wooden_pick",
     "cubara:stone_pick",
-    "cubara:iron_pick",
+    "cubara:copper_pick",
     "cubara:steel_pick",
+    "cubara:diamond_pick",
 ];
 
 /// A server with the shipped assets and one player in the empty sky.
@@ -31,10 +32,10 @@ fn fixture() -> (Server, PlayerId) {
 }
 
 /// What a player gets who breaks one `block` holding the pick of `tier`: how many of
-/// each item, the pick left out.
-fn broken(s: &mut Server, who: PlayerId, block: &str, tier: usize) -> BTreeMap<String, u32> {
+/// each item, the pick left out. `""` is the bare hand.
+fn broken(s: &mut Server, who: PlayerId, block: &str, pick: &str) -> BTreeMap<String, u32> {
     let items = s.items.as_ref().expect("assets").clone();
-    let pick = items.id_of(PICKS[tier]);
+    let pick = items.id_of(pick);
     let inventory = &mut s.sim.player_mut(who).inventory;
     for slot in 0..cubara_sim::SLOT_COUNT {
         inventory.set_slot(slot, None);
@@ -83,14 +84,14 @@ fn every_ore_drops_what_the_table_says_with_its_tool() {
     let (mut s, who) = fixture();
     for (block, tier, item, count) in table.into_iter().chain(rocks) {
         assert!(block.contains("rock_") || ores.contains(&block), "{block}");
-        for held in 0..PICKS.len() {
+        for (held, pick) in PICKS.iter().enumerate() {
             let want = if held >= tier {
                 BTreeMap::from([(item.to_string(), count)])
             } else {
                 BTreeMap::new()
             };
             assert_eq!(
-                broken(&mut s, who, block, held),
+                broken(&mut s, who, block, pick),
                 want,
                 "{block}, tier {held}"
             );
@@ -99,6 +100,57 @@ fn every_ore_drops_what_the_table_says_with_its_tool() {
         let like = if item == "cubara:cobble" { 135 } else { 210 };
         let id = blocks.id_of(block).expect("a block");
         assert_eq!(blocks.hardness(id), Some(like), "{block}");
+    }
+}
+
+/// **Every pick there is, on all seven ores** (`ORES_AND_TOOLS.md` step 5): its
+/// tier, speed and uses as §4.1 has them, and an ore that asks one tier more than
+/// it has gives it nothing. A pick this does not name is a failure.
+#[test]
+fn every_pick_opens_what_the_table_says() {
+    // The iron pick of before is copper's in every number (§12.3).
+    let picks = [
+        ("cubara:copper_pick", 3, 6, 400),
+        ("cubara:diamond_pick", 5, 10, 4500),
+        ("cubara:iron_pick", 3, 6, 400),
+        ("cubara:steel_pick", 4, 8, 2250),
+        ("cubara:stone_pick", 2, 4, 150),
+        ("cubara:wooden_pick", 1, 2, 50),
+    ];
+    // What each tier opens: the ores before it too.
+    let ores = [
+        ("cubara:coal_ore", 1, "cubara:coal"),
+        ("cubara:copper_ore", 2, "cubara:raw_copper"),
+        ("cubara:iron_ore", 2, "cubara:raw_iron"),
+        ("cubara:gold_ore", 3, "cubara:raw_gold"),
+        ("cubara:power_ore", 3, "cubara:power_dust"),
+        ("cubara:diamond_ore", 4, "cubara:diamond"),
+        ("cubara:emerald_ore", 4, "cubara:emerald"),
+    ];
+    let (mut s, who) = fixture();
+    let items = s.items.as_ref().expect("assets").clone();
+    let shipped: Vec<&str> = items
+        .ids()
+        .filter(|&i| items.tool(i) == Some(cubara_voxel::ToolKind::Pick))
+        .filter_map(|i| items.name_of(i))
+        .collect();
+    let mut named = picks.map(|p| p.0).to_vec();
+    let mut shipped_sorted = shipped.clone();
+    shipped_sorted.sort_unstable();
+    named.sort_unstable();
+    assert_eq!(shipped_sorted, named);
+    for (pick, tier, speed, uses) in picks {
+        let id = items.id_of(pick).expect("a pick");
+        assert_eq!((items.tier(id), items.speed(id)), (tier, speed), "{pick}");
+        assert_eq!(items.durability(id), Some(uses), "{pick}");
+        for (ore, needs, gives) in ores {
+            let got = broken(&mut s, who, ore, pick);
+            assert_eq!(
+                got.contains_key(gives),
+                tier >= needs,
+                "{pick} on {ore}: {got:?}"
+            );
+        }
     }
 }
 

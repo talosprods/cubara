@@ -1,0 +1,9 @@
+// Nine coal as one block (docs/ORES_AND_TOOLS.md §7.4); burns as nine.
+Material(
+    name:   "cubara:coal_block",
+    solid:  true,
+    faces:  All("coal_block"),
+    shapes: [Full],
+    hardness: Some(210),
+    tool: Some(Pick),
+)

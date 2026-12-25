@@ -579,6 +579,7 @@ Ours, not his. His word replaces them.
 | What a bucket is made of | Three copper | Three iron | `bucket.ron` |
 | Compass and clock | Iron and copper, each with one power dust | The clock of gold; both later | their recipes |
 | When iron tools go | With steel: none can be made any more. Who has one uses it up; the worlds of before the new rock are set aside with it | When copper is in the ground: some weeks of a tool he does not want | `iron_pick.ron` |
+| How a metal's tools are told apart | A tool has one shape, whatever it is made of; the metal is its colour. Copper bars are rounded, gold bars stepped with a stamp | A head of its own for every metal: the copper pick then reads as a bent pipe, and one learns the tools anew with every metal | `crates/render/examples/texture_art.rs` |
 | Whether a chest waits for the villages | No, the clusters fill the bag first | With the villages | step 3 |
 | How a chest looks | Darker wood than the planks it stands against, in a darker frame, with a light edge on the latch and under the lid, and iron corners. Pictures: `shots/chest` | Plain planks, or planks with a copper band: the first is lost against a plank wall, the second muddies the latch | `Chest::DEFAULT` in `crates/render/examples/texture_art.rs`, `chest_*.png` |
 | How big a chest is, and how it is clicked | 27 places, one chest; a click is the bag's: all, half with the right button, one onto an empty place. No double chest, no quick move | Two chests side by side as one; a quick move with the shift key | `CHEST_PLACES`; `Crafting::exchange` |
