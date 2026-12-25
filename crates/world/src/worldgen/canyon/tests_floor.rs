@@ -61,15 +61,11 @@ struct Waters {
     beside: Vec<[i32; 2]>,
 }
 
-/// A dry column with water on all four sides: where, what the canyon says of it, its
-/// ground, and the ground and the water beside it.
-#[derive(Debug)]
-struct Dot {
-    at: [i32; 2],
-    own: Water,
-    surface: i32,
-    beside: [Option<(i32, Option<i32>, Water)>; 4],
-}
+/// Of a column its ground, its water and what the canyon says of that.
+type Column = (i32, Option<i32>, Water);
+
+/// A dry column with water on all four sides: where, itself, and the four.
+type Dot = ([i32; 2], Column, [Option<Column>; 4]);
 
 /// A segment of the trunk: its ends, the floor's half width there and the river's level,
 /// 1/256 block.
@@ -141,7 +137,7 @@ impl Floored {
             ((0..side).contains(&i) && (0..side).contains(&j)).then(|| (j * side + i) as usize)
         };
         // Of each column its surface, its water and what the canyon says of that.
-        let mut columns = vec![None; (side * side) as usize];
+        let mut columns: Vec<Option<Column>> = vec![None; (side * side) as usize];
         for p in disc(at, r) {
             let col = tile.column(p[0], p[1]);
             let (g, river) = tile.carved_at(p[0], p[1]);
@@ -160,14 +156,9 @@ impl Floored {
             let beside = BESIDE.map(|(i, j)| column([p[0] + i, p[1] + j]));
             let Some(top) = top else {
                 let alone = beside.iter().all(|n| matches!(n, Some((_, Some(_), _))));
-                let known = out.dots.iter().any(|dot| dot.at == p);
+                let known = out.dots.iter().any(|dot| dot.0 == p);
                 if alone && own != Water::Land && !known {
-                    out.dots.push(Dot {
-                        at: p,
-                        own,
-                        surface,
-                        beside,
-                    });
+                    out.dots.push((p, (surface, top, own), beside));
                 }
                 continue;
             };
@@ -1221,7 +1212,7 @@ fn no_column_is_dry_between_two_in_the_water(c: &Floored) {
     eprintln!("{}: {} dry in the water, {some:?}", c.what, w.dots.len());
     for (k, a) in w.dots.iter().enumerate() {
         for b in &w.dots[..k] {
-            let far = (a.at[0] - b.at[0]).abs().max((a.at[1] - b.at[1]).abs());
+            let far = (a.0[0] - b.0[0]).abs().max((a.0[1] - b.0[1]).abs());
             assert!(far > 8, "{}: two dots, {a:?} {b:?}", c.what);
         }
     }
