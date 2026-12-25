@@ -312,6 +312,65 @@ fn a_sinkhole_is_dry() {
     }
 }
 
+/// **Wet land is refused**: water standing or a river running in what would sink, right
+/// beside it, or farther off where the look round falls. No sinkhole of the tested land
+/// lies near water, so a column of its own real ground is wetted by hand. (Farther off,
+/// between the columns that are looked at, water is not seen.)
+#[test]
+fn a_sinkhole_with_wet_land_is_refused() {
+    let (gen, holes) = land();
+    let hole = holes[0];
+    let [min, max] = round(&hole, 0);
+    let before = gen.unsunk().tiled(min, max);
+    let now = gen.tiled(min, max);
+    let sunk = |x: i32, z: i32| now.has_sunk(x, z);
+    let beside = |[x, z]: [i32; 2]| {
+        GROUND_DIRECTIONS
+            .iter()
+            .any(|[dx, dz]| sunk(x + dx, z + dz))
+    };
+    let looked_at = |[x, z]: [i32; 2]| x % 4 == 0 && z % 4 == 0;
+    // Away from the edge of the square, so that every neighbour lies in it.
+    let inner = [min.map(|v| v + 1), max.map(|v| v - 1)];
+    let first = |is: &dyn Fn([i32; 2]) -> bool| columns(inner).find(|&at| is(at)).expect("one");
+    let cases = [
+        ("in it", first(&|[x, z]| sunk(x, z)), false),
+        (
+            "right beside it",
+            first(&|at @ [x, z]| !sunk(x, z) && beside(at) && !looked_at(at)),
+            false,
+        ),
+        (
+            "farther off, looked at",
+            first(&|at @ [x, z]| !sunk(x, z) && !beside(at) && looked_at(at)),
+            false,
+        ),
+        (
+            "farther off, not looked at",
+            first(&|at @ [x, z]| !sunk(x, z) && !beside(at) && !looked_at(at)),
+            true,
+        ),
+    ];
+    assert!(hole.lies_dry(|x, z| before.ground_at(x, z)), "{hole:?}");
+    for (name, wet, is_taken) in cases {
+        for in_a_river in [false, true] {
+            let ground = |x: i32, z: i32| {
+                let own = before.ground_at(x, z);
+                if [x, z] != wet {
+                    own
+                } else if in_a_river {
+                    Ground { flow: 1, ..own }
+                } else {
+                    let water = Some(own.surface + 1);
+                    Ground { water, ..own }
+                }
+            };
+            let taken = hole.lies_dry(ground);
+            assert_eq!(taken, is_taken, "water {name}, a river: {in_a_river}");
+        }
+    }
+}
+
 /// **A person walks down into it, on into the cave, and out again**: from the land at the
 /// end of the slope, and a hundred blocks of way under the ground. No step up or down is
 /// more than one block, so whatever he walks he can walk back; and no shaft opens in the

@@ -258,6 +258,43 @@ impl Sinkhole {
         [aside, -aside].map(|aside| self.place(LEVEL, aside))
     }
 
+    /// Whether `ground`, the land of the columns round the mouth before any of it
+    /// sank, is dry and the land's own where the sinkhole takes it: no water in what
+    /// sinks or round it.
+    fn lies_dry(&self, ground: impl Fn(i32, i32) -> Ground) -> bool {
+        let at = column_of(self.mouth);
+        let (min, max) = (at.map(|v| v - REACH), at.map(|v| v + REACH));
+        let columns = || (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| [x, z]));
+        let sunk: Vec<bool> = columns()
+            .map(|[x, z]| self.left(middle(x, z)) < UNIT)
+            .collect();
+        let has_sunk = |x: i32, z: i32| {
+            let [i, j] = [x - min[0], z - min[1]];
+            sunk[(j * (max[0] - min[0] + 1) + i) as usize]
+        };
+        let low = self.floor - 1;
+        columns().zip(&sunk).all(|([x, z], &is_sunk)| {
+            // Round it no water either: right beside it nowhere, and farther off a look
+            // here and there. (It does not reach the edge of these.)
+            let is_beside = || {
+                GROUND_DIRECTIONS.iter().any(|[dx, dz]| {
+                    let [x, z] = [
+                        (x + dx).clamp(min[0], max[0]),
+                        (z + dz).clamp(min[1], max[1]),
+                    ];
+                    has_sunk(x, z)
+                })
+            };
+            if !is_sunk && (x % 4 != 0 || z % 4 != 0) && !is_beside() {
+                return true;
+            }
+            let own = ground(x, z);
+            let is_dry = own.water.is_none() && !own.in_a_river();
+            let is_fit = own.cover == Cover::Land && own.surface <= low + DEEPEST;
+            is_dry && (is_fit || !is_sunk)
+        })
+    }
+
     /// The mouth of the cave, from before the wall to where nothing but the passage is
     /// left of it.
     fn opening(&self) -> Piece {
@@ -621,36 +658,8 @@ impl WorldGen {
         }
         let at = column_of(hole.mouth);
         let (min, max) = (at.map(|v| v - REACH), at.map(|v| v + REACH));
-        let columns = || (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| [x, z]));
-        let sunk: Vec<bool> = columns()
-            .map(|[x, z]| hole.left(middle(x, z)) < UNIT)
-            .collect();
-        let has_sunk = |x: i32, z: i32| {
-            let [i, j] = [x - min[0], z - min[1]];
-            sunk[(j * (max[0] - min[0] + 1) + i) as usize]
-        };
         let land = round.get_or_init(|| self.tiled(min, max));
-        let low = hole.floor - 1;
-        columns().zip(&sunk).all(|([x, z], &is_sunk)| {
-            // Round it no water either: right beside it nowhere, and farther off a look
-            // here and there. (It does not reach the edge of these.)
-            let is_beside = || {
-                GROUND_DIRECTIONS.iter().any(|[dx, dz]| {
-                    let [x, z] = [
-                        (x + dx).clamp(min[0], max[0]),
-                        (z + dz).clamp(min[1], max[1]),
-                    ];
-                    has_sunk(x, z)
-                })
-            };
-            if !is_sunk && (x % 4 != 0 || z % 4 != 0) && !is_beside() {
-                return true;
-            }
-            let own = land.ground_at(x, z);
-            let is_dry = own.water.is_none() && !own.in_a_river();
-            let is_fit = own.cover == Cover::Land && own.surface <= low + DEEPEST;
-            is_dry && (is_fit || !is_sunk)
-        })
+        hole.lies_dry(|x, z| land.ground_at(x, z))
     }
 
     /// Make what the sinkholes near a job read, and decide them, before it starts.
