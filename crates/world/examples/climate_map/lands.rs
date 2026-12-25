@@ -546,6 +546,27 @@ pub fn cost(seed: u64) {
             biome / columns
         );
     }
+    // The biome as it was asked before a chunk asked once: every column its own
+    // climate, height, bend and nearest point.
+    let table = on.surfaces().expect("surfaces").biomes().clone();
+    let each = time(&|| {
+        over(&on, &|g, x, z| {
+            let climate = g.maps().climate_at(x, z);
+            let bend = bend_at(g.maps().seed(), x, z);
+            std::hint::black_box(table.pick(&climate, g.surface_height(x, z), bend));
+        })
+    });
+    let asked = time(&|| {
+        over(&on, &|g, x, z| {
+            std::hint::black_box(g.surface_at(x, z));
+        })
+    });
+    println!(
+        "every column by itself, as before: {:.0} ns a column; its ground (surface_at, \
+         four neighbours and all): {:.0} ns",
+        each / columns,
+        asked / columns
+    );
     // A chunk that holds the surface, made: what its ground costs (§11).
     let terrain = TerrainBlocks::from_registry(&blocks);
     for (name, gen) in [("off", &off), ("on", &on)] {
