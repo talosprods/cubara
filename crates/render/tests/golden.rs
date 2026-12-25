@@ -9559,7 +9559,7 @@ fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
         dim / day
     );
     assert!(
-        dark < 0.1 * day && dark > 0.01 * day,
+        dark < 0.05 * day && dark > 0.015 * day,
         "in no daylight a thing is {:.3} as bright: the cave's floor is nearly black",
         dark / day
     );
