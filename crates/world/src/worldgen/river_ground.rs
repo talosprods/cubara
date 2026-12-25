@@ -705,6 +705,8 @@ impl Reach {
             mark(up + 1.0 / 256.0, rock) + BOUND_SLACK
         };
         let apart = climb.apart(form, rock);
+        // The least a block of height costs on the scale of the marks.
+        let a_block = climb.tilt.map_or(1.0, |(_, [least, _])| least);
         let hint = climb.last.load(Relaxed);
         if (hint as usize) < self.segs.len() {
             if let Some(p) = self.pull(&self.segs[hint as usize], (x, z), way) {
@@ -729,10 +731,11 @@ impl Reach {
             if n2 > lim * lim {
                 continue;
             }
-            // What the segment gives at best here, from its lowest point and its nearest: by the
-            // list's mark, and then by its own at this very point. Not under what is held, so no
-            // more of it.
-            let cost = bank(rise, (n2.max(0.0).sqrt() - o.hw).max(0.0), o.e0);
+            // What the segment gives at best here, from its lowest point and its nearest, and
+            // what it climbs on a mountain where it lets go: by the list's mark, and then by its
+            // own at this very point. Not under what is held, so no more of it.
+            let go = (letting_go(n2, form) - BOUND_SLACK).max(0.0);
+            let cost = bank(rise, (n2.max(0.0).sqrt() - o.hw).max(0.0), o.e0) + go * a_block;
             if o.from + cost >= most - apart {
                 continue;
             }

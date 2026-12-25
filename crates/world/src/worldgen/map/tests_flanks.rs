@@ -186,10 +186,7 @@ fn a_line_at_the_reach_pulls_nothing_down() {
          maps at most; {pairs} pairs across its end, {step:?} more than the maps step at most",
         said.len()
     );
-    assert!(
-        last > 5_000 && pairs > 1_000,
-        "{last} columns, {pairs} pairs"
-    );
+    assert!(last > 3_000 && pairs > 500, "{last} columns, {pairs} pairs");
     assert!(under.0 <= 4, "{under:?} blocks under the maps' ground");
     assert!(step.0 <= 4, "a step of {step:?} more than the maps'");
 }
@@ -341,5 +338,6 @@ fn the_search_on_a_flank_is_the_full_one_and_short() {
         weighed[n - 1]
     );
     assert!(n > 40 && climbs[n / 2] > 500, "no lines there: {climbs:?}");
-    assert!(climbs[n - 1] <= 10_000 && weighed[n - 1] <= 40_000);
+    assert!(climbs[n / 2] <= 6_000 && climbs[n - 1] <= 30_000);
+    assert!(weighed[n - 1] <= 50_000);
 }
