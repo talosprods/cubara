@@ -2272,6 +2272,7 @@ mod tests {
         let plain = Palette::default();
         let palette = Palette {
             soil: Some([0x59, 0x3c, 0x25]),
+            ..Default::default()
         };
         assert_eq!(ground_materials(3.0), ground_materials_in(3.0, &plain));
         // The coloured rocks: each the mean of its own texture, as the
@@ -2726,6 +2727,7 @@ mod tests {
             water: Vec3::new(0.1, 0.2, 0.7),
             rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
             rock_mean: Vec3::splat(0.4),
+            wood: [Vec3::splat(0.4); 2],
             soil_depth: 3.0,
         };
         let top = unit_top(3, 4, 20);
@@ -2878,6 +2880,7 @@ mod tests {
             water: Vec3::new(0.1, 0.2, 0.7),
             rock: [Vec3::splat(0.4); cubara_voxel::rock::ROCKS.len()],
             rock_mean: Vec3::splat(0.4),
+            wood: [Vec3::splat(0.4); 2],
             soil_depth: 3.0,
         };
         assert_eq!(face_colour(&m, &top), m.water);

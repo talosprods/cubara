@@ -4,7 +4,7 @@ use super::wood::{Wood, SQUARE};
 use super::*;
 use crate::far::{generate_with, PatchKey, WithTrees, PATCH_QUADS, TOPS_SIDE};
 use crate::World;
-use cubara_voxel::Crown;
+use cubara_voxel::{ChunkCoord, Crown};
 
 fn forest() -> Wood {
     Wood {

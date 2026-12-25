@@ -20,7 +20,7 @@ use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
 use cubara_world::mesh::{mesh_nodes_at_rest, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
-use cubara_world::{World, WorldGen};
+use cubara_world::WorldGen;
 
 use crate::streaming::{to_meshed_node, VERTICAL_LOD_SQUASH};
 

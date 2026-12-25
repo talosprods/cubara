@@ -1,7 +1,7 @@
 //! `--biomes wood` (`docs/BIOMES.md` §15, step 1): the land under one giant forest of
 //! oaks. Off, the game is what it is without it, to the bit.
 
-use cubara_world::worldgen::wood::Wood;
+use cubara_world::wood::Wood;
 use cubara_world::World;
 
 /// The forest: as many trees as `giant_forest.ron` says, shaped as `forest_oak.ron`.

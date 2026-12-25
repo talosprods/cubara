@@ -789,7 +789,10 @@ mod tests {
     fn a_soil_colour_moves_the_soil_and_nothing_else() {
         let dir = textures_dir();
         let target = [0x59, 0x3c, 0x25];
-        let palette = Palette { soil: Some(target) };
+        let palette = Palette {
+            soil: Some(target),
+            ..Default::default()
+        };
         let plain = Palette::default();
 
         let got = encoded(mean_color_in("soil", &palette).unwrap());

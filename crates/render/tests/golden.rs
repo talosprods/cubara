@@ -6112,7 +6112,7 @@ fn far_wood_around(
     for p in &mut far {
         let [ox, oz] = p.key.origin();
         if p.key.level <= 9 && (ox as f64) < eye.x + 2048.0 && (oz as f64) < eye.z + 2048.0 {
-            p.trees = cubara_world::far_trees::patch_trees(gen, p.key, &p.tops, blocks);
+            p.trees = cubara_world::far_trees::patch_trees(gen, p.key, &p.tops, blocks, |_| false);
         }
     }
     let placements = far_tree_placements(&far);
