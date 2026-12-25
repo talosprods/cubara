@@ -1767,7 +1767,8 @@ impl WorldGen {
 
     /// Whether a river may be in the columns this generator answers for: a tile
     /// asks it of its lines, a generator with no tile has no way to say. A canyon's own
-    /// river (§12.21.13) is as wide as its floor: its beaches lie far from any line.
+    /// river (§12.21.13) is as wide as its floor: its beaches may lie farther from the line
+    /// than a tile looks for one ([`river_ground::PAD`]).
     fn may_hold_rivers(&self) -> bool {
         let floor = || self.canyon.as_ref().is_some_and(|c| c.has_floor());
         match (&self.tile, &self.rivers) {

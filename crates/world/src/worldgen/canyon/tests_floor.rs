@@ -16,8 +16,10 @@ use super::ground::{ground_alone, Shaped};
 use super::tests_walls::{canyon_in, fixture, fixture_in, Fixture, SEED};
 use super::walls::{Walls, TERMS};
 use super::*;
+use crate::worldgen::hydro::Near;
 use crate::worldgen::map::hashing::{hash, ASKED};
 use crate::worldgen::map::maps::Maps;
+use crate::worldgen::river_ground::Rivers;
 use crate::worldgen::{maps_seed, Cover, WorldGen, SEA_LEVEL};
 use crate::DEFAULT_SEED;
 
@@ -846,11 +848,13 @@ fn it_has_a_river_of_its_own_and_red_sand_at_its_walls(c: &Floored) {
 }
 
 /// The dry ground a canyon's river made is whole: no pit in it, near or in the record far
-/// terrain is drawn from. Trees do stand on it. Asked a chunk at a time, as the game does:
-/// most of these chunks lie far from the river's line, and are the river's all the same.
+/// terrain is drawn from. Trees do stand on it. Asked a chunk at a time, as the game does,
+/// and each chunk once more with no river's line in reach: a floor may lie 500 blocks from
+/// its line and a tile knows the lines within 256, but no test canyon is as wide.
 fn no_cave_opens_in_an_island_or_a_beach(c: &Floored) {
     const CHUNK: i32 = cubara_voxel::Chunk::SIZE as i32;
-    let mut dry = 0usize;
+    let (mut dry, mut alone) = (0usize, 0usize);
+    let mut near = Near::default();
     for (at, half) in c.places(1_600.0) {
         let r = half + 10.0;
         let tile = c.tile(at, r);
@@ -864,19 +868,34 @@ fn no_cave_opens_in_an_island_or_a_beach(c: &Floored) {
         }
         for (chunk, columns) in chunks {
             let min = chunk.map(|v| v * CHUNK);
-            let own = c.gen.tiled(min, min.map(|v| v + CHUNK - 1));
-            // (A chunk that says no asks none of its columns whether a cave may open.)
-            assert!(own.may_hold_rivers(), "{}: the chunk at {min:?}", c.what);
+            let max = min.map(|v| v + CHUNK - 1);
+            let own = c.gen.tiled(min, max);
+            let no_line = Rivers::over_lakes(&c.f.maps, &mut near, min, max, 1);
+            let far = WorldGen {
+                rivers: Some(Arc::new(no_line)),
+                canyon: c.f.maps.canyon_patch(min, max, true, 0.0),
+                ..own.clone()
+            };
             for [x, z] in columns {
                 let col = own.column(x, z);
                 dry += 1;
+                // (Where the floor alone says what stands there, not a river beside it.)
+                if far.ground_at(x, z) == own.ground_at(x, z) {
+                    let col = far.column(x, z);
+                    assert_eq!(col.top, col.surface, "a pit at {x} {z}, no line in reach");
+                    alone += 1;
+                }
                 assert_eq!(col.top, col.surface, "a pit at {x} {z}");
                 assert_eq!(col, tile.column(x, z), "a chunk's own at {x} {z}");
                 assert!(!own.ground_at(x, z).in_a_river(), "no tree at {x} {z}");
             }
         }
     }
-    eprintln!("{}: {dry} columns of sand and green, whole", c.what);
+    eprintln!(
+        "{}: {dry} columns of sand and green, whole, {alone} of them the floor's alone",
+        c.what
+    );
+    assert!(alone * 10 >= dry * 9, "{}: {alone} of {dry}", c.what);
     // (A test canyon's river from wall to wall has beaches and no island.)
     let least = match c.bottom {
         FloorKind::River => c.by_kind(7_000.0, 450.0),
@@ -1351,7 +1370,8 @@ fn it_costs_one_read_a_column_and_no_noise(c: &Floored) {
 fn a_lifted_side_canyon_climbs_from_the_land() {
     // What a floor makes of the ground holds for a line at the trunk's level. From the bed
     // of a deep river a lifted one would lie as deep in the ground its whole way up.
-    let walls = fixture(Kind::Wide).walls();
+    // (The test canyon with lifted lines is the narrow one.)
+    let walls = fixture(Kind::Narrow).walls();
     let (land, bed) = (100 * 256, 92 * 256);
     let [mut lifted, mut level] = [0, 0];
     for (i, p) in (0..).zip(walls.pieces()) {
