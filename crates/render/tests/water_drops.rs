@@ -328,7 +328,7 @@ fn ground_hides_drops() {
     // A wall two blocks in front of them, wider and higher than the view.
     let corner = |x, y| {
         let z = 8 + 2;
-        cubara_voxel::Vertex::new(x, y, z, 3, cubara_voxel::Face::PosZ, 0, 0, 0)
+        cubara_voxel::Vertex::new(x, y, z, 3, cubara_voxel::Face::PosZ, 0)
     };
     let mut mesh = cubara_voxel::Mesh {
         vertices: vec![corner(0, 0), corner(16, 0), corner(16, 16), corner(0, 16)],
