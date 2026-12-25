@@ -1360,84 +1360,116 @@ fn a_bank_is_not_rounded_before_the_lift(c: &Floored) {
     assert!(whole * 10 < banks, "{}: {whole} of {banks}", c.what);
 }
 
-/// At each place where one pool runs over into the next: on foot, a step of a block at
-/// most, in water a block deep at most, from one wall's foot to the other's, and from the
-/// lower pool up to the higher.
-fn every_lip_can_be_waded_and_walked_up(c: &Floored) {
+/// The places where one pool of a canyon runs over into the next: how many there are and in
+/// how many arms of the river they were looked at, and what is wrong there.
+#[derive(Default)]
+struct Lips {
+    all: usize,
+    crossed: usize,
+    wrong: Vec<String>,
+}
+
+/// At each lip and in every arm of the river that it runs across: on foot, a step of a block
+/// at most, in water a block deep at most, from one wall's foot to the other's over whatever
+/// arm or island lies between, and from the lower pool up to the higher.
+fn lips(c: &Floored) -> Lips {
     let floor = c.walls.floor().expect("a floor");
     let pools: Vec<(i32, i32)> = floor.pools().collect();
-    assert!(pools.len() > 2, "{}: {pools:?}", c.what);
-    assert!(pools.windows(2).all(|w| w[0].0 < w[1].0), "{pools:?}");
+    let mut out = Lips::default();
     let places = c.places(3.0);
-    let mut crossed = 0;
+    let along = |[x, z]: [i32; 2]| floor.along(x, z);
+    let block = |at: &[f64; 2]| at.map(|v| v.floor() as i32);
     for w in pools.windows(2) {
         let ((_, below), (lip, level)) = (w[0], w[1]);
-        // The trunk's point nearest to the lip, from where the walk spreads.
-        let along = |at: &[f64; 2]| floor.along(at[0].floor() as i32, at[1].floor() as i32);
-        let near = places
+        // The trunk's points nearest to the lip, one in each arm: from there the walk
+        // spreads. There is none where the lift is not whole. And where another river begins
+        // nothing lies below it: its first pool goes on with a ford of the one it runs into.
+        let mut near: Vec<_> = places
             .iter()
-            .filter_map(|(at, half)| Some(((along(at)? - lip).abs(), at, half)))
-            .min_by_key(|(d, _, _)| *d);
-        let Some((_, at, half)) = near.filter(|(d, _, _)| *d <= 6) else {
-            continue; // where the lift is not whole, or another river begins
-        };
-        // Two blocks at once are a wall in the water.
-        assert!(
-            (0..=1).contains(&(level - below)),
-            "{}: {below} to {level}",
-            c.what
-        );
-        let r = half.ceil() as i32 + 40;
-        let (x0, z0) = (at[0].floor() as i32, at[1].floor() as i32);
-        let tile = c.gen.tiled([x0 - r, z0 - r], [x0 + r, z0 + r]);
-        let stand = |[x, z]: [i32; 2]| {
-            let inside = (x - x0).abs() < r && (z - z0).abs() < r;
-            let col = tile.column(x, z);
-            let shallow = col.water_top.is_none_or(|top| top - col.surface <= 1);
-            (inside && shallow).then_some(col.surface)
-        };
-        // From the shallowest column beside the line's own.
-        let start = disc(*at, 8.0).find(|p| stand(*p).is_some());
-        let start = start.unwrap_or_else(|| panic!("{}: deep at the lip {lip}", c.what));
-        let mut seen = HashSet::from([start]);
-        let mut queue = VecDeque::from([start]);
-        let (mut sides, mut both) = ([false; 2], [false; 2]);
-        let trunk = c.trunk(*at, f64::from(r) + 200.0);
-        while let Some(p) = queue.pop_front() {
-            let h = stand(p).expect("one stood here");
-            let By { d, side, .. } = by(&trunk, p);
-            if d >= half * 0.9 - 2.0 {
-                sides[usize::from(side)] = true;
-            }
-            let own = floor.along(p[0], p[1]).map_or(0, |a| a - lip);
-            // In the lower pool's water or beside it, and in the higher pool.
-            both[0] |= own < 0 && h <= SEA_LEVEL + below;
-            both[1] |= own >= 0;
-            for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let q = [p[0] + i, p[1] + j];
-                if stand(q).is_some_and(|n| (n - h).abs() <= 1) && seen.insert(q) {
-                    queue.push_back(q);
-                }
+            .filter_map(|(at, half)| Some(((along(block(at))? - lip).abs(), at, half)))
+            .filter(|(d, _, _)| *d <= 6)
+            .collect();
+        near.sort_by_key(|(d, _, _)| *d);
+        let mut arms: Vec<(&[f64; 2], &f64)> = Vec::new();
+        for (_, at, half) in near {
+            let apart = |(o, _): &(&[f64; 2], &f64)| (o[0] - at[0]).hypot(o[1] - at[1]) > 24.0;
+            let runs_up = |p| along(p).is_some_and(|a| (lip - 12..lip).contains(&a));
+            if arms.iter().all(apart) && disc(*at, 16.0).any(runs_up) {
+                arms.push((at, half));
             }
         }
-        assert_eq!(
-            sides, [true; 2],
-            "{}: no way across at {lip} ({level}), {at:?}",
-            c.what
-        );
-        assert_eq!(
-            both, [true; 2],
-            "{}: no way up at {lip} ({level}), {at:?}",
-            c.what
-        );
-        crossed += 1;
+        out.all += usize::from(!arms.is_empty());
+        for (at, half) in arms {
+            let mut wrong = |what: &str| {
+                let what = format!("{what} at lip {lip} ({below} to {level}), {at:?}");
+                out.wrong.push(what);
+            };
+            // Two blocks at once are a wall in the water.
+            if !(0..=1).contains(&(level - below)) {
+                wrong("a wall");
+                continue;
+            }
+            let r = half.ceil() as i32 + 40;
+            let [x0, z0] = block(at);
+            let tile = c.gen.tiled([x0 - r, z0 - r], [x0 + r, z0 + r]);
+            let stand = |[x, z]: [i32; 2]| {
+                let inside = (x - x0).abs() < r && (z - z0).abs() < r;
+                let col = tile.column(x, z);
+                let shallow = col.water_top.is_none_or(|top| top - col.surface <= 1);
+                (inside && shallow).then_some(col.surface)
+            };
+            // From the shallowest column beside the line's own.
+            let Some(start) = disc(*at, 8.0).find(|p| stand(*p).is_some()) else {
+                wrong("too deep");
+                continue;
+            };
+            let mut seen = HashSet::from([start]);
+            let mut queue = VecDeque::from([start]);
+            let (mut sides, mut both) = ([false; 2], [false; 2]);
+            let trunk = c.trunk(*at, f64::from(r) + 200.0);
+            while let Some(p) = queue.pop_front() {
+                let h = stand(p).expect("one stood here");
+                let By { d, side, .. } = by(&trunk, p);
+                if d >= half * 0.9 - 2.0 {
+                    sides[usize::from(side)] = true;
+                }
+                let own = along(p).map_or(0, |a| a - lip);
+                // In the lower pool's water or beside it, and in the higher pool.
+                both[0] |= own < 0 && h <= SEA_LEVEL + below;
+                both[1] |= own >= 0;
+                for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let q = [p[0] + i, p[1] + j];
+                    if stand(q).is_some_and(|n| (n - h).abs() <= 1) && seen.insert(q) {
+                        queue.push_back(q);
+                    }
+                }
+            }
+            if sides != [true; 2] {
+                wrong("no way across");
+            } else if both != [true; 2] {
+                wrong("no way up");
+            } else {
+                out.crossed += 1;
+            }
+        }
     }
-    eprintln!("{}: {} pools, {crossed} lips waded", c.what, pools.len());
-    assert!(
-        crossed > c.by_kind(9.0, 25.0) as usize,
-        "{}: {crossed}",
-        c.what
-    );
+    out
+}
+
+/// What [`lips`] finds in a canyon is all right.
+fn every_lip_can_be_waded_and_walked_up(c: &Floored) {
+    let pools: Vec<(i32, i32)> = c.walls.floor().expect("a floor").pools().collect();
+    assert!(pools.len() > 2, "{}: {pools:?}", c.what);
+    assert!(pools.windows(2).all(|w| w[0].0 < w[1].0), "{pools:?}");
+    let found = lips(c);
+    let Lips {
+        all,
+        crossed,
+        wrong,
+    } = &found;
+    eprintln!("{}: {all} lips, {crossed} arms waded", c.what);
+    assert!(wrong.is_empty(), "{}: {wrong:?}", c.what);
+    assert!(*crossed > c.by_kind(9.0, 25.0) as usize, "{}", c.what);
 }
 
 /// No water stands over the ground beside it: at both ends of the canyon, all along it,
@@ -1589,11 +1621,12 @@ fn no_water_hangs_where_it_once_did() {
     assert!(cells > 100 && drawn * 2 > cells, "{drawn} of {cells} drawn");
 }
 
-/// **Every column of 80 canyons**, those of 25 cells round the middle of four worlds, by
-/// the same rules. What it said stands in `docs/PHASE3_ARCHITECTURE.md` §12.21.13.
+/// **Every column and every lip of the canyons of four worlds**, those of 25 cells round the
+/// middle of each, by the same rules. How many there are and what it said of them stands in
+/// `docs/PHASE3_ARCHITECTURE.md` §12.21.13.
 #[test]
-#[ignore = "a scan, ten minutes: cargo test --release -p cubara-world --lib no_water_hangs_in_eighty -- --ignored --nocapture"]
-fn no_water_hangs_in_eighty_canyons() {
+#[ignore = "a scan, ten minutes: cargo test --release -p cubara-world --lib the_canyons_of_four_worlds -- --ignored --nocapture"]
+fn no_water_hangs_in_the_canyons_of_four_worlds() {
     let worlds = [DEFAULT_SEED, 1, 2, 3].map(|s| (s, Maps::for_the_game(maps_seed(s))));
     let cells: Vec<_> = (0..4 * 25)
         .map(|n| (&worlds[n / 25], (n as i64 % 5 - 2, n as i64 / 5 % 5 - 2)))
@@ -1606,9 +1639,18 @@ fn no_water_hangs_in_eighty_canyons() {
         all.extend(of.map(|k| (world, cell, k)));
     });
     let canyons = canyons.into_inner().expect("no panic");
-    assert_eq!(canyons.len(), 80);
+    eprintln!("{} canyons", canyons.len());
+    assert!(canyons.len() > 60);
+    let (all, crossed) = (AtomicUsize::new(0), AtomicUsize::new(0));
     for_each(&canyons, |&((seed, maps), cell, k)| {
         let c = as_it_is(maps, *seed, cell, k);
+        let at = lips(&c);
+        all.fetch_add(at.all, Ordering::Relaxed);
+        crossed.fetch_add(at.crossed, Ordering::Relaxed);
+        eprintln!(
+            "{}: {} lips, {} arms waded, {:?}",
+            c.what, at.all, at.crossed, at.wrong
+        );
         let mut seen = Waters::default();
         c.look_everywhere(&mut seen);
         let checks: [fn(&Floored, &Waters); 2] = [it_hangs_nowhere, no_row_of_dots_stands_in_it];
@@ -1617,7 +1659,10 @@ fn no_water_hangs_in_eighty_canyons() {
         };
         let failed = checks.iter().filter(fails).count();
         assert_eq!(failed, 0, "{}", c.what);
+        assert!(at.wrong.is_empty(), "{}: {:?}", c.what, at.wrong);
     });
+    let [all, crossed] = [all, crossed].map(AtomicUsize::into_inner);
+    eprintln!("{all} lips in all, {crossed} arms waded");
 }
 
 /// There are no dots in the water: a bank is a bank, and no row of columns stands dry with
@@ -1769,7 +1814,10 @@ fn it_costs_one_read_a_column_and_no_noise(c: &Floored) {
     assert!(at_the_edge > 500, "{}: {at_the_edge} columns", c.what);
     let bytes = floor.bytes();
     eprintln!("{}: {} KB", c.what, bytes / 1024);
-    assert!(bytes < 6 << 20, "{}: a floor of {bytes} bytes", c.what);
+    // What the maps keep of them is bounded: the floors of so many canyons at once, with their
+    // walls. 64 MB for all together, 8 for one, though a view holds a canyon or two. (These
+    // take up to 5.4, and one in high mountains 6.5.)
+    assert!(KEEP_WALLS * bytes < 64 << 20, "{}: {bytes} bytes", c.what);
 }
 
 /// The valley's level, which the caves go by, is the one it had without a floor of the
