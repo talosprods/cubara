@@ -10,7 +10,8 @@
 
 use cubara_voxel::rock::{LOOSE, ROCKS};
 use cubara_voxel::{
-    AnisoChunk, BlockId, BlockRegistry, Chunk, FluidState, OreRegistry, StructureRegistry, NO_WATER,
+    AnisoChunk, BlockId, BlockRegistry, Chunk, Face, FluidState, OreRegistry, StructureRegistry,
+    NO_WATER, TORCH_FACES,
 };
 
 pub mod biome;
@@ -100,6 +101,10 @@ pub struct TerrainBlocks {
     /// nor solid, which the ray can still find (to dig it) and the body walks
     /// through. `AIR` in a world with no plants. One id for now, as `oak` is.
     pub plant: BlockId,
+    /// The torch on each of the faces of [`TORCH_FACES`], in that order: found
+    /// by the ray and walked through, as the sapling is.
+    /// [`NO_TORCHES`](Self::NO_TORCHES) for a world that has none.
+    pub torches: [BlockId; TORCH_FACES.len()],
 }
 
 impl TerrainBlocks {
@@ -138,8 +143,17 @@ impl TerrainBlocks {
             }),
             loose: LOOSE.map(|it| registry.id_of(it.block).unwrap_or(id("cubara:soil"))),
             plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
+            torches: TORCH_FACES.map(|(face, _)| {
+                let floor = registry.id_of("cubara:torch");
+                let torch = floor.and_then(|floor| registry.torch_on(floor, face));
+                torch.unwrap_or(BlockId::AIR)
+            }),
         }
     }
+
+    /// No torch is a block of this world: for a set of blocks made without the
+    /// registry (a test's).
+    pub const NO_TORCHES: [BlockId; TORCH_FACES.len()] = [BlockId::AIR; TORCH_FACES.len()];
 
     /// Water that never moves: for a set of blocks made without the registry
     /// (a test's), which has no block for it.
@@ -158,20 +172,33 @@ impl TerrainBlocks {
         [soil; LOOSE.len()]
     }
 
-    /// Whether `block` is solid: anything but air, water and a plant.
+    /// Whether `block` is solid: anything but air, water, a plant and a torch.
     ///
     /// **Solidity without a registry** (issue #340 decision 6). `World` is
-    /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and
-    /// water and plants are all that is not solid, so their ids answer it.
+    /// registry-free on purpose (`docs/PHASE1_ARCHITECTURE.md` §1), and those
+    /// are all that is not solid, so their ids answer it.
     /// Every reader of a block that asks "is something standing here" asks
     /// this, an edit and a generated cell alike.
     pub fn is_solid(self, block: BlockId) -> bool {
-        block != BlockId::AIR && !self.is_water(block) && !self.is_plant(block)
+        block != BlockId::AIR
+            && !self.is_water(block)
+            && !self.is_plant(block)
+            && self.torch_face(block).is_none()
     }
 
     /// Whether `block` is a plant: there to be seen and dug, not stood on.
     pub fn is_plant(self, block: BlockId) -> bool {
         block != BlockId::AIR && block == self.plant
+    }
+
+    /// The face of the block that holds it which the torch `block` is on;
+    /// `None` for a block that is no torch.
+    pub fn torch_face(self, block: BlockId) -> Option<Face> {
+        if block == BlockId::AIR {
+            return None;
+        }
+        let at = self.torches.iter().position(|&torch| torch == block)?;
+        Some(TORCH_FACES[at].0)
     }
 
     /// Whether `block` is water (issue #343 decision 1), standing or moving.
@@ -4266,6 +4293,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
@@ -4534,6 +4562,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }

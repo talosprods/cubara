@@ -205,7 +205,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // add files, and ids go by sorted name, so ids after them move and the digest
 // folds ids.
 //
-// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 17; `0x3108_9E40_EF88_C355`
+// Updated for steps 9 and 10 of `docs/LIGHT.md` (`0x3108_9E40_EF88_C355` before
+// them): **a furnace that burns is another block, and there are new names.** The
+// script smelts, so its furnace turns into `cubara:furnace_lit` and back, which
+// are edits the world keeps. The torch's five blocks and the items torch and
+// charcoal move every id after them, and the digest folds ids; the script makes
+// no torch.
+//
+// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 17; `0x6497_DFA8_3540_4AA9`
 // before it): **the world is the same, its block and item ids moved.** The assets gained
 // five blocks and their items (`cubara:sand`, `cubara:gravel`, `cubara:red_sand`,
 // `cubara:rubble`, `cubara:cracked_mud`), ids follow the sorted names, and the digest folds

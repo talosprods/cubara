@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use cubara_voxel::{BlockId, Chunk, ChunkCoord, NodeChunk};
+use cubara_voxel::{torch, BlockId, Chunk, ChunkCoord, Face, NodeChunk};
 
 use crate::block_entity::{BlockEntities, BlockEntity, Chest, Furnace};
 use crate::chunk_state::{ChunkStates, Woken};
@@ -895,6 +895,29 @@ impl WorldSnapshot {
             .is_some_and(|&block| blocks.is_plant(block))
     }
 
+    /// The face of the block that holds it which the torch at `pos` is on, if one
+    /// is there ([`TerrainBlocks::torch_face`]).
+    pub fn torch_at(&self, pos: [i32; 3], blocks: TerrainBlocks) -> Option<Face> {
+        let block = self.edits.get(&pos)?;
+        blocks.torch_face(*block)
+    }
+
+    /// The torches in the chunk `coord`, each with the face of the block that
+    /// holds it that it is on ([`TerrainBlocks::torch_face`]), in the order of
+    /// their places. Only ever edits, since the land makes none.
+    pub fn torches_in(
+        &self,
+        coord: ChunkCoord,
+        blocks: TerrainBlocks,
+    ) -> impl Iterator<Item = ([i32; 3], Face)> + '_ {
+        let low = coord.world_block();
+        let high = low.map(|v| v + Chunk::SIZE as i32);
+        let torches = self
+            .edits
+            .in_box(low, high, move |b| blocks.torch_face(b).is_some());
+        torches.filter_map(move |(at, block)| Some((at, blocks.torch_face(block)?)))
+    }
+
     /// Whether the block at world coordinates `(x, y, z)` is water (issue
     /// #343 decision 1): a player edit if one exists there, otherwise the
     /// terrain -- the same two steps as [`is_solid_at`](Self::is_solid_at),
@@ -1012,9 +1035,18 @@ impl WorldSnapshot {
         blocks: TerrainBlocks,
     ) -> Option<crate::RayHit> {
         // A plant stops the ray, so it can be aimed at and dug; it does not stop
-        // a body (`is_solid_at`).
+        // a body (`is_solid_at`). Neither does a torch, and that only where the
+        // ray meets the part of its block it fills.
         crate::raycast(origin, dir, max_dist, |b| {
-            self.is_solid_at(b[0], b[1], b[2], blocks) || self.is_plant_at(b[0], b[1], b[2], blocks)
+            if self.is_solid_at(b[0], b[1], b[2], blocks) {
+                return true;
+            }
+            let Some(&edit) = self.edits.get(&b) else {
+                return false;
+            };
+            let torch = blocks.torch_face(edit);
+            let meets = |on| crate::raycast::meets(origin, dir, b, torch::aim_box(on));
+            blocks.is_plant(edit) || torch.is_some_and(meets)
         })
     }
 
@@ -1626,6 +1658,7 @@ mod tests {
             ore: TerrainBlocks::plain_rock(BlockId::STONE),
             loose: TerrainBlocks::no_loose(BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
@@ -1705,6 +1738,7 @@ mod tests {
             ore: TerrainBlocks::plain_rock(stone),
             loose: TerrainBlocks::no_loose(stone),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             soil: stone,
             stone,
             water: BlockId(u16::MAX),
@@ -1781,6 +1815,7 @@ mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         };
@@ -2302,6 +2337,7 @@ mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
@@ -2490,6 +2526,7 @@ mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }

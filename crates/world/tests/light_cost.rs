@@ -20,7 +20,8 @@ use cubara_world::mesh::build_node;
 use cubara_world::node::NodeKey;
 use cubara_world::{places, TerrainBlocks, World, WorldGen, DEFAULT_SEED};
 
-/// The blocks the land is made of, and a torch, which the game has none of yet.
+/// The blocks the land is made of, and a torch as the solver sees one. What the
+/// game's own costs is in `torches.rs` (`what_torches_cost_a_chunk`).
 fn setup() -> (World, BlockRegistry, TerrainBlocks) {
     use LightPass::{Clear, Dim, Opaque};
     let material = |name: &str, light: LightPass, emits: u8| {

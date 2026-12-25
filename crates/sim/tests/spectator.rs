@@ -26,6 +26,7 @@ fn blocks() -> TerrainBlocks {
         ore: TerrainBlocks::plain_rock(BlockId(3)),
         loose: TerrainBlocks::no_loose(BlockId(3)),
         plant: cubara_voxel::BlockId::AIR,
+        torches: TerrainBlocks::NO_TORCHES,
         water: cubara_voxel::BlockId(u16::MAX),
         moving_water: TerrainBlocks::STILL_WATER,
     }

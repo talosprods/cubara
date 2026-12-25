@@ -466,6 +466,10 @@ neighbour's level changes. Skirts are purely local, cost a handful of quads, and
 are invisible on opaque terrain. If transparency later makes skirts visible, that
 is the point at which stitching earns its cost.
 
+A chunk lays none over its own air (#366): under a step of a cave's roof it was a
+slab in the open. There is no crack there either, since a neighbour that is solid
+beside that air draws its own face to it, at whichever level it is.
+
 ### 6.5 Lifecycle
 
 Nodes reuse what already exists: the same worker pool that meshes chunks today,

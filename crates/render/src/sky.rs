@@ -320,23 +320,25 @@ pub fn water_share(now: &Lighting, water: Vec3) -> f32 {
 }
 
 /// The brightest of the dark's three colours, at every hour. A cave with no way
-/// to the sky is not black: until there is a lamp to carry, a player digs by the
-/// colour of the rock, and has to tell one layer from the next. No more than the
-/// blue of a night's shade, or a cave would be a lamp in the night. `docs/LIGHT.md`
-/// §6.3 has the numbers; it drops to 0.005 with the torch.
-const CAVE_FLOOR: f32 = 0.028;
+/// to the sky is nearly black: one tells that there is a wall and no more, and
+/// takes a torch to see by. `docs/LIGHT.md` §6.3 has the numbers.
+const CAVE_FLOOR: f32 = 0.005;
+
+/// The brightest colour of a night's shade: the shade the dark is made of has no
+/// colour over it, so that from sunrise to sunset it has none at all.
+const NIGHT_SHADE: f32 = 0.028;
 
 /// **The dark** (`docs/LIGHT.md` §6.3): what is seen of a face that no daylight
 /// reaches, whichever way it looks. `light.wgsl` shows no face darker.
 ///
-/// It is the shade on the side away from the sun and the moon, and no more of
-/// that than the floor. So there is nothing of a low sun in it: from sunrise to
-/// sunset it is one grey, while the land outside goes from gold to red. By night
-/// it is that shade itself: seen from outside a cave, a room without a lamp and
-/// the ground under a wood are as dark as the far side of a hill, and do not
-/// glow.
+/// It is a share of the shade on the side away from the sun and the moon, with
+/// each colour of that no brighter than a night's. So there is nothing of a low
+/// sun in it: from sunrise to sunset it is one grey, while the land outside goes
+/// from gold to red. By night it has that shade's own blue: seen from outside, a
+/// cave and a room without a lamp are darker than the far side of a hill, and do
+/// not glow.
 pub fn dark(now: &Lighting) -> Vec3 {
-    now.shade.walls[1].min(Vec3::splat(CAVE_FLOOR))
+    now.shade.walls[1].min(Vec3::splat(NIGHT_SHADE)) * (CAVE_FLOOR / NIGHT_SHADE)
 }
 
 /// The colour of the line round the aimed-at block: black by day, and paler
