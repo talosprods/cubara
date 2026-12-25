@@ -910,9 +910,9 @@ fn the_rock_round_the_river_is_whole(c: &Floored) {
     // Of the river's middle half and of the rest: its columns, and those over a cave that
     // comes up to the roof.
     let (mut wet, mut over) = ([0usize; 2], [0usize; 2]);
-    // The hollow blocks no higher than the water in the dry columns by it, and the columns of
-    // the river asked with no line in reach.
-    let (mut behind, mut alone) = (0usize, 0usize);
+    // The hollow blocks no higher than the water in the dry columns by it; and with no line in
+    // reach the columns of the river, and those that hold it back.
+    let (mut behind, mut alone) = (0usize, [0usize; 2]);
     for (at, half) in c.places(1_600.0) {
         let r = half + 24.0;
         let trunk = c.trunk(at, r + 100.0);
@@ -926,30 +926,35 @@ fn the_rock_round_the_river_is_whole(c: &Floored) {
             let max = min.map(|v| v + CHUNK - 1);
             let (lo, hi) = (min.map(|v| v - 1), max.map(|v| v + 1));
             let own = c.gen.tiled(lo, hi);
-            let round = (lo[1]..=hi[1]).flat_map(|z| (lo[0]..=hi[0]).map(move |x| [x, z]));
-            let Some(top) = round.filter_map(|p| own.ground_at(p[0], p[1]).water).max() else {
-                continue;
-            };
-            let own = own.over_caves([min[0], top - DEEP, min[1]], [max[0], top, max[1]]);
             let no_line = Rivers::over_lakes(&c.f.maps, &mut near, lo, hi, 1);
             let far = WorldGen {
                 rivers: Some(Arc::new(no_line)),
                 canyon: c.f.maps.canyon_patch(lo, hi, true, 0.0),
                 ..own.clone()
             };
+            let round = (lo[1]..=hi[1]).flat_map(|z| (lo[0]..=hi[0]).map(move |x| [x, z]));
+            let mut top: Option<i32> = None;
+            for [x, z] in round {
+                let ground = own.ground_at(x, z);
+                top = top.max(ground.water);
+                // Nothing that holds water back is asked for above the bound, neither
+                // here nor by the coarse levels.
+                let held = ground.water.max(ground.bank);
+                if let Some(level) = held.filter(|_| far.ground_at(x, z) == ground) {
+                    let bound = far.water_bound();
+                    assert!(level <= bound, "{level} over {bound} at {x} {z}");
+                    alone[usize::from(ground.water.is_none())] += 1;
+                }
+            }
+            let Some(top) = top else {
+                continue;
+            };
+            let own = own.over_caves([min[0], top - DEEP, min[1]], [max[0], top, max[1]]);
             for [x, z] in (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| [x, z])) {
-                let of = |gen: &WorldGen| {
-                    let beside = GROUND_DIRECTIONS.map(|[i, j]| gen.ground_at(x + i, z + j));
-                    (gen.ground_at(x, z), beside)
-                };
-                let (ground, beside) = of(&own);
+                let ground = own.ground_at(x, z);
+                let beside = GROUND_DIRECTIONS.map(|[i, j]| own.ground_at(x + i, z + j));
                 let outer = usize::from(by(&trunk, [x, z]).beyond > -half / 2.0);
                 wet[outer] += usize::from(ground.water.is_some());
-                if let Some(water) = ground.water.filter(|_| of(&far) == (ground, beside)) {
-                    // What closes a cave beside water is asked no higher than this.
-                    assert!(far.water_bound() >= water, "no line in reach, at {x} {z}");
-                    alone += 1;
-                }
                 let mut comes_up = false;
                 for y in top - DEEP..=top.min(ground.surface) {
                     let its = own.level0(x, y, z, ground, &|d| beside[d]);
@@ -978,8 +983,8 @@ fn the_rock_round_the_river_is_whole(c: &Floored) {
     }
     eprintln!(
         "{}: {wet:?} columns of the river, in its middle and outside that, {over:?} of them over \
-         a cave; {behind} blocks hollow behind the shore under its level; {alone} columns with \
-         no line in reach",
+         a cave; {behind} blocks hollow behind the shore under its level; {alone:?} columns of \
+         water and of its banks with no line in reach",
         c.what
     );
     assert!(
@@ -988,7 +993,7 @@ fn the_rock_round_the_river_is_whole(c: &Floored) {
         c.what
     );
     assert!(behind > 0, "{}: no cave behind its shore", c.what);
-    assert!(alone > 0, "{}: a line everywhere", c.what);
+    assert!(alone[0] > 0 && alone[1] > 0, "{}: {alone:?} alone", c.what);
 }
 
 /// Where the land's own side rivers run over the floor of the valley, a floor with water
