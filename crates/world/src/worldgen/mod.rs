@@ -1796,7 +1796,8 @@ impl WorldGen {
     /// giant canyons' lift raises ([`lifted_at`](Self::lifted_at)): that column
     /// holds no river's water either, until the water is lifted with the land
     /// (§12.21.11's 3b), and the cell would otherwise be cut down to where the
-    /// river was before the lift.
+    /// river was before the lift. Where the river runs down on a canyon's own floor
+    /// (§12.21.13) the cell's water stands as high as in that column.
     pub(crate) fn river_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
         if w < 2 || self.on_test_land() || self.lod.is_some() {
             return None;
@@ -1813,8 +1814,10 @@ impl WorldGen {
             }))
         });
         let y = rivers.wet_cell(x0, z0, w)?;
-        if self.maps.has_canyons() && self.lifted_at(x0 + w / 2, z0 + w / 2) {
-            return None;
+        let (mx, mz) = (x0 + w / 2, z0 + w / 2);
+        if self.maps.has_canyons() && self.lifted_at(mx, mz) {
+            let own = self.ground_at(mx, mz);
+            return own.water.filter(|_| own.flow != 0);
         }
         Some(SEA_LEVEL + y)
     }
@@ -1877,7 +1880,7 @@ impl WorldGen {
 
     /// Whether a river may be in the columns this generator answers for: a tile
     /// asks it of its lines, a generator with no tile has no way to say.
-    fn may_hold_rivers(&self) -> bool {
+    pub(crate) fn may_hold_rivers(&self) -> bool {
         match (&self.tile, &self.rivers) {
             _ if self.on_test_land() => false,
             (Some(_), Some(r)) => !r.is_empty(),

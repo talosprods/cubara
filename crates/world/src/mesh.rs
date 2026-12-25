@@ -499,6 +499,9 @@ pub struct NeighbourBlocks<'a> {
     /// for one not asked yet. With it, whether light passes the cell: a
     /// leaf is solid and light passes it.
     seen: Vec<std::cell::Cell<Option<(Beside, bool)>>>,
+    /// The highest block that stands in the columns round a node of level 0
+    /// ([`WorldSnapshot::highest_beside`]), once it was asked.
+    highest: std::cell::OnceCell<i32>,
     ground: std::cell::RefCell<BorderGround>,
 }
 
@@ -516,6 +519,7 @@ impl<'a> NeighbourBlocks<'a> {
             node,
             blocks,
             seen: vec![std::cell::Cell::new(None); layers * RING_CELLS * RING_CELLS],
+            highest: std::cell::OnceCell::new(),
             ground: std::cell::RefCell::new(BorderGround::around(node)),
         }
     }
@@ -583,6 +587,14 @@ impl<'a> NeighbourBlocks<'a> {
             // A coarse lattice holds ground and water, and no leaf.
             let beside = self.ground.borrow_mut().beside(self.world, p, level);
             return (beside, beside != Beside::Solid);
+        }
+        // The sea's surface asks this of every cell over it, all round every chunk.
+        let ring = -1..=cubara_voxel::Chunk::SIZE as i32;
+        if ring.contains(&g[0]) && ring.contains(&g[2]) {
+            let highest = || self.world.highest_beside(self.node, self.blocks);
+            if p[1] > *self.highest.get_or_init(highest) {
+                return (Beside::Open, true);
+            }
         }
         let block = self.world.unnamed_block_at(p, self.blocks);
         let beside = if self.registry.is_solid(block) {

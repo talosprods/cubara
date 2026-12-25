@@ -422,6 +422,8 @@ impl Under {
 /// The four nodes round a column, mixed.
 struct Mixed {
     along: i32,
+    /// How much more than that it may be in a column beside it, half blocks.
+    ahead: i32,
     /// 1/256 block.
     bed: i32,
     scree: i32,
@@ -478,6 +480,18 @@ pub(super) fn by_a_pool(
     (ground, Water::Joined(level, down))
 }
 
+/// The pool of a canyon's river in a column.
+struct Here {
+    /// Its highest block of water, blocks above the sea.
+    level: i32,
+    /// How high dry ground beside it stands at least: at a lip as high as the higher pool,
+    /// which would run out over it otherwise.
+    bank: i32,
+    /// The least its bed may lie against the level, 1/256 block: a block under it at a lip,
+    /// and deeper away from one.
+    least: i32,
+}
+
 impl Floor {
     /// Bytes the record holds.
     pub fn bytes(&self) -> usize {
@@ -519,14 +533,17 @@ impl Floor {
         let (lo, hi) = along
             .iter()
             .fold((i32::MAX, 0), |(a, b), v| (a.min(*v), b.max(*v)));
-        let along = if hi - lo < TWO_RIVERS {
-            mix(|n| i32::from(n.along)) * 2 * ALONG / all
+        let (along, ahead) = if hi - lo < TWO_RIVERS {
+            // (That column may lie past these nodes: twice what they say.)
+            let ahead = 2 * (hi - lo) * 2 * ALONG / s + 1;
+            (mix(|n| i32::from(n.along)) * 2 * ALONG / all, ahead)
         } else {
             let near = (0..4).max_by_key(|i| share[*i]).expect("four nodes");
-            along[near] * 2 * ALONG
+            (along[near] * 2 * ALONG, 0)
         };
         Some(Mixed {
             along,
+            ahead,
             bed: (mix(|n| i32::from(n.bed)) * 16).div_euclid(all),
             scree: (mix(|n| i32::from(n.scree)) * 16).div_euclid(all),
             growth: mix(|n| i32::from(n.growth)).div_euclid(all),
@@ -543,23 +560,29 @@ impl Floor {
         all / self.step + 1
     }
 
-    /// The pool at `along`, and the least its bed may lie against its level there,
-    /// 1/256 block: a block under it at a lip, and deeper away from one.
-    fn pool(&self, along: i32) -> (i32, i32) {
+    /// The pool at `along`, where a column beside it has up to `ahead` more.
+    fn pool(&self, along: i32, ahead: i32) -> Here {
         let k = self
             .pools
             .partition_point(|p| p.lip <= along)
             .saturating_sub(1);
         let here = self.pools[k];
         let away = |half_blocks: i32| -256 - (half_blocks - FORD).max(0) * 128 / self.shoal;
-        let mut least = i32::MIN;
+        let mut out = Here {
+            level: here.level,
+            bank: here.level,
+            least: i32::MIN,
+        };
         if k > 0 {
-            least = away(along - here.lip);
+            out.least = away(along - here.lip);
         }
         if let Some(next) = self.pools.get(k + 1) {
-            least = least.max(away(next.lip - along));
+            out.least = out.least.max(away(next.lip - along));
+            if next.lip <= along + ahead {
+                out.bank = next.level;
+            }
         }
-        (here.level, least)
+        out
     }
 
     /// **The land under the walls at column `(x, z)`**, whose valley's ground is
@@ -569,6 +592,7 @@ impl Floor {
         let Some(n) = self.mixed(x, z) else {
             return out;
         };
+        let mut dry = None;
         // (Inside a sharp bend of the line the mix lies nearer to it than the column, a
         // quarter of a step at most: so much is left to the walls' rule.)
         out.inside = n.edge >= self.step / 4;
@@ -610,7 +634,8 @@ impl Floor {
                 out.cover = Cover::Bare;
             }
         } else if n.cut > 0 {
-            let (level, least) = self.pool(n.along);
+            let Here { level, bank, least } = self.pool(n.along, n.ahead);
+            dry = Some((level, bank));
             let (next, pool) = (self.next(WHOLE), level * 256);
             let by = |own: i32| by_a_pool(g, (level, pool + own), (n.cut, n.into), next);
             (out.ground, out.water) = by(n.bed);
@@ -640,6 +665,9 @@ impl Floor {
             out.ground = out.ground.saturating_add(n.scree);
             out.cover = Cover::Rubble;
             out.water = out.water.under_rock();
+        }
+        if let Some((_, bank)) = dry.filter(|(level, _)| out.ground >= level * 256) {
+            out.ground = out.ground.max(bank * 256);
         }
         out
     }

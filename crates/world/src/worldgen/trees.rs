@@ -335,7 +335,7 @@ impl WorldGen {
     fn reads_a_floor(&self, x: i32, z: i32) -> bool {
         match &self.canyon {
             Some(p) if p.covers(x, z) => p.has_floor(),
-            _ => self.maps.has_floors(),
+            _ => self.maps.has_a_floor_at(x, z),
         }
     }
 

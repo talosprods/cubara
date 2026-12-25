@@ -9,6 +9,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::floor::{
@@ -50,7 +51,7 @@ struct Floored {
 #[derive(Debug, Default)]
 struct Waters {
     /// The columns under water, and the pairs of one of them and dry ground lower than its
-    /// water: at a lip, or where a river of the land steps down.
+    /// water where a river of the land steps down.
     wet: usize,
     banks: usize,
     /// The same where nothing explains it: how high the water stands over the ground, the
@@ -58,9 +59,13 @@ struct Waters {
     hangs: Vec<(i32, [i32; 2], Water, Water)>,
     /// By how many blocks the water goes down from a column to the next.
     falls: [usize; 6],
-    /// Where that is three or more: by how many, the higher column and what the canyon says
-    /// of either.
+    /// Where that is three or more and the higher water stands, or the canyon has a word in
+    /// one that runs: by how many, the higher column and what the canyon says of either.
     steep: Vec<(i32, [i32; 2], Water, Water)>,
+    runs_down: Vec<(i32, [i32; 2], Water, Water)>,
+    /// How much farther a floor has come down under the valley's ground than in the column
+    /// beside it, at most, 1/256 block, and where.
+    sheer: (i32, [i32; 2]),
     /// Where a dry floor has water and no river of the land has any, and how many columns
     /// have it where a wall's foot stood dry in such a river.
     fresh: Vec<[i32; 2]>,
@@ -73,6 +78,15 @@ struct Waters {
 
 /// Of a column its ground, its water and what the canyon says of that.
 type Column = (i32, Option<i32>, Water);
+
+/// How much of a canyon is looked at in one go: a tile of the land, the columns, and the
+/// square that holds them.
+struct Patch {
+    tile: WorldGen,
+    columns: Vec<[i32; 2]>,
+    lo: [i32; 2],
+    side: i32,
+}
 
 /// A dry column with water on all four sides: where, itself, and the four.
 type Dot = ([i32; 2], Column, [Option<Column>; 4]);
@@ -136,34 +150,71 @@ impl Floored {
         })
     }
 
+    /// The columns within `r` blocks of `at`.
     fn look(&self, at: [f64; 2], r: f64, out: &mut Waters) {
-        const BESIDE: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
-        let tile = self.tile(at, r);
         let half = r.ceil() as i32;
-        let lo = at.map(|v| v.floor() as i32 - half);
-        let side = 2 * half + 1;
+        let of = Patch {
+            tile: self.tile(at, r),
+            columns: disc(at, r).collect(),
+            lo: at.map(|v| v.floor() as i32 - half),
+            side: 2 * half + 1,
+        };
+        self.look_over(of, out);
+    }
+
+    /// Every column of the floor, a cell of it at a time.
+    fn look_everywhere(&self, out: &mut Waters) {
+        const SIDE: i32 = 65;
+        for lo in self.walls.floor().expect("a floor").cells() {
+            let columns = (0..SIDE * SIDE).map(|k| [lo[0] + k % SIDE, lo[1] + k / SIDE]);
+            let of = Patch {
+                tile: self.gen.tiled(lo, lo.map(|v| v + SIDE - 1)),
+                columns: columns.collect(),
+                lo,
+                side: SIDE,
+            };
+            self.look_over(of, out);
+        }
+    }
+
+    fn look_over(&self, of: Patch, out: &mut Waters) {
+        const BESIDE: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        let Patch {
+            tile,
+            columns: all,
+            lo,
+            side,
+        } = of;
+        let floor = self.walls.floor().expect("a floor");
         let place = |[x, z]: [i32; 2]| {
             let (i, j) = (x - lo[0], z - lo[1]);
             ((0..side).contains(&i) && (0..side).contains(&j)).then(|| (j * side + i) as usize)
         };
-        // Of each column its surface, its water and what the canyon says of that.
-        let mut columns: Vec<Option<Column>> = vec![None; (side * side) as usize];
-        for p in disc(at, r) {
-            let col = tile.column(p[0], p[1]);
+        // Of each column its surface, its water and what the canyon says of that; whether
+        // the water runs, and how far the floor has come down there.
+        let mut columns: Vec<Option<(Column, bool, i32)>> = vec![None; (side * side) as usize];
+        for &p in &all {
+            let own = tile.ground_at(p[0], p[1]);
             let (g, river) = tile.carved_at(p[0], p[1]);
             let water = tile.with_canyons(g, p[0], p[1]).water;
-            if self.bottom == FloorKind::Dry && col.water_top.is_some() {
+            if self.bottom == FloorKind::Dry && own.water.is_some() {
                 if river.is_none_or(|b| b.water.is_none()) {
                     out.fresh.push(p);
                 }
                 out.foot += usize::from(!self.was_wet(&tile, p));
             }
-            columns[place(p).expect("in the disc")] = Some((col.surface, col.water_top, water));
+            let down = g - floor.under(g, p[0], p[1]).ground;
+            let column = (own.surface, own.water, water);
+            columns[place(p).expect("in the square")] = Some((column, own.flow != 0, down));
         }
         let column = |p: [i32; 2]| place(p).and_then(|k| columns[k]);
-        for p in disc(at, r) {
-            let (surface, top, own) = column(p).expect("in the disc");
+        for p in all {
+            let ((surface, top, own), runs, down) = column(p).expect("in the square");
             let beside = BESIDE.map(|(i, j)| column([p[0] + i, p[1] + j]));
+            for (_, _, its) in beside.into_iter().flatten() {
+                out.sheer = out.sheer.max((down - its, p));
+            }
+            let beside = beside.map(|n| n.map(|(column, ..)| column));
             let Some(top) = top else {
                 let alone = beside.iter().all(|n| matches!(n, Some((_, Some(_), _))));
                 let known = out.dots.iter().any(|dot| dot.0 == p);
@@ -177,19 +228,17 @@ impl Floored {
                 match other {
                     Some(other) => {
                         out.falls[(top - other).clamp(0, 5) as usize] += 1;
-                        if top - other > 2 {
-                            out.steep.push((top - other, p, own, its));
+                        if top - other > 2 && (own, its) != (Water::Land, Water::Land) {
+                            let of = if runs {
+                                &mut out.runs_down
+                            } else {
+                                &mut out.steep
+                            };
+                            of.push((top - other, p, own, its));
                         }
                     }
                     None if surface < top => {
-                        let pool = |word: Water| match word {
-                            Water::Taken(level, _) | Water::Joined(level, _) => Some(level),
-                            Water::Pool(level) | Water::Wall(level, _) => Some(level),
-                            _ => None,
-                        };
-                        let high = top - SEA_LEVEL;
-                        let lip = pool(own) == Some(high) && pool(its) == Some(high - 1);
-                        if lip || (own, its) == (Water::Land, Water::Land) {
+                        if (own, its) == (Water::Land, Water::Land) {
                             out.banks += 1;
                         } else {
                             out.hangs.push((top - surface, p, own, its));
@@ -686,7 +735,6 @@ fn the_islands_are_few_long_and_green(c: &Floored) {
     const APART: i32 = 4;
     // The land round the floor, higher than any water: where it goes over into the floor
     // a beach is the land's and no island.
-    const LAND: i32 = 1_000 * 256;
     #[derive(Clone, Copy, PartialEq)]
     enum Is {
         Wet,
@@ -700,7 +748,14 @@ fn the_islands_are_few_long_and_green(c: &Floored) {
         ((0..w).contains(&i) && (0..h).contains(&j)).then(|| (j * w + i) as usize)
     };
     let of = |k: i32| {
-        let u = floor.under(LAND, lo[0] + k % w * APART, lo[1] + k / w * APART);
+        // The floor's own ground, with a valley round it that is a little over its water.
+        let under = |g: i32| floor.under(g, lo[0] + k % w * APART, lo[1] + k / w * APART);
+        let level = match under(0).water {
+            Water::Taken(level, _) | Water::Joined(level, _) => level,
+            Water::Pool(level) | Water::Wall(level, _) => level,
+            _ => 0,
+        };
+        let u = under((level + 4) * 256);
         match u.water {
             _ if !u.inside => Is::AtAWall,
             Water::Pool(level) | Water::Joined(level, _) if u.ground < level * 256 => Is::Wet,
@@ -1264,24 +1319,45 @@ fn every_lip_can_be_waded_and_walked_up(c: &Floored) {
 }
 
 /// No water stands over the ground beside it: at both ends of the canyon, all along it,
-/// and where its side lines come to the floor's edge. Only at a lip does the higher pool
-/// end a block over the lower one's bank, and a river of the land where it steps down;
-/// water never steps down more than two, also not where a side river comes in higher than
-/// the pool. And a dry floor brings no water where the land has none: what stands there at
-/// its ends is the land's river, over the lowest blocks of a wall's foot too, which stood
-/// dry in it.
+/// and where its side lines come to the floor's edge. Only a river of the land does where
+/// it steps down; still water never steps down more than two, and what comes in higher than
+/// the pool runs down to it. And a dry floor brings no water where the land has none: what
+/// stands there at its ends is the land's river, over the lowest blocks of a wall's foot
+/// too, which stood dry in it.
 fn no_water_hangs(c: &Floored) {
     let w = c.water();
+    it_hangs_nowhere(c, w);
+    let all = w.wet;
+    assert!(w.foot * 500 < all, "{}: {} of {all}", c.what, w.foot);
+    // (By a dry floor there is only what the land's rivers bring to its edge.)
+    let least = if c.bottom == FloorKind::Dry {
+        30_000
+    } else {
+        50_000
+    };
+    assert!(all > least, "{}: {all} wet columns", c.what);
+    assert!(w.banks * 2_000 < all, "{}: {} of {all}", c.what, w.banks);
+}
+
+/// What holds of the water wherever one looks, and that a floor comes down no faster than
+/// the slope it may make ([`COMES_DOWN`]), a block for the rounding let alone.
+fn it_hangs_nowhere(c: &Floored, w: &Waters) {
     let all = w.wet;
     eprintln!(
         "{}: of {all} wet columns {} over a bank, {} hang, {} new, {} over a wall's foot, \
-         water steps down {:?}",
+         water steps down {:?}, {} of still water and {} of running by more than two, and the \
+         floor by {:.1} at {:?}; {} dry columns in the midst of water",
         c.what,
         w.banks,
         w.hangs.len(),
         w.fresh.len(),
         w.foot,
-        w.falls
+        w.falls,
+        w.steep.len(),
+        w.runs_down.len(),
+        f64::from(w.sheer.0) / 256.0,
+        w.sheer.1,
+        w.dots.len()
     );
     let some = &w.hangs[..w.hangs.len().min(6)];
     assert!(
@@ -1304,15 +1380,100 @@ fn no_water_hangs(c: &Floored) {
         c.what,
         w.fresh.len()
     );
-    assert!(w.foot * 500 < all, "{}: {} of {all}", c.what, w.foot);
-    // (By a dry floor there is only what the land's rivers bring to its edge.)
-    let least = if c.bottom == FloorKind::Dry {
-        30_000
-    } else {
-        50_000
-    };
-    assert!(all > least, "{}: {all} wet columns", c.what);
-    assert!(w.banks * 2_000 < all, "{}: {} of {all}", c.what, w.banks);
+    let high = w.runs_down.iter().max_by_key(|step| step.0);
+    assert!(
+        high.is_none_or(|step| step.0 <= COMES_DOWN + 2),
+        "{}: it runs down at once: {high:?}",
+        c.what
+    );
+    assert!(
+        w.sheer.0 <= (COMES_DOWN + 1) * 256,
+        "{}: the floor drops {:.1} blocks at {:?}",
+        c.what,
+        f64::from(w.sheer.0) / 256.0,
+        w.sheer.1
+    );
+}
+
+/// Places of the game's own land where this went wrong once: an arm round an islet with a
+/// count of its own, in three canyons; two waters beside each other of which one was
+/// counted with a river that comes in; and the edges of floors in steep land, where the
+/// valley stands up to 160 blocks over its river.
+const PLACES: [(u64, (i64, i64), usize, &[[i32; 2]]); 6] = [
+    (
+        DEFAULT_SEED,
+        (1, -2),
+        0,
+        &[[121_885, -106_103], [120_797, -106_201]],
+    ),
+    (2, (0, -1), 0, &[[51_738, -18_419]]),
+    (5, (-2, 1), 0, &[[-97_978, 103_317], [-95_793, 101_913]]),
+    (3, (1, -1), 0, &[[124_453, -23_974]]),
+    (2, (0, -1), 1, &[[11_393, -21_565]]),
+    (2, (-2, 1), 0, &[[-113_214, 88_868], [-115_523, 89_272]]),
+];
+
+/// Canyon `k` of a cell of the game's land from this seed, as it is.
+fn as_it_is(maps: &Arc<Maps>, seed: u64, cell: (i64, i64), k: usize) -> Floored {
+    let f = canyon_in(maps.clone(), cell, k);
+    let bottom = f.canyon().bottom.expect("a floor");
+    let what = format!("world {seed}, cell {cell:?}, canyon {k}, {bottom:?}");
+    Floored::of(what, f, bottom)
+}
+
+/// Does `work` for each of `jobs`, four at a time. One that fails keeps no other from its
+/// turn.
+fn for_each<T: Sync>(jobs: &[T], work: impl Fn(&T) + Sync) {
+    let (next, failed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if catch_unwind(AssertUnwindSafe(|| work(job))).is_err() {
+                        failed.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(failed.into_inner(), 0, "failed, of {}", jobs.len());
+}
+
+#[test]
+fn no_water_hangs_where_it_once_did() {
+    for_each(&PLACES, |&(seed, cell, k, places)| {
+        let maps = Maps::for_the_game(maps_seed(seed));
+        let c = as_it_is(&maps, seed, cell, k);
+        let mut seen = Waters::default();
+        for at in places {
+            c.look(at.map(f64::from), 90.0, &mut seen);
+        }
+        assert!(seen.wet > 200, "{}: {} wet columns", c.what, seen.wet);
+        it_hangs_nowhere(&c, &seen);
+    });
+}
+
+/// **Every column of 80 canyons**, those of 25 cells round the middle of four worlds, by
+/// the same rules. What it said stands in `docs/PHASE3_ARCHITECTURE.md` §12.21.13.
+#[test]
+#[ignore = "a scan, ten minutes: cargo test --release -p cubara-world --lib no_water_hangs_in_eighty -- --ignored --nocapture"]
+fn no_water_hangs_in_eighty_canyons() {
+    let worlds = [DEFAULT_SEED, 1, 2, 3].map(|s| (s, Maps::for_the_game(maps_seed(s))));
+    let cells: Vec<_> = (0..4 * 25)
+        .map(|n| (&worlds[n / 25], (n as i64 % 5 - 2, n as i64 / 5 % 5 - 2)))
+        .collect();
+    let canyons = AtomicUsize::new(0);
+    for_each(&cells, |((seed, maps), cell)| {
+        let plan = maps.canyon_cell(cell.0, cell.1);
+        for k in 0..plan.expect("maps with canyons").canyons.len() {
+            let c = as_it_is(maps, *seed, *cell, k);
+            let mut seen = Waters::default();
+            c.look_everywhere(&mut seen);
+            canyons.fetch_add(1, Ordering::Relaxed);
+            it_hangs_nowhere(&c, &seen);
+        }
+    });
+    assert_eq!(canyons.into_inner(), 80);
 }
 
 /// Where the land's river meets the floor, and at the lips, there are no dots: a bank is a

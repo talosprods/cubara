@@ -1136,6 +1136,28 @@ impl WorldSnapshot {
         !self.is_edited(node)
     }
 
+    /// **The highest block that anything may stand at in the columns round `node`**, of
+    /// level 0, and in its own: over it they are open air, and nobody has to look. All
+    /// there is where a player has changed something there, or where this world is not
+    /// `node`'s own ([`over_ground`](Self::over_ground)) and knows no bound of its water.
+    pub(crate) fn highest_beside(&self, node: NodeKey, blocks: TerrainBlocks) -> i32 {
+        let (o, size) = (node.world_origin(), Chunk::SIZE as i32);
+        let water = self.worldgen.water_bound();
+        if water == i32::MAX || (self.edits).any_in_box(o.map(|v| v - 1), o.map(|v| v + size + 1)) {
+            return i32::MAX;
+        }
+        // (With the ground of a tree whose leaves reach into those columns.)
+        let reach = 1 + blocks.oak.map_or(0, |oak| oak.canopy_radius);
+        let [min, max] = [-reach, size - 1 + reach].map(|by| [o[0] + by, o[2] + by]);
+        let (_, high) = self.worldgen.surface_bound(min, max);
+        let surface = crate::SEA_LEVEL + high.div_euclid(256);
+        if surface < crate::SEA_LEVEL && !self.worldgen.may_hold_rivers() {
+            // On the bed of the sea nothing grows, and no river has a bank there.
+            return water;
+        }
+        WorldGen::highest_generated_over(surface + 1, blocks).max(water)
+    }
+
     /// Whether anything in the space of `node` is not as the generator made it.
     pub fn is_edited(&self, node: NodeKey) -> bool {
         let o = node.world_origin();
