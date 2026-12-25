@@ -155,6 +155,44 @@ fn a_summit_has_no_seam_where_a_cell_ends() {
     );
 }
 
+/// **A summit's foot runs out into the land**: where its reach ends nothing is left of its
+/// form, whichever way one goes from its top. What it still had there would be a step in the
+/// land all along that circle.
+#[test]
+fn a_summits_foot_is_not_cut_off() {
+    let mut asked = 0;
+    for seed in SEEDS {
+        let steep = steep(seed);
+        for (i, j) in (-12..12).flat_map(|j| (-12..12).map(move |i| (i, j))) {
+            let Some(s) = steep.summit(i, j) else {
+                continue;
+            };
+            // How far out it may carry a place, to half a block.
+            let (mut within, mut beyond) = (s.foot, 0.5 * CELL);
+            while beyond - within > 0.5 {
+                let middle = 0.5 * (within + beyond);
+                if s.reaches(s.x + middle, s.z, 0.0) {
+                    within = middle;
+                } else {
+                    beyond = middle;
+                }
+            }
+            assert!(within > s.foot && beyond < 0.5 * CELL, "{within} of {s:?}");
+            for k in 0..720i64 {
+                let h = hash(seed + 9, 1_024 * i + k, j);
+                let (a, b) = (2.0 * lo01(h) - 1.0, 2.0 * hi01(h) - 1.0);
+                let r = length(a, b).max(1e-3);
+                let (x, z) = (s.x + a / r * within, s.z + b / r * within);
+                let left = s.high * s.form(seed, x, z).0;
+                assert_eq!(left, 0.0, "seed {seed}: blocks at ({x}, {z}) of {s:?}");
+                asked += 1;
+            }
+        }
+    }
+    eprintln!("{asked} places where a summit's reach ends");
+    assert!(asked > 100_000, "{asked}");
+}
+
 /// **No two summits side by side are alike**: another kind in each of the eight cells round
 /// one, and the kinds differ in what one sees from far.
 #[test]
@@ -269,11 +307,12 @@ fn a_summit_is_a_peak() {
     }
 }
 
-/// **A summit stands where it is one**: on land, off the ranges and the plateaus, clear of
-/// where a world starts. And **one is never far**: from nine in ten places of such land.
+/// **A summit stands where it is one**: on land, off the ranges, clear of where a world
+/// starts, and off the plateaus: neither on the ring of mountains round one, nor inside it,
+/// where the land is a floor. And **one is never far**: from nine in ten places of such land.
 #[test]
 fn a_summit_has_room_and_is_never_far() {
-    let (mut close, mut all) = (0, 0);
+    let (mut close, mut all, mut on_a_plateau) = (0, 0, 0);
     for seed in SEEDS {
         let maps = Maps::with_rules(seed, LandRules::DECIDED);
         let steep = maps.steepness();
@@ -285,7 +324,10 @@ fn a_summit_has_room_and_is_never_far() {
                 steep.ring_weight(&near, x, z),
             )
         };
+        let plateau = |x: f64, z: f64| steep.on_a_plateau(&steep.near([x, z], [x, z]), x, z);
         for (i, j) in (-12..12).flat_map(|j| (-12..12).map(move |i| (i, j))) {
+            let tried = Summit::tried(seed, i, j);
+            on_a_plateau += tried.filter(|at| plateau(at.x, at.z)).count();
             let Some(s) = steep.summit(i, j) else {
                 continue;
             };
@@ -294,6 +336,7 @@ fn a_summit_has_room_and_is_never_far() {
                 land >= ON_LAND
                     && (range <= OFF_RANGES || steep.on_a_crest(s.x, s.z))
                     && ring == 0.0
+                    && !plateau(s.x, s.z)
                     && length(s.x, s.z) >= OFF_THE_START,
                 "seed {seed} {s:?}: land {land}, range {range}, ring {ring}"
             );
@@ -315,7 +358,52 @@ fn a_summit_has_room_and_is_never_far() {
         }
     }
     eprintln!("a summit within 20 km of {close} of {all} places");
+    eprintln!("{on_a_plateau} of the places tried for one lie on a plateau");
     assert!(all > 4_000 && close * 10 >= all * 9, "{close} of {all}");
+    assert!(on_a_plateau > 100, "{on_a_plateau}");
+}
+
+/// **A cell with room for a summit has one**, though the first place tried in it may be sea,
+/// a range or a plateau: of the cells that are half open land, nine in ten. (Where all of
+/// a cell is open the first place is as good as the next.)
+#[test]
+fn a_cell_with_room_has_its_summit() {
+    const SIDE: i64 = 8;
+    let (mut with, mut half) = (0, 0);
+    for seed in SEEDS {
+        let maps = Maps::with_rules(seed, LandRules::DECIDED);
+        let steep = maps.steepness();
+        let near = steep.near([-12.0 * CELL; 2], [12.0 * CELL; 2]);
+        // As far from the sea as a foot lies out.
+        let dry = |x: f64, z: f64| {
+            let round = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)];
+            let land = |(a, b): (f64, f64)| maps.land().seas(x + a * 2e3, z + b * 2e3).0;
+            round.into_iter().all(|to| land(to) >= ON_LAND)
+        };
+        let open = |x: f64, z: f64| {
+            (steep.range_weight(&near, x, z) <= OFF_RANGES || steep.on_a_crest(x, z))
+                && !steep.on_a_plateau(&near, x, z)
+                && dry(x, z)
+        };
+        for (i, j) in (-12..12).flat_map(|j| (-12..12).map(move |i| (i, j))) {
+            // (Those round the start try three times as many.)
+            if [i, j].iter().all(|cell| (-1..=0).contains(cell)) {
+                continue;
+            }
+            // Over the part of the cell a summit's middle may lie in.
+            let at = |cell: i64, k: i64| {
+                (cell as f64 + 0.15 + 0.7 * (k as f64 + 0.5) / SIDE as f64) * CELL
+            };
+            let places = (0..SIDE * SIDE).map(|k| (at(i, k % SIDE), at(j, k / SIDE)));
+            let room = places.filter(|&(x, z)| open(x, z)).count() as i64;
+            if (SIDE * SIDE * 2 / 5..=SIDE * SIDE * 3 / 5).contains(&room) {
+                half += 1;
+                with += i32::from(steep.summit(i, j).is_some());
+            }
+        }
+    }
+    eprintln!("a summit in {with} of {half} cells that are half open land");
+    assert!(half > 40 && with * 10 >= half * 9, "{with} of {half}");
 }
 
 /// **There is a goal in the distance** (the owner: you walk for hours and see "no clear
@@ -759,12 +847,13 @@ fn a_range_has_a_way_up() {
     }
 }
 
-/// **Steep hills come now and then**: they lie on a tenth to a quarter of the land,
-/// and there the ground is steeper than the same ground without them.
+/// **Steep hills come now and then**: they lie on a tenth to a quarter of the land, and
+/// there the ground is steeper than the same ground without them, and steep: a slope of a
+/// half where they are whole, over 16 blocks and both axes together.
 #[test]
 fn hills_are_steep_in_patches() {
     let (mut inside, mut all) = (0, 0);
-    let (mut steeper, mut patches) = (vec![], 0);
+    let (mut steeper, mut slopes, mut patches) = (vec![], vec![], 0);
     for seed in SEEDS {
         let steep = steep(seed);
         let near = steep.near([-1e5, -1e5], [1e5, 1e5]);
@@ -799,14 +888,19 @@ fn hills_are_steep_in_patches() {
                 }
                 sum / (2.0 * 225.0 * 16.0)
             };
-            steeper.push(slope(&maps) / slope(&plain).max(1e-3));
+            let steep = slope(&maps);
+            steeper.push(steep / slope(&plain).max(1e-3));
+            slopes.push(steep);
         }
     }
     steeper.sort_by(f64::total_cmp);
+    slopes.sort_by(f64::total_cmp);
     let share = inside as f64 / all as f64;
     eprintln!("steep hills on {share:.3} of the land; {patches} patches, steeper by {steeper:.1?}");
+    eprintln!("the mean slope along an axis in the patches: {slopes:.2?}");
     assert!((0.10..0.25).contains(&share), "{share}");
     assert!(patches >= 30 && steeper[patches / 2] > 1.8, "{steeper:?}");
+    assert!(slopes[patches / 2] > 0.22, "{slopes:.2?}");
 }
 
 /// The regions of a map level that hold the first summits of `seed`.

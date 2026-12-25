@@ -498,7 +498,7 @@ impl RangeSteepness {
         let on_a_crest = self.on_a_crest(x, z);
         if (x * x + z * z).sqrt() < summits::OFF_THE_START
             || (range > summits::OFF_RANGES && !on_a_crest)
-            || self.ring(&near, x / 1000.0, z / 1000.0) != (0.0, 0.0)
+            || self.on_a_plateau(&near, x, z)
         {
             return None;
         }
@@ -511,6 +511,11 @@ impl RangeSteepness {
                 .map(|(gx, gz)| (x + summit.foot * gx, z + summit.foot * gz))
                 .all(|(x, z)| dry(x, z, 0.0));
         on_land.then_some(summit)
+    }
+
+    /// Whether a place lies on a plateau or on the ring of mountains round it.
+    pub(super) fn on_a_plateau(&self, near: &RangeNear, x: f64, z: f64) -> bool {
+        self.ring(near, x / 1000.0, z / 1000.0) != (0.0, 0.0)
     }
 
     /// Whether a place lies along the middle of a range.
