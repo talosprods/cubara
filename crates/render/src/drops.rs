@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(written("drops_near"), DROPS_NEAR);
         assert_eq!(written("drops_high"), WaterLook::GAME.drops_high);
         // `own` counts sixteen drops a place.
-        assert!(MAX_DROPS <= 16);
+        const { assert!(MAX_DROPS <= 16) };
     }
 
     /// The chunks that are asked are those with a place in reach, and a surface
