@@ -1547,6 +1547,18 @@ the whole frame in the game's own loop (`--bench walk`) in ⁸³.
 | 2026-12-21 | **Windows, RTX 4060**, the gate's flights over the ground of the new land (`--path peak`); 0 holes, 0 flicker, 0 first load¹³⁸ | toward the peak, 2 runs | 0.04% / 0.04% | 0.23% / 0.23% | 0% / 0% | 4.8 / 3.4 ms | *(this PR)* |
 | 2026-12-24 | **macOS, Apple M3**, between a canyon's walls (`--path canyon`), 1280×720; 1 hole frame in 1,196 / 1,197¹⁴³ | canyon, 2 runs | 0.36% / 0.41% | 1.75% / 2.60% | 10% / 12% | 2.9 / 2.9 ms | `55d3730e` |
 
+### A fast flight — what a frame costs while the detail changes (`--bench flight`)
+
+Canyon walls, 73 blocks/s, 12 s. CPU a frame and the frames slower than 60 FPS
+(#492¹⁴⁵). Only the Windows laptop so far.
+
+| Date | Change | CPU/frame mean | CPU/frame p99 | Frames over 16.7 ms | Commit |
+|---|---|---|---|---|---|
+| 2026-12-24 | **Windows, RTX 4060**, main before the dissolve¹⁴⁵ | 7.95 ms | 30.1 ms | 52 of 367 | `6e082a42` |
+| 2026-12-24 | **Windows, RTX 4060**, blocks dissolve (#612)¹⁴⁵ | 7.00 ms | 28.7 ms | 41 of 445 | *(#612)* |
+| 2026-12-24 | **Windows, RTX 4060**, the far land answers a change of detail for less¹⁴⁵ | 5.04 / 5.46 ms | 19.4 / 26.1 ms | 14 of 486 / 22 of 468 | *(this PR)* |
+| 2026-12-24 | **Windows, RTX 4060**, the same with level 0 farther out, which stays off¹⁴⁵ | 8.04 / 8.21 ms | 34.3 / 32.7 ms | 50 of 413 / 55 of 409 | *(this PR, switched on)* |
+
 ### Holes while flying — nothing drawn where land belongs (`--bench flight`)
 
 The owner's worst complaint in phase 3 (block 3.0a): *"laag detail niveau, dan
@@ -4198,6 +4210,12 @@ Every row before this footnote at the rule-found eyes (¹³³, ¹³⁵) measured
 - This backend gives no time of the graphics card's own (`n/a`), so the frame rates and the processor's time are all there is.
 
 ¹⁴⁴ **A strip's far patches cut from packed ones, and main at noon and at midnight, on the Windows laptop** (#589; 2026-12-24, i7-12650H / RTX 4060, Vulkan, on AC at 97%, nothing compiled, no agents; thermal state not reported by the platform). Two screens attached, the laptop's own and one of 5120x1440 at 120 Hz, the second on the RTX 4060. The flights and each first gate run: 03:36 to 04:01. The rest: 10:53 to 11:30, most likely with the screens off, each program kept off the efficiency cores from outside (see "How to record a run").
+
+¹⁴⁵ **A fast flight while the far land answers a change of detail** (#492; 2026-12-24, i7-12650H / RTX 4060 Laptop, Vulkan,
+a quiet machine). 12 s of `--bench flight` between a canyon's walls at 73 blocks/s. Main and the dissolve alone are one
+run each; the two rows of this change are two runs each, both given. Taken on the land of #606, before the sky (#615)
+and running water's look (#617) were in main, so they compare with each other and not with a later run. **Pending: the
+rows of the Apple M3 and of the Linux laptop.** Runs of this flight have differed by up to a third.
 
 - **The flight between a canyon's walls** (`--bench flight --path canyon`), before (`60ec5d7`) and after (`8660a8e`) in turn, three runs of each:
 
