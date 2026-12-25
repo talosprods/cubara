@@ -7359,6 +7359,12 @@ frame is what the test below says, not this table.
 | the far terrain's stand-in trees go through the dissolve | `the_trees_of_what_does_not_dissolve_stay_whole` |
 | a node behind the veil dissolves in | `what_replaces_an_unseen_node_behind_the_veil_is_whole_at_once` |
 | a node no longer seen leaves at once, or after one fade | `a_node_no_longer_seen_outlives_the_swap_that_hides_it` |
+| an answer trusts a blocker the selection has dropped, one that is now sure hidden, or a bare node that has arrived | `what_keeps_a_held_node_is_remembered_and_changes_no_verdict` |
+| a frame never judges again a node that one over its space blocked | `what_keeps_a_held_node_is_remembered_and_changes_no_verdict` and two more |
+| a frame never judges again a node that a bare one beside it blocked | `what_keeps_a_held_node_is_remembered_and_changes_no_verdict`, `a_held_node_is_not_released_while_the_pool_meshes_a_bare_node_beside_it` |
+| the held node beside a request is not looked for among the finer ones | `held_beside_answers_as_the_walk_did`, `held_beside_is_every_node_beside_one_of_them` |
+| the farthest held node beside a request is taken | `held_beside_answers_as_the_walk_did` |
+| the walk below a node stops at its children | `a_held_nodes_unseen_replacements_are_not_given_up` and others |
 
 **What still changes on one frame**: the water of a node; a late cover, which
 stands or goes at once where a late node meets the open sky (§9.25); and the far
