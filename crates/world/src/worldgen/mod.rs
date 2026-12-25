@@ -7910,7 +7910,7 @@ pub(crate) mod tests {
         // 0x66e0_cc4c_4671_8bc7 before #535 (`WORLDGEN_VERSION` 16): no cave floods now.
         // 0xb92f_d603_d14c_56c6 before #357 (`WORLDGEN_VERSION` 18): the rock in the climb
         // and the summits move the ground, and the rivers' beds with it.
-        assert_eq!(hash, 0xb92f_d603_d14c_56c6, "the water pin: {hash:#018x}");
+        assert_eq!(hash, 0xef81_6091_0479_f32a, "the water pin: {hash:#018x}");
     }
 
     #[test]
