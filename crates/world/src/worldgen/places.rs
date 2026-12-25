@@ -15,6 +15,8 @@
 //! the surface), an eye's height, a river's place. A test then reads the real
 //! ground at the place it is given.
 
+use std::collections::BTreeMap;
+
 use super::cracks::{apart2, Piece, BLOCK, WHOLE};
 use super::hydro::{Hydro, Near};
 use super::map::lakes::{Lake, LAKE_REACH};
@@ -565,9 +567,84 @@ const COMPASS: [(i32, i32); 8] = [
     (1, -1),
 ];
 
-/// **A warm beach with room on it**: of the coasts, the nearest whose sand runs
-/// along the sea, the eye two blocks over it looking half along the shore and
-/// half out, and the same coast from 60 blocks up.
+/// The sixteen ways a walker's eye is turned, as steps of about the same length.
+const HEADINGS: [(i32, i32); 16] = [
+    (10, 0),
+    (9, 4),
+    (7, 7),
+    (4, 9),
+    (0, 10),
+    (-4, 9),
+    (-7, 7),
+    (-9, 4),
+    (-10, 0),
+    (-9, -4),
+    (-7, -7),
+    (-4, -9),
+    (0, -10),
+    (4, -9),
+    (7, -7),
+    (9, -4),
+];
+
+/// What a column shows to somebody who looks at it from the beach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    Sand,
+    Water,
+    Land,
+    /// Higher than the eye by so much that it hides what is behind it.
+    Wall,
+}
+
+/// How much of a beach lies ahead of an eye on `(x, z)` turned to `(hx, hz)`,
+/// and on which side its sea is (1 right of the eye, -1 left): the sand is in
+/// front of the eye, the water on one side and green land on the other. `None`
+/// where it is not so. Counted in columns of a wedge as wide as the picture.
+fn beach_view(
+    shows: &mut impl FnMut(i32, i32) -> Shows,
+    (x, z): (i32, i32),
+    (hx, hz): (i32, i32),
+) -> Option<(u32, i32)> {
+    // Of the columns to the left, ahead and to the right: how many, and of
+    // those how many of each kind.
+    let mut count = [[0u32; 4]; 3];
+    let (mut near, mut near_sand) = (0, 0);
+    for d in [4, 7, 10, 14, 18, 23, 29, 36] {
+        for quarter in -4..=4 {
+            // `quarter` of the distance to the side: to 45 degrees each way.
+            let side = d * quarter / 4;
+            let at = (x + (hx * d - hz * side) / 10, z + (hz * d + hx * side) / 10);
+            let what = shows(at.0, at.1);
+            count[(quarter.signum() + 1) as usize][what as usize] += 1;
+            if d <= 18 && quarter.abs() <= 1 {
+                near += 1;
+                near_sand += u32::from(what == Shows::Sand);
+            }
+        }
+    }
+    let total: u32 = count.iter().flatten().sum();
+    let sand: u32 = count.iter().map(|c| c[Shows::Sand as usize]).sum();
+    let walls: u32 = count.iter().map(|c| c[Shows::Wall as usize]).sum();
+    if walls * 16 > total || near_sand * 4 < near * 3 || sand * 3 < total {
+        return None;
+    }
+    [1, -1].into_iter().find_map(|sea| {
+        let wet = &count[(sea + 1) as usize];
+        let dry = &count[(1 - sea) as usize];
+        let (of_wet, of_dry): (u32, u32) = (wet.iter().sum(), dry.iter().sum());
+        let water = wet[Shows::Water as usize];
+        let land = dry[Shows::Land as usize];
+        // A fifth of its side each, and more of either counts up to half.
+        (water * 5 >= of_wet && land * 5 >= of_dry)
+            .then(|| (sand + water.min(of_wet / 2) + land.min(of_dry / 2), sea))
+    })
+}
+
+/// **A warm beach with room on it**, seen by somebody who walks on it: of the
+/// coasts, the nearest with an eye on the sand, standing height, that looks
+/// along the shore with the sand in front, the sea on one side and the land on
+/// the other; and the same coast from 60 blocks up.
 pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
     let surfaces = gen.surfaces()?;
     let sand = |x: i32, z: i32| {
@@ -577,38 +654,73 @@ pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
     let dry = |x: i32, z: i32| gen.surface_height(x, z) >= SEA_LEVEL;
     for (cx, cz) in coasts(gen).take(400) {
         // The land field's coast is a node or two off the blocks': look round.
-        let found = rings(4, 24)
+        let stands: Vec<(i32, i32)> = rings(4, 24)
             .map(|(dx, dz)| (cx + dx, cz + dz))
             .filter(|&(x, z)| dry(x, z) && sand(x, z))
-            .take(8)
-            .find_map(|(x, z)| {
-                let round = (-4..=4)
-                    .flat_map(|i| (-4..=4).map(move |j| (x + i * 4, z + j * 4)))
-                    .filter(|&(x, z)| dry(x, z) && sand(x, z))
-                    .count();
-                // The way to the sea: the one of eight with the most water, and
-                // land behind.
-                let sea = |(dx, dz): (i32, i32)| {
-                    (1..=12)
-                        .filter(|k| !dry(x + dx * k * 16, z + dz * k * 16))
-                        .count()
-                };
-                let out = COMPASS.into_iter().max_by_key(|&d| sea(d))?;
-                (round >= 12 && sea(out) >= 8 && sea((-out.0, -out.1)) <= 2).then_some((x, z, out))
-            });
-        if let Some((x, z, (ox, oz))) = found {
-            // Along the shore, a little seaward.
-            let (ax, az) = (f64::from(-oz), f64::from(ox));
-            let toward = |d: f64, sea: f64| {
-                [
-                    f64::from(x) + d * (ax + sea * f64::from(ox)),
-                    f64::from(SEA_LEVEL) - 2.0,
-                    f64::from(z) + d * (az + sea * f64::from(oz)),
-                ]
+            // A few blocks from the water: not on its edge.
+            .filter(|&(x, z)| {
+                GROUND_DIRECTIONS.iter().all(|&d| {
+                    let (dx, dz) = (d[0] * 4, d[1] * 4);
+                    dry(x + dx, z + dz)
+                })
+            })
+            .take(48)
+            .collect();
+        if stands.is_empty() {
+            continue;
+        }
+        let mut seen = BTreeMap::new();
+        let mut best: Option<(u32, (i32, i32), (i32, i32), i32)> = None;
+        for &(x, z) in &stands {
+            let eye = gen.surface_height(x, z);
+            let mut shows = |x: i32, z: i32| {
+                let (height, sandy) = *seen
+                    .entry((x, z))
+                    .or_insert_with(|| (gen.surface_height(x, z), sand(x, z)));
+                if height > eye + 3 {
+                    Shows::Wall
+                } else if height < SEA_LEVEL {
+                    Shows::Water
+                } else if sandy {
+                    Shows::Sand
+                } else {
+                    Shows::Land
+                }
             };
-            let near = Eye::over(gen, (x, z), 1.6, toward(40.0, 0.25));
-            let back = (x + ox * 60 - (-oz) * 90, z + oz * 60 - ox * 90);
-            let high = Eye::over(gen, back, 60.0, toward(90.0, -0.2));
+            for heading in HEADINGS {
+                if let Some((score, sea)) = beach_view(&mut shows, (x, z), heading) {
+                    if best.is_none_or(|b| score > b.0) {
+                        best = Some((score, (x, z), heading, sea));
+                    }
+                }
+            }
+        }
+        if let Some((_, (x, z), (hx, hz), sea)) = best {
+            let (ax, az) = (f64::from(hx) / 10.0, f64::from(hz) / 10.0);
+            // To the side of the sea, a unit long.
+            let (ox, oz) = (-az * f64::from(sea), ax * f64::from(sea));
+            let ground = f64::from(gen.surface_height(x, z));
+            // A little down: the horizon stays in the picture's upper half.
+            let to = [
+                f64::from(x) + 0.5 + 40.0 * ax,
+                ground + 2.6 - 7.0,
+                f64::from(z) + 0.5 + 40.0 * az,
+            ];
+            let near = Eye::over(gen, (x, z), 1.6, to);
+            let back = (
+                x + (60.0 * ox - 90.0 * ax) as i32,
+                z + (60.0 * oz - 90.0 * az) as i32,
+            );
+            let high = Eye::over(
+                gen,
+                back,
+                60.0,
+                [
+                    f64::from(x) + 90.0 * ax - 18.0 * ox,
+                    f64::from(SEA_LEVEL) - 2.0,
+                    f64::from(z) + 90.0 * az - 18.0 * oz,
+                ],
+            );
             return Some((near, high));
         }
     }
