@@ -194,18 +194,24 @@ next leave no way round.
 - **A sinkhole** is a place where the land has sunk onto a cave (`worldgen/sinkholes.rs`). No hole is cut in it. The ground itself lies lower there, with
   its grass on it, and in the bare rock of its wall the cave opens by the rule above. So whatever reads the ground of a column reads a sinkhole,
   at every level of detail, and nothing had to learn what one is.
-  - Shape: a level floor 8 to 12 blocks across, on the height of the cave's floor at a node of the cracks. On one side the land climbs from there as a slope of
-    grass, 16 to 36 blocks long and a little over two for each that it climbs. On the other side it stands as a wall, 10 to 22 high and 2 to 4 deep: bare rock where
-    it climbs more than 3 in 2, with a room of the cave behind its foot, 12 to 16 across and 5 to 7 high. The outline goes in and out, and the wall more than the slope.
+  - Shape: a gully along the crack, two to three times as long as wide. At its head the land stands as a wall across it, 14 to 24 high, and in the foot of that wall
+    the cave opens as wide as the floor, 7 to 9 blocks, and 6 to 8 high; from four blocks in the mouth narrows into the passage that leads on. Before it the floor lies level for six
+    blocks, and climbs from there as grass to the land at its end, 20 to 40 blocks on and two and a half for each that it climbs. **On a hillside the low side runs out open**: the
+    floor never climbs higher than the land there, so one walks in from the slope and there is no ring to climb over. The line bends by up to 7 blocks and the wall across stands
+    slanted, as a crack does. The walls at the sides are sheer beside the mouth and lean back on the way up.
+  - Rock: where it climbs more than 3 in 2 it is bare. It stands in blocks three columns wide and in ledges 3 to 5 high, all round at the same rows, as layers do. The floor
+    before the mouth is the cave's own rock, up to a ragged edge in the grass.
   - Where: at a node with a floor 11 to 18 blocks under its ground, from which a passage leads on, with the land over all of it and over one more from its
-    other end. No shaft and no great hall is there. The slope lies across from that passage, so that who comes down looks in, or it is turned from there by 30 or 60 degrees:
-    whichever way the land lies best. It lies well where the end of the slope is 5 to 17 above the floor and the two sides of it are as high as each other
-    within 5 blocks. On a hillside that falls to one side the same shape is a scar.
+    other end. No shaft and no great hall is there. The slope lies across from that passage, so that who comes down looks in, or it is turned from there by 30 degrees:
+    whichever way the land lies best, the lower at its end the better. It lies well where the land at the end of the slope is at most 17 over the floor and no more than 8 under it, and
+    the two sides of the mouth are as high as each other within 5 blocks. On a hillside that falls to one side the same shape is a scar.
   - None where the slope could not be walked, where water is near (64 blocks), on a canyon's own ground, where the floor would lie under the sea's level, or where the
     land would sink by more than `DISTANT_CAVE_DEPTH` (24), which is what the far land allows for. Of nodes beside each other that are all fit, the one with the lowest
     number has it. So no two meet.
   - That makes about two a square kilometre of land, as many round each of the four eyes of the gate [M]: 1.6 to 1.8, and 1.9 on the tests' land.
   - It is decided once for each node, from the maps alone, and kept. No draw stands before it: the land is choosy enough.
+  - *Before this form* it was a bowl: every row of its slope a ring round one middle, a wall of columns each at its own height, and a room of the cave behind its foot. From the
+    ground one saw a round pit with organ pipes, and not that a cave went on there.
   - *This design first had* a piece without a roof: a ramp 3 wide from the node up to the ground, which leaves a hole of 3 by 8 in the grass. From the ground that is a
     hole that somebody drilled, and every level of detail would have had to draw it as a pit. What was asked for is land that sank.
 - **Two pieces have no roof**: a drowned mouth (§4.7) and a volcano's pipe (§4.9).
@@ -640,6 +646,7 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
 - No level of detail had to learn anything: the coarse nodes, the far patches, the morph, the light and a step on foot read the ground.
 - Tests: `sinkholes_are_few` (1.5 to 2.5 a km² of land, and no two meet). `a_sinkhole_keeps_to_its_reach`. `the_ground_is_whole_but_for_sinkholes`.
   `a_sinkhole_lies_well_on_the_land` (grass down the whole slope, rock over the cave, both sides as high). `a_sinkhole_is_dry`.
+  `a_sinkholes_cave_has_a_mouth_to_walk_into`. `who_comes_down_a_sinkhole_looks_into_its_cave` (from half way down the slope, eight blocks behind the foot of the wall and more).
   `a_sinkhole_can_be_walked_in_and_out` (all of 17 km²: down the slope and 100 blocks on under the ground, by steps of one).
   `every_level_stands_in_a_sinkhole`. `no_tree_stands_in_a_sinkhole`. `a_prepared_job_finds_its_sinkholes_decided`.
   `the_sinkholes_are_the_same_on_every_system`. The caves' own tests look into some too, and under the beds of lakes. Goldens `sinkhole_from_the_ground` and
@@ -695,7 +702,7 @@ air, but for set 1, which is made outside the game.
 | 1. The network | 1 | The chance: 0.25, 0.30, 0.33 (chosen), 0.35. The cell: 48, 64, 96 (chosen), 128. The grid along the map's axes, and at 25 degrees to them (chosen). Floors all at one height, and up to 3 higher or lower (chosen) | A plan of one main level over 2 km. A section through a hill and its valley, all storeys. From inside a gallery and a hall |
 | 2. A gallery | 2 | Width and height: 2 to 4, 3 to 6 (chosen), 4 to 8 | From inside at eye height, lit as today. A cliff with mouths, from its foot and from the air |
 | 3. A canyon wall | 2 | In bare rock: a roof of 8, 2 or 1; the passage only where its whole height lies in the rock; open to the sky (chosen). Storeys 24, 32 (chosen), 40 apart | From the canyon's floor, from a terrace and from the air (maps with canyons) |
-| 4. A sinkhole | 4 | Its wall smooth, with ribs (chosen), and with ribs of one block. On any land, and only where the land lies well (chosen) | From the top of the slope, half way down it, from the rim, out of the cave and from the air |
+| 4. A sinkhole | 4 | A bowl with its wall smooth, with ribs, and with ribs of one block; a gully along the crack with ledges (chosen). On any land, and only where the land lies well (chosen) | From the top of the slope, half way down it, from the rim, out of the cave and from the air |
 | 5. Rock | 7 | Numbers 4, 2, 0 in thirds (chosen), all 4, and 4, 3, 2 | One gallery through three layers from inside; the same in section |
 | 6. Water | 6 | A lake in one room in three (chosen), in every low room, in none | A room with a lake from its door. A stream along a gallery |
 
@@ -723,7 +730,7 @@ All PROVISIONAL. Each is one value in one place, changed without touching the re
 | 9 | A gallery climbs or falls by up to 6 blocks along its way, in steps of one. Sloping passages join the levels on foot; shafts are drops, which join nearly all caves into one for who climbs down | Every floor flat, like a building's. One shaft in 16 places, or none: the caves stay apart for him too (§5) | `SWAY`, `RAMP_SHARE`, `SHAFTS` |
 | 10 | Where three or more passages meet there is a room, and now and then a great hall, one per 500 by 500 blocks | No halls. Or halls as a place of their own, with their own rules | `ROOM`, `HALL`, `HALLS` |
 | 11 | The rock decides how wide a cave is, and never closes it. A third of the rocks leaves it whole, a third halves it, a third leaves a slot | A rock that closes caves: he said a cave goes through every layer. Or no effect at all | `cave` in `rock::ROCKS` |
-| 12 | The ground has no holes. Here and there it has sunk onto a cave: a hollow some 40 blocks long with a grass slope to walk down and a wall of rock with the cave in its foot, about two a square kilometre of land | A hole of 3 by 8 with a ramp in it, as this design first had. None: the only ways in are cliffs and digging. Or open shafts you can fall into | the sizes at the top of `sinkholes.rs` |
+| 12 | The ground has no holes. Here and there it has sunk onto a cave: a gully 30 to 50 blocks long with grass to walk in over, walls of rock and the cave in the foot of the last one, about two a square kilometre of land | A hole of 3 by 8 with a ramp in it, as this design first had. None: the only ways in are cliffs and digging. Or open shafts you can fall into | the sizes at the top of `sinkholes.rs` |
 | 13 | A passage or a hall comes out of a canyon's rock wall as high as it is, and where he can stand before it he walks in | A roof there: of 8, then mouths only in sheer cliffs; of 2, then three in four are slits he has to dig open | `BARE_ROOF` |
 | 14 | Most caves under a sea or a lake are dry, behind 8 blocks of rock. Here and there the bed has a round hole, and the cave under it is full of water for the 96 blocks of its own cell, with the dry cave going on behind one block of rock. About one or two such holes a square kilometre of shallow water | All dry: no cave opens under water. All flooded, as today. Or more of them, or a drowned cave two cells wide | `DROWNED`, `DROWN_UNDER`, the drowned rows in `hollow` |
 | 15 | Low rooms hold lakes, one in three. One level under the valley floor has streams in its galleries. Deeper it is dry | A water table: everything under the river's level under water. Or no water | `LAKES`, `RIVER_STOREY_UNDER` |
