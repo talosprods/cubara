@@ -4,23 +4,24 @@ use super::wood::{Wood, SQUARE};
 use super::*;
 use crate::far::{generate_with, PatchKey, WithTrees, PATCH_QUADS, TOPS_SIDE};
 use crate::World;
-use cubara_voxel::{ChunkCoord, Crown};
+use cubara_voxel::ChunkCoord;
 
+/// The giant forest with the crowns the game has.
 fn forest() -> Wood {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+    let structures = StructureRegistry::load(&dir).expect("assets/structures");
+    let structures = structures.in_a_wood();
     Wood {
         share: 650,
-        height: (5, 7),
-        crown: Crown {
-            radius: 3,
-            bare: Some(50),
-        },
+        crowns: structures.woods().expect("the crowns of a wood").clone(),
     }
 }
 
 fn blocks() -> TerrainBlocks {
     let mut blocks = super::tests::tree_blocks();
     if let Some(oak) = blocks.oak.as_mut() {
-        (oak.height, oak.canopy_radius) = ((5, 7), 3);
+        let crowns = forest().crowns;
+        (oak.height, oak.canopy_radius) = (crowns.trunks(), crowns.reach());
     }
     blocks
 }
@@ -48,13 +49,16 @@ fn one_tree_from_every_question() {
     assert!(all.len() > 100, "{} trees: a forest", all.len());
     let mut chunks = std::collections::HashMap::new();
     let (mut over_an_edge, mut blocks_seen) = (0, 0);
+    let crowns = forest().crowns;
     for t in &all {
-        let (_, [r, high, _]) = cubara_voxel::tree_bounds(t.height, t.crown);
+        let (crown, topmost) = (crowns.get(t.look), t.height - 1);
+        let r = crown.reach();
         for (dx, dz) in (-r..=r).flat_map(|dx| (-r..=r).map(move |dz| (dx, dz))) {
-            for dy in 0..=high {
-                let part = cubara_voxel::tree_part_at(dx.abs(), dz.abs(), dy, t.height, t.crown);
+            for dy in 0..=topmost + crown.rows().1 {
+                let log = dx == 0 && dz == 0 && dy <= topmost;
+                let there = log || crown.is_leaf(t.look.turn, [dx, dy - topmost, dz]);
                 let [x, y, z] = [t.x + dx, t.base + dy, t.z + dz];
-                if part.is_none() || y <= gen.surface_height(x, z) {
+                if !there || y <= gen.surface_height(x, z) {
                     continue;
                 }
                 let coord = ChunkCoord::from_block(x, y, z);
@@ -64,7 +68,7 @@ fn one_tree_from_every_question() {
                 let l = [x, y, z].map(|v| v.rem_euclid(16) as usize);
                 let there = chunk.get(l[0], l[1], l[2]);
                 assert!(
-                    there == oak.log || there == oak.leaves,
+                    there == oak.log || there == oak.leaves && !log,
                     "{t:?} at {x} {y} {z}"
                 );
                 over_an_edge += i32::from(coord.x != t.x.div_euclid(16));
@@ -80,8 +84,9 @@ fn one_tree_from_every_question() {
         over_an_edge > 500,
         "{over_an_edge} blocks over a chunk's edge"
     );
-    // The coarse levels: the same trunks and heights, and of all the nodes of a column
-    // one draws a tree, the one with the ground under it. From level 2 on as boxes.
+    // The coarse levels: the same trunks, heights and looks, and of all the nodes of a
+    // column one draws a tree, the one with the ground under it. From level 2 on as
+    // fewer boxes.
     let snapshot = world.snapshot();
     for level in 1..=2 {
         let w = 16 << level;
@@ -91,16 +96,15 @@ fn one_tree_from_every_question() {
         for y in lo.div_euclid(w)..=hi.div_euclid(w) {
             let node = crate::node::NodeKey::new(level, [0, y, 0]);
             for t in crate::mesh::node_trees(&snapshot, node, blocks, None, None) {
-                let trunk = [t.site.x, t.site.z];
-                assert_eq!(t.boxes, level == 2 && gen.stands_in_a_wood(trunk));
-                theirs.push((t.site.x, t.site.z, t.site.height));
+                assert_eq!(t.boxes, level == 2);
+                theirs.push((t.site.x, t.site.z, t.site.height, t.site.look));
             }
         }
         let inside = |t: &&PlacedTree| (0..w).contains(&t.x) && (0..w).contains(&t.z);
         let mut ours: Vec<_> = all
             .iter()
             .filter(inside)
-            .map(|t| (t.x, t.z, t.height))
+            .map(|t| (t.x, t.z, t.height, t.look))
             .collect();
         theirs.sort_unstable();
         ours.sort_unstable();
@@ -115,6 +119,7 @@ fn one_tree_from_every_question() {
 fn a_wood_stands_as_high_as_its_trees() {
     let world = wood();
     let (gen, blocks) = (world.generator(), blocks());
+    let crowns = forest().crowns;
     let (mut standing, mut bare) = (0, 0);
     for level in [3, 4] {
         let key = PatchKey::new(level, 0, 0);
@@ -134,7 +139,8 @@ fn a_wood_stands_as_high_as_its_trees() {
                 .collect();
             let ground = gen.cell_top_sampled(x0, z0, q, if q == 8 { 8 } else { 4 });
             let want = if held.len() as i32 >= n {
-                let sum: i32 = held.iter().map(|t| t.base + t.height).sum();
+                let top = |t: &PlacedTree| super::wood::stand_of(t, &crowns).top;
+                let sum: i32 = held.iter().map(top).sum();
                 let mean = (f64::from(sum) / held.len() as f64).round_ties_even() as i32;
                 standing += 1;
                 mean.max(ground + 1)
@@ -205,27 +211,101 @@ fn a_far_wood_costs_what_its_hill_costs() {
     }
 }
 
-/// How thickly the forest stands: 45% of the ground under leaves is what §8.1 asks.
+/// How thickly the forest stands: 45% of the ground under leaves is what §8.1 asks; and
+/// a wood of many heights, the large ones in its heart.
 #[test]
 fn a_forest_covers_about_half_of_the_ground() {
     let world = wood();
     let gen = world.generator();
-    let n = 64;
-    let mut under = vec![false; (2 * n * SQUARE * 2 * n * SQUARE) as usize];
-    let count = trees(gen, n).iter().fold(0, |count, t| {
-        for (dx, dz) in (-3i32..=3).flat_map(|dx| (-3i32..=3).map(move |dz| (dx, dz))) {
+    let crowns = forest().crowns;
+    let (n, side) = (64, 2 * 64 * SQUARE);
+    let mut under = vec![false; (side * side) as usize];
+    let (mut kinds, mut heights) = (vec![[0; 2]; crowns.all().len()], Vec::new());
+    let all = trees(gen, n);
+    for t in &all {
+        let crown = crowns.get(t.look);
+        let (r, (low, high)) = (crown.reach(), crown.rows());
+        for (dx, dz) in (-r..=r).flat_map(|dx| (-r..=r).map(move |dz| (dx, dz))) {
             let (x, z) = (t.x + dx + n * SQUARE, t.z + dz + n * SQUARE);
-            let side = 2 * n * SQUARE;
-            if dx.abs() + dz.abs() <= 4 && (0..side).contains(&x) && (0..side).contains(&z) {
+            let leaves = (low..=high).any(|dy| crown.is_leaf(t.look.turn, [dx, dy, dz]));
+            if leaves && (0..side).contains(&x) && (0..side).contains(&z) {
                 under[(z * side + x) as usize] = true;
             }
         }
-        count + 1
-    });
+        let thick = gen.wooded(t.x, t.z) >= 600;
+        kinds[t.look.crown as usize][usize::from(thick)] += 1;
+        heights.push(t.height);
+    }
     let share = under.iter().filter(|&&u| u).count() as f64 / under.len() as f64;
-    println!("{count} trees, {:.1}% under leaves", share * 100.0);
+    println!("{} trees, {:.1}% under leaves", all.len(), share * 100.0);
+    println!("per crown, in thin wood and in thick: {kinds:?}");
     assert!(
-        (0.3..0.6).contains(&share),
+        (0.35..0.6).contains(&share),
         "{share:.3} of the ground under leaves"
+    );
+    heights.sort_unstable();
+    let [low, high] = [1, 9].map(|k| heights[heights.len() * k / 10]);
+    assert!(high >= low + 4, "nine in ten stand {low} to {high} tall");
+    let giants = kinds.last().expect("crowns");
+    assert!(giants[0] == 0 && giants[1] > 0, "giants: {giants:?}");
+}
+
+/// **A block asks one bit** ([`Canopy`](super::wood::Canopy)): what the map of a chunk
+/// column says of every block is what each tree that reaches it says, its top is the
+/// highest of those, and where two crowns meet the leaf has the green of one of them.
+#[test]
+fn a_canopy_is_its_trees() {
+    let world = wood();
+    let (gen, blocks) = (world.generator(), blocks());
+    let crowns = forest().crowns;
+    let all = trees(gen, 12);
+    let (mut leaves, mut shared) = (0, 0);
+    for (cx, cz) in (-3..3).flat_map(|cx| (-3..3).map(move |cz| (cx, cz))) {
+        let set = gen.trees_near(cx, cz, blocks);
+        let (x0, z0) = (cx * 16, cz * 16);
+        for (x, z) in (0..256).map(|k| (x0 + k % 16, z0 + k / 16)) {
+            let near: Vec<_> = all
+                .iter()
+                .filter(|t| (t.x - x).abs() <= 7 && (t.z - z).abs() <= 7)
+                .collect();
+            let is_log = |t: &PlacedTree, y: i32| {
+                (t.x, t.z) == (x, z) && (t.base..t.base + t.height).contains(&y)
+            };
+            let is_leaf = |t: &PlacedTree, y: i32| {
+                let cell = [x - t.x, y - (t.base + t.height - 1), z - t.z];
+                crowns.get(t.look).is_leaf(t.look.turn, cell)
+            };
+            let ground = gen.surface_height(x, z);
+            let mut top = None;
+            for y in ground - 8..ground + 40 {
+                let log = near.iter().any(|t| is_log(t, y));
+                let of: Vec<_> = near.iter().filter(|t| is_leaf(t, y)).collect();
+                if log || !of.is_empty() {
+                    top = Some(y);
+                }
+                let want = match (log, of.is_empty()) {
+                    (true, _) => Some(cubara_voxel::TreePart::Trunk),
+                    (false, false) => Some(cubara_voxel::TreePart::Canopy),
+                    _ => None,
+                };
+                let canopy = set.canopy();
+                let there = canopy.and_then(|canopy| canopy.part([x, y, z]));
+                assert_eq!(there, want, "at {x} {y} {z}");
+                let shade = canopy.and_then(|canopy| canopy.shade([x, y, z]));
+                assert_eq!(shade.is_some(), !of.is_empty(), "at {x} {y} {z}");
+                let is_one = |shade| of.iter().any(|t| t.look.shade == shade);
+                assert!(
+                    shade.is_none_or(is_one),
+                    "a green of no tree at {x} {y} {z}"
+                );
+                leaves += of.len().min(1);
+                shared += usize::from(of.len() > 1);
+            }
+            assert_eq!(set.top_at(x, z), top, "the top at {x} {z}");
+        }
+    }
+    assert!(
+        leaves > 20_000 && shared > 200,
+        "{leaves} leaves, {shared} shared"
     );
 }

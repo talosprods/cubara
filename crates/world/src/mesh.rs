@@ -30,7 +30,7 @@ use cubara_voxel::{
 use crate::light::FactsCache;
 use crate::node::{desired_nodes, node_dist_sq, NodeKey, RingSchedule};
 use crate::node_light::{node_light, Around, NodeLight};
-use crate::worldgen::TreeSite;
+use crate::worldgen::{wood::SQUARE, TreeSite};
 use crate::{TerrainBlocks, WorldSnapshot};
 
 /// A meshed node's geometry, ready to hand to a renderer: the triangle mesh
@@ -125,7 +125,7 @@ pub struct NodeTree {
     /// cell's lowest column. Swept up alone, the late tree left a finer
     /// tree's lowest leaves bare wherever that one stood lower.
     pub drop: i32,
-    /// A wood's tree at a level that draws it as three boxes
+    /// A tree at a level that draws it as the fewer boxes of its two models
     /// (`docs/BIOMES.md` §8.3); never in a world without woods.
     pub boxes: bool,
 }
@@ -201,7 +201,7 @@ pub fn node_trees(
                 morph,
                 rise,
                 drop,
-                boxes: world.generator().as_boxes(node.level, &site),
+                boxes: world.generator().as_fewer_boxes(node.level),
             }
         })
         .collect()
@@ -775,6 +775,8 @@ fn mesh_faces_with(
         world.unnamed_block_at(at, blocks)
     };
     let springs = with_springs_running(world, registry, node, chunk, block);
+    let told = springs.as_ref().unwrap_or(chunk);
+    let greens = land.and_then(|land| in_their_greens(world, registry, node, told, blocks, land));
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
     let may_be_solid =
         |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
@@ -805,7 +807,7 @@ fn mesh_faces_with(
         },
     };
     let built = build_node_bounded(
-        springs.as_ref().unwrap_or(chunk),
+        greens.as_ref().unwrap_or(told),
         &ctx,
         covered,
         may_be_solid,
@@ -869,6 +871,49 @@ fn with_springs_running(
         cells.set(x, y, z, runs);
     }
     told.map(NodeChunk::Uniform)
+}
+
+/// `chunk` with every leaf of a wood in the green of its tree, for the greedy pass
+/// ([`BlockRegistry::with_leaf_shades`]): to the world they are all the same leaves.
+/// At level 3 a cell is one tree's square; wider ones hold many, and keep the mean of the
+/// greens, which the leaves' own is. `None` where there is nothing to say.
+fn in_their_greens(
+    world: &WorldSnapshot,
+    registry: &BlockRegistry,
+    node: NodeKey,
+    chunk: &NodeChunk,
+    blocks: TerrainBlocks,
+    land: &FactsCache,
+) -> Option<NodeChunk> {
+    let leaves = blocks.oak.filter(|_| registry.has_leaf_shades())?.leaves;
+    let [x0, y0, z0] = node.world_origin();
+    match (chunk, node.level) {
+        (NodeChunk::Uniform(cells), _) => {
+            let tops = land.land_tops(world, [node.pos[0], node.pos[2]]);
+            let canopy = tops.canopy().filter(|canopy| canopy.reaches(y0))?;
+            let mut told = None;
+            canopy.greens(y0, |[x, y, z], shade| {
+                let green = registry.leaves_of_shade(shade);
+                // (Somebody may have built there, or taken the leaf away.)
+                if let Some(green) = green.filter(|_| cells.get(x, y, z) == leaves) {
+                    let cells = told.get_or_insert_with(|| cells.clone());
+                    cells.set(x, y, z, green);
+                }
+            });
+            told.map(NodeChunk::Uniform)
+        }
+        (NodeChunk::Aniso(cells), 3) => {
+            let gen = world.generator();
+            let [i0, j0] = [x0, z0].map(|v| v.div_euclid(SQUARE));
+            let of = |x: usize, z: usize| gen.shade_in([i0 + x as i32, j0 + z as i32]);
+            let told = cells.with_others(|[x, _, z], block| {
+                let green = registry.leaves_of_shade((block == leaves).then(|| of(x, z))?);
+                green
+            });
+            told.map(NodeChunk::Aniso)
+        }
+        _ => None,
+    }
 }
 
 /// The faces of `parent`, indexed for the colour morph of its children

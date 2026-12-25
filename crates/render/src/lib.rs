@@ -18,6 +18,7 @@ pub mod anchor;
 mod arena;
 pub mod clouds;
 pub mod crack;
+pub mod crowns;
 pub mod culling;
 pub mod dissolve;
 pub mod drops;

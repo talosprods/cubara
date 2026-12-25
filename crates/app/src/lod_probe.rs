@@ -3692,6 +3692,7 @@ mod tests {
             base,
             height,
             canopy_radius: 2,
+            look: Default::default(),
         }
     }
 

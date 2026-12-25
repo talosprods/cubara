@@ -635,8 +635,8 @@ impl Server {
     /// The world of `seed` as nobody has touched it, on this server's land.
     fn untouched(&self, seed: u64) -> World {
         let world = World::with_seed(seed);
-        match self.wood {
-            Some(wood) => world.in_a_wood(wood),
+        match &self.wood {
+            Some(wood) => world.in_a_wood(wood.clone()),
             None => world,
         }
     }

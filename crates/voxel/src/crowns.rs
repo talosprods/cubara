@@ -1,0 +1,538 @@
+//! **The crowns of a wood's trees** (`docs/BIOMES.md` §7.5): which cells round a
+//! trunk's top are leaves.
+//!
+//! A crown is a few bunches of leaves, each a ball, with an outline that strays a
+//! little from cell to cell; then what hangs loose is dropped and every hole of one
+//! cell closed, so it stays one crown and costs no more faces than it shows. The
+//! structure's file says the bunches ([`CrownDef`]), and [`Crowns`] grows them once,
+//! when it is loaded: a table of cells that whoever draws a tree reads, the chunk it
+//! stands in and the models it is drawn as further away. Integers only.
+
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+
+/// How far a crown may reach from its trunk, in blocks.
+pub const CROWN_REACH: i32 = 7;
+/// The cells across the table of a crown's row.
+const ACROSS: usize = 2 * CROWN_REACH as usize + 1;
+/// The rows a crown may fill, from the topmost block of the trunk.
+const ROWS: std::ops::RangeInclusive<i32> = -12..=8;
+/// How many shades of green the leaves of a wood have.
+pub const LEAF_SHADES: usize = 4;
+
+/// A bunch of leaves: its middle and its half widths `(x, y, z)`, in half blocks, the
+/// middle from that of the trunk's topmost block.
+pub type Bunch = ((i32, i32, i32), (i32, i32, i32));
+
+/// One crown, as authored.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CrownDef {
+    /// How many trees in 100 have it, in the thick of the wood. The list goes from
+    /// small to large: towards the edge of a wood the last ones thin out.
+    pub share: u32,
+    /// The trunk's height, least and most.
+    pub trunk: (i32, i32),
+    /// How far the outline strays, in 4,096ths of a ball's half width squared.
+    pub ragged: u32,
+    /// Which way it strays: another number, another crown of the same bunches.
+    pub grain: u32,
+    pub bunches: Vec<Bunch>,
+}
+
+/// Which of a wood's trees one is: its crown, how it is turned and how green it is.
+/// The default is the lone oak, which has one shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TreeLook {
+    pub crown: u8,
+    /// Quarter turns, 0 to 3.
+    pub turn: u8,
+    /// Which of the [`LEAF_SHADES`].
+    pub shade: u8,
+}
+
+/// One crown, grown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crown {
+    share: u32,
+    trunk: (i32, i32),
+    /// The rows with leaves, lowest and highest, from the trunk's topmost block.
+    rows: (i32, i32),
+    reach: i32,
+    /// Per quarter turn, row and `z`: the leaves along `x`, a bit each, from
+    /// `-CROWN_REACH` on.
+    leaves: [Vec<[u16; ACROSS]>; 4],
+    /// The mean of its columns' highest leaves, from the trunk's topmost block.
+    mean_top: i32,
+}
+
+/// The crowns of a wood, in the order of its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crowns(Vec<Crown>);
+
+/// The steps to a cell's six neighbours.
+const BESIDE: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
+
+/// A number that looks drawn, the same everywhere.
+fn scatter(grain: u32, cell: [i32; 3]) -> u32 {
+    let mut h = grain.wrapping_mul(0x9E37_79B1);
+    for v in cell {
+        h = (h ^ v as u32).wrapping_mul(0x85EB_CA6B);
+        h ^= h >> 13;
+    }
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^ (h >> 16)
+}
+
+/// The leaves of a crown, from the trunk's topmost block; the trunk's own column up to
+/// there is not one of them.
+fn grown(def: &CrownDef) -> BTreeSet<[i32; 3]> {
+    let is_log = |[x, y, z]: [i32; 3]| x == 0 && z == 0 && y <= 0;
+    let across = -CROWN_REACH..=CROWN_REACH;
+    let cells: Vec<[i32; 3]> = ROWS
+        .flat_map(|y| across.clone().map(move |z| (y, z)))
+        .flat_map(|(y, z)| across.clone().map(move |x| [x, y, z]))
+        .collect();
+    let strays = |cell| {
+        let ragged = def.ragged as i32;
+        (scatter(def.grain, cell) % (2 * def.ragged + 1)) as i32 - ragged
+    };
+    let within = |cell: [i32; 3], &((cx, cy, cz), (rx, ry, rz)): &Bunch| {
+        let part = |v: i32, c: i32, r: i32| (2 * v - c).pow(2) * 4096 / (r * r);
+        let [x, y, z] = cell;
+        part(x, cx, rx) + part(y, cy, ry) + part(z, cz, rz) <= 4096 + strays(cell)
+    };
+    let is_leaf = |&cell: &[i32; 3]| def.bunches.iter().any(|bunch| within(cell, bunch));
+    let mut leaves: BTreeSet<[i32; 3]> = cells.iter().copied().filter(is_leaf).collect();
+    let beside = |[x, y, z]: [i32; 3]| BESIDE.map(|[a, b, c]| [x + a, y + b, z + c]);
+    let full = |leaves: &BTreeSet<[i32; 3]>, cell| {
+        let near = beside(cell).into_iter();
+        near.filter(|&n| leaves.contains(&n) || is_log(n)).count()
+    };
+    for _ in 0..2 {
+        let loose = |&&cell: &&[i32; 3]| full(&leaves, cell) < 2;
+        let loose: Vec<_> = leaves.iter().filter(loose).copied().collect();
+        leaves.retain(|cell| !loose.contains(cell));
+        let hole = |&&cell: &&[i32; 3]| !leaves.contains(&cell) && full(&leaves, cell) >= 5;
+        let holes: Vec<_> = cells.iter().filter(hole).copied().collect();
+        leaves.extend(holes);
+    }
+    leaves.retain(|&cell| !is_log(cell));
+    // What hangs together with the trunk.
+    let mut held = BTreeSet::new();
+    let mut edge: Vec<[i32; 3]> = ROWS.map(|y| [0, y, 0]).filter(|&c| is_log(c)).collect();
+    while let Some(cell) = edge.pop() {
+        for next in beside(cell) {
+            if leaves.contains(&next) && held.insert(next) {
+                edge.push(next);
+            }
+        }
+    }
+    held
+}
+
+/// `(x, z)` after `turn` quarter turns about the trunk: as the renderer turns a model.
+pub fn turned([x, z]: [i32; 2], turn: u8) -> [i32; 2] {
+    (0..turn & 3).fold([x, z], |[x, z], _| [-z, x])
+}
+
+impl Crown {
+    /// `None` for one without a leaf.
+    fn of(def: &CrownDef) -> Option<Self> {
+        let cells = grown(def);
+        let low = cells.iter().map(|c| c[1]).min()?;
+        let high = cells.iter().map(|c| c[1]).max()?;
+        let reach = cells.iter().map(|c| c[0].abs().max(c[2].abs())).max()?;
+        let leaves = std::array::from_fn(|turn| {
+            let mut rows = vec![[0u16; ACROSS]; (high - low + 1) as usize];
+            for &[x, y, z] in &cells {
+                let [x, z] = turned([x, z], turn as u8);
+                rows[(y - low) as usize][(z + CROWN_REACH) as usize] |= 1 << (x + CROWN_REACH);
+            }
+            rows
+        });
+        let mut tops = std::collections::BTreeMap::new();
+        for &[x, y, z] in &cells {
+            let top = tops.entry([x, z]).or_insert(y);
+            *top = y.max(*top);
+        }
+        let (sum, n) = (tops.values().sum::<i32>(), tops.len() as i32);
+        Some(Self {
+            share: def.share,
+            trunk: def.trunk,
+            rows: (low, high),
+            reach,
+            leaves,
+            mean_top: (2 * sum + n).div_euclid(2 * n),
+        })
+    }
+
+    /// How many trees in 100 have it ([`CrownDef::share`]).
+    pub fn share(&self) -> u32 {
+        self.share
+    }
+
+    /// The trunk's height, least and most.
+    pub fn trunk(&self) -> (i32, i32) {
+        self.trunk
+    }
+
+    /// The rows with leaves, lowest and highest, from the trunk's topmost block.
+    pub fn rows(&self) -> (i32, i32) {
+        self.rows
+    }
+
+    /// How far it reaches from its trunk to the sides, in blocks.
+    pub fn reach(&self) -> i32 {
+        self.reach
+    }
+
+    /// How high the crown stands in the mean of its columns, from the trunk's topmost
+    /// block: what a wide cell shows of it.
+    pub fn mean_top(&self) -> i32 {
+        self.mean_top
+    }
+
+    /// The leaves of the row `dy` from the trunk's topmost block and `dz` from the
+    /// trunk, along `x`: a bit each, the lowest [`CROWN_REACH`] blocks before the trunk.
+    pub fn leaves(&self, turn: u8, dy: i32, dz: i32) -> u16 {
+        let row = usize::try_from(dy - self.rows.0)
+            .ok()
+            .and_then(|row| self.leaves[(turn & 3) as usize].get(row));
+        let z = usize::try_from(dz + CROWN_REACH).unwrap_or(ACROSS);
+        row.and_then(|row| row.get(z)).copied().unwrap_or(0)
+    }
+
+    /// Whether the cell `[dx, dy, dz]` from the trunk's topmost block is a leaf.
+    pub fn is_leaf(&self, turn: u8, [dx, dy, dz]: [i32; 3]) -> bool {
+        (-CROWN_REACH..=CROWN_REACH).contains(&dx)
+            && self.leaves(turn, dy, dz) >> (dx + CROWN_REACH) & 1 == 1
+    }
+}
+
+/// A box of a crown's leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrownBox {
+    /// Its lowest block, and the one past its highest, from the trunk's topmost.
+    pub lo: [i32; 3],
+    pub hi: [i32; 3],
+    /// Which of its sides are not wholly against the other boxes: +x, -x, +y, -y, +z, -z.
+    pub seen: [bool; 6],
+}
+
+impl CrownBox {
+    pub fn holds(&self, cell: [i32; 3]) -> bool {
+        (0..3).all(|a| (self.lo[a]..self.hi[a]).contains(&cell[a]))
+    }
+
+    /// The cells before the side `d`.
+    fn before(&self, d: usize) -> impl Iterator<Item = [i32; 3]> {
+        let (axis, u, v) = (d / 2, (d / 2 + 1) % 3, (d / 2 + 2) % 3);
+        let (lo, hi) = (self.lo, self.hi);
+        let past = if d % 2 == 0 { hi[axis] } else { lo[axis] - 1 };
+        (lo[u]..hi[u]).flat_map(move |a| {
+            (lo[v]..hi[v]).map(move |b| {
+                let mut cell = [0; 3];
+                (cell[axis], cell[u], cell[v]) = (past, a, b);
+                cell
+            })
+        })
+    }
+}
+
+impl Crown {
+    /// **The crown as `n` boxes**, from the trunk's topmost block: what it is drawn as
+    /// further away. Each is the box that takes in the most leaves not taken in yet,
+    /// less the air it takes with them; then each is sought once more against the rest.
+    pub fn boxes(&self, n: usize) -> Vec<CrownBox> {
+        let mut boxes: Vec<CrownBox> = Vec::new();
+        for k in (0..n).chain(0..n) {
+            if k < boxes.len() {
+                boxes.remove(0);
+            }
+            boxes.push(self.best_box(&boxes));
+        }
+        boxes.retain(|b| b.lo < b.hi);
+        let all = boxes.clone();
+        let free = |cell| !all.iter().any(|b| b.holds(cell));
+        for b in &mut boxes {
+            b.seen = std::array::from_fn(|d| b.before(d).any(free));
+        }
+        boxes
+    }
+
+    fn best_box(&self, taken: &[CrownBox]) -> CrownBox {
+        let (low, high) = self.rows;
+        let corner = [-self.reach, low, -self.reach];
+        let across = 2 * self.reach as usize + 1;
+        let [nx, ny, nz] = [across, (high - low + 1) as usize, across];
+        let worth = |cell: [i32; 3]| {
+            let is_log = cell[0] == 0 && cell[2] == 0 && cell[1] <= 0;
+            match is_log || taken.iter().any(|b| b.holds(cell)) {
+                true => 0,
+                false if self.is_leaf(0, cell) => 1,
+                false => -1,
+            }
+        };
+        // What the box from the corner up to each cell is worth.
+        let at = |x: usize, y: usize, z: usize| (x * (ny + 1) + y) * (nz + 1) + z;
+        let mut sums = vec![0i32; (nx + 1) * (ny + 1) * (nz + 1)];
+        for (x, y) in (0..nx).flat_map(|x| (0..ny).map(move |y| (x, y))) {
+            let mut along = 0;
+            for z in 0..nz {
+                along += worth([x, y, z].map(|v| v as i32).add(corner));
+                sums[at(x + 1, y + 1, z + 1)] =
+                    along + sums[at(x, y + 1, z + 1)] + sums[at(x + 1, y, z + 1)]
+                        - sums[at(x, y, z + 1)];
+            }
+        }
+        let mut best = (0, [[0; 3]; 2]);
+        let spans = |n: usize| (0..n).flat_map(move |a| (a + 1..=n).map(move |b| (a, b)));
+        for ((x0, x1), (y0, y1)) in spans(nx).flat_map(|x| spans(ny).map(move |y| (x, y))) {
+            let up_to = |z: usize| {
+                sums[at(x1, y1, z)] - sums[at(x0, y1, z)] - sums[at(x1, y0, z)]
+                    + sums[at(x0, y0, z)]
+            };
+            let mut least = (0, 0);
+            for z in 1..=nz {
+                let sum = up_to(z);
+                if sum - least.0 > best.0 {
+                    let ends = [[x0, y0, least.1], [x1, y1, z]];
+                    best = (sum - least.0, ends.map(|e| e.map(|v| v as i32).add(corner)));
+                }
+                least = least.min((sum, z));
+            }
+        }
+        let [lo, hi] = best.1;
+        let seen = [true; 6];
+        CrownBox { lo, hi, seen }
+    }
+}
+
+/// A sum of two corners.
+trait Add {
+    fn add(self, other: Self) -> Self;
+}
+
+impl Add for [i32; 3] {
+    fn add(self, other: Self) -> Self {
+        std::array::from_fn(|a| self[a] + other[a])
+    }
+}
+
+impl Crowns {
+    /// The crowns of a structure's file; `None` where it has none, or one that grows
+    /// nothing.
+    pub fn of(defs: &[CrownDef]) -> Option<Self> {
+        let crowns: Option<Vec<Crown>> = defs.iter().map(Crown::of).collect();
+        crowns.filter(|crowns| !crowns.is_empty()).map(Self)
+    }
+
+    pub fn all(&self) -> &[Crown] {
+        &self.0
+    }
+
+    /// The crown of `look`.
+    pub fn get(&self, look: TreeLook) -> &Crown {
+        &self.0[(look.crown as usize).min(self.0.len() - 1)]
+    }
+
+    /// Which crown a draw from 0 to 999 gives in a wood `thick` in 1,000: every one
+    /// where it is thick, and only the small ones at its edge.
+    pub fn drawn(&self, draw: u32, thick: u32) -> u8 {
+        // In thousandths of a share.
+        let mut left = draw * self.drawn_from(thick) / 1000;
+        for (k, crown) in self.0.iter().enumerate() {
+            if left < crown.share * 1000 {
+                return k as u8;
+            }
+            left -= crown.share * 1000;
+        }
+        self.0.len() as u8 - 1
+    }
+
+    /// How far down the list a wood `thick` in 1,000 draws from, in thousandths of a
+    /// share: half of it at the very edge, all of it from 600 on.
+    fn drawn_from(&self, thick: u32) -> u32 {
+        let all: u32 = self.0.iter().map(|c| c.share).sum();
+        all * (500 + thick.min(600) * 500 / 600)
+    }
+
+    /// **How high a wood `thick` in 1,000 stands in the mean**, and where its leaves
+    /// begin, in blocks from the ground's top block: as [`drawn`](Self::drawn) draws its
+    /// trees, each with the middle of its trunk's heights.
+    pub fn mean_stand(&self, thick: u32) -> (i32, i32) {
+        let all = self.drawn_from(thick) as i32;
+        let (mut left, mut top, mut from) = (all, 0, 0);
+        for crown in &self.0 {
+            let n = left.min(crown.share as i32 * 1000);
+            // Twice the trunk's topmost block over the ground's.
+            let topmost = crown.trunk.0 + crown.trunk.1;
+            top += n * (topmost + 2 * crown.mean_top);
+            from += n * (topmost + 2 * crown.rows.0);
+            left -= n;
+        }
+        let mean = |sum: i32| (sum + all).div_euclid(2 * all);
+        (mean(top), mean(from))
+    }
+
+    /// How far the widest reaches from its trunk, in blocks.
+    pub fn reach(&self) -> i32 {
+        self.0.iter().map(|c| c.reach).max().unwrap_or(0)
+    }
+
+    /// The least and the greatest height of a trunk.
+    pub fn trunks(&self) -> (i32, i32) {
+        let least = self.0.iter().map(|c| c.trunk.0).min().unwrap_or(0);
+        (least, self.0.iter().map(|c| c.trunk.1).max().unwrap_or(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StructureRegistry;
+
+    fn shipped() -> Vec<CrownDef> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let structures = StructureRegistry::load(&dir).expect("assets/structures");
+        let oak = structures.get(crate::structure::FOREST_OAK);
+        oak.expect("the oak of a wood").canopy.crowns.clone()
+    }
+
+    /// **The shipped crowns are trees**: no row the outline of the one under it, a top
+    /// that closes, no flat lid wider than three blocks, half of the trunk bare and
+    /// room for a player under the lowest leaf.
+    #[test]
+    fn the_shipped_crowns_are_untidy_and_close() {
+        let defs = shipped();
+        assert!(defs.len() >= 4, "{} crowns", defs.len());
+        for (k, def) in defs.iter().enumerate() {
+            let crown = Crown::of(def).expect("leaves");
+            let (low, high) = crown.rows();
+            let row = |dy: i32| -> Vec<u16> {
+                let z = -CROWN_REACH..=CROWN_REACH;
+                z.map(|dz| crown.leaves(0, dy, dz)).collect()
+            };
+            let count = |row: &[u16]| row.iter().map(|z| z.count_ones()).sum::<u32>();
+            for dy in low..high {
+                assert_ne!(row(dy), row(dy + 1), "crown {k}: rows {dy} and the next");
+            }
+            assert!(count(&row(high)) <= 17, "crown {k} ends in a table");
+            for dy in low..=high {
+                let open: Vec<u16> = row(dy)
+                    .iter()
+                    .zip(row(dy + 1))
+                    .map(|(leaf, over)| leaf & !over)
+                    .collect();
+                let lid = |z: &[u16]| {
+                    let all = z.iter().fold(u16::MAX, |all, z| all & z);
+                    all & all >> 1 & all >> 2 & all >> 3 != 0
+                };
+                assert!(
+                    !open.windows(4).any(lid),
+                    "crown {k}: a lid four wide at row {dy}"
+                );
+            }
+            // From the trunk's foot: its topmost block is `trunk - 1` over it.
+            let lowest = def.trunk.0 - 1 + low;
+            assert!(lowest >= 2, "crown {k}: leaves {lowest} over the ground");
+            assert!(
+                lowest * 100 >= 45 * def.trunk.0,
+                "crown {k} hides its trunk"
+            );
+            assert!(crown.reach() <= 6, "crown {k} reaches {}", crown.reach());
+        }
+        let shares: u32 = defs.iter().map(|def| def.share).sum();
+        assert_eq!(shares, 100);
+    }
+
+    /// A quarter turn moves every leaf and loses none; four of them are none.
+    #[test]
+    fn a_turned_crown_is_the_same_crown() {
+        for def in shipped() {
+            let (crown, cells) = (Crown::of(&def).expect("leaves"), grown(&def));
+            for turn in 0..4 {
+                let (low, high) = crown.rows();
+                let bits = |dy: i32| -> u32 {
+                    let z = -CROWN_REACH..=CROWN_REACH;
+                    z.map(|dz| crown.leaves(turn, dy, dz).count_ones()).sum()
+                };
+                let all: u32 = (low..=high).map(bits).sum();
+                assert_eq!(all as usize, cells.len());
+                for &[x, y, z] in &cells {
+                    let [tx, tz] = turned([x, z], turn);
+                    assert!(
+                        crown.is_leaf(turn, [tx, y, tz]),
+                        "{x} {y} {z} turned {turn}"
+                    );
+                }
+            }
+        }
+        assert_eq!(turned([2, 1], 1), [-1, 2]);
+        assert_eq!(turned([2, 1], 4), [2, 1]);
+    }
+
+    /// **A few boxes are the crown from afar**: five of them show its outline from the
+    /// side and from above to within a sixth, and none stands outside of it.
+    #[test]
+    fn a_few_boxes_have_the_outline_of_the_crown() {
+        for (k, def) in shipped().iter().enumerate() {
+            let crown = Crown::of(def).expect("leaves");
+            let (low, high) = crown.rows();
+            for (n, wrong) in [(3, 30), (5, 17)] {
+                let boxes = crown.boxes(n);
+                assert!((1..=n).contains(&boxes.len()));
+                let inside = |p: [i32; 3]| boxes.iter().any(|b| b.holds(p));
+                let r = crown.reach();
+                let (mut all, mut off) = (0, 0);
+                // Looked at along each axis.
+                for axis in 0..3 {
+                    let range = |a: usize| if a == 1 { low..=high } else { -r..=r };
+                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                    for (a, b) in range(u).flat_map(|a| range(v).map(move |b| (a, b))) {
+                        let cell = |c: i32| {
+                            let mut p = [0; 3];
+                            (p[axis], p[u], p[v]) = (c, a, b);
+                            p
+                        };
+                        let leaf = range(axis).any(|c| crown.is_leaf(0, cell(c)));
+                        let boxed = range(axis).any(|c| inside(cell(c)));
+                        all += i32::from(leaf);
+                        off += i32::from(leaf != boxed);
+                    }
+                }
+                println!("crown {k} as {n} boxes: {off} of {all} wrong");
+                assert!(
+                    off * 100 <= wrong * all,
+                    "crown {k} as {n} boxes: {off} of {all}"
+                );
+            }
+        }
+    }
+
+    /// Every crown is drawn about as often as its file says where the wood is thick,
+    /// and at its edge the large ones are not.
+    #[test]
+    fn the_large_ones_stand_in_the_heart_of_a_wood() {
+        let (defs, crowns) = (shipped(), Crowns::of(&shipped()).expect("crowns"));
+        let count = |thick: u32| {
+            let mut n = vec![0u32; defs.len()];
+            (0..1000).for_each(|draw| n[crowns.drawn(draw, thick) as usize] += 1);
+            n
+        };
+        for (n, def) in count(650).iter().zip(&defs) {
+            assert!(n.abs_diff(def.share * 10) <= 1, "{n} for {}", def.share);
+        }
+        let edge = count(200);
+        assert_eq!(edge.last(), Some(&0), "a giant at the edge");
+        assert!(edge[0] > defs[0].share * 10, "{edge:?}");
+    }
+}

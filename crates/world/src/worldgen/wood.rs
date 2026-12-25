@@ -7,7 +7,8 @@
 //! -- gets the same tree. Integers only (`ARCHITECTURE.md` Rule 1).
 
 use super::*;
-use cubara_voxel::Crown;
+use cubara_voxel::{Crowns, TreeLook, TreePart, CROWN_REACH};
+use std::sync::Arc;
 
 /// The side of the square that holds one tree or none, in blocks: a cell of level 3.
 pub const SQUARE: i32 = 8;
@@ -23,19 +24,17 @@ const WAVES: [(i32, i64); 2] = [(256, 3), (64, 2)];
 const STEEPER: i64 = 21;
 /// The ground a tree stands on steps less than this to every side (#359).
 const STEP: i32 = 2;
-/// From this level on a wood's tree is three boxes and not its model (§8.3). Level 1
-/// is the first of the design's levers.
-const BOXES_FROM: u32 = 2;
+/// A tree of a wood is a few boxes wherever it is not blocks (§8.3, and the first of the
+/// design's levers, which has them from level 1 on); from this level on fewer.
+const FEWER_BOXES_FROM: u32 = 2;
 
 /// The woods of a world (`docs/BIOMES.md` step 1: one forest of oaks over the whole
 /// land): how many trees stand, and how they are shaped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wood {
     /// Squares in 1,000 that hold a tree, where the grove is in its middle.
     pub share: u32,
-    /// The trunk's height, least and most.
-    pub height: (i32, i32),
-    pub crown: Crown,
+    pub crowns: Arc<Crowns>,
 }
 
 impl Wood {
@@ -51,14 +50,151 @@ impl Wood {
             .all()
             .iter()
             .find(|b| b.name == "cubara:giant_forest")?;
-        let oak = structures
-            .get("cubara:oak")
-            .filter(|_| structures.has_woods())?;
         Some(Self {
             share: biome.trees.share,
-            height: oak.trunk.height,
-            crown: oak.canopy.crown(),
+            crowns: structures.woods()?.clone(),
         })
+    }
+
+    /// The tallest trunk, and how far the widest crown reaches: what bounds a tree.
+    pub fn largest(&self) -> (i32, i32) {
+        (self.crowns.trunks().1, self.crowns.reach())
+    }
+}
+
+/// The tree of a square before anybody has looked at the ground it stands on.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Drawn {
+    pub(super) x: i32,
+    pub(super) z: i32,
+    height: i32,
+    look: TreeLook,
+}
+
+/// **What the trees of a wood fill** of the columns of a chunk, or of fewer: a bit a
+/// block, tree by tree, so that a block asks for one bit and not each of the up to 25
+/// crowns that reach the chunk.
+#[derive(Clone, Debug)]
+pub(crate) struct Canopy {
+    /// The first of the columns, and the lowest row.
+    min: [i32; 2],
+    low: i32,
+    rows: Vec<CanopyRow>,
+}
+
+/// One row of blocks: per `z` a bit for each `x`.
+#[derive(Clone, Copy, Debug, Default)]
+struct CanopyRow {
+    logs: [u16; Chunk::SIZE],
+    leaves: [u16; Chunk::SIZE],
+    /// How green each leaf is ([`TreeLook::shade`]): the lower and the upper bit of it.
+    shade: [[u16; Chunk::SIZE]; 2],
+}
+
+impl CanopyRow {
+    /// The two bits of the leaf's shade.
+    fn shade(&self, k: usize, i: usize) -> u8 {
+        let [lower, upper] = self.shade.map(|bits| (bits[k] >> i & 1) as u8);
+        lower | upper << 1
+    }
+}
+
+impl Canopy {
+    /// Where a column's bits stand: its `z` and the bit of its `x`.
+    fn place(&self, [x, z]: [i32; 2]) -> (usize, usize) {
+        ((z - self.min[1]) as usize, (x - self.min[0]) as usize)
+    }
+
+    /// What stands in the block, one of the columns this was made for.
+    pub(crate) fn part(&self, [x, y, z]: [i32; 3]) -> Option<TreePart> {
+        let row = self.rows.get(usize::try_from(y - self.low).ok()?)?;
+        let (k, i) = self.place([x, z]);
+        if row.logs[k] >> i & 1 == 1 {
+            return Some(TreePart::Trunk);
+        }
+        (row.leaves[k] >> i & 1 == 1).then_some(TreePart::Canopy)
+    }
+
+    /// How green the leaf in the block is, if a leaf of the wood's is there.
+    pub(crate) fn shade(&self, [x, y, z]: [i32; 3]) -> Option<u8> {
+        let row = self.rows.get(usize::try_from(y - self.low).ok()?)?;
+        let (k, i) = self.place([x, z]);
+        (row.leaves[k] >> i & 1 == 1).then(|| row.shade(k, i))
+    }
+
+    /// Every leaf in a shade of its own ([`TreeLook::shade`] over 0) in the chunk of
+    /// these columns from `floor` on, by its cell there.
+    pub(crate) fn greens(&self, floor: i32, mut each: impl FnMut([usize; 3], u8)) {
+        for y in 0..Chunk::SIZE {
+            let row = usize::try_from(floor + y as i32 - self.low);
+            let Some(row) = row.ok().and_then(|row| self.rows.get(row)) else {
+                continue;
+            };
+            for z in 0..Chunk::SIZE {
+                let mut left = (row.shade[0][z] | row.shade[1][z]) & !row.logs[z];
+                while left != 0 {
+                    let x = left.trailing_zeros() as usize;
+                    left &= left - 1;
+                    each([x, y, z], row.shade(z, x));
+                }
+            }
+        }
+    }
+
+    /// Whether one of its rows is among the chunk's from `floor` on.
+    pub(crate) fn reaches(&self, floor: i32) -> bool {
+        floor < self.low + self.rows.len() as i32 && self.low < floor + Chunk::SIZE as i32
+    }
+
+    /// The highest block of a tree in the column.
+    pub(crate) fn top_at(&self, column: [i32; 2]) -> Option<i32> {
+        let (k, i) = self.place(column);
+        let there = |row: &CanopyRow| (row.logs[k] | row.leaves[k]) >> i & 1 == 1;
+        self.rows
+            .iter()
+            .rposition(there)
+            .map(|row| self.low + row as i32)
+    }
+
+    /// Fill in one tree, of the columns before `end`.
+    fn add(&mut self, tree: &PlacedTree, crowns: &Crowns, end: [i32; 2]) {
+        let (crown, turn) = (crowns.get(tree.look), tree.look.turn);
+        let topmost = tree.base + tree.height - 1;
+        let [x0, z0] = self.min;
+        let mask = (1u32 << (end[0] - x0)) - 1;
+        // The crown's bits along x, moved to where its trunk stands.
+        let shift = tree.x - CROWN_REACH - x0;
+        let (lowest, highest) = crown.rows();
+        let r = crown.reach();
+        for dy in lowest..=highest {
+            let row = &mut self.rows[(topmost + dy - self.low) as usize];
+            for z in z0.max(tree.z - r)..end[1].min(tree.z + r + 1) {
+                let bits = u32::from(crown.leaves(turn, dy, z - tree.z));
+                let bits = if shift < 0 {
+                    bits >> -shift
+                } else {
+                    bits << shift
+                };
+                let k = (z - z0) as usize;
+                // Where two crowns meet, the leaf is the first one's.
+                let new = (bits & mask) as u16 & !row.leaves[k];
+                row.leaves[k] |= new;
+                for (bit, shade) in row.shade.iter_mut().enumerate() {
+                    shade[k] |= if tree.look.shade >> bit & 1 == 1 {
+                        new
+                    } else {
+                        0
+                    };
+                }
+            }
+        }
+        if (x0..end[0]).contains(&tree.x) && (z0..end[1]).contains(&tree.z) {
+            let (k, i) = self.place([tree.x, tree.z]);
+            let trunk = (tree.base - self.low) as usize..=(topmost - self.low) as usize;
+            self.rows[trunk]
+                .iter_mut()
+                .for_each(|row| row.logs[k] |= 1 << i);
+        }
     }
 }
 
@@ -68,6 +204,21 @@ impl Wood {
 pub struct Stand {
     pub top: i32,
     pub from: i32,
+}
+
+/// A square as high as its tree: the mean of the crown's own top, down to its lowest
+/// leaf.
+pub(super) fn stand_of(tree: &PlacedTree, crowns: &Crowns) -> Stand {
+    let (crown, topmost) = (crowns.get(tree.look), tree.base + tree.height - 1);
+    Stand {
+        top: topmost + crown.mean_top(),
+        from: topmost + crown.rows().0,
+    }
+}
+
+/// The shade of green a tree's own draw gives it.
+fn shade_of(drawn: u64) -> u8 {
+    ((drawn >> 24) % cubara_voxel::LEAF_SHADES as u64) as u8
 }
 
 /// A slow noise from 0 to 2,000, 1,000 in its middle: how thickly a place is
@@ -97,14 +248,14 @@ pub(crate) fn grove(seed: u64, x: i32, z: i32) -> i32 {
 
 impl WorldGen {
     /// The woods of this world; `None` in the game, until the biomes go on.
-    pub fn wood(&self) -> Option<Wood> {
-        self.wood
+    pub fn wood(&self) -> Option<&Wood> {
+        self.wood.as_ref()
     }
 
     /// Squares in 1,000 with a tree round the column `(x, z)`: the wood's share,
     /// grove counted in. 0 in a world without woods.
     pub(crate) fn wooded(&self, x: i32, z: i32) -> i32 {
-        self.wood.map_or(0, |wood| {
+        self.wood.as_ref().map_or(0, |wood| {
             (wood.share as i32 * grove(self.seed, x, z) / 1000).min(1000)
         })
     }
@@ -120,10 +271,10 @@ impl WorldGen {
         self.wooded(i * SQUARE + SQUARE / 2, j * SQUARE + SQUARE / 2)
     }
 
-    /// Whether a node of `level` draws the tree as three boxes: one of a wood's, from
-    /// [`BOXES_FROM`] on. Outside a wood a tree keeps its model.
-    pub(crate) fn as_boxes(&self, level: u32, site: &TreeSite) -> bool {
-        level >= BOXES_FROM && self.stands_in_a_wood([site.x, site.z])
+    /// Whether a node of `level` draws a tree as the fewer boxes of its two models: from
+    /// [`FEWER_BOXES_FROM`] on, in a world of woods.
+    pub(crate) fn as_fewer_boxes(&self, level: u32) -> bool {
+        level >= FEWER_BOXES_FROM && self.wood.is_some()
     }
 
     /// Whether the square stands in a wood, where wide cells stand up; outside one a
@@ -132,52 +283,77 @@ impl WorldGen {
         self.square_share(square) >= WOOD_FROM
     }
 
-    /// Where the trunk of the square would stand and how tall it is, before anybody
-    /// has looked at the ground: `None` where the draw leaves the square empty.
-    pub(super) fn drawn_in(&self, [i, j]: [i32; 2]) -> Option<(i32, i32, i32)> {
-        let wood = self.wood?;
+    /// The tree of the square, before anybody has looked at the ground: `None` where
+    /// the draw leaves the square empty.
+    pub(super) fn drawn_in(&self, [i, j]: [i32; 2]) -> Option<Drawn> {
+        let wood = self.wood.as_ref()?;
+        let thick = self.square_share([i, j]);
         let h = crate::noise::hash(self.seed ^ 0x300D, i, 0, j);
-        if (h % 1000) as i32 >= self.square_share([i, j]) {
+        if (h % 1000) as i32 >= thick {
             return None;
         }
         // The middle 6 x 6: trunks of two squares are at least 3 apart.
         let inside = |bits: u32| 1 + ((h >> bits) % (SQUARE as u64 - 2)) as i32;
-        let (lo, hi) = wood.height;
-        let height = lo + ((h >> 40) % (hi - lo + 1).max(1) as u64) as i32;
-        Some((i * SQUARE + inside(16), j * SQUARE + inside(28), height))
+        let own = self.look_drawn([i, j]);
+        let look = TreeLook {
+            crown: wood.crowns.drawn((own % 1000) as u32, thick as u32),
+            turn: (own >> 16 & 3) as u8,
+            shade: shade_of(own),
+        };
+        let (lo, hi) = wood.crowns.get(look).trunk();
+        Some(Drawn {
+            x: i * SQUARE + inside(16),
+            z: j * SQUARE + inside(28),
+            height: lo + ((h >> 40) % (hi - lo + 1).max(1) as u64) as i32,
+            look,
+        })
+    }
+
+    /// What the square's tree looks like, by a draw of its own.
+    fn look_drawn(&self, [i, j]: [i32; 2]) -> u64 {
+        crate::noise::hash(self.seed ^ 0xC407, i, 0, j)
+    }
+
+    /// How green the square's tree is, if it holds one ([`TreeLook::shade`]).
+    pub(crate) fn shade_in(&self, square: [i32; 2]) -> u8 {
+        shade_of(self.look_drawn(square))
+    }
+
+    /// The tree on its ground, where that carries one.
+    pub(super) fn stood(&self, tree: Drawn) -> Option<PlacedTree> {
+        let Drawn { x, z, height, look } = tree;
+        Some(PlacedTree {
+            x,
+            z,
+            base: self.carries_a_tree(x, z)? + 1,
+            height,
+            canopy_radius: self.wood.as_ref()?.crowns.get(look).reach(),
+            look,
+        })
     }
 
     /// **The tree of one square**, if it holds one.
     pub(crate) fn tree_in_square(&self, square: [i32; 2]) -> Option<PlacedTree> {
-        let (x, z, height) = self.drawn_in(square)?;
-        let base = self.carries_a_tree(x, z)? + 1;
-        let crown = self.wood?.crown;
-        Some(PlacedTree {
-            x,
-            z,
-            base,
-            height,
-            crown,
-        })
+        self.stood(self.drawn_in(square)?)
     }
 
     /// Whether a block at or under the ground of its column stays the ground's where a
-    /// crown reaches into it: a wood's crowns are wide, and hang against banks. (The
+    /// crown of a wood reaches into it: they are wide, and hang against banks. (The
     /// game's own small oaks cut into them, as they always have.)
     pub(super) fn keeps_its_ground(&self, [x, y, z]: [i32; 3]) -> bool {
-        self.wood.is_some() && y <= self.surface_height(x, z)
+        y <= self.surface_height(x, z)
     }
 
     /// This generator over one tile that holds a chunk column and every tree that
     /// reaches into it, each column worked out once; in a world without woods itself,
     /// whose few trees are asked one by one.
     pub(crate) fn for_a_chunk_of_trees(&self, [cx, cz]: [i32; 2]) -> std::borrow::Cow<'_, Self> {
-        let Some(wood) = self.wood else {
+        let Some(wood) = &self.wood else {
             return std::borrow::Cow::Borrowed(self);
         };
         let size = Chunk::SIZE as i32;
         // (Two past the trunk: its neighbour's step, and what a column by a river reads.)
-        let r = wood.crown.radius + 2;
+        let r = wood.crowns.reach() + 2;
         let min = [cx * size - r, cz * size - r];
         let max = min.map(|v| v + size - 1 + 2 * r);
         std::borrow::Cow::Owned(self.tiled(min, max).remembering())
@@ -209,20 +385,42 @@ impl WorldGen {
         max: [i32; 2],
         mut each: impl FnMut(PlacedTree),
     ) {
-        let Some(wood) = self.wood else { return };
-        let r = wood.crown.radius;
-        let [lo, hi] = [min.map(|v| v - r), max.map(|v| v + r)];
+        let Some(wood) = &self.wood else { return };
+        let widest = wood.crowns.reach();
+        let [lo, hi] = [min.map(|v| v - widest), max.map(|v| v + widest)];
         for j in lo[1].div_euclid(SQUARE)..=hi[1].div_euclid(SQUARE) {
             for i in lo[0].div_euclid(SQUARE)..=hi[0].div_euclid(SQUARE) {
                 // The draw first: it is a hash, the ground is a hundred times that.
-                let reaches = self.drawn_in([i, j]).is_some_and(|(x, z, _)| {
-                    (lo[0]..=hi[0]).contains(&x) && (lo[1]..=hi[1]).contains(&z)
-                });
-                if let Some(tree) = reaches.then(|| self.tree_in_square([i, j])).flatten() {
+                let reaches = |tree: &Drawn| {
+                    let r = wood.crowns.get(tree.look).reach();
+                    (min[0] - r..=max[0] + r).contains(&tree.x)
+                        && (min[1] - r..=max[1] + r).contains(&tree.z)
+                };
+                let drawn = self.drawn_in([i, j]).filter(reaches);
+                if let Some(tree) = drawn.and_then(|tree| self.stood(tree)) {
                     each(tree);
                 }
             }
         }
+    }
+
+    /// What the wood fills of the columns `min..=max`, at most a chunk of them; `None`
+    /// where no tree of it reaches them.
+    pub(super) fn canopy_over(&self, min: [i32; 2], max: [i32; 2]) -> Option<Canopy> {
+        let crowns = &*self.wood.as_ref()?.crowns;
+        let mut trees = Vec::new();
+        self.trees_reaching(min, max, |tree| trees.push(tree));
+        let highest = |t: &PlacedTree| t.base + t.height - 1 + crowns.get(t.look).rows().1;
+        let low = trees.iter().map(|t| t.base).min()?;
+        let high = trees.iter().map(highest).max()?;
+        let mut canopy = Canopy {
+            min,
+            low,
+            rows: vec![CanopyRow::default(); (high - low + 1) as usize],
+        };
+        let end = max.map(|v| v + 1);
+        trees.iter().for_each(|tree| canopy.add(tree, crowns, end));
+        Some(canopy)
     }
 
     /// **What the cell `w` blocks wide at `(x0, z0)` draws of the wood on it**, its
@@ -240,36 +438,31 @@ impl WorldGen {
         ground: i32,
         share: impl FnOnce() -> i32,
     ) -> Option<Stand> {
-        let wood = self.wood.filter(|_| w >= SQUARE)?;
-        let mean = |sum: i32, n: i32| div_round_half_even(i64::from(sum), i64::from(n)) as i32;
-        let (top, height) = if w <= 2 * SQUARE {
-            let n = w / SQUARE;
-            let (i0, j0) = (x0.div_euclid(SQUARE), z0.div_euclid(SQUARE));
-            let (mut count, mut tops, mut heights) = (0, 0, 0);
-            for (i, j) in (0..n * n).map(|k| (i0 + k % n, j0 + k / n)) {
-                if !self.in_a_wood([i, j]) {
-                    continue;
-                }
-                if let Some(tree) = self.tree_in_square([i, j]) {
-                    count += 1;
-                    tops += tree.top();
-                    heights += tree.height;
-                }
+        let crowns = &*self.wood.as_ref().filter(|_| w >= SQUARE)?.crowns;
+        if w > 2 * SQUARE {
+            let thick = share();
+            let (top, from) = crowns.mean_stand(thick.max(0) as u32);
+            return (thick >= STANDS_FROM).then_some(Stand {
+                top: ground + top,
+                from: ground + from,
+            });
+        }
+        let n = w / SQUARE;
+        let (i0, j0) = (x0.div_euclid(SQUARE), z0.div_euclid(SQUARE));
+        let (mut count, mut tops, mut lows) = (0, 0, 0);
+        for square in (0..n * n).map(|k| [i0 + k % n, j0 + k / n]) {
+            if !self.in_a_wood(square) {
+                continue;
             }
-            if count < n {
-                return None;
+            if let Some(tree) = self.tree_in_square(square) {
+                let Stand { top, from } = stand_of(&tree, crowns);
+                (count, tops, lows) = (count + 1, tops + top, lows + from);
             }
-            (mean(tops, count).max(ground + 1), mean(heights, count))
-        } else {
-            if share() < STANDS_FROM {
-                return None;
-            }
-            let height = (wood.height.0 + wood.height.1) / 2;
-            (ground + 1 + height, height)
-        };
-        Some(Stand {
-            top,
-            from: top - height + wood.crown.lowest(height),
+        }
+        let mean = |sum: i32| div_round_half_even(i64::from(sum), i64::from(count)) as i32;
+        (count >= n).then(|| Stand {
+            top: mean(tops).max(ground + 1),
+            from: mean(lows),
         })
     }
 }

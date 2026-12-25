@@ -19,38 +19,11 @@ pub enum TreePart {
     Canopy,
 }
 
-/// A tree's crown: how far it reaches from the trunk, and how much of the trunk
-/// under it is bare. A plain number is the radius of a crown that reaches as far
-/// down from the trunk's top as it does to the side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Crown {
-    pub radius: i32,
-    /// Per cent of the trunk under the lowest leaves, at least (`docs/BIOMES.md`
-    /// §7.5); `None`: the crown hangs down its radius from the top.
-    pub bare: Option<u8>,
-}
-
-impl From<i32> for Crown {
-    fn from(radius: i32) -> Self {
-        Self { radius, bare: None }
-    }
-}
-
-impl Crown {
-    /// The lowest row with leaves on a trunk `height` blocks tall, in blocks over
-    /// the trunk's base.
-    pub fn lowest(self, height: i32) -> i32 {
-        match self.bare {
-            Some(share) => (height * i32::from(share) + 99) / 100,
-            None => height - 1 - self.radius,
-        }
-    }
-}
-
 /// Whether the cell `dy` blocks above the trunk's base, and `dx`/`dz` blocks
 /// away from the trunk column (both already absolute -- the shape is
 /// symmetric on x and z), is trunk, canopy, or nothing, for a trunk
-/// `height` blocks tall under `crown`.
+/// `height` blocks tall with a canopy reaching `canopy_radius` blocks from
+/// it.
 ///
 /// Extracted unchanged from the single-tree body of
 /// `cubara_world::worldgen::WorldGen::tree_block_at` (issue #332): that
@@ -64,15 +37,14 @@ pub fn tree_part_at(
     dz: i32,
     dy: i32,
     height: i32,
-    crown: impl Into<Crown>,
+    canopy_radius: i32,
 ) -> Option<TreePart> {
-    let crown = crown.into();
     let top = height - 1;
     if dx == 0 && dz == 0 && dy >= 0 && dy <= top {
         return Some(TreePart::Trunk);
     }
-    let r = crown.radius;
-    if dx <= r && dz <= r && dy >= crown.lowest(height) && dy <= top + 1 {
+    let r = canopy_radius;
+    if dx <= r && dz <= r && dy >= top - r && dy <= top + 1 {
         // Trim the corners so the canopy reads as round rather than a cube,
         // and drop the ring at the very top so it comes to a point.
         let shrink = if dy >= top { 1 } else { 0 };
@@ -83,14 +55,14 @@ pub fn tree_part_at(
     None
 }
 
-/// The local bounding box a tree of `height` under `crown` fits in,
+/// The local bounding box a tree of `height`/`canopy_radius` fits in,
 /// relative to the trunk's base block: `(min, max)` inclusive, in blocks.
 /// What a caller building a static model (the renderer's oak mesh, or its
 /// level-3 boxes) sizes its volume from, so the bound and the shape this
 /// module draws can never disagree about how far the canopy reaches.
-pub fn tree_bounds(height: i32, crown: impl Into<Crown>) -> ([i32; 3], [i32; 3]) {
+pub fn tree_bounds(height: i32, canopy_radius: i32) -> ([i32; 3], [i32; 3]) {
     let top = height - 1;
-    let r = crown.into().radius;
+    let r = canopy_radius;
     // The canopy's topmost row is `top + 1` (the point above the trunk).
     ([-r, 0, -r], [r, top + 1, r])
 }
@@ -180,29 +152,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// The oak of a wood: at least half of its trunk is bare, so a player walks and
-    /// looks under the lowest leaves of the smallest one.
-    #[test]
-    fn a_bare_share_sets_the_lowest_leaves() {
-        let crown = Crown {
-            radius: 3,
-            bare: Some(50),
-        };
-        for (height, lowest) in [(5, 3), (6, 3), (7, 4)] {
-            assert_eq!(crown.lowest(height), lowest);
-            assert_eq!(tree_part_at(1, 0, lowest - 1, height, crown), None);
-            assert_eq!(
-                tree_part_at(1, 0, lowest, height, crown),
-                Some(TreePart::Canopy)
-            );
-            assert_eq!(
-                tree_part_at(3, 0, height, height, crown),
-                Some(TreePart::Canopy),
-                "the top row"
-            );
-        }
-        assert_eq!(Crown::from(2).lowest(5), 2, "a plain radius: as before");
     }
 }

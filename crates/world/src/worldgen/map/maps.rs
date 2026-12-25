@@ -47,6 +47,7 @@ use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
 use crate::worldgen::climate::{Climate, ClimateRules, KeptClimate};
 use crate::worldgen::hydro::{bed_height, Hydro};
 use crate::worldgen::layers::{Layers, Squares};
+use crate::worldgen::wood::Wood;
 use crate::worldgen::SEA_LEVEL;
 
 /// The steepness of the land the maps are made with. #351 changes this one line
@@ -83,6 +84,9 @@ pub struct Maps {
     seed: u64,
     steep: Steep,
     land: LandField,
+    /// The woods on it (`docs/BIOMES.md` step 1); none in the game until the
+    /// biomes go on. They move no ground.
+    wood: Option<Wood>,
     cache: Cache,
     /// Regions made by a caller that was not [`make_next`](Maps::make_next)
     /// (a tick, a mesh worker asking for a column): after the cold start none
@@ -235,7 +239,7 @@ impl Maps {
             keep,
             REACH,
             [true, true, false],
-            rules,
+            (rules, None),
         )
     }
 
@@ -250,7 +254,7 @@ impl Maps {
             KEEP,
             REACH,
             [false, false, false],
-            rules,
+            (rules, None),
         )
     }
 
@@ -273,7 +277,8 @@ impl Maps {
         reach: f64,
         switches: [bool; 3],
     ) -> Arc<Self> {
-        Self::build_on(seed, steep, keep, reach, switches, LandRules::AS_BUILT)
+        let land = (LandRules::AS_BUILT, None);
+        Self::build_on(seed, steep, keep, reach, switches, land)
     }
 
     fn build_on(
@@ -282,12 +287,13 @@ impl Maps {
         keep: [usize; LEVELS],
         reach: f64,
         [lakes, canyons, layers]: [bool; 3],
-        rules: LandRules,
+        (rules, wood): (LandRules, Option<Wood>),
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             seed,
             steep,
             land: LandField::with_rules(seed, rules),
+            wood,
             cache: Cache::new(keep),
             made_by_others: AtomicU64::new(0),
             single_reads: AtomicU64::new(0),
@@ -310,23 +316,21 @@ impl Maps {
     pub fn with_biomes(&self) -> Arc<Self> {
         let mut rules = self.land.rules();
         rules.climate = true;
-        self.under(rules)
+        self.under(rules, self.wood.clone())
     }
 
     /// Maps of the same land with woods on it (`docs/BIOMES.md` step 1). The maps are
     /// what every generator of a world shares, so all of them grow the same trees.
-    pub fn with_wood(&self, wood: crate::worldgen::wood::Wood) -> Arc<Self> {
-        let mut rules = self.land.rules();
-        rules.wood = Some(wood);
-        self.under(rules)
+    pub fn with_wood(&self, wood: Wood) -> Arc<Self> {
+        self.under(self.land.rules(), Some(wood))
     }
 
     /// The woods of this land, if it has any.
-    pub fn wood(&self) -> Option<crate::worldgen::wood::Wood> {
-        self.land.rules().wood
+    pub fn wood(&self) -> Option<&Wood> {
+        self.wood.as_ref()
     }
 
-    fn under(&self, rules: super::land::LandRules) -> Arc<Self> {
+    fn under(&self, rules: LandRules, wood: Option<Wood>) -> Arc<Self> {
         let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         Self::build_on(
             self.seed,
@@ -334,7 +338,7 @@ impl Maps {
             KEEP,
             self.reach,
             [lakes, canyons, layers],
-            rules,
+            (rules, wood),
         )
     }
 

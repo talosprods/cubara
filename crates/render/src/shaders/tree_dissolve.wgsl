@@ -15,7 +15,8 @@ struct DissolveOut {
 };
 
 @vertex
-fn vs_dissolve(in: VsIn) -> DissolveOut {
+fn vs_dissolve(vertex: VsIn) -> DissolveOut {
+    let in = as_it_looks(vertex);
     let s = stands(in);
     let v = placed(in, s.foot + vec3<f32>(0.0, s.lift, 0.0) + in.position);
     return DissolveOut(v.clip_pos, v.light, v.uv, v.layer, v.color, v.world_pos, v.shade, node_covers[s.node_index]);

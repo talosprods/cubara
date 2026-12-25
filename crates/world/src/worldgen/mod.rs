@@ -1166,7 +1166,7 @@ impl WorldGen {
         debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         let rock = maps.canyon_rock();
         let cracks = Some(CrackCaves::over(&maps));
-        let wood = maps.wood();
+        let wood = maps.wood().cloned();
         Self {
             seed,
             maps,
@@ -1349,7 +1349,7 @@ impl WorldGen {
             columns: None,
             cracks: self.cracks.clone(),
             biomes: self.biomes.clone(),
-            wood: self.wood,
+            wood: self.wood.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1443,7 +1443,7 @@ impl WorldGen {
             columns: None,
             cracks: self.cracks_with_sinkholes(min, max),
             biomes: self.biomes.clone(),
-            wood: self.wood,
+            wood: self.wood.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }

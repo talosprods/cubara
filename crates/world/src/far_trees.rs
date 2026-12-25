@@ -15,14 +15,15 @@ use crate::far::{PatchKey, TOPS_SIDE};
 use crate::{TerrainBlocks, WorldGen};
 
 /// One tree the far terrain draws: its trunk's column, the first trunk
-/// block's `y` -- the top of the far quad under it -- and its trunk's
-/// height, as the world grows it.
+/// block's `y` -- the top of the far quad under it --, its trunk's
+/// height, as the world grows it, and which of a wood's trees it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FarTree {
     pub x: i32,
     pub z: i32,
     pub base: i32,
     pub height: i32,
+    pub look: cubara_voxel::TreeLook,
 }
 
 /// Every tree whose trunk stands in the patch `key`, standing on the top of
@@ -70,6 +71,7 @@ pub fn patch_trees(
                     z: site.z,
                     base: tops[quad_of(site.x, site.z)],
                     height: site.height,
+                    look: site.look,
                 });
             });
         }
@@ -94,16 +96,17 @@ pub fn density(blocks: TerrainBlocks) -> Vec<f32> {
     vec![1.0 / (oak.density as f32 * column * heights as f32); heights as usize]
 }
 
-/// [`density`] in the world of `gen`: in one with woods a tree a square where every
-/// square holds one, which is what a quad's wooded share is a share of there
+/// [`density`] in the world of `gen`: in one with woods per crown, a tree a square where
+/// every square holds one, which is what a quad's wooded share is a share of there
 /// ([`WorldGen::top_cover`]).
 pub fn density_in(gen: &WorldGen, blocks: TerrainBlocks) -> Vec<f32> {
     let Some(wood) = gen.wood().filter(|_| blocks.oak.is_some()) else {
         return density(blocks);
     };
-    let heights = (wood.height.1 - wood.height.0 + 1).max(1);
     let square = (crate::worldgen::wood::SQUARE * crate::worldgen::wood::SQUARE) as f32;
-    vec![1.0 / (square * heights as f32); heights as usize]
+    let shares: Vec<f32> = wood.crowns.all().iter().map(|c| c.share() as f32).collect();
+    let all: f32 = shares.iter().sum();
+    shares.iter().map(|share| share / (all * square)).collect()
 }
 
 #[cfg(test)]
@@ -180,6 +183,7 @@ mod tests {
                         z: s.z,
                         base: s.base,
                         height: s.height,
+                        look: s.look,
                     }));
                 }
             }

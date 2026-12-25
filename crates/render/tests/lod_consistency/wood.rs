@@ -1,8 +1,9 @@
 //! **A tree of a wood ends as its next form** (`docs/BIOMES.md` §8.3): what the two sides
 //! of a ring draw of it, where the dissolve shows some pixels of one and some of the
-//! other. At 288 blocks the model becomes three boxes, at 512 the boxes a square of the
-//! ground that stands up.
+//! other. At 288 blocks the crown's boxes become fewer, at 512 they become a square of
+//! the ground that stands up.
 
+use cubara_render::crowns::{models, NEAR, WIDE};
 use cubara_world::mesh::{mesh_node, node_trees};
 use cubara_world::node::NodeKey;
 use cubara_world::wood::SQUARE;
@@ -11,20 +12,19 @@ use glam::Vec3;
 
 use super::harness::{colour_delta, Setup};
 use super::trees::{
-    compare_trees, draw, far_stand_in, mesh_quads, model_tree, node_under, DrawnTree, Rep,
-    TreeQuad, MIN_TREE_AREA,
+    compare_trees, mesh_quads, model_tree, node_under, DrawnTree, TreeQuad, MIN_TREE_AREA,
 };
 
-/// Trees of each trunk height.
+/// Trees with each crown.
 const EACH: usize = 4;
 
 /// NOT MEASURED YET, set by the first run and a little over it: how far a tree's outline
-/// may differ at 288 blocks in its worst view (square blocks), and its colour per
+/// may differ at 288 blocks in its worst view (as a share of it), and its colour per
 /// direction at either ring (/255).
-const OUTLINE: f64 = 6.0;
+const OUTLINE: f64 = 0.35;
 const COLOUR: f64 = 4.0;
 
-/// `EACH` trees of a wood of every height, around the origin.
+/// `EACH` trees of a wood with every crown, around the origin.
 fn sample(setup: &Setup) -> Vec<TreeSite> {
     let blocks = setup.tree_blocks();
     let mut out: Vec<TreeSite> = Vec::new();
@@ -35,7 +35,8 @@ fn sample(setup: &Setup) -> Vec<TreeSite> {
             blocks,
             |x, z| gen.is_wooded(x, z),
             |site| {
-                if out.iter().filter(|t| t.height == site.height).count() < EACH {
+                let same = |t: &&TreeSite| t.look.crown == site.look.crown;
+                if out.iter().filter(same).count() < EACH {
                     out.push(site);
                 }
             },
@@ -44,9 +45,34 @@ fn sample(setup: &Setup) -> Vec<TreeSite> {
     out
 }
 
+/// `site` as the game draws it with a model of `n` boxes, its foot at `foot`: turned, in
+/// its green and as far in the ground as its trunk is shorter than the model's.
+fn boxes(setup: &Setup, site: TreeSite, n: usize, foot: i32) -> DrawnTree {
+    let layer_of = |name: &str| setup.layer_of(name);
+    let shapes = cubara_render::TreeShapes::of(&setup.structures);
+    let mut models = models(&setup.registry, &setup.structures, &layer_of, n);
+    let mut model = models.swap_remove(shapes.shape(site.height, site.look));
+    for v in &mut model.vertices {
+        let turned = |[x, z]: [f32; 2]| (0..site.look.turn).fold([x, z], |[x, z], _| [-z, x]);
+        let ([x, y, z], [nx, ny, nz]) = (v.position, v.normal);
+        let [x, z] = turned([x - 0.5, z - 0.5]).map(|v| v + 0.5);
+        v.position = [x, y, z];
+        let [nx, nz] = turned([nx, nz]);
+        v.normal = [nx, ny, nz];
+        v.layer += v.color[0] * f32::from(site.look.shade);
+    }
+    let foot = foot - shapes.sunk(site.height, site.look);
+    let at = Vec3::new(site.x as f32, foot as f32, site.z as f32);
+    model_tree(setup, &model, at)
+}
+
 /// The faces of leaves and trunks of level 3's own mesh over the square `site` stands in.
 fn square(setup: &Setup, snapshot: &WorldSnapshot, site: TreeSite) -> DrawnTree {
-    let worn = ["oak_leaves", "oak_log_side"].map(|n| setup.layer_of(n));
+    let green = match site.look.shade {
+        0 => "oak_leaves".to_string(),
+        k => format!("oak_leaves~{k}"),
+    };
+    let worn = [&green, "oak_log_side"].map(|n| setup.layer_of(n));
     let layer_of = |name: &str| setup.layer_of(name);
     let lo = [site.x, site.z].map(|v| (v.div_euclid(SQUARE) * SQUARE) as f32);
     let hi = lo.map(|v| v + SQUARE as f32);
@@ -95,59 +121,64 @@ fn colours_apart(a: &DrawnTree, b: &DrawnTree) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// **A tree ends as its next form**: at a ring both forms have the tree's own top, on the
-/// ground each side draws under it, and its colours, so that no pixel the dissolve hands
-/// over shows a jump.
+/// **A tree ends as its next form**: at a ring both forms stand on the ground each side
+/// draws under it, as high as the tree is and in its green, so that no pixel the dissolve
+/// hands over shows a jump.
 #[test]
 fn a_tree_ends_as_its_next_form() {
     let setup = Setup::in_a_wood();
     let snapshot = setup.world.snapshot();
+    let crowns = setup.structures.woods().expect("a wood").clone();
     let trees = sample(&setup);
-    assert_eq!(trees.len(), 3 * EACH, "trees of every height");
+    assert_eq!(trees.len(), crowns.all().len() * EACH, "trees of each kind");
     let mut worst = [0f64; 3];
     for site in trees {
         let ground = |w: i32| {
             let [x, z] = [site.x, site.z].map(|v| v.div_euclid(w) * w);
             setup.gen.cell_top(x, z, w) + 1
         };
-        // What the game stands there at level 2: boxes, on that level's ground.
-        let node = node_under(&setup, 2, site);
-        let placed = node_trees(&snapshot, node, setup.tree_blocks(), None, None)
-            .into_iter()
-            .find(|t| (t.site.x, t.site.z) == (site.x, site.z))
-            .expect("level 2 stands the tree");
-        assert!(placed.boxes, "{site:?} is no boxes at level 2");
-        assert_eq!(placed.site.base, ground(4));
-        let at = Vec3::new(site.x as f32, ground(4) as f32, site.z as f32);
-        let boxes = model_tree(&setup, &far_stand_in(&setup, site), at);
+        // What the game stands there at the two levels, on each level's own ground.
+        for (level, fewer) in [(1, false), (2, true)] {
+            let node = node_under(&setup, level, site);
+            let placed = node_trees(&snapshot, node, setup.tree_blocks(), None, None)
+                .into_iter()
+                .find(|t| (t.site.x, t.site.z) == (site.x, site.z))
+                .unwrap_or_else(|| panic!("level {level} stands no tree at {site:?}"));
+            assert_eq!(placed.boxes, fewer, "{site:?} at level {level}");
+            assert_eq!(
+                (placed.site.look, placed.site.height),
+                (site.look, site.height)
+            );
+            assert_eq!(placed.site.base, ground(1 << level));
+        }
 
         // 288 blocks.
-        let near = Rep::Instance {
-            level: 1,
-            morphed: false,
-        };
-        let model = draw(&setup, &snapshot, site, near);
-        let c = compare_trees(site, &model, &boxes);
+        let near = boxes(&setup, site, NEAR, ground(2));
+        let wide = boxes(&setup, site, WIDE, ground(4));
+        let c = compare_trees(site, &near, &wide);
         let step = (ground(4) - ground(2)) as f32;
-        assert_eq!([c.top, c.foot], [step; 2], "{site:?} is not its own height");
-        worst[0] = worst[0].max(c.worst_view_xor());
+        assert_eq!(c.foot, step, "{site:?} stands on another ground");
+        assert!(
+            (c.top - step).abs() <= 1.0,
+            "{site:?} is not its own height"
+        );
+        for view in &c.views {
+            worst[0] = worst[0].max(view.xor / view.area);
+        }
         worst[1] = worst[1].max(c.worst_t3());
 
-        // 512 blocks: the square reaches to the tree's own top.
+        // 512 blocks: the square is as high as the crown is in its mean, in its green.
         let square = square(&setup, &snapshot, site);
-        let step = (site.base - ground(4)) as f32;
-        assert_eq!(
-            square.top() - boxes.top(),
-            step,
-            "{site:?}: the square's top"
-        );
-        worst[2] = worst[2].max(colours_apart(&boxes, &square));
+        let crown = crowns.get(site.look);
+        let mean_top = (site.base + site.height + crown.mean_top()) as f32;
+        assert_eq!(square.top(), mean_top, "{site:?}: the square's top");
+        worst[2] = worst[2].max(colours_apart(&wide, &square));
     }
     println!(
-        "at 288: outline {:.2} square blocks, colour {:.2}/255; at 512: colour {:.2}/255",
+        "at 288: outline {:.3}, colour {:.2}/255; at 512: colour {:.2}/255",
         worst[0], worst[1], worst[2]
     );
-    assert!(worst[0] <= OUTLINE, "the outline at 288: {:.2}", worst[0]);
+    assert!(worst[0] <= OUTLINE, "the outline at 288: {:.3}", worst[0]);
     assert!(worst[1] <= COLOUR, "the colour at 288: {:.2}", worst[1]);
     assert!(worst[2] <= COLOUR, "the colour at 512: {:.2}", worst[2]);
 }

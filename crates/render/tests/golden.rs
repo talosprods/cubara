@@ -126,6 +126,7 @@ fn to_meshed_node(built: cubara_world::mesh::BuiltNode) -> Option<MeshedNode> {
                 rise: t.rise,
                 drop: t.drop,
                 boxes: t.boxes,
+                look: t.site.look,
             })
             .collect(),
         tree_model,
@@ -4861,6 +4862,7 @@ fn anchored_scene(shift: [i64; 3]) -> AnchoredScene {
                 rise: 0,
                 drop: 0,
                 boxes: false,
+                look: Default::default(),
             });
             node.tree_model = TreeModel::Oak;
             planted += 1;
@@ -5914,6 +5916,7 @@ fn far_tree_placements(
         .map(|t| cubara_render::FarTreePlacement {
             base: [t.x, t.base, t.z],
             height: t.height,
+            look: t.look,
         })
         .collect()
 }
@@ -7278,6 +7281,7 @@ fn hour_node(floor: bool, water: bool, tree: bool) -> MeshedNode {
                 rise: 0,
                 drop: 0,
                 boxes: false,
+                look: Default::default(),
             }]
         } else {
             Vec::new()
@@ -7360,6 +7364,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
     let far_tree = [cubara_render::FarTreePlacement {
         base: [8, 11, 8],
         height: 5,
+        look: Default::default(),
     }];
     let _gpu = gpu_lifecycle::lock();
     let nodes = |node: MeshedNode, shot: Shot| headless::render([node], shot);

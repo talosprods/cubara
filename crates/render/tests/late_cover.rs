@@ -83,6 +83,7 @@ fn meshed(built: BuiltNode) -> Option<MeshedNode> {
                 rise: t.rise,
                 drop: t.drop,
                 boxes: t.boxes,
+                look: t.site.look,
             })
             .collect(),
         tree_model: if built.node.level <= 2 {

@@ -433,6 +433,8 @@ pub struct BlockRegistry {
     /// Indexed by `BlockId.0 as usize`; `entries[0]` is always air.
     entries: Vec<Entry>,
     by_name: HashMap<String, BlockId>,
+    /// The first of the leaves' other shades ([`with_leaf_shades`](Self::with_leaf_shades)).
+    leaf_shades: Option<BlockId>,
 }
 
 impl BlockRegistry {
@@ -593,7 +595,11 @@ impl BlockRegistry {
             });
         }
 
-        Ok(Self { entries, by_name })
+        Ok(Self {
+            entries,
+            by_name,
+            leaf_shades: None,
+        })
     }
 
     /// What breaking `id` yields, before the tier check.
@@ -727,6 +733,44 @@ impl BlockRegistry {
 
     pub fn ids(&self) -> impl Iterator<Item = BlockId> + '_ {
         (0..self.entries.len() as u16).map(BlockId)
+    }
+
+    /// This registry with the leaves `of` in every shade of green a wood has
+    /// ([`LEAF_SHADES`](crate::LEAF_SHADES)): blocks for the mesher alone, after all the
+    /// others, so that no block of the world has another number for it. A chunk of a wood
+    /// is meshed with them in the place of its leaves; no world, save or message holds one.
+    pub fn with_leaf_shades(mut self, of: &str) -> Self {
+        let leaves = self.id_of(of).map(|id| self.entries[id.0 as usize].clone());
+        let Some(leaves) = leaves.filter(|_| self.leaf_shades.is_none()) else {
+            return self;
+        };
+        let texture = leaves.faces.as_ref().map(|f| f.texture_for(Face::PosY));
+        let texture = texture.unwrap_or_default().to_string();
+        self.leaf_shades = Some(BlockId(self.entries.len() as u16));
+        for shade in 1..crate::LEAF_SHADES {
+            let entry = Entry {
+                name: format!("{of}~{shade}"),
+                faces: Some(Faces::All(format!("{texture}~{shade}"))),
+                ..leaves.clone()
+            };
+            let id = BlockId(self.entries.len() as u16);
+            self.by_name.insert(entry.name.clone(), id);
+            self.entries.push(entry);
+        }
+        self
+    }
+
+    /// The leaves of that shade, for the mesher; `None` for the first, which are the
+    /// leaves themselves, and in a world without woods.
+    pub fn leaves_of_shade(&self, shade: u8) -> Option<BlockId> {
+        let first = self.leaf_shades.filter(|_| shade > 0)?;
+        Some(BlockId(first.0 + u16::from(shade) - 1))
+    }
+
+    /// Whether the leaves of a wood are meshed in their shades
+    /// ([`with_leaf_shades`](Self::with_leaf_shades)).
+    pub fn has_leaf_shades(&self) -> bool {
+        self.leaf_shades.is_some()
     }
 
     /// Every distinct texture name any material references, in a stable

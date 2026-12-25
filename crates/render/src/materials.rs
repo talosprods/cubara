@@ -199,7 +199,8 @@ pub struct Palette {
     /// textures as they are. See [`recolour_soil`].
     pub soil: Option<[u8; 3]>,
     /// The trees are those of a world of woods (`--biomes wood`): the models are made of
-    /// [`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood).
+    /// [`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood), and
+    /// their leaves have the shades of [`LEAF_GREENS`].
     pub wood: bool,
 }
 
@@ -281,7 +282,8 @@ pub fn mean_color(name: &str) -> Option<[f32; 3]> {
 /// array is given under it ([`load_tile`]).
 pub fn mean_color_in(name: &str, palette: &Palette) -> Option<[f32; 3]> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures");
-    if !dir.join(format!("{name}.png")).exists() {
+    let file = name.split('~').next().unwrap_or(name);
+    if !dir.join(format!("{file}.png")).exists() {
         return None;
     }
     Some(linear_mean(&load_tile(&dir, name, palette)?))
@@ -297,7 +299,17 @@ pub fn mean_color_in(name: &str, palette: &Palette) -> Option<[f32; 3]> {
 /// Recoloured by `palette` where it asks ([`Palette`]); the default returns
 /// the file's own bytes.
 fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u8>> {
-    let mut tile = read_tile(textures_dir, name)?;
+    // `oak_leaves~2`: the leaves in that shade of green.
+    let (file, shade) = name.split_once('~').unwrap_or((name, "0"));
+    let mut tile = read_tile(textures_dir, file)?;
+    if palette.wood {
+        let of_leaves = shade.parse().ok().and_then(|k: usize| LEAF_GREENS.get(k));
+        match file {
+            "oak_leaves" => tint(&mut tile, *of_leaves?),
+            "oak_log_side" => tint(&mut tile, WOOD_BARK),
+            _ => {}
+        }
+    }
     if let Some(target) = palette.soil {
         if SOIL_TEXTURES.contains(&name) {
             let soil_mean = linear_mean(&read_tile(textures_dir, SOIL_TEXTURE)?);
@@ -305,6 +317,29 @@ fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u
         }
     }
     Some(tile)
+}
+
+/// **The shades of green of a wood's leaves**, each the leaves' own texture times this in
+/// linear light: warm, as it is, cool, deep. A tree has one of them, in blocks and as a
+/// model alike, and together they are the texture's own green in the mean, which is what
+/// a wood far away shows. PROVISIONAL.
+const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES] = [
+    [1.0, 1.0, 1.0],
+    [1.62, 1.2, 0.92],
+    [0.72, 0.9, 1.22],
+    [0.66, 0.9, 0.86],
+];
+/// The bark in a wood, lighter than a lone tree's: it stands in the shade of its crown,
+/// where the oak's own bark is a black post. PROVISIONAL.
+const WOOD_BARK: [f32; 3] = [1.9, 1.85, 1.75];
+
+/// Each texel of the tile times `by`, in linear light.
+fn tint(tile: &mut [u8], by: [f32; 3]) {
+    for texel in tile.as_chunks_mut::<4>().0 {
+        for c in 0..3 {
+            texel[c] = linear_to_srgb((srgb_to_linear(texel[c]) * by[c]).min(1.0));
+        }
+    }
 }
 
 /// The file's own bytes, for [`load_tile`].

@@ -170,15 +170,17 @@ pub fn load_mesh_assets_in(
     queue: &wgpu::Queue,
     palette: &materials::Palette,
 ) -> (MeshAssets, wgpu::TextureView, wgpu::Sampler) {
-    let registry = load_registry();
+    let mut registry = load_registry();
+    let mut structures = load_structures();
+    if palette.wood {
+        structures = structures.in_a_wood();
+        // The mesher's own: a chunk of a wood has its leaves in several shades.
+        registry = registry.with_leaf_shades(WOOD_LEAVES);
+    }
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let textures_dir = repo_root.join("assets/textures");
     let (view, sampler, layers) =
         materials::build(device, queue, &registry, &textures_dir, palette);
-    let mut structures = load_structures();
-    if palette.wood {
-        structures = structures.in_a_wood();
-    }
     let assets = MeshAssets {
         registry,
         layers,
@@ -186,6 +188,9 @@ pub fn load_mesh_assets_in(
     };
     (assets, view, sampler)
 }
+
+/// The leaves of a wood's oaks, which it has in more than one shade of green.
+pub const WOOD_LEAVES: &str = "cubara:oak_leaves";
 
 /// `assets/structures/*.ron`, loaded independently of `cubara-server`'s own
 /// copy (`cubara_server::assets::load_structure_registry`) -- this crate
@@ -4022,12 +4027,14 @@ mod tests {
                 .map(|k| FarTreePlacement {
                     base: [1100 + 40 * k, 40, z],
                     height: 5,
+                    look: Default::default(),
                 })
                 .collect()
         };
         let far_away = vec![FarTreePlacement {
             base: [40_000, 40, 0],
             height: 5,
+            look: Default::default(),
         }];
         let (device, queue) = (r.device.clone(), r.queue.clone());
         let trees = &mut r.far_trees;
@@ -4081,6 +4088,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 0],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         for (rows, handed) in [(1080, 20), (16, 0)] {
@@ -4164,6 +4172,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 8],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         r.far_trees.insert(1, row);
@@ -4222,6 +4231,7 @@ mod tests {
                     rise: 0,
                     drop: 0,
                     boxes: false,
+                    look: Default::default(),
                 })
                 .collect(),
             id,
@@ -5220,6 +5230,7 @@ mod tests {
                 rise: 5,
                 drop: 7,
                 boxes: false,
+                look: Default::default(),
             }],
             local,
         );
@@ -5612,6 +5623,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 8],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         r.far_trees.insert(1, row.clone());
@@ -6580,6 +6592,7 @@ mod tests {
             .map(|k| FarTreePlacement {
                 base: [1100 + 40 * k, 40, 8],
                 height: 5,
+                look: Default::default(),
             })
             .collect();
         r.far_trees.insert(1, row);

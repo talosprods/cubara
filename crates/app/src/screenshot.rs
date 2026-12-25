@@ -118,7 +118,10 @@ pub fn run(
 ) {
     let wood = view.as_ref().is_some_and(|v| v.palette.wood);
     let world = crate::lands::new_world(wood);
-    let registry = load_registry();
+    let mut registry = load_registry();
+    if wood {
+        registry = registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+    }
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
     let blocks = cubara_world::TerrainBlocks::from_registry(&registry)

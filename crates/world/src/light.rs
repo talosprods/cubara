@@ -23,6 +23,7 @@ use cubara_voxel::{
 
 use crate::keep::Keep;
 use crate::world::{ChunkEdits, WorldSnapshot};
+use crate::worldgen::wood::Canopy;
 use crate::worldgen::{Column, TerrainBlocks, PIT_FLOOR_SEARCH};
 
 const SIZE: i32 = Chunk::SIZE as i32;
@@ -216,9 +217,16 @@ pub(crate) struct LandTops {
     /// levels draw a tree as a model, and it does not shade their ground).
     bare: SkyTops,
     highest: i32,
+    /// What the trees of a wood fill of the column; `None` where none reaches it.
+    canopy: Option<Canopy>,
 }
 
 impl LandTops {
+    /// The wood over the column, if one is.
+    pub(crate) fn canopy(&self) -> Option<&Canopy> {
+        self.canopy.as_ref()
+    }
+
     /// The top of the bare land in the column `(x, z)`, 0 to 15 each.
     pub(crate) fn bare_at(&self, x: usize, z: usize) -> i32 {
         self.bare.at(x, z)
@@ -300,6 +308,7 @@ impl FactsCache {
                 highest: tops.iter().copied().max().expect("a chunk has columns"),
                 tops: SkyTops(tops),
                 bare: SkyTops(both.map(|[_, bare]| bare)),
+                canopy: trees.into_canopy(),
             }
         };
         self.tops.get([cx, cz], make).0

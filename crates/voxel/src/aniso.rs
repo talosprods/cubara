@@ -107,6 +107,33 @@ impl AnisoChunk {
         }
     }
 
+    /// This lattice with other blocks in some of its cells, all else as it is: `other`
+    /// says which, cell by cell. `None` where that is no cell at all.
+    pub fn with_others(
+        &self,
+        other: impl Fn([usize; 3], BlockId) -> Option<BlockId>,
+    ) -> Option<Self> {
+        if let ChunkStorage::Uniform(BlockId::AIR) = self.storage {
+            return None;
+        }
+        let mut ids = Vec::with_capacity(Self::volume(self.dims));
+        let mut any = false;
+        for z in 0..self.dims[2] {
+            for y in 0..self.dims[1] {
+                for x in 0..self.dims[0] {
+                    let own = self.get(x, y, z);
+                    let told = other([x, y, z], own);
+                    any |= told.is_some();
+                    ids.push(told.unwrap_or(own));
+                }
+            }
+        }
+        any.then(|| Self {
+            storage: ChunkStorage::from_ids(&ids),
+            ..self.clone()
+        })
+    }
+
     /// **Water over the cut columns, to the block** (issue #340). Above a
     /// column's top ([`with_tops`](Self::with_tops)) nothing stored is
     /// drawn, so the water a level-0 column holds over its ground would be

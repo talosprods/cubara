@@ -1,6 +1,7 @@
 //! Trees: the oak and its placement (`docs/PHASE1_ARCHITECTURE.md` §8.4).
 
 use super::*;
+use cubara_voxel::TreeLook;
 
 /// The oak, resolved: ids instead of names, and the shape numbers from
 /// `assets/structures/oak.ron`.
@@ -35,22 +36,20 @@ pub(crate) struct PlacedTree {
     pub(super) z: i32,
     pub(super) base: i32,
     pub(super) height: i32,
-    pub(super) crown: cubara_voxel::Crown,
+    /// How far its canopy reaches, in blocks.
+    pub(super) canopy_radius: i32,
+    pub(super) look: TreeLook,
 }
 
 impl PlacedTree {
-    /// The highest block with leaves.
-    pub(super) fn top(&self) -> i32 {
-        self.base + self.height
-    }
-
     fn site(&self) -> TreeSite {
         TreeSite {
             x: self.x,
             z: self.z,
             base: self.base,
             height: self.height,
-            canopy_radius: self.crown.radius,
+            canopy_radius: self.canopy_radius,
+            look: self.look,
         }
     }
 }
@@ -70,26 +69,32 @@ pub struct TreeSite {
     pub height: i32,
     /// How far the canopy reaches from the trunk, in blocks.
     pub canopy_radius: i32,
+    /// Which of a wood's trees it is; the lone oak's is the default.
+    pub look: TreeLook,
 }
 
-/// The trees that can reach one chunk column: at most nine, in a wood at most
-/// sixteen.
+/// The trees that can reach one chunk column: at most nine.
 ///
 /// A fixed array rather than a `Vec`: this is built per chunk (and per voxel
 /// on the single-block paths), and allocating there would put a heap call in
-/// the middle of worldgen. Both are proven bounds, not a guess -- see
+/// the middle of worldgen. Nine is a proven bound, not a guess -- see
 /// [`WorldGen::trees_near`].
-#[derive(Clone, Copy, Debug, Default)]
+///
+/// In a world of woods the trees are not listed but drawn into one map of the
+/// columns asked for ([`wood::Canopy`]): there are up to 25, and a block asks one bit.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct TreeSet {
-    trees: [Option<PlacedTree>; 16],
+    trees: [Option<PlacedTree>; 9],
     len: usize,
+    canopy: Option<wood::Canopy>,
 }
 
 impl TreeSet {
     pub(super) fn new() -> Self {
         Self {
-            trees: [None; 16],
+            trees: [None; 9],
             len: 0,
+            canopy: None,
         }
     }
 
@@ -101,7 +106,17 @@ impl TreeSet {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len == 0 && self.canopy.is_none()
+    }
+
+    #[cfg(test)]
+    pub(super) fn canopy(&self) -> Option<&wood::Canopy> {
+        self.canopy.as_ref()
+    }
+
+    /// What the wood fills of the columns asked for, if a tree of one reaches them.
+    pub(crate) fn into_canopy(self) -> Option<wood::Canopy> {
+        self.canopy
     }
 
     #[cfg(test)]
@@ -116,16 +131,20 @@ impl TreeSet {
     /// The highest block these trees have in the column `(x, z)`, if they have
     /// any there: of the shape [`WorldGen::tree_block_at`] fills.
     pub(crate) fn top_at(&self, x: i32, z: i32) -> Option<i32> {
+        if let Some(canopy) = &self.canopy {
+            return canopy.top_at([x, z]);
+        }
         self.iter()
             .filter_map(|t| {
                 let (dx, dz) = ((x - t.x).abs(), (z - t.z).abs());
-                let (_, [reach, highest, _]) = cubara_voxel::tree_bounds(t.height, t.crown);
+                let r = t.canopy_radius;
+                let (_, [reach, highest, _]) = cubara_voxel::tree_bounds(t.height, r);
                 if dx > reach || dz > reach {
                     return None;
                 }
                 (0..=highest)
                     .rev()
-                    .find(|&dy| cubara_voxel::tree_part_at(dx, dz, dy, t.height, t.crown).is_some())
+                    .find(|&dy| cubara_voxel::tree_part_at(dx, dz, dy, t.height, r).is_some())
                     .map(|dy| t.base + dy)
             })
             .max()
@@ -247,11 +266,9 @@ impl WorldGen {
         }
         let n = Chunk::SIZE as i32 / wood::SQUARE;
         for (i, j) in (0..n * n).map(|k| (chunk_x * n + k % n, chunk_z * n + k / n)) {
-            let drawn = self.drawn_in([i, j]);
-            if drawn.is_some_and(|(x, z, _)| wanted(x, z)) {
-                if let Some(tree) = self.tree_in_square([i, j]) {
-                    each(tree.site());
-                }
+            let drawn = self.drawn_in([i, j]).filter(|tree| wanted(tree.x, tree.z));
+            if let Some(tree) = drawn.and_then(|tree| self.stood(tree)) {
+                each(tree.site());
             }
         }
     }
@@ -268,9 +285,10 @@ impl WorldGen {
             let size = Chunk::SIZE as i32;
             return self.trees_near(x.div_euclid(size), z.div_euclid(size), blocks);
         }
-        let mut out = TreeSet::new();
-        self.trees_reaching([x, z], [x, z], |tree| out.push(tree));
-        out
+        TreeSet {
+            canopy: self.canopy_over([x, z], [x, z]),
+            ..TreeSet::new()
+        }
     }
 }
 
@@ -294,11 +312,9 @@ impl WorldGen {
             return out;
         }
         if self.wood.is_some() {
-            // The 4 x 4 squares that can reach it: a trunk within a crown's radius
-            // of the column stands in one of them.
             let size = Chunk::SIZE as i32;
             let min = [chunk_x * size, chunk_z * size];
-            self.trees_reaching(min, min.map(|v| v + size - 1), |tree| out.push(tree));
+            out.canopy = self.canopy_over(min, min.map(|v| v + size - 1));
             return out;
         }
         for cz in chunk_z - 1..=chunk_z + 1 {
@@ -379,7 +395,8 @@ impl WorldGen {
             z,
             base: surface + 1,
             height,
-            crown: oak.canopy_radius.into(),
+            canopy_radius: oak.canopy_radius,
+            look: TreeLook::default(),
         })
     }
 }
@@ -443,15 +460,23 @@ impl WorldGen {
         z: i32,
         oak: Oak,
     ) -> Option<BlockId> {
+        if let Some(canopy) = &trees.canopy {
+            return match canopy.part([x, y, z])? {
+                cubara_voxel::TreePart::Trunk => Some(oak.log),
+                cubara_voxel::TreePart::Canopy => {
+                    (!self.keeps_its_ground([x, y, z])).then_some(oak.leaves)
+                }
+            };
+        }
         let mut leaves = false;
         for t in trees.iter() {
             let (dx, dz, dy) = ((x - t.x).abs(), (z - t.z).abs(), y - t.base);
-            match cubara_voxel::tree_part_at(dx, dz, dy, t.height, t.crown) {
+            match cubara_voxel::tree_part_at(dx, dz, dy, t.height, t.canopy_radius) {
                 Some(cubara_voxel::TreePart::Trunk) => return Some(oak.log),
                 Some(cubara_voxel::TreePart::Canopy) => leaves = true,
                 None => {}
             }
         }
-        (leaves && !self.keeps_its_ground([x, y, z])).then_some(oak.leaves)
+        leaves.then_some(oak.leaves)
     }
 }

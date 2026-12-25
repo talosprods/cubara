@@ -77,7 +77,7 @@ use std::collections::HashMap;
 
 use cubara_render::aggregate::{ao_fraction, face_light, Materials};
 use cubara_render::far::{face_colour, face_open};
-use cubara_render::materials::mean_color;
+use cubara_render::materials::{mean_color_in, Palette};
 use cubara_render::{FarDir, Lighting};
 use cubara_voxel::{BlockRegistry, Face, MeshContext, NodeChunk};
 use cubara_world::far::{self, PatchKey};
@@ -369,6 +369,35 @@ pub struct Setup {
     pub structures: cubara_voxel::StructureRegistry,
 }
 
+/// Each layer's texture, its mean colour under `palette` and its material.
+#[allow(clippy::type_complexity)]
+fn layers_of(
+    registry: &BlockRegistry,
+    palette: &Palette,
+) -> (Vec<String>, Vec<Vec3>, Vec<Option<usize>>) {
+    let textures: Vec<String> = registry
+        .texture_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let colours = textures
+        .iter()
+        .map(|name| {
+            Vec3::from(mean_color_in(name, palette).unwrap_or_else(|| panic!("no texture {name}")))
+        })
+        .collect();
+    let materials = textures
+        .iter()
+        .map(|name| match name.as_str() {
+            "stone" => Some(STONE),
+            "soil" => Some(SOIL),
+            "grass_top" | "grass_side" => Some(SURFACE),
+            _ => None,
+        })
+        .collect();
+    (textures, colours, materials)
+}
+
 impl Setup {
     /// The default world, the real block registry and textures, the default
     /// lighting. No trees and no ores: both are other systems (R2 draws
@@ -379,24 +408,7 @@ impl Setup {
         let blocks = TerrainBlocks::from_registry(&registry);
         let world = World::over_test_land(cubara_world::DEFAULT_SEED);
         let gen = WorldGen::over_test_land(world.seed());
-        let textures: Vec<String> = registry
-            .texture_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        let colours = textures
-            .iter()
-            .map(|name| Vec3::from(mean_color(name).unwrap_or_else(|| panic!("no texture {name}"))))
-            .collect();
-        let materials = textures
-            .iter()
-            .map(|name| match name.as_str() {
-                "stone" => Some(STONE),
-                "soil" => Some(SOIL),
-                "grass_top" | "grass_side" => Some(SURFACE),
-                _ => None,
-            })
-            .collect();
+        let (textures, colours, materials) = layers_of(&registry, &Palette::default());
         Self {
             world,
             gen,
@@ -422,9 +434,15 @@ impl Setup {
         let biomes = cubara_voxel::BiomeRegistry::load(&assets, &setup.registry, &setup.structures)
             .expect("assets/biomes must be valid");
         setup.structures = setup.structures.in_a_wood();
+        setup.registry = setup.registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+        let palette = Palette {
+            wood: true,
+            ..Default::default()
+        };
+        (setup.textures, setup.colours, setup.materials) = layers_of(&setup.registry, &palette);
         let wood = cubara_world::wood::Wood::giant_forest(&biomes, &setup.structures)
             .expect("a giant forest of oaks");
-        setup.world = setup.world.with_wood(wood);
+        setup.world = setup.world.with_wood(wood.clone());
         setup.gen = setup.gen.with_wood(wood);
         setup
     }

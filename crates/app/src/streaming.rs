@@ -1501,6 +1501,7 @@ pub(crate) fn tree_placements(
             rise: t.rise,
             drop: t.drop,
             boxes: t.boxes,
+            look: t.site.look,
         })
         .collect()
 }
@@ -4365,6 +4366,7 @@ mod tests {
                 base,
                 height,
                 canopy_radius: 2,
+                look: Default::default(),
             },
             morph,
             rise: morph.abs() + 1,

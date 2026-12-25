@@ -5483,7 +5483,7 @@ mod tests {
         let root = scratch_dir("woods");
         let mut game = Game::with_paths(crate::paths::SavePaths::for_world(root.join("world")));
         let forest = crate::lands::forest();
-        game.grow_woods(forest);
+        game.grow_woods(forest.clone());
         let items = load_item_registry();
         let recipes = load_recipe_book(&items);
         let registry = std::sync::Arc::new(cubara_render::load_registry());
@@ -5491,7 +5491,7 @@ mod tests {
         game.settle();
         let under_woods = |game: &Game| {
             let worlds = [game.world(), &game.server().world];
-            worlds.map(|w| w.generator().wood()) == [Some(forest); 2]
+            worlds.map(|w| w.generator().wood()) == [Some(&forest); 2]
         };
         assert!(under_woods(&game), "as it opens");
         let seed = game.world().seed() ^ 1;
