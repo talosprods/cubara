@@ -1772,6 +1772,19 @@ pub(crate) mod tests {
 
     const SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
+    /// A face names its quad's ground where it shows something of that ground's own.
+    /// The soil under a ground every world has is the land's own, so a face that shows
+    /// soil alone names it only on a ground of the biomes.
+    #[test]
+    fn a_face_names_the_ground_it_shows_something_of() {
+        let (common, of_a_biome) = (1, SurfaceId::COMMON.0);
+        assert_eq!(named([255, 0], common), common);
+        assert_eq!(named([0, 255], common), 0);
+        assert_eq!(named([255, 0], of_a_biome), of_a_biome);
+        assert_eq!(named([0, 255], of_a_biome), of_a_biome);
+        assert_eq!(named([0, 0], of_a_biome), 0);
+    }
+
     /// A near patch asks its columns for their height and again for what stands beside
     /// them and on them: its generator remembers each (`patch_gen_for`), or every one
     /// is worked out over and over.
