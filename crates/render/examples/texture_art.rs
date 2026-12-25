@@ -822,91 +822,107 @@ fn ore(rock_index: usize, lump: [u8; 3], lit: f32) -> Vec<Rgba> {
     out
 }
 
-/// Noise along a row that comes round again at the tile's edge: a value every
-/// `step` texels, smooth between them, each row's set off by its own.
-fn along(seed: u32, x: usize, row: usize, step: usize) -> f32 {
-    let at = (x + hash(seed ^ 0x0FF5, row as u32, 0) as usize) % N;
-    let t = (at % step) as f32 / step as f32;
-    let knot = at / step;
-    let [a, b] = [knot, (knot + 1) % (N / step)].map(|k| unit(seed, k as u32, row as u32));
-    a + (b - a) * (t * t * (3.0 - 2.0 * t))
+/// What a chest is made of (`shots/chest`): the same frame, lid seam and latch,
+/// in three looks that are judged side by side. `CHEST_VARIANT=a|b|c`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chest {
+    /// The wall's own planks, framed in dark wood.
+    Plain,
+    /// The same planks, and a band of copper round the lid and the latch.
+    Copper,
+    /// A darker wood than the planks it stands against.
+    Dark,
 }
 
-/// Streaks along x, a texel or two wide. Each row is three quarters evened
-/// out, so none stands out: a river of the tile would show it as a band a
-/// block apart.
-fn streaks(seed: u32) -> Vec<f32> {
+impl Chest {
+    const DEFAULT: Chest = Chest::Dark;
+
+    fn from_env() -> Chest {
+        match std::env::var("CHEST_VARIANT").as_deref() {
+            Ok("a") => Chest::Plain,
+            Ok("b") => Chest::Copper,
+            Ok("c") => Chest::Dark,
+            _ => Chest::DEFAULT,
+        }
+    }
+
+    fn wood(self) -> [u8; 3] {
+        match self {
+            Chest::Dark => [120, 81, 45],
+            _ => [176, 132, 76],
+        }
+    }
+
+    fn frame(self) -> [u8; 3] {
+        match self {
+            Chest::Dark => [61, 38, 19],
+            _ => [96, 62, 30],
+        }
+    }
+}
+
+/// One face of the chest: boards, a frame round the edge, a seam a third of the
+/// way down where the lid meets the body, a latch under it, and for the copper
+/// variant a band over the seam and a plate on the latch.
+fn chest_face(variant: Chest, top: bool) -> Vec<Rgba> {
+    const SEED: u32 = 0x0C4E_5701;
+    const COPPER: [u8; 3] = [214, 112, 62];
+    const COPPER_DARK: [u8; 3] = [150, 70, 34];
     let mut out = Vec::with_capacity(N * N);
     for y in 0..N {
-        let row: [f32; N] = std::array::from_fn(|x| {
-            along(seed, x, y, 8) * 0.85
-                + along(seed ^ 0x71, x, y, 4) * 0.15
-                + along(seed ^ 0x55, x, y / 2, 8) * 0.35
-                + unit(seed ^ 0xAA, x as u32, y as u32) * 0.05
-        });
-        let mean = row.iter().sum::<f32>() / N as f32;
-        out.extend(row.map(|v| v - mean * 0.75));
+        for x in 0..N {
+            let grain = 0.92 + unit(SEED, x as u32 / 3, y as u32) * 0.16;
+            let edge = x == 0 || y == 0 || x == N - 1 || y == N - 1;
+            let inner_edge = x == 1 || y == 1 || x == N - 2 || y == N - 2;
+            let mut px = if edge {
+                shade(variant.frame(), 1.0)
+            } else if inner_edge {
+                shade(variant.frame(), 1.25)
+            } else if top {
+                // The lid from above: boards running across.
+                let seam = y % 5 == 0;
+                shade(variant.wood(), if seam { 0.78 } else { grain })
+            } else {
+                // The side: boards standing up.
+                let seam = x % 5 == 0;
+                shade(variant.wood(), if seam { 0.78 } else { grain })
+            };
+            if !top {
+                let lid_seam = y == 5;
+                let latch = (7..=8).contains(&x) && (4..=8).contains(&y);
+                if lid_seam {
+                    px = shade(variant.frame(), 0.8);
+                }
+                if variant == Chest::Copper {
+                    let band = (y == 4 || y == 6) && !edge;
+                    let plate = (6..=9).contains(&x) && (3..=9).contains(&y);
+                    if plate {
+                        px = shade(COPPER, if x == 6 || y == 9 { 0.7 } else { grain });
+                    } else if band {
+                        px = shade(COPPER_DARK, grain);
+                    }
+                }
+                // A light row under the rim, so the lid reads as a lid.
+                if y == 6 && !edge && !inner_edge {
+                    px = shade(variant.wood(), 1.3);
+                }
+                // The latch, with a one-pixel light edge on its lit sides.
+                if latch {
+                    px = shade([200, 200, 210], 1.0);
+                }
+                if (x == 6 && (4..=8).contains(&y)) || (y == 3 && (6..=9).contains(&x)) {
+                    px = shade([236, 236, 244], 1.0);
+                }
+                // Iron corners: three pixels along each edge of the frame.
+                let (cx, cy) = (x.min(N - 1 - x), y.min(N - 1 - y));
+                if (cx == 0 && cy <= 2) || (cy == 0 && cx <= 2) {
+                    px = shade([150, 150, 162], if cx + cy == 0 { 1.0 } else { 0.85 });
+                }
+            }
+            out.push(px);
+        }
     }
     out
-}
-
-/// Where each value stands among all of them, the lowest at 0.
-fn ranks(values: &[f32]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..values.len()).collect();
-    order.sort_by(|&a, &b| values[a].total_cmp(&values[b]).then(a.cmp(&b)));
-    let mut rank = vec![0; values.len()];
-    for (place, i) in order.into_iter().enumerate() {
-        rank[i] = place;
-    }
-    rank
-}
-
-/// The tile of water that runs (`docs/WATER_FLOW.md` 7.3), once for each foam
-/// it can have: streaks along x, which the shader turns downstream, and in
-/// the alpha where foam lies -- on a few of the streaks where a river grows
-/// wild, on nearly all of the tile at a fall's foot, and always where it lay
-/// with less.
-///
-/// `tones` are its colours from dark to light, each with how many of the 256
-/// texels it has: a count and not a threshold, so that the tile's mean is
-/// known beforehand. It is the still water's, because a river is the colour
-/// of the lake it runs into (`the_flow_tile_is_the_water_tiles_colour`).
-fn water_flow(tones: [([u8; 3], usize); 4]) -> [Vec<Rgba>; 3] {
-    // Of the first 600 seeds one with long streaks that shows little of the
-    // tile coming round again.
-    const SEED: u32 = 128;
-    /// How many texels foam covers whole, and how many beside those half.
-    const COVER: [(usize, usize); 3] = [(12, 40), (64, 56), (170, 40)];
-    let light = streaks(SEED);
-    let other = streaks(SEED ^ 0xF0A);
-    let foam: Vec<f32> = light
-        .iter()
-        .zip(&other)
-        .map(|(l, o)| l * 0.7 + o * 0.3)
-        .collect();
-    let tones: Vec<[u8; 3]> = tones
-        .into_iter()
-        .flat_map(|(tone, texels)| std::iter::repeat_n(tone, texels))
-        .collect();
-    let (light, foam) = (ranks(&light), ranks(&foam));
-    COVER.map(|(whole, half)| {
-        let texels = light.iter().zip(&foam);
-        texels
-            .map(|(&tone, &foam)| {
-                let [r, g, b] = tones[tone];
-                // How many texels are likelier to have foam than this one.
-                let before = N * N - 1 - foam;
-                let foam = if before < whole {
-                    255
-                } else if before < whole + half {
-                    128
-                } else {
-                    0
-                };
-                [r, g, b, foam]
-            })
-            .collect()
-    })
 }
 
 fn main() {
@@ -962,6 +978,10 @@ fn main() {
     save(&dir, "iron_block", &iron_block());
     save(&dir, "blast_furnace_top", &blast_furnace_top());
     save(&dir, "blast_furnace_side", &blast_furnace_side());
+    // Step 3: the chest (`CHEST_VARIANT=a|b|c` picks its look).
+    let chest = Chest::from_env();
+    save(&dir, "chest_top", &chest_face(chest, true));
+    save(&dir, "chest_side", &chest_face(chest, false));
     let raw_iron = [
         [118, 74, 40],
         [163, 110, 62],
@@ -992,33 +1012,6 @@ fn main() {
         "item_emerald",
         &gem(true, [132, 236, 168], [36, 180, 92], [12, 112, 56]),
     );
-
-    // Water that runs, and the same with more contrast (`--water-look
-    // tile=strong`).
-    for (name, tones) in [
-        (
-            "water_flow",
-            [
-                ([35, 91, 155], 66),
-                ([43, 101, 168], 104),
-                ([53, 112, 179], 62),
-                ([72, 134, 200], 24),
-            ],
-        ),
-        (
-            "water_flow_strong",
-            [
-                ([24, 77, 143], 72),
-                ([36, 95, 164], 100),
-                ([54, 119, 188], 58),
-                ([92, 157, 218], 26),
-            ],
-        ),
-    ] {
-        for (foam, tile) in (1..).zip(water_flow(tones)) {
-            save(&dir, &format!("{name}_{foam}"), &tile);
-        }
-    }
 }
 
 #[cfg(test)]

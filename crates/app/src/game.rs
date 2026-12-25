@@ -175,6 +175,9 @@ pub struct Game {
     /// The furnace whose screen is open, by world position. `None` when the
     /// open screen is the plain inventory or a bench.
     open_furnace: Option<[i32; 3]>,
+    /// The chest whose screen is open, if one is: the same shape as
+    /// `open_furnace`, and never both.
+    open_chest: Option<[i32; 3]>,
     /// The pause menu (owner's call, 2026-09-18 -- `ROADMAP.md`'s phase 3
     /// note), open on `Escape` when nothing else is. Screen state, same as
     /// [`Self::inventory_open`] -- what it switches (play mode) lives on the
@@ -523,6 +526,7 @@ impl Game {
             assets: None,
             inventory_open: false,
             open_furnace: None,
+            open_chest: None,
             pause_open: false,
             console: None,
             console_reply: None,
@@ -605,10 +609,7 @@ impl Game {
 
     #[cfg(test)]
     fn settle(&mut self) {
-        if let Some(host) = self.host.as_mut() {
-            host.advance(1, &self.cfg);
-        }
-        self.sync();
+        let _ = self.settle_dirty();
     }
 
     /// Leave this client's own world and join somebody else's.
@@ -705,7 +706,8 @@ impl Game {
         if let Some(host) = self.host.as_mut() {
             host.advance(1, &self.cfg);
         }
-        self.sync();
+        // Nothing is drawn yet that could be out of date.
+        let _ = self.sync();
         self.prev_player = *self.me.player();
     }
 
@@ -1331,7 +1333,7 @@ impl Game {
     fn interact(&mut self) -> bool {
         self.act(Action::Interact);
         self.settle();
-        self.open_furnace.is_some() || self.inventory_open
+        self.open_furnace.is_some() || self.open_chest.is_some() || self.inventory_open
     }
 
     /// Break a specific block, bypassing the raycast.
@@ -1352,7 +1354,7 @@ impl Game {
         if let Some(host) = self.host.as_mut() {
             host.advance(1, &self.cfg);
         }
-        self.sync();
+        let _ = self.sync();
         cc
     }
 
@@ -1365,6 +1367,7 @@ impl Game {
     /// hands back is what needs re-meshing. A remote client would have to work
     /// it out exactly this way, because the server has no idea how its chunks
     /// are laid out on screen.
+    #[must_use = "a chunk that changed is drawn as it was until it is meshed again: keep it in `stale`"]
     fn sync(&mut self) -> Vec<ChunkCoord> {
         // Everything the server has said since last time. In-process the host
         // put it there a moment ago; over a socket it arrived on a thread. This
@@ -1413,12 +1416,14 @@ impl Game {
     fn apply_effects(&mut self, effects: Vec<Effect>) -> Vec<ChunkCoord> {
         let mut dirty = Vec::new();
         let mut named = std::collections::BTreeSet::new();
+        let mut changed = Vec::new();
         for e in effects {
             match e {
                 Effect::Edit { .. } | Effect::Edits { .. } => {
                     let world = Arc::make_mut(&mut self.world);
                     for (pos, block) in e.edits() {
                         world.set_block(pos[0], pos[1], pos[2], block);
+                        changed.push(pos);
                         // Its neighbours too: a chunk hides border faces its
                         // neighbour covers, so a change on the border changes
                         // both. Each chunk once, however many of its blocks did.
@@ -1429,10 +1434,10 @@ impl Game {
                         }
                     }
                 }
-                Effect::BlockEntity { pos, furnace } => {
+                Effect::BlockEntity { pos, entity } => {
                     let world = Arc::make_mut(&mut self.world);
-                    match furnace {
-                        Some(f) => world.put_furnace(pos, f),
+                    match entity {
+                        Some(e) => world.put_block_entity(pos, e),
                         None => {
                             world.remove_block_entity(pos);
                         }
@@ -1440,15 +1445,26 @@ impl Game {
                 }
                 Effect::Open(Screen::Bench) => {
                     self.open_furnace = None;
+                    self.open_chest = None;
                     self.inventory_open = true;
                 }
                 Effect::Open(Screen::Furnace(pos)) => {
                     self.open_furnace = Some(pos);
+                    self.open_chest = None;
+                    self.inventory_open = true;
+                }
+                Effect::Open(Screen::Chest(pos)) => {
+                    self.open_chest = Some(pos);
+                    self.open_furnace = None;
                     self.inventory_open = true;
                 }
                 Effect::CloseIfAt(pos) => {
                     if self.open_furnace == Some(pos) {
                         self.open_furnace = None;
+                        self.inventory_open = false;
+                    }
+                    if self.open_chest == Some(pos) {
+                        self.open_chest = None;
                         self.inventory_open = false;
                     }
                 }
@@ -1522,6 +1538,13 @@ impl Game {
                 }
             }
         }
+        // A sheet of running water reads further past its chunk's border than
+        // a block's faces do.
+        if let Some(assets) = &self.assets {
+            let reads = cubara_world::mesh::chunks_whose_water_reads;
+            let sheets = reads(&self.world, &assets.blocks, changed);
+            dirty.extend(sheets.into_iter().filter(|cc| !named.contains(cc)));
+        }
         dirty
     }
 
@@ -1566,6 +1589,12 @@ impl Game {
         self.world.furnace_at(pos).copied()
     }
 
+    /// The chest whose screen is open, as the replica has it.
+    pub fn open_chest(&self) -> Option<cubara_world::Chest> {
+        let pos = self.open_chest?;
+        self.world.chest_at(pos).copied()
+    }
+
     /// Which ids the terrain is made of — delegated to the server, which owns
     /// the registries (§8.1).
     ///
@@ -1584,7 +1613,7 @@ impl Game {
         }
         // A furnace screen has no crafting grid to empty -- its slots belong to
         // the block and stay in it. Only the cursor needs somewhere to go.
-        if self.open_furnace.take().is_some() {
+        if self.open_furnace.take().is_some() || self.open_chest.take().is_some() {
             self.inventory_open = false;
             // The cursor's contents go back to the inventory, and that is a rule
             // about items rather than about a window -- so the server applies
@@ -1625,13 +1654,20 @@ impl Game {
         ) else {
             return;
         };
-        let panel = match self.open_furnace {
-            Some(_) => InventoryPanel::layout_furnace(width, height),
-            None => InventoryPanel::layout(width, height, self.me.player().crafting.width()),
+        let panel = match (self.open_furnace, self.open_chest) {
+            (Some(_), _) => InventoryPanel::layout_furnace(width, height),
+            (None, Some(_)) => InventoryPanel::layout_chest(width, height),
+            (None, None) => {
+                InventoryPanel::layout(width, height, self.me.player().crafting.width())
+            }
         };
         let Some((kind, index)) = panel.hit(x, y) else {
             return;
         };
+        if let Some(pos) = self.open_chest {
+            self.click_chest(pos, kind, index, right);
+            return;
+        }
         if let Some(pos) = self.open_furnace {
             self.click_furnace(pos, kind, index);
             return;
@@ -1642,7 +1678,7 @@ impl Game {
             PanelSlotKind::Result => SlotRef::Result,
             // A furnace slot cannot appear in the crafting layout; ignoring it
             // is the safe branch rather than mapping it to a grid cell.
-            PanelSlotKind::Fuel => return,
+            PanelSlotKind::Fuel | PanelSlotKind::Chest => return,
         };
         // **Asked for, not done.** Moving an item between an inventory and a
         // grid changes world state, and a client that did it locally would be a
@@ -1688,7 +1724,7 @@ impl Game {
             PanelSlotKind::Grid => FurnaceSlot::Input,
             PanelSlotKind::Fuel => FurnaceSlot::Fuel,
             PanelSlotKind::Result => FurnaceSlot::Output,
-            PanelSlotKind::Inventory => return,
+            PanelSlotKind::Inventory | PanelSlotKind::Chest => return,
         };
         self.act(Action::ClickFurnace { pos, slot });
         // The furnace's new contents come back as a `BlockEntity` effect, and
@@ -1696,6 +1732,29 @@ impl Game {
         // would appear to do nothing until the next tick.
         let heard = self.sync();
         self.stale.extend(heard);
+    }
+
+    /// Route a click on the open chest's screen: the bag's slots go as they do
+    /// on the furnace's, a place of the chest goes to the server as an
+    /// [`Action::ClickChest`], and what it did comes back as a `BlockEntity`
+    /// effect.
+    fn click_chest(&mut self, pos: [i32; 3], kind: PanelSlotKind, index: usize, right: bool) {
+        match kind {
+            PanelSlotKind::Inventory => self.act(Action::ClickSlot {
+                slot: SlotRef::Inventory(index),
+                right,
+            }),
+            PanelSlotKind::Chest => {
+                self.act(Action::ClickChest {
+                    pos,
+                    slot: index as u8,
+                    right,
+                });
+                let heard = self.sync();
+                self.stale.extend(heard);
+            }
+            _ => {}
+        }
     }
 
     /// The screen's layout and contents, or `None` when it is closed.
@@ -1823,9 +1882,11 @@ impl Game {
         let crafting = &self.me.player().crafting;
         let book = self.assets.as_ref().map(|a| &a.recipes);
         let furnace = self.open_furnace();
-        let panel = match self.open_furnace {
-            Some(_) => InventoryPanel::layout_furnace(width, height),
-            None => InventoryPanel::layout(width, height, crafting.width()),
+        let chest = self.open_chest();
+        let panel = match (self.open_furnace, self.open_chest) {
+            (Some(_), _) => InventoryPanel::layout_furnace(width, height),
+            (None, Some(_)) => InventoryPanel::layout_chest(width, height),
+            (None, None) => InventoryPanel::layout(width, height, crafting.width()),
         };
         let of = |stack: cubara_voxel::ItemStack| (stack.item(), stack.count());
 
@@ -1845,6 +1906,9 @@ impl Game {
                 }
                 // Only a furnace layout produces a fuel slot.
                 (PanelSlotKind::Fuel, None) => None,
+                (PanelSlotKind::Chest, _) => chest
+                    .and_then(|c| c.places.get(s.index).copied().flatten())
+                    .map(|p| (p.item, p.count)),
             })
             .collect();
         Some((panel, stacks))
@@ -2100,6 +2164,7 @@ impl Game {
         self.pause_open = false;
         self.inventory_open = false;
         self.open_furnace = None;
+        self.open_chest = None;
         self.breaking = false;
         log::info!("new world, seed {seed}");
         Some(kept)
@@ -2371,7 +2436,7 @@ mod tests {
         let mut game = Game::new();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         // Stand just above the surface, looking down — now it is within reach.
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
@@ -2422,7 +2487,7 @@ mod tests {
         );
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let eye = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.5, 0.5]);
         *game.host_player_mut() = Player::new(eye, Angle::ZERO, Angle::from_radians(-1.5));
@@ -3061,7 +3126,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no block {block_name}"));
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let b = ground.block;
         game.server_mut().set_block(b, id);
@@ -3849,6 +3914,24 @@ mod tests {
         assert_eq!(f.input, Some((raw, 1)), "nothing consumed either");
     }
 
+    /// **A click in a chest keeps what else it heard.** The click asks the
+    /// server and listens at once, and on a socket other things have come in
+    /// by then: another player's block, water that ran. Those chunks were
+    /// dropped, and stayed drawn as they were until something changed there
+    /// again.
+    #[test]
+    fn a_click_in_a_chest_keeps_the_chunks_it_heard_of() {
+        let (mut game, block) = game_looking_at_ground();
+        let who = game.me_id;
+        let changed = game.server_mut().break_at_as(who, block);
+        if let Some(host) = game.host.as_mut() {
+            host.advance(1, &game.cfg);
+        }
+        assert!(game.stale.is_empty(), "nobody listened yet");
+        game.click_chest([0, 0, 0], PanelSlotKind::Chest, 0, false);
+        assert!(game.stale.contains(&changed), "{:?}", game.stale);
+    }
+
     #[test]
     fn clicking_the_furnace_slots_puts_items_in_and_takes_them_out() {
         let (mut game, _) = game_looking_at_ground();
@@ -4365,7 +4448,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         // Ten blocks: past the 3-block safe distance, but **survivable**.
         // A longer drop would deal more than full health, and death restores
@@ -4400,7 +4483,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         let spawn = cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 3.0, 0.5]);
         *game.host_player_mut() = Player::new(spawn, Angle::ZERO, Angle::ZERO);
@@ -4444,7 +4527,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         *game.host_player_mut() = Player::new(
             cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 2.5, 0.5]),
@@ -4489,7 +4572,7 @@ mod tests {
         let (mut game, _) = game_looking_at_ground();
         let ground = game
             .world()
-            .raycast([0.5, 200.0, 0.5], [0.0, -1.0, 0.0], 400.0, game.terrain())
+            .raycast([0.5, 600.0, 0.5], [0.0, -1.0, 0.0], 800.0, game.terrain())
             .expect("ground below");
         *game.host_player_mut() = Player::new(
             cubara_voxel::FixedVec3::from_f32([0.5, ground.block[1] as f32 + 80.0, 0.5]),
@@ -5416,6 +5499,26 @@ mod tests {
         );
     }
 
+    /// A change two blocks past a border makes the running water on this side
+    /// of it anew, which reads that far, and nothing where no water runs.
+    #[test]
+    fn a_change_past_a_border_makes_the_water_that_reads_it_anew() {
+        let (mut game, _) = game_looking_at_ground();
+        let blocks = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let named = |name: &str| blocks.id_of(name).expect(name);
+        let (stone, brook) = (named("cubara:stone"), named("cubara:water_flowing_1"));
+        // High over the land, in the middle of a layer of chunks.
+        let mut edit = |x: i32, block| {
+            let pos = [x, 408, 8];
+            game.apply_effects(vec![Effect::Edit { pos, block }])
+        };
+        let [west, east] = [0, 1].map(|x| ChunkCoord::new(x, 25, 0));
+        assert_eq!(edit(17, stone), [east], "no water runs there");
+        edit(14, brook);
+        assert_eq!(edit(17, BlockId::AIR), [east, west]);
+        assert_eq!(edit(19, stone), [east], "further than it reads");
+    }
+
     /// A batch of one chunk's blocks (`docs/WATER_FLOW.md` D21) lands whole in the
     /// replica, and names every chunk whose mesh it can change once: its own, and
     /// those across the borders its blocks lie on.
@@ -5445,6 +5548,32 @@ mod tests {
         assert!(named.contains(&chunk));
         let above = ChunkCoord::new(chunk.x, chunk.y + 1, chunk.z);
         assert!(!named.contains(&above), "nothing touches the chunk above");
+    }
+
+    /// `docs/WATER_FLOW.md` §6.3 (T41): the water runs on the server alone. The
+    /// replica is told of every block and has nothing of its own waiting to run.
+    #[test]
+    fn the_replica_shows_running_water_and_runs_none() {
+        let (mut game, ground) = game_looking_at_ground();
+        let blocks = game.server().terrain.expect("assets are set");
+        let pour = [ground[0], ground[1] + 3, ground[2]];
+        game.server_mut().set_block(pour, blocks.water);
+        assert!(
+            !game.server().world.fluids().is_empty(),
+            "nothing is to run"
+        );
+        let mut told = 0;
+        for _ in 0..240 {
+            told += usize::from(!game.advance(1.0 / 60.0).is_empty());
+            assert!(game.world().fluids().is_empty(), "the replica runs water");
+        }
+        let water = |world: &World| {
+            let edits = world.edits().filter(|&(_, block)| blocks.is_water(block));
+            edits.collect::<Vec<_>>()
+        };
+        let shown = water(game.world());
+        assert_eq!(shown, water(&game.server().world));
+        assert!(shown.len() > 20 && told > 5, "{} blocks", shown.len());
     }
 
     /// The furnace screen is drawn from the **replica**, so a furnace smelting
@@ -5936,8 +6065,10 @@ mod tests {
         let (mut a, mut b) = (game_with_assets(), game_with_assets());
         a.join_over(s.attach()).expect("a joins");
         b.join_over(s.attach()).expect("b joins");
+        // (The ground there stands at 301 on the land of world version 9; from
+        // 330, as it was, the fall is one nobody walks away from.)
         for g in [&mut a, &mut b] {
-            command(g, "tp 4000 330 1792");
+            command(g, "tp 4000 304 1792");
         }
         let go = |a: &mut Game, b: &mut Game, s: &mut Session, ticks: u32| {
             for _ in 0..ticks {
@@ -5959,7 +6090,7 @@ mod tests {
         go(&mut a, &mut b, &mut s, 300);
         assert!(sees(&a).is_empty(), "the dead is still standing there");
         // And seen again when they are back.
-        command(&mut b, "tp 4000 330 1792");
+        command(&mut b, "tp 4000 304 1792");
         go(&mut a, &mut b, &mut s, 300);
         assert_eq!(sees(&a).len(), 1, "back again and not seen");
     }

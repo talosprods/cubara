@@ -620,9 +620,10 @@ pub struct ChunkArena {
     lifted: LiftedSlots,
 
     /// One cover per origin slot (issue #492; [`crate::dissolve`]): read by
-    /// `dissolve.wgsl` only, and only for the nodes drawn through it, whose
-    /// cover [`set_cover`](Self::set_cover) wrote -- so a slot's entry is
-    /// not written when a node takes it.
+    /// `dissolve.wgsl` for the nodes drawn through it, and by
+    /// `tree_dissolve.wgsl` for **every** tree in the frame while anything
+    /// dissolves -- so a slot's entry is right for each node that holds one:
+    /// written when a node takes it, and all of them once at the start.
     covers_buffer: wgpu::Buffer,
     covers_bind_group: wgpu::BindGroup,
     /// The CPU copy of `covers_buffer`, and the range of it changed since
@@ -896,7 +897,7 @@ impl ChunkArena {
             covers_buffer,
             covers_bind_group,
             covers: vec![crate::dissolve::FULL; MAX_NODES as usize],
-            covered: None,
+            covered: Some((0, MAX_NODES - 1)),
             dissolving: Vec::new(),
             dissolving_draws: 0,
             late_bands: crate::late::LateBands::OFF,
@@ -1165,6 +1166,9 @@ impl ChunkArena {
         // subtraction, then a small number the GPU's `f32` holds exactly.
         let place = NodeBox::new(origin, local_aabb);
         let o = anchor::offset(origin, self.anchor);
+        // Drawn everywhere, whatever the last node of this slot was: while a swap
+        // dissolves, every tree in the frame reads its node's cover.
+        self.write_cover(node_index, crate::dissolve::FULL);
         // Placed at its place: a slide lowers it with `set_lift`.
         self.origins[node_index as usize] = [o.x, o.y, o.z, scale];
         queue.write_buffer(
@@ -1277,6 +1281,15 @@ impl ChunkArena {
         };
         slot.cover = cover;
         let i = slot.node_index;
+        self.write_cover(i, cover);
+    }
+
+    /// Slot `i`'s cover, for the next [`flush_covers`](Self::flush_covers); nothing
+    /// if it is that already.
+    fn write_cover(&mut self, i: u32, cover: [f32; 2]) {
+        if self.covers[i as usize] == cover {
+            return;
+        }
         self.covers[i as usize] = cover;
         self.covered = Some(match self.covered {
             Some((lo, hi)) => (lo.min(i), hi.max(i)),
@@ -1334,6 +1347,11 @@ impl ChunkArena {
 
     pub fn contains(&self, id: NodeId) -> bool {
         self.slots.contains_key(&id)
+    }
+
+    /// Every resident node, in `NodeId` order.
+    pub fn ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.keys().copied()
     }
 
     /// `id`'s slot in the node-origins buffer, if resident -- what a
@@ -1449,7 +1467,10 @@ impl ChunkArena {
         // `node_ids_sort_by_level_first_so_truncation_drops_the_coarsest` rather
         // than by this comment.
         'nodes: for (id, slot) in &self.slots {
-            if !frustum.intersects_aabb(&slot.aabb) || veil.hides(*id) {
+            if !frustum.intersects_aabb(&slot.aabb)
+                || slot.cover == crate::dissolve::HIDDEN
+                || veil.hides(*id)
+            {
                 continue;
             }
             // A node is drawn whole or not at all: never half its faces
@@ -1535,12 +1556,11 @@ impl ChunkArena {
     /// (`crate::trees::TreePlacement::drop`), and a cell whose mean rounds
     /// up to its highest column has a drop and no rise.
     ///
-    /// **A node a swap is dissolving does not stand late** (`--transition
-    /// dither`, issue #492): what replaces it has landed and the dissolve
-    /// shows the change, with its own backstop against the sky
-    /// (`crate::dissolve`). A cover -- drawn whole, not dithered -- would
-    /// stand over the dissolve and go on one frame at its end. Under the
-    /// morph no node dissolves, and this changes nothing.
+    /// **A node coming in, or staged, does not stand late** (issue #492): it
+    /// is what the rest was waiting for. One going out does until it has
+    /// gone, or the sky its cover hid would show again for the time of the
+    /// dissolve; where swaps dissolve a cover is drawn behind everything
+    /// (`scene.rs`), so it never stands over the dissolve itself.
     ///
     /// **Nor does a node behind the veil** (issue #465, [`crate::veil`]):
     /// nothing of it is drawn, its cover no more than its mesh. The cover
@@ -1577,7 +1597,7 @@ impl ChunkArena {
                 pos: [i32::MIN; 3],
             };
             for (id, slot) in self.slots.range(coarse..) {
-                if slot.cover != crate::dissolve::FULL {
+                if slot.cover[0] < 1.0 {
                     continue;
                 }
                 let Some(reach) = reach.get(id.level as usize).copied().flatten() else {

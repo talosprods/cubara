@@ -157,3 +157,49 @@ fn a_moving_fog_is_the_resting_fog_of_its_radius() {
         "a frame after a moving fog is not the frame before it"
     );
 }
+
+/// **While the fog moves the sky goes down to where it ends**, as at rest. The
+/// land ends at the fog of the frame; the pipeline's is the far terrain's then,
+/// and a sky drawn for that one stopped two degrees under the horizon. From there
+/// down to the land stood a strip of the one colour a frame is cleared to: at
+/// every start, and whenever the far terrain came or went.
+#[test]
+fn a_moving_fog_has_sky_down_to_its_end() {
+    // First, so it drops last -- after the device and queue it protects.
+    let _gpu = gpu_lifecycle::lock();
+    // Over no land at all, toward the evening's sun: there the sky is furthest
+    // from the colour of the clear.
+    let camera = CameraPose {
+        eye: glam::DVec3::new(0.5, 60.0, 8.0),
+        look_dir: glam::Vec3::new(-1.0, -0.25, 0.0),
+    };
+    let Some((mut renderer, _assets)) = Renderer::offscreen(480, 270, camera, ArenaCapacity::FLOOR)
+    else {
+        cubara_render::headless::skip_or_require_gpu("a_moving_fog_has_sky_down_to_its_end");
+        return;
+    };
+    renderer.set_hour(19.5 / 24.0);
+    let near = draw(&mut renderer, camera, NEAR);
+    let far = draw(&mut renderer, camera, FAR);
+    let moving = draw(
+        &mut renderer,
+        camera,
+        FogReach {
+            now: NEAR,
+            steady: FAR,
+        },
+    );
+    let strip = differing(&near, &far, 12);
+    assert!(
+        strip > 0.3,
+        "only {:.1}% of the frame tells a sky that stops from one that goes on",
+        strip * 100.0
+    );
+    let off = differing(&moving, &near, 0);
+    assert!(
+        off == 0.0,
+        "{:.1}% of the frame differs between the sky over a fog on its way through {NEAR} \
+         blocks and over the fog at rest there",
+        off * 100.0
+    );
+}

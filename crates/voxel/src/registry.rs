@@ -266,6 +266,8 @@ pub enum Interact {
     /// The same screen and the same entity, smelting what the blast furnace
     /// knows (`docs/ORES_AND_TOOLS.md` §6).
     BlastFurnace,
+    /// Opens the chest's 27 places (`docs/ORES_AND_TOOLS.md` §13, step 3).
+    Chest,
 }
 
 /// What a block yields when broken.
@@ -1390,7 +1392,12 @@ mod tests {
         ] {
             assert_eq!(tool(rock), Some(ToolKind::Pick), "{rock}");
         }
-        for wood in ["cubara:oak_log", "cubara:plank", "cubara:crafting_bench"] {
+        for wood in [
+            "cubara:oak_log",
+            "cubara:plank",
+            "cubara:crafting_bench",
+            "cubara:chest",
+        ] {
             assert_eq!(tool(wood), Some(ToolKind::Axe), "{wood}");
         }
         for soil in ["cubara:grass", "cubara:soil"] {

@@ -33,7 +33,7 @@ use cubara_render::{
     TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
-use cubara_world::mesh::mesh_nodes;
+use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
 use crate::streaming::to_meshed_node;
@@ -113,6 +113,16 @@ pub struct View {
     /// How water that runs looks: the game's, or `--water-look`'s, to measure
     /// what another costs.
     pub water_look: cubara_voxel::WaterLook,
+}
+
+impl View {
+    /// The light of the hour measured, with the sky the game would show at this
+    /// quality.
+    fn at_hour(&self) -> cubara_render::Lighting {
+        let far = self.far.unwrap_or(crate::far_streaming::FarQuality::Off);
+        self.hour
+            .map_or_else(Default::default, |hour| hour.light(far))
+    }
 }
 
 /// `--gpu-timing off|auto|on`. Found necessary on Metal: attaching
@@ -339,7 +349,7 @@ pub fn run(
         None => desired_nodes(center, (center.y - 2)..=(center.y + 2), &schedule),
     };
     let meshing = Instant::now();
-    let meshed = mesh_nodes(
+    let meshed = mesh_nodes_at_rest(
         &world,
         &mesh_assets.registry,
         &layer_of,
@@ -686,10 +696,7 @@ pub fn run(
         // *different* commit, by which point run-to-run and cold-boost
         // noise (15-40% swings, already documented for this scene) buried
         // it. A same-commit flag flip has none of that noise.
-        // The hour measured (`--time`), or `Lighting::default()`.
-        let at_hour = view
-            .hour
-            .map_or_else(Default::default, crate::day::Moment::light);
+        let at_hour = view.at_hour();
         let lighting = if fog {
             // With the far terrain, fog belongs at its edge, as in the game.
             let fog_radius = if far.is_some() {
@@ -1017,7 +1024,7 @@ pub fn tree_work_line(work: cubara_render::TreeWork, rebuilt: u32, frames: u32) 
 /// each at every gate eye -- stopping at the first that holds it everywhere.
 /// What `--bench gate` (at 1,000) and `--bench tune` (at the monitor's
 /// refresh rate) both run, at the far quad scale given (the game's unless
-/// `--far-quad-scale` asked for another).
+/// `--far-quad-scale` asked for another). With `held`, that quality alone.
 #[allow(clippy::too_many_arguments)]
 pub fn try_qualities(
     target_fps: f64,
@@ -1026,13 +1033,19 @@ pub fn try_qualities(
     gpu_timing: GpuTimingMode,
     fog: bool,
     (far_quad_scale, far_trees, cracks): (f64, bool, bool),
-    rings: crate::ring_schedule::Rings,
+    asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
+    held: Option<crate::far_streaming::FarQuality>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
+        if held.is_some_and(|held| held != quality) {
+            continue;
+        }
+        // As the game would stream at this quality, unless `asked` otherwise.
+        let rings = crate::ring_schedule::Rings::at(quality, asked);
+        let view_radius = rings.reach_chunks();
         let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {
@@ -1241,9 +1254,10 @@ fn report(
     let cpu_p50 = cpu_ms[n / 2];
     let cpu_p99 = cpu_ms[((n as f64 * 0.99) as usize).min(n - 1)];
 
-    // GPU/frame: how long the main scene pass itself took on the GPU,
-    // separate from `CPU submit / frame` above -- at high resolutions the
-    // two move together (submit stalls on a full GPU), which is exactly the
+    // GPU/frame: how long the scene's passes took on the GPU, with what the
+    // frame drew of the sky's maps before them (`GpuTimestamps`), separate
+    // from `CPU submit / frame` above -- at high resolutions the two move
+    // together (submit stalls on a full GPU), which is exactly the
     // GPU-backpressure `CPU/frame` alone can't tell apart from real CPU cost.
     // `None` when the device has no `TIMESTAMP_QUERY`, or
     // (in principle) if every readback is still in flight at report time.
@@ -1435,6 +1449,36 @@ mod tests {
         Outcome::Measured { fps }
     }
 
+    /// **A quality is measured with the sky the game shows at it**: no clouds at
+    /// Low, nor without a far terrain.
+    #[test]
+    fn a_view_has_the_sky_of_its_quality() {
+        use crate::far_streaming::FarQuality::{High, Low, Medium};
+        let clouds = |far| {
+            let view = View {
+                floor: 0,
+                eye: None,
+                squash: None,
+                far,
+                far_quad_scale: 1.0,
+                far_trees: true,
+                rings: crate::ring_schedule::Rings::GAME,
+                hour: Some(crate::day::Moment {
+                    days: 0.5,
+                    seed: 7,
+                    sky: None,
+                }),
+                cracks: false,
+                water_look: cubara_voxel::WaterLook::GAME,
+            };
+            let heavens = view.at_hour().heavens.expect("an hour has a sky");
+            assert!(heavens.gradient);
+            heavens.clouds.is_some()
+        };
+        let qualities = [None, Some(Low), Some(Medium), Some(High)];
+        assert_eq!(qualities.map(clouds), [false, false, true, true]);
+    }
+
     #[test]
     fn every_measured_eye_must_reach_the_target() {
         let (a, b) = (eye("ground", true), eye("hill", true));
@@ -1563,10 +1607,12 @@ mod tests {
         use cubara_world::eyes::{Landscape, Spot};
         let spot = |x, z, surface| Spot { x, z, surface };
         let recorded = Landscape {
-            peak: spot(-16384, 448, 981),
-            second_peak: spot(-16256, -2624, 929),
-            valley: spot(-12416, -3648, 413),
-            pass: spot(-16320, 512, 955),
+            // World version 9 (#569, the decided land): the range of the gate
+            // seed stands elsewhere and higher, and the rules found these.
+            peak: spot(-15936, -2688, 1100),
+            second_peak: spot(-16320, -6080, 1068),
+            valley: spot(-11783, -6648, 511),
+            pass: spot(-16000, -2624, 1073),
             flight_y: 3000,
         };
         let (eyes, found) = landscape_eyes();

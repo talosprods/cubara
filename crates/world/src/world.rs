@@ -18,9 +18,10 @@ use std::sync::Arc;
 
 use cubara_voxel::{BlockId, Chunk, ChunkCoord, NodeChunk};
 
-use crate::block_entity::{BlockEntities, Furnace};
+use crate::block_entity::{BlockEntities, BlockEntity, Chest, Furnace};
 use crate::chunk_state::{ChunkStates, Woken};
 use crate::due::DueList;
+use crate::fluid::{self, FluidQueue};
 use crate::node::NodeKey;
 use crate::region::region_of;
 use crate::worldgen::{TerrainBlocks, TreeSite, WorldGen};
@@ -289,6 +290,9 @@ pub struct World {
     /// What will happen, and when (`docs/SEASONS.md` §8.1): the world's own
     /// list, not a chunk's. See [`crate::due`].
     due: DueList,
+    /// The cells the water's rule still has to ask (`docs/WATER_FLOW.md` §6.1).
+    /// Behind an `Arc`, as the edits are: a flood has tens of thousands.
+    fluids: Arc<FluidQueue>,
     /// Where each chunk is in its simulation lifecycle
     /// (`PHASE2_ARCHITECTURE.md` §11). Sparse: a chunk with no entry is
     /// `Generated`, which is what an untouched chunk is.
@@ -307,6 +311,7 @@ impl Clone for World {
             terrain: self.terrain.clone(),
             block_entities: self.block_entities.clone(),
             due: self.due.clone(),
+            fluids: self.fluids.clone(),
             chunk_states: self.chunk_states.clone(),
             clone_generation: self.clone_generation + 1,
         }
@@ -320,6 +325,7 @@ impl PartialEq for World {
         self.terrain == other.terrain
             && self.block_entities == other.block_entities
             && self.due == other.due
+            && self.fluids == other.fluids
             && self.chunk_states == other.chunk_states
     }
 }
@@ -381,6 +387,7 @@ impl World {
             },
             block_entities: BlockEntities::new(),
             due: DueList::new(),
+            fluids: Arc::default(),
             chunk_states: ChunkStates::new(),
             clone_generation: 0,
         }
@@ -408,7 +415,7 @@ impl World {
     /// second, and what it would again if something held an `Arc<World>`.
     pub fn clone_bytes(&self) -> usize {
         const EDIT: usize = std::mem::size_of::<[i32; 3]>() + std::mem::size_of::<BlockId>();
-        const ENTITY: usize = std::mem::size_of::<[i32; 3]>() + std::mem::size_of::<Furnace>();
+        const ENTITY: usize = std::mem::size_of::<[i32; 3]>() + std::mem::size_of::<BlockEntity>();
         self.edit_count() * EDIT + self.block_entities.len() * ENTITY
     }
 
@@ -434,6 +441,31 @@ impl World {
         ChunkCoord::from_block(x, y, z)
     }
 
+    /// **An edit from outside the water's rule**: a block broken, placed, grown or
+    /// commanded on tick `now`. Writes it as [`set_block`](Self::set_block) does, and
+    /// has the water round it asked a step later whether it still stands and runs as it
+    /// did (`docs/WATER_FLOW.md` §6.3).
+    ///
+    /// The rule itself writes with `set_block`, and so do loading and a client that is
+    /// told of a change: what still waited comes with the world they copy.
+    pub fn edit(
+        &mut self,
+        pos: [i32; 3],
+        block: BlockId,
+        now: u64,
+        blocks: TerrainBlocks,
+    ) -> ChunkCoord {
+        let [x, y, z] = pos;
+        if blocks.water_moves()
+            && (blocks.is_water(block)
+                || self.is_water_at(x, y, z, blocks)
+                || self.water_may_be_near(pos, blocks))
+        {
+            self.fluids_mut().changed(pos, true, now);
+        }
+        self.set_block(x, y, z, block)
+    }
+
     /// Turn every edit that is `from` into `to`; how many. For a save from
     /// before the two were told apart (`SEASONS.md` §8.4).
     pub fn rename_edits(&mut self, from: BlockId, to: BlockId) -> usize {
@@ -449,17 +481,57 @@ impl World {
     }
 
     pub fn furnace_at(&self, pos: [i32; 3]) -> Option<&Furnace> {
+        self.block_entities.get(&pos).and_then(BlockEntity::furnace)
+    }
+
+    /// The furnace at `pos`, for mutation. `None` for a chest.
+    pub fn furnace_at_mut(&mut self, pos: [i32; 3]) -> Option<&mut Furnace> {
+        match self.block_entities.get_mut(&pos) {
+            Some(BlockEntity::Furnace(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Whatever block entity stands at `pos`.
+    pub fn block_entity_at(&self, pos: [i32; 3]) -> Option<&BlockEntity> {
         self.block_entities.get(&pos)
     }
 
-    /// The furnace at `pos`, for mutation.
-    pub fn furnace_at_mut(&mut self, pos: [i32; 3]) -> Option<&mut Furnace> {
-        self.block_entities.get_mut(&pos)
+    /// The chest at `pos`, if that is what stands there.
+    pub fn chest_at(&self, pos: [i32; 3]) -> Option<&Chest> {
+        self.block_entities.get(&pos).and_then(BlockEntity::chest)
+    }
+
+    /// The chest at `pos`, for mutation.
+    pub fn chest_at_mut(&mut self, pos: [i32; 3]) -> Option<&mut Chest> {
+        match self.block_entities.get_mut(&pos) {
+            Some(BlockEntity::Chest(c)) => Some(c),
+            _ => None,
+        }
     }
 
     /// Give the block at `pos` a furnace's state. Called when one is placed.
     pub fn add_furnace(&mut self, pos: [i32; 3]) {
-        self.block_entities.entry(pos).or_default();
+        let entry = self
+            .block_entities
+            .entry(pos)
+            .or_insert_with(|| BlockEntity::Furnace(Furnace::default()));
+        // One entity a position: a chest left behind by a block that was
+        // replaced without being broken is not a furnace's.
+        if entry.furnace().is_none() {
+            *entry = BlockEntity::Furnace(Furnace::default());
+        }
+    }
+
+    /// Give the block at `pos` an empty chest, unless it has one.
+    pub fn add_chest(&mut self, pos: [i32; 3]) {
+        let entry = self
+            .block_entities
+            .entry(pos)
+            .or_insert_with(|| BlockEntity::Chest(Chest::default()));
+        if entry.chest().is_none() {
+            *entry = BlockEntity::Chest(Chest::default());
+        }
     }
 
     /// Set the block entity at `pos` to exactly `furnace`, creating it if it is
@@ -473,23 +545,25 @@ impl World {
     /// [`add_furnace`](Self::add_furnace) and [`furnace_at_mut`](Self::furnace_at_mut),
     /// which is where the rules live.
     pub fn put_furnace(&mut self, pos: [i32; 3], furnace: Furnace) {
-        self.block_entities.insert(pos, furnace);
+        self.block_entities
+            .insert(pos, BlockEntity::Furnace(furnace));
     }
 
-    /// Drop the block entity at `pos`, if any. Called when the block is broken.
-    ///
-    /// **Its contents go with it.** Spilling them would need dropped-item
-    /// entities, which do not exist until ECS (block 2.5), and quietly moving
-    /// them to the player's inventory would be a gameplay rule nobody has
-    /// decided. Returned so the caller can decide, once there is something to
-    /// decide with.
-    pub fn remove_block_entity(&mut self, pos: [i32; 3]) -> Option<Furnace> {
+    /// [`put_furnace`](Self::put_furnace) for whatever the server says stands
+    /// at `pos`.
+    pub fn put_block_entity(&mut self, pos: [i32; 3], entity: BlockEntity) {
+        self.block_entities.insert(pos, entity);
+    }
+
+    /// Drop the block entity at `pos`, if any. Called when the block is broken;
+    /// the caller spills what was in it.
+    pub fn remove_block_entity(&mut self, pos: [i32; 3]) -> Option<BlockEntity> {
         self.block_entities.remove(&pos)
     }
 
     /// Every block entity, in position order. The order is load-bearing: it
     /// feeds the world-state hash (Rule 1).
-    pub fn block_entities(&self) -> impl Iterator<Item = (&[i32; 3], &Furnace)> {
+    pub fn block_entities(&self) -> impl Iterator<Item = (&[i32; 3], &BlockEntity)> {
         self.block_entities.iter()
     }
 
@@ -497,6 +571,17 @@ impl World {
     /// can mutate them one at a time without holding a borrow on the map.
     pub fn block_entity_positions(&self) -> Vec<[i32; 3]> {
         self.block_entities.keys().copied().collect()
+    }
+
+    /// The positions of the furnaces only, in order: the one kind of block
+    /// entity that changes over time. A chest is passed over here by one
+    /// comparison, so a world of a thousand chests ticks as one of none.
+    pub fn furnace_positions(&self) -> Vec<[i32; 3]> {
+        self.block_entities
+            .iter()
+            .filter(|(_, e)| matches!(e, BlockEntity::Furnace(_)))
+            .map(|(p, _)| *p)
+            .collect()
     }
 
     /// The list of what will happen (`SEASONS.md` §8.1).
@@ -507,6 +592,16 @@ impl World {
     /// The list, for mutation: the server is the only writer.
     pub fn due_mut(&mut self) -> &mut DueList {
         &mut self.due
+    }
+
+    /// The cells the water's rule still has to ask.
+    pub fn fluids(&self) -> &FluidQueue {
+        &self.fluids
+    }
+
+    /// Those cells, for mutation: the server is the only one that runs the water.
+    pub fn fluids_mut(&mut self) -> &mut FluidQueue {
+        Arc::make_mut(&mut self.fluids)
     }
 
     /// The chunk lifecycle table (§11).
@@ -649,27 +744,52 @@ impl WorldSnapshot {
     /// ever, so the area is a speed and never a result; a job's inner readers
     /// that ask inside it ([`WorldGen::tiled`]) reuse it.
     pub fn tiled_for(&self, node: crate::node::NodeKey) -> WorldSnapshot {
-        let [x, y, z] = node.world_origin();
+        self.over_ground(self.ground_for(node, 0), node)
+    }
+
+    /// The generator a job for `node` works with ([`tiled_for`](Self::tiled_for)),
+    /// good for every node of its level over the same `2^share` by `2^share`
+    /// nodes of columns. It knows nothing of a node's height or of an edit, so
+    /// they may all work with one ([`crate::mesh::JobCache`]).
+    pub(crate) fn ground_for(&self, node: crate::node::NodeKey, share: u32) -> crate::WorldGen {
         let w = node.extent_chunks();
-        let side = 16 * w;
+        let side = (16 * w) << share;
+        let [x, z] = [node.pos[0], node.pos[2]].map(|p| (p >> share) * side);
         let around = (crate::morph::PAD + 3) * w + 16;
-        let mut worldgen = self
-            .worldgen
+        self.worldgen
             .tiled(
                 [x - around, z - around],
                 [x + side + around, z + side + around],
             )
-            .remembering();
+            .remembering()
+    }
+
+    /// This snapshot for `node`'s job over `ground`: one of its own
+    /// generator's ([`ground_for`](Self::ground_for)).
+    pub(crate) fn over_ground(
+        &self,
+        ground: crate::WorldGen,
+        node: crate::node::NodeKey,
+    ) -> WorldSnapshot {
+        debug_assert!(Arc::ptr_eq(ground.maps(), self.worldgen.maps()));
         // The blocks of level 0 that such a job looks at: a node's own, and those
         // round it where a neighbour may be drawn at that level
         // (`mesh::border_samples`).
-        if node.level <= 1 {
-            worldgen = worldgen.over_caves([x, y, z].map(|v| v - 1), [x, y, z].map(|v| v + side));
-        }
+        let worldgen = if node.level <= 1 {
+            let (o, side) = (node.world_origin(), 16 * node.extent_chunks());
+            ground.over_caves(o.map(|v| v - 1), o.map(|v| v + side))
+        } else {
+            ground
+        };
         WorldSnapshot {
             worldgen,
             edits: Arc::clone(&self.edits),
         }
+    }
+
+    /// The maps the ground comes from.
+    pub(crate) fn ground_maps(&self) -> &Arc<crate::map::maps::Maps> {
+        self.worldgen.maps()
     }
 
     /// How many columns a job's snapshot ([`tiled_for`](Self::tiled_for)) has
@@ -766,8 +886,30 @@ impl WorldSnapshot {
     pub fn is_water_at(&self, x: i32, y: i32, z: i32, blocks: TerrainBlocks) -> bool {
         match self.edits.get(&[x, y, z]) {
             Some(&block) => blocks.is_water(block),
-            None => self.worldgen.is_water_with_trees(x, y, z, blocks),
+            None => self.worldgen.generated_water([x, y, z], blocks).is_some(),
         }
+    }
+
+    /// Whether there may be water, a player's or the generator's own, in a block that an
+    /// edit of the block `pos` can matter to. What the rule makes of a cell that reads
+    /// `pos` comes from water beside that cell, and so from no farther off than the rule
+    /// reads. **Asked before anything is scheduled**, so that digging in a desert costs
+    /// the columns of these few blocks and nothing more.
+    pub(crate) fn water_may_be_near(&self, pos: [i32; 3], blocks: TerrainBlocks) -> bool {
+        const FAR: i32 = fluid::READS;
+        let [x, y, z] = pos;
+        let lo = [x - FAR, y - 1, z - FAR];
+        let past = [x + FAR + 1, y + 2, z + FAR + 1];
+        let poured = || self.edits.in_box(lo, past, |block| blocks.is_water(block));
+        poured().next().is_some()
+            || self
+                .worldgen
+                .has_water_over([lo[0], lo[2]], [past[0] - 1, past[2] - 1], lo[1])
+    }
+
+    /// The edits of `chunk`, or none.
+    pub(crate) fn chunk_edits(&self, chunk: ChunkCoord) -> &[(u16, BlockId)] {
+        self.edits.chunk(chunk)
     }
 
     /// [`WorldGen::cell_ground`]: the level-0 columns a coarse cell covers and
@@ -987,14 +1129,19 @@ impl WorldSnapshot {
         blocks: TerrainBlocks,
         bound: impl FnOnce([i32; 2], [i32; 2]) -> Option<(i32, i32)>,
     ) -> bool {
-        let o = node.world_origin();
-        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        let floor = node.world_origin()[1];
         let land = self.land_under(node, blocks, bound);
-        if land.is_none_or(|(_, top)| o[1] <= top) {
+        if land.is_none_or(|(_, top)| floor <= top) {
             return false;
         }
-        !self
-            .edits
+        !self.is_edited(node)
+    }
+
+    /// Whether anything in the space of `node` is not as the generator made it.
+    pub fn is_edited(&self, node: NodeKey) -> bool {
+        let o = node.world_origin();
+        let size = Chunk::SIZE as i32 * node.extent_chunks();
+        self.edits
             .any_in_box(o, [o[0] + size, o[1] + size, o[2] + size])
     }
 
@@ -1071,6 +1218,20 @@ impl WorldSnapshot {
     /// world and this one is right here.
     pub fn edits(&self) -> impl Iterator<Item = ([i32; 3], BlockId)> + '_ {
         self.edits.iter()
+    }
+
+    /// Whether an edit put water in `chunk`: water that runs, which is always
+    /// an edit, for nothing generated runs yet (`docs/WATER_FLOW.md` step L6
+    /// makes the first that does), or what a player poured, which may be the
+    /// spring it runs from (`cubara_voxel::stream::spring`).
+    pub fn water_was_put_in(
+        &self,
+        chunk: ChunkCoord,
+        registry: &cubara_voxel::BlockRegistry,
+    ) -> bool {
+        let past = ChunkCoord::new(chunk.x + 1, chunk.y + 1, chunk.z + 1);
+        let mut edits = self.edits.chunks_in(chunk, past).flat_map(|(_, e)| &**e);
+        edits.any(|&(_, block)| registry.is_water(block))
     }
 
     /// Every chunk touched by at least one edit, in ascending order -- what
@@ -1535,7 +1696,7 @@ mod tests {
         // soil and steps, and solid ones: a box wholly under the ground pins
         // only caves.
         // The chunk row the surface at the origin lies in.
-        const MIDDLE_LAYER: i32 = 8;
+        const MIDDLE_LAYER: i32 = 14;
         let ground = world.surface_height(0, 0);
         assert_eq!(
             ground.div_euclid(16),
@@ -1564,10 +1725,12 @@ mod tests {
         println!(
             "{chunks} chunks, {tris} tris; {with_sky} with air, {solid} solid, surface {ground}"
         );
-        // 75 chunks in the box: 35 are all air (not counted), 32 hold ground
-        // under open sky and 8 are solid.
-        assert_eq!((with_sky, solid), (32, 8));
-        assert_eq!((chunks, tris), (40, 11844));
+        // 75 chunks in the box: 36 are all air (not counted), 38 hold ground
+        // under open sky and 1 is solid. (On the land of world version 9, #569:
+        // the origin stands at 226 on a slope. Before it: 35, 32 and 8, with
+        // 40 chunks and 11,844 triangles, round a surface in layer 8.)
+        assert_eq!((with_sky, solid), (38, 1));
+        assert_eq!((chunks, tris), (39, 15370));
     }
 
     #[test]
@@ -1724,7 +1887,7 @@ mod tests {
     /// The third case is for the rule that a tree wins over the water it
     /// stands in. The game's oak grows on grass and none stands in the sea,
     /// so with only that one the rule could be taken out of
-    /// `is_water_with_trees` and nothing here noticed (it was, and nothing
+    /// `generated_water` and nothing here noticed (it was, and nothing
     /// did). An oak that grows on soil stands on the seabed, its trunk and
     /// leaves in cells that are water without it. Both oaks are as dense as
     /// an oak can be, one in every chunk column that lets it grow: at the
@@ -1777,15 +1940,18 @@ mod tests {
         // few, and they are what the tree's rule is judged on: each is one
         // `is_water_at` says "water" of once that rule is gone.
         let [bare, on_grass, on_the_bed] = counted;
+        // (731 cells of water on the land of world version 9: the shore the
+        // rule finds there is steeper. Over 500 is still a shore.)
         assert!(
-            bare[0] > 1000 && bare[1] > 1000,
+            bare[0] > 500 && bare[1] > 1000,
             "{bare:?}: too little water, or too little of anything else"
         );
         assert_eq!(bare[2], 0, "no oak, no tree");
         assert!(on_grass[2] > 100, "{on_grass:?}: hardly a tree on the land");
         assert_eq!(on_grass[3], 0, "{on_grass:?}: an oak on grass in the sea");
+        // (2 on the shore of the land of world version 9, 4 before it.)
         assert!(
-            on_the_bed[3] >= 4,
+            on_the_bed[3] >= 2,
             "{on_the_bed:?}: no block of a tree stands in the sea, so nothing here \
              tells that a tree wins over the water"
         );

@@ -61,7 +61,11 @@ cargo run --release -- --screenshot stand.png --stand 120,-40 --look 1,-0.1,0 --
 # The hour: a whole day in two minutes, or the clock stopped (0..1, 0 = midnight,
 # or HH:MM) in the window, --screenshot or --bench
 cargo run --release -- --day-seconds 120
-cargo run --release -- --screenshot dusk.png --stand 120,-40 --time 19:30 --sky-gradient on
+cargo run --release -- --screenshot dusk.png --stand 120,-40 --time 19:30
+
+# ...several hours of one place, or an evening in 200 pictures (dusk-000.png and on)
+cargo run --release -- --screenshot dusk.png --stand 120,-40 --time 12:00,19:30,23:00
+cargo run --release -- --screenshot dusk.png --stand 120,-40 --time 17:00..21:30/200
 
 # Print GPU adapter capabilities (feature support for GPU-driven rendering)
 cargo run --release -- --caps

@@ -46,8 +46,8 @@ pub const SEGMENTS: usize = GROUP_ORDER.len() * TILES;
 
 const _: () = assert!(FAR_QUADS.is_multiple_of(TILE_QUADS) && TILE_QUADS * TILE_QUADS <= 64);
 
-/// Which way a [`FarFace`] looks. `far.wgsl`'s `DIR_*` and `FACE_NORMALS`
-/// are in this order.
+/// Which way a [`FarFace`] looks. `far.wgsl`'s `DIR_*` and `BLOCK_FACE` are in
+/// this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FarDir {
     Top = 0,
@@ -684,9 +684,24 @@ pub fn tile_groups(b: &Aabb, floor: f32, exempt: bool, eye: Vec3) -> [bool; 5] {
 /// A patch's faces in the order they are stored and drawn in: by direction
 /// ([`GROUP_ORDER`]), then by tile ([`FarFace::tile`]), otherwise as they
 /// came -- segment by segment ([`SEGMENTS`]).
+///
+/// Counted into place, not compared: a patch has thousands of faces and few
+/// segments, and a patch that stands in is ordered on the thread that draws.
 pub fn stored_order(faces: &[FarFace]) -> Vec<FarFace> {
+    let segment = |f: &FarFace| group_of(f.dir) * TILES + f.tile();
+    let mut next = [0u32; SEGMENTS + 1];
+    for f in faces {
+        next[segment(f) + 1] += 1;
+    }
+    for s in 0..SEGMENTS {
+        next[s + 1] += next[s];
+    }
     let mut out = faces.to_vec();
-    out.sort_by_key(|f| group_of(f.dir) * TILES + f.tile());
+    for f in faces {
+        let at = &mut next[segment(f)];
+        out[*at as usize] = *f;
+        *at += 1;
+    }
     out
 }
 
@@ -796,6 +811,16 @@ impl PatchCull {
             starts[s + 1] += starts[s];
         }
         Self { starts, tiles }
+    }
+
+    /// The lowest and the highest point of any face, skirt included: every
+    /// tile's.
+    fn range(&self) -> (f32, f32) {
+        self.tiles
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), t| {
+                (lo.min(t.lo), hi.max(t.hi))
+            })
     }
 
     /// How many faces of each direction group ([`GROUP_ORDER`]).
@@ -1214,10 +1239,37 @@ impl PreparedPatch {
             patch.faces.len()
         );
         let stored = stored_order(patch.faces);
+        let cull = PatchCull::of(&stored, patch.skirt);
         Self {
-            placed: PlacedPatch::of(&patch),
+            placed: PlacedPatch::reaching(&patch, cull.range()),
             packed: stored.iter().map(FarFace::pack).collect(),
-            cull: PatchCull::of(&stored, patch.skirt),
+            cull,
+        }
+    }
+
+    /// The patch with only the faces `keep` says: what [`of`](Self::of) makes
+    /// of those, without ordering them again -- they lie in their order here.
+    pub fn only(&self, keep: impl Fn(&FarFace) -> bool) -> Self {
+        let mut packed = Vec::with_capacity(self.packed.len());
+        let mut stored = Vec::with_capacity(self.packed.len());
+        for &words in &self.packed {
+            let face = FarFace::unpack(words);
+            if keep(&face) {
+                packed.push(words);
+                stored.push(face);
+            }
+        }
+        let cull = PatchCull::of(&stored, self.placed.skirt);
+        let (lo, hi) = cull.range();
+        Self {
+            placed: PlacedPatch {
+                lo,
+                hi,
+                faces: packed.len() as u32,
+                ..self.placed
+            },
+            packed,
+            cull,
         }
     }
 
@@ -1248,7 +1300,11 @@ struct PlacedPatch {
 
 impl PlacedPatch {
     fn of(patch: &FarPatch<'_>) -> Self {
-        let (lo, hi) = min_max(patch);
+        Self::reaching(patch, min_max(patch))
+    }
+
+    /// Of a patch whose lowest and highest point are known.
+    fn reaching(patch: &FarPatch<'_>, (lo, hi): (f32, f32)) -> Self {
         Self {
             role: FarRole::Terrain,
             origin: patch.origin,
@@ -2468,32 +2524,30 @@ mod tests {
             let line = format!("const {name}: u32 = {}u;", dir as u32);
             assert!(wgsl.contains(&line), "far.wgsl no longer has: {line}");
         }
-        let normals: String = FarDir::ALL
-            .iter()
-            .map(|d| {
-                let n = d.normal();
-                format!("    vec3<f32>({:.1}, {:.1}, {:.1}),\n", n.x, n.y, n.z)
-            })
-            .collect();
-        // Five lines in a row, so the line endings count: a checkout on
-        // Windows has `\r\n` in the shader, and this was red there alone.
-        assert!(
-            wgsl.replace("\r\n", "\n").contains(&normals),
-            "FACE_NORMALS is not FarDir's order"
-        );
+        let faces = FarDir::ALL.map(|dir| {
+            let looks = |f: &cubara_voxel::Face| Vec3::from(f.normal()) == dir.normal();
+            let face = crate::render::BLOCK_FACES.iter().position(looks);
+            format!(
+                "{}u",
+                face.expect("a block has every face the far land has")
+            )
+        });
+        let line = format!("const BLOCK_FACE = array<u32, 5>({});", faces.join(", "));
+        assert!(wgsl.contains(&line), "far.wgsl no longer has: {line}");
     }
 
     /// **Every scene shader is lit by the one function** (issue #422
     /// decision 2, and the hour): each is built with `frame.wgsl` and
-    /// `face.wgsl` in front, calls `face_light`, and has no sun or ambient
-    /// term of its own left to drift.
+    /// `face.wgsl` in front, calls `face_light` (water: `water_light`), and has
+    /// no sun or ambient term of its own left to drift.
     #[test]
     fn the_far_terrain_and_the_voxels_are_lit_by_one_function() {
         let face = crate::haze::FACE_WGSL;
         assert!(face.contains("fn face_light(n: vec3<f32>) -> vec3<f32> {"));
+        assert!(face.contains("select(frame.shade[1].rgb, frame.shade[0].rgb, n.y > 0.0)"));
         assert!(face.contains("max(dot(n, frame.sun_dir.xyz), 0.0) * frame.sun_color.w"));
-        assert!(face.contains("mix(frame.ambient.x, frame.ambient.y, n.y * 0.5 + 0.5)"));
-        assert!(face.contains("return frame.ambient_color.rgb * ambient"));
+        assert!(face.contains("mix(frame.shade[3].rgb, frame.shade[2].rgb, to_the_sun)"));
+        assert!(face.contains("return mix(wall, level, abs(n.y))"));
         for (name, wgsl) in [
             ("mesh.wgsl", crate::haze::MESH_WGSL),
             ("water.wgsl", crate::haze::WATER_WGSL),
@@ -2506,14 +2560,22 @@ mod tests {
             assert!(wgsl.contains(face), "{name} is not built with face.wgsl");
             assert_eq!(wgsl.matches("struct Frame").count(), 1, "{name}");
             let own = wgsl.replacen(face, "", 1);
-            assert!(own.contains("face_light("), "{name} does not call it");
+            let calls = match name {
+                "water.wgsl" => ["water_light("].as_slice(),
+                "far.wgsl" => &["block_light(", "water_light("],
+                "mesh.wgsl" | "far_trees.wgsl" | "cover.wgsl" => &["block_light("],
+                _ => &["face_light("],
+            };
+            for call in calls {
+                assert!(own.contains(call), "{name} does not call {call}");
+            }
             for term in [
                 "max(dot(n",
-                "n.y * 0.5 + 0.5",
                 "frame.sun_dir",
                 "frame.sun_color",
                 "frame.ambient.x",
-                "frame.ambient.y",
+                "frame.shade",
+                "frame.faces",
                 "CRACK_SEAL: f32",
             ] {
                 assert!(!own.contains(term), "{name} has its own `{term}`");
@@ -2767,8 +2829,8 @@ mod tests {
             "var y = top + select(0.0, WATER_SURFACE, water);",
             "y = top - rise - select(0.0, tile.skirt, border);",
             // `face_colour` and `face_open`.
-            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb * frame.zenith.w, water);",
-            "out.color = shade(sealed, colour, FACE_NORMALS[dir], tint);",
+            "let colour = select(face_colour(dir, word2, kind) * face_open(word2), params.water_color.rgb, water);",
+            "out.color = shade(sealed, colour, select(block_light(looks), water_light(looks), water), tint);",
             "water_color: vec4<f32>,",
         ] {
             assert!(wgsl.contains(line), "far.wgsl no longer has: {line}");
@@ -2925,6 +2987,40 @@ mod tests {
         let proj = glam::Mat4::perspective_rh(60f32.to_radians(), 1.0, 1.0, 1.0e6);
         let view = glam::Mat4::look_at_rh(eye, centre, Vec3::Z);
         Frustum::from_view_proj(proj * view)
+    }
+
+    /// **Counted into place is sorted**: the faces of a patch made ready lie
+    /// by direction, then by tile, and otherwise as they came; and its box is
+    /// that of all their corners, for no faces too.
+    #[test]
+    fn a_patch_made_ready_is_its_faces_sorted() {
+        let mut next = stream(0x50F7);
+        for n in [0, 1, 2, 40, 900, 4000] {
+            let faces: Vec<FarFace> = (0..n).map(|_| some_face(&mut next)).collect();
+            let mut sorted = faces.clone();
+            sorted.sort_by_key(|f| (group_of(f.dir), f.tile()));
+            assert_eq!(stored_order(&faces), sorted, "{n} faces");
+            let patch = FarPatch {
+                origin: [64, -128],
+                quad: 4.0,
+                faces: &faces,
+                skirt: 9.0,
+            };
+            let ready = PreparedPatch::of(patch);
+            assert_eq!(ready.placed, PlacedPatch::of(&patch), "{n} faces");
+            let packed: Vec<_> = sorted.iter().map(FarFace::pack).collect();
+            assert_eq!(ready.packed, packed, "{n} faces");
+            // Cut to some of its faces: as if made of those.
+            for side in [0, 9, 32] {
+                let keep = |f: &FarFace| f.i0 < side;
+                let kept: Vec<FarFace> = faces.iter().copied().filter(keep).collect();
+                let of_kept = PreparedPatch::of(FarPatch {
+                    faces: &kept,
+                    ..patch
+                });
+                assert_eq!(ready.only(keep), of_kept, "{n} faces, under {side}");
+            }
+        }
     }
 
     /// **Culling never drops a face the eye could see** (issue #422): over

@@ -1091,11 +1091,11 @@ fn it_costs_one_read_a_column_and_no_noise(c: &Floored) {
 }
 
 #[test]
-fn a_canyon_without_its_floor_is_the_games() {
+fn a_canyon_without_its_floor_is_the_valley() {
     // What the checks above hold a floor against: the same walls over the valley's own
     // ground are the canyon of a world without floors, column for column.
     let c = Floored::new(Kind::Narrow, FloorKind::Dry);
-    let game = Maps::for_the_game(SEED);
+    let game = Maps::with_canyon_floors(SEED, Floors::Valley);
     let mut lower = 0;
     for [x0, z0] in c.f.wall_points(4) {
         for z in (z0 - 60..z0 + 60).step_by(4) {

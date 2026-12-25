@@ -202,6 +202,62 @@ fn a_node_job_in_a_canyon_costs_at_most_a_quarter_more() {
     assert!(worst <= 1.25, "a node job in a canyon costs {worst:.3}x");
 }
 
+/// What the morph is of a node job along a canyon's walls (issue #492): a
+/// renderer that dissolves its swaps asks for meshes without it
+/// (`MeshPool::set_morph`). A measurement: the jobs of a split, eight
+/// children of one node, as the pool's workers build them.
+#[test]
+#[ignore = "a measurement: release build"]
+fn a_node_job_without_the_morph() {
+    use cubara_world::mesh::{build_node_shared, JobCache};
+    let registry = registry();
+    let blocks = TerrainBlocks::from_registry(&registry);
+    let maps = Maps::with_canyons(SEED);
+    let plan = maps.canyon_cell(CELL.0, CELL.1).expect("maps with canyons");
+    let k = plan.canyons.iter().position(|c| c.kind == Kind::Wide);
+    let points = wall_points(&maps, &plan, k.expect("a wide canyon"), 12);
+    let world = World::with_maps(SEED ^ CONTINENT_SEED_MIX, maps.clone());
+    for level in 0..=2u32 {
+        let side = 32 << level;
+        let jobs: Vec<NodeKey> = points
+            .iter()
+            .flat_map(|[x, z]| {
+                let y = world.surface_height(*x, *z);
+                NodeKey::new(level + 1, [x, &y, z].map(|c| c.div_euclid(side))).children()
+            })
+            .collect();
+        for &node in &jobs {
+            world.prepare_node(node);
+        }
+        let snap = std::sync::Arc::new(world.snapshot());
+        let mut took = [Duration::MAX; 2];
+        let mut vertices = [0usize; 2];
+        for _ in 0..6 {
+            for morph in [0, 1] {
+                let cache = JobCache::default();
+                let t = Instant::now();
+                vertices[morph] = jobs
+                    .iter()
+                    .map(|&n| {
+                        build_node_shared(&snap, &registry, &|_| 0, n, blocks, &cache, morph == 1)
+                    })
+                    .map(|b| b.geometry.map_or(0, |g| g.mesh.vertices.len()))
+                    .sum();
+                took[morph] = took[morph].min(t.elapsed());
+            }
+        }
+        let per = took.map(|t| t.as_secs_f64() * 1e3 / jobs.len() as f64);
+        eprintln!(
+            "level {level}: a job {:.2} ms and {} vertices without the morph, {:.2} ms and {} with it",
+            per[0],
+            vertices[0] / jobs.len(),
+            per[1],
+            vertices[1] / jobs.len(),
+        );
+        assert!(took[0] < took[1] && vertices[0] <= vertices[1]);
+    }
+}
+
 /// What a far patch of map level 3 over a canyon costs against the same patch
 /// with the canyons off (§12.21.5): its quads read the walls at their samples,
 /// a line's term only where its canyon is half a quad across. A measurement:
