@@ -483,7 +483,10 @@ fn the_ground_under_water_that_runs_is_not_read() {
     let mut read = |water: &dyn Fn(Vertex) -> Vertex| {
         let bare = look_at(true, None)[0];
         let [over, open] = [true, false].map(|stone| look_at(stone, Some(water))[0]);
-        assert!((bare - open).abs() > 0.02, "stone and water alike: {bare}, {open}");
+        assert!(
+            (bare - open).abs() > 0.02,
+            "stone and water alike: {bare}, {open}"
+        );
         (over - open) / (bare - open)
     };
     let lake = read(&|v: Vertex| v.with_flow(STILL, 0));
