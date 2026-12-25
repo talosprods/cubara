@@ -634,7 +634,8 @@ fn forest_leaves() -> Vec<Rgba> {
     const SEED: u32 = 939;
     const LEAVES: u32 = 80;
     const LAYER: u32 = 16;
-    const GREEN: [u8; 3] = [54, 102, 44];
+    // The mean of `oak_leaves`, in linear light.
+    const GREEN: [f64; 3] = [0.040154, 0.140566, 0.027255];
     // The shapes: a leaf's texels and how light each is.
     const SHAPES: [&[(usize, usize, f64)]; 5] = [
         &[(0, 0, 1.16), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 0.82)],
@@ -675,14 +676,13 @@ fn forest_leaves() -> Vec<Rgba> {
         }
     }
     // In linear light, the mean of each channel the green's.
-    let linear = |v: u8| ((f64::from(v) / 255.0 + 0.055) / 1.055).powf(2.4);
     let srgb = |v: f64| (255.0 * (1.055 * v.powf(1.0 / 2.4) - 0.055)).round() as u8;
     let mut out = vec![[0, 0, 0, 255]; N * N];
     for (c, warmth) in [0.5, 0.0, -0.5].into_iter().enumerate() {
         let of = |&(light, warm): &(f64, f64)| light * light * (1.0 + warmth * warm);
         let mean = texels.iter().map(of).sum::<f64>() / texels.len() as f64;
         for (texel, own) in out.iter_mut().zip(&texels) {
-            texel[c] = srgb(linear(GREEN[c]) * of(own) / mean);
+            texel[c] = srgb(GREEN[c] * of(own) / mean);
         }
     }
     out

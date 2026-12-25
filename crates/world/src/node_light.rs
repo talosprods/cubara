@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use cubara_voxel::{
     under_a_roof, BlockRegistry, CellLight, Channel, Chunk, ChunkLight, LightPass, NodeChunk,
-    MAX_LIGHT,
+    MAX_LIGHT, UNDER_LEAVES,
 };
 
 use crate::coarse_light::{coarse_sky, CellTop};
@@ -81,16 +81,26 @@ impl NodeLight<'_> {
     /// from the tops each level has anyway. A node with one light everywhere
     /// shows that light on these faces too, whatever their depth: asking
     /// cell by cell for them alone would take the short way from most nodes.
+    ///
+    /// **Where a wood stands up** (`docs/BIOMES.md` §8.3) it is nowhere darker over the
+    /// land than under its crowns, and the land darkens from there: the level beside draws
+    /// the trees one by one, and one sees in between them.
     pub(crate) fn covered(&self, x: i32, y: i32, z: i32) -> CellLight {
-        let over_the_top = match self {
+        let sky = match self {
             NodeLight::Uniform(all) => return *all,
-            NodeLight::Fine(fine) => fine.floor + y - fine.bare_top(x, z),
+            NodeLight::Fine(fine) => covered_sky(fine.floor + y - fine.bare_top(x, z)),
             NodeLight::Coarse(coarse) => {
-                let top = coarse.top(x, z);
-                coarse.corner[1] + y - top.water.map_or(top.ground, |water| water.max(top.ground))
+                let (row, top) = (coarse.corner[1] + y, coarse.top(x, z));
+                let highest = top.water.map_or(top.ground, |water| water.max(top.ground));
+                let sky = covered_sky(row - highest);
+                if top.ground > top.land {
+                    let under_leaves = (row - top.land).min(0) - SHADE;
+                    sky.max(covered_sky(under_leaves))
+                } else {
+                    sky
+                }
             }
         };
-        let sky = covered_sky(over_the_top);
         CellLight {
             sky,
             parent_sky: sky,
@@ -262,6 +272,9 @@ impl Fine<'_> {
 
 /// The last level that draws a wood's trees as trees.
 const MODELS_TO: u32 = 2;
+
+/// How many levels of the daylight a wood's crowns take.
+const SHADE: i32 = (MAX_LIGHT - UNDER_LEAVES) as i32;
 
 /// How many cells beyond the node's own a coarse node's light asks the tops
 /// of: one for the cells its faces read, and as far as light goes sideways

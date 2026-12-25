@@ -19,6 +19,8 @@ const MOST: i32 = MAX_LIGHT as i32;
 pub struct CellTop {
     /// The top block it draws.
     pub ground: i32,
+    /// The top block of its land: lower, where a wood stands up on it.
+    pub land: i32,
     /// The highest block of its water, wherever its ground is.
     pub water: Option<i32>,
 }
@@ -27,6 +29,7 @@ impl From<&CellGround> for CellTop {
     fn from(cell: &CellGround) -> Self {
         Self {
             ground: cell.top,
+            land: cell.ground,
             water: cell.water_top,
         }
     }
@@ -129,8 +132,12 @@ mod tests {
             for z in -7..=7 {
                 for x in -7..=7 {
                     let ground = rng.within(-12, 20);
-                    let water = (rng.within(0, 3) == 0).then(|| rng.within(-10, 20));
-                    tops.insert([x, z], CellTop { ground, water });
+                    let top = CellTop {
+                        ground,
+                        land: ground,
+                        water: (rng.within(0, 3) == 0).then(|| rng.within(-10, 20)),
+                    };
+                    tops.insert([x, z], top);
                 }
             }
             let top = |[x, z]: [i32; 2]| tops[&[x, z]];

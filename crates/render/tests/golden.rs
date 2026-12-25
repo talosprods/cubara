@@ -9814,8 +9814,8 @@ fn a_wood_from_inside() {
     let wooded = Wooded::new();
     let shot = Shot {
         camera: Some((
-            glam::DVec3::new(8.5, 21.6, 8.5),
-            glam::Vec3::new(0.7, 0.02, 0.7),
+            glam::DVec3::new(335.5, 26.6, -344.5),
+            glam::Vec3::new(0.0, 0.02, -1.0),
         )),
         ..Shot::default()
     };

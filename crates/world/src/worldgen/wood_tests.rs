@@ -223,7 +223,12 @@ fn a_job_works_its_trees_out_once() {
     ] {
         let oak = blocks.oak.expect("an oak");
         let mut in_trees = 0;
-        for chunk in (0..12).map(|k| [k * 7 - 40, 30 - k * 5]) {
+        // In a wood here and there; elsewhere where a tree stands.
+        let gen = world.generator();
+        let has_a_tree =
+            |c: &[i32; 2]| gen.wood().is_some() || gen.tree_site(c[0], c[1], blocks).is_some();
+        let apart = (0..240).map(|k| [k * 7 % 80 - 40, 30 - k * 5 % 60]);
+        for chunk in apart.filter(has_a_tree).take(12) {
             let [x0, z0] = chunk.map(|c| c * size);
             let job = world.generator();
             let job = job.tiled([x0 - 22, z0 - 22], [x0 + size + 22, z0 + size + 22]);

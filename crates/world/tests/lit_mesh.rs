@@ -1092,3 +1092,71 @@ fn under_a_wood_every_level_lies_in_the_same_shade() {
         assert!(level > 0 || shades[15] + shades[14] > held / 10, "no sun");
     }
 }
+
+/// **A wood that stands up is no black wall where a node ends** (`docs/BIOMES.md` §8.3):
+/// beside a level that draws its trees one by one, one sees the side of what stands on the
+/// next node's cells, and no row of it is darker than it is under the crowns. The land
+/// under it darkens from there, a level a block, as everywhere.
+#[test]
+fn a_wood_that_stands_up_is_no_black_wall() {
+    use cubara_voxel::{MAX_LIGHT, UNDER_LEAVES};
+    use cubara_world::coarse_light::CellTop;
+    let (world, registry, blocks) = a_wood();
+    let land = FactsCache::new(blocks, &registry);
+    let snapshot = world.snapshot();
+    let (x, z) = places::rings(16, 60)
+        .find(|&(x, z)| snapshot.generator().is_wooded(x, z))
+        .expect("a wood within 960 blocks of the origin");
+    let mid = NodeKey::containing(ChunkCoord::from_block(x, world.column(x, z).surface, z), 3);
+    let nodes = (0..12).map(|k| [k % 2, k / 4 - 1, k / 2 % 2]);
+    let nodes: Vec<NodeKey> = nodes
+        .map(|by| NodeKey::new(3, [0, 1, 2].map(|k| mid.pos[k] + by[k])))
+        .collect();
+    let w = mid.extent_chunks();
+    let (mut deep_in_the_wood, mut in_the_land) = (0, [0; 16]);
+    for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
+        let Some(geometry) = &built.geometry else {
+            continue;
+        };
+        for quad in geometry.mesh.quads().filter(|q| !q[0].is_latent()) {
+            let (d, out) = match quad[0].face() {
+                Face::PosX => (0, 0),
+                Face::NegX => (0, -w),
+                Face::PosZ => (2, 0),
+                Face::NegZ => (2, -w),
+                Face::PosY | Face::NegY => continue,
+            };
+            let at = [0, 1, 2, 3].map(|k| place(&built, quad[k]));
+            let low = [0, 1, 2].map(|k| at.iter().map(|p| p[k]).min().expect("four"));
+            // The cell before the face at its lowest row, and at each of its corners.
+            for (v, p) in quad.iter().zip(at) {
+                let mut front = p;
+                front[d] += out;
+                let along = 2 - d;
+                front[along] -= if p[along] > low[along] { w } else { 0 };
+                front[1] -= i32::from(p[1] > low[1]);
+                let top = CellTop::from(&snapshot.cell_ground(front[0], front[2], w));
+                // (Without a wood on it, or where nothing covers the face, no matter.)
+                if top.ground == top.land || front[1] > top.ground {
+                    continue;
+                }
+                let under_the_land = (top.land - front[1]).max(0) as u32;
+                let least = u32::from(UNDER_LEAVES).saturating_sub(under_the_land);
+                let deep = (top.ground - front[1]) as u32;
+                assert_eq!(
+                    v.sky(),
+                    least.max(u32::from(MAX_LIGHT).saturating_sub(deep)),
+                    "{:?}: at {front:?}, {deep} under the top of a wood",
+                    built.node
+                );
+                if front[1] <= top.land {
+                    in_the_land[v.sky() as usize] += 1;
+                } else {
+                    deep_in_the_wood += usize::from(v.sky() == least);
+                }
+            }
+        }
+    }
+    println!("{deep_in_the_wood} corners deep in a wood; in the land by light {in_the_land:?}");
+    assert!(deep_in_the_wood > 100 && in_the_land[0] > 0);
+}
