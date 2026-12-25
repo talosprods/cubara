@@ -129,10 +129,11 @@ fn a_drop_goes_up_and_comes_back_into_the_water() {
                     throws += 1;
                 }
                 (Some([_, y]), None) => {
-                    // The last seen of it is a hundredth of a second old, and
-                    // the picture ends two blocks under the water.
+                    // The last seen of it is up to a twelfth of a second old,
+                    // for it goes to nothing on its way in, and the picture
+                    // ends two blocks under the water.
                     let ends = f64::max(-below, -2.0);
-                    let step = 0.12 + 0.01 * (2.0 * 16.0 * (most - ends)).sqrt();
+                    let step = 0.12 + 0.08 * (2.0 * 16.0 * (most - ends)).sqrt();
                     assert!(
                         (y - ends).abs() < step,
                         "{kind:?}: gone at {y} over the water"
@@ -260,8 +261,10 @@ fn where_nothing_falls_nothing_changes() {
     renderer.apply_node_updates([], [over]);
     assert_eq!(seen(&mut renderer, 5.0), 0, "drops of water not drawn");
 
+    // The same chunk meshed anew, its fall gone.
     put(&mut renderer, foot, 8);
-    put(&mut renderer, foot, 0);
+    let calm = sea_node(NODE, [0; 3], sea_quad_at(SURFACE, Vec::new()));
+    renderer.apply_node_updates([], [calm]);
     assert_eq!(seen(&mut renderer, 5.0), 0, "drops of a fall that is gone");
 }
 

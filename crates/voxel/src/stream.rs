@@ -431,8 +431,6 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             if top.zip(beside).is_some_and(|(a, b)| (a - b).abs() <= 16) {
                 continue;
             }
-            // Whether the water it falls into lies lower than this row.
-            let mut lifted = false;
             let [low_a, low_b, high_a, high_b] = [(a, false), (b, false), (a, true), (b, true)]
                 .map(|([ax, az], upper)| {
                     let at = [x + ax, z + az];
@@ -447,7 +445,6 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                         None => self.wall([x, z], [out[0], out[2]], y),
                     };
                     let mut foot = if foot.high < floor {
-                        lifted = true;
                         Corner {
                             high: floor,
                             ..self.wall([x, z], [out[0], out[2]], y)
@@ -469,17 +466,16 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                 });
             if low_a.1.high < high_a.1.high || low_b.1.high < high_b.1.high {
                 push(water, face, looks, [low_a, low_b, high_b, high_a]);
-                // Water that has come down on bare ground and not run on yet;
-                // else a wall that ends on the ground is the sheet's rim. And
-                // of the rows of a fall only the lowest comes down on water.
+                // It comes down on water, or on bare ground it has not run on
+                // over yet: not on a ledge that it falls past.
                 let on_ground = ground && beside.is_none();
                 let onto = if on_ground {
-                    if top.is_some() || below != Is::Solid {
+                    if below != Is::Solid {
                         continue;
                     }
                     Some(16 * y)
                 } else {
-                    beside.filter(|_| !lifted)
+                    beside
                 };
                 if let Some((foot, kind)) = self.splash(p, out, onto) {
                     let [a, b] = if foot {
@@ -1012,7 +1008,7 @@ mod tests {
                 .filter(|q| q[0].1.face() == Face::PosX)
                 .flat_map(|[low, _, _, high]| [low.0, high.0])
                 .collect();
-            let (mut feet, mut lips) = (0, 0);
+            let (mut feet, mut lips) = (0i32, 0i32);
             for splash in &mesh.splashes {
                 assert_eq!(splash.looks, 0, "down the steps");
                 let [x, y, z] = splash.at;
@@ -1033,7 +1029,11 @@ mod tests {
                 }
                 assert!(edges.contains(&[x, y, 6 * 16]), "{splash:?} on no edge");
             }
+            // One of each a step, however many rows its wall has. What the
+            // chunk holds of the first and the last is only the one or the
+            // other.
             assert!(feet > 0 && lips > 0, "steps of {rise}: {feet}, {lips}");
+            assert!((feet - lips).abs() <= 1, "{rise}: {feet}, {lips}");
         }
     }
 
@@ -1071,6 +1071,8 @@ mod tests {
     fn it_splashes_on_stone() {
         let mesh = laid(|p| match p {
             [_, ..=3, _] => "stone",
+            // A ledge that it falls past.
+            [6, 6, 5] => "stone",
             [5, 4..=9, 5] => "falls",
             _ => "",
         });

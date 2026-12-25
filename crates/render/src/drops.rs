@@ -93,7 +93,7 @@ impl Drops {
         }
     }
 
-    /// `id`'s places from now on, its corner at the block `origin`.
+    /// `id`'s places in place of any it had, its corner at the block `origin`.
     pub(crate) fn insert(
         &mut self,
         queue: &wgpu::Queue,
