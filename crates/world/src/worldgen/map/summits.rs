@@ -243,7 +243,7 @@ pub(super) struct Place {
     pub x: f64,
     pub z: f64,
     node: [i64; 2],
-    kind: usize,
+    pub(super) kind: usize,
 }
 
 /// A summit that stands alone.
