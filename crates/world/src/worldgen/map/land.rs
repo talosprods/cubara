@@ -1004,7 +1004,7 @@ impl LandField {
     /// at further: the answer is then some value over it.
     fn group_reach(&self, x: f64, z: f64, enough: f64) -> f64 {
         let place = |v: f64| (v / GROUP_WIDE).floor() as i64;
-        // The nearest place of all first: well inside an island it stands.
+        // The cell of the nearest place first: on an island that is enough.
         let (a, b) = (place(x + 0.5 * GROUP_WIDE), place(z + 0.5 * GROUP_WIDE));
         let cell = (a.div_euclid(STAND_SIDE), b.div_euclid(STAND_SIDE));
         let away = |a: i64, b: i64| {
