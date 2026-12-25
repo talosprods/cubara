@@ -65,7 +65,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     let hour = face_light(turn(in.normal, in.turn));
     let lamp = select(in.light, ITS_OWN_LIGHT, (in.face & SHINES) != 0u);
     out.light = seen_light(out.sky, hour)
-        + LAMP_COLOUR * lamp_light(lamp, hour, out.sky, 1.0, turned);
+        + lamp_colour(lamp, hour, out.sky, 1.0, turned);
     return out;
 }
 

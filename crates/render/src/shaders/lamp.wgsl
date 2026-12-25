@@ -5,16 +5,22 @@
 // (`ChunkArena::encode_lamps`); `mesh.wgsl`'s own, which every other node is
 // drawn by, is byte for byte what it was. And the water's (`water.wgsl`).
 
-// Fire: every lamp in the game is one. What it lights is 1.6 times as bright as
+// Fire: every lamp in the game is one. What it lights is half as bright again as
 // noon on level ground: one torch makes a piece of a cave readable, and a few
 // blocks on the rest stays dark.
-const LAMP_COLOUR: vec3<f32> = vec3<f32>(2.32, 1.66, 0.98);
+const LAMP_COLOUR: vec3<f32> = vec3<f32>(2.32, 1.55, 0.80);
 
-// How much of that a face shows that gives the light itself, a torch's flame or
-// a furnace's mouth: 1 in 1.6, noon's strength. With all of it a flame's red is
-// at its top and only its green goes on, and the orange burns out to a lemon
-// yellow.
-const FLAME: f32 = 0.625;
+// A face that gives the light itself, a torch's flame or a furnace's mouth, is as
+// bright as noon and no more. In the light it gives, a flame's red would be at its
+// top with only the green going on: its orange burns out to a lemon yellow.
+const FLAME_COLOUR: vec3<f32> = vec3<f32>(1.45, 1.04, 0.61);
+
+// The light of lamps on a corner of a block, or of a thing that lies or stands
+// somewhere: `lamp_light` in the colour of what it is.
+fn lamp_colour(packed1: u32, hour: vec3<f32>, sky: f32, shade: f32, turned: f32) -> vec3<f32> {
+    let glow = ((packed1 >> 22u) & 1u) == 1u;
+    return select(LAMP_COLOUR, FLAME_COLOUR, glow) * lamp_light(packed1, hour, sky, shade, turned);
+}
 
 // How much lamp light a corner shows, 0 to 1. `packed1` is the vertex's word
 // 1 (`cubara_voxel::Vertex::with_block_light`: the level in bits 18-21, the
@@ -36,5 +42,5 @@ fn lamp_light(packed1: u32, hour: vec3<f32>, sky: f32, shade: f32, turned: f32) 
     // daylight turns into the level above's: that level draws no lamp (§9.4).
     // A face that gives the light itself does neither: it is as bright as its
     // fire at every distance.
-    return room * select(level * shade * (1.0 - turned), FLAME * level, glow);
+    return room * select(level * shade * (1.0 - turned), level, glow);
 }

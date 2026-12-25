@@ -138,7 +138,7 @@ pub(crate) fn lamp_wgsl() -> String {
 const LAMP_EDIT: (&str, &str) = (
     "    out.light = seen_light(sky, block_light(face)) * lit_ao;",
     "    out.light = seen_light(sky, block_light(face)) * lit_ao
-        + LAMP_COLOUR * lamp_light(in.packed1, block_light(face), sky, lit_ao, light_turned(metric));",
+        + lamp_colour(in.packed1, block_light(face), sky, lit_ao, light_turned(metric));",
 );
 /// `haze.wgsl`, `face.wgsl` and the far trees' fade by screen size
 /// (`fade.wgsl`, the tint's, issue #433 item 1) prepended to `far.wgsl`.
@@ -355,7 +355,7 @@ mod tests {
             "@fragment",
             "fn vs_main(",
             "fn fs_main(",
-            "out.light = seen_light(sky, block_light(face)) * lit_ao\n        + LAMP_COLOUR * lamp_light(",
+            "out.light = seen_light(sky, block_light(face)) * lit_ao\n        + lamp_colour(in.packed1",
             "fn lamp_light(",
             "const LAMP_COLOUR: vec3<f32>",
         ] {
@@ -366,34 +366,36 @@ mod tests {
             MESH_WGSL.matches("@location(").count(),
             "the pixel is handed more than without a lamp"
         );
-        for word in ["lamp_light", "LAMP_COLOUR"] {
+        for word in ["lamp_light", "lamp_colour", "LAMP_COLOUR"] {
             assert!(!MESH_WGSL.contains(word), "mesh.wgsl knows of `{word}`");
         }
     }
 
-    /// A lamp has the colour of fire, what it lights is 1.6 times as bright as
+    /// A lamp has the colour of fire, what it lights is half as bright again as
     /// noon on level ground, and its flame as bright as noon (`docs/LIGHT.md`
-    /// §6.4): brighter, and the flame burns out to yellow.
+    /// §6.4): any brighter, and the flame burns out to yellow.
     #[test]
     fn a_lamp_lights_in_the_colour_of_fire_and_its_flame_is_as_bright_as_noon() {
         let source = lamp_wgsl();
-        let after = |name: &str, end: char| {
-            let from = source.split_once(name).map(|c| c.1);
-            from.and_then(|c| c.split_once(end)).expect("a number").0
-        };
-        let numbers = after("const LAMP_COLOUR: vec3<f32> = vec3<f32>(", ')');
-        let flame: f32 = after("const FLAME: f32 = ", ';').parse().expect("a share");
-        let numbers = numbers.split(',').map(|n| n.trim().parse::<f32>());
-        let numbers: Vec<f32> = numbers.collect::<Result<_, _>>().expect("numbers");
-        let [r, g, b] = numbers[..] else {
-            panic!("{numbers:?} is no colour");
-        };
-        assert!(r > g && g > b, "{numbers:?} is not the colour of fire");
-        let bright = |c: glam::Vec3| c.dot(glam::vec3(0.2126, 0.7152, 0.0722));
         let noon = crate::aggregate::face_light(glam::Vec3::Y, &crate::Sky::at(0.5));
-        let lit = bright(glam::vec3(r, g, b)) / bright(noon);
-        assert!((1.5..1.7).contains(&lit), "{lit} times noon's light");
-        let flame = flame * lit;
+        let bright = |c: glam::Vec3| c.dot(glam::vec3(0.2126, 0.7152, 0.0722));
+        // How many times as bright as noon.
+        let of_noon = |name: &str| {
+            let from = source.split_once(&format!("const {name}: vec3<f32> = vec3<f32>("));
+            let (numbers, _) = from.and_then(|c| c.1.split_once(')')).expect("a colour");
+            let numbers = numbers.split(',').map(|n| n.trim().parse::<f32>());
+            let numbers: Vec<f32> = numbers.collect::<Result<_, _>>().expect("numbers");
+            let [r, g, b] = numbers[..] else {
+                panic!("{name}: {numbers:?} is no colour");
+            };
+            assert!(
+                r > g && g > b,
+                "{name}: {numbers:?} is not the colour of fire"
+            );
+            bright(glam::vec3(r, g, b)) / bright(noon)
+        };
+        let (lit, flame) = (of_noon("LAMP_COLOUR"), of_noon("FLAME_COLOUR"));
+        assert!((1.4..1.6).contains(&lit), "{lit} times noon's light");
         assert!(
             (0.93..1.07).contains(&flame),
             "a flame of {flame} times noon's"
