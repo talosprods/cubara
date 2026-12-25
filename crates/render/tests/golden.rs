@@ -7444,8 +7444,8 @@ fn daylight_picture(water: bool, sky: u32, lighting: Lighting) -> Option<Frame> 
 /// (design §6.3): a floor whose corners hold level 14, 13 or 12 is `0.8^2.2`
 /// as bright in linear light for each level under 15, against the same floor
 /// at 15 -- which is the floor every picture had before there was light.
-/// Under the cave's floor a level makes no difference any more: 5 and 0 are
-/// one picture, dark and not black. Water dims with its light too.
+/// Under the cave's floor a level makes no difference any more: 3 and 0 are
+/// one picture, nearly black and not a hole. Water dims with its light too.
 #[test]
 fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
     let picture = |water: bool, sky: u32| daylight_picture(water, sky, clear_hour(None));
@@ -7465,19 +7465,19 @@ fn a_level_of_daylight_is_four_fifths_of_the_brightness() {
             );
         }
     }
-    let (five, none) = (
-        middle_light(&picture(false, 5).expect("a GPU"), 32),
+    let (three, none) = (
+        middle_light(&picture(false, 3).expect("a GPU"), 32),
         middle_light(&picture(false, 0).expect("a GPU"), 32),
     );
     for c in 0..3 {
         assert!(
-            (five[c] - none[c]).abs() < 0.002,
-            "channel {c}: level 5 is {five:?} and level 0 {none:?}"
+            (three[c] - none[c]).abs() < 0.05 * none[c],
+            "channel {c}: level 3 is {three:?} and level 0 {none:?}"
         );
         let floor = none[c] / full[c];
         eprintln!("the darkest cave, channel {c}: {floor} of full daylight");
         assert!(
-            (0.02..0.25).contains(&floor),
+            (0.003..0.008).contains(&floor),
             "channel {c}: the darkest cave is {floor} of full daylight"
         );
     }

@@ -765,8 +765,19 @@ fn mesh_faces_with(
     };
     let springs = with_springs_running(world, registry, node, chunk, block);
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
-    let may_be_solid =
-        |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
+    // Where a skirt may be needed: beside a neighbour that may be solid, and in
+    // a chunk only over its own rock. Where the chunk has air there itself, a
+    // neighbour that is solid beside that air draws its own face to it, at
+    // whichever level it is, so there is no crack to close and the strip would
+    // hang in the open: a slab under each step of a cave's roof on a border.
+    let may_be_solid = |gx: i32, gy: i32, gz: i32| {
+        let size = cubara_voxel::Chunk::SIZE as i32;
+        let hangs = node.level == 0 && {
+            let [x, y, z] = [gx, gy, gz].map(|v| v.clamp(0, size - 1) as usize);
+            !blocks.is_solid(chunk.get(x, y, z))
+        };
+        !hangs && border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any)
+    };
     // The light its faces stand in (`docs/LIGHT.md` §6.1), where there is
     // light to work out: asked for cell by cell, and only for the cells a
     // face reads.

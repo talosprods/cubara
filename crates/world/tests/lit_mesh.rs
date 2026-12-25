@@ -479,13 +479,14 @@ fn held_to_the_rule(built: &BuiltNode, light: &mut WorldLight) -> [usize; 4] {
                 step[k] = outward;
                 steps.push(step);
             }
-            // A skirt hangs from a wall on the border over cells that have
-            // no face of their own, in the wall's light: there is no block
-            // behind it, and it has no light of its own to hold to.
+            // A skirt goes into the rock under a wall, and none hangs in the
+            // open: a slab under a cave's roof, in the light of no cell.
             let behind: [i32; 3] = std::array::from_fn(|k| front[k] - normal[k]);
-            if !light.solid(behind) {
-                continue;
-            }
+            let node = built.node;
+            assert!(
+                light.solid(behind),
+                "{node:?}: nothing behind a face at {p:?}"
+            );
             // A face on a node's border is drawn wherever the mesher is not
             // sure its neighbour covers it: where rock does, it is held to
             // the light such a face is given.
@@ -588,6 +589,57 @@ fn every_corner_is_the_mean_of_the_open_cells_that_touch_it() {
             "{name}: only {daylit} corners over the land"
         );
     }
+}
+
+/// The blocks that `quad` of `built` is the face of. One that has no height until
+/// two levels turn into each other is the face of none.
+fn behind(built: &BuiltNode, quad: &[Vertex]) -> Vec<[i32; 3]> {
+    let normal = quad[0].face().normal();
+    let at: Vec<[i32; 3]> = quad.iter().map(|&v| place(built, v)).collect();
+    let along = |k: usize| {
+        let low = at.iter().map(|p| p[k]).min().expect("four corners");
+        let high = at.iter().map(|p| p[k]).max().expect("four corners");
+        match normal[k] {
+            n if n > 0.0 => low - 1..low,
+            n if n < 0.0 => low..low + 1,
+            _ => low..high,
+        }
+    };
+    let mut blocks = Vec::new();
+    for x in along(0) {
+        for y in along(1) {
+            blocks.extend(along(2).map(|z| [x, y, z]));
+        }
+    }
+    blocks
+}
+
+/// **Nothing hangs in the open under a cave's roof**: behind every face a chunk
+/// draws there is a block. In a gallery whose roof goes up and down the skirt of a
+/// step that lies on a chunk's border is a slab in the air, which a torch shows.
+#[test]
+fn behind_every_face_of_a_gallery_there_is_a_block() {
+    let (_, registry, blocks) = setup();
+    let world = World::over_test_land(DEFAULT_SEED).with_cracks();
+    let gen = WorldGen::over_test_land(DEFAULT_SEED).with_cracks();
+    let mut faces = 0;
+    for end in places::gallery(&gen).expect("a gallery by the origin") {
+        let [x, y, z] = end.map(|v| v.floor() as i32);
+        let c = ChunkCoord::from_block(x, y, z);
+        let nodes = nodes_of([c.x - 1, c.y - 1, c.z - 1], [c.x + 1, c.y + 1, c.z + 1]);
+        for built in meshed(&world, &registry, blocks, &nodes, None) {
+            let mesh = built.geometry.as_ref().map(|geometry| &geometry.mesh);
+            for quad in mesh.into_iter().flat_map(|mesh| mesh.quads()) {
+                for [x, y, z] in behind(&built, quad) {
+                    let (node, face) = (built.node, quad[0].face());
+                    let solid = world.is_solid_at(x, y, z, blocks);
+                    assert!(solid, "{node:?}: {face:?} of nothing at {x} {y} {z}");
+                    faces += 1;
+                }
+            }
+        }
+    }
+    assert!(faces > 2_000, "only {faces} faces of a block");
 }
 
 /// The level whose light is nearest what is drawn `t` of the way from a
