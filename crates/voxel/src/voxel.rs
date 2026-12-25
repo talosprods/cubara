@@ -114,33 +114,23 @@ struct WaterCell {
     /// not water, else 0. On a top face every corner is lowered by it, on a
     /// side face the two upper corners; a bottom face has none.
     drop: u8,
-<<<<<<< HEAD
     /// The corners that stay at the top of the cell all the same
     /// ([`meet_higher_water`]), a bit each: 1 for a step along the slice's `u`
     /// and 2 for one along its `v`, counted together.
     up: u8,
-    /// The light of the cell the face looks into: one light a face, since
-    /// water has no shade to lay it smooth with (`docs/LIGHT.md` §6.2).
-    light: CellLight,
-=======
     /// The light of the cell the face looks into. Of daylight one level a
     /// face, since water has no shade to lay it smooth with, and a wide sea
     /// stays one quad (`docs/LIGHT.md` §6.2). Of a lamp's a level a corner, as
     /// a block's face has it: a pond beside a torch would show each of its
     /// blocks as a square of its own.
     light: CornerLight,
->>>>>>> origin/main
 }
 
 const NO_WATER_FACE: WaterCell = WaterCell {
     sign: 0,
     drop: 0,
-<<<<<<< HEAD
     up: 0,
-    light: CellLight::DARK,
-=======
     light: CornerLight::NONE,
->>>>>>> origin/main
 };
 
 /// What a node's mesh needs to morph toward the next coarser level of detail
@@ -1309,16 +1299,11 @@ fn push_water_quad(
     };
     let top = verts.iter().map(|c| c[1]).max().unwrap_or(0);
     let start = mesh.vertices.len() as u32;
-<<<<<<< HEAD
-    for c in &verts {
+    for (k, c) in verts.iter().enumerate() {
+        let lit = light.at(k);
         let bit = u8::from(c[u] > i) + 2 * u8::from(c[v] > j);
         let up = cell.up >> bit & 1 == 1;
         let drop = if (d == 1 || c[1] == top) && !up {
-=======
-    for (k, c) in verts.iter().enumerate() {
-        let lit = light.at(k);
-        let drop = if d == 1 || c[1] == top {
->>>>>>> origin/main
             cell.drop as u32
         } else {
             0
