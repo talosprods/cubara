@@ -10322,7 +10322,8 @@ down to the pool below, and that is all (`what_is_dug_at_a_ford_stays_small`, on
 `the_river_in_a_canyon_is_at_rest`).
 
 *At a lip* the higher pool ends over whatever is lower beside it. Under water that is the ford; dry
-ground there is as high as the higher pool, or a film of its water would run over the sand.
+ground there is as high as the higher pool, on the floor and at a wall's foot (`Under::held`), or a
+film of its water would run out over the sand.
 
 *In steep land* the valley may stand many blocks over the pool. A floor goes down from it by two
 blocks a column at the most (`COMES_DOWN`), in bare rock, however short the way in: 46 blocks in

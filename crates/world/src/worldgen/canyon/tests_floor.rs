@@ -1510,12 +1510,15 @@ fn it_hangs_nowhere(c: &Floored, w: &Waters) {
     );
 }
 
+/// A world's seed, a cell of its canyons, which one of that cell, and places in it.
+type Places = (u64, (i64, i64), usize, &'static [[i32; 2]]);
+
 /// Places of the game's own land where this went wrong once: an arm round an islet with a
 /// count of its own, in three canyons; two waters beside each other of which one was
 /// counted with a river that comes in; a lip where the count of another river begins, and
 /// one that runs on over a wall's foot; and the edges of floors in steep land, where the
 /// valley stands up to 160 blocks over its river.
-const PLACES: [(u64, (i64, i64), usize, &[[i32; 2]]); 8] = [
+const PLACES: [Places; 8] = [
     (
         DEFAULT_SEED,
         (1, -2),
