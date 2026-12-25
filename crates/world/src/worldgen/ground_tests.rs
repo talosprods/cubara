@@ -15,6 +15,7 @@ use super::{
     places, Cover, GroundLayer, TerrainBlocks, WorldGen, PICKED_GROUND, SEA_LEVEL, SOIL_DEPTH,
 };
 use crate::far::{self, PatchKey};
+use crate::node::NodeKey;
 
 fn assets() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
@@ -625,6 +626,47 @@ fn a_wide_quad_is_the_land_under_it() {
         }
     }
     assert!(named.len() >= 5, "only {named:?} were named");
+}
+
+/// **A coarse node's sand is sand under its top row too.** A node asks nothing of a
+/// row deeper than any loose ground lies; every row above that it must ask, or a
+/// desert's sides are the land's own soil from afar.
+#[test]
+fn a_coarse_node_in_the_desert_has_no_soil() {
+    let registry = blocks();
+    let terrain = terrain(&registry);
+    let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
+    let table = Arc::clone(gen.surfaces().expect("biomes"));
+    let desert = |x: i32, z: i32| {
+        gen.surface_height(x, z) > SEA_LEVEL + 8
+            && table.get(gen.surface_at(x, z)).top == table.sand()
+    };
+    // A node of level 1 with desert all over it and round it.
+    let round = [-4, 8, 16, 24, 36];
+    let [x, z] = (0..200 * 200)
+        .map(|k| [(k % 200 - 100) * 384, (k / 200 - 100) * 384])
+        .find(|&[x, z]| {
+            round
+                .iter()
+                .all(|&i| round.iter().all(|&j| desert(x + i, z + j)))
+        })
+        .expect("a desert");
+    let pos = [x, gen.surface_height(x + 16, z + 16), z].map(|v| v.div_euclid(32));
+    let node = NodeKey { level: 1, pos };
+    let chunk = gen.generate_aniso(
+        node.world_origin(),
+        node.extent_chunks(),
+        node.cell_height_blocks(),
+        terrain,
+    );
+    let (mut sand, mut soil) = (0, 0);
+    for k in 0..16 * 16 * 16 {
+        let block = chunk.get(k % 16, k / 256, k / 16 % 16);
+        sand += u32::from(block == table.sand());
+        soil += u32::from(block == terrain.soil || block == terrain.grass);
+    }
+    assert!(sand > 0, "no sand in the node at {x}, {z}");
+    assert_eq!(soil, 0, "{sand} of sand in the node at {x}, {z}");
 }
 
 /// The table holds every ground the files name, and the far face can name each.
