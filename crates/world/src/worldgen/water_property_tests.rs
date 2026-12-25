@@ -1318,8 +1318,8 @@ fn at_rivers(gen: &WorldGen, hydro: &Hydro, near: &mut Near, l: &Lake, at: [i32;
 }
 
 /// What a square holds: the places where a lake's water meets a river and where a
-/// basin's does, the dry columns beside the shores of each with the pits among them, and
-/// its lakes that hold water.
+/// basin's does, the dry columns beside the shores of each with the pits among them (a lake
+/// under a basin's water has no shore), and its lakes that hold water.
 struct Square {
     lakes: Vec<Meeting>,
     basins: Vec<Meeting>,
@@ -1370,7 +1370,7 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
         }
     }
     let t0 = std::time::Instant::now();
-    let (mut lshore, mut census) = (Vec::new(), Census::default());
+    let (mut lshore, mut own_shore, mut census) = (Vec::new(), Vec::new(), Census::default());
     for l in &lakes {
         let mut pts = shore(l, ((l.r / 40.0) as usize).clamp(24, 160));
         pts.retain(inside);
@@ -1395,6 +1395,10 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
         // (0.85 of the radius on the mean, 1 / 0.66 long and 1 / 1.3 wide.)
         let area = std::f64::consts::PI * (0.85 * l.r).powi(2) / (0.66 * 1.3);
         census.most = census.most.max(drawn as f64 / area);
+        // (A lake that lies under a basin's water has the basin's shore and none of its own.)
+        if c.water_top <= top {
+            own_shore.extend(&pts);
+        }
         lshore.extend(pts);
     }
     eprintln!("lakes' shores: {:.1} s", t0.elapsed().as_secs_f64());
@@ -1416,7 +1420,7 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
     let out = Square {
         lakes: places_of_meeting(gen, &lshore),
         basins: places_of_meeting(gen, &bshore),
-        lake_pits: pits_round(gen, &lshore),
+        lake_pits: pits_round(gen, &own_shore),
         basin_pits: pits_round(gen, &bshore),
         census,
     };
@@ -1664,6 +1668,16 @@ fn the_river_that_leaves_the_lake_of_fault_c_runs_on() {
             m.line[0].z
         );
     }
+    // What the bank takes of the lake there.
+    let l = all[0].lake;
+    let tiles = shore_tiles(&l, [x - 128, z - 128, x + 128, z + 128]);
+    let took: usize = side_by_side(&gen, &tiles, |hydro, near, &(l, x, z)| {
+        at_rivers(&gen, hydro, near, &l, [x, z]).drawn_in
+    })
+    .into_iter()
+    .sum();
+    println!("{name}: the bank took {took} columns of the lake");
+    assert!((1..400).contains(&took), "{name}: {took} columns of bank");
 }
 
 /// **A coarse cell of the bank is not the lake's** (§12.32): round fault C a cell of 2, 4 or

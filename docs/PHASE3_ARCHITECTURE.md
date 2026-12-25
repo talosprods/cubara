@@ -10805,8 +10805,8 @@ is a wall of water.
 3. **No dry ground beside a lake lies under its level.** Every column of a bank, and every dry
    column of the shore the lake lifts (`SHORE_LIFT_REACH`, 14 blocks), stands at the lake's level at
    least; a cave opened in it again, and the seal that keeps water from standing beside air left
-   one block of ground between the lake and a dry pit 6 deep (fault C, in the first form of
-   the bank; a lake's shore had it anywhere). Such a column knows the level it holds back
+   one block of ground between the lake and a dry pit (fault C, in the first form of the bank:
+   180 columns, 2 to 40 blocks under the lake; a lake's shore could have one anywhere). Such a column knows the level it holds back
    (`Column::bank`), and no cave is carved in it from that level down 4 blocks (`RIVER_SEAL`): what
    lies above the level keeps its caves, whose floor is then the lake's level, and deeper ones
    keep a roof.
@@ -10828,7 +10828,9 @@ is a wall of water.
    the narrowest such quad.
 7. **Not in it.** Where a river falls steeply into or out of still water the river itself steps
    by more than a block between two columns: that is the waterfall (`docs/WATER_FLOW.md`, `MOUNTAINS.md`
-   §6; fault A), not built here. BASINPITS
+   §6; fault A), not built here, so the notch ends as a lip of water over the drop. And **a basin has
+   no shore in the rule**: a cave can still open a dry pit under a basin's water behind one block of
+   ground, as it could before (the counter prints how many).
 8. **Measured** (`the_still_water_beside_rivers_measured`; a fault is still water and a river two
    blocks apart or more within four columns; the numbers are in the pull request). In the suite
    `no_still_water_stands_two_blocks_off_a_river_beside_it` asks two squares of 16 km for no
