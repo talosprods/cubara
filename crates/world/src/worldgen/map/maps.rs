@@ -44,6 +44,7 @@ use crate::worldgen::canyon::calm::{self, Calm, Calms};
 use crate::worldgen::canyon::ground::{ground_alone, Patch};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
 use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
+use crate::worldgen::climate::{Climate, ClimateRules, KeptClimate};
 use crate::worldgen::hydro::{bed_height, Hydro};
 use crate::worldgen::layers::{Layers, Squares};
 use crate::worldgen::SEA_LEVEL;
@@ -118,6 +119,8 @@ pub struct Maps {
     /// ([`with_cracks`](Maps::with_cracks)). The maps read nothing of it: it stands
     /// here because they are what every reader of one world shares.
     cracks: bool,
+    /// The climate of the squares last asked column by column.
+    kept_climate: KeptClimate,
     /// These maps themselves, for what makes a canyon's record: the river query
     /// takes a share of the maps. Weak, so the maps do not keep themselves.
     me: Weak<Maps>,
@@ -329,8 +332,37 @@ impl Maps {
             basin_levels: Default::default(),
             layers: layers.then(Layered::default),
             cracks,
+            kept_climate: Default::default(),
             me: me.clone(),
         })
+    }
+
+    /// Maps of the same land for a world with biomes (`docs/BIOMES.md`): the
+    /// climate by [`ClimateRules::BIOMES`], so the water on them too. Made anew
+    /// with every other switch as it stands here.
+    pub fn with_biomes(&self) -> Arc<Self> {
+        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
+        let mut rules = self.land.rules();
+        rules.climate = true;
+        Self::build_on(
+            self.seed,
+            self.steep.anew(),
+            KEEP,
+            self.reach,
+            [lakes, canyons, layers, self.cracks],
+            rules,
+        )
+    }
+
+    /// The numbers the climate of these maps is made with.
+    pub fn climate_rules(&self) -> ClimateRules {
+        ClimateRules::of(self.land.rules().climate)
+    }
+
+    /// The climate at one column, from the squares kept for it. For an area
+    /// take a [`ClimateView`](crate::worldgen::climate::ClimateView).
+    pub fn climate_at(&self, x: i32, z: i32) -> Climate {
+        self.kept_climate.at(self, x, z)
     }
 
     pub fn seed(&self) -> u64 {
@@ -511,6 +543,7 @@ impl Maps {
             .as_ref()
             .map(|v| move |x: i32, z: i32| v.ground_lod(x, z));
         let wenv = WaterEnv {
+            rules: self.climate_rules(),
             ground0: ground0
                 .as_ref()
                 .map(|f| f as &(dyn Fn(i32, i32) -> i32 + Sync)),

@@ -47,10 +47,15 @@ pub(super) const CRACK_ROOM: u64 = 746;
 /// How high the floor lies where they meet.
 pub(super) const CRACK_FLOOR: u64 = 747;
 
+/// The bend of a biome's border, three octaves of the temperature's and of the
+/// wetness's (`biome.rs`).
+pub(super) const BEND_T_SALT: u64 = 1140;
+pub(super) const BEND_WET_SALT: u64 = 1150;
+
 /// The salts held by streams that keep theirs where they are used, whole ranges
 /// where a salt counts on by map level, by octave or by edge.
 #[cfg(test)]
-const ELSEWHERE: [(std::ops::RangeInclusive<u64>, &str); 26] = [
+const ELSEWHERE: [(std::ops::RangeInclusive<u64>, &str); 28] = [
     (1..=4, "the coast's bends, `map/land.rs`"),
     (10..=20, "the land's octaves, `map/land.rs`"),
     (31..=42, "the steepness, `map/steepness.rs`"),
@@ -73,6 +78,8 @@ const ELSEWHERE: [(std::ops::RangeInclusive<u64>, &str); 26] = [
     (1110..=1112, "the warmth, `climate.rs`"),
     (1121..=1122, "the wetness's warp, `climate.rs`"),
     (1130..=1132, "the wetness, `climate.rs`"),
+    (1140..=1142, "the bend of a biome's temperature, `biome.rs`"),
+    (1150..=1152, "the bend of a biome's wetness, `biome.rs`"),
     (2101..=2101, "a canyon's kind, `canyon/mod.rs`"),
     (2102..=2102, "its size, `canyon/mod.rs`"),
     (2103..=2103, "its shape, `canyon/mod.rs`"),

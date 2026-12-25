@@ -15,6 +15,9 @@ use cubara_voxel::{
 
 use crate::noise::fbm3;
 
+pub mod biome;
+#[cfg(test)]
+mod biome_tests;
 pub mod canyon;
 mod caves;
 pub mod climate;
@@ -989,6 +992,9 @@ pub struct WorldGen {
     /// The caves along the cracks, in a world that has them instead of the noise's
     /// ([`with_cracks`](Self::with_cracks)).
     cracks: Option<CrackCaves>,
+    /// The table of biomes, in a world that has them
+    /// ([`with_biomes`](Self::with_biomes)). Off in the game.
+    biomes: Option<std::sync::Arc<biome::Biomes>>,
     /// Set by [`over_test_land`](Self::over_test_land): the height is the old
     /// land's frozen formula (`test_land.rs`), the maps are not asked.
     #[cfg(feature = "test-land")]
@@ -1088,9 +1094,35 @@ impl WorldGen {
             rock,
             columns: None,
             cracks,
+            biomes: None,
             #[cfg(feature = "test-land")]
             test_land: false,
         }
+    }
+
+    /// **The switch of `docs/BIOMES.md`**, off in the game until its step 8: the
+    /// climate by [`ClimateRules::BIOMES`](climate::ClimateRules::BIOMES), so
+    /// the water on it too, and a biome for every column. Without it not one bit
+    /// differs. Asked where a generator is made, before any job's share of it.
+    pub fn with_biomes(self, biomes: std::sync::Arc<biome::Biomes>) -> Self {
+        let mut with = Self::with_maps(self.seed, self.maps.with_biomes());
+        with.biomes = Some(biomes);
+        #[cfg(feature = "test-land")]
+        {
+            with.test_land = self.test_land;
+        }
+        with
+    }
+
+    /// The biome of a column, or `None` in a world without them: by the ground
+    /// this generator has there (a far patch's own for a far quad).
+    pub fn biome_at(&self, x: i32, z: i32) -> Option<biome::BiomeId> {
+        let biomes = self.biomes.as_ref()?;
+        Some(biomes.pick(
+            &self.maps.climate_at(x, z),
+            self.surface_height(x, z),
+            biome::bend_at(self.maps.seed(), x, z),
+        ))
     }
 
     /// This seed over **the old land**, the frozen formula of the picture

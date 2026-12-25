@@ -51,7 +51,7 @@ missed_names=""
 # only difference from a tree that passes clean.
 build_skeleton() {
     local root="$1"
-    mkdir -p "$root/crates/world/src/worldgen"
+    mkdir -p "$root/crates/world/src/worldgen/map"
     for c in voxel world sim server; do
         mkdir -p "$root/crates/$c/src"
         printf '// selftest: nothing here trips any rule.\npub fn nothing() {}\n' \
@@ -128,6 +128,7 @@ check_fixture rule1_trig "$ARCH_SCRIPT" crates/sim/src/lib.rs offending.rs "floa
 check_fixture rule1_float_fn "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "a non-portable float function"
 check_fixture rule1_pins_everywhere "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "a recorded result of the world that only Linux checks"
 check_fixture rule3_climate_inputs "$ARCH_SCRIPT" crates/world/src/worldgen/climate.rs offending.rs "the climate reads a river, lake or the network"
+check_fixture rule3_water_before_biomes "$ARCH_SCRIPT" crates/world/src/worldgen/map/maps.rs offending.rs "the maps or the climate read a biome"
 check_fixture rule2_static "$ARCH_SCRIPT" crates/server/src/lib.rs offending.rs "global mutable state"
 check_fixture rule2_test_land_module "$ARCH_SCRIPT" crates/world/src/worldgen/mod.rs offending.rs "the picture tests' old land compiled into the game"
 check_fixture rule2_test_land_dep "$ARCH_SCRIPT" crates/server/Cargo.toml offending.toml "the picture tests' old land switched on outside the tests"

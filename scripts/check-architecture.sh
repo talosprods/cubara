@@ -183,6 +183,15 @@ if [ -f crates/world/src/worldgen/climate.rs ]; then
         | report "Rule 3" "the climate reads a river, lake or the network -- they are made from the climate (#361 decision 2, #353); read the land field and map level 0 heights only"
 fi
 
+# ── Rule 3 — the water is made before the biomes (docs/BIOMES.md §4.1) ──────
+# Land makes the climate, land and climate make the water, all three make the
+# biome. So nothing under `worldgen/map/` reads a biome or what the water beside
+# a column gives it, and the climate reads no biome.
+grep -rn --include='*.rs' -E "worldgen::biome|super::biome|\b(biome_at|soak_at|Biomes|BiomeId)\b" \
+        crates/world/src/worldgen/map crates/world/src/worldgen/climate.rs 2>/dev/null \
+    | grep -v -E ':[0-9]+:[[:space:]]*//' \
+    | report "Rule 3" "the maps or the climate read a biome -- biomes are made from them (BIOMES.md §4.1)"
+
 # ── Rule 5 — one wgpu instance, one set of flags ────────────────────────────
 # `crates/render/src/instance.rs` decides the instance flags: full validation in
 # debug builds, and no indirect-call validation in release, which was 17% of
