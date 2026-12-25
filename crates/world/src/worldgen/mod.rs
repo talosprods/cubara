@@ -4274,15 +4274,17 @@ pub(crate) mod tests {
 
     #[test]
     fn mountains_have_cliffs() {
-        // Ridged, not rolling: somewhere a single step sideways climbs several
-        // blocks at once. This is content, and the cliffs are the rock
-        // layers' (#531): the game's ground without rock is smooth by design
-        // (no step of two blocks in 90,000 columns round the origin), so the
-        // test runs on the rock world, and the game gets it when the rock is
-        // switched on (#519).
-        let (_, gen) = worlds().remove(1);
-        let steepest = places::cliff(&gen, 32, 250, 5);
-        assert!(steepest.is_some(), "no step of 5 blocks within 12 km");
+        // Ridged, not rolling: the flanks of the game's mountains have faces that climb more
+        // than fifty degrees. This is content, and the faces are the rock layers' (#531): the
+        // maps' land without them has none.
+        let seed = maps_seed(DEFAULT_TEST_SEED);
+        let maps = [
+            map::maps::Maps::new(seed),
+            map::maps::Maps::for_the_game(seed),
+        ];
+        let [was, is] = maps.map(|m| places::steepest(&WorldGen::with_maps(DEFAULT_TEST_SEED, m)));
+        let least = places::FACE[1];
+        assert!(is.0 >= least && was.0 < least, "{was:?} -> {is:?}");
     }
 
     #[test]
@@ -4704,15 +4706,15 @@ pub(crate) mod tests {
 
     /// The corners the ground tests walk on `gen`, found by rule: the dry
     /// land nearest the origin, three places of ground that varies by at
-    /// least 40, 20 and 10 blocks within 64 (nearest first), the first cliff
-    /// (a step of 5) where the world has one, three summits and four wide
-    /// pits. Each search stops at its first place, on a coarse lattice.
+    /// least 40, 20 and 10 blocks within 64 (nearest first), a face of rock
+    /// where the world has one, three summits and four wide pits. Each search
+    /// but those of the mountains stops at its first place, on a coarse lattice.
     pub(crate) fn ground_corners(gen: &WorldGen) -> Vec<(i32, i32)> {
         let mut corners = vec![places::dry_land(gen)];
         for relief in [40, 20, 10] {
             corners.extend(places::steep_place(gen, 128, relief));
         }
-        corners.extend(places::cliff(gen, 32, 250, 5));
+        corners.extend(places::face(gen));
         corners.extend(places::peaks(gen, 3));
         corners.extend(places::pits(gen, 4));
         corners.dedup();
@@ -7862,10 +7864,20 @@ pub(crate) mod tests {
     #[test]
     fn the_flooded_fraction_of_a_4_km_square() {
         let gen = WorldGen::new(0);
-        // Round a coast, found by rule: the sea is a continent's, thousands
+        // By a coast, found by rule: the sea is a continent's, thousands
         // of blocks across, so a square at the origin may be all land or
-        // all sea.
+        // all sea. Its middle lies 1,000 blocks inland, for a square round a
+        // place on the shore is half sea by itself (0.42 to 0.52 of it on five
+        // seeds, and 0.20 to 0.34 that far in).
         let (cx, cz) = places::coast(&gen, 96);
+        let inland = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .find(|&(dx, dz)| {
+                gen.plane_height(cx - 96 * dx, cz - 96 * dz) < SEA_LEVEL - 2
+                    && gen.plane_height(cx + 96 * dx, cz + 96 * dz) > SEA_LEVEL + 3
+            });
+        let (dx, dz) = inland.expect("land behind the shore");
+        let (cx, cz) = (cx + 1000 * dx, cz + 1000 * dz);
         let (mut wet, mut all) = (0u32, 0u32);
         for z in (cz - 2000..cz + 2000).step_by(8) {
             for x in (cx - 2000..cx + 2000).step_by(8) {

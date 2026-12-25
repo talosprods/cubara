@@ -88,8 +88,9 @@ fn without_the_switch_not_one_block_changes_on_every_system() {
     assert_eq!(
         got,
         // (0x0e78_009a_f43f_1a09 and 0x580e_2772_901a_029e before the caves lay along
-        // cracks, `WORLDGEN_VERSION` 16, #535; 0x280a_bac3_e92a_f900 for the canyon's
-        // land before it had a floor of its own, 17, #348. The other has no canyon.)
+        // cracks, `WORLDGEN_VERSION` 16, #535; 0x280a_bac3_e92a_f900 for the canyon's land
+        // before the ground beside a river was rounded once where a canyon lifts it, #630.
+        // This land has no floors in its canyons and no mountains of #357: neither moved it.)
         [0x0798_5dd8_a72d_e30c, 0xea85_6f2e_ee97_675a],
         "the world changed"
     );

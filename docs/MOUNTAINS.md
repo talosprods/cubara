@@ -487,7 +487,7 @@ anything. Everything follows from the seed and the place.
 |---|---|---|---|
 | The rock: a column of a tile | 14.6 to 29 ns | measured [R §12.15] | step 1, `--bench worldgen` |
 | The rock: a region of map levels 2 and 3 | from 6 to between 8 and 10 ms | 40 to 75% more in the prototype [R §12.21.8] | step 1 |
-| The rock: a chunk column; a node of level 1; of level 2 | 1.3 times one without the rock; -; 1.35 | measured at the same 160 places of two seeds beside `main`, the maps' regions made: 1.14, 1.11 and 1.18 times (1.81, 1.57 and 3.17 ms, GitHub's machine) [M]. It was 4 times, until the search for the river line that pulls a point lowest had a bound that holds in the rock and the rock's tilt was worked out once an area | step 1 |
+| The rock: a chunk column; a node of level 1; of level 2 | 1.3 times one without the rock; -; 1.35 | measured at the same 160 places of two seeds beside `main`, the maps' regions made: 1.13, 1.11 and 1.23 times (1.51, 1.28 and 2.51 ms, GitHub's machine) [M]. It was 4 times, until the search for the river line that pulls a point lowest had a bound that holds in the rock and the rock's tilt was worked out once an area | step 1 |
 | The cut: a column within 512 of a main river | 25 ns; 16 over a young range, 0 elsewhere | a canyon's wall, which looks up the same things, adds under 29 [R]; two columns in three of a young range lie that near | step 3 |
 | So a tile of 32 x 32 in a young range | 46 µs, with rock and valleys | 1,024 x 45 ns | step 3 |
 | A region of map level 1 / 2 / 3 | + 0.1 / 0.4 / 0.3 ms on 14.5 / 5.8 / 6.0 | one stair a node; two table lookups a point; one distance a brook node [E] | steps 2 and 3 |

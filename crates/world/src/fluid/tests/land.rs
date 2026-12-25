@@ -526,7 +526,8 @@ fn the_river_in_a_canyon_is_at_rest() {
                     (0..9).map(move |k| (c.x + k % 3 - 1, c.z + k / 3 - 1))
                 };
                 let mut columns: BTreeSet<_> = fords.iter().flat_map(round).collect();
-                columns.extend(some_columns(&land.world, &cells, 8, |own| own.pool));
+                // A narrow brook on a dry floor has little of either.
+                columns.extend(some_columns(&land.world, &cells, 16, |own| own.pool));
                 columns.extend(some_columns(&land.world, &cells, 8, |own| own.flow != 0));
                 let name = format!("{kind:?}, {floor:?}");
                 let walked = walk_at_rest(&name, &mut land, &columns);

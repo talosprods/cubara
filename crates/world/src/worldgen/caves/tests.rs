@@ -40,10 +40,10 @@ fn round(places: impl IntoIterator<Item = (i32, i32)>) -> Vec<[i32; 2]> {
     places.into_iter().flat_map(nine).collect()
 }
 
-/// Dry ground: the nearest there is, and the nearest steep slope and cliff.
+/// Dry ground: the nearest there is, the nearest steep slope and a face of rock.
 fn on_land(gen: &WorldGen) -> Vec<[i32; 2]> {
     let steep = places::steep_place(gen, 128, 40);
-    let cliff = places::cliff(gen, 32, 40, 5);
+    let cliff = places::face(gen);
     round(
         [places::dry_land(gen)]
             .into_iter()

@@ -803,5 +803,7 @@ fn the_sinkholes_are_the_same_on_every_system() {
             sum = hash(sum, ground.surface.into(), is_rock);
         }
     }
-    assert_eq!((holes.len(), sum), (41, 0x49a2_3f2f_ba89_2b4f), "{sum:#x}");
+    // (41 of them, 0x49a2_3f2f_ba89_2b4f, before the mountains: #357, `WORLDGEN_VERSION` 18. The
+    // caves they open and the land they lie in are others.)
+    assert_eq!((holes.len(), sum), (33, 0x2a70_8f99_6298_41f9), "{sum:#x}");
 }
