@@ -5742,10 +5742,16 @@ mod tests {
         let (mut sim, start) = sim_at_start(PoolModel::new(4, 2));
         sim.settle(start);
         sim.check_coverage = true;
-        let eyes = low_flight(180);
+        // Six seconds: over the gentle land a world starts on since #357, three
+        // of them changed the drawn set only twice.
+        let eyes = low_flight(360);
         let shown = sim.fly(&eyes);
         // Not vacuous: the drawn set really changed while flying.
-        let changes = shown.windows(2).filter(|w| w[0] != w[1]).count();
+        let changes: Vec<usize> = (1..shown.len())
+            .filter(|&f| shown[f] != shown[f - 1])
+            .collect();
+        println!("what is shown changed at the frames {changes:?}");
+        let changes = changes.len();
         assert!(changes >= 3, "only {changes} frames changed what is shown");
     }
 
