@@ -11,7 +11,7 @@ use cubara_voxel::{BlockRegistry, Chunk, StructureRegistry};
 
 use super::biome::{Bend, BiomeId, Place, Surface, SurfaceId, Surfaces};
 use super::climate::{Climate, LAPSE};
-use super::{TerrainBlocks, WorldGen, SEA_LEVEL};
+use super::{Cover, GroundLayer, TerrainBlocks, WorldGen, SEA_LEVEL, SOIL_DEPTH};
 use crate::far::{self, PatchKey};
 
 fn assets() -> PathBuf {
@@ -63,6 +63,7 @@ fn rules_come_before_biomes() {
         let at = Place {
             surface,
             water,
+            cover: Cover::Land,
             beside: [surface, surface, beside, surface],
         };
         surfaces.get(surfaces.pick(biome, climate, at, Bend::default))
@@ -112,6 +113,89 @@ fn rules_come_before_biomes() {
         assert!(!pick(grassland, &mild, 40, None, 40 + beside).rock);
     }
     assert_eq!(top(grassland, &mild, 40, None, 40), grass);
+}
+
+/// **A canyon's own floor is the same in every land** (`docs/PHASE3_ARCHITECTURE.md`
+/// §12.21.13): sand, gravel, rubble and lush grass lie there whatever the climate, wet
+/// or dry and beside a step, in the blocks and to the depth they have in a world
+/// without biomes. Its bare wall is rock; on a bench the land's own ground lies.
+#[test]
+fn a_canyons_floor_is_its_own_in_every_land() {
+    let registry = blocks();
+    let terrain = terrain(&registry);
+    let surfaces = Arc::new(surfaces());
+    let plain = WorldGen::new(7);
+    let lands = plain.clone().with_grounds_only(surfaces.clone());
+    let place = |cover, water, step| Place {
+        surface: SEA_LEVEL + 40,
+        water,
+        cover,
+        beside: [SEA_LEVEL + 40 + step; 4],
+    };
+    let deserts = biome(&registry, "cubara:desert").0;
+    let meadows = biome(&registry, "cubara:alpine_meadow").0;
+    let mut floors = 0;
+    for cover in (0..9).map(Cover::from_u8) {
+        let own = SurfaceId::of_floor(cover);
+        floors += usize::from(own.is_some());
+        for (biome, wet, step) in [deserts, meadows]
+            .into_iter()
+            .flat_map(|b| [(b, false, 0), (b, true, 0), (b, false, 5), (b, true, -5)])
+        {
+            let water = wet.then_some(SEA_LEVEL + 42);
+            let at = place(cover, water, step);
+            let mild = climate(1200, 380, 100);
+            let wears = surfaces.pick(BiomeId(biome), &mild, at, Bend::default);
+            match (own, cover) {
+                (Some(own), _) => assert_eq!(wears, own, "{at:?} in {biome}"),
+                (None, Cover::Bare) => assert!(surfaces.get(wears).rock, "{at:?}"),
+                (None, _) => assert!(wears >= SurfaceId::COMMON || wet, "{at:?}: {wears:?}"),
+            }
+            if own.is_none() {
+                continue;
+            }
+            for depth in 0..=SOIL_DEPTH + 1 {
+                let layer = |gen: &WorldGen, wears| {
+                    gen.layer_on(wears, at.surface, cover, wet, at.surface - depth)
+                };
+                let (here, there) = (
+                    layer(&lands, wears),
+                    layer(&plain, SurfaceId::of_cover(cover)),
+                );
+                assert_eq!(here, there, "{at:?}, {depth} under it");
+                if here != GroundLayer::Stone {
+                    let block = |gen: &WorldGen| gen.loose(wears, here, &terrain);
+                    assert_eq!(block(&lands), block(&plain), "{at:?}, {depth} under it");
+                }
+            }
+        }
+    }
+    assert_eq!(floors, 6, "five loose grounds and lush grass");
+}
+
+/// The first grounds of the table are those every world has, in the terrain's own
+/// blocks: a number means the same ground with biomes and without.
+#[test]
+fn every_world_has_the_first_grounds() {
+    let registry = blocks();
+    let terrain = terrain(&registry);
+    let surfaces = surfaces();
+    for id in (0..SurfaceId::COMMON.0).map(SurfaceId) {
+        let ground = surfaces.get(id);
+        let (top, sub) = match id.loose() {
+            Some(k) => (terrain.loose[k], terrain.loose[k]),
+            None => (terrain.grass, terrain.soil),
+        };
+        assert_eq!((ground.top, ground.sub), (top, sub), "{id:?}");
+        assert_eq!(i32::from(ground.sub_depth), SOIL_DEPTH, "{id:?}");
+        // Trees stand on the land's grass and on lush grass, on nothing loose.
+        assert_eq!(ground.grows, id.loose().is_none(), "{id:?}");
+        assert_eq!(ground.turf, id.loose().is_none(), "{id:?}");
+    }
+    assert_eq!(
+        surfaces.own().next().map(|(id, _)| id),
+        Some(SurfaceId::COMMON)
+    );
 }
 
 /// Grounds that say what the world without biomes says: grass, three of soil,

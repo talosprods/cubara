@@ -199,12 +199,14 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // Updated for #535 (`WORLDGEN_VERSION` 16, `0x20B7_F58D_62DC_8BE8` before it): the
 // caves lie along cracks, and the region's chunks held some of the caves of before.
 //
-// Updated for step 3 of `docs/BIOMES.md` (`0xA297_34EE_3FBD_8123` before it):
-// **new names, nothing the script does.** Sand, red sand and gravel add three
-// blocks and three items, so the ids after them move, and the digest folds ids.
-// Checked on GitHub (run 51773967893): with those six files taken away the old
-// value comes back, with every line of code as it was then.
-const KNOWN_SURVIVAL_HASH: u64 = 0x1F1F_DA29_6ECF_A645;
+// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 17; `0xA297_34EE_3FBD_8123`
+// before it): **the world is the same, its block and item ids moved.** The assets gained
+// five blocks and their items (`cubara:sand`, `cubara:gravel`, `cubara:red_sand`,
+// `cubara:rubble`, `cubara:cracked_mud`), ids follow the sorted names, and the digest folds
+// ids. None of the five is in this world: no canyon lies near its start. Taking the ten
+// files away again gives the old value back, with every line of code as it is now (run so,
+// 2026-12).
+const KNOWN_SURVIVAL_HASH: u64 = 0xB111_71FC_06F9_3E45;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

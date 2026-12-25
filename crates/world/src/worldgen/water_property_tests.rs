@@ -6,6 +6,7 @@
 //! version: the first rivers of a seed in a fixed order, the lakes by their size, the
 //! basins by theirs. Each test says what it was seen red with in the pull request.
 
+use super::canyon::floor::Water;
 use super::hydro::{Hydro, Near, PiecePoint};
 use super::map::basin::Basin;
 use super::map::cache::RegionKey;
@@ -27,6 +28,7 @@ fn blocks() -> TerrainBlocks {
         stone: BlockId(3),
         rock: TerrainBlocks::plain_rock(BlockId(3)),
         ore: TerrainBlocks::plain_rock(BlockId(3)),
+        loose: TerrainBlocks::no_loose(BlockId(2)),
         plant: BlockId::AIR,
         water: BlockId(u16::MAX),
         moving_water: TerrainBlocks::STILL_WATER,
@@ -385,7 +387,9 @@ struct Seen {
 /// `check` says has solid ground or water at its four horizontal neighbours and under it, and
 /// above it unless it is the water's top; but for the riser of a step of a river's surface,
 /// one block, the face of its top cell over the next column's lower water (#354 decision
-/// 3). No drop is recorded in the world yet (decision 5, not built), so none is excepted.
+/// 3). A river that stands in a canyon steps down so from pool to pool (§12.21.13), where
+/// the canyon says of both columns that the water is its own. No drop is recorded in the
+/// world yet (decision 5, not built), so none is excepted.
 fn walls(
     gen: &WorldGen,
     seed: u64,
@@ -420,7 +424,9 @@ fn walls(
         let closed = |p: [i32; 3]| gen.terrain_block_at(p[0], p[1], p[2], blocks).is_some();
         let a_step = |p: [i32; 3]| {
             let next = gen.column(p[0], p[2]);
-            y == top && own.flow != 0 && next.flow != 0 && next.water_top == Some(top - 1)
+            let rivers = own.flow != 0 && next.flow != 0;
+            let pools = || in_a_pool(gen, x, z).is_some() && in_a_pool(gen, p[0], p[2]).is_some();
+            y == top && next.water_top == Some(top - 1) && (rivers || pools())
         };
         for (d, p) in [
             [x + 1, y, z],
@@ -439,14 +445,26 @@ fn walls(
             assert!(
                 closed(p),
                 "seed {seed}: water at ({x}, {y}, {z}) faces air at {p:?} (side {d}), \
-                 its column {own:?}, the other {:?}",
-                gen.column(p[0], p[2])
+                 its column {own:?} (a canyon's pool: {:?}), the other {:?} ({:?})",
+                in_a_pool(gen, x, z),
+                gen.column(p[0], p[2]),
+                in_a_pool(gen, p[0], p[2])
             );
         }
         assert!(
             y == top || closed([x, y + 1, z]),
             "seed {seed}: air over water at ({x}, {y}, {z}) under its top {top}"
         );
+    }
+}
+
+/// The level of the canyon's own river in a column where it stands (§12.21.13), blocks above
+/// the sea.
+fn in_a_pool(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
+    let (g, _) = gen.carved_at(x, z);
+    match gen.with_canyons(g, x, z).water {
+        Water::Taken(level, _) | Water::Pool(level) | Water::Joined(level, _) => Some(level),
+        _ => None,
     }
 }
 

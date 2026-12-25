@@ -34,6 +34,7 @@ fn blocks() -> TerrainBlocks {
         plant: BlockId::AIR,
         rock: std::array::from_fn(|k| BlockId(ROCK + k as u16)),
         ore: std::array::from_fn(|k| BlockId(ORE + k as u16)),
+        loose: TerrainBlocks::no_loose(BlockId(2)),
     }
 }
 

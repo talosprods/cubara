@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use super::floor::{FloorKind, Floors};
 use super::ground::{ground_in, lowest};
 use super::tests::cells_of;
 use super::walls::{self, Climb, WallPoint, Walls, A_SIDE, BANK, TERMS, THIN, TRUNK_AREA};
@@ -19,7 +20,7 @@ use crate::worldgen::{Cover, WorldGen, CONTINENT_SEED_MIX};
 /// The maps' seed of the test canyons. Its first cell, (0, -2), holds a narrow
 /// canyon across a range (range weight 0.87 under it) and a wide one on plain
 /// land (0.00).
-const SEED: u64 = 4000;
+pub(super) const SEED: u64 = 4000;
 
 /// One test canyon, in maps that have the canyons.
 pub(crate) struct Fixture {
@@ -39,7 +40,7 @@ impl Fixture {
 
     /// A generator over these maps.
     pub(crate) fn gen(&self) -> WorldGen {
-        WorldGen::with_maps(SEED ^ CONTINENT_SEED_MIX, self.maps.clone())
+        WorldGen::with_maps(self.maps.seed() ^ CONTINENT_SEED_MIX, self.maps.clone())
     }
 
     /// The ground without the canyons, 1/256 block above the sea.
@@ -141,7 +142,15 @@ pub(crate) fn fixture_with_layers(kind: Kind) -> Fixture {
     fixture_in(Maps::with_layers(SEED), kind)
 }
 
-fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
+/// Canyon `k` of cell `(ci, cj)` of `maps`.
+pub(super) fn canyon_in(maps: Arc<Maps>, (ci, cj): (i64, i64), k: usize) -> Fixture {
+    let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
+    assert!(k < plan.canyons.len(), "cell {ci} {cj} has no canyon {k}");
+    Fixture { maps, plan, k }
+}
+
+/// The test canyon of `kind` in `maps`.
+pub(super) fn fixture_in(maps: Arc<Maps>, kind: Kind) -> Fixture {
     let (ci, cj) = cells_of(&maps)[0];
     assert_eq!((ci, cj), (0, -2), "the test cell moved");
     let plan = maps.canyon_cell(ci, cj).expect("maps with canyons");
@@ -518,7 +527,7 @@ fn a_plain_wall_rises_s_a_block() {
     for g in [100 * 256, 40 * 256] {
         let lift = 400 * 256;
         let at = |x: i32, z: i32| {
-            ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0
+            ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).ground
         };
         let formula = |z: i32| {
             let term = |line: f64, l: f64| {
@@ -550,7 +559,7 @@ fn a_plain_wall_rises_s_a_block() {
             0,
             z,
         )
-        .0
+        .ground
     };
     assert_eq!(at(14) - at(13), 640);
 }
@@ -997,7 +1006,7 @@ fn a_square_reads_its_middle_where_its_corners_differ() {
     assert_eq!(corners, [Some(0), Some(0), Some(1), Some(1)]);
     assert_eq!(walls.winner(4, 4), Some(2));
     let (g, lift) = (0, 300 * 256);
-    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).0;
+    let at = |x, z| ground_in(lift, Some(&walls), &mut |x, z| walls.winner(x, z), g, x, z).ground;
     assert_eq!(at(4, 4), g, "the middle's floor");
     assert!(at(4, 1) > g, "beside it, the walls");
 }
@@ -1103,18 +1112,29 @@ fn a_tie_with_the_land_wears_the_lands_cover() {
         ([-256, -256], [256, 256]),
     );
     let wall = G0 + 3_072;
-    assert_eq!(walls.term_of(0, G0, 50, 5, 0), (wall, false), "the wall");
-    assert_eq!(walls.term_of(1, G0, 50, 5, 0), (wall, true), "the floor");
+    assert_eq!(
+        walls.term_of(0, [G0; 2], 50, 5, 0),
+        (wall, false),
+        "the wall"
+    );
+    assert_eq!(
+        walls.term_of(1, [G0; 2], 50, 5, 0),
+        (wall, true),
+        "the floor"
+    );
     let cover = walls.cover(wall, 0);
     assert_ne!(cover, Cover::Land);
-    assert_eq!(lowest(&walls, &[0], G0, wall + 1, 50, 5, 0), (wall, cover));
     assert_eq!(
-        lowest(&walls, &[0], G0, wall, 50, 5, 0),
+        lowest(&walls, &[0], [G0; 2], wall + 1, 50, 5, 0),
+        (wall, cover)
+    );
+    assert_eq!(
+        lowest(&walls, &[0], [G0; 2], wall, 50, 5, 0),
         (wall, Cover::Land)
     );
     for wins in [[0, 1], [1, 0]] {
         assert_eq!(
-            lowest(&walls, &wins, G0, i32::MAX, 50, 5, 0),
+            lowest(&walls, &wins, [G0; 2], i32::MAX, 50, 5, 0),
             (wall, Cover::Land),
             "{wins:?}"
         );
@@ -1868,7 +1888,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                             match cover {
                                 Cover::Bare => assert_eq!(wears, GroundLayer::Stone, "{at}"),
                                 Cover::Bench => assert_ne!(wears, GroundLayer::Soil, "{at}"),
-                                Cover::Land => {}
+                                _ => {}
                             }
                             cells[cover as usize] += 1;
                         }
@@ -1898,7 +1918,7 @@ fn a_cliff_is_bare_and_a_bench_is_green() {
                     match cover {
                         Cover::Bare => assert!(soil == 0.0 && grass == 0.0, "{at}: {side:?}"),
                         Cover::Bench => assert!(soil == 0.0, "{at}: {side:?}"),
-                        Cover::Land => {}
+                        _ => {}
                     }
                 }
                 quads[cover as usize] += 1;
@@ -1935,9 +1955,22 @@ fn a_canyon_is_an_obstacle() {
     // (§12.21.10; chosen, and PROVISIONAL: the owner's answer of 2026-12-21
     // is "few ways down", and not one every few hundred blocks).
     use std::collections::{BTreeSet, VecDeque};
+    //
+    // With a floor of its own in the canyon as well (§12.21.13): the rock fallen
+    // from the walls is no way up either.
     const WAY: i32 = 512;
-    for kind in [Kind::Narrow, Kind::Wide] {
-        let f = fixture(kind);
+    let of = |bottom: FloorKind| Maps::with_canyon_floors(SEED, Floors::All(bottom));
+    let worlds = [
+        Maps::with_canyons(SEED),
+        of(FloorKind::River),
+        of(FloorKind::Green),
+        of(FloorKind::Dry),
+    ];
+    for (maps, kind) in worlds
+        .into_iter()
+        .flat_map(|m| [(m.clone(), Kind::Narrow), (m, Kind::Wide)])
+    {
+        let f = fixture_in(maps, kind);
         let mut ground = WalkGround {
             f: &f,
             tiles: Default::default(),
@@ -1969,6 +2002,7 @@ fn a_canyon_is_an_obstacle() {
             }
         }
         let per_10km = ways.len() as f64 * 10_000.0 / length;
+        let kind = (kind, f.canyon().bottom);
         eprintln!(
             "{kind:?}: walked {walked} columns over {:.1} km of wall, came to {rim} rim columns in {} squares of {WAY}: {per_10km:.2} ways per 10 km",
             length / 1000.0,

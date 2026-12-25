@@ -695,25 +695,46 @@ fn stones(n: usize, tones: &[[u8; 3]], gap: [u8; 3], broken: bool, seed: u32) ->
         .collect()
 }
 
-/// The loose grounds (`docs/BIOMES.md` §7.4): sand, gravel and red sand, with the
-/// seeds and colours the canyons' floors draw them by, so the files come out the same.
-fn loose_grounds() -> [(&'static str, Vec<Rgba>); 3] {
-    let tones = [
-        [152, 144, 133],
-        [140, 133, 124],
-        [130, 124, 116],
-        [168, 161, 150],
-        [146, 120, 98],
-        [122, 117, 111],
-    ];
-    [
-        ("sand", sand([219, 202, 148], 0xCD_0001)),
-        (
-            "gravel",
-            stones(17, &tones, [100, 93, 86], false, 0xCD_0002),
-        ),
-        ("red_sand", sand([205, 133, 84], 0xCD_0003)),
-    ]
+/// What lies loose on a canyon's floor (`cubara_voxel::rock::LOOSE`).
+fn loose(k: usize) -> Vec<Rgba> {
+    let table = cubara_voxel::rock::LOOSE[k];
+    let seed = 0xCD_0001 + k as u32;
+    match table.texture {
+        "gravel" => {
+            let tones = [
+                [152, 144, 133],
+                [140, 133, 124],
+                [130, 124, 116],
+                [168, 161, 150],
+                [146, 120, 98],
+                [122, 117, 111],
+            ];
+            stones(17, &tones, [100, 93, 86], false, seed)
+        }
+        // The canyon's own rock, broken: its warm bands, a little greyer.
+        "rubble" => {
+            let tones = [
+                [188, 126, 98],
+                [174, 120, 96],
+                [160, 106, 84],
+                [178, 130, 106],
+                [152, 106, 86],
+                [170, 112, 86],
+            ];
+            stones(9, &tones, [118, 74, 58], true, seed + 0x10)
+        }
+        // Plates of dried mud, the cracks between them dark.
+        "cracked_mud" => {
+            let tones = [
+                [164, 108, 80],
+                [156, 102, 75],
+                [170, 114, 84],
+                [150, 98, 72],
+            ];
+            stones(7, &tones, [88, 54, 42], false, seed + 0x20)
+        }
+        _ => sand(table.srgb, seed),
+    }
 }
 
 /// A sapling: a thin trunk and a small crown of leaves on a transparent tile.
@@ -918,8 +939,8 @@ fn main() {
         }
     }
 
-    for (name, art) in loose_grounds() {
-        save(&dir, name, &art);
+    for (k, table) in cubara_voxel::rock::LOOSE.iter().enumerate() {
+        save(&dir, table.texture, &loose(k));
     }
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no

@@ -10248,6 +10248,115 @@ ledges at `s` 3 to 4 in both kinds, a ledge on every hard layer, `T / (s * H)` b
 asked for a combination of A and B, then approved C from the rim and the floor of the wide test
 canyon, beside A and B (12.21.2).
 
+#### 12.21.13 The floors
+
+*In the game from `WORLDGEN_VERSION` 17 (`Maps::for_the_game`; `Maps::with_canyon_floors`
+chooses another kind, for the tests and the pictures).* The rule
+of 12.21.2 lifts the land and leaves the river where it was, so what lay between the walls was
+the valley's own ground: the plain's grass from wall to wall, with the plain's trees. The owner
+saw it in the pictures and asked for something else:
+
+> *"denk zeker dat de binnenkant van de canyon eigenlijk een andere soort biome kan hebben, of
+> een brede rivier die vaak de binnenkant vult"*
+
+In English: the inside of a canyon can be a biome of its own, or a wide river that often fills
+it. "Often" is his; how often, and what the biomes are, is ours, and PROVISIONAL.
+
+**Three floors, one to a canyon** (`floor::draw`), from the seed, with the climate's wetness
+weighing in:
+
+- a **river** from wall to wall, still, up to 8 blocks deep in the wide kind and 5 in the
+  narrow: sand along the walls' feet, a broad bar of it inside each bend, and a few long
+  islands, green on top with a sandy edge. The chance of it goes from 1 in 10 in the driest
+  land to 19 in 20 in the wettest, which makes about half of all canyons;
+- a **green** floor: a river of its own of 20 to 30 blocks wide (9 to 16 in the narrow kind; as
+  wide as the one that runs in where that is wider), sand at its edge, a lush strip with trees
+  along it, and red sand from there to the walls;
+- a **dry** one, in dry land only: red sand, and along the bed the river left thin tongues of
+  gravel and here and there a patch of cracked mud. No water stands on it.
+
+On all three, fallen rock slopes up against the walls' feet in fans, never into the river's
+channel and never across the mouth of a side canyon. Sand, gravel, red sand, rubble and cracked
+mud are blocks of their own (`cubara_voxel::rock::LOOSE`), as deep as soil over the canyon's rock.
+
+**Another ground for the walls' rule to start from, and nothing more.** That rule takes a
+column's ground without canyons, `g`. Between the walls the floor hands it its own instead, with
+what it wears and how high its water stands (`Floor::under`); the walls, the plateau and the
+lifted side canyons still start from `g` and are what they were
+(`the_walls_and_the_land_are_as_they_were`). On the trunk's own floor the trunk's
+floor always goes first, also where the line of a side canyon runs on over it.
+
+**One record, four nodes a column.** The worker that makes a canyon's walls works the floor out
+once, on a lattice of 8 blocks (4 in the narrow kind), only in the cells it reaches. A node
+holds ten bytes: how far up the canyon it lies, the bed, the fallen rock, how green it is, and
+how much of the floor is the canyon's own there. A column mixes the four nodes round it in whole
+numbers. It asks no noise and no line, so a tile, a coarse cell, a far quad and a lone column
+have one answer (`it_is_the_same_from_every_question`, `it_costs_one_read_a_column_and_no_noise`).
+
+**Two lines.** Where the floor ends follows the river's own line, with its small bends: that is
+where the wall's foot is. What lies on it follows the canyon's middle, the same line without the
+small bends, so a bar of sand fills the inside of a whole bend and an island lies along the
+stream. The islands are a list, a few to a canyon, not a noise with a threshold: a noise makes
+many small ones and never says how many.
+
+**The water stands in pools,** each a block under the next one up. The rivers of 12.20 flow, and
+a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
+lake is. Where one runs over into the next the bed rises to a block under the surface from wall
+to wall, so whoever has no boat can wade across there and walk on up
+(`every_lip_can_be_waded_and_walked_up`). Where the river falls faster than its pools can follow,
+it keeps its own channel.
+
+**What runs into it.** On the floor the floor alone says what stands in a column, and the land's
+river hands its water over at the edge (`floor::Water`). That word goes ahead of what the floor does
+to the ground: in the outermost columns the land's river already has it and its banks are still the
+land's, and only from the next column on is the ground cut. Where both began in one column, a bank
+was lowered beside water that ran on by the land's rule, and the water hung over it. A side river
+may come in some blocks over the pool: then its water goes down to it over the edge of the floor, in
+each column as low as the floor may have made the bank beside it, and by two blocks a step at most. The rule alone is held for every pair of columns (`where_two_rules_of_water_meet_nothing_hangs`)
+and each canyon at every place where waters meet (`no_water_hangs`,
+`no_column_is_dry_between_two_in_the_water`): water stands over the ground beside it only at a lip,
+where the higher pool ends a block over the lower one's bank.
+
+So a side river that comes in from outside the lifted land runs on into the pool
+(`a_side_river_runs_on_into_the_water`), and so does every brook of the land that crosses a green
+floor, in a channel a block deep (`a_brook_runs_out_into_its_river`). On a dry floor the land's river
+stands still at the edge and ends against a bar a block over it, at both ends of the canyon and where
+a side river comes in (`the_rivers_end_at_its_edge`). At a wall's foot and under fallen rock no water
+of the land stands any more. A side canyon that begins on the lifted land brings none.
+
+**At a lip** two waters stand a block apart. The lower one's surface comes up to the foot of the
+higher one's side there (`voxel.rs`, `meet_higher_water`): lowered by two sixteenths as everywhere
+else, it left that much of the ford's sand bare, from far off a row of single dots across the river.
+The same goes for every step of a river of the land.
+
+**Caves.** Behind the walls lie the caves the canyon had without a floor of its own: the level a
+square's caves go by is the valley's and not the new bed's (`the_valleys_level_is_its_rivers`). No
+cave opens in the sand or in an island of such a river (`no_cave_opens_in_an_island_or_a_beach`).
+Under its bed lie eight blocks of rock over its whole width and then a dry cave, as under the sea
+(`the_rock_round_the_river_is_whole`). Out of the wall at the river a passage comes as it does out
+of any, but it does not lie open under the water a few blocks before it: the first four blocks of
+the wall are closed up to the river's level, as a lake's bank is (§12.32), and from there a cave's
+floor goes down a block a column at the most (`Water::sill`, `no_cave_lies_open_under_the_river`).
+What is dry on a floor holds back the land's own still water in the same way, where a lake's or a
+basin's bank comes to it. The land sinks onto no cave in a canyon (`no_sinkhole_lies_in_a_canyon`).
+
+**Trees** stand on the land's grass, and closer together where the floor is lush; nothing grows on
+the loose ground.
+
+**Far away** the same record gives the ground, and the far terrain wears the same blocks' mean
+colours, so a floor does not change colour where the voxels end
+(`what_lies_loose_is_drawn_as_the_reference_says`). What a column wears has one number, near and far
+(`SurfaceId`), and those of a floor come first: 0 the land's own ground, 1 to 5 what lies loose, 6 the
+lush grass. After them come the lands' own (`BIOMES.md` §7.3), which only a world with biomes has. A
+face carries the number in the five bits §12.27.2 gives it, and `far.wgsl` reads its colours, and how
+close its trees stand, from one table (`FarGrounds`).
+
+**The bounds** go down by the deepest bed (`FloorKind::deepest`) in canyons that have a floor of
+their own and nowhere else (`the_bounds_hold`).
+
+**The tests** (`canyon::tests_floor`) make each test canyon once with each floor, which takes four
+seconds, and ask all of the above of it: the names in this section are those checks.
+
 ### 12.22 What the owner decided on 21 and 22 December 2026
 
 His answers on the world, in his own words, with what follows for the land. Where an older
@@ -10903,7 +11012,7 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 | Word | Bits | |
 |---|---|---|
 | 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, which has none, is free |
-| 1 | `top:14 rise:13 surface:5` | From `BIOMES.md` step 3. The low 5 bits of `rise` on a top, which has none: `mean:5`, as in word 2 of a wall, so the rock's bits and the ground's stand in one face together |
+| 1 | `top:14 rise:13 surface:5` | `surface`: 0 the land's own ground, 1 to 6 a canyon's floor (§12.21.13), from 7 on the lands' (`BIOMES.md` §7.3). The low 5 bits of `rise` on a top, which has none: `mean:5`, as in word 2 of a wall, so the rock's bits and the ground's stand in one face together |
 | 2 | by what the face is, below | |
 
 | Word 2 | 0 to 7 | 8 to 15 | 16 to 23 | 24 to 31 |
@@ -10914,7 +11023,7 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 | Lava, kind 13 | free | free | `open` | free |
 
 - **`kind`**: 0 ground whose stone is plain, 1 water, 2 to 12 the eleven rocks, 13 lava, 14 basalt, 15 ash. **The sixteen are used up.** The next kind of ground is a `surface`, not a kind.
-- **`kind` and `surface` are both read.** `kind` is the colour of the face's stone, `surface` the colour of its ground, and `mix` says how much of each shows. So `surface` needs no rock and no volcano of its own: 27 of the 32 are in use.
+- **`kind` and `surface` are both read.** `kind` is the colour of the face's stone, `surface` the colour of its ground, and `mix` says how much of each shows. So `surface` needs no rock and no volcano of its own: 30 of the 32 are spoken for (`BIOMES.md` §10).
 - `top` in 14 bits is -8,192 to 8,191. The land spans -6,500 to 4,096, and a volcano adds 1,500 at most. A step taller than 8,191 is two faces.
 
 #### 12.27.3 What all of it may cost together

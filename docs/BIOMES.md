@@ -272,7 +272,8 @@ All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `
 
 ### 7.2 Rules that go before the biome
 
-`assets/worldgen/surfaces.ron`, the first that holds:
+`assets/worldgen/surfaces.ron`, the first that holds. Before all of them **a canyon says what it is** (`PHASE3_ARCHITECTURE.md` §12.21.13): what lies loose on
+its own floor and the lush grass there are the same in every climate, and its bare wall is rock.
 
 1. **Bed**: the column holds water. The biome's `bed`; but sand where the sea is at most 4 deep, so a beach goes on into the water.
 2. **Beach**: the ground stands at the sea's level or one block above it, `inland < 1,500`, no step of 3 beside it, and it is no swamp.
@@ -288,7 +289,9 @@ All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `
 
 ```rust
 // crates/world/src/worldgen/biome.rs
-/// Which of the world's grounds a column wears. Worked out from the files at load, never saved. Under 32 (§10).
+/// Which of the world's grounds a column wears, and which a far face names. Never saved. Under 32 (§10).
+/// Every world has the first seven: 0 the land's own, 1 to 5 what lies loose on a canyon's floor, 6 its lush grass.
+/// From 7 on a world with biomes has its own, worked out from the files at load.
 pub struct SurfaceId(pub u8);
 
 pub struct Surface { pub top: BlockId, pub sub: BlockId, pub sub_depth: u8 }
@@ -299,6 +302,8 @@ impl WorldGen {
 }
 ```
 
+- **One ground, one number.** A bed or a beach of sand or gravel is the sand or the gravel of a canyon's floor: the same block, three deep, the same number near
+  and far. A ground that is one block all the way down reads as its surface layer that deep, under water too; only grass and soil have a soil layer.
 - The table hangs in `WorldGen` as an `Arc<Surfaces>`, beside `maps`: built once from the registries, no global, no table in the `Copy`
   `TerrainBlocks` (#362 decision 5 says the same another way). The maps' climate comes with the job's tile (`WorldGen::over_tile`), as its rivers do.
 - `layer_at` takes the depth from the surface (`sub_depth`) where it has `SOIL_DEPTH` today, and `material_at` the three blocks.
@@ -440,8 +445,9 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
   lower id), and the bare rock among them goes into the share of stone a face carries already (`mix`). So a range turns greyer as it gets steeper,
   and no quad of 100 blocks stands out as a speck.
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
-  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. In use: 29 (`PHASE3_ARCHITECTURE.md` §12.27.2 takes two back: rock and volcano are the face's kind), namely ten biomes, two patches, three
-  beds, two beaches, rock, volcano, the leaves of six trees and the mixed leaves of four woods. The registry refuses the 33rd.
+  4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 30, namely the seven every world has (§7.3; sand and gravel for beds and
+  beaches are among them), ten biomes, two patches, the swamp's mud, the leaves of six trees and the mixed leaves of four woods. Bare rock has a number in the
+  generator's table that no face names: rock and volcano are the face's kind (`PHASE3_ARCHITECTURE.md` §12.27.2). The table refuses the 33rd.
 - **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). Top, side and soil become a table of 32 rows,
   1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points lie 256 blocks apart, or a quad apart where quads are wider: at most 33 x 33 points, 1.6 ms.
@@ -600,6 +606,8 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | A beach is a narrow strip just above the sea; in the cold it is gravel | wide beaches of dunes | `surfaces.ron` |
 | The wind always blows from the same side, so all ranges are dry on the same side | it turns from region to region | the shadow in `climate.rs`, as built |
 | A shore that stands a block over the sea is sand even where the sea bed beside it is deep; a cold one is gravel, under water too | sand under water everywhere the sea is shallow | `surfaces.ron` |
+| A bed and a beach lie three blocks deep, as on a canyon's floor, whatever the land beside them | as deep as that land's own ground | `Surfaces::new` |
+| A canyon's floor is the same sand, gravel and lush grass in every land | desert and forest floors that differ | `Surfaces::pick` |
 | Rock shows where the ground steps three or more **either way**: a ledge is bare, and so is the foot of a cliff | only the column that stands over the drop | `rock_step`, `Surfaces::pick` |
 | Until the woods of step 1 stand, the oaks of today grow only in the biomes whose file has trees: none on steppe, desert, tundra or meadow | oaks on all grass | `trees:` in the biome files |
 | Sand, gravel and mud are dug by hand and stay where they are when he digs under them. Volcanic rock needs a pick | they fall, as in the classic game (§17) | the block files |

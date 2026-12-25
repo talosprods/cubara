@@ -390,7 +390,8 @@ pub fn render_with_far_trees(
 /// textures are loaded under it, at every level of detail, and the far
 /// ground's colours are those textures' means under it
 /// ([`crate::far::ground_materials_in`]) -- taken from the palette and not
-/// from `far_params.materials`, of which only the soil's depth is read, so
+/// from `far_params.materials`, of which only the soil's depth is read and the
+/// grounds of the world's biomes, which only that world can name -- so
 /// a caller cannot recolour the one and forget the other (#423).
 ///
 /// And with the water that runs drawn as `water_look` says: `--water-look`,
@@ -429,7 +430,7 @@ pub fn render_hours(
     each: &mut dyn FnMut(Frame),
 ) -> Option<()> {
     let far_params = far_params.map(|p| crate::far::FarParams {
-        materials: crate::far::ground_materials_in(p.materials.soil_depth, palette),
+        materials: crate::far::in_palette(p.materials, palette),
         ..p
     });
     let nodes: Vec<MeshedNode> = meshed.into_iter().collect();

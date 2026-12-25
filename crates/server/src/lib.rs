@@ -2291,6 +2291,7 @@ impl Server {
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::AIR),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId::AIR,
             moving_water: TerrainBlocks::STILL_WATER,

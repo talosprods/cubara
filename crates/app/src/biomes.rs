@@ -6,11 +6,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use cubara_render::aggregate::Materials;
 use cubara_render::materials::Palette;
-use cubara_render::FarGrounds;
 use cubara_voxel::Face;
 use cubara_world::biome::Surfaces;
-use cubara_world::{World, WorldGen};
+use cubara_world::{World, WorldGen, SOIL_DEPTH};
 
 /// Whether the command line asks for them.
 pub fn asked_for(args: &[String]) -> Result<bool, String> {
@@ -39,26 +39,25 @@ pub fn world(world: World, biomes: bool) -> World {
     }
 }
 
-/// The colours the far terrain draws the grounds of `gen` in: none in a world
-/// without biomes.
-pub fn far_grounds(gen: &WorldGen, palette: &Palette) -> FarGrounds {
+/// What the far terrain draws the world of `gen` in, under `palette`: what every world
+/// is drawn in ([`far_streaming::far_materials`](crate::far_streaming::far_materials)),
+/// and the grounds of its biomes where it has them.
+pub fn far_materials(gen: &WorldGen, palette: &Palette) -> Materials {
+    let materials = cubara_render::far::ground_materials_in(SOIL_DEPTH as f32, palette);
     let Some(surfaces) = gen.surfaces() else {
-        return FarGrounds::default();
+        return materials;
     };
     let registry = cubara_render::load_registry();
     let texture = |id, face| registry.texture_for_face(id, face).unwrap_or("");
-    let textures: Vec<[&str; 3]> = surfaces
-        .all()
-        .iter()
-        .map(|s| {
-            [
-                texture(s.top, Face::PosY),
-                texture(s.top, Face::PosX),
-                texture(s.sub, Face::PosX),
-            ]
-        })
-        .collect();
-    cubara_render::far_grounds(&textures, palette)
+    let own = surfaces.own().map(|(id, ground)| {
+        let textures = [
+            texture(ground.top, Face::PosY),
+            texture(ground.top, Face::PosX),
+            texture(ground.sub, Face::PosX),
+        ];
+        (id.0, textures)
+    });
+    cubara_render::far::with_grounds(materials, own, palette)
 }
 
 #[cfg(test)]
@@ -85,19 +84,27 @@ mod tests {
     fn the_flag_reaches_the_world_and_the_far_colours() {
         let off = world(World::new(), false);
         assert!(off.worldgen().surfaces().is_none());
-        assert_eq!(
-            far_grounds(off.worldgen(), &Palette::default()),
-            FarGrounds::default()
-        );
+        let plain = crate::far_streaming::far_materials();
+        assert_eq!(far_materials(off.worldgen(), &Palette::default()), plain);
         let on = world(World::new(), true);
         let table = on.worldgen().surfaces().expect("grounds");
-        let colours = far_grounds(on.worldgen(), &Palette::default());
-        for (row, ground) in table.all().iter().enumerate().skip(1) {
-            assert!(
-                ground.rock || colours.0[row].top.length() > 0.0,
-                "row {row}"
-            );
+        let materials = far_materials(on.worldgen(), &Palette::default());
+        let registry = cubara_render::load_registry();
+        let mut seen = 0;
+        for (id, ground) in table.own().filter(|(_, ground)| !ground.rock) {
+            let texture = registry.texture_for_face(ground.top, Face::PosY);
+            let own = cubara_render::materials::mean_color(texture.expect("a texture"));
+            let drawn = cubara_render::far::ground_of(&materials, id.0).top;
+            assert_eq!(Some(drawn.to_array()), own, "{id:?}");
+            seen += 1;
         }
+        assert!(seen >= 10, "a ground for each biome: {seen}");
+        let every = cubara_render::far::LUSH;
+        assert_eq!(
+            materials.grounds.0[..=usize::from(every)],
+            plain.grounds.0[..=usize::from(every)],
+            "a biome recoloured a canyon's floor"
+        );
     }
 
     /// **The client's copy of its server's world wears that world's ground**: from the

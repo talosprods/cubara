@@ -526,8 +526,8 @@ fn rebase_cost_report() {
             open: 255,
             trees: 0,
             water: false,
-            surface: 0,
             rock: 0,
+            surface: 0,
             mean: 0,
         })
         .collect();
@@ -554,7 +554,6 @@ fn rebase_cost_report() {
     renderer.set_far_params(FarParams {
         hole: Some(([-160, 0, -160], [176, 48, 176])),
         materials: cubara_render::far::ground_materials(cubara_world::SOIL_DEPTH as f32),
-        grounds: Default::default(),
     });
     // Let the paced upload queue drain, as the window would over frames.
     let mut frames = 0;

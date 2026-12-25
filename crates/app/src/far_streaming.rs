@@ -315,8 +315,8 @@ pub fn far_faces_of(faces: &[far::Face]) -> Vec<FarFace> {
             open: f.open,
             trees: f.trees,
             water: f.water,
-            surface: f.surface,
             rock: f.rock,
+            surface: f.surface,
             mean: f.mean,
         })
         .collect()
@@ -350,7 +350,6 @@ pub fn to_far_params(hole: Hole, materials: Materials) -> FarParams {
     FarParams {
         hole: Some((hole.min.map(|v| v as i32), hole.max.map(|v| v as i32))),
         materials,
-        grounds: Default::default(),
     }
 }
 
@@ -1961,8 +1960,6 @@ pub struct FarStreaming {
     /// generated it, for as long as the plan holds the patch.
     trees: HashMap<PatchKey, Vec<TreeSite>>,
     materials: Materials,
-    /// The colours of the grounds a face may name, in a world with biomes.
-    grounds: cubara_render::FarGrounds,
     /// Said once when the renderer runs out of slots, not every frame.
     warned_full: bool,
     /// The world's trees, drawn on the far terrain (issue #433 item 1), and
@@ -2020,15 +2017,12 @@ impl FarStreaming {
     /// workers' patches made. A test of regions that are not made passes a
     /// generator over maps of its own.
     pub fn new(world: &WorldGen, quality: FarQuality, threads: ThreadBudget) -> Self {
-        Self {
+        let mut far = Self {
             gen: world.fresh(),
             seed: world.seed(),
             generation: 0,
             pool: Pool::new(threads.far, threads.slow),
-            plan: FarPlan {
-                gen: Some(world.fresh()),
-                ..FarPlan::new(quality, FAR_VIEW_RADIUS)
-            },
+            plan: FarPlan::new(quality, FAR_VIEW_RADIUS),
             slots: HashMap::new(),
             standin_slots: HashMap::new(),
             standing_in: HashMap::new(),
@@ -2043,11 +2037,21 @@ impl FarStreaming {
             blocks: None,
             trees: HashMap::new(),
             materials: far_materials(),
-            grounds: crate::biomes::far_grounds(world, &Default::default()),
             warned_full: false,
             far_trees: None,
             density_told: false,
-        }
+        };
+        far.show(world);
+        far
+    }
+
+    /// **Which world it shows**, a new far terrain's and one's that is handed another:
+    /// the generators of its workers and of its plan, and the colours of its ground.
+    fn show(&mut self, world: &WorldGen) {
+        self.gen = world.fresh();
+        self.plan.gen = Some(world.fresh());
+        self.materials = crate::biomes::far_materials(world, &Default::default());
+        self.seed = world.seed();
     }
 
     /// **Let the mesh pool's idle workers generate patches too** (the
@@ -2136,10 +2140,7 @@ impl FarStreaming {
         self.trees.clear();
         self.pool.clear();
         self.generation += 1;
-        self.gen = world.fresh();
-        self.plan.gen = Some(world.fresh());
-        self.grounds = crate::biomes::far_grounds(world, &Default::default());
-        self.seed = world.seed();
+        self.show(world);
     }
 
     /// Nothing generating, and the selection up to date with what has
@@ -2906,8 +2907,7 @@ mod tests {
             let has = |gen: &WorldGen| gen.surfaces().is_some();
             assert_eq!(has(&far.gen), biomes, "its workers'");
             assert_eq!(far.plan.gen.as_ref().map(has), Some(biomes), "its plan's");
-            let plain = cubara_render::FarGrounds::default();
-            assert_eq!(far.grounds != plain, biomes, "its colours");
+            assert_eq!(far.materials != far_materials(), biomes, "its colours");
         }
     }
 
@@ -3218,6 +3218,10 @@ mod tests {
         // A wall can be taller than the field: the world's mesh draws it as
         // faces one above the other, none taller than the renderer holds.
         assert_eq!(far::FACE_MAX_RISE, cubara_render::FAR_MAX_RISE);
+        // Lush grass, and how much closer its trees stand.
+        assert_eq!(cubara_render::far::LUSH, far::LUSH);
+        let closer = cubara_render::far::LUSH_TREES;
+        assert_eq!(closer, cubara_world::LUSH_TREES as f32);
         // And the renderer's face is the world's, field for field. The world's
         // is taken apart whole: a field added to it does not compile here
         // until it is compared.
@@ -3225,16 +3229,16 @@ mod tests {
         // The land has no canyon and may have no water or trees: faces that do.
         let mut theirs = patch.faces.clone();
         let odd = [
-            (3, true, 0, 0, 0),
-            (0, false, 8, 31, 31),
-            (200, false, 1, 4, 7),
+            (3, true, 0, (0, 0)),
+            (0, false, 8, (4, 31)),
+            (200, false, 1, (31, 4)),
         ];
-        for (face, (trees, water, rock, mean, surface)) in patch.faces.iter().zip(odd) {
+        for (face, (trees, water, rock, (surface, mean))) in patch.faces.iter().zip(odd) {
             theirs.push(far::Face {
                 trees,
                 water,
-                surface,
                 rock,
+                surface,
                 mean,
                 ..*face
             });
@@ -3255,16 +3259,18 @@ mod tests {
                 open,
                 trees,
                 water,
-                surface,
                 rock,
+                surface,
                 mean,
             } = theirs;
             assert_eq!(ours.dir as usize, dir as usize);
             assert_eq!((ours.i0, ours.j0, ours.i1, ours.j1), (i0, j0, i1, j1));
             assert_eq!((ours.top, ours.rise, ours.border), (top, rise, border));
             assert_eq!((ours.mix, ours.open, ours.trees), (mix, open, trees));
-            assert_eq!((ours.water, ours.rock, ours.mean), (water, rock, mean));
-            assert_eq!(ours.surface, surface);
+            assert_eq!(
+                (ours.water, ours.rock, ours.surface, ours.mean),
+                (water, rock, surface, mean)
+            );
         }
         assert_eq!(to_far_faces(&patch), faces[..patch.faces.len()]);
         assert!(faces.len() <= cubara_render::far::FAR_MAX_FACES);

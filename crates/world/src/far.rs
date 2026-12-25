@@ -29,6 +29,7 @@
 
 use crate::far_rock::{Beds, Rock};
 use crate::far_trees::FarTree;
+use crate::worldgen::biome::SurfaceId;
 use crate::worldgen::map::maps::lod_level;
 use crate::{TerrainBlocks, WorldGen};
 
@@ -657,6 +658,10 @@ fn highest_sample(gen: &WorldGen, key: PatchKey, i: i32, j: i32) -> i32 {
     ) + 1
 }
 
+/// [`QuadGround::surface`] of the land's grass on a canyon's lush floor, where
+/// [`LUSH_TREES`](crate::LUSH_TREES) times as many trees stand.
+pub const LUSH: u8 = SurfaceId::LUSH.0;
+
 /// What a quad's faces show besides their height, from what level 0 shows
 /// over the same ground ([`WorldGen::ground_faces`]), in 255ths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -680,11 +685,11 @@ pub struct QuadGround {
     /// far terrain tints a top by where its trees are no longer drawn one by
     /// one (issue #433 item 1). 0 in a world without trees.
     pub trees: u8,
-    /// **The ground the quad wears** ([`WorldGen::surface_at`]), 0 in a world
-    /// without biomes: whose colours the surface's and the soil's share of
-    /// [`top`](Self::top) and [`sides`](Self::sides) are drawn in
-    /// (`docs/BIOMES.md` §10). Bare rock is not named here: it is the stone's
-    /// share, in the face's own colour of rock.
+    /// **The ground the quad wears** ([`WorldGen::top_wears`],
+    /// `docs/BIOMES.md` §10): whose colours the surface's and the soil's share of
+    /// [`top`](Self::top) and [`sides`](Self::sides) are drawn in, and how close
+    /// its trees stand. Bare rock is not named here: it is the stone's share, in
+    /// the face's own colour of rock.
     pub surface: u8,
 }
 
@@ -1179,9 +1184,6 @@ pub struct Face {
     /// drawn standing in it by the voxels, and tints the far water as it
     /// would the ground (`a_fading_wood_keeps_its_colour_out_to_20_km`).
     pub water: bool,
-    /// The ground the face's quad wears ([`QuadGround::surface`]); 0 for
-    /// water.
-    pub surface: u8,
     /// **The colour of the face's stone** (§12.21.9): 0 for plain stone, else
     /// one more than the index into `cubara_voxel::rock::ROCKS` of the
     /// rock the face shows -- the layer of its top block for a top,
@@ -1189,6 +1191,9 @@ pub struct Face {
     /// the bands' edges). Always 0 for a face that shows no stone, and for
     /// water.
     pub rock: u8,
+    /// **The ground the face wears** ([`QuadGround::surface`], a [`SurfaceId`]): 0 for
+    /// the land's own, and for a face that shows nothing of another's own.
+    pub surface: u8,
     /// How much of the mean of all rock is in that colour, of
     /// [`MEAN_WHOLE`](crate::far_rock::MEAN_WHOLE) (`docs/ROCK_LAYERS.md` §3); the rest
     /// is the rock's own. A far face in rock that winds covers more beds than one, and
@@ -1338,6 +1343,20 @@ fn push_face(faces: &mut Vec<Face>, mut face: Face) {
     faces.push(face);
 }
 
+/// Which ground a face that shows the share `mix` of the surface block and of soil
+/// names, on a quad that wears `surface`: none (0) where it shows nothing of that
+/// ground's own. The soil under a ground every world has is the land's own, so such a
+/// one is named only for its surface block.
+fn named(mix: [u8; 2], surface: u8) -> u8 {
+    let biomes = surface >= SurfaceId::COMMON.0;
+    let shown = mix[0] > 0 || (biomes && mix[1] > 0);
+    if shown {
+        surface
+    } else {
+        0
+    }
+}
+
 /// Whether a face that shows the share `mix` of the surface block and of soil shows
 /// any stone.
 pub(crate) fn shows_stone(mix: [u8; 2]) -> bool {
@@ -1464,9 +1483,9 @@ fn mesh_walls(
                 open: shown.top_open,
                 trees: shown.trees,
                 water,
-                surface: shown.surface,
                 rock,
                 mean,
+                surface: named(shown.top, shown.surface),
             });
         }
     }
@@ -1502,7 +1521,12 @@ fn mesh_walls(
             let rock = rock
                 .filter(|_| !wet && shows_stone(g.sides[d]))
                 .and_then(|rock| rock.wall([i, j], [oi, oj], lower));
-            (g.sides[d], g.side_open[d], g.surface, rock)
+            // (A side has no trees: lush grass is grass there.)
+            let surface = match named(g.sides[d], g.surface) {
+                LUSH => 0,
+                surface => surface,
+            };
+            ((g.sides[d], surface), g.side_open[d], rock)
         };
         for line in 0..=N as i32 {
             // The wall on this line beside quad `k` of the run, if any:
@@ -1545,16 +1569,16 @@ fn mesh_walls(
                     k += 1;
                     continue;
                 };
-                let (dir, top, rise, border, water, (mix, open, surface, rock)) = this;
+                let (dir, top, rise, border, water, ((mix, surface), open, rock)) = this;
                 let foot = top - rise as i32;
                 // The wall goes on along the run where the next is the same one.
                 let goes_on = |next: usize| {
                     let Some(next) = wall(next) else {
                         return false;
                     };
-                    let (.., (next_mix, next_open, next_surface, next_rock)) = next;
+                    let (.., (shows, next_open, next_rock)) = next;
                     (next.0, next.1, next.2, next.3, next.4) == (dir, top, rise, border, water)
-                        && (next_mix, next_open, next_surface) == (mix, open, surface)
+                        && (shows, next_open) == ((mix, surface), open)
                         && match (rock, next_rock) {
                             (None, None) => true,
                             (Some(rock), Some(next)) => {
@@ -1586,8 +1610,8 @@ fn mesh_walls(
                     open,
                     trees: 0,
                     water,
-                    surface,
                     rock,
+                    surface,
                     mean,
                 };
                 match rock {
@@ -3915,6 +3939,7 @@ mod block_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
@@ -4296,8 +4321,8 @@ mod block_tests {
                 open: 255,
                 trees: 0,
                 water: false,
-                surface: 0,
                 rock: 0,
+                surface: 0,
                 mean: 0,
             }),
             "{flat:?}"
@@ -4329,8 +4354,8 @@ mod block_tests {
             open: 255,
             trees: 0,
             water: false,
-            surface: 0,
             rock: 0,
+            surface: 0,
             mean: 0,
         };
         assert_eq!(inner, vec![wall(0, 16), wall(16, 32)]);
@@ -4994,12 +5019,12 @@ mod water_tests {
     fn a_wet_quad_keeps_the_trees_that_stand_in_it() {
         let key = PatchKey::new(4, 0, 0);
         let wooded = QuadGround {
-            surface: 0,
             top: [200, 100],
             top_open: 90,
             sides: [[150, 40]; 4],
             side_open: [120; 4],
             trees: 77,
+            surface: 0,
         };
         // Wooded ground west of quad line 16, bare ground east of it; a lake
         // at 20 over both, with one island at (20, 20).
@@ -5311,6 +5336,7 @@ mod join_tests {
             stone: BlockId(3),
             rock: TerrainBlocks::plain_rock(BlockId(3)),
             ore: TerrainBlocks::plain_rock(BlockId(3)),
+            loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
             water: BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,

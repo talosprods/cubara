@@ -844,8 +844,8 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
         open: 255,
         trees: 0,
         water: true,
-        surface: 0,
         rock: 0,
+        surface: 0,
         mean: 0,
     }];
     let far = cubara_render::far::FarPatch {
@@ -857,7 +857,6 @@ fn the_far_water_is_the_voxels_water_where_they_meet() {
     renderer.set_far_params(cubara_render::far::FarParams {
         hole: None,
         materials: cubara_render::far::ground_materials(cubara_world::SOIL_DEPTH as f32),
-        grounds: Default::default(),
     });
     // Past the join: the eye is 40 blocks over the water.
     renderer.set_water_view(cubara_render::WaterView {

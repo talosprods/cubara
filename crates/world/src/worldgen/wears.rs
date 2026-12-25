@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
-use super::biome::{bend_at, Bend, BendView, BiomeId, Place, SurfaceId, Surfaces};
+use super::biome::{bend_at, Bend, BendView, BiomeId, Place, Surface, SurfaceId, Surfaces};
 use super::climate::{Climate, ClimateView};
-use super::{Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS};
+use super::{Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, SOIL_DEPTH};
 
 /// The widest area a job keeps the points of its bend for, blocks a side
 /// (chosen: the nodes' and the finer far patches' areas; beyond it the columns
@@ -112,12 +112,9 @@ impl WorldGen {
     }
 
     /// **What the column `(x, z)` wears** (§7.3): the one answer for a block, a
-    /// coarse cell, a far quad and a tree. [`SurfaceId::PLAIN`] in a world
-    /// without biomes.
+    /// coarse cell, a far quad and a tree. In a world without biomes what the
+    /// canyons make of it ([`SurfaceId::of_cover`]).
     pub fn surface_at(&self, x: i32, z: i32) -> SurfaceId {
-        if self.surfaces.is_none() {
-            return SurfaceId::PLAIN;
-        }
         self.wears_over(x, z, self.ground_at(x, z), None)
     }
 
@@ -131,7 +128,7 @@ impl WorldGen {
         biome: Option<BiomeId>,
     ) -> SurfaceId {
         if self.surfaces.is_none() {
-            return SurfaceId::PLAIN;
+            return SurfaceId::of_cover(own.cover);
         }
         let beside = GROUND_DIRECTIONS.map(|[dx, dz]| self.ground_at(x + dx, z + dz).surface);
         self.wears(
@@ -139,6 +136,7 @@ impl WorldGen {
             Place {
                 surface: own.surface,
                 water: own.water,
+                cover: own.cover,
                 beside,
             },
             biome,
@@ -149,7 +147,7 @@ impl WorldGen {
     /// `biome` where the caller has asked for its whole area at once.
     pub(super) fn wears(&self, [x, z]: [i32; 2], at: Place, biome: Option<BiomeId>) -> SurfaceId {
         let Some(surfaces) = &self.surfaces else {
-            return SurfaceId::PLAIN;
+            return SurfaceId::of_cover(at.cover);
         };
         let climate = self.climate_here(x, z);
         let biome = biome.unwrap_or_else(|| self.biome_of(surfaces, [x, z], at.surface, &climate));
@@ -183,6 +181,13 @@ impl WorldGen {
             .certain(&bound(i32::min), &bound(i32::max), lo, hi)
     }
 
+    /// The table's row of `wears`, but for the grounds every world has: what those
+    /// are is known without a table, and a world without biomes has none.
+    pub(super) fn own_ground(&self, wears: SurfaceId) -> Option<Surface> {
+        let surfaces = self.surfaces.as_ref()?;
+        (wears >= SurfaceId::COMMON).then(|| surfaces.get(wears))
+    }
+
     /// The block a layer of loose ground is made of on the ground `wears`; the
     /// rock under it is the terrain's.
     pub(super) fn loose(
@@ -191,12 +196,10 @@ impl WorldGen {
         layer: GroundLayer,
         blocks: &super::TerrainBlocks,
     ) -> cubara_voxel::BlockId {
-        let (top, sub) = match &self.surfaces {
-            Some(surfaces) if wears != SurfaceId::PLAIN => {
-                let s = surfaces.get(wears);
-                (s.top, s.sub)
-            }
-            _ => (blocks.grass, blocks.soil),
+        let (top, sub) = match (self.own_ground(wears), wears.loose()) {
+            (Some(own), _) => (own.top, own.sub),
+            (None, Some(k)) => (blocks.loose[k], blocks.loose[k]),
+            (None, None) => (blocks.grass, blocks.soil),
         };
         match layer {
             GroundLayer::Surface => top,
@@ -207,6 +210,7 @@ impl WorldGen {
     /// The most blocks of loose ground any column has over its rock: deeper
     /// than this every ground is rock, and none need be asked.
     pub(super) fn deepest_loose(&self) -> i32 {
-        self.surfaces.as_ref().map_or(0, |s| s.deepest())
+        let own = self.surfaces.as_ref().map_or(0, |s| s.deepest());
+        own.max(SOIL_DEPTH)
     }
 }

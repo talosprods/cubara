@@ -14,12 +14,13 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use cubara_voxel::biome::{BiomeError, BiomePoint, BiomeRegistry, SurfaceRules};
+use cubara_voxel::rock::LOOSE;
 use cubara_voxel::{BlockId, BlockRegistry, StructureRegistry};
 
 use super::climate::Climate;
 use super::map::gradient::gradient_noise;
 use super::salts::{BEND_T_SALT, BEND_WET_SALT};
-use super::SEA_LEVEL;
+use super::{Cover, GroundLayer, TerrainBlocks, SEA_LEVEL, SOIL_DEPTH};
 
 /// The most the bend moves the temperature, centi-°C. PROVISIONAL.
 pub const BEND_T: i32 = 40;
@@ -144,15 +145,46 @@ impl Biomes {
     }
 }
 
-/// Which of the world's grounds a column wears (§7.3). Worked out from the files
-/// at load, never saved. Under [`MAX_SURFACES`].
+/// Which of the world's grounds a column wears (§7.3), and which a far face names
+/// (`crate::far::Face::surface`). Never saved. Under [`MAX_SURFACES`].
+///
+/// The first are the grounds **every world has** (`docs/PHASE3_ARCHITECTURE.md`
+/// §12.21.13): the land's own, then what lies loose on a canyon's floor, one for each
+/// of `cubara_voxel::rock::LOOSE`, then its lush grass. From [`COMMON`](Self::COMMON) on
+/// they are those of a world with biomes, worked out from the files at load
+/// ([`Surfaces`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SurfaceId(pub u8);
 
 impl SurfaceId {
-    /// The ground of a world without biomes: the terrain's own grass, soil and
-    /// stone.
+    /// The land's own ground in a world without biomes: grass, soil and stone.
     pub const PLAIN: SurfaceId = SurfaceId(0);
+    /// The same on a canyon's lush floor, where [`LUSH_TREES`](crate::LUSH_TREES)
+    /// times as many trees stand.
+    pub const LUSH: SurfaceId = SurfaceId(LOOSE.len() as u8 + 1);
+    /// The first that not every world has.
+    pub const COMMON: SurfaceId = SurfaceId(Self::LUSH.0 + 1);
+
+    /// **What a canyon's own floor wears, whatever the climate**; `None` on all other
+    /// ground.
+    pub fn of_floor(cover: Cover) -> Option<Self> {
+        match cover {
+            Cover::Lush => Some(Self::LUSH),
+            cover => cover.loose().map(|k| Self(k as u8 + 1)),
+        }
+    }
+
+    /// What a column covered by `cover` wears in a world without biomes.
+    pub fn of_cover(cover: Cover) -> Self {
+        Self::of_floor(cover).unwrap_or(Self::PLAIN)
+    }
+
+    /// Which of `cubara_voxel::rock::LOOSE` it is, if it is one of them.
+    pub fn loose(self) -> Option<usize> {
+        (1..Self::LUSH.0)
+            .contains(&self.0)
+            .then(|| usize::from(self.0) - 1)
+    }
 }
 
 /// How many grounds there may be: 5 bits of a far face (§10).
@@ -167,12 +199,26 @@ pub struct Surface {
     pub sub_depth: u8,
     /// Bare rock from the surface down: `top` and `sub` are not read.
     pub rock: bool,
-    /// Under water its top row reads as soil: grass does not grow there, and a
-    /// ground that is one block all the way down has no top of its own to show.
-    /// So a bed of the soil block reads as the terrain's soil, near and far.
+    /// Grass or soil on top: under water its top row is soil, for no grass grows
+    /// there. Any other ground lies the same under water as above it.
     pub turf: bool,
     /// Trees may stand on it.
     pub grows: bool,
+}
+
+impl Surface {
+    /// What it is made of `depth` blocks under its surface. A ground that is one
+    /// block all the way down, sand say, is its surface layer that deep: it has no
+    /// soil under it to show.
+    pub fn layer(&self, depth: i32) -> GroundLayer {
+        if self.rock || depth > i32::from(self.sub_depth) {
+            GroundLayer::Stone
+        } else if depth <= 0 || (self.top == self.sub && !self.turf) {
+            GroundLayer::Surface
+        } else {
+            GroundLayer::Soil
+        }
+    }
 }
 
 /// What the rules of [`Surfaces::pick`] are asked with: one column, and its four
@@ -183,6 +229,8 @@ pub struct Place {
     pub surface: i32,
     /// The `y` of its highest block of water, if it holds water.
     pub water: Option<i32>,
+    /// What a giant canyon makes of it.
+    pub cover: Cover,
     /// The `y` of the four neighbours' surface blocks.
     pub beside: [i32; 4],
 }
@@ -192,8 +240,8 @@ pub struct Place {
 #[derive(Clone, Debug)]
 pub struct Surfaces {
     biomes: Biomes,
-    /// By [`SurfaceId`]; the first is [`SurfaceId::PLAIN`], whose blocks are the
-    /// terrain's and not the table's.
+    /// By [`SurfaceId`]: those of every world, the biomes' own in the order of their
+    /// ids, the beds and beaches that are none of these, and bare rock.
     list: Vec<Surface>,
     /// By [`BiomeId`]: the ground under water, and whether its shore is its own.
     beds: Vec<SurfaceId>,
@@ -209,37 +257,41 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
-    /// `grass` is the block that does not grow under water.
+    /// The table of the biomes of `registry`, over the blocks of the terrain.
     pub fn new(registry: &BiomeRegistry, blocks: &BlockRegistry, rules: &SurfaceRules) -> Self {
-        let grass = blocks.id_of("cubara:grass");
+        let terrain = TerrainBlocks::from_registry(blocks);
         let ground = |top, sub, sub_depth, grows| Surface {
             top,
             sub,
             sub_depth,
             rock: false,
-            turf: Some(top) == grass || top == sub,
+            turf: top == terrain.grass || top == terrain.soil,
             grows,
         };
-        // The plain ground, then the biomes' own in the order of their ids.
-        let mut list = vec![ground(BlockId::AIR, BlockId::AIR, 0, true)];
+        const DEEP: u8 = SOIL_DEPTH as u8;
+        // Those of every world.
+        let land = ground(terrain.grass, terrain.soil, DEEP, true);
+        let mut list = vec![land];
+        list.extend(terrain.loose.map(|block| ground(block, block, DEEP, false)));
+        list.push(land);
+        debug_assert_eq!(list.len(), usize::from(SurfaceId::COMMON.0));
         for b in registry.all() {
             list.push(ground(b.top, b.sub, b.sub_depth, b.trees.share > 0));
         }
+        // A bed or a beach is the ground of a canyon's floor where that is the same
+        // block as deep: one block, one number.
         let loose = |list: &mut Vec<Surface>, block, depth| {
             let surface = ground(block, block, depth, false);
-            let own = registry.all().len() + 1;
-            let found = list[own..].iter().position(|s| *s == surface);
-            let at = own
-                + found.unwrap_or_else(|| {
-                    list.push(surface);
-                    list.len() - 1 - own
-                });
+            let at = list.iter().position(|s| *s == surface).unwrap_or_else(|| {
+                list.push(surface);
+                list.len() - 1
+            });
             SurfaceId(at as u8)
         };
         let beds = registry
             .all()
             .iter()
-            .map(|b| loose(&mut list, b.bed, b.sub_depth))
+            .map(|b| loose(&mut list, b.bed, DEEP))
             .collect();
         let beach = loose(&mut list, rules.sand, rules.beach_depth);
         let cold_beach = loose(&mut list, rules.gravel, rules.beach_depth);
@@ -301,6 +353,12 @@ impl Surfaces {
         &self.list
     }
 
+    /// The grounds that not every world has, each with its id.
+    pub fn own(&self) -> impl Iterator<Item = (SurfaceId, Surface)> + '_ {
+        let numbered = (0..).map(SurfaceId).zip(self.list.iter().copied());
+        numbered.skip(usize::from(SurfaceId::COMMON.0))
+    }
+
     /// The block of a warm beach.
     pub fn sand(&self) -> BlockId {
         self.get(self.beach).top
@@ -308,7 +366,7 @@ impl Surfaces {
 
     /// The ground a biome has of its own.
     pub fn of_biome(&self, biome: BiomeId) -> SurfaceId {
-        SurfaceId(biome.0 + 1)
+        SurfaceId(SurfaceId::COMMON.0 + biome.0)
     }
 
     /// The most blocks of loose ground any of them has over its rock.
@@ -320,9 +378,9 @@ impl Surfaces {
             .unwrap_or(0)
     }
 
-    /// **The first rule that holds** (§7.2): bed, beach, rock, the biome.
-    /// `bend` is asked only where the beach's sand or gravel hangs on it, so
-    /// that the border between the two winds as the biomes' do.
+    /// **The first rule that holds** (§7.2): a canyon's own floor or bare wall, bed,
+    /// beach, rock, the biome. `bend` is asked only where the beach's sand or gravel
+    /// hangs on it, so that the border between the two winds as the biomes' do.
     pub fn pick(
         &self,
         biome: BiomeId,
@@ -330,6 +388,12 @@ impl Surfaces {
         at: Place,
         bend: impl FnOnce() -> Bend,
     ) -> SurfaceId {
+        if let Some(floor) = SurfaceId::of_floor(at.cover) {
+            return floor;
+        }
+        if at.cover == Cover::Bare {
+            return self.rock;
+        }
         let b = usize::from(biome.0);
         let shore = |bend: Bend| {
             let cold = climate.t_at(at.surface.max(SEA_LEVEL)) * SIXTEEN + bend.t
