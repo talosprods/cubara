@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use cubara_server::Server;
+use cubara_world::World;
 
 /// An empty folder for one test's worlds.
 fn root(what: &str) -> PathBuf {
@@ -130,5 +131,46 @@ fn a_world_of_this_session_is_saved_where_it_was() {
     assert_eq!(again.save_to(&dir).as_deref().map(files), Some(files(&dir)));
     let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
     assert_eq!(left.len(), 1, "something was moved: {left:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A world that is loaded, and one that is made anew, has the biomes of the world
+/// the server was made over**: a save's edits stand against the blocks its own world
+/// was made with.
+#[test]
+fn a_loaded_world_and_a_new_one_keep_the_biomes() {
+    let root = root("biomes");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let blocks = cubara_server::assets::load_block_registry();
+    let surfaces = cubara_world::biome::Surfaces::load(&assets, &blocks).expect("surfaces");
+    let surfaces = std::sync::Arc::new(surfaces);
+    for has_biomes in [true, false] {
+        let made = || {
+            let world = World::new();
+            let world = if has_biomes {
+                world.with_biomes(surfaces.clone())
+            } else {
+                world
+            };
+            let mut s = Server::over(world);
+            s.open(Path::new("cubara-nonexistent-save-home"));
+            s
+        };
+        let dir = root.join(has_biomes.to_string());
+        assert!(made().save_to(&dir).is_some());
+        let mut s = made();
+        assert!(s.load_from(&dir));
+        assert_eq!(
+            s.world.worldgen().surfaces().is_some(),
+            has_biomes,
+            "loaded"
+        );
+        s.new_world(5);
+        assert_eq!(
+            s.world.worldgen().surfaces().is_some(),
+            has_biomes,
+            "made anew"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
