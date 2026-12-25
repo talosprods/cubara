@@ -355,6 +355,7 @@ pub fn compute_window<S: Steepness>(
                     diagonal: &diagonal,
                     costs,
                     factor: &factor,
+                    land: env.land,
                     rock: env.steep.rock().filter(|_| lv >= 2).map(|s| (s, &tilt[..])),
                 },
                 env.seed,
@@ -503,6 +504,7 @@ struct Facts<'a> {
     diagonal: &'a [u8],
     costs: &'a super::edges::Costs,
     factor: &'a [f64],
+    land: &'a super::land::LandSampler<'a>,
     /// The rock and the tilt of every node, on map levels 2 and 3 with rock.
     rock: Option<(&'a super::rock::Stack, &'a [i32])>,
 }
@@ -555,7 +557,9 @@ fn finish_node(nd: &mut MapNode, v: usize, n: usize, f: &Facts, seed_salt: u64, 
     } else if f.dn[v] & 128 != 0 || f.flags[t] & flag::SEA != 0 {
         // The river runs into the sea: it ends part of the way along the edge.
         let frac = if is_seed {
-            (f.coast[v] / (f.coast[v] - f.coast[t])).max(0.05)
+            f.land
+                .shore_along((px[v], pz[v]), (px[t], pz[t]), f.coast[v], f.coast[t])
+                .max(0.05)
         } else {
             f.costs.shore_frac[v] as f64
         };

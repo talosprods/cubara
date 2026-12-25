@@ -19,6 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use super::gradient::{clamp01, gradient_noise};
 use super::hashing::{hash, hi01, lo01};
 use super::lakes::Lake;
+use super::maps::SEA_FLOOR_PER_FIELD;
 use super::provisional::{
     ARM_DEPTH, ARM_FLOOR, ARM_KM, ARM_ROUGH, ARM_SHARE, ARM_SHORE, ARM_SPREAD, ARM_STRIP_KM,
     ARM_WIDTH, ARM_WIDTH_KM, INLAND_DISC_STEPS, INLAND_DISC_STEPS_DECIDED, SEA_BIAS,
@@ -26,7 +27,7 @@ use super::provisional::{
 };
 use super::provisional::{
     GROUP_KM, GROUP_LEVEL, INLAND_KEEP_DECIDED, ISLAND_CELL, ISLAND_CLEAR, ISLAND_PEAK,
-    ISLAND_RADIUS, ISLAND_WOBBLE, LAKE_ISLAND_RADIUS,
+    ISLAND_RADIUS, ISLAND_WOBBLE, LAKE_ISLAND_RADIUS, SHELF_END, SHELF_FALL, SHELF_WIDE,
 };
 
 /// Blocks per kilometre: positions are in blocks, the field is written in km.
@@ -40,7 +41,7 @@ const GAIN: f64 = 0.48;
 /// continuous: beyond it a sample may stop early ([`LandField::base`]). The
 /// ramp from a shore, the lattice's coast zone and the edges that are sampled
 /// for a coast all read the field under this.
-const EXACT: f64 = 0.12;
+pub(super) const EXACT: f64 = 0.12;
 /// The most the octaves an early stop leaves out can add up to.
 const REST: f64 = GAIN / (1.0 - GAIN);
 /// How much of an arm's half width is its flat core (`docs/LAND.md` §3.1): the
@@ -125,6 +126,66 @@ pub const GROUP_LEVEL_SEEN: usize = 2;
 /// The land field at a group's island rises by this for each unit its noise
 /// stands over the water's edge.
 const GROUP_PEAK: f64 = 0.5;
+/// The least an island of a group stands over the water's edge, in the units
+/// of the field (`group`): what is lower is a shoal. The field there is zero,
+/// so it is continuous.
+const GROUP_LEAST: f64 = 0.01;
+/// How much the field of the groups rises for each block towards an island, in
+/// the middle of their shores: it says how many blocks a place is off one.
+const GROUP_RISE: f64 = 1e-3;
+/// Half the least width of an island of a group, in blocks (#614), and the
+/// spacing of the world-aligned places that are asked whether the ground
+/// stands that far round them: one stands where they and their eight
+/// neighbours do.
+const GROUP_WIDE: f64 = 16.0;
+/// How much more than [`GROUP_LEAST`] the field is at those nine places, so
+/// that between them, where it is not asked, it is over it too: the finest
+/// octave of the groups bends by less over 16 blocks.
+const GROUP_SPARE: f64 = 0.002;
+/// How far from such a place an island's ground reaches, in blocks. A shore
+/// where the field itself comes down to the water lies nearer to one of them,
+/// so only what is narrower than an island is cut off by it.
+const GROUP_REACHES: f64 = 40.0;
+/// Over how many blocks before the end of that reach the ground comes down.
+const GROUP_EASE: f64 = 8.0;
+/// How far off a beach, in blocks, the ground is that the field lets over the
+/// water where no island may stand: the shoal lies as deep as the shelf there.
+const GROUP_SHOAL: f64 = 24.0;
+/// How many of the places lie along the side of one cell that is decided at
+/// once, one bit for each, and how long that side is in blocks.
+const STAND_SIDE: i64 = 8;
+const STAND_CELL: f64 = STAND_SIDE as f64 * GROUP_WIDE;
+
+/// What the groups of islands make of a place at sea.
+enum Grouped {
+    /// An island: the land field on it, over zero.
+    Land(f64),
+    /// This many blocks off one's shore, on its shelf or a shoal.
+    Off(f64),
+    /// Open sea.
+    Sea,
+}
+
+/// The land field at sea `off` blocks from an island's shore, where the sea
+/// without the island is `c`: the shelf (`docs/LAND.md` §8.1). It falls by
+/// [`SHELF_FALL`] a block whatever the sea's depth for [`SHELF_WIDE`] blocks,
+/// and eases down to the sea's own floor by [`SHELF_END`].
+///
+/// A sea deeper than [`EXACT`] steps by itself, by tens of blocks, where a
+/// sample stops early. What lies under that depth is eased in from twice as
+/// far out, so that no step of it comes up to where the floor is seen.
+pub(super) fn shelf(c: f64, off: f64) -> f64 {
+    let near = -off * SHELF_FALL / SEA_FLOOR_PER_FIELD;
+    if near <= c {
+        return c;
+    }
+    let ease = |from: f64| {
+        let u = clamp01((off - from) / (SHELF_END - from));
+        u * u * (3.0 - 2.0 * u)
+    };
+    let exact = c.max(-EXACT);
+    near + ease(SHELF_WIDE) * (exact - near) + ease(2.0 * SHELF_WIDE) * (c - exact)
+}
 
 /// A lone island with its shape: see [`LandField::lone`].
 struct Lone {
@@ -233,6 +294,15 @@ fn ease(c: f64) -> f64 {
     }
 }
 
+/// Where the next octave of the base field is read: the last one's place,
+/// turned and doubled.
+fn next_octave_at(u: f64, v: f64) -> (f64, f64) {
+    (
+        (0.8 * u - 0.6 * v) * 2.0 + 17.3,
+        (0.6 * u + 0.8 * v) * 2.0 - 9.1,
+    )
+}
+
 /// The inverse of [`ease`].
 fn ease_inverse(y: f64) -> f64 {
     if y < 0.5 {
@@ -336,6 +406,12 @@ pub struct LandField {
     /// Whether the island candidate of a cell stands, once asked: a pure
     /// function of the seed and the cell, kept so that it is worked out once.
     isles: Mutex<BTreeMap<(i64, i64), bool>>,
+    /// Whether no land lies near the corners of the world-aligned cells of
+    /// [`STAND_CELL`] blocks, as [`clear_of_land`](Self::clear_of_land) asks.
+    clears: Mutex<BTreeMap<(i64, i64), bool>>,
+    /// Where a group's island stands in each of those cells, one bit for each
+    /// of its places, as [`standing`](Self::standing) decides.
+    stands: Mutex<BTreeMap<(i64, i64), u64>>,
 }
 
 /// An inland sea: centre and radius in km.
@@ -399,6 +475,8 @@ impl LandField {
             disc_steps: steps,
             inland: Mutex::new(BTreeMap::new()),
             isles: Mutex::new(BTreeMap::new()),
+            clears: Mutex::new(BTreeMap::new()),
+            stands: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -430,13 +508,8 @@ impl LandField {
     /// whole one. `top` 0 is the early stop the field always had.
     fn base_up_to(&self, qx: f64, qz: f64, octaves: u64, top: f64) -> Base {
         let s = self.seed;
-        let wx = qx
-            + 75.0 * gradient_noise(s + 1, qx / 310.0, qz / 310.0)
-            + 16.0 * gradient_noise(s + 2, qx / 75.0, qz / 75.0);
-        let wz = qz
-            + 75.0 * gradient_noise(s + 3, qx / 310.0, qz / 310.0)
-            + 16.0 * gradient_noise(s + 4, qx / 75.0, qz / 75.0);
-        let (mut u, mut v, mut a, mut c) = (wx / 260.0, wz / 260.0, 1.0, self.bias);
+        let (mut u, mut v) = self.first_octave_at(qx, qz);
+        let (mut a, mut c) = (1.0, self.bias);
         let mut broad = c;
         for i in 0..octaves {
             c += a * gradient_noise(s + 10 + i, u, v);
@@ -451,15 +524,39 @@ impl LandField {
                     fine: (i + 1 == octaves).then_some(c - broad),
                 };
             }
-            // Each octave is the last one, turned and doubled.
-            let t = (0.8 * u - 0.6 * v) * 2.0 + 17.3;
-            v = (0.6 * u + 0.8 * v) * 2.0 - 9.1;
-            u = t;
+            (u, v) = next_octave_at(u, v);
         }
         Base {
             sum: c,
             fine: Some(c - broad),
         }
+    }
+
+    /// Where the first octave of the base field is read for a place in km: the
+    /// place pulled about by two slow noises.
+    fn first_octave_at(&self, qx: f64, qz: f64) -> (f64, f64) {
+        let s = self.seed;
+        let wx = qx
+            + 75.0 * gradient_noise(s + 1, qx / 310.0, qz / 310.0)
+            + 16.0 * gradient_noise(s + 2, qx / 75.0, qz / 75.0);
+        let wz = qz
+            + 75.0 * gradient_noise(s + 3, qx / 310.0, qz / 310.0)
+            + 16.0 * gradient_noise(s + 4, qx / 75.0, qz / 75.0);
+        (wx / 260.0, wz / 260.0)
+    }
+
+    /// The broad octaves of the base field alone, never stopped early: how far
+    /// out at sea a place lies, without the steps the field itself takes where
+    /// it is deep.
+    fn broad(&self, qx: f64, qz: f64) -> f64 {
+        let (mut u, mut v) = self.first_octave_at(qx, qz);
+        let (mut a, mut c) = (1.0, self.bias);
+        for i in 0..BROAD_OCTAVES {
+            c += a * gradient_noise(self.seed + 10 + i, u, v);
+            a *= GAIN;
+            (u, v) = next_octave_at(u, v);
+        }
+        c
     }
 
     /// The inland sea of cell `(i, j)`, if the rule puts one there.
@@ -746,10 +843,11 @@ impl LandField {
     }
 
     /// How far `(x, z)` is from the middle of the island of its cell, as a
-    /// share of the island's edge there (under 1: on the island), if the place
-    /// lies within the island's shelf, which ends at 2. The nearest of the
-    /// island and the smaller ones beside it.
-    fn island_near(&self, x: f64, z: f64) -> Option<f64> {
+    /// share of the island's edge there (under 1: on the island), and how many
+    /// blocks off its shore (under 0: on it), if the place lies within the
+    /// island's shelf, which ends at [`SHELF_END`]. The nearest of the island
+    /// and the smaller ones beside it.
+    fn island_near(&self, x: f64, z: f64) -> Option<(f64, f64)> {
         if !self.rules.islands {
             return None;
         }
@@ -760,7 +858,8 @@ impl LandField {
         let lone = self.lone(i, j);
         let c = &lone.isle;
         let (dx, dz) = (x - c.x, z - c.z);
-        if (dx * dx + dz * dz).sqrt() >= 2.0 * lone.reach {
+        // (The blocks off the shore are counted along the short axis.)
+        if (dx * dx + dz * dz).sqrt() >= lone.reach + lone.long * SHELF_END {
             return None;
         }
         // The outline is pulled at by three noises, from the island's own
@@ -776,12 +875,15 @@ impl LandField {
         };
         let along = (dx * lone.axis.0 + dz * lone.axis.1) / lone.long;
         let across = dz * lone.axis.0 - dx * lone.axis.1;
-        let mut t = (along * along + across * across).sqrt() / pulled(c.radius);
+        let (d, edge) = ((along * along + across * across).sqrt(), pulled(c.radius));
+        let (mut t, mut off) = (d / edge, d - edge);
         for &(bx, bz, r) in &lone.beside[..lone.count] {
             let d = ((x - bx) * (x - bx) + (z - bz) * (z - bz)).sqrt();
-            t = t.min(d / pulled(r));
+            let edge = pulled(r);
+            t = t.min(d / edge);
+            off = off.min(d - edge);
         }
-        (t < 2.0 && self.island_stands(i, j, &lone)).then_some(t)
+        (off < SHELF_END && self.island_stands(i, j, &lone)).then_some((t, off))
     }
 
     /// Whether a lone island's land may lie in the blocks `[min, max]`: the
@@ -831,6 +933,9 @@ impl LandField {
         if m <= 0.0 {
             return -1.0;
         }
+        // At the edge of the waters with islands it goes down to where there
+        // is no shelf, and does not stop.
+        let edge = 1.0 - clamp01(m / 0.1);
         let s = self.seed;
         // A chain along the zero line of a slow noise: a drowned ridge.
         // The noise's own zero lines like to run along its lattice, so it is
@@ -849,7 +954,7 @@ impl LandField {
             + 0.30 * gradient_noise(s + 87, ux / 1.7 + 0.13, uz / 1.7 + 0.59)
             + 0.16 * gradient_noise(s + 88, vx / 0.55 + 0.41, vz / 0.55 + 0.29)
             + 0.08 * gradient_noise(s + 89, ux / 0.18 + 0.67, uz / 0.18 + 0.43);
-        m * (0.45 * chain + 0.20) + blob - GROUP_LEVEL
+        m * (0.45 * chain + 0.20) + blob - GROUP_LEVEL - edge
     }
 
     /// Whether an island of a group, or its shelf, may lie at `(x, z)`: there
@@ -867,20 +972,146 @@ impl LandField {
             return -1.0;
         }
         let most = self.group_most(x, z);
-        if most <= -GROUP_LEVEL {
+        if most <= GROUP_LEAST - SHELF_END * GROUP_RISE {
+            // No island and no shelf: the rest only takes off.
             return most;
         }
-        let far = 1.0 - 0.7 * clamp01((-c - 0.30) / 0.30);
+        // How open the sea is, by the field's broad octaves: the field itself
+        // stops early out there and so steps, and a shore must not.
+        let open = -self.broad(x / KM, z / KM);
+        let far = 1.0 - 0.7 * clamp01((open - 0.30) / 0.30);
         // `most` is the boost and the blob less the level: the boost shrinks.
-        most - (1.0 - near * far) * GROUP_LEVEL * 0.5
+        // By the land it goes down to where there is no shelf.
+        most - (1.0 - near * far) * GROUP_LEVEL * 0.5 - (1.0 - clamp01(near / 0.2))
     }
 
-    /// Whether no land but islands lies within [`ISLAND_CLEAR`] of a place:
-    /// sixteen directions at eight distances, a
-    /// quarter further out than a lone island asks.
-    fn clear_of_land(&self, x: f64, z: f64) -> bool {
+    /// Where a group's island stands in cell `(i, j)` of [`STAND_CELL`] blocks:
+    /// one bit for each of its places [`GROUP_WIDE`] apart, set where the
+    /// field is over the water's edge there and at the eight places round it,
+    /// so that no island is narrower than twice that, and where no land lies
+    /// near. A pure function of the seed and the cell, decided once and kept.
+    fn standing(&self, i: i64, j: i64) -> u64 {
+        if let Some(&known) = self.stands.lock().unwrap().get(&(i, j)) {
+            return known;
+        }
+        const N: usize = STAND_SIDE as usize;
+        let at = |cell: i64, k: usize| (cell * STAND_SIDE + k as i64) as f64 * GROUP_WIDE;
+        // The cell's places and one more on every side, row by row.
+        let mut over = [[false; N + 2]; N + 2];
+        for (b, row) in over.iter_mut().enumerate() {
+            for (a, over) in row.iter_mut().enumerate() {
+                let (x, z) = (at(i, a) - GROUP_WIDE, at(j, b) - GROUP_WIDE);
+                *over = self.group_most(x, z) > GROUP_LEAST + GROUP_SPARE && {
+                    let c = self.seas(x, z).0;
+                    c < 0.0 && self.group(x, z, c) > GROUP_LEAST + GROUP_SPARE
+                };
+            }
+        }
+        let mut stands = 0u64;
+        for b in 0..N {
+            for a in 0..N {
+                if (0..3).all(|v| (0..3).all(|u| over[b + v][a + u])) {
+                    stands |= 1 << (b * N + a);
+                }
+            }
+        }
+        if stands != 0 {
+            // The land near it is asked for at the cell's corners. Where they
+            // differ the line between is drawn as a winding one.
+            let clear = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .map(|(a, b)| f64::from(u8::from(self.clear_of_land(i + a, j + b))));
+            for k in (0..N * N).filter(|_| clear != [1.0; 4]) {
+                let (a, b) = (k % N, k / N);
+                let (u, v) = (a as f64 / N as f64, b as f64 / N as f64);
+                let mix = (1.0 - v) * ((1.0 - u) * clear[0] + u * clear[1])
+                    + v * ((1.0 - u) * clear[2] + u * clear[3]);
+                let bend = 0.5 * gradient_noise(self.seed + 97, at(i, a) / 97.0, at(j, b) / 97.0);
+                if mix + bend <= 0.5 {
+                    stands &= !(1 << k);
+                }
+            }
+        }
+        self.stands.lock().unwrap().insert((i, j), stands);
+        stands
+    }
+
+    /// How many blocks inside the reach of an island of a group `(x, z)` lies,
+    /// from the nearest place one stands at: under zero outside it, and
+    /// [`GROUP_SHOAL`] outside at most. A reach over `enough` is not looked
+    /// at further: the answer is then some value over it.
+    fn group_reach(&self, x: f64, z: f64, enough: f64) -> f64 {
+        let place = |v: f64| (v / GROUP_WIDE).floor() as i64;
+        // The cell of the nearest place first: on an island that is enough.
+        let (a, b) = (place(x + 0.5 * GROUP_WIDE), place(z + 0.5 * GROUP_WIDE));
+        let cell = (a.div_euclid(STAND_SIDE), b.div_euclid(STAND_SIDE));
+        let away = |a: i64, b: i64| {
+            let (dx, dz) = (a as f64 * GROUP_WIDE - x, b as f64 * GROUP_WIDE - z);
+            (dx * dx + dz * dz).sqrt()
+        };
+        let mut best = -GROUP_SHOAL;
+        let mut look = |i: i64, j: i64| {
+            let mut bits = self.standing(i, j);
+            while bits != 0 {
+                let k = i64::from(bits.trailing_zeros());
+                bits &= bits - 1;
+                let (a, b) = (
+                    i * STAND_SIDE + k % STAND_SIDE,
+                    j * STAND_SIDE + k / STAND_SIDE,
+                );
+                best = best.max(GROUP_REACHES - away(a, b));
+            }
+            best
+        };
+        if look(cell.0, cell.1) >= enough {
+            return best;
+        }
+        let r = GROUP_REACHES + GROUP_SHOAL;
+        let side = |v: f64| place(v).div_euclid(STAND_SIDE);
+        for j in side(z - r)..=side(z + r) {
+            for i in side(x - r)..=side(x + r) {
+                if (i, j) != cell && look(i, j) >= enough {
+                    return best;
+                }
+            }
+        }
+        best
+    }
+
+    /// What the groups make of `(x, z)`, where the sea without islands is `c`
+    /// (under zero) in the field. Continuous: at an island's shore the land
+    /// field and the blocks off it are both zero.
+    fn grouped(&self, x: f64, z: f64, c: f64) -> Grouped {
+        let v = self.group(x, z, c) - GROUP_LEAST;
+        // The blocks the field itself stands inside its shore, about.
+        let inside = v / GROUP_RISE;
+        if inside <= -SHELF_END {
+            return Grouped::Sea;
+        }
+        if inside <= -GROUP_SHOAL {
+            return Grouped::Off(-inside);
+        }
+        // What is asked of the reach: on the ground that it is past the ease,
+        // off it that it is no nearer the shore than the field says.
+        let enough = if v > 0.0 { GROUP_EASE } else { inside };
+        let reach = self.group_reach(x, z, enough);
+        if v > 0.0 && reach > 0.0 {
+            return Grouped::Land(GROUP_PEAK * v * clamp01(reach / GROUP_EASE));
+        }
+        Grouped::Off(-inside.min(reach))
+    }
+
+    /// Whether no land but islands lies within [`ISLAND_CLEAR`] of corner
+    /// `(i, j)` of the cells of [`STAND_CELL`] blocks: sixteen directions at
+    /// eight distances, a quarter further out than a lone island asks. Decided
+    /// once and kept: it is 128 reads of the field, which asked at every place
+    /// of an island were most of what its ground cost.
+    fn clear_of_land(&self, i: i64, j: i64) -> bool {
+        if let Some(&known) = self.clears.lock().unwrap().get(&(i, j)) {
+            return known;
+        }
+        let (x, z) = (i as f64 * STAND_CELL, j as f64 * STAND_CELL);
         const QUARTER: [(f64, f64); 4] = [(1.0, 0.0), (0.92, 0.38), (0.71, 0.71), (0.38, 0.92)];
-        (1..=8).all(|k| {
+        let clear = (1..=8).all(|k| {
             let d = 0.15625 * f64::from(k) * ISLAND_CLEAR;
             QUARTER.iter().all(|&(a, b)| {
                 // The direction and its three quarter turns.
@@ -888,7 +1119,17 @@ impl LandField {
                     .iter()
                     .all(|&(u, v)| self.seas(x + u * d, z + v * d).0 < 0.0)
             })
-        })
+        });
+        self.clears.lock().unwrap().insert((i, j), clear);
+        clear
+    }
+
+    /// How many cells [`standing`](Self::standing) has decided, and for how
+    /// many corners of them it asked for the land near.
+    #[cfg(test)]
+    pub(super) fn cells_decided(&self) -> (usize, usize) {
+        let (stands, clears) = (self.stands.lock().unwrap(), self.clears.lock().unwrap());
+        (stands.len(), clears.len())
     }
 
     /// What kind of island `(x, z)` stands on, if any, as map level `level`
@@ -897,16 +1138,14 @@ impl LandField {
         if !self.rules.islands || level < GROUP_LEVEL_SEEN {
             return None;
         }
-        if level >= ISLAND_LEVEL && self.island_near(x, z).is_some_and(|t| t < 1.0) {
+        if level >= ISLAND_LEVEL && self.island_near(x, z).is_some_and(|(t, _)| t < 1.0) {
             return Some(IslandKind::Lone);
         }
-        if self.group_most(x, z) > 0.0 {
-            let c = self.seas(x, z).0;
-            if c < 0.0 && self.group(x, z, c) > 0.0 && self.clear_of_land(x, z) {
-                return Some(IslandKind::Group);
-            }
+        if self.group_most(x, z) <= GROUP_LEAST {
+            return None;
         }
-        None
+        let c = self.seas(x, z).0;
+        (c < 0.0 && matches!(self.grouped(x, z, c), Grouped::Land(_))).then_some(IslandKind::Group)
     }
 
     /// The field at a place as map level `level` sees it: the groups of
@@ -925,14 +1164,10 @@ impl LandField {
         if !self.rules.islands || level < GROUP_LEVEL_SEEN || c >= 0.0 {
             return (c, inland);
         }
-        let v = self.group(x, z, c);
-        if v > 0.0 && self.clear_of_land(x, z) {
-            return (GROUP_PEAK * v, false);
-        }
-        if v > -0.1 {
-            // A shelf: the sea floor comes up towards the island. Where the
-            // island itself may not stand, too near the land, a shoal is left.
-            c *= (-v / 0.1).clamp(0.2, 1.0);
+        match self.grouped(x, z, c) {
+            Grouped::Land(k) => return (k, false),
+            Grouped::Off(off) => c = shelf(c, off),
+            Grouped::Sea => {}
         }
         if level >= ISLAND_LEVEL {
             return self.islands_in(x, z, (c, inland));
@@ -942,21 +1177,14 @@ impl LandField {
 
     /// The field with the islands in, from the field of the seas there.
     fn islands_in(&self, x: f64, z: f64, (c, inland): (f64, bool)) -> (f64, bool) {
-        let Some(t) = self.island_near(x, z) else {
-            return (c, inland);
-        };
-        if t < 1.0 {
+        match self.island_near(x, z) {
             // The island: `ISLAND_PEAK` in its middle, 0 at its edge.
-            let k = ISLAND_PEAK * (1.0 - t);
-            if k > c {
-                return (k, false);
+            Some((t, _)) if t < 1.0 && ISLAND_PEAK * (1.0 - t) > c => {
+                (ISLAND_PEAK * (1.0 - t), false)
             }
-            (c, inland)
-        } else if c < 0.0 {
-            // Its shelf: the sea floor comes up to the shore.
-            (c * (t - 1.0), inland)
-        } else {
-            (c, inland)
+            // Its shelf.
+            Some((_, off)) if c < 0.0 => (shelf(c, off.max(0.0)), inland),
+            _ => (c, inland),
         }
     }
 
@@ -1120,5 +1348,28 @@ impl<'a> LandSampler<'a> {
     /// As [`LandField::sample`], bit for bit.
     pub fn sample(&self, x: f64, z: f64) -> (f64, bool) {
         self.field.sample_level(Some(self.near), self.level, x, z)
+    }
+
+    /// How far along the edge from the land node `l` (field `cl`) to the sea
+    /// node `w` (field `cw`) the shore lies, as a share of the edge. On land
+    /// the field is smooth and its zero is found on the straight line between
+    /// the two values; on an island the field is not (a group's island is a
+    /// blob over a sea), so the edge is halved on the field itself.
+    pub fn shore_along(&self, l: (f64, f64), w: (f64, f64), cl: f64, cw: f64) -> f64 {
+        let straight = cl / (cl - cw);
+        if self.field.seas_near(self.near, l.0, l.1).0 >= 0.0 {
+            return straight;
+        }
+        let (mut dry, mut wet) = (0.0, 1.0);
+        for _ in 0..12 {
+            let mid = 0.5 * (dry + wet);
+            let (x, z) = (l.0 + mid * (w.0 - l.0), l.1 + mid * (w.1 - l.1));
+            if self.sample(x, z).0 >= 0.0 {
+                dry = mid;
+            } else {
+                wet = mid;
+            }
+        }
+        0.5 * (dry + wet)
     }
 }
