@@ -20,9 +20,12 @@ use cubara_voxel::MAX_LIGHT;
 /// The level of the ground with `under` of its `of` columns under a roof: the one whose
 /// light is nearest to what they have in the mean.
 pub(crate) fn mean_level(under: u32, of: u32) -> u8 {
-    /// Levels less, per sixteenth of the ground under leaves.
-    const LESS: [u8; 17] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3];
-    MAX_LIGHT - LESS[((32 * under + of) / (2 * of)).min(16) as usize]
+    /// The sixty-fourths of the ground under leaves past which it is one, two and three
+    /// levels less: where the mean light is half way between two levels of the shader's
+    /// curve. A cell has 4, 16 or 64 columns.
+    const PAST: [u32; 3] = [16, 42, 57];
+    let share = 64 * under / of;
+    MAX_LIGHT - PAST.iter().filter(|&&past| share > past).count() as u8
 }
 
 #[cfg(test)]
@@ -30,17 +33,18 @@ mod tests {
     use super::*;
     use cubara_voxel::{sky_share, UNDER_LEAVES};
 
-    /// The table is of the shader's curve and of the depth of the shade it is made for.
+    /// The steps are those of the shader's curve and of the depth of the shade they are made
+    /// for, at every share a cell can have.
     #[test]
     fn a_cell_is_as_dim_as_its_columns_in_the_mean() {
-        for sixteenths in 0..=16u8 {
-            let share = f32::from(sixteenths) / 16.0;
-            let mean = 1.0 - share * (1.0 - sky_share(UNDER_LEAVES));
-            let off = |level: &u8| (sky_share(*level) - mean).abs();
-            let nearest = (0..=MAX_LIGHT).min_by(|a, b| off(a).total_cmp(&off(b)));
-            for of in [16, 64] {
-                let got = mean_level(u32::from(sixteenths) * of / 16, of);
-                assert_eq!(Some(got), nearest, "{sixteenths} sixteenths");
+        for of in [4u8, 16, 64] {
+            for under in 0..=of {
+                let share = f32::from(under) / f32::from(of);
+                let mean = 1.0 - share * (1.0 - sky_share(UNDER_LEAVES));
+                let off = |level: &u8| (sky_share(*level) - mean).abs();
+                let nearest = (0..=MAX_LIGHT).min_by(|a, b| off(a).total_cmp(&off(b)));
+                let got = mean_level(u32::from(under), u32::from(of));
+                assert_eq!(Some(got), nearest, "{under} of {of}");
             }
         }
         assert_eq!(

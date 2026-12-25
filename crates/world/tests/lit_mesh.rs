@@ -1150,6 +1150,18 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                     _ => u32::from(MAX_LIGHT),
                 };
                 let at = format!("{:?}: at {front:?}, the land {}", built.node, top.land);
+                // A corner is the mean of the cells that touch it: where one beside is
+                // over its own land, at a step, its light falls on this corner too.
+                let step = |a: i32, up: i32| {
+                    let mut cell = front;
+                    cell[along] += a * if p[along] > low[along] { w } else { -w };
+                    cell[1] += up * if p[1] > low[1] { 1 } else { -1 };
+                    cell[1] > CellTop::from(&snapshot.cell_ground(cell[0], cell[2], w)).land
+                };
+                if step(1, 0) || step(0, 1) || step(1, 1) {
+                    assert!(v.sky() >= want, "{at}: {} under {want}", v.sky());
+                    continue;
+                }
                 assert_eq!(v.sky(), want, "{at}");
                 if under_the_land >= 0 {
                     in_the_land[want as usize] += 1;
