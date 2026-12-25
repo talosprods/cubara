@@ -556,17 +556,6 @@ impl Eye {
     }
 }
 
-const COMPASS: [(i32, i32); 8] = [
-    (1, 0),
-    (1, 1),
-    (0, 1),
-    (-1, 1),
-    (-1, 0),
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-];
-
 /// The sixteen ways a walker's eye is turned, as steps of about the same length.
 const HEADINGS: [(i32, i32); 16] = [
     (10, 0),
@@ -641,6 +630,10 @@ fn beach_view(
     })
 }
 
+/// An eye on a beach: its score, the column it stands on, its heading, and on
+/// which side the sea is.
+type BeachEye = (u32, (i32, i32), (i32, i32), i32);
+
 /// **A warm beach with room on it**, seen by somebody who walks on it: of the
 /// coasts, the nearest with an eye on the sand, standing height, that looks
 /// along the shore with the sand in front, the sea on one side and the land on
@@ -670,7 +663,7 @@ pub fn beach(gen: &WorldGen) -> Option<(Eye, Eye)> {
             continue;
         }
         let mut seen = BTreeMap::new();
-        let mut best: Option<(u32, (i32, i32), (i32, i32), i32)> = None;
+        let mut best: Option<BeachEye> = None;
         for &(x, z) in &stands {
             let eye = gen.surface_height(x, z);
             let mut shows = |x: i32, z: i32| {
