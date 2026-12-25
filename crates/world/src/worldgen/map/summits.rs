@@ -85,9 +85,9 @@ const fn ridge(way: [f64; 2], reach: f64, wide: f64) -> Ridge {
 pub const KINDS: [Kind; 5] = [
     Kind {
         high: 950.0,
-        foot: 2.5,
-        hollow: 0.8,
-        between: 0.8,
+        foot: 2.9,
+        hollow: 0.6,
+        between: 0.75,
         ridges: &[
             ridge([1.0, 0.0], 1.30, 0.75),
             ridge([-0.2588190451, 0.9659258263], 1.12, 0.70),
@@ -97,9 +97,9 @@ pub const KINDS: [Kind; 5] = [
     },
     Kind {
         high: 850.0,
-        foot: 2.6,
-        hollow: 0.6,
-        between: 0.8,
+        foot: 2.9,
+        hollow: 0.5,
+        between: 0.75,
         ridges: &[
             ridge([1.0, 0.0], 1.35, 0.60),
             ridge([-1.0, 0.0], 1.30, 0.60),
@@ -110,9 +110,9 @@ pub const KINDS: [Kind; 5] = [
     },
     Kind {
         high: 900.0,
-        foot: 2.7,
-        hollow: 0.6,
-        between: 0.72,
+        foot: 2.9,
+        hollow: 0.4,
+        between: 0.62,
         ridges: &[
             ridge([1.0, 0.0], 1.65, 0.90),
             ridge([0.2079116908, 0.9781476007], 1.0, 0.60),
@@ -122,9 +122,9 @@ pub const KINDS: [Kind; 5] = [
     },
     Kind {
         high: 1_050.0,
-        foot: 2.8,
-        hollow: 0.8,
-        between: 0.85,
+        foot: 3.2,
+        hollow: 0.6,
+        between: 0.82,
         ridges: &[
             ridge([1.0, 0.0], 1.25, 0.55),
             ridge([0.3090169944, 0.9510565163], 1.1, 0.55),
@@ -136,9 +136,9 @@ pub const KINDS: [Kind; 5] = [
     },
     Kind {
         high: 560.0,
-        foot: 2.4,
-        hollow: 0.7,
-        between: 0.8,
+        foot: 2.8,
+        hollow: 0.6,
+        between: 0.75,
         ridges: &[
             ridge([1.0, 0.0], 1.35, 0.80),
             ridge([-0.8660254038, 0.5], 1.2, 0.80),
@@ -151,11 +151,12 @@ const MOST_RIDGES: usize = 5;
 /// How much higher and wider a summit on a range is than one on plain land, and the least it
 /// is there: it has to stand out from the crest, whose own tops rise some hundreds of blocks
 /// over its valleys.
-const IN_A_RANGE: f64 = 0.25;
+const IN_A_RANGE: f64 = 0.35;
 const LEAST_IN_A_RANGE: f64 = 900.0;
-/// From this height on a summit grows wider faster than it grows higher: the voxels reach
-/// 1,024 blocks up within 1,152 (#385), and the land under it rises too.
-const WIDER_FROM: f64 = 1_050.0;
+/// The most a form falls within [`VOXELS_REACH`] blocks, in a hollow: the voxels hold 1,024
+/// blocks of height there (#385), and the land under a summit falls too.
+const FALLS_MOST: f64 = 900.0;
+const VOXELS_REACH: f64 = 1_152.0;
 /// How far a slow noise bends the ridges, as a share of the foot, and how long its waves are.
 /// It moves nothing at the top.
 const BEND: f64 = 0.13;
@@ -204,13 +205,7 @@ const _: () = {
         } else {
             kind.high
         };
-        let most = least * HIGHER * (1.0 + IN_A_RANGE);
-        let wider = if most > WIDER_FROM {
-            most / WIDER_FROM
-        } else {
-            1.0
-        };
-        let foot = most * kind.foot * wider;
+        let foot = foot_of(least * HIGHER * (1.0 + IN_A_RANGE), kind);
         let mut out = kind.between;
         let mut r = 0;
         while r < kind.ridges.len() {
@@ -228,7 +223,7 @@ const _: () = {
     }
 };
 /// How much higher than its kind a summit is at most, and a ridge longer.
-const HIGHER: f64 = 1.06;
+const HIGHER: f64 = 1.1;
 const LONGER: f64 = 1.08;
 
 /// The size of the patches of steep hills, blocks.
@@ -269,6 +264,24 @@ pub struct Summit {
     still: [f64; 2],
     /// No place further than this from its top is carried, blocks.
     reach: f64,
+}
+
+/// How far out the foot of a summit of `kind` lies that is `high`: its kind's share of the
+/// height, and further only where it would fall more than [`FALLS_MOST`] otherwise.
+const fn foot_of(high: f64, kind: &Kind) -> f64 {
+    let mut foot = high * kind.foot;
+    loop {
+        let t = 1.0 - VOXELS_REACH / (foot * kind.between);
+        let up = if t > 0.0 {
+            t * t * (1.0 - kind.hollow + kind.hollow * t)
+        } else {
+            0.0
+        };
+        if high * (1.0 - up) <= FALLS_MOST {
+            return foot;
+        }
+        foot *= 1.02;
+    }
 }
 
 impl Summit {
@@ -327,7 +340,7 @@ impl Summit {
         let high = kind.high + range * (LEAST_IN_A_RANGE - kind.high).max(0.0);
         let high = high * (2.0 - HIGHER + 2.0 * (HIGHER - 1.0) * hi01(own));
         let high = high * (1.0 + IN_A_RANGE * range);
-        let foot = high * kind.foot * (high / WIDER_FROM).max(1.0);
+        let foot = foot_of(high, kind);
         let mut ridges = [ridge([1.0, 0.0], 0.0, 1.0); MOST_RIDGES];
         for (k, (to, from)) in ridges.iter_mut().zip(kind.ridges).enumerate() {
             let long = lo01(hash3(seed + salts::SUMMIT, gx, -2 - k as i64, gz));

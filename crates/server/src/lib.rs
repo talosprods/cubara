@@ -141,7 +141,9 @@ const SPAWN_NO_PIT_REACH: i32 = 32;
 const SPAWN_GENTLE: i32 = 60;
 const SPAWN_COAST_CANDIDATES: u32 = 512;
 const SPAWN_COAST_REACH: i32 = 3_500;
-const SPAWN_COAST_STEP: i32 = 500;
+/// The sea is looked for on one lattice of the whole search, blocks: a point of it is asked
+/// of the land field once, however many places it is near.
+const SPAWN_COAST_STEP: i32 = 512;
 
 /// How far above the sea a column must stand for spawn to count it land.
 const SPAWN_LAND_ABOVE_SEA: i32 = 2;
@@ -832,23 +834,30 @@ impl Server {
     /// whole search) at any height within `SPAWN_TEMPERATE_MARGIN` of the
     /// coarse ground, and the fine ground only for what is left.
     fn is_temperate_land(&self, cx: i32, cz: i32) -> bool {
+        let Some(climate) = self.may_be_temperate_land(cx, cz) else {
+            return false;
+        };
+        let surface = self.world.surface_height(cx, cz);
+        surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA && climate.is_temperate(surface)
+    }
+
+    /// The part of [`is_temperate_land`](Self::is_temperate_land) that asks no fine ground:
+    /// the climate of a column that may be temperate land.
+    fn may_be_temperate_land(&self, cx: i32, cz: i32) -> Option<cubara_world::climate::Climate> {
         let maps = self.world.maps();
         if !cubara_world::climate::may_be_temperate_above_sea(maps.seed(), cx, cz) {
-            return false;
+            return None;
         }
         let coarse = self.coarse_ground(cx, cz);
         if coarse < SEA_LEVEL + SPAWN_LAND_ABOVE_SEA - SPAWN_COARSE_MARGIN {
-            return false;
+            return None;
         }
         let climate = cubara_world::climate::climate(maps, cx, cz);
-        if !climate.is_temperate_between(
+        let (low, high) = (
             coarse - SPAWN_TEMPERATE_MARGIN,
             coarse + SPAWN_TEMPERATE_MARGIN,
-        ) {
-            return false;
-        }
-        let surface = self.world.surface_height(cx, cz);
-        surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA && climate.is_temperate(surface)
+        );
+        climate.is_temperate_between(low, high).then_some(climate)
     }
 
     /// The pits test: whether a pit opens within `SPAWN_NO_PIT_REACH`.
@@ -879,22 +888,23 @@ impl Server {
         hi - lo
     }
 
-    /// Whether the sea comes within `SPAWN_COAST_REACH` of `(cx, cz)`, looked for along
-    /// square rings: the land field alone, which makes no region.
-    fn sea_near(&self, cx: i32, cz: i32) -> bool {
+    /// Whether the sea comes within `SPAWN_COAST_REACH` of `(cx, cz)`, looked for at the
+    /// points of a lattice `SPAWN_COAST_STEP` apart: the land field alone, which makes no
+    /// region. `known` holds the points asked so far.
+    fn sea_near(&self, known: &mut BTreeMap<(i32, i32), bool>, cx: i32, cz: i32) -> bool {
         let land = self.world.maps().land();
-        let sea = |x: i32, z: i32| land.sample(f64::from(x), f64::from(z)).0 < 0.0;
-        let step = SPAWN_COAST_STEP as usize;
-        (SPAWN_COAST_STEP..=SPAWN_COAST_REACH)
-            .step_by(step)
-            .any(|d| {
-                (-d..=d).step_by(step).any(|k| {
-                    sea(cx + k, cz - d)
-                        || sea(cx + k, cz + d)
-                        || sea(cx - d, cz + k)
-                        || sea(cx + d, cz + k)
-                })
+        let points = |c: i32| {
+            let first = (c - SPAWN_COAST_REACH + SPAWN_COAST_STEP - 1).div_euclid(SPAWN_COAST_STEP);
+            first..=(c + SPAWN_COAST_REACH).div_euclid(SPAWN_COAST_STEP)
+        };
+        points(cz).any(|j| {
+            points(cx).any(|i| {
+                let at = |v: i32| f64::from(v * SPAWN_COAST_STEP);
+                *known
+                    .entry((i, j))
+                    .or_insert_with(|| land.sample(at(i), at(j)).0 < 0.0)
             })
+        })
     }
 
     /// The best candidate of the rings (`SPAWN_LAND_STEP`, out to
@@ -910,7 +920,7 @@ impl Server {
         // Whether it is another than a gentle place by a coast, and its relief: the
         // least is the best.
         let mut best: Option<((bool, i32), (i32, i32))> = None;
-        let mut seen = 0;
+        let (mut seen, mut sea) = (0, BTreeMap::new());
         for land_ring in 0..=SPAWN_TEMPERATE_REACH / SPAWN_LAND_STEP {
             for lz in -land_ring..=land_ring {
                 for lx in -land_ring..=land_ring {
@@ -919,17 +929,23 @@ impl Server {
                     }
                     let (cx, cz) = (lx * SPAWN_LAND_STEP, lz * SPAWN_LAND_STEP);
                     // Past the first `SPAWN_CANDIDATES` only a place by a coast wins, and
-                    // the land field alone says which are: the others make no region.
+                    // the land field alone says which are: the others count, and make no
+                    // region.
                     let further = seen >= SPAWN_CANDIDATES;
-                    let asked = !further || self.sea_near(cx, cz);
-                    if asked && !self.is_temperate_land(cx, cz) {
+                    let asked = !further || self.sea_near(&mut sea, cx, cz);
+                    let temperate = if asked {
+                        self.is_temperate_land(cx, cz)
+                    } else {
+                        self.may_be_temperate_land(cx, cz).is_some()
+                    };
+                    if !temperate {
                         continue;
                     }
                     seen += 1;
                     if asked {
                         let relief = self.relief_round(cx, cz);
                         let by_a_coast =
-                            relief <= SPAWN_GENTLE && (further || self.sea_near(cx, cz));
+                            relief <= SPAWN_GENTLE && (further || self.sea_near(&mut sea, cx, cz));
                         let rank = (!by_a_coast, relief);
                         if best.is_none_or(|(b, _)| rank < b) && !self.pit_near(cx, cz) {
                             best = Some((rank, (cx, cz)));
