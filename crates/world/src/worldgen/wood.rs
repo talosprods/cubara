@@ -433,37 +433,48 @@ impl WorldGen {
     /// leaves over them ([`ROOF`](cubara_voxel::ROOF)). `None` where no crown reaches.
     pub(crate) fn crowned(&self, min: [i32; 2], w: i32, n: i32) -> Option<Vec<u16>> {
         const { assert!(cubara_voxel::ROOF == 3) };
+        /// How far apart in height two leaves of a column are the same to the count: no
+        /// two crowns over it are.
+        const HIGH: i32 = 64;
         let crowns = &*self.wood.as_ref()?.crowns;
         let side = w * n;
         debug_assert!(side <= 128, "a row of columns is one number");
-        // How many leaves are over each column, three at most: the two bits of it.
-        let mut rows = vec![[0u128; 2]; side as usize];
+        // The leaves over each row of columns, height by height: where two crowns run into
+        // each other a leaf is one leaf.
+        let mut rows = vec![[0u128; HIGH as usize]; side as usize];
         self.trees_reaching(min, min.map(|v| v + side - 1), |tree| {
             let crown = crowns.get(tree.look);
             let shift = tree.x - CROWN_REACH - min[0];
-            let moved = |bits: u16| match shift < 0 {
-                true => u128::from(bits) >> -shift,
-                false => u128::from(bits) << shift,
-            };
+            let (topmost, (low, high)) = (tree.base + tree.height - 1, crown.rows());
             for dz in -crown.reach()..=crown.reach() {
                 let row = usize::try_from(tree.z + dz - min[1]);
-                if let Some([one, two]) = row.ok().and_then(|row| rows.get_mut(row)) {
-                    let [more, twice] = crown.over(tree.look.turn, dz).map(moved);
-                    let carry = *one & more;
-                    let many = (*two & twice) | (carry & (*two | twice));
-                    let sum = [*one ^ more, *two ^ twice ^ carry];
-                    [*one, *two] = sum.map(|bits| bits | many);
+                let Some(leaves) = row.ok().and_then(|row| rows.get_mut(row)) else {
+                    continue;
+                };
+                for dy in low..=high {
+                    let bits = u128::from(crown.leaves(tree.look.turn, dy, dz));
+                    leaves[(topmost + dy).rem_euclid(HIGH) as usize] |= match shift < 0 {
+                        true => bits >> -shift,
+                        false => bits << shift,
+                    };
                 }
             }
         });
-        if rows.iter().all(|&[_, two]| two == 0) {
+        // The columns with one leaf over them, with two, and with three or more.
+        let under_a_roof = |leaves: &[u128; HIGH as usize]| {
+            let [_, _, three] = leaves.iter().fold([0; 3], |[one, two, three], leaf| {
+                [one | leaf, two | (one & leaf), three | (two & leaf)]
+            });
+            three
+        };
+        let roofed: Vec<u128> = rows.iter().map(under_a_roof).collect();
+        if roofed.iter().all(|&row| row == 0) {
             return None;
         }
         let cell = |k: i32| {
             let (x, z) = (k % n * w, (k / n * w) as usize);
-            let of_a_row =
-                |[one, two]: &[u128; 2]| ((one & two) >> x & ((1 << w) - 1)).count_ones() as u16;
-            rows[z..z + w as usize].iter().map(of_a_row).sum()
+            let of_a_row = |row: &u128| (row >> x & ((1 << w) - 1)).count_ones() as u16;
+            roofed[z..z + w as usize].iter().map(of_a_row).sum()
         };
         Some((0..n * n).map(cell).collect())
     }

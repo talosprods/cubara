@@ -213,7 +213,8 @@ fn a_far_wood_costs_what_its_hill_costs() {
 
 /// **A job works its trees out once**: asked for the blocks round a chunk one at a time, as
 /// a mesh asks past its border, it gives the ones the world has, and has looked for the
-/// trees of the eight chunk columns round it once. In a wood, and in the land with its lone trees.
+/// trees of the eight chunk columns round it once. In a wood; and in the land, where a lone
+/// tree seldom leans over a border, in the chunk as well, which is a ninth.
 #[test]
 fn a_job_works_its_trees_out_once() {
     let size = Chunk::SIZE as i32;
@@ -234,8 +235,9 @@ fn a_job_works_its_trees_out_once() {
             let job = job.tiled([x0 - 22, z0 - 22], [x0 + size + 22, z0 + size + 22]);
             let job = job.remembering();
             let ring = (-1..=size).flat_map(|z| (-1..=size).map(move |x| [x, z]));
-            let at_the_edge = |v: i32| v == -1 || v == size;
-            for [x, z] in ring.filter(|c| c.iter().any(|&v| at_the_edge(v))) {
+            let in_a_wood = gen.wood().is_some();
+            let asked = |v: &i32| !in_a_wood || *v == -1 || *v == size;
+            for [x, z] in ring.filter(|c| c.iter().any(asked)) {
                 let (x, z) = (x0 + x, z0 + z);
                 let surface = world.column(x, z).surface;
                 for y in surface..surface + 26 {
@@ -245,7 +247,9 @@ fn a_job_works_its_trees_out_once() {
                     in_trees += usize::from([oak.log, oak.leaves].map(Some).contains(&own));
                 }
             }
-            assert_eq!(job.trees_worked_out(), Some(8), "{name}: chunk {chunk:?}");
+            let columns = if in_a_wood { 8 } else { 9 };
+            let worked_out = job.trees_worked_out();
+            assert_eq!(worked_out, Some(columns), "{name}: chunk {chunk:?}");
         }
         println!("{name}: {in_trees} blocks of trees");
         assert!(in_trees > 0, "{name}: no tree stands there");
@@ -362,24 +366,30 @@ fn a_canopy_is_its_trees() {
 }
 
 /// **A coarse cell knows how much of it lies in the shade**: what is counted from the
-/// crowns' bits is what the leaves over each column say, of one tree or of several.
+/// crowns' bits is what the leaves over each column say, of one tree or of several, and a
+/// leaf that two crowns share counts once.
 #[test]
 fn what_lies_under_crowns_is_counted() {
     let world = wood();
     let gen = world.generator();
     let crowns = forest().crowns;
     let mut leaves = std::collections::HashMap::new();
+    let mut shared = 0;
     for t in &trees(gen, 20) {
         let crown = crowns.get(t.look);
         let (r, (low, high)) = (crown.reach(), crown.rows());
         for (dx, dz) in (-r..=r).flat_map(|dx| (-r..=r).map(move |dz| (dx, dz))) {
             let is_leaf = |dy: &i32| crown.is_leaf(t.look.turn, [dx, *dy, dz]);
-            *leaves.entry([t.x + dx, t.z + dz]).or_insert(0) +=
-                (low..=high).filter(is_leaf).count();
+            let over = leaves.entry([t.x + dx, t.z + dz]);
+            let over = over.or_insert_with(std::collections::HashSet::new);
+            for dy in (low..=high).filter(is_leaf) {
+                shared += usize::from(!over.insert(t.base + t.height - 1 + dy));
+            }
         }
     }
+    assert!(shared > 100, "{shared} leaves of two crowns");
     let is_under = |column: &[i32; 2]| {
-        let over = leaves.get(column).copied().unwrap_or(0);
+        let over = leaves.get(column).map_or(0, |over| over.len());
         over >= cubara_voxel::ROOF as usize
     };
     for (w, corner) in [(1, [-37, 22]), (2, [16, -80]), (4, [-71, -49])] {

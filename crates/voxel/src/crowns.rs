@@ -259,17 +259,6 @@ impl Crown {
         row.and_then(|row| row.get(z)).copied().unwrap_or(0)
     }
 
-    /// How many leaves are over each of the columns `dz` from the trunk, three at most:
-    /// the lower and the upper bit of it, along `x` as [`leaves`](Self::leaves) has them.
-    pub fn over(&self, turn: u8, dz: i32) -> [u16; 2] {
-        let z = usize::try_from(dz + CROWN_REACH).unwrap_or(ACROSS);
-        let rows = &self.leaves[(turn & 3) as usize];
-        let rows = rows.iter().filter_map(|row| row.get(z));
-        rows.fold([0; 2], |[one, two], &leaf| {
-            [(one ^ leaf) | (one & two), two | (one & leaf)]
-        })
-    }
-
     /// Whether a cell is under a roof of its leaves ([`ROOF`]), from the trunk's topmost
     /// block.
     pub fn is_roofed(&self, [dx, dy, dz]: [i32; 3]) -> bool {
@@ -333,12 +322,13 @@ impl Crown {
         self.fitted(|boxes| boxes.len() >= n)
     }
 
-    /// The fewest boxes whose outline is off by no more than so many hundredths of the
-    /// crown's own ([`outline_off`](Self::outline_off)).
+    /// The fewest boxes as tall as the crown to a block, whose outline is off by no more
+    /// than so many hundredths of its own ([`outline_off`](Self::outline_off)).
     pub fn boxes_within(&self, hundredths: u32) -> Vec<CrownBox> {
         self.fitted(|boxes| {
             let (off, all) = self.outline_off(boxes);
-            off * 100 <= hundredths * all
+            let as_tall = boxes.iter().any(|b| b.hi[1] >= self.rows.1);
+            as_tall && off * 100 <= hundredths * all
         })
     }
 
@@ -719,6 +709,12 @@ mod tests {
                     boxes.len()
                 );
                 assert!(off * 100 <= off_by * all, "form {k}: {off} of {all}");
+                let top = boxes.iter().map(|b| b.hi[1] - 1).max().expect("boxes");
+                let highest = crown.rows().1;
+                assert!(
+                    top == highest || top + 1 == highest,
+                    "form {k}: as tall as {top}, the crown {highest}"
+                );
                 assert!(furthest <= off_by + 10, "form {k}: {furthest}%");
                 faces[i] += (seen as u32 + 4) * crown.share;
             }
