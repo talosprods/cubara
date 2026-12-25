@@ -392,10 +392,11 @@ mod tests {
 
     #[test]
     fn several_pictures_are_numbered_and_one_is_not() {
-        let name = |i, of| numbered("kept/a.png", i, of).display().to_string();
-        assert_eq!(name(0, 1), "kept/a.png");
-        assert_eq!(name(0, 2), "kept/a-000.png");
-        assert_eq!(name(12, 200), "kept/a-012.png");
+        // Paths, not text: Windows writes the separator the other way.
+        let name = |i, of| numbered("kept/a.png", i, of);
+        assert_eq!(name(0, 1), std::path::Path::new("kept/a.png"));
+        assert_eq!(name(0, 2), std::path::Path::new("kept/a-000.png"));
+        assert_eq!(name(12, 200), std::path::Path::new("kept/a-012.png"));
     }
 
     #[test]
