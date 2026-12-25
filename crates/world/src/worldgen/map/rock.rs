@@ -734,6 +734,9 @@ impl<'a> Side<'a> {
         (x, z): (f64, f64),
         reach: f64,
     ) -> Option<Side<'a>> {
+        if all.is_empty() {
+            return None;
+        }
         // (The bend goes over by less than 0.7 of a block a block, `fault_bend`.)
         let near = FAULT_STEP + 1.7 * reach;
         let cell = |x: f64, z: f64| {

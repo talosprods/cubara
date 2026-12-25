@@ -1765,9 +1765,9 @@ impl View<'_> {
                 let side = self.side(x, z);
                 let (r, coast) = self.fit_nodes(x, z, |mut n| {
                     let h = ((n.h - n.lift + lift) * 256.0).round() as i64;
-                    let moved = side.as_ref().map_or(0.0, |side| side.moved(n.x, n.z));
-                    let tilt = i64::from(n.tilt) + (moved * 256.0).round() as i64;
-                    n.h = stack.r(h - tilt) as f64 / R_UNIT;
+                    let moved = |side: &Side| (side.moved(n.x, n.z) * 256.0).round() as i64;
+                    let moved = side.as_ref().map_or(0, moved);
+                    n.h = stack.r(h - i64::from(n.tilt) - moved) as f64 / R_UNIT;
                     n
                 });
                 let up = i64::from(tilt()) + stack.rinv((r * R_UNIT).floor() as i64);
