@@ -1246,6 +1246,7 @@ impl WorldGen {
             rock: self.rock.clone(),
             columns: None,
             cracks: self.cracks.clone(),
+            biomes: self.biomes.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
@@ -1338,6 +1339,7 @@ impl WorldGen {
             rock: self.rock.clone(),
             columns: None,
             cracks: self.cracks.clone(),
+            biomes: self.biomes.clone(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
