@@ -423,6 +423,47 @@ fn who_comes_down_a_sinkhole_looks_into_its_cave() {
     assert!(deep.iter().all(|&far| far >= 8), "{deep:?}");
 }
 
+/// **The walls are rock in ledges and in cells, not columns each at its own height**: all
+/// round, rock stands a whole number of ledges over the floor, and columns of one cell, three
+/// each way, stand as high where the land did.
+#[test]
+fn a_sinkholes_walls_are_rock_in_ledges_and_cells() {
+    let (gen, holes) = land();
+    let before = gen.without_caves();
+    for hole in &holes {
+        let [min, max] = round(hole, 0);
+        let before = before.tiled(min, max);
+        let [high, first] = hole.shape.ledges;
+        assert!((3..=5).contains(&high), "{high}");
+        // The rock of the walls: bare, and not the floor before the mouth.
+        let mut rock = BTreeMap::new();
+        for [x, z] in columns([min, max]) {
+            let land = before.ground_at(x, z).surface;
+            let Some((surface, Cover::Bare)) = hole.sunk(x, z, land) else {
+                continue;
+            };
+            if hole.left(middle(x, z)) >= UNIT / 8 {
+                rock.insert([x, z], (i64::from(surface - (hole.floor - 1)), land));
+            }
+        }
+        assert!(
+            rock.len() >= 100,
+            "{} columns of rock: {hole:?}",
+            rock.len()
+        );
+        for (at, &(rows, _)) in &rock {
+            let is_ledge = rows == 0 || (rows - first).rem_euclid(high) == 0;
+            assert!(is_ledge, "{rows} rows at {at:?}: {hole:?}");
+        }
+        for (&[x, z], &(rows, land)) in &rock {
+            // (The next column of the same cell.)
+            let next = rock.get(&[x, z + 1]).filter(|_| (z + 1).rem_euclid(3) != 0);
+            let is_as_high = next.is_none_or(|&(next, its)| its != land || next == rows);
+            assert!(is_as_high, "({x}, {z}): {rows} and {next:?}: {hole:?}");
+        }
+    }
+}
+
 /// **The land has sunk for whoever asks**: a job over all of it and one whose edge runs
 /// through it, one column alone, and the far land as long as its ground is the blocks'.
 /// A coarse level's cells stand by the same rule over the blocks' tops as everywhere.
