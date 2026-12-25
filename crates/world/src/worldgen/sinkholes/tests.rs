@@ -594,8 +594,8 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
 
 /// **A node asks for the land round it once**, however many ways its slope could lie: at
 /// most one question to the lines of the rivers for each, and none for a node that is
-/// decided. That is all that the first column asked alone near one pays more than those
-/// after it.
+/// decided. So the first column that is asked alone near one pays for it, once, and those
+/// after it do not.
 #[test]
 fn a_node_asks_for_the_land_round_it_once() {
     let gen = WorldGen::new(DEFAULT_TEST_SEED);
