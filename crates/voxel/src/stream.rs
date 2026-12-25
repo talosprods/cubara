@@ -429,6 +429,8 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
             if top.zip(beside).is_some_and(|(a, b)| (a - b).abs() <= 16) {
                 continue;
             }
+            // Whether the water it falls into lies lower than this row.
+            let mut lifted = false;
             let [low_a, low_b, high_a, high_b] = [(a, false), (b, false), (a, true), (b, true)]
                 .map(|([ax, az], upper)| {
                     let at = [x + ax, z + az];
@@ -443,6 +445,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                         None => self.wall([x, z], [out[0], out[2]], y),
                     };
                     let mut foot = if foot.high < floor {
+                        lifted = true;
                         Corner {
                             high: floor,
                             ..self.wall([x, z], [out[0], out[2]], y)
@@ -470,7 +473,7 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                     continue;
                 }
                 // Of the rows of a fall only the lowest comes down on it.
-                let landed = beside.is_some_and(|of| of >= floor) || on_ground;
+                let landed = (beside.is_some() && !lifted) || on_ground;
                 let mean = |a: Corner, b: Corner| (a.high + b.high).div_euclid(2);
                 let edge = [mean(low_a.1, low_b.1), mean(high_a.1, high_b.1)];
                 if let Some((high, kind)) = self.splash(p, out, edge, landed) {
@@ -1017,7 +1020,7 @@ mod tests {
                         lips += 1;
                     }
                 }
-                assert!(edges.contains(&[x, y, 5 * 16]), "{splash:?} on no edge");
+                assert!(edges.contains(&[x, y, 6 * 16]), "{splash:?} on no edge");
             }
             assert!(feet > 0 && lips > 0, "steps of {rise}: {feet}, {lips}");
         }
