@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::check::{downhill, sea_shape, shows, sites, SeaShape};
 use super::hashing::{hash, hi01, lo01};
 use super::lakes::Lake;
-use super::land::{lake_island, Field, Island, LandRules, LandSampler, NearSeas};
+use super::land::{lake_island, Field, Island, IslandKind, LandRules, LandSampler, NearSeas};
 use super::maps::Maps;
 use super::node::{flag, NO_KEY};
 use super::provisional::{
@@ -1444,15 +1444,17 @@ fn a_lake_has_an_island_one_time_in_three() {
 }
 
 /// The fingerprints of regions of the decided land: an arm's shore on each
-/// map level and the region of an island, seed 1000. The pins of the land the
+/// map level, the region of a lone island and one with islands of a group,
+/// seed 1000. The pins of the land the
 /// game has stay where they are (`docs/LAND.md` §7); these are the new land's
 /// own, blessed again whenever a step moves it on purpose.
-const PINNED_DECIDED: [(usize, i64, i64, u64); 5] = [
+const PINNED_DECIDED: [(usize, i64, i64, u64); 6] = [
     (0, 0, -1, 0xe6b5_3359_3b92_2efa),
     (1, 0, -1, 0x78dc_e442_763b_49c5),
     (2, 2, -1, 0xb282_cbdc_54bb_0e8c),
     (3, 20, -4, 0x7023_cf30_e66a_b39c),
     (3, 113, 61, 0x96bb_4a0b_0e81_97c3),
+    (3, 65, -123, 0x86e3_a054_58dd_d86b),
 ];
 
 #[test]
@@ -1474,6 +1476,11 @@ fn a_region_of_the_decided_land_is_the_same_on_every_system() {
         (isle.x / side).floor() as i64,
         (isle.z / side).floor() as i64,
     ));
+    let group = PINNED_DECIDED[5];
+    places.push((group.0, group.1, group.2));
+    let nodes = &b.region(group.0, group.1, group.2).grid.nodes;
+    let on = |n: &&MapNode| f.on_island(3, n.x, n.z) == Some(IslandKind::Group);
+    assert!(nodes.iter().filter(on).count() > 20, "a group's islands");
     let found: Vec<(usize, i64, i64, u64)> = places
         .iter()
         .map(|&(level, rx, rz)| (level, rx, rz, b.region(level, rx, rz).fingerprint()))
