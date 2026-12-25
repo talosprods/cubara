@@ -2179,6 +2179,22 @@ fn every_metal_and_gem_is_told_apart_in_the_bag() {
         .flat_map(|r| r.iter())
         .map(|n| Some(cubara_render::load_icon(n).unwrap_or_else(|| panic!("no art {n}"))))
         .collect();
+    // One icon is far inside what the whole picture's golden lets pass, so two
+    // things drawn alike are asked of the art itself: a sixteenth of the tile
+    // at least is another colour between any two.
+    let names: Vec<&str> = rows.iter().flat_map(|r| r.iter().copied()).collect();
+    for (i, a) in icons.iter().enumerate() {
+        for (j, b) in icons.iter().enumerate().skip(i + 1) {
+            let (a, b) = (a.as_ref().expect("art"), b.as_ref().expect("art"));
+            let other = a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p != q).count();
+            assert!(
+                other * 16 >= a.len() / 4,
+                "{} and {} are drawn nearly alike ({other} texels differ)",
+                names[i],
+                names[j]
+            );
+        }
+    }
     let panel = InventoryPanel::layout(960, 540, 2);
     let contents: Vec<Option<HotbarSlot>> = panel
         .slots()
