@@ -10329,10 +10329,19 @@ higher one's side there (`voxel.rs`, `meet_higher_water`): lowered by two sixtee
 else, it left that much of the ford's sand bare, from far off a row of single dots across the river.
 The same goes for every step of a river of the land.
 
-**Caves and trees.** No cave opens in the sand or in an island of such a river
-(`no_cave_opens_in_an_island_or_a_beach`); one under its bed is flooded, as the sea's are. Trees
-stand on the land's grass, and closer together where the floor is lush; nothing grows on the
-loose ground.
+**Caves.** Behind the walls lie the caves the canyon had without a floor of its own: the level a
+square's caves go by is the valley's and not the new bed's (`the_valleys_level_is_its_rivers`). No
+cave opens in the sand or in an island of such a river (`no_cave_opens_in_an_island_or_a_beach`).
+Under its bed lie eight blocks of rock over its whole width and then a dry cave, as under the sea
+(`the_rock_round_the_river_is_whole`). Out of the wall at the river a passage comes as it does out
+of any, but it does not lie open under the water a few blocks before it: the first four blocks of
+the wall are closed up to the river's level, as a lake's bank is (§12.32), and from there a cave's
+floor goes down a block a column at the most (`Water::sill`, `no_cave_lies_open_under_the_river`).
+What is dry on a floor holds back the land's own still water in the same way, where a lake's or a
+basin's bank comes to it. The land sinks onto no cave in a canyon (`no_sinkhole_lies_in_a_canyon`).
+
+**Trees** stand on the land's grass, and closer together where the floor is lush; nothing grows on
+the loose ground.
 
 **Far away** the same record gives the ground, and the far terrain wears the same blocks' mean
 colours (`far::LUSH` and the loose covers in the quad's surface byte), so a floor does not change
