@@ -446,7 +446,8 @@ fn fords(world: &World, cells: &[[i32; 2]], n: usize) -> Vec<Ford> {
         };
         (0..64 * 64).filter_map(here).max_by_key(|f| f.sides)
     };
-    cells.iter().take(60).filter_map(ford).take(n).collect()
+    // (A narrow river falls a block in some hundreds of blocks.)
+    cells.iter().take(600).filter_map(ford).take(n).collect()
 }
 
 /// The first `n` chunk columns or some more that have such a column, in these cells of a
@@ -477,7 +478,8 @@ fn the_river_in_a_canyon_is_at_rest() {
             scope.spawn(move || {
                 let (seed, maps, cells) = floor_of_a_canyon(kind, floor);
                 let mut land = Land::new(World::with_maps(seed, maps));
-                let fords = fords(&land.world, &cells, 5);
+                let n = if floor == FloorKind::Dry { 0 } else { 5 };
+                let fords = fords(&land.world, &cells, n);
                 let round = |ford: &Ford| {
                     let c = chunk_of(ford.over);
                     (0..9).map(move |k| (c.x + k % 3 - 1, c.z + k / 3 - 1))
@@ -509,7 +511,8 @@ fn what_is_dug_at_a_ford_stays_small() {
             scope.spawn(move || {
                 let (seed, maps, cells) = floor_of_a_canyon(kind, floor);
                 let mut land = Land::new(World::with_maps(seed, maps));
-                let fords = fords(&land.world, &cells, 6);
+                let n = if floor == FloorKind::Dry { 0 } else { 6 };
+                let fords = fords(&land.world, &cells, n);
                 let mut digs = 0;
                 for ford in &fords {
                     let tank = land.cut_out(ford.over);

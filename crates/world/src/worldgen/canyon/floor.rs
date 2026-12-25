@@ -479,10 +479,11 @@ pub(super) fn by_a_pool(
     next: i32,
 ) -> (i32, Water) {
     let all = WHOLE - next;
-    // How far the ground in a column beside this one may be on its way.
+    // How far the ground in a column beside this one may be on its way. (And one more: in
+    // steep land a river's bank lies here and there a block under its water.)
     let down = Down {
         way: ((cut * WAY + all - 1) / all).min(WAY) as u8,
-        most: ((COMES_DOWN * into + 255) / 256).min(i32::from(u8::MAX)) as u8,
+        most: ((COMES_DOWN * into + 255) / 256 + 1).min(i32::from(u8::MAX)) as u8,
     };
     if cut <= next {
         return (g.max(level * 256), Water::Taken(level, down));
