@@ -138,10 +138,13 @@ mod tests {
             FarQuality::Medium,
             crate::threads::ThreadBudget::of_this_machine(),
         )
-        .with_far_trees(blocks());
+        .with_far_trees(blocks())
+        // Past every patch that carries trees: the same trees are held as at
+        // the game's radius, in a fraction of the time.
+        .with_radius(4096.0);
         let hole = voxel_hole(eye);
-        // A few seconds in a release build. In a debug build GitHub's machine
-        // takes 280 s, so a fixed 300 was red on a day it was a little slower.
+        // A second or two in a release build, some 20 s in a debug build on
+        // GitHub's machine: the limit only ends a run that never settles.
         let patience = crate::reload::patience(std::time::Duration::from_secs(60));
         let started = std::time::Instant::now();
         while started.elapsed() < patience {
