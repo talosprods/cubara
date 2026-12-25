@@ -5182,6 +5182,9 @@ tests' measure to the bench's. The report: `far_streaming::tests::far_jump_repor
 
 ### 9.23 Water exists: a sea level, flooded and sealed caves, not solid (block 3.1b, [#340](../../issues/340))
 
+*(Since worldgen 11 no cave floods: under a sea lie eight blocks of rock and then a dry cave,
+[`CAVES.md`](CAVES.md) §4.7. The seal beside water is as it is told here.)*
+
 **What is built.** `cubara:water` (`assets/blocks/water.ron`): not solid,
 of the render pass `Water` (`Material.pass`, absent = `Opaque`), no item, no
 hardness. `SEA_LEVEL = 20` (§1). Every column whose surface is below it
@@ -9260,7 +9263,7 @@ record with the ground rule (1b), the walls in rock and their cover (2), the sid
 It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
-section. Every number here is chosen, not derived. The ones that decide the look (how many,
+section (in the game since worldgen 11, [`CAVES.md`](CAVES.md)). Every number here is chosen, not derived. The ones that decide the look (how many,
 how deep, how wide, the colours, bare rock or grass on a wall) are PROVISIONAL: the owner's,
 from pictures. §12.18 to §12.20 (the lakes, and the rivers in the blocks) come with their own
 pull requests; where this section names §12.20 it means that section as it stands on its
@@ -10121,7 +10124,7 @@ use provisionally, is gone from the table.
   (`far::mesh_rock`), so a far cliff shows the bands the blocks show. **A wall is cut at the
   tilt of the lower of its two quads**, the land it stands on: the middle of the higher one can
   lie behind the rim, in the cells whose tilt reads 0. A face carries the colour with the water flag, in
-  four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 9 rock), and `far.wgsl` draws
+  four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 12 rock; the eleven of `ROCK_LAYERS.md`), and `far.wgsl` draws
   the stone's share of its mix in the mean of that colour's texture. A face that shows no
   stone, grass on the plateau, carries none and merges as it did.
 - **A patch over a wall has more faces than one of a top a quad and a wall a line** (3,136).
@@ -10899,14 +10902,14 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 
 | Word | Bits | |
 |---|---|---|
-| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, where it means nothing today: this rock winds (`ROCK_LAYERS.md` §3) |
-| 1 | `top:18 rise:14` | From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
+| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, which has none, is free |
+| 1 | `top:18 rise:14` | The low 5 bits of `rise` on a top, which has none: `mean:5`, as in word 2 of a wall. From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
 | 2 | by what the face is, below | |
 
 | Word 2 | 0 to 7 | 8 to 15 | 16 to 23 | 24 to 31 |
 |---|---|---|---|---|
 | A top of ground or rock | `mix[0]` | `mix[1]` | `open` | `trees` |
-| A wall | `mix[0]` | `mix[1]` | `open` | `winds:5` (`ROCK_LAYERS.md`), `fall:3`, the streak of a narrow waterfall (`WATER_FLOW.md` §7.4) |
+| A wall | `mix[0]` | `mix[1]` | `open` | `mean:5`, how much of the mean of all rock is in the colour (`ROCK_LAYERS.md` §3), `fall:3`, the streak of a narrow waterfall (`WATER_FLOW.md` §7.4) |
 | Water, kind 1 | `fill16:4 foam:2` (`WATER_FLOW.md` §7.4), `ice:2` (`SEASONS.md`): 0 the sea, 1 a lake or a slow river, 2 never freezes | free | `open` | free |
 | Lava, kind 13 | free | free | `open` | free |
 

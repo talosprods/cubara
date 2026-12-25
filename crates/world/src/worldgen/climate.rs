@@ -21,10 +21,10 @@
 //! (`Server::world_spawn`: [`Climate::is_temperate`], decision 5); nothing a
 //! frame draws reads it yet.
 //!
-//! **No cache** in this version. A [`ClimateView`] makes the lattice points of an
-//! area once; a chunk needs four points, a map region of 16 km 65 x 65. What a point costs is measured by
-//! `examples/climate_map.rs -- time` and written in the section of the design
-//! document; a cache is added when a bench row says it is needed.
+//! A [`ClimateView`] makes the lattice points of an area once; a chunk needs four
+//! points, a map region of 16 km 65 x 65. Whoever asks one column at a time goes
+//! through [`KeptClimate`], which keeps the views of the last squares. What a
+//! point costs is measured by `examples/climate_map.rs -- time`.
 //!
 //! **Floats.** The noise is the maps' own [`gradient_noise`] (Rule 5: one
 //! noise), in `f64`, with only `+ - * /`, `floor` and exact min and max. A field
@@ -36,6 +36,64 @@ use super::map::gradient::gradient_noise;
 use super::map::land::{LandSampler, NearSeas};
 use super::map::maps::Maps;
 use super::SEA_LEVEL;
+use std::sync::{Arc, Mutex};
+
+/// Centi-degrees colder for every 100 blocks above the sea, in a world with
+/// biomes (`docs/BIOMES.md` §4.2). PROVISIONAL.
+pub const LAPSE: i32 = 150;
+/// The same in the world the game has, until the biomes go on (BIOMES.md §15,
+/// step 8): the real world's 0.65 °C.
+pub const LAPSE_AS_BUILT: i32 = 65;
+
+/// The numbers of the climate that differ between the world the game has
+/// ([`AS_BUILT`](Self::AS_BUILT)) and a world with biomes
+/// ([`BIOMES`](Self::BIOMES)). Which of the two a world has is the maps' to say
+/// ([`Maps::climate_rules`]); a tool that draws the question for the owner makes
+/// others.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClimateRules {
+    /// How many times smaller the two maps are than as built.
+    pub shrink: f64,
+    /// Centi-degrees colder for every 100 blocks up.
+    pub lapse: i32,
+    /// What a block of ground adds to the seasons' half-swing, centi-°C.
+    pub swing_per_block: f64,
+}
+
+impl ClimateRules {
+    pub const AS_BUILT: Self = Self {
+        shrink: 1.0,
+        lapse: LAPSE_AS_BUILT,
+        swing_per_block: 0.15,
+    };
+    /// Half the scale, the steeper fall, one swing at every height (BIOMES.md
+    /// §4.1, §4.2). PROVISIONAL.
+    pub const BIOMES: Self = Self {
+        shrink: 2.0,
+        lapse: LAPSE,
+        swing_per_block: 0.0,
+    };
+
+    pub fn of(biomes: bool) -> Self {
+        if biomes {
+            Self::BIOMES
+        } else {
+            Self::AS_BUILT
+        }
+    }
+
+    /// The annual mean temperature at sea level at a place (centi-°C): the noise
+    /// part of the climate and nothing else, so it needs no heights and no land
+    /// field. What a lattice point stores in `t_sl`.
+    pub fn t_sl(&self, seed: u64, x: f64, z: f64) -> i32 {
+        round(table(&T_TABLE, t_field(seed, x, z, self.shrink)))
+    }
+}
+
+/// How far inland a climate still counts, in blocks.
+const INLAND_MOST: i32 = 30_000;
+/// Blocks of distance from the coast for one of the land field.
+const INLAND_PER_FIELD: f64 = 130_000.0;
 
 /// Blocks between two points of the lattice.
 pub const LATTICE: i32 = 256;
@@ -112,6 +170,11 @@ pub struct Climate {
     /// Seasonal half-swing of the humidity, per-mille (the tropics' wet and dry
     /// seasons).
     pub wet_amp: i32,
+    /// How far inland, in blocks: 0 at sea and on the coast, at most 30,000.
+    pub inland: i32,
+    /// Centi-degrees colder for every 100 blocks up, by the rules the climate
+    /// was made with.
+    pub lapse: i32,
 }
 
 /// The annual mean a world may start in, at the ground it stands on, centi-°C
@@ -122,10 +185,11 @@ pub const TEMPERATE_T: std::ops::RangeInclusive<i32> = 800..=2000;
 pub const TEMPERATE_WET: i32 = 350;
 
 impl Climate {
-    /// Annual mean temperature at height `y`: 0.65 °C colder per 100 blocks
-    /// above sea level (and warmer below).
+    /// **The real temperature**: the annual mean at height `y`, centi-°C,
+    /// `lapse` colder per 100 blocks above sea level (and warmer below). The
+    /// only place the fall with height is worked out.
     pub fn t_at(&self, y: i32) -> i32 {
-        self.t_sl - (65 * (y - SEA_LEVEL)).div_euclid(100)
+        self.t_sl - (self.lapse * (y - SEA_LEVEL)).div_euclid(100)
     }
 
     /// Whether a world may start here, standing at height `y` (#361 decision 5;
@@ -140,10 +204,10 @@ impl Climate {
     /// can ask before it asks the ground itself, and be told no only where no
     /// height in the margin would do.
     ///
-    /// Exact, not an estimate: `t_at` falls by 0 or 1 centi-degree a block (65
-    /// in 100), so between `hi` and `lo` it takes every value from `t_at(hi)` to
-    /// `t_at(lo)`, and one of them is in the band exactly when the band reaches
-    /// both ends.
+    /// Exact, not an estimate: `t_at` falls by at most 2 centi-degrees a block,
+    /// far less than the band is wide, so between `hi` and `lo` it steps over no
+    /// part of the band, and one of its values is in the band exactly when the
+    /// band reaches both ends.
     pub fn is_temperate_between(&self, lo: i32, hi: i32) -> bool {
         debug_assert!(lo <= hi, "an empty range of heights: {lo} > {hi}");
         self.wet >= TEMPERATE_WET
@@ -189,44 +253,28 @@ fn fbm3(salt: u64, mut u: f64, mut v: f64) -> f64 {
 /// The temperature field at a place, before the table: domain-warped fbm, about
 /// -1 to 1. Everything that makes `t_sl` is this and [`T_TABLE`]; the lattice
 /// point and a test of the zones' size read it through [`t_sl_at`].
-fn t_field(seed: u64, x: f64, z: f64) -> f64 {
+fn t_field(seed: u64, x: f64, z: f64, shrink: f64) -> f64 {
     let s = seed;
-    let wx = x + T_WARP_AMPLITUDE
-        * gradient_noise(
-            s + SALT_T_WARP,
-            x / T_WARP_WAVELENGTH,
-            z / T_WARP_WAVELENGTH,
-        );
-    let wz = z + T_WARP_AMPLITUDE
-        * gradient_noise(
-            s + SALT_T_WARP + 1,
-            x / T_WARP_WAVELENGTH,
-            z / T_WARP_WAVELENGTH,
-        );
-    fbm3(s + SALT_T, wx / T_WAVELENGTH, wz / T_WAVELENGTH)
+    let (warp, amp) = (T_WARP_WAVELENGTH / shrink, T_WARP_AMPLITUDE / shrink);
+    let wave = T_WAVELENGTH / shrink;
+    let wx = x + amp * gradient_noise(s + SALT_T_WARP, x / warp, z / warp);
+    let wz = z + amp * gradient_noise(s + SALT_T_WARP + 1, x / warp, z / warp);
+    fbm3(s + SALT_T, wx / wave, wz / wave)
 }
 
 /// The humidity field at a place, before the table: warped by a field of its own.
-fn w_field(seed: u64, x: f64, z: f64) -> f64 {
+fn w_field(seed: u64, x: f64, z: f64, shrink: f64) -> f64 {
     let s = seed;
-    let wx = x + T_WARP_AMPLITUDE
-        * gradient_noise(
-            s + SALT_W_WARP,
-            x / T_WARP_WAVELENGTH,
-            z / T_WARP_WAVELENGTH,
-        );
-    let wz = z + T_WARP_AMPLITUDE
-        * gradient_noise(
-            s + SALT_W_WARP + 1,
-            x / T_WARP_WAVELENGTH,
-            z / T_WARP_WAVELENGTH,
-        );
-    fbm3(s + SALT_W, wx / W_WAVELENGTH, wz / W_WAVELENGTH)
+    let (warp, amp) = (T_WARP_WAVELENGTH / shrink, T_WARP_AMPLITUDE / shrink);
+    let wave = W_WAVELENGTH / shrink;
+    let wx = x + amp * gradient_noise(s + SALT_W_WARP, x / warp, z / warp);
+    let wz = z + amp * gradient_noise(s + SALT_W_WARP + 1, x / warp, z / warp);
+    fbm3(s + SALT_W, wx / wave, wz / wave)
 }
 
 /// The two raw fields at a place, for the tool that finds the table's knots.
 pub fn raw_fields(seed: u64, x: f64, z: f64) -> (f64, f64) {
-    (t_field(seed, x, z), w_field(seed, x, z))
+    (t_field(seed, x, z, 1.0), w_field(seed, x, z, 1.0))
 }
 
 fn round(v: f64) -> i32 {
@@ -239,15 +287,13 @@ const COAST_WET: f64 = 200.0;
 
 /// The humidity of a place from its noise alone, per-mille: before the coasts add
 /// to it and the rain shadow takes from it.
-fn wet_of_noise(seed: u64, x: f64, z: f64) -> i32 {
-    round(table(&W_TABLE, w_field(seed, x, z)))
+fn wet_of_noise(seed: u64, x: f64, z: f64, shrink: f64) -> i32 {
+    round(table(&W_TABLE, w_field(seed, x, z, shrink)))
 }
 
-/// The annual mean temperature at sea level at a place (centi-°C): the noise part
-/// of the climate and nothing else, so it needs no heights and no land field.
-/// What a lattice point stores in `t_sl`.
+/// [`ClimateRules::t_sl`] in the world the game has.
 pub fn t_sl_at(seed: u64, x: f64, z: f64) -> i32 {
-    round(table(&T_TABLE, t_field(seed, x, z)))
+    ClimateRules::AS_BUILT.t_sl(seed, x, z)
 }
 
 /// Whether the lattice point at `(x, z)` blocks may be temperate
@@ -259,14 +305,14 @@ pub fn t_sl_at(seed: u64, x: f64, z: f64) -> i32 {
 /// plus the most the coasts add (the rain shadow only takes away). What the
 /// spawn search asks first, so a walk across a desert or an ice field to the
 /// nearest temperate land costs a few noise samples a point.
-pub fn may_be_temperate_above_sea(seed: u64, x: i32, z: i32) -> bool {
+pub fn may_be_temperate_above_sea(rules: ClimateRules, seed: u64, x: i32, z: i32) -> bool {
     debug_assert!(
         x.rem_euclid(LATTICE) == 0 && z.rem_euclid(LATTICE) == 0,
         "({x}, {z}) is not a lattice point: its climate is mixed from four"
     );
     let (fx, fz) = (x as f64, z as f64);
-    t_sl_at(seed, fx, fz) >= *TEMPERATE_T.start()
-        && wet_of_noise(seed, fx, fz) + round(COAST_WET) >= TEMPERATE_WET
+    rules.t_sl(seed, fx, fz) >= *TEMPERATE_T.start()
+        && wet_of_noise(seed, fx, fz, rules.shrink) + round(COAST_WET) >= TEMPERATE_WET
 }
 
 /// The climate at the lattice point at `(x, z)` blocks.
@@ -274,12 +320,20 @@ pub fn may_be_temperate_above_sea(seed: u64, x: i32, z: i32) -> bool {
 /// `c` is the land field there (positive land, negative sea), `ground` the
 /// ground of map level 0 in 1/256 block above sea level, `shadow` how much
 /// higher the highest ground within 32 km upwind is, in the same unit (never
-/// negative). Pure: the same arguments give the same four integers.
-pub fn at_point(seed: u64, x: i32, z: i32, c: f64, ground: i32, shadow: i32) -> Climate {
+/// negative). Pure: the same arguments give the same integers.
+pub fn at_point(
+    rules: ClimateRules,
+    seed: u64,
+    x: i32,
+    z: i32,
+    c: f64,
+    ground: i32,
+    shadow: i32,
+) -> Climate {
     let (fx, fz) = (x as f64, z as f64);
-    let t_sl = t_sl_at(seed, fx, fz);
+    let t_sl = rules.t_sl(seed, fx, fz);
 
-    let mut wet = wet_of_noise(seed, fx, fz);
+    let mut wet = wet_of_noise(seed, fx, fz, rules.shrink);
     // Near coasts, and over the sea, it is wetter.
     wet += round(COAST_WET * (1.0 - smoothstep(0.0, 0.2, c)));
     // The rain shadow: wind from -x, so a range dries the land behind it. Three
@@ -289,15 +343,21 @@ pub fn at_point(seed: u64, x: i32, z: i32, c: f64, ground: i32, shadow: i32) -> 
 
     let above = ground.max(0) as f64 / 256.0;
     let tropic = smoothstep(1800.0, 2500.0, t_sl as f64);
-    // Inland swings more, dry places swing more, high ground swings more, the
-    // tropics swing little. (Chosen, not derived: the issue's numbers.)
-    let amp = (400.0 + 1200.0 * smoothstep(0.0, 0.4, c) + (1000 - wet) as f64 * 0.6 + 0.15 * above)
+    // Inland swings more, dry places swing more, the tropics swing little, and
+    // as built high ground swings more. (Chosen, not derived: the issue's
+    // numbers.)
+    let amp = (400.0
+        + 1200.0 * smoothstep(0.0, 0.4, c)
+        + (1000 - wet) as f64 * 0.6
+        + rules.swing_per_block * above)
         * (1.0 - 0.6 * tropic);
     Climate {
         t_sl,
         amp: round(amp),
         wet,
         wet_amp: round(300.0 * tropic),
+        inland: round(c * INLAND_PER_FIELD).clamp(0, INLAND_MOST),
+        lapse: rules.lapse,
     }
 }
 
@@ -323,6 +383,7 @@ pub struct ClimateView {
     n: usize,
     m: usize,
     points: Vec<Climate>,
+    lapse: i32,
 }
 
 impl ClimateView {
@@ -343,6 +404,7 @@ impl ClimateView {
         let near = NearSeas::over(min, [max[0] + LATTICE, max[1] + LATTICE]);
         let sampler = LandSampler::new(maps.land(), &near);
         Self::over_with(
+            maps.climate_rules(),
             maps.seed(),
             &|x, z| sampler.sample(x, z).0,
             &|x, z| heights.ground_lod(x, z),
@@ -357,6 +419,7 @@ impl ClimateView {
     /// above sea level, as [`Maps::ground`]; the sea floor (below zero) counts as
     /// zero for the shadow, so a coast is not a cliff.
     pub fn over_with(
+        rules: ClimateRules,
         seed: u64,
         land: &dyn Fn(f64, f64) -> f64,
         ground: &dyn Fn(i32, i32) -> i32,
@@ -388,7 +451,7 @@ impl ClimateView {
                 }
                 let (x, z) = ((i * l) as i32, (j * l) as i32);
                 let c = land(x as f64, z as f64);
-                points.push(at_point(seed, x, z, c, here, shadow));
+                points.push(at_point(rules, seed, x, z, c, here, shadow));
             }
         }
         Self {
@@ -397,6 +460,7 @@ impl ClimateView {
             n,
             m,
             points,
+            lapse: rules.lapse,
         }
     }
 
@@ -433,6 +497,8 @@ impl ClimateView {
             amp: f(|c| c.amp),
             wet: f(|c| c.wet),
             wet_amp: f(|c| c.wet_amp),
+            inland: f(|c| c.inland),
+            lapse: self.lapse,
         }
     }
 }
@@ -440,4 +506,53 @@ impl ClimateView {
 /// The climate at one column. For many columns take a [`ClimateView`] once.
 pub fn climate(maps: &Maps, x: i32, z: i32) -> Climate {
     ClimateView::over(maps, [x, z], [x, z]).at(x, z)
+}
+
+/// The side of a square whose climate is kept, in blocks.
+pub const KEPT_SIDE: i32 = 4096;
+/// How many squares are kept (17 x 17 points each).
+const KEPT: usize = 64;
+
+/// The views of the squares a column was last asked in, the newest last: what
+/// makes a walk column by column cost a few integer operations a column. An
+/// accelerator, never a source: a square that was thrown away comes back the
+/// same, and the maps of a world own theirs.
+#[derive(Default)]
+pub struct KeptClimate {
+    squares: Mutex<KeptSquares>,
+}
+
+type KeptSquares = Vec<([i32; 2], Arc<ClimateView>)>;
+
+impl KeptClimate {
+    /// The climate at a column of the maps' world.
+    pub fn at(&self, maps: &Maps, x: i32, z: i32) -> Climate {
+        let key = [x.div_euclid(KEPT_SIDE), z.div_euclid(KEPT_SIDE)];
+        let kept = {
+            let mut squares = self.squares.lock().unwrap_or_else(|e| e.into_inner());
+            squares.iter().position(|(k, _)| *k == key).map(|i| {
+                let found = squares.remove(i);
+                let view = Arc::clone(&found.1);
+                squares.push(found);
+                view
+            })
+        };
+        let view = kept.unwrap_or_else(|| {
+            // Made outside the lock: two threads may both make it, and both
+            // make the same.
+            let min = [key[0] * KEPT_SIDE, key[1] * KEPT_SIDE];
+            let view = Arc::new(ClimateView::over(
+                maps,
+                min,
+                [min[0] + KEPT_SIDE - 1, min[1] + KEPT_SIDE - 1],
+            ));
+            let mut squares = self.squares.lock().unwrap_or_else(|e| e.into_inner());
+            if squares.len() >= KEPT {
+                squares.remove(0);
+            }
+            squares.push((key, Arc::clone(&view)));
+            view
+        });
+        view.at(x, z)
+    }
 }

@@ -39,7 +39,7 @@ use super::river_line::LineEnv;
 use super::seeds::Seeds;
 use super::steepness::Steepness;
 use super::{Window, CELL_AREA, SPACING};
-use crate::worldgen::climate::{at_point, SHADOW_STEP, SHADOW_STEPS};
+use crate::worldgen::climate::{at_point, ClimateRules, SHADOW_STEP, SHADOW_STEPS};
 
 /// Water (32 x 32 cells x runoff) that starts a brook.
 ///
@@ -92,6 +92,9 @@ pub struct WaterEnv<'a> {
     /// it). `None` on map level 0 itself: it reads its own window.
     pub ground0: Option<&'a (dyn Fn(i32, i32) -> i32 + Sync)>,
     pub source: ClimateSource<'a>,
+    /// The numbers the climate is made with, and the fall with height that the
+    /// evaporation reads.
+    pub rules: ClimateRules,
     /// Nodes between two corners of the lattice; `None` is [`LATTICE_NODES`] (a
     /// test sets another to show what the lattice changes).
     pub lattice_nodes: Option<i64>,
@@ -101,14 +104,21 @@ pub struct WaterEnv<'a> {
     pub wet_shift: i32,
 }
 
+/// The fall of the temperature with height in degrees a block, from the
+/// climate's centi-degrees in 100 blocks.
+#[inline]
+fn degrees_a_block(lapse: i32) -> f64 {
+    lapse as f64 / 10_000.0
+}
+
 /// Runoff per 32 x 32 cell and aridity, from the humidity (0..1), the temperature
 /// at sea level (degrees) and the height (blocks). The prototype's `water`, less
 /// the evaporation of open water (lakes, #353 part 2).
 #[inline]
-pub fn runoff(hum: f64, t0: f64, h: f64) -> (f64, f64) {
+pub fn runoff(hum: f64, t0: f64, h: f64, lapse: i32) -> (f64, f64) {
     let up = clamp01(h / 1500.0);
     let p = hum * (1.0 + 0.5 * up) + 0.12 * up;
-    let pet = clamp01((t0 - 0.0065 * h + 4.0) / 34.0);
+    let pet = clamp01((t0 - degrees_a_block(lapse) * h + 4.0) / 34.0);
     (
         (1.1 * p - 0.42 * pet).max(0.02 * p),
         clamp01((0.45 * pet + 0.08 - p) / 0.3),
@@ -129,10 +139,10 @@ pub fn evaporation(hum: f64, t0: f64) -> u16 {
 /// 0.05)`, with the rain and the cold of the height). [`evaporation`] is this at the
 /// sea's level, in thousandths. What a closed basin's level reads (section 12.23).
 #[inline]
-pub fn evaporation_ppm(hum: f64, t0: f64, h: f64) -> i64 {
+pub fn evaporation_ppm(hum: f64, t0: f64, h: f64, lapse: i32) -> i64 {
     let up = clamp01(h / 1500.0);
     let p = hum * (1.0 + 0.5 * up) + 0.12 * up;
-    let pet = clamp01((t0 - 0.0065 * h + 4.0) / 34.0);
+    let pet = clamp01((t0 - degrees_a_block(lapse) * h + 4.0) / 34.0);
     ((1.3 * pet - p).max(0.05) * 1_000_000.0) as i64
 }
 
@@ -340,7 +350,15 @@ fn corners<S: Steepness>(
             for k in 1..=SHADOW_STEPS {
                 shadow = shadow.max(height(x - SHADOW_STEP * k, z) - here);
             }
-            let c = at_point(seed, x, z, land(x as f64, z as f64), here, shadow);
+            let c = at_point(
+                env.rules,
+                seed,
+                x,
+                z,
+                land(x as f64, z as f64),
+                here,
+                shadow,
+            );
             hum.push((c.wet + env.wet_shift).clamp(0, 1000) as f64 / 1000.0);
             t0.push(c.t_sl as f64 / 100.0);
         }
@@ -425,7 +443,7 @@ pub fn make_water<S: Steepness>(
                 for k in 1..=SHADOW_STEPS {
                     shadow = shadow.max(height(ix - SHADOW_STEP * k, iz) - here);
                 }
-                let c = at_point(inp.seed, ix, iz, (inp.land)(x, z), here, shadow);
+                let c = at_point(env.rules, inp.seed, ix, iz, (inp.land)(x, z), here, shadow);
                 (c.wet as f64 / 1000.0, c.t_sl as f64 / 100.0)
             }
             ClimateSource::Formula(f) => f(x, z),
@@ -557,7 +575,7 @@ pub fn make_water<S: Steepness>(
                         let h =
                             (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
                         let (hum, t0) = climate_at(node.x, node.z);
-                        let (f, arid) = runoff(hum, t0, h);
+                        let (f, arid) = runoff(hum, t0, h, env.rules.lapse);
                         let d = down_v & 127;
                         let len = if d >= 8 || inp.flags[v] & flag::SINK != 0 {
                             0.0
@@ -633,7 +651,7 @@ pub fn make_water<S: Steepness>(
         }
         let h = (node.key >> super::node::KEY_SHIFT) as f64 / 256.0 + inp.steep[v] * sp;
         let (hum, t0) = climate_at(node.x, node.z);
-        let (f, arid) = runoff(hum, t0, h);
+        let (f, arid) = runoff(hum, t0, h, env.rules.lapse);
         evap[v] = evaporation(hum, t0);
         let d = down_v & 127;
         let sink = inp.flags[v] & flag::SINK != 0;
@@ -667,7 +685,7 @@ pub fn make_water<S: Steepness>(
             sinks.push(SinkWater {
                 node: v,
                 inflow: qi[v],
-                evap_ppm: evaporation_ppm(hum, t0, h),
+                evap_ppm: evaporation_ppm(hum, t0, h, env.rules.lapse),
             });
             continue;
         }

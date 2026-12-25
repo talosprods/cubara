@@ -1,0 +1,416 @@
+//! The biomes of step 2 (`docs/BIOMES.md` §15).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
+use cubara_voxel::{BlockRegistry, StructureRegistry};
+
+use super::biome::{bend_at, Bend, BiomeId, Biomes, BEND_T, BEND_WET};
+use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
+use super::map::maps::Maps;
+use super::map::water::runoff;
+use super::{maps_seed, WorldGen, SEA_LEVEL};
+
+const SEEDS: [u64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
+
+fn assets() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+}
+
+fn registry(dir: &Path) -> BiomeRegistry {
+    let blocks = BlockRegistry::load(&assets().join("blocks")).expect("assets/blocks");
+    let trees = StructureRegistry::load(&assets().join("structures")).expect("assets/structures");
+    BiomeRegistry::load(dir, &blocks, &trees).expect("biomes")
+}
+
+fn games() -> (BiomeRegistry, Biomes) {
+    let registry = registry(&assets().join("biomes"));
+    let biomes = Biomes::new(&registry);
+    (registry, biomes)
+}
+
+fn name(registry: &BiomeRegistry, id: BiomeId) -> &str {
+    &registry.all()[id.0 as usize].name
+}
+
+/// A climate that says the given things, inland of nothing.
+fn climate(t_sl: i32, amp: i32, wet: i32) -> Climate {
+    Climate {
+        t_sl,
+        amp,
+        wet,
+        wet_amp: 0,
+        inland: 0,
+        lapse: LAPSE,
+    }
+}
+
+/// The biome of a column of the game's land with the switch on, `None` at sea:
+/// its own climate, the ground of map level 1 and the bend.
+struct Land {
+    maps: Arc<Maps>,
+    biomes: Biomes,
+}
+
+impl Land {
+    fn new(seed: u64) -> Self {
+        Self {
+            maps: Maps::for_the_game(seed).with_biomes(),
+            biomes: games().1,
+        }
+    }
+
+    /// The columns `from + i * step` for `i < n` along x.
+    fn row(&self, from: i32, z: i32, step: i32, n: i32) -> Vec<Option<BiomeId>> {
+        let heights = self.maps.view(1, [from, z], [from + (n - 1) * step, z]);
+        (0..n)
+            .map(|i| {
+                let x = from + i * step;
+                if self.maps.land_field(x as f64, z as f64).0 < 0.0 {
+                    return None;
+                }
+                let y = SEA_LEVEL + heights.ground_lod(x, z).max(0) / 256;
+                let climate = ClimateView::over(&self.maps, [x, z], [x, z]).at(x, z);
+                Some(
+                    self.biomes
+                        .pick(&climate, y, bend_at(self.maps.seed(), x, z)),
+                )
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn biomes_are_large() {
+    // Walked west to east: half of all ground lies in stretches of one biome of
+    // 15 km or more. The sea ends a stretch.
+    const STEP: i32 = 500;
+    const LEAST: i32 = 15_000 / STEP;
+    // The stretches of land of each world, each on a thread of its own.
+    let worlds = std::thread::scope(|s| {
+        SEEDS[..4]
+            .iter()
+            .map(|&seed| {
+                s.spawn(move || {
+                    let land = Land::new(seed);
+                    let mut lengths = Vec::new();
+                    for z in [-300_000, -100_000, 100_000, 300_000] {
+                        let row = land.row(-500_000, z, STEP, 2000);
+                        let mut run = 0;
+                        for (i, here) in row.iter().enumerate() {
+                            run += 1;
+                            if row.get(i + 1) != Some(here) {
+                                if here.is_some() {
+                                    lengths.push(run);
+                                }
+                                run = 0;
+                            }
+                        }
+                    }
+                    lengths
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|w| w.join().expect("a world"))
+            .collect::<Vec<Vec<i32>>>()
+    });
+    let mut lengths = worlds.concat();
+    let all: i32 = lengths.iter().sum();
+    let long: i32 = lengths.iter().filter(|&&l| l >= LEAST).sum();
+    // The stretch half of all ground lies in or above.
+    lengths.sort_unstable_by(|a, b| b.cmp(a));
+    let mut sum = 0;
+    let middle = lengths.iter().find(|&&l| {
+        sum += l;
+        2 * sum >= all
+    });
+    eprintln!(
+        "biomes: {long} of {all} samples in stretches of 15 km; the middle stretch {} m",
+        middle.copied().unwrap_or(0) * STEP
+    );
+    assert!(all > 8_000, "only {all} samples of land");
+    assert!(2 * long >= all, "{long} of {all}");
+}
+
+#[test]
+fn every_biome_occurs() {
+    // 0.5% of the land in each of eight worlds. The swamp comes with the water
+    // beside the ground (step 6).
+    const N: i32 = 64;
+    const STEP: i32 = 8_192;
+    let (registry, _) = games();
+    // Each world on a thread of its own, told in the order of the seeds.
+    let worlds = std::thread::scope(|s| {
+        SEEDS
+            .iter()
+            .map(|&seed| {
+                let kinds = registry.all().len();
+                s.spawn(move || {
+                    let land = Land::new(seed);
+                    let mut count = vec![0; kinds];
+                    for j in 0..N {
+                        let z = (j - N / 2) * STEP;
+                        for id in land.row(-(N / 2) * STEP, z, STEP, N).into_iter().flatten() {
+                            count[id.0 as usize] += 1;
+                        }
+                    }
+                    count
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|w| w.join().expect("a world"))
+            .collect::<Vec<Vec<i32>>>()
+    });
+    for (seed, count) in SEEDS.iter().zip(worlds) {
+        let all: i32 = count.iter().sum();
+        let shares: Vec<String> = count
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                format!(
+                    "{} {:.1}",
+                    &registry.all()[i].name[7..],
+                    100.0 * c as f64 / all as f64
+                )
+            })
+            .collect();
+        eprintln!("seed {seed}: {all} land, {}", shares.join(", "));
+        for (i, &c) in count.iter().enumerate() {
+            let biome = &registry.all()[i].name;
+            if biome != "cubara:swamp" {
+                assert!(c * 200 >= all, "seed {seed}: {biome} {c} of {all}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_lines_on_a_mountain() {
+    // The table of §4.3: warmth at sea level, the half-swing inland and on a
+    // coast, and where trees stop, where it is white all summer and where in
+    // winter, in blocks above the sea (`None`: the line lies under the sea).
+    type Lines = [Option<i32>; 3];
+    #[rustfmt::skip]
+    let table: [(i32, i32, Lines, i32, Lines); 8] = [
+        (-500, 1845, [Some(230), Some(730), None], 525, [None, None, None]),
+        (0, 1845, [Some(560), Some(1060), None], 525, [None, Some(180), None]),
+        (500, 1845, [Some(890), Some(1390), None], 525, [Some(10), Some(510), None]),
+        (1000, 1845, [Some(1230), Some(1730), None], 525, [Some(350), Some(850), Some(150)]),
+        (1450, 1845, [Some(1530), Some(2030), None], 525, [Some(650), Some(1150), Some(450)]),
+        (2000, 1624, [Some(1750), Some(2250), Some(90)], 462, [Some(970), Some(1470), Some(860)]),
+        (2700, 738, [Some(1620), Some(2120), Some(1140)], 210, [Some(1270), Some(1770), Some(1500)]),
+        (1450, 525, [Some(650), Some(1150), Some(450)], 525, [Some(650), Some(1150), Some(450)]),
+    ];
+    let (registry, biomes) = games();
+    // The last block above the sea at which `holds`, if the sea's own does.
+    let line = |holds: &dyn Fn(i32) -> bool| {
+        holds(SEA_LEVEL).then(|| {
+            (SEA_LEVEL..SEA_LEVEL + 5_000)
+                .take_while(|&y| holds(y))
+                .count() as i32
+                - 1
+        })
+    };
+    let close = |got: Option<i32>, want: Option<i32>| match (got, want) {
+        (Some(g), Some(w)) => (g - w).abs() <= 10,
+        (g, w) => g == w,
+    };
+    for (t_sl, inland, lines_in, coast, lines_coast) in table {
+        for (amp, want) in [(inland, lines_in), (coast, lines_coast)] {
+            let c = climate(t_sl, amp, 500);
+            let bare = |y| {
+                let biome = name(&registry, biomes.pick(&c, y, Bend::default()));
+                biome == "cubara:alpine_meadow" || biome == "cubara:tundra"
+            };
+            let got = [
+                line(&|y| !bare(y)),
+                line(&|y| c.t_at(y) + c.amp >= 250),
+                line(&|y| c.t_at(y) - c.amp >= 250),
+            ];
+            for k in 0..3 {
+                assert!(
+                    close(got[k], want[k]),
+                    "{t_sl} with swing {amp}: line {k} at {:?}, not {:?}",
+                    got[k],
+                    want[k]
+                );
+            }
+        }
+    }
+    // One swing at every height: the ground's height adds nothing, and on a dry
+    // coast and inland it is the sum the table was worked out with.
+    for (seed, c) in [(1000, 0.0), (2000, 0.5), (3000, 0.5)] {
+        let low = at_point(ClimateRules::BIOMES, seed, 0, 0, c, 0, 0);
+        let high = at_point(ClimateRules::BIOMES, seed, 0, 0, c, 3000 * 256, 0);
+        assert_eq!(low, high, "seed {seed}: the swing grows with height");
+    }
+    // The water's evaporation falls with height as the climate does: a place at
+    // 900 blocks loses what a place at the sea's level with its temperature
+    // loses, under the same rain.
+    for h in [300.0, 900.0, 1500.0] {
+        let t = climate(2000, 0, 500).t_at(SEA_LEVEL + h as i32) as f64 / 100.0;
+        let (a, b) = (runoff(0.3, 20.0, h, LAPSE), runoff(0.3, t, h, 0));
+        assert!(
+            (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9,
+            "at {h}: {a:?} against {b:?}"
+        );
+    }
+}
+
+#[test]
+fn the_nearest_biome_wins() {
+    let games = registry(&assets().join("biomes"));
+    // Two points of its own, named so that the order of the names is not the
+    // order of the files.
+    let dir = std::env::temp_dir().join(format!("cubara-two-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, biome, at) in [
+        ("1", "b:warm", "Climate(t: 2000, wet: 400)"),
+        ("2", "a:wet", "Climate(t: 1600, wet: 500)"),
+        ("3", "c:above", "AboveTheTrees"),
+        ("4", "d:cold", "TooColdForTrees"),
+    ] {
+        let text = format!(
+            "Biome(name: \"{biome}\", at: {at}, ground: (top: \"cubara:grass\", sub: \
+             \"cubara:soil\", sub_depth: 1), patch: None, bed: \"cubara:stone\", \
+             trees: (share: 0, mix: []))"
+        );
+        std::fs::write(dir.join(format!("{file}.ron")), text).unwrap();
+    }
+    let two = registry(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let biomes = Biomes::new(&two);
+    let at = |t, wet, bend| {
+        let c = climate(t, 500, wet);
+        name(&two, biomes.pick(&c, SEA_LEVEL, bend)).to_string()
+    };
+    let flat = Bend::default();
+    // One degree weighs as much as 25 per-mille.
+    assert_eq!(at(1650, 420, flat), "a:wet");
+    assert_eq!(at(2000, 490, flat), "b:warm");
+    // Equal: the first by name.
+    assert_eq!(at(1800, 450, flat), "a:wet");
+    // The bend decides where nothing else does, in sixteenths.
+    assert_eq!(at(1800, 450, Bend { t: 1, wet: 0 }), "b:warm");
+    // Where trees end: meadow if they would grow here at the sea's level,
+    // tundra if not.
+    let cold = |t_sl, y| {
+        let c = climate(t_sl, 500, 500);
+        name(&two, biomes.pick(&c, SEA_LEVEL + y, flat)).to_string()
+    };
+    assert_eq!(cold(1000, 400), "c:above");
+    assert_eq!(cold(400, 0), "d:cold");
+    // Under the sea's level the climate is the sea's.
+    assert_eq!(cold(400, -1000), "d:cold");
+    // Every biome with a climate wins at its own point.
+    let biomes = Biomes::new(&games);
+    for biome in games.all() {
+        if let BiomePoint::Climate { t, wet } = biome.at {
+            let c = climate(t, 2000, wet);
+            let won = biomes.pick(&c, SEA_LEVEL, flat);
+            assert_eq!(name(&games, won), biome.name);
+        }
+    }
+}
+
+#[test]
+fn a_new_biome_is_one_file() {
+    let dir = std::env::temp_dir().join(format!("cubara-biomes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(assets().join("biomes")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+    }
+    std::fs::write(
+        dir.join("bamboo.ron"),
+        "Biome(name: \"cubara:bamboo\", at: Climate(t: 2900, wet: 990), ground: (top: \
+         \"cubara:grass\", sub: \"cubara:soil\", sub_depth: 2), patch: None, bed: \
+         \"cubara:soil\", trees: (share: 900, mix: [(\"cubara:oak\", 1)]))",
+    )
+    .unwrap();
+    let more = registry(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(more.all().len(), games().0.all().len() + 1);
+    let biomes = Biomes::new(&more);
+    let won = biomes.pick(&climate(2900, 500, 990), SEA_LEVEL, Bend::default());
+    assert_eq!(name(&more, won), "cubara:bamboo");
+}
+
+#[test]
+fn the_bend_is_small_and_without_steps() {
+    let mut most = [0, 0];
+    for seed in SEEDS {
+        for z in [-90_001, 7, 40_000] {
+            let mut last = bend_at(seed, -3_000, z);
+            for x in -2_999..3_000 {
+                let b = bend_at(seed, x, z);
+                // Sixteenths a block. The points are 8 blocks apart and mixed:
+                // taken as they are, one column would stand out of its row.
+                assert!(
+                    (b.t - last.t).abs() <= 8 && (b.wet - last.wet).abs() <= 3,
+                    "seed {seed} at {x}, {z}: {last:?} to {b:?}"
+                );
+                most = [most[0].max(b.t.abs()), most[1].max(b.wet.abs())];
+                last = b;
+            }
+        }
+    }
+    eprintln!("bend: at most {most:?} sixteenths");
+    assert!(most[0] <= BEND_T * 16 && most[1] <= BEND_WET * 16);
+    assert!(most[0] >= 8 * 16, "a bend of {} is none", most[0]);
+}
+
+#[test]
+fn a_biome_is_the_same_from_every_question() {
+    let (_, biomes) = games();
+    let plain = WorldGen::new(7);
+    assert_eq!(plain.biome_at(0, 0), None, "biomes with the switch off");
+    let gen = plain.clone().with_biomes(Arc::new(biomes.clone()));
+    assert_eq!(gen.maps().seed(), maps_seed(7));
+    assert_eq!(plain.maps().climate_rules(), ClimateRules::AS_BUILT);
+    assert_eq!(gen.maps().climate_rules(), ClimateRules::BIOMES);
+    // A chunk's generator, one column alone and a far patch's, over a square
+    // whose edge lies across two kept squares of the climate.
+    let (min, max) = ([KEPT_SIDE - 32, -32], [KEPT_SIDE + 31, 31]);
+    let tiled = gen.tiled(min, max);
+    let far = gen.lod(16, min, max);
+    let view = ClimateView::over(gen.maps(), min, max);
+    for x in (min[0]..=max[0]).step_by(9) {
+        for z in (min[1]..=max[1]).step_by(9) {
+            let pick = |y| Some(biomes.pick(&view.at(x, z), y, bend_at(gen.maps().seed(), x, z)));
+            let want = pick(gen.surface_height(x, z));
+            assert_eq!(gen.biome_at(x, z), want, "alone at {x}, {z}");
+            assert_eq!(tiled.biome_at(x, z), want, "in a chunk at {x}, {z}");
+            let want = pick(far.surface_height(x, z));
+            assert_eq!(far.biome_at(x, z), want, "far at {x}, {z}");
+        }
+    }
+}
+
+#[test]
+fn the_kept_climate_is_the_climate() {
+    let maps = Maps::new(5).with_biomes();
+    let kept = KeptClimate::default();
+    // More squares than are kept, and back to the first.
+    let columns = (0..80).map(|k| (k * KEPT_SIDE + 17, -k * 3 - 1));
+    for (x, z) in columns.clone().chain(columns) {
+        let want = ClimateView::over(&maps, [x, z], [x, z]).at(x, z);
+        assert_eq!(kept.at(&maps, x, z), want, "at {x}, {z}");
+        assert_eq!(maps.climate_at(x, z), want, "at {x}, {z}");
+    }
+}
+
+/// The switch of the biomes makes its generator anew: the caves stay as they were.
+#[test]
+fn biomes_keep_the_caves() {
+    let (_, biomes) = games();
+    let biomes = Arc::new(biomes);
+    let plain = WorldGen::new(7);
+    let with = plain.clone().with_biomes(biomes.clone());
+    assert!(with.cracks.is_some(), "the game's caves are gone");
+    let with = plain.without_caves().with_biomes(biomes);
+    assert!(with.cracks.is_none(), "caves where there were none");
+}

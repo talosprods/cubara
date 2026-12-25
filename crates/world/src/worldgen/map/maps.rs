@@ -44,6 +44,7 @@ use crate::worldgen::canyon::calm::{self, Calm, Calms};
 use crate::worldgen::canyon::ground::{ground_alone, Patch};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
 use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
+use crate::worldgen::climate::{Climate, ClimateRules, KeptClimate};
 use crate::worldgen::hydro::{bed_height, Hydro};
 use crate::worldgen::layers::{Layers, Squares};
 use crate::worldgen::SEA_LEVEL;
@@ -114,10 +115,8 @@ pub struct Maps {
     /// then those layers, and the ground's heights that say how far rock is from the
     /// open. Off in the game, and then no job reads or prepares more than without.
     layers: Option<Layered>,
-    /// Whether the worlds over these maps have the caves along the cracks
-    /// ([`with_cracks`](Maps::with_cracks)). The maps read nothing of it: it stands
-    /// here because they are what every reader of one world shares.
-    cracks: bool,
+    /// The climate of the squares last asked column by column.
+    kept_climate: KeptClimate,
     /// These maps themselves, for what makes a canyon's record: the river query
     /// takes a share of the maps. Weak, so the maps do not keep themselves.
     me: Weak<Maps>,
@@ -195,30 +194,7 @@ impl Maps {
     /// (`WorldGen::surface_height`), and the bounds, `prepare` and `ready` know
     /// them. Off in the game until §12.21.11's last pull request.
     pub fn with_canyons(seed: u64) -> Arc<Self> {
-        Self::build_with(
-            seed,
-            Steep::new(seed),
-            KEEP,
-            REACH,
-            [false, true, false, false],
-        )
-    }
-
-    /// Maps of the same land for a world with the caves along the cracks
-    /// (`docs/CAVES.md`, `WorldGen::with_cracks`), made anew with every other switch
-    /// as it stands here.
-    pub fn with_cracks(&self) -> Arc<Self> {
-        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
-        let switches = [lakes, canyons, layers, true];
-        let rules = self.land.rules();
-        Self::build_on(
-            self.seed,
-            self.steep.anew(),
-            KEEP,
-            self.reach,
-            switches,
-            rules,
-        )
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [false, true, false])
     }
 
     /// The maps of a land with the giant canyons whose rock lies in layers
@@ -230,15 +206,10 @@ impl Maps {
     /// It takes the game's own switches (the lakes with the basins' water, and the
     /// canyons) with the layers on top, or the lakes would go out of the world with the
     /// layers coming in: `the_layers_come_with_all_that_the_game_has` goes red when the
-    /// two differ.
+    /// two differ. Its land is the one before world version 9 (`LandRules::AS_BUILT`):
+    /// the canyons that its tests and pictures stand on lie there.
     pub fn with_layers(seed: u64) -> Arc<Self> {
-        Self::build_with(
-            seed,
-            Steep::new(seed),
-            KEEP,
-            REACH,
-            [true, true, true, false],
-        )
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [true, true, true])
     }
 
     /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
@@ -263,7 +234,7 @@ impl Maps {
             Steep::new(seed).with_rules(rules),
             keep,
             REACH,
-            [true, true, false, false],
+            [true, true, false],
             rules,
         )
     }
@@ -278,7 +249,7 @@ impl Maps {
             Steep::new(seed).with_rules(rules),
             KEEP,
             REACH,
-            [false, false, false, false],
+            [false, false, false],
             rules,
         )
     }
@@ -292,7 +263,7 @@ impl Maps {
 
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
-        Self::build_with(seed, steep, keep, reach, [lakes, false, false, false])
+        Self::build_with(seed, steep, keep, reach, [lakes, false, false])
     }
 
     fn build_with(
@@ -300,7 +271,7 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        switches: [bool; 4],
+        switches: [bool; 3],
     ) -> Arc<Self> {
         Self::build_on(seed, steep, keep, reach, switches, LandRules::AS_BUILT)
     }
@@ -310,7 +281,7 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        [lakes, canyons, layers, cracks]: [bool; 4],
+        [lakes, canyons, layers]: [bool; 3],
         rules: LandRules,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
@@ -328,9 +299,37 @@ impl Maps {
             canyons: canyons.then(Store::default),
             basin_levels: Default::default(),
             layers: layers.then(Layered::default),
-            cracks,
+            kept_climate: Default::default(),
             me: me.clone(),
         })
+    }
+
+    /// Maps of the same land for a world with biomes (`docs/BIOMES.md`): the
+    /// climate by [`ClimateRules::BIOMES`], so the water on them too. Made anew
+    /// with every other switch as it stands here.
+    pub fn with_biomes(&self) -> Arc<Self> {
+        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
+        let mut rules = self.land.rules();
+        rules.climate = true;
+        Self::build_on(
+            self.seed,
+            self.steep.anew(),
+            KEEP,
+            self.reach,
+            [lakes, canyons, layers],
+            rules,
+        )
+    }
+
+    /// The numbers the climate of these maps is made with.
+    pub fn climate_rules(&self) -> ClimateRules {
+        ClimateRules::of(self.land.rules().climate)
+    }
+
+    /// The climate at one column, from the squares kept for it. For an area
+    /// take a [`ClimateView`](crate::worldgen::climate::ClimateView).
+    pub fn climate_at(&self, x: i32, z: i32) -> Climate {
+        self.kept_climate.at(self, x, z)
     }
 
     pub fn seed(&self) -> u64 {
@@ -344,11 +343,6 @@ impl Maps {
     /// Whether the windows make lakes (§12.18).
     pub fn has_lakes(&self) -> bool {
         self.lakes
-    }
-
-    /// Whether the caves of these worlds lie along the cracks.
-    pub fn has_cracks(&self) -> bool {
-        self.cracks
     }
 
     pub fn land(&self) -> &LandField {
@@ -511,6 +505,7 @@ impl Maps {
             .as_ref()
             .map(|v| move |x: i32, z: i32| v.ground_lod(x, z));
         let wenv = WaterEnv {
+            rules: self.climate_rules(),
             ground0: ground0
                 .as_ref()
                 .map(|f| f as &(dyn Fn(i32, i32) -> i32 + Sync)),
@@ -801,6 +796,20 @@ impl Maps {
     /// makes a region (#350 decision 5, 6): after this, the column reads of
     /// the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        self.prepare_land(min, max, q);
+        if self.shows_layers(q) {
+            self.prepare_calms(min, max);
+        }
+        // And what the bound of the area reads (`surface_bound`: the sky test
+        // of a node, the box of a patch), which may be another map level.
+        if self.surface_bound_known(min, max).is_none() {
+            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
+        }
+    }
+
+    /// Make the ground itself, and the ground the ore reads: what
+    /// [`land_ready`](Self::land_ready) asks.
+    pub(crate) fn prepare_land(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         self.prepare_ground(min, max, q);
         let ore = self.ore_area(min, max, q);
         if let Some((min, max)) = ore {
@@ -813,14 +822,6 @@ impl Maps {
         if self.canyons.is_some() {
             let (min, max) = ore.unwrap_or((min, max));
             self.prepare_canyons(min, max, q);
-        }
-        if self.shows_layers(q) {
-            self.prepare_calms(min, max);
-        }
-        // And what the bound of the area reads (`surface_bound`: the sky test
-        // of a node, the box of a patch), which may be another map level.
-        if self.surface_bound_known(min, max).is_none() {
-            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
         }
     }
 
@@ -900,11 +901,11 @@ impl Maps {
         }))
     }
 
-    /// Whether a job over cells `q` wide shows the layers: the voxels, near and
-    /// coarse. (The far terrain does not know them yet, `docs/ROCK_LAYERS.md` §7,
-    /// PR 5.)
+    /// Whether a job over cells or quads `q` wide reads how the canyons still the
+    /// layers ([`calms`](Self::calms)): the voxels, and the far terrain as far as it
+    /// reads the canyons' walls ([`reads_walls`]).
     fn shows_layers(&self, q: i32) -> bool {
-        self.layers.is_some() && q <= VOXELS
+        self.layers.is_some() && reads_walls(q)
     }
 
     /// **The canyons that still the rock** of a job over `[min, max]` (blocks,
@@ -1022,9 +1023,6 @@ fn middle(square: [i32; 2]) -> [i32; 2] {
 }
 
 // ------------------------------------------------------------------ canyons
-
-/// The widest cells of the voxels, blocks: those of level 3.
-const VOXELS: i32 = 8;
 
 /// The widest far quad whose ground is read column by column from a tile
 /// (`WorldGen::lod`).

@@ -1123,10 +1123,15 @@ fn selection_within(eye: glam::Vec3, schedule: &[(u32, i32)], reach: f32) -> Vec
 
 /// `nodes`, meshed by the game's own mesher, as the renderer takes them.
 fn meshed(world: &World, nodes: Vec<NodeKey>) -> Vec<MeshedNode> {
+    meshed_of(world, nodes, real_blocks())
+}
+
+/// That, of these blocks.
+fn meshed_of(world: &World, nodes: Vec<NodeKey>, blocks: TerrainBlocks) -> Vec<MeshedNode> {
     let registry = real_registry();
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
-    mesh_nodes(world, &registry, &layer_of, nodes, real_blocks())
+    mesh_nodes(world, &registry, &layer_of, nodes, blocks)
         .into_iter()
         .filter_map(to_meshed_node)
         .collect()
@@ -1274,6 +1279,10 @@ fn the_near_field_is_level_0_in_every_direction() {
 /// may a pixel of sky with land directly above and below it be one where
 /// level 0 has ground, by a raycast through the pixel. Goes red with either
 /// path's culling blind to the morph again.
+///
+/// **The ground alone, without its trees**: a tree's crown hangs over the land, so sky
+/// lies between the two, and the morph moves the crown's outline by a part of a pixel.
+/// That is no crack.
 #[test]
 fn the_morph_opens_no_crack_at_the_cliff() {
     // On the old land, at the cliff the cracks were seen at; and on the
@@ -1320,13 +1329,14 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
     };
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
     let nodes = selection_within(eye.as_vec3(), schedule, REACH);
+    let blocks = real_blocks_without_trees();
     let one_shot = {
-        let meshed = meshed(world, nodes.clone());
+        let meshed = meshed_of(world, nodes.clone(), blocks);
         let _gpu = gpu_lifecycle::lock();
         headless::render(meshed, shot).expect("the adapter that drew the sky")
     };
     let window = {
-        let meshed = meshed(world, nodes);
+        let meshed = meshed_of(world, nodes, blocks);
         let (vertices, indices) = meshed.iter().fold((0u64, 0u64), |(v, i), n| {
             (
                 v + n.mesh.vertices.len() as u64,
@@ -1370,7 +1380,6 @@ fn morph_cliff_over(which: &str, world: &World, eye: glam::DVec3, look: glam::Ve
         look,
     )
     .inverse();
-    let blocks = real_blocks();
     let (w, h) = (width as usize, height as usize);
     for (path, frame) in [("one-shot", &one_shot), ("window", &window)] {
         let px = |x: usize, y: usize| &frame.pixels[(y * w + x) * 4..][..4];
@@ -4212,6 +4221,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                mean: 0,
             },
             FarDir::PosX | FarDir::NegX => FarFace {
                 dir,
@@ -4227,6 +4237,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                mean: 0,
             },
             FarDir::PosZ | FarDir::NegZ => FarFace {
                 dir,
@@ -4242,6 +4253,7 @@ fn far_shading_is_the_face_reference() {
                 trees: 0,
                 water: false,
                 rock,
+                mean: 0,
             },
         };
         let patch = FarPatch {
@@ -4339,6 +4351,7 @@ fn a_far_runs_padding_draws_nothing() {
         trees: 0,
         water: false,
         rock: 0,
+        mean: 0,
     };
     // One face in a corner; and fifteen that cover the middle, a hundred
     // kilometres away.
@@ -4418,6 +4431,7 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
         trees: 0,
         water: false,
         rock: 0,
+        mean: 0,
     };
     let faces = [face];
     let patches = [FarPatch {
@@ -4461,6 +4475,109 @@ fn the_far_ground_under_water_ends_in_the_haze_colour() {
     }
 }
 
+/// **The mean in a rock's colour is drawn as the reference says**
+/// (`cubara_render::far::face_colour`, `docs/ROCK_LAYERS.md` §3): a wall of bare rock
+/// and a top, in its own colour, with some of the mean of all rock in it and in the
+/// mean whole.
+#[test]
+fn the_mean_in_a_rock_is_drawn_as_the_reference_says() {
+    use cubara_render::aggregate::face_light;
+    use cubara_render::far::{face_colour, face_open, FarParams, FarPatch, MEAN_WHOLE};
+    use cubara_render::{FarDir, FarFace, Lighting};
+
+    let srgb = |c: f32| {
+        let v = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (v.clamp(0.0, 1.0) * 255.0).round() as i32
+    };
+    let materials = far_materials();
+    let lighting = Lighting {
+        haze: cubara_render::haze::Haze {
+            density: 0.0,
+            ..Default::default()
+        },
+        ..Lighting::default()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for (dir, mean) in [
+        (FarDir::NegZ, 0),
+        (FarDir::NegZ, 11),
+        (FarDir::NegZ, MEAN_WHOLE),
+        (FarDir::Top, 0),
+        (FarDir::Top, 19),
+        (FarDir::Top, MEAN_WHOLE),
+    ] {
+        let wall = dir != FarDir::Top;
+        // A quad of 64 blocks a side seen from straight before it, of the darkest rock,
+        // the one farthest from the mean.
+        let face = FarFace {
+            dir,
+            i0: 16,
+            j0: 16,
+            i1: 17,
+            j1: if wall { 16 } else { 17 },
+            top: 600,
+            rise: if wall { 64 } else { 0 },
+            border: false,
+            mix: [0, 0],
+            open: 255,
+            trees: 0,
+            water: false,
+            rock: 9,
+            mean,
+        };
+        let patch = FarPatch {
+            origin: [0, 0],
+            quad: 64.0,
+            faces: &[face],
+            skirt: 0.0,
+        };
+        let centre = if wall {
+            glam::vec3(1_056.0, 568.0, 1_024.0)
+        } else {
+            glam::vec3(1_056.0, 600.0, 1_056.0)
+        };
+        let v = (dir.normal() + glam::vec3(0.02, 0.02, 0.01)).normalize();
+        let shot = Shot {
+            width: 129,
+            height: 129,
+            camera: Some(((centre + v * 400.0).as_dvec3(), -v)),
+            lighting,
+            ..Shot::default()
+        };
+        let params = FarParams {
+            hole: None,
+            materials,
+        };
+        let frame = {
+            let _gpu = gpu_lifecycle::lock();
+            headless::render_with_far(Vec::new(), &[patch], Some(params), shot)
+        };
+        let Some(frame) = frame else {
+            headless::skip_or_require_gpu("the_mean_in_a_rock_is_drawn_as_the_reference_says");
+            return;
+        };
+        let at = ((64 * frame.width + 64) * 4) as usize;
+        let got = &frame.pixels[at..at + 3];
+        let want = (face_colour(&materials, &face)
+            * face_open(&face, lighting.ao_floor)
+            * face_light(dir.normal(), &lighting))
+        .to_array()
+        .map(srgb);
+        for c in 0..3 {
+            assert!(
+                (got[c] as i32 - want[c]).abs() <= 2,
+                "{dir:?}, {mean} parts of the mean: {got:?}, reference {want:?}"
+            );
+        }
+        seen.insert((wall, want));
+    }
+    assert_eq!(seen.len(), 6, "{seen:?} tell nothing apart");
+}
+
 /// **The far terrain is behind the same haze as everything else** (F5): a
 /// cliff twelve kilometres away comes out its lit colour mixed with the
 /// haze's by `Haze::amount`, the CPU's form of `haze.wgsl` -- and visibly
@@ -4499,6 +4616,7 @@ fn far_faces_are_hazed_by_distance() {
         trees: 0,
         water: false,
         rock: 0,
+        mean: 0,
     };
     let patch = FarPatch {
         origin: [0, 0],
@@ -6711,7 +6829,29 @@ fn maps_horizon() {
 #[test]
 fn maps_mountains() {
     let gen = cubara_world::WorldGen::new(old_land().seed());
-    let (px, pz) = cubara_world::places::peaks(&gen, 1)[0];
+    let (eye, look) = valley_before_a_summit(&gen);
+    maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
+}
+
+/// **`rock_layers_far`**: a valley before a summit with the rock in layers
+/// (`docs/ROCK_LAYERS.md` §7, PR 5), behind the switch the game does not turn yet, on the
+/// land as it was before the decided one. Grass covers these slopes, so no beds show:
+/// what the picture holds is the stone in the sides of the quads, which has its share of
+/// the mean of all rock, and a few quads that are rock from above. Beds come into view
+/// where steep land is bare (#359).
+#[test]
+fn rock_layers_far() {
+    use cubara_world::map::maps::Maps;
+    let seed = old_land().seed();
+    let maps = Maps::with_layers(cubara_world::maps_seed(seed));
+    let gen = cubara_world::WorldGen::with_maps(seed, maps);
+    let (eye, look) = valley_before_a_summit(&gen);
+    maps_far_picture("rock_layers_far", &gen, eye, look, 20_000.0);
+}
+
+/// The eye and the look of `maps_mountains` and `rock_layers_far`.
+fn valley_before_a_summit(gen: &cubara_world::WorldGen) -> (glam::DVec3, glam::Vec3) {
+    let (px, pz) = cubara_world::places::peaks(gen, 1)[0];
     let summit = f64::from(gen.surface_height(px, pz));
     let (ex, ez) = {
         let mut best: Option<(i32, i32, i32)> = None;
@@ -6731,7 +6871,7 @@ fn maps_mountains() {
         let (_, x, z) = best.expect("dry ground 2 to 3 km from the summit");
         (x, z)
     };
-    eprintln!("maps_mountains: the summit {summit} at ({px}, {pz}); the eye over ({ex}, {ez})");
+    eprintln!("the summit {summit} at ({px}, {pz}); the eye over ({ex}, {ez})");
     let eye = glam::DVec3::new(
         f64::from(ex) + 0.5,
         f64::from(gen.surface_height(ex, ez)) + 30.0,
@@ -6742,7 +6882,7 @@ fn maps_mountains() {
         (summit - eye.y) as f32,
         (f64::from(pz) - eye.z) as f32,
     );
-    maps_far_picture("maps_mountains", &gen, eye, look, 20_000.0);
+    (eye, look)
 }
 
 /// **`canyon_from_the_rim`**: a wide canyon by day, from just off its wall
@@ -6777,8 +6917,7 @@ fn old_canyon_world() -> (World, cubara_world::WorldGen) {
 /// The beds of the wall in front lie as straight as in `canyon_from_the_rim`, and
 /// between the same edges, with other rocks in them: black, white-blue and dark red
 /// ones among them. (Ore is 1 block in thousands of a bare wall, and none is in
-/// view.) The far terrain does not know the layers yet (PR 5), so where the voxels
-/// end the old order of the colours goes on.
+/// view.) Where the voxels end the far terrain goes on with the same beds.
 #[test]
 fn rock_layers_canyon() {
     use cubara_world::map::maps::Maps;
@@ -6859,7 +6998,6 @@ fn cave_gallery() {
 #[test]
 fn cave_mouth_in_a_wall() {
     let (world, gen) = old_canyon_world();
-    let (world, gen) = (world.with_cracks(), gen.with_cracks());
     let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
     let ([x, y, z], out) = mouth.expect("a cave opens within 300 blocks");
     eprintln!("cave_mouth_in_a_wall: at ({x}, {y}, {z}), open towards {out:?}");
@@ -6875,6 +7013,48 @@ fn cave_mouth_in_a_wall() {
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
     let frame = render_selection_within(&world, shot, schedule, 200.0);
     assert_frame_golden("cave_mouth_in_a_wall", frame);
+}
+
+/// The sinkhole nearest to the origin of the old land, seen from over a place so far
+/// up its slope and so far to the side of that, in blocks from the cave's mouth.
+fn sinkhole_frame(along: f64, aside: f64, up: f64) -> Option<Frame> {
+    let world = World::over_test_land(DEFAULT_SEED).with_cracks();
+    let gen = cubara_world::WorldGen::over_test_land(DEFAULT_SEED).with_cracks();
+    let hole = cubara_world::places::sinkhole(&gen).expect("a sinkhole by the origin");
+    eprintln!("the sinkhole: {hole:?}");
+    // From the end of the slope.
+    let [along, aside] = [along, aside].map(|blocks| (blocks * 16.0) as i64);
+    let [x, z] = hole.place(hole.slope_ends() + along, aside);
+    let [x, z] = [x, z].map(|v| v.div_euclid(16) as i32);
+    let ground = f64::from(gen.surface_height(x, z)) + 1.0;
+    let eye = glam::DVec3::new(f64::from(x) + 0.5, ground + up, f64::from(z) + 0.5);
+    let [x, z] = hole.mouth.map(|v| v as f64 / 16.0);
+    let mouth = glam::DVec3::new(x, f64::from(hole.floor) + 2.5, z);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((eye, (mouth - eye).as_vec3())),
+        ..Shot::default()
+    };
+    let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+    render_selection_within(&world, shot, schedule, 160.0)
+}
+
+/// **`sinkhole_from_the_ground`**: where the land sank into a cave (`docs/CAVES.md`
+/// §4.6), from a player's eyes at the top of its slope: grass all the way down between
+/// walls of rock in ledges, and in the foot of the last wall the cave, dark inside.
+#[test]
+fn sinkhole_from_the_ground() {
+    let frame = sinkhole_frame(-8.0, 0.0, 1.62);
+    assert_frame_golden("sinkhole_from_the_ground", frame);
+}
+
+/// **`sinkhole_from_the_air`**: the same one from over the land behind its slope: a
+/// gully along the crack, longer than wide, that the land's own grass runs down into.
+#[test]
+fn sinkhole_from_the_air() {
+    let frame = sinkhole_frame(25.0, 20.0, 38.0);
+    assert_frame_golden("sinkhole_from_the_air", frame);
 }
 
 /// **`maps_coast`**: at a coast (`places::coast`: ground 0 to 3 over the sea,
@@ -7044,6 +7224,7 @@ fn hour_picture(element: &str, with: bool, lighting: Lighting) -> Option<Frame> 
         trees: 0,
         water: element == "far water",
         rock: 0,
+        mean: 0,
     };
     let faces = [face];
     let patches = [cubara_render::far::FarPatch {

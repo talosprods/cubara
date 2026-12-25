@@ -21,6 +21,7 @@ pub mod coarse_light;
 pub mod due;
 pub mod durable;
 pub mod far;
+pub mod far_rock;
 pub mod far_trees;
 pub mod fluid;
 mod keep;
@@ -47,6 +48,7 @@ pub use world::{
     placed_edits, simulation_box, ChunkEdits, EditMap, RegionEdits, RegionKey, World,
     WorldSnapshot, DEFAULT_SEED,
 };
+pub use worldgen::biome;
 pub use worldgen::canyon;
 pub use worldgen::climate;
 pub use worldgen::cracks;
@@ -57,6 +59,7 @@ pub use worldgen::map;
 /// Places to stand on, by rule, for the picture tests (`test-land` only).
 #[cfg(feature = "test-land")]
 pub use worldgen::places;
+pub use worldgen::sinkholes;
 pub use worldgen::{
     maps_seed, CellGround, Column, GroundFaces, GroundLayer, OreGen, OreSet, TerrainBlocks,
     TopRule, TreeSite, WorldGen, CONTINENT_SEED_MIX, GROUND_DIRECTIONS, MAX_ORES, SEA_LEVEL,

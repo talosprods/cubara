@@ -105,14 +105,14 @@ grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' -E "static +[A-Z_]+ *: *(
 grep -rn --include='*.rs' --exclude='gpu_lifecycle.rs' -E "static +[A-Z_]+ *: *(std::sync::atomic::)?Atomic[A-Za-z0-9]+" crates \
     | report "Rule 2" "a static Atomic* — ambient mutable state, pass it in instead"
 
-# The old land of the picture tests (`worldgen/test_land.rs`, frozen) is in no
-# build of the game: the module stands behind its feature, and only a
-# `[dev-dependencies]` switches that on. (Cargo's resolver 2 keeps a
+# The old land of the picture tests and its caves (`worldgen/test_land.rs` and
+# `test_caves.rs`, frozen) are in no build of the game: the modules stand behind
+# their feature, and only a `[dev-dependencies]` switches that on. (Cargo's resolver 2 keeps a
 # dev-dependency's features out of every build without a test, example or
 # bench target.)
 WORLDGEN=crates/world/src/worldgen/mod.rs
 [ -f "$WORLDGEN" ] && awk -v want='#[cfg(feature = "test-land")]' '
-    /mod +test_land *;/ && above != want { print FILENAME ":" FNR ":" $0 }
+    /mod +test_(land|caves) *;/ && above != want { print FILENAME ":" FNR ":" $0 }
     { above = $0 }
 ' "$WORLDGEN" | report "Rule 2" "the picture tests' old land compiled into the game — keep the module behind its feature"
 for manifest in Cargo.toml crates/*/Cargo.toml; do [ -f "$manifest" ] || continue
@@ -182,6 +182,15 @@ if [ -f crates/world/src/worldgen/climate.rs ]; then
         | sed 's|^|crates/world/src/worldgen/climate.rs:|' \
         | report "Rule 3" "the climate reads a river, lake or the network -- they are made from the climate (#361 decision 2, #353); read the land field and map level 0 heights only"
 fi
+
+# ── Rule 3 — the water is made before the biomes (docs/BIOMES.md §4.1) ──────
+# Land makes the climate, land and climate make the water, all three make the
+# biome. So nothing under `worldgen/map/` reads a biome or what the water beside
+# a column gives it, and the climate reads no biome.
+grep -rn --include='*.rs' -E "worldgen::biome|super::biome|\b(biome_at|soak_at|Biomes|BiomeId)\b" \
+        crates/world/src/worldgen/map crates/world/src/worldgen/climate.rs 2>/dev/null \
+    | grep -v -E ':[0-9]+:[[:space:]]*//' \
+    | report "Rule 3" "the maps or the climate read a biome -- biomes are made from them (BIOMES.md §4.1)"
 
 # ── Rule 5 — one wgpu instance, one set of flags ────────────────────────────
 # `crates/render/src/instance.rs` decides the instance flags: full validation in

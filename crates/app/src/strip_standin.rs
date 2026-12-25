@@ -17,7 +17,7 @@
 //! both quiet x3 runs of #442 counted it at t 5.49 s. Only what reaches the
 //! region is meshed and generated -- a node or a patch whose box lands on
 //! the screen within [`MARGIN`] of it from some eye of the flight
-//! (`flight::screen_box`): 71 of the selection's 13,663 nodes and 36 far
+//! (`flight::screen_box`): 71 of the selection's 13,663 nodes and 52 far
 //! patches, which draw the region exactly as the whole scene does
 //! (`the_cut_draws_the_region_as_the_whole_scene_does`, ignored: it meshes
 //! everything).
@@ -69,30 +69,32 @@ const FPS: f32 = 60.0;
 const BEFORE: [i32; 3] = [7, 6, 2];
 const AFTER: [i32; 3] = [8, 6, 2];
 
-/// **Where the flight is, moved by this many chunks** (#350): the flight, its
-/// two chunks and the strip's nodes are the old ones shifted by it -- whole
-/// 16 chunks in x and z (two coarsest nodes), whole rows in y -- so that the
-/// eye is over the ground and not in it. The ground under the eye at the
-/// start is 117 here; the old eye stood at 102, 15 under it, over ground of
-/// about 30. **Chosen by trying**, not derived: the rows tried (x and z
-/// kept) showed over the flight's 32 frames 302 pixels of skyline in the
-/// region at row 0, 2,032 at row 2 (the eye 17 over the ground), none at
-/// rows 3 to 6 and 8, so row 2. One GPU scene each, 16 s: a search in the
-/// test itself would cost that for every try.
+/// **Where the flight is over the game's land, moved by this many chunks**
+/// (#350): the flight, its two chunks and the strip's nodes are the old ones
+/// shifted by it -- whole 16 chunks in x and z (two coarsest nodes), whole
+/// rows in y -- so that the eye is over the ground and not in it. The ground
+/// under the eye at the start is 117 there, over about 30 on the old land.
+///
+/// What is held against the pixels of [`REGION`] does not fly there but over
+/// **the old land of the picture tests** ([`Scene`]), where the ridges of that
+/// region stand whatever the world's version is. On the game's land the region
+/// lost them twice: with the maps (#350; found again two rows up, by trying)
+/// and with the pits of the old caves (#535).
 const OFFSET: [i32; 3] = [0, 2, 0];
 
 fn at_offset(c: [i32; 3]) -> ChunkCoord {
     ChunkCoord::new(c[0] + OFFSET[0], c[1] + OFFSET[1], c[2] + OFFSET[2])
 }
 
-/// The gate's low flight, as `--bench flight` flies it.
-fn low_flight() -> Flight {
+/// The gate's low flight, as `--bench flight` flies it, moved by so many
+/// chunks.
+fn low_flight(moved: [i32; 3]) -> Flight {
     Flight {
         hour: None,
         start: [
-            8.0 + 16.0 * OFFSET[0] as f32,
-            120.0 + 16.0 * OFFSET[1] as f32,
-            8.0 + 16.0 * OFFSET[2] as f32,
+            8.0 + 16.0 * moved[0] as f32,
+            120.0 + 16.0 * moved[1] as f32,
+            8.0 + 16.0 * moved[2] as f32,
         ],
         look: [1.0, -0.15, 0.3],
         speed: FLY_SPEED,
@@ -283,7 +285,8 @@ impl View {
     }
 }
 
-/// The scene round the strip: the nodes and patches that reach the region.
+/// The scene round the strip: the nodes and patches that reach the region, of
+/// the old land of the picture tests ([`OFFSET`]).
 struct Scene {
     flight: Flight,
     gen: WorldGen,
@@ -304,7 +307,7 @@ struct Scene {
 impl Scene {
     /// `None` without a GPU.
     fn new(cut: bool) -> Option<Self> {
-        let flight = low_flight();
+        let flight = low_flight([0; 3]);
         let mut eyes = Vec::new();
         let mut t = T0;
         while t <= T1 + 1e-4 {
@@ -313,9 +316,9 @@ impl Scene {
         }
         let (mut live, assets) = View::new(&flight, eyes[0])?;
         let (finished, _) = View::new(&flight, eyes[0])?;
-        let world = World::new();
-        let gen = WorldGen::new(world.seed());
-        let [before, after] = [BEFORE, AFTER].map(at_offset);
+        let world = World::over_test_land(cubara_world::DEFAULT_SEED);
+        let gen = WorldGen::over_test_land(world.seed());
+        let [before, after] = [BEFORE, AFTER].map(|[x, y, z]| ChunkCoord::new(x, y, z));
         for &e in &eyes {
             assert_eq!(ChunkCoord::from_world_pos(e), after, "the eye at {e:?}");
         }
@@ -640,7 +643,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     // First, so it drops last -- after the device it protects (#475).
     let _gpu = crate::gpu_lifecycle::lock();
     use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
-    let flight = low_flight();
+    let flight = low_flight(OFFSET);
     let eye = eye_at(&flight, 5.50);
     let camera = pose(&flight, eye);
     let (Some((mut game, assets)), Some((mut rule, _))) =
@@ -828,7 +831,7 @@ impl crate::frame_work::Laps for Uploaded {
 fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     // First, so it drops last -- after the device it protects (#475).
     let _gpu = crate::gpu_lifecycle::lock();
-    let flight = low_flight();
+    let flight = low_flight(OFFSET);
     let eye = eye_at(&flight, 5.50);
     let camera = pose(&flight, eye);
     let (Some((mut game, assets)), Some((mut fresh, _))) =
@@ -1017,7 +1020,7 @@ fn the_cut_draws_the_region_as_the_whole_scene_does() {
 #[ignore = "a measurement, not a check: prints the stand-in's triangles"]
 fn standin_cost_report() {
     use cubara_render::far::{runs_of_roles, FarCulling, FarRole};
-    let flight = low_flight();
+    let flight = low_flight(OFFSET);
     let gen = WorldGen::new(World::new().seed());
     let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
     let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
@@ -1128,7 +1131,7 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
     // First, so it drops last -- after the device it protects (#475).
     let _gpu = crate::gpu_lifecycle::lock();
     use crate::far_streaming::{patch_trees, standin_trees, STANDIN_NODE_LEVEL};
-    let flight = low_flight();
+    let flight = low_flight(OFFSET);
     let eye = eye_at(&flight, 11.14);
     let Some((mut view, assets)) = View::new(&flight, eye) else {
         cubara_render::headless::skip_or_require_gpu(
