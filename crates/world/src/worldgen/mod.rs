@@ -2231,6 +2231,18 @@ impl WorldGen {
                 floor
             };
         }
+        // A dry cell can pick a column under water. Its top is land all the same:
+        // it wears what flat dry ground at its height wears, not the bed.
+        let wears = if !wet && c.water().is_some() {
+            let flat = biome::Place {
+                surface: top,
+                water: None,
+                beside: [top; 4],
+            };
+            self.wears(from_above, flat, None)
+        } else {
+            wears
+        };
         match self.layer_on(wears, top, c.cover, wet, top) {
             GroundLayer::Stone if rocks.in_layers() && !far_off => rock_at(c.top),
             GroundLayer::Stone => rock_at(top),
