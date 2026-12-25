@@ -1,0 +1,7 @@
+SmeltRecipe(
+    name:   "cubara:copper_ingot_blast",
+    input:  "cubara:raw_copper",
+    output: (item: "cubara:copper_ingot", count: 1),
+    ticks:  100,
+    at:     BlastFurnace,
+)
