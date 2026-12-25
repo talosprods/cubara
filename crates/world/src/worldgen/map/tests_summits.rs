@@ -17,6 +17,7 @@ use super::summits::{
 };
 use super::tests_ranges::plateaus;
 use super::*;
+use crate::worldgen::{maps_seed, WorldGen, SEA_LEVEL};
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
 
@@ -47,7 +48,7 @@ fn some_on_land(maps: &Maps, of: impl Fn(usize) -> bool, count: usize) -> Vec<Su
 }
 
 /// Two summits of each kind, each in another world: with its seed and its maps.
-fn of_each_kind() -> Vec<(u64, Arc<Maps>, Summit)> {
+pub(super) fn of_each_kind() -> Vec<(u64, Arc<Maps>, Summit)> {
     let maps = SEEDS.map(Maps::for_the_game);
     let mut out = vec![];
     for k in 0..KINDS.len() {
@@ -65,7 +66,7 @@ fn length(x: f64, z: f64) -> f64 {
 }
 
 /// The highest ground within `r` blocks of `(x, z)` along both axes, at 32 blocks, and where.
-fn top_near(maps: &Maps, (x, z): (f64, f64), r: i32) -> (f64, i32, i32) {
+pub(super) fn top_near(maps: &Maps, (x, z): (f64, f64), r: i32) -> (f64, i32, i32) {
     let (x0, z0) = (x as i32 - r, z as i32 - r);
     let view = maps.view_lod(1, [x0, z0], [x0 + 2 * r, z0 + 2 * r]);
     let mut top = (f64::MIN, 0, 0);
@@ -714,20 +715,28 @@ fn a_summit_stands_high_over_the_land_round_it() {
     );
 }
 
-/// The blocks a walker digs to come `down` blocks lower from `top` ([`top_near`]), at
-/// the least: over columns that differ by one block at most he walks, and what they differ
-/// more he takes away. The same way leads up. Asked at every fourth column, with four
-/// blocks between them; `None` when no ground within 1,600 lies that low.
-fn dug_on_the_way(maps: &Maps, (top, tx, tz): (f64, i32, i32), down: i32) -> Option<i32> {
+/// How far from a top [`dug_on_the_way`] looks for a way down, blocks.
+const WAY: i32 = 1_600;
+
+/// The blocks a walker digs over the `ground` (blocks above the sea) to come `down` blocks lower
+/// from `top` ([`top_near`]), at the least: over columns that differ by one block at most he
+/// walks, and what they differ more he takes away. The same way leads up. Asked at every fourth
+/// column, with four blocks between them; `None` when no ground within [`WAY`] lies that low.
+fn dug_on_the_way(
+    ground: impl Fn(i32, i32) -> i32,
+    (top, tx, tz): (f64, i32, i32),
+    down: i32,
+) -> Option<i32> {
     const STEP: i32 = 4;
-    const HALF: i32 = 400;
+    const HALF: i32 = WAY / STEP;
     const SIDE: i32 = 2 * HALF + 1;
-    let reach = HALF * STEP;
-    let (min, max) = ([tx - reach, tz - reach], [tx + reach, tz + reach]);
-    let tile = maps.view(3, min, max).tile(min, max);
-    let ground = |i: i32| {
-        let (x, z) = (tx + (i % SIDE - HALF) * STEP, tz + (i / SIDE - HALF) * STEP);
-        tile.ground(x, z) / 256
+    let mut heights = vec![i32::MIN; (SIDE * SIDE) as usize];
+    let mut ground = |i: i32| {
+        let height = &mut heights[i as usize];
+        if *height == i32::MIN {
+            *height = ground(tx + (i % SIDE - HALF) * STEP, tz + (i / SIDE - HALF) * STEP);
+        }
+        *height
     };
     // The least dug on the way to every column, the least first.
     let mut dug = vec![i32::MAX; (SIDE * SIDE) as usize];
@@ -751,20 +760,37 @@ fn dug_on_the_way(maps: &Maps, (top, tx, tz): (f64, i32, i32), down: i32) -> Opt
     None
 }
 
+/// [`dug_on_the_way`] over the maps' own ground.
+fn dug_by_the_maps(maps: &Maps, top: (f64, i32, i32), down: i32) -> Option<i32> {
+    let [min, max] = [-WAY, WAY].map(|r| [top.1 + r, top.2 + r]);
+    let tile = maps.view(3, min, max).tile(min, max);
+    dug_on_the_way(|x, z| tile.ground(x, z) / 256, top, down)
+}
+
 /// **A summit has a way up** (the owner: a way you find or make "by taking a few blocks
 /// away now and then"): the upper three fifths of it cost at most [`DUG`] to take away, in all.
+/// By the maps, and by the blocks the game puts there, where the rivers have cut their valleys.
 #[test]
 fn a_summit_has_a_way_up() {
     const DUG: i32 = 24;
-    let mut most = vec![];
-    for (seed, maps, s) in of_each_kind() {
-        let top = top_near(&maps, (s.x, s.z), s.foot as i32 / 4);
-        let found = dug_on_the_way(&maps, top, (0.6 * s.high) as i32);
-        eprintln!("seed {seed} {s:?}: {found:?} blocks to dig");
-        most.push(found.expect("lower ground within 1,600"));
-    }
+    let summits = of_each_kind();
+    let dug = |(seed, maps, s): &(u64, Arc<Maps>, Summit)| {
+        let top = top_near(maps, (s.x, s.z), s.foot as i32 / 4);
+        let down = (0.6 * s.high) as i32;
+        let [min, max] = [-WAY, WAY].map(|r| [top.1 + r, top.2 + r]);
+        let gen = WorldGen::with_maps(maps_seed(*seed), maps.clone()).tiled(min, max);
+        let by_maps = dug_by_the_maps(maps, top, down);
+        let by_blocks = dug_on_the_way(|x, z| gen.surface_height(x, z) - SEA_LEVEL, top, down);
+        eprintln!("seed {seed} {s:?}: {by_maps:?} blocks to dig, {by_blocks:?} by the blocks");
+        [by_maps, by_blocks].map(|dug| dug.expect("lower ground on the way"))
+    };
+    let most = std::thread::scope(|scope| {
+        let asked: Vec<_> = summits.iter().map(|s| scope.spawn(|| dug(s))).collect();
+        let said = asked.into_iter().map(|one| one.join().expect("a summit"));
+        said.collect::<Vec<_>>()
+    });
     assert!(
-        most.len() >= 6 && most.iter().all(|&n| n <= DUG),
+        most.len() >= 6 && most.iter().flatten().all(|&n| n <= DUG),
         "{most:?}"
     );
 }
@@ -861,7 +887,7 @@ fn a_range_has_few_walls() {
 fn a_range_has_a_way_up() {
     for (young, count, down, most) in [(true, 10, 600, 16), (false, 2, 200, 0)] {
         let dug: Vec<i32> = of_ranges(young, count, |maps, at| {
-            let found = dug_on_the_way(maps, top_near(maps, at, 1_700), down);
+            let found = dug_by_the_maps(maps, top_near(maps, at, 1_700), down);
             eprintln!("young {young} {at:?}: down {down}, {found:?} blocks to dig");
             found
         })

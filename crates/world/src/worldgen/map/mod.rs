@@ -75,6 +75,8 @@ mod tests;
 #[cfg(test)]
 mod tests_basins;
 #[cfg(test)]
+mod tests_flanks;
+#[cfg(test)]
 mod tests_islands;
 #[cfg(test)]
 mod tests_lakes;
