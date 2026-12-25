@@ -148,11 +148,18 @@ mod tests {
         // Where it starts, and a kilometre on: there patches leave, and others
         // are drawn anew in their place. Fewer trees grow round the second.
         let on = [eye[0] + 1024.0, eye[1], eye[2]];
-        for (eye, least) in [(eye, 10_000), (on, 5_000)] {
-            let hole = voxel_hole(eye);
+        // And there with a strip of the voxels still loading: the patches
+        // that stand in for it are drawn again under their own name.
+        let mut loading = VoxelBox::settled(voxel_hole(on));
+        loading.drawn.max[0] -= 128.0;
+        for (eye, voxels, least) in [
+            (eye, VoxelBox::settled(voxel_hole(eye)), 10_000),
+            (on, VoxelBox::settled(voxel_hole(on)), 5_000),
+            (on, loading, 5_000),
+        ] {
             let started = std::time::Instant::now();
             while started.elapsed() < patience {
-                far.update(&mut renderer, eye, VoxelBox::settled(hole));
+                far.update(&mut renderer, eye, voxels);
                 if far.settled() {
                     break;
                 }
