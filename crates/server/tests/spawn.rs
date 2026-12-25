@@ -4,7 +4,7 @@
 //! 1881928537856268101 put the player at y = 12 at the bottom of a shaft,
 //! because spawn raycast down the origin column and took the first solid block
 //! it met, which was a cave floor. (That shaft was one of a noise's caves, which left the
-//! game with `WORLDGEN_VERSION` 10. A column may still be open down to a cave's floor: in
+//! game with `WORLDGEN_VERSION` 16. A column may still be open down to a cave's floor: in
 //! the wall of a canyon or of a sinkhole.)
 
 use cubara_server::Server;

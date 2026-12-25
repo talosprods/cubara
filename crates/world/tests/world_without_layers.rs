@@ -88,7 +88,7 @@ fn without_the_switch_not_one_block_changes_on_every_system() {
     assert_eq!(
         got,
         // (0x0e78_009a_f43f_1a09 and 0x580e_2772_901a_029e before the caves lay along
-        // cracks, `WORLDGEN_VERSION` 10, #535.)
+        // cracks, `WORLDGEN_VERSION` 16, #535.)
         [0x280a_bac3_e92a_f900, 0xea85_6f2e_ee97_675a],
         "the world changed"
     );

@@ -285,7 +285,7 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // same script walks other blocks. No tick, input or damage rule changed. Old
 // value 0x36b2_b94f_fc89_d668.
 //
-// Updated for #535 (`WORLDGEN_VERSION` 10): the caves lie along cracks, and the region's
+// Updated for #535 (`WORLDGEN_VERSION` 16): the caves lie along cracks, and the region's
 // chunks held some of the caves of before. Old value 0xbaee_fe7f_191b_8920.
 const KNOWN_FIXTURE_HASH: u64 = 0x6ef3_5bb8_78b9_77b7;
 
