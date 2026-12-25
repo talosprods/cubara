@@ -1649,7 +1649,9 @@ type Places = (u64, (i64, i64), usize, &'static [[i32; 2]]);
 /// stands up to 160 blocks over its river, and its bank two blocks under the water; rows of
 /// dots at a shore there, and a lone block of sand in a river; a lip that ended in the midst
 /// of the water, where a branch comes in; two bends of one river that touch, with pools a
-/// block apart and eight blocks deep between them; and the ridge between two rivers' floors.
+/// block apart and eight blocks deep between them; the ridge between two rivers' floors.
+/// And two that a scan found with a rule taken away: a bank that is asked of another river's
+/// pool as well, and a branch that is one water with its river far beyond its mouth.
 const PLACES: [Places; 12] = [
     (
         DEFAULT_SEED,
@@ -1681,9 +1683,14 @@ const PLACES: [Places; 12] = [
         2,
         (0, -2),
         1,
-        &[[31_475, -117_481], [33_919, -118_824], [27_192, -120_880]],
+        &[
+            [31_475, -117_481],
+            [33_919, -118_824],
+            [27_192, -120_880],
+            [32_946, -118_349],
+        ],
     ),
-    (2, (-1, -2), 0, &[[-29_012, -96_122]]),
+    (2, (-1, -2), 0, &[[-29_012, -96_122], [-27_800, -95_773]]),
     (DEFAULT_SEED, (1, 2), 0, &[[111_772, 178_484]]),
 ];
 
