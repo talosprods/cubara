@@ -347,7 +347,8 @@ the same `==` that keeps shade apart. Whole levels merge better than finer ones:
 at another level of detail that draws its ground lower there (`cubara_world::mesh`, "a face is dropped only when the outside is solid for *every* neighbour"). It is seen at
 a change of level and where the land is still loading. It has no `f` to read, and counted as dark it was a black wall at the edge of what is loaded. So it is lit **as the
 level above would show it**: 15 at the top of the bare land and one level less for each block under it (`NodeLight::covered`), with `a`, `b` and `c` counted as for any face.
-The side of a block of the surface is in daylight; a face 15 blocks under the land is dark, cave or not. Two things it gets wrong, both only while a neighbour is at another
+The side of a block of the surface is in daylight; a face 15 blocks under the land is dark, cave or not. Where a wood stands up as squares of leaves
+their side is in daylight, and the land under them begins at the shade of the crowns (`BIOMES.md` §8.3). Two things it gets wrong, both only while a neighbour is at another
 level: in a cave less than 15 blocks under the land such a face is lit by its depth and not by the cave; and a node with daylight in every open cell answers 15 at any depth,
 because asking cell by cell for these faces alone would take the short way from most nodes (§5.3).
 
