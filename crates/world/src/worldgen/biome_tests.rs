@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cubara_voxel::biome::{BiomePoint, BiomeRegistry, Surfaces};
+use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 
-use super::biome::{bend_at, Bend, BiomeId, Biomes, BEND_T, BEND_WET};
+use super::biome::{bend_at, Bend, BiomeId, Biomes, Surfaces, BEND_T, BEND_WET};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
 use super::map::maps::Maps;
 use super::map::water::runoff;
