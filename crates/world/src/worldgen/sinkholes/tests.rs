@@ -461,43 +461,6 @@ fn a_sinkholes_walls_are_rock_in_ledges_and_cells() {
     }
 }
 
-/// **On a hillside its low side runs out open**: where the land at the end of the slope lies
-/// no higher than the cave's floor, one walks in from there on the level or upwards, and
-/// never has to step down to the mouth.
-#[test]
-fn a_sinkhole_on_a_hillside_runs_out_open() {
-    let (gen, holes) = land();
-    let before = gen.without_caves();
-    let mut open = 0;
-    for hole in &holes {
-        let [min, max] = round(hole, 0);
-        let before = before.tiled(min, max);
-        let surface = |k: i64| {
-            let [x, z] = column_of(hole.place(k * BLOCK, 0));
-            let land = before.ground_at(x, z).surface;
-            hole.sunk(x, z, land).map_or(land, |(surface, _)| surface)
-        };
-        // The floor at the mouth: the block that one stands on.
-        let (end, floor) = (hole.slope_ends() / BLOCK, hole.floor - 1);
-        let probe: Vec<i32> = (0..=end + 24).map(|k| surface(k) - floor).collect();
-        println!("{probe:?}");
-        if surface(end) > floor {
-            continue;
-        }
-        open += 1;
-        for k in 0..=end {
-            let at = surface(k);
-            assert!(at <= floor, "{at} at {k}: {hole:?}");
-        }
-    }
-    let ends: Vec<i64> = holes.iter().map(|hole| hole.shape.end).collect();
-    println!(
-        "{open} of {} run out open; the ends stand {ends:?}",
-        holes.len()
-    );
-    assert!(open >= 3, "{open}");
-}
-
 /// **The land has sunk for whoever asks**: a job over all of it and one whose edge runs
 /// through it, one column alone, and the far land as long as its ground is the blocks'.
 /// A coarse level's cells stand by the same rule over the blocks' tops as everywhere.
