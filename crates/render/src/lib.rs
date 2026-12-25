@@ -20,6 +20,7 @@ pub mod clouds;
 pub mod crack;
 pub mod culling;
 pub mod dissolve;
+pub mod drops;
 mod fade;
 pub mod far;
 pub mod far_trees;

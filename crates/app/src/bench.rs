@@ -495,6 +495,7 @@ pub fn run(
         depth: 0.0,
         join: hole.is_some().then(|| (radius * 16) as f32),
         clock: 0.0,
+        drops: view.far.is_some_and(|far| far.shows_drops()),
     };
     // The trees on it (issue #433 item 1), as the game draws them -- or none,
     // for `--far-trees off`.

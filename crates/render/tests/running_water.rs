@@ -341,6 +341,8 @@ fn a_fall_is_as_clear_whatever_stands_behind_it() {
     };
     let look = |fall_alpha| WaterLook {
         fall_alpha,
+        // No thicker than the falls this asks about, or it would hide more.
+        run_alpha: 0.0,
         streaks: 0.0,
         ..WaterLook::GAME
     };
@@ -452,6 +454,46 @@ fn water_is_the_clearer_the_thinner_it_is() {
                 seen[c]
             );
         }
+    }
+}
+
+/// Under a sheet that slants lie the tops and the sides of the steps, one
+/// light and one dark: through water that runs they are not read, where
+/// through a lake they are. A stream's ground shows by less than 13 parts in
+/// a hundred of what it shows bare.
+#[test]
+fn the_ground_under_water_that_runs_is_not_read() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("the_ground_under_water_that_runs_is_not_read") else {
+        return;
+    };
+    renderer.set_water_look(WaterLook {
+        streaks: 0.0,
+        ..WaterLook::GAME
+    });
+    let mut look_at = |layer: u32, water: Option<&dyn Fn(Vertex) -> Vertex>| {
+        let mut nodes = vec![rock(layer, [0, 0, -1], 1.0, 0)];
+        nodes.extend(water.map(|water| sheet(Face::PosZ, [0; 3], water)));
+        mean_light(&frame(&mut renderer, nodes, before([0; 3]), NO_JOIN))[1]
+    };
+    // The darkest and the lightest of the grounds there are.
+    let mut grounds: Vec<(f64, u32)> = (0..8).map(|k| (look_at(k, None), k)).collect();
+    grounds.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let [(dark, under), (light, over)] = [grounds[0], grounds[7]];
+    assert!(light - dark > 0.05, "the grounds are alike: {grounds:?}");
+    // How much two grounds differ through the water, of how much they differ
+    // bare: what of them comes through.
+    let mut read = |water: &dyn Fn(Vertex) -> Vertex| {
+        let [a, b] = [over, under].map(|ground| look_at(ground, Some(water)));
+        (a - b) / (light - dark)
+    };
+    let lake = read(&|v: Vertex| v.with_flow(STILL, 0));
+    assert!(lake > 0.25, "this could not tell: a lake shows {lake}");
+    // A brook on flat ground, and down steps of a block.
+    for run in [2, 7] {
+        let river = read(&|v: Vertex| v.with_flow(1, 1).with_run(run));
+        println!("run {run}: the ground reads {river}, through a lake {lake}");
+        assert!(river < 0.13, "run {run}: the ground reads {river}");
     }
 }
 
