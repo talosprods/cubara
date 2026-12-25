@@ -512,14 +512,7 @@ pub fn run(
                 );
             let with_trees =
                 crate::far_trees::with_trees(tree_blocks, &view, height).filter(|_| far_trees_on);
-            let patches = cubara_world::far::build_with(
-                &cubara_world::WorldGen::with_maps(
-                    world.seed(),
-                    std::sync::Arc::clone(world.maps()),
-                ),
-                &view,
-                with_trees,
-            );
+            let patches = cubara_world::far::build_with(world.worldgen(), &view, with_trees);
             log::info!(
                 "far terrain: {} patches, built in {:.2} s (single thread)",
                 patches.len(),

@@ -18,6 +18,7 @@
 
 mod arena_capacity;
 mod bench;
+mod biomes;
 mod caps;
 mod capture;
 mod clipboard;
@@ -809,8 +810,7 @@ impl ApplicationHandler for App {
         .with_light(self.light);
         self.game.light_by(streaming.land());
         let mut far = far_streaming::FarStreaming::new(
-            self.game.world().seed(),
-            Arc::clone(self.game.world().maps()),
+            self.game.world().worldgen(),
             self.settings.far,
             threads,
         )
@@ -1179,9 +1179,9 @@ impl ApplicationHandler for App {
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --
                     // changed its seed, and the far terrain follows the seed.
-                    let seed = self.game.world().seed();
-                    if far.seed() != seed {
-                        far.reset(seed, Arc::clone(self.game.world().maps()), renderer);
+                    let world = self.game.world().worldgen();
+                    if far.seed() != world.seed() {
+                        far.reset(world, renderer);
                         if let Some(w) = self.frame_watch.as_mut() {
                             w.settle();
                         }
@@ -1433,6 +1433,15 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // `--biomes on` (`biomes.rs`).
+    let biomes = biomes::asked_for(&args).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    if biomes && args.iter().any(|a| a == "--bench") {
+        eprintln!("--biomes on goes with --screenshot and with a window, not with --bench");
+        std::process::exit(2);
+    }
 
     // The dedicated server: `cubara server [options]`.
     //
@@ -2128,10 +2137,8 @@ fn main() {
         let floors = floors.unwrap_or_default();
         let eye = match stand {
             Some((x, z)) => {
-                let world = screenshot::world_with(floors);
-                let maps = std::sync::Arc::clone(world.maps());
-                let gen = cubara_world::WorldGen::with_maps(world.seed(), maps);
-                let eye = screenshot::standing_eye(&gen, x, z);
+                let world = biomes::world(screenshot::world_with(floors), biomes);
+                let eye = screenshot::standing_eye(world.worldgen(), x, z);
                 log::info!("--stand {x},{z}: the eye at {eye:?}");
                 Some(eye)
             }
@@ -2183,8 +2190,14 @@ fn main() {
         // --menu "line one\nline two"`, `\n` unescaped since a shell arg
         // can't carry a real newline).
         let menu = value("--menu").map(|m| m.replace("\\n", "\n"));
-        screenshot::run(path, view, menu, &paths, &hours);
+        screenshot::run(path, view, menu, &paths, &hours, biomes);
         return;
+    }
+
+    // The window keeps what it plays: never in the owner's own world.
+    if biomes && present::refuse_owners_world(&paths).is_err() {
+        eprintln!("--biomes on in a window needs --world <dir>: a test's own world");
+        std::process::exit(2);
     }
 
     let event_loop = EventLoop::new().expect("create event loop");
@@ -2206,7 +2219,10 @@ fn main() {
     let mut app = App {
         _profiler: Profiler::init(),
         connect_to,
-        game: Game::with_paths(paths.clone()),
+        game: Game::over(
+            paths.clone(),
+            cubara_server::Server::over(biomes::world(cubara_world::World::new(), biomes)),
+        ),
         paths,
         bench,
         no_tune,

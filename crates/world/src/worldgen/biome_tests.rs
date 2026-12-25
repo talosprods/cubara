@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 
-use super::biome::{bend_at, Bend, BiomeId, Biomes, BEND_T, BEND_WET};
+use super::biome::{bend_at, Bend, BiomeId, Biomes, Surfaces, BEND_T, BEND_WET};
 use super::canyon::floor::{FloorKind, Floors};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
 use super::map::maps::Maps;
@@ -29,6 +29,11 @@ fn games() -> (BiomeRegistry, Biomes) {
     let registry = registry(&assets().join("biomes"));
     let biomes = Biomes::new(&registry);
     (registry, biomes)
+}
+
+fn surfaces() -> Surfaces {
+    let blocks = BlockRegistry::load(&assets().join("blocks")).expect("assets/blocks");
+    Surfaces::load(&assets(), &blocks).expect("surfaces")
 }
 
 fn name(registry: &BiomeRegistry, id: BiomeId) -> &str {
@@ -369,7 +374,7 @@ fn a_biome_is_the_same_from_every_question() {
     let (_, biomes) = games();
     let plain = WorldGen::new(7);
     assert_eq!(plain.biome_at(0, 0), None, "biomes with the switch off");
-    let gen = plain.clone().with_biomes(Arc::new(biomes.clone()));
+    let gen = plain.clone().with_biomes(Arc::new(surfaces()));
     assert_eq!(gen.maps().seed(), maps_seed(7));
     assert_eq!(plain.maps().climate_rules(), ClimateRules::AS_BUILT);
     assert_eq!(gen.maps().climate_rules(), ClimateRules::BIOMES);
@@ -408,16 +413,84 @@ fn the_kept_climate_is_the_climate() {
 /// were, and so do the canyons' floors.
 #[test]
 fn biomes_keep_the_caves_and_the_floors() {
-    let (_, biomes) = games();
-    let biomes = Arc::new(biomes);
+    let surfaces = Arc::new(surfaces());
     let plain = WorldGen::new(7);
-    let with = plain.clone().with_biomes(biomes.clone());
+    let with = plain.clone().with_biomes(surfaces.clone());
     assert!(with.cracks.is_some(), "the game's caves are gone");
-    let with = plain.without_caves().with_biomes(biomes);
+    let with = plain.without_caves().with_biomes(surfaces);
     assert!(with.cracks.is_none(), "caves where there were none");
 
     for floors in [Floors::Valley, Floors::Drawn, Floors::All(FloorKind::Dry)] {
         let maps = Maps::with_canyon_floors(7, floors);
         assert_eq!(maps.with_biomes().floors(), floors);
     }
+}
+
+/// **A fresh generator is the same world's** (`WorldGen::fresh`): whatever the world is
+/// switched to it has, and nothing of the job it was asked of. A client's copy of a
+/// world and the far terrain are made by it; made over the maps alone they had caves
+/// and grass where their world has none.
+#[test]
+fn a_fresh_generator_is_of_the_same_world() {
+    let plain = WorldGen::new(7);
+    let worlds = [
+        ("the game's", plain.clone()),
+        ("without caves", plain.without_caves()),
+        ("with biomes", plain.with_biomes(Arc::new(surfaces()))),
+        ("the old land", WorldGen::over_test_land(7)),
+        ("the old land's", WorldGen::over_test_land(7).with_cracks()),
+    ];
+    for (name, world) in worlds {
+        let (min, max) = ([0, 0], [63, 63]);
+        for asked in [
+            world.clone(),
+            world.tiled(min, max).remembering(),
+            world.lod(32, min, max),
+        ] {
+            let made = asked.fresh();
+            assert_eq!(made.seed(), world.seed(), "{name}");
+            assert!(Arc::ptr_eq(made.maps(), world.maps()), "{name}: its maps");
+            assert_eq!(made.on_test_land(), world.on_test_land(), "{name}");
+            assert_eq!(made.cracks.is_some(), world.cracks.is_some(), "{name}");
+            let table = |gen: &WorldGen| gen.surfaces().map(Arc::as_ptr);
+            assert_eq!(table(&made), table(&world), "{name}: its grounds");
+            let views = [
+                made.lod.is_some(),
+                made.tile.is_some(),
+                made.rivers.is_some(),
+                made.canyon.is_some(),
+                made.columns.is_some(),
+                Arc::ptr_eq(&made.scratch, &world.scratch),
+            ];
+            assert_eq!(views, [false; 6], "{name}: a job's views");
+        }
+    }
+}
+
+/// **Where a box of climates is certain, no bend changes the answer** (§6.3): a
+/// chunk that asks once rests on it. Asked close round every point and border of
+/// the game's table, with the strongest bends.
+#[test]
+fn what_is_certain_holds_under_every_bend() {
+    let biomes = games().1;
+    let (t, wet) = (BEND_T * 16, BEND_WET * 16);
+    let bends = [(-t, -wet), (-t, wet), (t, -wet), (t, wet)].map(|(t, wet)| Bend { t, wet });
+    let mut certain = 0;
+    for t_sl in (-2_000..3_000).step_by(20) {
+        for wetness in (0..1_000).step_by(5) {
+            let at = climate(t_sl, 800, wetness);
+            let Some(one) = biomes.certain(&at, &at, SEA_LEVEL, SEA_LEVEL) else {
+                continue;
+            };
+            certain += 1;
+            for bend in bends {
+                assert_eq!(
+                    biomes.pick(&at, SEA_LEVEL, bend),
+                    one,
+                    "{t_sl} and {wetness} bent by {bend:?}"
+                );
+            }
+        }
+    }
+    assert!(certain > 10_000, "{certain} boxes were certain");
 }
