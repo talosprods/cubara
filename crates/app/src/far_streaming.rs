@@ -3211,7 +3211,11 @@ mod tests {
         let patch = far::generate(&WorldGen::new(7), PatchKey::new(5, -27, 151));
         // The land has no canyon and may have no water or trees: faces that do.
         let mut theirs = patch.faces.clone();
-        let odd = [(3, true, 0, 0, 0), (0, false, 8, 31, 31), (200, false, 1, 4, 7)];
+        let odd = [
+            (3, true, 0, 0, 0),
+            (0, false, 8, 31, 31),
+            (200, false, 1, 4, 7),
+        ];
         for (face, (trees, water, rock, mean, surface)) in patch.faces.iter().zip(odd) {
             theirs.push(far::Face {
                 trees,

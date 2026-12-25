@@ -350,8 +350,7 @@ impl WorldGen {
             // With biomes the trees stand where their biome says and on no
             // beach or rock; without, on the block the oak grows on.
             if let Some(surfaces) = self.surfaces() {
-                return own.water.is_none()
-                    && surfaces.get(self.wears_over(x, z, own, None)).grows;
+                return own.water.is_none() && surfaces.get(self.wears_over(x, z, own, None)).grows;
             }
             self.material_of(
                 [x, surface, z],

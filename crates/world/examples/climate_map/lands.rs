@@ -10,9 +10,11 @@ use cubara_voxel::biome::BiomeRegistry;
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 use cubara_world::biome::{bend_at, Biomes, Surfaces};
 use cubara_world::climate::{Climate, ClimateRules, ClimateView};
+use cubara_world::far::{self, PatchKey};
 use cubara_world::hydro::{Hydro, Near};
 use cubara_world::map::maps::{Maps, View};
 use cubara_world::map::node::wet_state;
+use cubara_world::TerrainBlocks;
 use cubara_world::WorldGen;
 
 use super::png;
@@ -543,6 +545,38 @@ pub fn cost(seed: u64) {
             climate / columns,
             biome / columns
         );
+    }
+    // A chunk that holds the surface, made: what its ground costs (§11).
+    let terrain = TerrainBlocks::from_registry(&blocks);
+    for (name, gen) in [("off", &off), ("on", &on)] {
+        let origins: Vec<[i32; 3]> = chunks
+            .iter()
+            .map(|&[x, z]| {
+                let y = gen.surface_height(x + 8, z + 8).div_euclid(16) * 16;
+                [x, y, z]
+            })
+            .collect();
+        let made = time(&|| {
+            for &o in &origins {
+                std::hint::black_box(gen.generate(o, 1, terrain));
+            }
+        });
+        println!(
+            "switch {name}: a chunk at the surface {:.1} us",
+            made / chunks.len() as f64 / 1e3
+        );
+    }
+    for (name, gen) in [("off", &off), ("on", &on)] {
+        for level in [1u32, 4, 7] {
+            let key = PatchKey::new(level, 3, 3);
+            let made = time(&|| {
+                std::hint::black_box(far::generate(gen, key));
+            });
+            println!(
+                "switch {name}: a far patch of level {level} {:.1} ms",
+                made / 1e6
+            );
+        }
     }
     let bend = time(&|| {
         over(&on, &|g, x, z| {

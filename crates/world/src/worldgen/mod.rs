@@ -39,8 +39,8 @@ mod salts;
 #[cfg(feature = "test-land")]
 mod test_land;
 mod trees;
-mod wears;
 mod waters;
+mod wears;
 
 pub use self::ores::{OreGen, OreSet, MAX_ORES};
 use self::rocks::Rocks;
@@ -3800,7 +3800,13 @@ impl WorldGen {
             let (cell, own) = cells.at(l);
             cells
                 .gen
-                .block_of(cell, cells.block(l), own, wears[lz * Chunk::SIZE + lx], &rocks)
+                .block_of(
+                    cell,
+                    cells.block(l),
+                    own,
+                    wears[lz * Chunk::SIZE + lx],
+                    &rocks,
+                )
                 .unwrap_or(BlockId::AIR)
         })
     }
@@ -3917,6 +3923,8 @@ impl WorldGen {
 
 #[cfg(test)]
 mod climate_tests;
+#[cfg(test)]
+mod ground_tests;
 
 #[cfg(test)]
 mod basin_water_tests;

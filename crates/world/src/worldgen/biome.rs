@@ -306,7 +306,11 @@ impl Surfaces {
 
     /// The most blocks of loose ground any of them has over its rock.
     pub fn deepest(&self) -> i32 {
-        self.list.iter().map(|s| i32::from(s.sub_depth)).max().unwrap_or(0)
+        self.list
+            .iter()
+            .map(|s| i32::from(s.sub_depth))
+            .max()
+            .unwrap_or(0)
     }
 
     /// **The first rule that holds** (§7.2): bed, beach, rock, the biome.
@@ -339,7 +343,10 @@ impl Surfaces {
                 self.beds[b]
             };
         }
-        let steep = at.beside.iter().any(|&n| (at.surface - n).abs() >= self.step);
+        let steep = at
+            .beside
+            .iter()
+            .any(|&n| (at.surface - n).abs() >= self.step);
         if steep {
             return self.rock;
         }

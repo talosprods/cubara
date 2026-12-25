@@ -537,9 +537,8 @@ impl ClimateView {
             self.point(i, j + 1),
             self.point(i + 1, j + 1),
         ];
-        let f = |g: fn(&Climate) -> i32| {
-            bilinear([g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])], fx, fz, l)
-        };
+        let f =
+            |g: fn(&Climate) -> i32| bilinear([g(&p[0]), g(&p[1]), g(&p[2]), g(&p[3])], fx, fz, l);
         Climate {
             t_sl: f(|c| c.t_sl),
             amp: f(|c| c.amp),
