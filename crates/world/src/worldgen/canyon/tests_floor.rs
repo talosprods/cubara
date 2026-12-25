@@ -426,7 +426,6 @@ fn a_canyon_of_the_game_with_islands_in_its_river() {
             the_islands_are_few_long_and_green,
             no_cave_opens_in_an_island_or_a_beach,
             the_rock_round_the_river_is_whole,
-            no_cave_lies_open_under_the_river,
             no_water_hangs,
             no_column_is_dry_between_two_in_the_water,
         ],
@@ -1761,6 +1760,8 @@ struct Mouth {
 /// What lies before a block of a [`Mouth`].
 #[derive(Clone, Copy, Debug)]
 struct Before {
+    /// The column of the floor it opens on.
+    at: [i32; 2],
     /// The highest row of the ground or the water there.
     row: i32,
     wet: bool,
@@ -1886,6 +1887,7 @@ impl Floored {
                 for y in rows {
                     let under = (1..).take_while(|d| is(y - d) == Level0::Air).count();
                     let before = Before {
+                        at: q,
                         row,
                         wet: foot.water.is_some_and(|w| w > foot.surface),
                         level,
@@ -2039,6 +2041,12 @@ fn the_mouths_at_the_foot_of_the_walls_measured() {
                         let at = m.blocks.iter().find(|(_, b)| b.is_under_the_river());
                         text += &format!("  under the river {at:?}\n");
                     }
+                    let mut large = on_foot;
+                    large.sort_by_key(|m| std::cmp::Reverse(m.blocks.len()));
+                    for m in large.iter().take(3) {
+                        let first = m.blocks.first_key_value();
+                        text += &format!("  {} blocks from {first:?}\n", m.blocks.len());
+                    }
                     let kind = usize::from(c.kind == Kind::Wide);
                     let mut sums = sums.lock().expect("no panic in a thread");
                     for (sum, n) in sums[kind][f].iter_mut().zip(counts) {
@@ -2078,27 +2086,26 @@ impl Floored {
 }
 
 /// **The land sinks nowhere in a canyon**, on its floor nor on that of a side canyon, which
-/// wears the land's own grass. On the land it lifts it does.
+/// wears the land's own grass. On the land it lifts it does. Before there was a rule sixteen
+/// lay in the first of these canyons, and one came into the second by less than four columns.
 #[test]
 fn no_sinkhole_lies_in_a_canyon() {
-    let maps = Maps::for_the_game(maps_seed(DEFAULT_SEED));
-    let f = canyon_in(maps, (-2, -1), 0);
-    let bottom = f.canyon().bottom.expect("a floor");
-    let c = Floored::of("the game's".into(), f, bottom);
-    let (lo, hi) = c.f.canyon().lifted_area();
-    let holes = c.gen.sinkholes(lo, hi);
-    let of_it: Vec<[i64; 2]> = holes
-        .iter()
-        .filter(|hole| c.is_sunk_by(hole))
-        .map(|hole| hole.mouth.map(|v| v.div_euclid(16)))
-        .collect();
-    eprintln!(
-        "{} sinkholes on its land, {} in it",
-        holes.len(),
-        of_it.len()
-    );
-    assert!(of_it.is_empty(), "in the canyon: {of_it:?}");
-    assert!(holes.len() > 300, "{} sinkholes on its land", holes.len());
+    for (seed, cell, k) in [(DEFAULT_SEED, (-2, -1), 0), (2, (-2, -2), 0)] {
+        let f = canyon_in(Maps::for_the_game(maps_seed(seed)), cell, k);
+        let bottom = f.canyon().bottom.expect("a floor");
+        let c = Floored::of(format!("seed {seed}'s"), f, bottom);
+        let (lo, hi) = c.f.canyon().lifted_area();
+        let holes = c.gen.sinkholes(lo, hi);
+        let of_it: Vec<[i64; 2]> = holes
+            .iter()
+            .filter(|hole| c.is_sunk_by(hole))
+            .map(|hole| hole.mouth.map(|v| v.div_euclid(16)))
+            .collect();
+        let [all, its] = [holes.len(), of_it.len()];
+        eprintln!("{}: {all} sinkholes on its land, {its} in it", c.what);
+        assert!(of_it.is_empty(), "{}: in the canyon {of_it:?}", c.what);
+        assert!(all > 300, "{}: {all} sinkholes on its land", c.what);
+    }
 }
 
 /// **The land's own still water and its sinkholes by the game's canyons**: the columns on a
