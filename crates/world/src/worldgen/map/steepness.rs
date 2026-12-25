@@ -782,7 +782,7 @@ impl RangeSteepness {
     /// The ring's weight, and how far inside a plateau the place is, both 0 to 1:
     /// the ring's weight is 1 on its edge, the inside weight is 0 on the edge and
     /// 1 from one ring-half-width in.
-    fn ring(&self, near: &RangeNear, qx: f64, qz: f64) -> (f64, f64) {
+    pub(super) fn ring(&self, near: &RangeNear, qx: f64, qz: f64) -> (f64, f64) {
         if !self.plateaus {
             return (0.0, 0.0);
         }

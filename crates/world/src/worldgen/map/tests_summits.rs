@@ -15,6 +15,7 @@ use super::summits::{
     hills_weight, Summit, CELL, FLANK, GENTLE, HILLS, KINDS, OFF_RANGES, OFF_THE_START, ON_LAND,
     STEEPEST,
 };
+use super::tests_ranges::plateaus;
 use super::*;
 
 const SEEDS: [u64; 3] = [1000, 2000, 3000];
@@ -307,12 +308,11 @@ fn a_summit_is_a_peak() {
     }
 }
 
-/// **A summit stands where it is one**: on land, off the ranges, clear of where a world
-/// starts, and off the plateaus: neither on the ring of mountains round one, nor inside it,
-/// where the land is a floor. And **one is never far**: from nine in ten places of such land.
+/// **A summit stands where it is one**: on land, off the ranges and the plateaus, clear of
+/// where a world starts. And **one is never far**: from nine in ten places of such land.
 #[test]
 fn a_summit_has_room_and_is_never_far() {
-    let (mut close, mut all, mut on_a_plateau) = (0, 0, 0);
+    let (mut close, mut all) = (0, 0);
     for seed in SEEDS {
         let maps = Maps::with_rules(seed, LandRules::DECIDED);
         let steep = maps.steepness();
@@ -324,10 +324,7 @@ fn a_summit_has_room_and_is_never_far() {
                 steep.ring_weight(&near, x, z),
             )
         };
-        let plateau = |x: f64, z: f64| steep.on_a_plateau(&steep.near([x, z], [x, z]), x, z);
         for (i, j) in (-12..12).flat_map(|j| (-12..12).map(move |i| (i, j))) {
-            let tried = Summit::tried(seed, i, j);
-            on_a_plateau += tried.filter(|at| plateau(at.x, at.z)).count();
             let Some(s) = steep.summit(i, j) else {
                 continue;
             };
@@ -336,7 +333,6 @@ fn a_summit_has_room_and_is_never_far() {
                 land >= ON_LAND
                     && (range <= OFF_RANGES || steep.on_a_crest(s.x, s.z))
                     && ring == 0.0
-                    && !plateau(s.x, s.z)
                     && length(s.x, s.z) >= OFF_THE_START,
                 "seed {seed} {s:?}: land {land}, range {range}, ring {ring}"
             );
@@ -358,9 +354,42 @@ fn a_summit_has_room_and_is_never_far() {
         }
     }
     eprintln!("a summit within 20 km of {close} of {all} places");
-    eprintln!("{on_a_plateau} of the places tried for one lie on a plateau");
     assert!(all > 4_000 && close * 10 >= all * 9, "{close} of {all}");
-    assert!(on_a_plateau > 100, "{on_a_plateau}");
+}
+
+/// **No summit stands on a plateau**: neither on the ring of mountains round one, nor
+/// inside it, where the land is a floor. A place tried there is passed over. (Plateaus are
+/// rare, so these are the cells round some of them.)
+#[test]
+fn no_summit_stands_on_a_plateau() {
+    let (mut on_a_ring, mut inside) = (0, 0);
+    for seed in SEEDS {
+        let steep = steep(seed);
+        // How much of the ring lies at a place, and how much of the floor.
+        let on = |x: f64, z: f64| {
+            let near = steep.near([x, z], [x, z]);
+            steep.ring(&near, x / 1000.0, z / 1000.0)
+        };
+        for (_, p) in plateaus(&steep, 4) {
+            // (One is up to twice as long as wide, and its edge is rough.)
+            let cells = |middle: f64| {
+                let [from, to] = [-2.6, 2.6].map(|far| (middle + far * p.radius) * 1000.0 / CELL);
+                from.floor() as i64..=to.floor() as i64
+            };
+            for (i, j) in cells(p.cz).flat_map(|j| cells(p.cx).map(move |i| (i, j))) {
+                for at in Summit::tried(seed, i, j) {
+                    let (ring, floor) = on(at.x, at.z);
+                    on_a_ring += u32::from(ring > 0.0);
+                    inside += u32::from(ring == 0.0 && floor > 0.0);
+                }
+                if let Some(s) = steep.summit(i, j) {
+                    assert_eq!(on(s.x, s.z), (0.0, 0.0), "seed {seed}: {s:?}");
+                }
+            }
+        }
+    }
+    eprintln!("places tried for a summit: {on_a_ring} on a plateau's ring, {inside} on its floor");
+    assert!(on_a_ring > 100 && inside > 100, "{on_a_ring}, {inside}");
 }
 
 /// **A cell with room for a summit has one**, though the first place tried in it may be sea,
@@ -848,8 +877,9 @@ fn a_range_has_a_way_up() {
 }
 
 /// **Steep hills come now and then**: they lie on a tenth to a quarter of the land, and
-/// there the ground is steeper than the same ground without them, and steep: a slope of a
-/// half where they are whole, over 16 blocks and both axes together.
+/// there the ground is steeper than the same ground without them, and steep: over the
+/// middle 600 blocks of a patch it climbs one block in three along an axis, in the half of
+/// them. (One in six where the steep hills are half as steep.)
 #[test]
 fn hills_are_steep_in_patches() {
     let (mut inside, mut all) = (0, 0);
@@ -900,7 +930,7 @@ fn hills_are_steep_in_patches() {
     eprintln!("the mean slope along an axis in the patches: {slopes:.2?}");
     assert!((0.10..0.25).contains(&share), "{share}");
     assert!(patches >= 30 && steeper[patches / 2] > 1.8, "{steeper:?}");
-    assert!(slopes[patches / 2] > 0.22, "{slopes:.2?}");
+    assert!(slopes[patches / 2] > 0.25, "{slopes:.2?}");
 }
 
 /// The regions of a map level that hold the first summits of `seed`.

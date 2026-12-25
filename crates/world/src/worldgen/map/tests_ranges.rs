@@ -29,7 +29,7 @@ fn builder(seed: u64) -> RegionBuilder<RangeSteepness> {
 
 /// The first `count` plateaus of `seed` in the cells around the origin, nearest
 /// cell first, with the cell they came from.
-fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
+pub(super) fn plateaus(s: &RangeSteepness, count: usize) -> Vec<((i64, i64), Plateau)> {
     let mut cells: Vec<(i64, i64)> = (-6..6).flat_map(|j| (-6..6).map(move |i| (i, j))).collect();
     cells.sort_by_key(|&(i, j)| (i * i + j * j, j, i));
     cells
