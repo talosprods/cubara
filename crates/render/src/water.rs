@@ -248,6 +248,7 @@ pub fn pipeline_constants(
         ("streaks", look.streaks),
         ("fall_shade", look.fall),
         ("fall_alpha", look.fall_alpha),
+        ("run_alpha", look.run_alpha),
         ("strands_alpha", look.strands),
         ("mist_alpha", look.mist),
         ("tile_blocks", flow_tile::BLOCKS as f32),
@@ -1881,6 +1882,7 @@ mod tests {
             ("streaks", "streaks"),
             ("fall", "fall_shade"),
             ("fall_alpha", "fall_alpha"),
+            ("run_alpha", "run_alpha"),
             ("strands", "strands_alpha"),
             ("mist", "mist_alpha"),
         ];

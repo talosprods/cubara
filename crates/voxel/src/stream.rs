@@ -421,7 +421,20 @@ impl<F: Fn([i32; 3]) -> BlockId> Cells<'_, F> {
                     let at = [x + ax, z + az];
                     let own = surface
                         .and_then(|corners| corners.into_iter().find(|c| c.0 == at))
-                        .map_or_else(|| self.wall([x, z], [out[0], out[2]], y + 1), |c| c.1);
+                        .map_or_else(
+                            || {
+                                // Under water, a wall ends where the sheet
+                                // over it comes down to: down a step the sheet
+                                // slants into this block, and a wall up to the
+                                // block's top stood out of it, white.
+                                let mut wall = self.wall([x, z], [out[0], out[2]], y + 1);
+                                if let Some(over) = self.top([x, y + 1, z]) {
+                                    wall.high = wall.high.min(self.corner(at, over).high);
+                                }
+                                wall
+                            },
+                            |c| c.1,
+                        );
                     if upper {
                         return (at, own);
                     }
@@ -668,6 +681,27 @@ mod tests {
         let at = |x: i32| high[&(x * 16, 5 * 16)];
         for x in 2..12 {
             assert_eq!(at(x) - at(x + 1), 16, "it slants as the steps do");
+        }
+    }
+
+    /// Where the water is shallow the sheet down a step comes down into the
+    /// block under it, and no wall of that block stands out of the sheet: it
+    /// was a white dash at every step.
+    #[test]
+    fn down_steps_no_wall_stands_out_of_shallow_water() {
+        let deep = steps(1);
+        let mesh = laid(move |p| match deep(p) {
+            "1" => "5",
+            other => other,
+        });
+        for quad in quads(&mesh) {
+            assert_eq!(
+                quad[0].1.face(),
+                Face::PosY,
+                "a wall at {:?} to {:?}",
+                quad[0].0,
+                quad[2].0
+            );
         }
     }
 

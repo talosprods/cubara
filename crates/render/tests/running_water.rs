@@ -341,6 +341,8 @@ fn a_fall_is_as_clear_whatever_stands_behind_it() {
     };
     let look = |fall_alpha| WaterLook {
         fall_alpha,
+        // No thicker than the falls this asks about, or it would hide more.
+        run_alpha: 0.0,
         streaks: 0.0,
         ..WaterLook::GAME
     };
@@ -452,6 +454,43 @@ fn water_is_the_clearer_the_thinner_it_is() {
                 seen[c]
             );
         }
+    }
+}
+
+/// Under a sheet that slants lie the tops and the sides of the steps, one
+/// light and one dark: through water that runs they are not read, where
+/// through a lake they are. A stream's ground shows by less than 13 parts in
+/// a hundred of what it shows bare.
+#[test]
+fn the_ground_under_water_that_runs_is_not_read() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("the_ground_under_water_that_runs_is_not_read") else {
+        return;
+    };
+    renderer.set_water_look(WaterLook {
+        streaks: 0.0,
+        ..WaterLook::GAME
+    });
+    let mut look_at = |stone: bool, water: Option<&dyn Fn(Vertex) -> Vertex>| {
+        let mut nodes = Vec::new();
+        nodes.extend(stone.then(|| rock(0, [0, 0, -1], 1.0, 0)));
+        nodes.extend(water.map(|water| sheet(Face::PosZ, [0; 3], water)));
+        mean_light(&frame(&mut renderer, nodes, before([0; 3]), NO_JOIN))
+    };
+    // How much two things behind the water differ through it, of how much
+    // they differ bare.
+    let mut read = |water: &dyn Fn(Vertex) -> Vertex| {
+        let [bare, sky] = [true, false].map(|stone| look_at(stone, None)[0]);
+        let [over, open] = [true, false].map(|stone| look_at(stone, Some(water))[0]);
+        (over - open).abs() / (bare - sky).abs()
+    };
+    let lake = read(&|v: Vertex| v.with_flow(STILL, 0));
+    assert!(lake > 0.25, "this could not tell: a lake shows {lake}");
+    // A brook on flat ground, and down steps of a block.
+    for run in [2, 7] {
+        let river = read(&|v: Vertex| v.with_flow(1, 1).with_run(run));
+        println!("run {run}: the ground reads {river}, through a lake {lake}");
+        assert!(river < 0.13, "run {run}: the ground reads {river}");
     }
 }
 
