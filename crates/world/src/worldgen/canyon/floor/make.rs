@@ -1119,12 +1119,35 @@ fn lattice(canyon: &Canyon, shape: &Shape, trunk: &[Seg]) -> Option<Lattice> {
     Some(out)
 }
 
+/// Where a branch begins that has pools of its own: how high the water it runs into stands
+/// there, blocks above the sea, and how far the nearest lip of that is, half blocks.
+#[derive(Clone, Copy, Debug)]
+struct Foot {
+    level: i32,
+    ford: i32,
+}
+
+impl Foot {
+    /// The same at the place counted `at` among `pools`.
+    fn at(at: f64, pools: &[Pool]) -> Option<Foot> {
+        let at = (2.0 * at).floor() as i32;
+        let above = pools.partition_point(|p| p.lip <= at);
+        let own = pools[..above].last()?;
+        let next = pools.get(above).map_or(i32::MAX, |p| p.lip - at);
+        Some(Foot {
+            level: own.level,
+            ford: (at - own.lip).min(next),
+        })
+    }
+}
+
 /// The pools of a river by its points `river` as `(its count, blocks; the river's level,
 /// blocks)`: one a block over the next, each from where the river has risen to it and at
 /// least `least` blocks after the one below. So the water never stands over the river's
-/// own, and under it only where the river falls faster than that. The lowest is `start`,
-/// or as high as the river there.
-fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>) -> Vec<Pool> {
+/// own, and under it only where the river falls faster than that. The lowest is as high as
+/// the river there, or for a branch no higher than the pool `on` which it runs into, and the
+/// same ford goes on in it.
+fn pools(mut river: Vec<(f64, f64)>, least: f64, on: Option<Foot>) -> Vec<Pool> {
     river.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
     // From the top down: the lowest the river is from here up.
     let mut low = f64::MAX;
@@ -1137,10 +1160,14 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>) -> Vec<Pool
     for &(count, level) in river.iter().rev() {
         let (lip, level) = ((2.0 * count).floor() as i32, level.floor() as i32);
         let Some(below) = out.last().map(|p| p.level) else {
+            let on = on.unwrap_or(Foot {
+                level,
+                ford: i32::MAX,
+            });
             // Its lip lies out of the way, under its end.
             out.push(Pool {
-                lip: lip - (0.5 * APART) as i32,
-                level: start.map_or(level, |start| start.min(level)),
+                lip: lip - on.ford.min((0.5 * APART) as i32),
+                level: on.level.min(level),
             });
             last = lip;
             continue;
@@ -1188,11 +1215,8 @@ pub(crate) fn make(
         }
         for (k, river) in rivers.into_iter().enumerate() {
             // A branch begins as high as the water it runs into stands there.
-            let start = count.mouth(k).and_then(|at| {
-                let above = pool.partition_point(|p| f64::from(p.lip) <= 2.0 * at);
-                pool[..above].last().map(|p| p.level)
-            });
-            pool.extend(pools(river, shape.pool, start));
+            let on = count.mouth(k).and_then(|at| Foot::at(at, &pool));
+            pool.extend(pools(river, shape.pool, on));
         }
         if pool.is_empty() {
             return None;
@@ -1260,6 +1284,9 @@ pub(crate) fn make(
             made.push(node);
         }
     }
+    if kind != FloorKind::Dry {
+        sink_crumbs(&lat, &mut made);
+    }
     how_far_in(&lat, &mut made);
     how_far_ahead(&lat, &mut made);
 
@@ -1299,6 +1326,22 @@ pub(crate) fn make(
         floor.nodes.extend(nodes);
     }
     Some(floor)
+}
+
+/// Puts each of `nodes` under water that would come up out of it as a lone block: the bed
+/// lies at the water's level there or over it, and under that in the column beside it on all
+/// four sides.
+fn sink_crumbs(lat: &Lattice, nodes: &mut [Node]) {
+    let far = lat.step - 1;
+    for n in 0..nodes.len() {
+        let (i, j) = lat.at(n);
+        let bed = i32::from(nodes[n].bed);
+        let wet = |m: usize| bed * far + i32::from(nodes[m].bed) < 0;
+        let beside = [(1, 0), (0, 1), (-1, 0), (0, -1)].map(|(a, b)| lat.node(i + a, j + b));
+        if bed >= 0 && beside.into_iter().all(|m| m.is_some_and(wet)) {
+            nodes[n].bed = -1;
+        }
+    }
 }
 
 /// Says of each of `nodes` how far it lies from the nearest whose ground is the valley's
