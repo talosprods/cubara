@@ -8,6 +8,15 @@ use super::map::cache::RegionKey;
 use super::map::lakes::{Lake, LAKE_LIFT_REACH, LAKE_REACH};
 use super::map::maps::Maps;
 use super::{WorldGen, SEA_LEVEL};
+use crate::canyon::floor::Floors;
+
+/// The game's world without the canyons' floors. These rules are the lakes' and the
+/// lift's, and a floor brings water of its own (a river) or takes the river's away (a
+/// dry one), which would read as theirs.
+fn without_floors(seed: u64) -> WorldGen {
+    let maps = Maps::with_canyon_floors(super::maps_seed(seed), Floors::Valley);
+    WorldGen::with_maps(seed, maps)
+}
 
 /// The lakes of map levels 0 to 2 round the origin that are not dry, each once.
 fn lakes_round(gen: &WorldGen) -> Vec<Lake> {
@@ -79,7 +88,7 @@ fn every_lake_under_a_canyons_lift_holds_no_water_and_all_beside_it_are_whole() 
 fn the_rule_of_the_lift(under: usize, beside: usize) {
     let mut whole_all = 0;
     for seed in [1000u64, 2000, 3000] {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let (lifted, left): (Vec<Lake>, Vec<Lake>) = lakes_round(&gen)
             .into_iter()
             .partition(|l| meets(&gen, l, 0.0));
@@ -231,7 +240,7 @@ fn river_under_dropped(
     use crate::worldgen::map::node::wet_state;
     let (mut points, mut dry, mut plateau, mut lakes_looked_at) = (0usize, 0usize, 0usize, 0);
     for &seed in seeds {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let mut near = Near::default();
         let mut taken: Vec<Lake> = lakes_round(&gen)
@@ -366,7 +375,7 @@ fn the_joints_into_the_lakes_measured() {
     let mut rows = [[0usize; 4]; 4];
     let mut worst = [0i32; 4];
     for seed in [1000u64, 2000, 3000] {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let mut near = hydro::Near::default();
         for l in wet_lakes(&gen) {
@@ -528,20 +537,86 @@ fn no_river_rises_downstream_across_a_joint_near_a_lake() {
         sum[4],
         f64::from(worst) / 256.0
     );
-    // **One known exception on the land of world version 9** (#569): seed
-    // 2000, the lake of level 1 at (113340, 76152), radius 222, where the bed
-    // steps up 5.05 blocks at a joint. The other 1,100 lakes of these seeds
-    // hold the rule; on the land before, all did. It is #599's kind of step
-    // and wants #599's kind of fix in the rivers, which this land did not
-    // touch (#609). **On the steep land of version 17 (#357) it is two of 1,067
-    // lakes, the worst 11.10 blocks**: a steeper climb makes the same step
-    // higher. A third one fails here.
+    // No exception: the one of world version 9 (seed 2000, the lake of level 1 at
+    // (113340, 76152), 5.05 blocks) was a line held at its lake's level only to its own
+    // end (#609); the hold now lasts across the joint (§12.31).
     assert!(
-        sum[3] <= 2 && worst <= 2842,
+        sum[3] == 0 && worst <= 256,
         "a river's bed steps up by more than a block across a joint near a lake: {} lakes, \
          the worst {:.2} blocks",
         sum[3],
         f64::from(worst) / 256.0
+    );
+}
+
+/// **The hold of a lake lasts across the joint** (issue #609, §12.31), on the lake it was
+/// seen at on this land: seed 2000, the lake of level 1 at (113340, 76152), radius 222. A
+/// river leaves it over a lobe of the outline and is held at the lake's level; the hold
+/// once ended with that line, and the next line started 5.05 blocks higher, at its own bed
+/// (the lines of `Hydro::holding(0)`, asserted here so that the case stays the case). By
+/// rule: every line whose first point the rule lowers starts at the level of a lake, every
+/// line that ends at that point ends at the same level, and the line stays at the level up
+/// to the point where its own bed is at or under it.
+#[test]
+fn the_hold_of_a_lake_lasts_across_the_joint() {
+    let gen = WorldGen::new(2000);
+    let l = lakes_round(&gen)
+        .into_iter()
+        .find(|l| (l.x - 113_340.0).abs() < 1.0 && (l.z - 76_152.0).abs() < 1.0)
+        .expect("the lake of #609");
+    let hy = hydro::Hydro::new(gen.maps().clone());
+    let old = hy.clone().holding(0);
+    let (mut near, mut was) = (hydro::Near::default(), hydro::Near::default());
+    let before = worst_step(&old, &mut was, &l, 3).expect("joints round the lake");
+    let after = worst_step(&hy, &mut near, &l, 3).expect("joints round the lake");
+    println!(
+        "the worst step up across a joint: {:.2} blocks without the rule, {:.2} with it",
+        f64::from(before) / 256.0,
+        f64::from(after) / 256.0
+    );
+    assert!(
+        before > 4 * 256,
+        "the case of #609 is gone from this land: {before} / 256"
+    );
+    assert!(
+        after <= 256,
+        "the bed steps up {after} / 256 across a joint"
+    );
+    assert_eq!(near.len(), was.len(), "the rule moves beds, not lines");
+    let all = ends(&near);
+    let mut held = 0;
+    for ((_, pts), (_, own)) in near.pieces().zip(was.pieces()) {
+        let top = pts[0].bed;
+        if pts.len() < 2 || top >= own[0].bed {
+            continue;
+        }
+        held += 1;
+        assert!(
+            near.lakes().iter().any(|m| hydro::bed_height(m.h) == top),
+            "a line starts held at {top} / 256, the level of no lake here"
+        );
+        for (_, end) in all.iter().filter(|(_, end)| joined(end, &pts[0])) {
+            assert_eq!(
+                end.bed, top,
+                "a line ends over or under the held line it runs into"
+            );
+        }
+        let free = own.iter().position(|o| o.bed <= top).unwrap_or(own.len());
+        for (k, (p, o)) in pts.iter().zip(own).enumerate() {
+            let want = if k < free { top } else { o.bed };
+            assert!(
+                p.bed <= want && (k >= free || p.bed == top),
+                "the held line at ({:.0}, {:.0}): bed {} / 256, its own {}, held at {top}",
+                p.x,
+                p.z,
+                p.bed,
+                o.bed
+            );
+        }
+    }
+    assert!(
+        held > 0,
+        "no line starts at the level of the lake its river left"
     );
 }
 
@@ -592,7 +667,7 @@ fn a_river_in_a_valley_beside_a_perched_lake_is_not_raised() {
     use crate::worldgen::map::SPACING;
     let (mut judged, mut raised, mut valley) = (0usize, 0usize, 0usize);
     for seed in [1000u64, 2000] {
-        let gen = WorldGen::new(seed);
+        let gen = without_floors(seed);
         let hy = hydro::Hydro::new(gen.maps().clone());
         let old = hy.clone().walking(0);
         let (mut near, mut was) = (hydro::Near::default(), hydro::Near::default());

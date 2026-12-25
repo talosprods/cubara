@@ -195,7 +195,22 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // where it took the nearest six in order; at this start only one of the
 // nearest six is in a ray's reach, and `MIN_RAYCAST_BREAKS` asks for three.
 // Every station still runs (`every_station_of_the_loop_actually_ran`).
-const KNOWN_SURVIVAL_HASH: u64 = 0x8F28_D31C_7C11_7917;
+//
+// Updated for #535 (`WORLDGEN_VERSION` 16, `0x20B7_F58D_62DC_8BE8` before it): the
+// caves lie along cracks, and the region's chunks held some of the caves of before.
+//
+// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 17; `0xA297_34EE_3FBD_8123`
+// before it): **the world is the same, its block and item ids moved.** The assets gained
+// five blocks and their items (`cubara:sand`, `cubara:gravel`, `cubara:red_sand`,
+// `cubara:rubble`, `cubara:cracked_mud`), ids follow the sorted names, and the digest folds
+// ids. None of the five is in this world: no canyon lies near its start. Taking the ten
+// files away again gives the old value back, with every line of code as it is now (run so,
+// 2026-12).
+//
+// Updated for #357 (the mountains, `WORLDGEN_VERSION` 18; `0xB111_71FC_06F9_3E45` before
+// it): every column moved, a world starts elsewhere, and the script walks as far as it
+// takes to reach three trees and back.
+const KNOWN_SURVIVAL_HASH: u64 = 0xB111_71FC_06F9_3E45;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

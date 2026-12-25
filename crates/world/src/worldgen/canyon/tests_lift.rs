@@ -16,7 +16,7 @@ use crate::worldgen::map::rock::Stack;
 impl Fixture {
     /// The canyon's record made again, with every line it drew and what the
     /// search of their lift found.
-    fn made(&self) -> walls::Made {
+    pub(super) fn made(&self) -> walls::Made {
         let climb = Arc::new(Climb::new(Stack::new(self.maps.seed(), false)));
         walls::made(&Hydro::new(self.maps.clone()), self.canyon(), climb)
     }
@@ -605,6 +605,7 @@ fn the_least_lift_finds_a_dip_inside_a_rectangle() {
         stretch: Vec::new(),
         area: 0,
         joins: 0,
+        bottom: None,
         field: PField::new(x0, z0, w, h, p),
     };
     let span = (w as i32 - 1) * P_STEP;

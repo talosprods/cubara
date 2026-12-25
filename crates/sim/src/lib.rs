@@ -29,10 +29,7 @@ pub use player::{
     MAX_HEALTH, REGEN_INTERVAL, SAFE_FALL, SENSITIVITY_PER_PIXEL,
 };
 pub use rng::WorldRng;
-pub use save::{
-    load_world, load_world_into, plan_save, save_world, LoadError, SaveError, SavePlan,
-    FORMAT_VERSION,
-};
+pub use save::{load_world, plan_save, save_world, LoadError, SaveError, SavePlan, FORMAT_VERSION};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -367,6 +364,7 @@ mod tests {
             stone: cubara_voxel::BlockId::STONE,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::STONE),
+            loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::STONE),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,

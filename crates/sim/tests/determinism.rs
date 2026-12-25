@@ -37,6 +37,7 @@ fn fixture_blocks() -> TerrainBlocks {
         stone: BlockId(3),
         rock: TerrainBlocks::plain_rock(BlockId(3)),
         ore: TerrainBlocks::plain_rock(BlockId(3)),
+        loose: TerrainBlocks::no_loose(BlockId(3)),
         plant: cubara_voxel::BlockId::AIR,
         water: cubara_voxel::BlockId(u16::MAX),
         moving_water: TerrainBlocks::STILL_WATER,
@@ -284,7 +285,15 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // at the origin is other ground (the surface there stands at 226 now), so the
 // same script walks other blocks. No tick, input or damage rule changed. Old
 // value 0x36b2_b94f_fc89_d668.
-const KNOWN_FIXTURE_HASH: u64 = 0xc7df_bebe_0e91_071d;
+//
+// Updated for #535 (`WORLDGEN_VERSION` 16): the caves lie along cracks, and the region's
+// chunks held some of the caves of before. Old value 0xbaee_fe7f_191b_8920.
+//
+// Updated for #357 (`WORLDGEN_VERSION` 18): the mountains. The rock is in the climb, so
+// the region at the origin is other ground again (the surface there stands at 198 now),
+// and the same script walks other blocks. No tick, input or damage rule changed. Old
+// value 0x6ef3_5bb8_78b9_77b7.
+const KNOWN_FIXTURE_HASH: u64 = 0x6ef3_5bb8_78b9_77b7;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {

@@ -541,7 +541,8 @@ fn the_open_is_the_same_from_every_question() {
 fn a_prepared_chunk_reads_its_ore_without_making_a_region() {
     const SEED: u64 = 1000;
     let l = layers(SEED);
-    // Beside the edges of regions, 128 chunks across: the ore reads past them.
+    // Beside the edges of regions, 128 chunks across: the ore reads past them. (So do the
+    // sinkholes, and farther: this is about the ore alone.)
     for (cx, cz) in [
         (16, 16),
         (128 * 3 + 16, 16 - 128 * 5),
@@ -549,7 +550,7 @@ fn a_prepared_chunk_reads_its_ore_without_making_a_region() {
     ] {
         let (min, max) = ([cx * 16 - 64, cz * 16 - 64], [cx * 16 + 80, cz * 16 + 80]);
         let maps = Maps::with_layers(maps_seed(SEED));
-        let gen = WorldGen::with_maps(SEED, maps.clone());
+        let gen = WorldGen::with_maps(SEED, maps.clone()).without_caves();
         assert!(!maps.ready(min, max, 1));
         // Wider cells show no ore.
         gen.prepare(min, max, 8);
@@ -567,7 +568,7 @@ fn a_prepared_chunk_reads_its_ore_without_making_a_region() {
 
         // The game's maps, until the layers are on: a chunk prepares its own land.
         let maps = Maps::with_canyons(maps_seed(SEED));
-        let gen = WorldGen::with_maps(SEED, maps.clone());
+        let gen = WorldGen::with_maps(SEED, maps.clone()).without_caves();
         assert!(gen.open().is_none());
         gen.prepare(min, max, 1);
         assert!(maps.ready(min, max, 1), "nothing more is waited for");
@@ -611,7 +612,8 @@ fn a_chunk_with_ore_makes_few_corners() {
 
 /// The most a river's bed or its banks lie under the ground without the rivers,
 /// which the ore measures from (`docs/ROCK_LAYERS.md` §1.5), blocks: 14 is the most
-/// that was found. For land without lakes, whose floors lie far deeper under it.
+/// that was found. For land without lakes, whose floors lie far deeper under it, and
+/// but for the few sinkholes, which lie up to 24 under it.
 const RIVERS_CUT: i32 = 16;
 
 /// **The ground lies nowhere more than [`RIVERS_CUT`] below the height the ore goes
@@ -625,6 +627,9 @@ fn no_river_lies_far_under_the_height_the_ore_goes_by() {
         let side = 256 / step;
         for i in 0..side * side {
             let (x, z) = (x0 + i % side * step, z0 + i / side * step);
+            if tile.has_sunk(x, z) {
+                continue;
+            }
             let under = tile.height_without_rivers(x, z) - tile.surface_height(x, z);
             assert!(under <= RIVERS_CUT, "{under} blocks at {x}, {z}");
             deepest = deepest.max(under);

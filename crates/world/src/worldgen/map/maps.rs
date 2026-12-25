@@ -42,9 +42,11 @@ use super::tilts::Tilts;
 use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 use crate::worldgen::canyon::calm::{self, Calm, Calms};
-use crate::worldgen::canyon::ground::{ground_alone, Patch};
+use crate::worldgen::canyon::floor::Floors;
+use crate::worldgen::canyon::ground::{ground_alone, valley_alone, Patch, Shaped};
 use crate::worldgen::canyon::walls::{self as canyon_walls, Walls};
-use crate::worldgen::canyon::{cells_meeting, lifts, CellPlan, Store};
+use crate::worldgen::canyon::{cells_meeting, lifts, Canyon, CellPlan, Store};
+use crate::worldgen::climate::{Climate, ClimateRules, KeptClimate};
 use crate::worldgen::hydro::{bed_height, Hydro};
 use crate::worldgen::layers::{Layers, Squares};
 use crate::worldgen::SEA_LEVEL;
@@ -115,10 +117,8 @@ pub struct Maps {
     /// then those layers, and the ground's heights that say how far rock is from the
     /// open. Off in the game, and then no job reads or prepares more than without.
     layers: Option<Layered>,
-    /// Whether the worlds over these maps have the caves along the cracks
-    /// ([`with_cracks`](Maps::with_cracks)). The maps read nothing of it: it stands
-    /// here because they are what every reader of one world shares.
-    cracks: bool,
+    /// The climate of the squares last asked column by column.
+    kept_climate: KeptClimate,
     /// These maps themselves, for what makes a canyon's record: the river query
     /// takes a share of the maps. Weak, so the maps do not keep themselves.
     me: Weak<Maps>,
@@ -196,30 +196,17 @@ impl Maps {
     /// (`WorldGen::surface_height`), and the bounds, `prepare` and `ready` know
     /// them. Off in the game until §12.21.11's last pull request.
     pub fn with_canyons(seed: u64) -> Arc<Self> {
-        Self::build_with(
-            seed,
-            Steep::new(seed),
-            KEEP,
-            REACH,
-            [false, true, false, false],
-        )
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [false, true, false])
     }
 
-    /// Maps of the same land for a world with the caves along the cracks
-    /// (`docs/CAVES.md`, `WorldGen::with_cracks`), made anew with every other switch
-    /// as it stands here.
-    pub fn with_cracks(&self) -> Arc<Self> {
-        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
-        let switches = [lakes, canyons, layers, true];
-        let rules = self.land.rules();
-        Self::build_on(
-            self.seed,
-            self.steep.anew(),
-            KEEP,
-            self.reach,
-            switches,
-            rules,
-        )
+    /// [The game's maps](Self::for_the_game) with the canyons' floors chosen
+    /// (§12.21.13): [`Floors::Drawn`] is the game, the others are what a floor is
+    /// compared by. Where no canyon lifts the land not one bit differs.
+    pub fn with_canyon_floors(seed: u64, floors: Floors) -> Arc<Self> {
+        let rules = LandRules::DECIDED;
+        let steep = Self::steep_of_the_game(seed, rules);
+        let on = [true, true, false];
+        Self::build_floors(seed, steep, KEEP, REACH, on, rules, floors)
     }
 
     /// The maps of a land with the giant canyons whose rock lies in layers
@@ -231,22 +218,19 @@ impl Maps {
     /// It takes the game's own switches (the lakes with the basins' water, and the
     /// canyons) with the layers on top, or the lakes would go out of the world with the
     /// layers coming in: `the_layers_come_with_all_that_the_game_has` goes red when the
-    /// two differ.
+    /// two differ. Its land is the one before world version 9 (`LandRules::AS_BUILT`):
+    /// the canyons that its tests and pictures stand on lie there.
     pub fn with_layers(seed: u64) -> Arc<Self> {
-        Self::build_with(
-            seed,
-            Steep::new(seed),
-            KEEP,
-            REACH,
-            [true, true, true, false],
-        )
+        Self::build_with(seed, Steep::new(seed), KEEP, REACH, [true, true, true])
     }
 
     /// **The game's maps**: the giant canyons and the lakes (with the basins' water) both
     /// on (§12.21, §12.18 to §12.28; `WORLDGEN_VERSION` 8), over the land as the
     /// owner decided it, as far as it is built: the sea's share and arms and the
-    /// islands (`docs/LAND.md` steps 1 and 2; version 9), with the rock in the climb and
-    /// summits ([`steep_of_the_game`](Self::steep_of_the_game), version 17).
+    /// islands (`docs/LAND.md` steps 1 and 2; `WORLDGEN_VERSION` 9), every canyon with a
+    /// floor of its own (§12.21.13; `WORLDGEN_VERSION` 17), and the rock in the climb,
+    /// the summits and the steep hills ([`steep_of_the_game`](Self::steep_of_the_game);
+    /// `WORLDGEN_VERSION` 18).
     pub fn for_the_game(seed: u64) -> Arc<Self> {
         Self::game_on(seed, LandRules::DECIDED)
     }
@@ -260,13 +244,21 @@ impl Maps {
     }
 
     fn game_keeping(seed: u64, keep: [usize; LEVELS], rules: LandRules) -> Arc<Self> {
-        Self::build_on(
+        // The floors came after the decided land, and the land as it was before it
+        // had none.
+        let floors = if rules == LandRules::DECIDED {
+            Floors::Drawn
+        } else {
+            Floors::Valley
+        };
+        Self::build_floors(
             seed,
             Self::steep_of_the_game(seed, rules),
             keep,
             REACH,
-            [true, true, false, false],
+            [true, true, false],
             rules,
+            floors,
         )
     }
 
@@ -280,7 +272,7 @@ impl Maps {
             Steep::new(seed).with_rules(rules),
             KEEP,
             REACH,
-            [false, false, false, false],
+            [false, false, false],
             rules,
         )
     }
@@ -309,13 +301,13 @@ impl Maps {
     pub(crate) fn for_the_game_without_canyons(seed: u64) -> Arc<Self> {
         let rules = LandRules::DECIDED;
         let steep = Self::steep_of_the_game(seed, rules);
-        let lakes_alone = [true, false, false, false];
+        let lakes_alone = [true, false, false];
         Self::build_on(seed, steep, KEEP, REACH, lakes_alone, rules)
     }
 
     /// The one place the maps of a seed are put together.
     fn build(seed: u64, steep: Steep, keep: [usize; LEVELS], reach: f64, lakes: bool) -> Arc<Self> {
-        Self::build_with(seed, steep, keep, reach, [lakes, false, false, false])
+        Self::build_with(seed, steep, keep, reach, [lakes, false, false])
     }
 
     fn build_with(
@@ -323,7 +315,7 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        switches: [bool; 4],
+        switches: [bool; 3],
     ) -> Arc<Self> {
         Self::build_on(seed, steep, keep, reach, switches, LandRules::AS_BUILT)
     }
@@ -333,8 +325,20 @@ impl Maps {
         steep: Steep,
         keep: [usize; LEVELS],
         reach: f64,
-        [lakes, canyons, layers, cracks]: [bool; 4],
+        switches: [bool; 3],
         rules: LandRules,
+    ) -> Arc<Self> {
+        Self::build_floors(seed, steep, keep, reach, switches, rules, Floors::Valley)
+    }
+
+    fn build_floors(
+        seed: u64,
+        steep: Steep,
+        keep: [usize; LEVELS],
+        reach: f64,
+        [lakes, canyons, layers]: [bool; 3],
+        rules: LandRules,
+        floors: Floors,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             seed,
@@ -348,12 +352,41 @@ impl Maps {
             current: RwLock::new(None),
             reach,
             lakes,
-            canyons: canyons.then(Store::default),
+            canyons: canyons.then(|| Store::new(floors)),
             basin_levels: Default::default(),
             layers: layers.then(Layered::default),
-            cracks,
+            kept_climate: Default::default(),
             me: me.clone(),
         })
+    }
+
+    /// Maps of the same land for a world with biomes (`docs/BIOMES.md`): the
+    /// climate by [`ClimateRules::BIOMES`], so the water on them too. Made anew
+    /// with every other switch as it stands here.
+    pub fn with_biomes(&self) -> Arc<Self> {
+        let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
+        let mut rules = self.land.rules();
+        rules.climate = true;
+        Self::build_floors(
+            self.seed,
+            self.steep.anew(),
+            KEEP,
+            self.reach,
+            [lakes, canyons, layers],
+            rules,
+            self.floors(),
+        )
+    }
+
+    /// The numbers the climate of these maps is made with.
+    pub fn climate_rules(&self) -> ClimateRules {
+        ClimateRules::of(self.land.rules().climate)
+    }
+
+    /// The climate at one column, from the squares kept for it. For an area
+    /// take a [`ClimateView`](crate::worldgen::climate::ClimateView).
+    pub fn climate_at(&self, x: i32, z: i32) -> Climate {
+        self.kept_climate.at(self, x, z)
     }
 
     pub fn seed(&self) -> u64 {
@@ -367,11 +400,6 @@ impl Maps {
     /// Whether the windows make lakes (§12.18).
     pub fn has_lakes(&self) -> bool {
         self.lakes
-    }
-
-    /// Whether the caves of these worlds lie along the cracks.
-    pub fn has_cracks(&self) -> bool {
-        self.cracks
     }
 
     pub fn land(&self) -> &LandField {
@@ -534,6 +562,7 @@ impl Maps {
             .as_ref()
             .map(|v| move |x: i32, z: i32| v.ground_lod(x, z));
         let wenv = WaterEnv {
+            rules: self.climate_rules(),
             ground0: ground0
                 .as_ref()
                 .map(|f| f as &(dyn Fn(i32, i32) -> i32 + Sync)),
@@ -845,6 +874,21 @@ impl Maps {
     /// makes a region (#350 decision 5, 6): after this, the column reads of
     /// the job find every region made.
     pub fn prepare(&self, min: [i32; 2], max: [i32; 2], q: i32) {
+        self.prepare_land(min, max, q);
+        if self.shows_layers(q) {
+            self.prepare_calms(min, max);
+        }
+        // And what the bound of the area reads (`surface_bound`: the sky test
+        // of a node, the box of a patch), which may be another map level.
+        if self.surface_bound_known(min, max).is_none() {
+            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
+            let _ = self.canyon_floor_bound(min, max, Some(true));
+        }
+    }
+
+    /// Make the ground itself, and the ground the ore reads: what
+    /// [`land_ready`](Self::land_ready) asks.
+    pub(crate) fn prepare_land(&self, min: [i32; 2], max: [i32; 2], q: i32) {
         self.prepare_ground(min, max, q);
         let ore = self.ore_area(min, max, q);
         if let Some((min, max)) = ore {
@@ -857,14 +901,6 @@ impl Maps {
         if self.canyons.is_some() {
             let (min, max) = ore.unwrap_or((min, max));
             self.prepare_canyons(min, max, q);
-        }
-        if self.shows_layers(q) {
-            self.prepare_calms(min, max);
-        }
-        // And what the bound of the area reads (`surface_bound`: the sky test
-        // of a node, the box of a patch), which may be another map level.
-        if self.surface_bound_known(min, max).is_none() {
-            let _ = self.node_range_in(min, max, &|k| Some(self.made_for(k, true)));
         }
     }
 
@@ -944,11 +980,11 @@ impl Maps {
         }))
     }
 
-    /// Whether a job over cells `q` wide shows the layers: the voxels, near and
-    /// coarse. (The far terrain does not know them yet, `docs/ROCK_LAYERS.md` §7,
-    /// PR 5.)
+    /// Whether a job over cells or quads `q` wide reads how the canyons still the
+    /// layers ([`calms`](Self::calms)): the voxels, and the far terrain as far as it
+    /// reads the canyons' walls ([`reads_walls`]).
     fn shows_layers(&self, q: i32) -> bool {
-        self.layers.is_some() && q <= VOXELS
+        self.layers.is_some() && reads_walls(q)
     }
 
     /// **The canyons that still the rock** of a job over `[min, max]` (blocks,
@@ -1035,15 +1071,32 @@ impl Maps {
     /// sea's level, so the caves of a coast follow the water line. Land that a canyon
     /// lifts carries its level up with it, by the ground rule at the square's middle.
     pub fn valley_level(&self, square: [i32; 2]) -> i32 {
+        self.valley_over(self.lowest_node(square), middle(square))
+    }
+
+    /// The level of a valley whose lowest node is `lowest` (1/256 block above the sea),
+    /// read at one column: over the valley's own ground, so that a canyon's caves are the
+    /// same whatever floor it has (§12.21.13).
+    pub(crate) fn valley_over(&self, lowest: i32, [x, z]: [i32; 2]) -> i32 {
+        let level = self.canyon_at(x, z, |canyon, walls| {
+            valley_alone(canyon, walls, lowest, x, z)
+        });
+        SEA_LEVEL + level.unwrap_or(lowest).div_euclid(256)
+    }
+
+    /// The lowest node of a square of the land, 1/256 block above the sea.
+    pub(crate) fn lowest_node(&self, square: [i32; 2]) -> i32 {
         let first = square.map(|v| i64::from(v) << VALLEY_NODES);
         let [rx, rz] = first.map(|v| v.div_euclid(REGION_NODES as i64));
         let [i, j] = first.map(|v| v.rem_euclid(REGION_NODES as i64) as usize);
         let made = self.made(RegionKey::new(3, rx, rz));
         let (lowest, highest, _) = made.ground.square(VALLEY_NODES - 1, i, j);
         // (A square that the climb never came to has no node to read.)
-        let lowest = if lowest <= highest { lowest } else { 0 };
-        let [x, z] = middle(square);
-        SEA_LEVEL + self.canyon_ground(lowest, x, z).div_euclid(256)
+        if lowest <= highest {
+            lowest
+        } else {
+            0
+        }
     }
 
     /// Make what [`valley_level`](Self::valley_level) reads in the squares from
@@ -1067,9 +1120,6 @@ fn middle(square: [i32; 2]) -> [i32; 2] {
 
 // ------------------------------------------------------------------ canyons
 
-/// The widest cells of the voxels, blocks: those of level 3.
-const VOXELS: i32 = 8;
-
 /// The widest far quad whose ground is read column by column from a tile
 /// (`WorldGen::lod`).
 pub const TILED_QUAD: i32 = 16;
@@ -1082,6 +1132,18 @@ pub fn reads_walls(q: i32) -> bool {
 }
 
 impl Maps {
+    /// Whether their canyons have floors of their own
+    /// ([`with_canyon_floors`](Self::with_canyon_floors)).
+    pub fn has_floors(&self) -> bool {
+        self.floors() != Floors::Valley
+    }
+
+    /// Which floors their canyons have; the valley's ground where there are none.
+    pub(crate) fn floors(&self) -> Floors {
+        let store = self.canyons.as_ref();
+        store.map_or(Floors::Valley, |s| s.floors())
+    }
+
     /// Whether these maps have the giant canyons ([`with_canyons`](Self::with_canyons)).
     pub fn has_canyons(&self) -> bool {
         self.canyons.is_some()
@@ -1175,19 +1237,30 @@ impl Maps {
     /// column no canyon lifts. A job over an area takes a [`Patch`] instead.
     #[inline]
     pub fn canyon_ground(&self, g: i32, x: i32, z: i32) -> i32 {
-        self.canyon_column(g, x, z).0
+        self.canyon_column(g, x, z).ground
     }
 
-    /// [`canyon_ground`](Self::canyon_ground), and what the column wears
-    /// (§12.21.2): the land's own cover for maps without canyons.
-    pub fn canyon_column(&self, g: i32, x: i32, z: i32) -> (i32, crate::worldgen::Cover) {
-        if self.canyons.is_none() {
-            return (g, crate::worldgen::Cover::Land);
-        }
-        self.canyon_ground_alone(g, x, z)
+    /// [`canyon_ground`](Self::canyon_ground), what the column wears (§12.21.2) and
+    /// the canyon's own water (§12.21.13): the land as it is for maps without
+    /// canyons.
+    pub fn canyon_column(&self, g: i32, x: i32, z: i32) -> Shaped {
+        let ask = |canyon: &Canyon, walls: &Walls| ground_alone(canyon, walls, g, x, z);
+        self.canyon_at(x, z, ask).unwrap_or(Shaped::land(g))
     }
 
-    fn canyon_ground_alone(&self, g: i32, x: i32, z: i32) -> (i32, crate::worldgen::Cover) {
+    /// Whether a column whose ground without canyons is `g` (1/256 block above the sea) lies
+    /// in a canyon: its walls or a floor, which are cut out of the land it lifts.
+    pub(crate) fn is_in_a_canyon(&self, g: i32, x: i32, z: i32) -> bool {
+        let is_cut = |canyon: &Canyon, walls: &Walls| {
+            let lifted = g.saturating_add(canyon.lift_at(x, z));
+            ground_alone(canyon, walls, g, x, z).ground < lifted
+        };
+        self.canyon_at(x, z, is_cut).unwrap_or(false)
+    }
+
+    /// What `ask` says of the canyon that lifts a column and its walls, if one does.
+    fn canyon_at<T>(&self, x: i32, z: i32, ask: impl FnOnce(&Canyon, &Walls) -> T) -> Option<T> {
+        self.canyons.as_ref()?;
         let plan = self.canyon_cell_by(
             i64::from(x).div_euclid(crate::worldgen::canyon::CELL),
             i64::from(z).div_euclid(crate::worldgen::canyon::CELL),
@@ -1198,9 +1271,9 @@ impl Maps {
                 continue;
             }
             let walls = self.canyon_walls_by(&plan, k, false);
-            return ground_alone(canyon, &walls, g, x, z);
+            return Some(ask(canyon, &walls));
         }
-        (g, crate::worldgen::Cover::Land)
+        None
     }
 
     /// **The tilt of a canyon's rock at a column**, 1/256 block (§12.21.9),
@@ -1321,6 +1394,45 @@ impl Maps {
                     !lifts(&plan.canyons[k], min, max) || store.peek_walls(ci, cj, k).is_some()
                 })
         })
+    }
+
+    /// The lowest the canyons' own floors cut the land to over `[min, max]`, 1/256
+    /// block (§12.21.13); `i32::MAX` where none does. From part 1 and the land's
+    /// bound alone: a floor is cut [`FloorKind::deepest`] under its own river at most,
+    /// which lies over the land's lowest there, and it reaches no farther from that river
+    /// than the floor. `make`: `None` for the parts and regions that are
+    /// made and nothing else (`None` if one is not), else whether a worker asks.
+    fn canyon_floor_bound(&self, min: [i32; 2], max: [i32; 2], make: Option<bool>) -> Option<i32> {
+        /// The river's own half width and what the floor's record reaches beyond
+        /// its edge, at most, blocks.
+        const ROUND: i32 = 128;
+        let mut low = i32::MAX;
+        let Some(store) = self.canyons.as_ref() else {
+            return Some(low);
+        };
+        if store.floors() == Floors::Valley {
+            return Some(low);
+        }
+        for (ci, cj) in cells_meeting(min, max) {
+            let plan = match make {
+                Some(worker) => self.canyon_cell_by(ci, cj, worker),
+                None => store.peek_cell(ci, cj)?,
+            };
+            for c in &plan.canyons {
+                let Some(kind) = c.bottom.filter(|_| c.max_lift_in(min, max) != 0) else {
+                    continue;
+                };
+                let by = c.floor.ceil() as i32 + ROUND;
+                let (a, b) = (min.map(|v| v - by), max.map(|v| v + by));
+                let (lo, hi, wet) = self.node_range_in(a, b, &|k| match make {
+                    Some(worker) => Some(self.made_for(k, worker)),
+                    None => self.cache.peek(k),
+                })?;
+                let (lo, _) = widen(bound_level(a, b), lo, hi, wet, self.reach);
+                low = low.min(lo - kind.deepest() * 256);
+            }
+        }
+        Some(low)
     }
 
     /// The most the canyons lift the land over `[min, max]`, 1/256 block, from
@@ -1982,16 +2094,18 @@ impl Maps {
     /// `surface_bound_holds` is the judge.
     ///
     /// With the canyons (§12.21.6) the lower bound is the maps' own (lifting
-    /// never lowers) and the upper one adds the most `P` lifts the area.
+    /// never lowers), or what a canyon's own floor is cut to
+    /// ([`canyon_floor_bound`](Self::canyon_floor_bound)), and the upper one adds
+    /// the most `P` lifts the area.
     pub fn surface_bound(&self, min: [i32; 2], max: [i32; 2]) -> (i32, i32) {
         let (lo, hi) = self.ground_bound(min, max);
+        let made = "made on demand";
         let (lo, hi) = self
             .lakes_widen(min, max, lo, hi, &|k| Some(self.made(k)))
-            .expect("made on demand");
-        let lift = self
-            .canyon_lift_bound(min, max, true)
-            .expect("made on demand");
-        (lo, hi.saturating_add(lift))
+            .expect(made);
+        let lift = self.canyon_lift_bound(min, max, true).expect(made);
+        let floor = self.canyon_floor_bound(min, max, Some(false)).expect(made);
+        (lo.min(floor), hi.saturating_add(lift))
     }
 
     /// **The bound with the lakes in it** (section 12.19 item 10): the ground's
@@ -2146,7 +2260,8 @@ impl Maps {
         );
         let (lo, hi) = self.lakes_widen(min, max, lo, hi, &|k| self.cache.peek(k))?;
         let lift = self.canyon_lift_bound(min, max, false)?;
-        Some((lo, hi.saturating_add(lift)))
+        let floor = self.canyon_floor_bound(min, max, None)?;
+        Some((lo.min(floor), hi.saturating_add(lift)))
     }
 
     /// Whether a lone island's land may lie in the blocks `[min, max]`

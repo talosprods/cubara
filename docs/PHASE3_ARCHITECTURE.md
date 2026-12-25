@@ -5182,6 +5182,9 @@ tests' measure to the bench's. The report: `far_streaming::tests::far_jump_repor
 
 ### 9.23 Water exists: a sea level, flooded and sealed caves, not solid (block 3.1b, [#340](../../issues/340))
 
+*(Since worldgen 11 no cave floods: under a sea lie eight blocks of rock and then a dry cave,
+[`CAVES.md`](CAVES.md) §4.7. The seal beside water is as it is told here.)*
+
 **What is built.** `cubara:water` (`assets/blocks/water.ron`): not solid,
 of the render pass `Water` (`Material.pass`, absent = `Opaque`), no item, no
 hardness. `SEA_LEVEL = 20` (§1). Every column whose surface is below it
@@ -9263,7 +9266,7 @@ record with the ground rule (1b), the walls in rock and their cover (2), the sid
 It carries out the owner's decision of 2026-12-16 and
 replaces the cracks of #535 (its decisions 2 to 5). #535's first decision, caves stay under
 the ground, is what takes the random round pits away; it is its own work and not in this
-section. Every number here is chosen, not derived. The ones that decide the look (how many,
+section (in the game since worldgen 11, [`CAVES.md`](CAVES.md)). Every number here is chosen, not derived. The ones that decide the look (how many,
 how deep, how wide, the colours, bare rock or grass on a wall) are PROVISIONAL: the owner's,
 from pictures. §12.18 to §12.20 (the lakes, and the rivers in the blocks) come with their own
 pull requests; where this section names §12.20 it means that section as it stands on its
@@ -10128,7 +10131,7 @@ use provisionally, is gone from the table.
   (`far::mesh_rock`), so a far cliff shows the bands the blocks show. **A wall is cut at the
   tilt of the lower of its two quads**, the land it stands on: the middle of the higher one can
   lie behind the rim, in the cells whose tilt reads 0. A face carries the colour with the water flag, in
-  four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 9 rock), and `far.wgsl` draws
+  four bits (`FarFace::pack`: 0 ground, 1 water, 2 to 12 rock; the eleven of `ROCK_LAYERS.md`), and `far.wgsl` draws
   the stone's share of its mix in the mean of that colour's texture. A face that shows no
   stone, grass on the plateau, carries none and merges as it did.
 - **A patch over a wall has more faces than one of a top a quad and a wall a line** (3,136).
@@ -10251,6 +10254,112 @@ the land gets the rock layers (yes). Settled on 2026-12-22: the walls are C, cli
 ledges at `s` 3 to 4 in both kinds, a ledge on every hard layer, `T / (s * H)` blocks wide. He
 asked for a combination of A and B, then approved C from the rim and the floor of the wide test
 canyon, beside A and B (12.21.2).
+
+#### 12.21.13 The floors
+
+*In the game from `WORLDGEN_VERSION` 17 (`Maps::for_the_game`; `Maps::with_canyon_floors`
+chooses another kind, for the tests and the pictures).* The rule
+of 12.21.2 lifts the land and leaves the river where it was, so what lay between the walls was
+the valley's own ground: the plain's grass from wall to wall, with the plain's trees. The owner
+saw it in the pictures and asked for something else:
+
+> *"denk zeker dat de binnenkant van de canyon eigenlijk een andere soort biome kan hebben, of
+> een brede rivier die vaak de binnenkant vult"*
+
+In English: the inside of a canyon can be a biome of its own, or a wide river that often fills
+it. "Often" is his; how often, and what the biomes are, is ours, and PROVISIONAL.
+
+**Three floors, one to a canyon** (`floor::draw`), from the seed, with the climate's wetness
+weighing in:
+
+- a **river** from wall to wall, still, up to 8 blocks deep in the wide kind and 5 in the
+  narrow: sand along the walls' feet, a broad bar of it inside each bend, and a few long
+  islands, green on top with a sandy edge. The chance of it goes from 1 in 10 in the driest
+  land to 19 in 20 in the wettest, which makes about half of all canyons;
+- a **green** floor: a river of its own of 20 to 30 blocks wide (9 to 16 in the narrow kind; as
+  wide as the one that runs in where that is wider), sand at its edge, a lush strip with trees
+  along it, and red sand from there to the walls;
+- a **dry** one, in dry land only: red sand, and along the bed the river left thin tongues of
+  gravel and here and there a patch of cracked mud. No water stands on it.
+
+On all three, fallen rock slopes up against the walls' feet in fans, never into the river's
+channel and never across the mouth of a side canyon. Sand, gravel, red sand, rubble and cracked
+mud are blocks of their own (`cubara_voxel::rock::LOOSE`), as deep as soil over the canyon's rock.
+
+**Another ground for the walls' rule to start from, and nothing more.** That rule takes a
+column's ground without canyons, `g`. Between the walls the floor hands it its own instead, with
+what it wears and how high its water stands (`Floor::under`); the walls, the plateau and the
+lifted side canyons still start from `g` and are what they were
+(`the_walls_and_the_land_are_as_they_were`). On the trunk's own floor the trunk's
+floor always goes first, also where the line of a side canyon runs on over it.
+
+**One record, four nodes a column.** The worker that makes a canyon's walls works the floor out
+once, on a lattice of 8 blocks (4 in the narrow kind), only in the cells it reaches. A node
+holds ten bytes: how far up the canyon it lies, the bed, the fallen rock, how green it is, and
+how much of the floor is the canyon's own there. A column mixes the four nodes round it in whole
+numbers. It asks no noise and no line, so a tile, a coarse cell, a far quad and a lone column
+have one answer (`it_is_the_same_from_every_question`, `it_costs_one_read_a_column_and_no_noise`).
+
+**Two lines.** Where the floor ends follows the river's own line, with its small bends: that is
+where the wall's foot is. What lies on it follows the canyon's middle, the same line without the
+small bends, so a bar of sand fills the inside of a whole bend and an island lies along the
+stream. The islands are a list, a few to a canyon, not a noise with a threshold: a noise makes
+many small ones and never says how many.
+
+**The water stands in pools,** each a block under the next one up. The rivers of 12.20 flow, and
+a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
+lake is. Where one runs over into the next the bed rises to a block under the surface from wall
+to wall, so whoever has no boat can wade across there and walk on up
+(`every_lip_can_be_waded_and_walked_up`). Where the river falls faster than its pools can follow,
+it keeps its own channel.
+
+**What runs into it.** On the floor the floor alone says what stands in a column, and the land's
+river hands its water over at the edge (`floor::Water`). That word goes ahead of what the floor does
+to the ground: in the outermost columns the land's river already has it and its banks are still the
+land's, and only from the next column on is the ground cut. Where both began in one column, a bank
+was lowered beside water that ran on by the land's rule, and the water hung over it. A side river
+may come in some blocks over the pool: then its water goes down to it over the edge of the floor, in
+each column as low as the floor may have made the bank beside it, and by two blocks a step at most. The rule alone is held for every pair of columns (`where_two_rules_of_water_meet_nothing_hangs`)
+and each canyon at every place where waters meet (`no_water_hangs`,
+`no_column_is_dry_between_two_in_the_water`): water stands over the ground beside it only at a lip,
+where the higher pool ends a block over the lower one's bank.
+
+So a side river that comes in from outside the lifted land runs on into the pool
+(`a_side_river_runs_on_into_the_water`), and so does every brook of the land that crosses a green
+floor, in a channel a block deep (`a_brook_runs_out_into_its_river`). On a dry floor the land's river
+stands still at the edge and ends against a bar a block over it, at both ends of the canyon and where
+a side river comes in (`the_rivers_end_at_its_edge`). At a wall's foot and under fallen rock no water
+of the land stands any more. A side canyon that begins on the lifted land brings none.
+
+**At a lip** two waters stand a block apart. The lower one's surface comes up to the foot of the
+higher one's side there (`voxel.rs`, `meet_higher_water`): lowered by two sixteenths as everywhere
+else, it left that much of the ford's sand bare, from far off a row of single dots across the river.
+The same goes for every step of a river of the land.
+
+**Caves.** Behind the walls lie the caves the canyon had without a floor of its own: the level a
+square's caves go by is the valley's and not the new bed's (`the_valleys_level_is_its_rivers`). No
+cave opens in the sand or in an island of such a river (`no_cave_opens_in_an_island_or_a_beach`).
+Under its bed lie eight blocks of rock over its whole width and then a dry cave, as under the sea
+(`the_rock_round_the_river_is_whole`). Out of the wall at the river a passage comes as it does out
+of any, but it does not lie open under the water a few blocks before it: the first four blocks of
+the wall are closed up to the river's level, as a lake's bank is (§12.32), and from there a cave's
+floor goes down a block a column at the most (`Water::sill`, `no_cave_lies_open_under_the_river`).
+What is dry on a floor holds back the land's own still water in the same way, where a lake's or a
+basin's bank comes to it. The land sinks onto no cave in a canyon (`no_sinkhole_lies_in_a_canyon`).
+
+**Trees** stand on the land's grass, and closer together where the floor is lush; nothing grows on
+the loose ground.
+
+**Far away** the same record gives the ground, and the far terrain wears the same blocks' mean
+colours (`far::LUSH` and the loose covers in the quad's surface byte), so a floor does not change
+colour where the voxels end (`what_lies_loose_is_drawn_as_the_reference_says`). On the card a face
+says it in four bits of its second word, where §12.27.2 has room for five.
+
+**The bounds** go down by the deepest bed (`FloorKind::deepest`) in canyons that have a floor of
+their own and nowhere else (`the_bounds_hold`).
+
+**The tests** (`canyon::tests_floor`) make each test canyon once with each floor, which takes four
+seconds, and ask all of the above of it: the names in this section are those checks.
 
 ### 12.22 What the owner decided on 21 and 22 December 2026
 
@@ -10706,8 +10815,8 @@ blocks.
    - **A canyon's walls are made from the lines the columns read**, with the rule
      (`Maps::walls_hydro`), so the wall stands where the column's river is; the regions part 3 is
      made from are 32 nodes wider (`canyon::walls::regions`).
-6. **Not in it: a line held down after it leaves a lake** (§12.29 item 2) is still held only to its
-   own end. Where a river crosses a lobe of an outline well over the lake's water, the next line
+6. **Not in it: a line held down after it leaves a lake** (§12.29 item 2) was held only to its
+   own end (repaired by #609, §12.31: the hold lasts across the joint). Where a river crosses a lobe of an outline well over the lake's water, the next line
    starts at its own bed again. Seen on map level 2 round lakes of map level 1 (up to 12 blocks);
    round the small lakes on map level 3 no joint steps by more than a block after this rule. It
    needs the lake a line comes from, which is a walk up a tree that branches, and is left for #569.
@@ -10730,6 +10839,151 @@ blocks.
    water there are higher, and the bank with them. Nothing else of a line moves (no point, no width,
    no water), no lake moves, no canyon moves, and the maps (the regions' pins) do not change by a bit.
    It goes into the game with the lakes, as world version 8.
+
+### 12.31 A line knows the lake that still holds its river (#609)
+
+§12.29 item 2 holds a line that leaves a lake down at the lake's level until its own bed is at or
+under the water. The hold was a variable of that one line (`Hydro::remember`), so it ended where the
+line ended: the next line down the river started at its own bed, which on steep land beside a lake
+is higher, and the bed stepped up at the joint (§12.30 item 6). Seen on this land at one small lake
+of 1,101 of five seeds: seed 2000, the lake of level 1 at (113340, 76152), radius 222, 5.05 blocks;
+with the mountains of #357 two lakes, the worst 11.10 blocks.
+
+1. **The rule.** A hold lasts until the river's own bed is at or under the lake's water, over as many
+   lines as that takes. The line downstream of a held line starts at the level the held line ends
+   at, and stays at it up to the point where its own bed is at or under it. Nothing is raised by it
+   and no fall is made: the rule only moves beds down.
+2. **The arms beside a held river.** All lines of a node end at one point. Where a lake still holds
+   one of them there, every other arm of the node ends at that level too: it slopes down to it in a
+   straight line from its own first point (or from the shore of the lake it left), wherever that is
+   lower than its own bed. So no arm drops onto the held river at the joint and the line downstream
+   starts at one height for all of them. Of two arms held by two lakes the lower level counts.
+3. **How it is found** (`Hydro::hold_out`, the mirror of `Hydro::lake_ahead`). The river tree says
+   which nodes run into a node (`Hydro::arms_of`, the rule `jobs_of` draws the arms by). The line of
+   each arm is laid where `river_line` lays it (`river_line::line_place`) and asked point by point for
+   the lake that holds it (`hydro::lake_over`): it touches no lake, it ends in one, or it leaves one
+   (`hydro::Leave`). A node's lines are held at their end by the lake an arm leaves, or by the hold
+   of the node an arm comes from if that arm touches no lake, and only where the bed at the lines'
+   end (`RiverNode::h_mid`, the lowest of a line) is still over the level. A line's `Job` carries
+   two levels: `held`, the hold of the node its arm comes from (where it starts), and `ends`, the
+   hold of its own node (where all arms end).
+4. **Carried on `Job`**, for the reason of §12.30 item 3: the walk reads the regions' river lists, the
+   lakes' records and the lines' places, never a line a question drew, so a line stays a function of
+   (seed, map level, node, arm) from every place, in any order, with a cold or a warm scratch
+   (`a_line_held_from_above_is_the_same_from_any_place`). The walk's steps are remembered in the
+   caller's own scratch (`Near`), as the steps down are.
+5. **Where the walk ends.** The rule has no bound; the walk has one, which is what a line may cost.
+   - `HOLD_WALK`, 8 lines (`hydro/mod.rs`; chosen, not derived): a line looks at most that many lines
+     up for the lake it is held by. A node's `ends` looks one line further than its arms' `held`, so
+     a line that starts held finds its own hold at its end.
+   - What the bound leaves (`the_holds_past_the_walk_measured`, which walks four times as far): of
+     205,957 river nodes round lakes of three seeds, on map levels 1 to 3, 40 are held at their end;
+     the lake was left 1 line up at 26 of them, 2 lines at 8, 3 or 4 at 5, 5 to 8 at 1, and further
+     up at none. The deepest hold lies 48.9 blocks under the line's own bed one line down, 3.7 blocks
+     two lines down, 0.46 block three or four down, 0.21 block five to eight down. With a walk of 4
+     lines the lake of #609 kept a step of 3.05 blocks where the walk ended (on map level 3, where a
+     line is 32 blocks long); with 8 it keeps none. A hold from further up than the walk looks would
+     leave a step up where the walk ends; none is seen.
+   - **Most nodes are not walked** (`Hydro::no_lake_above`): where the lakes of the square the walk
+     can reach are all in one region's list and none touches it, there is nothing to find. On map
+     level 3, which chooses no lake of its own, the list of the region of map level 2 answers as
+     well. A walk under way is given up the same way once what is left of it has no lake to find.
+     It is a shortcut and not a rule: `a_hold_past_the_walk_is_counted` asserts that the nodes it
+     skips, and every fourth of the others, have the answer of a query that walks everywhere
+     (`Hydro::walking_everywhere`).
+   - **What it costs.** Drawing the lines of a square of 128 nodes a side round the origin of two
+     seeds, in questions of 8 nodes a side from one scratch, against the same lines without the
+     walk (`Hydro::holding(0)`): map level 3, 951 and 1,410 lines, 3.5 to 4.3 ms and 4.9 to 6.1 ms
+     (about a quarter more; of 256 nodes sampled there 157 are not walked); map
+     level 2, 60 to 79 ms and 62 to 82 ms; map level 1, 399 to 455 ms and 300 to 352 ms. Measured
+     once with a test that is not kept; `--bench worldgen` has not been run on it.
+6. **What it reads beyond a question's area.** The river lists of the regions up to 9 nodes up the
+   river and of the nodes beside those, and on map level 3 the lakes of the node's region of map
+   level 2. A canyon is decided from lines without it (`Hydro::unguarded`, as §12.30 item 5): no
+   canyon moves by this rule.
+7. **Measured** (`no_river_rises_downstream_across_a_joint_near_a_lake`, the lakes and joints of
+   §12.30 item 7, on the land of world version 9):
+
+   | | Small lakes | With a joint within 400 blocks | Step over 1/4 block | Over 1 block | Over 3 blocks | Worst |
+   |---|---|---|---|---|---|---|
+   | Before, seeds 1000 to 5000 | 1,101 | 1,092 | 3 | 1 | 1 | 5.05 |
+   | After | 1,101 | 1,092 | 0 | 0 | 0 | 0.06 |
+
+   The test allowed one exception before and allows none now.
+   `the_hold_of_a_lake_lasts_across_the_joint` pins the case by rule at the lake it was seen at.
+8. **What it moves in the world.** The beds of river lines downstream of a lake whose outline the
+   river leaves over land higher than the lake's water: they stay at the lake's level for a few
+   lines more instead of stepping up, so the channel is cut deeper there (it was already cut that
+   deep on the line at the shore), and the arms that join such a river slope down to it. No point,
+   width or water of a line moves, no lake moves, no canyon moves, and the maps (the regions' pins)
+   do not change by a bit.
+
+### 12.32 Still water is held by a bank (#354 faults B and C; filled in by us; world version 13)
+
+Still water stood beside lower or higher running water with nothing in between: a lake up to
+14 blocks over a river along its shore and 52 over the river that leaves it at a cliff (fault
+C), a basin's water 8 blocks over the river that had run into it (fault B). In the blocks that
+is a wall of water.
+
+1. **The rule, per column** (`river_ground.rs`, `Reach::lakes_step` and `Reach::pools_step`).
+   - **A lake's column** within `STILL_BANK` (6 blocks) of a river's column whose water stands a
+     block or more under or over the lake's level is **bank**: ground at the higher of the two
+     waters and `BANK_LIFT`, no water. The lake is drawn in from that side.
+   - **A basin's water takes the lower river in it**: a river's column under the basin's level
+     is the basin's water (it kept a trench of lower water inside the basin). Within `STILL_BANK`
+     of a river's column a block or more over the basin's level the column is bank, as a lake's is.
+   - **Which river columns those are** is asked of the columns themselves (`Reach::off_level`): the
+     water of every channel column within the 6 blocks, as the river's own rule has it, but for
+     those inside a lake's outline, which are the lake's or its bank. The heights of the
+     lines whose channel comes that near (`Raised::beside`) are a bound of it, so that a column
+     beside a river at the lake's level, nearly all of them, does not look. (Taking the bound for
+     the answer drew the lake in by the width of the channel and the bank together, 17 blocks at
+     fault C, since a line's height reached as far along the river as beside it.)
+2. **The river passes the bank** (`Mouth`). Where a line ends on a lake's shore, running in or out,
+   its channel goes through the bank at the lake's level, as wide as the river is, and slopes
+   away behind it. **A river that falls** there, more than 6 blocks within its first 6, passes
+   through a notch three columns wide (`NOTCH`, chosen): at fault C a channel 21 wide at the
+   lake's level over a drop of 52 would be the wall of water again. The round end of such a channel
+   on the lake's side of the shore, a pool at the lake's level over the drop, is bank too. The
+   fall itself is fault A and not built here.
+3. **No dry ground beside a lake lies under its level.** Every column of a bank, and every dry
+   column of the shore the lake lifts (`SHORE_LIFT_REACH`, 14 blocks), stands at the lake's level at
+   least; a cave opened in it again, and the seal that keeps water from standing beside air left
+   one block of ground between the lake and a dry pit (fault C, in the first form of the bank:
+   180 columns, 2 to 40 blocks under the lake; a lake's shore could have one anywhere). Such a column knows the level it holds back
+   (`Column::bank`), and no cave is carved in it from that level down 4 blocks (`RIVER_SEAL`): what
+   lies above the level keeps its caves, whose floor is then the lake's level, and deeper ones
+   keep a roof.
+4. **How it differs from the rule that was asked for**, and why. The coordinator's rule lowers
+   a lake to the river beside it where the land leaves no room for a bank, and takes away a lake
+   that is then too small. This rule never lowers and never takes a lake away: a bank of 6
+   blocks always has room, because it is taken out of the lake itself. A lake's level and its
+   outline are the maps' (the climb and the river lines read them), so lowering one moves the
+   lines that end on it and the land round it, and a lake that depends on its river lines while
+   the lines depend on the lakes is no longer a function of the seed and the lake. The column
+   already knows the river beside it; nothing of the maps moves, so the sea's share and the count
+   of lakes cannot.
+5. **`STILL_BANK` is 6**, chosen, not derived: the least that leaves no still water within four
+   columns, straight or diagonal, of a river a block off its level (the counter looks that far).
+   One place: `river_ground::STILL_BANK`.
+6. **Near and far.** The single column and the tile read the same step, and a coarse cell of up to
+   16 blocks whose middle column is bank is not the lake's. A far quad wider than 16 reads no
+   river line (§12.25), so it draws the lake to its outline: the bank is 6 blocks, under half of
+   the narrowest such quad.
+7. **Not in it.** Where a river falls steeply into or out of still water the river itself steps
+   by more than a block between two columns: that is the waterfall (`docs/WATER_FLOW.md`, `MOUNTAINS.md`
+   §6; fault A), not built here, so the notch ends as a lip of water over the drop. And **a basin has
+   no shore in the rule**: a cave can still open a dry pit under a basin's water behind one block of
+   ground, as it could before (the counter prints how many).
+8. **Measured** (`the_still_water_beside_rivers_measured`; a fault is still water and a river two
+   blocks apart or more within four columns; the numbers are in the pull request). In the suite
+   `no_still_water_stands_two_blocks_off_a_river_beside_it` asks two squares of 16 km for no
+   fault, no pit beside a lake, and no wall across the mouth of a river;
+   `the_basin_of_fault_b2_and_the_lake_of_fault_c_stand_behind_a_bank`,
+   `no_dry_pit_lies_in_the_bank_of_fault_c` and
+   `the_river_that_leaves_the_lake_of_fault_c_runs_on` ask the places by name;
+   `no_lake_water_faces_air_below_its_top` and `no_basin_water_faces_air_below_its_top` are no
+   longer ignored.
 
 ### 12.27 The designs of 23 December 2026, and what they share
 
@@ -10761,14 +11015,14 @@ Five of these designs wanted the same spare bits of `FarFace`. This table is the
 
 | Word | Bits | |
 |---|---|---|
-| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, where it means nothing today: this rock winds (`ROCK_LAYERS.md` §3) |
-| 1 | `top:18 rise:14` | From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
+| 0 | `i0:6 j0:6 i1:6 j1:6 dir:3 border:1 kind:4` | `border` on a top, which has none, is free |
+| 1 | `top:18 rise:14` | The low 5 bits of `rise` on a top, which has none: `mean:5`, as in word 2 of a wall. From `BIOMES.md` step 4 on `top:14 rise:13 surface:5` |
 | 2 | by what the face is, below | |
 
 | Word 2 | 0 to 7 | 8 to 15 | 16 to 23 | 24 to 31 |
 |---|---|---|---|---|
 | A top of ground or rock | `mix[0]` | `mix[1]` | `open` | `trees` |
-| A wall | `mix[0]` | `mix[1]` | `open` | `winds:5` (`ROCK_LAYERS.md`), `fall:3`, the streak of a narrow waterfall (`WATER_FLOW.md` §7.4) |
+| A wall | `mix[0]` | `mix[1]` | `open` | `mean:5`, how much of the mean of all rock is in the colour (`ROCK_LAYERS.md` §3), `fall:3`, the streak of a narrow waterfall (`WATER_FLOW.md` §7.4) |
 | Water, kind 1 | `fill16:4 foam:2` (`WATER_FLOW.md` §7.4), `ice:2` (`SEASONS.md`): 0 the sea, 1 a lake or a slow river, 2 never freezes | free | `open` | free |
 | Lava, kind 13 | free | free | `open` | free |
 

@@ -3660,13 +3660,30 @@ mod tests {
                                         at(g)
                                     )
                                 });
-                                // Lowered where the cell holds the surface.
+                                // Lowered where the cell holds the surface, but at a
+                                // corner that higher water stands round: there it
+                                // comes up to that water's foot.
                                 for v in q {
+                                    let (x, y, z) = (v.x() as i32, v.y() as i32, v.z() as i32);
+                                    let mut higher = |dx: i32, dz: i32| {
+                                        let round = [x / step[0] - dx, y, z / step[2] - dz];
+                                        let p = at(round);
+                                        drawn_beside(
+                                            &world,
+                                            &registry,
+                                            blocks,
+                                            &mut chunks,
+                                            level,
+                                            p,
+                                        ) == Beside::Water
+                                    };
                                     let lowered = match face {
                                         cubara_voxel::Face::PosY => surface,
                                         cubara_voxel::Face::NegY => false,
                                         _ => surface && v.y() == top_y,
-                                    };
+                                    } && ![(0, 0), (1, 0), (0, 1), (1, 1)]
+                                        .into_iter()
+                                        .any(|(dx, dz)| higher(dx, dz));
                                     assert_eq!(
                                         v.drop_16ths(),
                                         if lowered { drop } else { 0 },

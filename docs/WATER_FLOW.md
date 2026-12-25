@@ -843,7 +843,7 @@ All run in the classic prototype unless marked.
 - **A cave opened under the sea.** The opened cell has water above: `Falling`. The
   column lands, spreads up to 7 toward the nearest drop, falls again (measured: six
   breaches, 52 flowing and 63 falling cells, each settled within 23 steps). The sea
-  loses nothing. With the caves along the cracks every cave under a river, a lake or the
+  loses nothing. Every cave under a river, a lake or the
   sea is dry (`CAVES.md` §4.7), with eight blocks of rock over it: the water stands on
   its bed until somebody digs through (T13).
 - **Waterfalls.** Generated: D8, after step G0, where `MOUNTAINS.md` ("Where a river
@@ -1348,7 +1348,7 @@ ported as fixtures)
 
 | # | test | the defect it catches |
 |---|---|---|
-| T1 | `what_is_generated_is_at_rest`: every cell round the river, the coast and the lake nearest the origin and in the caves under them, on three seeds: `next == cell`. They are found by rule (`places::shore`, which the server's tests of digging use too), so that a change of the land takes the tests along. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `a_dry_cave_under_water_is_at_rest`: the same with the caves along the cracks, and no water under a bed. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
+| T1 | `what_is_generated_is_at_rest`: every cell round the river, the coast and the lake nearest the origin and in the caves under them, on three seeds: `next == cell`, and no water under a bed, for those caves are dry (`CAVES.md` §4.7). They are found by rule (`places::shore`, which the server's tests of digging use too), so that a change of the land takes the tests along. `the_river_in_a_canyon_is_at_rest`: the same of a canyon's floor. `hunt_for_unrest`, by hand, looks at as many squares as there is time for | a generator change that leaves water facing air; a rule change that makes rivers creep. Red by: removing "no film", counting river cells as sources, removing the curtain |
 | T2 | `a_source_on_flat_ground_spreads_seven_blocks`: 113 cells, levels by distance | an off-by-one in `feed` |
 | T3 | `water_goes_to_a_pit_within_reach_and_nowhere_else` | rule (b) missing, or its tie rule |
 | T4 | `a_pit_dug_beside_a_stream_turns_it` | dependents too narrow |

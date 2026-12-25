@@ -76,6 +76,17 @@ pub const LAKE_DIP: i32 = 16 * 256;
 /// than 32 nodes: a step of under two blocks where the walk ends).
 pub const LAKE_WALK: usize = 32;
 
+/// **How many lines up its river a line looks at most** for the lake that still holds it
+/// ([`Hydro::hold_out`], §12.31): a river that leaves a lake over a lobe of its outline is
+/// held at the lake's level until its own bed is at or under the water, and that can last
+/// over several lines. The bound of what a line can cost, not the rule, which has no
+/// distance in it. Chosen, not derived: of 40 holds at 205,957 river nodes round lakes the
+/// lake was left 1 line up at 26, 2 at 8, 3 or 4 at 5, 5 to 8 at 1 and further up at none
+/// (`the_holds_past_the_walk_measured`); with 4 lines the lake of #609 kept a step of 3.05
+/// blocks where the walk ended, with 8 none. A line whose hold comes from further up than
+/// this starts at its own bed: a step up there.
+pub const HOLD_WALK: usize = 8;
+
 /// How many steps down a river a [`Near`] remembers ([`Step`]). Chosen, not derived.
 const MEMO_STEPS: usize = 8192;
 
@@ -224,6 +235,9 @@ pub struct Near {
     memo: Vec<MemoNode>,
     /// The steps down the rivers walked lately (see [`Step`]), by map level and node.
     steps: std::collections::HashMap<(u8, i64, i64), Step>,
+    /// What the lines walked up lately do at the lakes near them ([`Leave`]), by map
+    /// level, node and arm. A function of the seed and its key, like the steps.
+    leaves: std::collections::HashMap<(u8, i64, i64, u8), Leave>,
     /// Which maps `held` and `memo` are of. A `Weak` keeps the allocation, so the
     /// address of other maps made later can never be the same one (a bare address
     /// could come back after the maps were dropped).
@@ -268,6 +282,16 @@ struct Step {
     to: Option<(RiverNode, (f64, f64))>,
     /// The level of the lake the line between the two enters, if it enters one.
     lake: Option<i32>,
+}
+
+/// **What a line does at the lakes on its way** (§12.31), read from its place alone: it
+/// touches none, it ends in one, or it leaves one (the last it was in) at that lake's level,
+/// 1/256 block.
+#[derive(Clone, Copy)]
+enum Leave {
+    Pass,
+    Inside,
+    Exit(i32),
 }
 
 /// What a [`Near`] keeps of a node it has drawn: its lines as the query returns
@@ -360,6 +384,15 @@ struct Job {
     /// ([`Hydro::lake_ahead`]), if any. Where the line's own bed lies under it, the bed
     /// stands at that level, as the bed of the line that enters the lake does (§12.30).
     into: Option<i32>,
+    /// **The lake that still holds the river where the line starts** (§12.31): the level
+    /// the line upstream ends at, held down at the lake it left ([`Hydro::hold_out`] of
+    /// the node the arm comes from). The line stays at it until its own bed is at or under
+    /// it.
+    held: Option<i32>,
+    /// **The level every line of the node ends at**, if a lake still holds one of them
+    /// there ([`Hydro::hold_out`] of the node itself): an arm that is not held slopes down
+    /// to it, so all arms and the line downstream meet at one height.
+    ends: Option<i32>,
 }
 
 /// The query over the maps of one seed.
@@ -374,6 +407,12 @@ pub struct Hydro {
     /// river may fall before it stops looking: [`LAKE_WALK`] and [`LAKE_DIP`], unless a
     /// test measures the rule against the lines without it.
     walk: (usize, i32),
+    /// How many lines up its river a line looks for the lake that still holds it:
+    /// [`HOLD_WALK`]; 0: a hold ends with its line, as before §12.31.
+    hold: usize,
+    /// Whether a walk up is left out where no lake is near ([`Hydro::no_lake_above`]):
+    /// always, unless a test asks whether the answer is the same without.
+    skip: bool,
 }
 
 impl Hydro {
@@ -382,17 +421,37 @@ impl Hydro {
             maps,
             guard: true,
             walk: (LAKE_WALK, LAKE_DIP),
+            hold: HOLD_WALK,
+            skip: true,
         }
     }
 
     /// A query that leaves no lake out and whose lines do not look for the lake ahead
-    /// (§12.30): what the canyons are decided from, the lines as the maps have them.
+    /// (§12.30) nor for the lake that holds them from above (§12.31): what the canyons are decided from, the lines as the maps have them.
     pub fn unguarded(maps: Arc<Maps>) -> Self {
         Self {
             maps,
             guard: false,
             walk: (0, LAKE_DIP),
+            hold: 0,
+            skip: true,
         }
+    }
+
+    /// The same query with every walk up made, also where no lake is near.
+    #[cfg(test)]
+    pub(crate) fn walking_everywhere(mut self) -> Self {
+        self.skip = false;
+        self
+    }
+
+    /// The same query with lines that look `lines` lines up their river for the lake that
+    /// still holds them (0: a hold ends with its line, the lines as they were before
+    /// §12.31).
+    #[cfg(test)]
+    pub(crate) fn holding(mut self, lines: usize) -> Self {
+        self.hold = lines;
+        self
     }
 
     /// The same query with lines that look `walk` nodes down their river for a lake (0:
@@ -534,6 +593,9 @@ impl Hydro {
         }
         if !mine || out.steps.len() > MEMO_STEPS {
             out.steps.clear();
+        }
+        if !mine || out.leaves.len() > MEMO_STEPS {
+            out.leaves.clear();
         }
         if !mine {
             out.owner = Arc::downgrade(&self.maps);
@@ -850,6 +912,48 @@ impl Hydro {
         }
         let m = &mut out.memo[j.entry];
         let covered = |x: f64, z: f64| lake_over(lakes.iter(), x, z);
+        // The lake the river has left: until its own bed is at or under the lake's water,
+        // the line is held at that level (a river never leaves a lake higher than the
+        // lake's water; 136 of 1,051 lakes had such a line). The hold comes with the line
+        // from the line upstream (`Job::held`, §12.31) or starts where this line leaves a
+        // lake, and ends in a lake.
+        if !lakes.is_empty() || j.held.is_some() || j.ends.is_some() {
+            let (mut hold, mut inside) = (j.held, None);
+            // Where the last stretch outside a lake starts, and the bed there.
+            let mut from = (0usize, None);
+            for (k, p) in all.iter_mut().enumerate() {
+                if let Some(l) = covered(p.x, p.z) {
+                    inside = Some(bed_height(l.h));
+                    hold = None;
+                    from = (k, inside);
+                    continue;
+                }
+                if let Some(top) = inside.take() {
+                    hold = Some(top);
+                }
+                if let Some(top) = hold {
+                    if p.bed > top {
+                        p.bed = top;
+                    } else {
+                        hold = None;
+                    }
+                }
+            }
+            // A lake holds another arm of the node at the lines' end: this one slopes down
+            // to that level from its start (or from the lake it left), so the arms meet at
+            // one height and none drops onto the other.
+            let last = all.len() - 1;
+            let (i0, b0) = (from.0, from.1.unwrap_or(all[0].bed));
+            if let Some(te) = j
+                .ends
+                .filter(|te| inside.is_none() && i0 < last && *te < b0)
+            {
+                for (k, p) in all.iter_mut().enumerate().skip(i0 + 1) {
+                    let fall = i64::from(b0 - te) * (k - i0) as i64 / (last - i0) as i64;
+                    p.bed = p.bed.min(b0 - fall as i32);
+                }
+            }
+        }
         if lakes.is_empty() || all.iter().all(|p| covered(p.x, p.z).is_none()) {
             // The river runs into a lake further down: where its bed dips under that
             // lake's level it stands at the level, as the line that enters the lake does.
@@ -885,10 +989,6 @@ impl Hydro {
                 run.clear();
                 hws.clear();
             };
-            // The lake the line has just left: until its own bed is at or under the
-            // lake's water, the line is held at that level (a river never leaves a
-            // lake higher than the lake's water; 136 of 1,051 lakes had such a line).
-            let mut hold: Option<i32> = None;
             for (p, &hw) in all.iter().zip(&hws) {
                 let here = covered(p.x, p.z);
                 match (prev, here) {
@@ -896,25 +996,15 @@ impl Hydro {
                         run.push(shore(&q, l, p));
                         run_hw.push(qhw);
                         keep(m, &mut run, &mut run_hw, Some(bed_height(l.h)));
-                        hold = None;
                     }
                     (Some((q, _, Some(l))), None) => {
                         run.push(shore(p, l, &q));
                         run_hw.push(hw);
-                        hold = Some(bed_height(l.h));
                     }
                     _ => {}
                 }
                 if here.is_none() {
-                    let mut p = *p;
-                    if let Some(top) = hold {
-                        if p.bed > top {
-                            p.bed = top;
-                        } else {
-                            hold = None;
-                        }
-                    }
-                    run.push(p);
+                    run.push(*p);
                     run_hw.push(hw);
                 }
                 prev = Some((*p, hw, here));
@@ -1040,6 +1130,19 @@ impl Hydro {
         let into = self
             .lake_ahead(out, level, (gx, gz), n, (ox, oz), self.walk)
             .map(|(top, _)| top);
+        // The arms: which run into the node.
+        let arms = match n.main_dir {
+            8.. => [None; 8],
+            _ => self.arms_of(out, level, (rx, rz), list, (gx, gz)),
+        };
+        // The lake that still holds the river where the node's lines end, and where each
+        // arm starts: one line further up for the end than for the arms, so a line held
+        // where it starts and still held where it ends finds its own hold there.
+        let (ends, held) = match self.hold {
+            0 => (None, [None; 8]),
+            _ if self.no_lake_above(out, level, (gx, gz), self.hold + 1) => (None, [None; 8]),
+            lines => self.holds_of(out, level, (gx, gz), (n, (ox, oz)), &arms, lines + 1, true),
+        };
         if n.main_dir >= 8 {
             // Nothing runs into the node: its river starts here.
             out.jobs.push(Job {
@@ -1055,20 +1158,17 @@ impl Hydro {
                     mode: line_mode(true, true, false, false),
                 },
                 into,
+                held: None,
+                ends,
             });
             return;
         }
-        // The arms: which run into the node, and which carries the most water.
-        let mut arms: [Option<(RiverNode, (f64, f64))>; 8] = [None; 8];
+        // Which arm carries the most water.
         let (mut wettest, mut wettest_q) = (8u8, 0i64);
         for d in 0..8u8 {
-            let at = (gx + DX[d as usize], gz + DZ[d as usize]);
-            if let Some((u, corner)) = self.lookup(out, level, (rx, rz), list, at) {
-                if u.down == (d + 4) & 7 && u.flags & (flag::END | flag::SEA | flag::BAD) == 0 {
-                    if u.state == wet_state::WET && (wettest == 8 || u.q > wettest_q) {
-                        (wettest, wettest_q) = (d, u.q);
-                    }
-                    arms[d as usize] = Some((u, corner));
+            if let Some((u, _)) = arms[d as usize] {
+                if u.state == wet_state::WET && (wettest == 8 || u.q > wettest_q) {
+                    (wettest, wettest_q) = (d, u.q);
                 }
             }
         }
@@ -1093,8 +1193,229 @@ impl Hydro {
                     mode: line_mode(false, d == n.main_dir, wettest != 8, d == wettest),
                 },
                 into,
+                held: held[d as usize],
+                ends,
             });
         }
+    }
+
+    /// The arms of the node at `(gx, gz)`, whose region `(rx, rz)` has the list `list`: by
+    /// direction, every node that runs down into it and does not end, as its line reads it.
+    fn arms_of(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (rx, rz): (i64, i64),
+        list: &RiverList,
+        (gx, gz): (i64, i64),
+    ) -> [Option<(RiverNode, (f64, f64))>; 8] {
+        let mut arms = [None; 8];
+        for d in 0..8u8 {
+            let at = (gx + DX[d as usize], gz + DZ[d as usize]);
+            if let Some((u, corner)) = self.lookup(out, level, (rx, rz), list, at) {
+                if u.down == (d + 4) & 7 && u.flags & (flag::END | flag::SEA | flag::BAD) == 0 {
+                    arms[d as usize] = Some((u, corner));
+                }
+            }
+        }
+        arms
+    }
+
+    /// **Whether no lake lies where a walk of `lines` lines up from the node at `(gx, gz)`
+    /// can come** ([`hold_out`](Self::hold_out)): the walk is not made then, which is most
+    /// nodes, and it is given up as soon as what is left of it has no lake to find. The
+    /// walk reads the lines of nodes less than `lines` nodes away, each within [`REACH`]
+    /// spacings of its node. Where the lakes of that
+    /// square are all in one region's list, the list answers; on map level 3, which
+    /// chooses no lake of its own (`LAKE_CHANCE`), the list of the region of map level 2
+    /// answers too. It reads no region the node's own did not come from; where the square
+    /// crosses a region's edge the walk is made and finds out by itself. `true` only where
+    /// the walk would find nothing: the answer is the same with and without it.
+    fn no_lake_above(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (gx, gz): (i64, i64),
+        lines: usize,
+    ) -> bool {
+        if !self.maps.has_lakes() {
+            return true;
+        }
+        if !self.skip {
+            return false;
+        }
+        let sp = SPACING[level];
+        let reach = (lines + 1) as f64 + REACH;
+        let (min, max) = (
+            [(gx as f64 - reach) * sp, (gz as f64 - reach) * sp],
+            [
+                (gx as f64 + 1.0 + reach) * sp,
+                (gz as f64 + 1.0 + reach) * sp,
+            ],
+        );
+        // Whether `gather_lakes` reads one region of map level `of` for the square.
+        let within = |of: usize| {
+            let (rsz, pad) = (REGION_NODES as f64 * SPACING[of], 0.5 * SPACING[of]);
+            ((min[0] - pad) / rsz).floor() == ((max[0] + pad) / rsz).floor()
+                && ((min[1] - pad) / rsz).floor() == ((max[1] + pad) / rsz).floor()
+        };
+        let of = if within(level) {
+            level
+        } else if level == 3 && within(2) {
+            2
+        } else {
+            return false;
+        };
+        let mut lakes = Vec::new();
+        self.gather_lakes(out, of, min, max, &mut lakes);
+        lakes.is_empty()
+    }
+
+    /// **The lake that still holds the river where the lines of the node at `(gx, gz)`
+    /// end** (§12.31): its level, 1/256 block, or `None`. A line that leaves a lake is held
+    /// at the lake's level until its own bed is at or under the water; where the bed at the
+    /// lines' end ([`RiverNode::h_mid`], the lowest of the line) is still over that level,
+    /// the hold goes on into the line downstream. It comes from an arm that leaves a lake
+    /// ([`Leave::Exit`]) or from an arm that touches no lake and is itself held from above,
+    /// at most `lines` lines up ([`HOLD_WALK`]); of several arms the lowest level, since all
+    /// end at one point.
+    ///
+    /// The mirror of [`lake_ahead`](Self::lake_ahead), up a tree that branches. A function
+    /// of the seed, the map level and the node alone: it reads the regions' lists, the
+    /// lakes' records and the lines' places ([`line_place`]), never a line a question
+    /// drew, so the line that is held, the arms beside it and the line downstream have one
+    /// answer from every place and in any order.
+    pub(crate) fn hold_out(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (gx, gz): (i64, i64),
+        lines: usize,
+    ) -> Option<i32> {
+        if lines == 0 || self.no_lake_above(out, level, (gx, gz), lines) {
+            return None;
+        }
+        // The node as its own region lists it: the node whose lines are drawn.
+        let r = REGION_NODES as i64;
+        let rsz = r as f64 * SPACING[level];
+        let (rx, rz) = (gx.div_euclid(r), gz.div_euclid(r));
+        let made = self.held(out, RegionKey::new(level, rx, rz));
+        let n = *made
+            .water
+            .get((gx - rx * r) as i16, (gz - rz * r) as i16)
+            .filter(|n| n.state != wet_state::NEVER)?;
+        let arms = match n.main_dir {
+            8.. => [None; 8],
+            _ => self.arms_of(out, level, (rx, rz), &made.water, (gx, gz)),
+        };
+        let corner = (rx as f64 * rsz, rz as f64 * rsz);
+        self.holds_of(out, level, (gx, gz), (&n, corner), &arms, lines, false)
+            .0
+    }
+
+    /// [`hold_out`](Self::hold_out) of node `n` at `(gx, gz)` with the arms `arms`, and the
+    /// hold of the node each arm comes from, one line less far up (`[None; 8]` unless
+    /// `every`: the walk needs it only of an arm that touches no lake, a node's lines of
+    /// every arm).
+    #[allow(clippy::too_many_arguments)]
+    fn holds_of(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (gx, gz): (i64, i64),
+        (n, (ox, oz)): (&RiverNode, (f64, f64)),
+        arms: &[Option<(RiverNode, (f64, f64))>; 8],
+        lines: usize,
+        every: bool,
+    ) -> (Option<i32>, [Option<i32>; 8]) {
+        let node = n.map_node(ox, oz);
+        let low = bed_height(n.h_mid as i64);
+        let still = |top: i32| Some(top).filter(|top| *top < low);
+        // The lakes the node's lines can touch: those of its box, which holds every line
+        // through it. Most nodes have none.
+        let mut lakes = Vec::new();
+        let b = &n.bbox;
+        self.gather_lakes(
+            out,
+            level,
+            [ox + f64::from(b[0]), oz + f64::from(b[1])],
+            [ox + f64::from(b[2]), oz + f64::from(b[3])],
+            &mut lakes,
+        );
+        let mut held = [None; 8];
+        if n.main_dir >= 8 {
+            let hold = match self.leave(out, level, (gx, gz, 8), None, &node, &lakes) {
+                Leave::Exit(top) => still(top),
+                _ => None,
+            };
+            return (hold, held);
+        }
+        let mut hold: Option<i32> = None;
+        for d in 0..8u8 {
+            let Some((u, (ux, uz))) = arms[d as usize] else {
+                continue;
+            };
+            let from = u.map_node(ux, uz);
+            let leave = self.leave(out, level, (gx, gz, d), Some(&from), &node, &lakes);
+            if every || matches!(leave, Leave::Pass) {
+                let at = (gx + DX[d as usize], gz + DZ[d as usize]);
+                held[d as usize] = self.hold_out(out, level, at, lines - 1);
+            }
+            let top = match leave {
+                Leave::Exit(top) => Some(top),
+                Leave::Inside => None,
+                Leave::Pass => held[d as usize],
+            };
+            if let Some(top) = top.and_then(still) {
+                hold = Some(hold.map_or(top, |h| h.min(top)));
+            }
+        }
+        (hold, held)
+    }
+
+    /// **What the line from `from` through `node` does at its lakes** ([`Leave`]), for arm
+    /// `arm` of the node at `(gx, gz)`: the line is laid where [`river_line`] lays it and
+    /// asked point by point for the lake that holds it, as [`step_made`](Self::step_made)
+    /// asks the line down the river. `lakes`: every lake the line can touch.
+    fn leave(
+        &self,
+        out: &mut Near,
+        level: usize,
+        (gx, gz, arm): (i64, i64, u8),
+        from: Option<&MapNode>,
+        node: &MapNode,
+        lakes: &[Lake],
+    ) -> Leave {
+        // Most lines have no lake near: those are not worth remembering.
+        if lakes.is_empty() {
+            return Leave::Pass;
+        }
+        let key = (level as u8, gx, gz, arm);
+        if let Some(leave) = out.leaves.get(&key) {
+            return *leave;
+        }
+        let mut leave = Leave::Pass;
+        {
+            let ends = line_ends(from, node);
+            let mut inside = None;
+            for i in 0..=LINE_STEPS {
+                let t = i as f64 / LINE_STEPS as f64;
+                let (x, z) = line_place(self.maps.seed(), level, from, node, &ends, t);
+                match lake_over(lakes.iter(), x, z) {
+                    Some(l) => {
+                        inside = Some(bed_height(l.h));
+                        leave = Leave::Inside;
+                    }
+                    None => {
+                        if let Some(top) = inside.take() {
+                            leave = Leave::Exit(top);
+                        }
+                    }
+                }
+            }
+        }
+        out.leaves.insert(key, leave);
+        leave
     }
 
     /// **The lake the river of node `n` runs into** (§12.30): the level of the first lake

@@ -685,3 +685,156 @@ fn a_line_held_by_the_lake_ahead_is_the_same_from_any_place() {
     println!("{held} lines stand at the level of a lake ahead, {compared} asked alone");
     assert!(compared >= 10, "{compared}");
 }
+
+/// **A line held by the lake its river left is the same line from every question** (§12.31,
+/// issue #609): the lines round a lake, asked for in one large area, are the lines a small
+/// question at each of them returns from a scratch that has drawn nothing else, among them
+/// lines that start at the level of a lake a line further up left, and arms that slope down
+/// to a held river. Against the lines without the rule (`Hydro::holding(0)`) the rule moves
+/// beds down only, and no line's place.
+#[test]
+fn a_line_held_from_above_is_the_same_from_any_place() {
+    let (mut compared, mut held) = (0usize, 0usize);
+    for seed in [2000u64] {
+        let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
+        let old = h.clone().holding(0);
+        for level in [2usize, 3] {
+            for l in small_lakes(&h, 1).iter().rev() {
+                if compared >= 8 * (level - 1) {
+                    break;
+                }
+                let e = LAKE_REACH * l.r + 6.0 * SPACING[level];
+                let (min, max) = ([l.x - e, l.z - e], [l.x + e, l.z + e]);
+                let (mut big, mut was) = (Near::default(), Near::default());
+                h.near_area_of_level(min, max, level, &mut big);
+                old.near_area_of_level(min, max, level, &mut was);
+                assert_eq!(big.len(), was.len(), "the rule moves beds, not lines");
+                for ((p, pts), (_, before)) in big.pieces().zip(was.pieces()) {
+                    if pts == before {
+                        continue;
+                    }
+                    for (a, b) in pts.iter().zip(before) {
+                        assert!(
+                            (a.x, a.z) == (b.x, b.z) && a.bed <= b.bed,
+                            "seed {seed} level {level}: node ({}, {}): a hold raises a bed",
+                            p.gx,
+                            p.gz
+                        );
+                    }
+                    held += 1;
+                    // Asked alone, at the line's own first point.
+                    let mut small = Near::default();
+                    let c = pts[0];
+                    h.near_area_of_level(
+                        [c.x - 1.0, c.z - 1.0],
+                        [c.x + 1.0, c.z + 1.0],
+                        level,
+                        &mut small,
+                    );
+                    let (_, alone) = small
+                        .pieces()
+                        .find(|(q, qs)| {
+                            (q.level, q.gx, q.gz, q.arm) == (p.level, p.gx, p.gz, p.arm)
+                                && qs[0].x == c.x
+                                && qs[0].z == c.z
+                        })
+                        .expect("the line is in the small answer");
+                    assert_eq!(
+                        pts, alone,
+                        "seed {seed} level {level}: node ({}, {})",
+                        p.gx, p.gz
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    println!("{held} lines are held from above or slope to a held river, {compared} asked alone");
+    assert!(compared >= 10, "{compared}");
+}
+
+/// **What the bound of the walk up leaves** (§12.31): a line looks up its river for the
+/// lake that still holds it over at most [`HOLD_WALK`] lines; the rule itself has no bound.
+/// From every river node round lakes of the game's maps, on the three map levels the game
+/// asks, a walk four times as far finds the holds the walk stops short of (the line
+/// downstream of such a node starts at its own bed: a step up of the depth printed, and
+/// none of a block). Prints how many lines up the lake of a hold lies. And the walk that is
+/// left out where no lake is near (`Hydro::no_lake_above`) is the walk: every node it skips,
+/// and every fourth of the others, has the answer of a query that walks everywhere. Here on three lakes of each map level of two
+/// seeds; the measurement below it on twelve of three.
+#[test]
+fn a_hold_past_the_walk_is_counted() {
+    holds_past_the_walk(&[2000, 3000], 3);
+}
+
+/// The same over three seeds and twelve lakes of each map level (§12.31's numbers).
+#[test]
+#[ignore = "a measurement; prints its numbers"]
+fn the_holds_past_the_walk_measured() {
+    holds_past_the_walk(&[1000, 2000, 3000], 12);
+}
+
+fn holds_past_the_walk(seeds: &[u64], lakes_of_a_level: usize) {
+    // Lines up: 1, 2, 3 or 4, 5 to 8.
+    let (mut count, mut deepest) = ([0usize; 4], [0i32; 4]);
+    let mut calm = 0usize;
+    let (mut nodes, mut left, mut worst) = (0usize, 0usize, 0i32);
+    for &seed in seeds {
+        let h = Hydro::new(Maps::for_the_game(crate::worldgen::maps_seed(seed)));
+        let every = h.clone().walking_everywhere();
+        let (mut out, mut all) = (Near::default(), Near::default());
+        for lake_level in 0..3usize {
+            let lakes = small_lakes(&h, lake_level);
+            let step = (lakes.len() / lakes_of_a_level).max(1);
+            for l in lakes.iter().step_by(step).take(lakes_of_a_level) {
+                for (level, sp) in SPACING.iter().enumerate().skip(lake_level.max(1)) {
+                    let half = (LAKE_REACH * l.r + 12.0 * sp).min(6000.0 * (4 - level) as f64);
+                    for (n, at, _) in river_nodes(&h, level, [l.x, l.z], half) {
+                        nodes += 1;
+                        let near = h.hold_out(&mut out, level, at, HOLD_WALK);
+                        let far = h.hold_out(&mut out, level, at, 4 * HOLD_WALK);
+                        let low = bed_height(n.h_mid as i64);
+                        // A walk that is not made, or is given up, would have found nothing.
+                        let skipped = h.no_lake_above(&mut out, level, at, HOLD_WALK + 1);
+                        calm += usize::from(skipped);
+                        if skipped || nodes.is_multiple_of(4) {
+                            for lines in [HOLD_WALK, HOLD_WALK + 1] {
+                                assert_eq!(
+                                    h.hold_out(&mut out, level, at, lines),
+                                    every.hold_out(&mut all, level, at, lines),
+                                    "level {level} {at:?}"
+                                );
+                            }
+                        }
+                        if let Some(top) = near {
+                            assert!(top < low, "a hold at or over the bed it holds");
+                            let k = [1usize, 2, 4]
+                                .iter()
+                                .filter(|&&e| h.hold_out(&mut out, level, at, e) != near)
+                                .count();
+                            count[k] += 1;
+                            deepest[k] = deepest[k].max(low - top);
+                        }
+                        if far != near {
+                            let top = far.expect("a longer walk loses no hold");
+                            left += 1;
+                            worst = worst.max(near.unwrap_or(low) - top);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{nodes} river nodes; {calm} with no lake near (not walked); held at their end by a lake 1 / 2 / 3 or 4 / 5 to 8 lines up: {count:?}, the deepest {deepest:?} / 256; {left} past the walk, the deepest {worst} / 256"
+    );
+    assert!(nodes > 1000 && calm > 0, "{nodes} nodes, {calm} not walked");
+    assert!(
+        count.iter().sum::<usize>() > 0,
+        "no hold is seen: {count:?}"
+    );
+    assert!(
+        worst < 256,
+        "a hold from further up than the walk looks lies {worst} / 256 under a line's bed"
+    );
+}

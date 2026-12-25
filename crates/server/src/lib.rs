@@ -595,14 +595,8 @@ impl Server {
     /// point; [`set_assets`](Self::set_assets) is what stands them on the
     /// ground once it does.
     pub fn new() -> Self {
-        Self::over(World::new())
-    }
-
-    /// [`new`](Self::new) over an unedited world made elsewhere. The worlds that come
-    /// after it, a loaded one and a new one, have the caves it has.
-    pub fn over(world: World) -> Self {
         let mut server = Self {
-            world: Arc::new(world),
+            world: Arc::new(World::new()),
             sim: Sim::new(
                 0,
                 Player::new(
@@ -844,7 +838,12 @@ impl Server {
     /// the climate of a column that may be temperate land.
     fn may_be_temperate_land(&self, cx: i32, cz: i32) -> Option<cubara_world::climate::Climate> {
         let maps = self.world.maps();
-        if !cubara_world::climate::may_be_temperate_above_sea(maps.seed(), cx, cz) {
+        if !cubara_world::climate::may_be_temperate_above_sea(
+            maps.climate_rules(),
+            maps.seed(),
+            cx,
+            cz,
+        ) {
             return None;
         }
         let coarse = self.coarse_ground(cx, cz);
@@ -1429,8 +1428,7 @@ impl Server {
         if !dir.join("level.ron").exists() {
             return false;
         }
-        let unedited = |seed| self.unedited(seed);
-        match cubara_sim::load_world_into(dir, registry, items, blocks, unedited) {
+        match cubara_sim::load_world(dir, registry, items, blocks) {
             Ok((mut sim, world)) => {
                 // **Whoever is watching keeps a body.** A load replaces every
                 // player with the save's, and a client already seated here --
@@ -1483,16 +1481,6 @@ impl Server {
         }
     }
 
-    /// An unedited world of `seed` with the caves this server's world has.
-    fn unedited(&self, seed: u64) -> World {
-        let world = World::with_seed(seed);
-        if self.world.maps().has_cracks() {
-            world.with_cracks()
-        } else {
-            world
-        }
-    }
-
     /// Replace this world with a fresh one on `seed` -- the pause menu's New
     /// World (`ROADMAP.md`, the owner's starting shape for the menu).
     ///
@@ -1535,7 +1523,7 @@ impl Server {
             sim.leave(PlayerId::LOCAL);
         }
         self.sim = sim;
-        self.world = Arc::new(self.unedited(seed));
+        self.world = Arc::new(World::with_seed(seed));
         self.fluids = fluid::Fluids::default();
         self.sim_centre = None;
         self.mining.clear();
@@ -2328,6 +2316,7 @@ impl Server {
             stone: cubara_voxel::BlockId::AIR,
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
+            loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::AIR),
             plant: cubara_voxel::BlockId::AIR,
             water: cubara_voxel::BlockId::AIR,
             moving_water: TerrainBlocks::STILL_WATER,
@@ -3204,7 +3193,12 @@ mod tests {
                     counts[usize::from(fine)] += 1;
                     if surface >= SEA_LEVEL + SPAWN_LAND_ABOVE_SEA {
                         let coarse = server.coarse_ground(x, z);
-                        if !cubara_world::climate::may_be_temperate_above_sea(maps.seed(), x, z) {
+                        if !cubara_world::climate::may_be_temperate_above_sea(
+                            maps.climate_rules(),
+                            maps.seed(),
+                            x,
+                            z,
+                        ) {
                             counts[2] += 1;
                         } else if !c.is_temperate_between(
                             coarse - SPAWN_TEMPERATE_MARGIN,

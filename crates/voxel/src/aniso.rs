@@ -1005,7 +1005,8 @@ mod tests {
             |_, _, _| false,
             |_, _, _| true,
             |_, _, _| false,
-            |_, _, _| Beside::Water,
+            // (The same water beside it, and none higher.)
+            |_, y, _| if y < 6 { Beside::Water } else { Beside::Open },
             None,
         );
         let span = |q: &[crate::Vertex], k: fn(&crate::Vertex) -> u32| {
