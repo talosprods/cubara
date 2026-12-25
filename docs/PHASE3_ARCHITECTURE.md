@@ -10345,7 +10345,8 @@ the loose ground.
 
 **Far away** the same record gives the ground, and the far terrain wears the same blocks' mean
 colours (`far::LUSH` and the loose covers in the quad's surface byte), so a floor does not change
-colour where the voxels end.
+colour where the voxels end (`what_lies_loose_is_drawn_as_the_reference_says`). On the card a face
+says it in four bits of its second word, where §12.27.2 has room for five.
 
 **The bounds** go down by the deepest bed (`FloorKind::deepest`) in canyons that have a floor of
 their own and nowhere else (`the_bounds_hold`).
