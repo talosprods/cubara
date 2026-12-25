@@ -1076,11 +1076,6 @@ pub fn compass(dx: f64, dz: f64) -> u8 {
 pub struct Blocks {
     /// The surface block's height above the sea (its floor).
     pub surface: i32,
-    /// The ground that block is the floor of, 1/256 block above the sea; the block's own
-    /// height in a column of water. **What a canyon's lift takes**: a ground rounded down
-    /// before the lift and again after it lies up to a block under that of the column
-    /// beside it, and such a column stood dry in the midst of the water.
-    pub ground: i32,
     /// The highest block of the river's water above the sea, and how much of it
     /// is full in sixteenths (1 to 16); `None` for a column no river stands in.
     pub water: Option<(i32, u8)>,
@@ -1102,7 +1097,6 @@ pub fn blocks(r: &Raised) -> Blocks {
     match r.water {
         None => Blocks {
             surface: floor,
-            ground: (r.ground * 256.0).floor() as i32,
             water: None,
             dir: 0,
             dry_bed: r.dry_bed,
@@ -1111,10 +1105,8 @@ pub fn blocks(r: &Raised) -> Blocks {
         Some(h) => {
             let top = h.floor() as i32;
             let fill = ((h - f64::from(top)) * 16.0).floor() as u8 + 1;
-            let surface = floor.min(top - 1);
             Blocks {
-                surface,
-                ground: surface * 256,
+                surface: floor.min(top - 1),
                 water: Some((top, fill.min(16))),
                 dir: r.dir,
                 dry_bed: false,

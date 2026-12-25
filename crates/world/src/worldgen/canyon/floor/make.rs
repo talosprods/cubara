@@ -224,8 +224,6 @@ struct Beside {
     up: f64,
     /// How far to the side, blocks: positive on the one, negative on the other.
     aside: f64,
-    /// The river's level there.
-    level: f64,
     turn: f64,
 }
 
@@ -325,20 +323,6 @@ impl Line {
         }
     }
 
-    /// How far up this line, which runs into `on` at `foot`, rock lies between the two.
-    fn clear_of(&self, on: &Line, foot: f64) -> f64 {
-        let is_one_floor = |m: &&Mid| {
-            on.mid.iter().step_by(4).any(|o| {
-                let apart = TWO_FLOORS * (m.floor + o.floor);
-                let d = [m.at[0] - o.at[0], m.at[1] - o.at[1]];
-                d[0] * d[0] + d[1] * d[1] < apart * apart
-            })
-        };
-        let least = foot + MOUTH * self.mid[self.mid.len() - 1].floor;
-        let beside = self.mid.iter().rev().take_while(is_one_floor);
-        beside.last().map_or(least, |m| m.up.max(least))
-    }
-
     /// How far up the canyon the place `arc` blocks down the line is.
     fn up_at(&self, arc: f64) -> f64 {
         let k = ((arc / self.step).floor().max(0.0) as usize).min(self.mid.len() - 1);
@@ -390,7 +374,6 @@ impl Line {
                 up: p.up + (q.up - p.up) * t,
                 aside: if cross < 0.0 { -off } else { off },
                 turn: p.turn + (q.turn - p.turn) * t,
-                level: p.level + (q.level - p.level) * t,
             };
             (off, beside)
         };
@@ -603,18 +586,8 @@ struct Own {
     into: Option<usize>,
 }
 
-/// How far a branch is counted with the line it runs into, in half widths of the floor: so
-/// far at the least, and farther where it comes in beside that one.
+/// How far a branch is counted with the line it runs into, in half widths of the floor.
 const MOUTH: f64 = 3.0;
-
-/// Two rivers have a floor each where their middles lie so many times both half widths
-/// apart. (A river's own bends reach some way beyond the canyon's middle.)
-const TWO_FLOORS: f64 = 1.2;
-
-/// The count goes over from one river into another where the other lies no farther than so
-/// much of the floor's half width more: none is left where rock lies between them
-/// ([`TWO_FLOORS`]).
-const GOES_OVER: f64 = 0.4;
 
 /// How far apart the counts of two lines lie, blocks: more than one shoal reaches.
 const APART: f64 = 2_048.0;
@@ -628,8 +601,9 @@ impl Count {
             let ups = || line.mid.iter().filter(|m| lifted(m)).map(|m| m.up);
             // (A line beside the lifted land has no count, nor has what runs into it.)
             let into = line.into.filter(|(on, _)| out[*on].up < f64::MAX);
+            let clear = MOUTH * line.mid[line.mid.len() - 1].floor;
             let up = match into {
-                Some((on, foot)) => line.clear_of(&lines[on], foot),
+                Some((_, foot)) => foot + clear,
                 None => ups().fold(f64::MAX, f64::min),
             };
             out.push(Own {
@@ -654,28 +628,6 @@ impl Count {
                 _ => return (k, own.count + (up - own.up)),
             }
         }
-    }
-
-    /// **How far up a place is counted**, which lies by its own line as `(p, m)`, and by the
-    /// other lines round it as `others`; `winds` is how much farther up it is taken to be.
-    ///
-    /// Where two rivers are one water the count goes over from the one into the other. So
-    /// what runs across the one, a lip, runs on across the other, and never ends in the
-    /// midst of the water where the ways along the two are not as long.
-    fn along(&self, (p, m): (&Place, &Beside), others: &[(Place, Beside)], winds: f64) -> f64 {
-        let (of, own) = self.at(p.line as usize, m.up + winds);
-        let (mut sum, mut all) = (own, 1.0);
-        for (q, n) in others {
-            let (with, there) = self.at(q.line as usize, n.up + winds);
-            if with != of {
-                continue;
-            }
-            let over = (there - own).abs().min(GOES_OVER * p.floor).max(1.0);
-            let share = 1.0 - smoothstep((q.d - p.d) / over);
-            sum += share * there;
-            all += share;
-        }
-        sum / all
     }
 
     /// The count, on the line it runs into, of where the own count of line `k` begins.
@@ -798,33 +750,6 @@ fn nearest(all: &[Seg], segs: &[u32], c: [f64; 2]) -> Option<Place> {
         }
     }
     best.map(|(d2, t, i)| all[i as usize].place(c, d2, t))
-}
-
-/// The segments of each line that can be the nearest of that line to a place within `r` of
-/// `c`, of the lines that come near enough there for a place to be counted with two; none
-/// where there is one line.
-fn lines_near(all: &[Seg], c: [f64; 2], r: f64) -> Vec<(u32, Vec<u32>)> {
-    let mut lines: Vec<(u32, Vec<(f64, u32)>)> = Vec::new();
-    let mut far = f64::MAX;
-    for (i, s) in (0..).zip(all) {
-        let gap = s.gap2(c).0.sqrt();
-        far = far.min(gap + 2.0 * r + GOES_OVER * s.floor[0].max(s.floor[1]));
-        match lines.iter_mut().find(|(line, _)| *line == s.line) {
-            Some((_, of)) => of.push((gap, i)),
-            None => lines.push((s.line, vec![(gap, i)])),
-        }
-    }
-    let gap = |of: &[(f64, u32)]| of.iter().fold(f64::MAX, |d, s| d.min(s.0));
-    lines.retain(|(_, of)| gap(of) <= far);
-    if lines.len() < 2 {
-        return Vec::new();
-    }
-    let near = |(line, of): (u32, Vec<(f64, u32)>)| {
-        let least = gap(&of) + 2.0 * r;
-        let of = of.into_iter().filter(|s| s.0 <= least).map(|s| s.1);
-        (line, of.collect())
-    };
-    lines.into_iter().map(near).collect()
 }
 
 /// The segments of `all` that can be the nearest to a place within `r` of `c`.
@@ -1209,7 +1134,6 @@ pub(crate) fn make(
             f64::from(lat.z0) + (cj as f64 + 0.5) * f64::from(LIST),
         ];
         let near_sides = close(&sides, middle, half);
-        let near_lines = lines_near(&segs, middle, half);
         let mut nodes = Vec::with_capacity(row * row);
         for j in 0..row {
             for i in 0..row {
@@ -1219,25 +1143,20 @@ pub(crate) fn make(
                 let c = [f64::from(x), f64::from(z)];
                 let side = nearest(&sides, &near_sides, c);
                 let place = lat.place[n];
-                let beside = |p: &Place| lines[p.line as usize].beside(p.arc, p.reach, c);
-                let far = place.d + GOES_OVER * place.floor;
-                let others = near_lines.iter().filter(|(line, _)| *line != place.line);
-                let others = others.filter_map(|(_, of)| nearest(&segs, of, c));
-                let others = others.filter(|q| q.d < far).map(|q| (q, beside(&q)));
+                let line = &lines[place.line as usize];
                 let spot = Spot {
                     c,
                     lifted: share(x, z),
                     height: f64::from(canyon.lift_at(x, z)) / 256.0,
                     line: place,
-                    mid: beside(&place),
-                    others: others.collect(),
+                    mid: line.beside(place.arc, place.reach, c),
                     side,
                 };
                 let mut node = node(seed, &shape, kind, &islands, &count, &spot);
                 if node.cut > 0 && !floor.pools.is_empty() {
                     // Where the river falls faster than its pools it keeps its own.
                     let along = i32::from(node.along) * 2 * ALONG;
-                    let under = spot.mid.level - f64::from(floor.pool(along).0);
+                    let under = place.level - f64::from(floor.pool(along).0);
                     let keep = clamp01((UNDER_RIVER - under) / 3.0);
                     node.cut = (f64::from(node.cut) * keep).floor() as u8;
                     if kind == FloorKind::River {
@@ -1276,8 +1195,6 @@ struct Spot {
     /// The river's own line there, and the canyon's middle.
     line: Place,
     mid: Beside,
-    /// The same by the other lines of the trunk that lie not much farther.
-    others: Vec<(Place, Beside)>,
     /// The nearest side river's line.
     side: Option<Place>,
 }
@@ -1330,9 +1247,10 @@ fn node(
     if kind != FloorKind::Dry {
         // A pool runs over along a line that winds a little.
         let long = 0.5 * p.floor;
-        let winds = 0.09 * p.floor * noise(salts::FLOOR_BEND, long)
+        let up = m.up
+            + 0.09 * p.floor * noise(salts::FLOOR_BEND, long)
             + 0.12 * wave_of(shape) * noise(salts::FLOOR_BEND, wave_of(shape));
-        let at = count.along((p, m), &spot.others, winds);
+        let (_, at) = count.at(p.line as usize, up);
         let steps = (at.max(0.0) / f64::from(ALONG)).floor();
         out.along = steps.min(f64::from(u16::MAX)) as u16;
     }
