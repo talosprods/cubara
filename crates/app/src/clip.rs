@@ -215,7 +215,7 @@ pub fn run(args: &[String]) {
     let reach = number("--reach", 2400.0) as i32;
     let a_hole = args.iter().any(|a| a == "--hole");
     let found: Vec<Bank> = if args.iter().any(|a| a == "--spring") {
-        stairs(&server, blocks, &gen, reach)
+        stairs(&server, blocks, &gen, reach, args.iter().any(|a| a == "--fall"))
     } else if a_hole {
         let found = flat_banks(&gen, reach);
         for (n, b) in found.iter().take(24).enumerate() {
@@ -612,10 +612,17 @@ fn looks(
         if let Some(look) = look_of {
             s.renderer.set_water_look(look);
         }
+        s.no_drops = args.iter().any(|a| a == "--no-drops");
         s.world = Arc::new(World::clone(&server.world));
         for frame in 0..frames {
             s.water_clock = f64::from(number("--clock", 1.0)) + frame as f64 / f64::from(fps);
-            s.settle(&flight, eye.to_array());
+            if frame == 0 {
+                s.settle(&flight, eye.to_array());
+            }
+            for _ in 0..2 {
+                s.frame(&flight, eye.to_array(), std::time::Duration::from_millis(16));
+                s.finish_frame();
+            }
             let shot = s.renderer.read_frame().expect("a frame");
             let path = if frames == 1 {
                 format!("{dir}/{name}-{n}.png")
@@ -636,7 +643,7 @@ fn looks(
 
 /// Slopes for a stream from a spring on their top: down over twelve blocks in many steps, none
 /// so high that it is a bare wall, and most of them low.
-fn stairs(server: &Server, blocks: TerrainBlocks, gen: &WorldGen, reach: i32) -> Vec<Bank> {
+fn stairs(server: &Server, blocks: TerrainBlocks, gen: &WorldGen, reach: i32, fall: bool) -> Vec<Bank> {
     // The ground as it is built: a pit or a cave's mouth is not in the column.
     let real = |x: i32, z: i32, from: i32| {
         (from - 30..=from + 3)
@@ -689,7 +696,12 @@ fn stairs(server: &Server, blocks: TerrainBlocks, gen: &WorldGen, reach: i32) ->
                 wide: 0,
                 drop: line[0] - line[12],
             };
-            let score = 3 * low + 2 * falls.min(3);
+            let score = if fall {
+                let high = steps.iter().max().copied().unwrap_or(0);
+                20 * high.min(7) - 4 * falls - steps.iter().position(|s| *s == high).unwrap_or(0) as i32
+            } else {
+                3 * low + 2 * falls.min(3)
+            };
             let near = |o: &(i32, Bank, Vec<i32>)| {
                 (o.1.river[0] - x).abs().max((o.1.river[1] - z).abs()) <= 60
             };

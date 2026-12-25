@@ -2044,7 +2044,7 @@ impl Streamed {
             nodes,
             far,
             renderer,
-            patience: Duration::from_secs(60) * threads.slow.max(1),
+            patience: Duration::from_secs(if std::env::args().any(|a| a == "--clip") { 12 } else { 60 }) * threads.slow.max(1),
             #[cfg(test)]
             gpu_frames: GpuFrames::default(),
             water_clock: 0.0,
