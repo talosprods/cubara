@@ -22,7 +22,7 @@ pub const DROPS_FAR: f32 = 40.0;
 pub const DROPS_NEAR: f32 = 16.0;
 
 /// How many places there is room for. Chosen: a flood's falls in every chunk
-/// within [`DROPS_FAR`] are a tenth of it, and it is 128 KiB. A node past it
+/// within [`DROPS_FAR`] are a tenth of it, and it is 192 KiB. A node past it
 /// has no drops.
 pub const PLACES: u32 = 16_384;
 
@@ -31,10 +31,11 @@ pub const PLACES: u32 = 16_384;
 /// its wall looks, two; a lip or a foot; and of a foot how high its fall is,
 /// two. Word 1: its node's origin, fourteen bits; how deep under a lip the
 /// water lands, in half blocks, 15 for deeper than is known; and what tells its
-/// drops from other places', fourteen.
+/// drops from other places', fourteen. Word 2: how much of the daylight
+/// reaches it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct Place([u32; 2]);
+pub struct Place([u32; 3]);
 
 impl Place {
     fn new(splash: &Splash, origin: [i32; 3], node_index: u32) -> Self {
@@ -59,6 +60,7 @@ impl Place {
                 | lip << 29
                 | blocks << 30,
             node_index | deep << 14 | (own >> 18) << 18,
+            u32::from(splash.sky),
         ])
     }
 }
@@ -214,7 +216,7 @@ pub fn build_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Place>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![0 => Uint32x2],
+                attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
             })],
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &constants,
@@ -311,6 +313,7 @@ mod tests {
             at: [x, 64, 72],
             looks,
             kind: SplashKind::Foot { blocks: 2 },
+            sky: 15,
         };
         let own = |x, looks, origin, node| Place::new(&splash(x, looks), origin, node).0[1] >> 18;
         assert_eq!(own(16, 0, [32, 0, 0], 3), own(16, 0, [32, 0, 0], 9));

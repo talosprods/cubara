@@ -124,6 +124,9 @@ pub struct WaterLook {
     /// it runs ([`Vertex::with_run`](crate::Vertex::with_run)).
     pub fall: f32,
     pub fall_alpha: f32,
+    /// How opaque water that runs is, whatever lies behind it: dense enough
+    /// that a step under the sheet is not read.
+    pub run_alpha: f32,
     /// How opaque the strands before it are, and the mist at its foot.
     pub strands: f32,
     pub mist: f32,
@@ -151,6 +154,7 @@ impl WaterLook {
         streaks: 0.24,
         fall: 0.5,
         fall_alpha: 1.0,
+        run_alpha: 0.88,
         strands: 0.85,
         mist: 0.5,
         drops: 6,
@@ -198,13 +202,14 @@ impl WaterLook {
                 "streaks" => &mut look.streaks,
                 "fall" => &mut look.fall,
                 "fall_alpha" => &mut look.fall_alpha,
+                "run_alpha" => &mut look.run_alpha,
                 "strands" => &mut look.strands,
                 "mist" => &mut look.mist,
                 "drops_high" => &mut look.drops_high,
                 _ => {
                     return Err(format!(
                         "no field `{field}`: speeds, foam, foam_alpha, white, edge, edge_wide, \
-                         streaks, fall, fall_alpha, strands, mist, drops, drops_high"
+                         streaks, fall, fall_alpha, run_alpha, strands, mist, drops, drops_high"
                     ))
                 }
             };

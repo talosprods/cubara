@@ -72,6 +72,15 @@ pub fn parse_day_seconds(text: &str) -> Option<f64> {
     (s.is_finite() && s > 0.0).then_some(s)
 }
 
+/// `--light on|off`.
+pub fn parse_on_off(text: &str) -> Option<bool> {
+    match text {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
 /// A moment of a world, as it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moment {
@@ -206,6 +215,8 @@ mod tests {
 
     #[test]
     fn the_flags_are_read_strictly() {
+        assert_eq!(["on", "off"].map(parse_on_off), [Some(true), Some(false)]);
+        assert_eq!(["", "On", "1", "true"].map(parse_on_off), [None; 4]);
         assert_eq!(parse_time("0.5"), Some(0.5));
         assert_eq!(parse_time("19:30"), Some(0.8125));
         assert_eq!(parse_time("00:00"), Some(0.0));

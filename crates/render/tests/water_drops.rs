@@ -39,12 +39,18 @@ const NODE: NodeId = NodeId {
 
 /// The node's calm water, and in its middle `n` splashes of `kind`.
 fn put(renderer: &mut Renderer, kind: SplashKind, n: usize) {
+    put_in(renderer, kind, n, 15);
+}
+
+/// The same where `sky` of the daylight reaches them.
+fn put_in(renderer: &mut Renderer, kind: SplashKind, n: usize, sky: u8) {
     let mut water = sea_quad_at(SURFACE, Vec::new());
     water.mesh.splashes = (0..n)
         .map(|i| Splash {
             at: [8 * 16 + i as i32, SURFACE as i32 * 16, 8 * 16],
             looks: i as u32 % 4,
             kind,
+            sky,
         })
         .collect();
     renderer.clear_nodes();
@@ -252,6 +258,7 @@ fn where_nothing_falls_nothing_changes() {
         at: [128; 3],
         looks: 0,
         kind: foot,
+        sky: 15,
     }];
     let fine = sea_node(NODE, [0; 3], water);
     let over = sea_node(coarse, [0; 3], sea_quad_at(SURFACE, Vec::new()));
@@ -288,6 +295,25 @@ fn drops_are_as_dark_as_the_night() {
     });
     assert!(noon > 180, "{noon} at noon");
     assert!(night < noon / 2, "{night} at midnight, {noon} at noon");
+}
+
+/// At noon under rock they are as dark as the water there.
+#[test]
+fn drops_are_as_dark_as_the_place_they_are_in() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("drops_are_as_dark_as_the_place_they_are_in") else {
+        return;
+    };
+    renderer.set_hour(0.5);
+    let [open, cave] = [15, 0].map(|sky| {
+        put_in(&mut renderer, SplashKind::Foot { blocks: 4 }, 16, sky);
+        let bare = from(&mut renderer, 3.0, NO_JOIN);
+        let shot = from(&mut renderer, 3.0, drops(1.25));
+        let (shot, bare) = (shot.as_chunks::<4>().0, bare.as_chunks::<4>().0);
+        let theirs = shot.iter().zip(bare).filter(|(a, b)| a != b);
+        theirs.map(|(p, _)| p[1]).max().expect("drops")
+    });
+    assert!(cave < open / 2, "{cave} under rock, {open} in the open");
 }
 
 /// Ground between the eye and the drops hides them.

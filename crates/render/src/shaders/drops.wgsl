@@ -59,7 +59,7 @@ struct DropOut {
 
 // `place`: as `drops.rs` packs a place (`Place`).
 @vertex
-fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec2<u32>) -> DropOut {
+fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec3<u32>) -> DropOut {
     let units = vec3<f32>(vec3<u32>(place.x, place.x >> 9u, place.x >> 18u) & vec3<u32>(0x1FFu));
     let looks = LOOKS[(place.x >> 27u) & 3u];
     let lip = ((place.x >> 29u) & 1u) == 1u;
@@ -116,9 +116,12 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) place: vec2<u32>) ->
     if shows {
         out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     }
-    // Lit as the water's top is.
-    let lit = FOAM_COLOUR * mix(DARKEST, 1.0, chance(own, 9u)) * water_light(FACE_UP);
-    let haze = haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
+    // Lit and hazed as the water it jumps from: its top, by as much daylight
+    // as reaches there.
+    let sky = sky_curve(f32(place.z));
+    let light = seen_light(sky, water_light(FACE_UP));
+    let lit = FOAM_COLOUR * mix(DARKEST, 1.0, chance(own, 9u)) * light;
+    let haze = sky * haze_amount(frame.eye.xyz, world_pos, frame.haze, frame.anchor.y);
     out.color = mix(lit, haze_colour(frame.eye.xyz, world_pos), haze);
     return out;
 }

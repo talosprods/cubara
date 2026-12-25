@@ -9,7 +9,9 @@ mod gpu_lifecycle;
 mod pool;
 use pool::{sea_frame, sea_node, sea_quad, whole, NO_JOIN};
 
-use cubara_render::{CameraPose, MeshedNode, NodeId, Renderer, WaterMesh, WaterView};
+use cubara_render::{
+    CameraPose, Lighting, MeshedNode, MorphParams, NodeId, Renderer, WaterMesh, WaterView,
+};
 use cubara_voxel::water::{
     WaterLook, CLOCK_SECONDS, FALLING, FLOW, MAX_FOAM, MAX_RUN, MAX_THIN, SPREADING, STILL,
 };
@@ -18,8 +20,11 @@ use glam::{DVec3, Vec3};
 
 const W: u32 = 160;
 const H: u32 = 120;
-/// How wide a sheet is, past everything an eye over its middle sees.
-const SHEET: i32 = 1000;
+/// How wide a sheet is, past everything an eye over its middle sees. As wide
+/// as one node's water can be: a vertex holds a place up to 255
+/// (`cubara_voxel::Vertex`), and water is in blocks from its node's corner
+/// whatever the node's scale.
+const SHEET: i32 = 250;
 
 fn renderer(test: &str) -> Option<Renderer> {
     let camera = CameraPose {
@@ -59,7 +64,7 @@ fn sheet(face: Face, middle: [i32; 3], water: impl Fn(Vertex) -> Vertex) -> Mesh
     };
     let vertices = vertices
         .into_iter()
-        .map(|[x, y, z]| water(Vertex::new(x, y, z, 3, face, 0, 0, 0)));
+        .map(|[x, y, z]| water(Vertex::new(x, y, z, 3, face, 0)));
     let mesh = Mesh {
         vertices: vertices.collect(),
         indices: vec![0, 1, 2, 0, 2, 3],
@@ -69,14 +74,14 @@ fn sheet(face: Face, middle: [i32; 3], water: impl Fn(Vertex) -> Vertex) -> Mesh
     sea_node(node(0), origin, WaterMesh { mesh, coarser })
 }
 
-/// A wall of one texel of `layer` toward +z, `out` cells of `cell` blocks in
-/// front of the plane through `middle`.
+/// A wall of `layer` toward +z, [`SHEET`] cells of `cell` blocks wide and
+/// high round `middle`, `out` cells in front of the plane through it.
 fn rock(layer: u32, middle: [i32; 3], cell: f32, out: u32) -> MeshedNode {
     let reach = (SHEET as f32 * cell / 2.0) as i32;
     let far = SHEET as u32;
     let mut mesh = Mesh {
         vertices: [[0, 0], [far, 0], [far, far], [0, far]]
-            .map(|[x, y]| Vertex::new(x, y, out, 3, Face::PosZ, layer, 0, 0))
+            .map(|[x, y]| Vertex::new(x, y, out, 3, Face::PosZ, layer))
             .into(),
         indices: vec![0, 1, 2, 0, 2, 3],
         ..Default::default()
@@ -336,6 +341,8 @@ fn a_fall_is_as_clear_whatever_stands_behind_it() {
     };
     let look = |fall_alpha| WaterLook {
         fall_alpha,
+        // No thicker than the falls this asks about, or it would hide more.
+        run_alpha: 0.0,
         streaks: 0.0,
         ..WaterLook::GAME
     };
@@ -447,6 +454,43 @@ fn water_is_the_clearer_the_thinner_it_is() {
                 seen[c]
             );
         }
+    }
+}
+
+/// Under a sheet that slants lie the tops and the sides of the steps, one
+/// light and one dark: through water that runs they are not read, where
+/// through a lake they are. A stream's ground shows by less than 13 parts in
+/// a hundred of what it shows bare.
+#[test]
+fn the_ground_under_water_that_runs_is_not_read() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("the_ground_under_water_that_runs_is_not_read") else {
+        return;
+    };
+    renderer.set_water_look(WaterLook {
+        streaks: 0.0,
+        ..WaterLook::GAME
+    });
+    let mut look_at = |stone: bool, water: Option<&dyn Fn(Vertex) -> Vertex>| {
+        let mut nodes = Vec::new();
+        nodes.extend(stone.then(|| rock(0, [0, 0, -1], 1.0, 0)));
+        nodes.extend(water.map(|water| sheet(Face::PosZ, [0; 3], water)));
+        mean_light(&frame(&mut renderer, nodes, before([0; 3]), NO_JOIN))
+    };
+    // How much two things behind the water differ through it, of how much
+    // they differ bare.
+    let mut read = |water: &dyn Fn(Vertex) -> Vertex| {
+        let [bare, sky] = [true, false].map(|stone| look_at(stone, None)[0]);
+        let [over, open] = [true, false].map(|stone| look_at(stone, Some(water))[0]);
+        (over - open).abs() / (bare - sky).abs()
+    };
+    let lake = read(&|v: Vertex| v.with_flow(STILL, 0));
+    assert!(lake > 0.25, "this could not tell: a lake shows {lake}");
+    // A brook on flat ground, and down steps of a block.
+    for run in [2, 7] {
+        let river = read(&|v: Vertex| v.with_flow(1, 1).with_run(run));
+        println!("run {run}: the ground reads {river}, through a lake {lake}");
+        assert!(river < 0.13, "run {run}: the ground reads {river}");
     }
 }
 
@@ -563,7 +607,7 @@ fn where_its_way_turns_no_streak_breaks_off() {
         let far = SHEET as u32;
         let start = mesh.vertices.len() as u32;
         for [x, y] in [[0, band], [far, band], [far, band + 1], [0, band + 1]] {
-            let v = Vertex::new(x, y, 0, 3, Face::PosZ, 0, 0, 0);
+            let v = Vertex::new(x, y, 0, 3, Face::PosZ, 0);
             mesh.vertices.push(v.with_flow(3 - y % 2, 0).with_run(9));
         }
         mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
@@ -676,8 +720,9 @@ fn there_is_as_much_foam_from_afar_as_from_near() {
         mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)))[0]
     };
     // What foam adds to the bare water, whatever haze lies between: from
-    // where a texel is several pixels, a tenth of one, and a thirtieth.
-    let heights = [8.0, 40.0, 200.0];
+    // where a texel is several pixels, a tenth of one, and a twentieth. From
+    // higher up one sees past the sheet's sides.
+    let heights = [8.0, 40.0, 140.0];
     let bare = heights.map(|height| whitened(height, 0));
     let mut less = [0.0; 3];
     for foam in 1..=MAX_FOAM {
@@ -724,6 +769,146 @@ fn foam_goes_dark_with_the_water_at_night() {
     );
 }
 
+/// What the hour of `now` lays on the water of `v`: a top is lit from above,
+/// and so is most of a sheet's wall (`water.wgsl`'s `LEAN`).
+fn hours_light(v: Vertex, now: &Lighting) -> Vec3 {
+    let own = cubara_render::materials::mean_color("water").expect("a texture");
+    let kept = cubara_render::sky::water_share(now, own.into());
+    let light = |n| kept * cubara_render::aggregate::water_light(n, now);
+    let [up, side] = [Vec3::Y, Vec3::Z].map(light);
+    match (v.face(), v.flow().0) {
+        (Face::PosY, _) => up,
+        (_, FALLING) => side,
+        _ => side.lerp(up, 0.83),
+    }
+}
+
+/// **All water is in the light of its cell** (`docs/LIGHT.md` sections 6.3 and
+/// 9.2), and the foam on it too: that stands, that runs, over a step, that
+/// falls. At level 12 it has the share of the hour's light that anything has
+/// there; and where no daylight comes it is in the dark, which foam makes no
+/// lighter, not at midnight either.
+#[test]
+fn running_water_is_in_the_light_of_its_cell() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("running_water_is_in_the_light_of_its_cell") else {
+        return;
+    };
+    // Every kind of it at the daylight `sky`: one of its corners, and what is
+    // seen of it with nothing behind it but the sky.
+    let mut seen = |hour, foam, sky| {
+        renderer.set_hour(hour);
+        let step = |v: Vertex| v.with_flow(3, 1).with_run(9).with_foam(foam);
+        let step = sheet(Face::PosZ, [0; 3], step);
+        let mut all = every_running(foam, [0; 3]);
+        all.push(("over a step".into(), step, before([0; 3])));
+        all.push((
+            "still".into(),
+            sheet(Face::PosY, [0; 3], |v| v),
+            over([0; 3]),
+        ));
+        let seen = all.into_iter().map(|(what, mut node, eye)| {
+            let water = &mut node.water.as_mut().expect("water").mesh.vertices;
+            water.iter_mut().for_each(|v| *v = v.with_sky(sky, sky));
+            let corner = water[0];
+            let light = mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)));
+            (what, corner, light)
+        });
+        seen.collect::<Vec<_>>()
+    };
+    // Six in the morning, when no colour is at its brightest, and midnight.
+    for hour in [0.25, 0.0] {
+        let now = cubara_render::Sky::at(hour);
+        for foam in [0, MAX_FOAM] {
+            let [open, shade, cave] = [15, 12, 0].map(|sky| seen(hour, foam, sky));
+            for (i, (what, corner, open)) in open.into_iter().enumerate() {
+                let what = format!("{what}, foam {foam}, hour {hour}");
+                let full = hours_light(corner, &now);
+                let dark = cubara_render::sky::dark(&now).min(full);
+                let shaded = (full * 0.8f32.powf(2.2 * 3.0)).max(dark);
+                let (shade, cave) = (shade[i].2, cave[i].2);
+                for c in 0..3 {
+                    let [full, shaded, dark] = [full, shaded, dark].map(|l| f64::from(l[c]));
+                    // Between the two: also of what one sees the sky through.
+                    let share = (shaded - dark) / (full - dark).max(1e-6);
+                    let is = |seen: f64, wants: f64, at: &str| {
+                        assert!(
+                            (seen - wants).abs() < 0.0015 + 0.06 * wants,
+                            "{what}, channel {c}: {at} it is {seen}, not {wants}"
+                        );
+                    };
+                    is(
+                        shade[c],
+                        cave[c] + (open[c] - cave[c]) * share,
+                        "in the shade",
+                    );
+                    if !matches!(corner.sheet(), Sheet::Strands | Sheet::Mist) {
+                        is(cave[c], open[c] * dark / full, "in a cave");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The light on a sheet goes evenly from one corner to the next, as over the
+/// ground beside it: half way it is half way, and not the light of either.
+#[test]
+fn the_light_on_a_sheet_goes_evenly_from_corner_to_corner() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("the_light_on_a_sheet_goes_evenly_from_corner_to_corner")
+    else {
+        return;
+    };
+    renderer.set_hour(0.25);
+    let mut seen = |of: fn(Vertex) -> u32| {
+        let node = sheet(Face::PosY, [0; 3], |v| {
+            river(1, 0)(v).with_foam(7).with_sky(of(v), of(v))
+        });
+        mean_light(&frame(&mut renderer, vec![node], over([0; 3]), whole(1.0)))
+    };
+    let (open, shade) = (seen(|_| 15), seen(|_| 12));
+    let between = seen(|v| if v.x() == 0 { 12 } else { 15 });
+    for c in 0..3 {
+        let share = (between[c] - shade[c]) / (open[c] - shade[c]);
+        assert!(
+            (share - 0.5).abs() < 0.04,
+            "channel {c}: {share} of the way"
+        );
+    }
+}
+
+/// Water in the shade turns to the light the level above shows, over the finest
+/// level's band, as the land beside it does (`docs/LIGHT.md` section 6.2): that
+/// stands and that runs.
+#[test]
+fn past_its_band_water_is_in_the_light_of_the_level_above() {
+    let _gpu = gpu_lifecycle::lock();
+    let Some(mut renderer) = renderer("past_its_band_water_is_in_the_light_of_the_level_above")
+    else {
+        return;
+    };
+    // The corners of a sheet are far off, so that is where its light is asked.
+    let (passed, ahead) = ((1.0, 2.0), (1000.0, 2000.0));
+    for foam in [None, Some(MAX_FOAM)] {
+        let mut seen = |(sky, parent), band| {
+            renderer.set_late_bands(MorphParams {
+                bands: [Some(band), None, None, None],
+                ..MorphParams::OFF
+            });
+            let node = sheet(Face::PosY, [0; 3], |v| {
+                let v = v.with_sky(sky, parent);
+                foam.map_or(v, |foam| river(1, 0)(v).with_foam(foam))
+            });
+            frame(&mut renderer, vec![node], over([0; 3]), whole(1.0))
+        };
+        let (open, shade) = (seen((15, 15), passed), seen((4, 4), passed));
+        assert!(changed(&open, &shade) > 0.9, "foam {foam:?}: no shade");
+        assert!(seen((4, 15), passed) == open, "foam {foam:?}: past it");
+        assert!(seen((4, 15), ahead) == shade, "foam {foam:?}: before it");
+    }
+}
+
 /// A wall of water stands as far beside its lattice plane as it is shifted:
 /// one sixteenth of a block out it is in front of rock a thirty-second out,
 /// and behind rock three; and one back, behind both.
@@ -734,7 +919,10 @@ fn a_shifted_wall_stands_beside_its_plane() {
         return;
     };
     let mut seen = |out: u32, wall: Option<i32>| {
-        let mut nodes = vec![rock(0, [0; 3], 1.0 / 32.0, out)];
+        // Under eight blocks wide at this cell: put where it fills the
+        // frame, which sees x from -1.1 to 5.2 and y from -3.5 to 1.6 of
+        // the plane.
+        let mut nodes = vec![rock(0, [1, -2, 0], 1.0 / 32.0, out)];
         let water = falling(3, Sheet::Fall, 0);
         nodes.extend(wall.map(|z| sheet(Face::PosZ, [0; 3], |v| water(v).with_shift([0, z]))));
         frame(&mut renderer, nodes, before([0; 3]), NO_JOIN)
@@ -771,7 +959,7 @@ fn foam_lies_where_the_water_meets_ground() {
     let eye = (DVec3::new(0.5, 1.0, 0.5001), Vec3::new(0.0, -1.0, -0.0001));
     let mut seen = |beside, clock| {
         let corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[z, x]| {
-            Vertex::new(x, 0, z, 3, Face::PosY, 0, 0, 0)
+            Vertex::new(x, 0, z, 3, Face::PosY, 0)
                 .with_flow(1, 0)
                 .with_run(MAX_RUN)
                 .with_beside(beside)

@@ -14,7 +14,7 @@ pub fn sea_quad(coarser: Vec<cubara_render::NodeId>) -> cubara_render::WaterMesh
 /// [`sea_quad`] with its surface in the node's block row `y`.
 pub fn sea_quad_at(y: u32, coarser: Vec<cubara_render::NodeId>) -> cubara_render::WaterMesh {
     let corner = |x: u32, z: u32| {
-        cubara_voxel::Vertex::new(x, y, z, 3, cubara_voxel::Face::PosY, 0, x, z)
+        cubara_voxel::Vertex::new(x, y, z, 3, cubara_voxel::Face::PosY, 0)
             .with_drop(cubara_voxel::WATER_SURFACE_DROP_16THS)
     };
     cubara_render::WaterMesh {
@@ -31,7 +31,7 @@ pub fn sea_quad_at(y: u32, coarser: Vec<cubara_render::NodeId>) -> cubara_render
 /// and `height` high, its upper edge lowered by `drop` sixteenths.
 pub fn water_wall(height: u32, drop: u32) -> cubara_render::WaterMesh {
     let corner = |x: u32, y: u32| {
-        let v = cubara_voxel::Vertex::new(x, y, 0, 3, cubara_voxel::Face::NegZ, 0, x, y);
+        let v = cubara_voxel::Vertex::new(x, y, 0, 3, cubara_voxel::Face::NegZ, 0);
         if y == height {
             v.with_drop(drop)
         } else {
@@ -159,15 +159,17 @@ impl Pool {
         let mut nodes = Vec::new();
         if let Some(floor) = floor {
             let layer = self.floor_layers[floor];
+            // A vertex holds a place up to 255 (`cubara_voxel::Vertex`):
+            // 250 cells of four blocks, the node's scale.
             let corner = |x: u32, z: u32| {
-                cubara_voxel::Vertex::new(x, 0, z, 3, cubara_voxel::Face::PosY, layer, 0, 0)
+                cubara_voxel::Vertex::new(x, 0, z, 3, cubara_voxel::Face::PosY, layer)
             };
             let mut mesh = cubara_voxel::Mesh {
                 vertices: vec![
                     corner(0, 0),
-                    corner(1000, 0),
-                    corner(1000, 1000),
-                    corner(0, 1000),
+                    corner(250, 0),
+                    corner(250, 250),
+                    corner(0, 250),
                 ],
                 indices: vec![0, 2, 1, 2, 0, 3],
                 ..Default::default()
@@ -176,7 +178,7 @@ impl Pool {
             nodes.push(cubara_render::MeshedNode {
                 id: Self::node_id([1, 0, 0]),
                 origin: [-500, POOL_TOP - depth as i32, -500],
-                scale: 1.0,
+                scale: 4.0,
                 mesh,
                 late_cover: Default::default(),
                 local_aabb: cubara_render::culling::Aabb::new(
