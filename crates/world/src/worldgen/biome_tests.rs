@@ -418,3 +418,31 @@ fn biomes_keep_the_caves() {
     let with = plain.without_caves().with_biomes(surfaces);
     assert!(with.cracks.is_none(), "caves where there were none");
 }
+
+/// **Where a box of climates is certain, no bend changes the answer** (§6.3): a
+/// chunk that asks once rests on it. Asked close round every point and border of
+/// the game's table, with the strongest bends.
+#[test]
+fn what_is_certain_holds_under_every_bend() {
+    let biomes = games().1;
+    let (t, wet) = (BEND_T * 16, BEND_WET * 16);
+    let bends = [(-t, -wet), (-t, wet), (t, -wet), (t, wet)].map(|(t, wet)| Bend { t, wet });
+    let mut certain = 0;
+    for t_sl in (-2_000..3_000).step_by(20) {
+        for wetness in (0..1_000).step_by(5) {
+            let at = climate(t_sl, 800, wetness);
+            let Some(one) = biomes.certain(&at, &at, SEA_LEVEL, SEA_LEVEL) else {
+                continue;
+            };
+            certain += 1;
+            for bend in bends {
+                assert_eq!(
+                    biomes.pick(&at, SEA_LEVEL, bend),
+                    one,
+                    "{t_sl} and {wetness} bent by {bend:?}"
+                );
+            }
+        }
+    }
+    assert!(certain > 10_000, "{certain} boxes were certain");
+}
