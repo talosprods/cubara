@@ -379,7 +379,7 @@ fn build_uw_pipelines(
     water: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
     constants: &[(&'static str, f64)],
     paint: water::WaterPaint,
-) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+) -> (wgpu::RenderPipeline, [wgpu::RenderPipeline; 2]) {
     (
         build_mesh_pipeline_from_module(
             device,
@@ -388,13 +388,13 @@ fn build_uw_pipelines(
             mesh.1,
             &water::with_haze(constants),
         ),
-        water::build_water_pipeline_from_module(
+        water::build_water_pipelines(
             device,
             format,
             water.0,
             water.1,
             &water::with_haze(&water::pipeline_constants(constants, paint)),
-            None,
+            true,
         ),
     )
 }
@@ -407,7 +407,7 @@ struct Rebuilt {
     water: [wgpu::RenderPipeline; 2],
     /// The pipelines of the eye in water, per fragment.
     mesh_uw: wgpu::RenderPipeline,
-    water_uw: wgpu::RenderPipeline,
+    water_uw: [wgpu::RenderPipeline; 2],
     dissolve: Option<DissolvePipelines>,
 }
 
@@ -445,7 +445,7 @@ pub struct SceneRenderer {
     /// the eye is in water ([`water::with_haze`]) and used by no frame whose
     /// eye is in the air, so those pay nothing.
     mesh_uw: wgpu::RenderPipeline,
-    water_uw: wgpu::RenderPipeline,
+    water_uw: [wgpu::RenderPipeline; 2],
     water_shader: wgpu::ShaderModule,
     water_layout: wgpu::PipelineLayout,
     /// The water's texture layers and how it looks where it runs: constants
@@ -531,6 +531,8 @@ pub struct SceneRenderer {
     /// wherever `depth_view` is ([`Self::rebind_depth`]).
     depth_bgl: wgpu::BindGroupLayout,
     depth_bind_group: wgpu::BindGroup,
+    /// The tile water runs in, bound beside the depth.
+    flow_tile: wgpu::TextureView,
     /// The depth buffer's texture, kept only once a measurement asked to
     /// read it back ([`make_depth_readable`](Self::make_depth_readable)).
     readable_depth: Option<wgpu::Texture>,
@@ -654,7 +656,8 @@ impl SceneRenderer {
         );
         let depth_bgl = water::depth_bind_group_layout(device);
         let depth_view = create_depth_view(device, width, height);
-        let depth_bind_group = water::depth_bind_group(device, &depth_bgl, &depth_view);
+        let flow_tile = crate::flow_tile::upload(device, queue);
+        let depth_bind_group = water::depth_bind_group(device, &depth_bgl, &depth_view, &flow_tile);
         let (water_shader, water_layout) = water::build_water_shader_and_layout(
             device,
             &camera_bgl,
@@ -668,6 +671,7 @@ impl SceneRenderer {
             &water_shader,
             &water_layout,
             &water::pipeline_constants(&constants, water_paint),
+            false,
         );
         let tint_pipeline = water::build_tint_pipeline(device, format);
         let (mesh_uw, water_uw) = build_uw_pipelines(
@@ -720,6 +724,7 @@ impl SceneRenderer {
             outline_bind_group,
             depth_view,
             depth_bgl,
+            flow_tile,
             depth_bind_group,
             readable_depth: None,
             text: TextRenderer::new(device, queue, format),
@@ -790,7 +795,8 @@ impl SceneRenderer {
 
     /// Bind the current depth view for the water pass.
     fn rebind_depth(&mut self, device: &wgpu::Device) {
-        self.depth_bind_group = water::depth_bind_group(device, &self.depth_bgl, &self.depth_view);
+        self.depth_bind_group =
+            water::depth_bind_group(device, &self.depth_bgl, &self.depth_view, &self.flow_tile);
     }
 
     /// The depth buffer's texture, if it was made readable.
@@ -872,6 +878,7 @@ impl SceneRenderer {
                 &self.water_shader,
                 &self.water_layout,
                 &water::pipeline_constants(&constants, self.water_paint),
+                false,
             );
             self.rebuild_uw_pipelines(device, &constants);
             self.lighting_rebuild = None;
@@ -910,6 +917,7 @@ impl SceneRenderer {
             &self.water_shader,
             &self.water_layout,
             &water::pipeline_constants(&constants, self.water_paint),
+            false,
         );
         self.rebuild_uw_pipelines(device, &constants);
     }
@@ -978,6 +986,7 @@ impl SceneRenderer {
                 &water_shader,
                 &water_layout,
                 &water::pipeline_constants(&constants, water_paint),
+                false,
             );
             let (mesh_uw, water_uw) = build_uw_pipelines(
                 &device,
@@ -1673,11 +1682,11 @@ impl SceneRenderer {
                     pass.set_bind_group(2, &self.texture_bind_group, &[]);
                     pass.set_bind_group(3, &self.depth_bind_group, &[]);
                     let pipelines = if in_water {
-                        [&self.water_uw; 2]
+                        &self.water_uw
                     } else {
-                        self.water_pipelines.each_ref()
+                        &self.water_pipelines
                     };
-                    w.arena.encode(&mut pass, pipelines);
+                    w.arena.encode(&mut pass, pipelines.each_ref());
                     encoded.water = true;
                 }
                 // The tint of water over everything, last, while the eye is
