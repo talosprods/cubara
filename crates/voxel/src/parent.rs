@@ -248,7 +248,7 @@ mod tests {
     fn one_quad(face: Face, corners: [([u32; 3], u32); 4], layer: u32) -> Mesh {
         let vertices = corners
             .iter()
-            .map(|&([x, y, z], ao)| Vertex::new(x, y, z, ao, face, layer, 0, 0))
+            .map(|&([x, y, z], ao)| Vertex::new(x, y, z, ao, face, layer))
             .collect();
         Mesh {
             vertices,

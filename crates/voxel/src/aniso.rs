@@ -25,6 +25,7 @@
 //! [`AnisoChunk`] (level > 0), not a rewrite of either.
 
 use crate::block::BlockId;
+use crate::face_light::MeshLight;
 use crate::late_cover::{ColumnRows, Envelope};
 use crate::mesh::{Mesh, NodeMesh};
 use crate::storage::ChunkStorage;
@@ -329,6 +330,31 @@ impl AnisoChunk {
         beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
     ) -> NodeMesh {
+        let light = MeshLight::FULL;
+        self.build_mesh_lit(
+            ctx,
+            occluded,
+            may_be_solid,
+            outside_solid,
+            beside,
+            morph,
+            light,
+        )
+    }
+
+    /// [`build_mesh_morph`](Self::build_mesh_morph) in the light `light`
+    /// gives the lattice's cells ([`Chunk::build_mesh_lit`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_mesh_lit(
+        &self,
+        ctx: &MeshContext,
+        occluded: impl Fn(i32, i32, i32) -> bool,
+        may_be_solid: impl Fn(i32, i32, i32) -> bool,
+        outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
+        morph: Option<&MorphColumns>,
+        light: MeshLight,
+    ) -> NodeMesh {
         let dims = self.mesh_dims().map(|n| n as i32);
         let scale = self.mesh_scale();
         greedy_mesh_morph(
@@ -341,6 +367,7 @@ impl AnisoChunk {
             beside,
             ctx,
             morph.filter(|_| scale[1] == 1),
+            light,
         )
     }
 
@@ -464,13 +491,50 @@ impl NodeChunk {
         beside: impl Fn(i32, i32, i32) -> Beside,
         morph: Option<&MorphColumns>,
     ) -> NodeMesh {
+        let light = MeshLight::FULL;
+        self.build_mesh_lit(
+            ctx,
+            occluded,
+            may_be_solid,
+            outside_solid,
+            beside,
+            morph,
+            light,
+        )
+    }
+
+    /// [`build_mesh_morph`](Self::build_mesh_morph) in the light `light`
+    /// gives the lattice's cells ([`Chunk::build_mesh_lit`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_mesh_lit(
+        &self,
+        ctx: &MeshContext,
+        occluded: impl Fn(i32, i32, i32) -> bool,
+        may_be_solid: impl Fn(i32, i32, i32) -> bool,
+        outside_solid: impl Fn(i32, i32, i32) -> bool,
+        beside: impl Fn(i32, i32, i32) -> Beside,
+        morph: Option<&MorphColumns>,
+        light: MeshLight,
+    ) -> NodeMesh {
         match self {
-            NodeChunk::Uniform(c) => {
-                c.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph)
-            }
-            NodeChunk::Aniso(a) => {
-                a.build_mesh_morph(ctx, occluded, may_be_solid, outside_solid, beside, morph)
-            }
+            NodeChunk::Uniform(c) => c.build_mesh_lit(
+                ctx,
+                occluded,
+                may_be_solid,
+                outside_solid,
+                beside,
+                morph,
+                light,
+            ),
+            NodeChunk::Aniso(a) => a.build_mesh_lit(
+                ctx,
+                occluded,
+                may_be_solid,
+                outside_solid,
+                beside,
+                morph,
+                light,
+            ),
         }
     }
 

@@ -91,8 +91,8 @@ pub struct ColumnRows {
 pub const MAX_RISE: u32 = 1023;
 
 /// One corner of a top face that rises, as the cover pass draws it
-/// (`cover.wgsl`): 16 bytes, the layout of a [`Vertex`] in its first three
-/// words so the arena's vertex buffer and its node index hold both.
+/// (`cover.wgsl`): 16 bytes, so the arena's vertex buffer holds it beside a
+/// [`Vertex`], and with a `Vertex`'s word 2, so its node index does too.
 ///
 /// ```text
 /// word 0:  x:10  y:10  z:10  ao:2                     the corner's own
@@ -101,19 +101,34 @@ pub const MAX_RISE: u32 = 1023;
 /// word 3:  rise:16  wall_layer:16                      the rise in whole blocks
 /// ```
 ///
-/// Words 0 and 2 are the corner's as the mesher made it (its place, its
-/// shade, its morph), but for the two side bits: which side of **its face**
-/// the corner is on, along z and along x -- read off where it stands, so
-/// they are the quad's whatever the watertight pass made of the main pass's
-/// corner bits. Word 1 carries the face's extent at every corner, so the
-/// shader finds the whole face, and its walls, from any one of them. Word
-/// 3's upper half is the texture layer those walls wear ([`WallLayers`]):
-/// word 1's is the top's.
+/// Words 0 and 1 are **its own layout**, not a [`Vertex`]'s: a `Vertex`
+/// keeps no tile coordinate and has light where one was (`docs/LIGHT.md`
+/// §6.2), while the cover needs the face's extent at every corner, so the
+/// shader finds the whole face, and its walls, from any one of them. Word 0
+/// is the corner's place and shade as the mesher made them. Word 2 is a
+/// `Vertex`'s, written and read by its constructors: the corner's morph and
+/// its shade's width, but for the two side bits -- which side of **its
+/// face** the corner is on, along z and along x, read off where it stands,
+/// so they are the quad's whatever the watertight pass made of the main
+/// pass's corner bits. Word 3's upper half is the texture layer the walls
+/// wear ([`WallLayers`]): word 1's is the top's.
 #[repr(C)]
 #[derive(Copy, Clone, PartialEq, Eq, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CoverVertex {
     words: [u32; 4],
 }
+
+/// Word 0 of a [`CoverVertex`]: ten bits an axis, and the shade above them.
+const POS_BITS: u32 = 10;
+const POS_MASK: u32 = (1 << POS_BITS) - 1;
+const AO_SHIFT: u32 = 3 * POS_BITS;
+/// Word 1: the top's layer, the face (always up), and the face's extent
+/// along z and along x, eight bits each.
+const LAYER_MASK: u32 = 0xFFF;
+const FACE_SHIFT: u32 = 12;
+const EXTENT_Z_SHIFT: u32 = 15;
+const EXTENT_X_SHIFT: u32 = 23;
+const EXTENT_MASK: u32 = 0xFF;
 
 impl CoverVertex {
     /// The corner `corner` of a top face spanning `extent_z` by `extent_x`
@@ -122,43 +137,50 @@ impl CoverVertex {
     fn new(corner: Vertex, extent: (u32, u32), high: (bool, bool), rise: u32, wall: u32) -> Self {
         debug_assert!(rise <= MAX_RISE, "a rise of {rise} blocks does not fit");
         debug_assert!(wall <= 0xFFFF, "layer {wall} does not fit");
-        // Through `Vertex`'s own constructors, so its layout is written in
-        // one place; whatever the main pass keeps in word 3 is left behind.
-        let own = Vertex::new(
-            corner.x(),
-            corner.y(),
-            corner.z(),
-            corner.ao(),
-            Face::PosY,
-            corner.tex_layer(),
-            extent.0,
-            extent.1,
-        )
-        .with_corner(high.0, high.1)
-        .with_ao_width(corner.ao_width_log2())
-        .with_morph(corner.morph_level(), corner.morph_delta());
-        let mut words: [u32; 4] = bytemuck::cast(own);
-        words[3] = rise.min(MAX_RISE) | (wall << 16);
-        Self { words }
+        debug_assert!(
+            extent.0 <= EXTENT_MASK && extent.1 <= EXTENT_MASK,
+            "a face of {extent:?} blocks does not fit"
+        );
+        let word0 = corner.x()
+            | (corner.y() << POS_BITS)
+            | (corner.z() << (2 * POS_BITS))
+            | (corner.ao() << AO_SHIFT);
+        let word1 = corner.tex_layer()
+            | ((Face::PosY as u32) << FACE_SHIFT)
+            | (extent.0 << EXTENT_Z_SHIFT)
+            | (extent.1 << EXTENT_X_SHIFT);
+        // Word 2 through `Vertex`'s own constructors, so its layout is
+        // written in one place.
+        let [_, _, word2, _]: [u32; 4] = bytemuck::cast(
+            Vertex::new(0, 0, 0, 0, Face::PosY, 0)
+                .with_corner(high.0, high.1)
+                .with_ao_width(corner.ao_width_log2())
+                .with_morph(corner.morph_level(), corner.morph_delta()),
+        );
+        Self {
+            words: [word0, word1, word2, rise.min(MAX_RISE) | (wall << 16)],
+        }
     }
 
-    /// The first three words read as the [`Vertex`] they are laid out as.
-    fn as_vertex(self) -> Vertex {
-        bytemuck::cast([self.words[0], self.words[1], self.words[2], 0])
+    /// Word 2 read as the [`Vertex`] word it is laid out as; the other
+    /// three words of what this returns say nothing.
+    fn word2(self) -> Vertex {
+        bytemuck::cast([0, 0, self.words[2], 0])
     }
 
     /// Returns a copy with its arena node index set, as
     /// [`Vertex::with_node_index`]: the cover reads its node's origin and
     /// how late it stands by the same slot.
     pub fn with_node_index(self, node_index: u32) -> Self {
-        let mut words: [u32; 4] = bytemuck::cast(self.as_vertex().with_node_index(node_index));
-        words[3] = self.words[3];
+        let [_, _, word2, _]: [u32; 4] = bytemuck::cast(self.word2().with_node_index(node_index));
+        let mut words = self.words;
+        words[2] = word2;
         Self { words }
     }
 
     /// The node index [`with_node_index`](Self::with_node_index) set.
     pub fn node_index(self) -> u32 {
-        self.as_vertex().node_index()
+        self.word2().node_index()
     }
 
     /// How far the face rises when its node stands wholly late, in blocks.
@@ -173,29 +195,36 @@ impl CoverVertex {
 
     /// The corner's node-local place: `(x, y, z)`.
     pub fn position(self) -> (u32, u32, u32) {
-        let v = self.as_vertex();
-        (v.x(), v.y(), v.z())
+        let w = self.words[0];
+        (
+            w & POS_MASK,
+            (w >> POS_BITS) & POS_MASK,
+            (w >> (2 * POS_BITS)) & POS_MASK,
+        )
     }
 
     /// The face's extent in blocks: `(along z, along x)`.
     pub fn extent(self) -> (u32, u32) {
-        let v = self.as_vertex();
-        (v.u(), v.v())
+        let w = self.words[1];
+        (
+            (w >> EXTENT_Z_SHIFT) & EXTENT_MASK,
+            (w >> EXTENT_X_SHIFT) & EXTENT_MASK,
+        )
     }
 
     /// Which side of its face this corner is on: `(high along z, high along x)`.
     pub fn high(self) -> (bool, bool) {
-        self.as_vertex().corner()
+        self.word2().corner()
     }
 
     /// The corner's baked shade, texture layer and morph, as the mesher
     /// made them: `(ao, ao_width_log2, tex_layer, morph_level, morph_delta)`.
     pub fn shading(self) -> (u32, u32, u32, u32, f32) {
-        let v = self.as_vertex();
+        let v = self.word2();
         (
-            v.ao(),
+            self.words[0] >> AO_SHIFT,
             v.ao_width_log2(),
-            v.tex_layer(),
+            self.words[1] & LAYER_MASK,
             v.morph_level(),
             v.morph_delta(),
         )
@@ -383,13 +412,18 @@ mod tests {
     /// A cover vertex carries its corner's place, shade and morph, its
     /// face's extent, its side and its rise, takes a node index as a
     /// [`Vertex`] does (the same bits, so one shader constant reads both),
-    /// and leaves behind whatever the main pass keeps in word 3.
+    /// and leaves behind whatever the main pass keeps in word 3 -- and the
+    /// light a `Vertex` has where the cover's words 0 and 1 have their own
+    /// fields (`docs/LIGHT.md` §6.2): the bits `cover.wgsl` reads are these,
+    /// whatever a `Vertex` becomes.
     #[test]
     fn a_cover_vertex_carries_its_corner_and_its_rise() {
-        let corner = Vertex::new(16, 7, 32, 2, Face::PosY, 9, 0, 20)
+        let corner = Vertex::new(16, 7, 32, 2, Face::PosY, 9)
             .with_corner(true, true)
             .with_ao_width(3)
             .with_morph(1, -1.5)
+            .with_sky(3, 7)
+            .with_block_light(9, true)
             .with_parent(4095, 1.0)
             .with_own_openness(0.5);
         for rise in [1, 8, 300, MAX_RISE] {
@@ -401,6 +435,17 @@ mod tests {
                 assert_eq!(v.extent(), (12, 20));
                 assert_eq!(v.high(), high, "its side, not the corner's bits");
                 assert_eq!(v.shading(), (2, 3, 9, 1, -1.5));
+                let words: [u32; 4] = bytemuck::cast(v);
+                assert_eq!(
+                    words[0],
+                    16 | (7 << 10) | (32 << 20) | (2 << 30),
+                    "word 0: x:10 y:10 z:10 ao:2"
+                );
+                assert_eq!(
+                    words[1],
+                    9 | (2 << 12) | (12 << 15) | (20 << 23),
+                    "word 1: tex_layer:12 face:3 extent_z:8 extent_x:8"
+                );
                 let stamped = v.with_node_index(0xBEEF);
                 assert_eq!(stamped.node_index(), 0xBEEF);
                 assert_eq!(
@@ -472,12 +517,12 @@ mod tests {
     }
 
     /// A top face's quad over `[x0, x1] x [z0, z1]` at row `y`, as the
-    /// greedy mesher pushes one: four vertices, six indices, the corners'
-    /// tile coordinates their own, `ao` per corner in the order pushed.
+    /// greedy mesher pushes one: four vertices, six indices, `ao` per
+    /// corner in the order pushed.
     fn top(m: &mut Mesh, [x0, x1, z0, z1]: [u32; 4], y: u32, ao: [u32; 4]) {
         let s = m.vertices.len() as u32;
         let corner = |x, z, k: usize, u_max, v_max| {
-            Vertex::new(x, y, z, ao[k], Face::PosY, 3, z - z0, x - x0).with_corner(u_max, v_max)
+            Vertex::new(x, y, z, ao[k], Face::PosY, 3).with_corner(u_max, v_max)
         };
         m.vertices.extend([
             corner(x0, z0, 0, false, false),

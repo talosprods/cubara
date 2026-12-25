@@ -379,7 +379,9 @@ pub fn build_oak_mesh(
                 v.z() as f32 + min[2] as f32,
             ],
             normal: v.face().normal(),
-            uv: [v.u() as f32, v.v() as f32],
+            // One tile a block, from where the corner stands in the
+            // lattice (`Vertex::tile`); the sampler repeats.
+            uv: [v.tile().0 as f32, v.tile().1 as f32],
             layer: v.tex_layer() as f32,
             color: [1.0, 1.0, 1.0],
             open: v.openness(),
