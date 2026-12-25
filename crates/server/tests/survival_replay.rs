@@ -204,7 +204,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // the script does.** Copper, gold, the gems, coal's block and the diamond tools
 // add files, and ids go by sorted name, so ids after them move and the digest
 // folds ids.
-const KNOWN_SURVIVAL_HASH: u64 = 0xA297_34EE_3FBD_8123;
+const KNOWN_SURVIVAL_HASH: u64 = 0x3108_9E40_EF88_C355;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so
