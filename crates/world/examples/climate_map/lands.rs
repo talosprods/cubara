@@ -210,7 +210,8 @@ pub fn lands(seed: u64, cx: f64, cz: f64, out: &str) {
                 }
             }
         }
-        for (_, points) in near.pieces() {
+        // The trunk and main rivers: every brook would cover the land.
+        for (_, points) in near.pieces().filter(|(piece, _)| piece.level <= 1) {
             for s in points.windows(2) {
                 if s[0].state != wet_state::WET || s[1].state != wet_state::WET {
                     continue;
@@ -264,31 +265,69 @@ fn put(rgb: &mut [u8], width: usize, i: usize, j: usize, c: [f64; 3]) {
 
 /// **Question 8: a mountain in summer**, from its foot to its top, seen from the
 /// side and a little from above, with the fall of 0.65, 1.0 and 1.5 degrees in
-/// 100 blocks. The mountain is the highest ground of 200 km round the world's
-/// origin among the places where the year at sea level is mild (8 to 18 °C).
+/// 100 blocks. The mountain is the one of 200 km round the world's origin that
+/// stands highest over its own valleys, where the year at sea level is mild
+/// (8 to 18 °C) and not dry; it is looked at from its lowest side.
 pub fn mountain(seed: u64, out: &str) {
     const W: usize = 1200;
-    const H: usize = 700;
-    const SPAN: f64 = 24_000.0;
+    const H: usize = 760;
+    const SPAN: f64 = 14_000.0;
+    /// How many times as high as wide the ground is drawn.
+    const UP: f64 = 2.0;
+    const WIDE: usize = 401;
     std::fs::create_dir_all(out).expect("the folder for the pictures");
     let (registry, biomes) = games();
     let maps = Maps::for_the_game(cubara_world::maps_seed(seed)).with_biomes();
     let rules = ClimateRules::BIOMES;
-    let wide = columns(rules, &maps, 2, (-100_000, -100_000), 500, 401);
-    let (best, _) = wide
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| !c.sea && (800..1800).contains(&c.climate.t_sl) && c.climate.wet > 450)
-        .max_by(|a, b| a.1.g.total_cmp(&b.1.g))
-        .expect("mild land in 200 km");
+    let wide = columns(rules, &maps, 2, (-100_000, -100_000), 500, WIDE);
+    // The lowest ground within 7 km of a place.
+    let foot_of = |at: usize| {
+        let (i, j) = (at % WIDE, at / WIDE);
+        let mut low = f64::MAX;
+        for b in j.saturating_sub(14)..(j + 15).min(WIDE) {
+            for a in i.saturating_sub(14)..(i + 15).min(WIDE) {
+                low = low.min(wide[b * WIDE + a].g.max(0.0));
+            }
+        }
+        low
+    };
+    let (best, _) = (0..wide.len())
+        .filter(|&k| {
+            let c = &wide[k];
+            !c.sea && c.g > 1400.0 && (800..1800).contains(&c.climate.t_sl) && c.climate.wet > 450
+        })
+        .map(|k| (k, wide[k].g - foot_of(k)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("a mild mountain in 200 km");
     let (px, pz) = (
-        -100_000 + (best % 401) as i32 * 500,
-        -100_000 + (best / 401) as i32 * 500,
+        -100_000 + (best % WIDE) as i32 * 500,
+        -100_000 + (best / WIDE) as i32 * 500,
     );
-    // Columns 20 blocks apart: one a pixel.
     let step = (SPAN / W as f64) as i32;
     let n = W + 1;
     let (x0, z0) = (px - step * W as i32 / 2, pz - step * W as i32 / 2);
+    // Where the column `i` across and `j` from the back stands in the square,
+    // looked at from each of its four sides.
+    let turned = |side: usize, i: usize, j: usize| match side {
+        0 => (i, j),
+        1 => (W - i, W - j),
+        2 => (j, W - i),
+        _ => (W - j, i),
+    };
+    let ground = columns(rules, &maps, 3, (x0, z0), step, n);
+    let near_third = |side: usize| {
+        let mut sum = 0.0;
+        for j in (2 * n / 3..n).step_by(8) {
+            for i in (0..n).step_by(8) {
+                let (a, b) = turned(side, i, j);
+                sum += ground[b * n + a].g.max(0.0);
+            }
+        }
+        sum
+    };
+    let side = (0..4)
+        .min_by(|&a, &b| near_third(a).total_cmp(&near_third(b)))
+        .unwrap_or(0);
     for (file, lapse) in [
         ("mountain_a_065", 65),
         ("mountain_b_100", 100),
@@ -297,39 +336,31 @@ pub fn mountain(seed: u64, out: &str) {
         let rules = ClimateRules { lapse, ..rules };
         let cols = columns(rules, &maps, 3, (x0, z0), step, n);
         let top = cols.iter().map(|c| c.g).fold(0.0, f64::max);
-        let foot = cols
-            .iter()
-            .filter(|c| !c.sea)
-            .map(|c| c.g)
-            .fold(top, f64::min)
-            .max(0.0);
-        // Heights drawn true to the width, the depth a third as high again as
-        // it would be looked at flat.
-        let up = 1.0 / f64::from(step);
-        let tilt = 0.33;
-        let base = (H as f64 - 20.0) + foot * up;
+        let foot = cols.iter().map(|c| c.g.max(0.0)).fold(top, f64::min);
+        let up = UP / f64::from(step);
+        let tilt = 0.28;
+        let base = (H as f64 - 24.0) + foot * up;
         let mut rgb = vec![0u8; W * H * 3];
         for j in 0..H {
             let t = j as f64 / H as f64;
             for i in 0..W {
-                put(
-                    &mut rgb,
-                    W,
-                    i,
-                    j,
-                    [120.0 + 90.0 * t, 165.0 + 65.0 * t, 225.0 + 20.0 * t],
-                );
+                let sky = [120.0 + 90.0 * t, 165.0 + 65.0 * t, 225.0 + 20.0 * t];
+                put(&mut rgb, W, i, j, sky);
             }
         }
+        let at = |i: usize, j: usize| {
+            let (a, b) = turned(side, i, j);
+            (a, b, &cols[b * n + a])
+        };
         // From far to near, each column painted down over what lies behind it.
         for j in 0..W {
             let depth = (W - 1 - j) as f64;
             for i in 0..W {
-                let c = &cols[j * n + i];
-                let (x, z) = (x0 + i as i32 * step, z0 + j as i32 * step);
+                let (a, b, c) = at(i, j);
+                let (x, z) = (x0 + a as i32 * step, z0 + b as i32 * step);
                 let g = c.g.max(0.0);
-                let dx = (cols[j * n + i + 1].g.max(0.0) - g) / f64::from(step);
-                let dz = (cols[(j + 1) * n + i].g.max(0.0) - g) / f64::from(step);
+                let dx = (at(i + 1, j).2.g.max(0.0) - g) / f64::from(step);
+                let dz = (at(i, j + 1).2.g.max(0.0) - g) / f64::from(step);
                 let steep = (dx * dx + dz * dz).sqrt();
                 let (id, white) = land_of(&biomes, maps.seed(), x, z, c);
                 let name = &registry.all()[id].name;
@@ -362,23 +393,30 @@ pub fn mountain(seed: u64, out: &str) {
                 col = [0, 1, 2].map(|k| col[k] + haze * (sky[k] - col[k]));
                 let screen = base - g * up - depth * tilt;
                 let from = screen.max(0.0) as usize;
-                // Down to where the nearer columns will paint over it.
+                // Down to where the nearer columns will paint over it; the front
+                // row stands on the cut through the earth.
                 let under = if j == W - 1 {
                     H
                 } else {
                     (from + 2 + (g * up) as usize).min(H)
                 };
                 for py in from..under {
-                    put(&mut rgb, W, i, py, col);
+                    let cut = j == W - 1 && py > from + 3;
+                    put(
+                        &mut rgb,
+                        W,
+                        i,
+                        py,
+                        if cut { [74.0, 60.0, 48.0] } else { col },
+                    );
                 }
             }
         }
         std::fs::write(format!("{out}/{file}.png"), png::encode(W, H, &rgb)).expect("write");
         println!(
-            "{file}: world seed {seed}, {} km square round ({px}, {pz}), {:.0} to {:.0} blocks",
-            SPAN / 1000.0,
-            foot,
-            top
+            "{file}: world seed {seed}, {} km square round ({px}, {pz}), side {side}, \
+             {foot:.0} to {top:.0} blocks",
+            SPAN / 1000.0
         );
     }
 }
@@ -498,16 +536,11 @@ pub fn cost(seed: u64) {
         })
     });
     println!("bend alone: {:.0} ns a column", bend / columns);
-    for (name, rules) in [
-        ("off", ClimateRules::AS_BUILT),
-        ("on", ClimateRules::BIOMES),
-    ] {
-        let maps = on.maps();
+    for (name, gen) in [("off", &off), ("on", &on)] {
         let square = [4096, 4096];
         let view = time(&|| {
-            std::hint::black_box(climate_over(
-                rules,
-                maps,
+            std::hint::black_box(ClimateView::over(
+                gen.maps(),
                 square,
                 [square[0] + 4095, square[1] + 4095],
             ));
