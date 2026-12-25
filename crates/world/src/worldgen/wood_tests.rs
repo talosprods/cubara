@@ -220,7 +220,7 @@ fn a_forest_covers_about_half_of_the_ground() {
     let crowns = forest().crowns;
     let (n, side) = (64, 2 * 64 * SQUARE);
     let mut under = vec![false; (side * side) as usize];
-    let (mut kinds, mut heights) = (vec![[0; 2]; crowns.all().len()], Vec::new());
+    let (mut kinds, mut heights) = (vec![[0; 2]; crowns.forms().count()], Vec::new());
     let all = trees(gen, n);
     for t in &all {
         let crown = crowns.get(t.look);
@@ -233,12 +233,12 @@ fn a_forest_covers_about_half_of_the_ground() {
             }
         }
         let thick = gen.wooded(t.x, t.z) >= 600;
-        kinds[t.look.crown as usize][usize::from(thick)] += 1;
+        kinds[crowns.form_of(t.look)][usize::from(thick)] += 1;
         heights.push(t.height);
     }
     let share = under.iter().filter(|&&u| u).count() as f64 / under.len() as f64;
     println!("{} trees, {:.1}% under leaves", all.len(), share * 100.0);
-    println!("per crown, in thin wood and in thick: {kinds:?}");
+    println!("per form, in thin wood and in thick: {kinds:?}");
     assert!(
         (0.35..0.6).contains(&share),
         "{share:.3} of the ground under leaves"

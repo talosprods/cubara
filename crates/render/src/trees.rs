@@ -111,16 +111,16 @@ impl TreeShapes {
         shapes.unwrap_or_default()
     }
 
-    /// How many shapes a tree has: one a trunk height, or one a crown.
+    /// How many shapes a tree has: one a trunk height, or one a form of crown.
     pub fn count(&self) -> usize {
         match &self.crowns {
-            Some(crowns) => crowns.all().len(),
+            Some(crowns) => crowns.forms().count(),
             None => self.heights.clone().count(),
         }
     }
 
     /// How many models of each kind there are: one a shape, and in a world of woods
-    /// after those one of fewer boxes a crown.
+    /// after those one of fewer boxes a form.
     pub fn forms(&self) -> usize {
         self.count() * (1 + usize::from(self.crowns.is_some()))
     }
@@ -135,13 +135,13 @@ impl TreeShapes {
     /// Which shape a tree has: by its trunk, or in a world of woods by its crown.
     pub fn shape(&self, height: i32, look: TreeLook) -> usize {
         match &self.crowns {
-            Some(crowns) => (look.crown as usize).min(crowns.all().len() - 1),
+            Some(crowns) => crowns.form_of(look),
             None => self.index(height),
         }
     }
 
-    /// How far under its own foot the model of a tree stands, in blocks: a crown has one
-    /// model, on the tallest trunk it has.
+    /// How far under its own foot the model of a tree stands, in blocks: a form of
+    /// crown has one model, on the tallest trunk it has.
     pub fn sunk(&self, height: i32, look: TreeLook) -> i32 {
         let crown = self.crowns.as_ref().map(|crowns| crowns.get(look));
         crown.map_or(0, |crown| (crown.trunk().1 - height).max(0))

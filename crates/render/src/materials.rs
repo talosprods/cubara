@@ -301,7 +301,11 @@ pub fn mean_color_in(name: &str, palette: &Palette) -> Option<[f32; 3]> {
 fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u8>> {
     // `oak_leaves~2`: the leaves in that shade of green.
     let (file, shade) = name.split_once('~').unwrap_or((name, "0"));
-    let mut tile = read_tile(textures_dir, file)?;
+    let drawn = match file {
+        "oak_leaves" if palette.wood => LEAF_TILE,
+        _ => file,
+    };
+    let mut tile = read_tile(textures_dir, drawn)?;
     if palette.wood {
         let of_leaves = shade.parse().ok().and_then(|k: usize| LEAF_GREENS.get(k));
         match file {
@@ -327,7 +331,7 @@ fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u
     Some(tile)
 }
 
-/// **The shades of green of a wood's leaves**, each the leaves' own texture times this in
+/// **The shades of green of a wood's leaves**, each [`LEAF_TILE`] times this in
 /// linear light: as it is, warm, cool, deep. A tree has one of them, in blocks and as a
 /// model alike, and together they are the texture's own green in the mean, which is what
 /// a wood far away shows. And after those the dark under the crowns, as a wood's edge
@@ -339,6 +343,9 @@ const LEAF_GREENS: [[f32; 3]; cubara_voxel::LEAF_SHADES + 1] = [
     [0.66, 0.9, 0.86],
     [0.42, 0.34, 0.4],
 ];
+/// The texture of a wood's leaves, as green as the lone oak's in the mean: seen by the
+/// hundred the lone oak's own show their tile. PROVISIONAL.
+const LEAF_TILE: &str = "forest_leaves";
 /// The bark in a wood, lighter and greyer than a lone tree's: it stands in the shade of its
 /// crown, where the oak's own bark is a dark red post. PROVISIONAL.
 const WOOD_BARK: [f32; 3] = [2.5, 3.5, 4.9];

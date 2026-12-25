@@ -9,9 +9,9 @@
 //! that way inside its box, so a crown keeps its shade where it changes form, and it wears
 //! the same texture, so its colour.
 //!
-//! One model a crown: it stands on the tallest trunk that crown has, and a tree with a
-//! shorter one is drawn that much lower, its foot in the ground
-//! ([`TreeShapes::sunk`](crate::TreeShapes::sunk)).
+//! One model a form of crown ([`cubara_voxel::Crowns::forms`]): it stands on the tallest
+//! trunk that form has, and a tree with a shorter one is drawn that much lower, its foot in
+//! the ground ([`TreeShapes::sunk`](crate::TreeShapes::sunk)).
 
 use crate::far_trees::{StandIn, StandInBox, StandInFace};
 use crate::trees::{mark_upper, model_quads, tree_mesh, TreeModelMesh, TreeVertex};
@@ -175,7 +175,7 @@ pub fn models(
         mark_upper(&mut out);
         out
     };
-    crowns.all().iter().map(model).collect()
+    crowns.forms().map(model).collect()
 }
 
 /// The face `d` of the box, in its texture: a tile a block.
@@ -250,7 +250,7 @@ pub fn stand_ins(
         tall: (crown.trunk().1 + crown.rows().1) as f32,
         seen: SEEN_AS,
     };
-    crowns.all().iter().map(stand_in).collect()
+    crowns.forms().map(stand_in).collect()
 }
 
 #[cfg(test)]
@@ -263,7 +263,7 @@ mod tests {
         (crate::render::load_registry(), structures)
     }
 
-    /// The models of a wood: one a crown, few enough faces, all of them outwards, and as
+    /// The models of a wood: one a form of crown, few enough faces, all of them outwards, and as
     /// tall and wide as the crown is.
     #[test]
     fn a_crown_is_a_few_boxes_on_its_trunk() {
@@ -271,8 +271,8 @@ mod tests {
         let crowns = structures.woods().expect("a wood").clone();
         for hundredths in [NEAR_BY, WIDE_BY] {
             let models = models(&registry, &structures, &|_| 0, hundredths);
-            assert_eq!(models.len(), crowns.all().len());
-            for (k, (model, crown)) in models.iter().zip(crowns.all()).enumerate() {
+            assert_eq!(models.len(), crowns.forms().count());
+            for (k, (model, crown)) in models.iter().zip(crowns.forms()).enumerate() {
                 let boxes = crown.boxes_within(hundredths);
                 let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
                 assert_eq!(model.indices.len() / 6, seen + 4, "crown {k}'s faces");

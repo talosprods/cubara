@@ -118,7 +118,7 @@ pub fn density_in(gen: &WorldGen, blocks: TerrainBlocks) -> Vec<f32> {
         return density(blocks);
     };
     let square = (crate::worldgen::wood::SQUARE * crate::worldgen::wood::SQUARE) as f32;
-    let shares: Vec<f32> = wood.crowns.all().iter().map(|c| c.share() as f32).collect();
+    let shares: Vec<f32> = wood.crowns.forms().map(|c| c.share() as f32).collect();
     let all: f32 = shares.iter().sum();
     shares.iter().map(|share| share / (all * square)).collect()
 }

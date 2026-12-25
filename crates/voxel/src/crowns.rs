@@ -25,18 +25,19 @@ pub const LEAF_SHADES: usize = 4;
 /// middle from that of the trunk's topmost block.
 pub type Bunch = ((i32, i32, i32), (i32, i32, i32));
 
-/// One crown, as authored.
+/// The crowns of one form, as authored.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CrownDef {
-    /// How many trees in 100 have it, in the thick of the wood. The list goes from
+    /// How many trees in 100 have one of them, in the thick of the wood. The list goes from
     /// small to large: towards the edge of a wood the last ones thin out.
     pub share: u32,
     /// The trunk's height, least and most.
     pub trunk: (i32, i32),
     /// How far the outline strays, in 4,096ths of a ball's half width squared.
     pub ragged: u32,
-    /// Which way it strays: another number, another crown of the same bunches.
-    pub grain: u32,
+    /// Which way it strays: each number is another crown of this form, with a block more
+    /// or less here and there, so that few trees of a wood are quite alike.
+    pub grains: Vec<u32>,
     pub bunches: Vec<Bunch>,
 }
 
@@ -54,7 +55,11 @@ pub struct TreeLook {
 /// One crown, grown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crown {
+    /// Which of the forms it is one of, by the order of the file.
+    form: u8,
+    /// How many trees in 100 have its form, and in 100,000 this crown.
     share: u32,
+    own_share: u32,
     trunk: (i32, i32),
     /// The rows with leaves, lowest and highest, from the trunk's topmost block.
     rows: (i32, i32),
@@ -130,7 +135,7 @@ fn scatter(grain: u32, cell: [i32; 3]) -> u32 {
 
 /// The leaves of a crown, from the trunk's topmost block; the trunk's own column up to
 /// there is not one of them.
-fn grown(def: &CrownDef) -> BTreeSet<[i32; 3]> {
+fn grown(def: &CrownDef, grain: u32) -> BTreeSet<[i32; 3]> {
     let is_log = |[x, y, z]: [i32; 3]| x == 0 && z == 0 && y <= 0;
     let across = -CROWN_REACH..=CROWN_REACH;
     let cells: Vec<[i32; 3]> = ROWS
@@ -141,7 +146,7 @@ fn grown(def: &CrownDef) -> BTreeSet<[i32; 3]> {
         let ragged = def.ragged as i32;
         // By cells of two blocks: tufts, and not crumbs.
         let tuft = cell.map(|v| v >> 1);
-        (scatter(def.grain, tuft) % (2 * def.ragged + 1)) as i32 - ragged
+        (scatter(grain, tuft) % (2 * def.ragged + 1)) as i32 - ragged
     };
     let within = |cell: [i32; 3], &((cx, cy, cz), (rx, ry, rz)): &Bunch| {
         let part = |v: i32, c: i32, r: i32| (2 * v - c).pow(2) * 4096 / (r * r);
@@ -183,9 +188,10 @@ pub fn turned([x, z]: [i32; 2], turn: u8) -> [i32; 2] {
 }
 
 impl Crown {
-    /// `None` for one without a leaf.
-    fn of(def: &CrownDef) -> Option<Self> {
-        let cells = grown(def);
+    /// The crown of the form `def` that strays as its `n`th grain says; `None` for one
+    /// without a leaf.
+    fn of(form: usize, def: &CrownDef, n: usize) -> Option<Self> {
+        let cells = grown(def, def.grains[n]);
         let low = cells.iter().map(|c| c[1]).min()?;
         let high = cells.iter().map(|c| c[1]).max()?;
         let reach = cells.iter().map(|c| c[0].abs().max(c[2].abs())).max()?;
@@ -202,18 +208,22 @@ impl Crown {
             let top = tops.entry([x, z]).or_insert(y);
             *top = y.max(*top);
         }
-        let (sum, n) = (tops.values().sum::<i32>(), tops.len() as i32);
+        let (sum, columns) = (tops.values().sum::<i32>(), tops.len() as i32);
+        // The parts of a form's share are all of it.
+        let up_to = |n: usize| def.share * 1000 * n as u32 / def.grains.len() as u32;
         Some(Self {
+            form: form as u8,
             share: def.share,
+            own_share: up_to(n + 1) - up_to(n),
             trunk: def.trunk,
             rows: (low, high),
             reach,
             leaves,
-            mean_top: (2 * sum + n).div_euclid(2 * n),
+            mean_top: (2 * sum + columns).div_euclid(2 * columns),
         })
     }
 
-    /// How many trees in 100 have it ([`CrownDef::share`]).
+    /// How many trees in 100 have its form ([`CrownDef::share`]).
     pub fn share(&self) -> u32 {
         self.share
     }
@@ -439,12 +449,29 @@ impl Crowns {
     /// The crowns of a structure's file; `None` where it has none, or one that grows
     /// nothing.
     pub fn of(defs: &[CrownDef]) -> Option<Self> {
-        let crowns: Option<Vec<Crown>> = defs.iter().map(Crown::of).collect();
+        let each = defs.iter().enumerate().flat_map(|(form, def)| {
+            let grains = 0..def.grains.len();
+            grains.map(move |n| Crown::of(form, def, n))
+        });
+        let crowns: Option<Vec<Crown>> = each.collect();
         crowns.filter(|crowns| !crowns.is_empty()).map(Self)
     }
 
     pub fn all(&self) -> &[Crown] {
         &self.0
+    }
+
+    /// The first crown of every form: what the models are made of, whose few boxes do not
+    /// show a block more or less.
+    pub fn forms(&self) -> impl Iterator<Item = &Crown> {
+        self.0
+            .chunk_by(|a, b| a.form == b.form)
+            .map(|form| &form[0])
+    }
+
+    /// Which of the [`forms`](Self::forms) a tree of that look has.
+    pub fn form_of(&self, look: TreeLook) -> usize {
+        self.get(look).form as usize
     }
 
     /// The crown of `look`.
@@ -455,22 +482,21 @@ impl Crowns {
     /// Which crown a draw from 0 to 999 gives in a wood `thick` in 1,000: every one
     /// where it is thick, and only the small ones at its edge.
     pub fn drawn(&self, draw: u32, thick: u32) -> u8 {
-        // In thousandths of a share.
         let mut left = draw * self.drawn_from(thick) / 1000;
         for (k, crown) in self.0.iter().enumerate() {
-            if left < crown.share * 1000 {
+            if left < crown.own_share {
                 return k as u8;
             }
-            left -= crown.share * 1000;
+            left -= crown.own_share;
         }
         self.0.len() as u8 - 1
     }
 
-    /// How far down the list a wood `thick` in 1,000 draws from, in thousandths of a
-    /// share: half of it at the very edge, all of it from 600 on.
+    /// How far down the list a wood `thick` in 1,000 draws from, in their own shares: half
+    /// of it at the very edge, all of it from 600 on.
     fn drawn_from(&self, thick: u32) -> u32 {
-        let all: u32 = self.0.iter().map(|c| c.share).sum();
-        all * (500 + thick.min(600) * 500 / 600)
+        let all: u32 = self.0.iter().map(|c| c.own_share).sum();
+        all / 1000 * (500 + thick.min(600) * 500 / 600)
     }
 
     /// **How high a wood `thick` in 1,000 stands in the mean**, and where its leaves
@@ -480,7 +506,7 @@ impl Crowns {
         let all = self.drawn_from(thick) as i32;
         let (mut left, mut top, mut from) = (all, 0, 0);
         for crown in &self.0 {
-            let n = left.min(crown.share as i32 * 1000);
+            let n = left.min(crown.own_share as i32);
             // Twice the trunk's topmost block over the ground's.
             let topmost = crown.trunk.0 + crown.trunk.1;
             top += n * (topmost + 2 * crown.mean_top);
@@ -515,15 +541,25 @@ mod tests {
         oak.expect("the oak of a wood").canopy.crowns.clone()
     }
 
+    /// Every crown of the file, and the leaves it is grown of.
+    fn shipped_crowns() -> Vec<(Crown, BTreeSet<[i32; 3]>)> {
+        let crowns = Crowns::of(&shipped()).expect("crowns");
+        let grains = shipped().into_iter().flat_map(|def| {
+            let grains = def.grains.clone();
+            grains.into_iter().map(move |grain| grown(&def, grain))
+        });
+        crowns.0.into_iter().zip(grains).collect()
+    }
+
     /// **The shipped crowns are trees**: no row the outline of the one under it, a top
     /// that closes, no flat lid wider than three blocks, half of the trunk bare and
     /// room for a player under the lowest leaf.
     #[test]
     fn the_shipped_crowns_are_untidy_and_close() {
-        let defs = shipped();
-        assert!(defs.len() >= 4, "{} crowns", defs.len());
-        for (k, def) in defs.iter().enumerate() {
-            let crown = Crown::of(def).expect("leaves");
+        let (defs, crowns) = (shipped(), shipped_crowns());
+        assert!(crowns.len() >= 16, "{} crowns", crowns.len());
+        for (k, (crown, _)) in crowns.iter().enumerate() {
+            let def = &defs[crown.form as usize];
             let (low, high) = crown.rows();
             let row = |dy: i32| -> Vec<u16> {
                 let z = -CROWN_REACH..=CROWN_REACH;
@@ -565,8 +601,7 @@ mod tests {
     /// A quarter turn moves every leaf and loses none; four of them are none.
     #[test]
     fn a_turned_crown_is_the_same_crown() {
-        for def in shipped() {
-            let (crown, cells) = (Crown::of(&def).expect("leaves"), grown(&def));
+        for (crown, cells) in shipped_crowns() {
             for turn in 0..4 {
                 let (low, high) = crown.rows();
                 let bits = |dy: i32| -> u32 {
@@ -613,21 +648,29 @@ mod tests {
     /// **A few boxes are the crown from afar**: as many as its outline asks, and few.
     #[test]
     fn a_few_boxes_have_the_outline_of_the_crown() {
+        let crowns = Crowns::of(&shipped()).expect("crowns");
         let (mut faces, mut trees) = ([0; 2], 0);
-        for (k, def) in shipped().iter().enumerate() {
-            let crown = Crown::of(def).expect("leaves");
+        for (k, crown) in crowns.forms().enumerate() {
             for (i, off_by) in [NEAR_BY, WIDE_BY].into_iter().enumerate() {
                 let boxes = crown.boxes_within(off_by);
                 let (off, all) = crown.outline_off(&boxes);
                 let seen = boxes.iter().flat_map(|b| b.seen).filter(|&s| s).count();
+                // The other crowns of the form are as near to them, but for those few blocks.
+                let others = crowns.all().iter().filter(|other| other.form == crown.form);
+                let others = others.map(|other| {
+                    let (off, all) = other.outline_off(&boxes);
+                    100 * off / all
+                });
+                let furthest = others.max().expect("a crown");
                 println!(
-                    "crown {k}: {} boxes, {seen} faces, {off} of {all} off",
+                    "form {k}: {} boxes, {seen} faces, {off} of {all} off, {furthest}% at most",
                     boxes.len()
                 );
-                assert!(off * 100 <= off_by * all, "crown {k}: {off} of {all}");
-                faces[i] += (seen as u32 + 4) * def.share;
+                assert!(off * 100 <= off_by * all, "form {k}: {off} of {all}");
+                assert!(furthest <= off_by + 10, "form {k}: {furthest}%");
+                faces[i] += (seen as u32 + 4) * crown.share;
             }
-            trees += def.share;
+            trees += crown.share;
         }
         let mean = faces.map(|n| f64::from(n) / f64::from(trees));
         println!("faces a tree in the mean, trunk and all: {mean:?}");
@@ -644,7 +687,13 @@ mod tests {
         let (defs, crowns) = (shipped(), Crowns::of(&shipped()).expect("crowns"));
         let count = |thick: u32| {
             let mut n = vec![0u32; defs.len()];
-            (0..1000).for_each(|draw| n[crowns.drawn(draw, thick) as usize] += 1);
+            for crown in (0..1000).map(|draw| crowns.drawn(draw, thick)) {
+                let look = TreeLook {
+                    crown,
+                    ..TreeLook::default()
+                };
+                n[crowns.form_of(look)] += 1;
+            }
             n
         };
         for (n, def) in count(650).iter().zip(&defs) {

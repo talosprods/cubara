@@ -482,11 +482,10 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
         ["oak", "log", ..] => 2,
         _ => 0,
     };
-    // Per crown the triangles of its boxes and the trunk's four sides.
+    // Per form of crown the triangles of its boxes and the trunk's four sides.
     let models: Vec<[u64; 2]> = wood
         .crowns
-        .all()
-        .iter()
+        .forms()
         .map(|crown| {
             [NEAR_BY, WIDE_BY].map(|off_by| {
                 let boxes = crown.boxes_within(off_by);
@@ -495,7 +494,7 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
             })
         })
         .collect();
-    println!("triangles per crown as boxes, near and further out: {models:?}");
+    println!("triangles per form of crown as boxes, near and further out: {models:?}");
     let (low, high) = blocks[0].oak.expect("the game's own oak").height;
     let own = (low..=high).map(|h| oak_triangles(registry, blocks[0], h));
     println!("of the game's own oak: {:?}", own.collect::<Vec<_>>());
@@ -560,7 +559,7 @@ fn wood_census(worlds: [&World; 2], registry: &BlockRegistry, blocks: [TerrainBl
                     let model = |t: &cubara_world::mesh::NodeTree| match (on, node.node.level) {
                         (0, 3) => SILHOUETTE,
                         (0, _) => oak_triangles(registry, blocks[0], t.site.height),
-                        _ => models[t.site.look.crown as usize][usize::from(t.boxes)],
+                        _ => models[wood.crowns.form_of(t.site.look)][usize::from(t.boxes)],
                     };
                     of[4] = node.trees.iter().map(model).sum();
                     held[on].push((node.node.level as usize, lo, hi, of));

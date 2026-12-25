@@ -17,17 +17,20 @@ use super::trees::{
     compare_trees, mesh_quads, model_tree, node_under, DrawnTree, TreeQuad, MIN_TREE_AREA,
 };
 
-/// Trees with each crown.
+/// Trees with each form of crown.
 const EACH: usize = 4;
 
-/// NOT MEASURED YET, set by the first run and a little over it: how far a tree's outline
-/// may differ at 288 blocks in its worst view (as a share of it), and its colour per
-/// direction at either ring (/255).
-const OUTLINE: f64 = 0.35;
-const COLOUR: f64 = 4.0;
+/// How far a tree's outline may differ at 288 blocks in its worst view, as a share of it:
+/// a little over what is measured, which is what the two sets of boxes may be off.
+const OUTLINE: f64 = 0.3;
+/// How far its colour may differ per direction at 288 and at 512 blocks (/255), a little
+/// over what is measured. The boxes are as dim as the crown's own faces are in the mean,
+/// some of which hang under others; a square stands in the open light.
+const COLOUR: [f64; 2] = [2.5, 6.5];
 
-/// `EACH` trees of a wood with every crown, around the origin.
+/// `EACH` trees of a wood with every form of crown, around the origin.
 fn sample(setup: &Setup) -> Vec<TreeSite> {
+    let crowns = setup.structures.woods().expect("a wood");
     let blocks = setup.tree_blocks();
     let mut out: Vec<TreeSite> = Vec::new();
     for (cx, cz) in (0..64 * 64).map(|k| (k % 64 - 32, k / 64 - 32)) {
@@ -37,7 +40,7 @@ fn sample(setup: &Setup) -> Vec<TreeSite> {
             blocks,
             |x, z| gen.is_wooded(x, z),
             |site| {
-                let same = |t: &&TreeSite| t.look.crown == site.look.crown;
+                let same = |t: &&TreeSite| crowns.form_of(t.look) == crowns.form_of(site.look);
                 if out.iter().filter(same).count() < EACH {
                     out.push(site);
                 }
@@ -141,7 +144,11 @@ fn a_tree_ends_as_its_next_form() {
     let crowns = setup.structures.woods().expect("a wood").clone();
     let land = FactsCache::new(setup.tree_blocks(), &setup.registry);
     let trees = sample(&setup);
-    assert_eq!(trees.len(), crowns.all().len() * EACH, "trees of each kind");
+    assert_eq!(
+        trees.len(),
+        crowns.forms().count() * EACH,
+        "trees of each form"
+    );
     let (mut worst, mut far) = ([0f64; 2], [0f64; 6]);
     for site in trees {
         let ground = |w: i32| {
@@ -193,7 +200,7 @@ fn a_tree_ends_as_its_next_form() {
         worst[0], worst[1]
     );
     assert!(worst[0] <= OUTLINE, "the outline at 288: {:.3}", worst[0]);
-    assert!(worst[1] <= COLOUR, "the colour at 288: {:.2}", worst[1]);
+    assert!(worst[1] <= COLOUR[0], "the colour at 288: {:.2}", worst[1]);
     let far = far.into_iter().fold(0.0, f64::max);
-    assert!(far <= COLOUR, "the colour at 512: {far:.2}");
+    assert!(far <= COLOUR[1], "the colour at 512: {far:.2}");
 }
