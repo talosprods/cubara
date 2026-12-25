@@ -37,7 +37,7 @@ use super::node::KEY_SHIFT;
 use super::provisional::{ISLAND_RADIUS, ISLAND_WOBBLE};
 use super::region::{assemble_patch, cut_region, Region};
 use super::river_line::LineEnv;
-use super::steepness::{RangeSteepness, Steepness, REACH, TOP};
+use super::steepness::{RangeSteepness, Steepness, LIFTS_WITHIN, REACH, TOP};
 use super::water::{ground0_area, ClimateSource, WaterEnv};
 use super::{Window, LEVELS, MARGIN, REGION_NODES, SPACING};
 use crate::worldgen::canyon::calm::{self, Calm, Calms};
@@ -553,7 +553,26 @@ impl Maps {
         let region = cut_region(level, key.rx, key.rz, margin, &g);
         // What the finer levels can climb above each node, where a bound needs it
         // (map levels 1 and 2): worked out once, when the region is made.
-        let up = if level == 1 || level == 2 {
+        let blocks = [region.rx, region.rz].map(|r| (r as f64 + 0.5) * REGION_NODES as f64);
+        let [mx, mz] = blocks.map(|r| r * spacing);
+        let wide = REGION_NODES as f64 * spacing;
+        let mut lift: Vec<i32> = Vec::new();
+        if level > 0 && (wide > LIFTS_WITHIN || self.steep.lifts_within(&steep_near, mx, mz, wide))
+        {
+            let at = |n: &MapNode| self.steep.lift(&steep_near, level, n.x, n.z);
+            lift.extend(
+                region
+                    .grid
+                    .nodes
+                    .iter()
+                    .map(|n| (at(n) * 256.0).floor() as i32),
+            );
+            if lift.iter().all(|&l| l == 0) {
+                lift.clear();
+            }
+        }
+        // (On map level 3 a mountain's form alone, between two nodes.)
+        let up = if level == 1 || level == 2 || !lift.is_empty() {
             region
                 .grid
                 .nodes
@@ -569,7 +588,7 @@ impl Maps {
         } else {
             Vec::new()
         };
-        let ground = Ground::from_region(&region, up);
+        let ground = Ground::from_region(&region, up, lift);
         let water = region.water.clone();
         let lakes = Arc::new(region.grid.lakes.clone());
         Made {
@@ -1535,7 +1554,12 @@ impl View<'_> {
     /// region almost everywhere, so find it once and read them by index (the
     /// same nodes in the same order, so the same bits) instead of working the
     /// region out again for every one of the 25.
-    fn fit_nodes(&self, x: f64, z: f64) -> (f64, bool) {
+    /// Each is carried by a mountain's form as the column is, which `lift` blocks carry.
+    fn fit_nodes(&self, x: f64, z: f64, lift: f64) -> (f64, bool) {
+        let carried = |mut n: GroundNode| {
+            n.h += lift - n.lift;
+            n
+        };
         let sp = SPACING[self.level];
         let (i0, j0) = ((x / sp).floor() as i64 - 2, (z / sp).floor() as i64 - 2);
         let r = REGION_NODES as i64;
@@ -1548,10 +1572,10 @@ impl View<'_> {
         {
             let ground = &self.cells[rz as usize * self.nx + rx as usize].ground;
             fit_plane(sp, x, z, &mut |i, j| {
-                ground.node((li + i - i0) as usize, (lj + j - j0) as usize)
+                carried(ground.node((li + i - i0) as usize, (lj + j - j0) as usize))
             })
         } else {
-            fit_plane(sp, x, z, &mut |i, j| self.node(i, j))
+            fit_plane(sp, x, z, &mut |i, j| carried(self.node(i, j)))
         }
     }
 
@@ -1585,8 +1609,12 @@ impl View<'_> {
         z: f64,
         fold: &dyn Fn(f64, f64) -> f64,
     ) -> (f64, Option<f64>) {
+        // Every node is carried to the column along the form of the mountain it stands on:
+        // what lies between two nodes is the mountain's own flank, and its top is a point on
+        // every map level.
+        let lift = self.maps.steep.lift(&self.steep_near, self.level, x, z);
         let (t, coast) = match self.maps.steep.rock().filter(|_| self.level >= 2) {
-            None => self.fit_nodes(x, z),
+            None => self.fit_nodes(x, z, lift),
             Some(stack) => {
                 // The plane is fitted through the nodes' R (the height within the
                 // stack) and turned back with the tilt of the column itself:
@@ -1594,7 +1622,7 @@ impl View<'_> {
                 const R_UNIT: f64 = 256.0 * 65536.0;
                 let (r, coast) = fit_plane(SPACING[self.level], x, z, &mut |i, j| {
                     let mut n = self.node(i, j);
-                    let h = (n.h * 256.0).round() as i64;
+                    let h = ((n.h - n.lift + lift) * 256.0).round() as i64;
                     n.h = stack.r(h - n.tilt as i64) as f64 / R_UNIT;
                     n
                 });

@@ -14,7 +14,7 @@
 use super::gradient::gradient_noise;
 use super::land::LandSampler;
 use super::node::{wet_state, MapNode, NodeWater, KEY_MASK, KEY_SHIFT};
-use super::steepness::Steepness;
+use super::steepness::{Steepness, LIFTS_WITHIN};
 use super::water::{QEND, QSTART};
 use super::SPACING;
 
@@ -247,7 +247,10 @@ pub fn river_line<S: Steepness>(
         } else {
             aa
         };
-        let (x, z) = line_place(env.seed, level, from, node, &ends, t);
+        let (mut x, mut z) = line_place(env.seed, level, from, node, &ends, t);
+        if level == 0 {
+            (x, z) = env.steep.round_a_mountain(env.near, x, z);
+        }
         let (q, w) = water.map_or((0, 0), |lw| lw.at(t));
         out.push(LinePoint {
             x,
@@ -259,6 +262,20 @@ pub fn river_line<S: Steepness>(
             w,
         });
     }
+
+    // How high a mountain's form carries each point, 1/256 block; empty where nothing does.
+    let middle = out[steps / 2];
+    let long = out.iter().fold(0.0f64, |far, p| {
+        far.max((p.x - middle.x).abs() + (p.z - middle.z).abs())
+            .min(LIFTS_WITHIN)
+    });
+    let lift: Vec<i64> = if level > 0 && env.steep.lifts_within(env.near, middle.x, middle.z, long)
+    {
+        let at = |p: &LinePoint| (env.steep.lift(env.near, level, p.x, p.z) * 256.0).floor();
+        out.iter().map(|p| at(p) as i64).collect()
+    } else {
+        Vec::new()
+    };
 
     // Heights: from the key where the line starts to the key where it ends,
     // spread in proportion to the cost of the climb along each piece.
@@ -301,16 +318,30 @@ pub fn river_line<S: Steepness>(
         for i in i0..=i1 {
             let t = (i - i0) as f64 / (i1 - i0) as f64;
             let f = if tot > 0.0 { cum[i - i0] / tot } else { t };
+            // On a mountain a river falls as the form does: both ends are carried to the
+            // place, and what is left of the drop is spread.
+            let carried = |k: usize, h: i64| lift.get(i).map_or(h, |l| h - lift[k] + l);
+            let (g0, g1) = (carried(i0, h0), carried(i1, h1));
             out[i].h = match rock {
                 Some((stack, tm, r0, r1)) if i != i0 && i != i1 => {
                     // The fraction of the drop is taken in whole 1/256 blocks of R,
                     // the one rounding the plain line has: with every hardness 1
                     // the line is the plain one to the last unit.
+                    let (r0, r1) = if lift.is_empty() {
+                        (r0, r1)
+                    } else {
+                        (stack.r(g0 - tm), stack.r(g1 - tm))
+                    };
                     let drop = ((r0 - r1) as f64 * f / 65536.0) as i64;
                     (tm + stack.rinv(r0 - (drop << 16))).min(h0).max(h1)
                 }
-                _ => h0 - ((h0 - h1) as f64 * f) as i64,
+                _ => g0 - ((g0 - g1) as f64 * f) as i64,
             };
+            if !lift.is_empty() {
+                // It never runs up over a ridge: it cuts through, and ends where it ends.
+                let above = if i > i0 { out[i - 1].h } else { h0 };
+                out[i].h = out[i].h.min(above).max(h1);
+            }
             out[i].s = s0 - ((s0 - s1) as f64 * t) as i64;
         }
     };

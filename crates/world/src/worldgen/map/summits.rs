@@ -1,14 +1,16 @@
 //! Summits that stand alone, and patches of steep hills (#357, `docs/MOUNTAINS.md` §8.1).
 //!
 //! Ranges, rings and plain land change over tens of kilometres, so a walk of hours
-//! sees one kind of ground and no goal. Two more reasons for land to be steep fill
-//! that in, both as every other one is: a larger number for the climb, so the
-//! mountain, its rivers and the way up all come from the one rule.
+//! sees one kind of ground and no goal. Two things fill that in.
 //!
-//! - **A summit** is a place, round or long, where map levels 1 to 3 climb steeply, the
-//!   more so the nearer its middle. Its middle is a node of map level 1, which is where
-//!   the climb gives the land its height. Every cell has one that has a place for it, and
-//!   no two cells side by side have the same kind ([`KINDS`]).
+//! - **A summit** is a mountain with a form of its own: ridges that run down from one
+//!   point, hollows between them, flanks that grow steeper toward the top
+//!   ([`Summit::form`]). It *carries* the land: every map level climbs the same form on
+//!   top of what the land costs it ([`Steepness::lift`](super::steepness::Steepness::lift)),
+//!   so its rivers and its place in the far terrain follow from the one climb, and all
+//!   levels have the same mountain to the block. A summit that was only a place with a
+//!   steeper climb had none of that: each map level added up its own way to the middle, they
+//!   disagreed there, and the top came out broad and flat.
 //! - **A patch of steep hills** is where a slow noise is high: map levels 2 and 3
 //!   climb steeply there, which makes the hills themselves steep and leaves the
 //!   height of the country alone. There is none where a world starts ([`GENTLE`]).
@@ -37,72 +39,167 @@ pub(super) const OFF_RANGES: f64 = 0.3;
 /// some kilometres from there, and not on the foot of a mountain.
 pub(super) const OFF_THE_START: f64 = 15_000.0;
 
+/// A ridge that runs down from a summit's top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ridge {
+    /// The way it runs, a unit vector.
+    pub way: [f64; 2],
+    /// How far out its foot lies, as a share of the summit's.
+    pub reach: f64,
+    /// How wide it is: the sine of the angle at which it has gone over into the hollow.
+    pub wide: f64,
+}
+
 /// One kind of summit: how it looks from far.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kind {
-    /// The radius, blocks: of a long one the mean of its two.
-    pub radius: f64,
-    /// How many times as long as wide it is.
-    pub long: f64,
-    /// How steep, as a share of [`SUMMIT`].
-    pub steep: f64,
+    /// How high it stands over the land that carries it, blocks.
+    pub high: f64,
+    /// How far out its foot lies, in heights.
+    pub foot: f64,
+    /// How much steeper its flanks grow toward the top: 0 as a parabola, 1 as a cubic.
+    pub hollow: f64,
+    /// How far out the foot lies between two ridges, as a share.
+    pub between: f64,
+    pub ridges: &'static [Ridge],
+    /// A second head along the first ridge: how far out, as a share of the foot, and how
+    /// high beside the first. `None`: one head.
+    pub second: Option<[f64; 2]>,
 }
 
-/// The kinds: the great one, the horn, the long crest, the broad one, the least one.
+const fn ridge(way: [f64; 2], reach: f64, wide: f64) -> Ridge {
+    Ridge { way, reach, wide }
+}
+
+/// The kinds: the horn, the ridge with two heads, the steep front with a long back, the great
+/// one, the small sharp one.
 pub const KINDS: [Kind; 5] = [
     Kind {
-        radius: 5_600.0,
-        long: 1.0,
-        steep: 1.0,
+        high: 950.0,
+        foot: 2.9,
+        hollow: 0.6,
+        between: 0.75,
+        ridges: &[
+            ridge([1.0, 0.0], 1.30, 0.75),
+            ridge([-0.2588190451, 0.9659258263], 1.12, 0.70),
+            ridge([-0.7660444431, -0.6427876097], 1.32, 0.75),
+        ],
+        second: None,
     },
     Kind {
-        radius: 3_400.0,
-        long: 1.0,
-        steep: 1.0,
+        high: 850.0,
+        foot: 2.9,
+        hollow: 0.5,
+        between: 0.75,
+        ridges: &[
+            ridge([1.0, 0.0], 1.35, 0.60),
+            ridge([-1.0, 0.0], 1.30, 0.60),
+            ridge([0.1736481777, 0.984807753], 1.0, 0.60),
+            ridge([-0.2588190451, -0.9659258263], 1.05, 0.60),
+        ],
+        second: Some([0.42, 0.80]),
     },
     Kind {
-        radius: 4_200.0,
-        long: 1.7,
-        steep: 0.95,
+        high: 900.0,
+        foot: 2.9,
+        hollow: 0.4,
+        between: 0.62,
+        ridges: &[
+            ridge([1.0, 0.0], 1.65, 0.90),
+            ridge([0.2079116908, 0.9781476007], 1.0, 0.60),
+            ridge([0.2419218956, -0.9702957263], 1.05, 0.60),
+        ],
+        second: None,
     },
     Kind {
-        radius: 5_000.0,
-        long: 1.2,
-        steep: 0.8,
+        high: 1_050.0,
+        foot: 3.2,
+        hollow: 0.6,
+        between: 0.82,
+        ridges: &[
+            ridge([1.0, 0.0], 1.25, 0.55),
+            ridge([0.3090169944, 0.9510565163], 1.1, 0.55),
+            ridge([-0.7660444431, 0.6427876097], 1.3, 0.55),
+            ridge([-0.8191520443, -0.5735764364], 1.15, 0.55),
+            ridge([0.3420201433, -0.9396926208], 1.2, 0.55),
+        ],
+        second: None,
     },
     Kind {
-        radius: 3_600.0,
-        long: 1.4,
-        steep: 0.85,
+        high: 560.0,
+        foot: 2.8,
+        hollow: 0.6,
+        between: 0.75,
+        ridges: &[
+            ridge([1.0, 0.0], 1.35, 0.80),
+            ridge([-0.8660254038, 0.5], 1.2, 0.80),
+        ],
+        second: None,
     },
 ];
+/// The most ridges a kind has.
+const MOST_RIDGES: usize = 5;
+/// How much higher and wider a summit in the middle of a young range is than one on plain
+/// land: it has to stand out from the crest.
+const IN_A_RANGE: f64 = 0.35;
+/// How far a slow noise bends the ridges, as a share of the foot, and how long its waves are.
+/// It moves nothing at the top.
+const BEND: f64 = 0.13;
+const BEND_WAVES: f64 = 0.6;
+/// The most the bend can move a place, in [`BEND`]s: two values of a noise of at most 1.2.
+const BEND_MOST: f64 = 2.4;
+/// How near a summit's top a trunk river comes at most, as a share of its foot
+/// ([`Summit::round`]).
+const ROUND: f64 = 0.7;
+/// The steepest a summit's own flank is, blocks up per block: what a bound adds between two
+/// nodes.
+pub(super) const STEEPEST: f64 = 2.0;
 
-/// How steep the steepest summit's middle is, per map level (as `YOUNG` of the ranges). Map
-/// level 0 has no part: a summit is smaller than one of its nodes.
+/// How steep the climb is on a summit beside its own form, per map level: the spurs and
+/// gullies of its flanks. Map levels 1 and 2 climb it alike, so that the line that comes
+/// from the top lies as high as the flank beside it.
 ///
 /// **Map level 3 climbs twice as steeply as map level 2, or more**, as in the ranges.
 /// Where it does not, a node's cheapest climb starts at a low river far off and not at
-/// the high one beside it, and a region depends on more nodes than its window holds: at
-/// 0.7, 1.1 and 1.2 one region in seven on a summit came out other than from a larger
-/// window (`the_same_nodes_from_two_windows_with_summits`).
-pub const SUMMIT: [f64; LEVELS] = [0.0, 0.6, 0.85, 1.8];
-const _: () = assert!(SUMMIT[3] >= 2.0 * SUMMIT[2] && HILLS[3] >= 2.0 * HILLS[2]);
-/// The share of the radius that is as steep as the middle.
-const CORE: f64 = 0.05;
-/// How far a noise bends a summit's foot in and out, as a share of the distance.
-const BEND: f64 = 0.4;
-/// No summit reaches further than this many radii: the noise lies within -1 and 1.
-const REACH: f64 = 1.0 / (1.0 - BEND);
+/// the high one beside it, and a region depends on more nodes than its window holds
+/// (`the_same_nodes_from_two_windows_with_summits`).
+pub const FLANK: [f64; LEVELS] = [0.0, 0.05, 0.05, 0.5];
+const _: () = assert!(FLANK[3] >= 2.0 * FLANK[2] && HILLS[3] >= 2.0 * HILLS[2]);
+/// How far up a summit its flank has taken over from the land it stands on, as a share of its
+/// height.
+const TAKES_OVER: f64 = 0.12;
+/// The part of a flank's steepness that is left at the top, which is a point and no knob, and
+/// how far up it begins to fade.
+const AT_THE_TOP: f64 = 0.3;
+const FADES_FROM: f64 = 0.55;
+
 /// No summit reaches half a cell: a place looks at the cells on its own side alone
-/// ([`first_cell`]). The kinds are no steeper than [`SUMMIT`].
+/// ([`first_cell`]).
 const _: () = {
     let mut k = 0;
     while k < KINDS.len() {
-        let (r, long) = (KINDS[k].radius * REACH, KINDS[k].long);
-        assert!(r * r * long < 0.25 * CELL * CELL && KINDS[k].steep <= 1.0);
+        let kind = &KINDS[k];
+        assert!(kind.ridges.len() <= MOST_RIDGES);
+        let foot = kind.high * HIGHER * (1.0 + IN_A_RANGE) * kind.foot;
+        let mut out = kind.between;
+        let mut r = 0;
+        while r < kind.ridges.len() {
+            if kind.ridges[r].reach * LONGER > out {
+                out = kind.ridges[r].reach * LONGER;
+            }
+            r += 1;
+        }
+        let second = match kind.second {
+            Some([at, _]) => at,
+            None => 0.0,
+        };
+        assert!(foot * (out + second + BEND * BEND_MOST) < 0.5 * CELL);
         k += 1;
     }
 };
+/// How much higher than its kind a summit is at most, and a ridge longer.
+const HIGHER: f64 = 1.1;
+const LONGER: f64 = 1.08;
 
 /// The size of the patches of steep hills, blocks.
 const HILLS_SIZE: f64 = 6_000.0;
@@ -115,28 +212,46 @@ pub const GENTLE: [f64; 2] = [2_000.0, 5_000.0];
 /// How steep such hills are, per map level.
 pub const HILLS: [f64; LEVELS] = [0.0, 0.0, 0.25, 0.8];
 
+/// A place where a summit may stand: a node of map level 1.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place {
+    pub x: f64,
+    pub z: f64,
+    node: [i64; 2],
+    kind: usize,
+}
+
 /// A summit that stands alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Summit {
-    /// Its middle, blocks.
+    /// Its top, blocks.
     pub x: f64,
     pub z: f64,
-    pub kind: Kind,
-    /// The way its long side runs, a unit vector.
-    pub along: [f64; 2],
+    /// Which of the [`KINDS`] it is.
+    pub kind: usize,
+    /// How high it carries the land at its top, blocks.
+    pub high: f64,
+    /// How far out its foot lies, blocks: a ridge's further, a hollow's nearer.
+    pub foot: f64,
+    /// Its ridges as they lie on the land, as many as its kind has.
+    ridges: [Ridge; MOST_RIDGES],
+    /// The bend's two noises at the top, so that it moves nothing there.
+    still: [f64; 2],
+    /// No place further than this from its top is carried, blocks.
+    reach: f64,
 }
 
 impl Summit {
     /// The kind of the summit of cell `(i, j)`: another one than in each of the eight cells
     /// round it, whose numbers here differ from its own by 1, 2 or 3 of five.
-    fn kind_of(seed: u64, i: i64, j: i64) -> Kind {
+    fn kind_of(seed: u64, i: i64, j: i64) -> usize {
         let first = (hash(seed + salts::SUMMIT, 0, 0) % KINDS.len() as u64) as i64;
-        KINDS[(first + i + 2 * j).rem_euclid(KINDS.len() as i64) as usize]
+        (first + i + 2 * j).rem_euclid(KINDS.len() as i64) as usize
     }
 
-    /// The summits cell `(i, j)` may have, the first that has room is the one it has: a
-    /// function of the seed and the cell.
-    pub(super) fn tried(seed: u64, i: i64, j: i64) -> impl Iterator<Item = Self> {
+    /// The places cell `(i, j)` may have its summit at, the first that has room is the one:
+    /// a function of the seed and the cell.
+    pub(super) fn tried(seed: u64, i: i64, j: i64) -> impl Iterator<Item = Place> {
         let kind = Self::kind_of(seed, i, j);
         (0..TRIES).map(move |k| {
             let h = hash3(seed + salts::SUMMIT, i, k + 1, j);
@@ -144,33 +259,143 @@ impl Summit {
                 let at = cell as f64 + MARGIN + (1.0 - 2.0 * MARGIN) * at;
                 (at * CELL / SPACING[1]).floor() as i64
             };
-            let (gx, gz) = (node(i, lo01(h)), node(j, hi01(h)));
-            let (x, z) = node_position(seed, 1, gx, gz, SPACING[1]);
-            let turned = hash(seed + salts::SUMMIT, gx, gz);
-            let (ax, az) = (lo01(turned) - 0.5, hi01(turned) - 0.5);
-            let l = (ax * ax + az * az).sqrt();
-            let along = if l > 1e-3 {
-                [ax / l, az / l]
-            } else {
-                [1.0, 0.0]
-            };
-            Self { x, z, kind, along }
+            let node = [node(i, lo01(h)), node(j, hi01(h))];
+            let (x, z) = node_position(seed, 1, node[0], node[1], SPACING[1]);
+            Place { x, z, node, kind }
         })
     }
 
-    /// How far up the summit a place lies, 0 off it to 1 in the middle of a steepest one.
-    pub fn weight(&self, seed: u64, x: f64, z: f64) -> f64 {
-        let (dx, dz, [ax, az]) = (x - self.x, z - self.z, self.along);
-        let (r, stretch) = (self.kind.radius, self.kind.long.sqrt());
-        let (u, w) = ((dx * ax + dz * az) / stretch, (dz * ax - dx * az) * stretch);
-        let d = (u * u + w * w).sqrt() / r;
-        if d >= REACH {
-            return 0.0;
+    /// The summit at `place`, where a range weighs `range` (0 on plain land, 1 in the middle
+    /// of a young range).
+    pub(super) fn at(seed: u64, place: Place, range: f64) -> Self {
+        let kind = &KINDS[place.kind];
+        let [gx, gz] = place.node;
+        let turned = hash(seed + salts::SUMMIT, gx, gz);
+        let (ax, az) = (lo01(turned) - 0.5, hi01(turned) - 0.5);
+        let l = (ax * ax + az * az).sqrt();
+        let [ax, az] = if l > 1e-3 {
+            [ax / l, az / l]
+        } else {
+            [1.0, 0.0]
+        };
+        // Its own height and ridges within its kind, and half of them mirrored: no two
+        // of a kind look the same.
+        let own = hash3(seed + salts::SUMMIT, gx, -1, gz);
+        let side = if own & 1 == 0 { 1.0 } else { -1.0 };
+        let high = kind.high * (2.0 - HIGHER + 2.0 * (HIGHER - 1.0) * hi01(own));
+        let high = high * (1.0 + IN_A_RANGE * range);
+        let foot = high * kind.foot;
+        let mut ridges = [ridge([1.0, 0.0], 0.0, 1.0); MOST_RIDGES];
+        for (k, (to, from)) in ridges.iter_mut().zip(kind.ridges).enumerate() {
+            let long = lo01(hash3(seed + salts::SUMMIT, gx, -2 - k as i64, gz));
+            let [wx, wz] = [from.way[0], side * from.way[1]];
+            *to = Ridge {
+                way: [wx * ax - wz * az, wx * az + wz * ax],
+                reach: from.reach * (2.0 - LONGER + 2.0 * (LONGER - 1.0) * long),
+                wide: from.wide,
+            };
         }
-        let bend = gradient_noise(seed + salts::SUMMIT_FOOT, x / r * 1.7, z / r * 1.7);
-        let d = d * (1.0 + BEND * bend);
-        self.kind.steep * smooth((1.0 - d) / (1.0 - CORE))
+        let second = kind.second.map_or(0.0, |[at, _]| at);
+        let out = ridges.iter().fold(1.0f64, |out, r| out.max(r.reach));
+        let mut summit = Self {
+            x: place.x,
+            z: place.z,
+            kind: place.kind,
+            high,
+            foot,
+            ridges,
+            still: [0.0; 2],
+            reach: foot * (out + second + BEND * BEND_MOST),
+        };
+        summit.still = summit.bend(seed, summit.x, summit.z);
+        summit
     }
+
+    /// Whether it may carry a place within `within` blocks of `(x, z)`.
+    pub fn reaches(&self, x: f64, z: f64, within: f64) -> bool {
+        let (dx, dz, out) = (x - self.x, z - self.z, self.reach + within);
+        dx * dx + dz * dz < out * out
+    }
+
+    /// Where a trunk river that would run through a place runs instead: what lies within twice
+    /// [`ROUND`] of the top is pushed out, the top itself to [`ROUND`], so that the river goes
+    /// round the mountain and does not cut it in two.
+    pub(super) fn round(&self, x: f64, z: f64) -> (f64, f64) {
+        let (dx, dz, least) = (x - self.x, z - self.z, ROUND * self.foot);
+        let d = (dx * dx + dz * dz).sqrt();
+        let left = 1.0 - d / (2.0 * least);
+        if left <= 0.0 || d < 1e-6 {
+            return (x, z);
+        }
+        let by = (d + least * left * left) / d;
+        (self.x + dx * by, self.z + dz * by)
+    }
+
+    /// How far up the summit a place lies, 0 off it to 1 at its top, and how near the crest of
+    /// a ridge, 0 in a hollow to 1 on the crest.
+    pub fn form(&self, seed: u64, x: f64, z: f64) -> (f64, f64) {
+        if !self.reaches(x, z, 0.0) {
+            return (0.0, 0.0);
+        }
+        let bent = self.bend(seed, x, z);
+        let (dx, dz) = (
+            x - self.x + BEND * self.foot * (bent[0] - self.still[0]),
+            z - self.z + BEND * self.foot * (bent[1] - self.still[1]),
+        );
+        let head = self.head(dx, dz, 1.0);
+        let Some([at, share]) = KINDS[self.kind].second else {
+            return head;
+        };
+        let [wx, wz] = self.ridges[0].way;
+        let (ox, oz) = (at * self.foot * wx, at * self.foot * wz);
+        let other = self.head(dx - ox, dz - oz, share);
+        if other.0 > head.0 {
+            other
+        } else {
+            head
+        }
+    }
+
+    /// The two noises that bend it at a place.
+    fn bend(&self, seed: u64, x: f64, z: f64) -> [f64; 2] {
+        let l = BEND_WAVES * self.foot;
+        let noise = |salt: u64| gradient_noise(seed + salt, x / l, z / l);
+        [noise(salts::SUMMIT_FOOT), noise(salts::SUMMIT_BEND)]
+    }
+
+    /// One head, `share` of the summit's size, at `(dx, dz)` from its top: how far up and how
+    /// near a crest, as [`form`](Self::form).
+    fn head(&self, dx: f64, dz: f64, share: f64) -> (f64, f64) {
+        let kind = &KINDS[self.kind];
+        let d = (dx * dx + dz * dz).sqrt();
+        if d < 1e-6 {
+            return (share, 1.0);
+        }
+        let (ux, uz) = (dx / d, dz / d);
+        let (mut out, mut crest) = (kind.between, 0.0f64);
+        for r in &self.ridges[..kind.ridges.len()] {
+            if ux * r.way[0] + uz * r.way[1] <= 0.0 {
+                continue;
+            }
+            let near = clamp01(1.0 - (ux * r.way[1] - uz * r.way[0]).abs() / r.wide);
+            // An edge on the crest, and eased out into the hollow.
+            let near = near * (0.5 + 0.5 * near);
+            out = out.max(kind.between + (r.reach - kind.between) * near);
+            crest = crest.max(near);
+        }
+        let up = clamp01(1.0 - d / (self.foot * share * out));
+        let up = up * up * (1.0 - kind.hollow + kind.hollow * up);
+        (share * up, crest)
+    }
+}
+
+/// The steepness of map level `level` where the land has `s` and a summit's
+/// [`form`](Summit::form) is `(up, crest)`: its flank's own from a little way up. The ridges
+/// cost more than the hollows, so the streams run in the hollows. `shore` as in [`raised`].
+pub(super) fn on_the_flank(level: usize, shore: f64, s: f64, (up, crest): (f64, f64)) -> f64 {
+    let fade = 1.0 - (1.0 - AT_THE_TOP) * smooth((up - FADES_FROM) / (1.0 - FADES_FROM));
+    let flank = FLANK[level] * shore * (0.7 + 0.6 * crest) * fade;
+    s + smooth(up / TAKES_OVER) * (flank - s)
 }
 
 /// The first of the two cells along an axis whose summits can cover a place at `v`: those
@@ -186,12 +411,11 @@ pub fn hills_weight(seed: u64, x: f64, z: f64) -> f64 {
     smooth((n - HILLS_FROM) / (HILLS_WHOLE - HILLS_FROM)) * smooth(off_the_start)
 }
 
-/// The steepness `s` of map level `level` where a summit asks for the share `peak` of its
-/// steepest and steep hills for the share `hills` of theirs: raised, never lowered. `shore`
-/// is the part of a steepness the distance to the sea leaves.
-pub(super) fn raised(level: usize, shore: f64, s: f64, peak: f64, hills: f64) -> f64 {
-    let up = |s: f64, share: f64, most: f64| s + share * (most * shore - s).max(0.0);
-    up(up(s, peak, SUMMIT[level]), hills, HILLS[level])
+/// The steepness `s` of map level `level` where steep hills ask for the share `hills` of
+/// theirs: raised, never lowered. `shore` is the part of a steepness the distance to the sea
+/// leaves.
+pub(super) fn raised(level: usize, shore: f64, s: f64, hills: f64) -> f64 {
+    s + hills * (HILLS[level] * shore - s).max(0.0)
 }
 
 fn smooth(x: f64) -> f64 {

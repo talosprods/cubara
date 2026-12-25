@@ -15,7 +15,7 @@ use super::land::{Field, IslandKind};
 use super::land::{LandField, LandRules};
 use super::provisional::{GROUP_STEEP, ISLAND_STEEP};
 use super::rock::{fault, fold_tilt, Stack};
-use super::summits::{self, Summit, HILLS, SUMMIT};
+use super::summits::{self, Summit, FLANK, HILLS, STEEPEST};
 use super::{LEVELS, SPACING};
 
 /// What the climb asks of the land. A pure function of the seed it was made
@@ -90,12 +90,46 @@ pub trait Steepness: Send + Sync {
         // Hard layers climb steeper than the table: a cost buys up to the
         // hardest layer's factor in blocks (§12.15).
         REACH * sum * self.rock().map_or(1.0, Stack::max_hardness)
+            + self.lift_above(near, level, x, z)
+    }
+
+    /// The most [`lift`](Self::lift) rises above a node of map level `level` at `(x, z)` before
+    /// the next node, blocks: what the nodes of that level do not say themselves.
+    fn lift_above(&self, _near: &Self::Near, _level: usize, _x: f64, _z: f64) -> f64 {
+        0.0
     }
 
     /// Whether a closed basin may start at `(x, z)`. Basins start on plains: a
     /// range answers `false` where it rises.
     fn allows_basin(&self, near: &Self::Near, x: f64, z: f64) -> bool;
+
+    /// How high a mountain with a form of its own carries the land at a place, blocks, from
+    /// map level 1 on: an exact function of the place, the same on every level.
+    ///
+    /// The climb goes up it on top of what the land costs, and never down it for free
+    /// ([`climb`](super::climb::climb)); what lies between two nodes or along a river's
+    /// line goes the way the form goes, not straight. 0 is land that carries itself.
+    fn lift(&self, _near: &Self::Near, _level: usize, _x: f64, _z: f64) -> f64 {
+        0.0
+    }
+
+    /// Where a trunk river that would run through `(x, z)` runs instead: round the foot of a
+    /// mountain that stands there, not through it. A smooth bend of the map, so the lines
+    /// still meet where they met and cross nowhere.
+    fn round_a_mountain(&self, _near: &Self::Near, x: f64, z: f64) -> (f64, f64) {
+        (x, z)
+    }
+
+    /// Whether any place within `within` blocks of `(x, z)` may be carried (at most
+    /// [`LIFTS_WITHIN`]): where the answer is `false`, [`lift`](Self::lift) is 0 there.
+    fn lifts_within(&self, _near: &Self::Near, _x: f64, _z: f64, _within: f64) -> bool {
+        false
+    }
 }
+
+/// How far round a place [`Steepness::lifts_within`] can look, blocks: a summit further off
+/// may stand in a cell it does not ask.
+pub const LIFTS_WITHIN: f64 = 7_000.0;
 
 /// How much of the spacing of the level above a finer level's river climbs above
 /// the coarser line it starts from, at most (a finer climb starts at a line of
@@ -107,7 +141,7 @@ pub const REACH: f64 = 0.85;
 
 /// The steepest a stream can be on any land per map level: the young range or
 /// the ring at its roughest (the local variation reaches 1.28), or plain land
-/// at its hilliest (1.95 times the table), or the middle of a summit.
+/// at its hilliest (1.95 times the table). A summit's flank and steep hills are gentler.
 pub const TOP: [f64; 4] = top_table();
 
 const fn top_table() -> [f64; 4] {
@@ -121,9 +155,7 @@ const fn top_table() -> [f64; 4] {
         } * 1.28;
         let p = PLAIN[l] * 1.95;
         out[l] = if r > p { r } else { p };
-        if SUMMIT[l] > out[l] {
-            out[l] = SUMMIT[l];
-        }
+        assert!(out[l] > 1.3 * FLANK[l] && out[l] > HILLS[l]);
         l += 1;
     }
     out
@@ -337,11 +369,16 @@ impl<T: Copy> Slots<T> {
 
     /// What cell `(i, j)` holds, which `make` finds.
     fn get(&self, i: i64, j: i64, make: impl FnOnce() -> T) -> T {
+        self.read(i, j, make, |held| *held)
+    }
+
+    /// `of` what cell `(i, j)` holds, read where it lies.
+    fn read<R>(&self, i: i64, j: i64, make: impl FnOnce() -> T, of: impl FnOnce(&T) -> R) -> R {
         let (di, dj) = (i - self.first.0, j - self.first.1);
         if di >= 0 && dj >= 0 && di < self.size.0 && dj < self.size.1 {
-            *self.slots[(dj * self.size.0 + di) as usize].get_or_init(make)
+            of(self.slots[(dj * self.size.0 + di) as usize].get_or_init(make))
         } else {
-            make()
+            of(&make())
         }
     }
 }
@@ -409,20 +446,21 @@ impl RangeSteepness {
         r: (f64, f64, f64, f64, f64),
     ) -> f64 {
         let s = Self::steep_of(level, coast, r);
-        if !self.summits {
+        if !self.summits || level == 0 {
             return s;
         }
-        let peak = if SUMMIT[level] > 0.0 {
-            self.summit_weight(near, x, z)
-        } else {
-            0.0
-        };
+        let (shore, form) = (shore(level, coast), self.summit_form(near, x, z).1);
         let hills = if HILLS[level] > 0.0 {
             summits::hills_weight(self.seed, x, z)
         } else {
             0.0
         };
-        summits::raised(level, shore(level, coast), s, peak, hills)
+        let s = summits::raised(level, shore, s, hills);
+        if form.0 > 0.0 {
+            summits::on_the_flank(level, shore, s, form)
+        } else {
+            s
+        }
     }
 
     /// The summit of cell `(i, j)` of [`summits::CELL`]: the first of those it may have that
@@ -431,32 +469,72 @@ impl RangeSteepness {
         if let Some(found) = self.shared.lock().unwrap().summits.get(&(i, j)) {
             return *found;
         }
-        let found = Summit::tried(self.seed, i, j).find(|s| self.has_room(s));
+        let found = Summit::tried(self.seed, i, j).find_map(|at| self.with_room(at));
         self.shared.lock().unwrap().summits.insert((i, j), found);
         found
     }
 
-    /// Whether a summit may stand where `s` has its middle: on land, off the ranges and the
+    /// The summit at `at` if one may stand there: on land all round, off the ranges and the
     /// plateaus, and not where a world starts.
-    fn has_room(&self, s: &Summit) -> bool {
-        let (x, z) = (s.x, s.z);
+    fn with_room(&self, at: summits::Place) -> Option<Summit> {
+        let (x, z) = (at.x, at.z);
         let near = self.near([x, z], [x, z]);
-        (x * x + z * z).sqrt() >= summits::OFF_THE_START
-            && self.relief(&near, x, z).0 <= summits::OFF_RANGES
-            && self.ring(&near, x / 1000.0, z / 1000.0) == (0.0, 0.0)
-            && self.shared.lock().unwrap().land.seas(x, z).0 >= summits::ON_LAND
+        let range = self.relief(&near, x, z).0;
+        if (x * x + z * z).sqrt() < summits::OFF_THE_START
+            || range > summits::OFF_RANGES
+            || self.ring(&near, x / 1000.0, z / 1000.0) != (0.0, 0.0)
+        {
+            return None;
+        }
+        let summit = Summit::at(self.seed, at, 0.0);
+        let shared = self.shared.lock().unwrap();
+        let dry = |x: f64, z: f64, least: f64| shared.land.seas(x, z).0 >= least;
+        let round = RING_DIRECTIONS.iter().step_by(4);
+        let on_land = dry(x, z, summits::ON_LAND)
+            && round
+                .map(|(gx, gz)| (x + summit.foot * gx, z + summit.foot * gz))
+                .all(|(x, z)| dry(x, z, 0.0));
+        on_land.then_some(summit)
     }
 
-    /// How far a place lies up a summit, 0 off it to 1 in the middle of a steepest one.
-    pub fn summit_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
-        let (i0, j0) = (summits::first_cell(x), summits::first_cell(z));
-        let mut most = 0.0f64;
-        for (i, j) in [(i0, j0), (i0 + 1, j0), (i0, j0 + 1), (i0 + 1, j0 + 1)] {
-            if let Some(s) = near.summits.get(i, j, || self.summit(i, j)) {
-                most = most.max(s.weight(self.seed, x, z));
-            }
+    /// `each` of the summits that may carry a place within `within` blocks of `(x, z)`.
+    fn summits_by(
+        &self,
+        near: &RangeNear,
+        (x, z): (f64, f64),
+        within: f64,
+        mut each: impl FnMut(&Summit),
+    ) {
+        if !self.summits {
+            return;
         }
+        let (i0, j0) = (summits::first_cell(x), summits::first_cell(z));
+        for (i, j) in [(i0, j0), (i0 + 1, j0), (i0, j0 + 1), (i0 + 1, j0 + 1)] {
+            let make = || self.summit(i, j);
+            near.summits.read(i, j, make, |held| {
+                if let Some(s) = held.as_ref().filter(|s| s.reaches(x, z, within)) {
+                    each(s);
+                }
+            });
+        }
+    }
+
+    /// How high a summit carries the land at a place, blocks, and its [`form`](Summit::form)
+    /// there: the highest, where two meet.
+    fn summit_form(&self, near: &RangeNear, x: f64, z: f64) -> (f64, (f64, f64)) {
+        let mut most = (0.0, (0.0, 0.0));
+        self.summits_by(near, (x, z), 0.0, |s| {
+            let form = s.form(self.seed, x, z);
+            if s.high * form.0 > most.0 {
+                most = (s.high * form.0, form);
+            }
+        });
         most
+    }
+
+    /// How far up a summit a place lies, 0 off it to 1 at its top.
+    pub fn summit_weight(&self, near: &RangeNear, x: f64, z: f64) -> f64 {
+        self.summit_form(near, x, z).1 .0
     }
 
     /// The steepness from a place's relief `(m, age, band, hill, v)`.
@@ -832,7 +910,40 @@ impl Steepness for RangeSteepness {
 
     fn allows_basin(&self, near: &RangeNear, x: f64, z: f64) -> bool {
         let (m, _, band, _, _) = self.relief(near, x, z);
-        let summit = self.summits && self.summit_weight(near, x, z) > 0.0;
-        m <= 0.12 && band <= 0.05 && !summit
+        m <= 0.12 && band <= 0.05 && !self.lifts_within(near, x, z, 0.0)
+    }
+
+    /// Map level 0 has none: a summit is smaller than one of its nodes.
+    fn lift(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> f64 {
+        if level == 0 {
+            return 0.0;
+        }
+        self.summit_form(near, x, z).0
+    }
+
+    fn lifts_within(&self, near: &RangeNear, x: f64, z: f64, within: f64) -> bool {
+        debug_assert!(within <= LIFTS_WITHIN);
+        let mut any = false;
+        self.summits_by(near, (x, z), within, |_| any = true);
+        any
+    }
+
+    fn round_a_mountain(&self, near: &RangeNear, x: f64, z: f64) -> (f64, f64) {
+        let mut at = (x, z);
+        self.summits_by(near, (x, z), 0.0, |s| at = s.round(at.0, at.1));
+        at
+    }
+
+    /// A summit's top is a node of map level 1, so nothing stands higher over that level than
+    /// its nodes say. Between the nodes of a finer level its form still rises.
+    fn lift_above(&self, near: &RangeNear, level: usize, x: f64, z: f64) -> f64 {
+        let (within, mut rises) = (1.5 * SPACING[level], 0.0f64);
+        if level >= 2 {
+            self.summits_by(near, (x, z), within, |s| {
+                let up = s.high * s.form(self.seed, x, z).0;
+                rises = rises.max((s.high - up).min(STEEPEST * within));
+            });
+        }
+        rises
     }
 }

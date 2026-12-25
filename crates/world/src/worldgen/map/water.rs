@@ -209,6 +209,7 @@ pub fn ground_of_nodes<S: Steepness>(env: &LineEnv<S>, g: &NodeGrid, x: i32, z: 
             sea: n.is_sea(),
             bad: n.flags & flag::BAD != 0,
             tilt: 0,
+            lift: 0.0,
         }
     });
     let k = env.land.sample(fx, fz).0;

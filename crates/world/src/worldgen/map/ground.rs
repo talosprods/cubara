@@ -43,6 +43,9 @@ pub struct Ground {
     /// Per node, how far the rock layers are lifted there, 1/256 block (§12.15);
     /// empty without rock, so the plain world costs nothing for it.
     tilt: Vec<i32>,
+    /// Per node, how high a mountain's own form carries it, 1/256 block
+    /// ([`Steepness::lift`](super::steepness::Steepness::lift)); empty where nothing does.
+    lift: Vec<i32>,
     /// Per node, the closed basin it drains to as an index into `basins` plus
     /// one (0: none); empty when no node of the region drains to a basin (§12.26).
     basin: Vec<u16>,
@@ -70,6 +73,8 @@ pub struct GroundNode {
     pub bad: bool,
     /// The tilt of the rock layers at the node, 1/256 block; 0 without rock.
     pub tilt: i32,
+    /// How high a mountain's own form carries the node, blocks.
+    pub lift: f64,
 }
 
 #[inline]
@@ -78,8 +83,11 @@ fn bit(v: &[u64], i: usize) -> bool {
 }
 
 impl Ground {
-    pub fn from_region(r: &Region, up: Vec<u16>) -> Self {
+    /// `up` and `lift`: per node, what the finer levels climb above it and how high a mountain
+    /// carries it, or empty.
+    pub fn from_region(r: &Region, up: Vec<u16>, lift: Vec<i32>) -> Self {
         assert!(up.is_empty() || up.len() == R * R);
+        assert!(lift.is_empty() || lift.len() == R * R);
         let sp = SPACING[r.level];
         let (ox, oz) = (r.rx as f64 * R as f64 * sp, r.rz as f64 * R as f64 * sp);
         let mut nodes = Vec::with_capacity(R * R);
@@ -106,6 +114,7 @@ impl Ground {
             sea,
             bad,
             up,
+            lift,
             tilt: if r.grid.nodes.iter().any(|n| n.tilt != 0) {
                 r.grid.nodes.iter().map(|n| n.tilt).collect()
             } else {
@@ -195,6 +204,7 @@ impl Ground {
             sea: bit(&self.sea, q),
             bad: bit(&self.bad, q),
             tilt: self.tilt.get(q).copied().unwrap_or(0),
+            lift: self.lift.get(q).map_or(0.0, |&l| l as f64 / 256.0),
         }
     }
 
@@ -232,6 +242,7 @@ impl Ground {
         self.nodes.len() * 12
             + self.up.len() * 2
             + self.tilt.len() * 4
+            + self.lift.len() * 4
             + self.basin.len() * 2
             + self.basins.len() * std::mem::size_of::<super::basin::Basin>()
             + (self.sea.len() + self.bad.len()) * 8
