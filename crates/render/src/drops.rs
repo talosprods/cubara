@@ -1,5 +1,5 @@
 //! The drops that jump up where water falls and where it goes over an edge
-//! (`docs/WATER_FLOW.md` section 7.8).
+//! (`docs/WATER_FLOW.md` section 7.7).
 //!
 //! The mesh of a chunk's water says where ([`Splash`]), and those places are
 //! all there is: `drops.wgsl` works every drop out of its place and the clock.

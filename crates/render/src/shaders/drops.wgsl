@@ -1,4 +1,4 @@
-// Loose drops over water that breaks (`docs/WATER_FLOW.md` 7.8).
+// Loose drops over water that breaks (`docs/WATER_FLOW.md` 7.7).
 //
 // A drop has no memory. Where it is follows from its number, the clock of the
 // water that runs and the place it is thrown from: a throw under gravity,

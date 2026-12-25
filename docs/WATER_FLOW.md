@@ -1233,6 +1233,30 @@ seeds), and the looks of falls are judged on places that exist. No river mouth l
 the squares, so R2 is unchecked. A trench from a brook's top layer runs anything from 1
 to 7 blocks by a number the player cannot see (section 15, W3).
 
+### 7.7 Loose drops where water falls
+
+The owner, 2026-12-24, on the fall: drops that splash loose would make it beautiful.
+
+- **Where** (`Splash`, `crates/voxel/src/stream.rs`): once for every block of wall a
+  running chunk has, at its foot where it comes down on water or on bare ground, and at
+  its lip where the water goes over the edge. Only where the water comes down 28
+  sixteenths of a block or more: down steps of one block a stream was striped with white
+  dots. The places come out of the mesh and nothing else; a chunk without a fall has
+  none, and still water, which is not laid by `stream.rs`, never has any.
+- **How** (`crates/render/src/shaders/drops.wgsl`): a drop is a throw under gravity (16
+  blocks a second a second) worked out anew in every frame from its place, its number and
+  the water's clock. Nothing is stepped, kept or uploaded, so one clock is one picture and
+  a paused game holds its drops still. Every drop is thrown a whole number of times while
+  the clock counts its 256 seconds, so the clock starting again shows nowhere.
+- **How high**: from a foot, 0.4 of `drops_high` under a fall of one block to all of it
+  from four blocks on; over a lip a quarter of it, further out, and then down as deep as
+  the water below lies. A drop is gone once it is under the water again.
+- **What it is**: a square three quarters of a texel wide, one in four twice that, facing
+  the eye, opaque, pale blue to nearly white, lit by the light the water's top is lit by.
+  Drawn in the main pass before the water, so water in front covers it.
+- **How far**: all of them to 16 blocks, fewer from there, none past 40. None at the far
+  terrain's Low and Off settings.
+
 ## 8. Budgets
 
 The prototypes are dense arrays. A price measured on one is the array's price, and is
@@ -1736,7 +1760,7 @@ variants named so that they can be drawn side by side, are in 12.1.
 | 20 | Breath in a river and inside a fall | By the drawn surface: head above the water you see, you breathe. Inside a fall's sheet you are under water | by the cell, as today (drowning with the head out of a shallow river) | `surface_at`, read by `crates/sim` |
 | 21 | Does falling into moving water break a fall? | Yes, where it is at least a block deep, standing or moving | only standing water; any water however thin, as in the classic game | the same depth test as today, on `surface_at` |
 | 22 | The view from inside a fall's sheet | The whole frame turns to the under-water view for the frames the eye is in it | no under-water view in moving water (a second rule for "under water") | `eye_under_water` |
-| 23 | Mist, splashes, sound | None | drops thrown up at a fall's foot (needs a particle system, which the engine does not have: its own block) | not built |
+| 23 | Drops, mist, sound | Loose drops jump up where water falls nearly two blocks or more, at its foot and over its lip; six a block of wall, up to 0.8 block high, none past 40 blocks and none at Low (7.7). No mist, no sound | drops at every step of a stream (it is striped with dots); mist; sound: its own block | `LOWEST_FALL_16THS`, `WaterLook { drops, drops_high }`, `DROPS_FAR`, `FarQuality::shows_drops` |
 | 24 | Does water push the player, items, boats? | Not yet; the direction it would push is fixed now (7.1) | a push in this block | `water::cell` |
 | 25 | What does water wash away? | Nothing: it enters air only | plants and torches broken and dropped, as in the classic game, when such blocks exist | `Open` in the cell codes |
 | 26 | Water over a shaft without a bottom | Falls to 160 blocks below a player, waits, and goes on when he follows | a depth cap (a tall cliff's fall would hang in the air) | `FLUID_RADIUS_V` |
@@ -1773,8 +1797,9 @@ not built as variants.
 | L-l | Still water | unchanged in every pixel | gentle waves or a slow scroll on the sea: not built as a variant (his shore and colours are from images) | D16 |
 | L-m | The colour under water in a river, and the view inside a fall | the sea's under-water view in both | a murky river; a clear view inside falling water: new looks, his to ask for | `crates/render/src/water.rs`, unchanged |
 | L-n | A fall narrower than half a coarse cell, from far | the cell's rock riser is tinted toward foam by the river's share of the cell's width: a faint pale streak | B: not drawn, as its river is not; C: drawn at the cell's full width (2 blocks drawn 16 wide) | `fall_share` in the far face and the coarse riser; L7 |
+| L-o | How many drops, and how high | 6 a block of wall, 0.8 block | A: 4, half a block (hardly seen from 20 blocks); C: 12, 1.2 blocks | `drops`, `drops_high`; 7.7, `shots/water-drops` |
 
-Mist, splashes and sound are not looks of this block (row 23). The looks of falls are
+Mist and sound are not looks of this block (row 23). The looks of falls are
 judged after step G0's census, on falls that exist.
 
 ## 13. What was not done
