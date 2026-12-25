@@ -659,6 +659,8 @@ the switch on, against the same world with nothing worn):
 - **A chunk** on level land and at a beach: the shore asks the climate and the bend a column.
 - **A far patch with trees at level 3** asks each tree candidate what it stands on; the widest patches pay for their climate (2.9 ms at level 12).
 
+**The cost of step 4** (the air at the lattice's points, the patches) is not measured yet: the numbers above are step 3's.
+
 Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
 `--bench worldgen` against §11, two runs, by the lead.
 
