@@ -2159,7 +2159,7 @@ impl WorldGen {
                             // What level 0 shows there; but a canyon's rock
                             // in the colour of the cell's own row, not of a
                             // block elsewhere on the riser.
-                            let wears = self.wears_of_covered([x, z], c);
+                            let wears = self.wears_at_row([x, z], c, at);
                             let [x, z] = rocks.column([x, z], c.at);
                             let layer = self.layer_on(wears, c.surface, c.cover, wet, at);
                             return Some(match layer {
@@ -2205,10 +2205,22 @@ impl WorldGen {
     /// What the block at `row` of the column `c` of the coarse cell at `(x, z)` is
     /// made of.
     fn material_in_cell(&self, cell: [i32; 2], c: &Covered, row: i32, rocks: &Rocks) -> BlockId {
-        let wears = self.wears_of_covered(cell, c);
+        let wears = self.wears_at_row(cell, c, row);
         let [x, z] = rocks.column(cell, c.at);
         let wet = c.water().is_some();
         self.material_of([x, row, z], c.surface, c.cover, wet, wears, rocks)
+    }
+
+    /// What the column `c` of the coarse cell at `(x, z)` wears, **for its block at
+    /// the row `y`**: nothing is asked for a row deeper than any loose ground lies,
+    /// or for bare rock, which are stone whatever the column wears. Most rows of a
+    /// coarse node are such rows, and a node has hundreds of them a column of cells.
+    fn wears_at_row(&self, cell: [i32; 2], c: &Covered, y: i32) -> biome::SurfaceId {
+        if c.cover == Cover::Bare || c.surface - y > self.deepest_loose() {
+            biome::SurfaceId::PLAIN
+        } else {
+            self.wears_of_covered(cell, c)
+        }
     }
 
     /// What the column `c` of the coarse cell at `(x, z)` wears.

@@ -320,7 +320,7 @@ impl ChunkCells {
             return out;
         };
         let once = self.gen.biome_of_square([x0, z0], size, lo, hi);
-        for (row, z) in out.chunks_exact_mut(SIZE).zip(z0..) {
+        for (row, z) in out.as_chunks_mut::<SIZE>().0.iter_mut().zip(z0..) {
             let climate = self.gen.climate_row(x0, z);
             for (wears, x) in row.iter_mut().zip(x0..) {
                 let column = self.column(x, z);

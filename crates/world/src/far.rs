@@ -1772,6 +1772,19 @@ pub(crate) mod tests {
 
     const SEED: u64 = 0x005E_ED00_00C0_FFEE;
 
+    /// A near patch asks its columns for their height and again for what stands beside
+    /// them and on them: its generator remembers each (`patch_gen_for`), or every one
+    /// is worked out over and over.
+    #[test]
+    fn a_near_patch_works_each_column_out_once() {
+        let gen = crate::WorldGen::new(SEED);
+        for level in [1, 3, 4] {
+            let key = PatchKey::new(level, 0, 0);
+            let job = patch_gen_for(&gen, key, key.quad());
+            assert_eq!(job.columns_worked_out(), Some(0), "level {level}");
+        }
+    }
+
     /// 1080p, the 60° field of view the camera uses, quads of 8 px.
     fn ratio() -> f64 {
         split_ratio_for(8.0, 1080.0, 60f64.to_radians())
