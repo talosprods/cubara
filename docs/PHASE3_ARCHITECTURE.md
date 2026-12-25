@@ -1612,7 +1612,7 @@ changes pay for it, none of them specific to the near field:
   trees' pixels changed at the 288 m swap (`a_forest_swaps_nothing_at_its_ring_edges`
   caught it).
 - **The pool is asked for what a swap waits for first, one swap after
-  another** (`streaming::request_order`): what replaces a drawn node and the
+  another** (`mesh::job_order`): what replaces a drawn node and the
   bare nodes beside a held one, grouped by the swap they finish, the nearest
   swap first; then the rest nearest first. By distance alone a swap waited
   behind the air, rock and new ground a search also asked for, much of it
@@ -7294,21 +7294,34 @@ It also answers the first fault of §9.20: without the morph the ground from 160
 blocks out stood at level 1's own heights, coarser than the morph had it.
 With the wide rings that ground is level 0 to 256 blocks. Without them it is not.
 
-**Why it is off** (canyon, 73 blocks/s, 12 s, one run each, RTX 4060 laptop, quiet):
+**A search's answer, cheaper.** With both on, a fast flight took 9.53 ms a frame and 43.2 at
+p99, and the time was where an answer is taken in: 20.7 ms on average in the 56 answers
+over 8 ms, of which 7.3 to decide which of 7,000 held nodes may leave
+(`leave_or_hold`) and 5.5 for the order of the requests. Neither was needed:
 
-| | CPU a frame, mean / p99 | frames over 16.7 ms |
-|---|---|---|
-| main (#606) | 7.95 / 30.1 ms | 52 of 367 |
-| dissolve alone, **the game** | 7.00 / 28.7 | 41 of 445 |
-| wide rings alone | 10.87 / 54.3 | 57 of 381 |
-| both | 9.53 / 43.2 | 49 of 396 |
+- **What keeps a held node drawn is remembered** (`Blocker`): one node over its space
+  that is not there yet, or a bare one beside it. While that still holds, neither the next
+  answer nor any frame judges the held node again. The verdicts are those of the
+  plain rule, pair by pair, over random flights
+  (`what_keeps_a_held_node_is_remembered_and_changes_no_verdict`);
+- **an answer makes no order**: the pool works its jobs in `job_order`, which is total, from
+  where the eye is by then. The held node beside a request is looked up from the
+  request's own faces, at most 36 lookups, with no index over all that is held.
 
-Runs differ by up to a third (both also read 10.67 and 12.97), so this says which of
-the two costs it and not how much to the percent. The time is in the search's lap,
-where an answer is taken in: of 20.7 ms on average in the 56 answers over 8 ms, 7.3
-went to deciding which nodes may leave (`leave_or_hold`, over 7,000 held nodes) and
-5.5 to the order of the requests. That is what has to get cheaper first; the slow
-flight, at 24 blocks/s, already has no late node in view with both on.
+Canyon, 73 blocks/s, 12 s, RTX 4060 laptop, quiet; two runs each where two are given:
+
+| | CPU a frame, mean | p99 | frames over 16.7 ms |
+|---|---|---|---|
+| main (#606) | 7.95 ms | 30.1 ms | 52 of 367 |
+| dissolve | 7.00 | 28.7 | 41 of 445 |
+| **dissolve, cheaper answer: the game** | 5.04 / 5.46 | 19.4 / 26.1 | 14 of 486 / 22 of 468 |
+| the same with the wide rings | 8.04 / 8.21 | 34.3 / 32.7 | 50 of 413 / 55 of 409 |
+
+**Why the wide rings are still off.** In a fast flight they are about as slow as main, and in
+a minute of it (4.4 km at 73 blocks/s) they run out of node slots: 16,384 (`MAX_NODES`),
+with more nodes held and on their way than the selection holds. A node with no
+slot is a hole in the ground. With the narrow rings the same minute refuses none. The
+slow flight, at 24 blocks/s, has no late node in view with both on.
 
 **Pinned by** `no_ground_shifts_or_jumps_when_the_detail_changes`
 (`still_ground.rs`): the camera stands still and only the eye the detail is
@@ -7358,6 +7371,12 @@ frame is what the test below says, not this table.
 | the far terrain's stand-in trees go through the dissolve | `the_trees_of_what_does_not_dissolve_stay_whole` |
 | a node behind the veil dissolves in | `what_replaces_an_unseen_node_behind_the_veil_is_whole_at_once` |
 | a node no longer seen leaves at once, or after one fade | `a_node_no_longer_seen_outlives_the_swap_that_hides_it` |
+| an answer trusts a blocker the selection has dropped, one that is now sure hidden, or a bare node that has arrived | `what_keeps_a_held_node_is_remembered_and_changes_no_verdict` |
+| a frame never judges again a node that one over its space blocked | `what_keeps_a_held_node_is_remembered_and_changes_no_verdict` and two more |
+| a frame never judges again a node that a bare one beside it blocked | `what_keeps_a_held_node_is_remembered_and_changes_no_verdict`, `a_held_node_is_not_released_while_the_pool_meshes_a_bare_node_beside_it` |
+| the held node beside a request is not looked for among the finer ones | `held_beside_answers_as_the_walk_did`, `held_beside_is_every_node_beside_one_of_them` |
+| the farthest held node beside a request is taken | `held_beside_answers_as_the_walk_did` |
+| the walk below a node stops at its children | `a_held_nodes_unseen_replacements_are_not_given_up` and others |
 
 **What still changes on one frame**: the water of a node; a late cover, which
 stands or goes at once where a late node meets the open sky (§9.25); and the far
