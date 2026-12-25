@@ -29,6 +29,7 @@ pub mod light;
 pub mod mesh;
 pub mod morph;
 pub mod node;
+mod node_light;
 mod noise;
 pub mod raycast;
 pub mod region;

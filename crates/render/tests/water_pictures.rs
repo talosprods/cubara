@@ -16,10 +16,14 @@ const W: u32 = 640;
 const H: u32 = 360;
 const TOP: i32 = 300;
 
-/// A 1,000 x 1,000 top face at node row 0, in the texture `layer`.
+/// How many blocks a cell of the hand-made ground here is: a vertex holds a
+/// place up to 255 (`cubara_voxel::Vertex`), so 1,000 blocks are 250 cells.
+const CELL: u32 = 4;
+
+/// A top face of `size` blocks at node row 0, in the texture `layer`.
 fn slab(id: [i32; 3], origin: [i32; 3], size: [u32; 2], layer: u32) -> cubara_render::MeshedNode {
     let corner = |x: u32, z: u32| {
-        cubara_voxel::Vertex::new(x, 0, z, 3, cubara_voxel::Face::PosY, layer, 0, 0)
+        cubara_voxel::Vertex::new(x / CELL, 0, z / CELL, 3, cubara_voxel::Face::PosY, layer)
     };
     let mut mesh = cubara_voxel::Mesh {
         vertices: vec![
@@ -35,7 +39,7 @@ fn slab(id: [i32; 3], origin: [i32; 3], size: [u32; 2], layer: u32) -> cubara_re
     cubara_render::MeshedNode {
         id: cubara_render::NodeId { level: 0, pos: id },
         origin,
-        scale: 1.0,
+        scale: CELL as f32,
         mesh,
         late_cover: Default::default(),
         local_aabb: cubara_render::culling::Aabb::new(
@@ -49,29 +53,38 @@ fn slab(id: [i32; 3], origin: [i32; 3], size: [u32; 2], layer: u32) -> cubara_re
     }
 }
 
-/// A sea 1,000 x 1,000 at the top of the world's water.
-fn sea(id: [i32; 3], origin: [i32; 3]) -> cubara_render::MeshedNode {
+/// A sea 1,000 x 1,000 at the top of the world's water, in sixteen nodes:
+/// water is in blocks from its node's corner whatever the node's scale, and
+/// a vertex holds a place up to 255.
+fn sea(origin: [i32; 3]) -> impl Iterator<Item = cubara_render::MeshedNode> {
+    const SIDE: u32 = 250;
     let corner = |x: u32, z: u32| {
-        cubara_voxel::Vertex::new(x, 8, z, 3, cubara_voxel::Face::PosY, 0, 0, 0)
+        cubara_voxel::Vertex::new(x, 8, z, 3, cubara_voxel::Face::PosY, 0)
             .with_drop(cubara_voxel::WATER_SURFACE_DROP_16THS)
     };
-    sea_node(
-        cubara_render::NodeId { level: 0, pos: id },
-        [origin[0], origin[1] - 8, origin[2]],
-        cubara_render::WaterMesh {
-            mesh: cubara_voxel::Mesh {
-                vertices: vec![
-                    corner(0, 0),
-                    corner(1000, 0),
-                    corner(1000, 1000),
-                    corner(0, 1000),
-                ],
-                indices: vec![0, 1, 2, 2, 3, 0],
-                ..Default::default()
+    (0..16).map(move |i| {
+        let (x, z) = (i % 4 * SIDE as i32, i / 4 * SIDE as i32);
+        sea_node(
+            cubara_render::NodeId {
+                level: 0,
+                pos: [3 + i, 0, 0],
             },
-            coarser: Vec::new(),
-        },
-    )
+            [origin[0] + x, origin[1] - 8, origin[2] + z],
+            cubara_render::WaterMesh {
+                mesh: cubara_voxel::Mesh {
+                    vertices: vec![
+                        corner(0, 0),
+                        corner(SIDE, 0),
+                        corner(SIDE, SIDE),
+                        corner(0, SIDE),
+                    ],
+                    indices: vec![0, 1, 2, 2, 3, 0],
+                    ..Default::default()
+                },
+                coarser: Vec::new(),
+            },
+        )
+    })
 }
 
 fn save(name: &str, pixels: &[u8]) {
@@ -133,8 +146,9 @@ fn deep_water_pictures() {
                     [500, 1000],
                     layer("grass_top"),
                 ),
-                sea([3, 0, 0], [-500, TOP, -500]),
-            ],
+            ]
+            .into_iter()
+            .chain(sea([-500, TOP, -500])),
         );
         for (name, camera) in [("bank", from_bank), ("down", from_above)] {
             renderer.set_water_view(cubara_render::WaterView {
@@ -142,6 +156,7 @@ fn deep_water_pictures() {
                 depth: 0.0,
                 join: None,
                 clock: 0.0,
+                drops: false,
             });
             let frame = sea_frame(&mut renderer, camera);
             save(&format!("{name}-{}", depth.min(300)), &frame);
@@ -149,20 +164,20 @@ fn deep_water_pictures() {
     }
 }
 
-/// The hand-built river (`common/river.rs`) from the eye called `eye`, by day,
-/// `clock` seconds after its water began to run, saved as `<eye>-<name>`.
-fn river_picture(
+/// The hand-built river (`common/river.rs`) from the eye called `eye` at the
+/// `hour`, `clock` seconds after its water began to run.
+fn river_frame(
     eye: &str,
-    name: &str,
+    hour: f32,
     look: cubara_voxel::WaterLook,
     clock: f64,
     [width, height]: [u32; 2],
-) {
+) -> Vec<u8> {
     let shot = cubara_render::Shot {
         width,
         height,
         camera: river::camera(eye),
-        lighting: cubara_render::Sky::at(0.42).with_sky_gradient(true),
+        lighting: cubara_render::Sky::at(hour / 24.0).with_sky_gradient(true),
         water: cubara_render::WaterView { clock, ..NO_JOIN },
         ..Default::default()
     };
@@ -176,51 +191,79 @@ fn river_picture(
         &Default::default(),
         look,
     );
-    let pixels = frame.expect("pictures asked for, so a GPU").pixels;
-    save_sized(&format!("{eye}-{name}"), &pixels, [width, height]);
+    frame.expect("pictures asked for, so a GPU").pixels
 }
 
-fn look(text: &str) -> cubara_voxel::WaterLook {
-    cubara_voxel::WaterLook::parse(text).expect("a look")
+/// The looks asked for: `CUBARA_WATER_LOOKS` is `name:fields` for each, with
+/// a `;` between them and the fields as `--water-look` takes them. The game's
+/// own without it.
+fn looks() -> Vec<(String, cubara_voxel::WaterLook)> {
+    let asked = std::env::var("CUBARA_WATER_LOOKS").unwrap_or_default();
+    let named = asked.split(';').filter(|look| !look.is_empty());
+    let mut looks: Vec<_> = named
+        .map(|look| {
+            let (name, fields) = look.split_once(':').expect("name:fields");
+            let look = cubara_voxel::WaterLook::parse(fields).expect("a look");
+            (name.to_owned(), look)
+        })
+        .collect();
+    if looks.is_empty() {
+        looks.push(("game".to_owned(), cubara_voxel::WaterLook::GAME));
+    }
+    looks
 }
 
-/// The river in the game's look and in the variants of `docs/WATER_FLOW.md`
-/// section 12.1 that show on it, from each eye at one clock.
+/// Where a player sees the river from, and when: on its bank, at the pool's
+/// edge, at the top looking down, and at the pool again at half past seven in
+/// the evening.
+const SEEN: [(&str, &str, f32); 4] = [
+    ("bank", "bank", 10.0),
+    ("pool", "pool", 10.0),
+    ("top", "top", 10.0),
+    ("dusk", "pool", 19.5),
+];
+
+/// The river from a player's eyes in every look asked for, at one clock.
 #[test]
 fn river_pictures() {
     if std::env::var_os("CUBARA_WATER_FRAMES").is_none() {
         return;
     }
-    for (eye, ..) in river::EYES {
-        for (name, look) in [
-            ("game", cubara_voxel::WaterLook::GAME),
-            ("streaks-strong", look("tile=strong")),
-            ("streaks-none", look("tile=still")),
-            ("foam-whiter", look("foam_mix=0.85")),
-            ("foam-solid", look("foam_mix=1,foam_alpha=1")),
-            ("fall-clearer", look("fall_alpha=0.41")),
-            ("fall-as-the-sea", look("fall_alpha=sea")),
-        ] {
-            river_picture(eye, name, look, 0.5, [1280, 720]);
+    let size = [1280, 720];
+    for (look_name, look) in looks() {
+        for (name, eye, hour) in SEEN {
+            let frame = river_frame(eye, hour, look, 1.3, size);
+            save_sized(&format!("{name}-{look_name}"), &frame, size);
         }
+        let frame = river_frame("valley", 10.0, look, 1.3, size);
+        save_sized(&format!("valley-{look_name}"), &frame, size);
     }
 }
 
-/// A second of the river in sixteen pictures, for a clip that goes round
-/// without a step, since every speed is whole blocks a second: at the game's
-/// speeds, at one block a second everywhere, and with the calm water faster.
+/// The same running, six seconds in 120 frames each, with
+/// `CUBARA_WATER_CLIPS` set. Each frame but the first is saved as its
+/// difference from the one before it, byte for byte and round at 256, since
+/// all but the water stands still, and to a quarter of a colour's steps,
+/// which no video keeps: a tenth of what whole frames would be.
 #[test]
 fn river_clips() {
-    if std::env::var_os("CUBARA_WATER_FRAMES").is_none() {
+    if std::env::var_os("CUBARA_WATER_CLIPS").is_none() {
         return;
     }
-    for eye in ["river", "fall"] {
-        for speeds in ["1/2/3/4", "1/1/1/1", "2/2/3/4"] {
-            let look = look(&format!("speeds={speeds}"));
-            for sixteenth in 0..16 {
-                let name = format!("{}-{sixteenth:02}", speeds.replace('/', ""));
-                let clock = f64::from(sixteenth) / 16.0;
-                river_picture(eye, &name, look, clock, [960, 540]);
+    let size = [960, 540];
+    for (look_name, look) in looks() {
+        for (name, eye, hour) in SEEN {
+            let mut before = vec![0; (size[0] * size[1] * 4) as usize];
+            for i in 0..120 {
+                let mut frame = river_frame(eye, hour, look, f64::from(i) / 20.0, size);
+                frame.iter_mut().for_each(|b| *b &= 0xFC);
+                let mut step: Vec<u8> = std::iter::zip(&frame, &before)
+                    .map(|(now, then)| now.wrapping_sub(*then))
+                    .collect();
+                // Its alpha says nothing and must not hide the rest.
+                step.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+                save_sized(&format!("clip-{name}-{look_name}-{i:03}"), &step, size);
+                before = frame;
             }
         }
     }

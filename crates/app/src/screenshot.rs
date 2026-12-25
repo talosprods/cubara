@@ -18,7 +18,7 @@ use cubara_render::materials::TextureLayers;
 use cubara_render::{headless, load_registry, Lighting, Shot};
 use cubara_sim::physics::EYE_HEIGHT;
 use cubara_voxel::{ChunkCoord, Fixed};
-use cubara_world::mesh::{mesh_nodes, mesh_region};
+use cubara_world::mesh::{mesh_nodes_at_rest, mesh_region};
 use cubara_world::node::{desired_nodes_3d, schedule_for_radius};
 use cubara_world::WorldGen;
 
@@ -47,6 +47,10 @@ pub struct View {
     pub palette: cubara_render::materials::Palette,
     /// How water that runs looks: the game's, or `--water-look`'s.
     pub water_look: cubara_voxel::WaterLook,
+    /// Whether the picture is meshed in the light of the world: yes, unless
+    /// `--light off` asks for the same build's world as it was before there
+    /// was light, to lay the two side by side.
+    pub light: bool,
 }
 
 /// The eye of a player standing on block column `(x, z)` (`--stand X,Z`):
@@ -151,25 +155,38 @@ pub fn run(
         // The nodes the game streams around a player standing at `eye`.
         Some(v) => {
             let centre = ChunkCoord::from_world_pos(v.eye);
-            let nodes =
-                desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule_for_radius(v.radius));
-            let built = mesh_nodes(&world, &registry, &layer_of, nodes, blocks);
+            // This PC's quality, as the game would draw it.
+            let quality = crate::settings::load(&paths.settings)
+                .unwrap_or_default()
+                .far;
+            let rings = crate::ring_schedule::Rings::at(quality, None);
+            let schedule = cubara_world::node::schedule_within(rings.schedule(), v.radius);
+            let nodes = desired_nodes_3d(centre, VERTICAL_LOD_SQUASH, &schedule);
+            let land = v
+                .light
+                .then(|| cubara_world::light::FactsCache::new(blocks, &registry));
+            let built =
+                mesh_nodes_at_rest(&world, &registry, &layer_of, nodes, blocks, land.as_ref());
+            // Nothing morphs, and the shade under a wood is gone by the
+            // finest ring's edge: as the game draws it.
+            let (drawn, rings_bands) = crate::streaming::lod_bands(
+                rings.schedule(),
+                VERTICAL_LOD_SQUASH,
+                false,
+                cubara_render::Transition::Dither,
+            );
             let shot = Shot {
                 width: v.size.0,
                 height: v.size.1,
                 region_radius: v.radius,
                 camera: Some((glam::Vec3::from(v.eye).as_dvec3(), glam::Vec3::from(v.look))),
-                // The distance morph, as the game draws it (without it a
-                // shot showed every node at its own heights and could not
-                // show what the morph does near the player, #380).
-                morph: Some(crate::streaming::morph_params_for(
-                    &schedule_for_radius(v.radius),
-                    VERTICAL_LOD_SQUASH,
-                )),
+                morph: Some(cubara_render::late::LateBands {
+                    drawn,
+                    schedule: rings_bands,
+                }),
                 ..Shot::default()
             };
-            let (min, max) =
-                cubara_world::node::covered_box_3d(centre, &schedule_for_radius(v.radius));
+            let (min, max) = cubara_world::node::covered_box_3d(centre, &schedule);
             let hole = cubara_world::far::Hole {
                 min: min.map(|c| (c * 16) as f64),
                 max: max.map(|c| (c * 16) as f64),
@@ -226,6 +243,7 @@ pub fn run(
                     }),
                     join: (!far.is_empty()).then_some((v.radius * 16) as f32),
                     clock: 0.0,
+                    drops: quality.shows_drops(),
                 },
                 ..shot
             };
@@ -374,10 +392,11 @@ mod tests {
 
     #[test]
     fn several_pictures_are_numbered_and_one_is_not() {
-        let name = |i, of| numbered("kept/a.png", i, of).display().to_string();
-        assert_eq!(name(0, 1), "kept/a.png");
-        assert_eq!(name(0, 2), "kept/a-000.png");
-        assert_eq!(name(12, 200), "kept/a-012.png");
+        // Paths, not text: Windows writes the separator the other way.
+        let name = |i, of| numbered("kept/a.png", i, of);
+        assert_eq!(name(0, 1), std::path::Path::new("kept/a.png"));
+        assert_eq!(name(0, 2), std::path::Path::new("kept/a-000.png"));
+        assert_eq!(name(12, 200), std::path::Path::new("kept/a-012.png"));
     }
 
     #[test]

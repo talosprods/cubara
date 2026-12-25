@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use cubara_render::{Leaving, MeshedNode, NodeId, Renderer};
 use cubara_voxel::{BlockRegistry, ChunkCoord};
-use cubara_world::mesh::{job_order, sort_batch, BuiltNode, MeshPool};
+use cubara_world::light::FactsCache;
+use cubara_world::mesh::{sort_batch, BuiltNode, Eye, MeshPool};
 use cubara_world::node::{self, node_box, ChunkBox, FastHash, NodeKey, NodeSet};
 use cubara_world::visibility;
 use cubara_world::TerrainBlocks;
@@ -22,6 +23,7 @@ use cubara_world::{World, WorldSnapshot};
 
 use crate::far_streaming::{hole_in_blocks, VoxelBox};
 use crate::frame_work::{Count, Laps, Phase};
+use crate::late_nodes::Waits;
 use crate::threads::{ThreadBudget, SEARCH_THREADS};
 
 /// How many times sooner detail coarsens with height and depth than with
@@ -223,14 +225,17 @@ fn rises_of<S: BuildHasher>(arriving: &[NodeKey], held: &HashSet<NodeKey, S>) ->
 /// How far a drawn node sinks before it leaves (issue #380, amendment A):
 /// its swap's [`swap_delta`] when the selection draws its space with other
 /// nodes -- finer (it split) or coarser (it merged) -- and 0 when nothing
-/// selected does (its space left the render distance) or it is still
-/// selected (the search is sure nothing of it can be seen): those leave at
-/// once, as every node did before. `tiling` is scratch.
+/// selected does (its space left the render distance), which leaves at once,
+/// as every node did before. [`Leaving::UNSEEN`] for one still selected: the
+/// search is sure nothing of it can be seen. `tiling` is scratch.
 fn sink_of(node: NodeKey, selection: &Selection, tiling: &mut Vec<NodeKey>) -> f32 {
     tiling.clear();
     selection.tiling(node, tiling);
-    if tiling.is_empty() || tiling.contains(&node) {
+    if tiling.is_empty() {
         return 0.0;
+    }
+    if tiling.contains(&node) {
+        return Leaving::UNSEEN;
     }
     swap_delta(tiling.iter().map(|n| n.level).fold(node.level, u32::max))
 }
@@ -308,12 +313,17 @@ impl Selection {
                 return;
             }
         }
-        let mut below: Vec<NodeKey> = node.each_child().collect();
-        while let Some(n) = below.pop() {
-            if self.nodes.contains(&n) {
-                out.push(n);
+        self.below(node, out);
+    }
+
+    /// The selected nodes inside `node`, into `out`: no list of its own to
+    /// make, for the thousands of held nodes an answer asks about (#492).
+    fn below(&self, node: NodeKey, out: &mut Vec<NodeKey>) {
+        for child in node.each_child() {
+            if self.nodes.contains(&child) {
+                out.push(child);
             } else {
-                below.extend(n.each_child());
+                self.below(child, out);
             }
         }
     }
@@ -454,6 +464,7 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
     loading: &[NodeKey],
 ) -> Unloads {
     let mut leave = vec![false; nodes.len()];
+    let mut blockers = vec![None; nodes.len()];
     let mut waiting = Vec::new();
     let mut tiling = Vec::new();
     for (i, &node) in nodes.iter().enumerate() {
@@ -465,12 +476,12 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
         }
         tiling.clear();
         selection.tiling(node, &mut tiling);
+        let missing = |r: &NodeKey| !resident.contains(r) && !sure.hidden(*r, seen);
         if tiling.is_empty() {
             leave[i] = true;
-        } else if tiling
-            .iter()
-            .all(|&r| resident.contains(&r) || sure.hidden(r, seen))
-        {
+        } else if let Some(&r) = tiling.iter().find(|r| missing(r)) {
+            blockers[i] = Some(Blocker::Tile(r));
+        } else {
             waiting.push(i);
         }
     }
@@ -480,26 +491,51 @@ fn can_unload_each<S: BuildHasher, V: BuildHasher>(
     };
     if !waiting.is_empty() {
         let index = FaceIndex::of(waiting.iter().map(|&i| nodes[i]));
-        let mut kept = NodeSet::default();
+        let mut kept: HashMap<NodeKey, NodeKey, FastHash> = HashMap::default();
         let mut found = Vec::new();
         for &n in loading {
             found.clear();
             work.probes += index.for_each_beside(n, |held| found.push(held));
             if !found.is_empty() && bare(n, resident) {
-                kept.extend(found.iter().copied());
+                for &held in &found {
+                    kept.entry(held).or_insert(n);
+                }
             }
         }
         for i in waiting {
-            leave[i] = !kept.contains(&nodes[i]);
+            match kept.get(&nodes[i]) {
+                Some(&n) => blockers[i] = Some(Blocker::Beside(n)),
+                None => leave[i] = true,
+            }
         }
     }
-    Unloads { leave, work }
+    Unloads {
+        leave,
+        blockers,
+        work,
+    }
+}
+
+/// **One node that keeps a held node drawn**, as the pass that judged it
+/// found: while it still does, the held node need not be judged again (#492).
+/// Judging every held node every frame and again in every answer was the
+/// larger part of an answer, and 2 ms of every frame of a fast flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocker {
+    /// A node of the selection over its space that is not drawn and may be
+    /// seen.
+    Tile(NodeKey),
+    /// A bare node beside it that is loading.
+    Beside(NodeKey),
 }
 
 /// [`can_unload_each`]'s verdicts, in the order of the nodes asked about,
 /// and what the pass did to reach them.
 struct Unloads {
     leave: Vec<bool>,
+    /// For each node that stays because of what replaces it or what loads
+    /// beside it: one node that says so.
+    blockers: Vec<Option<Blocker>>,
     /// Read by the replay and the test of the pass's bound, not the game.
     #[cfg_attr(not(test), allow(dead_code))]
     work: UnloadWork,
@@ -510,8 +546,8 @@ struct Unloads {
 struct Answered {
     /// Drawn nodes to drop now.
     unload: Vec<NodeId>,
-    /// Nodes to ask the pool for, each with the drawn node that waits for it,
-    /// in the order the pool works them ([`request_order`]).
+    /// Nodes to ask the pool for, each with the drawn node that waits for it
+    /// ([`requests`]).
     load: Vec<(NodeKey, Option<NodeKey>)>,
 }
 
@@ -526,6 +562,8 @@ struct Stale {
     /// What draws the held nodes' space at the selection's levels, drawn or
     /// not: to ask for, seen or not.
     replacing: NodeSet,
+    /// What keeps each of `hold` drawn.
+    blocked: HashMap<NodeKey, Blocker, FastHash>,
 }
 
 /// What a [`can_unload_each`] pass did: how many nodes had to be checked
@@ -662,26 +700,23 @@ fn bare<S: BuildHasher>(node: NodeKey, resident: &HashSet<NodeKey, S>) -> bool {
         && !node.each_child().any(|c| resident.contains(&c))
 }
 
-/// The order to ask the mesh pool for `to_load` in, which the pool keeps as
-/// the eye moves on ([`job_order`]): **ground nothing is drawn of first**
-/// ([`bare`]), nearest first -- one beside a node `held` until it arrives
-/// ([`can_unload_each`]) as near as that node -- **then one swap after
-/// another**: the nodes that replace one drawn now (a child of a resident
-/// node, or the parent of resident children), the nearest swap first. By
-/// distance alone a swap's eight children were spread over the batch, so it
-/// ended with the batch; and a swap that lands late is a moment the old
-/// detail stays on screen.
+/// `to_load`, each with the drawn node that stays until it is there: what
+/// the mesh pool is asked for. **The pool works them in `cubara_world::mesh::job_order`**, from
+/// where the eye is when a worker takes one, so no order is made here: the
+/// pool's is total, and sorting before it was a large part of an answer
+/// (#492).
 ///
-/// Each with the drawn node that stays until it is there.
-fn request_order<S: BuildHasher>(
+/// The drawn node a swap replaces: the parent its children replace, the
+/// children's parent itself, or the held node a bare one is beside
+/// ([`can_unload_each`]); `None` for ground nothing is drawn of and nothing
+/// waits for.
+fn requests<S: BuildHasher>(
     to_load: Vec<NodeKey>,
     resident: &HashSet<NodeKey, S>,
     held: &HashSet<NodeKey, S>,
     center: ChunkCoord,
 ) -> Vec<(NodeKey, Option<NodeKey>)> {
     let waited_for = HeldBeside::new(held, center);
-    // The drawn node a swap replaces: the parent its children replace, the
-    // children's parent itself, or the held node a bare one is beside.
     let swap_of = |n: NodeKey| {
         if resident.contains(&n.parent()) {
             Some(n.parent())
@@ -691,43 +726,61 @@ fn request_order<S: BuildHasher>(
             waited_for.nearest(n)
         }
     };
-    let mut order: Vec<(NodeKey, Option<NodeKey>)> =
-        to_load.into_iter().map(|n| (n, swap_of(n))).collect();
-    order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, center));
-    order
+    to_load.into_iter().map(|n| (n, swap_of(n))).collect()
 }
 
-/// The `held` nodes as [`request_order`] asks about them: which held node a
-/// node is [`beside`], of those one level apart or less (a selection's
-/// neighbours differ by at most one level, `cubara_world::node::desired_nodes_3d`),
-/// the nearest to `center` if several -- found from the node's own faces in
-/// a [`FaceIndex`] of the held ones. Neither every pair of held and loading
-/// nodes nor a walk round every held node's neighbourhood, which is what
-/// this did before and which was 3 ms of one answer at the Linux laptop's
-/// counts (#454).
-struct HeldBeside {
-    index: FaceIndex,
+/// The `held` nodes as [`requests`] asks about them: which held node a node
+/// is [`beside`], of those one level apart or less (a selection's neighbours
+/// differ by at most one level, `cubara_world::node::desired_nodes_3d`), the
+/// nearest to `center` if several.
+///
+/// Looked up from the node's own six faces: the node of its level there, the
+/// coarser one that holds that, and the four finer ones against the face. An
+/// index over every held node, made afresh in each answer, was 5 ms of an
+/// answer with 7,000 held (#492); this asks at most 36 lookups of each node
+/// to load.
+struct HeldBeside<'a, S> {
+    held: &'a HashSet<NodeKey, S>,
     center: ChunkCoord,
 }
 
-impl HeldBeside {
-    fn new<S: BuildHasher>(held: &HashSet<NodeKey, S>, center: ChunkCoord) -> Self {
-        Self {
-            index: FaceIndex::of(held.iter().copied()),
-            center,
-        }
+impl<'a, S: BuildHasher> HeldBeside<'a, S> {
+    fn new(held: &'a HashSet<NodeKey, S>, center: ChunkCoord) -> Self {
+        Self { held, center }
     }
 
     /// The held node `node` is beside, one level apart or less, nearest
     /// first ([`node::sort_nearest_first`]'s order); `None` if none.
     fn nearest(&self, node: NodeKey) -> Option<NodeKey> {
+        if self.held.is_empty() {
+            return None;
+        }
         let key = |h: NodeKey| (node::node_dist_sq(h, self.center), h);
         let mut best: Option<NodeKey> = None;
-        self.index.for_each_beside(node, |h| {
-            if h.level.abs_diff(node.level) <= 1 && best.is_none_or(|b| key(h) < key(b)) {
+        let mut offer = |h: NodeKey| {
+            if self.held.contains(&h) && best.is_none_or(|b| key(h) < key(b)) {
                 best = Some(h);
             }
-        });
+        };
+        let parent = node.parent();
+        for axis in 0..3 {
+            for step in [-1, 1] {
+                let mut pos = node.pos;
+                pos[axis] += step;
+                let same = NodeKey::new(node.level, pos);
+                offer(same);
+                // Inside the node's own parent there is no coarser neighbour
+                // across this face.
+                if same.parent() != parent {
+                    offer(same.parent());
+                }
+                // The finer ones on `same`'s side that faces the node.
+                let faces = i32::from(step < 0);
+                same.each_child()
+                    .filter(|c| c.pos[axis] & 1 == faces)
+                    .for_each(&mut offer);
+            }
+        }
         best
     }
 }
@@ -1624,6 +1677,9 @@ pub struct NodeStreaming {
     /// leave in the same `apply_node_updates` call that brings the last of
     /// it in.
     held: NodeSet,
+    /// What keeps each of `held` drawn, as far as it is known: made anew by
+    /// every answer, so none names a node of an earlier selection.
+    blocked: HashMap<NodeKey, Blocker, FastHash>,
     /// Drawn nodes whose space has left the render distance, still drawn
     /// until the far terrain draws their ground ([`hand_over`](Self::hand_over),
     /// #465). Leaving at once, they left the old box's ground drawn by
@@ -1726,6 +1782,9 @@ pub struct NodeStreaming {
     /// Where the eye is going, and how long an answer takes to come: what a
     /// search is started for.
     course: Course,
+    /// The way the eye looks, as the mesh pool was last told
+    /// ([`look`](Self::look)).
+    look: Option<glam::Vec3>,
     search_takes: u64,
     /// This streamer's own [`update`](Self::update) calls, counted rather
     /// than timed (rule 2: no clock inside `NodeStreaming`). The only frame
@@ -2092,18 +2151,24 @@ impl NodeStreaming {
             threads.search, SEARCH_THREADS,
             "the visibility search is one thread ({threads:?})"
         );
+        // Resolved once, here, and carried with every meshing job.
+        // Meshing used to re-derive this per node from the registry, which
+        // was both wasted work and blind to structures (block 2.3a).
+        let blocks = TerrainBlocks::from_registry(&registry)
+            .with_oak(structures, &registry)
+            .with_ores(ores, &registry);
+        // In the light of the world (`docs/LIGHT.md`), as the game is played:
+        // `with_light(false)` is `--light off`.
+        let mut mesh_pool = MeshPool::new(threads.mesh, threads.slow);
+        mesh_pool.light(Some(Arc::new(FactsCache::new(blocks, &registry))));
         Self {
-            // Resolved once, here, and carried with every meshing job.
-            // Meshing used to re-derive this per node from the registry, which
-            // was both wasted work and blind to structures (block 2.3a).
-            blocks: TerrainBlocks::from_registry(&registry)
-                .with_oak(structures, &registry)
-                .with_ores(ores, &registry),
+            blocks,
             registry,
             layer_of: Arc::new(layer_of),
-            mesh_pool: MeshPool::new(threads.mesh, threads.slow),
+            mesh_pool,
             resident: NodeSet::default(),
             held: NodeSet::default(),
+            blocked: HashMap::default(),
             beyond: NodeSet::default(),
             searched: Vec::new(),
             searched_box: EMPTY,
@@ -2133,6 +2198,7 @@ impl NodeStreaming {
             searching: false,
             asked_from: Vec::new(),
             course: Course::default(),
+            look: None,
             search_takes: 0,
             frame: 0,
             swap_pending: HashMap::default(),
@@ -2149,6 +2215,103 @@ impl NodeStreaming {
     pub fn with_rings(mut self, rings: Rings) -> Self {
         self.rings = rings;
         self
+    }
+
+    /// Mesh in the light of the world or without it (`--light on|off`,
+    /// `docs/LIGHT.md` step 7). Without it every face is as bright as under
+    /// the open sky and light keeps no two faces apart: the game as it was
+    /// before there was light, in the same build, so that what light costs
+    /// can be measured against it. Asked for before the first
+    /// [`update`](Self::update).
+    pub fn with_light(mut self, on: bool) -> Self {
+        if on != self.mesh_pool.land().is_some() {
+            let land = on.then(|| Arc::new(FactsCache::new(self.blocks, &self.registry)));
+            self.mesh_pool.light(land);
+        }
+        self
+    }
+
+    /// What the land is to light, as the mesh jobs read it, or `None` without
+    /// light. The game asks it what an edit changed of the light
+    /// (`Game::light_by`), so both read one cache: round a player the jobs
+    /// have filled it, and an edit there makes no land a second time. Another
+    /// one after [`reset`](Self::reset).
+    pub fn land(&self) -> Option<Arc<FactsCache>> {
+        self.mesh_pool.land().cloned()
+    }
+
+    /// **Stream by `rings` from now on, in play** (the quality changed,
+    /// [`Rings::at`]): the next search picks by them, and what is drawn stays
+    /// until what replaces it is there, as for any swap -- a machine that
+    /// steps down because it is slow must not show the sky for it. Only where
+    /// the arena is too small for them is everything streamed anew.
+    pub fn set_rings(&mut self, renderer: &mut Renderer, rings: Rings) {
+        let has = renderer.arena_usage();
+        if let Some(needed) = self.take_rings(rings, (has.vertices_capacity, has.indices_capacity))
+        {
+            self.forget_nodes();
+            renderer.clear_nodes();
+            renderer.set_arena_capacity(needed);
+        }
+    }
+
+    /// [`forget_world`](Self::forget_world), to stream **the same world**
+    /// anew: what its land is to light stays, and stays the one the game asks
+    /// ([`land`](Self::land)).
+    fn forget_nodes(&mut self) -> Vec<NodeId> {
+        let land = self.land();
+        let unload = self.forget_world();
+        self.mesh_pool.light(land);
+        unload
+    }
+
+    /// [`set_rings`](Self::set_rings)'s bookkeeping, apart from the GPU, for
+    /// an arena of `(vertices, indices)`: the size it has to be made first,
+    /// if it is too small.
+    fn take_rings(
+        &mut self,
+        rings: Rings,
+        (vertices, indices): (u32, u32),
+    ) -> Option<cubara_render::ArenaCapacity> {
+        if rings == self.rings {
+            return None;
+        }
+        self.rings = rings;
+        self.visibility_stale = true;
+        let needed = crate::arena_capacity::capacity_for(rings.schedule(), VERTICAL_LOD_SQUASH);
+        (needed.vertices > vertices || needed.indices > indices).then_some(needed)
+    }
+
+    /// How this streaming's renderer shows a swap (the morph by default):
+    /// dissolved, no level ever leaves its own heights, and the meshes are
+    /// made without the morph (issue #492, [`MeshPool::set_morph`]). Set
+    /// before the first [`update`](Self::update).
+    pub fn with_transition(mut self, transition: cubara_render::Transition) -> Self {
+        self.mesh_pool
+            .set_morph(transition == cubara_render::Transition::Morph);
+        self
+    }
+
+    /// The way the eye looks: what is in view is meshed first
+    /// (`cubara_world::mesh::job_order`). Told to the pool once it has turned by
+    /// [`TURNED`](Self::TURNED).
+    pub fn look(&mut self, look: glam::Vec3) {
+        let look = look.normalize_or_zero();
+        if look != glam::Vec3::ZERO && self.look.is_none_or(|l| l.dot(look) < Self::TURNED) {
+            self.look = Some(look);
+            self.tell_pool();
+        }
+    }
+
+    /// The cosine of ten degrees: what the cone of [`Eye`] is wider than the
+    /// view.
+    const TURNED: f32 = 0.985;
+
+    fn tell_pool(&self) {
+        if let Some(chunk) = self.center {
+            let look = self.look.map(|l| l.to_array());
+            self.mesh_pool.set_eye(Eye { chunk, look });
+        }
     }
 
     /// Bring the streamed set in line with the camera's current chunk (if it
@@ -2196,7 +2359,7 @@ impl NodeStreaming {
         self.frames_since_visibility += 1;
         if self.center != Some(center) {
             self.center = Some(center);
-            self.mesh_pool.set_eye(center);
+            self.tell_pool();
         }
         while let Ok(done) = self.searcher.done.try_recv() {
             if self.answer_holds(&done, center) {
@@ -2221,13 +2384,20 @@ impl NodeStreaming {
     /// is drawn coarser (`docs/WATER_FLOW.md` §6.3), four times a second, and
     /// a node asked for later is meshed from the world as it is then.
     ///
+    /// **What was in flight for any of them is forgotten**, drawn or not: a
+    /// mesh of before the change must not land after it. An edit names every
+    /// chunk its light reaches (`docs/LIGHT.md` §5.5), and most of those are
+    /// rock or sky that nobody draws, whose mesh would be thrown away when it
+    /// came (`take_meshes`); selected again, such a chunk is meshed from the
+    /// world as it is then.
+    ///
     /// The jobs share one [`World::snapshot`] taken now (issue #387): the
     /// edits are in it, and the tick that follows does not copy the world for
     /// it.
     pub fn invalidate(&mut self, world: &World, chunks: &[ChunkCoord]) {
-        let nodes: Vec<(NodeKey, Option<NodeKey>)> = chunks
-            .iter()
-            .map(|&cc| NodeKey::containing(cc, 0))
+        let changed = || chunks.iter().map(|&cc| NodeKey::containing(cc, 0));
+        self.mesh_pool.cancel(changed());
+        let nodes: Vec<(NodeKey, Option<NodeKey>)> = changed()
             .filter(|n| self.selection.contains(n) || self.resident.contains(n))
             // Its own earlier mesh, if it has one, waits for it: what was just
             // broken or placed is what the player looks at.
@@ -2236,7 +2406,6 @@ impl NodeStreaming {
         if nodes.is_empty() {
             return;
         }
-        self.mesh_pool.cancel(nodes.iter().map(|&(n, _)| n));
         let snapshot = Arc::new(world.snapshot());
         self.mesh_pool.request_all(
             &snapshot,
@@ -2271,7 +2440,15 @@ impl NodeStreaming {
         // so draining `resident` unloads both.
         let unload = self.resident.drain().map(to_node_id).collect();
         self.held.clear();
+        self.blocked.clear();
         self.beyond.clear();
+        // What the old world's land was to light is not the new one's. A new
+        // cache rather than this one emptied: a job of the old world that is
+        // still running would put its land into it.
+        if self.mesh_pool.land().is_some() {
+            let land = FactsCache::new(self.blocks, &self.registry);
+            self.mesh_pool.light(Some(Arc::new(land)));
+        }
         // Pending swaps are for terrain that no longer exists either; none of
         // them landed, so none is counted.
         self.swap_pending.clear();
@@ -2479,7 +2656,9 @@ impl NodeStreaming {
             hold: held,
             seen,
             replacing,
+            blocked,
         } = self.leave_or_hold(resident_stale);
+        self.blocked = blocked;
         // **Ground that leaves the voxels' box stays drawn until the far
         // terrain draws it** (#465): a node whose space has left the render
         // distance waits for [`hand_over`](Self::hand_over) -- the rule of
@@ -2530,7 +2709,7 @@ impl NodeStreaming {
             .collect();
         Answered {
             unload: unload_now.into_iter().map(to_node_id).collect(),
-            load: request_order(load, &self.resident, &self.held, done.center),
+            load: requests(load, &self.resident, &self.held, done.center),
         }
     }
 
@@ -2922,6 +3101,7 @@ impl NodeStreaming {
             depth: eye_water_depth(eye, |[x, y, z]| world.is_water_at(x, y, z, blocks)),
             join: far.then(|| self.voxel_edge_blocks()),
             clock: 0.0,
+            drops: false,
         }
     }
 
@@ -3253,31 +3433,65 @@ impl NodeStreaming {
         if self.held.is_empty() {
             return Vec::new();
         }
+        let look = self.held_to_judge(|n| self.mesh_pool.is_in_flight(n));
         // What is seen and not drawn yet is being meshed
         // (`follow_visibility` asks for all of it), so the pool's own short
-        // list is read, every frame something is held, rather than
-        // `visible`, which is a hundred times longer. A node being meshed
-        // again after an edit is in it too, and is not bare.
-        let loading: Vec<NodeKey> = self.mesh_pool.in_flight().collect();
-        let held: Vec<NodeKey> = self.held.iter().copied().collect();
+        // list is read rather than `visible`, which is a hundred times
+        // longer. A node being meshed again after an edit is in it too, and
+        // is not bare.
+        let loading: Vec<NodeKey> = if look.is_empty() {
+            Vec::new()
+        } else {
+            self.mesh_pool.in_flight().collect()
+        };
+        laps.count(Count::Held, self.held.len() as u64);
+        laps.count(Count::InFlight, self.mesh_pool.in_flight().count() as u64);
+        let ready = self.let_go(look, &loading);
+        laps.count(Count::Released, ready.len() as u64);
+        ready.into_iter().map(to_node_id).collect()
+    }
+
+    /// The held nodes to judge again, with `is_loading` saying what is being
+    /// meshed: those that nothing is known to keep any more. What a blocker
+    /// was found by is the same until the next answer -- the selection, what
+    /// is seen and what is sure -- so only what has arrived or been given up
+    /// since is asked.
+    fn held_to_judge(&self, is_loading: impl Fn(NodeKey) -> bool) -> Vec<NodeKey> {
+        self.held
+            .iter()
+            .copied()
+            .filter(|n| match self.blocked.get(n) {
+                Some(&Blocker::Tile(r)) => self.resident.contains(&r),
+                Some(&Blocker::Beside(b)) => !is_loading(b) || !bare(b, &self.resident),
+                None => true,
+            })
+            .collect()
+    }
+
+    /// Judge the held nodes `look` against the nodes `loading`
+    /// ([`can_unload_each`]): let go of those that can leave, returning them,
+    /// and remember what keeps the others.
+    fn let_go(&mut self, look: Vec<NodeKey>, loading: &[NodeKey]) -> Vec<NodeKey> {
         let verdicts = can_unload_each(
-            &held,
+            &look,
             &self.selection,
             (&self.visible, self.sure),
             &self.resident,
-            &loading,
+            loading,
         );
-        let ready: Vec<NodeKey> = held
-            .into_iter()
-            .zip(verdicts.leave)
-            .filter_map(|(n, leave)| leave.then_some(n))
-            .collect();
-        laps.count(Count::Held, self.held.len() as u64);
-        laps.count(Count::InFlight, loading.len() as u64);
-        laps.count(Count::Released, ready.len() as u64);
-
+        let mut ready = Vec::new();
+        for ((node, leave), blocker) in look.into_iter().zip(verdicts.leave).zip(verdicts.blockers)
+        {
+            if let Some(blocker) = blocker {
+                self.blocked.insert(node, blocker);
+            }
+            if leave {
+                ready.push(node);
+            }
+        }
         for node in &ready {
             self.held.remove(node);
+            self.blocked.remove(node);
             self.resident.remove(node);
             self.veiled.remove(node);
             if let Some(lag) =
@@ -3286,7 +3500,27 @@ impl NodeStreaming {
                 self.swap_lags.push(lag);
             }
         }
-        ready.into_iter().map(to_node_id).collect()
+        ready
+    }
+
+    /// Whether what kept `node` drawn in the answer before still does under
+    /// this one, whose nodes seen and not drawn are loading: then it need not
+    /// be judged. The same verdict as judging it: the blocker is a node over
+    /// its space that the selection still has, not drawn and not sure hidden,
+    /// or a bare one seen beside it.
+    fn still_blocked(&self, node: NodeKey) -> bool {
+        if !self.selection.replaced(node) {
+            return false;
+        }
+        match self.blocked.get(&node) {
+            Some(&Blocker::Tile(r)) => {
+                self.selection.contains(&r)
+                    && !self.resident.contains(&r)
+                    && !self.sure.hidden(r, &self.visible)
+            }
+            Some(&Blocker::Beside(b)) => self.visible.contains(&b) && bare(b, &self.resident),
+            None => false,
+        }
     }
 
     /// Of the drawn nodes a search's answer has made stale -- no longer
@@ -3302,18 +3536,39 @@ impl NodeStreaming {
         // stale node waits for the bare ones beside it as well as for its
         // replacements.
         let seen = loading_nodes(&self.visible, &self.resident);
+        // Most of the stale nodes were held before and are kept by what
+        // kept them then ([`Blocker`]): only the others are judged.
+        let known: Vec<bool> = stale.iter().map(|&n| self.still_blocked(n)).collect();
+        let look: Vec<NodeKey> = stale
+            .iter()
+            .zip(&known)
+            .filter_map(|(&n, &known)| (!known).then_some(n))
+            .collect();
         let verdicts = can_unload_each(
-            &stale,
+            &look,
             &self.selection,
             (&self.visible, self.sure),
             &self.resident,
             &seen,
         );
-        let (leave, hold): (Vec<_>, Vec<_>) = stale
-            .into_iter()
-            .zip(verdicts.leave)
-            .partition(|&(_, leave)| leave);
-        let hold: Vec<NodeKey> = hold.into_iter().map(|(n, _)| n).collect();
+        let mut judged = verdicts.leave.into_iter().zip(verdicts.blockers);
+        let (mut leave, mut hold) = (Vec::new(), Vec::new());
+        let mut blocked = HashMap::default();
+        for (n, known) in stale.into_iter().zip(known) {
+            let (goes, blocker) = if known {
+                (false, self.blocked.get(&n).copied())
+            } else {
+                judged.next().expect("a verdict each")
+            };
+            if goes {
+                leave.push(n);
+            } else {
+                hold.push(n);
+                if let Some(blocker) = blocker {
+                    blocked.insert(n, blocker);
+                }
+            }
+        }
         let mut replacing = NodeSet::default();
         let mut tiling = Vec::new();
         for &n in &hold {
@@ -3327,10 +3582,11 @@ impl NodeStreaming {
             );
         }
         Stale {
-            leave: leave.into_iter().map(|(n, _)| n).collect(),
+            leave,
             hold,
             seen,
             replacing,
+            blocked,
         }
     }
 
@@ -3368,6 +3624,59 @@ impl NodeStreaming {
         let mut nodes: Vec<NodeKey> = loading_nodes(&self.visible, &self.resident);
         nodes.sort();
         boxes_in_blocks(nodes)
+    }
+
+    /// **The drawn nodes near `eye` that are coarser than their ring says**,
+    /// and what each one waits for (issue #492, [`crate::late_nodes`]): of
+    /// what `renderer` has in its arena, not of `resident` -- a node let go
+    /// here is drawn until its replacements are uploaded. One whose
+    /// replacements are drawn and that is only fading out is not late.
+    /// Nothing in a frame of the game asks.
+    pub fn late_near(
+        &self,
+        renderer: &Renderer,
+        eye: [f32; 3],
+        within: f32,
+    ) -> Vec<(NodeKey, Waits)> {
+        let center = ChunkCoord::from_world_pos(eye);
+        let late: Vec<NodeKey> = renderer
+            .resident_nodes()
+            .filter(|&(id, leaving)| id.level > 0 && !leaving)
+            .map(|(id, _)| NodeKey::new(id.level, id.pos))
+            .filter(|&n| crate::late_nodes::blocks_to(n, eye) < within)
+            .filter(|&n| {
+                let rings = self.rings.schedule();
+                node::coarser_than_its_ring(n, center, VERTICAL_LOD_SQUASH, rings)
+            })
+            .collect();
+        if late.is_empty() {
+            return Vec::new();
+        }
+        let queued = self.mesh_pool.queued();
+        let mut tiling = Vec::new();
+        let waits = |n: NodeKey, tiling: &mut Vec<NodeKey>| {
+            if !self.resident.contains(&n) {
+                return Waits::Upload;
+            }
+            if self.selection.contains(&n) {
+                return Waits::Search;
+            }
+            tiling.clear();
+            self.selection.tiling(n, tiling);
+            tiling.retain(|r| !self.resident.contains(r) && !self.sure.hidden(*r, &self.visible));
+            if tiling.is_empty() {
+                Waits::Beside
+            } else if tiling.iter().any(|&r| !self.mesh_pool.is_in_flight(r)) {
+                Waits::Unasked
+            } else if tiling.iter().any(|r| queued.contains(r)) {
+                Waits::Queue
+            } else {
+                Waits::Worker
+            }
+        };
+        late.into_iter()
+            .map(|n| (n, waits(n, &mut tiling)))
+            .collect()
     }
 
     /// Whether the search for the camera's current chunk has not been applied
@@ -3440,6 +3749,7 @@ fn boxes_in_blocks(nodes: Vec<NodeKey>) -> Vec<BlockBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubara_world::mesh::job_order;
 
     /// Issue #341, decision 5: the eye is under water when its cell is
     /// water and it is below the surface as that is drawn -- an eighth of a
@@ -3623,7 +3933,8 @@ mod tests {
 
     /// Issue #380, amendment A: a node the selection draws with others
     /// sinks one cell of the coarser level before it leaves; one whose space
-    /// nothing selected draws, or that is still selected, leaves at once.
+    /// nothing selected draws leaves at once, and one that is still selected is
+    /// only no longer seen.
     #[test]
     fn a_swapped_node_sinks_by_the_coarser_levels_cell_and_a_dropped_one_not_at_all() {
         let node = NodeKey::new(2, [0, 0, 0]);
@@ -3636,12 +3947,12 @@ mod tests {
         assert_eq!(sink_of(node, &merged, &mut tiling), 4.0);
         assert_eq!(
             sink_of(node.each_child().next().unwrap(), &split, &mut tiling),
-            0.0
+            Leaving::UNSEEN
         );
         let gone = Selection::of([NodeKey::new(3, [9, 0, 0])]);
         assert_eq!(sink_of(node, &gone, &mut tiling), 0.0);
         let kept = Selection::of([node]);
-        assert_eq!(sink_of(node, &kept, &mut tiling), 0.0);
+        assert_eq!(sink_of(node, &kept, &mut tiling), Leaving::UNSEEN);
         // The renderer is handed each id with its sink.
         assert_eq!(
             leaving(vec![to_node_id(node)], &merged),
@@ -3801,7 +4112,7 @@ mod tests {
     #[ignore = "builds every node three flights ask for: cargo test -p cubara --release streaming_work_report -- --ignored --nocapture"]
     fn streaming_work_report() {
         use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
-        use cubara_world::mesh::{build_node_shared, ParentCache};
+        use cubara_world::mesh::{build_node_shared, JobCache};
         use std::time::Instant;
 
         /// The pool the model runs: the mesh workers the thread budget
@@ -3951,12 +4262,13 @@ mod tests {
                 let mut nearest = to_load;
                 node::sort_nearest_first(&mut nearest, center);
                 let snapshot = Arc::new(world.snapshot());
-                let cache = ParentCache::default();
+                let cache = JobCache::default();
                 let mut cost = HashMap::new();
                 for &node in &asked {
                     let began = Instant::now();
-                    let built =
-                        build_node_shared(&snapshot, &registry, &layer_of, node, blocks, &cache);
+                    let built = build_node_shared(
+                        &snapshot, &registry, &layer_of, node, blocks, &cache, true, None,
+                    );
                     let took = began.elapsed().as_secs_f64() * 1000.0;
                     cost.insert(node, took);
                     let class = if built.geometry.is_some() {
@@ -5905,7 +6217,10 @@ mod tests {
             if running.as_ref().is_some_and(|&(when, _)| when <= s.frame) {
                 let (_, done) = running.take().expect("running");
                 if s.answer_holds(&done, center) {
-                    let asked = s.take_answer(done).load;
+                    // As the pool works them.
+                    let eye = Eye::at(done.center);
+                    let mut asked = s.take_answer(done).load;
+                    asked.sort_by_cached_key(|&(n, waits)| job_order(n, waits, eye));
                     waiting = asked.into_iter().map(|(n, _)| n).collect();
                 }
             }
@@ -6940,6 +7255,46 @@ mod tests {
         );
     }
 
+    /// **A machine that steps down to Low keeps the ground it draws** (issue
+    /// #492): the narrower rings are searched by at once, nothing resident is
+    /// let go for them, and the arena that held the wide ones is kept. Up from
+    /// Low the arena is too small, and says what it has to be.
+    #[test]
+    fn stepping_down_to_the_narrow_rings_drops_nothing() {
+        use crate::arena_capacity::capacity_for;
+        let of = |rings: Rings| capacity_for(rings.schedule(), VERTICAL_LOD_SQUASH);
+        let size = |c: cubara_render::ArenaCapacity| (c.vertices, c.indices);
+        let mut s = real_streaming().with_rings(Rings::WIDE);
+        s.resident.insert(NodeKey::new(0, [12, 3, 0]));
+        assert_eq!(s.take_rings(Rings::WIDE, (0, 0)), None, "no change");
+        assert!(!s.visibility_stale);
+
+        let wide = size(of(Rings::WIDE));
+        assert_eq!(s.take_rings(Rings::GAME, wide), None);
+        assert_eq!(s.rings, Rings::GAME);
+        assert!(s.visibility_stale, "nobody searches by the new rings");
+        assert_eq!(s.resident.len(), 1, "what is drawn was let go");
+
+        let needed = s.take_rings(Rings::WIDE, size(of(Rings::GAME)));
+        assert_eq!(needed.map(size), Some(wide));
+    }
+
+    /// **Streamed anew for wider rings, the world is the same one**: every
+    /// node goes, and what the land is to light stays the very one the game
+    /// asks what an edit changed (`Game::light_by`). Another world has
+    /// another.
+    #[test]
+    fn the_same_world_streamed_anew_keeps_what_its_land_is_to_light() {
+        let mut s = real_streaming();
+        let land = s.land().expect("lit, as the game is");
+        s.resident.insert(NodeKey::new(0, [12, 3, 0]));
+        assert_eq!(s.forget_nodes().len(), 1);
+        assert!(s.resident.is_empty());
+        assert!(Arc::ptr_eq(&land, &s.land().expect("still lit")));
+        s.forget_world();
+        assert!(!Arc::ptr_eq(&land, &s.land().expect("still lit")));
+    }
+
     const VOXEL_EDGE: f32 = 1024.0;
     const FAR_REACH: f32 = crate::far_streaming::FAR_VIEW_RADIUS as f32;
 
@@ -7677,6 +8032,19 @@ mod tests {
         }
     }
 
+    /// [`requests`] in the order the pool would work them from `center`
+    /// ([`job_order`]).
+    fn request_order<S: BuildHasher>(
+        to_load: Vec<NodeKey>,
+        resident: &HashSet<NodeKey, S>,
+        held: &HashSet<NodeKey, S>,
+        center: ChunkCoord,
+    ) -> Vec<(NodeKey, Option<NodeKey>)> {
+        let mut order = requests(to_load, resident, held, center);
+        order.sort_by_cached_key(|&(n, waits)| job_order(n, waits, Eye::at(center)));
+        order
+    }
+
     /// The selection of exactly `nodes` ([`Selection::of`]).
     fn sel<S: BuildHasher>(nodes: &HashSet<NodeKey, S>) -> Selection {
         Selection::of(nodes.iter().copied())
@@ -7725,6 +8093,174 @@ mod tests {
                     .any(|&n| beside(node, n) && bare(n, resident)))
     }
 
+    /// A node held for a bare one beside it that the next answer selects
+    /// again, sure that it is hidden, or leaves out of the render distance,
+    /// is not held for that neighbour any longer: what kept it drawn counts
+    /// only while something selected draws its space in its place.
+    #[test]
+    fn a_remembered_neighbour_keeps_only_a_node_something_replaces() {
+        let held = NodeKey::new(1, [3, 0, 0]);
+        let beside_it = NodeKey::new(1, [4, 0, 0]);
+        let center = ChunkCoord::new(0, 0, 0);
+        for gone_for in ["hidden", "beyond"] {
+            let mut s = real_streaming();
+            s.resident = held.each_child().chain([held]).collect();
+            let tiles = held.each_child().chain([beside_it]);
+            s.take_answer(answer_of(&s, center, tiles, [beside_it]));
+            assert_eq!(s.blocked.get(&held), Some(&Blocker::Beside(beside_it)));
+            let mut done = if gone_for == "hidden" {
+                answer_of(&s, center, [held, beside_it], [beside_it])
+            } else {
+                answer_of(&s, center, [beside_it], [beside_it])
+            };
+            if gone_for == "hidden" {
+                done.sure = Sure::of(Some(node_box(NodeKey::containing(center, 0))), None);
+            }
+            s.take_answer(done);
+            assert!(!s.held.contains(&held), "{gone_for}: still held");
+            assert_eq!(s.beyond.contains(&held), gone_for == "beyond");
+        }
+    }
+
+    /// **Remembering what keeps a held node changes no verdict** (#492):
+    /// flights of answers round a wandering eye -- each seeing a different
+    /// part and sure of a different part -- with meshes arriving and being
+    /// given up between them. Every answer lets go of exactly the stale nodes
+    /// the pair-by-pair rule ([`can_unload_pairwise`]) lets go of, and so does
+    /// every frame's pass over the held ones, though neither judges a node a
+    /// blocker still keeps.
+    #[test]
+    fn what_keeps_a_held_node_is_remembered_and_changes_no_verdict() {
+        const SCHEDULE: &[(u32, i32)] = &[(0, 2), (1, 4), (2, 7), (3, 12)];
+        let mut draws = Draws(0x0b10_c4ed_0b10_c4ed);
+        // How often each thing happened: none of them may be never.
+        let (mut answer_kept, mut frame_kept, mut answer_gone, mut frame_gone) = (0, 0, 0, 0);
+        let (mut by_tile, mut by_beside) = (0, 0);
+        for flight in 0..12 {
+            let mut s = real_streaming();
+            let mut center = ChunkCoord::new(draws.within(-40, 40), 4, draws.within(-40, 40));
+            let selected = |c| node::desired_nodes_3d(c, VERTICAL_LOD_SQUASH, SCHEDULE);
+            s.selection = Selection::of(selected(center));
+            s.resident = s.selection.nodes.clone();
+            // What the pool would be meshing.
+            let mut loading = NodeSet::default();
+            for step in 0..60 {
+                // Some meshes arrive, some are given up and asked again.
+                let mut waiting: Vec<NodeKey> = loading.iter().copied().collect();
+                waiting.sort();
+                for n in waiting {
+                    match draws.within(0, 12) {
+                        0 | 1 => {
+                            loading.remove(&n);
+                            if s.selection.contains(&n) {
+                                s.resident.insert(n);
+                            }
+                        }
+                        2 if draws.within(0, 8) == 0 => {
+                            loading.remove(&n);
+                        }
+                        _ => {}
+                    }
+                }
+                if step % 6 == 0 {
+                    // On and back, and now and then off: what was held comes
+                    // to be selected again, or leaves the render distance.
+                    let off = if draws.within(0, 8) == 0 { 14 } else { 0 };
+                    center.x += draws.within(-3, 5) + off;
+                    center.z += draws.within(-2, 3);
+                    let selection = selected(center);
+                    let see = draws.within(20, 101);
+                    let visible: NodeSet = selection
+                        .iter()
+                        .copied()
+                        .filter(|_| draws.within(0, 100) < see)
+                        .collect();
+                    let mut done = answer_of(&s, center, selection, visible.iter().copied());
+                    if draws.within(0, 2) == 0 {
+                        let from = node_box(NodeKey::containing(center, 0));
+                        done.sure = Sure::of(Some(from), Some(draws.within(1, 6)));
+                    }
+                    let new = Selection::of(done.selection.nodes.iter().copied());
+                    let sure = done.sure;
+                    let stale: Vec<NodeKey> = s
+                        .resident
+                        .iter()
+                        .copied()
+                        .filter(|&n| !new.contains(&n) || sure.hidden(n, &visible))
+                        .collect();
+                    let seen = loading_nodes(&visible, &s.resident);
+                    let goes: NodeSet = stale
+                        .iter()
+                        .copied()
+                        .filter(|&n| {
+                            let none = (&visible, sure);
+                            can_unload_pairwise(n, &new, none, &s.resident, &seen)
+                        })
+                        .collect();
+                    let stays: NodeSet = stale
+                        .iter()
+                        .copied()
+                        .filter(|n| !goes.contains(n))
+                        .collect();
+                    let drawn = s.resident.clone();
+                    let answered = s.take_answer(done);
+                    assert_eq!(s.held, stays, "flight {flight}, step {step}");
+                    let unloaded: NodeSet =
+                        goes.iter().copied().filter(|&n| !new.beyond(n)).collect();
+                    let left: NodeSet = drawn.difference(&s.resident).copied().collect();
+                    assert_eq!(left, unloaded, "flight {flight}, step {step}");
+                    answer_kept += stays.len();
+                    answer_gone += goes.len();
+                    loading.extend(answered.load.iter().map(|l| l.0));
+                }
+                // Not after every change: the next answer then finds what a
+                // frame's pass has not looked at yet.
+                if draws.within(0, 3) == 0 {
+                    continue;
+                }
+                let flying: Vec<NodeKey> = loading.iter().copied().collect();
+                let goes: NodeSet = s
+                    .held
+                    .iter()
+                    .copied()
+                    .filter(|&n| {
+                        let now = (&s.visible, s.sure);
+                        can_unload_pairwise(n, &s.selection, now, &s.resident, &flying)
+                    })
+                    .collect();
+                let held = s.held.len();
+                let look = s.held_to_judge(|n| loading.contains(&n));
+                frame_kept += held - look.len();
+                let ready: NodeSet = s.let_go(look, &flying).into_iter().collect();
+                assert_eq!(ready, goes, "flight {flight}, step {step}");
+                assert_eq!(s.held.len(), held - goes.len());
+                frame_gone += goes.len();
+                by_tile += s
+                    .blocked
+                    .values()
+                    .filter(|b| matches!(b, Blocker::Tile(_)))
+                    .count();
+                by_beside += s
+                    .blocked
+                    .values()
+                    .filter(|b| matches!(b, Blocker::Beside(_)))
+                    .count();
+            }
+        }
+        let seen = [
+            answer_kept,
+            frame_kept,
+            answer_gone,
+            frame_gone,
+            by_tile,
+            by_beside,
+        ];
+        assert!(
+            seen.iter().all(|&n| n > 100),
+            "too little happened: {seen:?}"
+        );
+    }
+
     /// **What the voxel nodes ask of the main thread, frame by frame, along
     /// the gate's four flights** (issue #454: rare frames of 17-34 ms, and
     /// which main-thread work grows with a burst). GPU-free: the flight's
@@ -7760,7 +8296,7 @@ mod tests {
     #[ignore = "builds every node four flights ask for: cargo test -p cubara --release node_burst_report -- --ignored --nocapture"]
     fn node_burst_report() {
         use crate::flight::{eye_at, gate_flights, Flight, FLY_SPEED};
-        use cubara_world::mesh::{build_node_shared, ParentCache};
+        use cubara_world::mesh::{build_node_shared, JobCache};
         use std::time::Instant;
 
         const FRAME_MS: f64 = 1000.0 / 60.0;
@@ -7885,7 +8421,7 @@ mod tests {
             .with_ores(&cubara_server::assets::load_ore_registry(), &registry);
         let layer_of = |_: &str| 0u32;
         let world = World::new();
-        let cache = ParentCache::default();
+        let cache = JobCache::default();
         let mut jobs: HashMap<NodeKey, Job> = HashMap::new();
         let flights = gate_flights(&cubara_world::WorldGen::new(world.seed()));
         // Every flight once for each pool size.
@@ -8106,7 +8642,7 @@ mod tests {
                         let job = *jobs.entry(n).or_insert_with(|| {
                             let began = Instant::now();
                             let built = build_node_shared(
-                                &snapshot, &registry, &layer_of, n, blocks, &cache,
+                                &snapshot, &registry, &layer_of, n, blocks, &cache, true, None,
                             );
                             let ms = began.elapsed().as_secs_f64() * 1000.0;
                             let bytes = built.geometry.as_ref().map_or(0, |g| {
@@ -8459,6 +8995,42 @@ mod tests {
         }
         assert_ne!(placed, sky, "a block placed is not drawn");
         assert_eq!(broken, sky, "a block broken is still on screen");
+    }
+
+    /// An edit names every chunk its light reaches (`docs/LIGHT.md` §5.5),
+    /// and most of those are neither drawn nor selected: no mesh is asked
+    /// for such a chunk, which would be thrown away when it came, and one
+    /// in flight for it from before the edit is forgotten. A chunk that is
+    /// selected, or drawn, is asked for as ever.
+    #[test]
+    fn a_change_to_a_chunk_nobody_draws_asks_for_no_mesh() {
+        let mut s = real_streaming();
+        let world = World::new();
+        let changed = ChunkCoord::new(5, 4, -2);
+        let there = NodeKey::containing(changed, 0);
+        s.invalidate(&world, &[changed]);
+        assert!(!s.mesh_pool.is_in_flight(there), "a mesh nobody would take");
+
+        // Asked for before the edit, by a selection that has moved on since.
+        let before = Arc::new(world.snapshot());
+        s.mesh_pool
+            .request_all(&before, &s.registry, &s.layer_of, [(there, None)], s.blocks);
+        assert!(s.mesh_pool.is_in_flight(there));
+        s.invalidate(&world, &[changed]);
+        assert!(
+            !s.mesh_pool.is_in_flight(there),
+            "the mesh of before the edit"
+        );
+
+        s.selection = Selection::of([there]);
+        s.invalidate(&world, &[changed]);
+        assert!(s.mesh_pool.is_in_flight(there), "a selected chunk");
+
+        s.mesh_pool.cancel([there]);
+        s.selection = Selection::of(std::iter::empty());
+        s.resident.insert(there);
+        s.invalidate(&world, &[changed]);
+        assert!(s.mesh_pool.is_in_flight(there), "a drawn chunk");
     }
 
     /// a block changed in a chunk that is drawn and not in sight just

@@ -33,7 +33,7 @@ use cubara_render::{
     TreeDraw,
 };
 use cubara_voxel::ChunkCoord;
-use cubara_world::mesh::mesh_nodes;
+use cubara_world::mesh::mesh_nodes_at_rest;
 use cubara_world::node::{desired_nodes, desired_nodes_3d, schedule_within};
 
 use crate::streaming::to_meshed_node;
@@ -113,6 +113,11 @@ pub struct View {
     /// How water that runs looks: the game's, or `--water-look`'s, to measure
     /// what another costs.
     pub water_look: cubara_voxel::WaterLook,
+    /// Whether the region is meshed in the light of the world
+    /// (`docs/LIGHT.md` step 7): yes, unless `--light off` asks for the same
+    /// build's world as it was before there was light, to measure what light
+    /// costs against it.
+    pub light: bool,
 }
 
 impl View {
@@ -279,6 +284,8 @@ fn floor_heap(n: usize, pose: &CameraPose, items: &[u16]) -> Vec<cubara_render::
                 kind: items[i % items.len()],
                 count: 3,
                 pos: at.to_array(),
+                // A heap to time the drawing of, wherever it hangs.
+                sky: cubara_voxel::MAX_LIGHT,
             }
         })
         .collect()
@@ -349,17 +356,22 @@ pub fn run(
         None => desired_nodes(center, (center.y - 2)..=(center.y + 2), &schedule),
     };
     let meshing = Instant::now();
-    let meshed = mesh_nodes(
+    let blocks = cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
+        .with_oak(
+            &crate::game::load_structure_registry(),
+            &mesh_assets.registry,
+        )
+        .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry);
+    let land = view
+        .light
+        .then(|| cubara_world::light::FactsCache::new(blocks, &mesh_assets.registry));
+    let meshed = mesh_nodes_at_rest(
         &world,
         &mesh_assets.registry,
         &layer_of,
         nodes,
-        cubara_world::TerrainBlocks::from_registry(&mesh_assets.registry)
-            .with_oak(
-                &crate::game::load_structure_registry(),
-                &mesh_assets.registry,
-            )
-            .with_ores(&crate::game::load_ore_registry(), &mesh_assets.registry),
+        blocks,
+        land.as_ref(),
     );
     log::info!(
         "meshed in {:.2} s (single thread)",
@@ -485,6 +497,7 @@ pub fn run(
         depth: 0.0,
         join: hole.is_some().then(|| (radius * 16) as f32),
         clock: 0.0,
+        drops: view.far.is_some_and(|far| far.shows_drops()),
     };
     // The trees on it (issue #433 item 1), as the game draws them -- or none,
     // for `--far-trees off`.
@@ -1032,18 +1045,20 @@ pub fn try_qualities(
     overlay: bool,
     gpu_timing: GpuTimingMode,
     fog: bool,
-    (far_quad_scale, far_trees, cracks): (f64, bool, bool),
-    rings: crate::ring_schedule::Rings,
+    (far_quad_scale, far_trees, light, cracks): (f64, bool, bool, bool),
+    asked: Option<crate::ring_schedule::Rings>,
     eyes: &[GateEye],
     hour: Option<crate::day::Moment>,
     held: Option<crate::far_streaming::FarQuality>,
 ) -> Vec<(crate::far_streaming::FarQuality, Vec<(GateEye, Outcome)>)> {
-    let view_radius = rings.reach_chunks();
     let mut tries = Vec::new();
     for quality in crate::far_streaming::FarQuality::BEST_FIRST {
         if held.is_some_and(|held| held != quality) {
             continue;
         }
+        // As the game would stream at this quality, unless `asked` otherwise.
+        let rings = crate::ring_schedule::Rings::at(quality, asked);
+        let view_radius = rings.reach_chunks();
         let results: Vec<_> = eyes
             .iter()
             .map(|gate_eye| {
@@ -1065,6 +1080,7 @@ pub fn try_qualities(
                     cracks,
                     // The gate and the tuning judge the game.
                     water_look: cubara_voxel::WaterLook::GAME,
+                    light,
                 };
                 (
                     *gate_eye,
@@ -1252,9 +1268,10 @@ fn report(
     let cpu_p50 = cpu_ms[n / 2];
     let cpu_p99 = cpu_ms[((n as f64 * 0.99) as usize).min(n - 1)];
 
-    // GPU/frame: how long the main scene pass itself took on the GPU,
-    // separate from `CPU submit / frame` above -- at high resolutions the
-    // two move together (submit stalls on a full GPU), which is exactly the
+    // GPU/frame: how long the scene's passes took on the GPU, with what the
+    // frame drew of the sky's maps before them (`GpuTimestamps`), separate
+    // from `CPU submit / frame` above -- at high resolutions the two move
+    // together (submit stalls on a full GPU), which is exactly the
     // GPU-backpressure `CPU/frame` alone can't tell apart from real CPU cost.
     // `None` when the device has no `TIMESTAMP_QUERY`, or
     // (in principle) if every readback is still in flight at report time.
@@ -1466,6 +1483,7 @@ mod tests {
                     sky: None,
                 }),
                 cracks: false,
+                light: true,
                 water_look: cubara_voxel::WaterLook::GAME,
             };
             let heavens = view.at_hour().heavens.expect("an hour has a sky");

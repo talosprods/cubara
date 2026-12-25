@@ -20,11 +20,13 @@ pub mod clouds;
 pub mod crack;
 pub mod culling;
 pub mod dissolve;
+pub mod drops;
 mod fade;
 pub mod far;
 pub mod far_trees;
 pub mod figure;
 pub mod floor;
+mod flow_tile;
 /// One lock around every GPU test's device, from creation to teardown: the
 /// integration tests' own file, the one copy (issues #265, #412, #475).
 /// Cargo runs the unit tests on several threads too, and the Vulkan loader's

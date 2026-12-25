@@ -47,6 +47,8 @@ pub struct Encoded {
     /// The voxel water's draws were encoded (issue #341): only for a
     /// frame that holds water.
     pub water: bool,
+    /// How many places drops jump up from were drawn (`crate::drops`).
+    pub splashes: u32,
     /// Draws of the sky (`sky_pass.rs`): none for a frame without an hour.
     pub sky: u32,
     /// Tiles of the clouds' next map drawn before the pass (`clouds.rs`):
@@ -158,9 +160,10 @@ pub struct WaterFrame<'a> {
 }
 
 /// Where [`SceneRenderer::encode_scene`] writes the two timestamps bracketing
-/// the main scene pass (terrain + figures + outline -- not the overlay text
-/// pass, which is comparatively free and not what a caller measuring draw
-/// cost wants included).
+/// the frame's passes: what is drawn of the sky's maps if any is, the main pass
+/// (terrain, figures, outline) and the water's -- not the overlay text pass,
+/// which is comparatively free and not what a caller measuring draw cost wants
+/// included.
 ///
 /// The caller owns the query set, any resolve/readback buffers, and the
 /// bookkeeping that makes reading them back safe ([`crate::TimestampRing`]);
@@ -175,9 +178,9 @@ pub struct WaterFrame<'a> {
 /// wgpu-core code path this crate doesn't use.
 pub struct GpuTimestamps<'a> {
     pub query_set: &'a wgpu::QuerySet,
-    /// Index written just before the main pass begins.
+    /// Index written just before the first of them begins.
     pub begin: u32,
-    /// Index written just after the main pass ends.
+    /// Index written just after the last of them ends.
     pub end: u32,
 }
 
@@ -334,6 +337,9 @@ struct Dissolve {
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     pipelines: DissolvePipelines,
+    /// The trees' ([`crate::render::build_tree_dissolve_pipeline`]): lit from
+    /// the frame uniform, so a lighting rebuild leaves it.
+    trees: wgpu::RenderPipeline,
 }
 
 /// The dissolve's two pipelines, always built together and with the mesh
@@ -341,48 +347,27 @@ struct Dissolve {
 struct DissolvePipelines {
     /// `dissolve.wgsl`: a node where the pixel picks it, at its own depth.
     picked: wgpu::RenderPipeline,
-    /// `mesh.wgsl` itself, for the same nodes whole through a viewport
-    /// whose depth range is [`crate::dissolve::PUSH_BACK`] deep: its two
-    /// depth constants are scaled to match
-    /// ([`crate::dissolve::backstop_constants`]).
-    backstop: wgpu::RenderPipeline,
-    /// The same two with the haze per fragment, for the eye in water
+    /// The same with the haze per fragment, for the eye in water
     /// ([`water::with_haze`]): a swap under water fades into the water's
     /// haze, not the per-vertex haze that a wide quad gets wrong.
     picked_uw: wgpu::RenderPipeline,
-    backstop_uw: wgpu::RenderPipeline,
 }
 
 impl DissolvePipelines {
-    /// `mesh` is `mesh.wgsl`'s shader and layout, `dissolve` the
-    /// dissolve's; `constants` the mesh pipeline's.
+    /// `shader` and `layout` are the dissolve's; `constants` the mesh
+    /// pipeline's.
     fn build(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-        mesh: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
-        dissolve: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
+        (shader, layout): (&wgpu::ShaderModule, &wgpu::PipelineLayout),
         constants: &[(&str, f64)],
     ) -> Self {
-        let uw = water::with_haze(constants);
+        let build = |constants: &[(&str, f64)]| {
+            build_mesh_pipeline_from_module(device, format, shader, layout, constants)
+        };
         Self {
-            picked: build_mesh_pipeline_from_module(
-                device, format, dissolve.0, dissolve.1, constants,
-            ),
-            backstop: build_mesh_pipeline_from_module(
-                device,
-                format,
-                mesh.0,
-                mesh.1,
-                &crate::dissolve::backstop_constants(constants),
-            ),
-            picked_uw: build_mesh_pipeline_from_module(device, format, dissolve.0, dissolve.1, &uw),
-            backstop_uw: build_mesh_pipeline_from_module(
-                device,
-                format,
-                mesh.0,
-                mesh.1,
-                &crate::dissolve::backstop_constants(&uw),
-            ),
+            picked: build(constants),
+            picked_uw: build(&water::with_haze(constants)),
         }
     }
 }
@@ -396,7 +381,7 @@ fn build_uw_pipelines(
     water: (&wgpu::ShaderModule, &wgpu::PipelineLayout),
     constants: &[(&'static str, f64)],
     paint: water::WaterPaint,
-) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+) -> (wgpu::RenderPipeline, [wgpu::RenderPipeline; 2]) {
     (
         build_mesh_pipeline_from_module(
             device,
@@ -405,13 +390,13 @@ fn build_uw_pipelines(
             mesh.1,
             &water::with_haze(constants),
         ),
-        water::build_water_pipeline_from_module(
+        water::build_water_pipelines(
             device,
             format,
             water.0,
             water.1,
             &water::with_haze(&water::pipeline_constants(constants, paint)),
-            None,
+            true,
         ),
     )
 }
@@ -424,7 +409,7 @@ struct Rebuilt {
     water: [wgpu::RenderPipeline; 2],
     /// The pipelines of the eye in water, per fragment.
     mesh_uw: wgpu::RenderPipeline,
-    water_uw: wgpu::RenderPipeline,
+    water_uw: [wgpu::RenderPipeline; 2],
     dissolve: Option<DissolvePipelines>,
 }
 
@@ -462,7 +447,9 @@ pub struct SceneRenderer {
     /// the eye is in water ([`water::with_haze`]) and used by no frame whose
     /// eye is in the air, so those pay nothing.
     mesh_uw: wgpu::RenderPipeline,
-    water_uw: wgpu::RenderPipeline,
+    water_uw: [wgpu::RenderPipeline; 2],
+    /// The drops over water that falls (`drops.wgsl`).
+    drops_pipeline: wgpu::RenderPipeline,
     water_shader: wgpu::ShaderModule,
     water_layout: wgpu::PipelineLayout,
     /// The water's texture layers and how it looks where it runs: constants
@@ -548,6 +535,8 @@ pub struct SceneRenderer {
     /// wherever `depth_view` is ([`Self::rebind_depth`]).
     depth_bgl: wgpu::BindGroupLayout,
     depth_bind_group: wgpu::BindGroup,
+    /// The tile water runs in, bound beside the depth.
+    flow_tile: wgpu::TextureView,
     /// The depth buffer's texture, kept only once a measurement asked to
     /// read it back ([`make_depth_readable`](Self::make_depth_readable)).
     readable_depth: Option<wgpu::Texture>,
@@ -671,7 +660,8 @@ impl SceneRenderer {
         );
         let depth_bgl = water::depth_bind_group_layout(device);
         let depth_view = create_depth_view(device, width, height);
-        let depth_bind_group = water::depth_bind_group(device, &depth_bgl, &depth_view);
+        let flow_tile = crate::flow_tile::upload(device, queue);
+        let depth_bind_group = water::depth_bind_group(device, &depth_bgl, &depth_view, &flow_tile);
         let (water_shader, water_layout) = water::build_water_shader_and_layout(
             device,
             &camera_bgl,
@@ -685,6 +675,14 @@ impl SceneRenderer {
             &water_shader,
             &water_layout,
             &water::pipeline_constants(&constants, water_paint),
+            false,
+        );
+        let drops_pipeline = crate::drops::build_pipeline(
+            device,
+            format,
+            &camera_bgl,
+            &origins_bgl,
+            &water_paint.look,
         );
         let tint_pipeline = water::build_tint_pipeline(device, format);
         let (mesh_uw, water_uw) = build_uw_pipelines(
@@ -707,6 +705,7 @@ impl SceneRenderer {
             water_pipelines,
             water_shader,
             water_layout,
+            drops_pipeline,
             water_paint,
             tint_pipeline,
             water_mean: crate::materials::mean_color("water")
@@ -737,6 +736,7 @@ impl SceneRenderer {
             outline_bind_group,
             depth_view,
             depth_bgl,
+            flow_tile,
             depth_bind_group,
             readable_depth: None,
             text: TextRenderer::new(device, queue, format),
@@ -754,7 +754,11 @@ impl SceneRenderer {
     /// `prepare`, in view or not. At rest a tree vertex costs what it did
     /// before the cover pass existed (`crate::render::TreePipelines`).
     pub(crate) fn tree_pipeline(&self, arena: &ChunkArena) -> &wgpu::RenderPipeline {
-        self.tree_pipelines.for_frame(arena.any_late())
+        // Where swaps dissolve no tree is swept: a tree stretched on one
+        // frame is a jump, and what the sweep hides is a tree's height of
+        // sky (issue #492).
+        self.tree_pipelines
+            .for_frame(arena.any_late() && self.dissolve.is_none())
     }
 
     /// Whether [`tree_pipeline`](Self::tree_pipeline) is the one that
@@ -772,17 +776,13 @@ impl SceneRenderer {
         self.wait_for_lighting_rebuild();
         let (shader, layout) = crate::render::build_dissolve_shader_and_layout(device);
         let constants = mesh_pipeline_constants(&self.pipeline_lighting, self.width, self.height);
-        let pipelines = DissolvePipelines::build(
-            device,
-            self.format,
-            (&self.mesh_shader, &self.mesh_layout),
-            (&shader, &layout),
-            &constants,
-        );
+        let pipelines =
+            DissolvePipelines::build(device, self.format, (&shader, &layout), &constants);
         self.dissolve = Some(Dissolve {
             shader,
             layout,
             pipelines,
+            trees: crate::render::build_tree_dissolve_pipeline(device, self.format),
         });
     }
 
@@ -807,7 +807,8 @@ impl SceneRenderer {
 
     /// Bind the current depth view for the water pass.
     fn rebind_depth(&mut self, device: &wgpu::Device) {
-        self.depth_bind_group = water::depth_bind_group(device, &self.depth_bgl, &self.depth_view);
+        self.depth_bind_group =
+            water::depth_bind_group(device, &self.depth_bgl, &self.depth_view, &self.flow_tile);
     }
 
     /// The depth buffer's texture, if it was made readable.
@@ -879,7 +880,6 @@ impl SceneRenderer {
                 d.pipelines = DissolvePipelines::build(
                     device,
                     self.format,
-                    (&self.mesh_shader, &self.mesh_layout),
                     (&d.shader, &d.layout),
                     &constants,
                 );
@@ -890,6 +890,7 @@ impl SceneRenderer {
                 &self.water_shader,
                 &self.water_layout,
                 &water::pipeline_constants(&constants, self.water_paint),
+                false,
             );
             self.rebuild_uw_pipelines(device, &constants);
             self.lighting_rebuild = None;
@@ -928,8 +929,16 @@ impl SceneRenderer {
             &self.water_shader,
             &self.water_layout,
             &water::pipeline_constants(&constants, self.water_paint),
+            false,
         );
         self.rebuild_uw_pipelines(device, &constants);
+        self.drops_pipeline = crate::drops::build_pipeline(
+            device,
+            self.format,
+            &camera_bind_group_layout(device),
+            &origins_bind_group_layout(device),
+            &look,
+        );
     }
 
     pub fn aspect(&self) -> f32 {
@@ -996,6 +1005,7 @@ impl SceneRenderer {
                 &water_shader,
                 &water_layout,
                 &water::pipeline_constants(&constants, water_paint),
+                false,
             );
             let (mesh_uw, water_uw) = build_uw_pipelines(
                 &device,
@@ -1005,15 +1015,8 @@ impl SceneRenderer {
                 &constants,
                 water_paint,
             );
-            let dissolve = dissolve.map(|d| {
-                DissolvePipelines::build(
-                    &device,
-                    format,
-                    (&shader, &layout),
-                    (&d.0, &d.1),
-                    &constants,
-                )
-            });
+            let dissolve = dissolve
+                .map(|d| DissolvePipelines::build(&device, format, (&d.0, &d.1), &constants));
             let _ = tx.send(Rebuilt {
                 lighting,
                 mesh,
@@ -1128,18 +1131,18 @@ impl SceneRenderer {
         eye: glam::Vec3,
         anchor: Anchor,
         lighting: Lighting,
-        morph: Option<(crate::render::MorphParams, [glam::Vec3; 4])>,
+        bands: Option<(crate::late::LateBands, [glam::Vec3; 4])>,
     ) {
         let mut uniform = FrameUniform::new(view_proj, eye, anchor, lighting)
             .with_water_share(crate::sky::water_share(&lighting, self.water_mean));
-        if let Some((params, eyes)) = morph {
-            uniform = uniform.with_morph(&params, eyes);
+        if let Some((bands, eyes)) = bands {
+            uniform = uniform.with_morph(&bands, eyes);
         }
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;
         self.eye = eye;
-        let under = crate::sky_pass::reaches(eye.y + anchor[1] as f32, lighting.fog_end);
-        self.sky.set(under, lighting.heavens);
+        let height = eye.y + anchor[1] as f32;
+        self.sky.set(height, lighting.fog_end, lighting.heavens);
         self.set_lighting(device, lighting);
     }
 
@@ -1156,6 +1159,7 @@ impl SceneRenderer {
             FrameUniform::FOG_OFFSET,
             bytemuck::bytes_of(&FrameUniform::moving_fog(range)),
         );
+        self.sky.set_fog_end(range.1);
     }
 
     /// The colour of the water's haze for an eye `depth` blocks under the
@@ -1163,6 +1167,23 @@ impl SceneRenderer {
     /// hour takes down a face that looks up, or the sea would glow at night.
     fn water_colour(&self, depth: f32) -> glam::Vec3 {
         water::haze_colour(depth) * crate::sky::Sky::over_daylight(&self.frame_lighting)
+    }
+
+    /// Every late node's cover (`cover.wgsl`), or nothing -- not even the
+    /// state changes -- at rest.
+    fn encode_late_covers(&self, pass: &mut wgpu::RenderPass<'_>, arena: &ChunkArena) {
+        if arena.late_covers() == 0 {
+            return;
+        }
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(1, arena.origins_bind_group(), &[]);
+        pass.set_bind_group(2, &self.texture_bind_group, &[]);
+        // The same draws three times over: the raised faces, then the walls
+        // across x, then those across z.
+        for pipeline in &self.cover_pipelines {
+            pass.set_pipeline(pipeline);
+            arena.encode_late_covers(pass);
+        }
     }
 
     /// Encode one frame: the world, then an optional screen-space text overlay.
@@ -1185,9 +1206,25 @@ impl SceneRenderer {
         // An eye in water has the water's colour in the frame's uniform, and
         // sees no sky.
         let in_water = frame.water.as_ref().is_some_and(|w| w.view.under_water);
-        (encoded.cloud_tiles, encoded.sky_strips) =
-            self.sky
-                .prepare(device, queue, encoder, &self.camera_bind_group, !in_water);
+        // The frame's time begins with the first of its passes: what is drawn of
+        // the sky's maps if any is, else the main one.
+        let mut begin = frame
+            .gpu_timestamps
+            .as_ref()
+            .map(|ts| wgpu::ComputePassTimestampWrites {
+                query_set: ts.query_set,
+                beginning_of_pass_write_index: Some(ts.begin),
+                end_of_pass_write_index: None,
+            });
+        (encoded.cloud_tiles, encoded.sky_strips) = self.sky.prepare(
+            device,
+            queue,
+            encoder,
+            &self.camera_bind_group,
+            !in_water,
+            &mut begin,
+        );
+        let begun = begin.is_none();
 
         let SceneFrame {
             arena,
@@ -1372,16 +1409,18 @@ impl SceneRenderer {
             // `_INSIDE_PASSES` tier (neither of which this uses).
             //
             // A frame with water in view ends in a second pass (below), so
-            // the end write moves to it: the span still covers the frame.
+            // the end write moves to it, as the begin write has moved to the
+            // sky's own passes if there were any: the span covers the frame.
             let water_pass = in_water || water.is_some_and(|w| w.arena.drawn_indices() > 0);
-            let timestamp_writes =
-                gpu_timestamps
-                    .as_ref()
-                    .map(|ts| wgpu::RenderPassTimestampWrites {
-                        query_set: ts.query_set,
-                        beginning_of_pass_write_index: Some(ts.begin),
-                        end_of_pass_write_index: (!water_pass).then_some(ts.end),
-                    });
+            let timestamp_writes = gpu_timestamps
+                .as_ref()
+                .map(|ts| wgpu::RenderPassTimestampWrites {
+                    query_set: ts.query_set,
+                    beginning_of_pass_write_index: (!begun).then_some(ts.begin),
+                    end_of_pass_write_index: (!water_pass).then_some(ts.end),
+                })
+                // With both elsewhere this pass has no write of its own to ask.
+                .filter(|_| !(begun && water_pass));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1454,17 +1493,11 @@ impl SceneRenderer {
             // The cover pass (issue #423): the top faces of every node drawn
             // late, raised toward the highest column under each and walled,
             // so a late split never shows sky where the finished frame has
-            // land. None at rest, and then not even the state changes.
-            if arena.late_covers() > 0 {
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_bind_group(1, arena.origins_bind_group(), &[]);
-                pass.set_bind_group(2, &self.texture_bind_group, &[]);
-                // The same draws three times over: the raised faces, then
-                // the walls across x, then those across z.
-                for pipeline in &self.cover_pipelines {
-                    pass.set_pipeline(pipeline);
-                    arena.encode_late_covers(&mut pass);
-                }
+            // land. Under the dissolve it comes after everything opaque,
+            // below.
+            let dissolves = self.dissolve.is_some();
+            if !dissolves {
+                self.encode_late_covers(&mut pass, arena);
             }
 
             // Trees beyond the first ring (issue #332, R2): the same
@@ -1495,7 +1528,15 @@ impl SceneRenderer {
                 // At rest the pipeline that reads nothing of lateness; the
                 // one that sweeps a late node's trees only while some node
                 // stands late (issue #423), in view or not.
-                pass.set_pipeline(self.tree_pipeline(arena));
+                // While a swap dissolves, the one that draws a tree at the
+                // pixels that pick its node (issue #492).
+                match self.dissolve.as_ref().filter(|_| dissolving > 0) {
+                    Some(d) => {
+                        pass.set_pipeline(&d.trees);
+                        pass.set_bind_group(3, arena.covers_bind_group(), &[]);
+                    }
+                    None => pass.set_pipeline(self.tree_pipeline(arena)),
+                }
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 // The arena's origins: this is where an instance's node is.
                 pass.set_bind_group(1, arena.origins_bind_group(), &[]);
@@ -1517,6 +1558,10 @@ impl SceneRenderer {
                         continue;
                     };
                     if let Some(origins) = origins {
+                        // The stand-in has no slot in the arena, so no cover.
+                        if dissolves {
+                            pass.set_pipeline(self.tree_pipeline(arena));
+                        }
                         pass.set_bind_group(1, origins, &[]);
                     }
                     let models = self.tree_models.of(kind);
@@ -1570,29 +1615,14 @@ impl SceneRenderer {
                 far.encode(&mut pass);
             }
 
-            // The backstop of the dissolving nodes (issue #492): each of
-            // them once more, whole, through `mesh.wgsl` itself and a
-            // viewport that puts it behind everything drawn at its own
-            // depth -- so where the pixel picked no node of a swap, the
-            // nearest of them shows rather than the sky. After the far
-            // terrain: by now nearly every pixel holds land in front of it,
-            // and a fragment behind land is dropped before it is shaded.
-            if let Some(d) = self
-                .dissolve
-                .as_ref()
-                .filter(|_| arena.dissolving_draws() > 0)
-            {
+            // The cover pass where swaps dissolve (issue #492): behind
+            // everything drawn at its own depth, so it shows against the
+            // sky alone. Raised ground in front of land would be the one
+            // thing left that jumps.
+            if dissolves && arena.late_covers() > 0 {
                 let (w, h) = (self.width as f32, self.height as f32);
-                pass.set_pipeline(if in_water {
-                    &d.pipelines.backstop_uw
-                } else {
-                    &d.pipelines.backstop
-                });
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_bind_group(1, arena.origins_bind_group(), &[]);
-                pass.set_bind_group(2, &self.texture_bind_group, &[]);
                 pass.set_viewport(0.0, 0.0, w, h, 0.0, crate::dissolve::PUSH_BACK);
-                arena.encode_dissolving(&mut pass);
+                self.encode_late_covers(&mut pass, arena);
                 pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
             }
 
@@ -1606,6 +1636,14 @@ impl SceneRenderer {
 
             // What lies on the floor, depth-tested like the figures.
             self.floor.encode(&mut pass, &self.camera_bind_group);
+
+            // The drops that jump up where water falls, before the water, like
+            // all that is opaque.
+            if let Some(w) = water.filter(|w| w.view.drops) {
+                let with = (&self.drops_pipeline, &self.camera_bind_group);
+                let each = self.water_paint.look.drops;
+                encoded.splashes = w.arena.encode_drops(&mut pass, with, self.eye, each);
+            }
 
             // What stands in the sky, after everything opaque: only pixels
             // nothing was drawn in are shaded. None for an eye in water,
@@ -1671,11 +1709,11 @@ impl SceneRenderer {
                     pass.set_bind_group(2, &self.texture_bind_group, &[]);
                     pass.set_bind_group(3, &self.depth_bind_group, &[]);
                     let pipelines = if in_water {
-                        [&self.water_uw; 2]
+                        &self.water_uw
                     } else {
-                        self.water_pipelines.each_ref()
+                        &self.water_pipelines
                     };
-                    w.arena.encode(&mut pass, pipelines);
+                    w.arena.encode(&mut pass, pipelines.each_ref());
                     encoded.water = true;
                 }
                 // The tint of water over everything, last, while the eye is

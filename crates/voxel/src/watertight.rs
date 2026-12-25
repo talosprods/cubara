@@ -486,6 +486,7 @@ pub fn watertight(mesh: &Mesh, split: Split) -> Mesh {
         vertices: mesh.vertices.clone(),
         indices: Vec::with_capacity(mesh.indices.len() + 3 * splits.len()),
         face_indices: [0; 6],
+        ..Default::default()
     };
     for (k, q) in quads.iter().enumerate() {
         let key = (q.face as u8, q.plane);
@@ -705,7 +706,6 @@ fn inserted(q: &Quad, from: Vertex, to: Vertex, p: [i32; 2], push: Option<(bool,
     at[d] = q.plane;
     at[ua] = p[0];
     at[va] = p[1];
-    let tile = |x: u32, y: u32| lerp(x as f32, y as f32).round() as u32;
     let openness = lerp(from.openness(), to.openness());
     let (u_max, v_max) = push.unwrap_or_else(|| {
         // Across the edge, out of the quad; along it, either way.
@@ -723,8 +723,6 @@ fn inserted(q: &Quad, from: Vertex, to: Vertex, p: [i32; 2], push: Option<(bool,
         (openness * 3.0).round().clamp(0.0, 3.0) as u32,
         q.face,
         from.tex_layer(),
-        tile(from.u(), to.u()),
-        tile(from.v(), to.v()),
     )
     .with_corner(u_max, v_max)
     .with_morph(
@@ -734,7 +732,14 @@ fn inserted(q: &Quad, from: Vertex, to: Vertex, p: [i32; 2], push: Option<(bool,
     if let (Some((layer, a)), Some((_, b))) = (from.parent(), to.parent()) {
         v = v.with_parent(layer, lerp(a, b));
     }
-    v.with_own_openness(openness)
+    // Its daylight, and the level above's: without it the vertex is in full
+    // daylight, and a dark wall shows a bright fan at every point it is
+    // split at.
+    let between = |from: u32, to: u32| crate::face_light::level_between(from, to, t);
+    v.with_own_openness(openness).with_sky(
+        between(from.sky(), to.sky()),
+        between(from.parent_sky(), to.parent_sky()),
+    )
 }
 
 /// One of a quad's two triangles (`tri`, three of its six indices `six`),
@@ -790,12 +795,11 @@ mod tests {
     /// A +z face's quad `[a0, a1] x [b0, b1]` on the plane z = 4, as the
     /// mesher pushes one (`push_quad`, sign +1: corners c0..c3 counter-
     /// clockwise from (a0, b0), each marked with its own side), with corner
-    /// AO `ao` and its tile one a block.
+    /// AO `ao`.
     fn quad(m: &mut Mesh, [a0, a1, b0, b1]: [u32; 4], ao: [u32; 4]) {
         let s = m.vertices.len() as u32;
         let corner = |a, b, k: usize, u_max, v_max| {
-            // A +z wall's tile: u along x, v measured down from the top.
-            Vertex::new(a, b, 4, ao[k], Face::PosZ, 3, a - a0, b1 - b).with_corner(u_max, v_max)
+            Vertex::new(a, b, 4, ao[k], Face::PosZ, 3).with_corner(u_max, v_max)
         };
         m.vertices.extend([
             corner(a0, b0, 0, false, false),
@@ -881,7 +885,7 @@ mod tests {
 
     /// `A`'s shade ramps from AO 1 at its foot to 3 at its top; the vertex
     /// put at (2, 1) carries the ramp's value there, (1/3 + 1) / 2, and the
-    /// tile coordinate between its corners'.
+    /// tile of where it stands, which is the one between its corners'.
     #[test]
     fn a_point_on_a_ramp_carries_the_ramps_shade() {
         let w = watertight(&a_t(), Split::Always);
@@ -893,8 +897,47 @@ mod tests {
             .expect("one");
         let open = v.own_openness().expect("its own openness");
         assert!((open - 2.0 / 3.0).abs() <= 0.5 / 255.0 + 1e-6, "{open}");
-        assert_eq!((v.u(), v.v()), (2, 1));
+        // A +z wall's tile: along x, and down.
+        assert_eq!(v.tile(), (2, -1));
         assert_eq!((v.tex_layer(), v.face()), (3, Face::PosZ));
+    }
+
+    /// **A point on a lit edge carries the edge's light** (`docs/LIGHT.md`
+    /// §6.2): `A`'s right edge runs from daylight 3 at its foot to 11 at its
+    /// top, and from 5 to 15 in the level above's; the vertex put half way
+    /// has the levels whose light is nearest the line's there, 10 and
+    /// 14, not full daylight -- which on a dark wall is a bright fan at
+    /// every split. On a wall of one light it has that light.
+    #[test]
+    fn a_point_on_a_lit_edge_carries_the_edges_light() {
+        let lit = |foot: (u32, u32), top: (u32, u32)| {
+            let mut m = a_t();
+            for v in &mut m.vertices {
+                let (sky, parent) = if v.y() == 0 { foot } else { top };
+                *v = v.with_sky(sky, parent);
+            }
+            let w = watertight(&m, Split::Always);
+            let put: Vec<Vertex> = w
+                .vertices
+                .iter()
+                .copied()
+                .filter(|v| v.is_inserted())
+                .collect();
+            assert_eq!(put.len(), 1, "one point is put on `A`'s edge");
+            // And no corner the mesher made has another light than it had.
+            for v in w.vertices.iter().filter(|v| !v.is_inserted()) {
+                let was = if v.y() == 0 { foot } else { top };
+                assert!(
+                    v.y() == 1 || (v.sky(), v.parent_sky()) == was,
+                    "a corner at {:?} changed its light",
+                    at(*v)
+                );
+            }
+            (put[0].sky(), put[0].parent_sky())
+        };
+        assert_eq!(lit((3, 5), (11, 15)), (10, 14));
+        assert_eq!(lit((2, 2), (2, 2)), (2, 2));
+        assert_eq!(lit((0, 15), (0, 15)), (0, 15));
     }
 
     /// The pieces of a split quad cover it once, each with the quad's
@@ -916,6 +959,7 @@ mod tests {
                 vertices: m.vertices.clone(),
                 indices: m.indices.clone(),
                 face_indices: m.face_indices,
+                ..Default::default()
             };
             if diagonal {
                 // The other diagonal, as `push_quad` picks it by the AO.

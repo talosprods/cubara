@@ -546,7 +546,9 @@ pub struct FrameUniform {
     /// The eye each level's morph metric is measured from, relative to the
     /// anchor -- the camera's, except in a measurement that moves one
     /// level's morph on its own. `[0].w` is the metric's vertical squash,
-    /// `[1].w` its vertical shift ([`MorphParams::shift`]).
+    /// `[1].w` its vertical shift ([`MorphParams::shift`]); `[2].w` and
+    /// `[3].w` the start and the end of the band the daylight turns over
+    /// ([`LateBands::light`](crate::late::LateBands::light)).
     morph_eye: [[f32; 4]; 4],
     /// [`crate::water::frame_uniform`]: the distances between which the
     /// voxel water turns opaque toward the far terrain (issue #341), and the
@@ -571,6 +573,9 @@ pub struct FrameUniform {
     /// At the horizon and some way up: on the sun's side, on the other.
     sky_low: [[f32; 4]; 2],
     sky_middle: [[f32; 4]; 2],
+    /// What is seen of a face that no daylight reaches ([`crate::sky::dark`]):
+    /// `light.wgsl`'s.
+    dark: [f32; 4],
 }
 
 /// A morph band no metric reaches: the level does not morph.
@@ -662,7 +667,7 @@ impl FrameUniform {
             haze: lighting.haze.uniform(),
             anchor: anchor::anchor_f32(anchor),
             morph_band: MorphParams::OFF.band_uniform(),
-            morph_eye: [[eye.x, eye.y, eye.z, 1.0]; 4],
+            morph_eye: [1.0, 0.0, MORPH_NEVER, MORPH_NEVER].map(|w| [eye.x, eye.y, eye.z, w]),
             water: [0.0; 4],
             shade: [shade.up, shade.down, shade.walls[0], shade.walls[1]]
                 .map(|c| c.extend(1.0).to_array()),
@@ -685,6 +690,7 @@ impl FrameUniform {
                 [r, g, b, level[side]]
             }),
             sky_middle: [0, 1].map(|side| of_air(&|air| air.middle[side])),
+            dark: crate::sky::dark(&lighting).extend(0.0).to_array(),
         }
     }
 
@@ -716,15 +722,19 @@ impl FrameUniform {
         [start, end, 0.0, 1.0]
     }
 
-    /// This frame with the distance morph `params` on, each level's metric
-    /// measured from `eyes` (relative to the anchor).
-    pub fn with_morph(mut self, params: &MorphParams, eyes: [glam::Vec3; 4]) -> Self {
-        self.morph_band = params.band_uniform();
-        for (slot, eye) in self.morph_eye.iter_mut().zip(eyes) {
-            *slot = [eye.x, eye.y, eye.z, 0.0];
-        }
-        self.morph_eye[0][3] = params.squash;
-        self.morph_eye[1][3] = params.shift;
+    /// This frame with the distance morph `bands.drawn` on, each level's
+    /// metric measured from `eyes` (relative to the anchor), and the finest
+    /// level's daylight turning into the level above's over
+    /// [`LateBands::light`](crate::late::LateBands::light). One squash and
+    /// one shift for both: they are the band's the light turns over, and
+    /// where that is not the drawn morph's no height reads them.
+    pub fn with_morph(mut self, bands: &crate::late::LateBands, eyes: [glam::Vec3; 4]) -> Self {
+        self.morph_band = bands.drawn.band_uniform();
+        let ((start, end), by) = bands
+            .light()
+            .unwrap_or(((MORPH_NEVER, MORPH_NEVER), &bands.drawn));
+        let w = [by.squash, by.shift, start, end];
+        self.morph_eye = std::array::from_fn(|i| [eyes[i].x, eyes[i].y, eyes[i].z, w[i]]);
         self
     }
 }
@@ -1578,6 +1588,13 @@ impl Renderer {
         self.uploads.inserting()
     }
 
+    /// Every node in the arena, and whether it is on its way out: a detail
+    /// swap that slides or dissolves draws what it replaces until it is over.
+    /// For a measurement (issue #492).
+    pub fn resident_nodes(&self) -> impl Iterator<Item = (NodeId, bool)> + '_ {
+        self.arena.ids().map(|id| (id, self.fades.leaving(id)))
+    }
+
     /// The world-space bounds of every node the last frame stopped drawing:
     /// the swaps it applied, the point where the outgoing nodes leave
     /// ([`crate::uploads`]). What `--bench flight` measures a pop against
@@ -1696,11 +1713,11 @@ impl Renderer {
         self.fades.set_fade(fade);
     }
 
-    /// Slide the detail swaps (the default) or dissolve them (issue #492's
-    /// A/B; [`crate::dissolve`]): with [`Transition::Dither`] a swap's old
-    /// and new nodes are both drawn for the fade
-    /// ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing one of
-    /// them by an ordered-dither mask, and nothing is lowered or raised.
+    /// Dissolve the detail swaps, as the game does, or slide them, as a new
+    /// renderer does until it is told (issue #492; [`crate::dissolve`]). With
+    /// [`Transition::Dither`] a swap's old and new nodes are both drawn for
+    /// the fade ([`set_swap_fade`](Self::set_swap_fade)), each pixel showing
+    /// one of them by an ordered-dither mask, and nothing is lowered or raised.
     /// Set before any node is handed over. The distance morph is the
     /// caller's to leave off ([`set_morph`](Self::set_morph)): dissolving,
     /// every level is drawn at its own heights.
@@ -2425,7 +2442,15 @@ impl Renderer {
                 fog_end,
                 ..self.hour.unwrap_or_default()
             },
-            Some((self.morph, eyes)),
+            // The finest level's shade is gone by its ring's edge, whatever
+            // the frame morphs: the swap there may dissolve (#492).
+            Some((
+                crate::late::LateBands {
+                    drawn: self.morph,
+                    schedule: self.late_bands,
+                },
+                eyes,
+            )),
         );
     }
 
@@ -3345,6 +3370,31 @@ pub fn build_tree_pipelines(
     TreePipelines { rest, late }
 }
 
+/// The trees' pipeline while a swap dissolves (issue #492;
+/// `tree_dissolve.wgsl`): the resting one's vertices, with the nodes' covers
+/// as `@group(3)`.
+pub(crate) fn build_tree_dissolve_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("tree-dissolve-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::tree_dissolve_wgsl().into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tree-dissolve-layout"),
+        bind_group_layouts: &[
+            Some(&camera_bind_group_layout(device)),
+            Some(&origins_bind_group_layout(device)),
+            Some(&crate::materials::bind_group_layout(device)),
+            Some(&covers_bind_group_layout(device)),
+        ],
+        immediate_size: 0,
+    });
+    let entry = ("vs_dissolve", "fs_dissolve");
+    tree_pipeline_of(device, format, &shader, &layout, entry, false)
+}
+
 /// One of [`build_tree_pipelines`]' two: the resting one, or with `late`
 /// the one that reads the sweep.
 fn build_tree_pipeline(
@@ -3354,16 +3404,26 @@ fn build_tree_pipeline(
     layout: &wgpu::PipelineLayout,
     late: bool,
 ) -> wgpu::RenderPipeline {
+    let entry = (TREE_ENTRY_POINTS[late as usize], "fs_main");
+    tree_pipeline_of(device, format, shader, layout, entry, late)
+}
+
+/// A tree pipeline through the entry points `vertex` and `fragment`; `late`:
+/// with the attributes the sweep reads.
+fn tree_pipeline_of(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    (vertex, fragment): (&str, &str),
+    late: bool,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if late {
-            "tree-pipeline-late"
-        } else {
-            "tree-pipeline"
-        }),
+        label: Some(vertex),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(TREE_ENTRY_POINTS[late as usize]),
+            entry_point: Some(vertex),
             buffers: &[
                 Some(tree_vertex_layout(late)),
                 Some(tree_instance_layout(late)),
@@ -3372,7 +3432,7 @@ fn build_tree_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -3749,7 +3809,10 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
             self.place_water(id, &node);
             // Where its slide puts it: below its place if it replaces drawn
             // nodes and rises, where it was if it slid already (#380).
-            let lift = self.fades.arrive(id, node.rise, resident);
+            // Behind the veil nothing it replaces is drawn: it stands whole, or it
+            // would dissolve in over nothing the frame the veil is lifted.
+            let rise = if self.veil.hides(id) { 0.0 } else { node.rise };
+            let lift = self.fades.arrive(id, rise, resident);
             if lift != 0.0 {
                 self.arena.set_lift(id, lift);
             }
@@ -4125,8 +4188,7 @@ mod tests {
             pos: [0, 0, 0],
         };
         let quad = |vertices: usize| {
-            let v =
-                cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+            let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
             cubara_voxel::Mesh {
                 vertices: vec![v; vertices],
                 indices: vec![0, 1, 2, 0, 2, 3],
@@ -4263,7 +4325,7 @@ mod tests {
             level: 0,
             pos: [1, 2, 0],
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let mesh = cubara_voxel::Mesh {
             vertices: vec![v; 4],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -4303,7 +4365,7 @@ mod tests {
     fn late_cover_renderer(pose: CameraPose) -> Option<Renderer> {
         let (mut r, _assets) = Renderer::offscreen(64, 64, pose, ArenaCapacity::FLOOR)?;
         let top = |x: u32, z: u32, u_max, v_max| {
-            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0)
                 .with_corner(u_max, v_max)
         };
         let mut mesh = cubara_voxel::Mesh {
@@ -4523,16 +4585,139 @@ mod tests {
         assert!((5..=7).contains(&strips), "{running:?}");
     }
 
+    /// **Switching the clouds on does not move the sky**: until their first map
+    /// is there it is the clear one, to the bit, however old the world is. A
+    /// picture without clouds has nothing for the wind to carry on. It was
+    /// carried the wind's whole way since the world began, and what is overhead
+    /// stood on the horizon until the next picture was drawn.
+    #[test]
+    fn switching_the_clouds_on_leaves_the_sky_as_it_is() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.4, 0.9, -0.2).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("switching_the_clouds_on_leaves_the_sky_as_it_is");
+            return;
+        };
+        let mut frame = |days: f64, clouds: bool| {
+            r.set_clouds(clouds.then_some(crate::Clouds { seed: 7, days }));
+            r.set_hour(days.rem_euclid(1.0) as f32);
+            hour_frame(&mut r, pose).pixels
+        };
+        // The first morning of a world, its fourth noon, and years later.
+        for days in [0.25, 3.5, 1000.75] {
+            let clear = frame(days, false);
+            for i in 0..3 {
+                assert!(
+                    frame(days, true) == clear,
+                    "day {days}: another sky in frame {i} after the switch"
+                );
+            }
+        }
+    }
+
+    /// **The first clouds come up out of the clear sky** (design §7.4), in as
+    /// long as one map of them takes over from another. They stood there from
+    /// one frame to the next.
+    #[test]
+    fn the_first_clouds_come_up_out_of_the_clear_sky() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        // Up, and away from the noon's sun.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.25, 0.9, -0.35).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("the_first_clouds_come_up_out_of_the_clear_sky");
+            return;
+        };
+        // A noon with many clouds, at 15 frames a second of the game's day. That
+        // is too few for a map in 4 s: one takes 5.3 s, which is 80 frames.
+        let mut days = 5.5;
+        let mut frame = |clouds: bool| {
+            days += 1.0 / 15.0 / 3000.0;
+            r.set_clouds(clouds.then_some(crate::Clouds {
+                seed: 0x005E_ED00_00C0_FFEE,
+                days,
+            }));
+            r.set_hour(days.rem_euclid(1.0) as f32);
+            hour_frame(&mut r, pose).pixels
+        };
+        let clear = frame(false);
+        // 24 frames of noise, 64 of the first map, and 80 in which it comes up.
+        let seen: Vec<u32> = (0..24 + 64 + 80)
+            .map(|_| {
+                let shown = frame(true);
+                let off = shown.iter().zip(&clear);
+                off.map(|(a, b)| u32::from(a.abs_diff(*b))).sum::<u32>()
+            })
+            .collect();
+        let all = seen[seen.len() - 1];
+        let step = seen.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap();
+        eprintln!("{all} off the clear sky, in steps of {step} at most: {seen:?}");
+        assert!(all > 64 * 48 * 15, "hardly a cloud: {all}");
+        assert!(seen[87] * 20 < all, "{} of {all} at once", seen[87]);
+        assert!(step * 12 < all, "{step} of {all} in one frame");
+    }
+
+    /// **After a jump of the clock the old clouds stay where they are**, and go
+    /// over into the new time's as one map does into the next (design §7.4). The
+    /// wind of the time in between carried them on, and after some days of it a
+    /// few texels of the map covered the whole sky.
+    #[test]
+    fn a_jump_of_the_clock_leaves_the_old_clouds_where_they_are() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.25, 0.9, -0.35).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_jump_of_the_clock_leaves_the_old_clouds_where_they_are",
+            );
+            return;
+        };
+        let mut frame = |clouds: bool, days: f64| {
+            r.set_clouds(clouds.then_some(crate::Clouds {
+                seed: 0x005E_ED00_00C0_FFEE,
+                days,
+            }));
+            r.set_hour(days.rem_euclid(1.0) as f32);
+            hour_frame(&mut r, pose).pixels
+        };
+        let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        let clear = frame(false, 5.5);
+        // Four frames a second of the game's day, until the first clouds have
+        // come up three parts of four: 24 frames of noise, 64 of their map, 60
+        // of 80.
+        let (mut days, mut before) = (5.5, Vec::new());
+        for _ in 0..24 + 64 + 60 {
+            days += 0.25 / 3000.0;
+            before = frame(true, days);
+        }
+        let clouds = off(&before, &clear);
+        assert!(clouds > 40, "hardly a cloud to look at: {clouds}");
+        // Three days on, and back to the day before. It is the same hour there:
+        // the air has the same colours, and nothing but the day tells that the
+        // finished sky is of another time.
+        for on in [3.0, -1.0] {
+            let after = off(&frame(true, days + on), &before);
+            assert!(after <= 1, "{on} days on: {after} of 255 off");
+        }
+    }
+
     /// **The wind carries the clouds on between two maps**: a picture made with
     /// a map of a while ago is the picture of now, and not of then. Seen with a
-    /// clock of a quarter of a second a frame, at which the first map is 22 s
-    /// old when it comes to show, and 41 s when the next has taken over most of
-    /// the way: the wind moves the clouds straight up 4 and 7 degrees in that.
-    /// Without it they would stand still, and jump at every new map. Not all of
-    /// the difference goes: in that time the clouds have grown as well, and the
-    /// veils and the heaps' tops stand higher than the base the wind is for.
-    /// Two pictures of a moment each, the first moved by hand, leave 0.65 to
-    /// 0.71 of it.
+    /// clock of a quarter of a second a frame, at which the first map is 42 s
+    /// old when it has come up: the wind moves the clouds straight up 7 degrees
+    /// in that. That map is the second of the two that show until then, and the
+    /// first of them from the next frame on: a picture of each. Without the wind
+    /// the clouds would stand still, and jump at every new map. Not all of the
+    /// difference goes: in that time they have grown as well, and the veils and
+    /// the heaps' tops stand higher than the base the wind is for. Two pictures
+    /// of a moment each, the first moved by hand, leave 0.65 to 0.71 of it.
     #[test]
     fn the_wind_carries_the_clouds_on_between_two_maps() {
         const SECOND: f64 = 1.0 / 3000.0;
@@ -4579,9 +4764,10 @@ mod tests {
             bytes.map(|(a, b)| u32::from(a.abs_diff(*b))).sum()
         };
         // The first map is of the first frame's moment, and there after 88: 24
-        // frames of noise, 64 of the map. It shows alone for a hundred more.
+        // frames of noise, 64 of the map. It comes up in 80 more, and then the
+        // second begins to take over.
         let then = exact(start + 0.25 * SECOND);
-        for frames in [90, 74] {
+        for frames in [167, 3] {
             let (days, shown) = run(frames);
             let now = exact(days);
             let (from_now, still) = (off(&shown, &now), off(&then, &now));
@@ -4728,7 +4914,7 @@ mod tests {
         // One top face over the node's first cell at row 10, and an envelope
         // 30 blocks over it: a cover of one top.
         let top = |x: u32, z: u32, u_max, v_max| {
-            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0)
                 .with_corner(u_max, v_max)
         };
         let mut mesh = cubara_voxel::Mesh {
@@ -4868,16 +5054,22 @@ mod tests {
             "no morph drawn, the schedule's bands handed in"
         );
         assert_eq!(r.arena.late_covers(), 1);
-        // A node a swap is dissolving does not stand late: what replaces
-        // it has landed, and the dissolve shows the change.
+        // A node going out in a dissolve stands late until it has gone; one
+        // staged, or coming in, does not (#492).
         r.scene.enable_dissolve(&r.device);
-        r.arena.set_cover(covered, [1.0, 0.25]);
-        frame(&mut r, MorphParams::OFF);
-        assert_eq!(
-            (r.arena.late_at(covered_slot), r.arena.late_covers()),
-            (0.0, 0),
-            "while the late node dissolves"
-        );
+        for (cover, late) in [
+            ([1.0, 0.25], 1),
+            (crate::dissolve::HIDDEN, 0),
+            ([0.25, 0.0], 0),
+        ] {
+            r.arena.set_cover(covered, cover);
+            frame(&mut r, MorphParams::OFF);
+            assert_eq!(
+                (r.arena.late_at(covered_slot), r.arena.late_covers()),
+                (late as f32, late),
+                "with cover {cover:?}"
+            );
+        }
         assert_eq!(r.arena.late_at(flat_slot), 1.0, "the node beside it, whole");
         r.arena.set_cover(covered, crate::dissolve::FULL);
         frame(&mut r, MorphParams::OFF);
@@ -4977,7 +5169,7 @@ mod tests {
         });
         // The node's ground: one top face far under the view.
         let top = |x: u32, z: u32, u_max, v_max| {
-            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0, z, x)
+            cubara_voxel::Vertex::new(x, 10, z, 3, cubara_voxel::Face::PosY, 0)
                 .with_corner(u_max, v_max)
         };
         let mut mesh = cubara_voxel::Mesh {
@@ -5096,7 +5288,7 @@ mod tests {
             );
             return;
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let mesh = cubara_voxel::Mesh {
             vertices: vec![v; 4],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -5274,7 +5466,7 @@ mod tests {
             crate::headless::skip_or_require_gpu("lift_flush_cost_report");
             return;
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let mesh = cubara_voxel::Mesh {
             vertices: vec![v; 4],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -5481,7 +5673,7 @@ mod tests {
             r.last_work().encoded.voxels
         };
         assert!(!frame(&mut r), "bound with no voxel node resident");
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         r.apply_node_updates(
             Vec::new(),
             [MeshedNode {
@@ -5571,7 +5763,7 @@ mod tests {
             level: 0,
             pos: [0, 0, 0],
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         r.apply_node_updates(
             Vec::new(),
             [MeshedNode {
@@ -5638,8 +5830,7 @@ mod tests {
             return;
         };
         let node = |x: i32, vertices: usize, quads: usize| {
-            let v =
-                cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+            let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
             let id = NodeId {
                 level: 0,
                 pos: [x, 0, 0],
@@ -5775,7 +5966,7 @@ mod tests {
         let words = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v);
         let bits = |(u, v): (bool, bool)| u32::from(u) | (u32::from(v) << 1);
         let corners = [(false, false), (true, false), (false, true), (true, true)];
-        let base = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5)
+        let base = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7)
             .with_morph(2, 1.5)
             .with_parent(9, 0.5);
         for corner in corners {
@@ -5802,7 +5993,7 @@ mod tests {
         let wgsl = crate::haze::MESH_WGSL;
         assert!(wgsl.contains("let own_open = (in.packed3 & (1u << 29u)) != 0u;"));
         assert!(wgsl.contains("f32((in.packed3 >> 21u) & 0xFFu) / 255.0"));
-        let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7, 4, 5).with_parent(9, 0.5);
+        let corner = Vertex::new(1, 2, 3, 1, cubara_voxel::Face::PosZ, 7).with_parent(9, 0.5);
         let word3 = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v)[3];
         assert_eq!(
             word3(corner) & (1 << 29),
@@ -5818,6 +6009,205 @@ mod tests {
                 "{read} for {open}"
             );
             assert_eq!(v.own_openness(), Some(read));
+        }
+    }
+
+    /// **Every shader unpacks what the CPU packs** (`docs/LIGHT.md` §6.2):
+    /// the position in eight bits an axis, the face, the latent bit and the
+    /// shade where `Vertex` puts them, read by the shader's own shifts; no
+    /// scene shader still reads a bit of the layout before it; and the tile
+    /// the shaders work out from the position is `Vertex::tile`, for every
+    /// face, a latent riser's rows included; and the daylight and the level
+    /// above's, turned into brightness by one curve (step 7, §6.3). Pinned
+    /// here, since nothing ties a shader's shifts to the packing. The cover pass keeps a layout of
+    /// its own, which `cubara_voxel::late_cover` pins beside its packer.
+    #[test]
+    fn every_shader_unpacks_what_the_cpu_packs() {
+        use cubara_voxel::Face;
+        let decode = include_str!("shaders/vertex_decode.wgsl");
+        let (mesh, water) = (crate::haze::MESH_WGSL, crate::haze::WATER_WGSL);
+        for line in [
+            "let x = f32(in.packed0 & 0xFFu);",
+            "let y = f32((in.packed0 >> 8u) & 0xFFu);",
+            "let z = f32((in.packed0 >> 16u) & 0xFFu);",
+            "return (in.packed1 >> 12u) & 0x7u;",
+            "return vec2<f32>(dot(local_pos, TILE_U[face]), dot(local_pos, TILE_V[face]));",
+        ] {
+            assert_eq!(
+                decode.matches(line).count(),
+                1,
+                "vertex_decode.wgsl: {line}"
+            );
+        }
+        for line in [
+            "let tex_layer = in.packed1 & 0xFFFu;",
+            "let latent = ((in.packed1 >> 15u) & 1u) == 1u;",
+            "let ao_raw = (in.packed1 >> 16u) & 0x3u;",
+            "local_pos + vec3<f32>(0.0, select(0.0, morph_delta, latent), 0.0),",
+        ] {
+            assert_eq!(mesh.matches(line).count(), 1, "mesh.wgsl: {line}");
+        }
+        // The daylight and the level above's, where a vertex holds them: the
+        // land's and the water's alike, and each goes from the one to the
+        // other, so a pond fades at a swap as its bank does.
+        for (name, wgsl) in [("mesh.wgsl", mesh), ("water.wgsl", water)] {
+            for line in [
+                "let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));",
+                "let parent_sky = sky_curve(f32(in.packed0 >> 28u));",
+                "let sky = own_sky + (parent_sky - own_sky) * light_turned(metric);",
+            ] {
+                assert_eq!(wgsl.matches(line).count(), 1, "{name}: {line}");
+            }
+        }
+        // One curve for both, and it is the mesher's: 0.8 of the brightness
+        // on screen a level, which is 0.8^2.2 in linear light
+        // (`cubara_voxel`'s `face_light::seen` cuts a quad by the same).
+        for (name, wgsl) in [("mesh.wgsl", mesh), ("water.wgsl", water)] {
+            assert_eq!(wgsl.matches("fn sky_curve(").count(), 1, "{name}");
+            assert_eq!(
+                wgsl.matches("exp2(-0.70823 * (15.0 - level))").count(),
+                1,
+                "{name}"
+            );
+        }
+        assert!(
+            (2.2 * 0.8f64.log2() + 0.70823).abs() < 1e-4,
+            "0.8^2.2 a level"
+        );
+        assert_eq!(
+            water
+                .matches("out.uv = vertex_tile(local_pos, face);")
+                .count(),
+            1,
+            "water.wgsl takes its tile from where the corner stands"
+        );
+        // What the layout before this one read: ten bits an axis, the shade
+        // on top of word 0, a stored tile, the latent bit on top of word 1.
+        for (name, wgsl) in [("mesh.wgsl", mesh), ("water.wgsl", water)] {
+            for old in [
+                "0x3FFu",
+                "packed0 >> 30u",
+                "packed1 >> 23u",
+                "packed1 >> 31u",
+            ] {
+                assert!(!wgsl.contains(old), "{name} still reads {old}");
+            }
+        }
+
+        // The shader's shifts, applied to what `Vertex` packs.
+        let words = |v: Vertex| bytemuck::cast::<Vertex, [u32; 4]>(v);
+        for (at, ao, face, layer, latent) in [
+            ([200u32, 128, 77], 2u32, Face::NegZ, 0xABCu32, true),
+            ([0, 255, 1], 0, Face::PosY, 0, false),
+            ([255, 0, 128], 3, Face::PosX, 0xFFF, false),
+        ] {
+            let v = Vertex::new(at[0], at[1], at[2], ao, face, layer)
+                .with_latent(latent)
+                .with_sky(5, 9)
+                .with_block_light(11, true)
+                .with_node_index(0xBEEF);
+            let [w0, w1, _, _] = words(v);
+            assert_eq!(
+                [w0 & 0xFF, (w0 >> 8) & 0xFF, (w0 >> 16) & 0xFF],
+                at,
+                "the position"
+            );
+            assert_eq!(w1 & 0xFFF, layer, "the layer");
+            assert_eq!((w1 >> 12) & 0x7, face as u32, "the face");
+            assert_eq!((w1 >> 15) & 1, u32::from(latent), "the latent bit");
+            assert_eq!((w1 >> 16) & 0x3, ao, "the shade");
+            assert_eq!((w0 >> 24) & 0xF, 5, "the daylight");
+            assert_eq!(w0 >> 28, 9, "the daylight of the level above");
+        }
+
+        // The two tables the tile is the dot product with, read out of the
+        // shader's text: six rows each, by the packed face.
+        let table = |name: &str| -> Vec<[i32; 3]> {
+            let from = decode
+                .find(&format!("const {name} = array<vec3<f32>, 6>("))
+                .unwrap_or_else(|| panic!("no {name} in vertex_decode.wgsl"));
+            let body = &decode[from..from + decode[from..].find(");").expect("its end")];
+            body.lines()
+                .filter_map(|l| l.trim().strip_prefix("vec3<f32>("))
+                .map(|l| {
+                    let row: Vec<i32> = l
+                        .trim_end_matches("),")
+                        .split(',')
+                        .map(|n| n.trim().parse::<f32>().expect("a number") as i32)
+                        .collect();
+                    [row[0], row[1], row[2]]
+                })
+                .collect()
+        };
+        let (tile_u, tile_v) = (table("TILE_U"), table("TILE_V"));
+        assert_eq!((tile_u.len(), tile_v.len()), (6, 6));
+        let dot = |a: [i32; 3], b: [i32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        for face in Face::DRAW_ORDER {
+            for (latent, delta) in [(false, 0.0f32), (false, 6.0), (true, 6.0), (true, -2.0)] {
+                let v = Vertex::new(3, 5, 9, 3, face, 0)
+                    .with_morph(1, delta)
+                    .with_latent(latent);
+                // `mesh.wgsl`: the position, and a latent riser's rows.
+                let at = [3, 5 + if latent { delta as i32 } else { 0 }, 9];
+                assert_eq!(
+                    (
+                        dot(at, tile_u[face as usize]),
+                        dot(at, tile_v[face as usize])
+                    ),
+                    v.tile(),
+                    "{face:?}, latent {latent}, moving {delta}"
+                );
+            }
+        }
+    }
+
+    /// **The daylight turns over the rings' band whatever is morphed**
+    /// (`LateBands::light`, `docs/LIGHT.md` §6.2): where a swap dissolves the
+    /// heights have no band, and the light has the schedule's, with the
+    /// metric it is measured by. Told of no rings, a vertex keeps its own.
+    #[test]
+    fn the_light_has_the_rings_band_also_where_nothing_morphs() {
+        use crate::late::LateBands;
+        let rings = MorphParams {
+            bands: [Some((96.0, 128.0)), Some((192.0, 240.0)), None, None],
+            squash: 2.0,
+            shift: 48.0,
+        };
+        let eyes = [1.0, 2.0, 3.0, 4.0].map(|x| glam::vec3(x, 5.0, 6.0));
+        let plain = FrameUniform::new(
+            glam::Mat4::IDENTITY,
+            glam::Vec3::ZERO,
+            anchor::ORIGIN,
+            Lighting::default(),
+        );
+        let w = |f: &FrameUniform| f.morph_eye.map(|e| e[3]);
+        let off = MorphParams::OFF.band_uniform();
+        let dissolving = plain.with_morph(
+            &LateBands {
+                drawn: MorphParams::OFF,
+                schedule: rings,
+            },
+            eyes,
+        );
+        assert_eq!(dissolving.morph_band, off, "a height moves");
+        assert_eq!(w(&dissolving), [2.0, 48.0, 96.0, 128.0]);
+        assert_eq!(dissolving.morph_eye.map(|e| e[0]), [1.0, 2.0, 3.0, 4.0]);
+        // The band that is drawn is the light's too, with or without a
+        // schedule beside it.
+        for schedule in [MorphParams::OFF, rings] {
+            let drawn = plain.with_morph(
+                &LateBands {
+                    drawn: rings,
+                    schedule,
+                },
+                eyes,
+            );
+            assert_eq!(drawn.morph_band, rings.band_uniform());
+            assert_eq!(w(&drawn), w(&dissolving));
+        }
+        for none in [plain, plain.with_morph(&LateBands::OFF, eyes)] {
+            assert_eq!(none.morph_band, off);
+            assert_eq!(w(&none), [1.0, 0.0, MORPH_NEVER, MORPH_NEVER]);
         }
     }
 
@@ -5862,7 +6252,7 @@ mod tests {
         // Eight vec4-sized fields after the matrix, then the morph's six, the
         // water's one (issue #341), the shade's four, the faces' twelve and the
         // sky's seven: what `frame.wgsl` declares, in this order.
-        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 38 * 16);
+        assert_eq!(std::mem::size_of::<FrameUniform>(), 64 + 39 * 16);
         assert_eq!(
             f.shade.map(|side| side[0]),
             [0.42, 0.28, 0.35, 0.35],
@@ -6102,7 +6492,7 @@ mod tests {
             level: 0,
             pos: [0, 0, 0],
         };
-        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0, 0, 0);
+        let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
         let node = MeshedNode {
             trees: Vec::new(),
             id,
