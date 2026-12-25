@@ -260,7 +260,11 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
             let squares = round(&hole, 0).map(|at| at.map(|v| v.div_euclid(3)));
             if too_deep < 40 && columns(squares).any(is_deep) {
                 too_deep += 1;
-                assert!(!land.sinks_well(&hole), "too deep, {}", what());
+                assert!(
+                    !land.sinks_well(&hole, &OnceCell::new()),
+                    "too deep, {}",
+                    what()
+                );
             }
         }
     }
@@ -586,6 +590,31 @@ fn a_prepared_job_finds_its_sinkholes_decided() {
     }
     println!("{beyond} jobs, by their kind so many columns that sank: {sunk:?}");
     assert!(sunk.iter().all(|&n| n > 0), "{sunk:?}");
+}
+
+/// **A node asks for the land round it once**, however many ways its slope could lie: at
+/// most one question to the lines of the rivers for each, and none for a node that is
+/// decided. That is all that the first column asked alone near one pays more than those
+/// after it.
+#[test]
+fn a_node_asks_for_the_land_round_it_once() {
+    let gen = WorldGen::new(DEFAULT_TEST_SEED);
+    let cracks = gen.cracks.as_ref().expect("a world with cracks");
+    let (min, max) = ([-SIDE / 2; 2], [SIDE / 2 - 1; 2]);
+    let (mut asked, mut fit) = (0, 0);
+    for (node, _) in cracks.net.nodes_near(min, max, 0) {
+        let before = gen.river_queries();
+        fit += u32::from(gen.fits_sinkhole(cracks, node).is_some());
+        let used = gen.river_queries() - before;
+        assert!(used <= 1, "{node:?} asked for its rivers {used} times");
+        asked += used;
+    }
+    println!("{asked} nodes asked for the land round them, {fit} of them are fit");
+    assert!(fit > 40 && asked > u64::from(fit), "{fit} of {asked}");
+    let holes = gen.sinkholes(min, max);
+    let before = gen.river_queries();
+    assert_eq!(gen.sinkholes(min, max), holes);
+    assert_eq!(gen.river_queries(), before, "decided again");
 }
 
 /// **As far as a job can ask**, whatever jobs came before it: a block at its edge has the

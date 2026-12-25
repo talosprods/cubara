@@ -3657,11 +3657,13 @@ pub(crate) mod tests {
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
         let maps = gen.maps();
         let (mut pits, mut summits) = (0, 0);
-        // The open walls of the sinkholes near the origin, and places all over the land.
+        // The open walls of the sinkholes near the origin, each in a cell of every width
+        // (a wall stands in ledges, so a cave opens few of its columns), and places all
+        // over the land.
         let open = places::pits(&gen, 30);
         for k in 0..600 {
             let w = [2, 4, 8][k as usize % 3];
-            let (x0, z0) = match open.get(k as usize) {
+            let (x0, z0) = match open.get(k as usize / 3) {
                 Some((x, z)) => (x.div_euclid(w) * w, z.div_euclid(w) * w),
                 None => ((k * 37 % 900 - 450) * 8, (k * 101 % 900 - 450) * 8),
             };
@@ -3710,6 +3712,10 @@ pub(crate) mod tests {
             let want = (before.0 + made, before.1, before.2 + made);
             assert_eq!(after, want, "{w} wide at {x0}, {z0}");
         }
+        println!(
+            "{} open walls, {pits} columns with a pit, {summits} summits",
+            open.len()
+        );
         assert!(pits > 20, "only {pits} columns with a pit");
         assert!(summits > 20, "only {summits} summits");
     }
@@ -4601,7 +4607,10 @@ pub(crate) mod tests {
     /// kept for the next one. Beside a river, on the river's line and across the
     /// edges of four squares, that column is to the bit the one the lines asked
     /// for it alone give; and the columns of one square ask the lines once, so
-    /// the physics' blocks round a player do not each ask them.
+    /// the physics' blocks round a player do not each ask them. (The sinkholes near a
+    /// square ask the lines round their own mouths, once a world and not once a square:
+    /// `a_node_asks_for_the_land_round_it_once`. They are decided here before the count,
+    /// and a square that has to be asked for again does not decide them again.)
     #[test]
     fn a_lone_column_is_the_one_its_own_lines_give() {
         let (mut asked, mut wet) = (0, 0);
@@ -4644,6 +4653,7 @@ pub(crate) mod tests {
                 px.div_euclid(LONE_SQUARE) * LONE_SQUARE,
                 pz.div_euclid(LONE_SQUARE) * LONE_SQUARE,
             );
+            fresh.sinkholes([sx, sz], [sx + LONE_SQUARE - 1, sz + LONE_SQUARE - 1]);
             let before = fresh.river_queries();
             let mut on_land = 0;
             for k in 0..256 {
@@ -4681,6 +4691,16 @@ pub(crate) mod tests {
             assert_eq!(
                 kept, LONE_SQUARES,
                 "{name}: {kept} squares kept of {squares} asked"
+            );
+            // The first of them is not: its lines are asked again, and only those.
+            let before = fresh.river_queries();
+            for k in 0..256 {
+                let _ = fresh.surface_height(sx + 2 + (k % 16) * 4, sz + 2 + (k / 16) * 4);
+            }
+            assert_eq!(
+                fresh.river_queries() - before,
+                u64::from(on_land > 0),
+                "{name}: the columns of a square asked for again"
             );
         }
         eprintln!("{asked} columns asked, {wet} of them wet");
@@ -6325,8 +6345,13 @@ pub(crate) mod tests {
     /// block above it, up to the surface, is air at level 0 -- and there is
     /// none where the surface block stands. And what shows from above there
     /// ([`WorldGen::from_above`], the voxels' form; [`WorldGen::top_layer`]
-    /// reads the same floor) is what level 0's block at the floor is. Over
-    /// the picture tests' land, which is full of pits; soil floors and stone floors must both turn up,
+    /// reads the same floor) is what level 0's block at the floor is.
+    ///
+    /// In the game such a column stands in a wall, where a cave's mouth is higher
+    /// than the ledge over its lip, and its floor is the cave's: a few columns to
+    /// a sinkhole, so all those near the origin are asked (a canyon's wall has them
+    /// too: `the_ground_is_whole`). Round pits in the open ground are the picture
+    /// tests' land's alone. There soil floors and stone floors must both turn up,
     /// or a floor always one block down would pass.
     #[test]
     fn a_pits_floor_is_the_first_ground_under_the_carved_surface() {
@@ -6336,12 +6361,18 @@ pub(crate) mod tests {
             whole > 10_000 && soil > 50 && stone > 500,
             "{whole} whole columns, {soil} soil floors, {stone} stone floors"
         );
-        // And in the game, where a cave opens in the wall of a sinkhole.
+        // And in the game, where caves open in the walls of sinkholes.
         let gen = WorldGen::new(DEFAULT_TEST_SEED);
-        let [whole, soil, stone] = pit_floors(&gen, places::pits(&gen, 1)[0], 32);
+        let (mut whole, mut open) = (0, vec![]);
+        for at in places::pits(&gen, 30) {
+            let [w, soil, stone] = pit_floors(&gen, at, 16);
+            whole += w;
+            open.push(soil + stone);
+        }
+        println!("{whole} whole columns, and open ones in each sinkhole: {open:?}");
         assert!(
-            whole > 3_000 && soil + stone > 5,
-            "{whole} whole columns, {soil} soil floors, {stone} stone floors in a sinkhole"
+            whole > 3_000 && open.iter().sum::<u32>() > 5,
+            "{whole} whole columns, open ones in each sinkhole: {open:?}"
         );
     }
 

@@ -13,6 +13,7 @@
 //! All of it is in integers, as the cracks are: places in sixteenths of a block, and
 //! shares and directions in parts of [`UNIT`]. Every size here is PROVISIONAL.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use super::cracks::{
@@ -559,7 +560,10 @@ impl WorldGen {
         let mut holes: Vec<_> = ways.filter_map(lies).collect();
         holes.sort_by_key(|&(order, _)| order);
         let mut holes = holes.into_iter().map(|(_, hole)| hole);
-        holes.find(|hole| land.sinks_well(hole))
+        // (They all lie round this one mouth: what the land is there, its rivers' lines
+        // among it, is asked for the first of them that can be walked, and for no other.)
+        let round = OnceCell::new();
+        holes.find(|hole| land.sinks_well(hole, &round))
     }
 
     /// The surface of the land at a place, without its rivers: a river's land is not fit
@@ -600,8 +604,9 @@ impl WorldGen {
 
     /// Whether the land, `self` before it sank, can lie as a sinkhole has it: the slope
     /// can be walked, none of the land holds water, it is the land's own, and it does
-    /// not stand much higher in one place than in another.
-    fn sinks_well(&self, hole: &Sinkhole) -> bool {
+    /// not stand much higher in one place than in another. `round` keeps that land for the
+    /// next that is asked at the same mouth.
+    fn sinks_well(&self, hole: &Sinkhole, round: &OnceCell<WorldGen>) -> bool {
         // Down the middle of the slope, from beyond its end, half a block at a time: no
         // step of two.
         let steps = (hole.slope_ends() + 3 * BLOCK) / (BLOCK / 2);
@@ -624,7 +629,7 @@ impl WorldGen {
             let [i, j] = [x - min[0], z - min[1]];
             sunk[(j * (max[0] - min[0] + 1) + i) as usize]
         };
-        let land = self.tiled(min, max);
+        let land = round.get_or_init(|| self.tiled(min, max));
         let low = hole.floor - 1;
         columns().zip(&sunk).all(|([x, z], &is_sunk)| {
             // Round it no water either: right beside it nowhere, and farther off a look
