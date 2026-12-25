@@ -555,8 +555,13 @@ impl Floor {
             };
         } else if n.cut > 0 {
             let (level, least) = self.pool(n.along);
-            let own = level * 256 + n.bed.max(least);
-            (out.ground, out.water) = by_a_pool(g, (level, own), n.cut, self.next(WHOLE));
+            let (next, pool) = (self.next(WHOLE), level * 256);
+            let by = |own: i32| by_a_pool(g, (level, pool + own), n.cut, next);
+            (out.ground, out.water) = by(n.bed);
+            // The ford at a lip lies under the water also where the floor is not all the
+            // canyon's own yet. (The valley's ground may stand twenty blocks over the pool,
+            // and a tenth of that lifted the ford out of the river as a crumb of sand.)
+            out.ground = out.ground.max(by(least).0.min(pool + least));
             // (A river from wall to wall takes in the brooks' whole way.)
             if self.kind == FloorKind::River && n.cut == WHOLE {
                 out.water = Water::Pool(level);
