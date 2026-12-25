@@ -113,15 +113,18 @@ struct WaterCell {
     /// not water, else 0. On a top face every corner is lowered by it, on a
     /// side face the two upper corners; a bottom face has none.
     drop: u8,
-    /// The light of the cell the face looks into: one light a face, since
-    /// water has no shade to lay it smooth with (`docs/LIGHT.md` §6.2).
-    light: CellLight,
+    /// The light of the cell the face looks into. Of daylight one level a
+    /// face, since water has no shade to lay it smooth with, and a wide sea
+    /// stays one quad (`docs/LIGHT.md` §6.2). Of a lamp's a level a corner, as
+    /// a block's face has it: a pond beside a torch would show each of its
+    /// blocks as a square of its own.
+    light: CornerLight,
 }
 
 const NO_WATER_FACE: WaterCell = WaterCell {
     sign: 0,
     drop: 0,
-    light: CellLight::DARK,
+    light: CornerLight::NONE,
 };
 
 /// What a node's mesh needs to morph toward the next coarser level of detail
@@ -902,7 +905,7 @@ pub(crate) fn greedy_mesh_morph(
                         water_mask[idx] = match cell.sign {
                             0 => cell,
                             _ => WaterCell {
-                                light: lit(front).unwrap_or(CellLight::DARK),
+                                light: water_light(lit, front, (u, v)),
                                 ..cell
                             },
                         };
@@ -932,7 +935,7 @@ pub(crate) fn greedy_mesh_morph(
                         let air_d = if sign == 1 { pos[d] + 1 } else { pos[d] };
                         let block = if sign == 1 { a_id } else { b_id };
                         let ao = face_ao_of(&solid, d, u, v, air_d, uu, vv);
-                        // A leaf of a wood has one shade a face, and one light.
+                        // A leaf of a wood has one shade a face, and one daylight.
                         let whole = ctx.registry.is_lit_by_the_face(block);
                         let (ao, ao_width) = if whole {
                             let mean = (ao.iter().sum::<u8>() + 2) / 4;
@@ -961,12 +964,18 @@ pub(crate) fn greedy_mesh_morph(
                             }
                         };
                         let light = if whole {
-                            let light = lit(front(0, 0)).unwrap_or_else(rock);
-                            CornerLight::flat(CellLight {
-                                sky: leaf_light(light.sky),
-                                parent_sky: leaf_light(light.parent_sky),
-                                ..light
-                            })
+                            let own = lit(front(0, 0)).unwrap_or_else(rock);
+                            let mut light = CornerLight::flat(CellLight {
+                                sky: leaf_light(own.sky),
+                                parent_sky: leaf_light(own.parent_sky),
+                                ..own
+                            });
+                            // A lamp's falls over leaves as over anything.
+                            if own.block > 0 {
+                                let round = |du, dv| lit(front(du, dv));
+                                light.block = corner_light(round, || own).block;
+                            }
+                            light
                         } else {
                             corner_light(|du, dv| lit(front(du, dv)), rock)
                         };
@@ -1196,7 +1205,30 @@ fn water_face(
             0
         },
         // The caller's to say: it knows the cells.
-        light: CellLight::DARK,
+        light: CornerLight::NONE,
+    }
+}
+
+/// The light of a water face that looks into the cell `front`, `u` and `v`
+/// being the axes it lies along ([`WaterCell::light`]): one daylight for the
+/// face, and the lamps' at each corner as an opaque face has it
+/// ([`corner_light`]), so the faces round a corner agree. `lit` is the light of
+/// a cell, `None` where none passes.
+fn water_light(
+    lit: impl Fn([i32; 3]) -> Option<CellLight>,
+    front: [i32; 3],
+    (u, v): (usize, usize),
+) -> CornerLight {
+    let own = lit(front).unwrap_or(CellLight::DARK);
+    let round = |du: i32, dv: i32| {
+        let mut p = front;
+        p[u] += du;
+        p[v] += dv;
+        lit(p)
+    };
+    CornerLight {
+        block: corner_light(round, || own).block,
+        ..CornerLight::flat(own)
     }
 }
 
@@ -1213,9 +1245,16 @@ fn push_water_quad(
 ) {
     let face = Face::from_axis_sign(d, cell.sign);
     let (verts, _) = quad_corners(d, u, v, plane, (i, j, w, h), cell.sign);
+    // The light follows the corners' reorder for a -d face.
+    let light = if cell.sign == 1 {
+        cell.light
+    } else {
+        cell.light.turned()
+    };
     let top = verts.iter().map(|c| c[1]).max().unwrap_or(0);
     let start = mesh.vertices.len() as u32;
-    for c in &verts {
+    for (k, c) in verts.iter().enumerate() {
+        let lit = light.at(k);
         let drop = if d == 1 || c[1] == top {
             cell.drop as u32
         } else {
@@ -1234,12 +1273,19 @@ fn push_water_quad(
                 0,
             )
             .with_drop(drop)
-            .with_sky(cell.light.sky.into(), cell.light.parent_sky.into())
-            .with_block_light(cell.light.block.into(), false),
+            .with_sky(lit.sky.into(), lit.parent_sky.into())
+            .with_block_light(lit.block.into(), false),
         );
     }
-    mesh.indices
-        .extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    // Cut as a block's face is ([`push_quad`]): along the diagonal its light
+    // asks for, and the same one as ever where the light is one.
+    let bright = |k: usize| seen(3, light.at(k));
+    let cut = if bright(0) + bright(2) > bright(1) + bright(3) {
+        [1, 2, 3, 1, 3, 0]
+    } else {
+        [0, 1, 2, 0, 2, 3]
+    };
+    mesh.indices.extend(cut.map(|corner| start + corner));
 }
 
 /// A riser the morph opens where the mesh as built has none: column `a`
@@ -1794,6 +1840,10 @@ fn push_quad(
         .texture_for_face(block, face)
         .map(|name| (ctx.layer_of)(name))
         .unwrap_or(0);
+    // A block that gives light shows that light itself, whatever reaches its
+    // faces from outside (`docs/LIGHT.md` §6.4): a burning furnace is as
+    // bright in a dark room as its fire, not as the air beside it.
+    let glow = ctx.registry.light(block).1;
 
     let (verts, sides) = quad_corners(d, u, v, plane, (i, j, w, h), sign);
     // AO follows the corners' reorder for a -d face.
@@ -1835,8 +1885,12 @@ fn push_quad(
         )
         .with_corner(u_max, v_max)
         .with_ao_width(width as u32)
-        .with_sky(lit.sky.into(), lit.parent_sky.into())
-        .with_block_light(lit.block.into(), false);
+        .with_sky(lit.sky.into(), lit.parent_sky.into());
+        let vertex = if glow > 0 {
+            vertex.with_block_light(glow.into(), true)
+        } else {
+            vertex.with_block_light(lit.block.into(), false)
+        };
         // The level on every vertex, also on one that does not move: its
         // light turns into its parent's over that level's band, and so does
         // its colour where it has a parent's (`docs/LIGHT.md` §6.2). Level
@@ -2577,6 +2631,81 @@ mod tests {
             top.iter().all(|v| v.sky() == 15),
             "the open faces are as they were"
         );
+    }
+
+    /// **A block that gives light shows that light on its own faces**
+    /// (`docs/LIGHT.md` §6.4): its corners carry its own level and say that
+    /// they glow, whatever light the air beside them has; the faces of any
+    /// other block carry the light that reaches them, and do not.
+    #[test]
+    fn a_block_that_gives_light_shows_it_on_its_own_faces() {
+        let material = |name: &str, emits: u8| {
+            (
+                std::path::PathBuf::from(format!("{name}.ron")),
+                Material {
+                    pass: Default::default(),
+                    name: format!("cubara:{name}"),
+                    solid: true,
+                    faces: Faces::All(name.to_string()),
+                    shapes: vec![Shape::Full],
+                    drops: DropRule::SameName,
+                    requires_tier: 0,
+                    hardness: Some(1),
+                    tool: None,
+                    interact: Interact::None,
+                    wood: crate::Wood::None,
+                    sapling_of: None,
+                    light: None,
+                    emits,
+                },
+            )
+        };
+        let registry =
+            BlockRegistry::from_materials(vec![material("lamp", 13), material("rock", 0)])
+                .expect("fixture registry is valid");
+        let c = ctx(&registry);
+        let mut chunk = empty();
+        chunk.set(5, 5, 5, registry.id_of("cubara:lamp").expect("the lamp"));
+        chunk.set(8, 5, 5, registry.id_of("cubara:rock").expect("the rock"));
+        // A dark room with a little lamp light in the air, the same all over.
+        let air = CellLight {
+            sky: 0,
+            parent_sky: 0,
+            block: 4,
+        };
+        let cell = |_: i32, _: i32, _: i32| Some(air);
+        let covered = |_: i32, _: i32, _: i32| CellLight::DARK;
+        let mesh = chunk
+            .build_mesh_lit(
+                &c,
+                |_, _, _| false,
+                |_, _, _| true,
+                |_, _, _| true,
+                |_, _, _| Beside::Open,
+                None,
+                MeshLight::Cells {
+                    cell: &cell,
+                    covered: &covered,
+                },
+            )
+            .opaque;
+        let (mut lamp, mut rock) = (0, 0);
+        for quad in mesh.quads() {
+            let is_lamp = quad.iter().all(|v| v.x() <= 6);
+            for v in quad {
+                if is_lamp {
+                    assert_eq!(
+                        (v.block_light(), v.glows()),
+                        (13, true),
+                        "the lamp's own face"
+                    );
+                } else {
+                    assert_eq!((v.block_light(), v.glows()), (4, false), "a face it lights");
+                }
+            }
+            *if is_lamp { &mut lamp } else { &mut rock } += 1;
+        }
+        assert_eq!((lamp, rock), (6, 6), "six faces each");
     }
 
     fn empty() -> Chunk {
@@ -3435,7 +3564,8 @@ mod tests {
 
     /// **A leaf of a wood has one shade a face** and one of its two lights: a row of leaves
     /// beside a wall is one face, which is three where the corners of each block are shaded
-    /// by themselves; in the shade a leaf lets light through and the wall does not.
+    /// by themselves; in the shade a leaf lets light through and the wall does not. A lamp's
+    /// light falls over leaves as over anything, without a step from one to the next.
     #[test]
     fn a_leaf_has_one_shade_a_face() {
         let plain = two_material_registry();
@@ -3446,16 +3576,16 @@ mod tests {
         let mut chunk = empty();
         (4..8).for_each(|x| chunk.set(x, 4, 4, leaf));
         chunk.set(4, 5, 3, stone);
-        let shade = CellLight {
+        let shade_of_a_roof = CellLight {
             sky: crate::UNDER_LEAVES,
             parent_sky: crate::UNDER_LEAVES,
             block: 0,
         };
+        let no = |_: i32, _: i32, _: i32| false;
+        let beside = |_: i32, _: i32, _: i32| Beside::Open;
         // Of each top face at the row `y`: how open its corners are, and their light.
         let tops = |registry: &BlockRegistry, y: u32| {
-            let light = MeshLight::Uniform(shade);
-            let no = |_: i32, _: i32, _: i32| false;
-            let beside = |_: i32, _: i32, _: i32| Beside::Open;
+            let light = MeshLight::Uniform(shade_of_a_roof);
             let mesh = chunk.build_mesh_lit(&ctx(registry), no, no, no, beside, None, light);
             let tops = mesh
                 .opaque
@@ -3472,6 +3602,25 @@ mod tests {
         assert_eq!(by_corner[0][0].1, shade);
         assert_eq!(by_face[0][0].1, u32::from(leaf_light(crate::UNDER_LEAVES)));
         assert_eq!(tops(&wood, 6)[0][0].1, shade, "the stone");
+
+        // A lamp to the left: its light falls off along the row, and where two leaves
+        // meet they have the same of it.
+        let cell = |x: i32, _: i32, _: i32| {
+            Some(CellLight {
+                block: (12 - x) as u8,
+                ..shade_of_a_roof
+            })
+        };
+        let light = MeshLight::Cells {
+            cell: &cell,
+            covered: &|_, _, _| CellLight::DARK,
+        };
+        let mesh = chunk.build_mesh_lit(&ctx(&wood), no, no, no, beside, None, light);
+        let tops = mesh.opaque.quads();
+        let tops = tops.filter(|quad| quad[0].face() == Face::PosY && quad[0].y() == 5);
+        let corners = tops.flatten().map(|v| (v.x(), v.block_light()));
+        let lit: std::collections::BTreeSet<(u32, u32)> = corners.collect();
+        assert_eq!(lit.len(), 5, "one light a corner: {lit:?}");
     }
 
     fn layer_per_texture(name: &str) -> u32 {

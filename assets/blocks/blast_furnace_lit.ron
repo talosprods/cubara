@@ -1,0 +1,20 @@
+// A blast furnace while it burns (LIGHT.md 4.3 and step 9, ORES_AND_TOOLS.md
+// 6): the same block, as another so that it can glow. The server swaps the
+// two as the fire starts and dies; what is in it stays by its position.
+Material(
+    name:   "cubara:blast_furnace_lit",
+    solid:  true,
+    // Its top and bottom are the furnace's picture under a name of their own:
+    // a top names the sides that stand under it (`late_cover.rs`), and these
+    // sides are not the cold furnace's.
+    faces:  Sided(top: "blast_furnace_top_lit", side: "blast_furnace_side_lit", bottom: "blast_furnace_top_lit"),
+    shapes: [Full],
+    // As the blast furnace it is.
+    hardness: Some(135),
+    tool: Some(Pick),
+    interact: BlastFurnace,
+    // Like the furnace (ORES_AND_TOOLS.md 6).
+    emits: 13,
+    // It breaks and drops as a blast furnace.
+    drops: Item((item: "cubara:blast_furnace", count: 1)),
+)

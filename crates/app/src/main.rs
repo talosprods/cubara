@@ -1291,6 +1291,7 @@ impl ApplicationHandler for App {
                 };
                 renderer.set_props(self.game.plants_in_sight());
                 renderer.set_floor(self.game.things_on_the_floor(), self.game.floor_time());
+                renderer.set_held(self.game.held());
                 let presented = renderer.render(
                     camera,
                     self.game.selected_block(),

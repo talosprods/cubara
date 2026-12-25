@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use cubara_voxel::{
     build_node_bounded, Aabb, Beside, BlockId, BlockRegistry, ChunkCoord, Envelope, LateCover,
     LightPass, Mesh, MeshContext, MeshLight, MorphColumns, NodeChunk, ParentFaces, ParentView,
-    WallLayers,
+    Torch, WallLayers, MAX_LIGHT,
 };
 
 use crate::light::FactsCache;
@@ -778,8 +778,19 @@ fn mesh_faces_with(
     let told = springs.as_ref().unwrap_or(chunk);
     let greens = land.and_then(|land| in_their_greens(world, registry, node, told, blocks, land));
     let covered = |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::All);
-    let may_be_solid =
-        |gx, gy, gz| border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any);
+    // Where a skirt may be needed: beside a neighbour that may be solid, and in
+    // a chunk only over its own rock. Where the chunk has air there itself, a
+    // neighbour that is solid beside that air draws its own face to it, at
+    // whichever level it is, so there is no crack to close and the strip would
+    // hang in the open: a slab under each step of a cave's roof on a border.
+    let may_be_solid = |gx: i32, gy: i32, gz: i32| {
+        let size = cubara_voxel::Chunk::SIZE as i32;
+        let hangs = node.level == 0 && {
+            let [x, y, z] = [gx, gy, gz].map(|v| v.clamp(0, size - 1) as usize);
+            !blocks.is_solid(chunk.get(x, y, z))
+        };
+        !hangs && border_samples(world, node, blocks, ground, [gx, gy, gz], Want::Any)
+    };
     // The light its faces stand in (`docs/LIGHT.md` §6.1), where there is
     // light to work out: asked for cell by cell, and only for the cells a
     // face reads.
@@ -816,8 +827,13 @@ fn mesh_faces_with(
         columns,
         lit,
     );
-    let geometry = built.opaque.map(|(mesh, local_aabb)| NodeGeometry {
-        mesh,
+    let torches = torches_of(world, node, blocks, light.as_ref());
+    let faces = built.opaque.or_else(|| {
+        // A torch against a wall that is the next chunk's: nothing but it here.
+        (!torches.is_empty()).then(|| (Mesh::default(), Aabb::NOTHING))
+    });
+    let geometry = faces.map(|(mesh, local_aabb)| NodeGeometry {
+        mesh: Mesh { torches, ..mesh },
         local_aabb,
         origin,
         scale,
@@ -828,6 +844,35 @@ fn mesh_faces_with(
         cubara_voxel::stream::lay(water.get_or_insert_default(), registry, block, lit);
     }
     (geometry, water.filter(|w| !w.indices.is_empty()))
+}
+
+/// The torches that stand in `node`, each with the daylight in its block:
+/// blocks the mesher draws no face of. None on a coarse level, which shows no
+/// block a player put (and whose mesh is made anew by the watertight pass,
+/// which knows of no torch).
+fn torches_of(
+    world: &WorldSnapshot,
+    node: NodeKey,
+    blocks: TerrainBlocks,
+    light: Option<&NodeLight>,
+) -> Vec<Torch> {
+    if node.level > 0 {
+        return Vec::new();
+    }
+    let origin = node.world_origin();
+    let coord = ChunkCoord::new(node.pos[0], node.pos[1], node.pos[2]);
+    let torches = world.torches_in(coord, blocks).map(|(at, on)| {
+        let at: [i32; 3] = std::array::from_fn(|k| at[k] - origin[k]);
+        let sky = light.map_or(MAX_LIGHT, |light| {
+            light.cell(at[0], at[1], at[2]).map_or(0, |cell| cell.sky)
+        });
+        Torch {
+            at: at.map(|v| v as u8),
+            on,
+            sky,
+        }
+    });
+    torches.collect()
 }
 
 /// `chunk` with every spring in it as water that runs, for the greedy pass: it

@@ -138,6 +138,7 @@ fn radius_64_world_load_settles_within_budget() {
                     rock: TerrainBlocks::plain_rock(stone),
                     ore: TerrainBlocks::plain_rock(stone),
                     plant: cubara_voxel::BlockId::AIR,
+                    torches: TerrainBlocks::NO_TORCHES,
                     soil: stone,
                     stone,
                     // An id this registry does not hold: not solid, so the

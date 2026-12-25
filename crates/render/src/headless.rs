@@ -61,11 +61,14 @@ pub type PanelShot = (
     (f32, f32),
 );
 
-/// What lies on the floor in a headless frame.
+/// What lies on the floor in a headless frame, and what is in the hand. The
+/// torches that stand in its land are drawn by these looks too: none without.
 #[derive(Clone, Debug, Default)]
 pub struct Floor {
     pub looks: crate::floor::FloorLooks,
     pub items: Vec<crate::floor::FloorItem>,
+    /// The kind of item in the hand.
+    pub held: Option<u16>,
     /// Seconds, for how far round and how high each thing is.
     pub time: f64,
 }
@@ -800,9 +803,10 @@ fn render_arena_at(
         mesh_assets.water_paint(water_look),
     );
     scene.set_props(props);
-    if !floor.items.is_empty() {
+    if !floor.looks.looks.is_empty() {
         scene.set_floor_looks(&device, &queue, &floor.looks);
         scene.set_floor(floor.items, floor.time);
+        scene.set_held(floor.held);
     }
     if !icons.is_empty() {
         scene.set_icons(&device, &queue, &icons);

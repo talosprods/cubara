@@ -60,7 +60,7 @@ use cubara_sim::REACH;
 /// *centre* of a legitimately reachable block can be. See
 /// [`Server::within_reach`].
 const HALF_DIAGONAL: f32 = 0.866_025_4;
-use cubara_voxel::{BlockId, DropRule, FixedVec3, Interact, ItemId, ItemStack, ItemState};
+use cubara_voxel::{BlockId, DropRule, Face, FixedVec3, Interact, ItemId, ItemStack, ItemState};
 use cubara_world::wood::Wood;
 use cubara_world::{
     placed_edits, BlockEntity, ChestStack, ChunkEdits, ChunkState, Furnace, SmeltCtx,
@@ -207,6 +207,10 @@ pub struct Server {
     pub(crate) driven: std::collections::BTreeSet<PlayerId>,
     /// Ticks until somebody in Creative who holds the button breaks the next.
     creative_wait: std::collections::BTreeMap<PlayerId, u32>,
+    /// The furnaces' blocks, each with the block it is while it burns
+    /// (`docs/LIGHT.md` step 9): [`tick_furnaces`](Self::tick_furnaces) keeps
+    /// a furnace's block to its fire. Empty until the blocks are known.
+    lit_twins: Vec<(BlockId, BlockId)>,
     pub blocks_registry: Option<Arc<BlockRegistry>>,
     pub terrain: Option<TerrainBlocks>,
     pub items: Option<ItemRegistry>,
@@ -616,6 +620,7 @@ impl Server {
             set_aside: None,
             driven: std::collections::BTreeSet::new(),
             creative_wait: std::collections::BTreeMap::new(),
+            lit_twins: Vec::new(),
         };
         // The local client is watching from the start. A `Server` with no view
         // would queue every effect into nothing, which is not a smaller server
@@ -678,6 +683,15 @@ impl Server {
                 .with_oak(&structures, &registry)
                 .with_ores(&assets::load_ore_registry(), &registry),
         );
+        self.lit_twins = ["cubara:furnace", "cubara:blast_furnace"]
+            .into_iter()
+            .filter_map(|plain| {
+                Some((
+                    registry.id_of(plain)?,
+                    registry.id_of(&format!("{plain}_lit"))?,
+                ))
+            })
+            .collect();
         self.blocks_registry = Some(registry);
         self.smelting = Some(assets::load_smelt_book(&items));
         // Terrain is known for the first time here, so this is where the player
@@ -2303,6 +2317,7 @@ impl Server {
             rock: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
             plant: cubara_voxel::BlockId::AIR,
+            torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId::AIR,
             moving_water: TerrainBlocks::STILL_WATER,
         })
@@ -2718,6 +2733,10 @@ impl Server {
         // rather than journalled in the loop because `world` is borrowed from
         // `self` for the whole of it.
         let mut changed = Vec::new();
+        // And the furnaces whose block is not the one their fire asks for,
+        // with the one it does.
+        let mut relit = Vec::new();
+        let twins = &self.lit_twins;
         for pos in positions {
             let coord = ChunkCoord::from_block(pos[0], pos[1], pos[2]);
             if world.chunk_states().get(coord) != ChunkState::Active {
@@ -2732,17 +2751,31 @@ impl Server {
             // entity, the save and the hash keep one form for both
             // (`ORES_AND_TOOLS.md` §12.1). A position with no furnace block
             // keeps the old answer, the plain furnace.
+            let block = world.block_at(pos[0], pos[1], pos[2], terrain);
             let at = blocks
-                .and_then(|r| {
-                    Station::of(r.interact(world.block_at(pos[0], pos[1], pos[2], terrain)))
-                })
+                .and_then(|r| Station::of(r.interact(block)))
                 .unwrap_or_default();
+            let fire = |world: &World| world.furnace_at(pos).map_or(0, |f| f.burning);
+            let before = fire(world);
             if advance_furnace(world, pos, ticks, at, items, smelting) {
                 changed.push(pos);
+            }
+            // **The block follows the fire, not the lighting of it**
+            // (`docs/LIGHT.md` step 9): asked of every furnace that ticks, so
+            // one that was burning in a save from before there was a lit block
+            // glows from its first tick, and one a save left lit and cold goes
+            // dark. The block was read for `at` already.
+            if let Some(block) = following_the_fire(twins, block, before, fire(world)) {
+                relit.push((pos, block));
             }
         }
         for pos in changed {
             self.note_block_entity(pos);
+        }
+        // An edit like any other: the clients are told, and what is in the
+        // furnace stays, since that is kept by its position.
+        for (pos, block) in relit {
+            self.set_block(pos, block);
         }
     }
 
@@ -2839,6 +2872,11 @@ impl Server {
             hit.block[1] + hit.normal[1],
             hit.block[2] + hit.normal[2],
         ];
+        // One looks past a torch at what is behind it, so the way to that can be
+        // through the torch's own block: nothing is put where one stands.
+        if self.world.torch_at(target, self.terrain()).is_some() {
+            return None;
+        }
 
         // A sapling goes on the ground its species grows on, from above, into
         // air; anywhere else the click does nothing and spends nothing
@@ -2857,6 +2895,23 @@ impl Server {
                 return None;
             }
         }
+
+        // A torch goes on the face one looks at, the top of a block or a side of
+        // it, where a solid block holds it and there is air for it. Under a
+        // ceiling, against another torch or in water the click does nothing and
+        // spends nothing.
+        let block = if registry.torch_face(block).is_some() {
+            let terrain = self.terrain?;
+            let at = |[x, y, z]: [i32; 3]| self.world.block_at(x, y, z, terrain);
+            let axis = hit.normal.iter().position(|&n| n != 0)?;
+            let on = Face::from_axis_sign(axis, hit.normal[axis] as i8);
+            if !terrain.is_solid(at(hit.block)) || at(target) != BlockId::AIR {
+                return None;
+            }
+            registry.torch_on(block, on)?
+        } else {
+            block
+        };
 
         // Not into anybody: it would stand round their head or their legs.
         if registry.is_solid(block)
@@ -2914,6 +2969,32 @@ fn stands_in(p: &Player, cell: [i32; 3]) -> bool {
     let lo = [p.pos.x - HALF_WIDTH, feet, p.pos.z - HALF_WIDTH];
     let hi = [p.pos.x + HALF_WIDTH, feet + HEIGHT, p.pos.z + HALF_WIDTH];
     (0..3).all(|i| lo[i] < Fixed::from_blocks(cell[i] + 1) && hi[i] > Fixed::from_blocks(cell[i]))
+}
+
+/// The block a furnace should be and is not: its lit twin while it burns, the
+/// plain one once it is out. `twins` are the plain blocks, each with its lit
+/// one; `before` and `after` are the fire left before this tick and after it.
+/// A block that is neither, or the right one already, is left alone.
+///
+/// **Out is: no fire before the tick and none after.** A fire that ends is 0
+/// at the end of its tick and takes the next log at the start of the next, so
+/// a furnace with more to burn is at 0 between two logs. Going dark there
+/// would be two edits a log, and the room's light gone for a blink.
+fn following_the_fire(
+    twins: &[(BlockId, BlockId)],
+    block: BlockId,
+    before: u32,
+    after: u32,
+) -> Option<BlockId> {
+    twins.iter().find_map(|&(plain, lit)| {
+        if after > 0 && block == plain {
+            Some(lit)
+        } else if before == 0 && after == 0 && block == lit {
+            Some(plain)
+        } else {
+            None
+        }
+    })
 }
 
 /// A furnace slot's contents back as a stack, with its tool's remaining wear.

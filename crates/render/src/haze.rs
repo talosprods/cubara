@@ -32,7 +32,9 @@ pub(crate) const MESH_WGSL: &str = concat!(
 /// light and the packed vertex prepended, as they are to `mesh.wgsl` -- one
 /// definition of each, read by both (decision 4). The morph's metric too
 /// (`morph.wgsl`): water's daylight turns into the level above's by it, as
-/// the land's does (`light_turned`).
+/// the land's does (`light_turned`). And the lamp's light (`lamp.wgsl`), which
+/// is worked out in the vertex stage and fades over the same band, and reaches
+/// the pixel in the slot the alpha has (`alpha_or_lamp`).
 pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/frame.wgsl"),
     include_str!("shaders/haze.wgsl"),
@@ -40,6 +42,7 @@ pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/light.wgsl"),
     include_str!("shaders/morph.wgsl"),
+    include_str!("shaders/lamp.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
     include_str!("shaders/foam.wgsl"),
     include_str!("shaders/water.wgsl")
@@ -92,6 +95,8 @@ pub(crate) const FLOOR_WGSL: &str = concat!(
     include_str!("shaders/sky_colour.wgsl"),
     include_str!("shaders/face.wgsl"),
     include_str!("shaders/light.wgsl"),
+    include_str!("shaders/morph.wgsl"),
+    include_str!("shaders/lamp.wgsl"),
     include_str!("shaders/floor.wgsl")
 );
 
@@ -110,6 +115,31 @@ const DISSOLVE_EDITS: [(&str, &str); 5] = [
         "@location(3) @interpolate(flat) layers: u32, @location(4) @interpolate(flat) cover: vec2<f32>,",
     ),
 ];
+/// The lamp's shader (`docs/LIGHT.md` §6.4; `lamp.wgsl`): [`MESH_WGSL`] with
+/// the lamp's light added to the light a corner hands to the pixel. Made from
+/// `mesh.wgsl`'s text as the dissolve's is ([`dissolve_wgsl`]), and for the
+/// same reason: only the nodes a lamp lights are drawn by it, and the
+/// pipeline every other node is drawn with stays byte for byte what it was,
+/// so a frame without a lamp pays nothing. The edit must find its line
+/// exactly once (`the_lamp_shader_is_mesh_wgsl_with_its_one_edit`).
+pub(crate) fn lamp_wgsl() -> String {
+    let (from, to) = LAMP_EDIT;
+    assert_eq!(
+        MESH_WGSL.matches(from).count(),
+        1,
+        "mesh.wgsl no longer has exactly one `{from}`"
+    );
+    MESH_WGSL.replacen(from, to, 1) + include_str!("shaders/lamp.wgsl")
+}
+
+/// [`lamp_wgsl`]'s edit of [`MESH_WGSL`]: what to find, once, and what to put
+/// there. In the vertex stage, into the three numbers that are the corner's
+/// light already: the pixel is handed no more than without a lamp.
+const LAMP_EDIT: (&str, &str) = (
+    "    out.light = seen_light(sky, block_light(face)) * lit_ao;",
+    "    out.light = seen_light(sky, block_light(face)) * lit_ao
+        + lamp_colour(in.packed1, block_light(face), sky, lit_ao, light_turned(metric));",
+);
 /// `haze.wgsl`, `face.wgsl` and the far trees' fade by screen size
 /// (`fade.wgsl`, the tint's, issue #433 item 1) prepended to `far.wgsl`.
 pub(crate) const FAR_WGSL: &str = concat!(
@@ -311,5 +341,64 @@ mod tests {
         assert!(source.contains("let color = mesh_colour(in);"));
         // And the frame's own shader is untouched by any of it.
         assert!(!MESH_WGSL.contains("node_covers"));
+    }
+
+    /// The lamp's shader is `mesh.wgsl` with the lamp's light added at a
+    /// corner: the edit found its line (it panics if not), the entry points are
+    /// `mesh.wgsl`'s own, nothing more is handed to the pixel, and the frame's
+    /// own shader knows of no lamp.
+    #[test]
+    fn the_lamp_shader_is_mesh_wgsl_with_its_one_edit() {
+        let source = lamp_wgsl();
+        for once in [
+            "@vertex",
+            "@fragment",
+            "fn vs_main(",
+            "fn fs_main(",
+            "out.light = seen_light(sky, block_light(face)) * lit_ao\n        + lamp_colour(in.packed1",
+            "fn lamp_light(",
+            "const LAMP_COLOUR: vec3<f32>",
+        ] {
+            assert_eq!(source.matches(once).count(), 1, "`{once}`");
+        }
+        assert_eq!(
+            source.matches("@location(").count(),
+            MESH_WGSL.matches("@location(").count(),
+            "the pixel is handed more than without a lamp"
+        );
+        for word in ["lamp_light", "lamp_colour", "LAMP_COLOUR"] {
+            assert!(!MESH_WGSL.contains(word), "mesh.wgsl knows of `{word}`");
+        }
+    }
+
+    /// A lamp has the colour of fire, what it lights is half as bright again as
+    /// noon on level ground, and its flame as bright as noon (`docs/LIGHT.md`
+    /// §6.4): any brighter, and the flame burns out to yellow.
+    #[test]
+    fn a_lamp_lights_in_the_colour_of_fire_and_its_flame_is_as_bright_as_noon() {
+        let source = lamp_wgsl();
+        let noon = crate::aggregate::face_light(glam::Vec3::Y, &crate::Sky::at(0.5));
+        let bright = |c: glam::Vec3| c.dot(glam::vec3(0.2126, 0.7152, 0.0722));
+        // How many times as bright as noon.
+        let of_noon = |name: &str| {
+            let from = source.split_once(&format!("const {name}: vec3<f32> = vec3<f32>("));
+            let (numbers, _) = from.and_then(|c| c.1.split_once(')')).expect("a colour");
+            let numbers = numbers.split(',').map(|n| n.trim().parse::<f32>());
+            let numbers: Vec<f32> = numbers.collect::<Result<_, _>>().expect("numbers");
+            let [r, g, b] = numbers[..] else {
+                panic!("{name}: {numbers:?} is no colour");
+            };
+            assert!(
+                r > g && g > b,
+                "{name}: {numbers:?} is not the colour of fire"
+            );
+            bright(glam::vec3(r, g, b)) / bright(noon)
+        };
+        let (lit, flame) = (of_noon("LAMP_COLOUR"), of_noon("FLAME_COLOUR"));
+        assert!((1.4..1.6).contains(&lit), "{lit} times noon's light");
+        assert!(
+            (0.93..1.07).contains(&flame),
+            "a flame of {flame} times noon's"
+        );
     }
 }

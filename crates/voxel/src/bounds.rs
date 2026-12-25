@@ -24,6 +24,12 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    /// Around nothing: the box of a node that has no face.
+    pub const NOTHING: Self = Self {
+        min: Vec3::ZERO,
+        max: Vec3::ZERO,
+    };
+
     pub fn new(min: Vec3, max: Vec3) -> Self {
         Self { min, max }
     }

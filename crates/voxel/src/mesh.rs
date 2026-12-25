@@ -880,6 +880,10 @@ pub struct Mesh {
     /// Where drops jump up from this water ([`crate::stream`]); none in any
     /// other mesh.
     pub splashes: Vec<crate::stream::Splash>,
+    /// The torches that stand in this node, which are no faces of a block and
+    /// have a model of their own ([`crate::torch`]). Only a finest node's
+    /// blocks have any: a coarse one draws no block a player put.
+    pub torches: Vec<crate::Torch>,
 }
 
 impl Mesh {

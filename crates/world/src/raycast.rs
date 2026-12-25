@@ -96,9 +96,44 @@ pub fn raycast(
     }
 }
 
+/// Whether that ray meets the box of the block `at` that runs from `low` to
+/// `high` in it: for a thing smaller than its block, which one aims past as
+/// well as at.
+pub fn meets(origin: [f32; 3], dir: [f32; 3], at: [i32; 3], [low, high]: [[f32; 3]; 2]) -> bool {
+    let (mut near, mut far) = (0.0f32, f32::INFINITY);
+    for a in 0..3 {
+        let from = origin[a] - at[a] as f32;
+        if dir[a].abs() < 1e-9 {
+            if from < low[a] || from > high[a] {
+                return false;
+            }
+            continue;
+        }
+        let (one, other) = ((low[a] - from) / dir[a], (high[a] - from) / dir[a]);
+        near = near.max(one.min(other));
+        far = far.min(one.max(other));
+    }
+    near <= far
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A box in the middle of its block is met by a ray through it and not by
+    /// one past it through the same block, nor by one that has it behind it.
+    #[test]
+    fn a_small_thing_is_met_only_where_it_is() {
+        let small = [[0.4, 0.0, 0.4], [0.6, 0.8, 0.6]];
+        let at = [-3, 2, 5];
+        let met = |origin, dir| meets(origin, dir, at, small);
+        assert!(met([-6.0, 2.5, 5.5], [1.0, 0.0, 0.0]), "through it");
+        assert!(!met([-6.0, 2.5, 5.2], [1.0, 0.0, 0.0]), "beside it");
+        assert!(!met([-6.0, 2.9, 5.5], [1.0, 0.0, 0.0]), "over it");
+        assert!(!met([-6.0, 2.5, 5.5], [-1.0, 0.0, 0.0]), "behind the eye");
+        assert!(met([-2.5, 2.5, 5.5], [0.0, 1.0, 0.0]), "from inside it");
+        assert!(met([-5.5, 5.4, 5.5], [1.0, -1.0, 0.0]), "aslant");
+    }
 
     /// Solidity of a world containing a single block at `b`.
     fn only(b: [i32; 3]) -> impl Fn([i32; 3]) -> bool {

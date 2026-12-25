@@ -31,7 +31,7 @@ use crate::uploads::{Leaving, Sink, Uploads};
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Camera near/far planes. See `FAR_PLANE` for why the far one is so large.
-const NEAR_PLANE: f32 = 0.1;
+pub(crate) const NEAR_PLANE: f32 = 0.1;
 // Far enough for the far terrain (`docs/PROPOSAL_FAR_VIEW.md`), which reaches
 // hundreds of kilometres. Free with reversed-Z: depth precision is spent near
 // the camera, where the near plane is, not out here.
@@ -799,17 +799,24 @@ impl CameraPose {
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct OutlineUniform {
     origin: [f32; 4],
+    size: [f32; 4],
     /// [`crate::sky::outline_colour`].
     color: [f32; 4],
 }
 
 impl OutlineUniform {
-    /// For the block at `block`, against `anchor`: an exact integer
-    /// subtraction ([`crate::anchor::offset`]).
-    pub fn new(block: [i32; 3], anchor: Anchor, color: glam::Vec3) -> Self {
-        let o = anchor::offset(block, anchor);
+    /// Round the part `[low, high]` of the block at `block`, against `anchor`:
+    /// an exact integer subtraction ([`crate::anchor::offset`]).
+    pub fn new(
+        block: [i32; 3],
+        [low, high]: [[f32; 3]; 2],
+        anchor: Anchor,
+        color: glam::Vec3,
+    ) -> Self {
+        let [low, high] = [low, high].map(glam::Vec3::from_array);
         Self {
-            origin: [o.x, o.y, o.z, 0.0],
+            origin: (anchor::offset(block, anchor) + low).extend(0.0).to_array(),
+            size: (high - low).extend(0.0).to_array(),
             color: color.extend(1.0).to_array(),
         }
     }
@@ -828,7 +835,7 @@ pub const fn outline_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// The 12 edges of a unit cube (`0.0..1.0` on each axis, matching one
 /// voxel's extent), as 24 line-list vertex positions local to the targeted
 /// block. Uploaded once ([`SceneRenderer::new`](crate::scene::SceneRenderer::new));
-/// only [`OutlineUniform::origin`] varies per frame.
+/// only [`OutlineUniform`] varies per frame.
 pub const OUTLINE_CUBE_EDGES: [[f32; 3]; 24] = [
     // Bottom face (y = 0).
     [0.0, 0.0, 0.0],
@@ -2315,6 +2322,16 @@ impl Renderer {
         self.scene.set_floor(items, time);
     }
 
+    /// See [`crate::SceneRenderer::set_held`].
+    pub fn set_held(&mut self, kind: Option<u16>) {
+        self.scene.set_held(kind);
+    }
+
+    /// See [`crate::SceneRenderer::floor_draws`].
+    pub fn floor_draws(&self) -> usize {
+        self.scene.floor_draws()
+    }
+
     /// Give the HUD its item icons; see [`crate::SceneRenderer::set_icons`].
     pub fn set_icons(&mut self, icons: &[Option<Vec<u8>>]) {
         self.scene.set_icons(&self.device, &self.queue, icons);
@@ -2943,6 +2960,18 @@ pub fn build_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mesh-shader"),
         source: wgpu::ShaderSource::Wgsl(crate::haze::MESH_WGSL.into()),
+    })
+}
+
+/// The lamp's shader module (`docs/LIGHT.md` §6.4; `lamp.wgsl`,
+/// [`crate::haze::lamp_wgsl`]): `mesh.wgsl` with the lamp's light added to a
+/// corner's own. Its pipeline is [`build_mesh_pipeline_from_module`]'s with
+/// `mesh.wgsl`'s own layout: the same vertices, groups, targets, depth test
+/// and constants.
+pub(crate) fn build_lamp_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("lamp-shader"),
+        source: wgpu::ShaderSource::Wgsl(crate::haze::lamp_wgsl().into()),
     })
 }
 
@@ -3811,6 +3840,8 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // A node of nothing but water (issue #341) has nothing for this
         // arena: only its water is placed, below.
         if node.mesh.indices.is_empty() {
+            self.arena
+                .stand_torches(id, node.origin, &node.mesh.torches);
             self.fades.forget(id);
             self.placed += 1;
             self.place_water(id, &node);
@@ -3896,6 +3927,7 @@ impl Sink<MeshedNode> for ArenaSink<'_> {
         // rule), and its water shows the moment this one's is gone.
         self.water.remove(self.queue, id);
         if !self.arena.contains(id) {
+            self.arena.remove(id);
             self.removed += 1;
             self.fades.forget(id);
             self.trees.remove(id);
@@ -5752,6 +5784,205 @@ mod tests {
         );
     }
 
+    /// **No lamp, no second draw** (`docs/LIGHT.md` §6.4, §11.1): a frame
+    /// with no node a lamp lights lists none for the lamp's pipeline and
+    /// binds it for none, so it costs what it did. One lit corner puts its
+    /// node, and only its node, on the lamp's list, and the frame draws
+    /// that list; a frame whose only node in view is lit by a lamp still
+    /// binds what the voxel block reads. A lit node that dissolves is drawn
+    /// by the dissolve, and with the lamp gone the list is empty again.
+    #[test]
+    fn no_lamp_no_second_draw() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 40.0),
+            look_dir: glam::Vec3::new(0.0, -32.0, -32.0).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("no_lamp_no_second_draw");
+            return;
+        };
+        r.set_transition(crate::Transition::Dither);
+        let frame = |r: &mut Renderer| {
+            r.render(
+                pose,
+                None,
+                None,
+                &[],
+                crate::scene::Hud {
+                    hotbar: None,
+                    panel: None,
+                    health: None,
+                    breath: None,
+                    crosshair: false,
+                    menu: None,
+                },
+                0.0,
+            );
+            r.last_work()
+        };
+        // Two nodes side by side, a quad each: `lit` blocks of lamp light on
+        // one corner of it.
+        let node = |x: i32, lit: u32| {
+            let v = cubara_voxel::Vertex::new(0, 0, 0, 0, cubara_voxel::Face::DRAW_ORDER[0], 0);
+            let mut vertices = vec![v; 4];
+            vertices[2] = v.with_block_light(lit, false);
+            MeshedNode {
+                id: NodeId {
+                    level: 0,
+                    pos: [x, 0, 0],
+                },
+                origin: [16 * x, 0, 0],
+                scale: 1.0,
+                mesh: cubara_voxel::Mesh {
+                    vertices,
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    ..Default::default()
+                },
+                late_cover: cubara_voxel::LateCover::default(),
+                local_aabb: crate::culling::Aabb::new(glam::Vec3::ZERO, glam::Vec3::splat(16.0)),
+                trees: Vec::new(),
+                tree_model: crate::trees::TreeModel::Oak,
+                rise: 0.0,
+                water: None,
+            }
+        };
+        let (plain, lamp) = (node(0, 0), node(-1, 9));
+        let (plain_id, lamp_id) = (plain.id, lamp.id);
+
+        // No lamp: nothing listed, nothing drawn by the lamp's pipeline.
+        r.apply_node_updates(Vec::new(), [plain]);
+        let work = frame(&mut r);
+        let alone = r.arena.usage().visible_draws;
+        assert_eq!((work.drawn_nodes, r.arena.lamp_draws()), (1, 0));
+        assert_eq!(work.encoded.lamps, 0, "a lamp's draw with no lamp");
+        assert!(work.encoded.voxels && alone > 0);
+
+        // A lamp lights the node beside it: that node's draws, and no other,
+        // go through the lamp's pipeline. The plain node's stay what they were.
+        r.apply_node_updates(Vec::new(), [lamp]);
+        let work = frame(&mut r);
+        let listed = r.arena.lamp_draws();
+        assert_eq!(work.drawn_nodes, 2);
+        assert!(listed > 0, "a node a lamp lights is not listed for it");
+        assert_eq!(work.encoded.lamps, listed, "listed and not drawn");
+        assert_eq!(
+            r.arena.usage().visible_draws,
+            alone + listed,
+            "the plain node's draws moved"
+        );
+
+        // Dissolving, it is the dissolve's to draw.
+        r.arena.set_cover(lamp_id, [0.5, 0.0]);
+        let work = frame(&mut r);
+        assert_eq!((r.arena.lamp_draws(), work.encoded.lamps), (0, 0));
+        assert_eq!(work.encoded.dissolving, listed);
+        r.arena.set_cover(lamp_id, crate::dissolve::FULL);
+
+        // The only node in view is lit by a lamp: the block still binds.
+        r.apply_node_updates([Leaving::from(plain_id)], Vec::new());
+        let work = frame(&mut r);
+        assert_eq!(work.drawn_nodes, 1);
+        assert!(
+            work.encoded.voxels,
+            "nothing bound for a frame of lit nodes"
+        );
+        assert_eq!(
+            (work.encoded.lamps, r.arena.usage().visible_draws),
+            (listed, listed)
+        );
+
+        // And with the lamp gone the list is empty again.
+        r.apply_node_updates([Leaving::from(lamp_id)], [node(0, 0)]);
+        let work = frame(&mut r);
+        assert_eq!((r.arena.lamp_draws(), work.encoded.lamps), (0, 0));
+        assert_eq!(r.arena.usage().visible_draws, alone);
+    }
+
+    /// **No torch in sight, no draw** (`docs/LIGHT.md` §9.6): a frame in which
+    /// none stands, or in which they all stand behind the eye or in a node that is
+    /// not shown yet, draws nothing of what lies on the floor. The ones in view
+    /// are one draw together, whichever nodes they stand in, and so are they in a
+    /// node that has nothing else; and with the node goes its torch.
+    #[test]
+    fn no_torch_in_sight_no_draw() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let at = |look: glam::Vec3| CameraPose {
+            eye: glam::DVec3::new(8.0, 8.0, 40.0),
+            look_dir: look,
+        };
+        let (ahead, away) = (at(glam::Vec3::NEG_Z), at(glam::Vec3::Z));
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, ahead, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("no_torch_in_sight_no_draw");
+            return;
+        };
+        r.set_floor_looks(&crate::floor::FloorLooks {
+            tiles: vec![vec![255; 16 * 16 * 4]; 3],
+            looks: vec![Some(crate::floor::FloorLook::Torch([0, 1, 2]))],
+        });
+        let draws = |r: &mut Renderer, pose: CameraPose| {
+            let hud = crate::scene::Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                breath: None,
+                crosshair: false,
+                menu: None,
+            };
+            r.render(pose, None, None, &[], hud, 0.0);
+            r.floor_draws()
+        };
+        // A node of air with so many torches in a row, and nothing else.
+        let node = |x: i32, torches: u8| MeshedNode {
+            id: NodeId {
+                level: 0,
+                pos: [x, 0, 0],
+            },
+            origin: [16 * x, 0, 0],
+            scale: 1.0,
+            mesh: cubara_voxel::Mesh {
+                torches: (0..torches)
+                    .map(|k| cubara_voxel::Torch {
+                        at: [k, 8, 0],
+                        on: cubara_voxel::Face::PosZ,
+                        sky: 0,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            late_cover: cubara_voxel::LateCover::default(),
+            local_aabb: crate::culling::Aabb::NOTHING,
+            trees: Vec::new(),
+            tree_model: crate::trees::TreeModel::Oak,
+            rise: 0.0,
+            water: None,
+        };
+        let id = |x: i32| node(x, 0).id;
+
+        r.apply_node_updates(Vec::new(), [node(0, 0)]);
+        assert_eq!(draws(&mut r, ahead), 0, "with none anywhere");
+        r.apply_node_updates(Vec::new(), [node(0, 3), node(1, 2)]);
+        assert_eq!(draws(&mut r, ahead), 1, "all five in one");
+        assert_eq!(draws(&mut r, away), 0, "behind the eye");
+        r.apply_node_updates([Leaving::from(id(0)), Leaving::from(id(1))], Vec::new());
+        assert_eq!(draws(&mut r, ahead), 0, "gone with their nodes");
+        r.apply_node_updates_veiled(Vec::new(), [node(0, 3)], |_| true);
+        assert_eq!(draws(&mut r, ahead), 0, "in a node not shown yet");
+        r.unveil_nodes([id(0)]);
+        assert_eq!(draws(&mut r, ahead), 1, "in a node that is");
+        r.clear_nodes();
+        assert_eq!(draws(&mut r, ahead), 0, "in a world left behind");
+
+        // In the hand, though none stands anywhere; and nothing else is.
+        r.set_held(Some(0));
+        assert_eq!(draws(&mut r, away), 1, "in the hand");
+        r.set_held(Some(1));
+        assert_eq!(draws(&mut r, away), 0, "something else in the hand");
+    }
+
     /// **A frame whose only nodes in view are dissolving still draws them**
     /// (#477 on #492): `prepare` counts a dissolving node's draws apart from
     /// the others', so the gate of the voxel block is on both counts -- the
@@ -6090,6 +6321,21 @@ mod tests {
                 assert_eq!(wgsl.matches(line).count(), 1, "{name}: {line}");
             }
         }
+        // The lamp's light and the bit that says a face gives it (word 1,
+        // `Vertex::with_block_light`), read by the lamp's shader and by the
+        // water's, once each; `mesh.wgsl` itself reads neither.
+        let lamp = crate::haze::lamp_wgsl();
+        for (name, wgsl) in [("the lamp's shader", lamp.as_str()), ("water.wgsl", water)] {
+            for line in [
+                "let block = f32((packed1 >> 18u) & 0xFu);",
+                "let glow = ((packed1 >> 22u) & 1u) == 1u;",
+            ] {
+                assert_eq!(wgsl.matches(line).count(), 1, "{name}: {line}");
+            }
+        }
+        for read in ["packed1 >> 18u", "packed1 >> 22u"] {
+            assert!(!mesh.contains(read), "mesh.wgsl reads {read}");
+        }
         // One curve for both, and it is the mesher's: 0.8 of the brightness
         // on screen a level, which is 0.8^2.2 in linear light
         // (`cubara_voxel`'s `face_light::seen` cuts a quad by the same).
@@ -6149,6 +6395,19 @@ mod tests {
             assert_eq!((w1 >> 16) & 0x3, ao, "the shade");
             assert_eq!((w0 >> 24) & 0xF, 5, "the daylight");
             assert_eq!(w0 >> 28, 9, "the daylight of the level above");
+            assert_eq!((w1 >> 18) & 0xF, 11, "the lamp's light");
+            assert_eq!((w1 >> 22) & 1, 1, "that the face gives it");
+            let [_, lit, _, _] = words(v.with_block_light(4, false));
+            assert_eq!(
+                ((lit >> 18) & 0xF, (lit >> 22) & 1),
+                (4, 0),
+                "lit, not giving"
+            );
+            assert_eq!(
+                lit & 0x3FFFF,
+                w1 & 0x3FFFF,
+                "the lamp's light moved another field"
+            );
         }
 
         // The two tables the tile is the dot product with, read out of the

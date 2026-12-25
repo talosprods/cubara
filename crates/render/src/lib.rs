@@ -49,6 +49,7 @@ mod scene;
 pub mod sky;
 mod sky_pass;
 mod text;
+pub mod torch;
 mod trees;
 pub mod ui;
 mod uploads;

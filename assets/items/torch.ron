@@ -1,0 +1,6 @@
+// Light to carry and to leave behind: it gives none in the hand.
+ItemDef(
+    name:       "cubara:torch",
+    max_stack:  64,
+    durability: None,
+)
