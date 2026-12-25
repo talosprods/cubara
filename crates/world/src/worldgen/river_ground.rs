@@ -969,6 +969,20 @@ impl Reach {
         }
     }
 
+    /// Whether the water at `level` (its top block) of a cell of `w` columns with its middle
+    /// at `(x, z)` can be the channel's round end at the mouth of a river that falls away
+    /// from a lake (or into it).
+    fn by_a_fall(&self, x: f64, z: f64, w: f64, level: i32) -> bool {
+        self.mouths.iter().filter(|m| m.falls).any(|m| {
+            let (along, beside) = m.seen_from(x, z);
+            along * along + beside * beside <= (m.hw + w + STILL_BANK).powi(2)
+                && self
+                    .lakes
+                    .iter()
+                    .any(|l| l.id == m.lake && bed_height(l.h).div_euclid(256) == level)
+        })
+    }
+
     /// Whether `(x, z)`, outside the outline of `l`, lies on the lake's side of the mouth of
     /// a river that falls away from it (or into it), beside the notch.
     fn beside_a_notch(&self, l: &Lake, x: f64, z: f64) -> bool {
@@ -1422,8 +1436,16 @@ impl Rivers {
     /// w / 2 * sqrt 2)` of it (the cell's own half diagonal: a line that clips a
     /// corner passes through the cell too; the lead's rule said `w / 2`). A narrower river is not drawn at this width at all. Of the
     /// nearest such line, its level at the nearest point.
+    ///
+    /// Where a river falls away from a lake its channel lies at the lake's level over the
+    /// bank on both sides of its notch: there a cell whose middle column is bank is none.
     pub fn wet_cell(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        let (mx, mz) = (x0 + w / 2, z0 + w / 2);
         self.wet_cell_of_a_river(x0, z0, w)
+            .filter(|&y| {
+                let (fx, fz) = (f64::from(mx), f64::from(mz));
+                !(self.reach.by_a_fall(fx, fz, f64::from(w), y) && self.is_bank(mx, mz))
+            })
             .or_else(|| self.lake_cell(x0, z0, w))
     }
 

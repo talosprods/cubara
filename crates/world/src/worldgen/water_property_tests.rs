@@ -496,27 +496,28 @@ fn no_river_water_faces_air_below_its_top() {
     walls_along(|gen| river_places(gen, 60), "rivers", |_| true);
 }
 
+/// The columns round a place of [`FAULTS`], for the seed it is on.
+fn round_the_fault(gen: &WorldGen, fault: usize) -> Vec<(i32, i32)> {
+    let (_, seed, x, z) = FAULTS[fault];
+    let rings = places::rings(16, if gen.seed() == seed { 3 } else { -1 });
+    rings.map(|(dx, dz)| (x + dx, z + dz)).collect()
+}
+
 /// The same of the water that stands round the shores of the three widest and the three
 /// highest lakes, and round fault C, where a lake stood over the river that leaves it at a
 /// cliff. (A river that falls out of a lake is a river's, fault A.)
 #[test]
 fn no_lake_water_faces_air_below_its_top() {
-    let places = |gen: &WorldGen| {
-        let mut all = lake_places(gen, 20);
-        let (_, seed, x, z) = FAULTS[1];
-        if gen.seed() == seed {
-            all.extend(places::rings(16, 3).map(|(dx, dz)| (x + dx, z + dz)));
-        }
-        all
-    };
+    let places = |gen: &WorldGen| [lake_places(gen, 20), round_the_fault(gen, 1)].concat();
     walls_along(places, "lakes", stands);
 }
 
 /// The same of the water that stands round the shore of the biggest closed basin that
-/// holds water.
+/// holds water, and round fault B, where a basin's water stood over the river in it.
 #[test]
 fn no_basin_water_faces_air_below_its_top() {
-    walls_along(|gen| basin_places(gen, 60), "basins", stands);
+    let places = |gen: &WorldGen| [basin_places(gen, 60), round_the_fault(gen, 0)].concat();
+    walls_along(places, "basins", stands);
 }
 
 /// The wet runs of river lines of a seed, as the columns they stand on, downstream.
