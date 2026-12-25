@@ -204,6 +204,7 @@ fn drawn(code: u8) -> char {
         SOLID => '#',
         SOURCE => 'S',
         STILL => '~',
+        POOL => '=',
         FALLING => 'v',
         _ if is_river(code) => (b'a' + feed(code)) as char,
         _ => (b'0' + feed(code)) as char,
@@ -390,6 +391,7 @@ fn shapes() -> Vec<Shape> {
         river_shape(),
         brook_shape(),
         lake_on_stairs(),
+        pools(),
         cave_under_the_sea(),
         shore(),
         sources_in_an_l(),
@@ -659,6 +661,52 @@ fn lake_on_stairs() -> Shape {
     }
 }
 
+/// How far the higher pool of [`pools_tank`] reaches in row `z`: its end turns corners.
+fn end_of_a_pool(z: i32) -> i32 {
+    [9, 12, 8, 14][(z / 3) as usize % 4]
+}
+
+/// A canyon's river that stands in pools: two of them, one a block lower than the other,
+/// and both run on over the ford between them. A plain a block higher lies round them.
+fn pools_tank() -> Tank {
+    let mut tank = Tank::ground([26, 8, 18], 0);
+    tank.make_all(|[x, y, z]| {
+        let wet = (2..=21).contains(&x) && (2..=13).contains(&z);
+        let bed = if (6..=16).contains(&x) { 2 } else { 1 };
+        let top = if x < end_of_a_pool(z) { 4 } else { 3 };
+        match y {
+            _ if y <= if wet { bed } else { 5 } => SOLID,
+            _ if wet && y <= top => POOL,
+            _ => OPEN,
+        }
+    });
+    tank
+}
+
+/// The ford dug open on both its sides and closed with rock, and a ditch out of the higher
+/// pool.
+fn pools() -> Shape {
+    let all = |cells: &[Cell], code: u8| cells.iter().map(|&p| (p, code)).collect::<Edits>();
+    let under: Vec<Cell> = (2..=13)
+        .flat_map(|z| [-1, 0].map(|d| [end_of_a_pool(z) + d, 2, z]))
+        .collect();
+    let dam: Vec<Cell> = under.iter().map(|p| add(*p, [0, 1, 0])).collect();
+    let ditch = [[7, 4, 14], [7, 4, 15], [7, 4, 16], [8, 4, 16], [8, 3, 16]];
+    Shape {
+        name: "a river in pools",
+        tank: pools_tank(),
+        edits: vec![
+            all(&under[..1], OPEN),
+            all(&under, OPEN),
+            all(&ditch[..1], OPEN),
+            all(&ditch, OPEN),
+            all(&dam, SOLID),
+            all(&dam, OPEN),
+            all(&ditch, SOLID),
+        ],
+    }
+}
+
 /// A dry cave of 16 by 16 and six high, a block of rock over it, and the sea.
 fn cave_under_the_sea() -> Shape {
     let mut tank = Tank::ground([18, 13, 18], 0);
@@ -752,7 +800,7 @@ fn how_many() -> u64 {
 /// A random world at rest, and something done to it near its water: a stroke of
 /// one to five cells dug, filled or poured. Four kinds in turn: rubble; storeys,
 /// whose floors have holes and whose rooms have pillars; rubble that holds the
-/// generator's own water, still and running; and a terraced coast.
+/// generator's own water, still and running; and a terraced coast, of a sea or of a pool.
 fn volume(seed: u64) -> (Tank, Edits, Rng) {
     let rng = &mut Rng(seed.wrapping_mul(0xA24B_AED4_963E_E407) ^ 0xF1_01D5);
     let size = [20, 12, 20];
@@ -771,7 +819,7 @@ fn volume(seed: u64) -> (Tank, Edits, Rng) {
         let code = if rng.percent(of_rock) {
             SOLID
         } else if seed % 4 == 3 && y <= 5 {
-            STILL
+            [STILL, POOL][(seed / 4 % 2) as usize]
         } else if seed % 4 == 2 && rng.percent(5) {
             match rng.below(8) {
                 7 => STILL,
@@ -1320,6 +1368,40 @@ fn a_river_never_makes_a_source() {
     assert!(
         touched > 300,
         "only {touched} cells of the river and its bed"
+    );
+}
+
+/// The same of a canyon's river that stands in pools, and **a block dug is a block of
+/// water**: over the lower pool, in a corner of the higher one, nothing comes. By pools
+/// that count for the two-source rule: then the higher one runs out over all of the lower.
+#[test]
+fn a_river_in_pools_makes_no_source_either() {
+    let pools = pools_tank();
+    let corners = |p: &Cell| {
+        let higher = |[dx, dz]: &[i32; 2]| pools.cell(add(*p, [*dx, 0, *dz])) == POOL;
+        pools.cell(*p) == OPEN && DIRECTIONS.iter().filter(|d| higher(d)).count() >= 2
+    };
+    let corners = pools.cells().filter(corners).count();
+    assert!(corners >= 3, "{corners} corners of the higher pool");
+    assert_eq!(pools.unrest(), [] as [Cell; 0], "the pools are not at rest");
+    let (mut touched, mut filled) = (0, 0);
+    for p in pools.cells() {
+        let mut round = DIRECTIONS.map(|[dx, dz]| add(p, [dx, 0, dz])).to_vec();
+        round.push(add(p, [0, 1, 0]));
+        if pools.cell(p) != SOLID || !round.iter().any(|&q| water(pools.cell(q))) {
+            continue;
+        }
+        touched += 1;
+        let dug = settled(&pools, &[(p, OPEN)]);
+        let mut others = dug.cells().filter(|&q| dug.cell(q) != pools.cell(q));
+        assert_eq!(others.find(|&q| q != p), None, "{p:?} dug");
+        // (Beside a ford the water runs to that, and past the ditch.)
+        filled += usize::from(moves(dug.cell(p)));
+        assert_eq!(settled(&dug, &[(p, SOLID)]), pools, "{p:?} put back");
+    }
+    assert!(
+        touched > 250 && filled + 20 > touched,
+        "only {touched} cells of the pools' bed and {filled} filled"
     );
 }
 

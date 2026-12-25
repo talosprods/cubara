@@ -1189,6 +1189,18 @@ impl WorldSnapshot {
         !self.is_edited(node)
     }
 
+    /// **The highest block that water may stand at** in the space of `node`, of level 0, and
+    /// one block round it: over it there is none, whatever else there is, and nobody has to
+    /// look. No bound where a player has changed something there, or where this world is not
+    /// `node`'s own ([`over_ground`](Self::over_ground)).
+    pub(crate) fn highest_water_beside(&self, node: NodeKey) -> i32 {
+        let (o, size) = (node.world_origin(), Chunk::SIZE as i32);
+        if (self.edits).any_in_box(o.map(|v| v - 1), o.map(|v| v + size + 1)) {
+            return i32::MAX;
+        }
+        self.worldgen.water_bound()
+    }
+
     /// Whether anything in the space of `node` is not as the generator made it.
     pub fn is_edited(&self, node: NodeKey) -> bool {
         let o = node.world_origin();

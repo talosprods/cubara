@@ -1222,6 +1222,13 @@ impl Maps {
         self.canyon_at(x, z, is_cut).unwrap_or(false)
     }
 
+    /// Whether a canyon with a floor of its own (§12.21.13) lifts the land at a column. The
+    /// lift is asked first: nearly all land says no at once.
+    pub(crate) fn has_a_floor_at(&self, x: i32, z: i32) -> bool {
+        self.canyon_at(x, z, |_, walls| walls.floor().is_some())
+            .unwrap_or(false)
+    }
+
     /// What `ask` says of the canyon that lifts a column and its walls, if one does.
     fn canyon_at<T>(&self, x: i32, z: i32, ask: impl FnOnce(&Canyon, &Walls) -> T) -> Option<T> {
         self.canyons.as_ref()?;

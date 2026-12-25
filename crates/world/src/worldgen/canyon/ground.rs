@@ -84,17 +84,18 @@ impl Shaped {
         }
     }
 
-    /// In one word, as a patch keeps it: the cover's byte, the water's 19 bits, and from
-    /// bit 32 on the ground.
+    /// In one word, as a patch keeps it: the cover's byte, the water's 32 bits, and from
+    /// bit 40 on the ground.
     fn pack(self) -> i64 {
-        i64::from(self.ground) << 32 | i64::from(self.water.pack()) << 8 | self.cover as i64
+        debug_assert!(self.ground >> 23 == 0 || self.ground >> 23 == -1);
+        i64::from(self.ground) << 40 | i64::from(self.water.pack()) << 8 | self.cover as i64
     }
 
     fn unpack(v: i64) -> Shaped {
         Shaped {
-            ground: (v >> 32) as i32,
+            ground: (v >> 40) as i32,
             cover: Cover::from_u8((v & 0xff) as u8),
-            water: Water::unpack((v >> 8 & 0xff_ffff) as u32),
+            water: Water::unpack((v >> 8) as u32),
         }
     }
 }
@@ -123,7 +124,7 @@ fn settle(
         return Shaped::floor(under, plateau);
     }
     Shaped {
-        ground,
+        ground: under.held(ground),
         cover,
         water: under.water.at_a_wall(under.beyond),
     }

@@ -773,8 +773,9 @@ fn field(canyon: &Canyon) -> PField {
 /// Chosen, not derived: the view's 262 km reach about 64 cells.
 const KEEP_CELLS: usize = 256;
 
-/// The walls (part 3) the maps keep. Chosen, not derived: a view holds a canyon
-/// or two, and a record is 1 to 3 MB (§12.21.7).
+/// The walls (part 3) the maps keep, and the floors between them. Chosen, not derived: a
+/// view holds a canyon or two, and a record is 1 to 3 MB (§12.21.7) with a floor of 2 to 8
+/// (§12.21.13).
 const KEEP_WALLS: usize = 8;
 
 /// What the maps of a world with canyons keep of them (§12.21.4): the cells
