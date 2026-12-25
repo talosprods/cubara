@@ -8231,7 +8231,7 @@ fn a_burning_furnace_lights_the_night_and_not_the_noon() {
 
 /// What torches in view cost a frame (`docs/LIGHT.md` §9.6): the land within 128
 /// blocks of an eye at midnight, as the game draws it, with 0, 1 and 200 of them
-/// on the ground before it, four blocks apart.
+/// on the ground before it, three blocks apart, all in view.
 ///
 /// ```text
 /// cargo test --release -p cubara-render --test golden -- --ignored --nocapture what_torches
@@ -8245,7 +8245,7 @@ fn what_torches_cost_a_frame() {
     for torches in [0, 1, 200] {
         let mut world = old_land();
         for k in 0..torches {
-            let (x, z) = (8 + 4 * (k % 20 - 10), -4 * (k / 20));
+            let (x, z) = (3 * (k % 20) - 20, -40 - 3 * (k / 20));
             world.set_block(x, world.surface_height(x, z) + 1, z, torch);
         }
         let eye = glam::vec3(8.5, world.surface_height(8, 8) as f32 + 12.0, 8.5);
