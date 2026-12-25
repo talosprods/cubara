@@ -78,9 +78,6 @@ pub fn lod_level(q: i32) -> usize {
     }
 }
 
-/// Something the maps carry and never look into.
-pub(crate) type Rider = Arc<dyn std::any::Any + Send + Sync>;
-
 /// The maps of one seed: its steepness, its land field and the cache of regions.
 pub struct Maps {
     seed: u64,
@@ -118,9 +115,6 @@ pub struct Maps {
     /// then those layers, and the ground's heights that say how far rock is from the
     /// open. Off in the game, and then no job reads or prepares more than without.
     layers: Option<Layered>,
-    /// What a world over these maps carries along for its generators; empty in
-    /// most. The maps do not know what it is, so they cannot read it.
-    rider: std::sync::OnceLock<Rider>,
     /// The climate of the squares last asked column by column.
     kept_climate: KeptClimate,
     /// These maps themselves, for what makes a canyon's record: the river query
@@ -306,7 +300,6 @@ impl Maps {
             basin_levels: Default::default(),
             layers: layers.then(Layered::default),
             kept_climate: Default::default(),
-            rider: Default::default(),
             me: me.clone(),
         })
     }
@@ -315,38 +308,17 @@ impl Maps {
     /// climate by [`ClimateRules::BIOMES`], so the water on them too. Made anew
     /// with every other switch as it stands here.
     pub fn with_biomes(&self) -> Arc<Self> {
-        self.anew_with_biomes(None)
-    }
-
-    /// [`with_biomes`](Self::with_biomes), and **`rider` travels with them**:
-    /// whoever builds a generator over these maps (the far terrain, a client's
-    /// copy of the world) is handed the same.
-    pub(crate) fn with_rider(&self, rider: Rider) -> Arc<Self> {
-        self.anew_with_biomes(Some(rider))
-    }
-
-    /// What travels with these maps.
-    pub(crate) fn rider(&self) -> Option<Rider> {
-        self.rider.get().cloned()
-    }
-
-    fn anew_with_biomes(&self, rider: Option<Rider>) -> Arc<Self> {
         let [lakes, canyons, layers] = [self.lakes, self.canyons.is_some(), self.layers.is_some()];
         let mut rules = self.land.rules();
         rules.climate = true;
-        let maps = Self::build_on(
+        Self::build_on(
             self.seed,
             self.steep.anew(),
             KEEP,
             self.reach,
             [lakes, canyons, layers],
             rules,
-        );
-        if let Some(rider) = rider {
-            // New maps: nothing has been set.
-            let _ = maps.rider.set(rider);
-        }
-        maps
+        )
     }
 
     /// The numbers the climate of these maps is made with.

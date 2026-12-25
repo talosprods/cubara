@@ -370,6 +370,13 @@ impl World {
         Self::with_worldgen(WorldGen::with_maps(seed, maps))
     }
 
+    /// **This land as nobody has touched it**, over the same maps and with all that its
+    /// generator is switched to ([`WorldGen::fresh`]): a client's copy of its
+    /// server's world, which hears of the edits one by one.
+    pub fn untouched(&self) -> Self {
+        Self::with_worldgen(self.terrain.worldgen.fresh())
+    }
+
     /// The land of the picture tests with the game's caves
     /// ([`WorldGen::with_cracks`]).
     #[cfg(feature = "test-land")]
@@ -722,11 +729,13 @@ impl WorldSnapshot {
         self.worldgen.column(x, z)
     }
 
-    /// The maps of this world's seed, shared with every clone.
+    /// The generator of this world's land. Another reader of it takes
+    /// [`WorldGen::fresh`].
     pub fn worldgen(&self) -> &WorldGen {
         &self.worldgen
     }
 
+    /// The maps of this world's seed, shared with every clone.
     pub fn maps(&self) -> &Arc<crate::worldgen::map::maps::Maps> {
         self.worldgen.maps()
     }

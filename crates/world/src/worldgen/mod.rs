@@ -1199,9 +1199,6 @@ impl WorldGen {
         debug_assert_eq!(maps.seed(), maps_seed(seed), "the maps of another seed");
         let rock = maps.canyon_rock();
         let cracks = Some(CrackCaves::over(&maps));
-        let surfaces = maps
-            .rider()
-            .and_then(|r| r.downcast::<biome::Surfaces>().ok());
         Self {
             seed,
             maps,
@@ -1213,11 +1210,40 @@ impl WorldGen {
             rock,
             columns: None,
             cracks,
-            surfaces,
+            surfaces: None,
             skies: Default::default(),
             #[cfg(feature = "test-land")]
             test_land: false,
         }
+    }
+
+    /// **Another generator of the same world**: its seed, its maps (one set, shared)
+    /// and everything it is switched to, with none of a job's views and its own
+    /// scratch. What each other reader of a world is handed, a client's copy of it
+    /// and the far terrain: made over the maps alone it would be another world, for
+    /// the maps say neither what the ground wears nor whether it has caves.
+    pub fn fresh(&self) -> Self {
+        self.switched(self.maps.clone(), self.surfaces.clone())
+    }
+
+    /// A generator over `maps`, with the grounds `surfaces` and every other switch as
+    /// it stands here.
+    fn switched(
+        &self,
+        maps: std::sync::Arc<map::maps::Maps>,
+        surfaces: Option<std::sync::Arc<biome::Surfaces>>,
+    ) -> Self {
+        let mut gen = Self::with_maps(self.seed, maps);
+        gen.surfaces = surfaces;
+        // A generator without caves (the picture tests' land) keeps none.
+        if self.cracks.is_none() {
+            gen.cracks = None;
+        }
+        #[cfg(feature = "test-land")]
+        {
+            gen.test_land = self.test_land;
+        }
+        gen
     }
 
     /// **The switch of `docs/BIOMES.md`**, off in the game until its step 8: the
@@ -1225,16 +1251,7 @@ impl WorldGen {
     /// the water on it too, and a biome for every column. Without it not one bit
     /// differs. Asked where a generator is made, before any job's share of it.
     pub fn with_biomes(self, surfaces: std::sync::Arc<biome::Surfaces>) -> Self {
-        let mut with = Self::with_maps(self.seed, self.maps.with_rider(surfaces));
-        // A generator without caves (the picture tests' land) keeps none.
-        if self.cracks.is_none() {
-            with.cracks = None;
-        }
-        #[cfg(feature = "test-land")]
-        {
-            with.test_land = self.test_land;
-        }
-        with
+        self.switched(self.maps.with_biomes(), Some(surfaces))
     }
 
     /// This world without its grounds, over the same maps: the climate's water

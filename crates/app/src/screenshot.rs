@@ -202,7 +202,7 @@ pub fn run(
                 // With the trees on it (issue #433 item 1), as the game
                 // draws them.
                 far = cubara_world::far::build_with(
-                    &WorldGen::with_maps(world.seed(), std::sync::Arc::clone(world.maps())),
+                    world.worldgen(),
                     &view,
                     crate::far_trees::with_trees(blocks, &view, v.size.1).filter(|_| v.far_trees),
                 );

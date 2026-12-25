@@ -514,13 +514,7 @@ impl Game {
 
         // One set of maps for the world: the client's replica reads the
         // server's, it does not make its own.
-        let world = {
-            let server_world = &host.server.world;
-            Arc::new(World::with_maps(
-                server_world.seed(),
-                Arc::clone(server_world.maps()),
-            ))
-        };
+        let world = Arc::new(host.server.world.untouched());
         Self {
             paths,
             world,
@@ -1166,10 +1160,7 @@ impl Game {
             // A load replaces the server's world wholesale, so the replica is
             // rebuilt rather than patched: there is no edit stream that turns
             // one world into another. Over a socket this is a fresh join.
-            self.world = Arc::new(World::with_maps(
-                self.server().world.seed(),
-                Arc::clone(self.server().world.maps()),
-            ));
+            self.world = Arc::new(self.server().world.untouched());
             self.resync();
             // A load replaces the player wholesale, so the previous pose the
             // client interpolates from is now a pose from a different world.
@@ -2245,10 +2236,7 @@ impl Game {
         self.server_mut().save_to(dir);
         // The replica is rebuilt, the same way a load rebuilds it: terrain
         // from the seed, and nothing else, since a fresh world has no edits.
-        self.world = Arc::new(World::with_maps(
-            seed,
-            Arc::clone(self.server().world.maps()),
-        ));
+        self.world = Arc::new(self.server().world.untouched());
         self.others = OtherPlayers::new();
         self.resync();
         // One host tick, so the client hears where it now stands through

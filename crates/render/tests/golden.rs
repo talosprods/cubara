@@ -9088,7 +9088,7 @@ fn biome_world() -> (World, cubara_world::WorldGen) {
     let surfaces = cubara_world::biome::Surfaces::load(&assets, &real_registry())
         .expect("the biomes and their grounds");
     let world = World::new().with_biomes(std::sync::Arc::new(surfaces));
-    let gen = cubara_world::WorldGen::with_maps(world.seed(), world.maps().clone());
+    let gen = world.worldgen().fresh();
     (world, gen)
 }
 

@@ -419,6 +419,47 @@ fn biomes_keep_the_caves() {
     assert!(with.cracks.is_none(), "caves where there were none");
 }
 
+/// **A fresh generator is the same world's** (`WorldGen::fresh`): whatever the world is
+/// switched to it has, and nothing of the job it was asked of. A client's copy of a
+/// world and the far terrain are made by it; made over the maps alone they had caves
+/// and grass where their world has none.
+#[test]
+fn a_fresh_generator_is_of_the_same_world() {
+    let plain = WorldGen::new(7);
+    let worlds = [
+        ("the game's", plain.clone()),
+        ("without caves", plain.without_caves()),
+        ("with biomes", plain.with_biomes(Arc::new(surfaces()))),
+        ("the old land", WorldGen::over_test_land(7)),
+        ("the old land's", WorldGen::over_test_land(7).with_cracks()),
+    ];
+    for (name, world) in worlds {
+        let (min, max) = ([0, 0], [63, 63]);
+        for asked in [
+            world.clone(),
+            world.tiled(min, max).remembering(),
+            world.lod(32, min, max),
+        ] {
+            let made = asked.fresh();
+            assert_eq!(made.seed(), world.seed(), "{name}");
+            assert!(Arc::ptr_eq(made.maps(), world.maps()), "{name}: its maps");
+            assert_eq!(made.on_test_land(), world.on_test_land(), "{name}");
+            assert_eq!(made.cracks.is_some(), world.cracks.is_some(), "{name}");
+            let table = |gen: &WorldGen| gen.surfaces().map(Arc::as_ptr);
+            assert_eq!(table(&made), table(&world), "{name}: its grounds");
+            let views = [
+                made.lod.is_some(),
+                made.tile.is_some(),
+                made.rivers.is_some(),
+                made.canyon.is_some(),
+                made.columns.is_some(),
+                Arc::ptr_eq(&made.scratch, &world.scratch),
+            ];
+            assert_eq!(views, [false; 6], "{name}: a job's views");
+        }
+    }
+}
+
 /// **Where a box of climates is certain, no bend changes the answer** (§6.3): a
 /// chunk that asks once rests on it. Asked close round every point and border of
 /// the game's table, with the strongest bends.

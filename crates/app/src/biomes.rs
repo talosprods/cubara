@@ -85,20 +85,43 @@ mod tests {
     fn the_flag_reaches_the_world_and_the_far_colours() {
         let off = world(World::new(), false);
         assert!(off.worldgen().surfaces().is_none());
-        let gen = WorldGen::with_maps(off.seed(), off.maps().clone());
         assert_eq!(
-            far_grounds(&gen, &Palette::default()),
+            far_grounds(off.worldgen(), &Palette::default()),
             FarGrounds::default()
         );
         let on = world(World::new(), true);
-        let gen = WorldGen::with_maps(on.seed(), on.maps().clone());
-        let table = gen.surfaces().expect("the maps carry the grounds");
-        let colours = far_grounds(&gen, &Palette::default());
+        let table = on.worldgen().surfaces().expect("grounds");
+        let colours = far_grounds(on.worldgen(), &Palette::default());
         for (row, ground) in table.all().iter().enumerate().skip(1) {
             assert!(
                 ground.rock || colours.0[row].top.length() > 0.0,
                 "row {row}"
             );
         }
+    }
+
+    /// **The client's copy of its server's world wears that world's ground**: from the
+    /// start, after New World and after a load. Each time it is made anew, and made
+    /// over the maps alone it had grass where the server has sand.
+    #[test]
+    fn the_clients_world_wears_the_servers_ground() {
+        let root = std::env::temp_dir().join(format!("cubara-biomes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for biomes in [true, false] {
+            let dir = root.join(biomes.to_string());
+            let server = cubara_server::Server::over(world(World::new(), biomes));
+            let mut game = crate::game::Game::over(crate::paths::SavePaths::for_tests(), server);
+            let items = crate::game::load_item_registry();
+            let recipes = crate::game::load_recipe_book(&items);
+            game.set_assets(Arc::new(cubara_render::load_registry()), items, recipes);
+            let has = |game: &crate::game::Game| game.world().worldgen().surfaces().is_some();
+            assert_eq!(has(&game), biomes, "at the start");
+            game.new_world_in(&dir, 5, "test").expect("a new world");
+            assert_eq!(game.world().seed(), 5);
+            assert_eq!(has(&game), biomes, "a new world");
+            assert!(game.load_from(&dir));
+            assert_eq!(has(&game), biomes, "loaded");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

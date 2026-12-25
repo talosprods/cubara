@@ -810,8 +810,7 @@ impl ApplicationHandler for App {
         .with_light(self.light);
         self.game.light_by(streaming.land());
         let mut far = far_streaming::FarStreaming::new(
-            self.game.world().seed(),
-            Arc::clone(self.game.world().maps()),
+            self.game.world().worldgen(),
             self.settings.far,
             threads,
         )
@@ -1180,9 +1179,9 @@ impl ApplicationHandler for App {
                 if let Some(far) = self.far.as_mut() {
                     // Whatever changed the world -- New World, a load, a join --
                     // changed its seed, and the far terrain follows the seed.
-                    let seed = self.game.world().seed();
-                    if far.seed() != seed {
-                        far.reset(seed, Arc::clone(self.game.world().maps()), renderer);
+                    let world = self.game.world().worldgen();
+                    if far.seed() != world.seed() {
+                        far.reset(world, renderer);
                         if let Some(w) = self.frame_watch.as_mut() {
                             w.settle();
                         }
