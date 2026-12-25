@@ -7764,6 +7764,7 @@ fn seen_at(world: &World, eye: glam::Vec3, look: glam::Vec3, lighting: Lighting)
     let shot = Shot {
         camera: Some((eye.as_dvec3(), look)),
         lighting,
+        floor: torch_looks(),
         ..Shot::default()
     };
     let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
@@ -7826,9 +7827,9 @@ fn the_evening_and_the_night_stay_outside() {
 /// **A cave is dark and its mouth is not** (design §10.3), in four pictures
 /// of a tunnel dug into rock: its mouth from outside, ten blocks in and
 /// looking on, at its end, and from its end back to the daylight. Light that
-/// leaks through rock, or haze that paints a dark wall, lights the end; a
-/// floor that is too low makes it black, where a player must still tell one
-/// rock from the next (§6.3). Without light the end is as bright as the day.
+/// leaks through rock, or haze that paints a dark wall, lights the end, which is
+/// nearly black (§6.3): it takes a torch to see by, and is not a hole in the
+/// picture either. Without light the end is as bright as the day.
 #[test]
 fn a_cave_is_dark_and_its_mouth_is_not() {
     let (world, mouth) = land_with_a_tunnel();
@@ -7856,8 +7857,8 @@ fn a_cave_is_dark_and_its_mouth_is_not() {
     assert_frame_golden("tunnel_ten_in", Some(ten_in));
     assert_frame_golden("tunnel_end", Some(deep));
     assert_frame_golden("tunnel_looking_out", Some(back));
-    assert!(dark < 75.0, "the end of the tunnel is {dark:.1} of 255");
-    assert!(dark > 8.0, "the end of the tunnel is black: {dark:.1}");
+    assert!(dark < 6.0, "the end of the tunnel is {dark:.1} of 255");
+    assert!(dark > 1.5, "the end of the tunnel is black: {dark:.1}");
     assert!(on < day - 30.0, "ten in is {on:.1}, outside {day:.1}");
     assert!(
         without > dark + 30.0,
@@ -8003,7 +8004,7 @@ fn a_house_is_lit_by_its_window() {
         "the window lights the room: {with:.1} with it, {without:.1} bricked up"
     );
     assert!(
-        (8.0..75.0).contains(&without),
+        (1.5..6.0).contains(&without),
         "a room with no window is {without:.1} of 255"
     );
 }
@@ -8108,6 +8109,282 @@ fn a_burning_furnace_lights_the_night_and_not_the_noon() {
         by_day.abs() < by_night / 4.0,
         "the fire adds {by_day:.1} at noon and {by_night:.1} at midnight"
     );
+}
+
+/// How a torch is drawn, from the pictures of its block as the game has them
+/// (`Game::floor_looks`), and nothing lying about: a land's torches are drawn by
+/// this.
+fn torch_looks() -> headless::Floor {
+    let tile = |name: &str| cubara_render::load_icon(name).expect(name);
+    headless::Floor {
+        looks: cubara_render::FloorLooks {
+            tiles: ["torch_flame", "torch_wood", "torch_wrap"]
+                .map(tile)
+                .to_vec(),
+            looks: vec![Some(cubara_render::FloorLook::Torch([0, 1, 2]))],
+        },
+        ..Default::default()
+    }
+}
+
+/// Hangs a torch on a wall as near to `near` as one can hang where `eye` sees
+/// it: the middle of it, and the way it leans.
+fn hang_a_torch(world: &mut World, near: glam::Vec3, eye: glam::Vec3) -> (glam::Vec3, glam::Vec3) {
+    use cubara_voxel::{torch::aim_box, TORCH_FACES};
+    const REACH: i32 = 4;
+    let (registry, blocks) = (real_registry(), real_blocks());
+    let floor = registry.id_of("cubara:torch").expect("a torch");
+    let steps = || -REACH..=REACH;
+    let mut places: Vec<glam::IVec3> = steps()
+        .flat_map(|x| steps().flat_map(move |y| steps().map(move |z| glam::ivec3(x, y, z))))
+        .map(|step| near.floor().as_ivec3() + step)
+        .collect();
+    let away = |p: &glam::IVec3| (p.as_vec3() + 0.5).distance_squared(near);
+    places.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    for place in places {
+        let [x, y, z] = place.to_array();
+        if world.block_at(x, y, z, blocks) != BlockId::AIR {
+            continue;
+        }
+        for (on, _) in &TORCH_FACES[1..] {
+            let out = glam::Vec3::from_array(on.normal());
+            let wall = place - out.as_ivec3();
+            if !world.is_solid_at(wall.x, wall.y, wall.z, blocks) {
+                continue;
+            }
+            let torch = registry.torch_on(floor, *on).expect("one on each wall");
+            world.set_block(x, y, z, torch);
+            let [low, high] = aim_box(*on).map(glam::Vec3::from_array);
+            let middle = place.as_vec3() + (low + high) / 2.0;
+            let look = (middle - eye).normalize();
+            let hit = world.raycast(eye.to_array(), look.to_array(), 64.0, blocks);
+            if hit.is_some_and(|hit| hit.block == [x, y, z]) {
+                return (middle, out);
+            }
+            world.set_block(x, y, z, BlockId::AIR);
+        }
+    }
+    panic!("no wall by {near} that {eye} sees");
+}
+
+/// **A torch lights a cave** (`docs/LIGHT.md` §9.6, step 10): the gallery of
+/// `cave_gallery`, which is this picture without it, with a torch on its wall ten
+/// blocks away (`torch_in_a_gallery`) and from close by (`torch_on_a_wall`). Its
+/// light is warm, and all of the picture that it does not reach is as dark as it
+/// was. Its flame is the brightest thing there is, and it stands in the wall's
+/// light as a stick, not as a hole in it.
+#[test]
+fn a_torch_lights_a_gallery() {
+    let mut world = World::over_test_land(DEFAULT_SEED).with_cracks();
+    let gen = cubara_world::WorldGen::over_test_land(DEFAULT_SEED).with_cracks();
+    let ends = cubara_world::places::gallery(&gen).expect("a gallery by the origin");
+    let [here, there] = ends.map(|end| glam::DVec3::from(end).as_vec3());
+    let eye = here + 1.62 * glam::Vec3::Y;
+    let along = (there - here).normalize();
+    let picture = |world: &World, eye: glam::Vec3, look: glam::Vec3| {
+        let shot = Shot {
+            camera: Some((eye.as_dvec3(), look)),
+            floor: torch_looks(),
+            ..Shot::default()
+        };
+        let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+        render_selection_within(world, shot, schedule, 96.0)
+    };
+    let Some(before) = picture(&world, eye, along) else {
+        headless::skip_or_require_gpu("a_torch_lights_a_gallery");
+        return;
+    };
+    let (torch, out) = hang_a_torch(&mut world, eye + 10.0 * along, eye);
+    eprintln!("a torch at {torch}, {:.1} blocks away", torch.distance(eye));
+    let lit = picture(&world, eye, along).expect("a GPU");
+    let beside = torch + 1.3 * out + 0.6 * out.cross(glam::Vec3::Y) + 0.25 * glam::Vec3::Y;
+    let close = picture(&world, beside, torch - beside).expect("a GPU");
+
+    let (with, without) = (mean_colour(&lit), mean_colour(&before));
+    let flame = |frame: &Frame| {
+        let pixels = frame.pixels.as_chunks::<4>().0.iter();
+        pixels.filter(|p| luma(&p[..]) > 200).count()
+    };
+    let (far, near) = (flame(&lit), flame(&close));
+    eprintln!("mean colour: with it {with:.1?}, without {without:.1?}; flame: {far} pixels from there, {near} from close by");
+    assert_frame_golden("torch_in_a_gallery", Some(lit));
+    assert_frame_golden("torch_on_a_wall", Some(close));
+    let more = [0, 2].map(|k| with[k] - without[k]);
+    assert!(more[0] > 10.0, "it adds {:.1} of red", more[0]);
+    assert!(more[0] > 1.5 * more[1], "a warm light adds {more:.1?}");
+    assert_eq!(flame(&before), 0, "something shines without a torch");
+    assert!(far > 20 && near > 40 * far, "{far} pixels and {near}");
+}
+
+/// **`house_at_night_with_a_torch`**: a house of planks at midnight, from the
+/// land before it, with a torch on the wall across from its window. The window is
+/// the one warm thing in the picture, and what does not lie in its light is as
+/// dark as the night.
+#[test]
+fn a_torch_in_a_house_lights_its_window() {
+    let (mut world, corner) = land_with_a_house(true);
+    let (registry, stone) = (real_registry(), real_blocks().stone);
+    let planks = registry.id_of("cubara:plank").expect("planks");
+    let low = corner.as_ivec3() - 1;
+    for i in 0..9 * 9 * 6 {
+        let [x, y, z] = (low + glam::ivec3(i % 9, i / 81, i / 9 % 9)).to_array();
+        if world.block_at(x, y, z, real_blocks()) == stone {
+            world.set_block(x, y, z, planks);
+        }
+    }
+    let eye = corner + glam::vec3(7.0, 1.9, -8.0);
+    let look = glam::vec3(-0.35, -0.02, 1.0);
+    let night = |world: &World| seen_at(world, eye, look, cubara_render::Sky::at(0.0));
+    let Some(dark) = night(&world) else {
+        headless::skip_or_require_gpu("a_torch_in_a_house_lights_its_window");
+        return;
+    };
+    hang_a_torch(&mut world, corner + glam::vec3(3.5, 2.5, 6.5), eye);
+    let lit = night(&world).expect("a GPU");
+    let changed = lit.pixels.as_chunks::<4>().0.iter();
+    let changed = changed.zip(dark.pixels.as_chunks::<4>().0);
+    let changed = changed.filter(|(a, b)| luma(&a[..]).abs_diff(luma(&b[..])) > 1);
+    let share = changed.count() as f64 / f64::from(lit.width * lit.height);
+    let (with, without) = (mean_colour(&lit), mean_colour(&dark));
+    eprintln!("mean colour: with it {with:.1?}, without {without:.1?}; it changes {share:.3} of the picture");
+    assert_frame_golden("house_at_night_with_a_torch", Some(lit));
+    let more = [0, 2].map(|k| with[k] - without[k]);
+    assert!(more[0] > 1.0 && more[0] > 1.5 * more[1], "{more:.1?}");
+    assert!((0.01..0.25).contains(&share), "{share:.3} of the picture");
+}
+
+/// **`cave_mouth_at_night`**: the mouth of `cave_mouth_in_a_wall` at midnight with
+/// a torch just inside: the light in it is what one sees of the canyon's wall.
+#[test]
+fn a_torch_in_a_mouth_is_seen_from_the_canyon() {
+    let (mut world, gen) = old_canyon_world();
+    let mouth = cubara_world::places::mouth(&gen, [109_054, 29_685], 300);
+    let (at, out) = mouth.expect("a cave opens within 300 blocks");
+    let out = glam::vec3(out[0] as f32, 0.0, out[1] as f32);
+    let mouth = glam::IVec3::from_array(at).as_vec3() + 0.5;
+    let eye = mouth + 15.0 * out + glam::vec3(0.0, 2.5, 0.0);
+    let night = |world: &World| {
+        let shot = Shot {
+            camera: Some((eye.as_dvec3(), mouth - eye)),
+            lighting: cubara_render::Sky::at(0.0),
+            floor: torch_looks(),
+            ..Shot::default()
+        };
+        let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+        render_selection_within(world, shot, schedule, 64.0)
+    };
+    let Some(dark) = night(&world) else {
+        headless::skip_or_require_gpu("a_torch_in_a_mouth_is_seen_from_the_canyon");
+        return;
+    };
+    let (torch, _) = hang_a_torch(&mut world, mouth - 2.5 * out + 0.5 * glam::Vec3::Y, eye);
+    let lit = night(&world).expect("a GPU");
+    let (with, without) = (mean_colour(&lit), mean_colour(&dark));
+    eprintln!("a torch at {torch} in the mouth {mouth}; mean colour: with it {with:.1?}, without {without:.1?}");
+    assert_frame_golden("cave_mouth_at_night", Some(lit));
+    let more = [0, 2].map(|k| with[k] - without[k]);
+    assert!(more[0] > 0.5 && more[0] > 1.5 * more[1], "{more:.1?}");
+}
+
+/// **`torch_in_the_hand`**: held low on the right, on open ground by day. It is
+/// drawn by its own flame and not by the hour, so it is the same in the night:
+/// in the hand of someone in a dark cave its stick is no black bar.
+#[test]
+fn a_torch_is_the_same_in_the_hand_by_day_and_by_night() {
+    let world = old_land();
+    let (x, z) = THINGS_AT;
+    let ground = world.surface_height(x, z) as f32;
+    let eye = glam::vec3(x as f32 + 0.5, ground + 2.62, z as f32 + 0.5);
+    let look = glam::vec3(0.4, -0.08, -1.0);
+    let picture = |held: Option<u16>, hour: f32| {
+        let shot = Shot {
+            camera: Some((eye.as_dvec3(), look)),
+            lighting: clear_hour(Some(hour)),
+            floor: headless::Floor {
+                held,
+                ..torch_looks()
+            },
+            ..Shot::default()
+        };
+        let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+        render_selection_within(&world, shot, schedule, 48.0)
+    };
+    let Some(day) = picture(Some(0), 0.5) else {
+        headless::skip_or_require_gpu("a_torch_is_the_same_in_the_hand_by_day_and_by_night");
+        return;
+    };
+    let empty = picture(None, 0.5).expect("a GPU");
+    let night = picture(Some(0), 0.0).expect("a GPU");
+    let pixels = |f: &Frame| f.pixels.as_chunks::<4>().0.to_vec();
+    let (seen, empty, night) = (pixels(&day), pixels(&empty), pixels(&night));
+    let apart = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap();
+    let of_it: Vec<usize> = (0..seen.len())
+        .filter(|&i| apart(&seen[i], &empty[i]) > TOLERANCE)
+        .collect();
+    let other = of_it.iter().filter(|&&i| apart(&seen[i], &night[i]) > 3);
+    let (other, all) = (other.count(), of_it.len());
+    eprintln!("the torch in the hand has {all} pixels, of which {other} are another by night");
+    assert_frame_golden("torch_in_the_hand", Some(day));
+    assert!(all > 5_000, "it is {all} pixels large");
+    // Its edge is drawn half over what is behind it.
+    assert!(other * 20 < all, "{other} of its {all} pixels");
+    let low_right = of_it.iter().all(|&i| i % 1280 > 640 && i / 1280 > 240);
+    assert!(low_right, "it is in the way of what one looks at");
+}
+
+/// **A torch and its light are gone before the level beyond** (design §9.4),
+/// which shows neither: over level 0's band, 96 to 128 blocks from the eye, both
+/// shrink to nothing. A slab of rock at midnight with a torch in the middle,
+/// drawn at level 0 however far it is: from 60 blocks away it is lit, and from
+/// where all of it is past the band not one pixel is another than without a torch.
+#[test]
+fn a_torch_fades_before_the_swap() {
+    let registry = real_registry();
+    let torch = registry.id_of("cubara:torch").expect("a torch");
+    let chunk = ChunkCoord::new(0, 30, 0);
+    let slab = |torch: BlockId| {
+        let mut world = old_land();
+        for i in 0..48 * 48 {
+            world.set_block(i % 48 - 16, 480, i / 48 - 16, real_blocks().stone);
+        }
+        world.set_block(8, 481, 8, torch);
+        let around = (0..9).map(|i| {
+            let at = ChunkCoord::new(chunk.x + i % 3 - 1, chunk.y, chunk.z + i / 3 - 1);
+            NodeKey::containing(at, 0)
+        });
+        meshed(&world, around.collect())
+    };
+    let (with, without) = (slab(torch), slab(BlockId::AIR));
+    // How many pixels the torch and its light change, from `away` blocks.
+    let changed = |away: f32| {
+        let middle = glam::vec3(8.5, 481.0, 8.5);
+        let eye = middle + away * glam::vec3(0.0, 0.3, 1.0).normalize();
+        let shot = Shot {
+            width: 640,
+            height: 360,
+            camera: Some((eye.as_dvec3(), middle - eye)),
+            lighting: cubara_render::Sky::at(0.0),
+            floor: torch_looks(),
+            morph: Some(cubara_render::late::LateBands::drawn(game_morph())),
+            ..Shot::default()
+        };
+        let _gpu = gpu_lifecycle::lock();
+        let [a, b] = [&with, &without].map(|nodes| headless::render(nodes.clone(), shot.clone()));
+        let (a, b) = (a?.pixels, b?.pixels);
+        let pairs = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+        Some(pairs.filter(|(a, b)| a != b).count())
+    };
+    let Some(near) = changed(60.0) else {
+        headless::skip_or_require_gpu("a_torch_fades_before_the_swap");
+        return;
+    };
+    // The light reaches 14 blocks, so all of it is past 128 from here.
+    let (between, beyond) = (changed(112.0).unwrap(), changed(144.0).unwrap());
+    eprintln!(
+        "a torch changes {near} pixels from 60 blocks, {between} from 112, {beyond} from 144"
+    );
+    assert!(near > 1_000, "it lights {near} pixels from 60 blocks");
+    assert_eq!(beyond, 0, "past where the next level takes over");
 }
 
 /// Pixels whose brightness steps by more than [`RIDGE_STEP`] from the pixel
@@ -9120,7 +9397,7 @@ fn things_lie_on_the_grass() {
 /// daylight, three levels under it and in none; the pixels the three frames
 /// differ in are the things'. Three levels are 0.8 x 0.8 x 0.8 of the
 /// brightness, as on a block's face, and no daylight is the cave's floor:
-/// far darker, and not black.
+/// nearly black.
 #[test]
 fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
     let world = old_land();
@@ -9154,8 +9431,8 @@ fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
         dim / day
     );
     assert!(
-        dark < 0.45 * day && dark > 0.1 * day,
-        "in no daylight a thing is {:.3} as bright: the cave's floor is far darker and not black",
+        dark < 0.1 * day && dark > 0.01 * day,
+        "in no daylight a thing is {:.3} as bright: the cave's floor is nearly black",
         dark / day
     );
 }

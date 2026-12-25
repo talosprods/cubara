@@ -780,17 +780,24 @@ impl CameraPose {
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct OutlineUniform {
     origin: [f32; 4],
+    size: [f32; 4],
     /// [`crate::sky::outline_colour`].
     color: [f32; 4],
 }
 
 impl OutlineUniform {
-    /// For the block at `block`, against `anchor`: an exact integer
-    /// subtraction ([`crate::anchor::offset`]).
-    pub fn new(block: [i32; 3], anchor: Anchor, color: glam::Vec3) -> Self {
-        let o = anchor::offset(block, anchor);
+    /// Round the part `[low, high]` of the block at `block`, against `anchor`:
+    /// an exact integer subtraction ([`crate::anchor::offset`]).
+    pub fn new(
+        block: [i32; 3],
+        [low, high]: [[f32; 3]; 2],
+        anchor: Anchor,
+        color: glam::Vec3,
+    ) -> Self {
+        let [low, high] = [low, high].map(glam::Vec3::from_array);
         Self {
-            origin: [o.x, o.y, o.z, 0.0],
+            origin: (anchor::offset(block, anchor) + low).extend(0.0).to_array(),
+            size: (high - low).extend(0.0).to_array(),
             color: color.extend(1.0).to_array(),
         }
     }
@@ -809,7 +816,7 @@ pub const fn outline_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// The 12 edges of a unit cube (`0.0..1.0` on each axis, matching one
 /// voxel's extent), as 24 line-list vertex positions local to the targeted
 /// block. Uploaded once ([`SceneRenderer::new`](crate::scene::SceneRenderer::new));
-/// only [`OutlineUniform::origin`] varies per frame.
+/// only [`OutlineUniform`] varies per frame.
 pub const OUTLINE_CUBE_EDGES: [[f32; 3]; 24] = [
     // Bottom face (y = 0).
     [0.0, 0.0, 0.0],
@@ -5860,6 +5867,89 @@ mod tests {
         let work = frame(&mut r);
         assert_eq!((r.arena.lamp_draws(), work.encoded.lamps), (0, 0));
         assert_eq!(r.arena.usage().visible_draws, alone);
+    }
+
+    /// **No torch in sight, no draw** (`docs/LIGHT.md` §9.6): a frame in which
+    /// none stands, or in which they all stand behind the eye or in a node that is
+    /// not shown yet, draws nothing of what lies on the floor. The ones in view
+    /// are one draw together, whichever nodes they stand in, and so are they in a
+    /// node that has nothing else; and with the node goes its torch.
+    #[test]
+    fn no_torch_in_sight_no_draw() {
+        // First, so it drops last -- after the device it protects.
+        let _gpu = crate::gpu_lifecycle::lock();
+        let at = |look: glam::Vec3| CameraPose {
+            eye: glam::DVec3::new(8.0, 8.0, 40.0),
+            look_dir: look,
+        };
+        let (ahead, away) = (at(glam::Vec3::NEG_Z), at(glam::Vec3::Z));
+        let Some((mut r, _assets)) = Renderer::offscreen(16, 16, ahead, ArenaCapacity::FLOOR)
+        else {
+            crate::headless::skip_or_require_gpu("no_torch_in_sight_no_draw");
+            return;
+        };
+        r.set_floor_looks(&crate::floor::FloorLooks {
+            tiles: vec![vec![255; 16 * 16 * 4]; 3],
+            looks: vec![Some(crate::floor::FloorLook::Torch([0, 1, 2]))],
+        });
+        let draws = |r: &mut Renderer, pose: CameraPose| {
+            let hud = crate::scene::Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                breath: None,
+                crosshair: false,
+                menu: None,
+            };
+            r.render(pose, None, None, &[], hud, 0.0);
+            r.floor_draws()
+        };
+        // A node of air with so many torches in a row, and nothing else.
+        let node = |x: i32, torches: u8| MeshedNode {
+            id: NodeId {
+                level: 0,
+                pos: [x, 0, 0],
+            },
+            origin: [16 * x, 0, 0],
+            scale: 1.0,
+            mesh: cubara_voxel::Mesh {
+                torches: (0..torches)
+                    .map(|k| cubara_voxel::Torch {
+                        at: [k, 8, 0],
+                        on: cubara_voxel::Face::PosZ,
+                        sky: 0,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            late_cover: cubara_voxel::LateCover::default(),
+            local_aabb: crate::culling::Aabb::NOTHING,
+            trees: Vec::new(),
+            tree_model: crate::trees::TreeModel::Oak,
+            rise: 0.0,
+            water: None,
+        };
+        let id = |x: i32| node(x, 0).id;
+
+        r.apply_node_updates(Vec::new(), [node(0, 0)]);
+        assert_eq!(draws(&mut r, ahead), 0, "with none anywhere");
+        r.apply_node_updates(Vec::new(), [node(0, 3), node(1, 2)]);
+        assert_eq!(draws(&mut r, ahead), 1, "all five in one");
+        assert_eq!(draws(&mut r, away), 0, "behind the eye");
+        r.apply_node_updates([Leaving::from(id(0)), Leaving::from(id(1))], Vec::new());
+        assert_eq!(draws(&mut r, ahead), 0, "gone with their nodes");
+        r.apply_node_updates_veiled(Vec::new(), [node(0, 3)], |_| true);
+        assert_eq!(draws(&mut r, ahead), 0, "in a node not shown yet");
+        r.unveil_nodes([id(0)]);
+        assert_eq!(draws(&mut r, ahead), 1, "in a node that is");
+        r.clear_nodes();
+        assert_eq!(draws(&mut r, ahead), 0, "in a world left behind");
+
+        // In the hand, though none stands anywhere; and nothing else is.
+        r.set_held(Some(0));
+        assert_eq!(draws(&mut r, away), 1, "in the hand");
+        r.set_held(Some(1));
+        assert_eq!(draws(&mut r, away), 0, "something else in the hand");
     }
 
     /// **A frame whose only nodes in view are dissolving still draws them**

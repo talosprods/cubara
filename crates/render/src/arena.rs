@@ -1384,6 +1384,11 @@ impl ChunkArena {
         self.torches.set(id, origin, torches);
     }
 
+    /// The part of `block` that the torch in it fills, if one stands there.
+    pub(crate) fn torch_box(&self, block: [i32; 3]) -> Option<[[f32; 3]; 2]> {
+        self.torches.box_in(block)
+    }
+
     /// The torches in view of the frame last [`prepare`](Self::prepare)d.
     pub(crate) fn torches_in_sight(&self) -> &[crate::torch::InSight] {
         self.torches.in_sight()

@@ -1378,11 +1378,13 @@ impl SceneRenderer {
         self.floor.prepare(device, queue, anchor, from, torches);
 
         if let Some(block) = selected_block {
+            let whole = [[0.0; 3], [1.0; 3]];
             queue.write_buffer(
                 &self.outline_uniform_buffer,
                 0,
                 bytemuck::bytes_of(&OutlineUniform::new(
                     block,
+                    arena.torch_box(block).unwrap_or(whole),
                     anchor,
                     crate::sky::outline_colour(&self.frame_lighting),
                 )),

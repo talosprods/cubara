@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use cubara_voxel::{
     build_node_bounded, Aabb, Beside, BlockId, BlockRegistry, ChunkCoord, Envelope, LateCover,
     LightPass, Mesh, MeshContext, MeshLight, MorphColumns, NodeChunk, ParentFaces, ParentView,
-    WallLayers,
+    Torch, WallLayers, MAX_LIGHT,
 };
 
 use crate::light::FactsCache;
@@ -806,8 +806,7 @@ fn mesh_faces_with(
     let torches = torches_of(world, node, blocks, light.as_ref());
     let faces = built.opaque.or_else(|| {
         // A torch against a wall that is the next chunk's: nothing but it here.
-        let nothing = Aabb::new(glam::Vec3::ZERO, glam::Vec3::ZERO);
-        (!torches.is_empty()).then(|| (Mesh::default(), nothing))
+        (!torches.is_empty()).then(|| (Mesh::default(), Aabb::NOTHING))
     });
     let geometry = faces.map(|(mesh, local_aabb)| NodeGeometry {
         mesh: Mesh { torches, ..mesh },

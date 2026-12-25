@@ -245,6 +245,17 @@ impl Torches {
     pub fn in_sight(&self) -> &[InSight] {
         &self.in_sight
     }
+
+    /// The part of `block` that the torch in it fills, as the ray that aims at
+    /// it has it ([`torch::aim_box`]); `None` where none stands.
+    pub fn box_in(&self, block: [i32; 3]) -> Option<[[f32; 3]; 2]> {
+        let mut all = self.nodes.values().flat_map(|(origin, torches)| {
+            let place = |t: &Torch| std::array::from_fn(|k| origin[k] + i32::from(t.at[k]));
+            torches.iter().map(move |t| (place(t), t.on))
+        });
+        let (_, on) = all.find(|&(at, _): &([i32; 3], _)| at == block)?;
+        Some(torch::aim_box(on))
+    }
 }
 
 #[cfg(test)]
@@ -311,6 +322,26 @@ mod tests {
             assert!(tip.dot(out) > foot.dot(out) + 0.2, "{tip:?} on {on:?}");
             assert!((tip - foot).cross(out).normalize().y.abs() < 1e-5);
         }
+    }
+
+    /// The frame round the torch one aims at is round that torch, wherever in the
+    /// world its node lies, and gone with it.
+    #[test]
+    fn the_frame_is_round_the_torch_that_stands_there() {
+        let one = |at, on| Torch { at, on, sky: 0 };
+        let id = NodeId {
+            level: 0,
+            pos: [-1, 2, 0],
+        };
+        let mut all = Torches::default();
+        let two = [one([3, 4, 5], Face::PosY), one([15, 0, 0], Face::NegX)];
+        all.set(id, [-16, 32, 0], &two);
+        let boxes = [Face::PosY, Face::NegX].map(|on| Some(torch::aim_box(on)));
+        assert_ne!(boxes[0], boxes[1]);
+        assert_eq!([[-13, 36, 5], [-1, 32, 0]].map(|b| all.box_in(b)), boxes);
+        assert_eq!(all.box_in([3, 4, 5]), None, "in the node beside it");
+        all.remove(id);
+        assert_eq!(all.box_in([-1, 32, 0]), None, "its node is gone");
     }
 
     /// Every face of the model looks outward, or the pipeline would draw the far

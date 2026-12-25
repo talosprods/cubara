@@ -4244,6 +4244,10 @@ mod tests {
         for flat in ["cubara:wooden_pick", "cubara:coal", "cubara:oak_sapling"] {
             assert!(matches!(look(flat), Some(FloorLook::Flat(_))), "{flat}");
         }
+        let Some(FloorLook::Torch([flame, stick, wrap])) = look("cubara:torch") else {
+            panic!("a torch is its own model");
+        };
+        assert!(flame != stick && stick != wrap && wrap != flame);
     }
 
     /// The whole road of a thing on the floor: the server says it is there,
@@ -4346,6 +4350,17 @@ mod tests {
         // has already, and reads its own block of it.
         drop_at(&mut game, 9.5);
         assert_eq!(skies(&game), [11, 14], "and one step in");
+
+        // A torch on the floor between them: each has its light, by the steps it
+        // is off, and neither has any once it is dug.
+        let torch = registry.id_of("cubara:torch").expect("a torch");
+        for (block, lit) in [(torch, [12, 13]), (BlockId::AIR, [0, 0])] {
+            game.server_mut().set_block([8, y + 1, 0], block);
+            game.settle();
+            let lying = game.things_on_the_floor();
+            let lamps: Vec<u8> = lying.iter().map(|i| i.lamp).collect();
+            assert_eq!(lamps, lit, "two steps from it and one");
+        }
 
         // Drawn without the light of the world, nothing is darker; with it
         // again, what lies there is lit anew.
@@ -6727,6 +6742,55 @@ mod connect_tests {
         game.join_over(remote.attach()).expect("joined");
         let seen = game.world().block_at(at[0], at[1], at[2], terrain);
         assert_eq!(seen, terrain.stone);
+    }
+
+    /// **Whoever joins later stands in the light of the torches that are there**,
+    /// cell for cell the light in the server's own world, and in the dark once
+    /// the torch is dug. No light is sent and none is saved: each works it out
+    /// from the blocks it has, so a torch that is not told is a room that is dark
+    /// for him alone.
+    #[test]
+    fn a_client_that_joins_later_stands_in_the_same_light() {
+        use cubara_voxel::{BlockId, Face};
+        let (mut remote, cfg) = hosted_elsewhere();
+        let mut game = a_client();
+        let assets = game.assets.as_ref().expect("assets are set");
+        let (terrain, registry) = (assets.terrain, Arc::clone(&assets.blocks));
+        let land = light::FactsCache::new(terrain, &registry);
+        // A closed room of stone over the spawn, which is the same place in both
+        // worlds, with a torch against its west wall.
+        const SIDE: i32 = 7;
+        let [x, y, z] = game.me.player().pos.to_f32().map(|v| v.floor() as i32);
+        let cells = (0..SIDE.pow(3)).map(|i| [i % SIDE, i / SIDE % SIDE, i / SIDE / SIDE]);
+        let at = |d: [i32; 3]| [x - 3 + d[0], y + 6 + d[1], z - 3 + d[2]];
+        let (inside, shell): (Vec<_>, Vec<_>) =
+            cells.partition(|d| d.iter().all(|v| (1..SIDE - 1).contains(v)));
+        for (cells, block) in [(&shell, terrain.stone), (&inside, BlockId::AIR)] {
+            for &d in cells {
+                remote.server.set_block(at(d), block);
+            }
+        }
+        let torch = registry.id_of("cubara:torch").expect("a torch");
+        let torch = registry.torch_on(torch, Face::PosX).expect("on a wall");
+        remote.server.set_block(at([1, 3, 3]), torch);
+        let light_in = |world: &World| -> Vec<u8> {
+            let mut room = light::LightRoom::default();
+            let light = inside
+                .iter()
+                .map(|&d| light::light_at(world, &land, at(d), &mut room));
+            light.map(|light| light.block).collect()
+        };
+
+        game.join_over(remote.attach()).expect("joined");
+        let theirs = light_in(&remote.server.world);
+        assert!(theirs.contains(&14) && !theirs.contains(&0), "{theirs:?}");
+        assert_eq!(light_in(game.world()), theirs, "what the server has");
+
+        remote.server.set_block(at([1, 3, 3]), BlockId::AIR);
+        remote.advance(1, &cfg);
+        game.advance(TICK_DT);
+        let dark = vec![0; inside.len()];
+        assert_eq!(light_in(game.world()), dark, "once it is dug");
     }
 
     /// A server whose assets are not ours is refused, and the refusal says which.
