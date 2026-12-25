@@ -7613,7 +7613,7 @@ pub(crate) mod tests {
         // 0x5b74_8ea9_009c_a72d before #350: the maps' coast, and the mix's.
         // 0x80be_c620_ad93_3d8e before #569 (`WORLDGEN_VERSION` 9): the land
         // as the owner decided it, so the coast these chunks lie on is another.
-        // 0x66e0_cc4c_4671_8bc7 before #535 (`WORLDGEN_VERSION` 11): no cave floods now.
+        // 0x66e0_cc4c_4671_8bc7 before #535 (`WORLDGEN_VERSION` 10): no cave floods now.
         assert_eq!(hash, 0xb92f_d603_d14c_56c6, "the water pin: {hash:#018x}");
     }
 

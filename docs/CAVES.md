@@ -654,7 +654,7 @@ Each step is one PR, but for steps 3 to 5, which are one together. Until step 5 
   `the_sinkholes_are_the_same_on_every_system`. The caves' own tests look into some too, and under the beds of lakes. Goldens `sinkhole_from_the_ground` and
   `sinkhole_from_the_air`, on the test land.
 
-**Step 5. On in the game.** *The land is whole and the caves are there.* **Built**, `WORLDGEN_VERSION` 11.
+**Step 5. On in the game.** *The land is whole and the caves are there.* **Built**, `WORLDGEN_VERSION` 10.
 - `WorldGen::with_maps` gives every world its cracks. The switch and the flag are gone. The noise's caves stand in `worldgen/test_caves.rs`, frozen, for the picture tests' land,
   and `scripts/check-architecture.sh` keeps them out of the game, with a fixture that proves it.
 - **The pits are gone.** Counted over the same 100 places of a square kilometre of flat low land, before and after: 99 of them had a round pit, and 0; 2.23% of all columns stood 6 or

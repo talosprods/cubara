@@ -196,7 +196,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // nearest six is in a ray's reach, and `MIN_RAYCAST_BREAKS` asks for three.
 // Every station still runs (`every_station_of_the_loop_actually_ran`).
 //
-// Updated for #535 (`WORLDGEN_VERSION` 11, `0x20B7_F58D_62DC_8BE8` before it): the
+// Updated for #535 (`WORLDGEN_VERSION` 10, `0x20B7_F58D_62DC_8BE8` before it): the
 // caves lie along cracks, and the region's chunks held some of the caves of before.
 const KNOWN_SURVIVAL_HASH: u64 = 0xA297_34EE_3FBD_8123;
 
