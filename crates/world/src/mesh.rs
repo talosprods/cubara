@@ -499,9 +499,9 @@ pub struct NeighbourBlocks<'a> {
     /// for one not asked yet. With it, whether light passes the cell: a
     /// leaf is solid and light passes it.
     seen: Vec<std::cell::Cell<Option<(Beside, bool)>>>,
-    /// The highest block that stands in the columns round a node of level 0
-    /// ([`WorldSnapshot::highest_beside`]), once it was asked.
-    highest: std::cell::OnceCell<i32>,
+    /// The highest water there may be in and round a node of level 0
+    /// ([`WorldSnapshot::highest_water_beside`]), once it was asked.
+    highest_water: std::cell::OnceCell<i32>,
     ground: std::cell::RefCell<BorderGround>,
 }
 
@@ -519,7 +519,7 @@ impl<'a> NeighbourBlocks<'a> {
             node,
             blocks,
             seen: vec![std::cell::Cell::new(None); layers * RING_CELLS * RING_CELLS],
-            highest: std::cell::OnceCell::new(),
+            highest_water: std::cell::OnceCell::new(),
             ground: std::cell::RefCell::new(BorderGround::around(node)),
         }
     }
@@ -540,6 +540,18 @@ impl<'a> NeighbourBlocks<'a> {
             self.node
         );
         self.found(g).0
+    }
+
+    /// [`beside`](Self::beside) for the faces of the node's own water. In a row over that
+    /// they ask of a cell only whether it is water, and at the sea's surface they do so of
+    /// every cell round every chunk: over the highest there can be nobody looks.
+    pub fn beside_water(&self, gx: i32, gy: i32, gz: i32) -> Beside {
+        let highest = || self.world.highest_water_beside(self.node);
+        let y = self.node.world_origin()[1] + gy;
+        if self.node.level == 0 && y > *self.highest_water.get_or_init(highest) {
+            return Beside::Open;
+        }
+        self.beside(gx, gy, gz)
     }
 
     /// Whether light passes the lattice cell `(gx, gy, gz)` outside the node
@@ -587,14 +599,6 @@ impl<'a> NeighbourBlocks<'a> {
             // A coarse lattice holds ground and water, and no leaf.
             let beside = self.ground.borrow_mut().beside(self.world, p, level);
             return (beside, beside != Beside::Solid);
-        }
-        // The sea's surface asks this of every cell over it, all round every chunk.
-        let ring = -1..=cubara_voxel::Chunk::SIZE as i32;
-        if ring.contains(&g[0]) && ring.contains(&g[2]) {
-            let highest = || self.world.highest_beside(self.node, self.blocks);
-            if p[1] > *self.highest.get_or_init(highest) {
-                return (Beside::Open, true);
-            }
         }
         let block = self.world.unnamed_block_at(p, self.blocks);
         let beside = if self.registry.is_solid(block) {
@@ -811,7 +815,7 @@ fn mesh_faces_with(
         covered,
         may_be_solid,
         |gx, gy, gz| neighbours.solid(gx, gy, gz),
-        |gx, gy, gz| neighbours.beside(gx, gy, gz),
+        |gx, gy, gz| neighbours.beside_water(gx, gy, gz),
         columns,
         lit,
     );
@@ -3147,6 +3151,80 @@ mod tests {
             }
         }
         assert!(water > 100, "only {water} cells of water beside a node");
+    }
+
+    /// **Over the highest water there can be nobody looks for it**
+    /// ([`NeighbourBlocks::beside_water`]). Round a chunk of open sea no cell over its
+    /// surface is looked at; a player's water there is seen all the same; and along a river
+    /// that comes down, where water does stand over water, the answer is what is there.
+    #[test]
+    fn over_the_highest_water_nobody_looks_for_it() {
+        use crate::worldgen::{places, SEA_LEVEL};
+        let registry = test_registry();
+        let blocks = TerrainBlocks::from_registry(&registry);
+        let mut world = World::new();
+        let size = cubara_voxel::Chunk::SIZE as i32;
+        let round: Vec<[i32; 2]> = (0..(size + 2) * (size + 2))
+            .map(|k| [k % (size + 2) - 1, k / (size + 2) - 1])
+            .filter(|at| at.iter().any(|v| [-1, size].contains(v)))
+            .collect();
+
+        // Open sea, with no river in reach.
+        let at_the_surface =
+            |(x, z): (i32, i32)| NodeKey::containing(ChunkCoord::from_block(x, SEA_LEVEL, z), 0);
+        let sea = places::rings(1_024, 60)
+            .filter(|&(x, z)| world.surface_height(x, z) < SEA_LEVEL - 8)
+            .map(at_the_surface)
+            .filter(|n| world.snapshot().tiled_for(*n).highest_water_beside(*n) == SEA_LEVEL)
+            .take(4);
+        let sea: Vec<NodeKey> = sea.collect();
+        assert_eq!(sea.len(), 4);
+        for &node in &sea {
+            let job = world.snapshot().tiled_for(node);
+            let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+            let row = SEA_LEVEL - node.world_origin()[1];
+            for &[x, z] in &round {
+                assert_eq!(reads.beside_water(x, row, z), Beside::Water, "{node:?}");
+                assert_eq!(reads.beside_water(x, row + 1, z), Beside::Open, "{node:?}");
+                let slot = reads.slot([x, row + 1, z]).expect("a cell round the node");
+                assert!(
+                    reads.seen[slot].get().is_none(),
+                    "{node:?}: {x} {z} was asked"
+                );
+            }
+        }
+
+        // A player's water one block over the sea, in the column beside the chunk.
+        let node = sea[0];
+        let [x, y, z] = node.world_origin();
+        let row = SEA_LEVEL + 1 - y;
+        world.set_block(x - 1, SEA_LEVEL + 1, z + 3, blocks.water);
+        let job = world.snapshot().tiled_for(node);
+        let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+        assert_eq!(reads.beside_water(-1, row, 3), Beside::Water);
+        assert_eq!(reads.beside_water(-1, row, 4), Beside::Open);
+
+        // A river as high as it stands: the same answer as to who looks.
+        let gen = crate::WorldGen::with_maps(world.seed(), world.maps().clone());
+        let (x, z) = places::river(&gen, 4_096.0).expect("a river");
+        let (mut held, mut wet) = (0, 0);
+        for (dx, dz) in places::rings(size, 6) {
+            let at = (x + dx, z + dz);
+            let top = world.surface_height(at.0, at.1);
+            let node = NodeKey::containing(ChunkCoord::from_block(at.0, top, at.1), 0);
+            let job = world.snapshot().tiled_for(node);
+            let reads = NeighbourBlocks::new(&job, &registry, node, blocks);
+            for &[x, z] in &round {
+                for y in 0..=size {
+                    let is = reads.beside(x, y, z) == Beside::Water;
+                    let said = reads.beside_water(x, y, z) == Beside::Water;
+                    assert_eq!(said, is, "{node:?}: {x} {y} {z}");
+                    held += 1;
+                    wet += usize::from(is);
+                }
+            }
+        }
+        assert!(held > 100_000 && wet > 100, "{wet} wet of {held}");
     }
 
     /// **A cell a face is shaded from is looked up once**, then read from the

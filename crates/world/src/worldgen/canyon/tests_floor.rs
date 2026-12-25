@@ -63,7 +63,8 @@ struct Waters {
     /// one that runs: by how many, the higher column and what the canyon says of either.
     steep: Vec<(i32, [i32; 2], Water, Water)>,
     runs_down: Vec<(i32, [i32; 2], Water, Water)>,
-    /// Where a pool of the canyon stands beside a lower one: the higher column of each two.
+    /// Where a pool stands beside a lower one on ground that is the floor's (and not, at the
+    /// canyon's two ends, still the bed of the land's river): the higher column of each two.
     /// And those of them where one cannot wade, with how deep both are.
     lips: Vec<[i32; 2]>,
     deep: Vec<([i32; 2], [i32; 2])>,
@@ -227,7 +228,8 @@ impl Floored {
             let beside = BESIDE.map(|(i, j)| column([p[0] + i, p[1] + j]));
             for ((bed, other, its), flows, cut) in beside.into_iter().flatten() {
                 if let (Some(high), Some(low)) = (top, other) {
-                    let pools = !runs && !flows && own != Water::Land && its != Water::Land;
+                    let the_floors = |w| matches!(w, Water::Pool(_) | Water::Joined(..));
+                    let pools = !runs && !flows && the_floors(own) && the_floors(its);
                     if pools && high > low {
                         out.lips.push(p);
                         let deep = [high - surface, low - bed];
@@ -1644,10 +1646,11 @@ type Places = (u64, (i64, i64), usize, &'static [[i32; 2]]);
 /// count of its own, in three canyons; two waters beside each other of which one was
 /// counted with a river that comes in; a lip where the count of another river begins, and
 /// one that runs on over a wall's foot; the edges of floors in steep land, where the valley
-/// stands up to 160 blocks over its river; rows of dots at a shore there, and a lone
-/// block of sand in a river; and a lip that ended in the midst of the water, where a branch
-/// comes in.
-const PLACES: [Places; 11] = [
+/// stands up to 160 blocks over its river, and its bank two blocks under the water; rows of
+/// dots at a shore there, and a lone block of sand in a river; a lip that ended in the midst
+/// of the water, where a branch comes in; and two bends of one river that touch, with pools a
+/// block apart and eight blocks deep between them.
+const PLACES: [Places; 12] = [
     (
         DEFAULT_SEED,
         (1, -2),
@@ -1665,7 +1668,13 @@ const PLACES: [Places; 11] = [
         2,
         (-2, 1),
         0,
-        &[[-113_214, 88_868], [-115_523, 89_272], [-114_186, 89_106]],
+        &[
+            [-113_214, 88_868],
+            [-115_523, 89_272],
+            [-114_186, 89_106],
+            [-112_488, 88_516],
+            [-112_150, 88_436],
+        ],
     ),
     (
         2,
@@ -1673,6 +1682,7 @@ const PLACES: [Places; 11] = [
         1,
         &[[31_475, -117_481], [33_919, -118_824], [27_192, -120_880]],
     ),
+    (2, (-1, -2), 0, &[[-29_012, -96_122]]),
     (DEFAULT_SEED, (1, 2), 0, &[[111_772, 178_484]]),
 ];
 

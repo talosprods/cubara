@@ -1172,6 +1172,20 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>, mouths: &[f
     out
 }
 
+/// How high the pools of a floor stand on the whole at `along` (half blocks): rising all the
+/// way from each to the next, through the middle of the step at a lip. By their `knots`, a
+/// count and a height, those of one river after another's.
+fn rising(knots: &[(i32, f64)], along: i32) -> f64 {
+    let k = knots.partition_point(|knot| knot.0 <= along);
+    match (knots[..k].last(), knots.get(k)) {
+        (Some(&(a, low)), Some(&(b, high))) => {
+            lerp((low, high), f64::from(along - a) / f64::from(b - a))
+        }
+        (Some(&(_, level)), None) | (None, Some(&(_, level))) => level,
+        (None, None) => unreachable!("a floor with a river has pools"),
+    }
+}
+
 /// The floor of `canyon` by its lines and their lift.
 pub(crate) fn make(
     seed: u64,
@@ -1189,6 +1203,7 @@ pub(crate) fn make(
     let share = |x: i32, z: i32| f64::from(canyon.lift_at(x, z)) / f64::from(canyon.lift);
 
     let mut pool: Vec<Pool> = Vec::new();
+    let mut knots: Vec<(i32, f64)> = Vec::new();
     let mut islands = Vec::new();
     if kind != FloorKind::Dry {
         let mut rivers = vec![Vec::new(); lines.len()];
@@ -1201,11 +1216,24 @@ pub(crate) fn make(
         let mouths: Vec<f64> = (0..lines.len()).filter_map(|k| count.mouth(k)).collect();
         for (k, river) in rivers.into_iter().enumerate() {
             // A branch begins as high as the water it runs into stands there.
-            let start = count.mouth(k).and_then(|at| {
+            let mouth = count.mouth(k).filter(|_| !pool.is_empty());
+            let start = mouth.and_then(|at| {
                 let above = pool.partition_point(|p| f64::from(p.lip) <= 2.0 * at);
                 pool[..above].last().map(|p| p.level)
             });
-            pool.extend(pools(river, shape.pool, start, &mouths));
+            let own = pools(river, shape.pool, start, &mouths);
+            let (Some(first), Some(last)) = (own.first(), own.last()) else {
+                continue;
+            };
+            let low = |p: &Pool| f64::from(p.level) - 0.5;
+            let from = mouth.map_or(low(first), |at| rising(&knots, (2.0 * at) as i32));
+            if let Some(&(_, level)) = knots.last() {
+                knots.push((first.lip - 1, level));
+            }
+            knots.push((first.lip, from));
+            knots.extend(own[1..].iter().map(|p| (p.lip, low(p))));
+            knots.push((last.lip + (2.0 * shape.pool) as i32, low(last) + 1.0));
+            pool.extend(own);
         }
         if pool.is_empty() {
             return None;
@@ -1261,9 +1289,11 @@ pub(crate) fn make(
             };
             let mut node = node(seed, &shape, kind, &islands, &count, &spot);
             if node.cut > 0 && !floor.pools.is_empty() {
-                // Where the river falls faster than its pools it keeps its own.
+                // Where the river falls faster than its pools it keeps its own. (By how high
+                // they stand on the whole: a block more at a lip would cut the floor deeper
+                // there at once, by a third of all that the valley stands over it.)
                 let along = i32::from(node.along) * 2 * ALONG;
-                let under = spot.mid.level - f64::from(floor.level_at(along));
+                let under = spot.mid.level - rising(&knots, along);
                 let keep = clamp01((UNDER_RIVER - under) / 3.0);
                 node.cut = (f64::from(node.cut) * keep).floor() as u8;
                 if kind == FloorKind::River {

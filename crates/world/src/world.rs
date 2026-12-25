@@ -1136,26 +1136,16 @@ impl WorldSnapshot {
         !self.is_edited(node)
     }
 
-    /// **The highest block that anything may stand at in the columns round `node`**, of
-    /// level 0, and in its own: over it they are open air, and nobody has to look. All
-    /// there is where a player has changed something there, or where this world is not
-    /// `node`'s own ([`over_ground`](Self::over_ground)) and knows no bound of its water.
-    pub(crate) fn highest_beside(&self, node: NodeKey, blocks: TerrainBlocks) -> i32 {
+    /// **The highest block that water may stand at** in the space of `node`, of level 0, and
+    /// one block round it: over it there is none, whatever else there is, and nobody has to
+    /// look. No bound where a player has changed something there, or where this world is not
+    /// `node`'s own ([`over_ground`](Self::over_ground)).
+    pub(crate) fn highest_water_beside(&self, node: NodeKey) -> i32 {
         let (o, size) = (node.world_origin(), Chunk::SIZE as i32);
-        let water = self.worldgen.water_bound();
-        if water == i32::MAX || (self.edits).any_in_box(o.map(|v| v - 1), o.map(|v| v + size + 1)) {
+        if (self.edits).any_in_box(o.map(|v| v - 1), o.map(|v| v + size + 1)) {
             return i32::MAX;
         }
-        // (With the ground of a tree whose leaves reach into those columns.)
-        let reach = 1 + blocks.oak.map_or(0, |oak| oak.canopy_radius);
-        let [min, max] = [-reach, size - 1 + reach].map(|by| [o[0] + by, o[2] + by]);
-        let (_, high) = self.worldgen.surface_bound(min, max);
-        let surface = crate::SEA_LEVEL + high.div_euclid(256);
-        if surface < crate::SEA_LEVEL && !self.worldgen.may_hold_rivers() {
-            // On the bed of the sea nothing grows, and no river has a bank there.
-            return water;
-        }
-        WorldGen::highest_generated_over(surface + 1, blocks).max(water)
+        self.worldgen.water_bound()
     }
 
     /// Whether anything in the space of `node` is not as the generator made it.
@@ -2306,76 +2296,6 @@ mod tests {
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
         }
-    }
-
-    /// **Over the highest block beside a chunk there is open air**
-    /// ([`WorldSnapshot::highest_beside`]): a chunk's border takes it for that without a
-    /// look. In flat land, where crowns stand over the highest the ground can be; and on the
-    /// open sea, whose own water is the highest there. A player's block beside the chunk
-    /// takes the answer away.
-    #[test]
-    fn over_the_highest_block_beside_a_chunk_is_open_air() {
-        use crate::worldgen::places::rings;
-        let blocks = tree_blocks();
-        let mut world = World::with_seed(0x5EA5);
-        let size = Chunk::SIZE as i32;
-        // The highest the ground can be in the columns round the chunk of a column, and in
-        // those of the trees that reach into them.
-        let bound = |world: &World, (x, z): (i32, i32)| {
-            let reach = 1 + blocks.oak.unwrap().canopy_radius;
-            let from = [x, z].map(|v| v.div_euclid(size) * size - reach);
-            let to = from.map(|v| v + size - 1 + 2 * reach);
-            crate::SEA_LEVEL + world.worldgen.surface_bound(from, to).1.div_euclid(256)
-        };
-        // Of the chunk at the ground of a column the answer, and the highest block there is
-        // in the columns one step outside it.
-        let look = |world: &World, (x, z): (i32, i32)| {
-            let y = world.surface_height(x, z);
-            let node = NodeKey::new(0, [x, y, z].map(|v| v.div_euclid(size)));
-            let [x0, _, z0] = node.world_origin();
-            let job = world.snapshot().tiled_for(node);
-            let ring = |k: i32| [k % (size + 2) - 1, k / (size + 2) - 1];
-            let ring: Vec<[i32; 2]> = (0..(size + 2) * (size + 2))
-                .map(ring)
-                .filter(|at| at.iter().any(|v| [-1, size].contains(v)))
-                .collect();
-            let open = |y: i32| {
-                let at = |[x, z]: &[i32; 2]| job.unnamed_block_at([x0 + x, y, z0 + z], blocks);
-                ring.iter().all(|column| at(column) == BlockId::AIR)
-            };
-            let highest = job.highest_beside(node, blocks);
-            let top = (highest - 60..=highest + 20).rev().find(|&y| !open(y));
-            let top = top.unwrap_or(highest - 61);
-            assert!(top <= highest, "{node:?}: {top} is not under {highest}");
-            (highest, top)
-        };
-        let height = |(x, z): (i32, i32)| world.surface_height(x, z);
-        let is_flat = |at: &(i32, i32)| {
-            let y = height(*at);
-            y > crate::SEA_LEVEL + 1 && bound(&world, *at) <= y + 3
-        };
-        let flat = rings(size, 200).filter(is_flat).take(300);
-        let crowns = flat.filter(|at| look(&world, *at).1 > bound(&world, *at));
-        let crowns = crowns.take(10).count();
-        let deep = |at: &(i32, i32)| height(*at) < crate::SEA_LEVEL - 8;
-        let sea = rings(1_024, 40).filter(deep).take(100);
-        let brim_full = sea
-            .map(|at| look(&world, at))
-            .filter(|(high, top)| high == top);
-        let brim_full = brim_full.take(10).count();
-        println!("{crowns} chunks with a crown over the ground, {brim_full} on the sea");
-        assert_eq!([crowns, brim_full], [10, 10]);
-
-        let highest = |world: &World, cy: i32| {
-            let node = NodeKey::new(0, [0, cy, 0]);
-            let job = world.snapshot().tiled_for(node);
-            job.highest_beside(node, blocks)
-        };
-        let over = highest(&world, 0) + 1;
-        let cy = over.div_euclid(size);
-        assert_eq!(highest(&world, cy), over - 1);
-        world.set_block(-1, over, 3, BlockId::STONE);
-        assert_eq!(highest(&world, cy), i32::MAX);
     }
 
     /// Where this seed really puts a log, found by looking: the chunk and the

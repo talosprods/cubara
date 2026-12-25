@@ -499,8 +499,9 @@ fn slope(g: i32, into: i32) -> i32 {
 /// ford `least` at the least. From one column to the next `cut` differs by `next` at most,
 /// and `into` by a block and a bit ([`ASIDE`]).
 ///
-/// A ford lies under the water also where the floor is not all the canyon's own: a tenth of
-/// a valley that stands twenty blocks over the pool would lift it out as a bar of sand.
+/// A ford is one also where the floor is not all the canyon's own: a tenth of a valley that
+/// stands twenty blocks over the pool would lift it out as a bar of sand, and the bed that
+/// the land's river had there would leave it too deep to wade.
 ///
 /// The outermost columns are left as they are: there the land's river has the floor's word
 /// already, and the bank beside it, a column nearer to the floor, is not under its water.
@@ -511,9 +512,9 @@ pub(super) fn by_a_pool(
     next: i32,
 ) -> (i32, Water) {
     let all = CUT - next;
-    // How far the ground in a column beside this one may be on its way ([`slope`]). (And one
-    // more: in steep land a river's bank lies here and there a block under its water.)
-    let most = (COMES_DOWN * (into + ASIDE - 256).max(0) + 255) / 256 + 1;
+    // How far the ground in a column beside this one may be on its way ([`slope`]). (And two
+    // more: in steep land a river's bank lies here and there as far under its water.)
+    let most = (COMES_DOWN * (into + ASIDE - 256).max(0) + 255) / 256 + 2;
     let down = Down {
         way: ((cut * WAY + all - 1) / all).min(WAY) as u8,
         most: most.min(i32::from(u8::MAX)) as u8,
@@ -523,7 +524,6 @@ pub(super) fn by_a_pool(
     }
     let cut = (i64::from(cut - next) * i64::from(CUT) / i64::from(all)) as i32;
     let [own, ford] = [own, least].map(|bed| level * 256 + bed);
-    let ford = on_the_way(g, ford, cut).min(ford);
     let ground = on_the_way(g, own, cut).max(ford).max(slope(g, into));
     (ground, Water::Joined(level, down))
 }
@@ -616,12 +616,18 @@ impl Floor {
         self.pools[self.pool_of(along)].level
     }
 
-    /// The least the bed of pool `k` may lie against its level at `along`, 1/256 block: a
+    /// The least the bed of pool `k` may lie against its level in a column, 1/256 block: a
     /// block under it at a lip, and deeper away from one. And not in the column beside the
     /// lip either, `ahead` half blocks from here at most: between two arms the count may run
-    /// faster than a ford is wide.
-    fn least(&self, k: usize, along: i32, ahead: i32) -> i32 {
-        let ford = FORD.max(ahead);
+    /// faster than a ford is wide. Where two bends of a river touch, and their pools are not
+    /// the same, there is a ford between them.
+    fn least(&self, k: usize, n: &Mixed) -> i32 {
+        let level = self.pools[k].level;
+        let mut others = n.others.iter().flatten();
+        if others.any(|along| self.level_at(*along) != level) {
+            return -256;
+        }
+        let (along, ford) = (n.along, FORD.max(n.ahead));
         let away = |half_blocks: i32| -256 - (half_blocks - ford).max(0) * 128 / self.shoal;
         let mut least = i32::MIN / 2;
         if k > 0 {
@@ -696,7 +702,7 @@ impl Floor {
             }
         } else if n.cut > 0 {
             let k = self.pool_of(n.along);
-            let (level, least) = (self.pools[k].level, self.least(k, n.along, n.ahead));
+            let (level, least) = (self.pools[k].level, self.least(k, &n));
             out.pools = [level, self.beside(k, &n)].map(|v| v * 256);
             let next = self.next(CUT);
             (out.ground, out.water) = by_a_pool(g, (level, n.bed, least), (n.cut, n.into), next);
