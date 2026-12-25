@@ -37,7 +37,7 @@ const WALL: [i32; 2] = [14, 24];
 /// The land on one side of the slope may stand so much higher than on the other, and on
 /// either side so much higher than over the cave: on a hillside that falls to one side a
 /// sinkhole is a scar and no hollow, and in a saddle the cave lies in its lowest wall.
-const TILT: i32 = 5;
+const TILT: i32 = 4;
 /// How high it stands on either side at the least.
 const SIDE: i32 = 5;
 /// Nowhere in a sinkhole has the land sunk by more than this.

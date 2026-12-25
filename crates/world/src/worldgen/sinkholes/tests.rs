@@ -253,10 +253,10 @@ fn land_that_lies_ill_is_refused_whatever_lies_under_it() {
             assert!((WALL[0]..=WALL[1]).contains(&wall), "{}", what());
             // And nowhere in it may the land sink deeper than the far land allows for.
             let is_deep = |[x, z]: [i32; 2]| {
-                let at = middle(8 * x + 4, 8 * z + 4);
+                let at = middle(3 * x + 1, 3 * z + 1);
                 hole.left(at) < UNIT && land.top_at(at) > floor - 1 + DEEPEST
             };
-            let squares = round(&hole, 0).map(|at| at.map(|v| v.div_euclid(8)));
+            let squares = round(&hole, 0).map(|at| at.map(|v| v.div_euclid(3)));
             if too_deep < 40 && columns(squares).any(is_deep) {
                 too_deep += 1;
                 assert!(!land.sinks_well(&hole), "too deep, {}", what());

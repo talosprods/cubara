@@ -204,7 +204,7 @@ next leave no way round.
   - Where: at a node with a floor 11 to 18 blocks under its ground, from which a passage leads on, with the land over all of it and over one more from its
     other end. No shaft and no great hall is there. The slope lies across from that passage, so that who comes down looks in, or it is turned from there by 30 degrees:
     whichever way the land lies best, the lower at its end the better. It lies well where the land at the end of the slope is at most 17 over the floor and no more than 8 under it, and
-    the two sides of the mouth are as high as each other within 5 blocks. On a hillside that falls to one side the same shape is a scar.
+    the two sides of the mouth are as high as each other within 4 blocks. On a hillside that falls to one side the same shape is a scar.
   - None where the slope could not be walked, where water is near (64 blocks), on a canyon's own ground, where the floor would lie under the sea's level, or where the
     land would sink by more than `DISTANT_CAVE_DEPTH` (24), which is what the far land allows for. Of nodes beside each other that are all fit, the one with the lowest
     number has it. So no two meet.
