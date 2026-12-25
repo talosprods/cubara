@@ -254,6 +254,7 @@ mod tests {
             vertices,
             indices: vec![0, 1, 2, 0, 2, 3],
             face_indices: [0; 6],
+            ..Default::default()
         }
     }
 

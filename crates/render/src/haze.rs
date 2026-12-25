@@ -41,7 +41,19 @@ pub(crate) const WATER_WGSL: &str = concat!(
     include_str!("shaders/light.wgsl"),
     include_str!("shaders/morph.wgsl"),
     include_str!("shaders/vertex_decode.wgsl"),
+    include_str!("shaders/foam.wgsl"),
     include_str!("shaders/water.wgsl")
+);
+
+/// The drops over water that breaks (`drops.rs`).
+pub(crate) const DROPS_WGSL: &str = concat!(
+    include_str!("shaders/frame.wgsl"),
+    include_str!("shaders/haze.wgsl"),
+    include_str!("shaders/sky_colour.wgsl"),
+    include_str!("shaders/face.wgsl"),
+    include_str!("shaders/light.wgsl"),
+    include_str!("shaders/foam.wgsl"),
+    include_str!("shaders/drops.wgsl")
 );
 /// The dissolve's shader (issue #492; `dissolve.wgsl`): [`MESH_WGSL`] with
 /// its two entry points made plain functions and a node's cover added to

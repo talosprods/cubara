@@ -248,6 +248,7 @@ pub fn pipeline_constants(
         ("streaks", look.streaks),
         ("fall_shade", look.fall),
         ("fall_alpha", look.fall_alpha),
+        ("run_alpha", look.run_alpha),
         ("strands_alpha", look.strands),
         ("mist_alpha", look.mist),
         ("tile_blocks", flow_tile::BLOCKS as f32),
@@ -283,6 +284,8 @@ pub struct WaterView {
     /// screen, no part of the world: two frames with one clock are the same
     /// frame, and a picture without a clock is drawn at 0.
     pub clock: f64,
+    /// Whether drops jump up where water falls ([`crate::drops`]).
+    pub drops: bool,
 }
 
 /// `FrameUniform::water` for a frame that sees the water as `view` says: the
@@ -754,6 +757,8 @@ pub struct WaterArena {
     origins: Vec<[f32; 4]>,
     anchor: Anchor,
     ledger: Ledger,
+    /// Where drops jump up from this water ([`crate::drops`]).
+    drops: crate::drops::Drops,
     /// Per-insert scratch: a node's vertices with its origin slot stamped in.
     stamped: Vec<Vertex>,
     refused: u64,
@@ -843,6 +848,7 @@ impl WaterArena {
             origins: vec![[0.0; 4]; crate::arena::MAX_NODES as usize],
             anchor,
             ledger: Ledger::new(vertices, [stands, runs]),
+            drops: crate::drops::Drops::new(device),
             stamped: Vec::new(),
             refused: 0,
             warned_full: false,
@@ -944,6 +950,8 @@ impl WaterArena {
             bytemuck::bytes_of(&self.origins[placed.node_index as usize]),
         );
         self.write(queue, &placed.writes);
+        let node = (origin, placed.node_index);
+        self.drops.insert(queue, id, node, &water.mesh.splashes);
         true
     }
 
@@ -966,6 +974,7 @@ impl WaterArena {
 
     /// Stop holding `id`'s water. Returns whether it held any.
     pub fn remove(&mut self, queue: &wgpu::Queue, id: NodeId) -> bool {
+        self.drops.remove(id);
         match self.ledger.remove(id) {
             Some(writes) => {
                 self.write(queue, &writes);
@@ -1051,6 +1060,22 @@ impl WaterArena {
     /// `@group(1)` of `water.wgsl`: this arena's origins.
     pub(crate) fn origins_bind_group(&self) -> &wgpu::BindGroup {
         &self.origins_bind_group
+    }
+
+    /// The drops over this water, `each` a place, for an eye `from` that anchor:
+    /// of the nodes whose water is drawn, and before it. Returns how many
+    /// places there were.
+    pub(crate) fn encode_drops(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (pipeline, camera): (&wgpu::RenderPipeline, &wgpu::BindGroup),
+        from: glam::Vec3,
+        each: u8,
+    ) -> u32 {
+        let with = (pipeline, camera, &self.origins_bind_group);
+        let from = (self.anchor, from);
+        self.drops
+            .encode(pass, with, from, each, |id| self.is_drawn(id))
     }
 
     /// Every index in use, directly, and no draw where there is nothing to
@@ -1881,6 +1906,7 @@ mod tests {
             ("streaks", "streaks"),
             ("fall", "fall_shade"),
             ("fall_alpha", "fall_alpha"),
+            ("run_alpha", "run_alpha"),
             ("strands", "strands_alpha"),
             ("mist", "mist_alpha"),
         ];
