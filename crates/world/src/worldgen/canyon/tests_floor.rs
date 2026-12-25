@@ -1372,33 +1372,23 @@ fn it_costs_one_read_a_column_and_no_noise(c: &Floored) {
 
 /// The valley's level, which the caves go by, is the one it had without a floor of the
 /// canyon's own: the river's where the river runs, not its new bed's. So the same caves lie
-/// behind the walls.
+/// behind the walls. Asked along the trunk, where the two grounds differ.
 fn the_valleys_level_is_its_rivers(c: &Floored) {
-    let (lo, hi) = c.f.canyon().lifted_area();
-    let [first, last] = [lo, hi].map(|at| at.map(|v| v.div_euclid(VALLEY_SQUARE)));
-    let (mut all, mut floored) = (0, 0);
-    for square in (first[1]..=last[1]).flat_map(|z| (first[0]..=last[0]).map(move |x| [x, z])) {
-        let [x, z] = square.map(|v| v * VALLEY_SQUARE + VALLEY_SQUARE / 2);
-        let lowest = c.f.maps.lowest_node(square);
-        if c.f.canyon().lift_at(x, z) == 0 {
-            continue;
-        }
-        let was = c.plain(lowest, x, z).ground.div_euclid(256);
-        let level = c.f.maps.valley_level(square);
-        assert_eq!(level, SEA_LEVEL + was, "{}: {square:?}", c.what);
+    let (mut all, mut other) = (0, 0);
+    for (at, _) in c.places(64.0) {
+        let at = at.map(|v| v.floor() as i32);
+        let lowest =
+            c.f.maps
+                .lowest_node(at.map(|v| v.div_euclid(VALLEY_SQUARE)));
+        let was = c.plain(lowest, at[0], at[1]).ground.div_euclid(256);
+        let level = c.f.maps.valley_over(lowest, at);
+        assert_eq!(level, SEA_LEVEL + was, "{}: {at:?}", c.what);
+        let now = c.f.maps.canyon_ground(lowest, at[0], at[1]);
+        other += usize::from(now.div_euclid(256) != was);
         all += 1;
-        let now = c.f.maps.canyon_ground(lowest, x, z).div_euclid(256);
-        floored += usize::from(now != was);
     }
-    eprintln!(
-        "{}: {all} squares, {floored} with their middle on its floor",
-        c.what
-    );
-    assert!(
-        floored > 0,
-        "{}: no square has its middle on the floor",
-        c.what
-    );
+    eprintln!("{}: {all} places, the ground another at {other}", c.what);
+    assert!(other > 0, "{}: its floor is the valley's ground", c.what);
 }
 
 #[test]

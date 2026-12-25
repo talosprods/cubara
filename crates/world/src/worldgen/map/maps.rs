@@ -985,10 +985,13 @@ impl Maps {
     /// sea's level, so the caves of a coast follow the water line. Land that a canyon
     /// lifts carries its level up with it, by the ground rule at the square's middle.
     pub fn valley_level(&self, square: [i32; 2]) -> i32 {
-        let lowest = self.lowest_node(square);
-        // (Over the valley's own ground: the caves of a canyon are the same whatever floor
-        // it has, §12.21.13.)
-        let [x, z] = middle(square);
+        self.valley_over(self.lowest_node(square), middle(square))
+    }
+
+    /// The level of a valley whose lowest node is `lowest` (1/256 block above the sea),
+    /// read at one column: over the valley's own ground, so that a canyon's caves are the
+    /// same whatever floor it has (§12.21.13).
+    pub(crate) fn valley_over(&self, lowest: i32, [x, z]: [i32; 2]) -> i32 {
         let level = self.canyon_at(x, z, |canyon, walls| {
             valley_alone(canyon, walls, lowest, x, z)
         });
