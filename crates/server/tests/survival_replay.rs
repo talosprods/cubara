@@ -223,7 +223,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // Updated for #357 (the mountains, `WORLDGEN_VERSION` 18; `0x6314_2DB4_59F9_5C3C` before
 // it): every column moved, a world starts elsewhere, and the script walks as far as it
 // takes to reach three trees and back.
-const KNOWN_SURVIVAL_HASH: u64 = 0xB111_71FC_06F9_3E45;
+const KNOWN_SURVIVAL_HASH: u64 = 0x1C9B_2F91_0D13_F2D2;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

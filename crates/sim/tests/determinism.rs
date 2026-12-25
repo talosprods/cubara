@@ -291,10 +291,9 @@ fn fixture_edits() -> Vec<(usize, [i32; 3], BlockId)> {
 // chunks held some of the caves of before. Old value 0xbaee_fe7f_191b_8920.
 //
 // Updated for #357 (`WORLDGEN_VERSION` 18): the mountains. The rock is in the climb, so
-// the region at the origin is other ground again (the surface there stands at 198 now),
-// and the same script walks other blocks. No tick, input or damage rule changed. Old
-// value 0x6ef3_5bb8_78b9_77b7.
-const KNOWN_FIXTURE_HASH: u64 = 0x6ef3_5bb8_78b9_77b7;
+// the region at the origin is other ground again, and the same script walks other blocks.
+// No tick, input or damage rule changed. Old value 0x6ef3_5bb8_78b9_77b7.
+const KNOWN_FIXTURE_HASH: u64 = 0x9b97_7642_eb5e_0905;
 
 #[test]
 fn replay_of_the_same_seed_and_script_is_deterministic() {
