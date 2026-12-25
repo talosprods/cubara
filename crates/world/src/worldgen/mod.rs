@@ -4132,11 +4132,12 @@ pub(crate) mod tests {
         // columns round the start are steeper there (an island's, a range's
         // edge), and the bound of the finest level adds a share of its nodes'
         // spread (`OVERSHOOT`), so a steep top is bounded looser. 420 is
-        // **chosen, not derived**, as 130 was. With the steep summits of
-        // version 10 they are 164 to 439, so 460.
+        // **chosen, not derived**, as 130 was. A summit is a point with flanks
+        // of 45 degrees and more since version 15, so the nodes round its top
+        // are spread wider still: 193 to 495, so 540.
         assert!(
-            slack.iter().all(|&s| s <= 460),
-            "an area's bound is more than 460 above what stands in it: {slack:?}"
+            slack.iter().all(|&s| s <= 540),
+            "an area's bound is more than 540 above what stands in it: {slack:?}"
         );
     }
 
