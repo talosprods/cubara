@@ -527,6 +527,13 @@ is built. 1 and 8 come from the map tool, the others from a scene made for the q
 Step 2 as built moves nothing in the game: its numbers hang on `WorldGen::with_biomes`, off until step 8 (§13). The rivers, the pins and the version move there,
 and so does the winter bound on a world's start (§12).
 
+**Before step 8: the cost of step 3's grounds must come down.** With the switch on the grounds alone cost **93 µs a chunk** at the surface, where
+§11 allows 5 (195 µs off, 268 with the climate, 361 with the grounds), and **72 ms more for a far patch of level 7**, where it allows 1.7 (86 ms
+without the grounds, 158 with; level 1 about the same). One run on GitHub's Linux in release (`examples/climate_map.rs -- cost`), not a laptop's
+speed. Where it goes, as far as known: a column's ground is 635 ns against 420; `biome_at` is 682 ns with its height, of which the bend's points
+are a large part (542 ns where asked alone); in a wide far quad `surface_at` asks five heights for each of 16 columns, and every tree candidate
+asks four more (`wears_over`). The kept climate square is 4.15 ms, of which 3.91 is the shadow walk's heights. It is work of its own.
+
 Each step is one PR. Every new test is seen red once, with a table "injected, caught by" in the PR. A step that touches the world's making ends with
 `--bench worldgen` against §11, two runs, by the lead.
 
