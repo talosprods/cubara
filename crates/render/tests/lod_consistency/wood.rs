@@ -120,15 +120,15 @@ fn square(setup: &Setup, snapshot: &WorldSnapshot, land: &FactsCache, site: Tree
 }
 
 /// Per direction that both show enough of: how far their lit colours are apart, /255.
-fn colours_apart(a: &DrawnTree, b: &DrawnTree) -> f64 {
+fn colours_apart(a: &DrawnTree, b: &DrawnTree) -> [f64; 6] {
     let ((area_a, lit_a), (area_b, lit_b)) = (a.faces(), b.faces());
-    (0..6)
-        .filter(|&d| area_a[d].min(area_b[d]) >= MIN_TREE_AREA)
-        .map(|d| {
-            let mean = |lit: [f64; 3], area: f64| lit.map(|c| c / area);
-            colour_delta(mean(lit_a[d], area_a[d]), mean(lit_b[d], area_b[d]))
-        })
-        .fold(0.0, f64::max)
+    let mean = |lit: [f64; 3], area: f64| lit.map(|c| c / area);
+    std::array::from_fn(|d| {
+        if area_a[d].min(area_b[d]) < MIN_TREE_AREA {
+            return 0.0;
+        }
+        colour_delta(mean(lit_a[d], area_a[d]), mean(lit_b[d], area_b[d]))
+    })
 }
 
 /// **A tree ends as its next form**: at a ring both forms stand on the ground each side
@@ -142,7 +142,7 @@ fn a_tree_ends_as_its_next_form() {
     let land = FactsCache::new(setup.tree_blocks(), &setup.registry);
     let trees = sample(&setup);
     assert_eq!(trees.len(), crowns.all().len() * EACH, "trees of each kind");
-    let mut worst = [0f64; 3];
+    let (mut worst, mut far) = ([0f64; 2], [0f64; 6]);
     for site in trees {
         let ground = |w: i32| {
             let [x, z] = [site.x, site.z].map(|v| v.div_euclid(w) * w);
@@ -185,13 +185,15 @@ fn a_tree_ends_as_its_next_form() {
         let mean_top = (site.base + site.height + crown.mean_top()) as f32;
         assert_eq!(square.top(), mean_top, "{site:?}: the square's top");
         let leaves = boxes(&setup, site, WIDE_BY, ground(4), false);
-        worst[2] = worst[2].max(colours_apart(&leaves, &square));
+        let apart = colours_apart(&leaves, &square);
+        far = std::array::from_fn(|d| far[d].max(apart[d]));
     }
     println!(
-        "at 288: outline {:.3}, colour {:.2}/255; at 512: colour {:.2}/255",
-        worst[0], worst[1], worst[2]
+        "at 288: outline {:.3}, colour {:.2}/255; at 512, per direction: {far:.2?}/255",
+        worst[0], worst[1]
     );
     assert!(worst[0] <= OUTLINE, "the outline at 288: {:.3}", worst[0]);
     assert!(worst[1] <= COLOUR, "the colour at 288: {:.2}", worst[1]);
-    assert!(worst[2] <= COLOUR, "the colour at 512: {:.2}", worst[2]);
+    let far = far.into_iter().fold(0.0, f64::max);
+    assert!(far <= COLOUR, "the colour at 512: {far:.2}");
 }

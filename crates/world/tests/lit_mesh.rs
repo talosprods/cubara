@@ -802,7 +802,7 @@ fn a_wood() -> (World, BlockRegistry, TerrainBlocks) {
 /// other. Which columns stand under a roof is read off the world's blocks.
 #[test]
 fn under_a_wood_every_level_lies_in_the_same_shade() {
-    use cubara_voxel::{sky_share, ROOF, UNDER_LEAVES};
+    use cubara_voxel::{sky_share, MAX_LIGHT, ROOF, UNDER_LEAVES};
     use cubara_world::coarse_light::CellTop;
     let (world, registry, blocks) = a_wood();
     let land = FactsCache::new(blocks, &registry);
@@ -894,7 +894,7 @@ fn under_a_wood_every_level_lies_in_the_same_shade() {
             50 * off < held,
             "level {level}: {off} of {held} corners off"
         );
-        let dim: usize = shades[..14].iter().sum();
+        let dim: usize = shades[..MAX_LIGHT as usize].iter().sum();
         assert!(
             3 * dim > held,
             "level {level}: {dim} of {held} in the shade"
