@@ -3083,6 +3083,50 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Scratch: the columns of one coarse cell, for comparing two commits.
+    #[test]
+    #[ignore]
+    fn probe_cell_by_the_rock_riser() {
+        let gen = worlds().remove(1).1;
+        let (x0, z0, w) = (-4376, -3656, 8);
+        let top = gen.cell_surface_height(x0, z0, w);
+        let (layer, share) = gen.top_cover(x0, z0, w, w, top, None);
+        eprintln!("cell top {top}, top_cover layer {:?} share {share}", layer as usize);
+        {
+            let mut cols: Vec<(i32, i32, i32, i32, bool)> = (0..w * w)
+                .map(|k| {
+                    let (x, z) = (x0 + k % w, z0 + k / w);
+                    let c = gen.column(x, z);
+                    (c.top, z, x, c.surface, c.water_top.is_some())
+                })
+                .collect();
+            cols.sort_unstable();
+            let k = gen.top_pick(x0, z0, top, cols.len());
+            eprintln!("pick {k} of {}: {:?}; first three {:?}", cols.len(), cols[k], &cols[..3]);
+        }
+        let blocks = test_blocks();
+        let (ox, oz) = ((x0.div_euclid(128)) * 128, (z0.div_euclid(128)) * 128);
+        for oy in [0, -128] {
+            let node = gen.generate_aniso([ox, oy, oz], 8, 4, blocks);
+            let (lx, lz) = (((x0 - ox) / 8) as usize, ((z0 - oz) / 8) as usize);
+            for ly in (0..node.dims()[1]).rev() {
+                let b = node.get(lx, ly, lz);
+                if b != BlockId::AIR && b != blocks.water {
+                    eprintln!("oy {oy}: first solid down from the top: ly {ly} (y {}) is {} (grass {}, soil {}, stone {})", oy + ly as i32 * 4, b.0, blocks.grass.0, blocks.soil.0, blocks.stone.0);
+                    break;
+                }
+            }
+        }
+        for dz in 0..w {
+            let mut line = String::new();
+            for dx in 0..w {
+                let c = gen.column(x0 + dx, z0 + dz);
+                line += &format!("{}/{}{} ", c.surface, c.top, if c.water_top.is_some() { "w" } else { "" });
+            }
+            eprintln!("{line}");
+        }
+    }
+
     #[test]
     fn ground_layer_is_the_depth_rule() {
         assert_eq!(WorldGen::ground_layer(-3), GroundLayer::Surface);
