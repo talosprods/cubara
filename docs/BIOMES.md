@@ -442,8 +442,8 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
   4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. In use: 29 (`PHASE3_ARCHITECTURE.md` §12.27.2 takes two back: rock and volcano are the face's kind), namely ten biomes, two patches, three
   beds, two beaches, rock, volcano, the leaves of six trees and the mixed leaves of four woods. The registry refuses the 33rd.
-- **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). It becomes a table of 32 rows, 2 KB, read in the
-  vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
+- **Colours.** `far.wgsl` has one set of four colours for the whole world (top, side, soil, stone). Top, side and soil become a table of 32 rows,
+  1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points lie 256 blocks apart, or a quad apart where quads are wider: at most 33 x 33 points, 1.6 ms.
 - **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.3).
 
@@ -592,6 +592,9 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | A delta is wet meadow with few trees, without a block of its own | reeds, a ground of its own | `delta_at` |
 | A beach is a narrow strip just above the sea; in the cold it is gravel | wide beaches of dunes | `surfaces.ron` |
 | The wind always blows from the same side, so all ranges are dry on the same side | it turns from region to region | the shadow in `climate.rs`, as built |
+| A shore that stands a block over the sea is sand even where the sea bed beside it is deep; a cold one is gravel, under water too | sand under water everywhere the sea is shallow | `surfaces.ron` |
+| Rock shows where the ground steps three or more **either way**: a ledge is bare, and so is the foot of a cliff | only the column that stands over the drop | `rock_step`, `Surfaces::pick` |
+| Until the woods of step 1 stand, the oaks of today grow only in the biomes whose file has trees: none on steppe, desert, tundra or meadow | oaks on all grass | `trees:` in the biome files |
 | Sand, gravel and mud are dug by hand and stay where they are when he digs under them. Volcanic rock needs a pick | they fall, as in the classic game (§17) | the block files |
 
 ## 17. Left out on purpose
