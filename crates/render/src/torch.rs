@@ -348,7 +348,7 @@ mod tests {
     /// side of a box and not the near one.
     #[test]
     fn its_faces_look_outward() {
-        for quad in vertices().chunks_exact(3) {
+        for quad in vertices().as_chunks::<3>().0 {
             let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(quad[i].pos));
             let n = (b - a).cross(c - a).normalize();
             assert!(n.dot(Vec3::from_array(quad[0].normal)) > 0.99, "{quad:?}");
