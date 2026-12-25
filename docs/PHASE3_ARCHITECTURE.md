@@ -10306,6 +10306,12 @@ to wall, so whoever has no boat can wade across there and walk on up
 (`every_lip_can_be_waded_and_walked_up`). Where the river falls faster than its pools can follow,
 it keeps its own channel.
 
+*Where two rivers are one water* the pools are one too. A river as large that runs into the trunk
+is counted with it, how far up the canyon a place lies, until rock lies between the two. And since the
+ways along the two are not as long, the count goes over from the one into the other between them:
+without that a lip jumped some 60 blocks up or down at the seam and ended in the midst of the water,
+and on the land with mountains (`MOUNTAINS.md` §8.1) that was one in three of a wide canyon's.
+
 **What runs into it.** On the floor the floor alone says what stands in a column, and the land's
 river hands its water over at the edge (`floor::Water`). That word goes ahead of what the floor does
 to the ground: in the outermost columns the land's river already has it and its banks are still the

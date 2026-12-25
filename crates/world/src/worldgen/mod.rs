@@ -489,6 +489,8 @@ pub(crate) struct Ground {
     pub(crate) water: Option<i32>,
     pub(crate) fill16: u8,
     pub(crate) flow: u8,
+    /// Whether that water is a pool of a canyon's river ([`cubara_voxel::GenWater::pool`]).
+    pub(crate) pool: bool,
     /// A river's dry bed (water it has lost): no tree stands in it.
     pub(crate) dry_bed: bool,
     /// Whether the land has sunk here into a cave ([`sinkholes`]): no tree stands in
@@ -515,6 +517,7 @@ impl Ground {
             water,
             fill16: if water.is_some() { 16 } else { 0 },
             flow,
+            pool: false,
             dry_bed: false,
             sunk: false,
             cover: Cover::Land,
@@ -530,6 +533,7 @@ impl Ground {
             water: WorldGen::sea_water_top(surface),
             fill16: if surface < SEA_LEVEL { 16 } else { 0 },
             flow: 0,
+            pool: false,
             dry_bed: false,
             sunk: false,
             cover: Cover::Land,
@@ -1553,10 +1557,12 @@ impl WorldGen {
         let shaped = self.with_canyons(carved, x, z);
         let (lifted, cover) = (shaped.ground.div_euclid(256), shaped.cover);
         if shaped.water != canyon::floor::Water::Land {
-            // A canyon's own floor (§12.21.13): it says what stands here, still, and what
-            // becomes of a river of the land.
+            // A canyon's own floor (§12.21.13): it says what stands here and what becomes of
+            // a river of the land, which runs on until it is down at the canyon's own.
             let land = river.and_then(|b| b.water.map(|(top, fill)| (b.surface, top, fill)));
             let (ground, water) = shaped.water.meets(lifted, land);
+            let runs = river.filter(|b| b.dir != 0 && water.is_some_and(|w| w.runs));
+            let full = if water.is_some() { 16 } else { 0 };
             let cover = match ground.cmp(&lifted) {
                 std::cmp::Ordering::Less => Cover::Sand,
                 std::cmp::Ordering::Greater if cover == Cover::Land => Cover::RedSand,
@@ -1568,9 +1574,10 @@ impl WorldGen {
             let bank = bank.filter(|_| water.is_none());
             return Ground {
                 surface: SEA_LEVEL + ground,
-                water: water.map(|top| SEA_LEVEL + top),
-                fill16: if water.is_some() { 16 } else { 0 },
-                flow: 0,
+                water: water.map(|w| SEA_LEVEL + w.top),
+                fill16: runs.and_then(|b| b.water).map_or(full, |(_, fill)| fill),
+                flow: runs.map_or(0, |b| b.dir),
+                pool: water.is_some() && runs.is_none(),
                 dry_bed: false,
                 cover,
                 bank: bank.map(|y| SEA_LEVEL + y),
@@ -1589,6 +1596,7 @@ impl WorldGen {
                 water: Some(SEA_LEVEL + top),
                 fill16: fill,
                 flow: b.dir,
+                pool: false,
                 dry_bed: false,
                 sunk: false,
                 cover,
@@ -1630,7 +1638,7 @@ impl WorldGen {
         } else {
             self.lone_rivers(x, z).column(x, z, plane)
         };
-        (river.map_or(plane, |b| b.surface * 256), river)
+        (river.map_or(plane, |b| b.ground), river)
     }
 
     /// Whether the giant canyons' lift raises the surface block of column

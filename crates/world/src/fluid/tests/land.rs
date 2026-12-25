@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use cubara_voxel::{BlockId, Chunk, FluidState, GenWater};
 
 use super::*;
+use crate::worldgen::canyon::floor::FloorKind;
 use crate::worldgen::canyon::tests_walls::floor_of_a_canyon;
+use crate::worldgen::canyon::Kind;
 use crate::worldgen::places::{self, Water};
 use crate::worldgen::tests::tree_blocks;
 use crate::worldgen::Ground;
@@ -31,10 +33,11 @@ struct Land {
 #[derive(Clone, Debug, Default)]
 struct Walked {
     chunks: usize,
-    /// Cells of water: standing, of those over the sea, a river's top, a river's under
-    /// it, and in a cave.
+    /// Cells of water: standing, of those over the sea, in a pool of a canyon, a river's
+    /// top, a river's under it, and in a cave.
     still: usize,
     lakes: usize,
+    pools: usize,
     river_tops: usize,
     river_under: usize,
     in_caves: usize,
@@ -139,7 +142,7 @@ impl Land {
             if after != is && is_river(is) {
                 walked.scars.push((p, is, after));
             }
-            walked.still_scars += usize::from(after != is && is == STILL);
+            walked.still_scars += usize::from(after != is && !is_river(is));
             // A drowned cave's water stands, whatever runs over it.
             let runs = own.flow != 0 && p[1] > own.surface;
             assert_eq!(is_river(is), runs, "{p:?} in {own:?}");
@@ -148,6 +151,9 @@ impl Land {
             } else if is == STILL {
                 walked.still += 1;
                 walked.lakes += usize::from(p[1] > SEA_LEVEL);
+            } else if is == POOL {
+                assert!(own.pool, "{p:?} in {own:?}");
+                walked.pools += 1;
             } else if own.water == Some(p[1]) {
                 walked.river_tops += 1;
                 let over_water = |[dx, dz]: &[i32; 2]| {
@@ -159,6 +165,23 @@ impl Land {
                 walked.river_under += 1;
             }
         }
+    }
+
+    /// The land round `p`, 24 blocks to every side and from 16 under it to three over it,
+    /// with rock round that.
+    fn cut_out(&mut self, p: Cell) -> Tank {
+        let mut tank = Tank {
+            low: add(p, [-24, -16, -24]),
+            ..Tank::ground([49, 20, 49], 0)
+        };
+        for q in tank.cells() {
+            let chunk = chunk_of(q);
+            let (world, blocks) = (&self.world, self.blocks);
+            let made = self.kept.entry(chunk);
+            let made = made.or_insert_with(|| world.fluid_cells(chunk, blocks));
+            tank.make(q, made.gen(q));
+        }
+        tank
     }
 
     /// What lies round `p`, in the three layers the rule reads, `p` in the middle.
@@ -380,20 +403,146 @@ fn what_is_generated_is_at_rest() {
     assert!(caves > 1_000, "{caves} blocks of cave are too few to tell");
 }
 
-/// The same on the floor of a giant canyon, where the rivers are wide and deep.
+/// The floors of a giant canyon, each in the test canyon of each kind.
+const FLOORS: [(Kind, FloorKind); 6] = [
+    (Kind::Wide, FloorKind::River),
+    (Kind::Wide, FloorKind::Green),
+    (Kind::Wide, FloorKind::Dry),
+    (Kind::Narrow, FloorKind::River),
+    (Kind::Narrow, FloorKind::Green),
+    (Kind::Narrow, FloorKind::Dry),
+];
+
+/// Where a pool of a canyon's river ends over the next one, a block lower.
+#[derive(Clone, Copy, Debug)]
+struct Ford {
+    /// The open cell over the lower one's water.
+    over: Cell,
+    /// On how many of its sides the higher one's water is, and one of those cells.
+    sides: usize,
+    beside: Cell,
+}
+
+/// A ford in each of the first `n` of these cells of a floor that have one: where it has the
+/// higher pool on most sides.
+fn fords(world: &World, cells: &[[i32; 2]], n: usize) -> Vec<Ford> {
+    let ford = |at: &[i32; 2]| {
+        let gen = world.worldgen.tiled(at.map(|v| v - 1), at.map(|v| v + 64));
+        let higher = |q: &Cell| {
+            let there = gen.ground_at(q[0], q[2]);
+            there.pool && there.surface < q[1] && there.water >= Some(q[1])
+        };
+        let here = |k: i32| {
+            let (x, z) = (at[0] + k % 64, at[1] + k / 64);
+            let own = gen.ground_at(x, z);
+            let over = [x, own.water.filter(|_| own.pool)? + 1, z];
+            let round = DIRECTIONS.map(|[dx, dz]| add(over, [dx, 0, dz]));
+            let sides: Vec<Cell> = round.into_iter().filter(higher).collect();
+            Some(Ford {
+                over,
+                sides: sides.len(),
+                beside: *sides.first()?,
+            })
+        };
+        (0..64 * 64).filter_map(here).max_by_key(|f| f.sides)
+    };
+    cells.iter().take(60).filter_map(ford).take(n).collect()
+}
+
+/// The first `n` chunk columns or some more that have such a column, in these cells of a
+/// floor.
+fn some_columns(
+    world: &World,
+    cells: &[[i32; 2]],
+    n: usize,
+    such: impl Fn(Ground) -> bool,
+) -> BTreeSet<(i32, i32)> {
+    let mut out = BTreeSet::new();
+    for at in cells.iter().take(1_500) {
+        out.extend(columns_with(world, at.map(|v| v.div_euclid(16)), 4, &such));
+        if out.len() >= n {
+            break;
+        }
+    }
+    out
+}
+
+/// The same on a giant canyon's own floors, each kind of them: where a pool ends over the
+/// next, where a river of the land comes in and runs, and where water stands on dry ground.
+/// By pools that count for the two-source rule.
 #[test]
 fn the_river_in_a_canyon_is_at_rest() {
-    let (seed, maps, floor) = floor_of_a_canyon(12);
-    let mut land = Land::new(World::with_maps(seed, maps));
-    let floor = floor.into_iter().map(|[x, z]| chunk_of([x, 0, z]));
-    let columns: BTreeSet<_> = floor
-        .flat_map(|c| (0..9).map(move |k| (c.x + k % 3 - 1, c.z + k / 3 - 1)))
-        .collect();
-    let walked = walk_at_rest("a canyon's floor", &mut land, &columns);
-    assert!(
-        walked.river_tops > 1_000 && walked.river_under > 100 && walked.steps > 10,
-        "too little water to tell: {walked:?}"
-    );
+    std::thread::scope(|scope| {
+        for (kind, floor) in FLOORS {
+            scope.spawn(move || {
+                let (seed, maps, cells) = floor_of_a_canyon(kind, floor);
+                let mut land = Land::new(World::with_maps(seed, maps));
+                let fords = fords(&land.world, &cells, 5);
+                let round = |ford: &Ford| {
+                    let c = chunk_of(ford.over);
+                    (0..9).map(move |k| (c.x + k % 3 - 1, c.z + k / 3 - 1))
+                };
+                let mut columns: BTreeSet<_> = fords.iter().flat_map(round).collect();
+                columns.extend(some_columns(&land.world, &cells, 8, |own| own.pool));
+                columns.extend(some_columns(&land.world, &cells, 8, |own| own.flow != 0));
+                let name = format!("{kind:?}, {floor:?}");
+                let walked = walk_at_rest(&name, &mut land, &columns);
+                let corners = fords.iter().filter(|f| f.sides >= 2).count();
+                assert!(walked.pools > 300, "{name}: too little water: {walked:?}");
+                assert!(
+                    floor == FloorKind::Dry || corners >= 3,
+                    "{name}: too few fords to tell: {fords:?}"
+                );
+            });
+        }
+    });
+}
+
+/// **One block dug at a ford lets a block of water in, and that is all.** On each kind of
+/// floor: the bed is dug out under the higher pool, under the lower one beside it, and both.
+/// By pools that count for the two-source rule: then what comes covers the lower pool, and
+/// it stays.
+#[test]
+fn what_is_dug_at_a_ford_stays_small() {
+    std::thread::scope(|scope| {
+        for (kind, floor) in FLOORS {
+            scope.spawn(move || {
+                let (seed, maps, cells) = floor_of_a_canyon(kind, floor);
+                let mut land = Land::new(World::with_maps(seed, maps));
+                let fords = fords(&land.world, &cells, 6);
+                let mut digs = 0;
+                for ford in &fords {
+                    let tank = land.cut_out(ford.over);
+                    let bed = |mut p: Cell| {
+                        while tank.cell(p) != SOLID && tank.index(p).is_some() {
+                            p[1] -= 1;
+                        }
+                        p
+                    };
+                    let [high, low] = [bed(ford.beside), bed(ford.over)];
+                    for dug in [vec![high], vec![low], vec![high, low]] {
+                        // (Rock round the tank holds what a deep one has for a bed.)
+                        if dug.iter().any(|p| tank.index(*p).is_none()) {
+                            continue;
+                        }
+                        digs += 1;
+                        let edits: Edits = dug.iter().map(|p| (*p, OPEN)).collect();
+                        let mut run = Run::new(&tank);
+                        let all = run.edit(&edits).settle();
+                        let came = run.tank.differ();
+                        let said = format!("{kind:?}, {floor:?}, {ford:?}, {dug:?} dug: {all:?}");
+                        assert_eq!(all.made, 0, "water came that stands: {said}");
+                        assert!(came <= 2 * dug.len(), "{came} blocks of water came: {said}");
+                    }
+                }
+                println!("{kind:?}, {floor:?}: {digs} digs at {} fords", fords.len());
+                assert!(
+                    floor == FloorKind::Dry || digs >= 9,
+                    "{kind:?}, {floor:?}: {digs} digs are too few to tell"
+                );
+            });
+        }
+    });
 }
 
 /// How far a river runs into a trench is how full it is drawn: its top block, and what
@@ -413,16 +562,24 @@ fn a_river_runs_as_far_as_it_is_full() {
     for (fill16, reach) in sixteenths {
         let top = 70;
         for flow in 1..=8 {
-            let water = GenWater { top, fill16, flow };
+            let water = GenWater {
+                top,
+                fill16,
+                flow,
+                pool: false,
+            };
             assert_eq!(generated(water, top), river(reach), "{fill16} sixteenths");
             assert_eq!(generated(water, top - 1), river(0), "under them");
         }
-        let water = GenWater {
-            top,
-            fill16,
-            flow: 0,
-        };
-        assert_eq!(generated(water, top), STILL);
+        for (pool, code) in [(false, STILL), (true, POOL)] {
+            let water = GenWater {
+                top,
+                fill16,
+                flow: 0,
+                pool,
+            };
+            assert_eq!(generated(water, top), code);
+        }
     }
 }
 

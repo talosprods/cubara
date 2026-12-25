@@ -100,6 +100,11 @@ pub const SOURCE: u8 = 2;
 /// The generator's own water in a sea, a lake or a pool: *pinned*, which is to
 /// say that the rule never changes it.
 pub const STILL: u8 = 3;
+/// The generator's own water in a pool of a river that stands, on a giant canyon's floor:
+/// [`STILL`] in all but that the two-source rule does not count it, as it does not count a
+/// river's. Its pools lie a block apart: over the lower one an open cell in a corner of the
+/// higher would become a source, and then the next, all over that pool.
+pub const POOL: u8 = 4;
 /// Moving water with water above it.
 pub const FALLING: u8 = 24;
 
@@ -125,7 +130,7 @@ const fn is_river(code: u8) -> bool {
 
 /// Whether it is the generator's own water, which the rule never changes.
 pub const fn pinned(code: u8) -> bool {
-    code == STILL || is_river(code)
+    code == STILL || code == POOL || is_river(code)
 }
 
 /// Whether it stands: a source, or the generator's own.
@@ -133,8 +138,8 @@ pub const fn standing(code: u8) -> bool {
     water(code) && code < flowing(0)
 }
 
-/// What the two-source rule counts. A river's cell is not in it: a river would
-/// grow a source beside every step it takes.
+/// What the two-source rule counts. A river's cell is not in it, running or in a
+/// [`POOL`]: a river would grow a source beside every step it takes.
 const fn source_like(code: u8) -> bool {
     code == SOURCE || code == STILL
 }
@@ -215,7 +220,7 @@ pub fn standing_next(view: &(impl FluidView + ?Sized), p: [i32; 3]) -> Option<u8
         if below != SOLID && !standing(below) {
             return None;
         }
-        let comes_back = if made == STILL {
+        let comes_back = if !is_river(made) {
             beside(&|q| standing(view.cell(q))) >= HEAL_STILL
         } else {
             river_beside(view, p) >= HEAL_RIVER

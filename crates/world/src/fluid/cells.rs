@@ -8,7 +8,7 @@ use cubara_voxel::{BlockId, Chunk, ChunkCoord, GenWater, FLUID_REACH};
 
 use super::{
     dependents, flowing, pinned, river, spread_mask, standing, structural, Change, FluidView,
-    Stratum, FALLING, OPEN, REACH, READS, SOLID, SOURCE, STILL,
+    Stratum, FALLING, OPEN, POOL, REACH, READS, SOLID, SOURCE, STILL,
 };
 use crate::world::WorldSnapshot;
 use crate::TerrainBlocks;
@@ -19,6 +19,7 @@ const _: () = assert!(flowing(FLUID_REACH + 1) == FALLING);
 /// The code of the generator's own `water` at height `y`.
 pub(crate) fn generated(water: GenWater, y: i32) -> u8 {
     match water.flow {
+        0 if water.pool => POOL,
         0 => STILL,
         _ if y == water.top => river(REACH[usize::from(water.fill16)]),
         _ => river(0),

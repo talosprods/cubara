@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use super::floor::{self, by_a_pool, draw, FloorKind, Floors, Under, Water, NEVER, READS, WHOLE};
+use super::floor::{
+    self, by_a_pool, draw, Down, FloorKind, Floors, Under, Water, Wet, COMES_DOWN, NEVER, READS,
+    WHOLE,
+};
 use super::ground::{ground_alone, Shaped};
 use super::tests_walls::{canyon_in, fixture, fixture_in, Fixture, SEED};
 use super::walls::{Walls, TERMS};
@@ -1666,6 +1669,7 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
         .filter(|(a, b)| beside(*a, *b))
         .collect();
     let (mut held, mut wet) = (0, 0);
+    let tops = |(ground, water): (i32, Option<Wet>)| (ground, water.map(|w| w.top));
     let mut hold = |a: (i32, Option<i32>), b: (i32, Option<i32>), said: &dyn std::fmt::Debug| {
         held += 1;
         let Some(water) = a.1 else { return };
@@ -1677,8 +1681,8 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
     // The edge of a dry floor: the land as it is, and on its bar a little higher.
     let at_a_dry_one = |land: Land, word: Water, more: i32| match word {
         Water::Land => own(land),
-        Water::Pool(_) => word.meets(land.0.min(12) - more, land.1),
-        _ => word.meets(land.0 + more, land.1),
+        Water::Pool(_) => tops(word.meets(land.0.min(12) - more, land.1)),
+        _ => tops(word.meets(land.0 + more, land.1)),
     };
     for (a, b) in &pairs {
         for [one, two] in [
@@ -1697,11 +1701,14 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
         }
     }
 
-    // The edge of a floor with a pool, up to twelve blocks under the river that comes in:
-    // two shares as far from each other as they may be, and between; the floor's own ground
-    // deep under the pool or its beach over it; the next lower pool in the other column.
+    // The edge of a floor with a pool, up to twelve blocks under the river that comes in and
+    // far under it: two shares as far from each other as they may be, and between, each as
+    // far in as its share says or farther; the floor's own ground deep under the pool or its
+    // beach over it; the next lower pool in the other column.
+    let levels = || (0..=12).chain([-8, -20, -38, -150]);
+    let mut highest = 0;
     for next in [WHOLE / 4 + 1, WHOLE / 8 + 1] {
-        for level in 0..=12 {
+        for level in levels() {
             for (a, b) in &pairs {
                 for (cut, apart) in (0..=WHOLE)
                     .step_by(9)
@@ -1716,19 +1723,39 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
                         ([-256, -512], 0),
                         ([-512, 300], 1),
                     ] {
-                        let column = |land: Land, level: i32, bed: i32, cut: i32| {
+                        let column = |land: Land, level: i32, bed: i32, (cut, into)| {
                             if cut == 0 {
-                                return own(land);
+                                let (ground, top) = own(land);
+                                return (ground, top.map(|top| Wet { top, runs: true }));
                             }
                             let pool = (level, level * 256 + bed);
-                            let (ground, word) = by_a_pool(land.0 * 256, pool, cut, next);
+                            let (ground, word) = by_a_pool(land.0 * 256, pool, (cut, into), next);
                             word.meets(ground.div_euclid(256), land.1)
                         };
-                        let x = column(*a, level, beds[0], cut);
-                        let y = column(*b, level - lower, beds[1], cut + apart);
-                        // (At a lip the pool ends over the bank of the lower one.)
-                        if lower == 0 || x.1 != Some(level) {
-                            hold(x, y, &(a, b, level, beds, cut, apart));
+                        // (No nearer to where the floor begins than its share says.)
+                        let far = 256 * cut / next;
+                        let first = (far, 256 * apart / next);
+                        for (into, more) in [first, (far + 2_560, 256), (far + 2_560, -256)] {
+                            let said = (a, b, level, beds, cut, apart, into);
+                            let x = column(*a, level, beds[0], (cut, into));
+                            let there = (cut + apart, (into + more).max(0));
+                            let y = column(*b, level - lower, beds[1], there);
+                            // (At a lip the pool ends over the bank of the lower one.)
+                            if lower == 0 || x.1.map(|w| w.top) != Some(level) {
+                                hold(tops(x), tops(y), &said);
+                            }
+                            // What comes down far runs, as a river of the land does, and
+                            // from column to column as far as its banks and its own step.
+                            let (Some(high), Some(low)) = (x.1, y.1) else {
+                                continue;
+                            };
+                            let step = high.top - low.top;
+                            highest = highest.max(step);
+                            assert!(high.runs || step <= 2, "{step} of still water: {said:?}");
+                            if (into, more) == first {
+                                let most = COMES_DOWN + 2;
+                                assert!(step <= most, "{step} blocks at once: {said:?}");
+                            }
                         }
                     }
                 }
@@ -1736,6 +1763,7 @@ fn where_two_rules_of_water_meet_nothing_hangs() {
         }
     }
     assert!(held > 1_000_000 && wet > 500_000, "{wet} wet of {held}");
+    assert!(highest > 2, "nothing came down far: {highest}");
 }
 
 #[test]
@@ -1744,7 +1772,10 @@ fn a_word_on_the_water_survives_its_packing() {
     for level in [NEVER, -3, 0, 7, 700] {
         words.push(Water::Pool(level));
         for way in [0, 1, 31] {
-            words.extend([Water::Taken(level, way), Water::Joined(level, way)]);
+            for most in [0, 9, 255] {
+                let down = Down { way, most };
+                words.extend([Water::Taken(level, down), Water::Joined(level, down)]);
+            }
             words.push(Water::Wall(level, way));
         }
     }
