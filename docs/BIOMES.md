@@ -431,6 +431,9 @@ fewer trees.
   cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. Levels 1 and 2 give their ground the mean of the same shade, so nothing
   jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the
   side they have everywhere: a level of light less a block, as rock has it there, was a black hole in a green hillside.
+- **A row of level 3 keeps its ground.** A stored row there is four blocks and holds one block. The row with the ground's top in it holds the ground, and
+  the wood over that top is kept beside it, as the water over a column is (`AnisoChunk::with_stands`). Handed to the wood whole, it took up to three rows of the
+  ground with it, and a side of a hill showed trunk where it has soil.
 - **A wood's own colours**: the four greens, a lighter bark, a floor of moss, and a tile of leaves without the lattice that the lone oak's shows by the hundred.
 - **A tree does not bend into its next form.** The game changes level by dissolving one form into the other, each at its own height. The morph above ("no tree
   jumps") is for `--transition morph` alone: there a tree moves with its ground, and its form changes at the ring.
@@ -440,9 +443,9 @@ fewer trees.
 |---|--:|--:|--:|
 | to 160 blocks: blocks | 50,702 | 70,083 + 109,480 + 11,799 | 140,660 |
 | 160 to 288, level 1: boxes | 57,109 | 61,307 + 34,700 | 38,898 |
-| 288 to 512, level 2: fewer boxes | 60,784 | 55,574 + 47,162 | 41,952 |
-| 512 to 1,024, level 3: squares that stand up | 147,707 | 34,128 + 84,134 | −29,445 |
-| **All of it** | **316,302** | **508,367**, for 2,282 trees and the squares | **192,065** |
+| 288 to 512, level 2: fewer boxes | 60,784 | 55,619 + 47,162 | 41,997 |
+| 512 to 1,024, level 3: squares that stand up | 147,707 | 40,572 + 84,235 | −22,900 |
+| **All of it** | **316,302** | **514,957**, for 2,282 trees and the squares | **198,655** |
 
 The rule above allowed some 255,000 more. The frame's time is measured on the laptops and the M3 (`--bench wood`, the row in `BENCHMARKS.md`).
 
