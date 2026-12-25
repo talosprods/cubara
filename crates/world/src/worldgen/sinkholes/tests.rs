@@ -480,14 +480,15 @@ fn a_sinkhole_on_a_hillside_runs_out_open() {
             let land = before.ground_at(x, z).surface;
             hole.sunk(x, z, land).map_or(land, |(surface, _)| surface)
         };
-        let end = hole.slope_ends() / BLOCK;
-        if surface(end) >= hole.floor - 1 {
+        // The floor at the mouth: the block that one stands on.
+        let (end, floor) = (hole.slope_ends() / BLOCK, hole.floor - 1);
+        if surface(end) >= floor {
             continue;
         }
         open += 1;
         for k in 0..=end {
             let at = surface(k);
-            assert!(at <= hole.floor - 1, "{at} at {k}: {hole:?}");
+            assert!(at <= floor, "{at} at {k}: {hole:?}");
         }
     }
     println!("{open} of {} run out open", holes.len());
