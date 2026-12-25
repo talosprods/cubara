@@ -32,6 +32,7 @@ mod far_trees;
 #[cfg(test)]
 mod far_trees_census;
 mod flight;
+mod clip;
 mod fluid_cost;
 #[cfg(test)]
 mod fog_edge;
@@ -1419,6 +1420,10 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--clip") {
+        clip::run(&args);
+        return;
+    }
     let paths = match paths::SavePaths::from_args(&args) {
         Ok(p) => p,
         Err(e) => {

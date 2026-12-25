@@ -1949,6 +1949,9 @@ pub(crate) struct Streamed {
     pub(crate) nodes: NodeStreaming,
     pub(crate) far: FarStreaming,
     pub(crate) renderer: Renderer,
+    /// For a film: how long the water has run, and whether drops jump up.
+    pub(crate) water_clock: f64,
+    pub(crate) no_drops: bool,
     /// How long a settle may wait for everything to load: a minute, times
     /// how slow the pools were made ([`crate::threads::ThreadBudget::slow`]).
     patience: Duration,
@@ -2044,6 +2047,8 @@ impl Streamed {
             patience: Duration::from_secs(60) * threads.slow.max(1),
             #[cfg(test)]
             gpu_frames: GpuFrames::default(),
+            water_clock: 0.0,
+            no_drops: false,
         })
     }
 
@@ -2127,7 +2132,8 @@ impl Streamed {
         // a flight that dips under the sea is hazed and tinted as the game
         // is, and its water is opaque by where the far terrain takes over.
         self.renderer.set_water_view(cubara_render::WaterView {
-            drops: flight.quality.shows_drops(),
+            drops: flight.quality.shows_drops() && !self.no_drops,
+            clock: self.water_clock,
             ..self
                 .nodes
                 .water_view(&self.world, self.nodes.blocks(), pose.eye, true)
