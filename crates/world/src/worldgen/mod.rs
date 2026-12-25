@@ -941,13 +941,20 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
 ///
-/// **13** (issues #354 and #609, §12.31 and §12.32; 10 to 12 are taken on branches of
-/// their own, 12 by the islands): still water is held by a bank. A lake's column beside
-/// a river at another level is ground, but where that river enters or leaves; a basin's
-/// water takes the lower river that runs into it; no cave opens in the bank or the shore of
-/// a lake under its level; and a river that leaves a lake is held at the lake's level
-/// across the joints of its line. Columns beside lakes and basins change, and the beds
-/// of rivers that leave a lake.
+/// **12** (issue #614, `docs/LAND.md` §4.2): the islands of the new land repaired.
+/// The sea floor off an island's beach goes down as on any other coast, its
+/// streams end in the sea, and no island of a group is under 32 blocks across. The
+/// land field, the shores of the islands' streams and so the columns near an
+/// island change. (10 and 11 belong to the mountains and
+/// the caves.)
+///
+/// **13** (issues #354 and #609, `docs/PHASE3_ARCHITECTURE.md` §12.31 and §12.32): still
+/// water is held by a bank. A lake's column beside a river at another level is ground,
+/// but where that river enters or leaves; a basin's water takes the lower river that
+/// runs into it; no cave opens in the bank or the shore of a lake under its level; and
+/// a river that leaves a lake is held at the lake's level across the joints of its
+/// line. Columns beside lakes and basins change, and the beds of rivers that leave a
+/// lake.
 pub const WORLDGEN_VERSION: u32 = 13;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
