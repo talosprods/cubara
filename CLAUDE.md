@@ -66,8 +66,7 @@ variants, pictures without text in them, and push them to `shots/<topic>`. The
 contact session asks which is more beautiful and why, twice in opposite order, and
 the answer goes into the PR. What the owner said about looks comes before it.
 
-**You decide how it is built**: crate layout, refactors, test strategy, CI. Act
-on that without asking.
+**You decide how it is built**, without asking: crate layout, refactors, tests, CI.
 
 **Never install anything** (winget, cargo tools, global npm or pip packages, ...)
 without an explicit yes, every time, also when it looks like the obvious next step.
@@ -150,17 +149,20 @@ not decide that they do not apply tonight. It covers only the *action* he allowe
 
 **Every machine gets on with its own work** (2026-12-25: *"Soms heb ik er 1 en wil ik
 daar gwn ver mee komen"*). Never wait for one that is off or has a queue: do it here,
-or on GitHub. The Windows laptop is the strongest: use all of it when it is on, unless
-he is playing, but it does not stay on for weeks or run benchmark after benchmark.
+or on GitHub. The Linux and Windows laptops work at full power when they are on. The
+Windows one does not stay on for weeks or run benchmark after benchmark.
 
-**The Mac has to stay usable while he works on it** (2026-12-23): 8 GB, and it went down
-under our builds. Heavy things run there one at a time, when he is not using it.
+**The Mac must never run out of memory** (2026-12-25). It has 8 GB. Once that is full
+it answers neither him nor Claude, and after a crash not everything starts again.
+Look at the free memory before you start anything there, and run heavy things one at a
+time, when he is not using it. He works on it in office hours: then only light work in
+the background, with no sudden delays. **When it wakes from sleep, leave it alone for
+ten minutes**, then pick up one job at a time, never every check at once.
 
 **`--bench` on the Mac (M3)** needs no fresh offer when all of these hold, and is
 not run when any one does not:
 
-- He is not using the machine. When he says he is, that overrides this list the
-  moment he says it.
+- He is not using the machine. His word that he is overrides this list.
 - `pmset -g ps` prints `AC Power`. Not "the battery is high enough": #386 exists
   because a row was taken at 19%.
 - Nothing has compiled or run tests for at least five minutes, and no other process
@@ -170,10 +172,8 @@ not run when any one does not:
   platform does not report one.
 
 **No agents run during a measurement, on any machine** (2026-11-11). On the M3 four
-read-only agents cost 11 to 14% FPS and doubled p99, while no process stood out
-(`BENCHMARKS.md` ⁸⁹). Stop or pause every agent you run, and check that no other
-session runs any on that machine, before the first run; start them again only after
-the last.
+read-only agents cost 11 to 14% FPS and doubled p99 (`BENCHMARKS.md` ⁸⁹). Stop or pause
+yours, and check that no other session runs any there, until the last run is done.
 
 **His other applications may be closed for a measurement**, on the same terms. Say
 afterwards what you closed. Never Teams: it has to stay active (2026-12-23).
