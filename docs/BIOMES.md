@@ -446,8 +446,9 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
   and no quad of 100 blocks stands out as a speck.
 - **A quad wider than 16 asks once.** Its climate and its biome are those of its middle; no border is narrower than such a quad. Its columns are asked only
   what they are, not what lies beside them: how much of the quad is bare rock its own fall says, the difference between the tops of the quads on both sides
-  of it (`WorldGen::bare_rock`). Two lines, one for its top and one for its walls, drawn through what the voxels bare on slopes of that fall
-  (`what_a_slope_bares` prints it).
+  of it (`WorldGen::bare_rock`). Two lines, drawn through what the voxels bare under the steepest dry quads of three worlds (`what_a_slope_bares` prints
+  it): a wall turns to stone from a fall of 0.45 blocks a block to nine tenths at 1.75, a top from 0.65 to one tenth at 1.65. PROVISIONAL: such falls are
+  rare in today's land, and new land draws the lines again.
 - **Room for the id.** A face stays three words. In the second word `top` goes from 18 to 14 bits (-8,192 to 8,191; the world spans -6,500 to
   4,096) and `rise` from 14 to 13 (8,191; a taller wall is two faces). That frees **5 bits: 32 surfaces**. Spoken for: 30, namely the seven every world has (§7.3; sand and gravel for beds and
   beaches are among them), ten biomes, two patches, the swamp's mud, the leaves of six trees and the mixed leaves of four woods. Bare rock has a number in the
