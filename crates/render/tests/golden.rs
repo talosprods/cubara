@@ -6747,7 +6747,7 @@ fn far_around(
     let params = cubara_render::far::FarParams {
         hole,
         materials: far_materials(),
-        grounds: Default::default(),
+        grounds: biome_grounds(gen),
     };
     (build(gen, &view), params)
 }
@@ -9029,3 +9029,207 @@ fn a_thing_on_the_floor_is_as_dark_as_where_it_lies() {
 
 /// A flat bit of grass in the old land.
 const THINGS_AT: (i32, i32) = (8, 9);
+
+// ── The ground of a world with biomes (`docs/BIOMES.md` §15, step 3) ──────
+
+/// The game's world with its biomes, and its generator.
+fn biome_world() -> (World, cubara_world::WorldGen) {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let surfaces = cubara_world::biome::Surfaces::load(&assets, &real_registry())
+        .expect("the biomes and their grounds");
+    let world = World::new().with_biomes(std::sync::Arc::new(surfaces));
+    let gen = cubara_world::WorldGen::with_maps(world.seed(), world.maps().clone());
+    (world, gen)
+}
+
+/// The colours of the grounds of `gen`, as `cubara-app` gives them to the far
+/// terrain (`biomes::far_grounds`); none without biomes.
+fn biome_grounds(gen: &cubara_world::WorldGen) -> cubara_render::FarGrounds {
+    let Some(surfaces) = gen.surfaces() else {
+        return Default::default();
+    };
+    let registry = real_registry();
+    let texture = |id, face| registry.texture_for_face(id, face).unwrap_or("");
+    let textures: Vec<[&str; 3]> = surfaces
+        .all()
+        .iter()
+        .map(|s| {
+            [
+                texture(s.top, cubara_voxel::Face::PosY),
+                texture(s.top, cubara_voxel::Face::PosX),
+                texture(s.sub, cubara_voxel::Face::PosX),
+            ]
+        })
+        .collect();
+    cubara_render::far_grounds(&textures, &Default::default())
+}
+
+/// **`beach`**: from just over the sand of a warm coast found by rule, along
+/// the shore, the sea on one side and the land behind: voxels round the eye,
+/// the far terrain beyond.
+#[test]
+fn beach() {
+    let (world, gen) = biome_world();
+    let (eye, _) = cubara_world::places::beach(&gen).expect("a warm beach");
+    let at = glam::DVec3::from(eye.at);
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((at, glam::Vec3::from(eye.look))),
+        ..Shot::default()
+    };
+    let side = |v: f64, by: i32| (v as i32).div_euclid(256) * 256 + by;
+    let low = [side(at.x, -256), side(at.z, -256)];
+    let wide = 768;
+    let inside = |n: &NodeKey| {
+        let (o, side) = (n.world_origin(), 16 * n.extent_chunks());
+        o[1] + side > cubara_world::SEA_LEVEL - 64
+            && (0..2).all(|a| o[2 * a] >= low[a] && o[2 * a] + side <= low[a] + wide)
+    };
+    let nodes = selection_within(
+        at.as_vec3(),
+        cubara_world::node::DEFAULT_RING_SCHEDULE,
+        800.0,
+    );
+    let nodes = nodes.into_iter().filter(inside).collect();
+    let hole = (
+        [low[0], -1024, low[1]],
+        [low[0] + wide, 2048, low[1] + wide],
+    );
+    let (far, params) = far_around(&gen, at, shot.height, 8_000.0, Some(hole));
+    let faces: Vec<_> = far.iter().map(|p| far_faces(&p.faces)).collect();
+    let patches = far_patches(&far, &faces);
+    let nodes = meshed(&world, nodes);
+    let frame = {
+        let _gpu = gpu_lifecycle::lock();
+        headless::render_with_far(nodes, &patches, Some(params), shot)
+    };
+    assert_frame_golden("beach", frame);
+}
+
+/// **`two_biomes_reach_the_horizon`**: the far terrain alone, from high over
+/// the border of two lands that look different.
+#[test]
+fn two_biomes_reach_the_horizon() {
+    let (_, gen) = biome_world();
+    let eye = cubara_world::places::biome_border(&gen).expect("a border of two lands");
+    let at = glam::DVec3::from(eye.at) + glam::DVec3::Y * 400.0;
+    let flat = glam::Vec3::new(eye.look[0], 0.0, eye.look[2]).normalize();
+    let look = glam::Vec3::new(flat.x, -0.3, flat.z);
+    maps_far_picture("two_biomes_reach_the_horizon", &gen, at, look, 40_000.0);
+}
+
+/// **The far ground is the near ground where they meet** (§10): over a warm
+/// coast and over a mountainside of bare rock, the far quads of 8 blocks
+/// against the voxel cells of 8 over the same columns -- 95 in 100 wear the
+/// same block on top, and the mean colour of all of them is within 3 of 255.
+/// No GPU.
+#[test]
+fn the_far_ground_is_the_near_ground_at_the_join() {
+    use cubara_world::far::{generate, FaceDir, PatchKey};
+    let (_, gen) = biome_world();
+    let registry = real_registry();
+    let blocks = real_blocks();
+    let grounds = biome_grounds(&gen);
+    let materials = far_materials();
+    let table = gen.surfaces().expect("biomes").clone();
+    let beach = cubara_world::places::beach(&gen).expect("a warm beach").0;
+    let flank = cubara_world::places::bare_flank(&gen).expect("bare rock");
+    let stone = |id: BlockId| id == blocks.stone || blocks.rock.contains(&id);
+    let colour = |id: BlockId| {
+        let texture = registry
+            .texture_for_face(id, cubara_voxel::Face::PosY)
+            .expect("a texture");
+        glam::Vec3::from(cubara_render::materials::mean_color(texture).expect("its mean"))
+    };
+    let srgb = |v: f32| {
+        255.0
+            * if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            }
+    };
+    let mut wore = std::collections::BTreeSet::new();
+    for (name, eye) in [("beach", beach), ("flank", flank)] {
+        let key = PatchKey::new(
+            3,
+            (eye.at[0] as i32).div_euclid(256),
+            (eye.at[2] as i32).div_euclid(256),
+        );
+        let [ox, oz] = key.origin().map(|v| v as i32);
+        let far = generate(&gen, key);
+        let mut far_cells = vec![None; 32 * 32];
+        for face in far
+            .faces
+            .iter()
+            .filter(|f| f.dir == FaceDir::Top && !f.water)
+        {
+            let ours = &far_faces(std::slice::from_ref(face))[0];
+            let shown = cubara_render::far::face_colour_on(&materials, &grounds, ours);
+            let block = if face.mix[0] > 127 {
+                match face.surface {
+                    0 => blocks.grass,
+                    s => table.get(cubara_world::biome::SurfaceId(s)).top,
+                }
+            } else if face.mix[1] > 127 {
+                table.get(cubara_world::biome::SurfaceId(face.surface)).sub
+            } else {
+                blocks.stone
+            };
+            for j in face.j0..face.j1 {
+                for i in face.i0..face.i1 {
+                    far_cells[usize::from(j) * 32 + usize::from(i)] = Some((block, shown));
+                }
+            }
+        }
+        // The voxel cells of 8 over the same ground: two nodes each way, stacked
+        // over the surfaces.
+        let heights: Vec<i32> = (0..32 * 32)
+            .map(|k| gen.surface_height(ox + (k % 32) * 8 + 4, oz + (k / 32) * 8 + 4))
+            .collect();
+        let lo = heights.iter().min().expect("cells") - 64;
+        let hi = heights.iter().max().expect("cells") + 64;
+        let mut near_cells = vec![None; 32 * 32];
+        for y in (lo.div_euclid(128)..=hi.div_euclid(128)).map(|k| k * 128) {
+            for (nx, nz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let node = gen.generate_aniso([ox + nx * 128, y, oz + nz * 128], 8, 8, blocks);
+                let [wx, wy, wz] = node.dims();
+                for z in 0..wz {
+                    for x in 0..wx {
+                        let top = (0..wy)
+                            .rev()
+                            .map(|row| node.get(x, row, z))
+                            .find(|&b| b != BlockId::AIR && !blocks.is_water(b));
+                        if let Some(top) = top {
+                            let at = (nz as usize * 16 + z) * 32 + nx as usize * 16 + x;
+                            // Stacked upwards, so the highest is the last.
+                            near_cells[at] = Some(top);
+                        }
+                    }
+                }
+            }
+        }
+        let (mut same, mut all) = (0u32, 0u32);
+        let (mut far_sum, mut near_sum) = (glam::Vec3::ZERO, glam::Vec3::ZERO);
+        for (far, near) in far_cells.iter().zip(&near_cells) {
+            let (Some((block, shown)), Some(near)) = (*far, *near) else {
+                continue;
+            };
+            all += 1;
+            same += u32::from(block == near || (stone(block) && stone(near)));
+            far_sum += shown;
+            near_sum += colour(near);
+            wore.insert(block);
+        }
+        assert!(all > 200, "{name}: only {all} cells of ground");
+        let share = f64::from(same) / f64::from(all);
+        let [far, near] = [far_sum, near_sum].map(|s| (s / all as f32).to_array().map(srgb));
+        eprintln!("{name}: {same} of {all} the same, colour {far:?} against {near:?}");
+        assert!(share >= 0.95, "{name}: {share:.3} the same");
+        for c in 0..3 {
+            assert!((far[c] - near[c]).abs() <= 3.0, "{name}: {far:?} {near:?}");
+        }
+    }
+    assert!(wore.len() >= 3, "only {wore:?} was seen");
+}

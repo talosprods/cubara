@@ -2529,6 +2529,41 @@ mod tests {
         }
     }
 
+    /// **A face keeps its fields** (`docs/BIOMES.md` §15, step 3;
+    /// `docs/PHASE3_ARCHITECTURE.md` §12.27.2): each of the 32 grounds beside
+    /// the lowest and the highest top, the tallest wall, every kind of rock and
+    /// the whole share of the mean -- the bits of one never in another's.
+    #[test]
+    fn a_far_face_keeps_its_fields() {
+        for surface in 0..FAR_GROUNDS as u8 {
+            for top in [*FAR_TOP_RANGE.start(), -1, 0, *FAR_TOP_RANGE.end()] {
+                for dir in FarDir::ALL {
+                    let wall = dir != FarDir::Top;
+                    let face = FarFace {
+                        dir,
+                        top,
+                        surface,
+                        rise: if wall { FAR_MAX_RISE } else { 0 },
+                        trees: if wall { 0 } else { 255 },
+                        rock: cubara_voxel::rock::ROCKS.len() as u8,
+                        mean: MEAN_WHOLE,
+                        ..unit_top(31, 31, 0)
+                    };
+                    assert_eq!(FarFace::unpack(face.pack()), face);
+                    assert_eq!(face.pack()[1] >> 27, u32::from(surface));
+                }
+            }
+        }
+        let shader = include_str!("shaders/far.wgsl");
+        for line in [
+            "let top = f32(i32(word1 & 0x3FFFu) - 8192) - frame.anchor.y;",
+            "let rise = f32((word1 >> 14u) & 0x1FFFu);",
+            "face_colour(dir, word1 >> 27u, word2, kind, mean)",
+        ] {
+            assert!(shader.contains(line), "far.wgsl lost `{line}`");
+        }
+    }
+
     /// The shader's `QUADS` and this module's must agree, or the join steps
     /// off the patch.
     #[test]
