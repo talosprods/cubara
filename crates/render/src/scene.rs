@@ -1112,12 +1112,12 @@ impl SceneRenderer {
         eye: glam::Vec3,
         anchor: Anchor,
         lighting: Lighting,
-        morph: Option<(crate::render::MorphParams, [glam::Vec3; 4])>,
+        bands: Option<(crate::late::LateBands, [glam::Vec3; 4])>,
     ) {
         let mut uniform = FrameUniform::new(view_proj, eye, anchor, lighting)
             .with_water_share(crate::sky::water_share(&lighting, self.water_mean));
-        if let Some((params, eyes)) = morph {
-            uniform = uniform.with_morph(&params, eyes);
+        if let Some((bands, eyes)) = bands {
+            uniform = uniform.with_morph(&bands, eyes);
         }
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         self.frame_lighting = lighting;

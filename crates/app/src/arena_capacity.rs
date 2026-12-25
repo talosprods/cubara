@@ -159,7 +159,7 @@ mod tests {
     use super::*;
     use cubara_render::ChunkArena;
     use cubara_voxel::BlockRegistry;
-    use cubara_world::mesh::mesh_node;
+    use cubara_world::mesh::mesh_node_lit;
     use cubara_world::{TerrainBlocks, World};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -384,6 +384,10 @@ mod tests {
         fn mesh(&self, nodes: &[NodeKey]) -> Vec<(NodeKey, Option<NodeCost>)> {
             let workers = crate::threads::hardware_threads();
             let (world, registry, blocks) = (&self.world, &self.registry, self.blocks);
+            // In the light of the world, as the game meshes: light keeps
+            // faces apart that would else be one quad.
+            let land = cubara_world::light::FactsCache::new(blocks, registry);
+            let land = &land;
             std::thread::scope(|scope| {
                 // Every `workers`-th node each: the list is ordered by
                 // level, so a contiguous split would hand one worker all of
@@ -397,21 +401,23 @@ mod tests {
                                 .skip(k)
                                 .step_by(workers)
                                 .map(|&n| {
-                                    let cost = mesh_node(world, registry, &layer_of, n, blocks)
-                                        .map(|g| {
-                                            // What the arena holds of it: its own
-                                            // vertices and indices and its late
-                                            // cover's behind them (issue #423).
-                                            let cover = (
-                                                g.late_cover.vertices.len() as u64,
-                                                g.late_cover.indices.len() as u64,
-                                            );
-                                            let node = (
-                                                g.mesh.vertices.len() as u64 + cover.0,
-                                                g.mesh.indices.len() as u64 + cover.1,
-                                            );
-                                            (node, cover)
-                                        });
+                                    let lit = Some(land);
+                                    let cost =
+                                        mesh_node_lit(world, registry, &layer_of, n, blocks, lit)
+                                            .map(|g| {
+                                                // What the arena holds of it: its own
+                                                // vertices and indices and its late
+                                                // cover's behind them (issue #423).
+                                                let cover = (
+                                                    g.late_cover.vertices.len() as u64,
+                                                    g.late_cover.indices.len() as u64,
+                                                );
+                                                let node = (
+                                                    g.mesh.vertices.len() as u64 + cover.0,
+                                                    g.mesh.indices.len() as u64 + cover.1,
+                                                );
+                                                (node, cover)
+                                            });
                                     (n, cost)
                                 })
                                 .collect::<Vec<_>>()
