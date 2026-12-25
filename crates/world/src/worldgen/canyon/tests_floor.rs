@@ -2044,8 +2044,9 @@ fn the_mouths_at_the_foot_of_the_walls_measured() {
                     let mut large = on_foot;
                     large.sort_by_key(|m| std::cmp::Reverse(m.blocks.len()));
                     for m in large.iter().take(3) {
-                        let first = m.blocks.first_key_value();
-                        text += &format!("  {} blocks from {first:?}\n", m.blocks.len());
+                        let (at, before) = m.blocks.first_key_value().expect("a block");
+                        let [x, z] = before.at;
+                        text += &format!("  {} blocks from {at:?}, by {x} {z}\n", m.blocks.len());
                     }
                     let kind = usize::from(c.kind == Kind::Wide);
                     let mut sums = sums.lock().expect("no panic in a thread");
