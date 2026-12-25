@@ -1070,6 +1070,7 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
             }
         }
     }
+    let t0 = std::time::Instant::now();
     let (mut lshore, mut census) = (Vec::new(), [0usize; 5]);
     for l in &lakes {
         let mut pts = shore(l, ((l.r / 40.0) as usize).clamp(24, 160));
@@ -1091,6 +1092,7 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
         census[4] += pts.len();
         lshore.extend(pts);
     }
+    eprintln!("lakes' shores: {:.1} s", t0.elapsed().as_secs_f64());
     let mut bshore = Vec::new();
     for p in pan_list
         .iter()
@@ -1105,6 +1107,7 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
         bshore.extend(pan_shore(gen, &part));
     }
     bshore.retain(inside);
+    eprintln!("basins' shores: {:.1} s", t0.elapsed().as_secs_f64());
     Square {
         lakes: places_of_meeting(gen, &lshore),
         basins: places_of_meeting(gen, &bshore),
@@ -1181,7 +1184,9 @@ fn widest_meeting(gen: &WorldGen, x: i32, z: i32) -> (Option<Meeting>, usize) {
 fn no_still_water_stands_two_blocks_off_a_river_beside_it() {
     for (seed, centre, least) in [(2000u64, None, 8), (3000, Some([469_000, -904_000]), 8)] {
         let gen = WorldGen::new(seed);
+        let t0 = std::time::Instant::now();
         let pan_list = wet_pans(&gen);
+        eprintln!("the basins: {:.1} s", t0.elapsed().as_secs_f64());
         let c = centre.unwrap_or_else(|| {
             let p = pan_list.first().expect("a basin that holds water");
             [(p.min[0] + p.max[0]) / 2, (p.min[1] + p.max[1]) / 2]
@@ -1190,7 +1195,7 @@ fn no_still_water_stands_two_blocks_off_a_river_beside_it() {
         let km2 = f64::from(2 * STEPS_HALF).powi(2) / 1.0e6;
         report("LAKES", seed, km2, &sq.lakes);
         report("BASINS", seed, km2, &sq.basins);
-        println!("seed {seed}: the lakes {:?}", sq.census);
+        println!("seed {seed}: the lakes {:?}, {:.1} s", sq.census, t0.elapsed().as_secs_f64());
         let all: Vec<Meeting> = sq.lakes.iter().chain(&sq.basins).copied().collect();
         assert!(
             all.len() >= least,
