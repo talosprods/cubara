@@ -864,8 +864,11 @@ impl Systems {
 /// longer, and some have a loop. (The bounds lie round what this land has. §5 counted
 /// four times as much of it, and its longest caves are longer. The last of the four
 /// lengths goes by a dozen caves at the most, the longest: 5,120 on the land before world
-/// version 9, 3,893 on this. The other three and the passage a km2 are what they were, to
-/// a tenth.)
+/// version 9, 3,893 on the one after it, 3,738 on this. The other three and the passage a
+/// km2 are what they were, to a tenth. And the valleys between the mountains of #357 lie
+/// deeper, and cut in two more of the caves that went round: of all passage on five lands
+/// 26% lies in a cave with a loop, 29% on the same five without the mountains, 21% on this
+/// one.)
 #[test]
 fn systems_are_as_long_as_the_sum_says() {
     const HALF: i32 = 2_048;
@@ -931,7 +934,7 @@ fn systems_are_as_long_as_the_sum_says() {
     ]) {
         assert!((least..most).contains(&is), "{lengths:.0?}");
     }
-    for (is, sum) in shares.into_iter().zip([0.44, 0.38, 0.17, 0.32]) {
+    for (is, sum) in shares.into_iter().zip([0.44, 0.38, 0.17, 0.26]) {
         assert!((is - sum).abs() < 0.08, "{shares:.2?}");
     }
     assert!((22.0..33.0).contains(&each), "{each:.1}");

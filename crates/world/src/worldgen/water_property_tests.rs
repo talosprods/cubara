@@ -6,7 +6,7 @@
 //! version: the first rivers of a seed in a fixed order, the lakes by their size, the
 //! basins by theirs. Each test says what it was seen red with in the pull request.
 
-use super::canyon::floor::Water;
+use super::canyon::floor::{Floors, Water};
 use super::hydro::{Hydro, Near, PiecePoint};
 use super::map::basin::Basin;
 use super::map::cache::RegionKey;
@@ -1627,12 +1627,20 @@ const FAULTS: [(&str, u64, i32, i32); 2] = [
 ];
 
 /// **The two places by name**: within 120 blocks of each no still water stands two blocks
-/// off a river beside it, and the still water is still there.
+/// off a river beside it, and the still water is still there. (B2's basin lies in the land
+/// as it was before the mountains, #357: with them the ground there is another, and no water
+/// stands on it. So its place is asked of that land; what the rule makes of the game's own
+/// basins the tests above count.)
 #[test]
 fn the_basin_of_fault_b2_and_the_lake_of_fault_c_stand_behind_a_bank() {
     let mut wrong = Vec::new();
     for (name, seed, x, z) in FAULTS {
-        let gen = WorldGen::new(seed);
+        let gen = if name == "B2" {
+            let maps = Maps::without_mountains(maps_seed(seed), Floors::Drawn);
+            WorldGen::with_maps(seed, maps)
+        } else {
+            WorldGen::new(seed)
+        };
         let (best, still) = widest_meeting(&gen, x, z);
         println!("{name}, seed {seed} ({x}, {z}): the widest meeting {best:?}, {still} columns of still water");
         assert!(still >= 200, "{name}: only {still} columns of still water");

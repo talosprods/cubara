@@ -1635,7 +1635,7 @@ impl WorldGen {
         } else {
             self.lone_rivers(x, z).column(x, z, plane)
         };
-        (river.map_or(plane, |b| b.surface * 256), river)
+        (river.map_or(plane, |b| b.ground), river)
     }
 
     /// Whether the giant canyons' lift raises the surface block of column

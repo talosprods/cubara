@@ -655,15 +655,19 @@ impl WorldGen {
     /// next that is asked at the same mouth.
     fn sinks_well(&self, hole: &Sinkhole, round: &OnceCell<WorldGen>) -> bool {
         // Down the middle of the slope, from beyond its end, half a block at a time: no
-        // step of two.
-        let steps = (hole.slope_ends() + 3 * BLOCK) / (BLOCK / 2);
-        let walk = (1..=steps).map(|k| {
+        // step of two, and grass all the way to the level floor. (On a steep hillside the
+        // slope's own climb and the land's add up to rock.)
+        let ends = hole.slope_ends();
+        let walk = (1..=(ends + 3 * BLOCK) / (BLOCK / 2)).map(|k| {
             let at = hole.place(k * BLOCK / 2, 0);
             let ([x, z], own) = (column_of(at), self.top_at(at));
-            hole.sunk(x, z, own).map_or(own, |(surface, _)| surface)
+            let (surface, cover) = hole.sunk(x, z, own).unwrap_or((own, Cover::Land));
+            let is_slope = (LEVEL + BLOCK..=ends).contains(&(k * BLOCK / 2));
+            (surface, !is_slope || cover == Cover::Land)
         });
-        let walk: Vec<i32> = walk.collect();
-        if walk.windows(2).any(|w| (w[0] - w[1]).abs() > 1) {
+        let walk: Vec<(i32, bool)> = walk.collect();
+        let is_a_step = |w: &[(i32, bool)]| (w[0].0 - w[1].0).abs() > 1;
+        if walk.windows(2).any(is_a_step) || !walk.iter().all(|w| w.1) {
             return false;
         }
         let at = column_of(hole.mouth);
