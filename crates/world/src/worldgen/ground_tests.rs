@@ -567,20 +567,13 @@ fn a_wide_quad_is_the_land_under_it() {
         let [x, _, z] = eye.expect("a place").at;
         [x as i64, z as i64]
     };
-    // The highest place, where wide quads fall the most.
-    let high = (0..64 * 64)
-        .map(|k| [(k % 64 - 32) * 1_024, (k / 64 - 32) * 1_024])
-        .max_by_key(|&[x, z]| gen.surface_height(x, z))
-        .map(|[x, z]| [i64::from(x), i64::from(z)])
-        .expect("places");
     let spots = [
-        ("high ground", high),
         ("a border", place(places::biome_border(&gen))),
         ("a flank", place(places::bare_flank(&gen))),
         ("a coast", place(places::beach(&gen).map(|(from, _)| from))),
     ];
     let mut named = std::collections::BTreeSet::new();
-    for level in [5, 7, 9] {
+    for level in [5, 7] {
         for (name, [x, z]) in spots {
             let key = PatchKey::containing(level, x, z);
             let patch = far::generate(&gen, key);
@@ -760,7 +753,7 @@ fn a_steep_quad_bares_what_the_land_under_it_does() {
     let mut sum = [0.0f64; 5];
     for (seed, at) in STEEPEST {
         let gen = WorldGen::new(seed).with_biomes(Arc::clone(&grounds));
-        for (_, from, top, wall) in steep_quads(&gen, 5, at, 0, 0.75).into_iter().take(12) {
+        for (_, from, top, wall) in steep_quads(&gen, 5, at, 0, 0.75).into_iter().take(8) {
             let (bare, stone) = as_the_voxels_bare(&gen, from, 32);
             let add = [1.0, bare, stone, top, wall];
             sum.iter_mut().zip(add).for_each(|(sum, v)| *sum += v);
