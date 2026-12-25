@@ -125,7 +125,7 @@ fn settle(
     Shaped {
         ground,
         cover,
-        water: under.water.at_a_wall(),
+        water: under.water.at_a_wall(under.beyond),
     }
 }
 

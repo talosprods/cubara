@@ -1525,8 +1525,9 @@ impl WorldGen {
                 _ => cover,
             };
             // Where the land's own still water ends at a canyon (a lake's shore, a basin's
-            // bank, §12.32) what is dry holds it back here too.
-            let bank = river.filter(|_| water.is_none()).and_then(|b| b.bank);
+            // bank, §12.32) what is dry holds it back here too, and a wall the canyon's own.
+            let bank = river.and_then(|b| b.bank).max(shaped.water.sill());
+            let bank = bank.filter(|_| water.is_none());
             return Ground {
                 surface: SEA_LEVEL + ground,
                 water: water.map(|top| SEA_LEVEL + top),

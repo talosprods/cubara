@@ -351,7 +351,8 @@ fn a_sinkhole_with_wet_land_is_refused() {
             true,
         ),
     ];
-    assert!(hole.lies_dry(|x, z| before.ground_at(x, z)), "{hole:?}");
+    let dry = |x: i32, z: i32| before.ground_at(x, z);
+    assert!(hole.lies_dry(dry, |_, _| false), "{hole:?}");
     for (name, wet, is_taken) in cases {
         for wetness in ["standing", "a river", "a bank"] {
             let ground = |x: i32, z: i32| {
@@ -368,7 +369,7 @@ fn a_sinkhole_with_wet_land_is_refused() {
                     Ground { water, ..own }
                 }
             };
-            let taken = hole.lies_dry(ground);
+            let taken = hole.lies_dry(ground, |_, _| false);
             assert_eq!(taken, is_taken, "{wetness} {name}");
         }
     }

@@ -1160,6 +1160,16 @@ impl Maps {
         self.canyon_at(x, z, ask).unwrap_or(Shaped::land(g))
     }
 
+    /// Whether a column whose ground without canyons is `g` (1/256 block above the sea) lies
+    /// in a canyon: its walls or a floor, which are cut out of the land it lifts.
+    pub(crate) fn is_in_a_canyon(&self, g: i32, x: i32, z: i32) -> bool {
+        let is_cut = |canyon: &Canyon, walls: &Walls| {
+            let lifted = g.saturating_add(canyon.lift_at(x, z));
+            ground_alone(canyon, walls, g, x, z).ground < lifted
+        };
+        self.canyon_at(x, z, is_cut).unwrap_or(false)
+    }
+
     /// What `ask` says of the canyon that lifts a column and its walls, if one does.
     fn canyon_at<T>(&self, x: i32, z: i32, ask: impl FnOnce(&Canyon, &Walls) -> T) -> Option<T> {
         self.canyons.as_ref()?;

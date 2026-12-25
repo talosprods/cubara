@@ -157,6 +157,10 @@ const TWO_RIVERS: i32 = 512;
 /// The blocks a step of [`Node::along`] stands for.
 const ALONG: i32 = 2;
 
+/// So many blocks into a canyon's wall no cave lies under its river's level at all
+/// ([`Water::sill`]). *Chosen*: what comes out at the wall's foot comes out there.
+const SILL: i32 = 4;
+
 /// How high over the water a bar or an island is before grass grows on it, 1/256
 /// block: over the first step up from the sand at the water's edge.
 const GREEN_FROM: i32 = 300;
@@ -237,17 +241,33 @@ pub enum Water {
     /// Behind that, and under fallen rock: a bar a block over the river of the land.
     Bar,
     /// A wall, or the floor of a side canyon: a pool may reach it, a river of the land no
-    /// more.
-    Wall(i32),
+    /// more. And how many blocks beyond the floor's edge it lies, up to [`WAY`].
+    Wall(i32, u8),
 }
 
 impl Water {
-    /// The same for a column whose ground the walls' rule gives and not the floor.
-    pub(super) fn at_a_wall(self) -> Water {
+    /// The same for a column whose ground the walls' rule gives and not the floor, so many
+    /// blocks beyond the floor's edge.
+    pub(super) fn at_a_wall(self, beyond: u8) -> Water {
         match self {
             Water::Land => Water::Land,
             Water::Taken(..) | Water::Stands | Water::Bar => Water::Bar,
-            Water::Pool(level) | Water::Joined(level, _) | Water::Wall(level) => Water::Wall(level),
+            Water::Pool(level) | Water::Joined(level, _) | Water::Wall(level, _) => {
+                Water::Wall(level, beyond)
+            }
+        }
+    }
+
+    /// **How high a wall holds the canyon's river back**, blocks above the sea: no cave is
+    /// open in it at that height or right under it. At its foot that is the river's level,
+    /// so that a cave which comes out there does not lie open under the water before it; and
+    /// a block lower for each farther in, so that one walks down into the cave behind.
+    pub(crate) fn sill(self) -> Option<i32> {
+        match self {
+            Water::Wall(level, beyond) if level != NEVER => {
+                Some(level - (i32::from(beyond) - SILL).max(0))
+            }
+            _ => None,
         }
     }
 
@@ -293,7 +313,9 @@ impl Water {
                 let level = comes_down(level, top, way);
                 (ground.min(level - 1), Some(level))
             }
-            (Water::Pool(level) | Water::Joined(level, _) | Water::Wall(level), _) => stands(level),
+            (Water::Pool(level) | Water::Joined(level, _) | Water::Wall(level, _), _) => {
+                stands(level)
+            }
             // It stands full where it ran in part: at the block nearest to that.
             (Water::Stands, Some((_, top, fill))) if ground <= top => {
                 let level = if fill <= 8 { top - 1 } else { top };
@@ -313,7 +335,7 @@ impl Water {
             Water::Joined(level, way) => (3, level, way),
             Water::Stands => (4, 0, 0),
             Water::Bar => (5, 0, 0),
-            Water::Wall(level) => (6, level, 0),
+            Water::Wall(level, beyond) => (6, level, beyond),
         };
         kind << 21 | u32::from(way) << 16 | u32::from(level as i16 as u16)
     }
@@ -328,7 +350,7 @@ impl Water {
             3 => Water::Joined(level, way),
             4 => Water::Stands,
             5 => Water::Bar,
-            _ => Water::Wall(level),
+            _ => Water::Wall(level, way),
         }
     }
 }
@@ -346,6 +368,8 @@ pub(crate) struct Under {
     pub water: Water,
     /// The column lies on the trunk's own floor, whole blocks inside its edge.
     pub inside: bool,
+    /// How many blocks beyond that edge it lies, up to [`WAY`].
+    pub beyond: u8,
 }
 
 impl Under {
@@ -357,6 +381,7 @@ impl Under {
             cover: Cover::Land,
             water: Water::Land,
             inside: false,
+            beyond: 0,
         }
     }
 }
@@ -495,6 +520,7 @@ impl Floor {
         // (Inside a sharp bend of the line the mix lies nearer to it than the column, a
         // quarter of a step at most: so much is left to the walls' rule.)
         out.inside = n.edge >= self.step / 4;
+        out.beyond = (-n.edge).clamp(0, WAY) as u8;
         // What the floor wears away from its water.
         let away = match self.kind {
             FloorKind::Green if n.growth > 0 => Cover::Lush,
