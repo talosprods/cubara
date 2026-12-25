@@ -1344,7 +1344,7 @@ fn sink_crumbs(lat: &Lattice, nodes: &mut [Node]) {
 fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32) {
     // (In 1/16 block.)
     const PART: i32 = 16;
-    let most = (i32::from(u8::MAX) - BEFORE) * PART / 2;
+    let most = (i32::from(u8::MAX) - BEFORE) * PART;
     let (far, over) = (lat.step * PART, lat.step * PART * 181 / 128);
     let round = |n: usize| {
         let (i, j) = lat.at(n);
@@ -1393,7 +1393,7 @@ fn how_far_in(lat: &Lattice, nodes: &mut [Node], outer: i32) {
         *into = near.fold(*into, i32::max);
     }
     for (node, into) in nodes.iter_mut().zip(into) {
-        node.into = ((into * 2 + PART - 1).div_euclid(PART) + BEFORE) as u8;
+        node.into = ((into + PART / 2).div_euclid(PART) + BEFORE) as u8;
     }
 }
 

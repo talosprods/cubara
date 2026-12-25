@@ -482,6 +482,7 @@ fn a_narrow_canyon_with_a_river_from_wall_to_wall() {
             the_bounds_hold,
             it_costs_one_read_a_column_and_no_noise,
             the_valleys_level_is_its_rivers,
+            the_way_in_goes_by_small_steps,
         ],
     );
 }
@@ -509,6 +510,7 @@ fn a_wide_canyon_with_a_river_from_wall_to_wall() {
             the_bounds_hold,
             it_costs_one_read_a_column_and_no_noise,
             the_valleys_level_is_its_rivers,
+            the_way_in_goes_by_small_steps,
         ],
     );
 }
@@ -530,7 +532,7 @@ fn a_canyon_of_the_game_with_islands_in_its_river() {
     );
 }
 
-const GREEN: [Check; 11] = checks![
+const GREEN: [Check; 12] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -542,6 +544,7 @@ const GREEN: [Check; 11] = checks![
     the_bounds_hold,
     it_costs_one_read_a_column_and_no_noise,
     the_valleys_level_is_its_rivers,
+    the_way_in_goes_by_small_steps,
 ];
 
 #[test]
@@ -555,7 +558,7 @@ fn a_wide_canyon_with_a_green_floor() {
 }
 
 /// What is asked of a dry one.
-const DRY: [Check; 10] = checks![
+const DRY: [Check; 11] = checks![
     it_is_the_same_from_every_question,
     the_walls_and_the_land_are_as_they_were,
     it_does_not_wear_the_plains_grass,
@@ -566,6 +569,7 @@ const DRY: [Check; 10] = checks![
     the_bounds_hold,
     it_costs_one_read_a_column_and_no_noise,
     the_valleys_level_is_its_rivers,
+    the_way_in_goes_by_small_steps,
 ];
 
 #[test]
@@ -1321,6 +1325,33 @@ fn the_valley_does_not_show_through(c: &Floored) {
     eprintln!("{}: {} of {all} show the valley", c.what, shows.len());
     assert!(all > 300_000, "{}: {all} places in the water", c.what);
     assert!(shows.len() * 20_000 < all, "{}: {some:?}", c.what);
+}
+
+/// From a column to the next the canyon's share of the ground, and how far in it lies, change
+/// by no more than the rule by a pool reckons with ([`by_a_pool`]): what
+/// [`where_two_rules_of_water_meet_nothing_hangs`] says of any two columns holds of these.
+fn the_way_in_goes_by_small_steps(c: &Floored) {
+    let floor = c.walls.floor().expect("a floor");
+    let most = floor.one_column();
+    let (mut held, mut widest) = (0, [0; 2]);
+    for lo in floor.cells().step_by(2) {
+        for k in 0..LIST * LIST {
+            let [x, z] = [lo[0] + k % LIST, lo[1] + k / LIST];
+            let here = floor.way_in(x, z).expect("a cell of the floor");
+            for (i, j) in [(1, 0), (0, 1)] {
+                let Some(there) = floor.way_in(x + i, z + j) else {
+                    continue;
+                };
+                let apart = [0, 1].map(|k| (here[k] - there[k]).abs());
+                let far = (0..2).any(|k| apart[k] > most[k]);
+                assert!(!far, "{}: {here:?} and {there:?} at {x} {z}", c.what);
+                widest = [0, 1].map(|k| widest[k].max(apart[k]));
+                held += 1;
+            }
+        }
+    }
+    eprintln!("{}: {widest:?} at most of {most:?}, {held} pairs", c.what);
+    assert!(held > 1_000_000, "{}: {held} pairs", c.what);
 }
 
 /// Of the land without a canyon nothing is asked for a tree but whether a canyon lifts it:

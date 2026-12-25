@@ -164,8 +164,8 @@ const UNDER: i32 = DEEP as i32 + 1;
 pub(super) const COMES_DOWN: i32 = 2;
 
 /// How far before the line where a floor begins to come down [`Node::into`] still counts,
-/// half blocks: two nodes, over the corner, lie no farther apart.
-const BEFORE: i32 = 24;
+/// blocks: two nodes, over the corner, lie no farther apart.
+const BEFORE: i32 = 12;
 
 /// How much more along one node than the next says that they lie beside two rivers, in
 /// steps of [`Node::along`].
@@ -206,7 +206,7 @@ struct Node {
     cut: u8,
     /// How far inside the floor's edge it lies, blocks: under 0 beyond it.
     edge: i8,
-    /// How far it lies inside the line where the ground is first lowered, half blocks, and
+    /// How far it lies inside the line where the ground is first lowered, blocks, and
     /// [`BEFORE`] more: so far the floor has come down there at most ([`COMES_DOWN`]).
     into: u8,
     /// How much [`along`](Node::along) differs from that of a node beside it, at most; the
@@ -483,8 +483,8 @@ fn on_the_way(g: i32, own: i32, cut: i32) -> i32 {
 }
 
 /// How much farther in from the line where the floor begins to come down the column beside
-/// one may lie, 1/256 block: a block, and what the half blocks of [`Node::into`] leave out.
-pub(super) const ASIDE: i32 = 256 + 32;
+/// one may lie, 1/256 block: a block, and what the whole blocks of [`Node::into`] leave out.
+pub(super) const ASIDE: i32 = 256 + 64;
 
 /// The lowest a floor has the ground, 1/256 block, where the valley's is `g` and the line
 /// where it begins to come down lies `into` from here: the first block in is as it was, and
@@ -595,7 +595,7 @@ impl Floor {
             own: mix(|n| i32::from(n.own)) / all,
             cut: mix(|n| i32::from(n.cut)) * 256 / all,
             edge: mix(|n| i32::from(n.edge)).div_euclid(all),
-            into: mix(|n| i32::from(n.into)) * 128 / all - BEFORE * 128,
+            into: mix(|n| i32::from(n.into)) * 256 / all - BEFORE * 256,
         })
     }
 
@@ -772,6 +772,17 @@ impl Floor {
     /// mixed into it.
     pub(crate) fn is_all_its_own(&self, x: i32, z: i32) -> bool {
         self.mixed(x, z).is_some_and(|n| n.cut == CUT)
+    }
+
+    /// How much of the ground at a column is the canyon's own and how far in it lies, as the
+    /// rule by a pool is given them ([`by_a_pool`]).
+    pub(crate) fn way_in(&self, x: i32, z: i32) -> Option<[i32; 2]> {
+        self.mixed(x, z).map(|n| [n.cut, n.into])
+    }
+
+    /// By how much that rule reckons that either may differ from a column to the next.
+    pub(crate) fn one_column(&self) -> [i32; 2] {
+        [self.next(CUT), ASIDE]
     }
 
     /// How far up the canyon column `(x, z)` lies, half blocks, where the canyon's
