@@ -29,7 +29,7 @@ pub fn options_text(settings: &Settings, target_fps: u32, benchmarking: bool) ->
         FrameCap::Unlimited => "unlimited".to_string(),
     };
     let sky = settings
-        .sky
+        .sky_shown()
         .map_or("auto, clouds from Medium up", SkyDetail::name);
     format!(
         "-- OPTIONS --\n\
@@ -57,7 +57,7 @@ pub enum OptionsKey {
     Benchmark,
     /// Cap the window at the monitor's refresh rate, or lift the cap.
     FrameCap,
-    /// The next sky ([`SkyDetail::next`]).
+    /// The next sky ([`Settings::choose_next_sky`]).
     Sky,
 }
 
@@ -91,7 +91,7 @@ pub fn apply(settings: &mut Settings, key: OptionsKey) {
         }
         OptionsKey::Benchmark => {}
         OptionsKey::FrameCap => settings.frame_cap = settings.frame_cap.toggled(),
-        OptionsKey::Sky => settings.sky = SkyDetail::next(settings.sky),
+        OptionsKey::Sky => settings.choose_next_sky(),
     }
 }
 
@@ -481,6 +481,27 @@ mod tests {
             apply(&mut s, OptionsKey::Sky);
         }
         assert!(!s.by_hand, "the far quality became the player's");
+    }
+
+    /// A run started with `--sky` shows that one, and the screen says so; `[S]`
+    /// goes on from it, and what it says is what shows from then on.
+    #[test]
+    fn s_goes_on_from_the_sky_of_the_flag() {
+        use crate::settings::SkyDetail::{Clear, Clouds, Flat};
+        let mut s = Settings {
+            sky: Some(Clouds),
+            sky_asked: Some(Flat),
+            ..Settings::default()
+        };
+        assert!(options_text(&s, 144, false).contains("Sky: flat\n"));
+        apply(&mut s, OptionsKey::FrameCap);
+        assert_eq!(s.sky_shown(), Some(Flat), "another key took it away");
+        for (shown, says) in [(Clear, "clear"), (Clouds, "clouds")] {
+            apply(&mut s, OptionsKey::Sky);
+            assert_eq!((s.sky_shown(), s.sky), (Some(shown), Some(shown)));
+            let t = options_text(&s, 144, false);
+            assert!(t.contains(&format!("Sky: {says}\n")), "{t}");
+        }
     }
 
     #[test]

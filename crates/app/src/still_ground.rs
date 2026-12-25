@@ -70,11 +70,46 @@ impl Seen {
 /// The least pixels a swap must change to be judged, of the 57,600 of a frame.
 const LEAST: usize = 200;
 
+/// How high the camera stands over the ground of its column, in blocks.
+const OVER_GROUND: f32 = 40.0;
+
+/// Where the camera stands, found by rule: the first place along the gate's low
+/// flight from which the ground that goes one level finer nearer than [`NEAR`],
+/// from 64 to 160 blocks ahead, is in the picture and no flat field, where a
+/// coarse block and the fine ones of its place look alike.
+///
+/// That flight's own start is 104 blocks over its ground, and on the land of
+/// #569 nothing nearer than 160 blocks is in view from there: the test then
+/// measured nothing.
+fn before_near_ground(from: [f32; 3], look: [f32; 3]) -> [f32; 3] {
+    let gen = cubara_world::WorldGen::new(cubara_world::World::new().seed());
+    let ahead = glam::Vec2::new(look[0], look[2]).normalize();
+    let ground = |p: glam::Vec2| gen.surface_height(p.x.floor() as i32, p.y.floor() as i32) as f32;
+    let least = |heights: &[f32]| heights.iter().copied().fold(f32::INFINITY, f32::min);
+    let most = |heights: &[f32]| heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    (0..1_000)
+        .map(|i| glam::Vec2::new(from[0], from[2]) + ahead * (i * 64) as f32)
+        .find_map(|at| {
+            let eye = ground(at) + OVER_GROUND;
+            // Every eighth block from under the camera to `NEAR`.
+            let line: Vec<f32> = (0..=20)
+                .map(|i| ground(at + ahead * (i * 8) as f32))
+                .collect();
+            let finer = &line[8..];
+            let seen = eye - most(&line) >= 16.0 && eye - least(finer) <= 72.0;
+            let hilly = most(finer) - least(finer) >= 12.0;
+            let dry = least(finer) > cubara_world::SEA_LEVEL as f32;
+            (seen && hilly && dry).then_some([at.x, eye, at.y])
+        })
+        .expect("a place with hilly ground close before it, along the gate's line")
+}
+
 /// Fly the detail's eye up to the camera, every frame waiting for all it asks
 /// for -- so this says nothing about late nodes, which a slow runner would
 /// have more of -- and see what every pixel does.
 fn watch(transition: Transition, fade: Duration) -> Option<Seen> {
-    let (_, start, look, _) = crate::flight::gate_flight_named("low").expect("a gate flight");
+    let (_, from, look, _) = crate::flight::gate_flight_named("low").expect("a gate flight");
+    let start = before_near_ground(from, look);
     let flight = Flight {
         hour: None,
         start,
@@ -101,7 +136,11 @@ fn watch(transition: Transition, fade: Duration) -> Option<Seen> {
     };
     let eyes = |eye: [f32; 3]| Some([glam::Vec3::from(eye).as_dvec3(); 4]);
     s.renderer.set_morph_eyes(eyes(detail_eye(0.0)));
-    s.settle(&flight, detail_eye(0.0));
+    // A debug build beside other tests loads the start in more than the settle's
+    // own patience, and what came late was then counted as one jump.
+    let patience = crate::reload::patience(Duration::from_secs(60));
+    s.settle_within(&flight, detail_eye(0.0), patience);
+    assert!(s.settled(), "the start was not loaded within {patience:?}");
     let frame = |s: &mut Streamed, eye: [f32; 3], step: Duration| {
         s.renderer.set_morph_eyes(eyes(eye));
         s.frame_at(&flight, eye, start, step);

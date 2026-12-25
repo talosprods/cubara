@@ -4568,16 +4568,139 @@ mod tests {
         assert!((5..=7).contains(&strips), "{running:?}");
     }
 
+    /// **Switching the clouds on does not move the sky**: until their first map
+    /// is there it is the clear one, to the bit, however old the world is. A
+    /// picture without clouds has nothing for the wind to carry on. It was
+    /// carried the wind's whole way since the world began, and what is overhead
+    /// stood on the horizon until the next picture was drawn.
+    #[test]
+    fn switching_the_clouds_on_leaves_the_sky_as_it_is() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.4, 0.9, -0.2).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("switching_the_clouds_on_leaves_the_sky_as_it_is");
+            return;
+        };
+        let mut frame = |days: f64, clouds: bool| {
+            r.set_clouds(clouds.then_some(crate::Clouds { seed: 7, days }));
+            r.set_hour(days.rem_euclid(1.0) as f32);
+            hour_frame(&mut r, pose).pixels
+        };
+        // The first morning of a world, its fourth noon, and years later.
+        for days in [0.25, 3.5, 1000.75] {
+            let clear = frame(days, false);
+            for i in 0..3 {
+                assert!(
+                    frame(days, true) == clear,
+                    "day {days}: another sky in frame {i} after the switch"
+                );
+            }
+        }
+    }
+
+    /// **The first clouds come up out of the clear sky** (design §7.4), in as
+    /// long as one map of them takes over from another. They stood there from
+    /// one frame to the next.
+    #[test]
+    fn the_first_clouds_come_up_out_of_the_clear_sky() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        // Up, and away from the noon's sun.
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.25, 0.9, -0.35).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu("the_first_clouds_come_up_out_of_the_clear_sky");
+            return;
+        };
+        // A noon with many clouds, at 15 frames a second of the game's day. That
+        // is too few for a map in 4 s: one takes 5.3 s, which is 80 frames.
+        let mut days = 5.5;
+        let mut frame = |clouds: bool| {
+            days += 1.0 / 15.0 / 3000.0;
+            r.set_clouds(clouds.then_some(crate::Clouds {
+                seed: 0x005E_ED00_00C0_FFEE,
+                days,
+            }));
+            r.set_hour(days.rem_euclid(1.0) as f32);
+            hour_frame(&mut r, pose).pixels
+        };
+        let clear = frame(false);
+        // 24 frames of noise, 64 of the first map, and 80 in which it comes up.
+        let seen: Vec<u32> = (0..24 + 64 + 80)
+            .map(|_| {
+                let shown = frame(true);
+                let off = shown.iter().zip(&clear);
+                off.map(|(a, b)| u32::from(a.abs_diff(*b))).sum::<u32>()
+            })
+            .collect();
+        let all = seen[seen.len() - 1];
+        let step = seen.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap();
+        eprintln!("{all} off the clear sky, in steps of {step} at most: {seen:?}");
+        assert!(all > 64 * 48 * 15, "hardly a cloud: {all}");
+        assert!(seen[87] * 20 < all, "{} of {all} at once", seen[87]);
+        assert!(step * 12 < all, "{step} of {all} in one frame");
+    }
+
+    /// **After a jump of the clock the old clouds stay where they are**, and go
+    /// over into the new time's as one map does into the next (design §7.4). The
+    /// wind of the time in between carried them on, and after some days of it a
+    /// few texels of the map covered the whole sky.
+    #[test]
+    fn a_jump_of_the_clock_leaves_the_old_clouds_where_they_are() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.0, 40.0, 8.0),
+            look_dir: glam::Vec3::new(0.25, 0.9, -0.35).normalize(),
+        };
+        let Some((mut r, _assets)) = Renderer::offscreen(64, 48, pose, ArenaCapacity::FLOOR) else {
+            crate::headless::skip_or_require_gpu(
+                "a_jump_of_the_clock_leaves_the_old_clouds_where_they_are",
+            );
+            return;
+        };
+        let mut frame = |clouds: bool, days: f64| {
+            r.set_clouds(clouds.then_some(crate::Clouds {
+                seed: 0x005E_ED00_00C0_FFEE,
+                days,
+            }));
+            r.set_hour(days.rem_euclid(1.0) as f32);
+            hour_frame(&mut r, pose).pixels
+        };
+        let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        let clear = frame(false, 5.5);
+        // Four frames a second of the game's day, until the first clouds have
+        // come up three parts of four: 24 frames of noise, 64 of their map, 60
+        // of 80.
+        let (mut days, mut before) = (5.5, Vec::new());
+        for _ in 0..24 + 64 + 60 {
+            days += 0.25 / 3000.0;
+            before = frame(true, days);
+        }
+        let clouds = off(&before, &clear);
+        assert!(clouds > 40, "hardly a cloud to look at: {clouds}");
+        // Three days on, and back to the day before. It is the same hour there:
+        // the air has the same colours, and nothing but the day tells that the
+        // finished sky is of another time.
+        for on in [3.0, -1.0] {
+            let after = off(&frame(true, days + on), &before);
+            assert!(after <= 1, "{on} days on: {after} of 255 off");
+        }
+    }
+
     /// **The wind carries the clouds on between two maps**: a picture made with
     /// a map of a while ago is the picture of now, and not of then. Seen with a
-    /// clock of a quarter of a second a frame, at which the first map is 22 s
-    /// old when it comes to show, and 41 s when the next has taken over most of
-    /// the way: the wind moves the clouds straight up 4 and 7 degrees in that.
-    /// Without it they would stand still, and jump at every new map. Not all of
-    /// the difference goes: in that time the clouds have grown as well, and the
-    /// veils and the heaps' tops stand higher than the base the wind is for.
-    /// Two pictures of a moment each, the first moved by hand, leave 0.65 to
-    /// 0.71 of it.
+    /// clock of a quarter of a second a frame, at which the first map is 42 s
+    /// old when it has come up: the wind moves the clouds straight up 7 degrees
+    /// in that. That map is the second of the two that show until then, and the
+    /// first of them from the next frame on: a picture of each. Without the wind
+    /// the clouds would stand still, and jump at every new map. Not all of the
+    /// difference goes: in that time they have grown as well, and the veils and
+    /// the heaps' tops stand higher than the base the wind is for. Two pictures
+    /// of a moment each, the first moved by hand, leave 0.65 to 0.71 of it.
     #[test]
     fn the_wind_carries_the_clouds_on_between_two_maps() {
         const SECOND: f64 = 1.0 / 3000.0;
@@ -4624,9 +4747,10 @@ mod tests {
             bytes.map(|(a, b)| u32::from(a.abs_diff(*b))).sum()
         };
         // The first map is of the first frame's moment, and there after 88: 24
-        // frames of noise, 64 of the map. It shows alone for a hundred more.
+        // frames of noise, 64 of the map. It comes up in 80 more, and then the
+        // second begins to take over.
         let then = exact(start + 0.25 * SECOND);
-        for frames in [90, 74] {
+        for frames in [167, 3] {
             let (days, shown) = run(frames);
             let now = exact(days);
             let (from_now, still) = (off(&shown, &now), off(&then, &now));
