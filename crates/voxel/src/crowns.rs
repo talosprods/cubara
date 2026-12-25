@@ -581,6 +581,19 @@ mod tests {
         assert_eq!(turned([2, 1], 4), [2, 1]);
     }
 
+    /// Leaves have two lights by day, the brighter one in the open, and in a dark place
+    /// what there is; and a leaf is never darker than what is under it.
+    #[test]
+    fn leaves_have_two_lights() {
+        let lights: Vec<u8> = (0..=crate::MAX_LIGHT).map(leaf_light).collect();
+        assert_eq!(lights[..6], [0, 1, 2, 3, 4, 5], "in the dark");
+        assert_eq!(lights[6..=UNDER_LEAVES as usize], [LEAF_IN_THE_SHADE; 6]);
+        assert!(lights[UNDER_LEAVES as usize + 1..]
+            .iter()
+            .all(|&light| light == crate::MAX_LIGHT));
+        assert!((0..).zip(&lights).all(|(sky, &light)| sky <= light));
+    }
+
     /// **A few boxes are the crown from afar**: as many as its outline asks, and few.
     #[test]
     fn a_few_boxes_have_the_outline_of_the_crown() {

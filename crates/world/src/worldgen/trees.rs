@@ -109,7 +109,6 @@ impl TreeSet {
         self.len == 0 && self.canopy.is_none()
     }
 
-    #[cfg(test)]
     pub(crate) fn canopy(&self) -> Option<&wood::Canopy> {
         self.canopy.as_ref()
     }

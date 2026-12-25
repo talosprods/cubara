@@ -3433,9 +3433,9 @@ mod tests {
         .expect("fixture registry is valid")
     }
 
-    /// **A leaf of a wood has one shade a face** and one light, the ones its corners have
-    /// in the mean and its front cell has: a row of them in a corner is one face, which is
-    /// four where the corners of each block are shaded by themselves.
+    /// **A leaf of a wood has one shade a face** and one of its two lights: a row of leaves
+    /// beside a wall is one face, which is three where the corners of each block are shaded
+    /// by themselves; in the shade a leaf lets light through and the wall does not.
     #[test]
     fn a_leaf_has_one_shade_a_face() {
         let plain = two_material_registry();
@@ -3446,29 +3446,32 @@ mod tests {
         let mut chunk = empty();
         (4..8).for_each(|x| chunk.set(x, 4, 4, leaf));
         chunk.set(4, 5, 3, stone);
-        let of = |registry: &BlockRegistry| {
-            let layer_of = |_: &str| 0;
-            let mesh = chunk.mesh(&MeshContext {
-                registry,
-                layer_of: &layer_of,
-            });
-            let tops = mesh
-                .quads()
-                .filter(|quad| quad[0].face() == Face::PosY && quad[0].y() == 5);
-            let ao = |quad: &[Vertex]| quad.iter().map(|v| v.ao()).collect::<Vec<_>>();
-            tops.map(ao).collect::<Vec<_>>()
+        let shade = CellLight {
+            sky: crate::UNDER_LEAVES,
+            parent_sky: crate::UNDER_LEAVES,
+            block: 0,
         };
-        let (by_corner, by_face) = (of(&plain), of(&wood));
-        assert!(by_corner
-            .iter()
-            .any(|quad| quad.iter().any(|ao| *ao != quad[0])));
-        assert!(by_face
-            .iter()
-            .all(|quad| quad.iter().all(|ao| *ao == quad[0])));
-        assert!(
-            by_face.len() < by_corner.len(),
-            "{by_face:?} for {by_corner:?}"
-        );
+        // Of each top face at the row `y`: how open its corners are, and their light.
+        let tops = |registry: &BlockRegistry, y: u32| {
+            let light = MeshLight::Uniform(shade);
+            let no = |_: i32, _: i32, _: i32| false;
+            let beside = |_: i32, _: i32, _: i32| Beside::Open;
+            let mesh = chunk.build_mesh_lit(&ctx(registry), no, no, no, beside, None, light);
+            let tops = mesh
+                .opaque
+                .quads()
+                .filter(|quad| quad[0].face() == Face::PosY && quad[0].y() == y);
+            tops.map(|quad| quad.iter().map(|v| (v.ao(), v.sky())).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let flat = |quad: &Vec<(u32, u32)>| quad.iter().all(|corner| *corner == quad[0]);
+        let (by_corner, by_face) = (tops(&plain, 5), tops(&wood, 5));
+        assert!(!by_corner.iter().all(flat) && by_face.iter().all(flat));
+        assert_eq!((by_corner.len(), by_face.len()), (3, 1));
+        let shade = u32::from(crate::UNDER_LEAVES);
+        assert_eq!(by_corner[0][0].1, shade);
+        assert_eq!(by_face[0][0].1, u32::from(leaf_light(crate::UNDER_LEAVES)));
+        assert_eq!(tops(&wood, 6)[0][0].1, shade, "the stone");
     }
 
     fn layer_per_texture(name: &str) -> u32 {
