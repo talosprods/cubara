@@ -199,12 +199,13 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // Updated for #535 (`WORLDGEN_VERSION` 16, `0x20B7_F58D_62DC_8BE8` before it): the
 // caves lie along cracks, and the region's chunks held some of the caves of before.
 //
-// Updated for step 9 of `docs/LIGHT.md` (`0xA297_34EE_3FBD_8123` before it):
-// **a furnace that burns is another block.** The script smelts, so its furnace
-// turns into `cubara:furnace_lit` and back, which are edits the world keeps;
-// and the two lit blocks are new names, so every id after them moves, and the
-// digest folds ids.
-const KNOWN_SURVIVAL_HASH: u64 = 0;
+// Updated for steps 9 and 10 of `docs/LIGHT.md` (`0xA297_34EE_3FBD_8123` before
+// them): **a furnace that burns is another block, and there are new names.** The
+// script smelts, so its furnace turns into `cubara:furnace_lit` and back, which
+// are edits the world keeps; with step 9 alone it is `0x09A2_DEC4_4F21_8D5C`. The
+// torch's five blocks and the items torch and charcoal move every id after them,
+// and the digest folds ids; the script makes no torch.
+const KNOWN_SURVIVAL_HASH: u64 = 0x05EF_38CC_509E_8BA6;
 
 /// How many logs the script fells: three become planks, three become furnace
 /// fuel. When this was written oak burned 80 ticks and an ingot took 200, so

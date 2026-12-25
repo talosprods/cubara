@@ -714,7 +714,7 @@ fn torch_wood() -> Vec<Rgba> {
 
 /// The cloth round its end, charred, a thread of it still showing here and there.
 fn torch_wrap() -> Vec<Rgba> {
-    let thread = |x: u32, y: u32| (x + y) % 4 == 0;
+    let thread = |x: u32, y: u32| (x + y).is_multiple_of(4);
     let tone = |x, y| {
         if thread(x, y) {
             [78, 62, 52]

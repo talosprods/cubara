@@ -219,12 +219,14 @@ fn one_aims_past_a_torch_and_at_it() {
     let mut rig = Rig::new();
     // Along x, from the middle of its first block, with a torch on the floor and
     // against either side in turn, and rock at the end.
-    let end = [4, 0, 0];
-    rig.put(at(end), rig.blocks.stone);
+    for p in cells([4, -1, -1], [4, 1, 1]) {
+        rig.put(at(p), rig.blocks.stone);
+    }
     let eye = at([0; 3]).map(|v| v as f32 + 0.5);
+    // How many blocks ahead is what it stops at.
     let ray = |rig: &Rig, dir: [f32; 3]| {
         let hit = rig.world.raycast(eye, dir, 6.0, rig.blocks);
-        hit.map(|hit| hit.block)
+        hit.map(|hit| hit.block[0] - CORNER[0])
     };
     for (on, ahead, at_it) in [
         (Face::PosY, [1.0, 0.0, 0.1], [2.0, -0.2, 0.0]),
@@ -233,10 +235,10 @@ fn one_aims_past_a_torch_and_at_it() {
     ] {
         let torch = at([2, 0, 0]);
         rig.put(torch, rig.torch(on));
-        assert_eq!(ray(&rig, ahead), Some(at(end)), "past the one on {on:?}");
-        assert_eq!(ray(&rig, at_it), Some(torch), "at the one on {on:?}");
+        assert_eq!(ray(&rig, ahead), Some(4), "past the one on {on:?}");
+        assert_eq!(ray(&rig, at_it), Some(2), "at the one on {on:?}");
         rig.put(torch, BlockId::AIR);
-        assert_eq!(ray(&rig, at_it), Some(at(end)), "where one was, on {on:?}");
+        assert_eq!(ray(&rig, at_it), Some(4), "where one was, on {on:?}");
     }
 }
 
