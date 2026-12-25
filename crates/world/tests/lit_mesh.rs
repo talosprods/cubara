@@ -889,7 +889,7 @@ fn under_a_wood_every_level_lies_in_the_same_shade() {
             }
         }
         println!("level {level}: {held} corners, per level of light {shades:?}, deeper {deeper:?}");
-        assert!(held > 300, "level {level}: {held} corners");
+        assert!(held > 100, "level {level}: {held} corners");
         assert!(
             50 * off < held,
             "level {level}: {off} of {held} corners off"

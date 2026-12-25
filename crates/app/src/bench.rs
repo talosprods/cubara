@@ -1717,9 +1717,6 @@ mod tests {
         );
     }
 
-    /// The flight eye is the one the far terrain (block F3) exists for. When
-    /// that lands, this test is the reminder to hold it to the gate.
-
     /// The wood is measured by turns, off first, and every run is written down.
     #[test]
     fn a_wood_is_measured_by_turns() {
@@ -1739,6 +1736,8 @@ mod tests {
         assert!(line.ends_with("eyes wood [1, 2, 3]"), "{line}");
     }
 
+    /// The flight eye is the one the far terrain (block F3) exists for. When
+    /// that lands, this test is the reminder to hold it to the gate.
     #[test]
     fn bench_gate_is_the_gate_and_anything_else_is_a_radius() {
         assert_eq!(parse_target(Some("gate")), Target::Gate);

@@ -598,6 +598,33 @@ pub fn water_layer(registry: &BlockRegistry, layers: &TextureLayers) -> u32 {
 mod tests {
     use super::*;
 
+    /// **A wood's greens are its leaves' green in the mean**, which is what it shows from
+    /// afar, where a quad is many trees; they differ, and so does the floor from a field's;
+    /// and in a world without woods every texture is its file.
+    #[test]
+    fn a_woods_greens_are_its_leaves_in_the_mean() {
+        let wood = Palette {
+            wood: true,
+            ..Palette::default()
+        };
+        let of = |name: &str, palette: &Palette| mean_color_in(name, palette).expect(name);
+        let shades = (0..cubara_voxel::LEAF_SHADES).map(|k| of(&format!("oak_leaves~{k}"), &wood));
+        let shades: Vec<[f32; 3]> = shades.collect();
+        let own = of("oak_leaves", &Palette::default());
+        for c in 0..3 {
+            let mean = shades.iter().map(|shade| shade[c]).sum::<f32>() / shades.len() as f32;
+            assert!((mean / own[c] - 1.0).abs() < 0.02, "{shades:?} for {own:?}");
+        }
+        for (k, shade) in shades.iter().enumerate() {
+            assert!(!shades[..k].contains(shade), "shade {k} is there twice");
+        }
+        for name in ["grass_top", "grass_side", "oak_log_side"] {
+            let (field, floor) = (of(name, &Palette::default()), of(name, &wood));
+            assert_ne!(field, floor, "{name}");
+            assert_eq!(Some(field), mean_color(name), "{name}");
+        }
+    }
+
     /// **The rock's textures are the table's colours** (`cubara_voxel::rock`,
     /// `docs/PHASE3_ARCHITECTURE.md` §12.21.9): each colour has its texture,
     /// whose mean is that colour to within two steps of 255 a channel, so

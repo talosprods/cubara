@@ -282,19 +282,16 @@ mod tests {
                     let turned = (v(1) - v(0)).cross(v(2) - v(0));
                     assert!(turned.dot(out) > 0.0, "crown {k}: a face looks inwards");
                 }
-                let top = model
-                    .vertices
-                    .iter()
-                    .map(|v| v.position[1])
-                    .fold(0.0, f32::max);
-                let tall = crown.trunk().1 + crown.rows().1;
-                assert!(
-                    (tall as f32 - top).abs() <= 1.0,
-                    "crown {k}: {top} of {tall}"
-                );
-                let wide = |v: &TreeVertex| v.position[0].max(v.position[2]) - 1.0;
-                let wide = model.vertices.iter().map(wide).fold(0.0, f32::max);
-                assert!(crown.reach() as f32 - wide <= 1.0, "crown {k}: {wide} wide");
+                // From the trunk's foot to its boxes' top, and as wide as they are.
+                for a in 0..3 {
+                    let foot = if a == 1 { crown.trunk().1 - 1 } else { 0 };
+                    let lo = boxes.iter().map(|b| b.lo[a] + foot).min().expect("a box");
+                    let hi = boxes.iter().map(|b| b.hi[a] + foot).max().expect("a box");
+                    let at = || model.vertices.iter().map(|v| v.position[a]);
+                    let own = [at().fold(f32::MAX, f32::min), at().fold(f32::MIN, f32::max)];
+                    let lo = if a == 1 { 0 } else { lo };
+                    assert_eq!(own, [lo as f32, hi as f32], "crown {k} along {a}");
+                }
             }
         }
     }

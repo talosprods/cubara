@@ -49,12 +49,16 @@ fn sample(setup: &Setup) -> Vec<TreeSite> {
 
 /// `site` as the game draws it with the model whose outline is off `by` so much, its foot
 /// at `foot`: turned, in its green and as far in the ground as its trunk is shorter than
-/// the model's.
-fn boxes(setup: &Setup, site: TreeSite, by: u32, foot: i32) -> DrawnTree {
+/// the model's; with its `trunk` or without.
+fn boxes(setup: &Setup, site: TreeSite, by: u32, foot: i32, trunk: bool) -> DrawnTree {
     let layer_of = |name: &str| setup.layer_of(name);
     let shapes = cubara_render::TreeShapes::of(&setup.structures);
     let mut models = models(&setup.registry, &setup.structures, &layer_of, by);
     let mut model = models.swap_remove(shapes.shape(site.height, site.look));
+    if !trunk {
+        // Its last four faces.
+        model.indices.truncate(model.indices.len() - 4 * 6);
+    }
     for v in &mut model.vertices {
         let turned = |[x, z]: [f32; 2]| (0..site.look.turn).fold([x, z], |[x, z], _| [-z, x]);
         let ([x, y, z], [nx, ny, nz]) = (v.position, v.normal);
@@ -69,14 +73,13 @@ fn boxes(setup: &Setup, site: TreeSite, by: u32, foot: i32) -> DrawnTree {
     model_tree(setup, &model, at)
 }
 
-/// The faces of leaves, and of the dark under them, of level 3's own mesh over the square
-/// `site` stands in.
+/// The faces of leaves of level 3's own mesh over the square `site` stands in.
 fn square(setup: &Setup, snapshot: &WorldSnapshot, land: &FactsCache, site: TreeSite) -> DrawnTree {
     let green = match site.look.shade {
         0 => "oak_leaves".to_string(),
         k => format!("oak_leaves~{k}"),
     };
-    let worn = [green.as_str(), "oak_leaves~4"].map(|n| setup.layer_of(n));
+    let worn = setup.layer_of(&green);
     let layer_of = |name: &str| setup.layer_of(name);
     let lo = [site.x, site.z].map(|v| (v.div_euclid(SQUARE) * SQUARE) as f32);
     let hi = lo.map(|v| v + SQUARE as f32);
@@ -108,11 +111,7 @@ fn square(setup: &Setup, snapshot: &WorldSnapshot, land: &FactsCache, site: Tree
                     .map(|c| Vec3::new(c.x.clamp(lo[0], hi[0]), c.y, c.z.clamp(lo[1], hi[1]))),
                 ..quad
             };
-            if worn.contains(&layer)
-                && of_the_square(0, 0)
-                && of_the_square(2, 1)
-                && cut.area() > 0.0
-            {
+            if layer == worn && of_the_square(0, 0) && of_the_square(2, 1) && cut.area() > 0.0 {
                 quads.push(cut);
             }
         }
@@ -149,7 +148,9 @@ fn a_tree_ends_as_its_next_form() {
             let [x, z] = [site.x, site.z].map(|v| v.div_euclid(w) * w);
             setup.gen.cell_top(x, z, w) + 1
         };
-        // What the game stands there at the two levels, on each level's own ground.
+        // What the game stands there at the two levels, each on its own level's ground; and
+        // the nearer one has gone up or down with it to the next one's by the time it is
+        // handed over (#433).
         for (level, fewer) in [(1, false), (2, true)] {
             let node = node_under(&setup, level, site);
             let placed = node_trees(&snapshot, node, setup.tree_blocks(), None, None)
@@ -162,18 +163,17 @@ fn a_tree_ends_as_its_next_form() {
                 (site.look, site.height)
             );
             assert_eq!(placed.site.base, ground(1 << level));
+            if level == 1 {
+                assert_eq!(placed.site.base + placed.morph, ground(4), "{site:?}");
+            }
         }
 
         // 288 blocks.
-        let near = boxes(&setup, site, NEAR_BY, ground(2));
-        let wide = boxes(&setup, site, WIDE_BY, ground(4));
+        let near = boxes(&setup, site, NEAR_BY, ground(4), true);
+        let wide = boxes(&setup, site, WIDE_BY, ground(4), true);
         let c = compare_trees(site, &near, &wide);
-        let step = (ground(4) - ground(2)) as f32;
-        assert_eq!(c.foot, step, "{site:?} stands on another ground");
-        assert!(
-            (c.top - step).abs() <= 1.0,
-            "{site:?} is not its own height"
-        );
+        assert_eq!(c.foot, 0.0, "{site:?} stands on another ground");
+        assert!(c.top.abs() <= 1.0, "{site:?} is not its own height");
         for view in &c.views {
             worst[0] = worst[0].max(view.xor / view.area);
         }
@@ -184,7 +184,8 @@ fn a_tree_ends_as_its_next_form() {
         let crown = crowns.get(site.look);
         let mean_top = (site.base + site.height + crown.mean_top()) as f32;
         assert_eq!(square.top(), mean_top, "{site:?}: the square's top");
-        worst[2] = worst[2].max(colours_apart(&wide, &square));
+        let leaves = boxes(&setup, site, WIDE_BY, ground(4), false);
+        worst[2] = worst[2].max(colours_apart(&leaves, &square));
     }
     println!(
         "at 288: outline {:.3}, colour {:.2}/255; at 512: colour {:.2}/255",
