@@ -371,13 +371,18 @@ mod tests {
         }
     }
 
-    /// A lamp has the colour of fire and is as bright as noon on level ground
-    /// (`docs/LIGHT.md` §6.4), so a level is worth the same of either light.
+    /// A lamp has the colour of fire, what it lights is 1.6 times as bright as
+    /// noon on level ground, and its flame as bright as noon (`docs/LIGHT.md`
+    /// §6.4): brighter, and the flame burns out to yellow.
     #[test]
-    fn a_lamp_is_the_colour_of_fire_and_as_bright_as_noon() {
+    fn a_lamp_lights_in_the_colour_of_fire_and_its_flame_is_as_bright_as_noon() {
         let source = lamp_wgsl();
-        let colour = source.split_once("const LAMP_COLOUR: vec3<f32> = vec3<f32>(");
-        let (numbers, _) = colour.and_then(|c| c.1.split_once(')')).expect("a colour");
+        let after = |name: &str, end: char| {
+            let from = source.split_once(name).map(|c| c.1);
+            from.and_then(|c| c.split_once(end)).expect("a number").0
+        };
+        let numbers = after("const LAMP_COLOUR: vec3<f32> = vec3<f32>(", ')');
+        let flame: f32 = after("const FLAME: f32 = ", ';').parse().expect("a share");
         let numbers = numbers.split(',').map(|n| n.trim().parse::<f32>());
         let numbers: Vec<f32> = numbers.collect::<Result<_, _>>().expect("numbers");
         let [r, g, b] = numbers[..] else {
@@ -386,7 +391,12 @@ mod tests {
         assert!(r > g && g > b, "{numbers:?} is not the colour of fire");
         let bright = |c: glam::Vec3| c.dot(glam::vec3(0.2126, 0.7152, 0.0722));
         let noon = crate::aggregate::face_light(glam::Vec3::Y, &crate::Sky::at(0.5));
-        let share = bright(glam::vec3(r, g, b)) / bright(noon);
-        assert!((0.93..1.07).contains(&share), "{share} of noon's light");
+        let lit = bright(glam::vec3(r, g, b)) / bright(noon);
+        assert!((1.5..1.7).contains(&lit), "{lit} times noon's light");
+        let flame = flame * lit;
+        assert!(
+            (0.93..1.07).contains(&flame),
+            "a flame of {flame} times noon's"
+        );
     }
 }
