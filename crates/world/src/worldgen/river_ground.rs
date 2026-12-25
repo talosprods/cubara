@@ -189,24 +189,26 @@ impl Reach {
     #[cfg(test)]
     pub fn climb(&self, sv: f64, lo: [f64; 2], hi: [f64; 2]) -> Climb {
         let all: Vec<u32> = (0..self.segs.len() as u32).collect();
-        self.climb_among(&all, sv, lo, hi, 1.0)
+        self.climb_among(&all, sv, lo, hi, None)
     }
 
     /// [`climb`](Self::climb) over the segments `among` (ascending indices of a
-    /// superset of those within [`PAD`] of the rectangle): the same list. A climb rises
-    /// at least `least` of what it costs ([`least_rise`]).
+    /// superset of those within [`PAD`] of the rectangle): the same list. `rock` is the
+    /// rock world's stack and its tilt at the middle of the cell.
     pub fn climb_among(
         &self,
         among: &[u32],
         sv: f64,
         lo: [f64; 2],
         hi: [f64; 2],
-        least: f64,
+        rock: Option<(&Stack, i64)>,
     ) -> Climb {
-        let mut idx = Vec::new();
-        let (mut low_of, mut reads) = (Vec::new(), Vec::new());
+        let (mut idx, mut reads) = (Vec::new(), Vec::new());
+        // Of each kept: the least mark it gives a column, its place in `idx`, its line's mark.
+        let mut order: Vec<(f64, u32, f64)> = Vec::new();
+        let (mut from_least, mut e0_most) = (f64::MAX, 0.0f64);
         for &i in among {
-            let (i, s) = (i as usize, &self.segs[i as usize]);
+            let s = &self.segs[i as usize];
             let d = s.distance_at_least(lo, hi);
             if d > PAD {
                 continue;
@@ -215,22 +217,25 @@ impl Reach {
             if (s.wet && e < NEAR_REACH) || (s.bed && e <= 0.0) {
                 reads.push(idx.len() as u32);
             }
-            let line = s.h.min(s.h - s.g * s.len);
-            low_of.push(least_height(line, BANK_RISE * sv, e, s.e0, least));
-            idx.push(i as u32);
-        }
-        let mut order: Vec<u32> = (0..idx.len() as u32).collect();
-        order.sort_by(|&a, &b| low_of[a as usize].total_cmp(&low_of[b as usize]));
-        let (mut h_least, mut e0_most) = (f64::MAX, 0.0f64);
-        for &i in &idx {
-            let s = &self.segs[i as usize];
-            h_least = h_least.min(s.h.min(s.h - s.g * s.len));
+            let from = mark(s.h.min(s.h - s.g * s.len), rock);
+            from_least = from_least.min(from);
             e0_most = e0_most.max(s.e0);
+            let low = from + bank(BANK_RISE * sv, e, s.e0);
+            order.push((low, idx.len() as u32, from));
+            idx.push(i);
         }
+        // Few are looked at before the rest can give nothing lower: only the first are sorted.
+        let sorted = order.len().min(SORTED);
+        let by_low = |a: &(f64, u32, f64), b: &(f64, u32, f64)| a.0.total_cmp(&b.0);
+        if sorted < order.len() {
+            order.select_nth_unstable_by(sorted, by_low);
+        }
+        order[..sorted].sort_unstable_by(by_low);
         let ord = order
             .iter()
-            .map(|&k| {
+            .map(|&(low, k, from)| {
                 let s = &self.segs[idx[k as usize] as usize];
+                let (r2, ci) = s.slope(sv);
                 Near1 {
                     x: s.x,
                     z: s.z,
@@ -238,51 +243,58 @@ impl Reach {
                     dz: s.dz,
                     len: s.len,
                     hw: s.hw,
-                    low: low_of[k as usize],
+                    low,
+                    from,
                     h: s.h,
                     g: s.g,
-                    h_least: s.h.min(s.h - s.g * s.len),
                     e0: s.e0,
-                    r2: s.slope(sv).0,
-                    ci: s.slope(sv).1,
+                    r2,
+                    ci,
                     k,
                 }
             })
             .collect();
         Climb {
             sv,
-            least,
             idx,
             reads,
             ord,
-            h_least,
+            sorted,
+            from_least,
             e0_most,
+            tilt: rock.map(|(stack, tilt)| (tilt, stack.inverses().map(|v| v as f64 / 65_536.0))),
             last: std::sync::atomic::AtomicU32::new(u32::MAX),
         }
     }
 }
+
+/// How many segments of a [`Climb`]'s list are put in order; the rest stand behind them as
+/// they come.
+const SORTED: usize = 128;
 
 /// The steepness of one 32-block cell and what it makes of every segment of a
 /// [`Reach`] (made by [`Reach::climb`] and read with the same reach).
 #[derive(Debug)]
 pub struct Climb {
     sv: f64,
-    /// The least a climb rises, as a share of its cost ([`least_rise`]).
-    least: f64,
     /// The segments of the reach this climb reads.
     idx: Vec<u32>,
     /// Positions in `idx` of the wet segments within [`NEAR_REACH`] of the cell and
     /// the dry beds that reach it, in `idx` order: what the channel, the bank's lift
     /// and a dry bed are read from.
     reads: Vec<u32>,
-    /// The lowest height any segment of the list gives a column, before the cell's
-    /// own bank (blocks), and the greatest `e0` of the list: what a column's reach
-    /// is bounded by ([`Climb::reach_for`]).
-    h_least: f64,
+    /// The lowest [`mark`] of any segment's line, and the greatest `e0` of the list:
+    /// what a column's reach is bounded by ([`Climb::reach_for`]).
+    from_least: f64,
     e0_most: f64,
-    /// What a column's pass over the list reads of each segment, in `order`, side by
-    /// side in memory.
+    /// What a column's pass over the list reads of each segment, side by side in memory:
+    /// the first `sorted` in the order of the least they can give, the rest behind them,
+    /// none of which can give less.
     ord: Vec<Near1>,
+    sorted: usize,
+    /// The rock's tilt the marks of the list were taken at, and the least and the most a
+    /// block of height costs in it ([`Stack::inverses`]).
+    tilt: Option<(i64, [f64; 2])>,
     /// The segment (an index into the reach) that won the point asked last: where
     /// the next search starts (a speed, never a result: the winner does not depend
     /// on the order).
@@ -298,10 +310,11 @@ struct Near1 {
     dz: f64,
     len: f64,
     hw: f64,
+    /// The least [`mark`] it gives a column of the cell, and that of its line's lowest point.
     low: f64,
+    from: f64,
     h: f64,
     g: f64,
-    h_least: f64,
     e0: f64,
     r2: f64,
     ci: f64,
@@ -309,13 +322,13 @@ struct Near1 {
 }
 
 impl Climb {
-    /// **How far from a segment's channel edge a column can still be pulled to
-    /// under `ceiling`** (blocks): the bank rises by `BANK_RISE * sv * e^2 / (e +
-    /// e0)` at `e` from the edge, never less than from a line at the list's
-    /// lowest height plus the lift; a segment further than this offers nothing
-    /// below `ceiling`. A bound, **exact** to drop by (`inf` where it is not one).
-    fn reach_for(&self, ceiling: f64) -> f64 {
-        let t = (ceiling - self.h_least + BOUND_SLACK) / self.least - BANK_LIFT;
+    /// **How far from a segment's channel edge a climb of `cost` still comes** (blocks): the
+    /// bank costs [`bank`] at `e` from the edge, the lift and more with every block. What a
+    /// climb from the list's lowest line may cost at most to end under what is held: a
+    /// segment further than this offers nothing below it. A bound, **exact** to drop by
+    /// (`inf` where it is not one).
+    fn reach_for(&self, cost: f64) -> f64 {
+        let t = cost - BANK_LIFT;
         let a = BANK_RISE * self.sv;
         if a.is_nan() || a <= 1e-9 {
             return f64::INFINITY;
@@ -325,6 +338,16 @@ impl Climb {
         }
         (t + (t * t + 4.0 * a * t * self.e0_most).sqrt()) / (2.0 * a) * (1.0 + 1e-9) + 1e-6
     }
+
+    /// How much a height's [`mark`] at a point lies over the one the list was made with, at
+    /// least and at whatever height: the rock's tilt there is not quite the cell's.
+    fn apart(&self, rock: Option<(&Stack, i64)>) -> f64 {
+        let (Some((own, [least, most])), Some((_, tilt))) = (self.tilt, rock) else {
+            return 0.0;
+        };
+        let higher = (own - tilt) as f64 / 256.0;
+        higher * if higher > 0.0 { least } else { most }
+    }
 }
 
 /// How far from a wet channel's edge a column knows it (`Raised::near`), blocks:
@@ -333,21 +356,26 @@ pub const NEAR_REACH: f64 = 28.0;
 
 /// Margin on a bound, blocks, so that rounding never makes a bound exceed the thing it bounds:
 /// that of floats in two ways of working out the same distance, and that of a climb through the
-/// rock, which takes the line, the cost and its end down to 1/256 block.
-const BOUND_SLACK: f64 = 3.0 / 256.0 + 1e-6;
+/// rock, which takes its cost down to 1/256 block.
+const BOUND_SLACK: f64 = 1.0 / 256.0 + 1e-6;
 
-/// The least a climb rises anywhere, as a share of what it costs: all of it in the plain world,
-/// in the rock's the hardness of the softest layer.
-fn least_rise(rock: Option<&Stack>) -> f64 {
-    rock.map_or(1.0, |stack| 65_536.0 / stack.max_inverse() as f64)
+/// **Where the height `h` stands on the scale a climb is paid on** (blocks), at one tilt of the
+/// rock: a climb of `cost` from a line ends at `h` or over it exactly where the line's mark and
+/// the cost come to the mark of `h`, which is what [`Stack::up`] works out. So climbs through
+/// the rock are compared without going up them. In the plain world a block of height costs a
+/// block and the mark is the height.
+#[inline]
+fn mark(h: f64, rock: Option<(&Stack, i64)>) -> f64 {
+    rock.map_or(h, |(stack, tilt)| {
+        stack.r((h * 256.0).floor() as i64 - tilt) as f64 / (65_536.0 * 256.0)
+    })
 }
 
-/// The least a segment gives a place `e` from its channel, whose line lies at `line` or
-/// higher: never over what [`Reach::pull`] gives there. `rise` is the bank's
-/// ([`BANK_RISE`] times the steepness), `least` the climb's [`least_rise`].
+/// What the bank costs at `e` from the channel's edge (blocks): the lift and
+/// `rise * e^2 / (e + e0)`, `rise` being [`BANK_RISE`] times the steepness.
 #[inline]
-fn least_height(line: f64, rise: f64, e: f64, e0: f64, least: f64) -> f64 {
-    line + least * (BANK_LIFT + rise * e * e / (e + e0)) - BOUND_SLACK
+fn bank(rise: f64, e: f64, e0: f64) -> f64 {
+    BANK_LIFT + rise * e * e / (e + e0)
 }
 
 #[cfg(test)]
@@ -422,7 +450,7 @@ impl Reach {
         // further down, the steeper the line.
         let b = (a + (r2 + q2 * (ci - 1.0)).sqrt()).clamp(0.0, s.len);
         let e = ((q2 + (a - b) * (a - b)).sqrt() - s.hw).max(0.0);
-        let cost = BANK_LIFT + BANK_RISE * sv * e * e / (e + s.e0);
+        let cost = bank(BANK_RISE * sv, e, s.e0);
         Some(climbed(s.h - s.g * b, cost, rock))
     }
 
@@ -459,17 +487,29 @@ impl Reach {
             }
             return best;
         }
+        // The mark a segment's least must stay under to give the point no more than `up`.
+        let apart = climb.apart(rock);
+        let beyond = |up: f64| {
+            if up == f64::MAX {
+                return f64::INFINITY; // Nothing is held yet.
+            }
+            mark(up + 1.0 / 256.0, rock) + BOUND_SLACK - apart
+        };
         let hint = climb.last.load(Relaxed);
         if (hint as usize) < self.segs.len() {
             if let Some(p) = self.pull(&self.segs[hint as usize], climb.sv, x, z, rock) {
                 consider(hint, p, &mut up, &mut best);
             }
         }
-        let mut reach = climb.reach_for(up);
+        let mut most = beyond(up);
+        let mut reach = climb.reach_for(most - climb.from_least);
         let rise = BANK_RISE * climb.sv;
-        for o in &climb.ord {
-            if o.low >= up {
-                break;
+        for (n, o) in climb.ord.iter().enumerate() {
+            if o.low >= most {
+                if n < climb.sorted {
+                    break;
+                }
+                continue;
             }
             let (px, pz) = (x - o.x, z - o.z);
             let a = px * o.dx + pz * o.dz;
@@ -488,15 +528,15 @@ impl Reach {
             // What the segment gives at best here, from its lowest point and
             // its nearest: not under what is held, so no more of it.
             let en = (n2.sqrt() - o.hw).max(0.0);
-            if least_height(o.h_least, rise, en, o.e0, climb.least) >= up {
+            if o.from + bank(rise, en, o.e0) >= most {
                 continue;
             }
             let b = (a + (o.r2 + q2 * (o.ci - 1.0)).sqrt()).clamp(0.0, o.len);
             let e = ((q2 + (a - b) * (a - b)).sqrt() - o.hw).max(0.0);
-            let cost = BANK_LIFT + rise * e * e / (e + o.e0);
-            let p = climbed(o.h - o.g * b, cost, rock);
+            let p = climbed(o.h - o.g * b, bank(rise, e, o.e0), rock);
             if consider(gi, p, &mut up, &mut best) {
-                reach = climb.reach_for(up);
+                most = beyond(up);
+                reach = climb.reach_for(most - climb.from_least);
             }
         }
         if best != NO_SEG {
@@ -1275,11 +1315,11 @@ impl Rivers {
             f64::from(cell.0 * CELL) + f64::from(CELL) / 2.0,
             f64::from(cell.1 * CELL) + f64::from(CELL) / 2.0,
         );
-        let least = least_rise(steep.rock());
+        let rock = self.rock_at(mx as i32, mz as i32);
         let near = self.steep.as_ref().expect("lines are in reach");
         let among = self.grid.near(lo, hi);
         self.reach
-            .climb_among(&among, steep.steep(near, 3, mx, mz, 1.0), lo, hi, least)
+            .climb_among(&among, steep.steep(near, 3, mx, mz, 1.0), lo, hi, rock)
     }
 
     /// [`wet_cell`](Self::wet_cell) over every segment of the reach: the rule's

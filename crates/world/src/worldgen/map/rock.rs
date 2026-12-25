@@ -370,6 +370,13 @@ impl Stack {
         *self.inv.iter().max().expect("layers")
     }
 
+    /// The least and the most a block of height costs anywhere, 16.16: in the hardest and
+    /// the softest layer, or in the plain rock beyond the table.
+    pub fn inverses(&self) -> [i64; 2] {
+        let all = || self.inv.iter().copied().chain([ONE]);
+        [all().min().unwrap_or(ONE), all().max().unwrap_or(ONE)]
+    }
+
     /// Where a climb of `cost` (1/256 block of the plain world) from height `h`
     /// ends, in the stack tilted by `tilt` (all 1/256 block). Never below `h`;
     /// rises with `h` and with `cost`.
