@@ -1804,11 +1804,7 @@ fn a_floor_comes_down_little_by_little() {
         let (most, at) = seen.sheer;
         eprintln!("{}: by {:.1} at {at:?}", c.what, f64::from(most) / 256.0);
         assert!(most > 256, "{}: no floor comes down there", c.what);
-        assert!(
-            most <= (COMES_DOWN + 1) * 256,
-            "{}: {most} at {at:?}",
-            c.what
-        );
+        assert!(most <= 3 * 256, "{}: {most} at {at:?}", c.what);
     });
 }
 

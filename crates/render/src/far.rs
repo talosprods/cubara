@@ -3819,8 +3819,8 @@ mod tests {
             let patch = (origin, 8.0, 40.0);
             let mut stay = [0; 4];
             for (n, top) in [983, 984, 985, 1_200].into_iter().enumerate() {
-                for k in 0..32 * 32 {
-                    let quad = unit_top(k % 32, k / 32, top);
+                for (i, j) in (0..32).flat_map(|i| (0..32).map(move |j| (i, j))) {
+                    let quad = unit_top(i, j, top);
                     let wall = FarFace {
                         dir: FarDir::PosX,
                         i1: quad.i0,
