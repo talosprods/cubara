@@ -452,8 +452,8 @@ impl Sky {
     pub fn at(t: f32) -> Lighting;
     /// 10:04 in the morning: where today's fixed sun stands on the path.
     pub const REFERENCE: f32 = 0.419_931_6;
-    /// What the hour does to a colour that is written down for daylight (the water's haze): a colour a channel, exactly 1 for `Lighting::default()`.
-    pub fn over_daylight(now: &Lighting) -> Vec3;      // face_light(up, now) / face_light(up, default)
+    /// What the hour does to a colour of the water that is written down for daylight (its haze): a factor a channel, exactly 1 for `Lighting::default()`.
+    pub fn over_daylight(now: &Lighting) -> Vec3;      // water_light(up, now) / water_light(up, default)
 }
 ```
 
@@ -608,8 +608,10 @@ No rain, and no rule asks about them: nobody decided that.
 | A pixel of sky | The finished one, carried on by the wind | 1 sample |
 | Memory | | 24 MB; without clouds 8 |
 
-A third map is drawn while two show: the clouds of the moment at which it will have taken over whole. So nothing jumps when the maps change places. After a jump of the clock (a night slept through) one is drawn in a hurry, in 64 frames, and the old ones show until it is there.
-With the clock standing still nothing is drawn after the first map. A picture (`--screenshot`, a golden) draws the whole map of its moment first.
+A third map is drawn while two show: the clouds of the moment at which it will have taken over whole. So nothing jumps when the maps change places.
+**The first map comes up out of the clear sky**, as it would out of a map without clouds: 88 frames after the clouds are switched on, and in 4 s. **After a jump of the clock** (a night slept through) the clouds that show stay where they are, as if that time had not been, and go over into the new moment's in the same way; the air has the new hour's colours at once.
+While one sky goes over into another like that, the finished one is drawn four times as often: at its usual pace the clouds would come up in some 15 steps [C].
+With the clock standing still the first map is there at once, and nothing is drawn after it. A picture (`--screenshot`, a golden) draws the whole map of its moment first.
 
 **Under the horizon** the map has nothing of its own: it would repeat its edge, and run the light round a low sun straight down in a column. A pixel there takes the haze's colour instead, over the same 0.03 the light round the sun ends in. It works that colour out itself; land covers nearly all of those pixels.
 
@@ -621,7 +623,7 @@ The sky is drawn as the octahedron its map is laid flat from, so the place on th
 **Rejected.** *Looking through the clouds in every pixel*: some 250 samples where 1 does. *A painted sky, or a few*: one sun, one hour, and the same clouds every day. *Flat pictures that slide by*: no lit side and no dark one, and smeared at the horizon. *The whole map in one frame*: 250 million samples at once, every 4 s, is a stutter.
 *Flat blocks, as the classic game has, and the same clouds in large pixels*: both were made and laid beside this one, and the owner's words point here.
 
-**The setting** is the sky's (`--sky flat|clear|clouds`, `[S]` among the options): flat is the haze's one colour behind the sun, the moon and the stars, clear is all of §7.3, and clouds is all of it.
+**The setting** is the sky's (`[S]` among the options; `--sky flat|clear|clouds` asks for one until that key makes another choice, and is never saved): flat is the haze's one colour behind the sun, the moon and the stars, clear is all of §7.3, and clouds is all of it.
 **Until somebody chooses it goes with the far terrain's quality: clouds from Medium up, clear below** (`SkyDetail::of`). Low is what a machine gets that has nothing to spare. The gate stands there on the M3, its tightest eye 1 to 2% over 1,000 frames a second [R ¹⁴³], and its sky has to cost what it cost before there were clouds.
 It is one sky all the same: without clouds the same shaders are built with the clouds' part left out, and no map of them is made.
 
