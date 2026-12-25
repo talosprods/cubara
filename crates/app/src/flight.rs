@@ -3705,6 +3705,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Numbers for a flight that is worked out and never flown: its start lies in the rock
+    /// of the game's land. What loads the land flies [`over_the_start`].
     fn flight() -> Flight {
         Flight {
             hour: None,
@@ -3725,6 +3727,23 @@ mod tests {
         }
     }
 
+    /// [`flight`] from a little over the ground where the game's world starts, without the
+    /// far terrain, which takes minutes to generate in a debug build.
+    ///
+    /// **Over the ground wherever that lies**, as the gate's flights start: a height
+    /// chosen on the old land came to lie 126 blocks under the game's. An eye in whole
+    /// rock has nothing to load, so a test that waits for land there waits for good. Only
+    /// the tunnels that ran past that eye had hidden it, until the caves lay elsewhere
+    /// (#535).
+    fn over_the_start() -> Flight {
+        let ground = World::new().surface_height(0, 0) as f32;
+        Flight {
+            start: [0.0, ground + 24.0, 0.0],
+            quality: FarQuality::Off,
+            ..flight()
+        }
+    }
+
     /// **A settle draws no frame while the GPU has not finished the last**
     /// ([`Streamed::finish_frame`]). Nothing else holds an offscreen loop
     /// back, and on a software adapter -- CI's Windows runner -- the frames
@@ -3741,10 +3760,7 @@ mod tests {
     fn a_settle_draws_no_frame_before_the_gpu_finished_the_last() {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
-        let f = Flight {
-            quality: FarQuality::Off,
-            ..flight()
-        };
+        let f = over_the_start();
         let Some(mut live) = Streamed::new(&f, false) else {
             cubara_render::headless::skip_or_require_gpu(
                 "a_settle_draws_no_frame_before_the_gpu_finished_the_last",
@@ -5982,18 +5998,15 @@ mod tests {
     /// the renderer's own [`cubara_render::RenderWork`] for that frame, and
     /// the phases together lie inside the call. Run until a frame has
     /// uploaded nodes and an answer has asked for meshes, so it is not
-    /// vacuous. The far terrain off: its patches at the game's radius take
-    /// minutes to generate in a debug build, and its laps are the same
-    /// `Laps`. GPU-backed (the frame is the real one); without an adapter it
-    /// skips.
+    /// vacuous; once everything is loaded without that, nothing more comes,
+    /// and it fails there and then. The far terrain off: its laps are the
+    /// same `Laps`. GPU-backed (the frame is the real one); without an
+    /// adapter it skips.
     #[test]
     fn a_flight_frames_work_holds_the_renderers_own_split() {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
-        let f = Flight {
-            quality: FarQuality::Off,
-            ..flight()
-        };
+        let f = over_the_start();
         let Some(mut live) = Streamed::new(&f, false) else {
             cubara_render::headless::skip_or_require_gpu(
                 "a_flight_frames_work_holds_the_renderers_own_split",
@@ -6034,6 +6047,12 @@ mod tests {
             );
             uploaded += u64::from(r.uploaded_nodes);
             asked += work.count(crate::frame_work::Count::Asked);
+            assert!(
+                (uploaded > 0 && asked > 0) || !live.streamed(),
+                "everything is loaded: {asked} nodes were asked for and {uploaded} uploaded. \
+                 What does an eye at {:?} see?",
+                f.start
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
