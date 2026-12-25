@@ -60,7 +60,7 @@ fn one_tree_from_every_question() {
                 let coord = ChunkCoord::from_block(x, y, z);
                 let chunk = chunks
                     .entry(coord)
-                    .or_insert_with(|| world.chunk_at(coord, blocks));
+                    .or_insert_with(|| world.chunk_at(coord, blocks).expect("a tree is in it"));
                 let l = [x, y, z].map(|v| v.rem_euclid(16) as usize);
                 let there = chunk.get(l[0], l[1], l[2]);
                 assert!(

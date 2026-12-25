@@ -632,13 +632,12 @@ impl ParamsGpu {
             stone_color: m.stone.extend(1.0).to_array(),
             water_color: m.water.extend(1.0).to_array(),
             rock_color: std::array::from_fn(|k| {
-                let of = |at: usize| {
-                    m.rock
-                        .get(at)
-                        .copied()
-                        .unwrap_or(m.wood[at.min(ROCKS + 1) % ROCKS])
+                let colour = if k < ROCKS {
+                    m.rock[k]
+                } else {
+                    m.wood[k - ROCKS]
                 };
-                of(k).extend(1.0).to_array()
+                colour.extend(1.0).to_array()
             }),
             rock_mean: m.rock_mean.extend(1.0).to_array(),
             tint: *tint,
