@@ -807,10 +807,14 @@ fn running_water_is_in_the_light_of_its_cell() {
             sheet(Face::PosY, [0; 3], |v| v),
             over([0; 3]),
         ));
-        let seen = all.into_iter().map(|(what, mut node, eye)| {
+        let seen = all.into_iter().map(|(what, mut node, (at, look))| {
             let water = &mut node.water.as_mut().expect("water").mesh.vertices;
             water.iter_mut().for_each(|v| *v = v.with_sky(sky, sky));
             let corner = water[0];
+            // A [`pool`] is only eight blocks wide: from three over it one
+            // sees the sky past its edge, from one over it nothing but water.
+            let spreads = (SPREADING..SPREADING + 4).contains(&corner.flow().0);
+            let eye = (at - DVec3::Y * if spreads { 2.0 } else { 0.0 }, look);
             let light = mean_light(&frame(&mut renderer, vec![node], eye, whole(1.0)));
             (what, corner, light)
         });
