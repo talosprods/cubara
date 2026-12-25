@@ -13,11 +13,14 @@
 // **The vertices are the cover's own** (`cubara_voxel::LateCover`), a copy
 // of each rising top's four corners that the arena keeps behind the node's
 // own vertices (`ChunkArena::insert_covered`), not the vertices `mesh.wgsl`
-// draws: 16 bytes each, laid out as a `Vertex` in words 0 to 2 -- but the
-// tile fields carry the face's extent at every corner, and the corner bits
-// say which side of **the face** the corner is on (read off where it stands
-// in the mesher's quad, so the watertight pass's seal directions and splits
-// of issue #469 never reach here) -- and word 3 is the rise in whole blocks
+// draws: 16 bytes each, in **a layout of their own** in words 0 and 1
+// (`CoverVertex`: x:10 y:10 z:10 ao:2, then tex_layer:12 face:3 and the
+// face's extent along z and x, eight bits each, at every corner -- a
+// `Vertex` keeps its light there and no extent, docs/LIGHT.md §6.2) and a
+// `Vertex`'s word 2, but that its corner bits say which side of **the face**
+// the corner is on (read off where it stands in the mesher's quad, so the
+// watertight pass's seal directions and splits of issue #469 never reach
+// here) -- and word 3 is the rise in whole blocks
 // and, in its upper half, the texture layer the walls wear: the side of the
 // block whose top it is, as the risers of what replaces the node
 // (`cubara_voxel::WallLayers`). Only tops that rise have a copy; a face that does not, and a
@@ -120,7 +123,8 @@ fn cover_vertex(in: VsIn, part: u32) -> VsOut {
     );
     let ao_raw = (in.packed0 >> 30u) & 0x3u;
     let tex_layer = in.packed1 & 0xFFFu;
-    // The face's extent in blocks: along z (the u tile field) and x (v).
+    // The face's extent in blocks, along z and along x: the tile of a top
+    // runs along z, then x (`vertex_decode.wgsl`), a tile a block.
     let extent_z = f32((in.packed1 >> 15u) & 0xFFu);
     let extent_x = f32((in.packed1 >> 23u) & 0xFFu);
     let corner = (in.packed2 >> 16u) & 3u;

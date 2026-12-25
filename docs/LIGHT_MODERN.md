@@ -139,12 +139,12 @@ overlay-pass               as now
 Classic multiplies everything by the sky level. With a real shadow the sun must not be dimmed twice, and it must not end in a line:
 
 ```wgsl
-// sky: the curve's value, smooth. ambient, sun: face_light's two halves, flat. ao: as classic.
+// sky: the curve's value, smooth. ambient, sun: face_light's two halves, flat. ao, dark: as classic.
 let level = 15.0 + log2(sky) / 0.70823;                         // back from sky_curve, LIGHT.md §6.3
 let daylit = smoothstep(0.0, 12.0, level);                     // 1 at 12 and up, 0.74 at 8, 0.26 at 4, 0 at 0
-let shade = max(ambient * sky, CAVE_FLOOR * ambient / max3(ambient));
+let shade = max(ambient * sky, dark);
 let near  = ao * (shade + sun * daylit * shadow);
-let far   = ao * max((ambient + sun * ridge) * sky, CAVE_FLOOR * ambient / max3(ambient));   // classic
+let far   = ao * max((ambient + sun * ridge) * sky, dark);   // classic
 let lit   = mix(near, far, smoothstep(0.85, 0.95, m / REACH)); // m: §5.5; REACH: of the last map in use
 ```
 

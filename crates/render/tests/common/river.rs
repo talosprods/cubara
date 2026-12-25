@@ -483,7 +483,7 @@ fn lay(face: &WaterFace, meshes: &mut BTreeMap<[i32; 3], Mesh>) {
             0 => face.flow.0,
             way => way,
         };
-        let vertex = Vertex::new(at(0), at(1), at(2), 3, face.face, 0, 0, 0)
+        let vertex = Vertex::new(at(0), at(1), at(2), 3, face.face, 0)
             .with_drop((lattice[1] * 16 - high) as u32)
             .with_flow(way, face.flow.1)
             .with_foam(corner.foam)

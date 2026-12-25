@@ -200,6 +200,10 @@ struct App {
     /// `--swap-fade-ms N` (0: every swap at once, as before -- to see the
     /// two side by side, and the flights' A/B).
     swap_fade: std::time::Duration,
+    /// `--light off`: the world meshed without light, every face as bright
+    /// as under the open sky (`docs/LIGHT.md` step 7) -- the same binary
+    /// drawn both ways, to look at or measure.
+    light: bool,
     /// `--ring-schedule`'s voxel rings (issue #492) -- a diagnostic, for
     /// seeing and measuring where the levels of detail change. `None`: the
     /// quality's (`ring_schedule::Rings::at`).
@@ -802,7 +806,9 @@ impl ApplicationHandler for App {
             threads,
         )
         .with_rings(rings)
-        .with_transition(self.transition);
+        .with_transition(self.transition)
+        .with_light(self.light);
+        self.game.light_by(streaming.land());
         let mut far = far_streaming::FarStreaming::new(
             self.game.world().seed(),
             Arc::clone(self.game.world().maps()),
@@ -1033,6 +1039,7 @@ impl ApplicationHandler for App {
                                 .is_some()
                             {
                                 streaming.reset(renderer);
+                                self.game.light_by(streaming.land());
                             }
                             self.follow_screen();
                         }
@@ -1493,6 +1500,17 @@ fn main() {
             std::process::exit(2);
         })
     });
+    // `--light on|off`: the world in the light of the sky and of lamps, or
+    // as it was before there was light -- level 15 on every face, and light
+    // no reason to keep two faces apart (`docs/LIGHT.md` step 7). For the
+    // window, a benchmark and a screenshot from an eye; a flight draws the
+    // game's.
+    let light = time_flag("--light").is_none_or(|text| {
+        day::parse_on_off(text).unwrap_or_else(|| {
+            eprintln!("--light needs on or off");
+            std::process::exit(2);
+        })
+    });
     let day = time_flag("--day").map_or(0, |text| {
         text.parse::<u32>().unwrap_or_else(|_| {
             eprintln!("--day needs a whole number, 0 for the first day");
@@ -1764,7 +1782,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, cracks),
+                    (far_quad_scale, far_trees, light, cracks),
                     rings,
                     &eyes,
                     hour,
@@ -2008,7 +2026,7 @@ fn main() {
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, false),
+                    (far_quad_scale, far_trees, light, false),
                     // What is written to the settings is for each quality's own
                     // rings, whatever `--ring-schedule` says.
                     None,
@@ -2071,6 +2089,7 @@ fn main() {
                 hour,
                 cracks,
                 water_look,
+                light,
             },
             overlay,
             gpu_timing,
@@ -2160,6 +2179,7 @@ fn main() {
             far_trees,
             palette,
             water_look,
+            light,
         });
         // Static overlay text -- the pause menu or console, for a review
         // screenshot of `Hud::menu` with no window (`--screenshot menu.png
@@ -2206,6 +2226,7 @@ fn main() {
         transition,
         swap_fade,
         rings,
+        light,
         no_far_trees: !far_trees,
         water_look,
         present,

@@ -1998,7 +1998,7 @@ mod tests {
     fn the_shaders_find_a_sliding_nodes_slab_from_its_floor() {
         assert!(include_str!("shaders/morph.wgsl").contains("return round(y / 16.0) * 16.0;"));
         assert!(include_str!("shaders/mesh.wgsl")
-            .contains("morph_factor(on_lattice, node_floor(node_origin.y), morph_level)"));
+            .contains("morph_metric(on_lattice, node_floor(node_origin.y), morph_level)"));
         assert!(include_str!("shaders/trees.wgsl")
             .contains("let under = node_floor(origin.y) + in.instance_pos.y - 1.0;"));
     }
