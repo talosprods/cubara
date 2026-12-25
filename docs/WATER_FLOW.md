@@ -1258,7 +1258,8 @@ the drops (`Sheet::Mist` is there and nothing lays it in a world yet).
   the water below lies. A drop is gone once it is under the water again.
 - **What it is**: a square three quarters of a texel wide, one in four twice that, facing
   the eye, opaque, from the blue of a fall's streaks to that of its foam and never white,
-  lit by the light the water's top is lit by. It shrinks to nothing at the end of its
+  lit by the light the water's top is lit by, by as much of the daylight as reaches the
+  wall it is thrown from: dark in a cave, no glow at midnight. It shrinks to nothing at the end of its
   throw.
   Drawn in the main pass before the water, so water in front covers it.
 - **How far**: all of them to 16 blocks, fewer from there, none past 40. None at the far
