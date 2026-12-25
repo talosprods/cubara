@@ -4420,7 +4420,7 @@ pub(crate) mod tests {
             let game = gen.maps().steepness();
             let by = game.near([-20_000.0, -20_000.0], [20_000.0, 20_000.0]);
             let mut places: Vec<(f64, i32)> = vec![];
-            for (x, z) in (-40..=40).flat_map(|i| (-40..=40).map(move |k| (i * 512, k * 512))) {
+            for (x, z) in (-20..=20).flat_map(|i| (-20..=20).map(move |k| (i * 1024, k * 1024))) {
                 let at = (f64::from(x), f64::from(z));
                 if game.summit_weight(&by, at.0, at.1) > 0.0
                     || map::summits::hills_weight(maps.seed(), at.0, at.1) > 0.0

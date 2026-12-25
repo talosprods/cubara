@@ -5,8 +5,13 @@
 //! back up as a wall.
 //!
 //! Every property here has been seen to fail with a line no longer carried to the place that is
-//! pulled (`carried` in `river_ground.rs`), or with what its own text names.
+//! pulled (`carried` in `river_ground.rs`), and with what its own text names.
+//!
+//! **One making of the squares, three checks**: making them is most of the cost, so all that is
+//! asked of them shares them. Each check is a function named after what it holds, and
+//! [`a_flank_by_a_river_is_the_mountains`] runs them all, whichever fail.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -99,9 +104,28 @@ impl Flank {
     }
 }
 
-/// What `ask` says of every square: those of [`PLACES`], and [`EACH`] a summit by rule. Four are
-/// asked at a time.
-fn on_flanks<T: Send>(ask: impl Fn(&Flank) -> T + Sync) -> Vec<T> {
+/// What `ask` says of each of `all`, in their order, four at a time.
+fn of_each<T: Sync, U: Send>(all: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    let (next, said) = (AtomicUsize::new(0), Mutex::new(vec![]));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                let Some(one) = all.get(n) else {
+                    return;
+                };
+                let of_it = ask(one);
+                said.lock().expect("no check died").push((n, of_it));
+            });
+        }
+    });
+    let mut said = said.into_inner().expect("no check died");
+    said.sort_by_key(|&(n, _)| n);
+    said.into_iter().map(|(_, of_it)| of_it).collect()
+}
+
+/// The squares: those of [`PLACES`], and [`EACH`] a summit by rule where a river is in reach.
+fn flanks() -> Vec<Flank> {
     let mut worlds: Vec<Arc<Maps>> = vec![];
     let mut squares: Vec<(Arc<Maps>, (i32, i32), bool)> = vec![];
     for (_, maps, s) in of_each_kind() {
@@ -121,35 +145,43 @@ fn on_flanks<T: Send>(ask: impl Fn(&Flank) -> T + Sync) -> Vec<T> {
         let maps = worlds.iter().find(|w| w.seed() == seed).expect("a world");
         squares.push((maps.clone(), (x, z), true));
     }
-    let (next, said) = (AtomicUsize::new(0), Mutex::new(vec![]));
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| loop {
-                let n = next.fetch_add(1, Ordering::Relaxed);
-                let Some((maps, at, known)) = squares.get(n) else {
-                    return;
-                };
-                let flank = Flank::round(maps, *at);
-                assert!(flank.is_some() || !known, "no river at {at:?}");
-                if let Some(flank) = flank {
-                    let of_it = ask(&flank);
-                    said.lock().expect("no test died").push((n, of_it));
-                }
-            });
-        }
+    let made = of_each(&squares, |(maps, at, known)| {
+        let flank = Flank::round(maps, *at);
+        assert!(flank.is_some() || !known, "no river at {at:?}");
+        flank
     });
-    let mut said = said.into_inner().expect("no test died");
-    said.sort_by_key(|&(n, _)| n);
-    said.into_iter().map(|(_, of_it)| of_it).collect()
+    made.into_iter().flatten().collect()
+}
+
+#[test]
+fn a_flank_by_a_river_is_the_mountains() {
+    let flanks = flanks();
+    let checks: [(&str, fn(&[Flank])); 3] = [
+        ("at the reach", a_line_at_the_reach_pulls_nothing_down),
+        (
+            "on the flank",
+            a_flank_by_a_river_has_no_walls_and_no_stairs,
+        ),
+        (
+            "the search",
+            the_search_on_a_flank_is_the_full_one_and_short,
+        ),
+    ];
+    let mut failed = vec![];
+    for (what, check) in checks {
+        if catch_unwind(AssertUnwindSafe(|| check(&flanks))).is_err() {
+            failed.push(what);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
 /// **Where a river's reach ends the mountain goes on** ([`PAD`]): the last columns a line can
 /// pull lie on the maps' own ground, all but a few blocks, and the step to the next one is no
 /// wall. A bank that climbed at the land's steepness alone stood up to 200 blocks lower there
 /// than the flank it was cut in.
-#[test]
-fn a_line_at_the_reach_pulls_nothing_down() {
-    let said = on_flanks(|f| {
+fn a_line_at_the_reach_pulls_nothing_down(flanks: &[Flank]) {
+    let said = of_each(flanks, |f| {
         let (mut last, mut pairs) = (0, 0);
         let mut under = (0, String::new());
         let mut step = (0, String::new());
@@ -195,9 +227,8 @@ fn a_line_at_the_reach_pulls_nothing_down() {
 /// maps' ground is a slope the blocks have no wall, no column stands clear of its four
 /// neighbours, and the ground steps no more over the borders of the squares of 32 (the land's
 /// steepness is asked once for each) than beside them.
-#[test]
-fn a_flank_by_a_river_has_no_walls_and_no_stairs() {
-    let said = on_flanks(|f| {
+fn a_flank_by_a_river_has_no_walls_and_no_stairs(flanks: &[Flank]) {
+    let said = of_each(flanks, |f| {
         let mut wall = (0, String::new());
         let mut lone = (0, String::new());
         let mut stair = (0.0f64, String::new());
@@ -275,7 +306,7 @@ fn a_river_leaves_a_summit_its_top() {
     let mut lower = vec![];
     for (seed, maps, s) in of_each_kind() {
         let (top, x, z) = top_near(&maps, (s.x, s.z), s.foot as i32 / 4);
-        let round = 48;
+        let round = 32; // (`top_near` asks at every 32nd block.)
         let (min, max) = ([x - round, z - round], [x + round, z + round]);
         let gen = WorldGen::with_maps(maps_seed(seed), maps.clone()).tiled(min, max);
         let columns = (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| (x, z)));
@@ -302,9 +333,8 @@ fn a_river_leaves_a_summit_its_top() {
 /// the search passes by all but the few lines that can be the lowest. Without it one river cut
 /// through a ridge had every line of the square worked out: 306,393 climbs for one chunk's
 /// columns, where 6,000 is common.
-#[test]
-fn the_search_on_a_flank_is_the_full_one_and_short() {
-    let said = on_flanks(|f| {
+fn the_search_on_a_flank_is_the_full_one_and_short(flanks: &[Flank]) {
+    let said = of_each(flanks, |f| {
         let by = |i: i32, j: i32, how: How| {
             let plane = f.planes[Flank::index(i, j)];
             f.rivers.column_by(f.at[0] + i, f.at[1] + j, plane, how)
@@ -330,14 +360,18 @@ fn the_search_on_a_flank_is_the_full_one_and_short() {
     climbs.sort_unstable();
     weighed.sort_unstable();
     let n = climbs.len();
-    eprintln!(
+    let counts = format!(
         "{n} chunks: climbs {} at the middle, {} at most; lines weighed {} and {}",
         climbs[n / 2],
         climbs[n - 1],
         weighed[n / 2],
         weighed[n - 1]
     );
+    eprintln!("{counts}");
     assert!(n > 40 && climbs[n / 2] > 500, "no lines there: {climbs:?}");
-    assert!(climbs[n / 2] <= 6_000 && climbs[n - 1] <= 30_000);
-    assert!(weighed[n - 1] <= 50_000);
+    assert!(
+        climbs[n / 2] <= 6_000 && climbs[n - 1] <= 30_000,
+        "{counts}"
+    );
+    assert!(weighed[n - 1] <= 50_000, "{counts}");
 }
