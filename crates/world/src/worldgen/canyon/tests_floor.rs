@@ -1393,8 +1393,7 @@ fn lips(c: &Floored) -> Lips {
     for w in pools.windows(2) {
         let ((_, below), (lip, level)) = (w[0], w[1]);
         // The trunk's points nearest to the lip, one in each arm: from there the walk
-        // spreads. There is none where the lift is not whole. And where another river begins
-        // nothing lies below it: its first pool goes on with a ford of the one it runs into.
+        // spreads. There is none where the lift is not whole, or another river begins.
         let mut near: Vec<_> = places
             .iter()
             .filter_map(|(at, half)| Some(((along(block(at))? - lip).abs(), at, half)))
@@ -1406,8 +1405,7 @@ fn lips(c: &Floored) -> Lips {
             let apart = |(o, _): &(&[f64; 2], &f64)| {
                 (o[0] - at[0]).powi(2) + (o[1] - at[1]).powi(2) > 24.0 * 24.0
             };
-            let runs_up = |p| along(p).is_some_and(|a| (lip - 12..lip).contains(&a));
-            if arms.iter().all(apart) && disc(*at, 16.0).any(runs_up) {
+            if arms.iter().all(apart) {
                 arms.push((at, half));
             }
         }

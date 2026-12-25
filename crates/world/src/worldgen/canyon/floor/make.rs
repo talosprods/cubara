@@ -1119,35 +1119,12 @@ fn lattice(canyon: &Canyon, shape: &Shape, trunk: &[Seg]) -> Option<Lattice> {
     Some(out)
 }
 
-/// Where a branch begins that has pools of its own: how high the water it runs into stands
-/// there, blocks above the sea, and how far the nearest lip of that is, half blocks.
-#[derive(Clone, Copy, Debug)]
-struct Foot {
-    level: i32,
-    ford: i32,
-}
-
-impl Foot {
-    /// The same at the place counted `at` among `pools`.
-    fn at(at: f64, pools: &[Pool]) -> Option<Foot> {
-        let at = (2.0 * at).floor() as i32;
-        let above = pools.partition_point(|p| p.lip <= at);
-        let own = pools[..above].last()?;
-        let next = pools.get(above).map_or(i32::MAX, |p| p.lip - at);
-        Some(Foot {
-            level: own.level,
-            ford: (at - own.lip).min(next),
-        })
-    }
-}
-
 /// The pools of a river by its points `river` as `(its count, blocks; the river's level,
 /// blocks)`: one a block over the next, each from where the river has risen to it and at
 /// least `least` blocks after the one below. So the water never stands over the river's
-/// own, and under it only where the river falls faster than that. The lowest is as high as
-/// the river there, or for a branch no higher than the pool `on` which it runs into, and the
-/// same ford goes on in it.
-fn pools(mut river: Vec<(f64, f64)>, least: f64, on: Option<Foot>) -> Vec<Pool> {
+/// own, and under it only where the river falls faster than that. The lowest is `start`,
+/// or as high as the river there.
+fn pools(mut river: Vec<(f64, f64)>, least: f64, start: Option<i32>) -> Vec<Pool> {
     river.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
     // From the top down: the lowest the river is from here up.
     let mut low = f64::MAX;
@@ -1160,15 +1137,10 @@ fn pools(mut river: Vec<(f64, f64)>, least: f64, on: Option<Foot>) -> Vec<Pool> 
     for &(count, level) in river.iter().rev() {
         let (lip, level) = ((2.0 * count).floor() as i32, level.floor() as i32);
         let Some(below) = out.last().map(|p| p.level) else {
-            let on = on.unwrap_or(Foot {
-                level,
-                ford: i32::MAX,
-            });
             // Its lip lies out of the way, under its end.
             out.push(Pool {
-                // (A place is counted up to a step of the nodes further down than it is.)
-                lip: lip - on.ford.clamp(2 * ALONG, (0.5 * APART) as i32),
-                level: on.level.min(level),
+                lip: lip - (0.5 * APART) as i32,
+                level: start.map_or(level, |start| start.min(level)),
             });
             last = lip;
             continue;
@@ -1216,8 +1188,11 @@ pub(crate) fn make(
         }
         for (k, river) in rivers.into_iter().enumerate() {
             // A branch begins as high as the water it runs into stands there.
-            let on = count.mouth(k).and_then(|at| Foot::at(at, &pool));
-            pool.extend(pools(river, shape.pool, on));
+            let start = count.mouth(k).and_then(|at| {
+                let above = pool.partition_point(|p| f64::from(p.lip) <= 2.0 * at);
+                pool[..above].last().map(|p| p.level)
+            });
+            pool.extend(pools(river, shape.pool, start));
         }
         if pool.is_empty() {
             return None;

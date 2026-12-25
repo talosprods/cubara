@@ -10313,8 +10313,7 @@ one floor. Only from there on has it pools of its own, and an arm round an islan
 to the trunk at its head, has none at all: with a count of its own its pool stood three blocks over
 the trunk's with nothing between them, in 19 of 50 narrow canyons. And since the ways along two
 rivers are not as long, the count goes over from the one into the other between them: without that a
-lip jumped up or down at the seam and ended in the midst of the water. Where a branch's own count
-begins its first pool is the one it runs into, and a ford there goes on in it.
+lip jumped up or down at the seam and ended in the midst of the water.
 
 *A pool is no source.* It stands, and it heals as still water does, but in the rule of running
 water it has a class of its own that never makes a source (`Pool`, `WATER_FLOW.md` D4). As still
