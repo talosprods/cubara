@@ -1167,7 +1167,7 @@ mod tests {
                         let near = |salt: i64, far: f64| (hi01(hash(9, k, salt)) - 0.5) * 2.0 * far;
                         let (cx, cz) = (px + near(1, 120.0), pz + near(2, 120.0));
                         let n = [cx + near(3, REACH), cz + near(4, REACH)];
-                        if (n[0] - cx).hypot(n[1] - cz) > REACH {
+                        if (n[0] - cx).powi(2) + (n[1] - cz).powi(2) > REACH * REACH {
                             continue;
                         }
                         let at = [cx, cz].map(|v| v.floor() as i32);

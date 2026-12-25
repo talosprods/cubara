@@ -1881,7 +1881,7 @@ impl View<'_> {
         let between = std::cell::Cell::new([f64::MAX, f64::MIN]);
         let reach = FIT_REACH * SPACING[self.level];
         self.fit_nodes(fx, fz, |n| {
-            if !n.bad && (n.x - fx).hypot(n.z - fz) < reach {
+            if !n.bad && (n.x - fx).powi(2) + (n.z - fz).powi(2) < reach * reach {
                 let (h, [low, high]) = (n.h - n.lift + lift, between.get());
                 between.set([low.min(h), high.max(h)]);
             }
