@@ -553,7 +553,8 @@ fn a_border_is_bent_and_clean() {
     const SIDE: i32 = 256;
     /// The least columns a patch of one land in another has.
     const HANDFUL: usize = 16;
-    let (mut length, mut shortest, mut longest, mut least) = (0, 0, (0, [0; 2]), SIDE as usize);
+    let (mut length, mut shortest, mut longest) = (0, 0, (0, [0; 2]));
+    let mut loose = Vec::new();
     for seed in [7, 1_234] {
         let gen = WorldGen::new(seed).with_biomes(Arc::new(surfaces()));
         for [x, z] in borders(&gen, 12) {
@@ -603,21 +604,23 @@ fn a_border_is_bent_and_clean() {
                     }
                 }
                 if inside {
-                    least = least.min(size);
                     let [i, j] = [start as i32 % SIDE, start as i32 / SIDE];
-                    assert!(
-                        size > HANDFUL,
-                        "seed {seed}: {size} columns lie loose at {}, {}",
-                        x0 + i,
-                        z0 + j
-                    );
+                    loose.push((size, seed, x0 + i, z0 + j));
                 }
             }
         }
     }
+    loose.sort_unstable();
     eprintln!(
-        "{length} blocks of border for {shortest}, the longest straight run {longest:?}, the \
-         smallest loose patch {least} columns"
+        "{length} blocks of border for {shortest}, the longest straight run {longest:?}, {} loose \
+         patches: {:?}",
+        loose.len(),
+        &loose[..loose.len().min(12)]
+    );
+    assert!(
+        loose.first().is_none_or(|l| l.0 > HANDFUL),
+        "{:?}",
+        loose[0]
     );
     assert!(
         longest.0 <= 64,

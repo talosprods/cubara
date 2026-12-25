@@ -7,7 +7,8 @@ use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 
 use super::biome::{
-    bend_at, bend_node, patch_over, Air, Bend, BiomeId, Biomes, Surfaces, BEND_T, BEND_WET, NODE,
+    bend_at, bend_node, patch_over, Air, Bend, BiomeId, Biomes, Surfaces, BEND_T, BEND_WET, FINE,
+    NODE,
 };
 use super::canyon::floor::{FloorKind, Floors};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
@@ -299,7 +300,7 @@ fn the_nearest_biome_wins() {
     assert_eq!(at(2000, 490, flat), "b:warm");
     // Equal: the first by name.
     assert_eq!(at(1800, 450, flat), "a:wet");
-    // The bend decides where nothing else does, in sixteenths.
+    // The bend decides where nothing else does.
     assert_eq!(at(1800, 450, Bend { t: 1, ..flat }), "b:warm");
     // Where trees end: meadow if they would grow here at the sea's level,
     // tundra if not.
@@ -359,32 +360,42 @@ fn the_bend_is_small_and_without_steps() {
             }
         }
     }
-    eprintln!("bend: at most {most:?} sixteenths, and {step:?} from one column to the next");
+    let of = |v: i32| f64::from(v) / f64::from(FINE);
+    eprintln!(
+        "bend: at most {:.1} and {:.1}, from one column to the next {:.2}, {:.2} and {}",
+        of(most[0]),
+        of(most[1]),
+        of(step[0]),
+        of(step[1]),
+        step[2]
+    );
     // The points are 8 blocks apart and mixed: taken as they are, one column would stand
     // out of its row by eight times as much.
     assert!(
-        step[0] <= 12 && step[1] <= 4 && step[2] <= 40,
+        of(step[0]) <= 0.5 && of(step[1]) <= 0.2 && step[2] <= 40,
         "a step of {step:?}"
     );
-    assert!(most[0] <= BEND_T * 16 && most[1] <= BEND_WET * 16);
-    assert!(most[0] >= 8 * 16, "a bend of {} is none", most[0]);
+    assert!(most[0] <= BEND_T * FINE && most[1] <= BEND_WET * FINE);
+    assert!(most[0] >= 8 * FINE, "a bend of {} is none", of(most[0]));
 }
 
 /// **The air over a column is that of the four points round it, mixed** (§6.3): the
-/// climate in sixteenths at the height of the land before rivers and canyons cut it, and
-/// the bend. By hand, with fractions, from the maps: nothing of it may come in whole
-/// degrees or whole blocks, or the borders run along the steps.
+/// climate at the height of the land before rivers and canyons cut it, and the bend. By
+/// hand, with fractions, from the maps: nothing of it may come in whole degrees or whole
+/// blocks, or the borders run along the steps, and nothing may be rounded after the mix, or
+/// they fray.
 #[test]
 fn the_air_is_mixed_from_its_four_points() {
     let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
     let maps = gen.maps();
     let at = |i: i32, j: i32| -> [f64; 5] {
         let [x, z] = [i * NODE, j * NODE];
-        let [t_sl, swing, wet] = maps.climate_square(x, z).row(x, z).fine(x).map(f64::from);
+        let climate = maps.climate_square(x, z).row(x, z).fine(x);
+        let [t_sl, swing, wet] = climate.map(|v| f64::from(v * FINE / 16));
         let land = f64::from(maps.ground(x, z) + maps.canyon_lift(x, z)) / 256.0;
         let bend = bend_node(maps.seed(), x, z);
         let [t, wet_by, patch] = [bend.t, bend.wet, bend.patch].map(f64::from);
-        let colder = f64::from(LAPSE) * 16.0 * land.max(0.0) / 100.0;
+        let colder = f64::from(LAPSE * FINE) * land.max(0.0) / 100.0;
         [t_sl - colder + t, t_sl + t, swing, wet + wet_by, patch]
     };
     let (mut under_way, mut high, mut lifted) = (0, 0, 0);
@@ -400,14 +411,16 @@ fn the_air_is_mixed_from_its_four_points() {
                 + near[1][f] * u * (1.0 - v)
                 + near[2][f] * (1.0 - u) * v
                 + near[3][f] * u * v;
-            // Rounded at the points, and once after the mix.
+            // The cold of the height is rounded to a sixteenth at the points, the patches'
+            // value to a whole after the mix, and nothing else.
+            let most = [f64::from(FINE / 16), 0.0, 0.0, 0.0, 0.5][f];
             assert!(
-                (f64::from(made) - want).abs() <= 1.6,
+                (f64::from(made) - want).abs() <= most + 1e-3,
                 "field {f} at {x}, {z}: {made} for {want}"
             );
         }
         under_way += i32::from(u > 0.0 && v > 0.0);
-        high += i32::from(air.t_sl - air.t > 16 * 100);
+        high += i32::from(air.t_sl - air.t > FINE * 100);
         lifted += i32::from(maps.canyon_lift(x, z) > 0);
     }
     eprintln!("{under_way} between points, {high} high, {lifted} on a canyon's land");
@@ -544,7 +557,7 @@ fn a_fresh_generator_is_of_the_same_world() {
 #[test]
 fn what_is_certain_holds_under_every_bend() {
     let biomes = games().1;
-    let (t, wet) = (BEND_T * 16, BEND_WET * 16);
+    let (t, wet) = (BEND_T * FINE, BEND_WET * FINE);
     let bends = [(-t, -wet), (-t, wet), (t, -wet), (t, wet)];
     let bends = bends.map(|(t, wet)| Bend { t, wet, patch: 0 });
     let mut certain = 0;
