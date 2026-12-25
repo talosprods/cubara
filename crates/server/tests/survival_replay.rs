@@ -196,7 +196,7 @@ const STANCES: [(i32, i32, [i32; 3]); 8] = [
 // nearest six is in a ray's reach, and `MIN_RAYCAST_BREAKS` asks for three.
 // Every station still runs (`every_station_of_the_loop_actually_ran`).
 //
-// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 14; `0x20B7_F58D_62DC_8BE8`
+// Updated for #348 (the canyons' floors, `WORLDGEN_VERSION` 18; `0x20B7_F58D_62DC_8BE8`
 // before it): **the world is the same, its block and item ids moved.** The assets gained
 // five blocks and their items (`cubara:sand`, `cubara:gravel`, `cubara:red_sand`,
 // `cubara:rubble`, `cubara:cracked_mud`), ids follow the sorted names, and the digest folds

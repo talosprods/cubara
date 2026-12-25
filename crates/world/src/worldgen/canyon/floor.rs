@@ -75,7 +75,7 @@ impl FloorKind {
 /// Which floors the canyons of a world have: the switch of §12.21.13.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Floors {
-    /// The valley the river had: the world before `WORLDGEN_VERSION` 14, which the
+    /// The valley the river had: the world before `WORLDGEN_VERSION` 18, which the
     /// proofs about the walls are kept on.
     Valley,
     /// Each canyon its own, drawn from the seed and the climate: the game's.
@@ -137,7 +137,7 @@ const FORD: i32 = 6;
 /// The deepest river, blocks: that of a wide canyon.
 const DEEP: f64 = 8.0;
 
-/// The level of a floor without water ([`Under::level`]): no ground lies under it.
+/// The level of a floor without water: no ground lies under it.
 pub(crate) const NEVER: i32 = i16::MIN as i32;
 
 /// All of a share: of the floor in the ground, and of a dry one in the water.

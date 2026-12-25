@@ -10247,7 +10247,7 @@ canyon, beside A and B (12.21.2).
 
 #### 12.21.13 The floors
 
-*In the game from `WORLDGEN_VERSION` 14 (`Maps::for_the_game`; `Maps::with_canyon_floors`
+*In the game from `WORLDGEN_VERSION` 18 (`Maps::for_the_game`; `Maps::with_canyon_floors`
 chooses another kind, for the tests and the pictures).* The rule
 of 12.21.2 lifts the land and leaves the river where it was, so what lay between the walls was
 the valley's own ground: the plain's grass from wall to wall, with the plain's trees. The owner

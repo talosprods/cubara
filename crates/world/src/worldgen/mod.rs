@@ -971,10 +971,17 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// land in arms, and islands stand in it. The land field of every seed is another
 /// one, so every column changes.
 ///
-/// **14** (issue #348, §12.21.13): every giant canyon has a floor of its own, a
+/// **12** (issue #614, `docs/LAND.md` §4.2): the islands of the new land repaired.
+/// The sea floor off an island's beach goes down as on any other coast, its
+/// streams end in the sea, and no island of a group is under 32 blocks across. The
+/// land field, the shores of the islands' streams and so the columns near an
+/// island change. (10 and 11 belong to the mountains and
+/// the caves.)
+///
+/// **18** (issue #348, §12.21.13): every giant canyon has a floor of its own, a
 /// river from wall to wall, a green valley or red sand. Only columns inside a
-/// canyon change. 10 to 13 are other work's numbers.
-pub const WORLDGEN_VERSION: u32 = 14;
+/// canyon change. (13 to 17 are other work's numbers.)
+pub const WORLDGEN_VERSION: u32 = 18;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a
