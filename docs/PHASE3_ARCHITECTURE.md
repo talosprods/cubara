@@ -8344,7 +8344,7 @@ the owner's; every number below is provisional and none was changed for taste.
    tilts only where there are any, so a plain world's bytes are unchanged.
    **Across a fault a node is seen in the rock of the column's own side** (`rock::Side`,
    #357): the tilt goes over by 50 to 300 blocks within 50 there, and with each node in
-   its own side's layers level land got a trench of up to 50 blocks along the fault and a
+   its own side's layers level land got a trench of up to 60 blocks along the fault and a
    ridge of up to 80 beside it. Of 160 km2 of land in four worlds up to 0.25% lay more
    than half a block under every node that it is fitted through; now 0.001% at most does.
    Farther than some 110 blocks from a fault nothing changed, to the bit.
