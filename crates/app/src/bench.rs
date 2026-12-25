@@ -1622,13 +1622,14 @@ mod tests {
         use cubara_world::eyes::{Landscape, Spot};
         let spot = |x, z, surface| Spot { x, z, surface };
         let recorded = Landscape {
-            // World version 9 (#569, the decided land): the range of the gate
-            // seed stands elsewhere and higher, and the rules found these.
-            peak: spot(-15936, -2688, 1100),
-            second_peak: spot(-16320, -6080, 1068),
-            valley: spot(-11783, -6648, 511),
-            pass: spot(-16000, -2624, 1073),
-            flight_y: 3000,
+            // World version 17 (#357, the land with mountains): summits stand
+            // alone and higher than the range did (1,100 at the most before),
+            // and the flight eye 1,500 over the highest sample.
+            peak: spot(5760, 6861, 1586),
+            second_peak: spot(-7040, 5120, 1447),
+            valley: spot(7788, 2816, 201),
+            pass: spot(-6976, 5056, 1359),
+            flight_y: 3077,
         };
         let (eyes, found) = landscape_eyes();
         assert_eq!(found, recorded, "the rules moved: record the new points");
@@ -1651,7 +1652,7 @@ mod tests {
                 ]
             );
         }
-        assert_eq!(eyes[3].eye, [0.5, 3000.0, 0.5]);
+        assert_eq!(eyes[3].eye, [0.5, 3077.0, 0.5]);
     }
 
     /// `--old-eyes` keeps the three fixed points every row before #349
