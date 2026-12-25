@@ -10304,8 +10304,9 @@ many small ones and never says how many.
 a flowing surface as wide as a canyon would need a slope in every block; a pool is level, as a
 lake is. Where one runs over into the next the bed rises to a block under the surface from wall
 to wall, so whoever has no boat can wade across there and walk on up
-(`every_lip_can_be_waded_and_walked_up`). Where the river falls faster than its pools can follow,
-it keeps its own channel.
+(`every_lip_can_be_waded_and_walked_up`): wherever two pools touch, both are a block deep, in
+every arm of the river (`it_hangs_nowhere`). Where the river falls faster than its pools can
+follow, it keeps its own channel.
 
 *What is one water has one count.* How far up the canyon a place lies says in which pool it is.
 A river that runs into the trunk is counted with the trunk up to the last place where the two have
@@ -10313,7 +10314,9 @@ one floor. Only from there on has it pools of its own, and an arm round an islan
 to the trunk at its head, has none at all: with a count of its own its pool stood three blocks over
 the trunk's with nothing between them, in 19 of 50 narrow canyons. And since the ways along two
 rivers are not as long, the count goes over from the one into the other between them: without that a
-lip jumped up or down at the seam and ended in the midst of the water.
+lip jumped up or down at the seam and ended in the midst of the water. No lip lies near the place
+where a branch begins a count of its own: the branch knows nothing of it, so there it ended in the
+same way.
 
 *A pool is no source.* It stands, and it heals as still water does, but in the rule of running
 water it has a class of its own that never makes a source (`Pool`, `WATER_FLOW.md` D4). As still
@@ -10327,8 +10330,8 @@ ground there is as high as the higher pool, on the floor and at a wall's foot (`
 film of its water would run out over the sand.
 
 *In steep land* the valley may stand many blocks over the pool. A floor goes down from it by two
-blocks a column at the most (`COMES_DOWN`), in bare rock, however short the way in: 46 blocks in
-ten columns it was. A river that comes in so high runs down that slope, two blocks a step, in as
+blocks a column at the most (`COMES_DOWN`), in bare rock, however short the way in, counted from the
+line where the ground is first lowered: 46 blocks in ten columns it was. A river that comes in so high runs down that slope, two blocks a step, in as
 many columns as it takes and running all the way, as the land's own rivers do in steep land; the
 pool begins where it is down
 (`where_two_rules_of_water_meet_nothing_hangs`, up to 150 blocks). A fall with a curtain of falling
