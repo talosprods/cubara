@@ -1,0 +1,8 @@
+// The wet ground of the swamp: half its top, what lies under it and its pools' beds.
+//
+// Every block needs an item of the same name to drop anything at all.
+ItemDef(
+    name:       "cubara:mud",
+    max_stack:  64,
+    durability: None,
+)

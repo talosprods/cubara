@@ -1,11 +1,10 @@
-// Where even the sea's level is too cold for trees (docs/BIOMES.md §6.2).
-// Grass stands in for dry grass until that block comes (step 4), and the quarter
-// gravel as a patch with it.
+// Where even the sea's level is too cold for trees (docs/BIOMES.md §6.2): straw turf,
+// and gravel in patches over a quarter of it.
 Biome(
     name:   "cubara:tundra",
     at:     TooColdForTrees,
-    ground: (top: "cubara:grass", sub: "cubara:soil", sub_depth: 2),
-    patch:  None,
+    ground: (top: "cubara:dry_grass", sub: "cubara:soil", sub_depth: 2),
+    patch:  Some((block: "cubara:gravel", share: 250)),
     bed:    "cubara:gravel",
     trees:  (share: 0, mix: []),
 )

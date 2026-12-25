@@ -9762,17 +9762,15 @@ fn materials_of(gen: &cubara_world::WorldGen) -> cubara_render::aggregate::Mater
     let Some(surfaces) = gen.surfaces() else {
         return far_materials();
     };
-    let registry = real_registry();
-    let texture = |id, face| registry.texture_for_face(id, face).unwrap_or("");
     let own = surfaces.own().map(|(id, ground)| {
-        let textures = [
-            texture(ground.top, cubara_voxel::Face::PosY),
-            texture(ground.top, cubara_voxel::Face::PosX),
-            texture(ground.sub, cubara_voxel::Face::PosX),
-        ];
-        (id.0, textures)
+        let blocks = cubara_render::far::GroundBlocks {
+            top: ground.top,
+            sub: ground.sub,
+            patches: ground.mixed,
+        };
+        (id.0, blocks)
     });
-    cubara_render::far::with_grounds(far_materials(), own, &Default::default())
+    cubara_render::far::with_grounds(far_materials(), own, &real_registry(), &Default::default())
 }
 
 /// **`beach`**: from just over the sand of a warm coast found by rule, along

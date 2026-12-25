@@ -45,6 +45,10 @@ fn ground() -> Vec<&'static str> {
         "cubara:soil",
         "cubara:oak_log",
         "cubara:oak_leaves",
+        // The lands' own (`docs/BIOMES.md` §7.4), in a world with biomes.
+        "cubara:dry_grass",
+        "cubara:mud",
+        "cubara:podzol",
     ];
     ground.extend(LOOSE.iter().map(|loose| loose.block));
     ground.extend(ROCKS.iter().map(|rock| rock.block));
@@ -142,12 +146,14 @@ fn everything_can_be_made_from_nothing() {
         "cubara:coal_ore",
         "cubara:copper_ore",
         "cubara:diamond_ore",
+        "cubara:dry_grass",
         "cubara:emerald_ore",
         "cubara:gold_ore",
         "cubara:grass",
         "cubara:iron_ore",
         "cubara:iron_pick",
         "cubara:oak_leaves",
+        "cubara:podzol",
         "cubara:power_ore",
     ]);
     assert_eq!(missing, never);

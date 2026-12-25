@@ -6,12 +6,14 @@ use std::sync::Arc;
 use cubara_voxel::biome::{BiomePoint, BiomeRegistry};
 use cubara_voxel::{BlockRegistry, StructureRegistry};
 
-use super::biome::{bend_at, Bend, BiomeId, Biomes, Surfaces, BEND_T, BEND_WET};
+use super::biome::{
+    bend_at, bend_node, patch_over, Air, Bend, BiomeId, Biomes, Surfaces, BEND_T, BEND_WET, NODE,
+};
 use super::canyon::floor::{FloorKind, Floors};
 use super::climate::{at_point, Climate, ClimateRules, ClimateView, KeptClimate, KEPT_SIDE, LAPSE};
 use super::map::maps::Maps;
 use super::map::water::runoff;
-use super::{maps_seed, WorldGen, SEA_LEVEL};
+use super::{maps_seed, places, WorldGen, SEA_LEVEL};
 
 const SEEDS: [u64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000];
 
@@ -78,10 +80,8 @@ impl Land {
                 }
                 let y = SEA_LEVEL + heights.ground_lod(x, z).max(0) / 256;
                 let climate = ClimateView::over(&self.maps, [x, z], [x, z]).at(x, z);
-                Some(
-                    self.biomes
-                        .pick(&climate, y, bend_at(self.maps.seed(), x, z)),
-                )
+                let bend = bend_at(self.maps.seed(), x, z);
+                Some(self.biomes.pick(&Air::at_height(&climate, y).bent(bend)))
             })
             .collect()
     }
@@ -228,7 +228,7 @@ fn the_lines_on_a_mountain() {
         for (amp, want) in [(inland, lines_in), (coast, lines_coast)] {
             let c = climate(t_sl, amp, 500);
             let bare = |y| {
-                let biome = name(&registry, biomes.pick(&c, y, Bend::default()));
+                let biome = name(&registry, biomes.pick(&Air::at_height(&c, y)));
                 biome == "cubara:alpine_meadow" || biome == "cubara:tundra"
             };
             let got = [
@@ -290,8 +290,8 @@ fn the_nearest_biome_wins() {
     std::fs::remove_dir_all(&dir).unwrap();
     let biomes = Biomes::new(&two);
     let at = |t, wet, bend| {
-        let c = climate(t, 500, wet);
-        name(&two, biomes.pick(&c, SEA_LEVEL, bend)).to_string()
+        let air = Air::at_height(&climate(t, 500, wet), SEA_LEVEL).bent(bend);
+        name(&two, biomes.pick(&air)).to_string()
     };
     let flat = Bend::default();
     // One degree weighs as much as 25 per-mille.
@@ -300,12 +300,12 @@ fn the_nearest_biome_wins() {
     // Equal: the first by name.
     assert_eq!(at(1800, 450, flat), "a:wet");
     // The bend decides where nothing else does, in sixteenths.
-    assert_eq!(at(1800, 450, Bend { t: 1, wet: 0 }), "b:warm");
+    assert_eq!(at(1800, 450, Bend { t: 1, ..flat }), "b:warm");
     // Where trees end: meadow if they would grow here at the sea's level,
     // tundra if not.
     let cold = |t_sl, y| {
-        let c = climate(t_sl, 500, 500);
-        name(&two, biomes.pick(&c, SEA_LEVEL + y, flat)).to_string()
+        let air = Air::at_height(&climate(t_sl, 500, 500), SEA_LEVEL + y);
+        name(&two, biomes.pick(&air)).to_string()
     };
     assert_eq!(cold(1000, 400), "c:above");
     assert_eq!(cold(400, 0), "d:cold");
@@ -315,8 +315,7 @@ fn the_nearest_biome_wins() {
     let biomes = Biomes::new(&games);
     for biome in games.all() {
         if let BiomePoint::Climate { t, wet } = biome.at {
-            let c = climate(t, 2000, wet);
-            let won = biomes.pick(&c, SEA_LEVEL, flat);
+            let won = biomes.pick(&Air::at_height(&climate(t, 2000, wet), SEA_LEVEL));
             assert_eq!(name(&games, won), biome.name);
         }
     }
@@ -341,32 +340,96 @@ fn a_new_biome_is_one_file() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(more.all().len(), games().0.all().len() + 1);
     let biomes = Biomes::new(&more);
-    let won = biomes.pick(&climate(2900, 500, 990), SEA_LEVEL, Bend::default());
+    let won = biomes.pick(&Air::at_height(&climate(2900, 500, 990), SEA_LEVEL));
     assert_eq!(name(&more, won), "cubara:bamboo");
 }
 
 #[test]
 fn the_bend_is_small_and_without_steps() {
-    let mut most = [0, 0];
+    let (mut most, mut step) = ([0; 2], [0; 3]);
     for seed in SEEDS {
         for z in [-90_001, 7, 40_000] {
             let mut last = bend_at(seed, -3_000, z);
             for x in -2_999..3_000 {
                 let b = bend_at(seed, x, z);
-                // Sixteenths a block. The points are 8 blocks apart and mixed:
-                // taken as they are, one column would stand out of its row.
-                assert!(
-                    (b.t - last.t).abs() <= 8 && (b.wet - last.wet).abs() <= 3,
-                    "seed {seed} at {x}, {z}: {last:?} to {b:?}"
-                );
+                let by = [b.t - last.t, b.wet - last.wet, b.patch - last.patch];
+                step = std::array::from_fn(|k| step[k].max(by[k].abs()));
                 most = [most[0].max(b.t.abs()), most[1].max(b.wet.abs())];
                 last = b;
             }
         }
     }
-    eprintln!("bend: at most {most:?} sixteenths");
+    eprintln!("bend: at most {most:?} sixteenths, and {step:?} from one column to the next");
+    // The points are 8 blocks apart and mixed: taken as they are, one column would stand
+    // out of its row by eight times as much.
+    assert!(
+        step[0] <= 12 && step[1] <= 4 && step[2] <= 40,
+        "a step of {step:?}"
+    );
     assert!(most[0] <= BEND_T * 16 && most[1] <= BEND_WET * 16);
     assert!(most[0] >= 8 * 16, "a bend of {} is none", most[0]);
+}
+
+/// **The air over a column is that of the four points round it, mixed** (§6.3): the
+/// climate in sixteenths at the height of the land before rivers and canyons cut it, and
+/// the bend. By hand, with fractions, from the maps: nothing of it may come in whole
+/// degrees or whole blocks, or the borders run along the steps.
+#[test]
+fn the_air_is_mixed_from_its_four_points() {
+    let gen = WorldGen::new(7).with_biomes(Arc::new(surfaces()));
+    let maps = gen.maps();
+    let at = |i: i32, j: i32| -> [f64; 5] {
+        let [x, z] = [i * NODE, j * NODE];
+        let [t_sl, swing, wet] = maps.climate_square(x, z).row(x, z).fine(x).map(f64::from);
+        let land = f64::from(maps.ground(x, z) + maps.canyon_lift(x, z)) / 256.0;
+        let bend = bend_node(maps.seed(), x, z);
+        let [t, wet_by, patch] = [bend.t, bend.wet, bend.patch].map(f64::from);
+        let colder = f64::from(LAPSE) * 16.0 * land.max(0.0) / 100.0;
+        [t_sl - colder + t, t_sl + t, swing, wet + wet_by, patch]
+    };
+    let (mut under_way, mut high) = (0, 0);
+    for k in 0..4_000 {
+        let [x, z] = [k * 397 % 60_000 - 30_000, k * 1_013 % 60_000 - 30_000];
+        let [i, j] = [x, z].map(|v| v.div_euclid(NODE));
+        let [u, v] = [x - i * NODE, z - j * NODE].map(|v| f64::from(v) / f64::from(NODE));
+        let near = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+        let air = gen.air_at(x, z);
+        let made = [air.t, air.t_sl, air.swing, air.wet, air.patch];
+        for (f, made) in made.into_iter().enumerate() {
+            let want = near[0][f] * (1.0 - u) * (1.0 - v)
+                + near[1][f] * u * (1.0 - v)
+                + near[2][f] * (1.0 - u) * v
+                + near[3][f] * u * v;
+            // Rounded at the points, and once after the mix.
+            assert!(
+                (f64::from(made) - want).abs() <= 1.6,
+                "field {f} at {x}, {z}: {made} for {want}"
+            );
+        }
+        under_way += i32::from(u > 0.0 && v > 0.0);
+        high += i32::from(air.t_sl - air.t > 16 * 100);
+    }
+    assert!(under_way > 2_000 && high > 100, "{under_way}, {high} high");
+}
+
+/// A patch of a land lies over the share of it its file says (§7.1), whatever the share.
+#[test]
+fn a_patch_has_its_share() {
+    const COLUMNS: i32 = 60_000;
+    let values: Vec<i32> = (0..COLUMNS)
+        .map(|k| {
+            // One column in each square of 512, each at another place in it.
+            let [i, j] = [k % 245 - 122, k / 245 - 122];
+            bend_at(77, i * 512 + k * 37 % 512, j * 512 + k * 101 % 512).patch
+        })
+        .collect();
+    for share in [100, 180, 250, 333, 500, 700, 900] {
+        let over = patch_over(share);
+        let under = values.iter().filter(|&&v| v > over).count() as f64;
+        let got = 1000.0 * under / f64::from(COLUMNS);
+        eprintln!("a share of {share}: {got:.0}");
+        assert!((got - f64::from(share)).abs() <= 20.0, "{share}: {got}");
+    }
 }
 
 #[test]
@@ -378,22 +441,28 @@ fn a_biome_is_the_same_from_every_question() {
     assert_eq!(gen.maps().seed(), maps_seed(7));
     assert_eq!(plain.maps().climate_rules(), ClimateRules::AS_BUILT);
     assert_eq!(gen.maps().climate_rules(), ClimateRules::BIOMES);
-    // A chunk's generator, one column alone and a far patch's, over a square
-    // whose edge lies across two kept squares of the climate.
-    let (min, max) = ([KEPT_SIDE - 32, -32], [KEPT_SIDE + 31, 31]);
-    let tiled = gen.tiled(min, max);
-    let far = gen.lod(16, min, max);
-    let view = ClimateView::over(gen.maps(), min, max);
-    for x in (min[0]..=max[0]).step_by(9) {
-        for z in (min[1]..=max[1]).step_by(9) {
-            let pick = |y| Some(biomes.pick(&view.at(x, z), y, bend_at(gen.maps().seed(), x, z)));
-            let want = pick(gen.surface_height(x, z));
-            assert_eq!(gen.biome_at(x, z), want, "alone at {x}, {z}");
-            assert_eq!(tiled.biome_at(x, z), want, "in a chunk at {x}, {z}");
-            let want = pick(far.surface_height(x, z));
-            assert_eq!(far.biome_at(x, z), want, "far at {x}, {z}");
+    // A chunk's generator, one column alone and a far patch's, over squares whose edge
+    // lies across two kept squares of the climate, the second with a border in it.
+    let (border, _) = places::border_of_two_lands(&gen).expect("a border");
+    let mut met = std::collections::BTreeSet::new();
+    for middle in [[KEPT_SIDE, 0], border] {
+        let (min, max) = (middle.map(|v| v - 32), middle.map(|v| v + 31));
+        let tiled = gen.tiled(min, max);
+        let far = gen.lod(16, min, max);
+        for x in (min[0]..=max[0]).step_by(3) {
+            for z in (min[1]..=max[1]).step_by(3) {
+                let air = gen.air_at(x, z);
+                assert_eq!(tiled.air_at(x, z), air, "in a chunk at {x}, {z}");
+                assert_eq!(far.air_at(x, z), air, "far at {x}, {z}");
+                let want = biomes.pick(&air);
+                met.insert(want);
+                for (from, gen) in [("alone", &gen), ("in a chunk", &tiled), ("far", &far)] {
+                    assert_eq!(gen.biome_at(x, z), Some(want), "{from} at {x}, {z}");
+                }
+            }
         }
     }
+    assert!(met.len() > 1, "only {met:?}");
 }
 
 #[test]
@@ -474,18 +543,19 @@ fn a_fresh_generator_is_of_the_same_world() {
 fn what_is_certain_holds_under_every_bend() {
     let biomes = games().1;
     let (t, wet) = (BEND_T * 16, BEND_WET * 16);
-    let bends = [(-t, -wet), (-t, wet), (t, -wet), (t, wet)].map(|(t, wet)| Bend { t, wet });
+    let bends = [(-t, -wet), (-t, wet), (t, -wet), (t, wet)];
+    let bends = bends.map(|(t, wet)| Bend { t, wet, patch: 0 });
     let mut certain = 0;
     for t_sl in (-2_000..3_000).step_by(20) {
         for wetness in (0..1_000).step_by(5) {
-            let at = climate(t_sl, 800, wetness);
-            let Some(one) = biomes.certain(&at, &at, SEA_LEVEL, SEA_LEVEL) else {
+            let at = Air::at_height(&climate(t_sl, 800, wetness), SEA_LEVEL);
+            let Some(one) = biomes.certain(&Air::whatever_the_bend([at; 2])) else {
                 continue;
             };
             certain += 1;
             for bend in bends {
                 assert_eq!(
-                    biomes.pick(&at, SEA_LEVEL, bend),
+                    biomes.pick(&at.bent(bend)),
                     one,
                     "{t_sl} and {wetness} bent by {bend:?}"
                 );

@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use cubara_render::aggregate::Materials;
 use cubara_render::materials::Palette;
-use cubara_voxel::Face;
 use cubara_world::biome::Surfaces;
 use cubara_world::{World, WorldGen, SOIL_DEPTH};
 
@@ -47,22 +46,23 @@ pub fn far_materials(gen: &WorldGen, palette: &Palette) -> Materials {
     let Some(surfaces) = gen.surfaces() else {
         return materials;
     };
-    let registry = cubara_render::load_registry();
-    let texture = |id, face| registry.texture_for_face(id, face).unwrap_or("");
     let own = surfaces.own().map(|(id, ground)| {
-        let textures = [
-            texture(ground.top, Face::PosY),
-            texture(ground.top, Face::PosX),
-            texture(ground.sub, Face::PosX),
-        ];
-        (id.0, textures)
+        let blocks = cubara_render::far::GroundBlocks {
+            top: ground.top,
+            sub: ground.sub,
+            patches: ground.mixed,
+        };
+        (id.0, blocks)
     });
-    cubara_render::far::with_grounds(materials, own, palette)
+    let registry = cubara_render::load_registry();
+    cubara_render::far::with_grounds(materials, own, &registry, palette)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubara_voxel::Face;
+    use glam::Vec3;
 
     /// A word it does not know is refused: a picture of the world without them
     /// would look like an answer.
@@ -90,15 +90,25 @@ mod tests {
         let table = on.worldgen().surfaces().expect("grounds");
         let materials = far_materials(on.worldgen(), &Palette::default());
         let registry = cubara_render::load_registry();
-        let mut seen = 0;
+        let mean = |block| {
+            let texture = registry.texture_for_face(block, Face::PosY);
+            let mean = cubara_render::materials::mean_color(texture.expect("a texture"));
+            Vec3::from(mean.expect("its picture"))
+        };
+        let (mut seen, mut mixed) = (0, 0);
         for (id, ground) in table.own().filter(|(_, ground)| !ground.rock) {
-            let texture = registry.texture_for_face(ground.top, Face::PosY);
-            let own = cubara_render::materials::mean_color(texture.expect("a texture"));
+            // A land with patches is, from afar, the mean of both.
+            let own = mean(ground.top);
+            let want = ground.mixed.map_or(own, |(patch, share)| {
+                own.lerp(mean(patch), share as f32 / 1000.0)
+            });
             let drawn = cubara_render::far::ground_of(&materials, id.0).top;
-            assert_eq!(Some(drawn.to_array()), own, "{id:?}");
+            assert_eq!(drawn, want, "{id:?}");
             seen += 1;
+            mixed += usize::from(ground.mixed.is_some());
         }
         assert!(seen >= 10, "a ground for each biome: {seen}");
+        assert_eq!(mixed, 2, "the tundra's gravel and the swamp's mud");
         let every = cubara_render::far::LUSH;
         assert_eq!(
             materials.grounds.0[..=usize::from(every)],
