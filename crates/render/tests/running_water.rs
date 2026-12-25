@@ -477,12 +477,14 @@ fn the_ground_under_water_that_runs_is_not_read() {
         nodes.extend(water.map(|water| sheet(Face::PosZ, [0; 3], water)));
         mean_light(&frame(&mut renderer, nodes, before([0; 3]), NO_JOIN))
     };
-    // How much two things behind the water differ through it, of how much
-    // they differ bare.
+    // The share of the ground behind the water that comes through it: of the
+    // way from the water's own colour, which is what it shows with nothing
+    // behind it, to the ground's bare.
     let mut read = |water: &dyn Fn(Vertex) -> Vertex| {
-        let [bare, sky] = [true, false].map(|stone| look_at(stone, None)[0]);
+        let bare = look_at(true, None)[0];
         let [over, open] = [true, false].map(|stone| look_at(stone, Some(water))[0]);
-        (over - open).abs() / (bare - sky).abs()
+        assert!((bare - open).abs() > 0.02, "stone and water alike: {bare}, {open}");
+        (over - open) / (bare - open)
     };
     let lake = read(&|v: Vertex| v.with_flow(STILL, 0));
     assert!(lake > 0.25, "this could not tell: a lake shows {lake}");
