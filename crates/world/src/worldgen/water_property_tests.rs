@@ -11,6 +11,7 @@ use super::map::basin::Basin;
 use super::map::cache::RegionKey;
 use super::map::lakes::Lake;
 use super::map::maps::Maps;
+use super::river_ground::STILL_BANK;
 use super::{maps_seed, places, TerrainBlocks, WorldGen, SEA_LEVEL};
 use cubara_voxel::{BlockId, Chunk};
 
@@ -1037,13 +1038,274 @@ fn faults(places: &[Meeting]) -> Vec<Meeting> {
         .collect()
 }
 
+/// A dry column under the level of the still water beside it: `(x, z, top, level)`.
+type Pit = (i32, i32, i32, i32);
+
+/// The dry columns of `[min, max]` within a bank's width ([`STILL_BANK`]) of still water
+/// over the sea, and those of them that are a **pit**: their top (what the sky sees, so a
+/// cave that has opened in them counts) more than a block under that water's level.
+fn pits(gen: &WorldGen, min: [i32; 2], max: [i32; 2]) -> (usize, Vec<Pit>) {
+    let r = STILL_BANK as i32;
+    let (x0, z0) = (min[0] - r, min[1] - r);
+    let (w, h) = (max[0] + r - x0 + 1, max[1] + r - z0 + 1);
+    let gen = gen.tiled([x0 - 1, z0 - 1], [x0 + w, z0 + h]);
+    let columns: Vec<_> = (0..w * h)
+        .map(|k| gen.column(x0 + k % w, z0 + k / w))
+        .collect();
+    let at = |x: i32, z: i32| &columns[((z - z0) * w + x - x0) as usize];
+    let still = |x: i32, z: i32| {
+        let c = at(x, z);
+        c.water_top.filter(|&t| c.flow == 0 && t != SEA_LEVEL)
+    };
+    let (mut beside, mut found) = (0, Vec::new());
+    for z in min[1]..=max[1] {
+        for x in min[0]..=max[0] {
+            if at(x, z).water_top.is_some() {
+                continue;
+            }
+            let level = (-r..=r)
+                .flat_map(|dz| (-r..=r).map(move |dx| (dx, dz)))
+                .filter(|(dx, dz)| dx * dx + dz * dz <= r * r)
+                .filter_map(|(dx, dz)| still(x + dx, z + dz))
+                .max();
+            let Some(level) = level else { continue };
+            beside += 1;
+            if at(x, z).top < level - 1 {
+                found.push((x, z, at(x, z).top, level));
+            }
+        }
+    }
+    (beside, found)
+}
+
+/// `f` of every item, on 8 threads with a query of their own each, in the items' order.
+fn side_by_side<T: Sync, R: Send>(
+    gen: &WorldGen,
+    items: &[T],
+    f: impl Fn(&Hydro, &mut Near, &T) -> R + Sync,
+) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<(usize, R)> = Vec::with_capacity(items.len());
+    std::thread::scope(|sc| {
+        let ws: Vec<_> = (0..8)
+            .map(|_| {
+                sc.spawn(|| {
+                    let hydro = Hydro::new(gen.maps().clone());
+                    let (mut near, mut mine) = (Near::default(), Vec::new());
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(i) else {
+                            return mine;
+                        };
+                        mine.push((i, f(&hydro, &mut near, item)));
+                    }
+                })
+            })
+            .collect();
+        for w in ws {
+            out.extend(w.join().expect("a worker"));
+        }
+    });
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, r)| r).collect()
+}
+
+/// [`pits`] of the chunks round `places`, each chunk once.
+fn pits_round(gen: &WorldGen, places: &[(i32, i32)]) -> (usize, Vec<Pit>) {
+    let each = side_by_side(gen, &chunk_columns(places), |_, _, &(cx, cz)| {
+        let (x, z) = (cx * 16, cz * 16);
+        pits(gen, [x, z], [x + 15, z + 15])
+    });
+    let mut all = (0, Vec::new());
+    for (n, p) in each {
+        all.0 += n;
+        all.1.extend(p);
+    }
+    all
+}
+
+/// A mouth: where a river's line ends at (or starts from) the shore of the lake `lake`
+/// that holds water, and the line's wet points from there on, away from the lake.
+struct Mouth {
+    lake: Lake,
+    line: Vec<PiecePoint>,
+}
+
+/// The mouths among the lines of a query.
+fn mouths(near: &Near) -> Vec<Mouth> {
+    let mut out = Vec::new();
+    for (_, pts) in near.pieces() {
+        for back in [false, true] {
+            let mut line: Vec<PiecePoint> = pts.to_vec();
+            if back {
+                line.reverse();
+            }
+            line.truncate(line.iter().take_while(|p| p.state == 1).count());
+            let Some(p) = line.first() else { continue };
+            let lake = near
+                .lakes()
+                .iter()
+                .find(|l| super::hydro::lake_top(l) == Some(p.bed) && l.sdf(p.x, p.z).abs() < 0.05);
+            if let (Some(l), true) = (lake, line.len() > 1) {
+                out.push(Mouth { lake: *l, line });
+            }
+        }
+    }
+    out
+}
+
+/// Whether the river of a mouth **runs on**: from the lake's water to the river's own, over
+/// columns of water that touch side by side, and on along the line for 24 blocks (or to the
+/// line's end). `false` where a wall of ground stands across it.
+fn runs_on(gen: &WorldGen, m: &Mouth) -> bool {
+    let top = super::hydro::lake_top(&m.lake).map(|t| SEA_LEVEL + t.div_euclid(256));
+    let mut path = Vec::new();
+    let mut far = 0.0;
+    for w in m.line.windows(2) {
+        far += ((w[1].x - w[0].x).powi(2) + (w[1].z - w[0].z).powi(2)).sqrt();
+        if far > 2.0 {
+            path.push((w[1].x.floor() as i32, w[1].z.floor() as i32));
+        }
+        if far > 24.0 {
+            break;
+        }
+    }
+    let Some(&start) = path.first() else {
+        return true;
+    };
+    if path
+        .iter()
+        .any(|&(x, z)| gen.column(x, z).water_top.is_none())
+    {
+        return false;
+    }
+    let reach = m.line[0].half_width.ceil() as i32 + 24;
+    let (mut seen, mut next) = (std::collections::BTreeSet::from([start]), vec![start]);
+    while let Some((x, z)) = next.pop() {
+        let c = gen.column(x, z);
+        if c.water_top.is_none() {
+            continue;
+        }
+        if c.flow == 0 && c.water_top == top {
+            return true;
+        }
+        for p in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            let near = (p.0 - start.0).abs().max((p.1 - start.1).abs()) <= reach;
+            if near && seen.insert(p) {
+                next.push(p);
+            }
+        }
+    }
+    false
+}
+
+/// What one lake is at its rivers, over the part of its shore inside a square.
+#[derive(Default)]
+struct AtRivers {
+    /// Columns inside its outline that are not its water, but ground or a river's.
+    drawn_in: usize,
+    mouths: usize,
+    /// The mouths across which a wall stands.
+    cut_off: Vec<(i32, i32)>,
+}
+
+/// Side of the squares a lake's shore is walked in, blocks.
+const SHORE_TILE: i32 = 256;
+
+/// The squares of [`SHORE_TILE`] the outline of `l` runs through, inside `[x0, x1) x [z0, z1)`.
+fn shore_tiles(l: &Lake, [x0, z0, x1, z1]: [i32; 4]) -> Vec<(Lake, i32, i32)> {
+    let (t, reach) = (SHORE_TILE, l.r * super::map::lakes::LAKE_REACH);
+    let cells = |c: f64, lo: i32, hi: i32| {
+        let from = ((c - reach) as i32).max(lo).div_euclid(t);
+        from..=((c + reach) as i32).min(hi - 1).div_euclid(t)
+    };
+    let mut out = Vec::new();
+    for j in cells(l.z, z0, z1) {
+        for i in cells(l.x, x0, x1) {
+            let mid = |k: i32| f64::from(k * t + t / 2);
+            // (The outline's distance grows by at most about two a block.)
+            if l.sdf(mid(i), mid(j)).abs() < 2.0 * f64::from(t) {
+                out.push((*l, i * t, j * t));
+            }
+        }
+    }
+    out
+}
+
+/// What the lake `l` is at its rivers in the square of [`SHORE_TILE`] at `(x0, z0)`. A bank
+/// can stand only within its width of a channel, so only the columns round the lines are
+/// looked at.
+fn at_rivers(gen: &WorldGen, hydro: &Hydro, near: &mut Near, l: &Lake, at: [i32; 2]) -> AtRivers {
+    let [x0, z0] = at.map(f64::from);
+    let (t, pad) = (f64::from(SHORE_TILE), 48.0);
+    hydro.near_area([x0 - pad, z0 - pad], [x0 + t + pad, z0 + t + pad], 0, near);
+    let inside = |x: f64, z: f64| x >= x0 && x < x0 + t && z >= z0 && z < z0 + t;
+    let top = super::hydro::lake_top(l).map(|t| SEA_LEVEL + t.div_euclid(256));
+    let mut asked = std::collections::BTreeSet::new();
+    for (_, pts) in near.pieces() {
+        for w in pts.windows(2).filter(|w| w[1].state == 1) {
+            let r = f64::from(w[1].half_width) + STILL_BANK + 2.0;
+            if l.sdf(w[0].x, w[0].z).abs() > 2.0 * r + 8.0 {
+                continue;
+            }
+            for (x, z, _) in along(w, 3.0) {
+                let (r, x, z) = (r.ceil() as i32, x.floor() as i32, z.floor() as i32);
+                asked.extend((-r..=r).flat_map(|dz| (-r..=r).map(move |dx| (x + dx, z + dz))));
+            }
+        }
+    }
+    let drawn_in = asked
+        .into_iter()
+        .filter(|&(x, z)| {
+            let (fx, fz) = (f64::from(x), f64::from(z));
+            let own = super::hydro::lake_over(near.lakes(), fx, fz);
+            inside(fx, fz) && own.is_some_and(|o| o.id == l.id) && {
+                let c = gen.column(x, z);
+                c.flow != 0 || c.water_top != top
+            }
+        })
+        .count();
+    let here: Vec<Mouth> = mouths(near)
+        .into_iter()
+        .filter(|m| m.lake.id == l.id && inside(m.line[0].x, m.line[0].z))
+        .collect();
+    AtRivers {
+        drawn_in,
+        mouths: here.len(),
+        cut_off: here
+            .iter()
+            .filter(|m| !runs_on(gen, m))
+            .map(|m| (m.line[0].x.floor() as i32, m.line[0].z.floor() as i32))
+            .collect(),
+    }
+}
+
 /// What a square holds: the places where a lake's water meets a river and where a
-/// basin's does, and its lakes that hold water as `[lakes, with water at the middle,
-/// with a shore point that is not the lake's water, such shore points, shore points]`.
+/// basin's does, the dry columns beside the shores of each with the pits among them, and
+/// its lakes that hold water.
 struct Square {
     lakes: Vec<Meeting>,
     basins: Vec<Meeting>,
-    census: [usize; 5],
+    lake_pits: (usize, Vec<Pit>),
+    basin_pits: (usize, Vec<Pit>),
+    census: Census,
+}
+
+/// The lakes of a square that hold water: how many, how many have their water at the
+/// middle of their outline, what the bank took of them, and their rivers.
+#[derive(Default, Debug)]
+struct Census {
+    lakes: usize,
+    with_water: usize,
+    /// Lakes with a column inside their outline that is not their water.
+    shrunk: usize,
+    /// Those columns, and the most of one lake as a share of the lake (an ellipse of its
+    /// radii: about the area inside its outline).
+    columns: usize,
+    most: f64,
+    mouths: usize,
+    /// The mouths where the river does not run on.
+    cut_off: Vec<(i32, i32)>,
 }
 
 /// **The counter** (issue #354, faults B and C): the square of `half` blocks each way
@@ -1071,25 +1333,31 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
         }
     }
     let t0 = std::time::Instant::now();
-    let (mut lshore, mut census) = (Vec::new(), [0usize; 5]);
+    let (mut lshore, mut census) = (Vec::new(), Census::default());
     for l in &lakes {
         let mut pts = shore(l, ((l.r / 40.0) as usize).clamp(24, 160));
         pts.retain(inside);
         if pts.is_empty() {
             continue;
         }
-        let top = super::hydro::lake_top(l).map(|t| t.div_euclid(256));
-        let holds = |x: i32, z: i32| {
-            let c = gen.column(x, z);
-            c.flow == 0 && c.water_top.is_some() && c.water_top >= top
-        };
-        // (A shore point of a lake that another, higher lake covers is that lake's.)
-        let drawn_in = pts.iter().filter(|p| !holds(p.0, p.1)).count();
-        census[0] += 1;
-        census[1] += usize::from(holds(l.x.floor() as i32, l.z.floor() as i32));
-        census[2] += usize::from(drawn_in > 0);
-        census[3] += drawn_in;
-        census[4] += pts.len();
+        let top = super::hydro::lake_top(l).map(|t| SEA_LEVEL + t.div_euclid(256));
+        let c = gen.column(l.x.floor() as i32, l.z.floor() as i32);
+        census.lakes += 1;
+        census.with_water += usize::from(c.flow == 0 && c.water_top >= top);
+        let tiles = shore_tiles(l, [x0, z0, x1, z1]);
+        let mut drawn = 0;
+        for r in side_by_side(gen, &tiles, |hydro, near, &(l, x, z)| {
+            at_rivers(gen, hydro, near, &l, [x, z])
+        }) {
+            drawn += r.drawn_in;
+            census.mouths += r.mouths;
+            census.cut_off.extend(r.cut_off);
+        }
+        census.shrunk += usize::from(drawn > 0);
+        census.columns += drawn;
+        // (0.85 of the radius on the mean, 1 / 0.66 long and 1 / 1.3 wide.)
+        let area = std::f64::consts::PI * (0.85 * l.r).powi(2) / (0.66 * 1.3);
+        census.most = census.most.max(drawn as f64 / area);
         lshore.extend(pts);
     }
     eprintln!("lakes' shores: {:.1} s", t0.elapsed().as_secs_f64());
@@ -1108,11 +1376,26 @@ fn square(gen: &WorldGen, pan_list: &[Pan], c: [i32; 2], half: i32) -> Square {
     }
     bshore.retain(inside);
     eprintln!("basins' shores: {:.1} s", t0.elapsed().as_secs_f64());
-    Square {
+    let out = Square {
         lakes: places_of_meeting(gen, &lshore),
         basins: places_of_meeting(gen, &bshore),
+        lake_pits: pits_round(gen, &lshore),
+        basin_pits: pits_round(gen, &bshore),
         census,
-    }
+    };
+    eprintln!("counted: {:.1} s", t0.elapsed().as_secs_f64());
+    out
+}
+
+/// The basins that hold water and touch the square of `half` blocks each way round `c`.
+/// The level of a basin is the dear part of the list (it reads the maps under the whole of
+/// it), so only the basins of the square are asked for theirs.
+fn wet_pans_in(gen: &WorldGen, c: [i32; 2], half: i32) -> Vec<Pan> {
+    pans(gen)
+        .into_iter()
+        .filter(|p| (0..2).all(|a| p.min[a] < c[a] + half && p.max[a] > c[a] - half))
+        .filter(|p| level_of(gen, p).is_some())
+        .collect()
 }
 
 /// The basins of a seed that hold water, the biggest first.
@@ -1153,6 +1436,22 @@ fn report(what: &str, seed: u64, km2: f64, places: &[Meeting]) {
     }
 }
 
+/// [`report`] of a whole square, with its pits and its lakes.
+fn report_square(name: &str, seed: u64, half: i32, sq: &Square) {
+    let km2 = f64::from(2 * half).powi(2) / 1.0e6;
+    report(&format!("{name} LAKES"), seed, km2, &sq.lakes);
+    report(&format!("{name} BASINS"), seed, km2, &sq.basins);
+    for (what, (beside, found)) in [("LAKES", &sq.lake_pits), ("BASINS", &sq.basin_pits)] {
+        println!(
+            "PITS {name} {what} seed {seed}: {} of {beside} dry columns beside still water, the \
+             deepest {:?} (x, z, top, level)",
+            found.len(),
+            found.iter().max_by_key(|p| p.3 - p.2)
+        );
+    }
+    println!("CENSUS {name} seed {seed}: {:?}", sq.census);
+}
+
 /// The widest meeting of still water and a river within 120 blocks of `(x, z)`, and
 /// how many columns of still water over the sea stand there (every other column).
 fn widest_meeting(gen: &WorldGen, x: i32, z: i32) -> (Option<Meeting>, usize) {
@@ -1171,75 +1470,160 @@ fn widest_meeting(gen: &WorldGen, x: i32, z: i32) -> (Option<Meeting>, usize) {
     (best, still)
 }
 
+/// The two squares the suite's tests count: a seed, the middle, and the least number of
+/// places where still water meets a river it must find. The first is round the middle of
+/// the biggest basin of seed 2000 that holds water (`the_still_water_beside_rivers_measured`
+/// prints it), the second round the basin and the lakes where fault B was found.
+const SQUARES: [(u64, [i32; 2], usize); 2] = [
+    (2000, [499_712, 1_687_552], 8),
+    (3000, [469_000, -904_000], 8),
+];
+
+/// Half the side of those squares, blocks.
+const SQUARE_HALF: i32 = 12_000;
+
 /// **Still water never stands two blocks or more over or under a river beside it**
-/// (issue #354, faults B and C; §12.32): in the square of 24 km round the middle of
-/// the biggest basin of seed 2000 that holds water, and in the square round the basin
-/// and the lakes of seed 3000 where fault B was found, no column of still water lies
-/// within four columns of a river's water at a level two blocks off its own. Before
+/// (issue #354, faults B and C; §12.32): in two squares of 24 km no column of still water
+/// lies within four columns of a river's water at a level two blocks off its own. Before
 /// the rule: a lake stood up to 14 blocks over a river along its shore (seed 2000) and
 /// a basin 8 over the river that had run into it (seed 3000). A fault shows as a wall
 /// of water beside a river. `the_still_water_beside_rivers_measured` has the squares
 /// of 64 km.
+///
+/// And over the same shores: every lake keeps its water, **no dry ground beside a lake
+/// lies under its level** ([`pits`]), and **every river that leaves or enters a lake runs
+/// on** ([`runs_on`]).
 #[test]
 fn no_still_water_stands_two_blocks_off_a_river_beside_it() {
-    for (seed, centre, least) in [(2000u64, None, 8), (3000, Some([469_000, -904_000]), 8)] {
+    let mut wrong = Vec::new();
+    for (seed, c, least) in SQUARES {
         let gen = WorldGen::new(seed);
         let t0 = std::time::Instant::now();
-        let pan_list = wet_pans(&gen);
-        eprintln!("the basins: {:.1} s", t0.elapsed().as_secs_f64());
-        let c = centre.unwrap_or_else(|| {
-            let p = pan_list.first().expect("a basin that holds water");
-            [(p.min[0] + p.max[0]) / 2, (p.min[1] + p.max[1]) / 2]
-        });
-        let sq = square(&gen, &pan_list, c, STEPS_HALF);
-        let km2 = f64::from(2 * STEPS_HALF).powi(2) / 1.0e6;
-        report("LAKES", seed, km2, &sq.lakes);
-        report("BASINS", seed, km2, &sq.basins);
-        println!("seed {seed}: the lakes {:?}, {:.1} s", sq.census, t0.elapsed().as_secs_f64());
+        let pan_list = wet_pans_in(&gen, c, SQUARE_HALF);
+        eprintln!(
+            "{} basins: {:.1} s",
+            pan_list.len(),
+            t0.elapsed().as_secs_f64()
+        );
+        let sq = square(&gen, &pan_list, c, SQUARE_HALF);
+        report_square("", seed, SQUARE_HALF, &sq);
+        println!("seed {seed}: {:.1} s", t0.elapsed().as_secs_f64());
         let all: Vec<Meeting> = sq.lakes.iter().chain(&sq.basins).copied().collect();
         assert!(
-            all.len() >= least,
-            "seed {seed}: only {} places where still water meets a river",
-            all.len()
-        );
-        assert!(
-            sq.census[0] >= 5 && sq.census[1] == sq.census[0],
-            "seed {seed}: a lake lost its water: {:?}",
-            sq.census
-        );
-        let bad = faults(&all);
-        assert!(
-            bad.is_empty(),
-            "seed {seed}: still water two blocks or more off the river beside it at {} of {} \
-             places, such as {:?} (x, z, still, river)",
-            bad.len(),
+            all.len() >= least && sq.lake_pits.0 >= 1_000 && sq.census.mouths >= 5,
+            "seed {seed}: too little to tell: {} places where still water meets a river, {} dry \
+             columns beside a lake, {} mouths",
             all.len(),
-            bad.first()
+            sq.lake_pits.0,
+            sq.census.mouths
         );
+        if sq.census.lakes < 5 || sq.census.with_water != sq.census.lakes {
+            wrong.push(format!(
+                "seed {seed}: a lake lost its water: {:?}",
+                sq.census
+            ));
+        }
+        let bad = faults(&all);
+        if let Some(first) = bad.first() {
+            wrong.push(format!(
+                "seed {seed}: still water two blocks or more off the river beside it at {} of {} \
+                 places, such as {first:?} (x, z, still, river)",
+                bad.len(),
+                all.len()
+            ));
+        }
+        if let Some(first) = sq.lake_pits.1.first() {
+            wrong.push(format!(
+                "seed {seed}: {} dry columns beside a lake more than a block under its level, \
+                 such as {first:?} (x, z, top, level)",
+                sq.lake_pits.1.len()
+            ));
+        }
+        if let Some(first) = sq.census.cut_off.first() {
+            wrong.push(format!(
+                "seed {seed}: a wall across {} of {} mouths, such as at {first:?}",
+                sq.census.cut_off.len(),
+                sq.census.mouths
+            ));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Half the side of the squares the suite's test counts, blocks.
-const STEPS_HALF: i32 = 12_000;
-
-/// **The two places the faults were found at, by name** (issue #354): fault B2, a basin's
-/// water 8 blocks over the river in it (seed 3000, still water at 121 against the river at
+/// The two places the faults were found at (issue #354), `(name, seed, x, z)`: fault B2, a
+/// basin's water 8 blocks over the river in it (still water at 121 against the river at
 /// 113), and fault C, a lake 52 blocks over the river that leaves it, on the west side of a
-/// cliff (seed 2000, 216 against 164). Within 120 blocks of each no still water stands two
-/// blocks off a river beside it, and the still water is still there.
+/// cliff (216 against 164).
+const FAULTS: [(&str, u64, i32, i32); 2] = [
+    ("B2", 3000, 469_031, -905_888),
+    ("C", 2000, -534_323, 1_451_220),
+];
+
+/// **The two places by name**: within 120 blocks of each no still water stands two blocks
+/// off a river beside it, and the still water is still there.
 #[test]
 fn the_basin_of_fault_b2_and_the_lake_of_fault_c_stand_behind_a_bank() {
-    for (name, seed, x, z) in [
-        ("B2", 3000u64, 469_031, -905_888),
-        ("C", 2000, -534_323, 1_451_220),
-    ] {
+    let mut wrong = Vec::new();
+    for (name, seed, x, z) in FAULTS {
         let gen = WorldGen::new(seed);
         let (best, still) = widest_meeting(&gen, x, z);
         println!("{name}, seed {seed} ({x}, {z}): the widest meeting {best:?}, {still} columns of still water");
         assert!(still >= 200, "{name}: only {still} columns of still water");
+        if let Some(b) = best.filter(|b| (b.2 - b.3).abs() > 1) {
+            wrong.push(format!(
+                "{name}, seed {seed}: still water and a river {b:?} (x, z, still, river)"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// **No ground beside still water lies under its level behind a rim** (§12.32): within 120
+/// blocks of the two places no dry column within a bank's width of still water lies more
+/// than a block under it. At fault C a cave had opened in the new bank: a dry pit 6 blocks
+/// deep with one block of grass between it and the lake.
+#[test]
+fn no_dry_pit_lies_in_the_bank_of_faults_b2_and_c() {
+    let mut wrong = Vec::new();
+    for (name, seed, x, z) in FAULTS {
+        let gen = WorldGen::new(seed);
+        let (beside, found) = pits(&gen, [x - 120, z - 120], [x + 120, z + 120]);
+        println!(
+            "{name}: {beside} dry columns beside still water, {} in a pit",
+            found.len()
+        );
         assert!(
-            best.is_none_or(|b| (b.2 - b.3).abs() < 2),
-            "{name}, seed {seed}: still water and a river {best:?} (x, z, still, river)"
+            beside >= 500,
+            "{name}: only {beside} dry columns beside still water"
+        );
+        if let Some(p) = found.iter().max_by_key(|p| p.3 - p.2) {
+            wrong.push(format!(
+                "{name}, seed {seed}: {} of {beside} dry columns lie more than a block under the \
+                 still water beside them, the deepest {p:?} (x, z, top, level)",
+                found.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// **The river that leaves the lake of fault C runs on** (§12.32): from the lake's water
+/// through the bank to the river, with no wall of ground across it.
+#[test]
+fn the_river_that_leaves_the_lake_of_fault_c_runs_on() {
+    let (name, seed, x, z) = FAULTS[1];
+    let gen = WorldGen::new(seed);
+    let hydro = Hydro::new(gen.maps().clone());
+    let near = hydro.near(f64::from(x), f64::from(z), 60.0);
+    let all = mouths(&near);
+    println!("{name}: {} mouths", all.len());
+    assert!(!all.is_empty(), "{name}: no river leaves the lake here");
+    for m in &all {
+        assert!(
+            runs_on(&gen, m),
+            "{name}: a wall between the lake and its river at ({:.0}, {:.0})",
+            m.line[0].x,
+            m.line[0].z
         );
     }
 }
@@ -1276,18 +1660,10 @@ fn the_still_water_beside_rivers_measured() {
         }
         for (name, c) in areas {
             let t0 = std::time::Instant::now();
-            let km2 = f64::from(2 * half).powi(2) / 1.0e6;
             let sq = square(&gen, &pan_list, c, half);
-            report(&format!("{name} LAKES"), seed, km2, &sq.lakes);
-            report(&format!("{name} BASINS"), seed, km2, &sq.basins);
+            report_square(name, seed, half, &sq);
             println!(
-                "CENSUS {name} seed {seed} round {c:?}: lakes {}, with water at the middle {}, \
-                 with a shore point drawn in {} ({} of {} shore points); {:.0} s",
-                sq.census[0],
-                sq.census[1],
-                sq.census[2],
-                sq.census[3],
-                sq.census[4],
+                "{name} seed {seed} round {c:?}: {:.0} s",
                 t0.elapsed().as_secs_f64()
             );
         }
