@@ -471,23 +471,21 @@ fn the_ground_under_water_that_runs_is_not_read() {
         streaks: 0.0,
         ..WaterLook::GAME
     });
-    let mut look_at = |stone: bool, water: Option<&dyn Fn(Vertex) -> Vertex>| {
-        let mut nodes = Vec::new();
-        nodes.extend(stone.then(|| rock(0, [0, 0, -1], 1.0, 0)));
+    let mut look_at = |layer: u32, water: Option<&dyn Fn(Vertex) -> Vertex>| {
+        let mut nodes = vec![rock(layer, [0, 0, -1], 1.0, 0)];
         nodes.extend(water.map(|water| sheet(Face::PosZ, [0; 3], water)));
-        mean_light(&frame(&mut renderer, nodes, before([0; 3]), NO_JOIN))
+        mean_light(&frame(&mut renderer, nodes, before([0; 3]), NO_JOIN))[1]
     };
-    // The share of the ground behind the water that comes through it: of the
-    // way from the water's own colour, which is what it shows with nothing
-    // behind it, to the ground's bare.
+    // The darkest and the lightest of the grounds there are.
+    let mut grounds: Vec<(f64, u32)> = (0..8).map(|k| (look_at(k, None), k)).collect();
+    grounds.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let [(dark, under), (light, over)] = [grounds[0], grounds[7]];
+    assert!(light - dark > 0.05, "the grounds are alike: {grounds:?}");
+    // How much two grounds differ through the water, of how much they differ
+    // bare: what of them comes through.
     let mut read = |water: &dyn Fn(Vertex) -> Vertex| {
-        let bare = look_at(true, None)[0];
-        let [over, open] = [true, false].map(|stone| look_at(stone, Some(water))[0]);
-        assert!(
-            (bare - open).abs() > 0.02,
-            "stone and water alike: {bare}, {open}"
-        );
-        (over - open) / (bare - open)
+        let [a, b] = [over, under].map(|ground| look_at(ground, Some(water)));
+        (a - b) / (light - dark)
     };
     let lake = read(&|v: Vertex| v.with_flow(STILL, 0));
     assert!(lake > 0.25, "this could not tell: a lake shows {lake}");
