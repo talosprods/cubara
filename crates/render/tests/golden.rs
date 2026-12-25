@@ -2141,6 +2141,123 @@ fn metal_icons_tell_steel_from_iron() {
     assert_golden("metal_icons", &world, shot);
 }
 
+/// Copper, gold, gems and coal in the bag, as the game draws them
+/// (`ORES_AND_TOOLS.md` steps 5 and 6): a row a metal, its ore's lump first,
+/// then the bar or stone, the block and the tools, so that a picture nobody can
+/// tell from its neighbour shows. A block is drawn by its face, as in the game.
+#[test]
+fn every_metal_and_gem_is_told_apart_in_the_bag() {
+    // Bag places 0 to 8 are the row at the bottom; the rest lie above it.
+    let rows: [&[&str]; 4] = [
+        &[
+            "item_raw_gold",
+            "item_gold_ingot",
+            "gold_block",
+            "item_coal",
+            "coal_block",
+        ],
+        &[
+            "item_raw_copper",
+            "item_copper_ingot",
+            "copper_block",
+            "item_copper_pick",
+            "item_copper_axe",
+            "item_copper_shovel",
+        ],
+        &[
+            "item_raw_iron",
+            "item_iron_ingot",
+            "iron_block",
+            "item_steel_ingot",
+            "item_steel_pick",
+            "item_steel_axe",
+            "item_steel_shovel",
+        ],
+        &[
+            "item_diamond",
+            "diamond_block",
+            "item_diamond_pick",
+            "item_diamond_axe",
+            "item_diamond_shovel",
+            "item_emerald",
+            "emerald_block",
+        ],
+    ];
+    let icons: Vec<Option<Vec<u8>>> = rows
+        .iter()
+        .flat_map(|r| r.iter())
+        .map(|n| Some(cubara_render::load_icon(n).unwrap_or_else(|| panic!("no art {n}"))))
+        .collect();
+    // One icon is far inside what the whole picture's golden lets pass, so two
+    // things drawn alike are asked of the art itself: a sixteenth of the tile
+    // at least is another colour between any two.
+    let names: Vec<&str> = rows.iter().flat_map(|r| r.iter().copied()).collect();
+    for (i, a) in icons.iter().enumerate() {
+        for (j, b) in icons.iter().enumerate().skip(i + 1) {
+            let (a, b) = (a.as_ref().expect("art"), b.as_ref().expect("art"));
+            let other = a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p != q).count();
+            assert!(
+                other * 16 >= a.len() / 4,
+                "{} and {} are drawn nearly alike ({other} texels differ)",
+                names[i],
+                names[j]
+            );
+        }
+    }
+    let panel = InventoryPanel::layout(960, 540, 2);
+    let contents: Vec<Option<HotbarSlot>> = panel
+        .slots()
+        .iter()
+        .map(|s| {
+            if s.kind != PanelSlotKind::Inventory {
+                return None;
+            }
+            let (row, column) = (s.index / 9, s.index % 9);
+            let before: usize = rows.iter().take(row).map(|r| r.len()).sum();
+            rows.get(row)?.get(column)?;
+            Some(HotbarSlot {
+                // A colour nothing in the art uses, as in the tests above.
+                color: [1.0, 0.0, 1.0],
+                count: 1,
+                icon: Some((before + column) as u32),
+            })
+        })
+        .collect();
+    assert_eq!(
+        contents.iter().flatten().count(),
+        icons.len(),
+        "the bag has no place for every picture"
+    );
+
+    let world = old_land();
+    let shot = Shot {
+        water: Default::default(),
+        morph: None,
+        width: 960,
+        height: 540,
+        region_radius: 2,
+        orbit_t: 0.0,
+        camera: None,
+        anchor: None,
+        players: Vec::new(),
+        highlighted_block: None,
+        cracking: None,
+        props: Vec::new(),
+        floor: Default::default(),
+        hotbar: None,
+        panel: Some((PanelLayout::Grid(2), contents, None, (0.0, 0.0))),
+        health: None,
+        breath: None,
+        crosshair: false,
+        tooltip: None,
+        gauges: None,
+        icons,
+        menu: None,
+        lighting: Lighting::default(),
+    };
+    assert_golden("metals_bag", &world, shot);
+}
+
 #[test]
 fn the_hotbar_shows_slots_counts_and_the_held_one() {
     // Block 2.1e's own bar. Three things have to be visible, and a golden is

@@ -1,0 +1,9 @@
+ItemDef(
+    name:       "cubara:copper_shovel",
+    max_stack:  1,
+    durability: Some(400),
+    tier:       3,
+    speed:      Some(6),
+    tool:       Some(Shovel),
+    rarity:     Uncommon,
+)
