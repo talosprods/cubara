@@ -460,6 +460,8 @@ machine, gave in two runs 0.9 and 1.3 µs for a chunk with nothing in reach; 5.2
 3.2 µs for the mean chunk; 0.8 and 1.0 µs for the pieces of a block asked alone; 0.1 µs for a valley's level. **Step 2 measured where every column asks the most**,
 the nodes that a canyon's wall runs through, there too (`examples/cave_mouths`): 0.39, 1.8, 3.2 and 8.0 ms at the levels 0 to 3, against 0.46, 1.9, 3.4 and 9.3 with
 today's caves. A laptop's numbers are pending, and they are the ones that count. Step 5 adds the `--bench worldgen` and gate rows.
+**Step 5 measured what a player waits for**: a new world through the game's own loop, five starts on `main` and five with the caves by turns, in one release run
+there (one mesh worker). Its first land is there after 3.93 s against 3.83, as the first job decides the sinkholes near it, and all within 8 chunks after 25.8 s against 26.5.
 
 **Triangles.** Cave walls were 23.3% of the quads of a scene in September [R: `BENCHMARKS.md` ⁴⁷]. With an eighth of the open space, and none
 above the main levels, they should be a few percent [E]. Step 5 counts with `examples/geometry_census`, no GPU needed.
