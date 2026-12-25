@@ -479,6 +479,8 @@ fn a_sinkhole_on_a_hillside_runs_out_open() {
         };
         // The floor at the mouth: the block that one stands on.
         let (end, floor) = (hole.slope_ends() / BLOCK, hole.floor - 1);
+        let probe: Vec<i32> = (0..=end + 24).map(|k| surface(k) - floor).collect();
+        println!("{probe:?}");
         if surface(end) > floor {
             continue;
         }
@@ -488,7 +490,7 @@ fn a_sinkhole_on_a_hillside_runs_out_open() {
             assert!(at <= floor, "{at} at {k}: {hole:?}");
         }
     }
-    let ends: Vec<i64> = holes.iter().map(|hole| hole.shape.end / UNIT).collect();
+    let ends: Vec<i64> = holes.iter().map(|hole| hole.shape.end).collect();
     println!(
         "{open} of {} run out open; the ends stand {ends:?}",
         holes.len()
