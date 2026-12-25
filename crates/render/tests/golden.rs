@@ -8229,6 +8229,77 @@ fn a_burning_furnace_lights_the_night_and_not_the_noon() {
     );
 }
 
+/// What torches in view cost a frame (`docs/LIGHT.md` §9.6): the land within 128
+/// blocks of an eye at midnight, as the game draws it, with 0, 1 and 200 of them
+/// on the ground before it, four blocks apart.
+///
+/// ```text
+/// cargo test --release -p cubara-render --test golden -- --ignored --nocapture what_torches
+/// ```
+#[test]
+#[ignore = "a measurement: release build"]
+fn what_torches_cost_a_frame() {
+    use cubara_render::{ArenaCapacity, CameraPose, Hud, Renderer};
+    use std::time::Instant;
+    let torch = real_registry().id_of("cubara:torch").expect("a torch");
+    for torches in [0, 1, 200] {
+        let mut world = old_land();
+        for k in 0..torches {
+            let (x, z) = (8 + 4 * (k % 20 - 10), -4 * (k / 20));
+            world.set_block(x, world.surface_height(x, z) + 1, z, torch);
+        }
+        let eye = glam::vec3(8.5, world.surface_height(8, 8) as f32 + 12.0, 8.5);
+        let schedule = cubara_world::node::DEFAULT_RING_SCHEDULE;
+        let nodes = meshed(&world, selection_within(eye, schedule, 128.0));
+        let faces: usize = nodes.iter().map(|n| n.mesh.vertices.len() / 4).sum();
+        let camera = CameraPose {
+            eye: eye.as_dvec3(),
+            look_dir: glam::vec3(0.0, -0.3, -1.0),
+        };
+        let _gpu = gpu_lifecycle::lock();
+        let Some((mut r, _)) = Renderer::offscreen(640, 360, camera, ArenaCapacity::FLOOR) else {
+            headless::skip_or_require_gpu("what_torches_cost_a_frame");
+            return;
+        };
+        r.set_hour(0.0);
+        r.set_floor_looks(&torch_looks().looks);
+        r.apply_node_updates([], nodes);
+        // The frame, and when its picture is there.
+        let frame = |r: &mut Renderer| {
+            let hud = Hud {
+                hotbar: None,
+                panel: None,
+                health: None,
+                breath: None,
+                crosshair: false,
+                menu: None,
+            };
+            let start = Instant::now();
+            r.render(camera, None, None, &[], hud, 0.0);
+            let made = start.elapsed().as_secs_f64() * 1e6;
+            r.read_frame().expect("an offscreen frame");
+            [made, start.elapsed().as_secs_f64() * 1e6]
+        };
+        while r.uploads_pending() > 0 {
+            frame(&mut r);
+        }
+        let took: Vec<[f64; 2]> = (0..400).map(|_| frame(&mut r)).collect();
+        let [made, drawn] = [0, 1].map(|which| {
+            let mut took: Vec<f64> = took[100..].iter().map(|t| t[which]).collect();
+            took.sort_by(f64::total_cmp);
+            took[took.len() / 2]
+        });
+        let work = r.last_work();
+        println!(
+            "{torches} torches: {} nodes drawn, {} draws of the lamp's, {} of the torches', \
+             {faces} faces loaded; a frame takes the CPU {made:.0} us, with its picture {drawn:.0} us",
+            work.drawn_nodes,
+            work.encoded.lamps,
+            r.floor_draws(),
+        );
+    }
+}
+
 /// **Water takes a lamp's light** (design §6.4): at midnight a pool is brighter
 /// with a torch at its edge than without one, whether it stands or runs. The
 /// pool is so deep that none of the light comes to its bottom, so what is seen

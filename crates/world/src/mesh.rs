@@ -835,7 +835,8 @@ fn mesh_faces_with(
 
 /// The torches that stand in `node`, each with the daylight in its block:
 /// blocks the mesher draws no face of. None on a coarse level, which shows no
-/// block a player put.
+/// block a player put (and whose mesh is made anew by the watertight pass,
+/// which knows of no torch).
 fn torches_of(
     world: &WorldSnapshot,
     node: NodeKey,

@@ -5,8 +5,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Instant;
 
-use cubara_voxel::{BlockId, BlockRegistry, ChunkCoord, ChunkLight, Face, Torch, TORCH_FACES};
+use cubara_voxel::{
+    BlockId, BlockRegistry, ChunkCoord, ChunkLight, Face, LightPass, Torch, TORCH_FACES,
+};
 use cubara_world::light::{chunk_light, chunks_lit_by_edit, edit_facts, light_at, FactsCache};
 use cubara_world::light::{Light, LightRoom};
 use cubara_world::mesh::{build_node_lit, BuiltNode};
@@ -279,14 +282,94 @@ fn the_node_a_torch_stands_in_lists_it() {
     let sky: Vec<u8> = geometry.mesh.torches.iter().map(|t| t.sky).collect();
     assert_eq!(sky, [15], "under the open sky");
 
-    // A level up, the node with the numbers of a torch's chunk is another place:
-    // it has land in it, and shows no torch.
+    // A level up, the node with the numbers of the torch's chunk lists none.
     let mut rig = Rig::new();
-    let row = rig.world.column(8, 8).surface.div_euclid(32);
-    let spot = [8, 16 * row + 8, 8];
+    let spot = [8, 8, 8];
+    rig.put([8, 7, 8], rig.blocks.stone);
     rig.put(spot, rig.torch(Face::PosY));
     assert_eq!(rig.torches(chunk_of(spot), 0).len(), 1);
-    let land = ChunkCoord::new(0, 2 * row, 0);
-    assert!(rig.node(land, 1).geometry.is_some(), "land a level up");
-    assert!(rig.torches(land, 1).is_empty(), "a torch a level up");
+    assert!(rig.torches(chunk_of(spot), 1).is_empty(), "a level up");
+}
+
+/// How long `work` takes, in microseconds: half of 200 times took less.
+fn half_under(mut work: impl FnMut()) -> f64 {
+    let mut took: Vec<f64> = (0..200)
+        .map(|_| {
+            let start = Instant::now();
+            work();
+            start.elapsed().as_secs_f64() * 1e6
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    took[took.len() / 2]
+}
+
+/// What torches cost the chunk they stand in (`docs/LIGHT.md` §9.6): its light
+/// and the whole job that makes it, with 0, 1 and 200 of them, in a dark hall of
+/// floors and pillars, where light has most to go round.
+///
+/// ```text
+/// cargo test --release -p cubara-world --test torches -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement: release build"]
+fn what_torches_cost_a_chunk() {
+    let coord = chunk_of(at([8, 8, 8]));
+    let low = coord.world_block();
+    let there = |d: [i32; 3]| std::array::from_fn(|k| low[k] + d[k]);
+    for torches in [0, 1, 200] {
+        let mut rig = Rig::new();
+        let mut floors = Vec::new();
+        for d in cells([-1; 3], [16; 3]) {
+            let [x, y, z] = d;
+            let inside = d.iter().all(|v| (0..16).contains(v));
+            let hole = (x + 2 * z) % 7 == 0;
+            let pillar = x % 4 == 0 && z % 3 == 0;
+            let solid = !inside || pillar || (y % 5 == 0 && !hole);
+            let block = if solid {
+                rig.blocks.stone
+            } else {
+                BlockId::AIR
+            };
+            rig.put(there(d), block);
+            if !solid && y % 5 == 1 && !hole {
+                floors.push(there(d));
+            }
+        }
+        let every = floors.len() / torches.max(1);
+        for &p in floors.iter().step_by(every).take(torches) {
+            rig.put(p, rig.torch(Face::PosY));
+        }
+        let world = rig.world.snapshot();
+        let mut room = LightRoom::default();
+        let light = half_under(|| {
+            std::hint::black_box(chunk_light(&world, &rig.land, coord, &mut room));
+        });
+        let node = NodeKey::containing(coord, 0);
+        let land = Some(&rig.land);
+        let make = || build_node_lit(&world, &rig.registry, &|_| 0, node, rig.blocks, land);
+        let job = half_under(|| {
+            std::hint::black_box(make());
+        });
+        let mesh = make().geometry.expect("a hall").mesh;
+        assert_eq!(mesh.torches.len(), torches);
+        println!(
+            "{torches} torches: its light {light:.0} us, the whole job {job:.0} us; {} faces, {} bytes",
+            mesh.vertices.len() / 4,
+            std::mem::size_of_val(&mesh.vertices[..])
+                + std::mem::size_of_val(&mesh.indices[..])
+                + std::mem::size_of_val(&mesh.torches[..]),
+        );
+    }
+
+    // And what is worked out anew when one is put down, wherever in its chunk.
+    let (air, torch) = ((LightPass::Clear, 0), (LightPass::Clear, 14));
+    let lit: Vec<usize> = cells([0; 3], [15; 3])
+        .map(|d| chunks_lit_by_edit(air, torch, there(d), (0, 0)).len())
+        .collect();
+    println!(
+        "one put down lights {:.1} chunks anew in the mean, {} at most",
+        lit.iter().sum::<usize>() as f64 / lit.len() as f64,
+        lit.iter().max().expect("a chunk has places"),
+    );
 }
