@@ -1220,6 +1220,20 @@ impl WorldSnapshot {
         self.edits.iter()
     }
 
+    /// Whether an edit put water in `chunk`: water that runs, which is always
+    /// an edit, for nothing generated runs yet (`docs/WATER_FLOW.md` step L6
+    /// makes the first that does), or what a player poured, which may be the
+    /// spring it runs from (`cubara_voxel::stream::spring`).
+    pub fn water_was_put_in(
+        &self,
+        chunk: ChunkCoord,
+        registry: &cubara_voxel::BlockRegistry,
+    ) -> bool {
+        let past = ChunkCoord::new(chunk.x + 1, chunk.y + 1, chunk.z + 1);
+        let mut edits = self.edits.chunks_in(chunk, past).flat_map(|(_, e)| &**e);
+        edits.any(|&(_, block)| registry.is_water(block))
+    }
+
     /// Every chunk touched by at least one edit, in ascending order -- what
     /// save/load (block 1.9, §7.4) writes to disk; everything else
     /// regenerates from the seed instead. Derived from the edit overlay

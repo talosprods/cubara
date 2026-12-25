@@ -757,6 +757,7 @@ pub(crate) fn greedy_mesh_morph(
     let morph_level = morph.map_or(0, |m| m.level);
     let mut mesh = Mesh::default();
     let mut water = Mesh::default();
+    let mut runs = false;
 
     // Whether the cell above a water cell of the lattice is water too --
     // where it is not, the water cell holds the surface, and is drawn
@@ -796,10 +797,9 @@ pub(crate) fn greedy_mesh_morph(
         }
     };
     let lit = |p: [i32; 3]| -> Option<CellLight> {
-        let cell = match light {
-            MeshLight::Uniform(all) => return Some(all),
-            MeshLight::Cells { cell, .. } => cell,
-        };
+        if let MeshLight::Uniform(all) = light {
+            return Some(all);
+        }
         // No face of the lattice has a corner further out than one step.
         if (0..3).any(|k| !(-1..=dims[k]).contains(&p[k])) {
             return None;
@@ -807,7 +807,7 @@ pub(crate) fn greedy_mesh_morph(
         let at = ((p[1] + 1) * lit_dims[2] + p[2] + 1) * lit_dims[0] + p[0] + 1;
         let slot = &asked[at as usize];
         if slot.get() == 0 {
-            let found = cell(p[0], p[1], p[2]);
+            let found = light.at(p);
             let code = found.map_or(0, |l| {
                 PASSES | u16::from(l.sky) | u16::from(l.parent_sky) << 4 | u16::from(l.block) << 8
             });
@@ -886,6 +886,15 @@ pub(crate) fn greedy_mesh_morph(
                                 water_above(w[0], w[1], w[2])
                             },
                         );
+                        // Water that runs is laid corner by corner
+                        // (`stream.rs`); a coarse node draws it as it does
+                        // all water.
+                        let own = if cell.sign > 0 { a_id } else { b_id };
+                        let moves = cell.sign != 0
+                            && scale == [1; 3]
+                            && crate::stream::runs(ctx.registry.fluid_state(own));
+                        runs |= moves;
+                        let cell = if moves { NO_WATER_FACE } else { cell };
                         any_water |= cell.sign != 0;
                         // It looks into the cell that is not the water's.
                         let front = if cell.sign == 1 { b_pos } else { a_pos };
@@ -1069,6 +1078,7 @@ pub(crate) fn greedy_mesh_morph(
     NodeMesh {
         opaque: mesh,
         water,
+        runs,
     }
 }
 

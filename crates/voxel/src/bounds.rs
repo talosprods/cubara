@@ -153,6 +153,8 @@ pub struct BoundedNode {
     pub opaque: Option<(Mesh, Aabb)>,
     /// The water mesh; `None` when the node has no water face.
     pub water: Option<Mesh>,
+    /// [`NodeMesh::runs`].
+    pub runs: bool,
 }
 
 /// The whole mesher pass over a node ([`NodeChunk::build_mesh_morph`]):
@@ -174,7 +176,11 @@ pub fn build_node_bounded(
     morph: Option<&crate::voxel::MorphColumns>,
     light: MeshLight,
 ) -> BoundedNode {
-    let NodeMesh { opaque, water } = chunk.build_mesh_lit(
+    let NodeMesh {
+        opaque,
+        water,
+        runs,
+    } = chunk.build_mesh_lit(
         ctx,
         occluded,
         may_be_solid,
@@ -189,6 +195,7 @@ pub fn build_node_bounded(
             (opaque, aabb)
         }),
         water: (!water.indices.is_empty()).then_some(water),
+        runs,
     }
 }
 

@@ -1479,6 +1479,7 @@ impl Game {
     fn apply_effects(&mut self, effects: Vec<Effect>) -> Vec<ChunkCoord> {
         let mut dirty = Vec::new();
         let mut named = std::collections::BTreeSet::new();
+        let mut changed = Vec::new();
         // What the edits change of light, asked once for all of them and not
         // for each block, nor for each chunk's: a server sends a chunk a layer
         // at a time, most of what it sends is what the replica has, and running
@@ -1496,6 +1497,7 @@ impl Game {
                             relit.note(world, land, pos, block);
                         }
                         world.set_block(pos[0], pos[1], pos[2], block);
+                        changed.push(pos);
                         // Its neighbours too: a chunk hides border faces its
                         // neighbour covers, so a change on the border changes
                         // both. Each chunk once, however many of its blocks did.
@@ -1629,6 +1631,13 @@ impl Game {
         // or dug away.
         if floor_moved || !named.is_empty() {
             self.relight_floor(|coord| named.contains(&coord));
+        }
+        // A sheet of running water reads further past its chunk's border than
+        // a block's faces do.
+        if let Some(assets) = &self.assets {
+            let reads = cubara_world::mesh::chunks_whose_water_reads;
+            let sheets = reads(&self.world, &assets.blocks, changed);
+            dirty.extend(sheets.into_iter().filter(|cc| !named.contains(cc)));
         }
         dirty
     }
@@ -5689,6 +5698,61 @@ mod tests {
             }
         }
         assert_eq!(dirty, expected, "touched first, then lit, each once");
+    }
+
+    /// A change two blocks past a border makes the running water on this side
+    /// of it anew, which reads that far, and nothing where no water runs.
+    #[test]
+    fn a_change_past_a_border_makes_the_water_that_reads_it_anew() {
+        let (mut game, _) = game_looking_at_ground();
+        let blocks = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let named = |name: &str| blocks.id_of(name).expect(name);
+        let (stone, brook) = (named("cubara:stone"), named("cubara:water_flowing_1"));
+        // High over the land, in the middle of a layer of chunks.
+        let mut edit = |x: i32, block| {
+            let pos = [x, 408, 8];
+            game.apply_effects(vec![Effect::Edit { pos, block }])
+        };
+        let [west, east] = [0, 1].map(|x| ChunkCoord::new(x, 25, 0));
+        assert_eq!(edit(17, stone), [east], "no water runs there");
+        edit(14, brook);
+        assert_eq!(edit(17, BlockId::AIR), [east, west]);
+        assert_eq!(edit(19, stone), [east], "further than it reads");
+    }
+
+    /// **What an edit lights and whose running water reads it, each chunk
+    /// once.** A stone put two blocks past the border of a brook's chunk takes
+    /// daylight from that chunk and is read by its sheet: named for the one, it
+    /// is not named again for the other. Soil in its place is as dark, so then
+    /// it is named for its water alone.
+    #[test]
+    fn an_edit_by_a_brook_names_each_chunk_once() {
+        let (mut game, _) = game_looking_at_ground();
+        let terrain = game.server().terrain.expect("assets are set");
+        let blocks = Arc::clone(&game.assets.as_ref().expect("assets are set").blocks);
+        let named = |name: &str| blocks.id_of(name).expect(name);
+        let land = Arc::new(light::FactsCache::new(terrain, &blocks));
+        game.light_by(Some(Arc::clone(&land)));
+        // High over the land, in the middle of a layer of chunks.
+        let edit = |game: &mut Game, x: i32, block| {
+            let pos = [x, 408, 8];
+            game.apply_effects(vec![Effect::Edit { pos, block }])
+        };
+        let [west, east] = [0, 1].map(|x| ChunkCoord::new(x, 25, 0));
+        edit(&mut game, 14, named("cubara:water_flowing_1"));
+
+        let at = [17, 408, 8];
+        let before = light::edit_facts(game.world(), &land, at);
+        let dirty = edit(&mut game, at[0], terrain.stone);
+        let after = light::edit_facts(game.world(), &land, at);
+        let lit = light::chunks_lit_by_edit(before.0, after.0, at, (before.1, after.1));
+        assert!(lit.contains(&west), "the brook's chunk is lit: {lit:?}");
+        let mut expected = vec![east];
+        expected.extend(lit.into_iter().filter(|cc| *cc != east));
+        assert_eq!(dirty, expected, "for its light, and once");
+
+        let dirty = edit(&mut game, at[0], named("cubara:soil"));
+        assert_eq!(dirty, [east, west], "for its water alone");
     }
 
     /// A batch of one chunk's blocks (`docs/WATER_FLOW.md` D21) lands whole in the

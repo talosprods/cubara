@@ -7683,6 +7683,93 @@ fn a_cave_is_dark_and_its_mouth_is_not() {
     );
 }
 
+/// Lets the water of `world` run by the game's rule (`cubara_world::fluid`)
+/// until it has settled, in the box from `low` up to `high`, as if there were
+/// rock all round that.
+fn let_it_run(world: &mut World, low: [i32; 3], high: [i32; 3]) {
+    use cubara_world::fluid::{block_of, code_of, next, FluidView, OPEN, SOLID};
+    struct Cells(std::collections::BTreeMap<[i32; 3], u8>);
+    impl FluidView for Cells {
+        fn cell(&self, p: [i32; 3]) -> u8 {
+            self.0.get(&p).copied().unwrap_or(SOLID)
+        }
+        fn gen(&self, _: [i32; 3]) -> u8 {
+            OPEN
+        }
+    }
+    let blocks = real_blocks();
+    let mut cells = Cells(Default::default());
+    for x in low[0]..high[0] {
+        for y in low[1]..high[1] {
+            for z in low[2]..high[2] {
+                let code = code_of(world.block_at(x, y, z, blocks), OPEN, &blocks);
+                cells.0.insert([x, y, z], code);
+            }
+        }
+    }
+    loop {
+        let open = cells.0.iter().filter(|c| *c.1 != SOLID);
+        let after = open.map(|(&p, &was)| (p, was, next(&cells, p)));
+        let changes: Vec<_> = after.filter(|c| c.1 != c.2).collect();
+        if changes.is_empty() {
+            return;
+        }
+        for ([x, y, z], _, code) in changes {
+            cells.0.insert([x, y, z], code);
+            world.set_block(x, y, z, block_of(code, &blocks));
+        }
+    }
+}
+
+/// The old land with a rock on it and a cave through the rock, three blocks
+/// wide and high and 22 long, that comes down to its mouth in the west by a
+/// step every seven blocks. From a spring at its end a brook has run down it
+/// and out of its mouth, four blocks over the ground. The middle of the mouth,
+/// on the cave's floor.
+fn land_with_a_brook() -> (World, glam::Vec3) {
+    let mut world = old_land();
+    let blocks = real_blocks();
+    let (x0, z0) = (40, 60);
+    let base = footing(&mut world, x0..x0 + 26, z0 - 5..z0 + 6);
+    let floor = |k: i32| base + 4 + k / 7;
+    for (x, z) in (x0..x0 + 26).flat_map(|x| (z0 - 5..z0 + 6).map(move |z| (x, z))) {
+        let k = x - x0;
+        for y in base..base + 12 {
+            let hollow = k < 22 && (z - z0).abs() <= 1 && (0..3).contains(&(y - floor(k)));
+            world.set_block(x, y, z, if hollow { BlockId::AIR } else { blocks.stone });
+        }
+    }
+    world.set_block(x0 + 21, floor(21), z0, blocks.water);
+    let (low, high) = ([x0 - 10, base - 10, z0 - 9], [x0 + 22, base + 12, z0 + 10]);
+    let_it_run(&mut world, low, high);
+    (
+        world,
+        glam::vec3(x0 as f32, floor(0) as f32, z0 as f32 + 0.5),
+    )
+}
+
+/// **A brook is in the light of its cave** (design §9.2), in two pictures: from
+/// near its spring down the cave to the daylight, by day; and where it falls out of
+/// the mouth, at midnight, when its foam is no lamp.
+#[test]
+fn a_brook_is_in_the_light_of_its_cave() {
+    let (world, mouth) = land_with_a_brook();
+    let inside = mouth + glam::vec3(16.5, 2.0 + 1.62, 0.9);
+    let day = seen_at(
+        &world,
+        inside,
+        glam::vec3(-1.0, -0.25, -0.03),
+        Lighting::default(),
+    );
+    assert_frame_golden("brook_in_a_cave", day);
+    let (x, z) = (mouth.x - 7.5, mouth.z + 5.0);
+    let ground = world.surface_height(x.floor() as i32, z.floor() as i32) + 1;
+    let outside = glam::vec3(x, ground as f32 + 1.62, z);
+    let look = mouth - glam::vec3(0.5, 1.5, 0.0) - outside;
+    let night = seen_at(&world, outside, look, cubara_render::Sky::at(0.0));
+    assert_frame_golden("brook_at_midnight", night);
+}
+
 /// The old land with a house of stone on it, seven blocks square inside and
 /// four high, with a window two blocks square in its north wall (or none):
 /// the corner of its floor, inside.

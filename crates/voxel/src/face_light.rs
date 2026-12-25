@@ -69,6 +69,15 @@ pub enum MeshLight<'a> {
 impl MeshLight<'_> {
     /// The light switched off: every face as bright as the open sky makes it.
     pub const FULL: Self = Self::Uniform(CellLight::FULL);
+
+    /// The light of the cell `p` of the lattice, or of one a step outside it;
+    /// `None` where no light passes.
+    pub(crate) fn at(&self, [x, y, z]: [i32; 3]) -> Option<CellLight> {
+        match self {
+            Self::Uniform(all) => Some(*all),
+            Self::Cells { cell, .. } => cell(x, y, z),
+        }
+    }
 }
 
 /// The light at a face's four corners, in the mesher's corner order: (0, 0),

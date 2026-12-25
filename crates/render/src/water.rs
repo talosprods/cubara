@@ -63,11 +63,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use cubara_voxel::water::{FlowTile, WaterLook, CLOCK_SECONDS, MAX_FOAM, STILL};
+use cubara_voxel::water::{WaterLook, CLOCK_SECONDS, STILL};
 use cubara_voxel::{Face, Mesh, Vertex};
 
 use crate::anchor::{self, Anchor};
 use crate::arena::{NodeId, NodeIndexAllocator, SlabAllocator};
+use crate::flow_tile;
 use crate::haze::Haze;
 
 /// How much of what is behind it water hides, near the eye (issue #341,
@@ -205,63 +206,60 @@ pub fn alpha_through(distance: f32, join: Option<f32>, path: Option<f32>) -> f32
     }
 }
 
-/// The layers of water's textures in the block texture array
-/// ([`crate::MeshAssets::water_paint`]): the water block's own, and of each
-/// tile water can run in the first of its three, which are in the array one
-/// after the other ([`FlowTile::textures`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WaterLayers {
-    pub still: u32,
-    pub streaks: u32,
-    pub strong: u32,
-}
-
-/// What the water's pipelines are built with beside the scene's constants:
-/// the layers of its textures, and how moving water looks. Fixed for as long
-/// as a renderer draws with it, like the light's fog and unlike the clock.
+/// What the water's pipelines are built with beside the scene's constants
+/// ([`crate::MeshAssets::water_paint`]): the still water's layer of the block
+/// texture array, that texture's mean colour in linear light, which a river
+/// has too, and how moving water looks. Fixed for as long as a renderer draws
+/// with it, like the light's fog and unlike the clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterPaint {
-    pub layers: WaterLayers,
+    pub layer: u32,
+    pub mean: [f32; 3],
     pub look: WaterLook,
 }
 
 /// `water.wgsl`'s pipeline constants: `mesh` is the mesh pipeline's
 /// ([`crate::render::mesh_pipeline_constants`]) -- the same light, fog and
 /// viewport -- less the ambient-occlusion floor, which water has none of,
-/// and with the water's own: its texture layers, its alpha, and how it looks
+/// and with the water's own: its texture layer, its alpha, and how it looks
 /// where it runs.
 pub fn pipeline_constants(
     mesh: &[(&'static str, f64)],
-    WaterPaint { layers, look }: WaterPaint,
+    WaterPaint { layer, mean, look }: WaterPaint,
 ) -> Vec<(&'static str, f64)> {
-    // The still tile does not say where foam lies: beside it foam is on the
-    // streaks.
-    let (flow_layer, foam_layer) = match look.tile {
-        FlowTile::Streaks => (layers.streaks, layers.streaks),
-        FlowTile::Strong => (layers.strong, layers.strong),
-        FlowTile::Still => (layers.still, layers.streaks),
-    };
     // Four bits a speed, the slowest lowest.
     let speeds = look.speeds.iter().rev().fold(0u32, |all, s| {
         debug_assert!(*s < 16, "a speed is four bits");
         (all << 4) | u32::from(*s)
     });
+    let shares = [
+        ("water_alpha", WATER_ALPHA),
+        ("water_sight", UNDER_WATER_SIGHT),
+        ("uw_haze", 0.0),
+        ("water_r", mean[0]),
+        ("water_g", mean[1]),
+        ("water_b", mean[2]),
+        ("foam_mix", look.foam),
+        ("foam_alpha", look.foam_alpha),
+        ("white_from", look.white),
+        ("edge_foam", look.edge),
+        // A line of no width has no foam and divides by nothing.
+        ("edge_wide", look.edge_wide.max(0.01)),
+        ("streaks", look.streaks),
+        ("fall_shade", look.fall),
+        ("fall_alpha", look.fall_alpha),
+        ("strands_alpha", look.strands),
+        ("mist_alpha", look.mist),
+        ("tile_blocks", flow_tile::BLOCKS as f32),
+    ];
     mesh.iter()
         .copied()
         .filter(|(name, _)| *name != "ao_floor")
         .chain([
-            ("water_layer", layers.still as f64),
-            ("water_alpha", WATER_ALPHA as f64),
-            ("water_sight", UNDER_WATER_SIGHT as f64),
-            ("uw_haze", 0.0),
-            ("flow_layer", flow_layer as f64),
-            ("foam_layer", foam_layer as f64),
+            ("water_layer", layer as f64),
             ("flow_speeds", speeds as f64),
-            ("foam_mix", look.foam_mix as f64),
-            ("foam_alpha", look.foam_alpha as f64),
-            // 0 asks for the sea's rule: no sheet of water is that clear.
-            ("fall_alpha", look.fall_alpha.unwrap_or(0.0) as f64),
         ])
+        .chain(shares.map(|(name, share)| (name, share as f64)))
         .collect()
 }
 
@@ -370,12 +368,9 @@ const DRAWS: usize = 3;
 
 /// The draw a face with this vertex is in.
 fn draw_of(vertex: &Vertex) -> usize {
-    let top = vertex.face() == Face::PosY;
-    // A fall's foot is water that stands, though its foam drifts over it.
-    let foot = top && vertex.foam() == MAX_FOAM;
-    if vertex.flow().0 == STILL || foot {
+    if vertex.flow().0 == STILL {
         STANDS
-    } else if top {
+    } else if vertex.face() == Face::PosY {
         TOPS
     } else {
         SIDES
@@ -393,6 +388,8 @@ fn by_draw(mesh: &Mesh) -> [Vec<u32>; DRAWS] {
         draws[draw].push(*triangle);
     }
     draws[TOPS].sort_by_key(|triangle| highest(mesh, triangle));
+    // A fall's body, the strands before it, and the mist before them.
+    draws[SIDES].sort_by_key(|triangle| mesh.vertices[triangle[0] as usize].sheet() as u32);
     draws.map(Vec::into_flattened)
 }
 
@@ -1076,39 +1073,47 @@ impl WaterArena {
     }
 }
 
-/// The layout of the water pass's one extra group: the scene's depth, bound
-/// as a texture while the pass attaches it read-only (group 3 of
-/// `water.wgsl`). A depth texture is read by `textureLoad`, never filtered.
+/// The layout of the water pass's one extra group (group 3 of `water.wgsl`):
+/// the scene's depth, bound as a texture while the pass attaches it
+/// read-only, which is read by `textureLoad` and never filtered; and the tile
+/// water runs in.
 pub(crate) fn depth_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("water-scene-depth-bgl"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        }],
+        entries: &[
+            entry(0, wgpu::TextureSampleType::Depth),
+            entry(1, wgpu::TextureSampleType::Float { filterable: true }),
+        ],
     })
 }
 
-/// The bind group of the scene's depth view for [`depth_bind_group_layout`]:
-/// remade wherever the depth buffer is.
+/// The bind group of the scene's depth view and the tile water runs in
+/// ([`crate::flow_tile`]) for [`depth_bind_group_layout`]: remade wherever
+/// the depth buffer is.
 pub(crate) fn depth_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     depth: &wgpu::TextureView,
+    flow_tile: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
+    let entry = |binding, view| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    };
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("water-scene-depth"),
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(depth),
-        }],
+        entries: &[entry(0, depth), entry(1, flow_tile)],
     })
 }
 
@@ -1139,38 +1144,46 @@ pub(crate) fn build_water_shader_and_layout(
     (shader, layout)
 }
 
-/// The two water pipelines of an eye in the air: of water that stands, whose
-/// surface is seen from below too (issue #341, decision 4), and of water that
-/// runs, which is seen from its outside only (the module's header).
+/// The two water pipelines, of water that stands and of water that runs. The
+/// first draws a surface from below too (issue #341, decision 4), the second
+/// a face from its outside only (the module's header) unless the eye is
+/// `in_water`.
 pub(crate) fn build_water_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     constants: &[(&str, f64)],
+    in_water: bool,
 ) -> [wgpu::RenderPipeline; 2] {
-    [None, Some(wgpu::Face::Back)].map(|cull| {
-        build_water_pipeline_from_module(device, format, shader, layout, constants, cull)
+    let outside = (!in_water).then_some(wgpu::Face::Back);
+    [
+        ("vs_main", "fs_main", None),
+        ("vs_runs", "fs_runs", outside),
+    ]
+    .map(|stages| {
+        build_water_pipeline_from_module(device, format, shader, layout, constants, stages)
     })
 }
 
-/// The water pipeline for `constants` ([`pipeline_constants`]): the packed
-/// vertex of the mesh pipeline, blended over what is drawn already, tested
-/// against its depth and writing none.
-pub(crate) fn build_water_pipeline_from_module(
+/// The water pipeline of the shader's two `stages` and what it culls, for
+/// `constants` ([`pipeline_constants`]): the packed vertex of the mesh
+/// pipeline, blended over what is drawn already, tested against its depth and
+/// writing none.
+fn build_water_pipeline_from_module(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     constants: &[(&str, f64)],
-    cull_mode: Option<wgpu::Face>,
+    (vs, fs, cull_mode): (&str, &str, Option<wgpu::Face>),
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("water-pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vs),
             buffers: &[Some(crate::render::vertex_layout())],
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants,
@@ -1179,7 +1192,7 @@ pub(crate) fn build_water_pipeline_from_module(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fs),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -1289,6 +1302,7 @@ pub(crate) fn build_tint_pipeline(
 mod tests {
     use super::*;
     use cubara_voxel::water::FALLING;
+    use cubara_voxel::Sheet;
 
     fn id(level: u32, x: i32) -> NodeId {
         NodeId {
@@ -1503,19 +1517,19 @@ mod tests {
     }
 
     /// Water that stands is in the first draw whole, in the order its mesh
-    /// has: that is the picture every sea and lake had with one draw. So is a
-    /// fall's foot, which stands. Of water that runs, whichever way, the tops
-    /// are in the second and every other face in the third. A mesh is split
-    /// alike whether it was grouped or not.
+    /// has: that is the picture every sea and lake had with one draw. Of water
+    /// that runs, whichever way, the tops are in the second and every other
+    /// face in the third, a fall's body before the strands that hang before it
+    /// and the mist before both. A mesh is split alike whether it was grouped
+    /// or not.
     #[test]
     fn a_face_is_drawn_in_its_waters_turn() {
         let faces = [Face::NegX, Face::PosY, Face::NegY, Face::PosZ, Face::PosY];
-        let water = |way, foam| {
+        let water = |way| {
             let mut mesh = Mesh::default();
             for (q, face) in (0..).zip(faces) {
                 let vertex = Vertex::new(0, 0, 0, 3, face, 0);
-                mesh.vertices
-                    .extend([vertex.with_flow(way, 0).with_foam(foam); 4]);
+                mesh.vertices.extend([vertex.with_flow(way, 0); 4]);
                 mesh.indices.extend(QUAD.map(|i| i + 4 * q));
             }
             mesh
@@ -1523,23 +1537,30 @@ mod tests {
         let quads = |mesh: &Mesh| {
             by_draw(mesh).map(|draw| draw.chunks(6).map(|q| q[0] / 4).collect::<Vec<_>>())
         };
-        for foam in 0..=MAX_FOAM {
-            let still = [vec![0u32, 1, 2, 3, 4], vec![], vec![]];
-            assert_eq!(quads(&water(STILL, foam)), still, "foam {foam}");
-        }
-        let (tops, sides) = (vec![1u32, 4], vec![0u32, 2, 3]);
+        let still = [vec![0u32, 1, 2, 3, 4], vec![], vec![]];
+        assert_eq!(quads(&water(STILL)), still);
         for way in 1..=FALLING {
-            for foam in 0..MAX_FOAM {
-                let mut mesh = water(way, foam);
-                let runs = [vec![], tops.clone(), sides.clone()];
-                assert_eq!(quads(&mesh), runs, "way {way}, foam {foam}");
-                mesh.group_by_face();
-                let grouped = quads(&mesh).map(|quads| quads.len());
-                assert_eq!(grouped, [0, 2, 3], "way {way}, foam {foam}, grouped");
-            }
-            let foot = [tops.clone(), vec![], sides.clone()];
-            assert_eq!(quads(&water(way, MAX_FOAM)), foot, "way {way}, a foot");
+            let mut mesh = water(way);
+            let runs = [vec![], vec![1u32, 4], vec![0u32, 2, 3]];
+            assert_eq!(quads(&mesh), runs, "way {way}");
+            mesh.group_by_face();
+            let grouped = quads(&mesh).map(|quads| quads.len());
+            assert_eq!(grouped, [0, 2, 3], "way {way}, grouped");
         }
+        let mut fall = Mesh::default();
+        let sheets = [
+            Sheet::Mist,
+            Sheet::Fall,
+            Sheet::Strands,
+            Sheet::Water,
+            Sheet::Fall,
+        ];
+        for (q, sheet) in (0..).zip(sheets) {
+            let vertex = Vertex::new(0, 0, 0, 3, Face::PosX, 0).with_sheet(sheet);
+            fall.vertices.extend([vertex.with_flow(FALLING, 3); 4]);
+            fall.indices.extend(QUAD.map(|i| i + 4 * q));
+        }
+        assert_eq!(quads(&fall), [vec![], vec![], vec![3, 1, 4, 2, 0]]);
         // Of one node's tops that run the lowest is first: a river and the
         // one it falls into can be in one node.
         let mut stairs = Mesh::default();
@@ -1822,11 +1843,8 @@ mod tests {
     }
 
     const PAINT: WaterPaint = WaterPaint {
-        layers: WaterLayers {
-            still: 3,
-            streaks: 5,
-            strong: 8,
-        },
+        layer: 3,
+        mean: [0.125, 0.25, 0.5],
         look: WaterLook::GAME,
     };
 
@@ -1845,47 +1863,47 @@ mod tests {
             found[0]
         };
         let game = WaterLook::GAME;
-        assert_eq!(constant(game, "water_layer"), 3.0);
-        for (tile, flow, foam) in [
-            (FlowTile::Streaks, 5.0, 5.0),
-            (FlowTile::Strong, 8.0, 8.0),
-            (FlowTile::Still, 3.0, 5.0),
+        for (name, value) in [
+            ("water_layer", 3.0),
+            ("water_r", 0.125),
+            ("water_g", 0.25),
+            ("water_b", 0.5),
+            ("tile_blocks", 8.0),
         ] {
-            let look = WaterLook { tile, ..game };
-            assert_eq!(constant(look, "flow_layer"), flow, "{tile:?}");
-            assert_eq!(constant(look, "foam_layer"), foam, "{tile:?}");
+            assert_eq!(constant(game, name), value, "{name}");
         }
-        let look = WaterLook {
-            speeds: [1, 2, 3, 15],
-            foam_mix: 0.25,
-            foam_alpha: 0.5,
-            fall_alpha: None,
-            ..game
-        };
+        let fields = [
+            ("foam", "foam_mix"),
+            ("foam_alpha", "foam_alpha"),
+            ("white", "white_from"),
+            ("edge", "edge_foam"),
+            ("edge_wide", "edge_wide"),
+            ("streaks", "streaks"),
+            ("fall", "fall_shade"),
+            ("fall_alpha", "fall_alpha"),
+            ("strands", "strands_alpha"),
+            ("mist", "mist_alpha"),
+        ];
+        let look = WaterLook::parse("speeds=1/2/3/15").unwrap();
         assert_eq!(constant(look, "flow_speeds"), f64::from(0xF321));
-        assert_eq!(constant(look, "foam_mix"), 0.25);
-        assert_eq!(constant(look, "foam_alpha"), 0.5);
-        assert_eq!(constant(look, "fall_alpha"), 0.0);
+        for (field, name) in fields {
+            let look = WaterLook::parse(&format!("{field}=0.375")).unwrap();
+            assert_eq!(constant(look, name), 0.375, "{field}");
+        }
 
         let source = include_str!("shaders/water.wgsl");
-        for (name, written) in [
-            ("flow_speeds", "0x4321u"),
-            ("foam_mix", "0.6"),
-            ("foam_alpha", "0.9"),
-            ("fall_alpha", "0.65"),
-        ] {
-            let value = match written.strip_prefix("0x") {
-                Some(hex) => i64::from_str_radix(hex.trim_end_matches('u'), 16).unwrap() as f64,
-                None => f64::from(written.parse::<f32>().unwrap()),
-            };
-            assert_eq!(constant(game, name), value, "{name}");
+        let written = |name: &str| {
             let line = source
                 .lines()
                 .find(|l| l.starts_with(&format!("override {name}:")));
-            assert!(
-                line.is_some_and(|l| l.ends_with(&format!("= {written};"))),
-                "{name}"
-            );
+            let line = line.unwrap_or_else(|| panic!("{name} is declared"));
+            line.rsplit("= ").next().unwrap().trim_end_matches(';')
+        };
+        assert_eq!(written("flow_speeds"), "0x4321u");
+        assert_eq!(constant(game, "flow_speeds"), f64::from(0x4321));
+        for name in fields.iter().map(|f| f.1).chain(["tile_blocks"]) {
+            let value: f32 = written(name).parse().unwrap();
+            assert_eq!(constant(game, name), f64::from(value), "{name}");
         }
     }
 
@@ -1902,10 +1920,11 @@ mod tests {
             .filter_map(|word| word.parse().ok())
             .collect();
         // The first number is the array's length.
-        assert_eq!(numbers[0], 10.0);
+        assert_eq!(numbers[0], 14.0);
         let ways = numbers[1..].as_chunks::<2>().0;
         assert_eq!(ways, cubara_voxel::water::FLOW);
         assert!(source.contains(&format!("const FALLING: u32 = {FALLING}u;")));
+        assert_eq!(cubara_voxel::water::SPREADING, FALLING + 1);
     }
 
     /// `docs/WATER_FLOW.md` T33, the renderer's half: the clock a frame is
@@ -1984,7 +2003,8 @@ mod tests {
             assert_eq!(source.matches("fn vertex_local_pos(").count(), 1, "{name}");
         }
         // And what only a water vertex carries is read where `Vertex` packs
-        // it: the drop, the way and the speed it runs, its foam, its push.
+        // it.
+        let source = include_str!("shaders/water.wgsl");
         let still = Vertex::new(1, 2, 3, 3, Face::PosY, 0);
         for (read, v, value) in [
             (
@@ -2003,17 +2023,41 @@ mod tests {
                 2,
             ),
             (
-                "let foam = (in.packed2 >> 16u) & 0x3u;",
-                still.with_foam(3),
-                3,
+                "let foam = f32((in.packed3 >> 0u) & 0xFu) / 15.0;",
+                still.with_foam(11),
+                11,
             ),
             (
-                "let push = f32((in.packed2 >> 28u) & 0x1u) / 16.0;",
-                still.with_push(true),
-                1,
+                "let sheet = (in.packed3 >> 14u) & 0x3u;",
+                still.with_sheet(Sheet::Strands),
+                2,
+            ),
+            (
+                "let lane = (in.packed3 >> 16u) & 0xFu;",
+                still.with_lane(13),
+                13,
+            ),
+            (
+                "let beside = (in.packed3 >> 20u) & 0xFFu;",
+                still.with_beside(0xA5),
+                0xA5,
+            ),
+            (
+                "let thin = f32((in.packed3 >> 28u) & 0xFu) / 15.0;",
+                still.with_thin(9),
+                9,
+            ),
+            (
+                "let own_sky = sky_curve(f32((in.packed0 >> 24u) & 0xFu));",
+                still.with_sky(6, 0),
+                6,
+            ),
+            (
+                "let parent_sky = sky_curve(f32((in.packed0 >> 28u) & 0xFu));",
+                still.with_sky(0, 9),
+                9,
             ),
         ] {
-            let source = include_str!("shaders/water.wgsl");
             assert_eq!(source.matches(read).count(), 1, "{read}");
             let number = |after: &str| {
                 let text = read.split(after).nth(1).expect("written as the others");
@@ -2022,7 +2066,22 @@ mod tests {
                 u32::from_str_radix(&text[..end], if after == ">> " { 10 } else { 16 }).unwrap()
             };
             let words: [u32; 4] = bytemuck::cast(v);
-            assert_eq!((words[2] >> number(">> ")) & number("& "), value, "{read}");
+            let word = (0..4).find(|w| read.contains(&format!("in.packed{w} ")));
+            let word = words[word.expect("it reads one word")];
+            assert_eq!((word >> number(">> ")) & number("& "), value, "{read}");
+        }
+        // The shift has a sign: its bits go to the top of an i32 and back.
+        let read = "vec2<i32>(vec2<u32>(in.packed3 << 23u, in.packed3 << 18u)) >> vec2<u32>(27u)";
+        assert_eq!(source.matches(read).count(), 1);
+        for shift in [[-15, 7], [3, -1], [15, 15], [0, -15]] {
+            let words: [u32; 4] = bytemuck::cast(still.with_shift(shift));
+            let read = [23, 18].map(|up| ((words[3] << up) as i32) >> 27);
+            assert_eq!(read, shift);
+        }
+        // And the sheets are the numbers the shader tells them apart by.
+        for (sheet, name) in Sheet::ALL.iter().zip(["WATER", "FALL", "STRANDS", "MIST"]) {
+            let named = format!("const {name}: u32 = {}u;", *sheet as u32);
+            assert_eq!(source.matches(&named).count(), 1, "{named}");
         }
     }
 
