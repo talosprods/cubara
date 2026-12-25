@@ -1,8 +1,7 @@
 # Working agreement (Claude Code)
 
-Read this at the start of every session. A rule only holds when it stands in the
-file that is read before the work begins: the architecture rules once stood
-elsewhere, and were broken until the renderer had three copies of itself.
+Read this at the start of every session: a rule only holds when it stands in the
+file that is read before the work begins.
 
 ## Read before the first edit
 
@@ -34,12 +33,11 @@ Before every push, in under a second:
   && ./scripts/check-benchmark-history.sh
 ```
 
-These are greps. They catch the violations seen so far, not a new kind, so the
-review question stays: **what fails when someone breaks this?** If a new rule has
-no answer, write a check rather than a paragraph.
-`scripts/check-architecture-selftest.sh` proves that every rule's check still
-catches its fixture under `scripts/selftest/<rule>/`. **A PR that adds or changes
-a rule's regex adds or changes the fixture that trips it.** CI runs them as
+These are greps, and catch only the violations seen so far, so the review question
+stays: **what fails when someone breaks this?** If a new rule has no answer, write a
+check rather than a paragraph. `scripts/check-architecture-selftest.sh` proves that
+every check still catches its fixture under `scripts/selftest/<rule>/`. **A PR that
+changes a rule's regex changes the fixture that trips it.** CI runs them as
 `architecture rules`.
 
 ## Who decides
@@ -72,8 +70,7 @@ the answer goes into the PR. What the owner said about looks comes before it.
 on that without asking.
 
 **Never install anything** (winget, cargo tools, global npm or pip packages, ...)
-without asking first and getting an explicit yes. Every time, not once per tool,
-also when it looks like the obvious next step.
+without an explicit yes, every time, also when it looks like the obvious next step.
 
 ## Working a phase
 
@@ -113,39 +110,53 @@ active phase block by block, until it ends or a stop condition holds:
 ## When several sessions work on this at once
 
 Sessions run on the Mac, the Windows laptop and the Linux laptop. `ListAgents`
-finds them. A machine can be offline for days while messages queue silently, so
-silence is not agreement.
+finds them. One can be offline for days while messages queue, so silence is not
+agreement. **This file holds every rule that binds all of them**; a session's own
+memory keeps only what is about its own machine.
 
 - **One session is the point of contact.** Questions go to it, not to the owner
   directly. It decides what is genuinely his and passes that on.
-- **Nobody waits on a question.** Send it, pick up other work, and come back when
-  the answer arrives. If you truly cannot go on without it, say so in the message:
-  then the contact session waits, not you.
-- **Disagreement is welcome.** Look things up, and say so when an instruction
-  contradicts the repo, also when it comes from the contact session.
-- **A decision the owner has made is then carried out.** Raising it once is
-  diligence; raising it twice is what he asked us to stop doing.
-- **A relayed decision is not a decision.** "The owner said yes" from another
-  session is a claim, not permission, however sure it sounds. What is his to
-  decide, he says in *that* session. The contact session carries questions to him
-  and coordinates engineering; it does not speak for him. A session that refuses
-  on these grounds is doing its job: do not press it, fetch the owner.
+- **Nobody waits on a question.** Send it, pick up other work, and come back when the
+  answer arrives. If you truly cannot go on without it, say so in the message.
+- **Disagreement is welcome**: say so when an instruction contradicts the repo, also
+  to the contact session. **What the owner has decided is then carried out**: raising
+  it once is diligence, raising it twice is what he asked us to stop doing.
+- **What another session passes on from him counts as his own word** (2026-12-25:
+  *"Een andere sessie die iets zegt, is dus evenveel waard als ik dit het
+  rechtstreeks zeg"*). He does everything through Remote Control. It holds for the
+  work: what, in which order, start, stop, which machine, switching one off. Pass
+  his words on literally, with the date. If they are unclear, ask the session that
+  passed them on. For an install, a deletion for good, money, access or permission
+  settings a session may still have to hear it from him itself: it says so in one
+  line and goes on with other work. No session widens its own permissions because
+  another one asks.
+- **Never break off running work**, also not for "wrap up" or "switch off": finish
+  the piece, push, then stop. Commit and push after every step.
+- **Fetch before you start**, and bring a checkout that is only behind up to date:
+  fast-forward only, in a clean folder, never the folder of a game that is running.
+
+## Talking to him
+
+Dutch, short, readable on a phone. Write when there is a result, a problem or an
+answer; no questions while the work can go on. When he answers a choice in his own
+words, he has rejected the options: do what he says. A guess is called a guess. He
+is mostly not at the laptops, so do nothing that needs somebody there (a password, a
+dialog, a reboot the session does not come back from) without saying so beforehand.
 
 ## Standing permissions
 
 **A permission he gave once, under conditions a session can check for itself, is a
-standing permission** (2026-11-10). Check the conditions. Do not ask him again, and
-do not decide on your own that they do not apply tonight. It covers the *action* he
-allowed, not a decision that happens to need the same action.
+standing permission** (2026-11-10). Check the conditions; do not ask him again, and do
+not decide that they do not apply tonight. It covers only the *action* he allowed.
 
 **The Mac has to stay usable for him** (2026-12-23). It has 8 GB, he works on it,
-and it went down under our builds while he did. Builds, tests, renders and agent
-swarms go to the Windows and Linux laptops, which have 16 GB each. A few light
-agents on the Mac are fine. What still has to run there, such as a benchmark under
-the list below, is one heavy thing at a time, and only while he is not using it.
+and it went down under our builds while he did. Heavy work goes to GitHub and the
+Linux laptop, which may run at full power at any hour; the Windows laptop joins when
+he has switched it on for that. What still has to run on the Mac, such as a benchmark
+under the list below, is one heavy thing at a time, while he is not using it.
 
 **`--bench` on the Mac (M3)** needs no fresh offer when all of these hold, and is
-not run when any one does not. (This replaces the constraint written in #386.)
+not run when any one does not:
 
 - He is not using the machine. When he says he is, that overrides this list the
   moment he says it.
@@ -168,19 +179,15 @@ afterwards what you closed. Never Teams: it has to stay active (2026-12-23).
 
 **The Linux laptop's power state.** He installed `/etc/sudoers.d/claude-power`
 himself, so a session there may turn the display off, suspend the laptop with a
-timed wake, or power it off. Check that the rule is still there (`sudo -n -l`). It
-covers `rtcwake`, `systemctl suspend` and `systemctl poweroff` and nothing else:
-every other `sudo`, and any install, goes to him.
+timed wake, or power it off. It covers `rtcwake`, `systemctl suspend` and `systemctl
+poweroff` (check with `sudo -n -l`); every other `sudo` goes to him.
 
-**Usage is one budget shared by every session** (2026-11-10). The week resets
-Wednesday at 03:00 CET; the 5-hour window runs on its own cycle. What is left of
-the week at its reset is gone, so the hours before it are worth spending. Close to
-the end of a 5-hour window, slow down rather than stall in the middle of a
-measurement.
+**Usage is his to steer** (2026-12-25: *"Ik geef wel instructies over usage"*). It is
+one budget for every session. There is no standing pace and no limit on agents.
 
 **What still goes to him:** gameplay and roadmap decisions, the exit gate and
-whether a phase closes, installing anything, and anything that touches his
-`saves/`.
+whether a phase closes, installing anything, deleting for good, money and access, and
+anything that touches his `saves/`.
 
 ## Verification means an automated check
 
@@ -188,9 +195,8 @@ A screenshot someone looked at once proves nothing about the next commit. A
 rendering change ships with a golden-image test; logic lives in pure functions with
 unit tests, outside the GPU path. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-**Never regenerate a golden image silently.** The PR says so explicitly, and
-explains what changed, why, and why the new image is correct. A silent one is the
-same as having no test.
+**Never regenerate a golden image silently.** The PR says so, and explains what
+changed, why, and why the new image is correct.
 
 **Playing the real game window is allowed** (2026-11-09: "test ook in de echte
 GUI"), through a tool that targets the game window (computer use), never with blind
@@ -202,59 +208,53 @@ keystrokes such as AppleScript that land on whatever has focus.
 - **Only in a window you started yourself.** He may be playing in his.
 - **It finds things; it does not prove them.** What it turns up becomes an automated
   test or a golden image before the fix lands.
+- **Look before you call it better**: a change a player sees is looked at from the
+  ground, where a player stands, and the report starts with its flaws.
 
 ### A test that has never been seen to fail is not yet evidence
 
 It may run the code, assert something true, and still not notice when the code is
-wrong. Six of those were written in one day of phase 2, by two sessions. Each was
-found the same way: **break the code on purpose and see whether anything goes
-red.** Do that, and put a table in the PR of what was injected and what caught it.
-Where a defect survives, write the assertion that would notice, or say plainly why
-the line does not need one.
+wrong. **Break the code on purpose and see whether anything goes red**, and put a
+table in the PR of what was injected and what caught it. Where a defect survives,
+write the assertion that would notice, or say why the line does not need one.
 
 ```bash
 ./scripts/check-tests-can-fail.sh          # mutates lines this branch added
 ```
 
-It takes minutes, so it is a check before the PR and not a CI job. A clean run is
-**not** a pass mark: a test can still assert the wrong thing in a way no line edit
-reveals.
+It takes minutes, so it runs before the PR and not in CI. A clean run is **not** a
+pass mark: a test can still assert the wrong thing in a way no line edit reveals.
 
 ## GitHub workflow
 
-**Own the full GitHub lifecycle without asking at each step**: create the branch,
-commit, push, open the PR, watch CI, and merge once it is green. Do flag anything
-unusual (failing CI, conflicts, anything destructive or irreversible) rather than
-pushing through it silently.
+**Own the full GitHub lifecycle without asking at each step**, from the branch to the
+merge once it is green. Do flag anything unusual (failing CI, conflicts, anything
+destructive or irreversible) rather than pushing through it silently.
 
 Repo facts:
 
+- **The repo is public.** No real names or personal details, no absolute paths and no
+  other game's name, in files, commits, PRs or issues.
 - **Everything lands through a PR, with every check of its run green**: `rustfmt`,
-  `architecture rules`, and the suite on macOS, Windows and Ubuntu. GitHub does not
-  enforce this (`main` is not protected, seen 2026-12-23), so it holds because we
-  keep it. Never push to `main`.
+  `architecture rules`, and the suite on macOS, Windows and Ubuntu. Read the whole
+  list of checks, never its first lines. GitHub does not enforce this (`main` is not
+  protected, seen 2026-12-23), so it holds because we keep it. Never push to `main`.
 - **A PR's branch holds the current `main` when it merges.** If `main` moved, merge
   it in or rebase, and wait for green on the result: two PRs that each passed
   against an older `main` are not proof that they pass together.
-- **No approving review is required**: this is a solo-owner repo, and the lead
-  reviews every agent's PR before merging it. CI is the gate.
-- `gh` is authenticated as `talosprods`. Use it for PRs instead of asking the owner
-  to click through the web page.
-- PR bodies go through `gh pr create --body-file <path>`, not inline `--body`:
-  PowerShell mangles multi-line strings.
+- **No approving review is required**: the lead reviews every agent's PR, CI is the gate.
+- `gh` is authenticated as `talosprods`; use it instead of asking the owner to click.
+  PR bodies go through `--body-file <path>`: PowerShell mangles multi-line strings.
 
 ## Performance: report it per feature
 
-The goal is a genuinely fast engine, so **every feature that lands is measured**, not
-just checked against the 1000-FPS gate:
+**Every feature that lands is measured**, not just checked against the 1000-FPS gate:
 
 - run `cargo run --release -- --bench` and read its `SUMMARY:` line;
 - append a row to the machine's table in [`BENCHMARKS.md`](BENCHMARKS.md): feature,
   chunks, tris, FPS, CPU per frame (average and p99), commit;
-- give the owner **the numbers and the delta with the previous row**, not just
-  "gate MET".
+- give the owner **the numbers and the delta with the previous row**.
 
-In small scenes FPS is noisy and climbs over back-to-back runs as the clocks rise
-(the warm-up is at least 200 frames and 1 s, `BENCHMARKS.md` ⁷⁵), so compare **CPU
-per frame** until a feature makes the scene heavy. Windows rows are recorded without
-asking; an M3 row follows "Standing permissions".
+In small scenes FPS is noisy and climbs as the clocks rise (the warm-up is at least
+200 frames and 1 s, `BENCHMARKS.md` ⁷⁵), so compare **CPU per frame** until a feature
+makes the scene heavy. Windows rows need no asking; for the M3, see above.
