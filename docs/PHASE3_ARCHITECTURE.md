@@ -10400,11 +10400,11 @@ columns of water and none that hangs, 3,481 fords, each a block deep on both sid
 alone in a river. **That holds for the land it was run on:** a rule that makes the land steeper runs
 it again.
 
-### 12.22 What the owner decided on 21 and 22 December 2026
+### 12.22 What the owner decided from 21 to 24 December 2026
 
 His answers on the world, in his own words, with what follows for the land. Where an older
-line of this document says otherwise, this section holds. Where he named the classic voxel
-game, its name is left out of the quote. What he left open is filled in by us in 12.22.9.
+line of this document says otherwise, this section holds. Where he named another game or its
+maker, the name is left out of the quote. What he left open is filled in by us in 12.22.9.
 The sea, the water and the mountains are built in #569, the rock layers and
 their ores in #570.
 
@@ -10615,6 +10615,20 @@ always did).
    the prototype's chance unchanged and marked PROVISIONAL: the owner decided that inland
    water follows humidity (#569). The climb never reads the climate, so that is not a change of
    this function alone; #569 settles it.
+
+#### 12.22.10 Asked for on 24 December 2026
+
+After playing, and on pictures and clips of the game.
+
+| His words | What follows |
+|---|---|
+| *"het landschap voelt wel een beetje te eentonig [...] je bent uren bezig en je ziet geen duidelijke piek. wellicht dat een duidelijke piek in de verte wel helpt ook. nu golft het alleen maar. [...] wellicht toch ook meer hoogte variatie soms, waar sommige heuvels veel steiler zijn opeens"* | A lone mountain to steer by, and country where the hills are suddenly much steeper (#357). *"de basis is goed"*: the land itself stays |
+| *"denk zeker dat de binnenkant van de canyon eigenlijk een andere soort biome kan hebben, of een brede rivier die vaak de binnenkant vult"* | The floor of a giant canyon is a place of its own: often a wide river from wall to wall, else dry red ground or a green wood (12.21, #348) |
+| No grass on the narrow ledges of a canyon's wall | A ledge under eight blocks is bare rock (#357) |
+| *"denk dat een skybox ofzo ook nice kan zijn. en wolken. dan heb je iets om naar te kijken in de lucht"*, with the skies of a well-known maker of open worlds as the example | A sky worth looking at: clouds, a sun, a moon and stars, and light on the land that follows the hour and the side of the sky (`docs/LIGHT.md` §7, #366) |
+| On running water: *"ik vind het witte iets te heftig, maar het idee is goed. nu lekker itereren totdat het geweldig is"*, and on a waterfall: *"vind [...] de onderkant wel erg nice [...] hoe het water daar ook iets verder stroomt"* | Less white, the foot of a fall stays as it is, and the look is worked on in rounds (#347) |
+| *"iets van particles ofzo. dat zou het mooi maken. dan kan je losse druppels laten spatten"* | Loose drops where water falls, and at a fall's foot (#347) |
+| *"ik zie blokken in elkaar morphen. het lijkt alsof ze dezelfde ruimte willen opnemen"*, and *"je ziet constant blokken en kleuren verschiuven door die detailniveaus"* | Two levels of detail change over without sharing a space, and without a shift of colour (#492) |
 
 ### 12.24 Lakes in the blocks (#353 part 2 and #354 decision 6; behind the switch)
 
