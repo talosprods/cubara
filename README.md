@@ -19,3 +19,4 @@ One of a group of islands, a beach that faces east at (-4687, 28800):
 A lone island, a beach that faces east at (62235, -61190), the same three views:
 
 - `lone-beach`: standing on the beach (`--stand 62226,-61190 --look 1,-0.16,0.35`). Before, the water is deep from the edge on. After, the shelf shines through, and its end is a hard line where the floor falls away.
+- `lone-water`: a swimmer's eye some 20 blocks off, looking back at the shore (`--eye 62257,21.9,-61190 --look -1,0.03,0.12`). Before, walls of earth of up to four blocks stand in deep water. After, the bed is in sight and most of the shore goes up a block at a time; a bank of two or three blocks is left on the right.
