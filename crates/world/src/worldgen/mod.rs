@@ -1138,7 +1138,12 @@ fn div_round_half_even(a: i64, b: i64) -> i64 {
 /// they have cliffs and ledges; summits stand alone, and hills are suddenly steep in
 /// patches. A canyon's ledges under 8 blocks wide are bare rock. The climb of every map
 /// level changes, so every column does.
-pub const WORLDGEN_VERSION: u32 = 18;
+///
+/// **19** (issue #365, `docs/BIOMES.md`): the ten lands. The climate has half the scale
+/// and a steeper fall with height, so the rivers, the lakes and the canyons' floors that
+/// it draws lie elsewhere; the ground wears what its land wears, and every land grows
+/// trees of its own. Every column may change.
+pub const WORLDGEN_VERSION: u32 = 19;
 
 /// How a coarse cell's top is worked out from the level-0 columns it covers
 /// ([`WorldGen::cell_top`]; issue #423). **A measurement switch, not a

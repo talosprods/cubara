@@ -5298,35 +5298,62 @@ mod tests {
         }
     }
 
-    /// **The owner's old world (worldgen version 4, before the maps) is set
-    /// aside untouched** (#350): the header says 4 literally, the game loads
-    /// nothing, and the old files are where `-unloaded-1` keeps them.
-    #[test]
-    fn a_save_of_worldgen_version_4_is_set_aside_untouched() {
-        let dir = std::env::temp_dir().join("cubara-version-4-world");
-        let root = dir.parent().unwrap().to_path_buf();
-        for n in ["", "-unloaded-1"] {
-            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
+    /// Every file under `dir`, by its path in there.
+    fn files_in(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let (mut files, mut folders) = (std::collections::BTreeMap::new(), vec![dir.to_path_buf()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).expect("a folder that can be read") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(dir).expect("inside").to_path_buf();
+                    files.insert(name, std::fs::read(&path).expect("a file that can be read"));
+                }
+            }
         }
-        game_with_assets().server_mut().save_to(&dir);
-        let level = dir.join("level.ron");
-        let text = std::fs::read_to_string(&level).unwrap();
-        let version = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
-        let old = text.replacen(&version, "worldgen_version: 4", 1);
-        assert_ne!(text, old, "the replace must have found something");
-        std::fs::write(&level, &old).unwrap();
+        files
+    }
 
-        let mut game = game_with_assets();
-        assert!(!game.load_from(&dir), "a version 4 save loaded");
-        assert_eq!(
-            std::fs::read_to_string(root.join("cubara-version-4-world-unloaded-1/level.ron"))
-                .ok()
-                .as_deref(),
-            Some(old.as_str()),
-            "the old save was not kept aside intact"
-        );
-        for n in ["", "-unloaded-1"] {
-            let _ = std::fs::remove_dir_all(root.join(format!("cubara-version-4-world{n}")));
+    /// **A world of an older version is set aside untouched, and a new one starts, on the
+    /// ten lands**: version 4 (#350, before the maps) and version 18, the last one before
+    /// the lands (#365). The header says the number literally. The game loads nothing of it,
+    /// every file is where `-unloaded-1` keeps it, and there it stays when the new world is
+    /// saved in its place and read again.
+    #[test]
+    fn a_save_of_an_older_worldgen_version_is_set_aside_untouched() {
+        for version in [4, 18] {
+            let dir = scratch_dir(&format!("version-{version}-world"));
+            let kept = std::path::PathBuf::from(format!("{}-unloaded-1", dir.display()));
+            game_with_assets().server_mut().save_to(&dir);
+            let level = dir.join("level.ron");
+            let text = std::fs::read_to_string(&level).unwrap();
+            let now = format!("worldgen_version: {}", cubara_world::WORLDGEN_VERSION);
+            let old = text.replacen(&now, &format!("worldgen_version: {version}"), 1);
+            assert_ne!(text, old, "the replace must have found something");
+            std::fs::write(&level, &old).unwrap();
+            let before = files_in(&dir);
+
+            let mut game = game_with_assets();
+            assert!(!game.load_from(&dir), "a version {version} save loaded");
+            assert_eq!(
+                files_in(&kept),
+                before,
+                "version {version} was not kept intact"
+            );
+            let lands = |game: &Game, when: &str| {
+                let gen = game.world().worldgen();
+                assert!(gen.surfaces().is_some() && gen.wood().is_some(), "{when}");
+            };
+            lands(&game, "the world that starts instead");
+            game.server_mut().save_to(&dir);
+            let mut again = game_with_assets();
+            assert!(again.load_from(&dir), "the new world is not read again");
+            lands(&again, "that world, read again");
+            assert_eq!(files_in(&kept), before, "the new world touched the old one");
+            for dir in [dir, kept] {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
     }
 
