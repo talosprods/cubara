@@ -1882,8 +1882,16 @@ uses, riding the ground it stands on.** (`cubara_render::trees`,
   step what nothing else in it does (`BENCHMARKS.md` ⁶⁰; the voxels and the far
   terrain shade at their corners for it). Now a corner hands on what is left of
   its texture's colour (light, AO and what the haze lets through, in one) and the
-  haze's own light, and a pixel is one sample, a product and a sum. Over a face of
-  a tree that is the same colour but for rounding: 1 of 255 at most.
+  haze's own light, and a pixel is one sample, a product and a sum. How far that
+  is from the haze at every pixel, for the woods of all lands and the lone oak,
+  all round the eye, at five hours (a test holds it,
+  `near_trees_haze_stays_within_its_bound_at_every_hour_and_distance`): no pixel
+  more than 2 of 255 off from 20 to 1,000 blocks, noon to midnight. One exception:
+  in the edge fog, which stands that near only while no far land is drawn yet, the
+  haze is all of a tree's colour, and a face that crosses the horizon at sunset,
+  where the sky's colour bends, shows it: 1.5 of a thousand pixels of trees more
+  than 3 off at 19:30, the worst 5. That fog has a bound of its own: 2 of a
+  thousand more than 3 off, none more than 6.
 
 **After** (this rule; the same 48 trees):
 
