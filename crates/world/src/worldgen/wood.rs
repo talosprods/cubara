@@ -287,20 +287,22 @@ impl Wood {
     }
 
     /// The most squares in 1,000 that can hold a tree under a dry `air` with this `grove`,
-    /// **whatever the water does**: where a land's file names the trees by its water, water
-    /// leaves it its own, or those across its border, or gives it a mean of its own and
-    /// those ([`stands_by_water`](Self::stands_by_water)). `None` for any other land, which
-    /// water can turn into a wood: there the most of all lands bounds it.
-    fn room_under(&self, biomes: &biome::Biomes, air: &biome::Air, grove: i32) -> Option<i32> {
+    /// **whatever the water does**: by a river, and by a lake or a pond, whose grove is far
+    /// more. Where a land's file names the trees by its water, water leaves it its own, or
+    /// those across its border, or gives it a mean of its own and those
+    /// ([`stands_by_water`](Self::stands_by_water)). `None` for any other land, which water
+    /// can turn into a wood: there the most of all lands bounds it.
+    fn room_under(&self, biomes: &biome::Biomes, air: &biome::Air, grove: i32) -> Option<[i32; 2]> {
         let own = biomes.pick(air);
         let by = (*self.by_water.get(usize::from(own.0))?)?;
         let across = biomes.among(air).across;
         let dry = [own, across].map(|land| self.lands[usize::from(land.0)].stocked());
-        let wet = self.lands[usize::from(by)].stocked_by_water(true);
-        dry.into_iter()
-            .chain([wet])
-            .map(|stocked| stocked.in_a(grove))
-            .max()
+        let dry = dry.map(|stocked| stocked.in_a(grove));
+        let by = &self.lands[usize::from(by)];
+        Some([false, true].map(|lake| {
+            let wet = by.stocked_by_water(lake).in_a(grove);
+            dry.into_iter().chain([wet]).fold(0, i32::max)
+        }))
     }
 
     /// The tallest trunk, and how far the widest crown reaches: what bounds a tree.
@@ -764,7 +766,10 @@ impl WorldGen {
                 let biomes = surfaces.biomes();
                 let air = self.dry_air_over([x, z], 1);
                 let room = wood.room_under(biomes, &air, grove);
-                if weighed && room.is_some_and(|room| draw >= room) {
+                let none = |[river, lake]: [i32; 2]| {
+                    draw >= lake || draw >= river && !self.may_be_by_a_lake(x, z)
+                };
+                if weighed && room.is_some_and(none) {
                     return None;
                 }
                 Some(self.among_under(biomes, [x, z], 1, air))

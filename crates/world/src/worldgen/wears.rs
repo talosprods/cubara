@@ -359,6 +359,14 @@ impl WorldGen {
         }
     }
 
+    /// The same of the water of a lake or a pond.
+    pub(super) fn may_be_by_a_lake(&self, x: i32, z: i32) -> bool {
+        match self.lod {
+            Some(_) => (self.far_soaks()).is_some_and(|soaks| soaks.may_be_a_lake(x, z)),
+            None => self.with_soaks(x, z, |soaks| soaks.may_be_a_lake(x, z)),
+        }
+    }
+
     /// How flat the land lies round a column, of [`FLAT`].
     fn flat_at(&self, x: i32, z: i32) -> i32 {
         let height = |x, z| self.plane_before_rivers(x, z);

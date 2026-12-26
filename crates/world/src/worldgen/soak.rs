@@ -517,6 +517,12 @@ impl Soaks {
         !self.near(x, z).is_empty()
     }
 
+    /// Whether that water may be a lake's or a pond's: round those alone stands a grove.
+    pub(super) fn may_be_a_lake(&self, x: i32, z: i32) -> bool {
+        let lake = |&k: &u32| matches!(self.waters[k as usize].kind, Kind::Lake(..));
+        self.near(x, z).iter().any(lake)
+    }
+
     /// **The water that soaks the column `(x, z)` the most**: by how much (0 to 1), and how it
     /// lies to it; `None` where none does. The column's ground stands `ground` blocks above the
     /// sea, and its patches' value is `patch`. `steep` is asked where the ground is one no river
