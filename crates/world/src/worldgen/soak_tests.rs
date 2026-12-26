@@ -435,12 +435,11 @@ fn a_column_by_a_river_asks_few_waters() {
 #[test]
 fn wet_ground_is_the_same_from_every_question() {
     let gen = world(crate::DEFAULT_SEED);
-    let swamp = named(&gen, "cubara:swamp");
     let mut middles: Vec<[i32; 2]> = rivers_in_the_desert(&gen, wet_state::WET, 3)
         .iter()
         .map(|r| r.at)
         .collect();
-    middles.extend(places::in_land(&gen, |biome| biome == swamp));
+    middles.extend(places::heart_of_a_swamp(&gen, 100).map(|(at, _)| at));
     let mut kinds = std::collections::BTreeSet::new();
     for [x, z] in middles {
         const SIZE: i32 = Chunk::SIZE as i32;
@@ -493,7 +492,7 @@ fn far_quads_show_wet_ground_where_it_is() {
         .iter()
         .map(|r| (r.at, false))
         .collect();
-    middles.extend(places::in_land(&gen, |biome| biome == swamp).map(|at| (at, true)));
+    middles.extend(places::heart_of_a_swamp(&gen, 100).map(|(at, _)| (at, true)));
     for w in [32, 64, 128] {
         // Of the desert's rivers and of the swamp: quads, those of the right land, the wet
         // ones, those of them that are shown, and all that are shown as wet.
