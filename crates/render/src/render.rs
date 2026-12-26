@@ -693,7 +693,13 @@ impl FrameUniform {
                 lighting.sun_color.z,
                 lighting.diffuse_weight,
             ],
-            ambient: [side.x, side.y, lighting.ao_floor, 0.0],
+            ambient: [
+                side.x,
+                side.y,
+                lighting.ao_floor,
+                // How much of the night it is, as the stars show it.
+                lighting.heavens.map_or(0.0, |sky| sky.stars),
+            ],
             fog_color: [
                 lighting.fog_color.x,
                 lighting.fog_color.y,

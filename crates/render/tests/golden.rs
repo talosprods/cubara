@@ -7788,11 +7788,15 @@ fn no_hour_shines_into_the_dark() {
             let now = clear_hour(Some(t));
             let hour = hours_light(what, &now);
             let dark = cubara_render::sky::dark(&now).min(hour);
+            let night = now.heavens.expect("an hour has a sky").stars;
             let mut above = [255.0f32; 3];
             for sky in [15u32, 14, 12, 8, 0] {
                 let frame = picture(what, sky, now).expect("a GPU");
                 let light = middle_light(&frame, 32);
-                let want = own * (hour * 0.8f32.powf(2.2 * (15 - sky) as f32)).max(dark);
+                let share = 0.8f32.powf(2.2 * (15 - sky) as f32);
+                // By night the share is nearer its square root.
+                let share = share + (share.sqrt() - share) * night;
+                let want = own * (hour * share).max(dark);
                 let seen = light.map(srgb_of);
                 eprintln!("{what} at {name}, level {sky}: {light:?}, for {want}");
                 for c in 0..3 {
@@ -7820,6 +7824,32 @@ fn no_hour_shines_into_the_dark() {
     assert!(
         red_at_dusk[1] > 2.0 * red_at_dusk[2],
         "a wall to the west and one to the east are as red at dusk: {red_at_dusk:?}"
+    );
+}
+
+/// **A wood at night has shapes, and a cave stays a cave** (design §6.3). At
+/// eleven at night a wall under leaves (level 12) is at least two and a half
+/// times as light as one no daylight reaches, and still under three fifths of
+/// one in the open. Chosen, not derived. That the cave's is what it was, is
+/// `no_hour_shines_into_the_dark`'s.
+#[test]
+fn a_wood_at_night_has_shapes() {
+    let night = clear_hour(Some(23.0 / 24.0));
+    let [cave, wood, open] = [0, 12, 15].map(|sky| {
+        side_picture(cubara_voxel::Face::NegX, sky, night).map(|f| middle_light(&f, 32)[2])
+    });
+    let (Some(cave), Some(wood), Some(open)) = (cave, wood, open) else {
+        headless::skip_or_require_gpu("a_wood_at_night_has_shapes");
+        return;
+    };
+    eprintln!("blue at 23:00: in a cave {cave}, under leaves {wood}, in the open {open}");
+    assert!(
+        wood >= 2.5 * cave,
+        "under leaves {wood}, in a cave {cave}: no shapes in a wood"
+    );
+    assert!(
+        wood <= 0.6 * open,
+        "under leaves {wood}, in the open {open}: the night under a wood is gone"
     );
 }
 
