@@ -338,10 +338,10 @@ grassland keeps today's grass; the swamp shares it, and is known by its mud. Not
 | `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
 | `dry_grass` | the steppe. (172, 166, 92). Hay: short upright strokes, well away from the desert's sand, with a few blades still green | as grass | soil, as grass does |
-| `savanna_grass` | (201, 149, 73). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
+| `savanna_grass` | (189, 152, 73). The same strokes in a warm gold, redder than straw, but not so red that a low sun makes orange of it | as grass | soil |
 | `jungle_grass` | the rainforest. (57, 118, 44). A deep emerald, longer blades, little contrast from pixel to pixel: more of it flickered near by | as grass | soil |
 | `forest_moss` | the giant forest. (81, 104, 49). Deep moss, short strokes every way, with a few fallen leaves in dull brown | as grass | soil |
-| `tundra_lichen` | (147, 152, 132). Cool light lichen with two small cushions of rust red and a few crumbs, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
+| `tundra_lichen` | (147, 152, 133). Cool light lichen with two small cushions of a soft rust and a few crumbs, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
 | `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |
 | `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
 | `podzol` | (98, 72, 50). A floor of needles: short crossing strokes in two dark browns, a rare green one. Darker and cooler than the orange brown of the first try. Sides: soil with a thin fringe of it | soil | soil |
