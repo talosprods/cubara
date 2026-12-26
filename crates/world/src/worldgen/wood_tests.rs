@@ -263,6 +263,40 @@ fn a_job_works_its_trees_out_once() {
     }
 }
 
+/// **The chunk of a wood holds what its blocks say one by one**, from the ground to over
+/// the crowns: a chunk is made in one go, and leaves the land alone over the top of it.
+#[test]
+fn a_chunk_of_a_wood_is_its_blocks_one_by_one() {
+    let size = Chunk::SIZE as i32;
+    let (world, blocks) = (wood(), blocks());
+    let oak = blocks.oak.expect("an oak");
+    let (mut in_land, mut in_trees) = (0, 0);
+    for [cx, cz] in (0..6).map(|k| [k * 7 - 20, 17 - k * 5]) {
+        let [x0, z0] = [cx, cz].map(|c| c * size);
+        let job = world.worldgen();
+        let job = job.tiled([x0, z0], [x0 + size - 1, z0 + size - 1]);
+        let job = job.remembering();
+        let ground = world.column(x0 + size / 2, z0 + size / 2).surface;
+        let ground = ground.div_euclid(size);
+        for cy in ground - 1..ground + 4 {
+            let chunk = world.unedited_chunk(ChunkCoord::new(cx, cy, cz), blocks);
+            for k in 0..size * size * size {
+                let l = [k % size, k / size % size, k / size / size];
+                let [x, y, z] = [x0 + l[0], cy * size + l[1], z0 + l[2]];
+                let own = job.block_at(x, y, z, blocks);
+                let [lx, ly, lz] = l.map(|v| v as usize);
+                let made = chunk.get(lx, ly, lz);
+                assert_eq!(made, own.unwrap_or(BlockId::AIR), "at {x} {y} {z}");
+                let tree = [oak.log, oak.leaves].map(Some).contains(&own);
+                in_trees += usize::from(tree);
+                in_land += usize::from(own.is_some() && !tree);
+            }
+        }
+    }
+    println!("{in_land} blocks of the land, {in_trees} of trees");
+    assert!(in_land > 1_000 && in_trees > 100, "{in_land}, {in_trees}");
+}
+
 /// How thickly the forest stands: 45% of the ground under leaves is what §8.1 asks; and
 /// a wood of many heights, the large ones in its heart.
 #[test]
