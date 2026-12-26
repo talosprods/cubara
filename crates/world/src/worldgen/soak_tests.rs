@@ -439,10 +439,18 @@ fn wet_ground_is_the_same_from_every_question() {
         .iter()
         .map(|r| r.at)
         .collect();
-    middles.extend(places::heart_of_a_swamp(&gen, 100).map(|(at, _)| at));
+    const SIZE: i32 = Chunk::SIZE as i32;
+    // And a swamp's edge: straight on from its heart, the first that lies well inside a chunk.
+    let swamp = named(&gen, "cubara:swamp");
+    let ([x, z], _) = places::heart_of_a_swamp(&gen, 100).expect("a swamp");
+    let row = gen.tiled([x, z], [x + 2047, z]);
+    let is_swamp = |x| row.biome_at(x, z) == Some(swamp);
+    let inside = |x: &i32| (SIZE / 4..SIZE * 3 / 4).contains(&x.rem_euclid(SIZE));
+    let mut edges = (x + 1..x + 2048).filter(inside);
+    let edge = edges.find(|&x| is_swamp(x - 1) != is_swamp(x));
+    middles.push([edge.expect("the edge of a swamp"), z]);
     let mut kinds = std::collections::BTreeSet::new();
     for [x, z] in middles {
-        const SIZE: i32 = Chunk::SIZE as i32;
         let alone = |x, z| (gen.ground_at(x, z), gen.surface_at(x, z));
         let chunk = ChunkCoord::from_block(x, gen.surface_height(x, z), z);
         let origin = [chunk.x * SIZE, chunk.y * SIZE, chunk.z * SIZE];

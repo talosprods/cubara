@@ -911,13 +911,14 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 5 | `every_kind_of_tree_has_its_outline_from_afar`, `a_tree_of_every_kind_has_the_next_forms_outline` (pinned where each kind was measured) | a tree that changes shape at a ring, unseen because only the oak was asked |
 | 5 | `a_far_wood_of_a_dark_kind_is_drawn_darker` | a far spruce wood lighter than the near one |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
-| 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
+| 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (4 worlds; it sets `SPRING`) | no oasis, or one round every corner: over 99% of the places, or more of the ponds with water than about one in five |
 | 6 | `a_swamp_lies_flat_and_wide` (three worlds: over 100 blocks to every side, single level sheets of water) | pools lie in steps, or no swamp is wide enough to stand in |
 | 6 | `a_swamp_keeps_off_the_slopes` (by the land's own height, no word of the rule's) | how flat the land lies is left out of the rule |
 | 6 | `the_waters_left_out_give_no_column_more`, `a_column_by_a_river_asks_few_waters` | a list leaves out the water that wins, or leaves out nothing |
-| 6 | `an_oasis_is_a_pond_with_green_round_it`, `wet_ground_is_the_same_from_every_question`, `far_quads_show_wet_ground_where_it_is` | a pond wets nothing; a column, a tile and a chunk differ; the strip is gone from afar |
+| 6 | `an_oasis_is_a_pond_with_green_round_it`, `wet_ground_is_the_same_from_every_question`, `far_quads_show_wet_ground_where_it_is` | a pond wets nothing; a column, a tile and a chunk differ; the strip is gone from afar, or dry land is shown as wet |
 | 6 | `by_the_water_stand_the_trees_of_the_ground_there` (a swamp, eight places on a desert's rivers, six ponds) | a swamp has the forest's trees; a jungle stands along a desert's river, or a tree on its sand; an oasis is bare |
-| 6 | `a_tree_by_the_water_is_the_same_from_every_question` | a block, a chunk, a coarse node and a far patch have other trees by the water |
+| 6 | `a_tree_by_the_water_is_the_same_from_every_question` | a block, a chunk, a coarse node and a far patch have other trees by the water; along a dry land's river they stand up as a wood |
+| 6 | `where_water_makes_no_other_land_the_trees_are_those_of_the_air` | the bare land beside a strip asks the water for its trees |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
 | 7 | `a_volcano_is_dark_from_afar` (near and far the same share of basalt, on a cone in a jungle and on one in the cold) | the far cone is grey or green; the tree line decides where a cone is bare |
 
