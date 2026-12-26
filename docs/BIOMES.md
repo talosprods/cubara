@@ -373,11 +373,11 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 | Tree | Tall, in blocks | Crown | Colours (bark; leaves) |
 |---|---|---|---|
 | **Oak** | 9 to 23 | round and wide (below) | as today; (54, 102, 44) |
-| **Birch** | 14 to 26 | slim, with a tip, and twigs of leaves that hang two to six blocks down | white (224, 220, 210) with short dark dashes; light yellow green (126, 160, 70) |
-| **Spruce** | 14 to 34 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | dark brown scales (78, 56, 42); blue green (40, 80, 66) |
-| **Acacia** | 11 to 18 | two or three flat plates, each on its own bough of a trunk that forks, together up to 20 wide | grey brown with furrows (118, 104, 89), cut face orange; olive (108, 134, 54) |
-| **Jungle tree** | 18 to 36 | a wide roof on boughs over a long bare trunk on roots; strands of leaves hang from it | green brown with moss (112, 98, 66); deep full green (44, 114, 42) |
-| **Giant** | 32 to 51, on **2 x 2** logs | clouds of leaves one over the other, the lower ones on boughs; wide roots | red brown with deep upright grooves (128, 73, 50); dark warm green (66, 100, 44) |
+| **Birch** | 13 to 24 | slim and loose: clouds on alternate sides of the stem under a round top, and twigs of leaves that hang two to five blocks down | white (224, 220, 210) with short dark dashes; fresh light green (112, 164, 80) |
+| **Spruce** | 14 to 34 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | mid brown scales (126, 97, 73); blue green (40, 80, 66) |
+| **Acacia** | 11 to 18 | two or three flat plates, each on its own bough of a trunk that forks, together up to 20 wide | grey with furrows (142, 128, 112), cut face orange; olive (108, 134, 54) |
+| **Jungle tree** | 19 to 38 | a wide round roof on boughs over a long bare trunk on roots; strands of leaves hang from it | grey brown with moss (156, 140, 110); deep full green (44, 114, 42) |
+| **Giant** | 32 to 50, on **2 x 2** logs | clouds of leaves one over the other under a round top, the lower ones on boughs; wide roots | red brown with deep upright grooves (178, 116, 84); dark warm green (66, 100, 44) |
 
 - A tree is **data**, as the oak of a wood is: a few forms of crown, each some bunches of leaves on a trunk of its own height, each form in three outlines.
   No shape stands in the code, so another tree is another file. All numbers PROVISIONAL.
@@ -388,6 +388,8 @@ the sticks and the wooden pick need no recipe of their own for each tree.
   and 16 to 86 triangles to a jungle tree of 718 to 1,706, 48 to 87 logs and 40 to 68 triangles to a giant of 2,026 to 2,922. A birch is 206 to 586 triangles, a spruce 502 to 1,472.
 - **A tip, and a strand that hangs free**, is a bunch one block wide. The rule that drops loose leaves takes two blocks off its end, so it is written two longer.
 - A crown reaches 11 blocks at most, so a chunk asks the squares within that; a wide trunk turns about its own middle.
+- **The barks are drawn light**: a trunk stands in the shade of its crown and shows a tenth of its texture's light there. As dark as real bark they were nearly
+  black (measured: 3 to 11 in 100 of the light of the ground beside them).
 - `density` goes out of the structure: how many there are is the biome's.
 - Each kind has its sapling, by the oak's rules. None grows before #375.
 - `grows_on` is a list since step 4: a sapling of the oak goes on the turf of every land and on podzol, on no rock, sand, gravel, mud or bare soil. In a world with
