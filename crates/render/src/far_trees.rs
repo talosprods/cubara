@@ -2161,18 +2161,26 @@ mod tests {
             let mut across = columns.filter(|&x| (0..height).any(|y| changed(x, y)));
             let first = across.next().expect("a tree");
             let across = across.next_back().unwrap_or(first) + 1 - first;
-            // By its boxes: a crown's topmost leaves may stand out of them.
-            let side =
-                |end: fn(&StandInBox) -> f32| s.boxes.iter().map(end).fold(f32::MIN, f32::max);
-            let wide = (side(|b| b.max[2]) + side(|b| -b.min[2])) * a_block;
-            let tall = (side(|b| b.max[1]) + side(|b| -b.min[1])) * a_block;
-            // (Its crown is some blocks nearer than its trunk, so a little larger than that.)
-            let is = |seen: u32, own: f32| {
-                let seen = seen as f32;
-                seen > own - 2.0 && seen < own * 1.08 + 2.0
-            };
-            assert!(is(down, tall), "form {k}: {down} rows for {tall}");
-            assert!(is(across, wide), "form {k}: {across} columns for {wide}");
+            // Where the corners of its boxes fall on screen (a crown's topmost leaves may stand
+            // out of them, and off the middle its side shows too).
+            let foot = Vec3::new(away as f32, 40.0, row(k) as f32) - eye.as_vec3();
+            let corners = s.boxes.iter().flat_map(|b| {
+                let at = move |i: usize, a: usize| [b.min[a], b.max[a]][(i >> a) & 1];
+                (0..8).map(move |i| foot + Vec3::new(at(i, 0), at(i, 1), at(i, 2)))
+            });
+            let (mut from, mut to) = (glam::Vec2::INFINITY, glam::Vec2::NEG_INFINITY);
+            for p in corners {
+                let on = glam::Vec2::new(p.z, p.y) / p.x * px_per_block(height);
+                (from, to) = (from.min(on), to.max(on));
+            }
+            let own = to - from;
+            let is = |seen: u32, own: f32| (seen as f32 - own).abs() < 2.0;
+            assert!(is(down, own.y), "form {k}: {down} rows for {}", own.y);
+            assert!(
+                is(across, own.x),
+                "form {k}: {across} columns for {}",
+                own.x
+            );
         }
     }
 
