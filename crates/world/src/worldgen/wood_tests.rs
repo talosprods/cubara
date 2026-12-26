@@ -789,7 +789,7 @@ fn the_bounds_of_the_air_hold() {
         close += usize::from(hi.t - lo.t < 400 * biome::FINE);
         for k in 0..400 {
             let draw = crate::noise::hash(0xA1F, x, k, w);
-            let column = [0, 1].map(|a| min[a] + (draw >> (20 * a)) as i32 % w);
+            let column = [0, 1].map(|a| min[a] + (draw >> (20 * a) & 0xF_FFFF) as i32 % w);
             let at = gen.air_at(column[0], column[1]);
             let within = |of: fn(&biome::Air) -> i32| (of(&lo)..=of(&hi)).contains(&of(&at));
             let within = within(|a| a.t) && within(|a| a.t_sl) && within(|a| a.swing);
