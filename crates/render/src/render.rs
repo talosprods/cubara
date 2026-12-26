@@ -4470,35 +4470,55 @@ mod tests {
         named: &'static str,
         away: &'static [i32],
         reach: f32,
+        /// The bound: of a thousand pixels of trees at most this many are more than 3 of 255
+        /// off, and none is off by more than `at_most`.
+        of_a_thousand: usize,
+        at_most: u8,
     }
 
     /// 20 and 100 blocks are nearer than any model stands in the game (level 1 begins at 160):
     /// there a face is widest, and what its corners cannot know is most.
+    ///
+    /// The bounds are chosen, not derived. The edge fog's is wider: it stands that near only
+    /// while no far land is drawn yet, and there the haze is all of a tree's colour, so a
+    /// face that crosses the horizon at sunset, where the sky's colour bends, shows it. Measured
+    /// there, in the woods: 1.5 of a thousand pixels more than 3 off at 19:30 (the worst 5),
+    /// 1.0 at 20:15, 0.9 at 18:45; every other place and hour had none.
     const TREES_AT: [TreesAt; 5] = [
         TreesAt {
             named: "20 blocks",
             away: &[20],
             reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
         },
         TreesAt {
             named: "100 blocks",
             away: &[100],
             reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
         },
         TreesAt {
             named: "250 blocks",
             away: &[250],
             reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
         },
         TreesAt {
             named: "500 to 1,000 blocks",
             away: &[500, 700, 1_000],
             reach: 262_144.0,
+            of_a_thousand: 1,
+            at_most: u8::MAX,
         },
         TreesAt {
             named: "in the edge fog, 576 to 960 blocks",
             away: &[590, 660, 730, 800, 870, 940],
             reach: 1_024.0,
+            of_a_thousand: 2,
+            at_most: 6,
         },
     ];
 
@@ -4667,10 +4687,11 @@ mod tests {
         Renderer::offscreen_in(w, h, pose, ArenaCapacity::FLOOR, &palette)
     }
 
-    /// The whole table of [`corner_haze_off`], and with `HAZE_KEEP=<folder>` pictures of it.
+    /// **The haze at a near tree's corners is the haze at its pixels, at every hour and every
+    /// distance** ([`TREES_AT`] has the bounds). Prints the table, and with `HAZE_KEEP=<folder>`
+    /// keeps pictures of it.
     #[test]
-    #[ignore = "a report: how far the haze at a near tree's corners is from the haze at its pixels"]
-    fn near_tree_haze_report() {
+    fn near_trees_haze_stays_within_its_bound_at_every_hour_and_distance() {
         let _gpu = crate::gpu_lifecycle::lock();
         let keep = std::env::var("HAZE_KEEP").ok();
         if let Some(to) = &keep {
@@ -4679,10 +4700,13 @@ mod tests {
         let hours: [f32; 5] = [12.0, 18.75, 19.5, 20.25, 0.0];
         let heads = hours.map(|hour| hour.to_string()).join(" | ");
         println!("| most off (pixels over 3, numbers over 1, numbers off, pixels) | {heads} |");
+        let mut over = Vec::new();
         for wood in [false, true] {
             let world = if wood { "woods" } else { "oaks" };
             let Some((mut r, assets)) = haze_view(wood) else {
-                crate::headless::skip_or_require_gpu("near_tree_haze_report");
+                crate::headless::skip_or_require_gpu(
+                    "near_trees_haze_stays_within_its_bound_at_every_hour_and_distance",
+                );
                 return;
             };
             for at in &TREES_AT {
@@ -4692,6 +4716,15 @@ mod tests {
                         .filter(|_| wood && [12.0, 19.5, 0.0].contains(&hour));
                     let name = kept.map(|to| format!("{to}/{}-{hour}", at.away[0]));
                     let f = corner_haze_off(&mut r, &assets, at, hour / 24.0, name.as_deref());
+                    if f.shown == 0
+                        || 1_000 * f.over_three > at.of_a_thousand * f.shown
+                        || f.most > at.at_most
+                    {
+                        over.push(format!(
+                            "{world}, {}, at {hour}: {} of {} pixels more than 3 off, the worst {}",
+                            at.named, f.over_three, f.shown, f.most
+                        ));
+                    }
                     format!(
                         "{} ({}, {}, {}, {})",
                         f.most, f.over_three, f.over_one, f.off, f.shown
@@ -4700,6 +4733,7 @@ mod tests {
                 println!("| {world}, {} | {} |", at.named, row.join(" | "));
             }
         }
+        assert!(over.is_empty(), "{over:#?}");
     }
 
     #[test]
