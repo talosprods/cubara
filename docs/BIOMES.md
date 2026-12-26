@@ -956,6 +956,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | A desert river has 45 to 150 blocks of green on both sides | a narrow line, or nothing | `soak.rs` |
 | Along a river through dry land stand acacias and low broad oaks, more of them close to the water, none on the sand; along a steppe's birches and oaks | the trees of the ground there: a jungle through the desert; or grass alone | `by_water:` in `desert.ron`, `savanna.ron`, `steppe.ron` |
 | Round an oasis' pond stands a small dense grove | a few lone trees | the same, `groves` |
+| Those trees stay single trees as far as trees are seen | from half a kilometre blocks of leaves, as a wood is: a dark hedge along the river | `open` in `wood.rs` |
 | A swamp lies only beside the water of the wettest forests, where the land is flat, and is rare | a land as large as the others; one on slopes as well | `swamp.ron`, `RISES` in `flats.rs` |
 | A swamp's water stands on one step of the land in three, a block deep, with mud round it | water on every step, or hardly any | `POOL_EVERY` in `wears.rs`, `pools:` in `swamp.ron` |
 | Green by a river and a swamp are seen out to some 8 km; from farther the land there is sand or forest | further, at half a second more for a far patch | `SOAKED_QUAD` in `wears.rs` |
