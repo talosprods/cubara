@@ -206,7 +206,10 @@ fn a_desert_has_water_within_ten_km_nine_times_in_ten() {
         for at in squares.step_by(11).take(16) {
             let at = at.map(|v| f64::from(v + 1024));
             let (from, to) = (at.map(|v| v - FAR), at.map(|v| v + FAR));
-            let is_near = |x: f64, z: f64| (x - at[0]).hypot(z - at[1]) <= FAR;
+            let is_near = |x: f64, z: f64| {
+                let (dx, dz) = (x - at[0], z - at[1]);
+                dx * dx + dz * dz <= FAR * FAR
+            };
             // (Rivers of 8 blocks wide and more: nobody drinks a trickle dry.)
             hydro.near_area(from, to, 256, &mut near);
             let mut within = (near.pieces())
