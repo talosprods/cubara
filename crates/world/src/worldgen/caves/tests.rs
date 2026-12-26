@@ -583,16 +583,18 @@ fn loose_ground(gen: &WorldGen, first: [i32; 2], side: i32) -> (usize, Vec<([i32
     (holes, loose)
 }
 
-/// **Nothing hangs in the air on a mountain's flank** (#357): where a passage comes out of
+/// **Nothing hangs in the air on a mountain's flank** (#357): where a cave comes out of
 /// one that is steep, every block of the rock that is left over it holds on to the rest.
 /// Of the squares round the eight highest summits of eight worlds the ones with the most
-/// mouths, and two where a passage runs close under the slope: a roof of one block would
-/// hang there.
+/// holes, all where the land has sunk; the one where a passage comes out of the flank by
+/// itself (seed 2); and two where one runs close under the slope (seed 5): a roof of one
+/// block would hang there.
 #[test]
 fn nothing_hangs_in_the_air_on_a_steep_flank() {
     const SIDE: i32 = 96;
-    let worlds: [(u64, &[[i32; 2]]); 5] = [
+    let worlds: [(u64, &[[i32; 2]]); 6] = [
         (crate::DEFAULT_SEED, &[[5_952, 6_848]]),
+        (2, &[[-5_088, 3_840]]),
         (3, &[[4_608, -2_656]]),
         (5, &[[-3_392, 7_968], [-3_488, 7_968]]),
         (6, &[[-4_992, 7_264], [-4_992, 7_456]]),

@@ -441,10 +441,12 @@ where they start [M].
 
 ### 8.2 What the caves and the canyons make of it
 
-- **Caves open high in a mountain, but seldom.** Three mouths in the square kilometre round the lone peak of the default world, together at
-  one place, 1,450 up [M]. What is left over a mouth holds on to the rest (`nothing_hangs_in_the_air_on_a_steep_flank`).
+- **Caves open high in a mountain where the land has sunk onto them**, and hardly anywhere else: a passage keeps eight blocks of rock over
+  it, so it comes out of a flank only at a step higher than that. The lone peak of the default world has such a place 1,450 up. Round the
+  highest summits of eight worlds 19 of 2,644 squares of 96 have a mouth in a sinkhole, and one has a mouth in the flank itself [M]. What is
+  left over a mouth holds on to the rest (`nothing_hangs_in_the_air_on_a_steep_flank`).
 - **The land sinks onto fewer of them.** A sinkhole's slope climbs 26 to 46 blocks, and on a hillside the land's own climb comes on top.
-  Where the two together would be bare rock it goes another way, or there is none: 9 in 17 km² round that peak, 27 to 34 on
+  Where the two together would be bare rock it goes another way, or there is none: 9 in 17 km² round that peak, 27 and 33 on
   gentler land [M].
 - **Fewer caves go round.** Deeper valleys cut more of them in two: of all passage on five worlds' land 26% lies in a cave with a loop,
   29% on the same land without the mountains [M].
