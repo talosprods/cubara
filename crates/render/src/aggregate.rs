@@ -463,7 +463,7 @@ pub fn face_light(n: Vec3, lighting: &Lighting) -> Vec3 {
 /// The same on a face of water, before the share it keeps
 /// ([`crate::sky::water_share`]): `face.wgsl`'s `water_light`.
 pub fn water_light(n: Vec3, lighting: &Lighting) -> Vec3 {
-    light_on(n, lighting.shade.on_water(), lighting)
+    light_on(n, lighting.shade.water, lighting)
 }
 
 fn light_on(n: Vec3, up: Vec3, lighting: &Lighting) -> Vec3 {
@@ -1053,7 +1053,7 @@ mod tests {
         assert!((up.x - (0.42 + l.diffuse_weight * l.sun_dir.y)).abs() < 1e-6);
         let away = face_light(-l.sun_dir.with_y(0.0).normalize(), &l);
         assert!(
-            (away.x - 0.35).abs() < 1e-6,
+            (away.x - crate::Shade::DAY.walls[0].x).abs() < 1e-6,
             "a side facing away from the sun gets the shade only"
         );
         // Between two faces it runs straight, as it did when the shade was a

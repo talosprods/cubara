@@ -93,6 +93,28 @@ const fn shade(up: [f32; 3], down: [f32; 3], to_the_sun: [f32; 3], away: [f32; 3
         up: Vec3::from_array(up),
         down: Vec3::from_array(down),
         walls: [Vec3::from_array(to_the_sun), Vec3::from_array(away)],
+        water: Vec3::new(
+            (to_the_sun[0] + away[0]) * WATER_OF_WALLS,
+            (to_the_sun[1] + away[1]) * WATER_OF_WALLS,
+            (to_the_sun[2] + away[2]) * WATER_OF_WALLS,
+        ),
+    }
+}
+
+/// What the top of water takes of the two walls' sum: half of it, and the 1.2
+/// that a day's top (0.42) had over a day's wall (0.35) when water was set.
+const WATER_OF_WALLS: f32 = 0.5 * 1.2;
+
+/// `shade` with the sides of blocks lit `by` times as much, and the water as it
+/// was: what takes the hatching off a slope is no business of a lake's.
+const fn lifted(shade: Shade, by: f32) -> Shade {
+    let [to, away] = shade.walls;
+    Shade {
+        walls: [
+            Vec3::new(to.x * by, to.y * by, to.z * by),
+            Vec3::new(away.x * by, away.y * by, away.z * by),
+        ],
+        ..shade
     }
 }
 
@@ -198,11 +220,14 @@ const DAY: [SkyRow; 8] = [
         light_in: Vec3::new(1.00, 0.93, 0.80),
         light_out: Vec3::new(1.00, 0.93, 0.80),
         strength: 0.80,
-        shade: shade(
-            [0.560, 0.420, 0.340],
-            [0.280, 0.270, 0.270],
-            [0.370, 0.360, 0.340],
-            [0.310, 0.330, 0.390],
+        shade: lifted(
+            shade(
+                [0.560, 0.420, 0.340],
+                [0.280, 0.270, 0.270],
+                [0.370, 0.360, 0.340],
+                [0.310, 0.330, 0.390],
+            ),
+            Shade::WALL_LIFT,
         ),
         haze: Vec3::new(0.45, 0.62, 0.80),
         stars: 0.0,
@@ -227,6 +252,7 @@ impl Shade {
             up: mix(a.up, b.up),
             down: mix(a.down, b.down),
             walls: [mix(a.walls[0], b.walls[0]), mix(a.walls[1], b.walls[1])],
+            water: mix(a.water, b.water),
         }
     }
 }
@@ -799,6 +825,23 @@ mod tests {
             (0.67..=0.82).contains(&share),
             "flat ground at 19:15 shows {share} of noon"
         );
+    }
+
+    /// **A step does not hatch the slope it is in** (noon): the top of a block
+    /// gets at most 2.6 times the light of its side in shade, and at least twice,
+    /// so that a block still has depth and a canyon's wall stays in shade.
+    /// Chosen, not derived; before, it was 3.3 (four to one on the screen's
+    /// pictures, with the corners' occlusion).
+    #[test]
+    fn the_side_of_a_step_is_in_shade_and_not_in_the_dark() {
+        let noon = Sky::at(0.5);
+        let top = luminance(face_light(Vec3::Y, &noon));
+        let shaded = [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z]
+            .map(|n| luminance(face_light(n, &noon)))
+            .into_iter()
+            .fold(f32::MAX, f32::min);
+        let ratio = top / shaded;
+        assert!((2.0..=2.5).contains(&ratio), "top to side: {ratio}");
     }
 
     #[test]

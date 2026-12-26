@@ -416,27 +416,29 @@ pub struct Shade {
     pub down: glam::Vec3,
     /// A wall that looks to the sun's side of the sky, and one to the other.
     pub walls: [glam::Vec3; 2],
+    /// The top of water. `up` is that of the land: grass and soil are rough
+    /// and stand up into a low sun, so they turn golden with it. Water is
+    /// smooth, and shows the sky of all sides alike; gilded as the land it
+    /// would be mud.
+    pub water: glam::Vec3,
 }
 
 impl Shade {
+    /// How much more light a side of a block gets by day than 0.35: at 0.35 the
+    /// side of a step was a dark line across every slope. Chosen, not derived.
+    pub const WALL_LIFT: f32 = 0.50 / 0.35;
     pub const DAY: Self = Self {
         up: glam::Vec3::splat(0.42),
         down: glam::Vec3::splat(0.28),
-        walls: [glam::Vec3::splat(0.35); 2],
+        walls: [glam::Vec3::splat(0.35 * Self::WALL_LIFT); 2],
+        water: glam::Vec3::splat(0.42),
     };
     pub const NONE: Self = Self {
         up: glam::Vec3::ZERO,
         down: glam::Vec3::ZERO,
         walls: [glam::Vec3::ZERO; 2],
+        water: glam::Vec3::ZERO,
     };
-
-    /// On the top of water. `up` is that of the land: grass and soil are rough
-    /// and stand up into a low sun, so they turn golden with it. Water is
-    /// smooth, and shows the sky of all sides alike; gilded as the land it would
-    /// be mud.
-    pub fn on_water(&self) -> glam::Vec3 {
-        (self.walls[0] + self.walls[1]) * 0.5 / Self::DAY.walls[0] * Self::DAY.up
-    }
 }
 
 impl Lighting {

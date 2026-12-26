@@ -8812,6 +8812,7 @@ fn assert_ridges(name: &str, eye: glam::Vec3, look: glam::Vec3, t: f32, edges: u
             up: all_round,
             down: all_round,
             walls: [all_round; 2],
+            water: all_round,
         },
         ..lighting
     };
