@@ -4503,12 +4503,14 @@ mod tests {
     ];
 
     /// What [`corner_haze_off`] finds: the pixels that show a tree, the numbers of theirs that
-    /// are off at all and by more than 1 of 255, and the most one is off.
+    /// are off at all and by more than 1 of 255, the pixels with one off by more than 3, and
+    /// the most one is off.
     #[derive(Default)]
     struct HazeOff {
         shown: usize,
         off: usize,
         over_one: usize,
+        over_three: usize,
         most: u8,
     }
 
@@ -4624,6 +4626,8 @@ mod tests {
                         .zip(bare.chunks(4));
                     for ((a, b), _) in trees.filter(|((a, _), bare)| a != bare) {
                         found.shown += 1;
+                        let far_off = a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 3);
+                        found.over_three += usize::from(far_off);
                         for off in a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)) {
                             found.off += usize::from(off > 0);
                             found.over_one += usize::from(off > 1);
@@ -4674,7 +4678,7 @@ mod tests {
         }
         let hours: [f32; 5] = [12.0, 18.75, 19.5, 20.25, 0.0];
         let heads = hours.map(|hour| hour.to_string()).join(" | ");
-        println!("| the most off, of 255 (numbers over 1, numbers off, pixels) | {heads} |");
+        println!("| most off (pixels over 3, numbers over 1, numbers off, pixels) | {heads} |");
         for wood in [false, true] {
             let world = if wood { "woods" } else { "oaks" };
             let Some((mut r, assets)) = haze_view(wood) else {
@@ -4688,7 +4692,10 @@ mod tests {
                         .filter(|_| wood && [12.0, 19.5, 0.0].contains(&hour));
                     let name = kept.map(|to| format!("{to}/{}-{hour}", at.away[0]));
                     let f = corner_haze_off(&mut r, &assets, at, hour / 24.0, name.as_deref());
-                    format!("{} ({}, {}, {})", f.most, f.over_one, f.off, f.shown)
+                    format!(
+                        "{} ({}, {}, {}, {})",
+                        f.most, f.over_three, f.over_one, f.off, f.shown
+                    )
                 });
                 println!("| {world}, {} | {} |", at.named, row.join(" | "));
             }
