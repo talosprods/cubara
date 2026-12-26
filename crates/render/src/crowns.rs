@@ -140,7 +140,11 @@ fn shown(
     let mut out: Vec<Shown> = boxes.iter().map(|b| show(b, leaves)).collect();
     // The trunk's sides, up to where a box takes it in.
     let under = |y: &i32| !boxes.iter().any(|b| b.holds([0, *y, 0]));
-    let height = (0..=topmost).take_while(under).count() as i32;
+    // Far away, where no boughs are drawn, also up into the crown: a flat one does not
+    // float over its trunk.
+    let far = tops_open == 0.0;
+    let up_to = topmost + if far { crown.rows().1 } else { 0 };
+    let height = (0..=up_to).take_while(under).count() as i32;
     let trunk = CrownBox {
         lo: [0; 3],
         hi: [crown.width(), height, crown.width()],
