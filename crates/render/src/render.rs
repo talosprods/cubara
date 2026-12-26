@@ -1548,8 +1548,8 @@ impl Renderer {
         self.far.set_tree_tint(&self.queue, tint.as_ref(), px);
     }
 
-    /// Far trees handed to the GPU in the last frame (every one in reach,
-    /// [`crate::far_trees::FarTrees::handed`]), and held.
+    /// Far trees handed to the GPU in the last frame (those in reach on the
+    /// squares in view, [`crate::far_trees::FarTrees::handed`]), and held.
     pub fn far_trees_counts(&self) -> (usize, usize) {
         (self.far_trees.handed(), self.far_trees.len())
     }
@@ -2187,7 +2187,7 @@ impl Renderer {
         work.far_cull = listing_trees - far_culling;
         // The far trees in reach (issue #433 item 1), counted with the other
         // trees' instance lists: worked out and uploaded only when they can
-        // have changed, so a standing eye spends nothing here.
+        // have changed, so a standing eye picks the squares it sees alone.
         // Not while none of the far terrain can be seen (#424): the trees
         // stand on it, and are neither worked out nor drawn (#477).
         let screen_height = self.size().1;
@@ -2195,7 +2195,7 @@ impl Renderer {
             self.far_trees.prepare(
                 &self.device,
                 &self.queue,
-                camera.relative_eye(self.anchor),
+                (&self.frustum, camera.relative_eye(self.anchor)),
                 self.anchor,
                 screen_height,
             );
@@ -3529,13 +3529,20 @@ pub fn far_trees_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayo
 /// instance a tree (`far_trees::FarTreeInstance`), no vertex buffer of its
 /// own -- each vertex is a corner of a face of a box of the tree's stand-in,
 /// made from the vertex index -- depth-tested like the trees and the far
-/// terrain.
+/// terrain. With `corners`, a corner of a box, which its faces share
+/// (`far_trees::Drawn::corners`).
 pub fn build_far_tree_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     camera_bgl: &wgpu::BindGroupLayout,
     far_trees_bgl: &wgpu::BindGroupLayout,
+    corners: bool,
 ) -> wgpu::RenderPipeline {
+    let (vertex, fragment) = if corners {
+        ("vs_corner", "fs_corner")
+    } else {
+        ("vs_main", "fs_main")
+    };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far-trees-shader"),
         source: wgpu::ShaderSource::Wgsl(crate::haze::FAR_TREES_WGSL.into()),
@@ -3556,13 +3563,13 @@ pub fn build_far_tree_pipeline(
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vertex),
             buffers: &[Some(instances)],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -3575,8 +3582,9 @@ pub fn build_far_tree_pipeline(
             front_face: wgpu::FrontFace::Ccw,
             // The faces drawn are the ones facing the eye; a face the eye is
             // behind the plane of (a top seen from below the box's middle)
-            // winds the other way and is dropped here.
-            cull_mode: Some(wgpu::Face::Back),
+            // winds the other way and is dropped here -- or, of a box whose
+            // faces share its corners, lies behind the others.
+            cull_mode: (!corners).then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -4034,7 +4042,7 @@ mod tests {
     /// turns, and again when a patch comes or goes within reach, the voxels'
     /// box moves or the eye moves past the margin -- not for a patch beyond
     /// reach or a box set to what it was. What is handed over is every tree
-    /// in reach, whichever way the camera looks.
+    /// in reach that the camera sees, and none while it looks away.
     #[test]
     fn the_far_trees_are_worked_out_again_only_when_they_can_change() {
         // First, so it drops last -- after the device it protects.
@@ -4068,13 +4076,20 @@ mod tests {
         let (device, queue) = (r.device.clone(), r.queue.clone());
         let trees = &mut r.far_trees;
         let eye = glam::Vec3::new(8.0, 300.0, 8.0);
-        let frame = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3| {
-            trees.prepare(&device, &queue, eye, [0; 3], 1080);
+        let looking = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3, dir| {
+            let view_proj = CameraUniform::look_view_proj(1.0, eye, dir);
+            let frustum = Frustum::from_view_proj(view_proj);
+            trees.prepare(&device, &queue, (&frustum, eye), [0; 3], 1080);
             (trees.workings_out(), trees.handed())
+        };
+        let frame = |trees: &mut crate::far_trees::FarTrees, eye: glam::Vec3| {
+            looking(trees, eye, glam::Vec3::X)
         };
         trees.insert(1, row(0));
         assert_eq!(frame(trees, eye), (1, 20), "the first frame");
         assert_eq!(frame(trees, eye), (1, 20), "standing: nothing");
+        let away = looking(trees, eye, glam::Vec3::NEG_X);
+        assert_eq!((away, trees.in_reach()), ((1, 0), 20), "looking away");
         assert_eq!(
             frame(trees, eye + glam::Vec3::new(30.0, -20.0, 10.0)),
             (1, 20),
@@ -5657,7 +5672,7 @@ mod tests {
             .collect();
         r.far_trees.insert(1, row.clone());
         let (shown, drawn) = frame(&mut r);
-        assert_eq!(drawn, 20, "every tree in reach handed over and drawn");
+        assert_eq!(drawn, 20, "every tree in view handed over and drawn");
         let worked = r.far_trees.workings_out();
         let changed = shown
             .chunks(4)

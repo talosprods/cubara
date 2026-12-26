@@ -27,7 +27,8 @@
 //!   everything, so a far quad's colour is the same however much of its
 //!   trees is drawn one by one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use cubara_voxel::{BlockRegistry, Face, StructureRegistry};
 use glam::Vec3;
@@ -213,9 +214,14 @@ pub const MAX_BOXES: usize = 3;
 /// The most face slots a stand-in draws -- a box and an axis along which it
 /// has a face: `far_trees.wgsl`'s `MAX_SLOTS`.
 pub const MAX_SLOTS: usize = 3 * MAX_BOXES;
-/// The most trunk heights a far tree can have: `far_trees.wgsl`'s
-/// `MAX_HEIGHTS`. The oak has three (`oak.ron`).
+/// The most trunk heights the tint counts one by one (`far.wgsl`): the oak has three
+/// (`oak.ron`), and in a world of more kinds those that stand thickest stand for the rest
+/// ([`FarTreeTint::new`]).
 pub const MAX_HEIGHTS: usize = 8;
+/// The most stand-ins a far tree is drawn as one of -- a trunk height, or in a world of woods
+/// a form of crown (`assets/structures`): the length of `far_trees.wgsl`'s `tall`, and of its
+/// `boxes` by [`MAX_BOXES`].
+pub const MAX_FORMS: usize = 32;
 
 impl StandIn {
     /// The radius of a sphere about the tree's middle -- `tall / 2` above
@@ -238,6 +244,13 @@ impl StandIn {
             })
             .map(|corner| corner.distance(middle))
             .fold(self.tall / 2.0, f32::max)
+    }
+
+    /// How far its boxes reach sideways from the middle of its trunk, in blocks: the
+    /// half-width of the box a tree of it is held against the view by.
+    pub fn wide(&self) -> f32 {
+        let sides = |b: &StandInBox| [0, 2].map(|a| (0.5 - b.min[a]).max(b.max[a] - 0.5));
+        self.boxes.iter().flat_map(sides).fold(0.5, f32::max)
     }
 
     /// Every face the stand-in can show, as a tree model (local, standing
@@ -653,7 +666,7 @@ pub const TILE_BLOCKS: i32 = 128;
 struct Tile {
     min: [i64; 3],
     max: [i64; 3],
-    trees: std::ops::Range<usize>,
+    trees: Range<usize>,
 }
 
 /// One patch's trees, by square ([`TILE_BLOCKS`]), and the box round all
@@ -666,18 +679,19 @@ struct PatchTrees {
     max: [i64; 3],
 }
 
-/// `(min, max)`, in world blocks, of `trees` standing as `tall` says, their
-/// canopies `r` blocks round their trunks.
+/// `(min, max)`, in world blocks, of `trees`, each as tall and as wide round its trunk's
+/// middle as `size` says.
 fn bounds_of(
     trees: &[FarTreePlacement],
-    tall: &dyn Fn(&FarTreePlacement) -> f32,
-    r: i64,
+    size: &dyn Fn(&FarTreePlacement) -> (f32, f32),
 ) -> ([i64; 3], [i64; 3]) {
     let mut min = [i64::MAX; 3];
     let mut max = [i64::MIN; 3];
     for t in trees {
         let [x, y, z] = t.base.map(i64::from);
-        let top = y + tall(t).ceil() as i64;
+        let (tall, wide) = size(t);
+        let top = y + tall.ceil() as i64;
+        let r = (wide - 0.5).ceil() as i64;
         min = [min[0].min(x - r), min[1].min(y), min[2].min(z - r)];
         max = [
             max[0].max(x + r + 1),
@@ -710,9 +724,10 @@ pub struct FarTreeSet {
     talls: Vec<f32>,
     /// And what its size on screen is measured by ([`StandIn::seen`]).
     seen: Vec<f32>,
+    /// And how far it reaches sideways ([`StandIn::wide`]).
+    wide: Vec<f32>,
     /// Which stand-in a tree is, and how far it stands sunk.
     shapes: TreeShapes,
-    canopy_radius: i64,
     /// The voxels' box, in world blocks: a tree whose ground is in it is
     /// the voxels' to draw (`FarParams::hole`).
     hole: Option<([i32; 3], [i32; 3])>,
@@ -725,8 +740,8 @@ impl FarTreeSet {
             by_patch: BTreeMap::new(),
             talls: stand_ins.iter().map(|s| s.tall).collect(),
             seen: stand_ins.iter().map(|s| s.seen).collect(),
+            wide: stand_ins.iter().map(StandIn::wide).collect(),
             shapes: shapes.clone(),
-            canopy_radius: shapes.canopy_radius as i64,
             hole: None,
         }
     }
@@ -736,8 +751,18 @@ impl FarTreeSet {
         k.min(self.talls.len().saturating_sub(1))
     }
 
-    fn tall(&self, tree: &FarTreePlacement) -> f32 {
-        self.talls.get(self.shape(tree)).copied().unwrap_or(0.0)
+    /// Which stand-in `tree` is drawn as, and where its foot is, relative to `anchor`.
+    fn stands(&self, tree: &FarTreePlacement, anchor: Anchor) -> (usize, Vec3) {
+        let [x, y, z] = tree.base;
+        let foot = [x, y - self.shapes.sunk(tree.height, tree.look), z];
+        let foot = anchor::offset(foot, anchor) + Vec3::new(0.5, 0.0, 0.5);
+        (self.shape(tree), foot)
+    }
+
+    /// The box that holds a tree drawn as stand-in `k` with its foot at `foot`.
+    fn box_of(&self, k: usize, foot: Vec3) -> Aabb {
+        let (r, tall) = (self.wide[k], self.talls[k]);
+        Aabb::new(foot - Vec3::new(r, 0.0, r), foot + Vec3::new(r, tall, r))
     }
 
     /// Record (or replace) the trees of the patch `id` -- the caller's key
@@ -755,14 +780,16 @@ impl FarTreeSet {
             )
         };
         trees.sort_by_key(|t| (tile(t), t.base[2], t.base[0]));
-        let tall = |t: &FarTreePlacement| self.tall(t);
-        let r = self.canopy_radius;
+        let size = |t: &FarTreePlacement| {
+            let k = self.shape(t);
+            (self.talls[k], self.wide[k])
+        };
         let mut tiles = Vec::new();
         let mut start = 0;
         while start < trees.len() {
             let key = tile(&trees[start]);
             let end = start + trees[start..].iter().take_while(|t| tile(t) == key).count();
-            let (min, max) = bounds_of(&trees[start..end], &tall, r);
+            let (min, max) = bounds_of(&trees[start..end], &size);
             tiles.push(Tile {
                 min,
                 max,
@@ -770,7 +797,7 @@ impl FarTreeSet {
             });
             start = end;
         }
-        let (min, max) = bounds_of(&trees, &tall, r);
+        let (min, max) = bounds_of(&trees, &size);
         self.by_patch.insert(
             id,
             PatchTrees {
@@ -831,68 +858,79 @@ impl FarTreeSet {
             .fold(0.0, f32::max)
     }
 
-    /// Every held tree that `keep` keeps -- given its trunk height's index
-    /// and its foot and middle relative to `anchor` -- of the patches and
-    /// squares within `farthest` of `eye` (anchor-relative), as instances,
-    /// in patch, square and tree order. A tree whose ground is the voxels'
-    /// is never kept.
-    fn instances(
+    /// The squares of trees within `farthest` of `eye` (anchor-relative), in patch and square
+    /// order: the middle of each, and the trees on it.
+    fn squares_within(
         &self,
         (eye, anchor): (Vec3, Anchor),
         farthest: f32,
-        keep: impl Fn(usize, Vec3, Vec3) -> bool,
-        out: &mut Vec<FarTreeInstance>,
-    ) {
-        out.clear();
+    ) -> Vec<(Vec3, &[FarTreePlacement])> {
+        let near = |min, max| {
+            let b = relative_box(min, max, anchor);
+            (distance_to(eye, &b) <= farthest).then_some((b.min + b.max) / 2.0)
+        };
+        let mut out = Vec::new();
         for patch in self.by_patch.values() {
-            let b = relative_box(patch.min, patch.max, anchor);
-            if distance_to(eye, &b) > farthest {
+            if near(patch.min, patch.max).is_none() {
                 continue;
             }
             for tile in &patch.tiles {
-                let b = relative_box(tile.min, tile.max, anchor);
-                if distance_to(eye, &b) > farthest {
-                    continue;
-                }
-                for t in &patch.trees[tile.trees.clone()] {
-                    let k = self.shape(t);
-                    let [x, y, z] = t.base;
-                    let foot = [x, y - self.shapes.sunk(t.height, t.look), z];
-                    let foot = anchor::offset(foot, anchor) + Vec3::new(0.5, 0.0, 0.5);
-                    let middle = foot + Vec3::Y * (self.talls[k] / 2.0);
-                    if !keep(k, foot, middle) || self.in_hole(t) {
-                        continue;
-                    }
-                    out.push(FarTreeInstance {
-                        foot: foot.to_array(),
-                        height: k as u32,
-                    });
+                if let Some(middle) = near(tile.min, tile.max) {
+                    out.push((middle, &patch.trees[tile.trees.clone()]));
                 }
             }
         }
+        out
     }
 
     /// **The trees a frame may draw from an eye within `margin` of `eye`**
     /// (anchor-relative): every tree whose middle is within its own
-    /// [`reach`] plus `margin` of `eye`, wherever the camera looks -- what
-    /// [`FarTrees`] hands the GPU, which drops a tree that is off screen or
-    /// faded out (`far_trees.wgsl`). It is worked out again only when the eye
+    /// [`reach`] plus `margin` of `eye`, wherever the camera looks, but for
+    /// one whose ground is the voxels' -- what [`FarTrees`] uploads, and of
+    /// which a frame hands the GPU the squares it sees
+    /// ([`TreesInReach::in_view`]). It is worked out again only when the eye
     /// has moved `margin` or the trees, the voxels' box or the screen
     /// changed, so a frame touches no tree on the CPU.
+    ///
+    /// The squares lie in the order they stand round the eye, so that those a
+    /// camera sees lie together.
     pub fn in_reach(
         &self,
         (eye, anchor): (Vec3, Anchor),
         (px_per_block, fade): (f32, Fade),
         margin: f32,
-        out: &mut Vec<FarTreeInstance>,
+        out: &mut TreesInReach,
     ) {
+        out.trees.clear();
+        out.squares.clear();
         let farthest = self.farthest(px_per_block, fade) + margin;
-        self.instances(
-            (eye, anchor),
-            farthest,
-            |k, _, middle| middle.distance(eye) <= reach(self.seen[k], px_per_block, fade) + margin,
-            out,
-        );
+        let round = |middle: Vec3| (middle.z - eye.z).atan2(middle.x - eye.x);
+        let mut squares = self.squares_within((eye, anchor), farthest);
+        squares.sort_by(|a, b| round(a.0).total_cmp(&round(b.0)));
+        for (_, trees) in squares {
+            let first = out.trees.len();
+            let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+            for t in trees {
+                let (k, foot) = self.stands(t, anchor);
+                let middle = foot + Vec3::Y * (self.talls[k] / 2.0);
+                let within = reach(self.seen[k], px_per_block, fade) + margin;
+                if middle.distance(eye) > within || self.in_hole(t) {
+                    continue;
+                }
+                let own = self.box_of(k, foot);
+                (min, max) = (min.min(own.min), max.max(own.max));
+                out.trees.push(FarTreeInstance {
+                    foot: foot.to_array(),
+                    height: k as u32,
+                });
+            }
+            if out.trees.len() > first {
+                out.squares.push(Square {
+                    bounds: Aabb::new(min, max),
+                    trees: first as u32..out.trees.len() as u32,
+                });
+            }
+        }
     }
 
     /// **The trees a frame shows**, as instances relative to `anchor`, in
@@ -901,7 +939,7 @@ impl FarTreeSet {
     /// height, from `eye` (anchor-relative), at `px_per_block` -- and whose
     /// ground is not the voxels'. The definition the GPU's drawing is held
     /// to (a tree it draws is one of [`in_reach`](Self::in_reach)'s that
-    /// `far_trees.wgsl` does not drop), and what a census counts as drawn;
+    /// is in view and not faded out), and what a census counts as drawn;
     /// no frame works it out.
     pub fn visible(
         &self,
@@ -910,20 +948,61 @@ impl FarTreeSet {
         (px_per_block, fade): (f32, Fade),
         out: &mut Vec<FarTreeInstance>,
     ) {
-        let r = self.canopy_radius as f32 + 0.5;
-        self.instances(
-            (eye, anchor),
-            self.farthest(px_per_block, fade),
-            |k, foot, middle| {
-                let tall = self.talls[k];
-                tree_scale(self.seen[k], middle.distance(eye), px_per_block, fade) > 0.0
-                    && frustum.intersects_aabb(&Aabb::new(
-                        foot - Vec3::new(r, 0.0, r),
-                        foot + Vec3::new(r, tall, r),
-                    ))
-            },
-            out,
-        );
+        out.clear();
+        let farthest = self.farthest(px_per_block, fade);
+        for (_, trees) in self.squares_within((eye, anchor), farthest) {
+            for t in trees {
+                let (k, foot) = self.stands(t, anchor);
+                let middle = foot + Vec3::Y * (self.talls[k] / 2.0);
+                let scale = tree_scale(self.seen[k], middle.distance(eye), px_per_block, fade);
+                let in_view = frustum.intersects_aabb(&self.box_of(k, foot));
+                if scale > 0.0 && in_view && !self.in_hole(t) {
+                    out.push(FarTreeInstance {
+                        foot: foot.to_array(),
+                        height: k as u32,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// One square of the trees in reach: the box that holds them, relative to the anchor, and
+/// which of the list they are.
+#[derive(Clone, Debug)]
+struct Square {
+    bounds: Aabb,
+    trees: Range<u32>,
+}
+
+/// **The trees in reach of an eye** ([`FarTreeSet::in_reach`]), by the square they stand on
+/// ([`TILE_BLOCKS`]), the squares in the order they lie round the eye.
+#[derive(Clone, Debug, Default)]
+pub struct TreesInReach {
+    pub trees: Vec<FarTreeInstance>,
+    squares: Vec<Square>,
+}
+
+/// **The most trees between two squares in view that are handed over with them**, instead of
+/// starting another draw. **Chosen, not derived**: a tree out of view costs its vertex runs
+/// and is then dropped, a draw costs the frame about a microsecond on either side.
+const RUN_GAP: u32 = 64;
+
+impl TreesInReach {
+    /// **The trees a frame hands the GPU**, as runs of [`trees`](Self::trees), each one draw:
+    /// those of the squares `frustum` can see, so that no tree in view is missing.
+    pub fn in_view(&self, frustum: &Frustum, out: &mut Vec<Range<u32>>) {
+        out.clear();
+        for square in &self.squares {
+            if !frustum.intersects_aabb(&square.bounds) {
+                continue;
+            }
+            let trees = square.trees.clone();
+            match out.last_mut() {
+                Some(run) if trees.start - run.end <= RUN_GAP => run.end = trees.end,
+                _ => out.push(trees),
+            }
+        }
     }
 }
 
@@ -947,10 +1026,10 @@ struct ParamsGpu {
     fade: [f32; 4],
     /// The face slots ([`StandIn::slots`]): `.x` the box, `.y` the axis.
     slots: [[u32; 4]; MAX_SLOTS],
-    /// Per trunk height, the stand-in's height in blocks and the radius of
+    /// Per stand-in, its height in blocks and the radius of
     /// the sphere about its middle that holds it ([`StandIn::radius`]).
-    tall: [[f32; 4]; MAX_HEIGHTS],
-    boxes: [[BoxGpu; MAX_BOXES]; MAX_HEIGHTS],
+    tall: [[f32; 4]; MAX_FORMS],
+    boxes: [[BoxGpu; MAX_BOXES]; MAX_FORMS],
 }
 
 impl ParamsGpu {
@@ -963,15 +1042,16 @@ impl ParamsGpu {
         let mut out = ParamsGpu {
             fade: [0.0, fade.full_px, fade.gone_px, px_per_block],
             slots: [[0; 4]; MAX_SLOTS],
-            tall: [[0.0; 4]; MAX_HEIGHTS],
-            boxes: [[none; MAX_BOXES]; MAX_HEIGHTS],
+            tall: [[0.0; 4]; MAX_FORMS],
+            boxes: [[none; MAX_BOXES]; MAX_FORMS],
         };
+        assert!(stand_ins.len() <= MAX_FORMS, "a far tree with no stand-in");
         let slots = slots_of(stand_ins);
         out.fade[0] = slots.len() as f32;
         for (k, &(b, axis)) in slots.iter().enumerate() {
             out.slots[k] = [b as u32, axis as u32, 0, 0];
         }
-        for (k, s) in stand_ins.iter().take(MAX_HEIGHTS).enumerate() {
+        for (k, s) in stand_ins.iter().enumerate() {
             out.tall[k] = [s.tall, s.radius(), s.seen, 0.0];
             for (slot, b) in s.boxes.iter().take(MAX_BOXES).enumerate() {
                 out.boxes[k][slot] = BoxGpu {
@@ -1005,10 +1085,27 @@ fn slots_of(stand_ins: &[StandIn]) -> Vec<(usize, usize)> {
 /// The indices of one tree: per face slot, the face that faces the eye,
 /// four corners `far_trees.wgsl` makes from the vertex index, drawn as two
 /// triangles.
-fn tree_indices() -> Vec<u16> {
-    (0..MAX_SLOTS as u16)
+fn tree_indices(slots: usize) -> Vec<u16> {
+    (0..slots as u16)
         .flat_map(|face| [0, 2, 1, 1, 2, 3].map(|i| face * 4 + i))
         .collect()
+}
+
+/// **The indices of one tree whose faces share their boxes' corners** ([`Drawn::corners`],
+/// `far_trees.wgsl`'s `vs_corner`), of the face slots `slots`: 20 vertices where a tree of
+/// faces with corners of their own has 32.
+///
+/// A vertex is a box (eight a box) and one of its corners: bit 0, 1 and 2 are set at the end
+/// of the box away from the eye along x, y and z. The face along an axis lies at the end by
+/// the eye. Its corner away from the eye both other ways is in no other face that is drawn,
+/// so it comes first in both the face's triangles: they are drawn in the colour made there.
+fn corner_indices(slots: &[(usize, usize)]) -> Vec<u16> {
+    let face = |&(b, axis): &(usize, usize)| {
+        let away = |a: usize| 1 << (a % 3);
+        let (u, v) = (away(axis + 1), away(axis + 2));
+        [u | v, u, 0, u | v, 0, v].map(|corner: u16| b as u16 * 8 + corner)
+    };
+    slots.iter().flat_map(face).collect()
 }
 
 /// **How far the eye may move before the trees handed to the GPU are worked
@@ -1103,23 +1200,66 @@ impl ReachCache {
     }
 }
 
+/// **How the far trees in reach are drawn** (#365): the game's way is
+/// [`GAME`](Self::GAME), and `--bench gate` may ask for another to hold beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drawn {
+    /// The GPU is handed the squares in view ([`TreesInReach::in_view`]), not every tree
+    /// round the eye.
+    pub in_view: bool,
+    /// The faces of a box share its corners ([`corner_indices`]).
+    pub corners: bool,
+}
+
+impl Drawn {
+    pub const GAME: Drawn = Drawn {
+        in_view: true,
+        corners: true,
+    };
+}
+
+/// The indices a tree is drawn with, and how often the vertex shader runs for them.
+struct TreeIndices {
+    buffer: wgpu::Buffer,
+    count: u32,
+    runs: u64,
+}
+
+impl TreeIndices {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, list: &[u16]) -> Self {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("far-trees-indices"),
+            size: std::mem::size_of_val(list).max(4) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(list));
+        Self {
+            buffer,
+            count: list.len() as u32,
+            runs: list.iter().collect::<BTreeSet<_>>().len() as u64,
+        }
+    }
+}
+
 /// **The far trees on the GPU**: [`FarTreeSet`], the stand-ins' parameters,
 /// and the instances of every tree in reach ([`FarTreeSet::in_reach`]),
 /// uploaded when [`ReachCache`] says they changed -- not when the camera
-/// turns -- and drawn in one instanced draw, `far_trees.wgsl` dropping the
-/// ones off screen or faded out.
+/// turns. A frame draws those of the squares in view, a draw a run
+/// ([`TreesInReach::in_view`]).
 pub struct FarTrees {
     set: FarTreeSet,
     stand_ins: Vec<StandIn>,
     params: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    indices: wgpu::Buffer,
-    /// Indices a tree is drawn with: six a face slot.
-    index_count: u32,
+    /// Six indices a face slot: the faces' corners their own, and shared.
+    indices: [TreeIndices; 2],
     instances: Option<wgpu::Buffer>,
     capacity: usize,
-    /// The trees in reach, as uploaded.
-    handed: Vec<FarTreeInstance>,
+    /// The trees in reach, as uploaded, and the runs of them this frame draws.
+    in_reach: TreesInReach,
+    runs: Vec<Range<u32>>,
+    drawn: Drawn,
     reach: ReachCache,
     /// How many times they were worked out and uploaded.
     workings_out: u64,
@@ -1159,25 +1299,20 @@ impl FarTrees {
                 resource: params.as_entire_binding(),
             }],
         });
-        let list = tree_indices();
-        let indices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("far-trees-indices"),
-            size: std::mem::size_of_val(list.as_slice()) as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&indices, 0, bytemuck::cast_slice(&list));
-        let slots = slots_of(&stand_ins).len();
+        let slots = slots_of(&stand_ins);
+        let indices = [tree_indices(slots.len()), corner_indices(&slots)];
+        let indices = indices.map(|list| TreeIndices::new(device, queue, &list));
         Self {
             set: FarTreeSet::new(shapes, &stand_ins),
             stand_ins,
             params,
             bind_group,
             indices,
-            index_count: (slots * 6) as u32,
             instances: None,
             capacity: 0,
-            handed: Vec::new(),
+            in_reach: TreesInReach::default(),
+            runs: Vec::new(),
+            drawn: Drawn::GAME,
             reach: ReachCache::default(),
             workings_out: 0,
             anchor,
@@ -1193,6 +1328,17 @@ impl FarTrees {
         self.fade = fade;
         // Written again by the next `prepare`.
         self.px_per_block = 0.0;
+    }
+
+    /// Draw the trees as `drawn` says from the next [`prepare`](Self::prepare): for a
+    /// measurement; the game's is [`Drawn::GAME`].
+    pub fn draw_as(&mut self, drawn: Drawn) {
+        self.drawn = drawn;
+    }
+
+    /// How the trees are drawn: which of its pipelines the scene draws them with.
+    pub fn drawn(&self) -> Drawn {
+        self.drawn
     }
 
     /// The trees a far patch carries (the caller's key, `id`), replacing any
@@ -1244,10 +1390,15 @@ impl FarTrees {
     }
 
     /// Trees handed to the GPU, from the last [`prepare`](Self::prepare):
-    /// every one in reach, of which it draws those on screen and not faded
-    /// out ([`shown`](Self::shown) counts those).
+    /// those in reach on the squares in view, of which it draws those on
+    /// screen and not faded out ([`shown`](Self::shown) counts those).
     pub fn handed(&self) -> usize {
-        self.handed.len()
+        self.runs.iter().map(|run| run.len()).sum()
+    }
+
+    /// Trees in reach, whichever way the camera looks: those uploaded.
+    pub fn in_reach(&self) -> usize {
+        self.in_reach.trees.len()
     }
 
     /// How many times the trees in reach were worked out and uploaded
@@ -1258,13 +1409,11 @@ impl FarTrees {
     }
 
     /// What drawing the trees handed over costs: `(draws, vertex shader
-    /// runs)` -- one instanced draw, and four corners a face slot
-    /// ([`StandIn::slots`]) a tree. The runs for a tree off screen or faded
-    /// out end in the shader's first lines.
+    /// runs)` -- an instanced draw a run of them, and the corners of a tree
+    /// ([`corner_indices`]).
     pub fn handed_cost(&self) -> (u32, u64) {
-        let trees = self.handed.len() as u64;
-        let faces = self.index_count as u64 / 6;
-        (u32::from(trees > 0), trees * faces * 4)
+        let runs = self.indices[usize::from(self.drawn.corners)].runs;
+        (self.runs.len() as u32, self.handed() as u64 * runs)
     }
 
     /// How many trees a frame with this frustum shows ([`FarTreeSet::visible`],
@@ -1286,12 +1435,30 @@ impl FarTrees {
     }
 
     /// Bring the trees handed to the GPU up to date for an eye at `eye`
-    /// (relative to `anchor`, which the instances are made relative to) on a
-    /// screen `screen_height` pixels tall: nothing, unless [`ReachCache`]
-    /// says they changed -- then every tree in reach
-    /// ([`FarTreeSet::in_reach`]), uploaded. Where the camera looks changes
-    /// nothing here: `far_trees.wgsl` drops what is off screen.
+    /// (relative to `anchor`, which the instances are made relative to) that
+    /// sees `frustum`, on a screen `screen_height` pixels tall. The trees in
+    /// reach ([`FarTreeSet::in_reach`]) are uploaded again only when
+    /// [`ReachCache`] says they changed; of those a frame picks the squares in
+    /// view.
     pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        (frustum, eye): (&Frustum, Vec3),
+        anchor: Anchor,
+        screen_height: u32,
+    ) {
+        puffin::profile_function!();
+        self.upload(device, queue, eye, anchor, screen_height);
+        self.in_reach.in_view(frustum, &mut self.runs);
+        if !self.drawn.in_view && !self.in_reach.trees.is_empty() {
+            self.runs.clear();
+            self.runs.push(0..self.in_reach.trees.len() as u32);
+        }
+    }
+
+    /// The trees in reach on the GPU, for [`prepare`](Self::prepare).
+    fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1299,7 +1466,6 @@ impl FarTrees {
         anchor: Anchor,
         screen_height: u32,
     ) {
-        puffin::profile_function!();
         let px = px_per_block(screen_height);
         if px != self.px_per_block {
             self.px_per_block = px;
@@ -1320,13 +1486,14 @@ impl FarTrees {
             (eye, anchor),
             (px, self.fade),
             REACH_MARGIN,
-            &mut self.handed,
+            &mut self.in_reach,
         );
-        if self.handed.is_empty() {
+        let trees = &self.in_reach.trees;
+        if trees.is_empty() {
             return;
         }
-        if self.instances.is_none() || self.handed.len() > self.capacity {
-            self.capacity = self.handed.len().next_power_of_two();
+        if self.instances.is_none() || trees.len() > self.capacity {
+            self.capacity = trees.len().next_power_of_two();
             self.instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("far-tree-instances"),
                 size: (self.capacity * std::mem::size_of::<FarTreeInstance>()) as u64,
@@ -1337,23 +1504,27 @@ impl FarTrees {
         queue.write_buffer(
             self.instances.as_ref().expect("just ensured"),
             0,
-            bytemuck::cast_slice(&self.handed),
+            bytemuck::cast_slice(trees),
         );
     }
 
-    /// Draw the trees handed over. The pipeline and bind group 0 (the
-    /// camera) are the caller's to set.
+    /// Draw the trees handed over. The pipeline -- the one for
+    /// [`drawn`](Self::drawn) -- and bind group 0 (the camera) are the
+    /// caller's to set.
     pub(crate) fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(instances) = self.instances.as_ref() else {
             return;
         };
-        if self.handed.is_empty() || self.index_count == 0 {
-            return;
-        }
+        let indices = &self.indices[usize::from(self.drawn.corners)];
         pass.set_bind_group(1, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, instances.slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..self.index_count, 0, 0..self.handed.len() as u32);
+        pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint16);
+        for run in self.runs.iter().filter(|run| !run.is_empty()) {
+            // From the run's first instance on, as the near trees' models are drawn: a base
+            // instance is not on every backend's direct draw.
+            let tree = std::mem::size_of::<FarTreeInstance>() as u64;
+            pass.set_vertex_buffer(0, instances.slice(u64::from(run.start) * tree..));
+            pass.draw_indexed(0..indices.count, 0, 0..run.len() as u32);
+        }
     }
 }
 
@@ -1762,23 +1933,39 @@ mod tests {
         );
     }
 
-    /// **The trees handed over hold every tree any frame shows from an eye
-    /// within [`REACH_MARGIN`] of where they were worked out**: over a
-    /// field of trees round a voxels' box, for random eyes within the
+    /// **A frame hands over every tree it shows, from an eye within
+    /// [`REACH_MARGIN`] of where the trees in reach were worked out, and few
+    /// it does not**: over a field of trees round a voxels' box, of the oak's
+    /// heights and of every crown of the woods, for random eyes within the
     /// margin and random views at two screen heights, every tree
-    /// [`FarTreeSet::visible`] shows is one [`FarTreeSet::in_reach`] handed
-    /// over -- so a frame between two workings-out never misses one.
+    /// [`FarTreeSet::visible`] shows is in a run [`TreesInReach::in_view`]
+    /// draws; and the runs hold less than half the trees round the eye.
     #[test]
-    fn the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows() {
-        let (_, structures, _) = the_oak();
-        let mut set = FarTreeSet::new(&TreeShapes::of(&structures), &the_stand_ins());
+    fn a_frame_hands_over_every_tree_it_shows_and_few_it_does_not() {
+        for woods in [false, true] {
+            hands_over_what_it_shows(woods);
+        }
+    }
+
+    fn hands_over_what_it_shows(woods: bool) {
+        let (registry, mut structures, layers) = the_oak();
+        if woods {
+            structures = structures.in_a_wood();
+        }
+        let stand_ins = stand_ins(&registry, &structures, &|n: &str| layers.layer_of(n));
+        let mut set = FarTreeSet::new(&TreeShapes::of(&structures), &stand_ins);
+        let crowns = structures.woods().map_or(1, |crowns| crowns.all().len());
         let mut trees = Vec::new();
         for i in -60..60 {
             for j in -60..60 {
+                let look = cubara_voxel::TreeLook {
+                    crown: ((i * 31 + j).rem_euclid(crowns as i32)) as _,
+                    ..Default::default()
+                };
                 trees.push(FarTreePlacement {
                     base: [i * 48 + (j % 7) * 5, 40 + (i + j).rem_euclid(9), j * 48],
                     height: 4 + (i * 7 + j).rem_euclid(3),
-                    look: Default::default(),
+                    look,
                 });
             }
         }
@@ -1787,17 +1974,17 @@ mod tests {
         let worked_out_at = Vec3::new(30.0, 120.0, -20.0);
         let mut rng = Xorshift(0x5eed_f7ee);
         let (mut shown, mut trials) = (0usize, 0usize);
+        let (mut handed_over, mut all_round, mut draws) = (0usize, 0usize, 0usize);
         for height in [1080, 1664] {
             let k = px_per_block(height);
-            let mut handed = Vec::new();
+            let mut in_reach = TreesInReach::default();
             set.in_reach(
                 (worked_out_at, [0; 3]),
                 (k, Fade::GAME),
                 REACH_MARGIN,
-                &mut handed,
+                &mut in_reach,
             );
             let key = |t: &FarTreeInstance| (t.foot.map(f32::to_bits), t.height);
-            let handed: std::collections::HashSet<_> = handed.iter().map(key).collect();
             for _ in 0..200 {
                 let offset = Vec3::new(
                     rng.between(-1.0, 1.0),
@@ -1817,6 +2004,14 @@ mod tests {
                 ));
                 let mut out = Vec::new();
                 set.visible(&frustum, (eye, [0; 3]), (k, Fade::GAME), &mut out);
+                let mut runs = Vec::new();
+                in_reach.in_view(&frustum, &mut runs);
+                let own = |run: &Range<u32>| &in_reach.trees[run.start as usize..run.end as usize];
+                let handed: std::collections::HashSet<_> =
+                    runs.iter().flat_map(own).map(key).collect();
+                handed_over += handed.len();
+                all_round += in_reach.trees.len();
+                draws += runs.len();
                 for t in &out {
                     assert!(
                         handed.contains(&key(t)),
@@ -1832,6 +2027,96 @@ mod tests {
             shown > trials * 50,
             "{shown} trees shown over {trials} frames: this pins little"
         );
+        // (The view is 91.5 degrees wide, a quarter of the way round.)
+        assert!(
+            handed_over * 2 < all_round,
+            "{handed_over} trees handed over of {all_round} all round"
+        );
+        assert!(draws < trials * 12, "{draws} draws over {trials} frames");
+    }
+
+    /// **Every stand-in of the woods is on the GPU under its own number**: what a tree's
+    /// instance names is what the shader reads, for the last form as for the first.
+    #[test]
+    fn every_form_of_tree_has_its_own_stand_in_on_the_gpu() {
+        let (registry, structures, layers) = the_oak();
+        let structures = structures.in_a_wood();
+        let all = stand_ins(&registry, &structures, &|n: &str| layers.layer_of(n));
+        assert!(all.len() > MAX_HEIGHTS, "{} forms", all.len());
+        let params = ParamsGpu::new(&all, px_per_block(1080), Fade::GAME);
+        for (k, s) in all.iter().enumerate() {
+            assert_eq!(params.tall[k][0], s.tall, "form {k}");
+            for (own, b) in params.boxes[k].iter().zip(&s.boxes) {
+                assert_eq!(own.max[..3], b.max, "form {k}");
+            }
+        }
+        // And the shader has room for as many as the buffer holds.
+        let wgsl = crate::haze::FAR_TREES_WGSL;
+        for line in [
+            format!("tall: array<vec4<f32>, {MAX_FORMS}>,"),
+            format!("boxes: array<Box, {}>,", MAX_FORMS * MAX_BOXES),
+            format!("const MAX_BOXES: u32 = {MAX_BOXES}u;"),
+        ] {
+            assert!(wgsl.contains(&line), "far_trees.wgsl no longer has: {line}");
+        }
+    }
+
+    /// **A tree whose faces share their boxes' corners is the tree of faces with corners of
+    /// their own** ([`corner_indices`], `vs_corner`): from random eyes, the triangles of both
+    /// cover the same faces, by the shaders' own rules said again here, and a triangle's first
+    /// corner is one that no other drawn face of its box has.
+    #[test]
+    fn shared_corners_make_the_same_faces() {
+        let stand_ins = the_stand_ins();
+        let slots = slots_of(&stand_ins);
+        let list = corner_indices(&slots);
+        assert_eq!(list.len(), slots.len() * 6);
+        let vertices: BTreeSet<u16> = list.iter().copied().collect();
+        assert_eq!(
+            vertices.len(),
+            20,
+            "two boxes of seven corners, a trunk of six"
+        );
+        let mut rng = Xorshift(0xb0c5_1dea);
+        for _ in 0..200 {
+            let s = &stand_ins[(rng.next() * 3.0) as usize % 3];
+            let eye = Vec3::new(
+                rng.between(-900.0, 900.0),
+                rng.between(-300.0, 300.0),
+                rng.between(-900.0, 900.0),
+            );
+            for (n, &(b, axis)) in slots.iter().enumerate() {
+                let bx = &s.boxes[b];
+                let (lo, hi) = (Vec3::from(bx.min), Vec3::from(bx.max));
+                let positive = eye.cmpgt((lo + hi) / 2.0);
+                let (near, away) = (
+                    Vec3::select(positive, hi, lo),
+                    Vec3::select(positive, lo, hi),
+                );
+                let at = |v: u16| {
+                    assert_eq!((v / 8) as usize, b);
+                    let bits = glam::BVec3::new(v & 1 != 0, v & 2 != 0, v & 4 != 0);
+                    Vec3::select(bits, away, near)
+                };
+                let six = &list[n * 6..n * 6 + 6];
+                // The face by the eye: its plane, and all four corners of it in two triangles
+                // on either side of the line between its own corner and the near one.
+                for &v in six {
+                    assert_eq!(at(v)[axis], near[axis]);
+                }
+                let corners: BTreeSet<u16> = six.iter().copied().collect();
+                assert_eq!(corners.len(), 4);
+                assert_eq!((six[0], six[2]), (six[3], six[4]));
+                assert_eq!(
+                    (at(six[0]) + at(six[2])) / 2.0,
+                    (at(six[1]) + at(six[5])) / 2.0
+                );
+                // Its first corner is no other drawn face's.
+                for (m, _) in slots.iter().enumerate().filter(|&(m, _)| m != n) {
+                    assert!(!list[m * 6..m * 6 + 6].contains(&six[0]));
+                }
+            }
+        }
     }
 
     /// `far_trees.wgsl`'s test of a tree off screen, line for line: its

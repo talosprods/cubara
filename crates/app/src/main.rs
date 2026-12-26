@@ -69,6 +69,7 @@ mod threads;
 mod tick_cost;
 #[cfg(test)]
 mod transition_study;
+mod tries;
 mod worldgen_cost;
 
 use std::sync::Arc;
@@ -1440,9 +1441,9 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    let judged = |pair: &[String]| pair[0] == "--bench" && ["gate", "tune"].contains(&&*pair[1]);
-    if biomes != Biomes::Off && args.windows(2).any(judged) {
-        eprintln!("--bench gate and --bench tune judge the game's own land: without --biomes");
+    let tunes = |pair: &[String]| pair[0] == "--bench" && pair[1] == "tune";
+    if biomes != Biomes::Off && args.windows(2).any(tunes) {
+        eprintln!("--bench tune judges the game's own land: without --biomes");
         std::process::exit(2);
     }
 
@@ -1762,6 +1763,8 @@ fn main() {
         // distance, and one GATE line -- what `check-phase-gate.sh` runs.
         // Exits 0 either way, like every `--bench`: the GATE line is the
         // answer, and the script reads that rather than trusting a code.
+        // `--eyes peak,valley` measures those alone, and `CUBARA_TRY` ways of
+        // drawing by `--turns N` turns (`tries.rs`): neither is the gate.
         let radius = match target {
             bench::Target::Radius(radius) => radius,
             bench::Target::Gate => {
@@ -1773,19 +1776,30 @@ fn main() {
                 } else {
                     bench::landscape_eyes().0.to_vec()
                 };
+                let named = flag("--eyes").map(String::as_str);
+                let eyes = or_exit(bench::eyes_named(&eyes, named));
+                let turns = flag("--turns").and_then(|t| t.parse().ok()).unwrap_or(3);
+                let ways = std::env::var("CUBARA_TRY").ok();
+                let ways = or_exit(tries::Tries::of(ways.as_deref(), turns));
                 let tries = bench::try_qualities(
                     1000.0,
                     size,
                     overlay,
                     gpu_timing,
                     fog,
-                    (far_quad_scale, far_trees, light, Biomes::Off),
+                    (far_quad_scale, far_trees, light, biomes),
                     rings,
                     &eyes,
                     hour,
                     far_quality_of(&args),
+                    &ways,
                 );
-                let (_, line) = bench::gate_line(&tries, 1000.0);
+                let whole = named.is_none() && ways.each.is_empty();
+                let line = if whole {
+                    bench::gate_line(&tries, 1000.0).1
+                } else {
+                    bench::some_eyes_line(&tries)
+                };
                 log::info!("{line} | {}", bench::eyes_line(&eyes));
                 return;
             }
@@ -1815,6 +1829,7 @@ fn main() {
                         &[eye],
                         hour,
                         Some(quality),
+                        &tries::Tries::default(),
                     );
                     tries[0].1[0].1
                 });
@@ -2060,6 +2075,7 @@ fn main() {
                     // What is written to the settings is chosen as ever.
                     None,
                     None,
+                    &tries::Tries::default(),
                 );
                 let far = bench::best_quality(&tries, target_fps as f64)
                     .unwrap_or(far_streaming::FarQuality::Off);
@@ -2120,6 +2136,7 @@ fn main() {
             overlay,
             gpu_timing,
             fog,
+            &tries::Tries::default(),
         );
         return;
     }
@@ -2320,6 +2337,14 @@ fn far_quality_of(args: &[String]) -> Option<far_streaming::FarQuality> {
         std::process::exit(2);
     }
     named
+}
+
+/// What was asked for, or the end of the program with what is wrong with it.
+fn or_exit<T>(asked: Result<T, String>) -> T {
+    asked.unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    })
 }
 
 /// [`transition_of`], without the exit.

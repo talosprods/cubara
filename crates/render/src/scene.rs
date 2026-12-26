@@ -513,8 +513,10 @@ pub struct SceneRenderer {
     figure_pipeline: wgpu::RenderPipeline,
     /// The far terrain's (`far.wgsl`), drawn after the voxels.
     far_pipeline: wgpu::RenderPipeline,
-    /// The trees on the far terrain (`far_trees.wgsl`, issue #433 item 1).
-    far_tree_pipeline: wgpu::RenderPipeline,
+    /// The trees on the far terrain (`far_trees.wgsl`, issue #433 item 1):
+    /// their faces with corners of their own, and shared
+    /// ([`crate::far_trees::Drawn::corners`]).
+    far_tree_pipelines: [wgpu::RenderPipeline; 2],
     /// Trees beyond the first ring (`trees.wgsl`, issue #332 R2): one
     /// instanced pipeline, shared by both static models -- and beside it
     /// the one that sweeps a late node's trees (issue #423), which draws
@@ -614,12 +616,10 @@ impl SceneRenderer {
         let figure_pipeline = build_figure_pipeline(device, format, &camera_bgl);
         let far_pipeline =
             build_far_pipeline(device, format, &camera_bgl, &far_bind_group_layout(device));
-        let far_tree_pipeline = build_far_tree_pipeline(
-            device,
-            format,
-            &camera_bgl,
-            &crate::render::far_trees_bind_group_layout(device),
-        );
+        let far_trees_bgl = crate::render::far_trees_bind_group_layout(device);
+        let far_tree_pipelines = [false, true].map(|corners| {
+            build_far_tree_pipeline(device, format, &camera_bgl, &far_trees_bgl, corners)
+        });
         // The mesh pipeline's three bind group layouts, in the same order:
         // the trees pipeline reads the same block texture array (decision
         // 4: "from the same uniforms") and, since issue #379 made its
@@ -746,7 +746,7 @@ impl SceneRenderer {
             texture_bind_group,
             figure_pipeline,
             far_pipeline,
-            far_tree_pipeline,
+            far_tree_pipelines,
             tree_pipelines,
             cover_pipelines,
             tree_models,
@@ -1673,7 +1673,8 @@ impl SceneRenderer {
                     anchor,
                     "the far trees were made relative to another anchor than the frame draws with"
                 );
-                pass.set_pipeline(&self.far_tree_pipeline);
+                let corners = usize::from(far_trees.drawn().corners);
+                pass.set_pipeline(&self.far_tree_pipelines[corners]);
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 far_trees.encode(&mut pass);
                 encoded.far_trees = far_trees.handed() as u32;
