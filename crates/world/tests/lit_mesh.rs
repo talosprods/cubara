@@ -1437,6 +1437,7 @@ fn probe_the_light_of_a_spruce() {
         .expect("assets/biomes");
     let surfaces = cubara_world::biome::Surfaces::load(&assets, &registry).expect("surfaces");
     let structures = structures.in_a_wood();
+    let registry = registry.with_the_leaves_of(&structures);
     let wood = cubara_world::wood::Wood::of_the_lands(&registry, &biomes, &structures).expect("w");
     let blocks = TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry);
     let leaf = registry.id_of("cubara:spruce_leaves").expect("leaves");
