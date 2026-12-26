@@ -324,7 +324,7 @@ fn riser_in_rows(riser: [i32; 4], rows: i32) -> [i32; 4] {
 /// Standard voxel ambient occlusion for one face corner from its three neighbouring
 /// voxels on the air side (the two edge voxels + the diagonal). Two solid edges fully
 /// occlude the corner; otherwise each solid neighbour darkens it one step.
-fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
+const fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
     if side1 && side2 {
         0
     } else {
@@ -368,6 +368,11 @@ impl Chunk {
     #[inline]
     pub fn is_solid(&self, registry: &BlockRegistry, x: usize, y: usize, z: usize) -> bool {
         registry.is_solid(self.get(x, y, z))
+    }
+
+    /// Every block, `x` first, then `y`, then `z`: for who reads them all.
+    pub fn blocks(&self) -> Vec<BlockId> {
+        self.storage.ids(Self::VOLUME)
     }
 
     /// The block id at a local position, with bounds handling: anything
@@ -594,10 +599,11 @@ impl Chunk {
         morph: Option<&MorphColumns>,
         light: MeshLight,
     ) -> NodeMesh {
+        let blocks = self.blocks();
         greedy_mesh_morph(
             [Self::SIZE as i32; 3],
             [1, 1, 1],
-            |x, y, z| self.block_at(x, y, z),
+            |x, y, z| blocks[Self::index(x as usize, y as usize, z as usize)],
             occluded,
             may_be_solid,
             outside_solid,
@@ -794,6 +800,22 @@ impl Cells {
             false => 0,
         };
         of(at) ^ of(at + 1)
+    }
+
+    /// Which of the eight cells round the cell `(uu, vv)` of the slice `at` across `d` are
+    /// solid, a bit for each, row by row and without the cell itself. `None` where one of
+    /// them lies outside the lattice, whose blocks only the neighbours know.
+    fn round(&self, d: usize, at: i32, (uu, vv): (i32, i32)) -> Option<u8> {
+        let (u, v) = across(d);
+        let within = (0..self.dims[d]).contains(&at)
+            && (1..self.dims[u] - 1).contains(&uu)
+            && (1..self.dims[v] - 1).contains(&vv);
+        within.then(|| {
+            let own = (at * self.dims[v] + vv) as usize;
+            let row = |k: usize| (self.solid[d][k] >> (uu - 1)) as u8 & 7;
+            let beside = row(own);
+            row(own - 1) | (beside & 1) << 3 | (beside >> 2) << 4 | row(own + 1) << 5
+        })
     }
 
     /// Where a cell is kept: one of the lattice, or a step outside it.
@@ -1051,7 +1073,10 @@ pub(crate) fn greedy_mesh_morph(
                         // is still the pre-advance boundary here.
                         let air_d = if sign == 1 { pos[d] + 1 } else { pos[d] };
                         let block = if sign == 1 { a_id } else { b_id };
-                        let ao = face_ao_of(&solid, d, u, v, air_d, uu, vv);
+                        let ao = match cells.round(d, air_d, (uu, vv)) {
+                            Some(round) => SHADES[round as usize],
+                            None => face_ao_of(&solid, d, u, v, air_d, uu, vv),
+                        };
                         // A leaf of a wood has one shade a face, and one daylight.
                         let whole = ctx.registry.is_lit_by_the_face(block);
                         let (ao, ao_width) = if whole {
@@ -1684,6 +1709,30 @@ pub fn face_ao_of(
         vertex_ao(side_u, side_v, !(side_u && side_v) && between())
     })
 }
+
+/// [`face_ao_of`] by which of the cells round the face's own are solid ([`Cells::round`]):
+/// most faces have them all inside the lattice, and read three rows for it.
+const SHADES: [[u8; 4]; 256] = {
+    const fn corner(round: usize, [side_u, side_v, between]: [u8; 3]) -> u8 {
+        vertex_ao(
+            round >> side_u & 1 == 1,
+            round >> side_v & 1 == 1,
+            round >> between & 1 == 1,
+        )
+    }
+    let mut shades = [[0; 4]; 256];
+    let mut round = 0;
+    while round < 256 {
+        shades[round] = [
+            corner(round, [3, 1, 0]),
+            corner(round, [4, 1, 2]),
+            corner(round, [4, 6, 7]),
+            corner(round, [3, 6, 5]),
+        ];
+        round += 1;
+    }
+    shades
+};
 
 /// How open a whole face of a wood's leaf is, whose corners are `mean` in the mean: a top
 /// by whether a higher leaf stands beside it, a side or an underside by whether it is deep
@@ -4266,6 +4315,43 @@ mod tests {
             0,
             "two solid sides fully occlude"
         );
+    }
+
+    /// The shades that are read by the row are the rule's, whatever stands round a face.
+    #[test]
+    fn the_shades_by_the_row_are_the_rules() {
+        let at = |bit: usize| {
+            [
+                (-1, -1),
+                (0, -1),
+                (1, -1),
+                (-1, 0),
+                (1, 0),
+                (-1, 1),
+                (0, 1),
+                (1, 1),
+            ][bit]
+        };
+        let registry = registry();
+        for round in 0..256 {
+            for d in 0..3 {
+                let (u, v) = across(d);
+                let mut chunk = empty();
+                for (du, dv) in (0..8).filter(|bit| round >> bit & 1 == 1).map(at) {
+                    let mut p = [0; 3];
+                    (p[d], p[u], p[v]) = (5, 7 + du, 9 + dv);
+                    let [x, y, z] = p.map(|c: i32| c as usize);
+                    set(&mut chunk, x, y, z);
+                }
+                let block = |x: i32, y: i32, z: i32| chunk.block_at(x, y, z);
+                let solid = |x: i32, y: i32, z: i32| block(x, y, z) != BlockId::AIR;
+                let cells = Cells::read([16; 3], &registry, block);
+                let read = cells.round(d, 5, (7, 9)).expect("inside");
+                assert_eq!(usize::from(read), round, "across {d}");
+                let rule = face_ao_of(&solid, d, u, v, 5, 7, 9);
+                assert_eq!(SHADES[round], rule, "{round:08b} across {d}");
+            }
+        }
     }
 
     /// **A face's shade is the corner rule of the cells round it**, whichever of the eight

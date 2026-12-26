@@ -92,13 +92,14 @@ impl LightFacts {
         let mut opaque: ChunkRows = [0; Chunk::SIZE * Chunk::SIZE];
         let mut dim: ChunkRows = [0; Chunk::SIZE * Chunk::SIZE];
         let mut lamps: Vec<(u8, ChunkRows)> = Vec::new();
-        let first = class(chunk.get(0, 0, 0));
-        let (mut block, mut kind, mut uniform) = (chunk.get(0, 0, 0), first, true);
+        let blocks = chunk.blocks();
+        let first = class(blocks[0]);
+        let (mut block, mut kind, mut uniform) = (blocks[0], first, true);
         for y in 0..Chunk::SIZE {
             for z in 0..Chunk::SIZE {
                 let row = y * Chunk::SIZE + z;
-                for x in 0..Chunk::SIZE {
-                    let here = chunk.get(x, y, z);
+                let cells = &blocks[(z * Chunk::SIZE + y) * Chunk::SIZE..][..Chunk::SIZE];
+                for (x, &here) in cells.iter().enumerate() {
                     if here != block {
                         (block, kind) = (here, class(here));
                         uniform &= kind == first;
