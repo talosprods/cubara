@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use cubara_voxel::{
     BiomeRegistry, DropRule, Faces, Interact, Material, RenderPass, Shape, StructureRegistry,
+    UNDER_LEAVES,
 };
 
 use super::*;
@@ -1249,13 +1250,14 @@ fn the_foot_of_a_tall_tree_is_no_cellar() {
             let [drawn, read] = lit.entry(coord).or_insert_with(|| {
                 [drawn_light, chunk_light].map(|light| light(&world, &land, coord, &mut room))
             });
-            let drawn = cubara_voxel::under_a_roof(drawn.sky.at(cell));
-            assert_eq!(drawn, cubara_voxel::UNDER_LEAVES, "{at:?}: {foot:?}");
+            let [drawn, read] = [drawn, read].map(|light| light.sky.at(cell));
+            let shown = cubara_voxel::under_a_roof;
+            assert_eq!(shown(drawn), UNDER_LEAVES, "{at:?}: {foot:?}");
             held += 1;
-            dark += i32::from(read.sky.at(cell) == 0);
+            dark += i32::from(shown(read) < UNDER_LEAVES);
         }
-        println!("{at:?}: {held} columns, {dark} of them with no light but the leaves'");
-        assert!(held > 100 && dark > 0, "{at:?}: {held}, {dark}");
+        println!("{at:?}: {held} columns, {dark} of them darker without the leaves' light");
+        assert!(held > 100 && dark > 20, "{at:?}: {held}, {dark}");
     }
 }
 
