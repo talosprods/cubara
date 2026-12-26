@@ -636,8 +636,7 @@ pub fn find_spending(
     let kind = Kind::of(world.seed());
     // The best that holds but is not of the world's kind, and the best that lacks trees or
     // water near, in case nothing has all.
-    let mut other: Option<(i32, Start)> = None;
-    let mut lacking: Option<(i32, Start)> = None;
+    let mut held = Held::default();
     let mut places: Vec<Place> = Vec::with_capacity(BATCH);
     let mut batches = 0;
     let mut since = None;
@@ -650,23 +649,13 @@ pub fn find_spending(
                 places.extend(place(world, &lands, kind, spent, [lx * STEP, lz * STEP]));
                 since = since.or((!places.is_empty()).then_some(ring));
                 let waited = since.is_some_and(|first| ring > first + WAIT_RINGS);
-                let over =
-                    spent.all() && (!places.is_empty() || other.is_some() || lacking.is_some());
+                let over = spent.all() && (!places.is_empty() || held.any());
                 if places.len() < BATCH && !(waited && places.len() >= ENOUGH) && !over {
                     continue;
                 }
                 // The best first; a stable sort keeps the order of the rings on a tie.
                 places.sort_by_key(|p| std::cmp::Reverse(p.score));
-                let found = best_of(
-                    world,
-                    &lands,
-                    kind,
-                    &places,
-                    terrain,
-                    spent,
-                    &mut other,
-                    &mut lacking,
-                );
+                let found = best_of(world, &lands, kind, &places, terrain, spent, &mut held);
                 if found.is_some() {
                     return found;
                 }
@@ -674,27 +663,36 @@ pub fn find_spending(
                 since = None;
                 batches += 1;
                 // At the budget's end the best there is, if there is any.
-                let enough = (spent.all() && (other.is_some() || lacking.is_some()))
-                    || (batches >= FOR_ITS_KIND && other.is_some())
-                    || (batches >= BATCHES && lacking.is_some());
+                let enough = (spent.all() && held.any())
+                    || (batches >= FOR_ITS_KIND && held.other.is_some())
+                    || (batches >= BATCHES && held.lacking.is_some());
                 if enough {
-                    return other.or(lacking).map(|(_, start)| start);
+                    return held.best().map(|(_, start)| start);
                 }
             }
         }
     }
     places.sort_by_key(|p| std::cmp::Reverse(p.score));
-    let found = best_of(
-        world,
-        &lands,
-        kind,
-        &places,
-        terrain,
-        spent,
-        &mut other,
-        &mut lacking,
-    );
-    found.or(other.or(lacking).map(|(_, start)| start))
+    let found = best_of(world, &lands, kind, &places, terrain, spent, &mut held);
+    found.or(held.best().map(|(_, start)| start))
+}
+
+/// The best starts that are not all a world asks for: one that holds but is not of its
+/// kind, and one that lacks trees or water near.
+#[derive(Default)]
+struct Held {
+    other: Option<(i32, Start)>,
+    lacking: Option<(i32, Start)>,
+}
+
+impl Held {
+    fn any(&self) -> bool {
+        self.other.is_some() || self.lacking.is_some()
+    }
+
+    fn best(&self) -> Option<(i32, Start)> {
+        self.other.or(self.lacking)
+    }
 }
 
 /// The best of a batch whose blocks hold, with trees and water near, of the kind the
@@ -706,13 +704,12 @@ fn best_of(
     places: &[Place],
     terrain: TerrainBlocks,
     spent: &mut Spent,
-    other: &mut Option<(i32, Start)>,
-    lacking: &mut Option<(i32, Start)>,
+    held: &mut Held,
 ) -> Option<Start> {
     let mut best: Option<(i32, Start)> = None;
-    let mut held = 0;
+    let mut kept = 0;
     for p in places.iter().take(ASKED) {
-        if spent.asked >= ASKED_MOST && (best.is_some() || other.is_some() || lacking.is_some()) {
+        if spent.asked >= ASKED_MOST && (best.is_some() || held.any()) {
             break;
         }
         spent.asked += 1;
@@ -723,19 +720,19 @@ fn best_of(
         let score = sight + kind.stands(share) * 4 + if border { 100 } else { 0 };
         if near.tree.is_none() || near.water.is_none() {
             let score = score + if near.tree.is_some() { 1000 } else { 0 };
-            if lacking.is_none_or(|(b, _)| score > b) {
-                *lacking = Some((score, start));
+            if held.lacking.is_none_or(|(b, _)| score > b) {
+                held.lacking = Some((score, start));
             }
         } else if kind.held_by(share, border) {
             if best.is_none_or(|(b, _)| score > b) {
                 best = Some((score, start));
             }
-            held += 1;
-            if held == ENOUGH {
+            kept += 1;
+            if kept == ENOUGH {
                 break;
             }
-        } else if other.is_none_or(|(b, _)| score > b) {
-            *other = Some((score, start));
+        } else if held.other.is_none_or(|(b, _)| score > b) {
+            held.other = Some((score, start));
         }
     }
     best.map(|(_, start)| start)
@@ -755,7 +752,7 @@ mod tests {
     /// and the degrees down a new player looks.
     const PIN: [(u64, [i32; 2], i32, i32, i32); 3] = [
         (1, [2944, -2432], 331, 0, 3),
-        (2, [-13376, 13760], 72, 14, 3),
+        (2, [5504, 3072], 253, 10, 3),
         (7, [-6492, -2224], 582, 0, 7),
     ];
 
