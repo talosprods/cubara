@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/light.rs b/crates/world/src/light.rs
+index e1786fe2..b29ba784 100644
+--- a/crates/world/src/light.rs
++++ b/crates/world/src/light.rs
+@@ -613,7 +613,7 @@ fn built_over(
+         for &(cell, block) in edits.iter() {
+             let cell = place(cell);
+             let [x, y, z]: [i32; 3] = std::array::from_fn(|i| at[i] - corner[i] + cell[i]);
+-            let stops = |[_, leaf]: [i32; 2]| y > leaf.min(2 * SIZE - 1);
++            let stops = |[_, leaf]: [i32; 2]| y > leaf;
+             if land.class(block).0 != LightPass::Opaque || !leaves(x, z).is_some_and(stops) {
+                 continue;
+             }

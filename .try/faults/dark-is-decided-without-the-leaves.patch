@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/light.rs b/crates/world/src/light.rs
+index e1786fe2..7c7a3aae 100644
+--- a/crates/world/src/light.rs
++++ b/crates/world/src/light.rs
+@@ -590,7 +590,7 @@ fn daylight_is_too_far(
+     let daylight = |x: i32, z: i32| {
+         let open = steps(top(x, z) + 1, i32::MAX);
+         let leaves = falls(x, z).map_or(open, |[land, leaf]| steps(land + 1, leaf));
+-        steps(x, x) + steps(z, z) + open.min(leaves)
++        steps(x, x) + steps(z, z) + open.max(leaves)
+     };
+     all().all(|z| all().all(|x| daylight(x, z) > REACH))
+ }

@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/light.rs b/crates/world/src/light.rs
+index e1786fe2..973f0d0c 100644
+--- a/crates/world/src/light.rs
++++ b/crates/world/src/light.rs
+@@ -618,7 +618,7 @@ fn built_over(
+                 continue;
+             }
+             let own = own.get_or_insert_with(|| land.facts(world, *chunk));
+-            if own.class(cell.map(|c| c as usize)).0 != LightPass::Opaque {
++            if own.class(cell.map(|c| c as usize)).0 != LightPass::Opaque || true {
+                 shut[(z + SIZE) as usize] |= 1 << (x + SIZE);
+             }
+         }
