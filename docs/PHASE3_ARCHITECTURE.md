@@ -3736,6 +3736,9 @@ sees it further from the trees than the summed faces at 2.2 km.
 | a frame draws the trees in view, in reach and not in the voxels' box | `a_frame_draws_the_trees_in_view_and_in_reach` |
 | the trees handed to the GPU hold every tree a frame from an eye within the margin shows, over random eyes and views at 1080 and 1664 rows | `the_trees_in_reach_hold_every_tree_a_frame_within_the_margin_shows` |
 | they are worked out again only when they can change: never for a standing eye or a patch beyond reach | `the_trees_in_reach_are_worked_out_again_only_when_they_can_change`, `the_far_trees_are_worked_out_again_only_when_they_can_change` |
+| a frame hands over every tree it shows, and few it does not | `a_frame_hands_over_every_tree_it_shows_and_few_it_does_not` |
+| each form of tree has its own stand-in on the GPU, and is drawn as itself | `every_form_of_tree_has_its_own_stand_in_on_the_gpu`, `every_form_of_tree_is_drawn_as_itself` |
+| by view or all round, with shared corners or without: the same picture | `a_frame_is_the_same_however_its_far_trees_are_drawn`, `shared_corners_make_the_same_faces` |
 | the window's frame hands the trees in reach to the GPU, at the frame's own height | `a_frame_hands_the_far_trees_in_reach_to_the_gpu` |
 | none is drawn while none of the far terrain is: the frame is the one with no far trees | `the_far_trees_are_not_drawn_while_the_far_terrain_is_not` |
 | a tree is whole to 1.3 to 1.9 km at 1080 rows and gone at 1.6 to 2.2 km (`FULL_PX`, `GONE_PX`) | `a_tree_fades_between_full_and_gone_by_its_size_on_screen` |
@@ -3779,6 +3782,19 @@ fell to Low. Three changes since:
   worked out nor drawn. Before, an eye shut in underground still handed the
   GPU every tree in reach each frame -- 2,000 to 7,000 at the gate's eyes
   (the table below), 70,000 to 225,000 vertex shader runs -- all hidden.
+
+**Since #365 a frame hands over the trees in its view, 20 vertex runs each.**
+The lands' woods hold three to four times as many far trees as the open land
+the counts below were made on, and at every eye most of those in reach stood
+beside or behind it. They are worked out and uploaded as above, no oftener,
+but lie in the buffer square by square (`TILE_BLOCKS`), the squares in the
+order they lie round the eye; each frame asks the view about those squares --
+some 700 at most, however many trees stand on them -- and draws the ones in it,
+neighbours in one run (`TreesInReach::in_view`, `RUN_GAP`). And a tree's faces
+share their boxes' corners, the light and haze of a face those of its first
+corner (`vs_corner`): the same 16 triangles from 20 vertex runs for 32. The
+counts are in `docs/BIOMES.md` 11. `Drawn` still draws the old way, for the
+bench to weigh the two (`CUBARA_TRY`), until the lead has measured them.
 
 **Where the fade ends: the owner's choice after the second quiet bench
 (2026-11-30).** The lead benched the cost cut quietly (M3 on AC, Medium,

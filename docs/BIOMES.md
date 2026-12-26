@@ -683,6 +683,33 @@ three. (The giant forest had 650 trees in 1,000 squares then, and has 360 now.) 
   There are some five of those round an eye. The lever is to know of a whole quad which lands can stand in it (`Biomes::certain`), and not to ask square by square.
 - **A frame** is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
 
+**The gate's frame, as counted** (#365: `frame_census`, at Low, 1920 x 1080, the mean along the bench's own camera path; its sums are the M3's lines to within
+0.2%). Triangles a frame hands the GPU, lands off / on:
+
+| | Valley | Pass | Peak | Flight |
+|---|--:|--:|--:|--:|
+| Voxels | 98,969 / 131,253 | 98,528 / 100,336 | 172,336 / 180,296 | 0 |
+| - leaves that stand up as a wood, level 3 | 0 / 36,150 | 0 / 5,965 | 0 / 17,644 | 0 |
+| - leaves and trunks at level 0 | 229 / 9,393 | 1,073 / 0 | 961 / 0 | 0 |
+| Near trees' models | 59,232 / 72,835 | 53,568 / 27,138 | 90,573 / 40,615 | 0 |
+| - of these facing away from the eye | 32,415 / 36,502 | 24,367 / 13,576 | 40,979 / 20,322 | 0 |
+| Far terrain | 82,295 / 82,930 | 105,239 / 106,914 | 104,297 / 105,931 | 93,305 / 93,259 |
+| - of these a wood that stands up | 0 / 30,107 | 0 / 36,944 | 0 / 36,589 | 0 / 21,030 |
+| - of these smaller than two pixels | 39,759 / 39,356 | 44,369 / 44,344 | 43,454 / 43,418 | 39,192 / 39,196 |
+| Far trees on screen, 16 each | 7,464 / 40,812 | 7,291 / 33,472 | 7,287 / 34,152 | 0 |
+
+| Far trees, lands on: before #365 > since | Valley | Pass | Peak |
+|---|--:|--:|--:|
+| Handed to the GPU | 13,818 > 2,917 | 8,351 > 2,358 | 7,964 > 2,400 |
+| Of them on screen and over 3 pixels | 2,551 | 2,092 | 2,135 |
+| Vertex runs (32 a tree > 20) | 442,176 > 58,340 | 267,232 > 47,160 | 254,848 > 48,000 |
+
+- **The far trees were the waste**: 3.7 to 5.4 were handed over for each one seen, the rest stood beside or behind the eye. It is 1.1 now (`PHASE3` §9.16).
+- Half of every near tree's model faces away from the eye and is handed over all the same; the voxels are culled by direction, the models are not. That is the next
+  lever nobody can see.
+- A giant costs no more than an oak far away: every tree of the woods goes at some 2,180 blocks, whatever its height (`SEEN_AS`). The many are oaks in the valley
+  (two in three) and spruces at the peak (two in three).
+
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
 the owner's own, and is measured when it is free. **Step 8, on in the game, does wait for the M3's number.** The gate's eyes keep their bar of 1,000. The
