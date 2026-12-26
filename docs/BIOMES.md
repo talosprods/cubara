@@ -377,7 +377,8 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
    clearings, and the grassland has small woods.
 4. The kind goes by the weights, the height is one of its three (the oak's: §7.5). Where a wood is thin only the small crowns stand.
-5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359).
+5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359); and in a
+   canyon only on its lush floor, not on a ledge of its wall or on what lies loose under it (`wood::grows_on`).
 
 Seen from above the crowns cover about 45% of the giant forest (**as built 45%**), 55% of the jungle, 30% of the taiga, 3% of the savanna [C]. From inside a trunk
 stands every ten steps. Today's oak wood is one tree in 48 squares.
@@ -552,7 +553,8 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 - **Worlds that exist.** `WORLDGEN_VERSION` goes up twice: with the climate (step 2, because the rivers read it; in one go with #569 if that is still open) and when the
   biomes go on (step 8). The lead gives the numbers. A world of an older version is set aside untouched and a new one starts, as at every change of the land.
   Blocks are saved by name, so the new ones move nothing.
-- **Until step 8 a switch**: `WorldGen::with_biomes`, off in the game, with `--biomes on` for `--screenshot`, `--bench` and `--world <test dir>`. Off, no pin moves.
+- **Until step 8 a switch**, off in the game: `--biomes off|wood|on`, for `--screenshot` and `--world <test dir>`. `on` is `WorldGen::with_biomes`, `wood` step 1's
+  forest over the game's own land (`WorldGen::with_wood`), which the benches take too. Off, no pin moves.
   **Step 2 put the climate's own numbers behind the switch too** (the halved scale, `LAPSE` 150, the one swing, and the lapse the water's evaporation reads), so
   nothing of it shows in the game and no pin or version moved with it. Where this section and §15 say that step 2 moves the climate, the rivers or the world's version, that happens at step 8.
 - **Golden pictures.** Those on the game's own land change: `maps_coast`, `maps_horizon`, `maps_mountains` in the renderer, `fresh_world_before_the_far_terrain` and

@@ -957,7 +957,7 @@ type EnvelopeJob = (u64, WorldGen, PatchKey);
 /// What a worker does next.
 enum Work {
     Patch(Box<Job>),
-    Envelope(EnvelopeJob),
+    Envelope(Box<EnvelopeJob>),
 }
 
 impl Queues {
@@ -1205,7 +1205,8 @@ fn run_work(
 ) -> bool {
     let (generation, gen, key, blocks, far_trees) = match work {
         Work::Patch(job) => *job,
-        Work::Envelope((generation, gen, key)) => {
+        Work::Envelope(job) => {
+            let (generation, gen, key) = *job;
             far::prepare(&gen, key);
             // As slow as the patch it belongs to.
             let mut envelope = far::envelope_of(&gen, key);
@@ -1238,7 +1239,7 @@ fn try_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
         return None;
     }
     if let Some(job) = q.envelopes.pop_front() {
-        return Some(Work::Envelope(job));
+        return Some(Work::Envelope(Box::new(job)));
     }
     q.take().map(|job| Work::Patch(Box::new(job)))
 }
@@ -1291,7 +1292,7 @@ fn next_job(queues: &(Mutex<Queues>, Condvar)) -> Option<Work> {
             return None;
         }
         if let Some(job) = q.envelopes.pop_front() {
-            return Some(Work::Envelope(job));
+            return Some(Work::Envelope(Box::new(job)));
         }
         if let Some(job) = q.take() {
             return Some(Work::Patch(Box::new(job)));

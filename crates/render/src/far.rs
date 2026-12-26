@@ -656,7 +656,8 @@ pub fn ground_materials_in(soil_depth: f32, palette: &crate::materials::Palette)
         let own = of(loose.texture, loose.srgb);
         (ground.top, ground.side) = (own, own);
     }
-    grounds.0[usize::from(LUSH)].trees = LUSH_TREES;
+    // (A wood has a tree a square on whatever ground carries one.)
+    grounds.0[usize::from(LUSH)].trees = if palette.wood { 1.0 } else { LUSH_TREES };
     Materials {
         top,
         side,
@@ -3046,6 +3047,15 @@ mod tests {
         let lush = ground_of(&m, LUSH);
         assert_eq!(FarGround { trees: 1.0, ..lush }, grass);
         assert_eq!(lush.trees, LUSH_TREES);
+        let wood = crate::materials::Palette {
+            wood: true,
+            ..Default::default()
+        };
+        let under_a_wood = ground_of(&ground_materials_in(3.0, &wood), LUSH);
+        assert_eq!(
+            under_a_wood.trees, 1.0,
+            "a wood stands as thick there as anywhere"
+        );
 
         let palette = crate::materials::Palette::default();
         let sand = ["sand", "gravel", "soil"];
