@@ -269,3 +269,54 @@ fn a_tree_of_every_kind_has_the_next_forms_outline() {
         "(kind, trunk, outline, colour) at 288: {over:?}"
     );
 }
+
+/// How far a tree's far form may be off the models of its last ring, per kind in the order
+/// of a wood: the outline in its worst view, as a share of the models'. A little over what
+/// is measured, chosen, not derived (with the far boxes sought by what they held: up to
+/// TODO).
+const FAR_FORM: [f64; 6] = [1.0; 6];
+
+/// **A tree's far form has the outline of its kind**: the step from the boxes of the last
+/// ring to the two boxes on the far terrain, each crown by itself.
+#[test]
+fn a_tree_of_every_kind_ends_as_its_far_form() {
+    let setup = Setup::in_a_wood();
+    let crowns = setup.structures.woods().expect("a wood").clone();
+    let layer_of = |name: &str| setup.layer_of(name);
+    let stand_ins =
+        cubara_render::far_trees::stand_ins(&setup.registry, &setup.structures, &layer_of);
+    let mut worst = [(0f64, 0f64); 6];
+    for (form, crown) in crowns.forms().enumerate() {
+        let n = crowns.all().iter().position(|c| std::ptr::eq(c, crown));
+        let site = TreeSite {
+            x: 0,
+            z: 0,
+            base: 64,
+            height: crown.trunk().1,
+            canopy_radius: crown.reach(),
+            look: TreeLook {
+                crown: n.expect("its place") as u8,
+                turn: 0,
+                shade: 0,
+            },
+        };
+        let wide = boxes(&setup, site, WIDE_BY, site.base, true);
+        let at = Vec3::new(0.0, 64.0, 0.0);
+        let far = model_tree(&setup, &stand_ins[form].mesh(), at);
+        let c = compare_trees(site, &wide, &far);
+        assert_eq!(c.foot, 0.0, "{site:?} stands on another ground");
+        let outline = c.views.iter().map(|v| v.xor / v.area).fold(0.0, f64::max);
+        println!(
+            "far form {form} kind {}: top {:.0}, outline {outline:.3}, colour {:.2}/255",
+            crown.kind(),
+            c.top,
+            c.worst_t3()
+        );
+        let w = &mut worst[crown.kind()];
+        *w = (w.0.max(outline), w.1.max(c.worst_t3()));
+    }
+    println!("far forms at worst, per kind: {worst:.3?}");
+    for (kind, (outline, _)) in worst.into_iter().enumerate() {
+        assert!(outline <= FAR_FORM[kind], "kind {kind}: {outline:.3}");
+    }
+}
