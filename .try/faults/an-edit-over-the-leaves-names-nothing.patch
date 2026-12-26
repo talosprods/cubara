@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/light.rs b/crates/world/src/light.rs
+index 6e39aa74..8391ebd2 100644
+--- a/crates/world/src/light.rs
++++ b/crates/world/src/light.rs
+@@ -526,7 +526,7 @@ impl EditLight {
+             let stops = |(pass, _): (LightPass, u8)| pass == LightPass::Opaque;
+             if stops(was) != stops(is) {
+                 if let Some([land, leaf]) = land.land_tops(world, column).under_leaves(x, z) {
+-                    if pos[1] > land {
++                    if (land + 1..=leaf).contains(&pos[1]) {
+                         chunks_in_reach(pos, land + 1..=leaf.min(pos[1]), &mut lit);
+                     }
+                 }

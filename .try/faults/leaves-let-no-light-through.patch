@@ -1,0 +1,13 @@
+diff --git a/crates/world/src/light.rs b/crates/world/src/light.rs
+index 6e39aa74..8c0e2440 100644
+--- a/crates/world/src/light.rs
++++ b/crates/world/src/light.rs
+@@ -710,7 +710,7 @@ fn light_of(
+         input.set_cell(cell, class);
+     }
+     input.set_tops(top);
+-    if woods.is_some() {
++    if woods.is_some() && false {
+         input.set_leaves(falls);
+     }
+     ChunkLight {
