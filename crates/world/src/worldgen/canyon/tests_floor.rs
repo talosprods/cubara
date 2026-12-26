@@ -1853,7 +1853,8 @@ fn for_each<T: Sync>(jobs: &[T], work: impl Fn(&T) + Sync) {
 fn no_water_hangs_where_it_once_did() {
     let brooks = [0, 1].map(|_| AtomicUsize::new(0));
     for_each(&PLACES, |&(seed, cell, k, places)| {
-        let maps = Maps::for_the_game(maps_seed(seed));
+        // (In the climate they were found in: it draws which floor a canyon has.)
+        let maps = Maps::for_the_game(maps_seed(seed)).before_the_lands();
         let c = as_it_is(&maps, seed, cell, k);
         let mut seen = Waters::default();
         for at in places {
@@ -1881,7 +1882,9 @@ fn a_floor_comes_down_little_by_little() {
         (DEFAULT_SEED, (1, 0), 1, &[[95_223, 33_589]]),
     ];
     for_each(&PLACES, |&(seed, cell, k, places)| {
-        let c = as_it_is(&Maps::for_the_game(maps_seed(seed)), seed, cell, k);
+        // (In the climate they were found in, as above.)
+        let maps = Maps::for_the_game(maps_seed(seed)).before_the_lands();
+        let c = as_it_is(&maps, seed, cell, k);
         let mut seen = Waters::default();
         for at in places {
             c.look(at.map(f64::from), 60.0, &mut seen);
