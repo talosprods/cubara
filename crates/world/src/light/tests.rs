@@ -1340,7 +1340,9 @@ fn a_stone_in_the_place_of_a_bough_changes_no_light() {
             let below = (ground + 1).div_euclid(SIZE);
             let opaque = |&y: &i32| {
                 let chunk = ChunkCoord::new(cx, y.div_euclid(SIZE), cz);
-                let class = land.facts(&world, chunk).class([x, y.rem_euclid(SIZE) as usize, z]);
+                let class = land
+                    .facts(&world, chunk)
+                    .class([x, y.rem_euclid(SIZE) as usize, z]);
                 class.0 == LightPass::Opaque
             };
             let y = ((below + 2) * SIZE..leaf + 5).find(opaque)?;
