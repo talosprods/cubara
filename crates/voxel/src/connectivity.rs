@@ -116,11 +116,96 @@ impl FaceLinks {
     /// Flood-fills each separate pocket of air once, over a region of
     /// `size` cells per axis sampled through `block_at` (already offset to
     /// the region's own `min`), and records every face that pocket touches;
-    /// any two of those are joined. Linear in the number of cells. The one
-    /// implementation [`of_region`] and [`of_region_node`] both reduce to
-    /// (`ARCHITECTURE.md` Rule 5) -- a cubic chunk region or an anisotropic
-    /// node region are the same flood fill over a different-shaped box.
+    /// any two of those are joined. The one implementation [`of_region`] and
+    /// [`of_region_node`] both reduce to (`ARCHITECTURE.md` Rule 5) -- a
+    /// cubic chunk region or an anisotropic node region are the same flood
+    /// fill over a different-shaped box.
+    ///
+    /// **A row of cells at a time**, a bit for each: a wood's crowns are air
+    /// between leaves, and cell by cell every one of them was a question.
+    /// (`the_links_are_those_of_a_walk_from_cell_to_cell` holds the two
+    /// beside each other.)
     fn of_region_dyn(
+        block_at: impl Fn(usize, usize, usize) -> BlockId,
+        registry: &BlockRegistry,
+        [nx, ny, nz]: [usize; 3],
+    ) -> Self {
+        debug_assert!((1..=64).contains(&nx), "a row of {nx} is not one number");
+        let full = u64::MAX >> (64 - nx);
+        // The air nobody has come by, row by row.
+        let mut left: Vec<u64> = Vec::with_capacity(ny * nz);
+        for (z, y) in (0..nz).flat_map(|z| (0..ny).map(move |y| (z, y))) {
+            // Neighbours in a row are mostly the same block.
+            let mut last = None;
+            let mut row = 0;
+            for x in 0..nx {
+                let block = block_at(x, y, z);
+                let open = match last {
+                    Some((same, open)) if same == block => open,
+                    _ => !registry.is_solid(block),
+                };
+                last = Some((block, open));
+                row |= u64::from(open) << x;
+            }
+            left.push(row);
+        }
+        if left.iter().all(|&row| row == full) {
+            return Self::ALL;
+        }
+
+        let mut rows: Vec<(usize, u64)> = Vec::new();
+        let mut links = 0u16;
+        for first in 0..left.len() {
+            while left[first] != 0 {
+                // One cell of a new pocket, and from there on whatever it runs into.
+                rows.push((first, left[first] & left[first].wrapping_neg()));
+                let mut touched = 0u8;
+                while let Some((at, from)) = rows.pop() {
+                    // The air of the row that hangs together with it.
+                    let mut now = from & left[at];
+                    loop {
+                        let wider = (now | now << 1 | now >> 1) & left[at];
+                        if wider == now {
+                            break;
+                        }
+                        now = wider;
+                    }
+                    if now == 0 {
+                        continue;
+                    }
+                    left[at] &= !now;
+                    let (y, z) = (at % ny, at / ny);
+                    touched |= (now >> (nx - 1) & 1) as u8
+                        | ((now & 1) as u8) << 1
+                        | ((y == ny - 1) as u8) << 2
+                        | ((y == 0) as u8) << 3
+                        | ((z == nz - 1) as u8) << 4
+                        | ((z == 0) as u8) << 5;
+                    let beside = [
+                        (y > 0).then(|| at - 1),
+                        (y + 1 < ny).then(|| at + 1),
+                        (z > 0).then(|| at - ny),
+                        (z + 1 < nz).then(|| at + ny),
+                    ];
+                    let beside = beside.into_iter().flatten();
+                    rows.extend(
+                        beside
+                            .map(|at| (at, now))
+                            .filter(|&(at, now)| left[at] & now != 0),
+                    );
+                }
+                links |= Self::from_fn(|a, b| {
+                    touched & (1 << a as u8) != 0 && touched & (1 << b as u8) != 0
+                })
+                .0;
+            }
+        }
+        Self(links)
+    }
+
+    /// The same, a cell at a time: what the quick way is held beside.
+    #[cfg(test)]
+    fn cell_by_cell(
         block_at: impl Fn(usize, usize, usize) -> BlockId,
         registry: &BlockRegistry,
         size: [usize; 3],
@@ -262,6 +347,42 @@ mod tests {
         let sky = Chunk::from_fn(|_, _, _| BlockId::AIR);
         assert_eq!(FaceLinks::of_chunk(&rock, &r), FaceLinks::NONE);
         assert_eq!(FaceLinks::of_chunk(&sky, &r), FaceLinks::ALL);
+    }
+
+    /// A row at a time finds the pockets a walk from cell to cell finds: in boxes of
+    /// several shapes, from nearly all rock to nearly all air, where pockets are many and
+    /// crooked.
+    #[test]
+    fn the_links_are_those_of_a_walk_from_cell_to_cell() {
+        let r = registry();
+        let mut draw = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            draw ^= draw << 13;
+            draw ^= draw >> 7;
+            draw ^= draw << 17;
+            draw >> 20
+        };
+        let mut seen = std::collections::HashSet::new();
+        for size in [[8, 8, 8], [16, 16, 16], [8, 24, 8], [1, 5, 3], [64, 2, 3]] {
+            let [nx, ny, nz] = size;
+            for round in 0..600u64 {
+                let rock = round % 10;
+                let cells: Vec<bool> = (0..nx * ny * nz).map(|_| next() % 10 < rock).collect();
+                let block = |x: usize, y: usize, z: usize| match cells[(z * ny + y) * nx + x] {
+                    true => BlockId::STONE,
+                    false => BlockId::AIR,
+                };
+                let links = FaceLinks::of_region_dyn(block, &r, size);
+                let walked = FaceLinks::cell_by_cell(block, &r, size);
+                assert_eq!(links, walked, "{size:?}, {rock} in 10 rock");
+                seen.insert(links);
+            }
+        }
+        assert!(
+            seen.len() > 200,
+            "only {} answers were compared",
+            seen.len()
+        );
     }
 
     /// A straight tunnel along x joins its two ends and nothing else.
