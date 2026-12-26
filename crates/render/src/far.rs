@@ -285,7 +285,8 @@ pub fn with_woods(
                 _ => format!("{texture}~{shade}"),
             };
             if let Some(mean) = crate::materials::mean_color_in(&name, palette) {
-                materials.wood[kind * of_a_kind + shade] = Vec3::from(mean);
+                let part = tree.canopy.far_colour as f32 / 100.0;
+                materials.wood[kind * of_a_kind + shade] = Vec3::from(mean) * part;
             }
         }
     }
@@ -2467,6 +2468,36 @@ fn contains(outer: &Aabb, inner: &Aabb) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A far spruce wood is not lighter than a near one**: its squares show a part of the
+    /// colour of its needles, as its file says, and the other kinds their leaves' own.
+    #[test]
+    fn a_far_wood_of_a_dark_kind_is_drawn_darker() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let structures = crate::render::load_structures().in_a_wood();
+        let registry = BlockRegistry::load(&repo.join("assets/blocks"))
+            .expect("assets/blocks must load")
+            .with_the_leaves_of(&structures);
+        let palette = Palette::default();
+        let materials = with_woods(ground_materials(3.0), &structures, &registry, [], &palette);
+        let mut dark = 0;
+        for (kind, tree) in structures.kinds().enumerate().take(KINDS_OF_TREE) {
+            let leaves = registry.id_of(&tree.canopy.block).expect("its leaves");
+            let texture = registry
+                .texture_for_face(leaves, Face::PosY)
+                .expect("a texture");
+            let mean = crate::materials::mean_color(texture).expect("its picture");
+            let shown = materials.wood[kind * (cubara_voxel::LEAF_SHADES + 1)];
+            let part = tree.canopy.far_colour as f32 / 100.0;
+            assert!(
+                shown.distance(Vec3::from(mean) * part) < 1e-6,
+                "{}",
+                tree.name
+            );
+            dark += usize::from(part < 1.0);
+        }
+        assert_eq!(dark, 1, "the spruce's");
+    }
 
     /// The far ground wears the palette the voxels' textures are loaded
     /// under (issue #493's `--dirt-color`, and #423: every level the same

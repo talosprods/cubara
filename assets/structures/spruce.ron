@@ -8,6 +8,7 @@ Structure(
     canopy:   (
         block: "cubara:spruce_leaves",
         radius: 6,
+        far_colour: 82,
         crowns: [
             (
                 share: 30, trunk: (11, 13), ragged: 350, grains: [23, 118, 341],

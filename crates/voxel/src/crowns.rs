@@ -49,6 +49,10 @@ pub struct CrownDef {
     /// Which way it strays: each number is another crown of this form, with a block more
     /// or less here and there, so that few trees of a wood are quite alike.
     pub grains: Vec<u32>,
+    /// A hole may only be at its edge: what would be a window in a side of it is closed
+    /// ([`is_eye`]).
+    #[serde(default)]
+    pub closed: bool,
     pub bunches: Vec<Bunch>,
     #[serde(default)]
     pub boughs: Vec<Bough>,
@@ -254,6 +258,22 @@ impl Marks {
     }
 }
 
+/// Whether an empty cell is a window in a side of a crown: looked at along `x` or along
+/// `z`, something stands within two cells of it above, below and on both sides. Two, so
+/// that a window two cells wide is one as well. A notch in the outline is none: one of
+/// its four sides is open.
+fn is_eye(cell: [i32; 3], full: impl Fn([i32; 3]) -> bool) -> bool {
+    let ends = |axis: usize, way: i32| {
+        (1..=2).any(|d| {
+            let mut at = cell;
+            at[axis] += way * d;
+            full(at)
+        })
+    };
+    let closed = |axis: usize| ends(axis, -1) && ends(axis, 1);
+    closed(1) && (closed(0) || closed(2))
+}
+
 /// The leaves of a crown, from the trunk's topmost block (of a wide trunk the one with the
 /// lowest `x` and `z`); the logs are not among them.
 fn grown(def: &CrownDef, grain: u32, width: i32) -> BTreeSet<[i32; 3]> {
@@ -308,6 +328,17 @@ fn grown(def: &CrownDef, grain: u32, width: i32) -> BTreeSet<[i32; 3]> {
         let hole = |&cell: &[i32; 3]| !leaves.has(cell) && full(&leaves, cell) >= 5;
         let holes: Vec<_> = cells().filter(hole).collect();
         holes.into_iter().for_each(|cell| leaves.set(cell, true));
+    }
+    while def.closed {
+        let eye = |&cell: &[i32; 3]| {
+            let full = |c| leaves.has(c) || is_log(c);
+            !full(cell) && is_eye(cell, full)
+        };
+        let eyes: Vec<_> = cells().filter(eye).collect();
+        if eyes.is_empty() {
+            break;
+        }
+        eyes.into_iter().for_each(|cell| leaves.set(cell, true));
     }
     // What hangs together with the trunk.
     let mut held = BTreeSet::new();
@@ -902,6 +933,38 @@ mod tests {
         }
         let shares: u32 = defs.iter().map(|def| def.share).sum();
         assert_eq!(shares, 100);
+    }
+
+    /// **A birch looks at nobody**: no crown of its forms has a window in a side of it,
+    /// which is seen as a dark square, two of them as eyes. The same crowns left open
+    /// have them.
+    #[test]
+    fn a_closed_crown_has_no_window_in_its_sides() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let structures = StructureRegistry::load(&dir).expect("assets/structures");
+        let birch = structures.get("cubara:birch").expect("a birch");
+        let windows = |def: &CrownDef| {
+            let across = -CROWN_REACH..=CROWN_REACH;
+            let mut found = 0;
+            for &grain in &def.grains {
+                let leaves = grown(def, grain, 1);
+                let full = |c: [i32; 3]| leaves.contains(&c) || is_trunk(c, 1);
+                let rows = ROWS.flat_map(|y| across.clone().map(move |z| (y, z)));
+                let cells = rows.flat_map(|(y, z)| across.clone().map(move |x| [x, y, z]));
+                found += cells.filter(|&c| !full(c) && is_eye(c, full)).count();
+            }
+            found
+        };
+        let mut open = 0;
+        for def in &birch.canopy.crowns {
+            assert!(def.closed);
+            assert_eq!(windows(def), 0, "a window in a birch of {:?}", def.trunk);
+            open += windows(&CrownDef {
+                closed: false,
+                ..def.clone()
+            });
+        }
+        assert!(open > 0, "no window to close: this test sees nothing");
     }
 
     /// **No two crowns of a form are alike, and all of them are that form**: a leaf more or
