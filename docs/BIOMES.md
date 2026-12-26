@@ -560,7 +560,9 @@ fewer trees.
   (about 0.87), those to 512 half of it (about 0.91), and the square is 1. The three brightnesses are of the shade in the corners alone and are rough.
 - **The shade under the crowns** (`under_a_roof`, `wood_shade.rs`). Under three leaves or more the ground lies in the shade, as light at the trunk as at the
   edge of the crown, with the sun on it wherever there are fewer over it. By the rule of `LIGHT.md` alone it was full daylight or, between the trunks, a black
-  cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. Levels 1 and 2 give their ground the mean of the same shade, so nothing
+  cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. **The leaves let that daylight down to the land** (`drawn_light`), or to the
+  first block in its way, however tall the trees are: light that loses a level a block goes out 14 blocks under the top of a crown, which will do for an oak, and the
+  floor of a rainforest and the feet of the giants were black. So a house under the giants has light at its windows and none under its roof. Levels 1 and 2 give their ground the mean of the same shade, so nothing
   jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the
   side they have everywhere: a level of light less a block, as rock has it there, was a black hole in a green hillside. The cells inside a standing square have
   the shade too: to the coarse levels' light they were a cellar, and the slope beside a square had soot in its corners.
@@ -628,7 +630,8 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
   1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points are the columns' own, 256 blocks apart, up to quads of 128; two quads apart beyond: at most
   some 20 x 20 points. The rain shadow goes by heights four points apart, near and far (`ClimateRules::relief`): reading them is nearly all a view costs.
-- **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.3).
+- **Trees that are no longer drawn one by one** tint the ground by one mix of kinds, that of all lands without a wood (`weights_in_the_open`), as much as trees stand on it.
+  By each surface's own mix was the plan; the tint is a few hundredths of a far top, and nobody sees which tree it is of. A wood is not tinted: it stands there in its leaves (§8.3).
 - **The colours of the woods** are a table beside the grounds' (`far_wood::row_of`): six kinds of tree with four greens and the dark under their crowns, and one row a land, the mean of its
   own mix. They are no surfaces, so they take none of the 32.
 
@@ -660,6 +663,24 @@ another eye and on another of GitHub's machines, it was 0.86 to 1.36 ms (+59%), 
 in a wood here was not looked into. Two things pay for part of it: a job works out the trees over its columns once, and the mesher reads each block once. Timed there beside
 the old mesher in the same program, that took 7 to 12% off the job of a chunk or a node without a wood and 8 to 13% off one in a wood; a far patch meshes no blocks and
 gains nothing. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
+
+**Step 5, as counted**: the woods of five lands beside the same ground without trees and beside the oak wood of step 1, on one thread of GitHub's Linux, the fastest of
+three. A column is what stands over 16 x 16 blocks at level 0, 32 x 32 at level 1 and 64 x 64 at level 2, the mean of 25.
+
+| ms for a column (its faces): bare / oaks / its own | Level 0 | Level 1 | Level 2 |
+|---|--:|--:|--:|
+| Rainforest | 1.2 / 1.2 / **2.3** (182 / 242 / 534) | 2.4 / 2.0 / **2.7** (279 / 328 / 352) | 5.8 / 4.4 / **6.1** (519 / 589 / 580) |
+| Giant forest | 3.0 / 6.2 / **7.8** (303 / 746 / 1,125) | 9.3 / 11.2 / **11.2** (415 / 467 / 468) | 14.6 / 16.0 / **16.3** (589 / 645 / 649) |
+| Taiga | 1.9 / 1.7 / **3.5** (317 / 510 / 709) | 4.4 / 2.4 / **4.9** (394 / 445 / 444) | 10.3 / 5.8 / **10.9** (574 / 636 / 633) |
+| Grassland, a grove | 6.2 / 13.2 / **9.4** (231 / 808 / 323) | 21.8 / 28.1 / **25.9** (388 / 463 / 410) | 37.6 / 41.6 / **41.5** (541 / 659 / 568) |
+| Savanna | 1.6 / 2.5 / **2.5** (325 / 914 / 397) | 3.3 / 3.1 / **3.5** (444 / 482 / 445) | 7.1 / 6.9 / **7.6** (576 / 645 / 578) |
+
+- **At level 0 a wood of a land costs 1.9 to 2.6 times its bare ground**, above the 1.5 that was aimed at, and above the 1.65 of the oaks at the wood eye: the crowns are
+  larger and the trees two to four times as tall, so more chunks hold leaves. From level 1 on it is 1.05 to 1.2 times. The lever is the third of §8.3, fewer trees.
+- **A far patch** of quads of 8, 16 and 32 costs what it did (within a tenth, the savanna's a quarter more at 32). **One of quads of 64 with open land in it takes 0.5 s and not
+  0.14**: of 262,144 squares four in five ask for the land they stand in, at 1.4 µs each, since a land with a rainforest somewhere has room for 800 trees in 1,000 squares.
+  There are some five of those round an eye. The lever is to know of a whole quad which lands can stand in it (`Biomes::certain`), and not to ask square by square.
+- **A frame** is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
 
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
