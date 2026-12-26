@@ -307,18 +307,12 @@ impl WorldGen {
         self.wetted(at, air).map_or(air, |wetted| wetted.air)
     }
 
-    /// **What the trees of a square of `w` blocks go by**, asked at its middle: the air over
-    /// it, and where water wets its ground what that makes of it ([`Wetted`]). It is what the
-    /// ground there goes by: near by to the bit ([`soaked_air`](Self::soaked_air)), and in
-    /// a far patch of wide quads by the waters its own ground is drawn from
-    /// ([`sky_of_quad`](Self::sky_of_quad)).
-    pub(super) fn air_over(&self, square: [i32; 2], w: i32) -> (Air, Option<Wetted>) {
-        let air = self.dry_air_over(square, w);
-        (air, self.water_over(square, w, air))
-    }
-
-    /// The first half of [`air_over`](Self::air_over): the air as if there were no water,
-    /// which costs a small part of the whole.
+    /// **What the trees of a square of `w` blocks go by**, asked at its middle, in two
+    /// halves: the air over it here, as if there were no water, which costs a small part of
+    /// the whole, and what water makes of that in [`water_over`](Self::water_over). The two
+    /// together are what the ground there goes by: near by to the bit
+    /// ([`soaked_air`](Self::soaked_air)), and in a far patch of wide quads by the waters its
+    /// own ground is drawn from ([`sky_of_quad`](Self::sky_of_quad)).
     pub(super) fn dry_air_over(&self, [x0, z0]: [i32; 2], w: i32) -> Air {
         let [x, z] = [x0 + w / 2, z0 + w / 2];
         if w <= PICKED_GROUND {
@@ -329,7 +323,8 @@ impl WorldGen {
         }
     }
 
-    /// The second half: what water makes of that air; `None` where none wets the ground.
+    /// What water makes of that air where it wets the ground ([`Wetted`]); `None` where
+    /// none does.
     pub(super) fn water_over(&self, [x0, z0]: [i32; 2], w: i32, air: Air) -> Option<Wetted> {
         let at = [x0 + w / 2, z0 + w / 2];
         if w > PICKED_GROUND || self.lod.is_some() {
