@@ -262,6 +262,19 @@ fn push_face(out: &mut TreeModelMesh, part: &Shown, d: usize, [open, day]: [f32;
     out.indices.extend_from_slice(&quad);
 }
 
+/// Every far tree is drawn with the same faces (`far_trees.wgsl`), so a box keeps a side
+/// of each axis also where another covers both of them.
+fn as_drawn_far(mut boxes: Vec<CrownBox>) -> Vec<CrownBox> {
+    for b in &mut boxes {
+        for axis in 0..3 {
+            if !b.seen[2 * axis] && !b.seen[2 * axis + 1] {
+                b.seen[2 * axis] = true;
+            }
+        }
+    }
+    boxes
+}
+
 /// Every crown as a tree on the far terrain, in the flat colours of its textures.
 pub fn stand_ins(
     registry: &BlockRegistry,
@@ -278,7 +291,7 @@ pub fn stand_ins(
             blocks[crown.kind()],
             layer_of,
             crown,
-            crown.boxes(FAR),
+            as_drawn_far(crown.boxes(FAR)),
             0.0,
         )
         .into_iter()
@@ -356,5 +369,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every far tree is drawn with the same indices, so every stand-in has a face on the
+    /// same axes of the same boxes, whatever its crown.
+    #[test]
+    fn every_stand_in_draws_the_same_faces() {
+        let (registry, structures) = assets();
+        let all = stand_ins(&registry, &structures, &|_| 0, &|_| [0.5; 3]);
+        assert!(all.len() > 10, "{} stand-ins", all.len());
+        for (k, stand_in) in all.iter().enumerate() {
+            assert_eq!(stand_in.slots(), all[0].slots(), "stand-in {k}");
+        }
+        assert_eq!(all[0].boxes.len(), crate::far_trees::MAX_BOXES);
     }
 }

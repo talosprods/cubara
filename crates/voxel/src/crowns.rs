@@ -602,10 +602,174 @@ impl CrownBox {
 }
 
 impl Crown {
-    /// **The crown as `n` boxes**, from the trunk's topmost block: what it is drawn as
-    /// further away.
+    /// **The crown as `n` boxes one over another**, from the trunk's topmost block: what it
+    /// is drawn as far away, where only its outline tells what kind it is. So they are
+    /// sought by that and not by what they hold, as `fitted` does it: by what
+    /// each of the two views from the side shows ([`SIDES`]), the view from above a
+    /// little. Each box stands over the trunk, and the last reaches the crown's top row:
+    /// a tree keeps its point. Always `n` of them for a crown of `n` rows or more: every
+    /// far tree draws the same faces.
     pub fn boxes(&self, n: usize) -> Vec<CrownBox> {
-        self.fitted(|boxes| boxes.len() >= n)
+        let mut boxes = self.from_the_sides(n);
+        self.nudge(&mut boxes);
+        seen_sides(&mut boxes);
+        boxes
+    }
+
+    /// The `x` and the `z` a row of leaves is seen at from either side, as bits.
+    fn shadows(&self, row: i32) -> [u32; 2] {
+        let rows = &self.leaves[0][(row - self.rows.0) as usize];
+        let across = rows.iter().fold(0, |all, &bits| all | bits);
+        let along = (0..ACROSS).filter(|&z| rows[z] != 0);
+        [across, along.fold(0, |all, z| all | 1 << z)]
+    }
+
+    /// The `n` boxes, the lowest first, that are least off the crown as seen from the two
+    /// sides: what a row costs is its own, so the best boxes under a row are those the best
+    /// boxes further up stand on.
+    fn from_the_sides(&self, n: usize) -> Vec<CrownBox> {
+        let (low, high) = self.rows;
+        let shadows: Vec<[u32; 2]> = (low..=high).map(|y| self.shadows(y)).collect();
+        let tall = shadows.len();
+        // Every side a box may have, over the trunk.
+        let spans: Vec<(i32, i32)> = (-self.reach..=0)
+            .flat_map(|lo| (self.width..=self.reach + 1).map(move |hi| (lo, hi)))
+            .collect();
+        let off = |shadow: u32, span: (i32, i32)| outline_cost(shadow, bits_of(span));
+        // `under[s][a][y]`: what the rows below `y` cost with the side `spans[s]`.
+        let under: Vec<[Vec<u32>; 2]> = spans
+            .iter()
+            .map(|&span| {
+                std::array::from_fn(|a| {
+                    let mut sum = 0;
+                    let rows = shadows.iter().map(|row| {
+                        sum += off(row[a], span);
+                        sum
+                    });
+                    std::iter::once(0).chain(rows).collect()
+                })
+            })
+            .collect();
+        // What the rows from `a` to `b` cost as one box, and its sides: the narrowest of the best.
+        let one = |a: usize, b: usize| {
+            let best = |axis: usize| {
+                let costs = |s: usize| {
+                    let (lo, hi) = spans[s];
+                    (under[s][axis][b] - under[s][axis][a], hi - lo, s)
+                };
+                let (cost, _, s) = (0..spans.len()).map(costs).min().expect("a side");
+                (cost, spans[s])
+            };
+            let ((cost_x, x), (cost_z, z)) = (best(0), best(1));
+            (cost_x + cost_z, (a, b, x, z))
+        };
+        let seg: Vec<Vec<_>> = (0..tall)
+            .map(|a| (a + 1..=tall).map(|b| one(a, b)).collect())
+            .collect();
+        let left_out = |row: &[u32; 2]| off(row[0], (0, 0)) + off(row[1], (0, 0));
+        // `best[b]`: the rows below `b` with so many boxes among them, what they cost and
+        // which they are; `None` where so many do not fit.
+        type Below = Option<(u32, Vec<Slab>)>;
+        let n = n.clamp(1, tall);
+        let mut sum = 0;
+        let mut best: Vec<Below> = std::iter::once(0)
+            .chain(shadows.iter().map(|row| {
+                sum += left_out(row);
+                sum
+            }))
+            .map(|cost| Some((cost, Vec::new())))
+            .collect();
+        // One box more on top of the best below row `a`, up to row `b`.
+        let on = |best: &[Below], a: usize, b: usize| {
+            let (cost, boxes) = best[a].as_ref()?;
+            let (more, the_box) = seg[a][b - a - 1];
+            let mut boxes = boxes.clone();
+            boxes.push(the_box);
+            Some((cost + more, boxes))
+        };
+        let least =
+            |of: &mut dyn Iterator<Item = (u32, Vec<Slab>)>| of.min_by_key(|(cost, _)| *cost);
+        for _ in 1..n {
+            let mut next: Vec<Below> = vec![None];
+            for b in 1..=tall {
+                // Either a box that ends here, or a row of air on top.
+                let air = next[b - 1]
+                    .as_ref()
+                    .map(|(cost, boxes)| (cost + left_out(&shadows[b - 1]), boxes.clone()));
+                let ends = (0..b).filter_map(|a| on(&best, a, b));
+                next.push(least(&mut ends.chain(air)));
+            }
+            best = next;
+        }
+        // The last is a box up to the top row.
+        let (_, boxes) = least(&mut (0..tall).filter_map(|a| on(&best, a, tall))).expect("a box");
+        boxes
+            .into_iter()
+            .map(|(a, b, x, z)| CrownBox {
+                lo: [x.0, low + a as i32, z.0],
+                hi: [x.1, low + b as i32, z.1],
+                seen: [true; 6],
+            })
+            .collect()
+    }
+
+    /// What [`boxes`](Self::boxes) seeks to make small: the two views from the side, and
+    /// the view from above at a quarter of one.
+    fn outline_cost_of(&self, boxes: &[CrownBox]) -> u32 {
+        let (low, high) = self.rows;
+        let mut cost = 0;
+        let mut above = [0u32; ACROSS];
+        for y in low..=high {
+            let mut boxed = [0; 2];
+            for b in boxes.iter().filter(|b| (b.lo[1]..b.hi[1]).contains(&y)) {
+                boxed[0] |= bits_of((b.lo[0], b.hi[0]));
+                boxed[1] |= bits_of((b.lo[2], b.hi[2]));
+            }
+            let shadow = self.shadows(y);
+            cost += SIDES * (outline_cost(shadow[0], boxed[0]) + outline_cost(shadow[1], boxed[1]));
+            let rows = &self.leaves[0][(y - low) as usize];
+            above
+                .iter_mut()
+                .zip(rows)
+                .for_each(|(all, row)| *all |= row);
+        }
+        for (z, &leaves) in (-CROWN_REACH..).zip(&above) {
+            let over = boxes.iter().filter(|b| (b.lo[2]..b.hi[2]).contains(&z));
+            let boxed = over.fold(0, |all, b| all | bits_of((b.lo[0], b.hi[0])));
+            cost += outline_cost(leaves, boxed);
+        }
+        cost
+    }
+
+    /// Each side of each box a block out or in for as long as that brings the outline
+    /// nearer, the view from above with it.
+    fn nudge(&self, boxes: &mut [CrownBox]) {
+        let mut least = self.outline_cost_of(boxes);
+        let sides = [(0, false), (0, true), (2, false), (2, true)];
+        let mut moved = true;
+        while moved {
+            moved = false;
+            let moves = (0..boxes.len())
+                .flat_map(|i| sides.map(|side| (i, side)))
+                .flat_map(|(i, side)| [-1, 1].map(|by| (i, side, by)));
+            for (i, (axis, far), by) in moves {
+                let was = boxes[i];
+                let end = if far {
+                    &mut boxes[i].hi[axis]
+                } else {
+                    &mut boxes[i].lo[axis]
+                };
+                *end += by;
+                let over_the_trunk = boxes[i].lo[axis] <= 0 && boxes[i].hi[axis] >= self.width;
+                let within =
+                    boxes[i].lo[axis] >= -self.reach && boxes[i].hi[axis] <= self.reach + 1;
+                let cost = (over_the_trunk && within).then(|| self.outline_cost_of(boxes));
+                match cost.filter(|&cost| cost < least) {
+                    Some(cost) => (least, moved) = (cost, true),
+                    None => boxes[i] = was,
+                }
+            }
+        }
     }
 
     /// The fewest boxes as tall as the crown to a block, whose outline is off by no more
@@ -687,11 +851,7 @@ impl Crown {
             }
         }
         boxes.retain(|b| b.lo < b.hi);
-        let all = boxes.clone();
-        let free = |cell| !all.iter().any(|b| b.holds(cell));
-        for b in &mut boxes {
-            b.seen = std::array::from_fn(|d| b.before(d).any(free));
-        }
+        seen_sides(&mut boxes);
         boxes
     }
 
@@ -751,6 +911,37 @@ impl Crown {
         let [lo, hi] = best.1;
         let seen = [true; 6];
         CrownBox { lo, hi, seen }
+    }
+}
+
+/// The rows of a box, from the first to before the last, and its `x` and `z`.
+type Slab = (usize, usize, (i32, i32), (i32, i32));
+
+/// What a block of leaves left outside the far boxes counts for, and a block of air taken
+/// along, in their outline: so that a ragged spire is as large from afar as it is. Chosen,
+/// not derived.
+const LEFT_OUT: u32 = 3;
+const TAKEN_ALONG: u32 = 2;
+/// How much a view from the side counts for the view from above.
+const SIDES: u32 = 4;
+
+/// What one line of the outline costs: the leaves' bits against the boxes'.
+fn outline_cost(leaves: u32, boxed: u32) -> u32 {
+    LEFT_OUT * (leaves & !boxed).count_ones() + TAKEN_ALONG * (boxed & !leaves).count_ones()
+}
+
+/// The blocks from `lo` to before `hi` across a crown, as the bits of its rows.
+fn bits_of((lo, hi): (i32, i32)) -> u32 {
+    let below = |end: i32| (1u32 << (end + CROWN_REACH).clamp(0, 31)) - 1;
+    below(hi) & !below(lo)
+}
+
+/// Which sides of each box are not wholly against the others.
+fn seen_sides(boxes: &mut [CrownBox]) {
+    let all = boxes.to_vec();
+    let free = |cell| !all.iter().any(|b| b.holds(cell));
+    for b in boxes {
+        b.seen = std::array::from_fn(|d| b.before(d).any(free));
     }
 }
 
@@ -1121,6 +1312,62 @@ mod tests {
             mean[0] <= 34.0 && mean[1] <= 20.0,
             "too many faces: {mean:?}"
         );
+    }
+
+    /// **Far away a tree has the shape of its kind**: its two boxes are near its outline
+    /// as seen from the side, stand over the trunk, and reach its top row, so that a
+    /// spruce keeps its point. Held, for each kind, to what was measured (the boxes
+    /// sought by what they hold were off by up to 55 in a hundred).
+    #[test]
+    fn a_far_tree_has_the_shape_of_its_kind() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let structures = StructureRegistry::load(&dir).expect("assets/structures");
+        let structures = structures.in_a_wood();
+        let names: Vec<_> = structures.kinds().map(|k| k.name.clone()).collect();
+        let crowns = structures.woods().expect("a wood");
+        let mut most = std::collections::BTreeMap::new();
+        let began = std::time::Instant::now();
+        for (k, crown) in crowns.forms().enumerate() {
+            let boxes = crown.boxes(2);
+            assert_eq!(boxes.len(), 2, "form {k}");
+            for b in &boxes {
+                for a in [0, 2] {
+                    assert!(
+                        b.lo[a] <= 0 && b.hi[a] >= crown.width,
+                        "form {k}: {b:?} is beside the trunk"
+                    );
+                }
+            }
+            assert!(boxes[0].hi[1] <= boxes[1].lo[1], "form {k}: {boxes:?}");
+            assert_eq!(boxes[1].hi[1] - 1, crown.rows.1, "form {k}: its top");
+            // The two views from the side, in hundredths of the crown's own.
+            let (mut off, mut all) = (0, 0);
+            for y in crown.rows.0..=crown.rows.1 {
+                let shadow = crown.shadows(y);
+                for (a, axis) in [0, 2].into_iter().enumerate() {
+                    let over = boxes.iter().filter(|b| (b.lo[1]..b.hi[1]).contains(&y));
+                    let boxed = over.fold(0, |sum, b| sum | bits_of((b.lo[axis], b.hi[axis])));
+                    off += (shadow[a] ^ boxed).count_ones();
+                    all += shadow[a].count_ones();
+                }
+            }
+            let name = names[crown.kind()].as_str();
+            let worst = most.entry(name).or_insert(0);
+            *worst = (100 * off / all).max(*worst);
+        }
+        println!("{:?} for the boxes of every form", began.elapsed());
+        println!("off from the sides, in hundredths: {most:?}");
+        let held = [
+            ("cubara:acacia", 23),
+            ("cubara:birch", 21),
+            ("cubara:giant", 31),
+            ("cubara:jungle", 42),
+            ("cubara:oak", 18),
+            ("cubara:spruce", 32),
+        ];
+        for (name, held) in held {
+            assert!(most[name] <= held, "{name}: {} hundredths off", most[name]);
+        }
     }
 
     /// **The crown of every kind has its outline from afar**, not the oak's alone. The
