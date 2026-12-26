@@ -962,30 +962,57 @@ const PALE_LICHEN: Floor = Floor {
     ..LICHEN
 };
 
-/// The tundra's heath, late in summer: a close carpet of berry red ([`STEMS`] over it).
+/// The tundra's heath, late in summer: a russet shade of twigs, sprigs of calm berry red in
+/// it ([`sprigged`]) and the sage ground showing between them ([`opened`]), so that from near
+/// by it is low plants and no red clay.
 const HEATH: Floor = Floor {
-    ground: [[126, 46, 50], [114, 42, 46]],
-    tones: &[[168, 62, 62], [154, 52, 58], [140, 44, 56], [178, 78, 66]],
-    strokes: 52,
-    lengths: &[1, 2, 2],
-    ways: &[[0, -1], [1, -1], [-1, -1], [1, 0]],
+    ground: [[118, 58, 50], [128, 66, 54]],
+    tones: &[[96, 50, 44], [144, 57, 50], [134, 72, 58], [154, 61, 52]],
+    strokes: 46,
+    lengths: &[2, 3],
+    ways: &[[0, -1], [1, -1], [-1, -1]],
     grain: 0.05,
-    seed: 0x72,
+    seed: 0x74,
     ..STRAW
 };
-/// The heath's dark stems: without them it is a red clay from near by.
-const STEMS: (usize, u32, [u8; 3]) = (11, 0x91, [66, 40, 36]);
 
-/// `floor` with `STEMS`'s count of three texel stems standing in it, their tops bent aside.
-fn stemmed(mut floor: Vec<Rgba>, (count, seed, tone): (usize, u32, [u8; 3])) -> Vec<Rgba> {
+/// `floor` with thirty sprigs on it: a lit leaf at the top, two or three leaves under it, the
+/// lowest in shade, and a dark stem.
+fn sprigged(mut floor: Vec<Rgba>) -> Vec<Rgba> {
+    const LEAVES: [[u8; 3]; 3] = [[190, 68, 58], [175, 58, 52], [194, 82, 60]];
+    const STEM: [u8; 3] = [86, 44, 40];
+    for (k, [x, y]) in (0u32..).zip(spread(30, [1.0, 1.3], 0x37)) {
+        let red = LEAVES[k as usize % LEAVES.len()];
+        let wide = cell(k, 1, 7) < 0.5;
+        let lit = u32::from(cell(k, 2, 7) < 0.5);
+        let mut set = |a: u32, b: u32, tone: [u8; 3], by: f32| {
+            let at = (y as usize + b as usize) % N * N + (x as usize + a as usize) % N;
+            floor[at] = shade(tone, by * (0.95 + 0.1 * cell(a + 4, b + 4, k)));
+        };
+        set(lit, 0, red, 1.16);
+        set(0, 1, red, 1.0);
+        set(1, 1, red, if wide { 1.04 } else { 0.8 });
+        if wide {
+            set(2, 1, red, 0.84);
+        }
+        set(1 - lit, 2, STEM, 1.0);
+    }
+    floor
+}
+
+/// `floor` with six small ragged openings in which the tundra's own sage shows.
+fn opened(mut floor: Vec<Rgba>) -> Vec<Rgba> {
+    const SAGE: [[u8; 3]; 3] = [[146, 148, 106], [138, 142, 102], [131, 136, 96]];
+    const SHAPES: [&[[i32; 2]]; 3] = [
+        &[[0, 0], [1, 0], [0, 1], [-1, 1]],
+        &[[0, 0], [1, 0], [1, 1], [2, 1]],
+        &[[0, 0], [0, 1], [1, 1], [1, 0], [2, 0]],
+    ];
     let n = N as i32;
-    for (k, [x, y]) in (0u32..).zip(spread(count, [1.0; 2], seed)) {
-        let bent = (k % 3) as i32 - 1;
-        for step in 0..3 {
-            let x = (x as i32 + if step > 1 { bent } else { 0 }).rem_euclid(n);
-            let y = (y as i32 - step).rem_euclid(n);
-            let by = 0.96 + 0.08 * cell(k, step as u32, 5);
-            floor[(y * n + x) as usize] = shade(tone, by);
+    for (k, [x, y]) in spread(6, [1.0; 2], 0x5B).into_iter().enumerate() {
+        for (j, [a, b]) in SHAPES[k % SHAPES.len()].iter().enumerate() {
+            let at = (y as i32 + b).rem_euclid(n) * n + (x as i32 + a).rem_euclid(n);
+            floor[at as usize] = shade(SAGE[(k + j) % SAGE.len()], 1.0);
         }
     }
     floor
@@ -1628,7 +1655,7 @@ fn main() {
     save(&dir, "mud", &floor(&MUD));
     // The tundra's two: their sides hang as their tops do.
     let lichen = mottled(&floor(&LICHEN), &floor(&PALE_LICHEN));
-    let heath = stemmed(floor(&HEATH), STEMS);
+    let heath = opened(sprigged(floor(&HEATH)));
     for (name, top) in [("tundra_lichen", lichen), ("tundra_heath", heath)] {
         save(&dir, &format!("{name}_side"), &fringed(&top, 8, 3, 0x64));
         save(&dir, &format!("{name}_top"), &top);

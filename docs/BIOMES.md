@@ -349,7 +349,7 @@ grassland has the plain grass, which is the whole world's without biomes; the sw
 | `forest_moss` | the giant forest. (81, 104, 49). Deep moss, short strokes every way, with a few fallen leaves in dull brown | as grass | soil |
 | `tundra_lichen` | (147, 150, 110). A pale, greyish sage in a quiet mottle of two, late in summer | as grass | soil |
 | `alpine_grass` | (126, 154, 58). Short, fresh mountain grass | as grass | soil |
-| `tundra_heath` | (129, 49, 51). The tundra's patch: a close carpet of berry red with dark stems in it, so that from near by it is low plants and no clay | as grass | soil |
+| `tundra_heath` | (150, 76, 60). The tundra's patch: sprigs of a calm, russet berry red on dark stems, the sage ground showing between them, so that from near by it is low plants and no clay | as grass | soil |
 | `alpine_flowers` | the meadow's patch: its grass with a few small flowers, white and yellow, in two loose clusters a tile. Only on top; the sides are the meadow's | as grass | soil |
 | `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
 | `podzol` | (98, 72, 50). A floor of needles: short crossing strokes in two dark browns, a rare green one. Darker and cooler than the orange brown of the first try. Sides: soil with a thin fringe of it | soil | soil |
@@ -865,7 +865,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | In a mild land the tops are white all year from 2,000 blocks, near the sea from 1,150 | only the very highest tops are white | follows from `LAPSE` |
 | Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
 | The driest grassland is yellow all year and has no trees | green everywhere, yellow in winter only | `steppe.ron` |
-| The cold plain is pale sage lichen with patches of berry-red heath | yellow grass, or snow all year | `tundra.ron` |
+| The cold plain is pale sage lichen with patches of russet-red heath | yellow grass, or snow all year | `tundra.ron` |
 | Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`, `BEND_SEA`) |
 | Five lands have a turf of their own: a golden savanna, a full green rainforest, moss with fallen leaves under the giant trees, lichen and red heath on the tundra, a fresh meadow with drifts of small flowers above the trees | the same green or the same straw, told apart by the trees alone | `ground:` in the biome files, `texture_art.rs` |
 | A turf hangs half a block deep over its side, so that a hill has its land's colour from below too | a thin edge, and brown hills | the same, `turf` |
