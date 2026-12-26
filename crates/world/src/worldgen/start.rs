@@ -540,8 +540,10 @@ mod tests {
         let lands =
             BiomeRegistry::load(&assets.join("biomes"), &blocks, &trees).expect("assets/biomes");
         let surfaces = Arc::new(Surfaces::load(&assets, &blocks).expect("surfaces"));
-        let wood = Wood::of_the_lands(&blocks, &lands, &trees.in_a_wood()).expect("the trees");
-        let terrain = TerrainBlocks::from_registry(&blocks).with_oak(&trees.in_a_wood(), &blocks);
+        let wood =
+            Wood::of_the_lands(&blocks, &lands, &trees.clone().in_a_wood()).expect("the trees");
+        let terrain =
+            TerrainBlocks::from_registry(&blocks).with_oak(&trees.clone().in_a_wood(), &blocks);
         let found = PIN.map(|(seed, ..)| {
             let world = World::with_seed(seed)
                 .with_biomes(surfaces.clone())

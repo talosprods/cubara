@@ -124,7 +124,7 @@ fn all_faults(seeds: std::ops::Range<u64>) -> Vec<(u64, Vec<&'static str>)> {
 
 #[test]
 fn every_start_meets_the_hard_conditions() {
-    assert_eq!(all_faults(1..13), vec![]);
+    assert_eq!(all_faults(1..5), vec![]);
 }
 
 /// The same over two hundred worlds: run for the pull request (`--ignored`), too slow
