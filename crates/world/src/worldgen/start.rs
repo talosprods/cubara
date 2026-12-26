@@ -35,7 +35,10 @@ const ASKED: usize = 16;
 const ENOUGH: usize = 4;
 /// How many batches the search goes on for the kind of start its world wants, before it
 /// takes the best it has.
-const FOR_ITS_KIND: usize = 3;
+const FOR_ITS_KIND: usize = 2;
+/// How many rings past the first place that passes a batch is waited for, before what
+/// there is is asked: a long walk over land that seldom passes makes many regions.
+const WAIT_RINGS: i32 = 6;
 
 /// The least a start stands above the sea, in blocks.
 const ABOVE_SEA: i32 = 2;
@@ -130,6 +133,10 @@ const LAND_AT: [usize; 2] = [4, 7];
 const NEAR: i32 = 512;
 /// The quad of that coarser map.
 const FAR_QUAD: i32 = 512;
+/// By how much the fine ground is taken to differ from that of the coarser map at most,
+/// in blocks, where the seasons are asked before the fine map is read. **Chosen, not
+/// derived**: a margin too small only passes over a place.
+const SEASON_MARGIN: i32 = 128;
 
 /// Where a new player begins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +318,16 @@ fn way_scores(world: &World, lands: &Lands, view: &View, from: [i32; 2], ground:
 fn place(world: &World, lands: &Lands, kind: Kind, x: i32, z: i32) -> Option<Place> {
     let climate = may_be_temperate_land(world, x, z)?;
     let maps = world.maps();
+    // The seasons at any height near that of the coarser map, before a region of the
+    // fine map is made: most places a long walk crosses have no winter.
+    let about = SEA_LEVEL + maps.ground_lod(x, z, FAR_QUAD).div_euclid(256);
+    let (low, high) = (about - SEASON_MARGIN, about + SEASON_MARGIN);
+    if climate.t_at(high) - climate.amp > MIDWINTER_MOST
+        || climate.t_at(low) + climate.amp < MIDSUMMER_LEAST
+        || !climate.is_temperate_between(low, high)
+    {
+        return None;
+    }
     let (own, low, high) = maps.nodes_round(x, z, ROUND);
     let blocks = SEA_LEVEL + own.div_euclid(256);
     let relief = (high - low).div_euclid(256);
@@ -576,6 +593,7 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
     let mut lacking: Option<(i32, Start)> = None;
     let mut places: Vec<Place> = Vec::with_capacity(BATCH);
     let mut batches = 0;
+    let mut since = None;
     for ring in 0..=REACH / STEP {
         for lz in -ring..=ring {
             for lx in -ring..=ring {
@@ -583,7 +601,9 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
                     continue;
                 }
                 places.extend(place(world, &lands, kind, lx * STEP, lz * STEP));
-                if places.len() < BATCH {
+                since = since.or((!places.is_empty()).then_some(ring));
+                let waited = since.is_some_and(|first| ring > first + WAIT_RINGS);
+                if places.len() < BATCH && !(waited && places.len() >= ENOUGH) {
                     continue;
                 }
                 // The best first; a stable sort keeps the order of the rings on a tie.
@@ -601,6 +621,7 @@ pub fn find(world: &World, registry: &BiomeRegistry, terrain: TerrainBlocks) -> 
                     return found;
                 }
                 places.clear();
+                since = None;
                 batches += 1;
                 let enough = (batches >= FOR_ITS_KIND && other.is_some())
                     || (batches >= BATCHES && lacking.is_some());
