@@ -117,7 +117,7 @@ impl Stocked {
     }
 
     /// As much of each as the one of the two that has more of it.
-    fn or_more(self, other: Self) -> Self {
+    pub(super) fn or_more(self, other: Self) -> Self {
         Self {
             share: self.share.max(other.share),
             groves: self.groves.max(other.groves),
@@ -865,17 +865,25 @@ impl WorldGen {
             return Default::default();
         };
         let all = (wood.most, wood.lands.len());
-        let Some((surfaces, air)) = self.surfaces().zip(self.air_within(min, w)) else {
+        let Some((_, air)) = self.surfaces().zip(self.air_within(min, w)) else {
             return all;
         };
         // Where water may wet the square, its ground may be as wet as water makes any, and
         // stand in a land of the dry air or of a wetter one (§5): the one with its trees by
         // the water, the other with its own.
         let soak = self.soak_within(min, w);
-        let wet = soak > 0;
         let air = [air[0], air[1].soaked(soak, || FLAT)];
+        self.room_in(&air, soak > 0)
+    }
+
+    /// The same between two airs: the lands that may stand there, and where the ground is
+    /// `wet` also the trees they have by their water.
+    pub(super) fn room_in(&self, air: &[biome::Air; 2], wet: bool) -> (Stocked, usize) {
+        let Some((wood, surfaces)) = self.wood.as_ref().zip(self.surfaces()) else {
+            return Default::default();
+        };
         let mut room = (Stocked::default(), 0);
-        surfaces.biomes().may_stand(&air, |land, left| {
+        surfaces.biomes().may_stand(air, |land, left| {
             let stocked = wood.lands[usize::from(land.0)].stocked();
             let mut most = stocked.thinned(left);
             let by = wood.by_water.get(usize::from(land.0)).copied().flatten();
