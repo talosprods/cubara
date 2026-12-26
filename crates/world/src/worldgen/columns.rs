@@ -235,4 +235,39 @@ mod tests {
             assert_eq!(other.columns_worked_out(), Some(0), "{name}");
         }
     }
+
+    /// Of the columns the wide quads of a far patch are judged on each is worked out once
+    /// and then read; the ones between them, and those past the area, are worked out every
+    /// time and never taken for one of them.
+    #[test]
+    fn a_far_patch_keeps_the_columns_of_its_quads_only() {
+        let (min, max) = ([-70, 30], [61, 95]);
+        for [step, lead] in [[8, 3], [16, 7], [2, 0]] {
+            let columns = Columns::of_quads(min, max, [step, lead]);
+            let calls = std::cell::Cell::new(0);
+            let ask = |x: i32, z: i32| {
+                columns.get(x, z, || {
+                    calls.set(calls.get() + 1);
+                    Column::whole(1000 * x + z)
+                })
+            };
+            for round in 0..2 {
+                for z in min[1] - 20..=max[1] + 20 {
+                    for x in min[0] - 20..=max[0] + 20 {
+                        let before = calls.get();
+                        assert_eq!(ask(x, z), Column::whole(1000 * x + z), "({x}, {z})");
+                        let of_a_quad = [x, z].iter().all(|v| v.rem_euclid(step) == lead);
+                        let within =
+                            (min[0]..=max[0]).contains(&x) && (min[1]..=max[1]).contains(&z);
+                        if round == 1 && of_a_quad && within {
+                            assert_eq!(calls.get(), before, "({x}, {z}) twice, {step} apart");
+                        }
+                        if !of_a_quad {
+                            assert_eq!(calls.get(), before + 1, "({x}, {z}), {step} apart");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

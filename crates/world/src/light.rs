@@ -198,6 +198,9 @@ pub struct FactsCache {
     /// The chunks those were read from, until the job comes by that draws them
     /// ([`unedited`](Self::unedited)).
     chunks: Keep<ChunkCoord, Chunk>,
+    /// Every chunk worked out for either, for the test that none is twice.
+    #[cfg(test)]
+    worked_out: std::sync::Mutex<Vec<ChunkCoord>>,
     tops: Keep<[i32; 2], LandTops>,
     /// How often a chunk column's tops were worked out for an edit
     /// ([`EditLight`]). Counted so that a test can hold a batch to the few
@@ -284,6 +287,8 @@ impl FactsCache {
             land_has_lamps: land.any(|id| registry.light(id).1 > 0),
             facts: Keep::new(facts),
             chunks: Keep::new(KEEP_CHUNKS),
+            #[cfg(test)]
+            worked_out: Default::default(),
             tops: Keep::new(tops),
             edit_walks: AtomicU64::new(0),
         }
@@ -344,7 +349,7 @@ impl FactsCache {
             return Arc::new(LightFacts::Uniform(LightPass::Clear, 0));
         }
         let make = || {
-            let chunk = || world.unedited_chunk(coord, self.blocks);
+            let chunk = || self.work_out(world, coord);
             self.facts_of(coord, &self.chunks.get(coord, chunk).0)
         };
         self.facts.get(coord, make).0
@@ -365,10 +370,16 @@ impl FactsCache {
     pub(crate) fn unedited(&self, world: &WorldSnapshot, coord: ChunkCoord) -> Arc<Chunk> {
         let made = self.chunks.take(coord);
         made.unwrap_or_else(|| {
-            let chunk = world.unedited_chunk(coord, self.blocks);
+            let chunk = self.work_out(world, coord);
             self.facts.get(coord, || self.facts_of(coord, &chunk));
             Arc::new(chunk)
         })
+    }
+
+    fn work_out(&self, world: &WorldSnapshot, coord: ChunkCoord) -> Chunk {
+        #[cfg(test)]
+        self.worked_out.lock().expect("the list's lock").push(coord);
+        world.unedited_chunk(coord, self.blocks)
     }
 
     /// The highest block that is not clear in each column of a chunk column,

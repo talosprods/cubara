@@ -471,6 +471,37 @@ fn lands() -> (WorldGen, TerrainBlocks) {
     (world.with_wood(wood).worldgen().clone(), blocks)
 }
 
+/// **The trees a world keeps are the ones its squares hold**, when they are worked out and
+/// when they are found again; and they are of its own woods: a land that is given others
+/// begins with none.
+#[test]
+fn a_kept_tree_is_the_one_its_square_holds() {
+    let (gen, _) = lands();
+    let of = |gen: &WorldGen, chunk: [i32; 2]| {
+        let squares = (0..4).map(|k| [chunk[0] * 2 + k % 2, chunk[1] * 2 + k / 2]);
+        let alone = squares.map(|square| gen.tree_in_square(square));
+        let alone: Vec<_> = alone.map(|tree| tree.map(|tree| tree.site())).collect();
+        for asked in ["first", "again"] {
+            let kept = gen.trees_in_chunk(chunk);
+            let kept: Vec<_> = kept.iter().map(|t| t.map(|t| t.site())).collect();
+            assert_eq!(kept, alone, "{asked} at {chunk:?}");
+        }
+        alone
+    };
+    let (mut trees, mut others) = (0, 0);
+    let of_giants = gen.clone().with_wood(forest());
+    for [x, z] in DIFFERENT {
+        let [cx, cz] = [x, z].map(|v| v.div_euclid(16));
+        for chunk in (0..36).map(|k| [cx + k % 6, cz + k / 6]) {
+            let there = of(&gen, chunk);
+            trees += there.iter().flatten().count();
+            others += usize::from(there != of(&of_giants, chunk));
+        }
+    }
+    assert!(trees > 100, "{trees} trees");
+    assert!(others > 50, "{others} places where the other woods differ");
+}
+
 /// The air of a land by the point of its file, moved so many hundredths of a degree
 /// towards warmer.
 fn air(t: i32, wet: i32, warmer: i32) -> biome::Air {
