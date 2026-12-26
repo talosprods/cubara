@@ -16,6 +16,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreePart {
     Trunk,
+    /// A log beside the trunk: a bough or a root ([`CrownDef::boughs`](crate::CrownDef)).
+    Bough,
     Canopy,
 }
 

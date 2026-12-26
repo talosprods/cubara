@@ -68,6 +68,7 @@ fn items(max_stack: u8) -> ItemRegistry {
             burn_ticks: None,
             rarity: Rarity::Common,
             places: None,
+            group: None,
         },
     )])
     .expect("fixture items are valid")

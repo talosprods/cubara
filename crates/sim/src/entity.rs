@@ -304,6 +304,7 @@ mod tests {
                     burn_ticks: None,
                     rarity,
                     places: None,
+                    group: None,
                 },
             )
         };

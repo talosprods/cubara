@@ -439,7 +439,7 @@ pub(crate) fn tree_mesh(
             return ground;
         }
         match part([dx, dy, dz]) {
-            Some(cubara_voxel::TreePart::Trunk) => log,
+            Some(cubara_voxel::TreePart::Trunk | cubara_voxel::TreePart::Bough) => log,
             Some(cubara_voxel::TreePart::Canopy) => leaves,
             None => BlockId::AIR,
         }

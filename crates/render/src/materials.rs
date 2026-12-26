@@ -202,6 +202,9 @@ pub struct Palette {
     /// [`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood), and
     /// their leaves have the shades of [`LEAF_GREENS`].
     pub wood: bool,
+    /// ...and each land has a ground of its own (`--biomes on`): the grass keeps its green,
+    /// which under the one forest of `--biomes wood` is a floor of moss.
+    pub lands: bool,
 }
 
 impl Palette {
@@ -305,14 +308,15 @@ fn load_tile(textures_dir: &Path, name: &str, palette: &Palette) -> Option<Vec<u
         "oak_leaves" if palette.wood => LEAF_TILE,
         _ => file,
     };
+    let is_leaves = palette.wood && file.ends_with("_leaves");
     let mut tile = read_tile(textures_dir, drawn)?;
     if palette.wood {
         let of_leaves = shade.parse().ok().and_then(|k: usize| LEAF_GREENS.get(k));
         match file {
-            "oak_leaves" => tint(&mut tile, *of_leaves?),
+            _ if is_leaves => tint(&mut tile, *of_leaves?),
             "oak_log_side" => tint(&mut tile, WOOD_BARK),
             // (Of the grass block's side the green edge, not the soil.)
-            "grass_top" | "grass_side" => {
+            "grass_top" | "grass_side" if !palette.lands => {
                 for texel in tile.as_chunks_mut::<4>().0 {
                     if texel[1] > texel[0] {
                         tint(texel, WOOD_GRASS);

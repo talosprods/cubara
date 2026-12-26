@@ -239,6 +239,12 @@ impl LandTops {
         let roof = self.roofs.as_ref()?.at(x, z);
         (roof > self.bare.at(x, z)).then_some(roof)
     }
+
+    /// Where daylight comes through a wood's leaves in that column: the top of the bare land,
+    /// and the leaf that closes the roof over it.
+    fn under_leaves(&self, x: usize, z: usize) -> Option<[i32; 2]> {
+        Some([self.bare.at(x, z), self.roof_at(x, z)?])
+    }
 }
 
 impl FactsCache {
@@ -515,6 +521,16 @@ impl EditLight {
                 _ => (0, 0),
             };
             lit.extend(chunks_lit_by_edit(was, is, pos, tops));
+            // What begins or ends to stand under the leaves of a wood, or over them, ends the
+            // daylight they let through, or lets it down to the land.
+            let stops = |(pass, _): (LightPass, u8)| pass == LightPass::Opaque;
+            if stops(was) != stops(is) {
+                if let Some([land, leaf]) = land.land_tops(world, column).under_leaves(x, z) {
+                    if pos[1] > land {
+                        chunks_in_reach(pos, land + 1..=leaf.min(pos[1]), &mut lit);
+                    }
+                }
+            }
         }
         lit.into_iter().collect()
     }
@@ -548,6 +564,75 @@ pub fn chunk_light(
     coord: ChunkCoord,
     room: &mut LightRoom,
 ) -> ChunkLight {
+    light_of(world, land, coord, room, false)
+}
+
+/// The light the chunk at `coord` is drawn in: [`chunk_light`], and in a world of woods the
+/// daylight their leaves let through ([`LandTops::under_leaves`]). Where a tree is taller
+/// than light reaches, the other has the dark of a cave at its foot (`docs/BIOMES.md` §8.3).
+pub fn drawn_light(
+    world: &WorldSnapshot,
+    land: &FactsCache,
+    coord: ChunkCoord,
+    room: &mut LightRoom,
+) -> ChunkLight {
+    light_of(world, land, coord, room, true)
+}
+
+/// Whether no daylight comes as far as a chunk: by the tops of the columns round it, and by
+/// the rows it falls through a wood's leaves in there. Both are counted from its corner.
+fn daylight_is_too_far(
+    top: impl Fn(i32, i32) -> i32,
+    falls: impl Fn(i32, i32) -> Option<[i32; 2]>,
+) -> bool {
+    let all = || -SIZE..2 * SIZE;
+    // How far the nearest cell is that the sky itself lights in a column.
+    let daylight = |x: i32, z: i32| {
+        let open = steps(top(x, z) + 1, i32::MAX);
+        let leaves = falls(x, z).map_or(open, |[land, leaf]| steps(land + 1, leaf));
+        steps(x, x) + steps(z, z) + open.min(leaves)
+    };
+    all().all(|z| all().all(|x| daylight(x, z) > REACH))
+}
+
+/// The columns round a chunk in which somebody's block stops the daylight that falls through
+/// a wood's leaves before it is in the box: a roof over the leaf it falls from, felled or
+/// not, or a floor over the box itself. A bit along x for each z. The land's own boughs up
+/// there are not asked for, and a block in the place of one counts as that.
+fn built_over(
+    world: &WorldSnapshot,
+    land: &FactsCache,
+    coord: ChunkCoord,
+    edited: &Edited,
+    leaves: impl Fn(i32, i32) -> Option<[i32; 2]>,
+) -> [u64; 3 * Chunk::SIZE] {
+    let corner = coord.world_block();
+    let mut shut = [0; 3 * Chunk::SIZE];
+    for (chunk, edits) in edited.iter().filter(|(c, _)| c.y >= coord.y - 1) {
+        let (at, mut own) = (chunk.world_block(), None);
+        for &(cell, block) in edits.iter() {
+            let cell = place(cell);
+            let [x, y, z]: [i32; 3] = std::array::from_fn(|i| at[i] - corner[i] + cell[i]);
+            let stops = |[_, leaf]: [i32; 2]| y > leaf.min(2 * SIZE - 1);
+            if land.class(block).0 != LightPass::Opaque || !leaves(x, z).is_some_and(stops) {
+                continue;
+            }
+            let own = own.get_or_insert_with(|| land.facts(world, *chunk));
+            if own.class(cell.map(|c| c as usize)).0 != LightPass::Opaque {
+                shut[(z + SIZE) as usize] |= 1 << (x + SIZE);
+            }
+        }
+    }
+    shut
+}
+
+fn light_of(
+    world: &WorldSnapshot,
+    land: &FactsCache,
+    coord: ChunkCoord,
+    room: &mut LightRoom,
+    through_leaves: bool,
+) -> ChunkLight {
     let corner = coord.world_block();
     let edited = edited_in(
         world,
@@ -564,14 +649,33 @@ pub fn chunk_light(
         let tops = &tops[z / Chunk::SIZE * 3 + x / Chunk::SIZE];
         tops.at(x % Chunk::SIZE, z % Chunk::SIZE) - corner[1]
     };
+    let woods: Option<[Arc<LandTops>; 9]> = through_leaves
+        .then(|| {
+            std::array::from_fn(|i| {
+                let [dx, dz] = [i as i32 % 3 - 1, i as i32 / 3 - 1];
+                land.land_tops(world, [coord.x + dx, coord.z + dz])
+            })
+        })
+        .filter(|lands: &[Arc<LandTops>; 9]| lands.iter().any(|land| land.roofs.is_some()));
+    let leaves = |x: i32, z: i32| {
+        let [x, z] = [x, z].map(|c| (c + SIZE) as usize);
+        let land = &woods.as_ref()?[z / Chunk::SIZE * 3 + x / Chunk::SIZE];
+        let rows = land.under_leaves(x % Chunk::SIZE, z % Chunk::SIZE)?;
+        Some(rows.map(|row| row - corner[1]))
+    };
+    let shut = match &woods {
+        Some(_) => built_over(world, land, coord, &edited, leaves),
+        None => [0; 3 * Chunk::SIZE],
+    };
+    let falls = |x: i32, z: i32| {
+        let open = shut[(z + SIZE) as usize] >> (x + SIZE) & 1 == 0;
+        leaves(x, z).filter(|_| open)
+    };
 
     let shown = || -1..CELLS as i32 - 1;
-    let all = || -SIZE..2 * SIZE;
-    // How far the nearest cell is that the sky itself lights in a column.
-    let daylight = |x: i32, z: i32| steps(x, x) + steps(z, z) + steps(top(x, z) + 1, i32::MAX);
     let sky = if shown().all(|z| shown().all(|x| top(x, z) < -1)) {
         Some(Channel::Uniform(MAX_LIGHT))
-    } else if all().all(|z| all().all(|x| daylight(x, z) > REACH)) {
+    } else if daylight_is_too_far(top, falls) {
         Some(Channel::Uniform(0))
     } else {
         None
@@ -625,6 +729,9 @@ pub fn chunk_light(
         input.set_cell(cell, class);
     }
     input.set_tops(top);
+    if woods.is_some() {
+        input.set_leaves(falls);
+    }
     ChunkLight {
         sky: sky.unwrap_or_else(|| input.sky(work)),
         block: block.unwrap_or_else(|| input.block(work)),

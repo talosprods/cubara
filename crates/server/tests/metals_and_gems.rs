@@ -99,7 +99,11 @@ fn reach(data: &Data, ground: &[&str], never: &[&str]) -> Vec<(String, u32)> {
         let has = |name: &str| item(name).is_some_and(|i| have.contains(&i));
         for recipe in recipes.iter() {
             let bench = recipe.width().max(recipe.height()) <= 2 || has("cubara:crafting_bench");
-            if bench && recipe.inputs().all(|i| have.contains(&i)) {
+            if bench
+                && recipe
+                    .inputs()
+                    .all(|any| any.iter().any(|i| have.contains(i)))
+            {
                 new.insert(recipe.output.item);
             }
         }
@@ -145,6 +149,17 @@ fn everything_can_be_made_from_nothing() {
         .filter_map(|i| data.items.name_of(i))
         .filter(|n| round_of(&reached, n).is_none())
         .collect();
+    // The trees that stand in no land yet (`BIOMES.md` step 5): of each its log, its
+    // planks, its leaves and its sapling. When they grow, this list goes.
+    // By their whole names: the rainforest's turf starts like a jungle tree's.
+    let kinds = ["acacia", "birch", "giant", "jungle", "spruce"];
+    let of_a_tree: BTreeSet<String> = kinds
+        .iter()
+        .flat_map(|k| ["log", "plank", "leaves", "sapling"].map(|w| format!("cubara:{k}_{w}")))
+        .collect();
+    let (to_come, missing): (BTreeSet<&str>, BTreeSet<&str>) =
+        missing.into_iter().partition(|n| of_a_tree.contains(*n));
+    assert_eq!(to_come.len(), of_a_tree.len(), "{to_come:?}");
     // What nobody comes by, and why: a block that gives something else when
     // broken, and the iron pick, which only worlds of before still hold (§12.3).
     let never = BTreeSet::from([

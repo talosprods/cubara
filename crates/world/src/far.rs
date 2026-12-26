@@ -947,10 +947,13 @@ pub fn generate_with(gen: &WorldGen, key: PatchKey, trees: Option<WithTrees>) ->
                 stands.push(stand.map(|stand| Wooded {
                     stand,
                     ground: top,
-                    shade: match q == i64::from(SQUARE) {
-                        true => gen.shade_in(square),
-                        false => 0,
-                    },
+                    shade: crate::far_wood::row_of(
+                        stand.whose,
+                        match q == i64::from(SQUARE) {
+                            true => gen.shade_in(square),
+                            false => 0,
+                        },
+                    ),
                 }));
             }
         }
@@ -4023,6 +4026,7 @@ mod block_tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            other_plants: [cubara_voxel::BlockId::AIR; 5],
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
@@ -5423,6 +5427,7 @@ mod join_tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            other_plants: [cubara_voxel::BlockId::AIR; 5],
             torches: TerrainBlocks::NO_TORCHES,
             water: BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,

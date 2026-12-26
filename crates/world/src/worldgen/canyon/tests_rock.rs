@@ -25,6 +25,7 @@ fn blocks() -> TerrainBlocks {
         ore: std::array::from_fn(|k| BlockId(50 + k as u16)),
         loose: TerrainBlocks::no_loose(BlockId(2)),
         plant: cubara_voxel::BlockId::AIR,
+        other_plants: [cubara_voxel::BlockId::AIR; 5],
         torches: TerrainBlocks::NO_TORCHES,
     }
 }
@@ -220,6 +221,7 @@ fn a_canyons_rock_holds_the_ores_of_stone() {
         ore: TerrainBlocks::plain_rock(coloured.stone),
         loose: TerrainBlocks::no_loose(coloured.stone),
         plant: cubara_voxel::BlockId::AIR,
+        other_plants: [cubara_voxel::BlockId::AIR; 5],
         torches: TerrainBlocks::NO_TORCHES,
         ..coloured
     };

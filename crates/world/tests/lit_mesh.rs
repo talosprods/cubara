@@ -19,7 +19,7 @@ use cubara_voxel::{
     BlockId, BlockRegistry, Channel, ChunkCoord, ChunkLight, Face, LightPass, OreRegistry,
     StructureRegistry, Vertex,
 };
-use cubara_world::light::{chunk_light, FactsCache, LightRoom};
+use cubara_world::light::{drawn_light, FactsCache, LightRoom};
 use cubara_world::mesh::{build_node_lit, BuiltNode};
 use cubara_world::node::NodeKey;
 use cubara_world::{places, TerrainBlocks, World, WorldGen, DEFAULT_SEED};
@@ -366,7 +366,7 @@ impl WorldLight<'_> {
         let light = self
             .chunks
             .entry(coord)
-            .or_insert_with(|| chunk_light(world, land, coord, room));
+            .or_insert_with(|| drawn_light(world, land, coord, room));
         u32::from(light.sky.at(p.map(|c| c.rem_euclid(SIZE))))
     }
 
@@ -408,7 +408,7 @@ impl WorldLight<'_> {
         let own = self
             .chunks
             .entry(of)
-            .or_insert_with(|| chunk_light(world, land, of, room));
+            .or_insert_with(|| drawn_light(world, land, of, room));
         if own.sky == Channel::Uniform(15) {
             return 15;
         }
@@ -1154,7 +1154,8 @@ fn a_wood() -> (World, BlockRegistry, TerrainBlocks) {
     let biomes = cubara_voxel::BiomeRegistry::load(&assets.join("biomes"), &registry, &structures)
         .expect("assets/biomes");
     let structures = structures.in_a_wood();
-    let wood = cubara_world::wood::Wood::giant_forest(&biomes, &structures).expect("oaks");
+    let wood =
+        cubara_world::wood::Wood::giant_forest(&registry, &biomes, &structures).expect("oaks");
     let blocks = TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry);
     let registry = registry.with_leaf_shades("cubara:oak_leaves");
     (world.with_wood(wood), registry, blocks)

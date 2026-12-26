@@ -175,7 +175,7 @@ pub fn load_mesh_assets_in(
     if palette.wood {
         structures = structures.in_a_wood();
         // The mesher's own: a chunk of a wood has its leaves in several shades.
-        registry = registry.with_leaf_shades(WOOD_LEAVES);
+        registry = registry.with_the_leaves_of(&structures);
     }
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let textures_dir = repo_root.join("assets/textures");
@@ -188,9 +188,6 @@ pub fn load_mesh_assets_in(
     };
     (assets, view, sampler)
 }
-
-/// The leaves of a wood's oaks, which it has in more than one shade of green.
-pub const WOOD_LEAVES: &str = "cubara:oak_leaves";
 
 /// `assets/structures/*.ron`, loaded independently of `cubara-server`'s own
 /// copy (`cubara_server::assets::load_structure_registry`) -- this crate
@@ -2308,7 +2305,7 @@ impl Renderer {
 
     /// Give the HUD its item icons; see [`crate::SceneRenderer::set_icons`].
     /// The saplings in sight, to draw until the next call (`SEASONS.md` §8.2).
-    pub fn set_props(&mut self, props: Vec<[i32; 3]>) {
+    pub fn set_props(&mut self, props: Vec<([i32; 3], &'static str)>) {
         self.scene.set_props(props);
     }
 

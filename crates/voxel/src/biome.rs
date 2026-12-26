@@ -72,11 +72,14 @@ pub struct PatchDef {
 }
 
 /// `share` of the 1,000 squares of 8 x 8 blocks hold a tree, and which kind
-/// goes by the weights of `mix` (BIOMES.md §8.1).
+/// goes by the weights of `mix` (BIOMES.md §8.1). Open land may have `groves` as well: so
+/// many more of the 1,000 in the middle of each.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TreesDef {
     pub share: u32,
+    #[serde(default)]
+    pub groves: u32,
     pub mix: Vec<(String, u32)>,
 }
 
@@ -284,13 +287,13 @@ impl BiomeRegistry {
                     SUB_DEPTH.end()
                 )));
             }
-            if def.trees.share > 1000 {
+            let most = def.trees.share.max(def.trees.groves);
+            if most > 1000 {
                 return Err(nonsense(format!(
-                    "{} of 1,000 squares cannot hold a tree",
-                    def.trees.share
+                    "{most} of 1,000 squares cannot hold a tree"
                 )));
             }
-            if def.trees.share > 0 && def.trees.mix.is_empty() {
+            if most > 0 && def.trees.mix.is_empty() {
                 return Err(nonsense("trees stand, but none is named".into()));
             }
             for (tree, weight) in &def.trees.mix {

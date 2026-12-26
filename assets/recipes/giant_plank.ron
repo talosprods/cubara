@@ -1,0 +1,10 @@
+Recipe(
+    name:    "cubara:giant_plank",
+    pattern: [
+        "L",
+    ],
+    key: {
+        'L': "cubara:giant_log",
+    },
+    output: (item: "cubara:giant_plank", count: 4),
+)

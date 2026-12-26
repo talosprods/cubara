@@ -51,6 +51,15 @@ pub use self::trees::{Oak, TreeSite, LUSH_TREES};
 #[allow(unused_imports)]
 use self::{caves::*, ores::*, trees::*};
 
+/// The saplings in the order of [`TerrainBlocks::other_plants`].
+const OTHER_PLANTS: [&str; 5] = [
+    "birch_sapling",
+    "spruce_sapling",
+    "acacia_sapling",
+    "jungle_sapling",
+    "giant_sapling",
+];
+
 /// The three block ids unedited terrain is layered with by depth below the
 /// surface -- resolved by the caller from its own loaded registry by name
 /// (e.g. `registry.id_of("cubara:grass")`) rather than assumed as fixed
@@ -100,8 +109,12 @@ pub struct TerrainBlocks {
     pub loose: [BlockId; LOOSE.len()],
     /// **The sapling** (`docs/SEASONS.md` §8.2): a block that is neither air
     /// nor solid, which the ray can still find (to dig it) and the body walks
-    /// through. `AIR` in a world with no plants. One id for now, as `oak` is.
+    /// through. `AIR` in a world with no plants. The oak's: the one the land's
+    /// plants are asked for by.
     pub plant: BlockId,
+    /// The saplings of the other kinds of a wood (`docs/BIOMES.md` §7.5), plants as
+    /// the oak's is; `AIR` where a registry has none.
+    pub other_plants: [BlockId; 5],
     /// The torch on each of the faces of [`TORCH_FACES`], in that order: found
     /// by the ray and walked through, as the sapling is.
     /// [`NO_TORCHES`](Self::NO_TORCHES) for a world that has none.
@@ -111,9 +124,17 @@ pub struct TerrainBlocks {
 impl TerrainBlocks {
     /// The block a wood standing on a wide cell shows at the block row `y`: leaves in
     /// its crowns, trunks under them.
-    fn of_a_stand(self, stand: wood::Stand, y: i32) -> BlockId {
+    fn of_a_stand(self, stand: wood::Stand, wood: Option<&wood::Wood>, y: i32) -> BlockId {
         let plain = (self.grass, self.grass);
-        let (log, leaves) = self.oak.map_or(plain, |oak| (oak.log, oak.leaves));
+        let kind = match stand.whose {
+            wood::Whose::Kind(kind) if kind > 0 => wood.and_then(|w| w.blocks.get(kind as usize)),
+            _ => None,
+        };
+        let (log, leaves) = match (kind, self.oak) {
+            (Some(tree), _) => (tree.log, tree.leaves),
+            (None, Some(oak)) => (oak.log, oak.leaves),
+            (None, None) => plain,
+        };
         if y < stand.from {
             log
         } else {
@@ -156,6 +177,10 @@ impl TerrainBlocks {
             }),
             loose: LOOSE.map(|it| registry.id_of(it.block).unwrap_or(id("cubara:soil"))),
             plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
+            other_plants: OTHER_PLANTS.map(|name| {
+                let sapling = registry.id_of(&format!("cubara:{name}"));
+                sapling.unwrap_or(BlockId::AIR)
+            }),
             torches: TORCH_FACES.map(|(face, _)| {
                 let floor = registry.id_of("cubara:torch");
                 let torch = floor.and_then(|floor| registry.torch_on(floor, face));
@@ -201,7 +226,20 @@ impl TerrainBlocks {
 
     /// Whether `block` is a plant: there to be seen and dug, not stood on.
     pub fn is_plant(self, block: BlockId) -> bool {
-        block != BlockId::AIR && block == self.plant
+        self.plant_name(block).is_some()
+    }
+
+    /// The name of the plant `block`, which is also the name of the picture it is
+    /// drawn with; `None` for a block that is no plant.
+    pub fn plant_name(self, block: BlockId) -> Option<&'static str> {
+        if block == BlockId::AIR {
+            return None;
+        }
+        if block == self.plant {
+            return Some("oak_sapling");
+        }
+        let at = self.other_plants.iter().position(|&p| p == block)?;
+        Some(OTHER_PLANTS[at])
     }
 
     /// The face of the block that holds it which the torch `block` is on;
@@ -2075,7 +2113,7 @@ impl WorldGen {
             ground.stands = (0..cells * cells)
                 .map(|k| {
                     let [x, z] = [x0 + k % cells * step, z0 + k / cells * step];
-                    let share = || woods.wooded(x + step / 2, z + step / 2);
+                    let share = || woods.wooded_over([x, z], step);
                     woods.stand_over([x, z], step, ground.tops[k as usize], share)
                 })
                 .collect();
@@ -2183,7 +2221,8 @@ impl WorldGen {
         // ground's top stores ground, and the wood over that top is kept beside it
         // (`AnisoChunk::with_stands`).
         if let Some(stand) = ground.stand(at).filter(|_| y > top) {
-            return (y <= stand.top).then(|| rocks.blocks.of_a_stand(stand, y + v - 1));
+            return (y <= stand.top)
+                .then(|| rocks.blocks.of_a_stand(stand, self.wood(), y + v - 1));
         }
         if y > top {
             return None;
@@ -2527,7 +2566,7 @@ impl WorldGen {
         });
         let mut trees = grows as f32 / columns.len() as f32;
         if self.wood.is_some() {
-            trees *= self.wooded(x0 + w / 2, z0 + w / 2) as f32 / 1000.0;
+            trees *= self.wooded_over([x0, z0], w) as f32 / 1000.0;
         }
         columns.sort_unstable_by_key(|&(c, z, x)| (c.top, z, x));
         let worn = |&(c, z, x): &(Column, i32, i32)| wears(x, z, biome::Place::from(&c));
@@ -3023,7 +3062,7 @@ impl WorldGen {
             .max()
             .flatten();
         let (ground, water_top) = this.river_cell_top(x0, z0, w, top, dry_water);
-        let share = || this.wooded(x0 + w / 2, z0 + w / 2);
+        let share = || this.wooded_over([x0, z0], w);
         let top = this
             .stand_over([x0, z0], w, ground, share)
             .map_or(ground, |stand| stand.top);
@@ -3394,6 +3433,12 @@ impl WorldGen {
         let side = w.max(1);
         // How thickly a cell is wooded that goes by its share: summed over its samples.
         let by_share = self.wood.is_some() && w > 2 * wood::SQUARE;
+        // (The land is asked once, in the middle: the widest cells are narrower than it.)
+        let stocked = if by_share {
+            self.stocked_over([x0, z0], w)
+        } else {
+            wood::Stocked::default()
+        };
         let wooded = std::cell::Cell::new(0);
         let water = std::cell::Cell::new(None);
         // Inland water (over the sea) in a sampled cell: how many of the cell's samples
@@ -3414,7 +3459,7 @@ impl WorldGen {
                 if (x0..x0 + side).contains(&x) && (z0..z0 + side).contains(&z) {
                     inside.set(inside.get() + 1);
                     if by_share && self.carries_a_wood(&column) {
-                        wooded.set(wooded.get() + self.wooded(x, z));
+                        wooded.set(wooded.get() + self.grown_in(stocked, x, z));
                     }
                     // A river's water is the cell's as a whole, below.
                     if side == 1 || column.flow == 0 || n < w {
@@ -4178,7 +4223,10 @@ impl WorldGen {
                     let land = ground.tops[i] - origin[1];
                     // The block the whole stored row would hold: by its highest row.
                     let end = origin[1] + land.div_euclid(v) * v + v - 1;
-                    (local(ground.tops[i]), rocks.blocks.of_a_stand(stand, end))
+                    (
+                        local(ground.tops[i]),
+                        rocks.blocks.of_a_stand(stand, self.wood(), end),
+                    )
                 }
                 None => (NO_STAND, BlockId::AIR),
             })
@@ -4441,6 +4489,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            other_plants: [cubara_voxel::BlockId::AIR; 5],
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,
@@ -4727,6 +4776,7 @@ pub(crate) mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            other_plants: [cubara_voxel::BlockId::AIR; 5],
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,

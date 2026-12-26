@@ -1,0 +1,8 @@
+Material(
+    name:   "cubara:birch_plank",
+    solid:  true,
+    faces:  All("birch_plank"),
+    shapes: [Full],
+    hardness: Some(90),
+    tool: Some(Axe),
+)

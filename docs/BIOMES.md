@@ -229,6 +229,11 @@ nearest points and `L` the distance between them. A square that could hold a tre
 from one half at the border to nothing at `margin = 240`. So its density and its kinds change together, over about 3 km on either side: twenty
 minutes of walking from the last spruce to the first oak without one. Below a tree line the squares thin out over the last 160 blocks.
 
+**As built** (`Biomes::among`). Below the line where trees end they thin out over 240 hundredths of a degree, 160 blocks up a slope or some three kilometres of
+plain, to 15 in 100 of what the land has; over it the meadow's own low spruces stand, fewer and fewer, and 80 blocks up the last is gone. A quad wider than
+16 asks for the middle of it, and with a draw of its own it follows one land or the other: so the far wood changes its colour over the belt as the near one
+changes its trees.
+
 **A chunk asks once.** The cells round the points are convex, and mixing stays between what it mixes. A chunk has 3 x 3 points of the lattice. If the extremes of
 their air (coldest and warmest, driest and wettest) have one nearest point under every bend there can be, every column in the chunk has it, and nobody makes the
 bend. Else the bend is made at the nine points and they are asked again; only where a border truly runs does each column ask. Of 4,224 chunks round 32 borders 3,465 ask
@@ -261,22 +266,22 @@ Biome(
     ground: (top: "cubara:savanna_grass", sub: "cubara:soil", sub_depth: 3),
     patch:  None,                                // or Some((block: "cubara:mud", share: 500))
     bed:    "cubara:sand",                       // the ground under water
-    trees:  (share: 30, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
+    trees:  (share: 35, groves: 120, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
 )
 ```
 
 | Biome | Point: °C, wetness | Top | Under it | Bed | Squares with a tree | Trees, by weight |
 |---|---|---|---|---|--:|---|
-| Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 0 | |
-| Taiga | 0, 550 | **podzol**, four tenths moss | soil 3 | gravel | 600 | spruce 9, birch 1 |
-| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
-| Grassland | 12, 380 | grass | soil 4 | gravel | 12 | oak 3, birch 1 |
-| Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 0 | |
-| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 30 | acacia |
+| Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 4 | spruce, low |
+| Taiga | 0, 550 | **podzol**, four tenths moss | soil 3 | gravel | 700 | spruce 9, birch 1 |
+| Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 360 | oak 4, birch 1, giant 1 |
+| Grassland | 12, 380 | grass | soil 4 | gravel | 20, in a grove 380 more | oak 3, birch 1 |
+| Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 2 | oak |
+| Savanna | 26, 420 | **golden grass**, green in the wet half of the year (`SEASONS.md` §5.3) | soil 3 | sand | 35, in a group 120 more | acacia |
 | Desert | 22, 60 | **sand** | sand 4 | sand | 0 | |
-| Rainforest | 26, 850 | **full green grass** | soil 5 | gravel | 750 | jungle tree 4, giant 1 |
+| Rainforest | 26, 850 | **full green grass** | soil 5 | gravel | 800 | jungle tree 14, giant 1 |
 | Swamp | 16, 1,500 | grass, half **mud** | mud 3 | mud | 180 | oak 3, birch 2 |
-| Alpine meadow | above the trees | **pale grass** with tiny flowers | soil 1 | gravel | 0 | |
+| Alpine meadow | above the trees | **pale grass** with tiny flowers | soil 1 | gravel | 60 | spruce, low, to 80 blocks over the line |
 
 All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
 `patch` has no noise of its own: it stands where the smaller octaves of the temperature's bend (§6.3: 256, 64 and 24 blocks, weighing 3, 3 and 1) are over the value
@@ -357,37 +362,47 @@ sand and the gravel are those of the canyons.
 
 Each has an item of the same name (`PHASE2_ARCHITECTURE.md` §4.2). The five new trees add a log, leaves and planks each. A log makes four planks
 in the colour of its own cut face and burns like oak: five recipes, five plank blocks that dig like the oak's. A recipe that asks for planks takes
-every kind, mixed too: an item file may name a `group` ("cubara:planks"), and a recipe's key may name a group where it names an item now. So the bench,
+every kind, mixed too: an item file may name a `group` ("cubara:planks", "cubara:logs"), and a recipe's key may name a group where it names an item now, as may what a
+furnace takes (any log makes charcoal). So the bench,
 the sticks and the wooden pick need no recipe of their own for each tree.
 
 ### 7.5 The six trees
 
 ```ron
-Structure(
-    name:      "cubara:spruce",
-    trunk:     (block: "cubara:spruce_log", heights: (10, 13, 16), width: 1),
-    canopy:    (block: "cubara:spruce_leaves", radius: 3, from: 15, shape: Cone),   // from: per cent of the trunk that is bare
-    grows_on:  ["cubara:podzol", "cubara:grass", "cubara:alpine_grass"],  // one to 12 blocks
-    deciduous: false,
-)
+// assets/structures/acacia.ron, one of its three forms
+(
+    share: 40, trunk: (6, 7), ragged: 350, grains: [31, 77, 250],
+    bunches: [((5, 8, 2), (12, 2, 11)), ((4, 10, 2), (7, 1, 6)), ((-8, 4, -3), (8, 2, 7))],
+    boughs:  [((0, 0, 0), (3, 3, 1)), ((0, -1, 0), (-3, 1, -1))],
+),
 ```
 
-| Tree | Trunk | Crown | Colours (trunk; leaves) | In winter |
-|---|---|---|---|---|
-| **Oak** | 5, 6 or 7 high | radius 3 from halfway up: round, wide, low (`Blob`, today's rule) | as today; (54, 102, 44) | bare |
-| **Birch** | 8, 9 or 10, slim | radius 2 from halfway: a tall narrow column, rounded on top (`Tall`) | white (214, 210, 198) with short dark dashes; light yellow green (118, 156, 70) | bare |
-| **Spruce** | 10, 13 or 16 | radius 3 from low on: a cone of tiers, each narrower than the one below, a tip of one block (`Cone`) | dark brown (72, 52, 38); blue green (40, 76, 62) | green |
-| **Acacia** | 5, 6 or 7 | radius 4, only at the top: a flat plate two blocks thick (`Flat`) | grey brown (112, 98, 84), cut face orange; olive (128, 138, 60) | green |
-| **Jungle tree** | 12, 15 or 18, bare | radius 4 in the upper third (`Blob`) | green brown (98, 84, 54); deep full green (36, 118, 40) | green |
-| **Giant tree** | 22, 26 or 30, **2 x 2** | radius 5 in the upper two fifths (`Blob`) | red brown (124, 70, 48) with deep upright grooves; dark warm green (62, 94, 44) | green |
+| Tree | Tall, in blocks | Crown | Colours (bark; leaves) |
+|---|---|---|---|
+| **Oak** | 9 to 23 | round and wide (below) | as today; (54, 102, 44) |
+| **Birch** | 13 to 24 | slim and loose: clouds on alternate sides of the stem under a round top, and twigs of leaves that hang two to five blocks down | white (224, 220, 210) with short dark dashes; fresh light green (112, 164, 80) |
+| **Spruce** | 14 to 34 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | mid brown scales (126, 97, 73); blue green (40, 80, 66) |
+| **Acacia** | 11 to 18 | two or three flat plates, each on its own bough of a trunk that forks, together up to 20 wide | grey with furrows (142, 128, 112), cut face orange; olive (108, 134, 54) |
+| **Jungle tree** | 19 to 38 | a wide round roof on boughs over a long bare trunk on roots; strands of leaves hang from it | grey brown with moss (156, 140, 110); deep full green (44, 114, 42) |
+| **Giant** | 37 to 50, on **2 x 2** logs | a trunk bare for 18 to 24 blocks on wide roots; over it clouds of leaves one over the other under a round top, the lower ones on boughs | red brown with deep upright grooves (178, 116, 84); dark warm green (66, 100, 44) |
 
-- `TreeShape` gets `Tall`, `Cone` and `Flat` in `tree_shape.rs`, the one shape rule for blocks and models. The shape is integer and symmetric.
-  A trunk of 2 x 2 counts distances from its middle, in half blocks.
-- **Three heights a kind**, not a range: every height is a model, and a model is a draw.
+- A tree is **data**, as the oak of a wood is: a few forms of crown, each some bunches of leaves on a trunk of its own height, each form in three outlines.
+  No shape stands in the code, so another tree is another file. All numbers PROVISIONAL.
+- **Boughs and roots** are short lines of logs that belong to a crown. Without them an acacia's plates and a jungle tree's clouds float: leaves that
+  hang beside a trunk need something to hang on. A bough's logs lie face to face, never corner to corner. They are a block of their own with bark all round
+  (`*_bough`), since a log lies with its cut face up; it gives the log.
+  What they add to a tree near by, its faces merged one kind of tree at a time outside the engine [C]: 13 to 28 logs and 98 to 182 triangles to an acacia of 380 to 702, 24 to 57 logs
+  and 16 to 86 triangles to a jungle tree of 718 to 1,706, 48 to 87 logs and 40 to 68 triangles to a giant of 2,026 to 2,922. A birch is 206 to 586 triangles, a spruce 502 to 1,472.
+- **A tip, and a strand that hangs free**, is a bunch one block wide. The rule that drops loose leaves takes two blocks off its end, so it is written two longer.
+- **A birch's crown is closed** (`closed` in its file): what would be a window in a side of it, up to two cells wide, is filled, so a hole is only at
+  its edge. Seen from the side two such windows were two eyes.
+- A crown reaches 11 blocks at most, so a chunk asks the squares within that; a wide trunk turns about its own middle.
+- **The barks are drawn light**: a trunk stands in the shade of its crown and shows a tenth of its texture's light there. As dark as real bark they were nearly
+  black (measured: 3 to 11 in 100 of the light of the ground beside them).
 - `density` goes out of the structure: how many there are is the biome's.
+- Each kind has its sapling, by the oak's rules. None grows before #375.
 - `grows_on` is a list since step 4: a sapling of the oak goes on the turf of every land and on podzol, on no rock, sand, gravel, mud or bare soil. In a world with
   biomes it is asked for saplings only; where the generator plants trees is the biome's.
-- The registry refuses a crown radius over 5, a trunk wider than 2, and a tree that reaches more than 8 blocks out of its own square.
 
 **The oak of a wood, as built** (step 1: `assets/structures/forest_oak.ron`, `voxel/src/crowns.rs`). One round crown on one kind of trunk, a thousand times
 over, was green drums on posts. So the oak of a wood is **seven forms of crown, each written down as a few balls of leaves**: small ones on trunks of 6 or 7,
@@ -492,8 +507,11 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
 2. The square follows the biome of its trunk's column, or near a border now and then the one across it (§6.3). So a walk from a taiga into a giant forest
    shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
-   clearings, and the grassland has small woods.
-4. The kind goes by the weights, the height is one of its three (the oak's: §7.5). Where a wood is thin only the small crowns stand.
+   clearings. **Open land may have `groves` too**: over the thickest tenth of that noise, in places some 200 blocks wide, so many more of its 1,000
+   squares hold one. So a meadow has small woods with lone trees between them, and a savanna groups of acacias, never a wood.
+4. The kind goes by the weights, and how large it is by where it stands (`Stature`): in the thick of a wood every crown of its kind, at its edge only the small ones, over
+   the tree line the smallest. **Alone in open land** (a land with under 200 in 1,000) it is broad, and now and then the largest there is: a lone oak in a meadow
+   is one of the wood's own, not the small one of today.
 5. As now: not where a cave opened the ground or water stands, and only on a block of `grows_on`. New: not where the ground steps 2 or more (#359); and in a
    canyon only on its lush floor, not on a ledge of its wall or on what lies loose under it (`wood::grows_on`).
 
@@ -541,6 +559,10 @@ fewer trees.
 **As built** (step 1, #364). The first two levers are in, the third is not.
 
 - **Boxes from level 1 on**, in the leaves' own texture, as many as the outline of the crown asks (`Crown::boxes_within`): with its trunk a tree is some 50
+  A spruce's skirts lie a block thick, so its boxes are sought row by row (`skirts` in its file): looked through two rows at a time, the tallest was 34
+  hundredths off its outline, now 22. At most 8 boxes a crown. **Within 12 hundredths near by are oak, acacia and birch**; a giant is up to 17, a jungle
+  tree and a spruce up to 23, and more boxes would be faces on every far tree [M]. All kinds are within 25 further out.
+- **A far wood of spruces is darker than its needles** (`far_colour: 82`, PROVISIONAL): a square lies in the open light and a near spruce shades itself.
   triangles at level 1 and some 30 at level 2, and no tree is drawn as a model of its blocks.
 - **Fewer triangles a crown.** Two thirds of the first version's were small faces: every leaf had its own light and its own shade in the corners, so
   nothing merged. A leaf now has one shade a face, by how deep it sits (`leaf_ao`), and one of two lights: in the open, or under other leaves (`leaf_light`). And
@@ -551,10 +573,13 @@ fewer trees.
   (about 0.87), those to 512 half of it (about 0.91), and the square is 1. The three brightnesses are of the shade in the corners alone and are rough.
 - **The shade under the crowns** (`under_a_roof`, `wood_shade.rs`). Under three leaves or more the ground lies in the shade, as light at the trunk as at the
   edge of the crown, with the sun on it wherever there are fewer over it. By the rule of `LIGHT.md` alone it was full daylight or, between the trunks, a black
-  cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. Levels 1 and 2 give their ground the mean of the same shade, so nothing
-  jumps at a ring; under standing squares no ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the
-  side they have everywhere: a level of light less a block, as rock has it there, was a black hole in a green hillside. The cells inside a standing square have
-  the shade too: to the coarse levels' light they were a cellar, and the slope beside a square had soot in its corners.
+  cellar. It is a rule of the picture, not of the world: no animal and no crop reads it. **The leaves let that daylight down to the land** (`drawn_light`), or to the
+  first block in its way, however tall the trees are: light that loses a level a block goes out 14 blocks under the top of a crown, which will do for an oak, and the
+  floor of a rainforest and the feet of the giants were black. So a house under the giants has light at its windows and none under its roof, and so has one
+  that stands where the trees were felled. Levels 1 and 2 give their ground the mean of the same shade, so nothing jumps at a ring; under standing squares no
+  ground is drawn. A felled tree leaves none. Where standing squares end at a node that draws trees, their side is the side they have everywhere: a level of
+  light less a block, as rock has it there, was a black hole in a green hillside. The cells inside a standing square have the shade too: to the coarse levels'
+  light they were a cellar, and the slope beside a square had soot in its corners.
 - **A row of level 3 keeps its ground.** A stored row there is four blocks and holds one block. The row with the ground's top in it holds the ground, and
   the wood over that top is kept beside it, as the water over a column is (`AnisoChunk::with_stands`). Handed to the wood whole, it took up to three rows of the
   ground with it, and a side of a hill showed trunk where it has soil.
@@ -619,7 +644,10 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
   1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points are the columns' own, 256 blocks apart, up to quads of 128; two quads apart beyond: at most
   some 20 x 20 points. The rain shadow goes by heights four points apart, near and far (`ClimateRules::relief`): reading them is nearly all a view costs.
-- **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.3).
+- **Trees that are no longer drawn one by one** tint the ground by one mix of kinds, that of all lands without a wood (`weights_in_the_open`), as much as trees stand on it.
+  By each surface's own mix was the plan; the tint is a few hundredths of a far top, and nobody sees which tree it is of. A wood is not tinted: it stands there in its leaves (§8.3).
+- **The colours of the woods** are a table beside the grounds' (`far_wood::row_of`): six kinds of tree with four greens and the dark under their crowns, and one row a land, the mean of its
+  own mix. They are no surfaces, so they take none of the 32.
 
 ## 11. Cost
 
@@ -649,6 +677,24 @@ another eye and on another of GitHub's machines, it was 0.86 to 1.36 ms (+59%), 
 in a wood here was not looked into. Two things pay for part of it: a job works out the trees over its columns once, and the mesher reads each block once. Timed there beside
 the old mesher in the same program, that took 7 to 12% off the job of a chunk or a node without a wood and 8 to 13% off one in a wood; a far patch meshes no blocks and
 gains nothing. What is left at level 0 is leaves; the third lever, fewer trees, would take it off.
+
+**Step 5, as counted**: the woods of five lands beside the same ground without trees and beside the oak wood of step 1, on one thread of GitHub's Linux, the fastest of
+three. (The giant forest had 650 trees in 1,000 squares then, and has 360 now.) A column is what stands over 16 x 16 blocks at level 0, 32 x 32 at level 1 and 64 x 64 at level 2, the mean of 25.
+
+| ms for a column (its faces): bare / oaks / its own | Level 0 | Level 1 | Level 2 |
+|---|--:|--:|--:|
+| Rainforest | 1.2 / 1.2 / **2.3** (182 / 242 / 534) | 2.4 / 2.0 / **2.7** (279 / 328 / 352) | 5.8 / 4.4 / **6.1** (519 / 589 / 580) |
+| Giant forest | 3.0 / 6.2 / **7.8** (303 / 746 / 1,125) | 9.3 / 11.2 / **11.2** (415 / 467 / 468) | 14.6 / 16.0 / **16.3** (589 / 645 / 649) |
+| Taiga | 1.9 / 1.7 / **3.5** (317 / 510 / 709) | 4.4 / 2.4 / **4.9** (394 / 445 / 444) | 10.3 / 5.8 / **10.9** (574 / 636 / 633) |
+| Grassland, a grove | 6.2 / 13.2 / **9.4** (231 / 808 / 323) | 21.8 / 28.1 / **25.9** (388 / 463 / 410) | 37.6 / 41.6 / **41.5** (541 / 659 / 568) |
+| Savanna | 1.6 / 2.5 / **2.5** (325 / 914 / 397) | 3.3 / 3.1 / **3.5** (444 / 482 / 445) | 7.1 / 6.9 / **7.6** (576 / 645 / 578) |
+
+- **At level 0 a wood of a land costs 1.9 to 2.6 times its bare ground**, above the 1.5 that was aimed at, and above the 1.65 of the oaks at the wood eye: the crowns are
+  larger and the trees two to four times as tall, so more chunks hold leaves. From level 1 on it is 1.05 to 1.2 times. The lever is the third of §8.3, fewer trees.
+- **A far patch** of quads of 8, 16 and 32 costs what it did (within a tenth, the savanna's a quarter more at 32). **One of quads of 64 with open land in it takes 0.5 s and not
+  0.14**: of 262,144 squares four in five ask for the land they stand in, at 1.4 µs each, since a land with a rainforest somewhere has room for 800 trees in 1,000 squares.
+  There are some five of those round an eye. The lever is to know of a whole quad which lands can stand in it (`Biomes::certain`), and not to ask square by square.
+- **A frame** is measured with `--bench wood --biomes on` (at the place of `wood_eye`, in the lands' own wood). Pending (lead).
 
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
@@ -788,9 +834,16 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 4 | `a_patch_has_its_share`, `a_land_wears_its_patches` | the table of shares is wrong, or no land reads its patch |
 | 4 | `a_biome_is_the_same_from_every_question` (one column, a chunk's tile, a far patch's quads of 16) | the near and the far go by another air |
 | 4 | `a_rule_is_asked_only_where_it_can_hold` (counted) | every column pays for the bend |
-| 5 | `species_change_gradually_across_a_border` (from a tenth to nine tenths over 2,000 blocks or more) | the belt shrinks to a line |
+| 5 | `species_change_gradually_across_a_border` (half and half where two lands meet, a tenth some 190 hundredths of a degree on, none past 240) | the belt shrinks to a line |
 | 5 | `a_recipe_takes_any_plank` (each kind, and two kinds mixed) | a bench can be made of oak only |
-| 5 | `no_tree_above_the_tree_line`, `a_giant_tree_stays_in_reach` (8 blocks out of its square) | a tree on a white top; a crown cut off |
+| 5 | `no_tree_stands_high_above_the_tree_line`; `the_trees_of_every_land_stand` (six places: each kind grows somewhere, its trunk whole to the ground under all four of its columns, the same from a chunk and from one block) | a tree on a white top; a giant that stands on air; a trunk cut by a neighbour's bough |
+| 5 | `open_land_has_groves_and_lone_trees` (the grassland has woods with open land between them, the savanna never one) | the groves are gone, or fill the land |
+| 5 | `the_foot_of_a_tall_tree_is_no_cellar`, `a_closed_roof_of_leaves_is_not_one_of_stone`; `an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light` | a rainforest whose floor is black, or black by the chunk where its crowns close; a platform under a giant that leaves the old light below it |
+| 5 | `a_house_where_trees_were_felled_is_dark`, `a_stone_in_the_place_of_a_bough_changes_no_light` | daylight in a room without windows, where a crown was; a shade that comes only when a chunk happens to be lit anew |
+| 5 | `every_kind_of_face_survives_the_packing` (each of the 62 colours of a far wood) | from the second kind of tree on every far wood was one dark colour |
+| 5 | `a_closed_crown_has_no_window_in_its_sides` | two dark holes in a birch, like eyes |
+| 5 | `every_kind_of_tree_has_its_outline_from_afar`, `a_tree_of_every_kind_has_the_next_forms_outline` (pinned where each kind was measured) | a tree that changes shape at a ring, unseen because only the oak was asked |
+| 5 | `a_far_wood_of_a_dark_kind_is_drawn_darker` | a far spruce wood lighter than the near one |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (8 worlds; it sets `SPRING`) | no oasis, or one round every corner (over 99%) |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
@@ -820,8 +873,10 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Straw and needles give soil when he digs them, mud gives mud | each gives itself | `drops:` in the block files |
 | A valley or a canyon belongs to the land it is cut into | its own land down there, a little warmer | `still_air` in `wears.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
+| Giants stand wide apart, one in every seventeen squares, their trunks bare for some twenty blocks, with few oaks and birches between them | a forest of nothing but giants | `giant_forest.ron` |
+| A few low spruces stand on the lower edge of the alpine meadow, and one now and then on the tundra | bare from the tree line on | `alpine_meadow.ron`, `tundra.ron` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
-| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); in the jungle a giant up to 32 on a trunk of four logs | the small trees of today | `assets/structures/` |
+| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); a jungle tree up to 36, a spruce up to 34, a giant up to 51 on a trunk of four logs | the small trees of today | `assets/structures/` |
 | Every kind of wood gives planks of its own colour, and a recipe takes any of them | the same planks from every tree | the item files, `group:` in the recipes |
 | From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `wood.rs` |
 | In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
@@ -844,8 +899,8 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 - **Falling sand and gravel.** They should fall in the end, as in the classic game. It is a change to the simulation, not to the land; the list of things that will
   happen (`SEASONS.md` §8.1) is its home.
 - **Snow, ice, autumn, rain.** The seasons'. **Animals and villages** by biome: later blocks, that read the biome from `surface_at`.
-- **A colour of grass that slides from place to place.** #365 chose a block for each climate instead. **Crooked trunks and hanging branches**: a tree is one rule of two
-  distances and a height.
+- **A colour of grass that slides from place to place.** #365 chose a block for each climate instead. **Crooked trunks.** (Boughs and hanging leaves were on this list and are
+  in since step 5: five kinds with one round crown each differed in colour and little else, §7.5.)
 - **Cold and heat for the player**: *"geen kou en warmte effecten"*.
 
 **Where this differs from the issues**, for whoever builds from them:

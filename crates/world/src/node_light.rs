@@ -2,7 +2,7 @@
 //! its lattice and one round it, how much daylight and lamp light is there,
 //! and what the level above shows at that place.
 //!
-//! Level 0 has a solve ([`chunk_light`]), the coarse levels a formula over the
+//! Level 0 has a solve ([`drawn_light`]), the coarse levels a formula over the
 //! tops they draw ([`coarse_sky`]). Both are functions of the snapshot, so a
 //! node's light is the same whoever meshes it and in whatever order, and two
 //! nodes say the same of a cell they both read: no seam where they meet.
@@ -38,7 +38,7 @@ use cubara_voxel::{
 };
 
 use crate::coarse_light::{coarse_sky, CellTop};
-use crate::light::{chunk_light, FactsCache, LandTops, LightRoom};
+use crate::light::{drawn_light, FactsCache, LandTops, LightRoom};
 use crate::mesh::NeighbourBlocks;
 use crate::node::NodeKey;
 use crate::wood_shade::mean_level;
@@ -166,7 +166,7 @@ pub(crate) fn node_light<'a>(around: Around<'a>, land: &FactsCache) -> NodeLight
     let (world, coord) = (around.world, around.node.chunk_origin());
     // The room a solve works in is made for this chunk alone: 80 KB to clear,
     // against a job of a millisecond.
-    let light = chunk_light(world, land, coord, &mut LightRoom::default());
+    let light = drawn_light(world, land, coord, &mut LightRoom::default());
     let uniform = match (&light.sky, &light.block) {
         (Channel::Uniform(sky), Channel::Uniform(block)) => Some((*sky, *block)),
         _ => None,

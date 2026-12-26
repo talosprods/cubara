@@ -206,6 +206,10 @@ pub struct ItemDef {
     /// of the same name.
     #[serde(default)]
     pub places: Option<String>,
+    /// What this is one of, by name: `cubara:planks`, `cubara:logs`. A recipe that names the
+    /// group takes any item of it, and several kinds at once.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// How long a dropped item survives before it despawns (§10.5).
@@ -302,6 +306,7 @@ struct Entry {
     burn_ticks: Option<u32>,
     rarity: Rarity,
     places: Option<String>,
+    group: Option<String>,
 }
 
 /// Which items exist, and the runtime ids assigned to them.
@@ -390,6 +395,7 @@ impl ItemRegistry {
             burn_ticks: None,
             rarity: Rarity::Common,
             places: None,
+            group: None,
         }];
         let mut by_name = HashMap::new();
         by_name.insert("cubara:none".to_string(), ItemId::NONE);
@@ -407,6 +413,7 @@ impl ItemRegistry {
                 burn_ticks: def.burn_ticks,
                 rarity: def.rarity,
                 places: def.places,
+                group: def.group,
             });
         }
 
@@ -415,6 +422,18 @@ impl ItemRegistry {
 
     pub fn id_of(&self, name: &str) -> Option<ItemId> {
         self.by_name.get(name).copied()
+    }
+
+    /// Every item a recipe takes that asks for `name`: that item, or all of the group of
+    /// that name ([`ItemDef::group`]), in the order of their ids. Empty for neither.
+    pub fn takes(&self, name: &str) -> Vec<ItemId> {
+        if let Some(id) = self.id_of(name) {
+            return vec![id];
+        }
+        let ids = (0..).map(ItemId).zip(&self.entries);
+        ids.filter(|(_, e)| e.group.as_deref() == Some(name))
+            .map(|(id, _)| id)
+            .collect()
     }
 
     pub fn name_of(&self, id: ItemId) -> Option<&str> {
@@ -537,6 +556,7 @@ mod tests {
                 burn_ticks: None,
                 rarity: Rarity::Common,
                 places: None,
+                group: None,
             },
         )
     }

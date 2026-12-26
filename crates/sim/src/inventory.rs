@@ -194,6 +194,7 @@ mod tests {
                     burn_ticks: None,
                     rarity: Rarity::Common,
                     places: None,
+                    group: None,
                 },
             )
         };

@@ -367,6 +367,7 @@ fn plain_surfaces(registry: &BlockRegistry) -> Surfaces {
                 bed: "cubara:soil".into(),
                 trees: TreesDef {
                     share: 1,
+                    groves: 0,
                     mix: vec![("cubara:oak".into(), 1)],
                 },
             };

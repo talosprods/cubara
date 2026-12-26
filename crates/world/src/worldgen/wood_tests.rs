@@ -1,5 +1,6 @@
 //! The four tests of `docs/BIOMES.md` §15, step 1, but for the drawn one.
 
+use super::climate::Climate;
 use super::wood::{Wood, SQUARE};
 use super::*;
 use crate::far::{generate_with, PatchKey, WithTrees, PATCH_QUADS, TOPS_SIDE};
@@ -14,14 +15,14 @@ pub(super) fn forest() -> Wood {
         StructureRegistry::load(&assets.join("structures")).expect("assets/structures");
     let biomes =
         BiomeRegistry::load(&assets.join("biomes"), &registry, &structures).expect("assets/biomes");
-    Wood::giant_forest(&biomes, &structures.in_a_wood()).expect("a giant forest of oaks")
+    Wood::giant_forest(&registry, &biomes, &structures.in_a_wood()).expect("a giant forest of oaks")
 }
 
 fn blocks() -> TerrainBlocks {
     let mut blocks = super::tests::tree_blocks();
     if let Some(oak) = blocks.oak.as_mut() {
         let crowns = forest().crowns;
-        (oak.height, oak.canopy_radius) = (crowns.trunks(), crowns.reach());
+        (oak.height, oak.canopy_radius, _) = crowns.bounds_of(0);
     }
     blocks
 }
@@ -298,7 +299,8 @@ fn a_forest_covers_about_half_of_the_ground() {
     let [low, high] = [1, 9].map(|k| heights[heights.len() * k / 10]);
     assert!(high >= low + 4, "nine in ten stand {low} to {high} tall");
     // Of the giants fewer than a third as many among as many trees.
-    let giants = kinds.last().expect("crowns");
+    let oaks = crowns.forms().filter(|crown| crown.kind() == 0).count();
+    let giants = &kinds[oaks - 1];
     let of = [0, 1].map(|k| kinds.iter().map(|n| n[k]).sum::<i32>());
     assert!(
         giants[1] > 0 && 3 * giants[0] * of[1] < giants[1] * of[0],
@@ -345,7 +347,9 @@ fn a_canopy_is_its_trees() {
                     _ => None,
                 };
                 let canopy = set.canopy();
-                let there = canopy.and_then(|canopy| canopy.part([x, y, z]));
+                let there = canopy
+                    .and_then(|canopy| canopy.part([x, y, z]))
+                    .map(|p| p.0);
                 assert_eq!(there, want, "at {x} {y} {z}");
                 let shade = canopy.and_then(|canopy| canopy.shade([x, y, z]));
                 assert_eq!(shade.is_some(), !of.is_empty(), "at {x} {y} {z}");
@@ -449,6 +453,211 @@ fn a_far_patch_has_the_trees_of_its_open_quads() {
         seen += got.len();
     }
     assert!(seen > 200, "{seen} trees one by one");
+}
+
+/// The game's lands with the trees their files name.
+fn lands() -> (WorldGen, TerrainBlocks) {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let registry = BlockRegistry::load(&assets.join("blocks")).expect("assets/blocks");
+    let structures =
+        StructureRegistry::load(&assets.join("structures")).expect("assets/structures");
+    let biomes =
+        BiomeRegistry::load(&assets.join("biomes"), &registry, &structures).expect("assets/biomes");
+    let structures = structures.in_a_wood();
+    let wood = Wood::of_the_lands(&registry, &biomes, &structures).expect("the lands' trees");
+    let surfaces = biome::Surfaces::load(&assets, &registry).expect("grounds");
+    let world = World::new().with_biomes(std::sync::Arc::new(surfaces));
+    let blocks = TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry);
+    (world.with_wood(wood).worldgen().clone(), blocks)
+}
+
+/// The air of a land by the point of its file, moved so many hundredths of a degree
+/// towards warmer.
+fn air(t: i32, wet: i32, warmer: i32) -> biome::Air {
+    let climate = Climate {
+        t_sl: t + warmer,
+        amp: 1_500,
+        wet,
+        wet_amp: 0,
+        inland: 0,
+        lapse: 150,
+    };
+    biome::Air::at_height(&climate, SEA_LEVEL)
+}
+
+/// **The kinds of trees change slowly across a border** (`docs/BIOMES.md` §6.3): of the
+/// taiga and the giant forest beside it, half and half where they meet, and the other land's
+/// trees gone only 240 hundredths of a degree on. The warmth changes by some 5 in 100
+/// blocks, so that is over 4 km either side.
+#[test]
+fn species_change_gradually_across_a_border() {
+    let (gen, _) = lands();
+    let biomes = gen.surfaces().expect("grounds").biomes().clone();
+    let at = |warmer: i32| biomes.among(&air(0, 700, warmer));
+    let border = (0..2_000)
+        .find(|&w| at(w).own != at(0).own)
+        .expect("a border");
+    assert!((480..=500).contains(&at(border).strays), "{:?}", at(border));
+    assert!((480..=500).contains(&at(border - 1).strays));
+    let mut last = 500;
+    for further in (0..=400).step_by(20) {
+        let strays = at(border + further).strays;
+        assert!(
+            strays <= last && last - strays <= 60,
+            "{further}: {last} to {strays}"
+        );
+        last = strays;
+    }
+    // From half to a tenth takes four fifths of the belt, and then they are gone.
+    assert!(at(border + 150).strays > 100, "{:?}", at(border + 150));
+    assert_eq!(at(border + 400).strays, 0);
+}
+
+/// **A meadow has small woods, and lone trees between them**; a savanna has groups of
+/// acacias, and never a wood (`docs/BIOMES.md` §8.1).
+#[test]
+fn open_land_has_groves_and_lone_trees() {
+    let (gen, _) = lands();
+    let biomes = gen.surfaces().expect("grounds").biomes().clone();
+    let at = |square: [i32; 2]| biomes.among(&gen.air_over(square, SQUARE));
+    // Of the squares round a place in its land, out of the belts to others: how many there
+    // are, the most trees 1,000 of them would have, how many of 1,000 stand in a wood, and
+    // how many of 1,000 where no grove is have a tree.
+    let round = |[x0, z0]: [i32; 2]| {
+        let land = at([x0, z0]).own;
+        let (mut squares, mut thickest, mut woods, mut open, mut alone) = (0, 0, 0, 0, 0);
+        for k in 0..200 * 200 {
+            let [i, j] = [
+                x0.div_euclid(SQUARE) + (k % 200 - 100) * 3,
+                z0.div_euclid(SQUARE) + (k / 200 - 100) * 3,
+            ];
+            let of = at([i * SQUARE, j * SQUARE]);
+            if of.own != land || of.strays > 0 {
+                continue;
+            }
+            let thick = gen.wooded_over([i * SQUARE, j * SQUARE], SQUARE);
+            squares += 1;
+            thickest = thickest.max(thick);
+            woods += i32::from(thick >= 200);
+            if thick < 60 {
+                open += 1;
+                alone += i32::from(gen.drawn_in([i, j]).is_some());
+            }
+        }
+        println!(
+            "{squares} squares, at most {thickest}, {woods} in a wood, {alone} of {open} alone"
+        );
+        assert!(squares > 4_000, "a large land: {squares}");
+        [thickest, woods * 1000 / squares, alone * 1000 / open]
+    };
+    let [grove, woods, alone] = round([16710, 4282]);
+    assert!((300..=450).contains(&grove), "a meadow's groves: {grove}");
+    assert!((30..=200).contains(&woods), "{woods} of 1,000 in one");
+    assert!((8..=50).contains(&alone), "{alone} of 1,000 alone");
+    let [group, woods, alone] = round([41286, 24390]);
+    assert!((130..200).contains(&group), "a savanna's groups: {group}");
+    assert_eq!(woods, 0, "a wood of acacias");
+    assert!((15..=70).contains(&alone), "{alone} of 1,000 alone");
+}
+
+/// **Where trees end they thin out**: below the line fewer and fewer, over it a few low
+/// ones, and 80 blocks on none.
+#[test]
+fn no_tree_stands_high_above_the_tree_line() {
+    let (gen, _) = lands();
+    let biomes = gen.surfaces().expect("grounds").biomes().clone();
+    let at = |over: i32| {
+        let climate = Climate {
+            t_sl: 700,
+            amp: 800,
+            wet: 550,
+            wet_amp: 0,
+            inland: 0,
+            lapse: 150,
+        };
+        // (500 hundredths over what trees need, 150 less every 100 blocks.)
+        biomes.among(&biome::Air::at_height(&climate, SEA_LEVEL + 333 + over))
+    };
+    assert_eq!(
+        at(-200).thin,
+        1000,
+        "a whole wood 200 blocks under the line"
+    );
+    assert!((100..=200).contains(&at(-1).thin), "{:?}", at(-1));
+    assert!(!at(-1).stunted && at(2).stunted);
+    let thin: Vec<i32> = (-160..100).step_by(10).map(|over| at(over).thin).collect();
+    let falls = |part: &[i32]| part.windows(2).all(|w| w[0] >= w[1]);
+    assert!(falls(&thin[..16]) && falls(&thin[17..]), "{thin:?}");
+    assert_eq!(at(82).thin, 0, "no tree so high");
+}
+
+/// **Every tree of the lands is there whole**, whoever asks: in the chunk it stands in and
+/// in those beside it every block of it is what one block asked by itself is, its foot is
+/// in the ground on every side, and every kind grows somewhere.
+#[test]
+fn the_trees_of_every_land_stand() {
+    let (gen, blocks) = lands();
+    let wood = gen.wood().expect("trees").clone();
+    let oak = blocks.oak.expect("an oak");
+    // A rainforest, two forests of giants, a savanna, a grassland and a taiga.
+    let places = [
+        [-11007, 38586],
+        [5888, 28858],
+        [-34629, 27392],
+        [41286, 24390],
+        [16710, 4282],
+        [-42681, 1210],
+    ];
+    let mut seen = [0u32; 8];
+    for (place, [x0, z0]) in places.into_iter().enumerate() {
+        let square = [x0, z0].map(|v: i32| v.div_euclid(SQUARE));
+        for k in 0..900 {
+            let at = [square[0] + k % 30, square[1] + k / 30];
+            let Some(tree) = gen.tree_in_square(at) else {
+                continue;
+            };
+            let crown = wood.crowns.get(tree.look);
+            seen[crown.kind()] += 1;
+            // A few of each kind whole, and every third in the rainforest, where the bough of
+            // one tree lies across the trunk of another; and the foot of every wide trunk:
+            // only on a slope does one of its four columns begin lower than the rest.
+            let few = k % 9 == 0 && seen[crown.kind()] <= 12;
+            let whole = few || (place == 0 && k % 3 == 0);
+            if !whole && crown.width() == 1 {
+                continue;
+            }
+            let trees = gen.trees_near(tree.x.div_euclid(16), tree.z.div_euclid(16), blocks);
+            let wide = crown.width();
+            for i in 0..wide * wide {
+                let [x, z] = [tree.x + i % wide, tree.z + i / wide];
+                let ground = gen.surface_height(x, z);
+                let of = wood.blocks[crown.kind()];
+                let one = gen.trees_over(x, z, blocks);
+                let top = [ground + 4, tree.base + tree.height][usize::from(whole)];
+                for y in ground + 1..top {
+                    let there = gen.tree_block_at(&one, x, y, z, oak);
+                    assert_eq!(there, Some(of.log), "{:?} at {x} {y} {z}", tree.look);
+                    if [x, z].map(|v| v.div_euclid(16))
+                        == [tree.x, tree.z].map(|v| v.div_euclid(16))
+                    {
+                        assert_eq!(gen.tree_block_at(&trees, x, y, z, oak), there);
+                    }
+                }
+            }
+        }
+    }
+    println!("trees by kind: {seen:?}");
+    let grown = wood
+        .crowns
+        .all()
+        .iter()
+        .map(|c| c.kind())
+        .max()
+        .expect("kinds");
+    assert!(
+        (0..=grown).all(|k| seen[k] > 0),
+        "a kind that grows nowhere: {seen:?}"
+    );
 }
 
 /// **On a mountain no tree stands where the ground steps two blocks** (`docs/BIOMES.md`

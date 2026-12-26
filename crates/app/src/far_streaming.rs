@@ -3225,6 +3225,13 @@ mod tests {
         assert_eq!(cubara_render::far::LUSH, far::LUSH);
         let closer = cubara_render::far::LUSH_TREES;
         assert_eq!(closer, cubara_world::LUSH_TREES as f32);
+        // The colours of the woods: a row each green of a kind of tree, and one a land.
+        use cubara_world::{far_wood, wood::Whose};
+        let kinds = cubara_render::far::KINDS_OF_TREE;
+        assert_eq!(kinds, usize::from(far_wood::KINDS));
+        let last = Whose::Land(cubara_voxel::MAX_BIOMES as u8 - 1);
+        let rows = usize::from(far_wood::row_of(last, 0)) + 1;
+        assert_eq!(cubara_render::far::WOODS, rows);
         // And the renderer's face is the world's, field for field. The world's
         // is taken apart whole: a field added to it does not compile here
         // until it is compared.

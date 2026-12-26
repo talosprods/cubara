@@ -1,0 +1,9 @@
+Material(
+    name:   "cubara:acacia_log",
+    solid:  true,
+    faces:  Sided(top: "acacia_log_top", side: "acacia_log_side", bottom: "acacia_log_top"),
+    shapes: [Full],
+    wood:   Log,
+    hardness: Some(90),
+    tool: Some(Axe),
+)

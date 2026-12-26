@@ -118,7 +118,9 @@ pub fn density_in(gen: &WorldGen, blocks: TerrainBlocks) -> Vec<f32> {
         return density(blocks);
     };
     let square = (crate::worldgen::wood::SQUARE * crate::worldgen::wood::SQUARE) as f32;
-    let shares: Vec<f32> = wood.crowns.forms().map(|c| c.share() as f32).collect();
+    let weights = wood.weights_in_the_open();
+    let share = |c: &cubara_voxel::Crown| c.share() as f32 * weights[c.kind()];
+    let shares: Vec<f32> = wood.crowns.forms().map(share).collect();
     let all: f32 = shares.iter().sum();
     shares.iter().map(|share| share / (all * square)).collect()
 }
@@ -151,6 +153,7 @@ mod tests {
             ore: TerrainBlocks::plain_rock(BlockId(3)),
             loose: TerrainBlocks::no_loose(BlockId(3)),
             plant: cubara_voxel::BlockId::AIR,
+            other_plants: [cubara_voxel::BlockId::AIR; 5],
             torches: TerrainBlocks::NO_TORCHES,
             water: cubara_voxel::BlockId(u16::MAX),
             moving_water: TerrainBlocks::STILL_WATER,

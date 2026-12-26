@@ -37,6 +37,7 @@ fn test_items() -> cubara_voxel::ItemRegistry {
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
                 places: None,
+                group: None,
             },
         )
     };

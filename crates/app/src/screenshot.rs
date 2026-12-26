@@ -153,7 +153,7 @@ pub fn run(
     let woods = biomes.has_woods();
     let mut registry = load_registry();
     if woods {
-        registry = registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+        registry = registry.with_the_leaves_of(&crate::biomes::structures(woods));
     }
     let layers = TextureLayers::from_registry(&registry);
     let layer_of = |name: &str| layers.layer_of(name);
@@ -171,10 +171,7 @@ pub fn run(
     let mut far = Vec::new();
     let mut far_params = None;
     let mut far_trees = false;
-    let mut palette = cubara_render::materials::Palette {
-        wood: woods,
-        ..Default::default()
-    };
+    let mut palette = biomes.palette();
     let mut water_look = cubara_voxel::WaterLook::GAME;
     let (shot, built) = match view {
         None => {

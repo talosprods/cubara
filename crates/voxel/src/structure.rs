@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::crowns::{CrownDef, Crowns};
+use crate::crowns::{CrownDef, Crowns, Species};
 
 /// A canopy: which block, and how far it reaches from the trunk.
 #[derive(Debug, Clone, Deserialize)]
@@ -30,6 +30,15 @@ pub struct CanopyDef {
     /// has the one crown of [`tree_part_at`](crate::tree_part_at).
     #[serde(default)]
     pub crowns: Vec<CrownDef>,
+    /// The hundredths of its leaves' colour a far wood of them shows. A square of a far
+    /// wood lies in the open light; a crown near by that shades itself, as a spruce's
+    /// skirts do, is darker than its leaves. Chosen, not derived. PROVISIONAL.
+    #[serde(default = "full_colour")]
+    pub far_colour: u32,
+}
+
+fn full_colour() -> u32 {
+    100
 }
 
 /// One structure, as authored.
@@ -57,6 +66,16 @@ pub struct StructureDef {
     pub leaf_reach: u32,
 }
 
+impl StructureDef {
+    /// The kind of tree it is among those of a wood.
+    pub fn species(&self) -> Species<'_> {
+        Species {
+            width: self.trunk.width,
+            crowns: &self.canopy.crowns,
+        }
+    }
+}
+
 /// The oak of a wood (`docs/BIOMES.md` §7.5), until the biomes go on and every
 /// oak is this one.
 pub const FOREST_OAK: &str = "cubara:forest_oak";
@@ -78,6 +97,17 @@ pub struct TrunkDef {
     /// Inclusive `(min, max)`, resolved from the same hash that chose the
     /// tree's position — so a tree's size is as reproducible as its location.
     pub height: (i32, i32),
+    /// How wide it is, in blocks: two for a giant, whose trunk is four logs.
+    #[serde(default = "one_log")]
+    pub width: i32,
+    /// The block of its boughs and roots ([`CrownDef::boughs`]), which show bark on every
+    /// side. Absent: the trunk's.
+    #[serde(default)]
+    pub bough: Option<String>,
+}
+
+fn one_log() -> i32 {
+    1
 }
 
 #[derive(Debug)]
@@ -155,8 +185,10 @@ impl std::error::Error for StructureError {}
 #[derive(Debug, Default)]
 pub struct StructureRegistry {
     by_name: HashMap<String, StructureDef>,
-    /// The crowns of its woods ([`in_a_wood`](Self::in_a_wood)).
+    /// The crowns of its woods ([`in_a_wood`](Self::in_a_wood)), and the name of each kind
+    /// of tree they are of, by [`Crown::kind`](crate::Crown::kind).
     woods: Option<Arc<Crowns>>,
+    kinds: Vec<String>,
 }
 
 impl StructureRegistry {
@@ -229,6 +261,7 @@ impl StructureRegistry {
         Ok(Self {
             by_name,
             woods: None,
+            kinds: Vec::new(),
         })
     }
 
@@ -240,18 +273,32 @@ impl StructureRegistry {
         self.by_name.is_empty()
     }
 
-    /// These structures for a world of woods (`--biomes wood`): its oak is the
-    /// larger one of the woods ([`FOREST_OAK`]), under the oak's own name. So
-    /// whoever draws "the oak" draws the one that grows there.
+    /// These structures for a world of woods: its oak is the larger one of the woods
+    /// ([`FOREST_OAK`]), under the oak's own name. So whoever draws "the oak" draws the
+    /// one that grows there. Every other structure with crowns is a kind of tree beside
+    /// it: the oak first, the rest by name.
     pub fn in_a_wood(mut self) -> Self {
-        let forest_oak = self.by_name.get(FOREST_OAK);
-        let crowns = forest_oak.and_then(|oak| Crowns::of(&oak.canopy.crowns));
-        if let (Some(crowns), Some(mut oak)) = (crowns, self.by_name.remove(FOREST_OAK)) {
-            oak.name = "cubara:oak".to_string();
-            self.by_name.insert(oak.name.clone(), oak);
-            self.woods = Some(Arc::new(crowns));
-        }
+        let Some(mut oak) = self.by_name.remove(FOREST_OAK) else {
+            return self;
+        };
+        oak.name = "cubara:oak".to_string();
+        let own = oak.name.clone();
+        self.by_name.insert(own.clone(), oak);
+        let others = self.by_name.values().filter(|def| def.name != own);
+        let others = others.filter(|def| !def.canopy.crowns.is_empty());
+        let mut kinds: Vec<String> = others.map(|def| def.name.clone()).collect();
+        kinds.sort_unstable();
+        kinds.insert(0, own);
+        let species: Vec<_> = kinds.iter().map(|k| self.by_name[k].species()).collect();
+        self.woods = Crowns::of(&species).map(Arc::new);
+        self.kinds = kinds;
         self
+    }
+
+    /// The kinds of tree of a world of woods, each its structure, in the order of
+    /// [`Crown::kind`](crate::Crown::kind); none for any other world.
+    pub fn kinds(&self) -> impl Iterator<Item = &StructureDef> {
+        self.kinds.iter().map(|name| &self.by_name[name])
     }
 
     /// The crowns of the trees of a world of woods; `None` for any other.
@@ -272,11 +319,14 @@ mod tests {
                 trunk: TrunkDef {
                     block: "cubara:oak_log".to_string(),
                     height,
+                    width: 1,
+                    bough: None,
                 },
                 canopy: CanopyDef {
                     block: "cubara:oak_leaves".to_string(),
                     radius: 2,
                     crowns: Vec::new(),
+                    far_colour: 100,
                 },
                 grows_on: vec!["cubara:grass".to_string()],
                 density,
@@ -314,8 +364,8 @@ mod tests {
         let r = r.in_a_wood();
         let (oak, crowns) = (r.get("cubara:oak").expect("an oak"), r.woods());
         let crowns = crowns.expect("the crowns of a wood");
-        assert_eq!(oak.trunk.height, crowns.trunks());
-        assert_eq!(oak.canopy.radius, crowns.reach());
+        let (trunks, reach, _) = crowns.bounds_of(0);
+        assert_eq!((oak.trunk.height, oak.canopy.radius), (trunks, reach));
     }
 
     #[test]

@@ -434,14 +434,15 @@ impl Setup {
         let biomes = cubara_voxel::BiomeRegistry::load(&assets, &setup.registry, &setup.structures)
             .expect("assets/biomes must be valid");
         setup.structures = setup.structures.in_a_wood();
-        setup.registry = setup.registry.with_leaf_shades(cubara_render::WOOD_LEAVES);
+        setup.registry = setup.registry.with_the_leaves_of(&setup.structures);
         let palette = Palette {
             wood: true,
             ..Default::default()
         };
         (setup.textures, setup.colours, setup.materials) = layers_of(&setup.registry, &palette);
-        let wood = cubara_world::wood::Wood::giant_forest(&biomes, &setup.structures)
-            .expect("a giant forest of oaks");
+        let wood =
+            cubara_world::wood::Wood::giant_forest(&setup.registry, &biomes, &setup.structures)
+                .expect("a giant forest of oaks");
         setup.world = setup.world.with_wood(wood.clone());
         setup.gen = setup.gen.with_wood(wood);
         setup

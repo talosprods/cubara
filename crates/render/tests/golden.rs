@@ -1792,7 +1792,7 @@ fn a_sapling_stands_in_the_grass() {
         players: Vec::new(),
         highlighted_block: None,
         cracking: None,
-        props: vec![above],
+        props: vec![(above, "oak_sapling")],
         floor: Default::default(),
         hotbar: None,
         panel: None,
@@ -1824,6 +1824,26 @@ fn a_sapling_stands_in_the_grass() {
             .count();
         eprintln!("pixels the sapling changed: {changed}");
         assert!(changed > 2000, "the sapling changed only {changed} pixels");
+        // A birch's sapling on the same spot is drawn as a birch's.
+        let birch = render_world(
+            &world,
+            Shot {
+                props: vec![(above, "birch_sapling")],
+                ..shot.clone()
+            },
+        )
+        .expect("the adapter that drew the oak's");
+        let other = a
+            .pixels
+            .chunks(4)
+            .zip(birch.pixels.chunks(4))
+            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 40))
+            .count();
+        eprintln!("pixels the birch's sapling draws unlike the oak's: {other}");
+        assert!(
+            other > 500,
+            "a birch's sapling is drawn as an oak's: {other}"
+        );
     }
     assert_golden("sapling", &world, shot);
 }
@@ -9773,11 +9793,11 @@ impl Wooded {
             cubara_voxel::BiomeRegistry::load(&assets.join("biomes"), &registry, &structures)
                 .expect("assets/biomes");
         let structures = structures.in_a_wood();
-        let wood = cubara_world::wood::Wood::giant_forest(&biomes, &structures);
+        let wood = cubara_world::wood::Wood::giant_forest(&registry, &biomes, &structures);
         Self {
             world: old_land().with_wood(wood.expect("a giant forest of oaks")),
             blocks: TerrainBlocks::from_registry(&registry).with_oak(&structures, &registry),
-            registry: registry.with_leaf_shades(cubara_render::WOOD_LEAVES),
+            registry: registry.with_the_leaves_of(&structures),
             palette: cubara_render::materials::Palette {
                 wood: true,
                 ..Default::default()
@@ -9892,6 +9912,162 @@ fn a_wood_from_a_hill() {
     let rings = [(0, 4), (1, 8), (2, 16), (3, 32)];
     let frame = wooded.seen(shot, &rings, 4000.0);
     assert_frame_golden("wood_from_a_hill", frame);
+}
+
+/// **The six trees** (`docs/BIOMES.md` §7.5) beside each other on a lawn by day: the oak of
+/// a wood, birch, spruce, acacia, jungle tree and giant, of each the largest crown at the
+/// back and a smaller one before it. Each is known by its outline, its bark and its green,
+/// and nothing of a crown floats.
+#[test]
+fn six_trees() {
+    const LAWN: i32 = 60;
+    let registry = real_registry();
+    let id = |n: &str| registry.id_of(n).unwrap_or_else(|| panic!("no block {n}"));
+    let mut world = old_land();
+    for (x, z) in (-24..=90).flat_map(|x| (-90..=90).map(move |z| (x, z))) {
+        world.set_block(x, LAWN - 1, z, id("cubara:soil"));
+        world.set_block(x, LAWN, z, id("cubara:grass"));
+    }
+    let structures = cubara_render::load_structures();
+    let kinds = ["forest_oak", "birch", "spruce", "acacia", "jungle", "giant"];
+    let trees: Vec<_> = kinds
+        .iter()
+        .map(|kind| {
+            let def = structures.get(&format!("cubara:{kind}")).expect("a tree");
+            let crowns = cubara_voxel::Crowns::of(&[def.species()]).expect("its crowns");
+            let bough = def.trunk.bough.as_ref().unwrap_or(&def.trunk.block);
+            let blocks = [&def.trunk.block, bough, &def.canopy.block].map(|n| id(n));
+            let forms: Vec<_> = crowns.forms().cloned().collect();
+            (forms, blocks)
+        })
+        .collect();
+    let room = |forms: &[cubara_voxel::Crown]| {
+        2 * forms.iter().map(|c| c.reach()).max().expect("a form") + 4
+    };
+    let mut along = -trees.iter().map(|(forms, _)| room(forms)).sum::<i32>() / 2;
+    for (forms, blocks) in &trees {
+        let last = forms.len() - 1;
+        for (form, aside, before) in [(last, 3, 0), (last.saturating_sub(1) / 2, -4, 16)] {
+            let crown = &forms[form];
+            for ([px, py, pz], part) in crown.parts(0, crown.trunk().1) {
+                let block = blocks[match part {
+                    cubara_voxel::TreePart::Trunk => 0,
+                    cubara_voxel::TreePart::Bough => 1,
+                    cubara_voxel::TreePart::Canopy => 2,
+                }];
+                let trunk = along + room(forms) / 2 + aside;
+                let at = [before + px, LAWN + 1 + py, trunk + pz];
+                world.set_block(at[0], at[1], at[2], block);
+            }
+        }
+        along += room(forms);
+    }
+    let layers = TextureLayers::from_registry(&registry);
+    let layer_of = |name: &str| layers.layer_of(name);
+    let meshed = mesh_region(
+        &world,
+        &registry,
+        &layer_of,
+        ChunkCoord::new(0, 0, 0),
+        3..=7,
+        &schedule_for_radius(6),
+        real_blocks_without_trees(),
+    );
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((
+            glam::DVec3::new(86.0, f64::from(LAWN) + 8.0, 4.0),
+            glam::Vec3::new(-1.0, 0.2, 0.0),
+        )),
+        // The sun of the morning, behind the eye.
+        lighting: cubara_render::Sky::at(0.38),
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    let frame = headless::render(meshed.into_iter().filter_map(to_meshed_node), shot);
+    assert_frame_golden("six_trees", frame);
+}
+
+/// **Every form of every kind of tree stands on the far terrain** (`docs/BIOMES.md`
+/// §7.5): a far tree of each, in a row, and each has its own pixels. The shader has room
+/// for so many forms, and one beyond that room is drawn nowhere.
+#[test]
+fn every_form_of_tree_is_drawn_on_the_far_terrain() {
+    const APART: i32 = 30;
+    const AWAY: f64 = 600.0;
+    let structures = cubara_render::load_structures().in_a_wood();
+    let crowns = structures.woods().expect("the woods");
+    let palette = cubara_render::materials::Palette {
+        wood: true,
+        ..Default::default()
+    };
+    let forms = crowns.forms().count();
+    let trees: Vec<_> = (0..forms)
+        .map(|form| {
+            let look = (0..crowns.all().len())
+                .map(|crown| cubara_voxel::TreeLook {
+                    crown: crown as u8,
+                    ..Default::default()
+                })
+                .find(|&look| crowns.form_of(look) == form)
+                .expect("a crown of the form");
+            cubara_render::FarTreePlacement {
+                base: [0, 61, (form as i32 - forms as i32 / 2) * APART],
+                height: crowns.get(look).trunk().1,
+                look,
+            }
+        })
+        .collect();
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((glam::DVec3::new(AWAY, 85.0, 0.0), glam::Vec3::NEG_X)),
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    let draw = |trees: &[cubara_render::FarTreePlacement]| {
+        let mut shown = headless::FarTreesShot::game(trees, &[]);
+        shown.fade = cubara_render::far_trees::Fade::WHOLE;
+        let params = cubara_render::far::FarParams {
+            hole: None,
+            materials: far_materials(),
+        };
+        headless::render_with_far_trees_in(
+            std::iter::empty(),
+            &[],
+            Some(params),
+            shown,
+            shot.clone(),
+            &palette,
+            cubara_voxel::WaterLook::GAME,
+        )
+    };
+    let (Some(bare), Some(with)) = (draw(&[]), draw(&trees)) else {
+        headless::skip_or_require_gpu("every_form_of_tree_is_drawn_on_the_far_terrain");
+        return;
+    };
+    // Where on the screen each stands: the middle of the picture, and so many
+    // pixels to the side for so many blocks.
+    let focal = 360.0 / 30f64.to_radians().tan();
+    let missing: Vec<_> = trees
+        .iter()
+        .enumerate()
+        .filter(|(_, tree)| {
+            let middle = 640.0 - f64::from(tree.base[2]) * focal / AWAY;
+            let columns = (middle - 12.0) as usize..(middle + 12.0) as usize;
+            let own = columns
+                .flat_map(|x| (0..720).map(move |y| (y * 1280 + x) * 4))
+                .filter(|&at| with.pixels[at..at + 3] != bare.pixels[at..at + 3])
+                .count();
+            own < 30
+        })
+        .map(|(form, _)| form)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "forms of {forms} drawn nowhere: {missing:?}"
+    );
 }
 
 // ── The ground of a world with biomes (`docs/BIOMES.md` §15, step 3) ──────

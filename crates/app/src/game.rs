@@ -591,7 +591,7 @@ impl Game {
         let coord = ChunkCoord::from_block(cell[0], cell[1], cell[2]);
         let world = &self.world;
         let light = self.floor_light.entry(coord).or_insert_with(|| {
-            light::chunk_light(world, land, coord, &mut light::LightRoom::default())
+            light::drawn_light(world, land, coord, &mut light::LightRoom::default())
         });
         let cell = cell.map(|c| c.rem_euclid(cubara_voxel::Chunk::SIZE as i32));
         (light.sky.at(cell), light.block.at(cell))
@@ -637,6 +637,7 @@ impl Game {
                 ore: TerrainBlocks::plain_rock(cubara_voxel::BlockId::AIR),
                 loose: TerrainBlocks::no_loose(cubara_voxel::BlockId::AIR),
                 plant: cubara_voxel::BlockId::AIR,
+                other_plants: [cubara_voxel::BlockId::AIR; 5],
                 torches: TerrainBlocks::NO_TORCHES,
                 water: cubara_voxel::BlockId::AIR,
                 moving_water: TerrainBlocks::STILL_WATER,
@@ -844,7 +845,7 @@ impl Game {
     /// The saplings within 48 blocks of the eye, for the props pass
     /// (`docs/SEASONS.md` §8.2). Read off the replica's edits: the land makes no
     /// plants, only a player (or a fall of leaves) does.
-    pub fn plants_in_sight(&self) -> Vec<[i32; 3]> {
+    pub fn plants_in_sight(&self) -> Vec<([i32; 3], &'static str)> {
         let eye = self.me.player().view_pos().to_f64();
         let centre = [
             eye[0].floor() as i32,
@@ -6812,6 +6813,7 @@ mod connect_tests {
                 burn_ticks: None,
                 rarity: cubara_voxel::Rarity::Common,
                 places: None,
+                group: None,
             },
         )])
         .expect("valid");

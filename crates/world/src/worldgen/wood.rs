@@ -7,7 +7,7 @@
 //! -- gets the same tree. Integers only (`ARCHITECTURE.md` Rule 1).
 
 use super::*;
-use cubara_voxel::{Crowns, TreeLook, TreePart, CROWN_REACH};
+use cubara_voxel::{BlockRegistry, Crowns, Stature, TreeLook, TreePart, CROWN_REACH};
 use std::sync::Arc;
 
 /// The side of the square that holds one tree or none, in blocks: a cell of level 3.
@@ -22,6 +22,12 @@ const WAVES: [(i32, i64); 2] = [(256, 3), (64, 2)];
 /// How much steeper than the waves' own sum the grove runs, in tenths: without it
 /// the sum stays near its middle, and a forest has no clearings. PROVISIONAL.
 const STEEPER: i64 = 21;
+/// From this much of the grove's 2,000 on a grove begins in open land, and from this on it
+/// is as thick as it gets: a tenth of the land, in places some 200 blocks wide.
+/// PROVISIONAL.
+const GROVES: [i32; 2] = [1650, 1900];
+/// How many squares in 1,000 hold an oak in the one forest of step 1.
+const OF_OAKS: u32 = 650;
 /// The ground a tree stands on steps less than this to every side (#359).
 const STEP: i32 = 2;
 /// A tree of a wood is a few boxes wherever it is not blocks (§8.3, and the first of the
@@ -35,37 +41,191 @@ pub(super) fn grows_on(cover: Cover) -> bool {
     matches!(cover, Cover::Land | Cover::Lush)
 }
 
-/// The woods of a world (`docs/BIOMES.md` step 1: one forest of oaks over the whole
-/// land): how many trees stand, and how they are shaped.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Wood {
+/// The blocks of one kind of tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeBlocks {
+    pub log: BlockId,
+    /// Its boughs and roots, with bark on every side.
+    pub bough: BlockId,
+    pub leaves: BlockId,
+}
+
+/// What grows in one land.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stock {
     /// Squares in 1,000 that hold a tree, where the grove is in its middle.
     pub share: u32,
+    /// How many more do in the middle of a grove ([`GROVES`]), in open land.
+    pub groves: u32,
+    /// Its kinds of tree, each with its weight.
+    pub mix: Vec<(u8, u32)>,
+}
+
+/// How thickly a place is stocked before the grove is counted in ([`WorldGen::grown_in`]):
+/// a land's `share` and `groves`, or near a border the mean of two lands'.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stocked {
+    share: i32,
+    groves: i32,
+}
+
+impl Stocked {
+    /// Of 1,000 of it so many.
+    fn thinned(self, to: i32) -> Self {
+        Self {
+            share: self.share * to / 1000,
+            groves: self.groves * to / 1000,
+        }
+    }
+
+    /// Squares in 1,000 with a tree where the [`grove`] is this.
+    fn in_a(self, grove: i32) -> i32 {
+        let [edge, thick] = GROVES;
+        let inside = ((grove - edge) * 1000 / (thick - edge)).clamp(0, 1000);
+        ((self.share * grove + self.groves * inside) / 1000).min(1000)
+    }
+}
+
+impl Stock {
+    fn stocked(&self) -> Stocked {
+        Stocked {
+            share: self.share as i32,
+            groves: self.groves as i32,
+        }
+    }
+
+    /// The kind a draw gives.
+    fn kind(&self, draw: u64) -> Option<u8> {
+        let all: u32 = self.mix.iter().map(|(_, weight)| weight).sum();
+        let mut left = (draw % u64::from(all.max(1))) as u32;
+        let kind = self.mix.iter().find(|(_, weight)| {
+            let own = left < *weight;
+            left = left.wrapping_sub(if own { 0 } else { *weight });
+            own
+        });
+        kind.map(|(kind, _)| *kind)
+    }
+}
+
+/// The woods of a world (`docs/BIOMES.md` §8): how many trees stand in each land, of which
+/// kinds, and how those are shaped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wood {
     pub crowns: Arc<Crowns>,
+    /// By kind ([`Crown::kind`](cubara_voxel::Crown::kind)).
+    pub blocks: Arc<[TreeBlocks]>,
+    /// By [`BiomeId`](biome::BiomeId); a world without biomes has one, everywhere.
+    pub lands: Arc<[Stock]>,
+    /// The tallest trunk and the widest reach among the kinds that grow in it.
+    largest: (i32, i32),
+}
+
+/// How thickly a place is wooded, and by whom.
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    /// The land its trees are of: an index of [`Wood::lands`].
+    land: usize,
+    /// Of 1,000 trees of that land's share how many stand there.
+    thin: i32,
+    stunted: bool,
 }
 
 impl Wood {
-    /// One giant forest of oaks: as many trees as that biome has, each as the
-    /// structures of a world of woods have it
+    fn new(
+        blocks: &BlockRegistry,
+        structures: &cubara_voxel::StructureRegistry,
+        lands: Vec<Stock>,
+    ) -> Option<Self> {
+        let crowns = structures.woods()?.clone();
+        let kinds = structures.kinds().map(|kind| {
+            let log = blocks.id_of(&kind.trunk.block)?;
+            let bough = kind.trunk.bough.as_ref();
+            Some(TreeBlocks {
+                log,
+                bough: bough.map_or(Some(log), |name| blocks.id_of(name))?,
+                leaves: blocks.id_of(&kind.canopy.block)?,
+            })
+        });
+        let kinds: Option<Arc<[TreeBlocks]>> = kinds.collect();
+        let grown = lands.iter().flat_map(|land| &land.mix);
+        let bounds = grown.map(|&(kind, _)| crowns.bounds_of(kind.into()));
+        let bounds: Vec<_> = bounds.collect();
+        let reach = bounds.iter().map(|b| b.1).max()?;
+        // (What asks how high a tree may stand adds the reach to the trunk.)
+        let tall = bounds.iter().map(|b| b.0 .1 + (b.2 - reach).max(0)).max()?;
+        Some(Self {
+            crowns,
+            blocks: kinds?,
+            lands: lands.into(),
+            largest: (tall, reach),
+        })
+    }
+
+    /// One forest of oaks (step 1) in place of the giant forest: [`OF_OAKS`] of them, whatever
+    /// that land has now, each as the structures of a world of woods have it
     /// ([`StructureRegistry::in_a_wood`](cubara_voxel::StructureRegistry::in_a_wood)).
     /// `None` where either is missing.
     pub fn giant_forest(
+        blocks: &BlockRegistry,
         biomes: &cubara_voxel::BiomeRegistry,
         structures: &cubara_voxel::StructureRegistry,
     ) -> Option<Self> {
-        let biome = biomes
-            .all()
-            .iter()
-            .find(|b| b.name == "cubara:giant_forest")?;
-        Some(Self {
-            share: biome.trees.share,
-            crowns: structures.woods()?.clone(),
-        })
+        let mut all = biomes.all().iter();
+        all.find(|b| b.name == "cubara:giant_forest")?;
+        let oaks = Stock {
+            share: OF_OAKS,
+            groves: 0,
+            mix: vec![(0, 1)],
+        };
+        Self::new(blocks, structures, vec![oaks])
+    }
+
+    /// Every land with the trees its file names: those of the structures that are kinds of
+    /// a wood.
+    pub fn of_the_lands(
+        blocks: &BlockRegistry,
+        biomes: &cubara_voxel::BiomeRegistry,
+        structures: &cubara_voxel::StructureRegistry,
+    ) -> Option<Self> {
+        let kind = |name: &str| structures.kinds().position(|kind| kind.name == name);
+        let stock = |trees: &cubara_voxel::TreesDef| {
+            let mix = trees.mix.iter();
+            let mix = mix.map(|(name, weight)| Some((kind(name)? as u8, *weight)));
+            Some(Stock {
+                share: trees.share,
+                groves: trees.groves,
+                mix: mix.collect::<Option<_>>()?,
+            })
+        };
+        let lands = biomes.all().iter().map(|land| stock(&land.trees));
+        Self::new(blocks, structures, lands.collect::<Option<_>>()?)
     }
 
     /// The tallest trunk, and how far the widest crown reaches: what bounds a tree.
     pub fn largest(&self) -> (i32, i32) {
-        (self.crowns.trunks().1, self.crowns.reach())
+        self.largest
+    }
+
+    /// How often each kind stands where trees stand alone, which is where the far terrain's
+    /// tops show them: in the open lands, or where there are none in all.
+    pub(crate) fn weights_in_the_open(&self) -> [f32; 8] {
+        let open = |land: &&Stock| (land.share as i32) < WOOD_FROM && land.share > 0;
+        let any = self.lands.iter().any(|land| open(&land));
+        let mut weights = [0.0; 8];
+        for land in self.lands.iter().filter(|land| !any || open(land)) {
+            let all: u32 = land.mix.iter().map(|(_, weight)| weight).sum();
+            for &(kind, weight) in &land.mix {
+                weights[kind as usize] += (land.share * weight) as f32 / all.max(1) as f32;
+            }
+        }
+        weights
+    }
+
+    /// What kind of tree the block is of, and whether it is a leaf.
+    pub fn is_of(&self, block: BlockId) -> Option<(usize, bool)> {
+        let of = |tree: &TreeBlocks| [tree.log, tree.bough, tree.leaves].contains(&block);
+        let kind = self.blocks.iter().position(of)?;
+        Some((kind, self.blocks[kind].leaves == block))
     }
 }
 
@@ -94,8 +254,12 @@ pub(crate) struct Canopy {
 struct CanopyRow {
     logs: [u16; Chunk::SIZE],
     leaves: [u16; Chunk::SIZE],
+    /// The logs that are boughs or roots.
+    boughs: [u16; Chunk::SIZE],
     /// How green each leaf is ([`TreeLook::shade`]): the lower and the upper bit of it.
     shade: [[u16; Chunk::SIZE]; 2],
+    /// Which kind of tree each block is of, the lowest bit first.
+    kind: [[u16; Chunk::SIZE]; 3],
 }
 
 impl CanopyRow {
@@ -103,6 +267,20 @@ impl CanopyRow {
     fn shade(&self, k: usize, i: usize) -> u8 {
         let [lower, upper] = self.shade.map(|bits| (bits[k] >> i & 1) as u8);
         lower | upper << 1
+    }
+
+    /// Which kind of tree the block is of.
+    fn kind(&self, k: usize, i: usize) -> u8 {
+        let bits = self.kind.map(|bits| (bits[k] >> i & 1) as u8);
+        bits[0] | bits[1] << 1 | bits[2] << 2
+    }
+
+    /// The blocks `new` of a row are of this kind of tree.
+    fn is_of(&mut self, k: usize, new: u16, kind: usize) {
+        for (bit, of) in self.kind.iter_mut().enumerate() {
+            let set = if kind >> bit & 1 == 1 { new } else { 0 };
+            of[k] = of[k] & !new | set;
+        }
     }
 }
 
@@ -112,14 +290,19 @@ impl Canopy {
         ((z - self.min[1]) as usize, (x - self.min[0]) as usize)
     }
 
-    /// What stands in the block, one of the columns this was made for.
-    pub(crate) fn part(&self, [x, y, z]: [i32; 3]) -> Option<TreePart> {
+    /// What stands in the block, one of the columns this was made for, and of which kind
+    /// of tree.
+    pub(crate) fn part(&self, [x, y, z]: [i32; 3]) -> Option<(TreePart, u8)> {
         let row = self.rows.get(usize::try_from(y - self.low).ok()?)?;
         let (k, i) = self.place([x, z]);
-        if row.logs[k] >> i & 1 == 1 {
-            return Some(TreePart::Trunk);
-        }
-        (row.leaves[k] >> i & 1 == 1).then_some(TreePart::Canopy)
+        let has = |bits: &[u16; Chunk::SIZE]| bits[k] >> i & 1 == 1;
+        let part = match () {
+            _ if has(&row.boughs) => TreePart::Bough,
+            _ if has(&row.logs) => TreePart::Trunk,
+            _ if has(&row.leaves) => TreePart::Canopy,
+            _ => return None,
+        };
+        Some((part, row.kind(k, i)))
     }
 
     /// How green the leaf in the block is, if a leaf of the wood's is there.
@@ -131,8 +314,8 @@ impl Canopy {
     }
 
     /// Every leaf in a shade of its own ([`TreeLook::shade`] over 0) in the chunk of
-    /// these columns from `floor` on, by its cell there.
-    pub(crate) fn greens(&self, floor: i32, mut each: impl FnMut([usize; 3], u8)) {
+    /// these columns from `floor` on, by its cell there, and of which kind of tree it is.
+    pub(crate) fn greens(&self, floor: i32, mut each: impl FnMut([usize; 3], u8, u8)) {
         for y in 0..Chunk::SIZE {
             let row = usize::try_from(floor + y as i32 - self.low);
             let Some(row) = row.ok().and_then(|row| self.rows.get(row)) else {
@@ -143,7 +326,7 @@ impl Canopy {
                 while left != 0 {
                     let x = left.trailing_zeros() as usize;
                     left &= left - 1;
-                    each([x, y, z], row.shade(z, x));
+                    each([x, y, z], row.kind(z, x), row.shade(z, x));
                 }
             }
         }
@@ -190,26 +373,27 @@ impl Canopy {
     /// Fill in one tree, of the columns before `end`.
     fn add(&mut self, tree: &PlacedTree, crowns: &Crowns, end: [i32; 2]) {
         let (crown, turn) = (crowns.get(tree.look), tree.look.turn);
+        let kind = crown.kind();
         let topmost = tree.base + tree.height - 1;
         let [x0, z0] = self.min;
-        let mask = (1u32 << (end[0] - x0)) - 1;
+        let mask = (1u64 << (end[0] - x0)) - 1;
         // The crown's bits along x, moved to where its trunk stands.
         let shift = tree.x - CROWN_REACH - x0;
-        let (lowest, highest) = crown.rows();
+        let moved = |bits: u32| match shift < 0 {
+            true => (u64::from(bits) >> -shift & mask) as u16,
+            false => (u64::from(bits) << shift & mask) as u16,
+        };
         let r = crown.reach();
+        let along = z0.max(tree.z - r)..end[1].min(tree.z + r + 1);
+        let (lowest, highest) = crown.rows();
         for dy in lowest..=highest {
             let row = &mut self.rows[(topmost + dy - self.low) as usize];
-            for z in z0.max(tree.z - r)..end[1].min(tree.z + r + 1) {
-                let bits = u32::from(crown.leaves(turn, dy, z - tree.z));
-                let bits = if shift < 0 {
-                    bits >> -shift
-                } else {
-                    bits << shift
-                };
+            for z in along.clone() {
                 let k = (z - z0) as usize;
                 // Where two crowns meet, the leaf is the first one's.
-                let new = (bits & mask) as u16 & !row.leaves[k];
+                let new = moved(crown.leaves(turn, dy, z - tree.z)) & !row.leaves[k];
                 row.leaves[k] |= new;
+                row.is_of(k, new & !row.logs[k], kind);
                 for (bit, shade) in row.shade.iter_mut().enumerate() {
                     shade[k] |= if tree.look.shade >> bit & 1 == 1 {
                         new
@@ -219,14 +403,59 @@ impl Canopy {
                 }
             }
         }
-        if (x0..end[0]).contains(&tree.x) && (z0..end[1]).contains(&tree.z) {
-            let (k, i) = self.place([tree.x, tree.z]);
-            let trunk = (tree.base - self.low) as usize..=(topmost - self.low) as usize;
-            self.rows[trunk]
-                .iter_mut()
-                .for_each(|row| row.logs[k] |= 1 << i);
+        let (lowest, highest) = crown.bough_rows();
+        for dy in lowest..=highest {
+            let row = &mut self.rows[(topmost + dy - self.low) as usize];
+            for z in along.clone() {
+                let k = (z - z0) as usize;
+                let new = moved(crown.boughs(turn, dy, z - tree.z)) & !row.logs[k];
+                row.logs[k] |= new;
+                row.boughs[k] |= new;
+                row.is_of(k, new, kind);
+            }
+        }
+        // The trunk and its roots, pillar by pillar.
+        let wide = 0..crown.width();
+        let trunk = wide
+            .clone()
+            .flat_map(|z| wide.clone().map(move |x| (x, z, tree.height, false)));
+        let roots = crown.roots(turn).iter();
+        let roots = roots.map(|&(x, z, high)| (x, z, high, true));
+        // They begin in the ground, which keeps its own blocks: it may lie lower beside the
+        // trunk's middle.
+        let under = tree.base - foot_of(tree, crown);
+        for (dx, dz, high, root) in trunk.chain(roots) {
+            let [x, z] = [tree.x + dx, tree.z + dz];
+            if !(x0..end[0]).contains(&x) || !(z0..end[1]).contains(&z) {
+                continue;
+            }
+            let (k, i) = self.place([x, z]);
+            let foot = (tree.base - under - self.low) as usize;
+            for row in &mut self.rows[foot..foot + (high + under) as usize] {
+                // A trunk goes through whatever bough of a neighbour lies across it.
+                let new = 1 << i & if root { !row.logs[k] } else { !0 };
+                row.logs[k] |= new;
+                row.boughs[k] = row.boughs[k] & !new | if root { new } else { 0 };
+                row.is_of(k, new, kind);
+            }
         }
     }
+}
+
+/// The lowest block of a tree: a wide foot begins two blocks deep, or on a slope it would
+/// stand on air to one side.
+fn foot_of(tree: &PlacedTree, crown: &cubara_voxel::Crown) -> i32 {
+    let wide = crown.width() > 1 || !crown.roots(0).is_empty();
+    tree.base - if wide { STEP } else { 0 }
+}
+
+/// Whose leaves a wide cell wears that stands up as a wood.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// Of the kind of its tree, or of most of its trees.
+    Kind(u8),
+    /// Of all the trees of a land: an index of [`Wood::lands`].
+    Land(u8),
 }
 
 /// What a wide cell draws of the wood on it: the blocks `from..=top` are leaves,
@@ -235,6 +464,7 @@ impl Canopy {
 pub struct Stand {
     pub top: i32,
     pub from: i32,
+    pub whose: Whose,
 }
 
 /// A square as high as its tree: the mean of the crown's own top, down to its lowest
@@ -244,6 +474,7 @@ pub(super) fn stand_of(tree: &PlacedTree, crowns: &Crowns) -> Stand {
     Stand {
         top: topmost + crown.mean_top(),
         from: topmost + crown.rows().0,
+        whose: Whose::Kind(crown.kind() as u8),
     }
 }
 
@@ -283,11 +514,71 @@ impl WorldGen {
         self.wood.as_ref()
     }
 
-    /// Squares in 1,000 with a tree round the column `(x, z)`: the wood's share,
-    /// grove counted in. 0 in a world without woods.
+    /// Whose trees stand in the middle of a square of `w` blocks, in a world of biomes
+    /// ([`biome::Biomes::among`]).
+    fn among(&self, square: [i32; 2], w: i32) -> Option<biome::Among> {
+        let surfaces = self.surfaces()?;
+        Some(surfaces.biomes().among(&self.air_over(square, w)))
+    }
+
+    /// How thickly a square of `w` blocks is stocked with trees, before the grove is
+    /// counted in: near a border the mean of both lands.
+    pub(crate) fn stocked_over(&self, square: [i32; 2], w: i32) -> Stocked {
+        let Some(wood) = &self.wood else {
+            return Stocked::default();
+        };
+        let of = |land: usize| wood.lands[land].stocked();
+        self.among(square, w).map_or_else(
+            || of(0),
+            |at| {
+                let [own, across] = [at.own, at.across].map(|land| of(land.0.into()));
+                let mean = |a: i32, b: i32| (a * (1000 - at.strays) + b * at.strays) / 1000;
+                Stocked {
+                    share: mean(own.share, across.share),
+                    groves: mean(own.groves, across.groves),
+                }
+                .thinned(at.thin)
+            },
+        )
+    }
+
+    /// Squares in 1,000 with a tree at a column of a place so `stocked`, the grove counted
+    /// in.
+    pub(crate) fn grown_in(&self, stocked: Stocked, x: i32, z: i32) -> i32 {
+        match stocked == Stocked::default() {
+            true => 0,
+            false => stocked.in_a(grove(self.seed, x, z)),
+        }
+    }
+
+    /// Squares in 1,000 with a tree round the column `(x, z)`, the grove counted in. 0 in a
+    /// world without woods.
     pub(crate) fn wooded(&self, x: i32, z: i32) -> i32 {
-        self.wood.as_ref().map_or(0, |wood| {
-            (wood.share as i32 * grove(self.seed, x, z) / 1000).min(1000)
+        self.wooded_over([x, z], 1)
+    }
+
+    /// The same of a square of `w` blocks, asked at its middle.
+    pub(crate) fn wooded_over(&self, square: [i32; 2], w: i32) -> i32 {
+        let [x, z] = square.map(|v| v + w / 2);
+        self.grown_in(self.stocked_over(square, w), x, z)
+    }
+
+    /// The land whose trees a square of `w` blocks follows, by a `draw` of its own: near a
+    /// border now and then the one across it.
+    fn standing(&self, square: [i32; 2], w: i32, draw: u64) -> Standing {
+        let at = self.among(square, w);
+        let whole = Standing {
+            land: 0,
+            thin: 1000,
+            stunted: false,
+        };
+        at.map_or(whole, |at| Standing {
+            land: match (draw % 1000) as i32 >= at.strays {
+                true => at.own.0.into(),
+                false => at.across.0.into(),
+            },
+            thin: at.thin,
+            stunted: at.stunted,
         })
     }
 
@@ -299,7 +590,7 @@ impl WorldGen {
 
     /// [`wooded`](Self::wooded) of a whole square: asked at its middle.
     fn square_share(&self, [i, j]: [i32; 2]) -> i32 {
-        self.wooded(i * SQUARE + SQUARE / 2, j * SQUARE + SQUARE / 2)
+        self.wooded_over([i * SQUARE, j * SQUARE], SQUARE)
     }
 
     /// Whether a node of `level` draws a tree as the fewer boxes of its two models: from
@@ -318,23 +609,44 @@ impl WorldGen {
     /// the draw leaves the square empty.
     pub(super) fn drawn_in(&self, [i, j]: [i32; 2]) -> Option<Drawn> {
         let wood = self.wood.as_ref()?;
-        let thick = self.square_share([i, j]);
+        let middle = [i, j].map(|v| v * SQUARE + SQUARE / 2);
         let h = crate::noise::hash(self.seed ^ 0x300D, i, 0, j);
-        if (h % 1000) as i32 >= thick {
+        // What no land has room for is not asked which land it stands in.
+        let most = |of: fn(&Stock) -> u32| wood.lands.iter().map(of).max();
+        let most = Stocked {
+            share: most(|land| land.share)? as i32,
+            groves: most(|land| land.groves)? as i32,
+        };
+        let draw = (h % 1000) as i32;
+        let grove = grove(self.seed, middle[0], middle[1]);
+        if draw >= most.in_a(grove) {
             return None;
         }
         // The middle 6 x 6: trunks of two squares are at least 3 apart.
         let inside = |bits: u32| 1 + ((h >> bits) % (SQUARE as u64 - 2)) as i32;
+        let [x, z] = [i * SQUARE + inside(16), j * SQUARE + inside(28)];
         let own = self.look_drawn([i, j]);
+        let standing = self.standing([x, z], 1, own >> 32);
+        let land = &wood.lands[standing.land];
+        let thick = land.stocked().thinned(standing.thin).in_a(grove);
+        if draw >= thick {
+            return None;
+        }
+        let kind = land.kind(own >> 44)?;
+        let stature = match () {
+            _ if standing.stunted => Stature::Stunted,
+            _ if (land.share as i32) < WOOD_FROM && thick < WOOD_FROM => Stature::Alone,
+            _ => Stature::Wooded(thick as u32),
+        };
         let look = TreeLook {
-            crown: wood.crowns.drawn((own % 1000) as u32, thick as u32),
+            crown: wood.crowns.drawn(kind.into(), (own % 1000) as u32, stature),
             turn: (own >> 16 & 3) as u8,
             shade: shade_of(own),
         };
         let (lo, hi) = wood.crowns.get(look).trunk();
         Some(Drawn {
-            x: i * SQUARE + inside(16),
-            z: j * SQUARE + inside(28),
+            x,
+            z,
             height: lo + ((h >> 40) % (hi - lo + 1).max(1) as u64) as i32,
             look,
         })
@@ -353,12 +665,13 @@ impl WorldGen {
     /// The tree on its ground, where that carries one.
     pub(super) fn stood(&self, tree: Drawn) -> Option<PlacedTree> {
         let Drawn { x, z, height, look } = tree;
+        let crown = self.wood.as_ref()?.crowns.get(look);
         Some(PlacedTree {
             x,
             z,
-            base: self.carries_a_tree(x, z)? + 1,
+            base: self.carries_a_trunk([x, z], crown.width())? + 1,
             height,
-            canopy_radius: self.wood.as_ref()?.crowns.get(look).reach(),
+            canopy_radius: crown.reach(),
             look,
         })
     }
@@ -384,10 +697,21 @@ impl WorldGen {
         };
         let size = Chunk::SIZE as i32;
         // (Two past the trunk: its neighbour's step, and what a column by a river reads.)
-        let r = wood.crowns.reach() + 2;
+        // (And one more for the far side of a wide trunk.)
+        let r = wood.largest().1 + 3;
         let min = [cx * size - r, cz * size - r];
         let max = min.map(|v| v + size - 1 + 2 * r);
         std::borrow::Cow::Owned(self.tiled(min, max).remembering())
+    }
+
+    /// [`carries_a_tree`](Self::carries_a_tree) of every column under a trunk so wide, none
+    /// a step from the first.
+    fn carries_a_trunk(&self, [x, z]: [i32; 2], width: i32) -> Option<i32> {
+        let surface = self.carries_a_tree(x, z)?;
+        let others = (1..width * width).map(|k| [x + k % width, z + k / width]);
+        let mut level = others.map(|[x, z]| self.carries_a_tree(x, z));
+        let level = level.all(|own| own.is_some_and(|own| (own - surface).abs() < STEP));
+        level.then_some(surface)
     }
 
     /// The height of the column's ground where a tree of the wood may stand on it: dry
@@ -417,7 +741,7 @@ impl WorldGen {
         mut each: impl FnMut(PlacedTree),
     ) {
         let Some(wood) = &self.wood else { return };
-        let widest = wood.crowns.reach();
+        let widest = wood.largest().1;
         let [lo, hi] = [min.map(|v| v - widest), max.map(|v| v + widest)];
         for j in lo[1].div_euclid(SQUARE)..=hi[1].div_euclid(SQUARE) {
             for i in lo[0].div_euclid(SQUARE)..=hi[0].div_euclid(SQUARE) {
@@ -440,8 +764,8 @@ impl WorldGen {
     /// leaves over them ([`ROOF`](cubara_voxel::ROOF)). `None` where no crown reaches.
     pub(crate) fn crowned(&self, min: [i32; 2], w: i32, n: i32) -> Option<Vec<u16>> {
         const { assert!(cubara_voxel::ROOF == 3) };
-        /// How far apart in height two leaves of a column are the same to the count: no
-        /// two crowns over it are.
+        /// How far apart in height two leaves of a column are the same to the count. Only a
+        /// giant and a crown far below it on a slope are, and it has three without that one.
         const HIGH: i32 = 64;
         let crowns = &*self.wood.as_ref()?.crowns;
         let side = w * n;
@@ -492,8 +816,8 @@ impl WorldGen {
         let crowns = &*self.wood.as_ref()?.crowns;
         let mut trees = Vec::new();
         self.trees_reaching(min, max, |tree| trees.push(tree));
-        let highest = |t: &PlacedTree| t.base + t.height - 1 + crowns.get(t.look).rows().1;
-        let low = trees.iter().map(|t| t.base).min()?;
+        let highest = |t: &PlacedTree| t.base + t.height - 1 + crowns.get(t.look).highest();
+        let low = trees.iter().map(|t| foot_of(t, crowns.get(t.look))).min()?;
         let high = trees.iter().map(highest).max()?;
         let mut canopy = Canopy {
             min,
@@ -520,24 +844,33 @@ impl WorldGen {
         ground: i32,
         share: impl FnOnce() -> i32,
     ) -> Option<Stand> {
-        let crowns = &*self.wood.as_ref().filter(|_| w >= SQUARE)?.crowns;
+        let wood = self.wood.as_ref().filter(|_| w >= SQUARE)?;
+        let crowns = &*wood.crowns;
         if w > 2 * SQUARE {
             let thick = share();
-            let (top, from) = crowns.mean_stand(thick.max(0) as u32);
-            return (thick >= STANDS_FROM).then_some(Stand {
+            if thick < STANDS_FROM {
+                return None;
+            }
+            let draw = crate::noise::hash(self.seed ^ 0xFA2, x0.div_euclid(w), w, z0.div_euclid(w));
+            let land = self.standing([x0, z0], w, draw).land;
+            let (top, from) = crowns.mean_stand(&wood.lands[land].mix, thick as u32);
+            return Some(Stand {
                 top: ground + top,
                 from: ground + from,
+                whose: Whose::Land(land as u8),
             });
         }
         let n = w / SQUARE;
         let (i0, j0) = (x0.div_euclid(SQUARE), z0.div_euclid(SQUARE));
         let (mut count, mut tops, mut lows) = (0, 0, 0);
+        let mut whose = [0u8; 8];
         for square in (0..n * n).map(|k| [i0 + k % n, j0 + k / n]) {
             if !self.in_a_wood(square) {
                 continue;
             }
             if let Some(tree) = self.tree_in_square(square) {
-                let Stand { top, from } = stand_of(&tree, crowns);
+                let Stand { top, from, .. } = stand_of(&tree, crowns);
+                whose[crowns.get(tree.look).kind()] += 1;
                 (count, tops, lows) = (count + 1, tops + top, lows + from);
             }
         }
@@ -545,6 +878,7 @@ impl WorldGen {
         (count >= n).then(|| Stand {
             top: mean(tops).max(ground + 1),
             from: mean(lows),
+            whose: Whose::Kind((0..8).rev().max_by_key(|&k| whose[k]).unwrap_or(0) as u8),
         })
     }
 }
