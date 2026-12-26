@@ -1270,7 +1270,8 @@ fn under_a_wood_every_level_lies_in_the_same_shade() {
 /// **A wood that stands up is no black wall where a node ends** (`docs/BIOMES.md` §8.3):
 /// beside a level that draws its trees one by one, one sees the side of what stands on the
 /// next node's cells, as light as where nothing covers it. The land under it darkens from
-/// the shade under the crowns on, a level a block.
+/// the shade under the crowns on, a level a block. **Nor does it lay soot on the ground beside
+/// it**, which is no darker there than under the crowns.
 #[test]
 fn a_wood_that_stands_up_is_no_black_wall() {
     use cubara_voxel::{MAX_LIGHT, UNDER_LEAVES};
@@ -1287,7 +1288,7 @@ fn a_wood_that_stands_up_is_no_black_wall() {
         .map(|by| NodeKey::new(3, [0, 1, 2].map(|k| mid.pos[k] + by[k])))
         .collect();
     let w = mid.extent_chunks();
-    let (mut deep_in_the_wood, mut in_the_land) = (0, [0; 16]);
+    let (mut deep_in_the_wood, mut in_the_land, mut beside_it) = (0, [0; 16], 0);
     for built in meshed(&world, &registry, blocks, &nodes, Some(&land)) {
         let Some(geometry) = &built.geometry else {
             continue;
@@ -1309,12 +1310,32 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                 let along = 2 - d;
                 front[along] -= if p[along] > low[along] { w } else { 0 };
                 front[1] -= i32::from(p[1] > low[1]);
-                let top = CellTop::from(&snapshot.cell_ground(front[0], front[2], w));
-                // (Without a wood on it, or where nothing covers the face, no matter. Nor
-                // where leaves stand against the land: those have a light of their own.)
+                let top_of = |[x, _, z]: [i32; 3]| CellTop::from(&snapshot.cell_ground(x, z, w));
+                let top = top_of(front);
                 let mut own = front;
                 own[d] += if out == 0 { -w } else { w };
-                let own = CellTop::from(&snapshot.cell_ground(own[0], own[2], w));
+                let own = top_of(own);
+                // A corner is the mean of the cells that touch it: the front one and these.
+                let beside = [(1, 0), (0, 1), (1, 1)].map(|(a, up)| {
+                    let mut cell = front;
+                    cell[along] += a * if p[along] > low[along] { w } else { -w };
+                    cell[1] += up * if p[1] > low[1] { 1 } else { -1 };
+                    (cell[1], top_of(cell))
+                });
+                let at = format!("{:?}: at {front:?}, the land {}", built.node, top.land);
+                // The land in the open, beside a square that stands up.
+                if front[1] > top.ground && front[1] <= own.land && top.water.is_none() {
+                    if beside
+                        .iter()
+                        .any(|(y, c)| (c.land + 1..=c.ground).contains(y))
+                    {
+                        assert!(v.sky() >= u32::from(UNDER_LEAVES), "{at}: {}", v.sky());
+                        beside_it += 1;
+                    }
+                    continue;
+                }
+                // (Without a wood on it, or where nothing covers the face, no matter. Nor
+                // where leaves stand against the land: those have a light of their own.)
                 let of_leaves = front[1] > own.land && front[1] <= top.land;
                 if top.ground == top.land || front[1] > top.ground || of_leaves {
                     continue;
@@ -1324,16 +1345,9 @@ fn a_wood_that_stands_up_is_no_black_wall() {
                     0.. => u32::from(UNDER_LEAVES).saturating_sub(under_the_land as u32),
                     _ => u32::from(MAX_LIGHT),
                 };
-                let at = format!("{:?}: at {front:?}, the land {}", built.node, top.land);
-                // A corner is the mean of the cells that touch it: where one beside is
-                // over its own land, at a step, its light falls on this corner too.
-                let step = |a: i32, up: i32| {
-                    let mut cell = front;
-                    cell[along] += a * if p[along] > low[along] { w } else { -w };
-                    cell[1] += up * if p[1] > low[1] { 1 } else { -1 };
-                    cell[1] > CellTop::from(&snapshot.cell_ground(cell[0], cell[2], w)).land
-                };
-                if step(1, 0) || step(0, 1) || step(1, 1) {
+                // Where one beside is over its own land, at a step, its light falls on this
+                // corner too.
+                if beside.iter().any(|(y, c)| *y > c.land) {
                     assert!(v.sky() >= want, "{at}: {} under {want}", v.sky());
                     continue;
                 }
@@ -1347,9 +1361,11 @@ fn a_wood_that_stands_up_is_no_black_wall() {
         }
     }
     println!("{deep_in_the_wood} corners deep in a wood; in the land by light {in_the_land:?}");
+    println!("{beside_it} corners of open land beside one");
     // Between levels a face of the land stands one row deep here; the rows further down are
     // `the_land_under_a_wood_darkens_a_level_a_block`'s.
     assert!(deep_in_the_wood > 100 && in_the_land[usize::from(UNDER_LEAVES)] > 0);
+    assert!(beside_it > 100, "{beside_it} corners beside a wood");
 }
 
 /// **On a coarse node a wood stands from the top of its ground**, to the block, though a

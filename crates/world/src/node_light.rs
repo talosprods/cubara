@@ -382,10 +382,17 @@ impl<'a> Coarse<'a> {
             |[dx, dz]| self.top(x + dx, z + dz),
             |row| self.around.passes(x, row - floor, z),
         );
-        let on_the_ground = || self.top(x, z).ground + 1 == floor + y;
         let [own, parent] = match self.around.world.worldgen().wood() {
-            Some(_) if sky == MAX_LIGHT && on_the_ground() => self.shade(x, z),
-            _ => [sky; 2],
+            Some(_) => match self.top(x, z) {
+                top if sky == MAX_LIGHT && floor + y == top.ground + 1 => self.shade(x, z),
+                // In a wood that stands up: the shade of its crowns, as from nearer by. To
+                // the formula it is a cellar, and that drew soot on the ground beside it.
+                top if (top.land + 1..=top.ground).contains(&(floor + y)) => {
+                    [sky.max(UNDER_LEAVES); 2]
+                }
+                _ => [sky; 2],
+            },
+            None => [sky; 2],
         };
         Some(CellLight {
             sky: own,
