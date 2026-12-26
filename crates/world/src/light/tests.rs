@@ -1326,6 +1326,40 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
     assert!(changed > 40 && deep > 3, "{changed}, {deep}");
 }
 
+/// **A stone in the place of a bough changes no light**: it is the same to light, so that the
+/// edit names no chunk, and none may look another way the next time it is lit.
+#[test]
+fn a_stone_in_the_place_of_a_bough_changes_no_light() {
+    let (world, land, stone) = the_lands();
+    let mut room = LightRoom::default();
+    let mut tried = 0;
+    for column @ [cx, cz] in TALL_WOODS.into_iter().flat_map(round) {
+        let tops = land.land_tops(&world, column);
+        // One over the box in which the light of the land's chunk is worked out.
+        let bough = under_trees(&tops, TALL).find_map(|([x, z], [ground, leaf])| {
+            let below = (ground + 1).div_euclid(SIZE);
+            let opaque = |&y: &i32| {
+                let chunk = ChunkCoord::new(cx, y.div_euclid(SIZE), cz);
+                let class = land.facts(&world, chunk).class([x, y.rem_euclid(SIZE) as usize, z]);
+                class.0 == LightPass::Opaque
+            };
+            let y = ((below + 2) * SIZE..leaf + 5).find(opaque)?;
+            Some(([cx * SIZE + x as i32, y, cz * SIZE + z as i32], below))
+        });
+        let Some(([x, y, z], below)) = bough else {
+            continue;
+        };
+        let mut edited = world.clone();
+        edited.set_block(x, y, z, stone);
+        let coord = ChunkCoord::new(cx, below, cz);
+        let [was, is] = [&world, &edited].map(|world| drawn_light(world, &land, coord, &mut room));
+        assert!(was == is, "{x} {y} {z} is seen in {coord:?}");
+        tried += 1;
+    }
+    println!("{tried} stones in the place of a bough");
+    assert!(tried > 10, "only {tried}");
+}
+
 /// **A house where trees were felled is dark**: its roof is over the leaves that let the
 /// daylight through, and they are gone. In a rainforest, and in a grove of low trees.
 #[test]
