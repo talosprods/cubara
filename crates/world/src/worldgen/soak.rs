@@ -745,27 +745,30 @@ mod tests {
     /// its shore.
     #[test]
     fn the_waters_left_out_still_lie_beside_a_column() {
-        let down = |x, half| Stretch {
-            at: [x, -100.0],
-            way: [0.0, 1.0],
-            len: 200.0,
+        let stretch = |at, way, len, half| Stretch {
+            at,
+            way,
+            len,
             level: 2.0,
             fall: 0.0,
             half,
             slow: 9.0,
         };
+        // (The stream starts off the corner of a square of the lists, and runs away from it:
+        // so it is beaten over the whole of that square, not only over a column of it.)
+        let slant = std::f64::consts::FRAC_1_SQRT_2;
         let waters = vec![
             Water {
-                kind: Kind::River(down(0.0, 40.0)),
+                kind: Kind::River(stretch([0.0, -100.0], [0.0, 1.0], 200.0, 40.0)),
                 reach: REACH_MOST,
             },
             Water {
-                kind: Kind::River(down(70.0, 1.0)),
+                kind: Kind::River(stretch([68.0, 36.0], [slant, slant], 20.0, 1.0)),
                 reach: 14.0,
             },
         ];
         let soaks = Soaks::of(waters, [0, -32], [127, 31], 1);
-        let at = [62, 0];
+        let at = [63, 31];
         let (_, lies) = soaks.winner(at, || 0.0, 0, || None).expect("wet");
         assert_eq!(lies.reach, REACH_MOST, "the river soaks it most");
         assert_eq!(soaks.asks(at[0], at[1]), [1, 2], "the stream is left out");
