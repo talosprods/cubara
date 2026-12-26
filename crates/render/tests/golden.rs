@@ -10069,18 +10069,30 @@ fn beach() {
 /// the strip its water keeps green, near and far, and the sand where the land rises.
 #[test]
 fn desert_river() {
-    let (world, gen) = biome_world();
-    let eye = cubara_world::places::desert_river(&gen).expect("a river through a desert");
-    near_and_far_picture("desert_river", &world, &gen, eye);
+    let (at, look) = ([-71636.5, 67.0, 110169.5], [-35.5, -29.0, 78.5]);
+    water_in_the_desert("desert_river", cubara_world::places::Eye { at, look });
 }
 
 /// **`oasis`** (`docs/BIOMES.md` §9.1): a pond with a spring and its ring of green in the
 /// sand, from the air.
 #[test]
 fn oasis() {
+    let (at, look) = ([-79181.5, 128.0, 113331.5], [0.258, -0.418, 0.966]);
+    water_in_the_desert("oasis", cubara_world::places::Eye { at, look });
+}
+
+/// The golden picture from an eye that `cubara_world::places` found by rule once
+/// (`climate_map -- places`: a minute's work). The land may move under it: what it was
+/// chosen for has to be there still, water, the green beside it and the sand round that.
+fn water_in_the_desert(name: &str, eye: cubara_world::places::Eye) {
     let (world, gen) = biome_world();
-    let [_, eye] = cubara_world::places::oasis(&gen).expect("an oasis");
-    near_and_far_picture("oasis", &world, &gen, eye);
+    let desert = gen.surfaces().and_then(|s| s.named("cubara:desert"));
+    let desert = desert.expect("a desert");
+    let seen = eye.sees(&gen, 400.0);
+    println!("{name}: {seen:?}");
+    let still_there = seen.water > 0.02 && seen.but(desert) > 0.1 && seen.of(desert) > 0.2;
+    assert!(still_there, "{name} needs a new place: {seen:?}");
+    near_and_far_picture(name, &world, &gen, eye);
 }
 
 /// The golden picture of what `eye` sees in the world with its lands: voxels round the

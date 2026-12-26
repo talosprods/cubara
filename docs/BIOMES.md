@@ -303,6 +303,7 @@ Biome(
     pools:  0,                                   // may be left out: how much of the ground is a pool in the heart of a patch (§5)
     bed:    "cubara:sand",                       // the ground under water
     trees:  (share: 35, groves: 120, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
+    by_water: Some((share: 260, groves: 200, mix: [("cubara:acacia", 2), ("cubara:oak", 1)])),   // may be left out: the trees by its rivers and ponds (§9.2)
 )
 ```
 
@@ -539,7 +540,9 @@ squares that can reach it (it asks 3 x 3 chunk columns now).
 1. One hash of the seed and the square gives the place of the trunk in the middle 6 x 6 of the square, the draw and the kind; a second one its look: its
    crown, which way it is turned, its green, and how tall it is within what its crown says (§7.5). Trunks are at least 3 apart.
 2. The square follows the biome of its trunk's column, or near a border now and then the one across it (§6.3). So a walk from a taiga into a giant forest
-   shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km.
+   shows spruces, spruces with an oak between, half and half, oaks with a spruce, over 6 km. **It asks what the ground there asks, water and all** (§5,
+   `WorldGen::air_over`): a swamp has its own trees, and a tree by a river is the same one from its block, its chunk, a coarse node and a far patch.
+   Only a square whose draw leaves room for a tree asks it.
 3. It holds a tree if the draw is under `share * grove / 1000`. `grove` is a slow noise from 0 to 2,000, of 256 and 64 blocks: a forest has
    clearings. **Open land may have `groves` too**: over the thickest tenth of that noise, in places some 200 blocks wide, so many more of its 1,000
    squares hold one. So a meadow has small woods with lone trees between them, and a savanna groups of acacias, never a wood.
@@ -642,10 +645,19 @@ How many: *"10 kms zonder goed water soms"* is read as nine desert places in ten
 one place in five has none within 10 km. (Streams of 2 to 8 wide are left out of the count: with them it is 97% without any oasis, half of the places within
 2.7 km of one.) So `SPRING` is 5. PROVISIONAL.
 
+Round the pond stands a small dense grove: the trees of a desert's river (§9.2), and by a pond or a lake `groves` counts whatever the grove's noise says. So every
+oasis has its trees: 42 in 100 squares within 16 blocks of the shore hold one [M, six ponds].
+
 ### 9.2 The river through dry land
 
 Whether a river lives through a desert is #569's: it loses water by the kilometre, and a large one arrives. Its strip is §5. With the climate at
 half scale (§4.1) a river of 200 km meets a dry land more often than before. Where it has lost its water the bed goes on, and the strip ends.
+
+**Its trees are named in the file of the dry land** (`by_water`, §7.1). By the rule of §5 the ground there is that of a wetter land, beside a hot desert's river of a
+rainforest: with that land's trees a wall of jungle stood on a strip of 50 blocks. The desert, the savanna and the steppe name what stands along water in dry land: acacias
+and low broad oaks, by the steppe birches and oaks. `share` is what stands at the water's edge. It thins out with the square of how wet the ground is and is the dry
+land's own where that is under 300 of 1,000. On sand stands nothing. Measured along a desert's river [M, eight places]: 20 in 100 squares hold a tree
+within 16 blocks of the water, 9 farther off, none on the sand. A land without `by_water` leaves its rivers the trees of the ground there: a grassland its wood, a forest its swamp.
 
 ### 9.3 The flat delta
 
@@ -680,11 +692,12 @@ for #569's plain.
 - **Wet ground is where it is near by** (§5). Up to quads of 16 a far column is the near one, river and all. A wider quad asks the river lines of its own map
   level for the soak at its middle, up to quads of 64, which go on to some 8 km: so the green strip through a desert stands on its river from 5 km as from 500
   blocks. What makes a swamp are the brooks of map level 3, which wider quads do not have: where the air is wet enough for one, quads of 64 ask for those. Beyond
-  that a strip is the sand round it and a swamp the forest.
+  that a strip is the sand round it and a swamp the forest. The trees on it ask the same: of 624 trees by the water 622 stand there in a patch of quads of 32 or 64 too, among
+  727 [M].
 - **Trees that are no longer drawn one by one** tint the ground by one mix of kinds, that of all lands without a wood (`weights_in_the_open`), as much as trees stand on it.
   By each surface's own mix was the plan; the tint is a few hundredths of a far top, and nobody sees which tree it is of. A wood is not tinted: it stands there in its leaves (§8.3).
 - **The colours of the woods** are a table beside the grounds' (`far_wood::row_of`): six kinds of tree with four greens and the dark under their crowns, and one row a land, the mean of its
-  own mix. They are no surfaces, so they take none of the 32.
+  own mix, the trees by the water of the dry lands (§9.2) after those. They are no surfaces, so they take none of the 32.
 
 ## 11. Cost
 
@@ -795,6 +808,7 @@ is built. 1 and 8 come from the map tool, the others from a scene made for the q
 
 **Picture 1, decided: B, the lands at half the scale.** The largest lands (A) were liked most by the second opinion, but two hours on foot through one land is too long.
 **Picture 8, decided: C, 1.5 degrees in 100 blocks**: forest, bare rock and snow stand above each other.
+**Picture 7 is built as B**, with the trees of §9.2 on it.
 
 ## 15. Building it
 
@@ -878,6 +892,8 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 6 | `a_swamp_keeps_off_the_slopes` (by the land's own height, no word of the rule's) | how flat the land lies is left out of the rule |
 | 6 | `the_waters_left_out_give_no_column_more`, `a_column_by_a_river_asks_few_waters` | a list leaves out the water that wins, or leaves out nothing |
 | 6 | `an_oasis_is_a_pond_with_green_round_it`, `wet_ground_is_the_same_from_every_question`, `far_quads_show_wet_ground_where_it_is` | a pond wets nothing; a column, a tile and a chunk differ; the strip is gone from afar |
+| 6 | `by_the_water_stand_the_trees_of_the_ground_there` (a swamp, eight places on a desert's rivers, six ponds) | a swamp has the forest's trees; a jungle stands along a desert's river, or a tree on its sand; an oasis is bare |
+| 6 | `a_tree_by_the_water_is_the_same_from_every_question` | a block, a chunk, a coarse node and a far patch have other trees by the water |
 | 6 | `a_delta_is_open_land` (a fifth of the trees beside it, at most) | `delta_at` is not read |
 | 7 | `a_volcano_is_dark_from_afar` (near and far the same share of basalt, on a cone in a jungle and on one in the cold) | the far cone is grey or green; the tree line decides where a cone is bare |
 
@@ -913,6 +929,8 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `wood.rs` |
 | In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
 | A desert river has 45 to 150 blocks of green on both sides | a narrow line, or nothing | `soak.rs` |
+| Along a river through dry land stand acacias and low broad oaks, more of them close to the water, none on the sand; along a steppe's birches and oaks | the trees of the ground there: a jungle through the desert; or grass alone | `by_water:` in `desert.ron`, `savanna.ron`, `steppe.ron` |
+| Round an oasis' pond stands a small dense grove | a few lone trees | the same, `groves` |
 | A swamp lies only beside the water of the wettest forests, where the land is flat, and is rare | a land as large as the others; one on slopes as well | `swamp.ron`, `RISES` in `flats.rs` |
 | A swamp's water stands on one step of the land in three, a block deep, with mud round it | water on every step, or hardly any | `POOL_EVERY` in `wears.rs`, `pools:` in `swamp.ron` |
 | Green by a river and a swamp are seen out to some 8 km; from farther the land there is sand or forest | further, at half a second more for a far patch | `SOAKED_QUAD` in `wears.rs` |
