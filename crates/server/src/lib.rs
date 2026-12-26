@@ -673,10 +673,11 @@ impl Server {
         items: ItemRegistry,
         recipes: RecipeBook,
     ) {
-        let mut structures = assets::load_structure_registry();
-        if self.world.worldgen().wood().is_some() {
-            structures = structures.in_a_wood();
-        }
+        // (A land without woods, as it was before the ten lands, has its own oak.)
+        let structures = match self.world.worldgen().wood() {
+            Some(_) => assets::load_structure_registry(),
+            None => assets::load_structure_files(),
+        };
         self.terrain = Some(
             TerrainBlocks::from_registry(&registry)
                 .with_oak(&structures, &registry)

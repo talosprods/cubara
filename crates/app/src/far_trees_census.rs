@@ -16,7 +16,7 @@ use cubara_render::{Aabb, CameraUniform, Frustum};
 use cubara_voxel::ChunkCoord;
 use cubara_world::far::{self, PatchHeights};
 use cubara_world::far_trees::{patch_trees, FarTree};
-use cubara_world::{node, TerrainBlocks, World, WorldGen};
+use cubara_world::{node, TerrainBlocks, WorldGen};
 use glam::Vec3;
 
 use crate::bench::{GateEye, GATE_EYES};
@@ -74,7 +74,7 @@ fn bucket(px: f64) -> usize {
 #[test]
 #[ignore]
 fn far_trees_census() {
-    let gen = WorldGen::new(World::new().seed());
+    let gen = crate::biomes::the_games_world().worldgen().fresh();
     let blocks = blocks();
     let k = px_per_block_at_one();
     let aspect = SIZE.0 as f32 / SIZE.1 as f32;
@@ -172,7 +172,7 @@ fn far_trees_census() {
 #[ignore]
 fn far_trees_drawn() {
     use cubara_render::far_trees::{px_per_block, stand_ins, Fade, FarTreeSet, TreesInReach};
-    let gen = WorldGen::new(World::new().seed());
+    let gen = crate::biomes::the_games_world().worldgen().fresh();
     let blocks = blocks();
     let registry = cubara_render::load_registry();
     let layers = cubara_render::materials::TextureLayers::from_registry(&registry);

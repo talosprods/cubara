@@ -1781,7 +1781,7 @@ pub fn walk(
     let transition = cubara_render::Transition::default();
     let rings = crate::ring_schedule::Rings::at(FarQuality::High, None);
     let mut game = Game::new();
-    let (mut renderer, assets) = Renderer::offscreen(
+    let (mut renderer, assets) = Renderer::offscreen_of_the_game(
         size.0,
         size.1,
         game.camera_pose(),
@@ -1984,7 +1984,7 @@ impl Streamed {
         // these are `game_capacity` and `morph_params` exactly.
         let schedule = flight.rings.schedule();
         let squash = crate::streaming::VERTICAL_LOD_SQUASH;
-        let (mut renderer, assets) = Renderer::offscreen(
+        let (mut renderer, assets) = Renderer::offscreen_of_the_game(
             flight.size.0,
             flight.size.1,
             camera,
@@ -2016,7 +2016,7 @@ impl Streamed {
         )
         .with_rings(flight.rings)
         .with_transition(flight.transition);
-        let world = Arc::new(World::new());
+        let world = Arc::new(crate::biomes::the_games_world());
         let far = FarStreaming::new(world.worldgen(), flight.quality, threads)
             .with_quad_scale(flight.far_quad_scale)
             .with_trees(nodes.blocks());
@@ -2653,7 +2653,7 @@ pub fn fly_with(
     let mut flicker_dumps = 0usize;
     let mut candidate_frames = 0usize;
     let (mut hole_dumps, mut rejected_dumps, mut stale_dumps) = (0usize, 0usize, 0usize);
-    let gen = cubara_world::WorldGen::new(settled.world.seed());
+    let gen = settled.world.worldgen().fresh();
     for (frame, &(t, eye)) in eyes.iter().enumerate() {
         let frame = frame as u32;
         let kept_here = kept.remove(&frame);
@@ -3932,7 +3932,7 @@ mod tests {
             let mut settled = Streamed::new(&flight, false)?;
             settled.far.reselect();
             settled.settle(&flight, eye);
-            let gen = cubara_world::WorldGen::new(settled.world.seed());
+            let gen = settled.world.worldgen().fresh();
             let frame = settled.renderer.read_frame()?;
             let land = land_of(&frame).iter().filter(|l| **l).count();
             let mut through = see_through_pixels(&frame);

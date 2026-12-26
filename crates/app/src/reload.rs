@@ -1018,7 +1018,7 @@ fn measure_at(
     away: [f32; 3],
 ) -> (Vec<u8>, Vec<bool>) {
     let (home, look, rings) = (flight.start, flight.look, flight.rings.schedule());
-    let gen = cubara_world::WorldGen::new(s.world.seed());
+    let gen = s.world.worldgen().fresh();
     let center = ChunkCoord::from_world_pos(home);
     let desired = desired_round(home, &flight.rings);
     // Far enough to leave the rings' box by any corner.
@@ -1057,7 +1057,7 @@ pub fn reload(reload: &Reload, frames: Option<&Path>) -> Option<ReloadReport> {
     let mut s = Streamed::new(flight, false)?;
     s.settle(flight, home);
     let finished = s.renderer.read_frame()?;
-    let gen = cubara_world::WorldGen::new(s.world.seed());
+    let gen = s.world.worldgen().fresh();
     let off = away_eye(&gen, home, flight.look, reload.away);
     let (bands, left) = measure_at(&finished, &s, flight, off);
     if let Some(dir) = frames {
@@ -1207,7 +1207,7 @@ pub(crate) fn reload_walking_on(
     };
     let (flight, home) = (&at_end, end);
     let mut s = Streamed::with_threads(flight, false, threads)?;
-    let gen = cubara_world::WorldGen::new(s.world.seed());
+    let gen = s.world.worldgen().fresh();
     let off = away_eye(&gen, reload.flight.start, flight.look, reload.away);
     let slow = threads.slow.max(1);
     s.settle_within(flight, off, patience(Duration::from_secs(60)) * slow);
@@ -1253,7 +1253,7 @@ pub(crate) fn reload_walking_on(
     let control = reload.overlap.then(|| {
         s.renderer.set_far_params(cubara_render::FarParams {
             hole: None,
-            materials: crate::far_streaming::far_materials(),
+            materials: crate::biomes::far_materials(s.world.worldgen(), &Default::default()),
         });
         probe_overlap(&mut s, flight, home)
     });
@@ -1970,7 +1970,7 @@ mod tests {
         // 170 over the ground it walks over, as it was over the land the
         // test was made for (200 over about 30): a fixed height is in the
         // rock where the new land rises (#350).
-        let world = cubara_world::World::new();
+        let world = crate::biomes::the_games_world();
         let eye_at = |t: f32| {
             let p = glam::Vec3::from(home) + along * (pace * t.min(WALK));
             [

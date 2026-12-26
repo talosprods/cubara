@@ -58,11 +58,10 @@ fn assets() -> PathBuf {
 
 /// What grows in the world: with `woods` its oak is the larger one of those.
 pub fn structures(woods: bool) -> StructureRegistry {
-    let structures = crate::game::load_structure_registry();
     if woods {
-        structures.in_a_wood()
+        cubara_server::assets::load_structure_registry()
     } else {
-        structures
+        cubara_server::assets::load_structure_files()
     }
 }
 
@@ -81,6 +80,13 @@ pub fn world(world: World, biomes: Biomes) -> World {
         Biomes::Wood => world.before_the_lands().with_wood(forest()),
         Biomes::On => cubara_server::assets::with_the_lands(world),
     }
+}
+
+/// **The game's world** of the default seed, as nobody has touched it: what the tests and
+/// the benches stream, fly over and draw. (A `World::new()` is that land without its
+/// grounds and its trees: enough for whoever asks how high it lies.)
+pub fn the_games_world() -> World {
+    cubara_server::assets::world(cubara_world::DEFAULT_SEED)
 }
 
 /// The world a bench measures: the game's own, and under `--biomes` what that asks for.

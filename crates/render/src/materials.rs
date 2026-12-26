@@ -208,6 +208,15 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// **What the game draws its world in**: the trees and the grounds of its ten lands.
+    /// (The default is the old land of the picture tests, with its one ground and its
+    /// small oak.)
+    pub const GAME: Self = Self {
+        soil: None,
+        wood: true,
+        lands: true,
+    };
+
     /// `--dirt-color RRGGBB`: six hex digits, with or without a leading `#`.
     pub fn parse_soil(text: &str) -> Option<[u8; 3]> {
         let hex = text.strip_prefix('#').unwrap_or(text);

@@ -1863,7 +1863,9 @@ fn main() {
                 let blocks = cubara_world::TerrainBlocks::from_registry(&registry)
                     .with_oak(&game::load_structure_registry(), &registry)
                     .with_ores(&game::load_ore_registry(), &registry);
-                let gen = cubara_world::WorldGen::new(bench::GATE_SEED);
+                let gen = cubara_server::assets::world(bench::GATE_SEED)
+                    .worldgen()
+                    .fresh();
                 let points = eyes.map(|e| e.eye);
                 log::info!("{}", worldgen_cost::run(&gen, blocks, &points).line());
                 log::info!("{}", worldgen_cost::maps_run(&gen).line());

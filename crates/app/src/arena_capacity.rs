@@ -267,7 +267,7 @@ mod tests {
             let blocks = TerrainBlocks::from_registry(&registry)
                 .with_oak(&structures, &registry)
                 .with_ores(&ores, &registry);
-            let world = World::new();
+            let world = crate::biomes::the_games_world();
             // SplitMix64, so the columns are the seed's and not picked.
             let mut state = SEED;
             let mut next = || {

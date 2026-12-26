@@ -3809,7 +3809,7 @@ mod tests {
     fn the_games_view_of_the_water_carries_the_eyes_depth() {
         let s = real_streaming();
         let blocks = s.blocks();
-        let mut world = World::new();
+        let mut world = crate::biomes::the_games_world();
         for y in 300..=304 {
             world.set_block(4, y, 4, blocks.water);
         }
@@ -3903,7 +3903,7 @@ mod tests {
     /// parent's cell; with nothing held over it, to stand at once.
     #[test]
     fn a_mesh_replacing_a_held_node_is_handed_over_to_rise() {
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let surface = world.surface_height(8, 8);
         let child = NodeKey::containing(ChunkCoord::from_block(8, surface, 8), 0);
         let parent = child.parent();
@@ -4048,7 +4048,7 @@ mod tests {
         let chunk = ChunkCoord::new(13, 4, 0);
         for (rings, level) in [(Rings::GAME, 1), (wide, 0)] {
             let mut s = real_streaming().with_rings(rings);
-            s.start_search(&World::new(), [8.0, 72.0, 8.0]);
+            s.start_search(&crate::biomes::the_games_world(), [8.0, 72.0, 8.0]);
             let done = s
                 .searcher
                 .done
@@ -4127,9 +4127,9 @@ mod tests {
             .with_oak(&cubara_server::assets::load_structure_registry(), &registry)
             .with_ores(&cubara_server::assets::load_ore_registry(), &registry);
         let layer_of = |_: &str| 0u32;
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let sky_from = cubara_world::WorldGen::highest_generated_y(blocks);
-        let [low, _, down, peak] = gate_flights(&cubara_world::WorldGen::new(world.seed()));
+        let [low, _, down, peak] = gate_flights(&world.worldgen().fresh());
         let flights = [low, peak, down];
         // When each job of `order` is done if it goes through the modelled
         // pool, each taking `cost` -- in milliseconds from the batch's start.
@@ -4413,7 +4413,7 @@ mod tests {
     #[test]
     fn forgetting_the_world_leaves_nothing_of_it() {
         let mut s = real_streaming();
-        let world = Arc::new(World::new().snapshot());
+        let world = Arc::new(crate::biomes::the_games_world().snapshot());
         let (drawn, superseded, meshing) = (
             NodeKey::new(0, [0, 0, 0]),
             NodeKey::new(1, [1, 0, 0]),
@@ -4579,7 +4579,7 @@ mod tests {
     #[test]
     fn a_held_node_is_not_released_while_the_pool_meshes_a_bare_node_beside_it() {
         let mut s = real_streaming();
-        let world = Arc::new(World::new().snapshot());
+        let world = Arc::new(crate::biomes::the_games_world().snapshot());
         let (parent, below) = held_parent_beside_a_bare_node(&mut s);
         s.held.insert(parent);
         s.mesh_pool
@@ -4731,7 +4731,7 @@ mod tests {
             ..answer_of(&s, center, selected.iter().copied(), [here, built_in])
         };
 
-        let mut world = World::new();
+        let mut world = crate::biomes::the_games_world();
         world.set_block(
             3 * 16 + 15,
             5 * 16,
@@ -4802,7 +4802,7 @@ mod tests {
         s.resident.insert(coarse);
         let seen = NodeKey::containing(center, 0);
         let answered = s.take_answer(answer_of(&s, center, selected.iter().copied(), [seen]));
-        let world = Arc::new(World::new().snapshot());
+        let world = Arc::new(crate::biomes::the_games_world().snapshot());
         for &n in &answered.load {
             s.mesh_pool
                 .request_all(&world, &s.registry, &s.layer_of, [n], s.blocks);
@@ -4827,7 +4827,7 @@ mod tests {
         s.selection = Selection::of(selection_round(near));
         let [here, there] = [near, far].map(|cc| NodeKey::containing(cc, 0));
         assert!(s.selection.contains(&here) && !s.selection.contains(&there));
-        s.invalidate(&World::new(), &[near, far]);
+        s.invalidate(&crate::biomes::the_games_world(), &[near, far]);
         assert!(s.mesh_pool.is_in_flight(here));
         assert!(!s.mesh_pool.is_in_flight(there), "a mesh nobody draws");
     }
@@ -4860,7 +4860,7 @@ mod tests {
         let mut s = real_streaming();
         let center = ChunkCoord::new(3, 4, -2);
         let selected = selection_round(center);
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let ground = |x: i32, z: i32| {
             let top = world.surface_height(x * 16, z * 16);
             ChunkCoord::from_block(x * 16, top, z * 16)
@@ -4915,7 +4915,7 @@ mod tests {
             .expect("a node far out");
         let gone = NodeKey::new(0, [500, 4, 0]);
         assert!(s.selection.contains(&near) && !s.selection.contains(&gone));
-        let world = Arc::new(World::new().snapshot());
+        let world = Arc::new(crate::biomes::the_games_world().snapshot());
         for n in [unseen, near, gone] {
             s.mesh_pool
                 .request(&world, &s.registry, &s.layer_of, n, s.blocks);
@@ -6774,7 +6774,7 @@ mod tests {
     /// that leaves is forgotten.
     #[test]
     fn while_the_box_opens_a_node_beyond_the_hole_waits_behind_the_veil() {
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let ground = |x: i32| {
             NodeKey::containing(ChunkCoord::from_block(x, world.surface_height(x, 8), 8), 0)
         };
@@ -6891,7 +6891,7 @@ mod tests {
     /// before the far terrain's patches is drawn, not hidden over nothing.
     #[test]
     fn a_short_jump_opens_from_the_camera_and_gives_the_old_box_back() {
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let surface = |x: i32| world.surface_height(x, 8);
         let ground = |x: i32| NodeKey::containing(ChunkCoord::from_block(x, surface(x), 8), 0);
         let eye = |x: i32| [x as f32, (surface(x) + 2) as f32, 8.0];
@@ -6987,7 +6987,7 @@ mod tests {
     /// nothing drawn is hidden, and what arrives is drawn.
     #[test]
     fn a_flight_hides_no_node_however_far_behind_it_the_voxels_are() {
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let snapshot = Arc::new(world.snapshot());
         let tick = f64::from(cubara_sim::TICK_DT);
         let ticks = crate::game::MAX_TICKS_PER_FRAME;
@@ -7092,7 +7092,7 @@ mod tests {
     /// the box open, or no far terrain drawn, no quad is cut at all.
     #[test]
     fn over_a_far_quad_the_holes_side_runs_through_the_voxels_are_drawn() {
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let ground = |cx: i32| {
             let x = cx * 16 + 8;
             NodeKey::containing(ChunkCoord::from_block(x, world.surface_height(x, 8), 8), 0)
@@ -7182,14 +7182,14 @@ mod tests {
     fn a_node_let_go_while_veiled_and_back_before_it_was_dropped_is_drawn() {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let surface = world.surface_height(8, 8);
         let camera = cubara_render::CameraPose {
             eye: glam::DVec3::new(8.0, f64::from(surface) + 24.0, 8.0),
             look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
         };
         let Some((mut renderer, _assets)) =
-            Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+            Renderer::offscreen_of_the_game(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
         else {
             cubara_render::headless::skip_or_require_gpu(
                 "a_node_let_go_while_veiled_and_back_before_it_was_dropped_is_drawn",
@@ -8425,10 +8425,10 @@ mod tests {
             .with_oak(&cubara_server::assets::load_structure_registry(), &registry)
             .with_ores(&cubara_server::assets::load_ore_registry(), &registry);
         let layer_of = |_: &str| 0u32;
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let cache = JobCache::default();
         let mut jobs: HashMap<NodeKey, Job> = HashMap::new();
-        let flights = gate_flights(&cubara_world::WorldGen::new(world.seed()));
+        let flights = gate_flights(&world.worldgen().fresh());
         // Every flight once for each pool size.
         let runs = flights.iter().flat_map(|&(name, start, look, seconds)| {
             models.iter().map(move |&(model, pool_size, slow)| {
@@ -8937,7 +8937,7 @@ mod tests {
     fn the_last_block_of_a_chunk_leaves_the_screen() {
         // First, so it drops last -- after the device it protects (#475).
         let _gpu = crate::gpu_lifecycle::lock();
-        let mut world = World::new();
+        let mut world = crate::biomes::the_games_world();
         // In the air: a chunk with nothing in it but what is put there.
         let y = (world.surface_height(8, 8).div_euclid(16) + 4) * 16 + 8;
         let camera = cubara_render::CameraPose {
@@ -8945,7 +8945,7 @@ mod tests {
             look_dir: glam::Vec3::new(0.05, -1.0, 0.03),
         };
         let Some((mut renderer, _assets)) =
-            Renderer::offscreen(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
+            Renderer::offscreen_of_the_game(64, 48, camera, cubara_render::ArenaCapacity::FLOOR)
         else {
             cubara_render::headless::skip_or_require_gpu(
                 "the_last_block_of_a_chunk_leaves_the_screen",
@@ -9010,7 +9010,7 @@ mod tests {
     #[test]
     fn a_change_to_a_chunk_nobody_draws_asks_for_no_mesh() {
         let mut s = real_streaming();
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let changed = ChunkCoord::new(5, 4, -2);
         let there = NodeKey::containing(changed, 0);
         s.invalidate(&world, &[changed]);
@@ -9044,7 +9044,7 @@ mod tests {
     #[test]
     fn a_change_out_of_sight_is_drawn_once_in_sight() {
         let mut s = real_streaming();
-        let world = World::new();
+        let world = crate::biomes::the_games_world();
         let center = ChunkCoord::new(3, 4, -2);
         let selected = selection_round(center);
         let here = NodeKey::containing(center, 0);

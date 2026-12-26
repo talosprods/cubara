@@ -66,8 +66,16 @@ pub fn load_item_registry() -> ItemRegistry {
     ItemRegistry::load(&repo_root().join("assets/items")).expect("assets/items must load")
 }
 
-/// Load `assets/structures/*.ron` — the shapes worldgen grows.
+/// Load `assets/structures/*.ron` — the trees that grow in the game: those of the ten
+/// lands, with the oak of their woods for the oak
+/// ([`StructureRegistry::in_a_wood`]).
 pub fn load_structure_registry() -> StructureRegistry {
+    load_structure_files().in_a_wood()
+}
+
+/// Those files as they are written, with the small oak that stood on the land before
+/// the ten lands.
+pub fn load_structure_files() -> StructureRegistry {
     StructureRegistry::load(&repo_root().join("assets/structures"))
         .expect("assets/structures must load")
 }
@@ -97,7 +105,7 @@ pub fn load_surfaces() -> Surfaces {
 /// The woods of the ten lands: the trees each names, and how many of each.
 pub fn load_woods() -> Wood {
     let registry = load_block_registry();
-    let structures = load_structure_registry();
+    let structures = load_structure_files();
     let folder = repo_root().join("assets/biomes");
     let biomes =
         BiomeRegistry::load(&folder, &registry, &structures).expect("assets/biomes must load");

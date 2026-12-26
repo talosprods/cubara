@@ -32,8 +32,8 @@ use cubara_world::node::{covered_box_3d, desired_nodes_3d, NodeKey, DEFAULT_RING
 use cubara_world::{TerrainBlocks, World, WorldGen};
 
 use crate::far_streaming::{
-    far_materials, far_stand, far_view_scaled, hole_in_blocks, made_bound, standin_faces,
-    to_far_faces, to_far_params, to_far_patch, FarQuality, FarStreaming, VoxelBox, FAR_QUAD_SCALE,
+    far_stand, far_view_scaled, hole_in_blocks, made_bound, standin_faces, to_far_faces,
+    to_far_params, to_far_patch, FarQuality, FarStreaming, VoxelBox, FAR_QUAD_SCALE,
     FAR_VIEW_RADIUS,
 };
 use crate::flight::{
@@ -198,11 +198,13 @@ fn meshed(built: &BuiltNode) -> Option<MeshedNode> {
 struct View {
     renderer: Renderer,
     slots: Vec<cubara_render::FarSlot>,
+    /// The colours the far terrain draws the game's lands in.
+    materials: cubara_render::aggregate::Materials,
 }
 
 impl View {
     fn new(flight: &Flight, eye: [f32; 3]) -> Option<(Self, cubara_render::MeshAssets)> {
-        let (mut renderer, assets) = Renderer::offscreen(
+        let (mut renderer, assets) = Renderer::offscreen_of_the_game(
             SIZE.0,
             SIZE.1,
             pose(flight, eye),
@@ -220,6 +222,10 @@ impl View {
             Self {
                 renderer,
                 slots: Vec::new(),
+                materials: crate::biomes::far_materials(
+                    crate::biomes::the_games_world().worldgen(),
+                    &Default::default(),
+                ),
             },
             assets,
         ))
@@ -237,7 +243,7 @@ impl View {
             self.renderer.far_remove(slot);
         }
         self.renderer
-            .set_far_params(to_far_params(hole, far_materials()));
+            .set_far_params(to_far_params(hole, self.materials));
         for key in far {
             let p = &patches[key];
             let faces = to_far_faces(p);
@@ -653,7 +659,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
         );
         return;
     };
-    let world = World::new();
+    let world = crate::biomes::the_games_world();
     let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
     let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
@@ -710,7 +716,7 @@ fn the_games_far_streaming_draws_the_strip_by_the_rule() {
     settle(&mut far, &mut game, voxels);
     let shown = game.frame(camera);
 
-    let gen = WorldGen::new(world.seed());
+    let gen = world.worldgen().fresh();
     let (hole, standin) = far_stand(voxels, made_bound(&gen), |_| true);
     assert!(
         !standin.is_empty(),
@@ -840,7 +846,7 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
         );
         return;
     };
-    let world = World::new();
+    let world = crate::biomes::the_games_world();
     let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
     let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let moved = VoxelBox {
@@ -862,7 +868,7 @@ fn the_games_far_streaming_stands_in_on_the_envelope_and_rests_again() {
     let at = (eye, camera);
 
     let mut far = new_far();
-    let gen = WorldGen::new(world.seed());
+    let gen = world.worldgen().fresh();
     far.withhold(
         crate::far_streaming::standin_keys(moved, made_bound(&gen))
             .expect("the low flight's box moves"),
@@ -1018,7 +1024,7 @@ fn the_cut_draws_the_region_as_the_whole_scene_does() {
 fn standin_cost_report() {
     use cubara_render::far::{runs_of_roles, FarCulling, FarRole};
     let flight = low_flight(OFFSET);
-    let gen = WorldGen::new(World::new().seed());
+    let gen = crate::biomes::the_games_world().worldgen().fresh();
     let before = covered_box_3d(at_offset(BEFORE), DEFAULT_RING_SCHEDULE);
     let want = covered_box_3d(at_offset(AFTER), DEFAULT_RING_SCHEDULE);
     let voxels = VoxelBox {
@@ -1137,8 +1143,8 @@ fn the_stand_ins_trees_draw_the_pixels_the_nodes_trees_do() {
         return;
     };
     let camera = pose(&flight, eye);
-    let world = World::new();
-    let gen = WorldGen::new(world.seed());
+    let world = crate::biomes::the_games_world();
+    let gen = world.worldgen().fresh();
     let registry = assets.registry;
     let layers = assets.layers;
     let layer_of = |name: &str| layers.layer_of(name);
