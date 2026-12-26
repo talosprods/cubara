@@ -336,16 +336,18 @@ fn grown(def: &CrownDef, grain: u32, width: i32) -> BTreeSet<[i32; 3]> {
         let holes: Vec<_> = cells().filter(hole).collect();
         holes.into_iter().for_each(|cell| leaves.set(cell, true));
     }
-    while def.closed {
-        let eye = |&cell: &[i32; 3]| {
-            let full = |c| leaves.has(c) || is_log(c);
-            !full(cell) && is_eye(cell, full)
-        };
-        let eyes: Vec<_> = cells().filter(eye).collect();
-        if eyes.is_empty() {
-            break;
+    if def.closed {
+        loop {
+            let eye = |&cell: &[i32; 3]| {
+                let full = |c| leaves.has(c) || is_log(c);
+                !full(cell) && is_eye(cell, full)
+            };
+            let eyes: Vec<_> = cells().filter(eye).collect();
+            if eyes.is_empty() {
+                break;
+            }
+            eyes.into_iter().for_each(|cell| leaves.set(cell, true));
         }
-        eyes.into_iter().for_each(|cell| leaves.set(cell, true));
     }
     // What hangs together with the trunk.
     let mut held = BTreeSet::new();
