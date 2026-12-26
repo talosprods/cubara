@@ -459,7 +459,7 @@ fn no_tree_stands_on_a_step() {
     let world = wood();
     let gen = world.worldgen();
     let steep = gen.maps().steepness();
-    let away = |s: &super::map::summits::Summit| s.x.hypot(s.z);
+    let away = |s: &super::map::summits::Summit| s.x * s.x + s.z * s.z;
     let summit = (-4..4)
         .flat_map(|j| (-4..4).filter_map(move |i| steep.summit(i, j)))
         .min_by(|a, b| away(a).total_cmp(&away(b)))
