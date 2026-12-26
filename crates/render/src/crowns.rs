@@ -315,6 +315,11 @@ mod tests {
     fn a_crown_is_a_few_boxes_on_its_trunk() {
         let (registry, structures) = assets();
         let crowns = structures.woods().expect("a wood").clone();
+        let forms = crowns.forms().count();
+        assert!(
+            forms <= crate::far_trees::MAX_FORMS,
+            "{forms} forms: the far trees' shader has no room for them all"
+        );
         for hundredths in [NEAR_BY, WIDE_BY] {
             let models = models(&registry, &structures, &|_| 0, hundredths);
             assert_eq!(models.len(), crowns.forms().count());
