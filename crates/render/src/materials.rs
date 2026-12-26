@@ -377,7 +377,7 @@ const LEAF_TILE: &str = "forest_leaves";
 /// crown, where the oak's own bark is a dark red post. PROVISIONAL.
 const WOOD_BARK: [f32; 3] = [2.2, 3.0, 4.3];
 /// The grass of a wood's floor: moss, warmer and darker than a field's. PROVISIONAL.
-const WOOD_GRASS: [f32; 3] = [1.6, 0.62, 0.3];
+const WOOD_GRASS: [f32; 3] = [0.66, 0.61, 0.88];
 
 /// Each texel of the tile times `by`, in linear light.
 fn tint(tile: &mut [u8], by: [f32; 3]) {
@@ -911,8 +911,8 @@ mod tests {
         assert!(seen >= SOIL_TEXTURES.len(), "no textures were compared");
         for (name, srgb) in [
             ("soil", [104, 68, 44]),
-            ("grass_side", [96, 99, 64]),
-            ("grass_top", [75, 145, 96]),
+            ("grass_side", [109, 121, 51]),
+            ("grass_top", [114, 146, 56]),
             ("stone", [126, 130, 136]),
         ] {
             assert_eq!(encoded(mean_color(name).unwrap()), srgb, "{name}");
