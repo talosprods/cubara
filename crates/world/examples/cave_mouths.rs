@@ -521,6 +521,7 @@ fn costs(land: &Land) {
         ore: TerrainBlocks::plain_rock(BlockId(3)),
         loose: TerrainBlocks::no_loose(BlockId(3)),
         plant: BlockId::AIR,
+        other_plants: [BlockId::AIR; 5],
         torches: TerrainBlocks::NO_TORCHES,
         water: BlockId(4),
         moving_water: TerrainBlocks::STILL_WATER,
