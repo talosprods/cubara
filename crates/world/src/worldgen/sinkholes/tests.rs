@@ -535,7 +535,7 @@ fn a_sinkholes_walls_are_rock_in_ledges_and_cells() {
 fn every_level_stands_in_a_sinkhole() {
     let (gen, holes) = land();
     let (mut lower, mut farthest) = ([0; 3], 0);
-    for hole in holes.iter().step_by(3) {
+    for hole in holes.iter().step_by(2) {
         let [min, max] = round(hole, 16);
         let whole = gen.tiled(min, max);
         let at = column_of(hole.place(hole.slope_ends() / 2, 0));
