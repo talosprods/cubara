@@ -14,7 +14,7 @@
 use cubara_voxel::{Angle, BiomeRegistry};
 
 use super::map::maps::View;
-use super::{TerrainBlocks, SEA_LEVEL};
+use super::{TerrainBlocks, WorldGen, SEA_LEVEL};
 use crate::climate::Climate;
 use crate::world::World;
 
@@ -90,7 +90,7 @@ pub const CLEARING: i32 = 6;
 pub const TREE_REACH: i32 = 240;
 pub const WATER_REACH: i32 = 260;
 /// How far apart the columns asked for water are.
-const WATER_STEP: i32 = 8;
+const WATER_STEP: i32 = 16;
 /// How far the spot may be searched round the column the map names.
 const SPOT_REACH: i32 = 48;
 
@@ -125,7 +125,11 @@ const WAYS: [[i32; 2]; 16] = [
 const SAMPLES: [i32; 11] = [24, 48, 80, 128, 192, 256, 384, 512, 768, 1024, 1536];
 /// The samples at which the land itself is asked too, to see a border.
 const LAND_AT: [usize; 2] = [4, 7];
-const FAR: i32 = 1536;
+/// The nodes of map level 3 are read this far; farther off the coarser map, which is
+/// made already, so that the search makes few regions of its own.
+const NEAR: i32 = 512;
+/// The quad of that coarser map.
+const FAR_QUAD: i32 = 512;
 
 /// Where a new player begins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,7 +257,11 @@ fn way_score(
     let spot = eye - EYE;
     for (k, &d) in SAMPLES.iter().enumerate() {
         let at = [from[0] + way[0] * d / 256, from[1] + way[1] * d / 256];
-        let ground = view.ground(at[0], at[1]);
+        let ground = if d <= NEAR {
+            view.ground(at[0], at[1])
+        } else {
+            world.maps().ground_lod(at[0], at[1], FAR_QUAD)
+        };
         if d <= 80 && ground > eye + 4 * 256 {
             wall += 1;
         }
@@ -313,7 +321,7 @@ fn place(world: &World, lands: &Lands, kind: Kind, x: i32, z: i32) -> Option<Pla
     if NOT_IN.contains(&name) {
         return None;
     }
-    let reach = FAR + HILL + 64;
+    let reach = NEAR + HILL + 64;
     let view = maps.view(3, [x - reach, z - reach], [x + reach, z + reach]);
     // The highest ground near that is level: a view from a little higher up. The nearest
     // and then the first of the highest.
@@ -377,8 +385,7 @@ fn level_round(world: &World, x: i32, z: i32, surface: i32) -> bool {
 }
 
 /// The nearest column of water to `(x, z)` within [`WATER_REACH`], in rings.
-fn water_within(world: &World, x: i32, z: i32) -> Option<i32> {
-    let gen = world.worldgen();
+fn water_within(gen: &WorldGen, x: i32, z: i32) -> Option<i32> {
     let rings = WATER_REACH / WATER_STEP;
     (0..=rings)
         .find(|&ring| {
@@ -396,9 +403,14 @@ fn water_within(world: &World, x: i32, z: i32) -> Option<i32> {
 
 /// What of the rules that need blocks holds at the column `(x, z)` with the surface
 /// `surface`: `None` where no player is set down at all.
-pub fn check(world: &World, x: i32, z: i32, terrain: TerrainBlocks) -> Option<(i32, Near)> {
+pub fn check(
+    world: &World,
+    gen: &WorldGen,
+    x: i32,
+    z: i32,
+    terrain: TerrainBlocks,
+) -> Option<(i32, Near)> {
     let surface = open_surface_at(world, x, z, terrain)?;
-    let gen = world.worldgen();
     let ground = gen.surfaces()?.get(gen.surface_at(x, z));
     let climate = crate::climate::climate(world.maps(), x, z);
     if ground.rock
@@ -414,7 +426,7 @@ pub fn check(world: &World, x: i32, z: i32, terrain: TerrainBlocks) -> Option<(i
         surface,
         Near {
             tree: gen.trunk_within(x, z, TREE_REACH),
-            water: water_within(world, x, z),
+            water: water_within(gen, x, z),
         },
     ))
 }
@@ -429,26 +441,26 @@ fn along([x, z]: [i32; 2], [dx, dz]: [i32; 2], d: i32) -> [i32; 2] {
 
 /// Whether nothing stands in the face of one who looks `way`: no step of the land within
 /// [`CLEAR_AHEAD`], no trunk in the line.
-fn clear_ahead(world: &World, at: [i32; 2], surface: i32, way: [i32; 2]) -> bool {
+fn clear_ahead(gen: &WorldGen, at: [i32; 2], surface: i32, way: [i32; 2]) -> bool {
     (1..=CLEAR_AHEAD).all(|d| {
         let [x, z] = along(at, way, d);
-        world.column(x, z).surface <= surface
+        gen.surface_height(x, z) <= surface
     }) && [6, 11, 16].iter().all(|&d| {
         let [x, z] = along(at, way, d);
-        world.worldgen().trunk_within(x, z, 2).is_none()
+        gen.trunk_within(x, z, 2).is_none()
     })
 }
 
 /// How much water one looks out over, `way`, on the columns themselves: the rivers and
 /// lakes the nodes of the map do not know.
-fn water_ahead(world: &World, at: [i32; 2], surface: i32, way: [i32; 2]) -> i32 {
+fn water_ahead(gen: &WorldGen, at: [i32; 2], surface: i32, way: [i32; 2]) -> i32 {
     // The eye, in tenths of a block.
     let eye = i64::from(surface) * 10 + 26;
     let (mut rise, mut run) = (-40i64, 1i64);
     let mut seen = 0;
     for d in (8..=320).step_by(8) {
         let [x, z] = along(at, way, d);
-        let here = world.worldgen().ground_at(x, z);
+        let here = gen.ground_at(x, z);
         let top = i64::from(here.water.unwrap_or(here.surface).max(here.surface)) * 10 - eye;
         if top * run <= rise * i64::from(d) {
             continue;
@@ -461,19 +473,27 @@ fn water_ahead(world: &World, at: [i32; 2], surface: i32, way: [i32; 2]) -> i32 
 
 /// The start of a new player at `at`, whose surface is `surface`, looking the best of the
 /// ways that are clear ahead; `None` where none is.
-fn looking(world: &World, lands: &Lands, at: [i32; 2], surface: i32) -> Option<(i32, bool, Start)> {
-    let clear = WAYS.map(|way| clear_ahead(world, at, surface, way));
+fn looking(
+    world: &World,
+    gen: &WorldGen,
+    lands: &Lands,
+    at: [i32; 2],
+    surface: i32,
+) -> Option<(i32, bool, Start)> {
+    let clear = WAYS.map(|way| clear_ahead(gen, at, surface, way));
     if !clear.contains(&true) {
         return None;
     }
     let [x, z] = at;
-    let view = world.maps().view(3, [x - FAR, z - FAR], [x + FAR, z + FAR]);
+    let view = world
+        .maps()
+        .view(3, [x - NEAR, z - NEAR], [x + NEAR, z + NEAR]);
     let scores = way_scores(world, lands, &view, at, (surface - SEA_LEVEL) * 256);
     // Four times the score of one way, as `way_scores` sums it.
     let (sight, way) = (0..WAYS.len())
         .filter(|&k| clear[k])
         .map(|k| {
-            let water = water_ahead(world, at, surface, WAYS[k]).min(4);
+            let water = water_ahead(gen, at, surface, WAYS[k]).min(4);
             (scores[k] + water * 48, k)
         })
         // The first of the best.
@@ -516,6 +536,12 @@ fn column_near(
     terrain: TerrainBlocks,
 ) -> Option<(i32, bool, Near, Start)> {
     const BY: i32 = 6;
+    // Every column asked round this spot, out to the farthest water, of one tile.
+    let round = SPOT_REACH + 320;
+    let gen = world.worldgen().tiled(
+        [spot[0] - round, spot[1] - round],
+        [spot[0] + round, spot[1] + round],
+    );
     for ring in 0..=SPOT_REACH / BY {
         for dz in -ring..=ring {
             for dx in -ring..=ring {
@@ -523,10 +549,11 @@ fn column_near(
                     continue;
                 }
                 let [x, z] = [spot[0] + dx * BY, spot[1] + dz * BY];
-                let Some((surface, near)) = check(world, x, z, terrain) else {
+                let Some((surface, near)) = check(world, &gen, x, z, terrain) else {
                     continue;
                 };
-                if let Some((sight, border, start)) = looking(world, lands, [x, z], surface) {
+                let found = looking(world, &gen, lands, [x, z], surface);
+                if let Some((sight, border, start)) = found {
                     return Some((sight, border, near, start));
                 }
             }

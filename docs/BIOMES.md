@@ -749,7 +749,7 @@ half, the levers of §8.3 go in, in their order. If all three are used up, the r
 of grassland and forest (3), a clearing in the forest (3). Under the climate of a start no other land holds more than a rim of it.
 
 **Scored by the view, off the nodes of the map:** the highest level ground within 128 blocks is where one would stand. From there sixteen ways
-are read to 1,536 blocks, only what is not hidden behind nearer ground: how far one sees, water 80 blocks off or more, ground 60 blocks
+are read to 1,536 blocks (past 512 off the coarser map), only what is not hidden behind nearer ground: how far one sees, water 80 blocks off or more, ground 60 blocks
 higher far off, another land, ground falling away at one's feet; a slope in the face and a horizon that leaves no sky count against.
 
 **Hard, with the blocks, asked of the best of 48 places only:** on grass, dry, open sky, no trunk within 6 blocks, level in eight directions
