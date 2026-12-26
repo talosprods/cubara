@@ -21,7 +21,7 @@ use super::climb::{climb, ClimbGraph, PlainRise, RockRise};
 use super::edges::{edge_costs, NodeFacts};
 use super::gradient::{clamp01, pow_m04};
 use super::hashing::{hash, hi01, lo01};
-use super::lakes::{cheaper, lake_radii, Lake, LakeFacts, LAKE_LIFT_REACH};
+use super::lakes::{cheaper, has_a_spring, lake_radii, Lake, LakeFacts, LAKE_LIFT_REACH};
 use super::lattice::{edge, quad};
 use super::node::{
     flag, wet_state, MapNode, NodeGrid, DX, DZ, KEY_MASK, KEY_SHIFT, NO_DIR, NO_KEY,
@@ -457,6 +457,7 @@ pub fn compute_window<S: Steepness>(
             if let Some(l) = grid.lakes.iter_mut().find(|l| l.id == id) {
                 let open = 3.0 * l.r * l.r / 1024.0 * (w.evap as f64 / 1000.0 - 0.3);
                 l.dry = w.state != wet_state::WET || (w.q as f64) < open;
+                l.dry &= !has_a_spring(l, w.wet, we.rules.springs);
             }
         }
     }

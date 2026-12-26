@@ -50,6 +50,10 @@ pub struct BiomeDef {
     pub at: BiomePoint,
     pub ground: GroundDef,
     pub patch: Option<PatchDef>,
+    /// How much of the ground is a shallow pool, per-mille: the heart of its patches,
+    /// which have to be the larger.
+    #[serde(default)]
+    pub pools: u32,
     /// The ground under water.
     pub bed: String,
     pub trees: TreesDef,
@@ -90,6 +94,8 @@ pub struct Biome {
     pub sub_depth: u8,
     /// The patch's block and its share in per-mille.
     pub patch: Option<(BlockId, u32)>,
+    /// How much of the ground is a pool, a block deep, in the heart of the patches; per-mille.
+    pub pools: u32,
     pub bed: BlockId,
     pub trees: TreesDef,
 }
@@ -311,6 +317,12 @@ impl BiomeRegistry {
                 Some(p) => Some((block(&p.block)?, p.share)),
                 None => None,
             };
+            if def.pools > 0 && patch.is_none_or(|(_, share)| def.pools >= share) {
+                return Err(nonsense(format!(
+                    "pools of {} per mille do not lie in its patches",
+                    def.pools
+                )));
+            }
             let biome = Biome {
                 name: def.name.clone(),
                 at: def.at,
@@ -318,6 +330,7 @@ impl BiomeRegistry {
                 sub: block(&def.ground.sub)?,
                 sub_depth: def.ground.sub_depth,
                 patch,
+                pools: def.pools,
                 bed: block(&def.bed)?,
                 trees: def.trees.clone(),
             };
@@ -426,6 +439,7 @@ mod tests {
                 "patch: Some((block: \"cubara:soil\", share: 1000))",
                 "1000 per mille",
             ),
+            ("patch: None", "patch: None, pools: 100", "pools of 100"),
         ] {
             let error = load(from, to).expect_err(to).to_string();
             assert!(

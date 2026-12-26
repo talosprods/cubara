@@ -143,8 +143,9 @@ fn biomes_are_large() {
 
 #[test]
 fn every_biome_occurs() {
-    // 0.5% of the land in each of eight worlds. The swamp comes with the water
-    // beside the ground (step 6).
+    // 0.5% of the land in each of eight worlds. The swamp comes with the water beside the
+    // ground: every fourth place whose air is wet enough for one is asked with its rivers.
+    const ASKED: i32 = 4;
     const N: i32 = 64;
     const STEP: i32 = 8_192;
     let (registry, _) = games();
@@ -156,11 +157,25 @@ fn every_biome_occurs() {
                 let kinds = registry.all().len();
                 s.spawn(move || {
                     let land = Land::new(seed);
+                    let grounds = Arc::new(surfaces());
+                    let gen = WorldGen::new(seed).with_biomes(grounds.clone());
+                    let swamp = grounds.named("cubara:swamp").expect("a swamp");
                     let mut count = vec![0; kinds];
+                    let mut wet = 0;
                     for j in 0..N {
                         let z = (j - N / 2) * STEP;
-                        for id in land.row(-(N / 2) * STEP, z, STEP, N).into_iter().flatten() {
+                        let row = land.row(-(N / 2) * STEP, z, STEP, N);
+                        for (i, id) in (0..).zip(row).filter_map(|(i, id)| Some((i, id?))) {
                             count[id.0 as usize] += 1;
+                            let x = (i - N / 2) * STEP;
+                            if grounds.too_dry_for_pools(land.maps.climate_at(x, z).wet * FINE) {
+                                continue;
+                            }
+                            wet += 1;
+                            if wet % ASKED == 0 && gen.biome_at(x, z) == Some(swamp) {
+                                count[id.0 as usize] -= ASKED;
+                                count[swamp.0 as usize] += ASKED;
+                            }
                         }
                     }
                     count
@@ -187,9 +202,7 @@ fn every_biome_occurs() {
         eprintln!("seed {seed}: {all} land, {}", shares.join(", "));
         for (i, &c) in count.iter().enumerate() {
             let biome = &registry.all()[i].name;
-            if biome != "cubara:swamp" {
-                assert!(c * 200 >= all, "seed {seed}: {biome} {c} of {all}");
-            }
+            assert!(c * 200 >= all, "seed {seed}: {biome} {c} of {all}");
         }
     }
 }

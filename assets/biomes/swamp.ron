@@ -6,6 +6,7 @@ Biome(
     at:     Climate(t: 1600, wet: 1500),
     ground: (top: "cubara:grass", sub: "cubara:mud", sub_depth: 3),
     patch:  Some((block: "cubara:mud", share: 500)),
+    pools:  200,
     bed:    "cubara:mud",
     trees:  (share: 180, mix: [("cubara:oak", 1)]),
 )

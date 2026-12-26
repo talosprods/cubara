@@ -129,6 +129,7 @@ check_fixture rule1_float_fn "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs
 check_fixture rule1_pins_everywhere "$ARCH_SCRIPT" crates/world/src/lib.rs offending.rs "a recorded result of the world that only Linux checks"
 check_fixture rule3_climate_inputs "$ARCH_SCRIPT" crates/world/src/worldgen/climate.rs offending.rs "the climate reads a river, lake or the network"
 check_fixture rule3_water_before_biomes "$ARCH_SCRIPT" crates/world/src/worldgen/map/maps.rs offending.rs "the maps or the climate read a biome"
+check_fixture rule3_water_before_wet_ground "$ARCH_SCRIPT" crates/world/src/worldgen/map/maps.rs offending.rs "the maps or the climate read a biome"
 check_fixture rule2_static "$ARCH_SCRIPT" crates/server/src/lib.rs offending.rs "global mutable state"
 check_fixture rule2_test_land_module "$ARCH_SCRIPT" crates/world/src/worldgen/mod.rs offending.rs "the picture tests' old land compiled into the game"
 check_fixture rule2_test_caves_module "$ARCH_SCRIPT" crates/world/src/worldgen/mod.rs offending.rs "the picture tests' old land compiled into the game"

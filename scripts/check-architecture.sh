@@ -187,7 +187,7 @@ fi
 # Land makes the climate, land and climate make the water, all three make the
 # biome. So nothing under `worldgen/map/` reads a biome or what the water beside
 # a column gives it, and the climate reads no biome.
-grep -rn --include='*.rs' -E "worldgen::biome|super::biome|\b(biome_at|soak_at|Biomes|BiomeId)\b" \
+grep -rn --include='*.rs' -E "(worldgen|super)::(biome|soak)\b|\b(biome_at|wetted_by|Biomes|BiomeId|Soaks)\b" \
         crates/world/src/worldgen/map crates/world/src/worldgen/climate.rs 2>/dev/null \
     | grep -v -E ':[0-9]+:[[:space:]]*//' \
     | report "Rule 3" "the maps or the climate read a biome -- biomes are made from them (BIOMES.md §4.1)"

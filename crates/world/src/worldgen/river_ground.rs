@@ -38,6 +38,7 @@ use super::map::rivers::river_width;
 use super::map::rock::Stack;
 use super::map::steepness::{Steepness, LIFTS_WITHIN};
 use super::map::tilts::Tilts;
+use super::soak::{Soaks, Stretch};
 
 /// How far from a column a line segment can still pull its ground down, blocks.
 /// The prototype reaches 3 node cells for a brook and `d > 3` only for wide
@@ -305,6 +306,23 @@ impl Reach {
         self.segs.is_empty() && self.lakes.is_empty() && self.pools.is_empty()
     }
 
+    /// The stretches of river that hold water: what wets their banks ([`Soaks`]).
+    pub(super) fn stretches(&self) -> impl Iterator<Item = Stretch> + '_ {
+        self.segs.iter().filter(|s| s.wet).map(|s| Stretch {
+            at: [s.x, s.z],
+            way: [s.dx, s.dz],
+            len: s.len,
+            level: s.h,
+            fall: s.g,
+            half: s.hw,
+            slow: s.e0,
+        })
+    }
+
+    pub(super) fn lakes(&self) -> &[Lake] {
+        &self.lakes
+    }
+
     pub fn len(&self) -> usize {
         self.segs.len()
     }
@@ -512,7 +530,7 @@ fn mark(h: f64, rock: Option<(&Stack, i64)>) -> f64 {
 /// What the bank costs at `e` from the channel's edge (blocks): the lift and
 /// `rise * e^2 / (e + e0)`, `rise` being [`BANK_RISE`] times the steepness.
 #[inline]
-fn bank(rise: f64, e: f64, e0: f64) -> f64 {
+pub(super) fn bank(rise: f64, e: f64, e0: f64) -> f64 {
     BANK_LIFT + rise * e * e / (e + e0)
 }
 
@@ -1251,6 +1269,8 @@ pub struct Rivers {
     /// How many columns the rule was worked out for: what a test bounds by the
     /// area's size.
     worked: std::sync::atomic::AtomicU64,
+    /// What of all this wets the ground: made when a world with biomes first asks.
+    soaks: std::sync::OnceLock<Soaks>,
 }
 
 impl std::fmt::Debug for Rivers {
@@ -1431,6 +1451,7 @@ impl Rivers {
                 area: (min, [w, h]),
                 memo: Vec::new(),
                 worked: std::sync::atomic::AtomicU64::new(0),
+                soaks: Default::default(),
             };
         }
         if reach.segs.is_empty() {
@@ -1478,6 +1499,7 @@ impl Rivers {
                     Vec::new()
                 },
                 worked: std::sync::atomic::AtomicU64::new(0),
+                soaks: Default::default(),
             };
         }
         let (c0, c1) = (
@@ -1570,7 +1592,18 @@ impl Rivers {
                 Vec::new()
             },
             worked: std::sync::atomic::AtomicU64::new(0),
+            soaks: Default::default(),
         }
+    }
+
+    /// The waters among them that wet the ground of the area (`docs/BIOMES.md` §5).
+    pub(super) fn soaks(&self) -> &Soaks {
+        self.soaks.get_or_init(|| {
+            let ([x, z], [w, h]) = self.area;
+            let last = [x + w as i32 - 1, z + h as i32 - 1];
+            let wet = |x, z| self.maps.climate_square(x, z).at(x, z).wet;
+            Soaks::over(&self.reach, [x, z], last, 1, wet)
+        })
     }
 
     /// The highest water of the lines within reach, blocks above the sea.

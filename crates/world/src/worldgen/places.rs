@@ -18,8 +18,9 @@
 use std::collections::BTreeMap;
 
 use super::biome::BiomeId;
+use super::climate::Climate;
 use super::cracks::{apart2, Piece, BLOCK, WHOLE};
-use super::hydro::{Hydro, Near};
+use super::hydro::{Hydro, Near, PiecePoint};
 use super::map::lakes::{Lake, LAKE_REACH};
 use super::map::node::wet_state;
 use super::map::rock::fault;
@@ -594,28 +595,6 @@ pub fn river(gen: &WorldGen, reach: f64) -> Option<(i32, i32)> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The tests of water stand on what [`shore`] finds, so it must be what it says: a
-    /// column of that water, with dry land beside it. On all seeds they use.
-    #[test]
-    fn a_shore_is_water_beside_dry_land() {
-        for seed in [crate::DEFAULT_SEED, 1, 99] {
-            let gen = WorldGen::new(seed);
-            for of in [Water::Sea, Water::Lake, Water::River] {
-                let [x, z] = shore(&gen, of);
-                println!("seed {seed}: {of:?} at [{x}, {z}]");
-                let water = |x: i32, z: i32| Water::of(gen.column(x, z));
-                assert_eq!(water(x, z), Some(of), "seed {seed}: [{x}, {z}]");
-                let beside = GROUND_DIRECTIONS.map(|[dx, dz]| water(x + dx, z + dz));
-                assert!(beside.contains(&None), "seed {seed}: no land by [{x}, {z}]");
-            }
-        }
-    }
-}
-
 // ── Where the grounds of a world with biomes show (`docs/BIOMES.md` §14) ────
 
 /// Where a picture is taken from, and which way it looks.
@@ -910,4 +889,299 @@ pub fn bare_flank(gen: &WorldGen) -> Option<Eye> {
         f64::from(summit.1),
     ];
     Some(Eye::over(gen, stand, 30.0, to))
+}
+
+// ── Where water wets the ground (`docs/BIOMES.md` §5, §9) ────────────────────
+
+/// What a picture shows, as shares of it.
+#[derive(Clone, Debug, Default)]
+pub struct Seen {
+    pub water: f64,
+    /// The dry ground of each land, by the number of its [`BiomeId`].
+    pub lands: BTreeMap<u8, f64>,
+}
+
+impl Seen {
+    /// The share of it that is dry ground of `land`.
+    pub fn of(&self, land: BiomeId) -> f64 {
+        self.lands.get(&land.0).copied().unwrap_or(0.0)
+    }
+
+    /// The share of it that is dry ground of any other land.
+    pub fn but(&self, land: BiomeId) -> f64 {
+        self.lands.values().sum::<f64>() - self.of(land)
+    }
+}
+
+impl Eye {
+    /// What it sees within `reach` blocks: the ground alone, no trees. A place in the
+    /// picture is a slope away from the middle of it, up or aside (90 degrees wide is one
+    /// each way, 60 high `HALF_HIGH`), as on a picture's own plane.
+    pub fn sees(&self, gen: &WorldGen, reach: f64) -> Seen {
+        const RAYS: i32 = 13;
+        const HALF_HIGH: f64 = 0.577;
+        let [dx, dy, dz] = self.look.map(f64::from);
+        let flat = (dx * dx + dz * dz).sqrt().max(1e-6);
+        let (ahead, middle) = ([dx / flat, dz / flat], dy / flat);
+        let mut seen = Seen::default();
+        for ray in 0..RAYS {
+            let aside = f64::from(ray - RAYS / 2) / f64::from(RAYS / 2);
+            let way = [ahead[0] - ahead[1] * aside, ahead[1] + ahead[0] * aside];
+            let (mut top, high) = (middle - HALF_HIGH, middle + HALF_HIGH);
+            let mut d = 1.5;
+            while d < reach && top < high {
+                let x = (self.at[0] + d * way[0]).floor() as i32;
+                let z = (self.at[2] + d * way[1]).floor() as i32;
+                let c = gen.column(x, z);
+                let y = f64::from(c.surface.max(c.water_top.unwrap_or(c.surface))) + 1.0;
+                let up = ((y - self.at[1]) / d).min(high);
+                if up > top {
+                    let share = (up - top) / (2.0 * HALF_HIGH) / f64::from(RAYS);
+                    match (c.water_top, gen.biome_at(x, z)) {
+                        (None, Some(land)) => *seen.lands.entry(land.0).or_default() += share,
+                        _ => seen.water += share,
+                    }
+                    top = up;
+                }
+                d += (d * 0.03).max(1.0);
+            }
+        }
+        seen
+    }
+}
+
+/// How much of what is wanted a share is: all of it from `wanted` on.
+fn enough(share: f64, wanted: f64) -> f64 {
+    (share / wanted).min(1.0)
+}
+
+/// Eyes `above` blocks over the dry grounds `offs` blocks from `at` in sixteen ways, each
+/// turned to every one of the grounds `to`.
+fn eyes_round(gen: &WorldGen, at: [i32; 2], offs: &[i32], above: f64, to: &[[i32; 2]]) -> Vec<Eye> {
+    let to: Vec<_> = (to.iter())
+        .map(|&[x, z]| [x, gen.surface_height(x, z), z].map(f64::from))
+        .collect();
+    (offs.iter())
+        .flat_map(|&off| HEADINGS.map(|(x, z)| (at[0] + x * off / 10, at[1] + z * off / 10)))
+        .filter(|&(x, z)| gen.column(x, z).water_top.is_none())
+        .flat_map(|stand| to.iter().map(move |&to| (stand, to)))
+        .map(|(stand, to)| Eye::over(gen, stand, above, to))
+        .collect()
+}
+
+/// Of `eyes` the one with the highest `score` for what it sees within `reach` blocks, with
+/// that score. All of them stand within `round` blocks of `at`: one tile answers for them.
+fn best_view(
+    gen: &WorldGen,
+    [x, z]: [i32; 2],
+    [round, reach]: [i32; 2],
+    eyes: impl Fn(&WorldGen) -> Vec<Eye>,
+    score: impl Fn(&Seen) -> f64,
+) -> Option<(f64, Eye)> {
+    // (A ray to the picture's corner is half as long again as the way it looks.)
+    let far = round + reach * 3 / 2 + 2;
+    let tile = gen.tiled([x - far, z - far], [x + far, z + far]);
+    let tile = tile.remembering();
+    (eyes(&tile).into_iter())
+        .map(|eye| (score(&eye.sees(&tile, f64::from(reach))), eye))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The squares of 2,048 blocks round the origin, nearest first, in whose middle there is
+/// land and the climate is `wanted`, up to `rings_out` of them away.
+pub(crate) fn squares_with_a_climate<'a>(
+    gen: &'a WorldGen,
+    rings_out: i32,
+    wanted: impl Fn(&Climate) -> bool + 'a,
+) -> impl Iterator<Item = [i32; 2]> + 'a {
+    let middle_is_wanted = move |&[x, z]: &[i32; 2]| {
+        let [x, z] = [x + 1024, z + 1024];
+        let maps = gen.maps();
+        wanted(&maps.climate_square(x, z).at(x, z))
+            && maps.land_field(f64::from(x), f64::from(z)).0 > 0.0
+    };
+    rings(2048, rings_out)
+        .map(|(x, z)| [x, z])
+        .filter(middle_is_wanted)
+}
+
+/// Air over desert, where no water is near.
+pub(crate) fn is_desert_air(c: &Climate) -> bool {
+    c.t_sl > 1900 && c.wet < 110
+}
+
+/// Whether the ground `off` blocks from `at` is `land` in all eight ways.
+fn land_round(gen: &WorldGen, [x, z]: [i32; 2], off: i32, land: BiomeId) -> bool {
+    (HEADINGS.iter().step_by(2))
+        .all(|&(a, b)| gen.biome_at(x + a * off / 10, z + b * off / 10) == Some(land))
+}
+
+/// **A river through each land**: by the number of its [`BiomeId`] the first place found on
+/// a river with water, at least 6 blocks wide, that has that land on all its sides 300
+/// blocks off. Of the swamp, which lies beside its water only, the place itself.
+pub fn rivers_by_land(gen: &WorldGen) -> BTreeMap<u8, [i32; 2]> {
+    let mut found = BTreeMap::new();
+    let Some(surfaces) = gen.surfaces() else {
+        return found;
+    };
+    let swamp = surfaces.named("cubara:swamp");
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
+    for (x, z) in rings(2048, 40) {
+        if found.len() == surfaces.names().len() {
+            break;
+        }
+        let corner = [x, z].map(f64::from);
+        hydro.near_area(corner, corner.map(|v| v + 2048.0), 64, &mut near);
+        let wet = (near.pieces())
+            .flat_map(|(_, points)| points)
+            .filter(|p| p.state == wet_state::WET && p.half_width >= 3.0);
+        for p in wet.step_by(16) {
+            let at = [p.x as i32, p.z as i32];
+            let beside = gen.biome_at(at[0] + 300, at[1]);
+            let own = gen.biome_at(at[0], at[1]);
+            let land = own.filter(|_| own == swamp).or(beside);
+            if let Some(land) = land.filter(|l| !found.contains_key(&l.0)) {
+                if Some(land) == swamp || land_round(gen, at, 300, land) {
+                    found.insert(land.0, at);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// **A river through a desert**: the sand, the green strip in it and its water, from 25
+/// blocks over the ground beside it. Of the first rivers found the best view.
+pub fn desert_river(gen: &WorldGen) -> Option<Eye> {
+    let desert = gen.surfaces()?.named("cubara:desert")?;
+    let hydro = Hydro::new(gen.maps().clone());
+    let river_in = |[x, z]: [i32; 2]| {
+        let mut near = Near::default();
+        let corner = [x, z].map(f64::from);
+        hydro.near_area(corner, corner.map(|v| v + 2048.0), 64, &mut near);
+        // The widest that has water, with where its line goes on both sides of it.
+        let wet = |p: &PiecePoint| p.state == wet_state::WET && p.half_width >= 4.0;
+        let widest = (near.pieces())
+            .flat_map(|(_, points)| points.windows(9))
+            .filter(|run| run.iter().all(wet))
+            .max_by(|a, b| a[4].half_width.total_cmp(&b[4].half_width))?;
+        let run = [4, 0, 8].map(|k| [widest[k].x as i32, widest[k].z as i32]);
+        land_round(gen, run[0], 400, desert).then_some(run)
+    };
+    squares_with_a_climate(gen, 80, is_desert_air)
+        .filter_map(river_in)
+        .take(5)
+        .filter_map(|run| {
+            let eyes = |tile: &WorldGen| eyes_round(tile, run[0], &[90, 160], 25.0, &run);
+            best_view(gen, run[0], [160, 500], eyes, |seen| {
+                enough(seen.water, 0.06)
+                    * enough(seen.but(desert), 0.15)
+                    * enough(seen.of(desert), 0.3)
+            })
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, eye)| eye)
+}
+
+/// **An oasis**: a pond in a ring of green in the sand, from a dune by it (a walker's eye)
+/// and from the air. Of the first found the best view.
+pub fn oasis(gen: &WorldGen) -> Option<[Eye; 2]> {
+    let desert = gen.surfaces()?.named("cubara:desert")?;
+    let hydro = Hydro::new(gen.maps().clone());
+    let pond_in = |[x, z]: [i32; 2]| {
+        let mut near = Near::default();
+        let corner = [x, z].map(f64::from);
+        hydro.lakes_area(corner, corner.map(|v| v + 2048.0), 64, &mut near);
+        let ponds = near.lakes().iter().filter(|l| !l.dry);
+        (ponds.map(|l| [l.x as i32, l.z as i32])).find(|&at| land_round(gen, at, 400, desert))
+    };
+    let view = |at: [i32; 2], offs: &[i32], above: f64, [water, green]: [f64; 2]| {
+        let round = offs.iter().copied().max().unwrap_or(0);
+        let eyes = |tile: &WorldGen| eyes_round(tile, at, offs, above, &[at]);
+        best_view(gen, at, [round, 400], eyes, |seen| {
+            enough(seen.water, water)
+                * enough(seen.but(desert), green)
+                * enough(seen.of(desert), 0.3)
+        })
+    };
+    squares_with_a_climate(gen, 80, is_desert_air)
+        .filter_map(pond_in)
+        .take(5)
+        .filter_map(|at| Some((at, view(at, &[110, 150, 200], 1.62, [0.02, 0.08])?)))
+        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+        .and_then(|(at, dune)| Some([dune.1, view(at, &[130, 180], 90.0, [0.05, 0.2])?.1]))
+}
+
+/// **A swamp**, from a walker's eye in the middle of it and from a hill beside it: of the
+/// first wet lowlands round the origin the one that is the most of a swamp.
+pub fn swamp(gen: &WorldGen) -> Option<[Eye; 2]> {
+    let swamp = gen.surfaces()?.named("cubara:swamp")?;
+    let is_wet = |c: &Climate| c.wet > 850 && (400..2200).contains(&c.t_sl);
+    let grid = |[x, z]: [i32; 2], step: i32| {
+        (-8..=8).flat_map(move |i| (-8..=8).map(move |j| [x + i * step, z + j * step]))
+    };
+    let share = |tile: &WorldGen, at: [i32; 2], step: i32| {
+        let of_it = |&[x, z]: &[i32; 2]| tile.biome_at(x, z) == Some(swamp);
+        grid(at, step).filter(of_it).count()
+    };
+    let at = squares_with_a_climate(gen, 80, is_wet)
+        .take(24)
+        .filter_map(|[x, z]| {
+            let tile = gen.tiled([x - 200, z - 200], [x + 2248, z + 2248]);
+            grid([x + 1024, z + 1024], 128)
+                .map(|at| (share(&tile, at, 24), at))
+                .max_by_key(|(share, _)| *share)
+        })
+        .max_by_key(|(share, _)| *share)?
+        .1;
+    let own = |seen: &Seen| (seen.of(swamp) + seen.water) / (seen.but(swamp) + 0.02);
+    let inside = best_view(
+        gen,
+        at,
+        [100, 260],
+        |tile| {
+            let stands = grid(at, 12).filter(|&[x, z]| {
+                tile.column(x, z).water_top.is_none() && tile.biome_at(x, z) == Some(swamp)
+            });
+            let ways = [(9, 4), (4, -9), (-9, -4), (-4, 9)];
+            (stands.flat_map(|[x, z]| ways.map(|(a, b)| ([x, z], [x + a * 4, z + b * 4]))))
+                .map(|([x, z], [tx, tz])| {
+                    let to = [tx, tile.surface_height(x, z) - 1, tz].map(f64::from);
+                    Eye::over(tile, (x, z), 1.62, to)
+                })
+                .collect()
+        },
+        |seen| own(seen).min(12.0) * enough(seen.water, 0.12),
+    )?;
+    let above = best_view(
+        gen,
+        at,
+        [300, 500],
+        |tile| eyes_round(tile, at, &[200, 300], 35.0, &[at]),
+        |seen| enough(seen.of(swamp), 0.4) * enough(seen.water, 0.06),
+    )?;
+    Some([inside.1, above.1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tests of water stand on what [`shore`] finds, so it must be what it says: a
+    /// column of that water, with dry land beside it. On all seeds they use.
+    #[test]
+    fn a_shore_is_water_beside_dry_land() {
+        for seed in [crate::DEFAULT_SEED, 1, 99] {
+            let gen = WorldGen::new(seed);
+            for of in [Water::Sea, Water::Lake, Water::River] {
+                let [x, z] = shore(&gen, of);
+                println!("seed {seed}: {of:?} at [{x}, {z}]");
+                let water = |x: i32, z: i32| Water::of(gen.column(x, z));
+                assert_eq!(water(x, z), Some(of), "seed {seed}: [{x}, {z}]");
+                let beside = GROUND_DIRECTIONS.map(|[dx, dz]| water(x + dx, z + dz));
+                assert!(beside.contains(&None), "seed {seed}: no land by [{x}, {z}]");
+            }
+        }
+    }
 }

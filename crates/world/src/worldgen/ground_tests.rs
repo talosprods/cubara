@@ -350,6 +350,7 @@ fn plain_surfaces(registry: &BlockRegistry) -> Surfaces {
                     sub_depth: 3,
                 },
                 patch: None,
+                pools: 0,
                 bed: "cubara:soil".into(),
                 trees: TreesDef {
                     share: 1,
@@ -522,10 +523,11 @@ fn a_chunk_that_asks_once_is_right() {
         let tile = gen.tiled([x0, z0], [x0 + 191, z0 + 175]);
         for (i, j) in (0..11).flat_map(|j| (0..12).map(move |i| (i * 16, j * 16))) {
             let [cx, cz] = [x0 + i, z0 + j];
-            let answer = tile.biome_of_square([cx, cz], 16);
-            let all: std::collections::BTreeSet<u8> = (0..256)
-                .map(|k| tile.air_at(cx + k % 16, cz + k / 16))
-                .map(|air| grounds.biomes().pick(&air).0)
+            let columns = || (0..256).map(|k| [cx + k % 16, cz + k / 16]);
+            let lowest = columns().map(|[x, z]| tile.surface_height(x, z)).min();
+            let answer = tile.biome_of_square([cx, cz], 16, lowest.expect("columns"));
+            let all: std::collections::BTreeSet<u8> = columns()
+                .map(|at| grounds.biomes().pick(&tile.soaked_air(at)).0)
                 .collect();
             mixed += usize::from(all.len() > 1);
             match answer {

@@ -124,6 +124,13 @@ impl Air {
         }
     }
 
+    /// The air over ground that the water beside it soaks by `soak`: the humidity is then
+    /// the ground's ([`soaked`](super::soak::soaked)).
+    pub fn soaked(self, soak: i32) -> Self {
+        let wet = super::soak::soaked(self.wet, soak, FINE);
+        Self { wet, ..self }
+    }
+
     /// The lowest and the highest of each, `of` among them.
     pub fn bounds([lo, hi]: [Self; 2], of: Self) -> [Self; 2] {
         let each = |f: fn(i32, i32) -> i32, a: Self| Self {
@@ -359,6 +366,8 @@ pub struct Place {
 #[derive(Clone, Debug)]
 pub struct Surfaces {
     biomes: Biomes,
+    /// By [`BiomeId`].
+    names: Vec<String>,
     /// By [`SurfaceId`]: those of every world, the biomes' own in the order of their
     /// ids, the beds and beaches that are none of these, and bare rock.
     list: Vec<Surface>,
@@ -368,6 +377,10 @@ pub struct Surfaces {
     /// By [`BiomeId`]: the ground of its patches and the value they lie over
     /// ([`Air::patch`]), and what its own ground is from afar.
     patches: Vec<Option<(SurfaceId, i32)>>,
+    /// By [`BiomeId`]: the value its shallow pools lie over; `None` where it has none.
+    pools: Vec<Option<i32>>,
+    /// The driest air over which the wettest ground can lie in a land with pools ([`FINE`]).
+    pools_from: i32,
     from_afar: Vec<SurfaceId>,
     beach: SurfaceId,
     cold_beach: SurfaceId,
@@ -458,13 +471,27 @@ impl Surfaces {
             "{} grounds, and a far face names {MAX_SURFACES}",
             list.len()
         );
+        let biomes = Biomes::new(registry);
+        let pools: Vec<_> = (registry.all().iter())
+            .map(|b| (b.pools > 0).then(|| patch_over(b.pools)))
+            .collect();
+        // (By steps of 10 per-mille and of half a degree: a land is far wider.)
+        let has_pools = |wet: &i32| {
+            let wettest = super::soak::wettest(*wet, FINE);
+            let land = |t: i32| biomes.nearest(t * 50 * FINE, wettest);
+            (-60..=80).any(|t| pools[usize::from(land(t).0)].is_some())
+        };
+        let pools_from = (0..=100).map(|k| k * 10 * FINE).find(has_pools);
         Self {
-            biomes: Biomes::new(registry),
+            biomes,
+            pools_from: pools_from.map_or(i32::MAX, |wet| wet - 10 * FINE),
+            names: registry.all().iter().map(|b| b.name.clone()).collect(),
             no_beach: registry
                 .all()
                 .iter()
                 .map(|b| rules.beach_never.contains(&b.name))
                 .collect(),
+            pools,
             list,
             beds,
             patches,
@@ -492,6 +519,17 @@ impl Surfaces {
 
     pub fn biomes(&self) -> &Biomes {
         &self.biomes
+    }
+
+    /// What the biomes' files call them, by [`BiomeId`].
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The biome whose file is called `name`.
+    pub fn named(&self, name: &str) -> Option<BiomeId> {
+        let at = self.names.iter().position(|n| n == name)?;
+        Some(BiomeId(at as u8))
     }
 
     /// The ground `id` names.
@@ -535,6 +573,22 @@ impl Surfaces {
         match self.patches[usize::from(biome.0)] {
             Some((patch, over)) if air().patch > over => patch,
             _ => self.of_biome(biome),
+        }
+    }
+
+    /// Whether air with `wet` of humidity ([`FINE`]) is too dry for a land with pools, however
+    /// soaked its ground and whatever the bend.
+    pub fn too_dry_for_pools(&self, wet: i32) -> bool {
+        wet + BEND_WET * FINE < self.pools_from
+    }
+
+    /// Whether a place whose air (with what water gives its ground in it) is `air` may be a
+    /// shallow pool: in the heart of a patch of a land that has them.
+    pub fn is_pool(&self, air: &Air) -> bool {
+        let least = self.pools.iter().flatten().min();
+        least.is_some_and(|&over| air.patch > over) && {
+            let land = self.biomes.pick(air);
+            self.pools[usize::from(land.0)].is_some_and(|over| air.patch > over)
         }
     }
 

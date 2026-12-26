@@ -454,6 +454,7 @@ pub fn make_water<S: Steepness>(
 
     let (mut q, mut st) = (vec![0i64; nn], vec![wet_state::NEVER; nn]);
     let mut evap = vec![0u16; nn];
+    let mut wets = vec![0u16; nn];
     // What flows into a node: its water, and bits of how its arms arrived: 1 a wet
     // arm, 2 a dried-up arm, 4 a dried-up arm of the parent's river, 8 a dried-up
     // local arm, 16 a parent's arm without water.
@@ -655,6 +656,7 @@ pub fn make_water<S: Steepness>(
         let (hum, t0) = climate_at(node.x, node.z);
         let (f, arid) = runoff(hum, t0, h, env.rules.lapse);
         evap[v] = evaporation(hum, t0);
+        wets[v] = (hum * 1000.0 + 0.5) as u16;
         let d = down_v & 127;
         let sink = inp.flags[v] & flag::SINK != 0;
         let len = if sink || d >= 8 {
@@ -715,6 +717,7 @@ pub fn make_water<S: Steepness>(
             q: q[v],
             state: st[v],
             evap: evap[v],
+            wet: wets[v],
         })
         .collect()
 }

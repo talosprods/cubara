@@ -55,7 +55,7 @@ Where two lands meet the ground changes from one block to the next, along a line
 | How cold does height make it? | One and a half degrees in 100 blocks, one constant (§4.2) | Of the land over 1,500 blocks 87% then lies above the trees and 51% is white in summer. With 0.65 it is 22% and 11% [C] |
 | Summer and winter high up? | The same swing at every height. The term that lets it grow with height goes out | Every line on a mountain is then one division, and the seasons' formula stays as `SEASONS.md` §4.2 has it |
 | Which biome? | The nearest of eight points in (temperature, wetness), and two rules at the tree line (§6) | A new biome is one file, as #362 asks |
-| What makes ground wet? | The humidity **plus** what the water beside it gives (§5) | One sum gives the desert river's green strip, the oasis' ring, woods along a steppe river, and swamps |
+| What makes ground wet? | The water beside it: near it the ground goes from the air's humidity to that of soaked ground (§5) | One rule gives the desert river's green strip, the oasis' ring, woods along a steppe river, and swamps |
 | How do two biomes meet? | One line, bent by a slow noise. Only the trees mix (§6.3) | #362's jitter per column would speckle a belt of 1.5 km, not of 6 blocks [C] |
 | What may a column wear? | One id, `SurfaceId`: a rule (bed, beach, steep rock, volcano) or a biome (§7) | One answer for blocks, coarse cells, far quads and trees (Rule 5) |
 | How does the far terrain know? | The same id, 5 bits, in bits the face has left over (§10) | The face stays three words |
@@ -81,11 +81,11 @@ the noise's own quantiles, so they do not move with the scale: 15% of the land i
 | Half the difference between summer and winter | `Climate::amp` | the tree line, the seasons |
 | The tropics' wet and dry season | `Climate::wet_amp` | the seasons |
 | How far inland, in blocks | `Climate::inland`, new: the land field that `at_point` asks already, times 130,000 and at most 30,000 | beaches |
-| What the water beside it adds to the ground | `WorldGen::soak_at(x, z, surface)`, new (§5) | the biome. Growth (#375) does not read it: a sapling asks for warmth, ground and room (`SEASONS.md` §8) |
+| How soaked the water beside it makes the ground | `Soaks::at`, in `worldgen/soak.rs` (§5) | the biome. Growth (#375) does not read it: a sapling asks for warmth, ground and room (`SEASONS.md` §8) |
 | **What a column wears** | `WorldGen::surface_at(x, z)`, new (§7) | blocks, coarse cells, far quads, trees, the depth of the soil (#570) |
 
 All but the last two hang on `ClimateView::at(x, z) -> Climate`. **The order never turns round**: the land makes the climate, land and climate
-make the water, all three make the biome. So the climate reads no water, and nothing under `map/` reads `soak_at` or a biome.
+make the water, all three make the biome. So the climate reads no water, and nothing under `map/` reads `soak` or a biome.
 `scripts/check-architecture.sh` holds the first today; it gains a block for the second, with its fixture.
 
 **The scale is halved.** Four constants: `T_WAVELENGTH` 196,608 to **98,304**, `W_WAVELENGTH` 163,840 to **81,920**, `T_WARP_WAVELENGTH`
@@ -151,32 +151,48 @@ The strength of the shadow (`SHADOW_QUARTERS` 3) stays PROVISIONAL.
 
 ## 5. Wet ground
 
-A desert river has a green strip, an oasis a green ring, a wet lowland a swamp. That is one rule:
+A desert river has a green strip, an oasis a green ring, a wet lowland a swamp. That is one rule (`worldgen/soak.rs`):
 
 ```
-wetness = wet + soak
-soak    = the most any water near gives:  600 - 600 * d / reach - 60 * up      (never under 0)
+wetness = wet + soak * (ground - wet)
+soak    = the most any water near gives:  1 - (d / reach)² - up / 10          (never under 0)
+ground  = 1000, and 3 more for every per-mille of wet over 600                (what soaked ground holds)
 ```
 
-- `d` is the distance to the water's edge, `up` how many blocks the ground stands over that water, both of the same river, lake or spring.
-- `reach` is 32 + 8 blocks for every block of half width, at most 240. A brook wets 40 blocks, a river of 50 wide wets 240.
-  The lines within 256 blocks are known already (`river_ground::PAD`). For a lake (`Lake::sdf`, #353) it is 96.
-- Only water that is there counts: a wet line, a lake that is not dry. A dry bed wets nothing. The sea is salt and wets nothing.
-- Under water `soak` is 600.
+- `d` is the distance to the water's edge, `up` how many blocks the ground stands over that water, both of the same river or lake.
+- `reach` is 40 + 10 blocks for every block of half width; for a lake 64 + its radius. In air wetter than 700 per-mille it is up to 200 more, all of
+  that from 900. At most 240: the lines within 256 blocks are known already (`river_ground::PAD`).
+- **The edge has bays and tongues.** The noise of a land's patches moves it by up to a quarter of the reach: nothing at the water and at the end of the
+  reach, most halfway. No noise of its own, so it costs nothing.
+- Only water that is there counts: a wet line, a lake that is not dry. A dry bed wets nothing. The sea is salt and wets nothing, and neither does the
+  lake of a closed basin.
+- Under water `soak` is 1.
 - **It is the land as it was made.** Water a player leads somewhere, or takes away, changes no biome.
 
-`PHASE3` §12.6 says "the larger of the humidity and the nearness of water". That gives the strip, but never a swamp: wet land is as wet already.
-**The sum gives both.** What comes out, at the water's edge and going away from it [C]:
+`PHASE3` §12.6 says "the larger of the humidity and the nearness of water". That gives the strip, but never a swamp: wet land is as wet already. The first
+plan here was a sum, `wet + 600 - 600 * d / reach - 60 * up`. Drawn over the land of three worlds it was wrong at both ends: a desert's ground came to 660 at
+the most, so its strip was straw with a single row of green, and a swamp was a seam of 60 blocks along a brook. **The mix gives both**, and the wider
+reach in the wettest air makes a swamp a place: the reaches of the brooks of a wet lowland touch. What comes out, on level ground and going away from the
+water [C]:
 
 | Land | Beside the water | Further off |
 |---|---|---|
-| Desert (22 °C, 60) | jungle trees in the first steps, then dry grass with acacias | sand, from 80 to 160 blocks off along a wide river, 55 to 65 along one of 20 wide |
+| Desert (22 °C, 60) | green grass, to 87 blocks along a river 20 wide and 150 along one of 50 | dry grass, to 125 and 215 blocks; then sand |
 | Grassland (12 °C, 380), steppe (9 °C, 200) | woods along the river | grass, dry grass |
-| Giant forest (13 °C, 700) | mud and grass, where the ground is within three blocks of the water | forest |
-| Mountain brook | nothing: the ground rises faster than the water reaches | |
+| Giant forest (13 °C, 700) | the forest | the forest |
+| The wettest forests (over 850) | swamp, some 200 blocks to each side of every brook | forest |
+| Mountain brook | little: the ground rises faster than the water reaches | |
 
-**Worked out** per square of 8 x 8 blocks (which water wins), then once per column for that one (`Rivers` keeps its winners that way).
-Quads wider than 16 have no river yet (#355), so they have no strip either: the two appear together at the same distance.
+Every block the ground stands higher counts for a tenth: four blocks over the water a desert has no green any more, eight blocks over it only sand.
+
+**A swamp has pools.** In the heart of its mud (`pools:` in `swamp.ron`, a fifth of the ground at most) a column's top block is water instead, one deep, but only
+where none of the four beside it stands lower. So a pool is as level as the terrace it lies on and closed all round, a rim of mud stays standing at every
+step of the land, and no water has to run. It goes by the same question from a block, a chunk, a coarse cell and a far quad up to 16 wide.
+
+**Worked out** per square of a tile (which waters can reach it: their list is made once per job, when the first column asks), then once per column for the
+one that gives the most. Quads wider than 16 have no river in their ground yet (#355), but they do have its strip: they ask the river lines of their own map
+level, up to quads of 256, and take the ground for what the river's bank would make of it. A river too narrow for a chain of such quads without a gap is left
+out, so a strip is whole or not there.
 
 ## 6. From climate to biome
 
@@ -237,9 +253,10 @@ once, and 604 of the 759 others do hold two lands [M].
 | Grassland | 15% | 12% | Desert | 8% | 5% |
 | Steppe | 13% | 10% | Rainforest | 7% | 4% |
 | Taiga | 12% | 8% | Alpine meadow | 6% | 2% |
-| Tundra | 10% | 6% | Swamp | 1% | 1% |
+| Tundra | 10% | 6% | Swamp [M] | 4% | 3% |
 
-7% of the land is white all summer. The swamp's share hangs on the rivers and is a guess until step 6.
+7% of the land is white all summer. The swamp's share hangs on the rivers: measured over the ground of 1,000 squares in eight worlds it is 3.6%, between 2.6%
+and 7.0%, and it takes it from the giant forest and the rainforest.
 
 ## 7. The data
 
@@ -255,6 +272,7 @@ Biome(
     at:     Climate(t: 2600, wet: 420),          // or AboveTheTrees, or TooColdForTrees (§6.2)
     ground: (top: "cubara:dry_grass", sub: "cubara:soil", sub_depth: 3),
     patch:  None,                                // or Some((block: "cubara:mud", share: 500))
+    pools:  0,                                   // may be left out: how much of the ground is a pool in the heart of a patch (§5)
     bed:    "cubara:sand",                       // the ground under water
     trees:  (share: 30, mix: [("cubara:acacia", 1)]),   // of 1,000 squares of 8 x 8 (§8.1)
 )
@@ -515,23 +533,26 @@ fewer trees.
 ### 9.1 The oasis
 
 A desert has dry lakes: the lakes of #353 are chosen without the climate, and where nothing flows in they are flat bare ground with a place, an
-outline and an id (`Lake { dry: true, .. }`). **An oasis is a dry lake with a spring**: in dry land (`wet < 250`), of map level 2 (a pond 35 to 170 blocks
-long), and `id % SPRING == 0`. It keeps its water at the lake's own level. The water beside it does the rest (§5): jungle trees at the edge,
-a ring of dry grass with acacias, sand. In a cold dry land it is a pond with a few woods round it.
+outline and an id (`Lake { dry: true, .. }`). **An oasis is a dry lake with a spring** (`map/lakes.rs`): in dry land (`wet < 250`), of map level 2 (a pond
+35 to 170 blocks long), and `id % SPRING == 0`. It keeps its water at the lake's own level, its place and its id. The water beside it does the rest (§5): a
+ring of green, dry grass, sand. In a cold dry land it is a pond with a few woods round it.
 
-How many: *"10 kms zonder goed water soms"* is read as nine desert places in ten with an oasis or a river within 10 km. That is one oasis for
-136 km², the nearest at 5 to 6 km in the middle [C]. `SPRING` starts at 20 and is set once, by the test that measures it. PROVISIONAL.
+How many: *"10 kms zonder goed water soms"* is read as nine desert places in ten with an oasis, a lake or a river of 8 blocks wide within 10 km. Measured at
+174 desert places in eight worlds [M]: 70% without a spring, 93% with one dry pond in five an oasis; the nearest oasis then lies at 6 km in the middle, and
+one place in five has none within 10 km. (Streams of 2 to 8 wide are left out of the count: with them it is 97% without any oasis, half of the places within
+2.7 km of one.) So `SPRING` is 5. PROVISIONAL.
 
 ### 9.2 The river through dry land
 
 Whether a river lives through a desert is #569's: it loses water by the kilometre, and a large one arrives. Its strip is §5. With the climate at
-half scale (§4.1) a river of 200 km meets a dry land more often than before.
+half scale (§4.1) a river of 200 km meets a dry land more often than before. Where it has lost its water the bed goes on, and the strip ends.
 
 ### 9.3 The flat delta
 
 #569 makes the plain flat within some kilometres of a large mouth in wet land. It gives that as one number of the place, 0 to 1,000 (`delta_at`).
 Here it does one thing: the share of trees is lowered by nine tenths of it. The ground follows by itself: low, wet, so grass with mud at the
-water. That gives the wide wet meadow. A delta is no biome (#365), it has no block of its own.
+water. That gives the wide wet meadow. A delta is no biome (#365), it has no block of its own. **Not built**: nothing gives `delta_at` yet, so this part of step 6 waits
+for #569's plain.
 
 ## 10. The far terrain wears the same
 
@@ -556,6 +577,10 @@ water. That gives the wide wet meadow. A delta is no biome (#365), it has no blo
   1.5 KB (the stone stays the face's kind of rock), read in the vertex stage where the four are read now. The pixel stage reads no uniform: that cost the M3 a quarter of its frames once (`BENCHMARKS.md` ⁶⁰).
 - **The climate of a patch** is one `ClimateView`. Its points are the columns' own, 256 blocks apart, up to quads of 128; two quads apart beyond: at most
   some 20 x 20 points. The rain shadow goes by heights four points apart, near and far (`ClimateRules::relief`): reading them is nearly all a view costs.
+- **Wet ground is where it is near by** (§5). Up to quads of 16 a far column is the near one, river and all. A wider quad asks the river lines of its own map
+  level for the soak at its middle, up to quads of 256: so the green strip through a desert stands on its river from 5 km as from 500 blocks. What makes a
+  swamp are the brooks of map level 3, which wider quads do not have: where the air is wet enough for one, quads of 64 (out to 8 km) ask for those. Beyond
+  that a swamp is the forest round it.
 - **Trees that are no longer drawn one by one** tint the ground by the surface's own mix of kinds. A wood is not tinted: it stands there in its leaves (§8.3).
 
 ## 11. Cost

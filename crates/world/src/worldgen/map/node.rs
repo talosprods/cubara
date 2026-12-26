@@ -103,6 +103,9 @@ pub struct NodeWater {
     /// What open water at the node would lose to the air, per 32 x 32 cell, in
     /// thousandths (0 where the node was not worked out): a lake's `dry` reads it.
     pub evap: u16,
+    /// The humidity of the air at the node, per-mille (0 where the node was not worked
+    /// out): a dry lake's spring asks for it.
+    pub wet: u16,
 }
 
 /// The states of [`NodeWater::state`].

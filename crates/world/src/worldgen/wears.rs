@@ -15,8 +15,13 @@ use super::biome::{
     Surfaces, NODE,
 };
 use super::climate::{ClimateRow, ClimateView};
+use super::hydro::Hydro;
+use super::map::steepness::Steepness;
+use super::river_ground::{Reach, PAD};
+use super::soak::{Lies, Soaks};
 use super::{
-    ChunkCells, Column, Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, PICKED_GROUND, SOIL_DEPTH,
+    ChunkCells, Column, Cover, Ground, GroundLayer, WorldGen, GROUND_DIRECTIONS, PICKED_GROUND,
+    SEA_LEVEL, SOIL_DEPTH,
 };
 
 /// The widest area a job keeps the points of its air for, blocks a side
@@ -24,12 +29,26 @@ use super::{
 /// asked lie too far apart to share a point).
 const AIR_KEPT_SIDE: i32 = 1_024;
 
+/// The widest far quad that shows what a river wets: on wider ones no strip is whole
+/// ([`Soaks::over`]).
+const SOAKED_QUAD: i32 = 256;
+
+/// The widest far quad that shows a swamp. What makes one are the brooks of map level 3, which
+/// the lines of wider quads' own levels do not have: up to this width a patch asks for them,
+/// where its air is wetter than the second number, per-mille. PROVISIONAL.
+const SWAMP_QUAD: (i32, i32) = (64, 750);
+/// The quads that ask the lines of map level 3.
+const BROOKS: i32 = 32;
+
 /// What a job's area knows of the climate, taken once: an accelerator, never a
 /// source. A column outside it is answered as one asked alone.
 #[derive(Clone, Default)]
 pub(crate) struct Skies {
     climate: Option<Arc<ClimateView>>,
     air: Option<Arc<AirView>>,
+    /// The waters of a far patch of wide quads, whose own ground has no river in it. Every
+    /// other job has them with its rivers ([`WorldGen::with_soaks`]).
+    soaks: Option<Arc<Soaks>>,
 }
 
 impl std::fmt::Debug for Skies {
@@ -48,7 +67,7 @@ impl std::fmt::Debug for Skies {
 /// (`docs/BIOMES.md` §10): no border of two biomes shows inside a quad.
 pub(super) struct QuadSky<'a> {
     surfaces: &'a Surfaces,
-    biome: BiomeId,
+    pub(super) biome: BiomeId,
     inland: i32,
     /// The air at its middle, and where that is: the bend in it is asked only on a shore.
     still: Air,
@@ -107,6 +126,7 @@ impl WorldGen {
         Skies {
             climate: Some(self.maps.climate_square(x, z)),
             air: narrow.then(|| Arc::new(AirView::over(min, max))),
+            soaks: None,
         }
     }
 
@@ -117,9 +137,28 @@ impl WorldGen {
         if self.surfaces.is_none() {
             return Skies::default();
         }
+        let climate = ClimateView::of_quads(&self.maps, min, max, q);
+        let at = |k: i32, a: usize| min[a] + (max[a] - min[a]) / 4 * k;
+        let swampy = (0..25).any(|k| climate.at(at(k % 5, 0), at(k / 5, 1)).wet > SWAMP_QUAD.1);
+        let brooks = q <= SWAMP_QUAD.0 && swampy;
         Skies {
-            climate: Some(Arc::new(ClimateView::of_quads(&self.maps, min, max, q))),
+            climate: Some(Arc::new(climate)),
             air: None,
+            soaks: (q <= SOAKED_QUAD).then(|| {
+                let reach = self.with_near(|near| {
+                    let (from, to) = (
+                        min.map(|v| f64::from(v) - PAD),
+                        max.map(|v| f64::from(v) + PAD),
+                    );
+                    let lines = if brooks { q.min(BROOKS) } else { q };
+                    Hydro::new(self.maps.clone()).near_area(from, to, lines, near);
+                    let mut reach = Reach::default();
+                    reach.fill(near);
+                    reach
+                });
+                let wet = |x, z| self.maps.climate_square(x, z).at(x, z).wet;
+                Arc::new(Soaks::over(&reach, min, max, q, wet))
+            }),
         }
     }
 
@@ -168,13 +207,83 @@ impl WorldGen {
         air_between(x, z, |i, j| self.air_node(i, j))
     }
 
+    /// What `ask` makes of **the waters that wet the ground round the column `(x, z)`**:
+    /// those the job's rivers know, or those of the columns' own square.
+    pub(super) fn with_soaks<R>(&self, x: i32, z: i32, ask: impl FnOnce(&Soaks) -> R) -> R {
+        if self.on_test_land() {
+            return ask(&Soaks::default());
+        }
+        let of_the_tile = self.rivers.as_ref().filter(|_| self.tile.is_some());
+        match of_the_tile.filter(|rivers| rivers.contains(x, z)) {
+            Some(rivers) => ask(rivers.soaks()),
+            None => ask(self.lone_rivers(x, z).soaks()),
+        }
+    }
+
+    /// The air over a column, with what the water beside it gives its ground (§5): what its
+    /// biome goes by. **To the 256th of a block**, not by whole ones: the edge of the wet
+    /// ground is then a line and leaves no loose columns along every step of the land.
+    pub(super) fn soaked_air(&self, [x, z]: [i32; 2]) -> Air {
+        let air = self.air_at(x, z);
+        air.soaked(self.with_soaks(x, z, |soaks| {
+            if !soaks.may_wet(x, z) {
+                return 0;
+            }
+            soaks.at([x, z], self.land_height(x, z), air.patch, || None)
+        }))
+    }
+
+    /// **The shallow pools of a swamp** (§5): in the heart of its mud a column's top block is
+    /// water instead, where the ground holds it: no column beside it stands lower. So a pool
+    /// is as level as the terrace it lies on and closed all round, on the edge of a step its
+    /// rim is left standing, and no water of a pool runs. (Wide far quads show the swamp
+    /// alone.)
+    pub(super) fn with_pools(&self, surfaces: &Surfaces, own: Ground, [x, z]: [i32; 2]) -> Ground {
+        let holds_none = own.water.is_some() || own.bank.is_some() || own.dry_bed || own.sunk;
+        let out_of_place = holds_none || own.cover != Cover::Land || own.surface <= SEA_LEVEL;
+        let still = |i: i32, j: i32| self.still_node(i, j);
+        if out_of_place
+            || self.lod.is_some()
+            || !self.with_soaks(x, z, |soaks| soaks.may_wet(x, z))
+            || surfaces.too_dry_for_pools(air_between(x, z, still).wet)
+            || !surfaces.is_pool(&self.soaked_air([x, z]))
+            || (GROUND_DIRECTIONS.iter())
+                .any(|[dx, dz]| self.ground_without_pools(x + dx, z + dz).surface < own.surface)
+        {
+            return own;
+        }
+        Ground {
+            surface: own.surface - 1,
+            water: Some(own.surface),
+            fill16: 16,
+            pool: true,
+            ..own
+        }
+    }
+
     /// The biome of a column. The bend costs more than all the rest together, and is asked
     /// only where it can matter.
-    fn biome_here(&self, biomes: &Biomes, x: i32, z: i32) -> BiomeId {
+    fn biome_here(&self, biomes: &Biomes, [x, z]: [i32; 2]) -> BiomeId {
+        if self.with_soaks(x, z, |soaks| soaks.may_wet(x, z)) {
+            return biomes.pick(&self.soaked_air([x, z]));
+        }
         let still = air_between(x, z, |i, j| self.still_node(i, j));
         biomes
             .certain(&Air::whatever_the_bend([still; 2]))
             .unwrap_or_else(|| biomes.pick(&self.air_at(x, z)))
+    }
+
+    /// How steep the land is at a column, blocks climbed per block walked: what a river's
+    /// bank climbs by there.
+    fn steep_at(&self, x: i32, z: i32) -> f64 {
+        let (steep, [x, z]) = (self.maps.steepness(), [x, z].map(f64::from));
+        steep.steep(&steep.near([x, z], [x, z]), 3, x, z, 1.0)
+    }
+
+    /// How the water that wets the column `(x, z)` most lies to it, if one does.
+    pub fn wetted_by(&self, x: i32, z: i32) -> Option<Lies> {
+        let (ground, patch) = (self.land_height(x, z), self.air_at(x, z).patch);
+        self.with_soaks(x, z, |soaks| soaks.winner([x, z], ground, patch, || None))
     }
 
     /// The table of grounds, in a world with biomes.
@@ -185,7 +294,7 @@ impl WorldGen {
     /// The biome of a column, or `None` in a world without them.
     pub fn biome_at(&self, x: i32, z: i32) -> Option<BiomeId> {
         let surfaces = self.surfaces.as_ref()?;
-        Some(self.biome_here(surfaces.biomes(), x, z))
+        Some(self.biome_here(surfaces.biomes(), [x, z]))
     }
 
     /// **What the column `(x, z)` wears** (§7.3): the one answer for a block, a
@@ -211,7 +320,7 @@ impl WorldGen {
         let Some(surfaces) = &self.surfaces else {
             return SurfaceId::of_cover(at.cover);
         };
-        let biome = || self.biome_here(surfaces.biomes(), x, z);
+        let biome = || self.biome_here(surfaces.biomes(), [x, z]);
         let inland = || self.climate_row(x, z).at(x).inland;
         surfaces.pick(at, biome, beside, inland, || self.air_at(x, z))
     }
@@ -238,13 +347,19 @@ impl WorldGen {
         let middle @ [x, z] = [x0 + w / 2, z0 + w / 2];
         let seed = self.maps.seed();
         let still = self.still_air(x, z, self.plane_at(x, z).0);
+        let soaks = self.skies.soaks.as_deref().filter(|s| s.may_wet(x, z));
         let certain = surfaces
             .biomes()
-            .certain(&Air::whatever_the_bend([still; 2]));
+            .certain(&Air::whatever_the_bend([still; 2]))
+            .filter(|_| soaks.is_none());
         Some(QuadSky {
             biome: certain.unwrap_or_else(|| {
                 let air = still.bent(bend_at(seed, x, z));
-                surfaces.biomes().pick(&air)
+                let soak = soaks.map_or(0, |soaks| {
+                    let steep = || Some(self.steep_at(x, z));
+                    soaks.at([x, z], self.land_height(x, z), air.patch, steep)
+                });
+                surfaces.biomes().pick(&air.soaked(soak))
             }),
             inland: self.climate_row(x, z).at(x).inland,
             surfaces,
@@ -273,8 +388,14 @@ impl WorldGen {
     /// `w` blocks whose lowest column is `(x0, z0)`, or `None` where a border may run
     /// through it. The air over a column is mixed out of the four points round it: what
     /// the square's points hold for, every column of it does. They are asked without their
-    /// bend first, which settles most of the world.
-    pub(crate) fn biome_of_square(&self, [x0, z0]: [i32; 2], w: i32) -> Option<BiomeId> {
+    /// bend first, which settles most of the world. No column of it has its surface under
+    /// `lowest`: high over its water ground stays dry.
+    pub(crate) fn biome_of_square(
+        &self,
+        [x0, z0]: [i32; 2],
+        w: i32,
+        lowest: i32,
+    ) -> Option<BiomeId> {
         let biomes = self.surfaces.as_ref()?.biomes();
         let [i0, j0] = [x0, z0].map(|v| v.div_euclid(NODE));
         let [i1, j1] = [x0, z0].map(|v| (v + w - 1).div_euclid(NODE) + 1);
@@ -283,10 +404,14 @@ impl WorldGen {
             let all = [node(i0, j0); 2];
             points.fold(all, |all, (i, j)| Air::bounds(all, node(i, j)))
         };
+        // The ground is at least as wet as its air, and at most as wet as water makes it.
+        let lowest = f64::from(lowest - SEA_LEVEL);
+        let most = self.with_soaks(x0, z0, |soaks| soaks.most_within([x0, z0], w, lowest));
+        let wetted = |[lo, hi]: [Air; 2]| [lo, hi.soaked(most)];
         let still = within(&|i, j| self.still_node(i, j));
         biomes
-            .certain(&Air::whatever_the_bend(still))
-            .or_else(|| biomes.certain(&within(&|i, j| self.air_node(i, j))))
+            .certain(&wetted(Air::whatever_the_bend(still)))
+            .or_else(|| biomes.certain(&wetted(within(&|i, j| self.air_node(i, j)))))
     }
 
     /// The table's row of `wears`, but for the grounds every world has: what those
@@ -340,10 +465,11 @@ impl ChunkCells {
         let size = SIZE as i32;
         let shown = y0..y0 + size + self.gen.deepest_loose();
         let mut out = [SurfaceId::PLAIN; SIZE * SIZE];
-        if !(0..SIZE * SIZE).any(|i| shown.contains(&own(i).surface)) {
+        let surfaces_shown = (0..SIZE * SIZE).map(|i| own(i).surface);
+        let Some(lowest) = surfaces_shown.filter(|y| shown.contains(y)).min() else {
             return out;
-        }
-        let once = self.gen.biome_of_square([x0, z0], size);
+        };
+        let once = self.gen.biome_of_square([x0, z0], size, lowest);
         for (row, z) in out.as_chunks_mut::<SIZE>().0.iter_mut().zip(z0..) {
             for (wears, x) in row.iter_mut().zip(x0..) {
                 let column = self.column(x, z);
@@ -351,7 +477,8 @@ impl ChunkCells {
                     continue;
                 }
                 let air = || self.gen.air_at(x, z);
-                let biome = || once.unwrap_or_else(|| surfaces.biomes().pick(&air()));
+                let soaked = || self.gen.soaked_air([x, z]);
+                let biome = || once.unwrap_or_else(|| surfaces.biomes().pick(&soaked()));
                 let beside = || GROUND_DIRECTIONS.map(|[dx, dz]| self.surface(x + dx, z + dz));
                 let inland = || self.gen.climate_row(x, z).at(x).inland;
                 *wears = surfaces.pick(Place::from(&column), biome, beside, inland, air);

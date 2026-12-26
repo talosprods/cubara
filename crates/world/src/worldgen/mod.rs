@@ -36,6 +36,7 @@ pub(crate) mod river_ground;
 mod rocks;
 mod salts;
 pub mod sinkholes;
+pub mod soak;
 #[cfg(feature = "test-land")]
 mod test_caves;
 #[cfg(feature = "test-land")]
@@ -1620,7 +1621,19 @@ impl WorldGen {
     /// **Last of all it may have sunk into a cave** ([`sinkholes`]), in a world with
     /// the caves along the cracks. The ground of a wide far quad is not the blocks',
     /// and lies there as it was.
+    ///
+    /// In a world with biomes **a swamp's shallow pools** stand in it after all that
+    /// ([`with_pools`](Self::with_pools)).
     pub(crate) fn ground_at(&self, x: i32, z: i32) -> Ground {
+        let ground = self.ground_without_pools(x, z);
+        match &self.surfaces {
+            Some(surfaces) => self.with_pools(surfaces, ground, [x, z]),
+            None => ground,
+        }
+    }
+
+    /// [`ground_at`](Self::ground_at) before a swamp's pools stand in it.
+    fn ground_without_pools(&self, x: i32, z: i32) -> Ground {
         let land = self.land_at(x, z);
         match &self.cracks {
             Some(cracks) if self.lod.is_none() => self.sunk(cracks, land, [x, z]),
@@ -1760,6 +1773,13 @@ impl WorldGen {
             },
             (None, None) => (self.maps.ground(x, z), false),
         }
+    }
+
+    /// How high the land stands at a column with its rivers and canyons, in blocks above the
+    /// sea, to the 256th: what its surface block is cut from.
+    fn land_height(&self, x: i32, z: i32) -> f64 {
+        let (carved, _) = self.carved_at(x, z);
+        f64::from(self.with_canyons(carved, x, z).ground) / 256.0
     }
 
     /// **The height of the land before the rivers**: the maps' plane in blocks
@@ -1983,7 +2003,13 @@ impl WorldGen {
         let pools = pools.map_or(SEA_WATER, |y| SEA_LEVEL + y);
         match (&self.tile, &self.rivers) {
             _ if self.on_test_land() => SEA_WATER,
-            (Some(_), Some(r)) => SEA_WATER.max(SEA_LEVEL + r.highest_water()).max(pools),
+            (Some(_), Some(r)) => {
+                // A swamp's pools stand higher than the water that makes it one.
+                let over = self.surfaces.as_ref().map_or(0, |_| soak::HIGHEST_WET);
+                SEA_WATER
+                    .max(SEA_LEVEL + r.highest_water() + over)
+                    .max(pools)
+            }
             (Some(_), None) => SEA_WATER.max(pools),
             (None, _) => i32::MAX,
         }
@@ -4081,6 +4107,8 @@ impl WorldGen {
 mod climate_tests;
 #[cfg(test)]
 mod ground_tests;
+#[cfg(test)]
+mod soak_tests;
 
 #[cfg(test)]
 mod basin_water_tests;
