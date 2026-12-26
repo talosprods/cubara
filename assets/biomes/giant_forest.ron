@@ -5,5 +5,5 @@ Biome(
     ground: (top: "cubara:forest_moss", sub: "cubara:soil", sub_depth: 4),
     patch:  None,
     bed:    "cubara:gravel",
-    trees:  (share: 520, mix: [("cubara:giant", 4), ("cubara:oak", 4), ("cubara:birch", 2)]),
+    trees:  (share: 650, mix: [("cubara:giant", 3), ("cubara:oak", 14), ("cubara:birch", 5)]),
 )

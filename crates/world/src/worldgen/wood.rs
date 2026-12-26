@@ -390,9 +390,10 @@ impl Canopy {
             let (k, i) = self.place([x, z]);
             let foot = (tree.base - under - self.low) as usize;
             for row in &mut self.rows[foot..foot + (high + under) as usize] {
-                let new = 1 << i & !row.logs[k];
+                // A trunk goes through whatever bough of a neighbour lies across it.
+                let new = 1 << i & if root { !row.logs[k] } else { !0 };
                 row.logs[k] |= new;
-                row.boughs[k] |= if root { new } else { 0 };
+                row.boughs[k] = row.boughs[k] & !new | if root { new } else { 0 };
                 row.is_of(k, new, kind);
             }
         }
