@@ -194,7 +194,10 @@ mod tests {
             mixed += usize::from(ground.mixed.is_some());
         }
         assert!(seen >= 10, "a ground for each biome: {seen}");
-        assert_eq!(mixed, 2, "the tundra's gravel and the swamp's mud");
+        assert_eq!(
+            mixed, 3,
+            "gravel on the tundra, moss in the taiga, mud in the swamp"
+        );
         // (Of its lush grass the colours: where woods stand its trees are the land's.)
         let every = usize::from(cubara_render::far::LUSH);
         let mut old = plain.grounds.0;
