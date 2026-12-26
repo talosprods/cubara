@@ -192,8 +192,9 @@ Every block the ground stands higher counts for a tenth: four blocks over the wa
 **A swamp has pools.** In the heart of its mud (`pools:` in `swamp.ron`, a third of the ground at most) a column's top block is water instead, one deep, but only
 on **one step of the land in three** (heights that three divides), and only where none of the four columns beside it stands lower. Flat land still rises a block
 every 25 or so: with water on every step a patch of mud was a stair of pools. So there is one level sheet in it, closed all round, with bare mud above and
-below, and no water has to run. In the heart of three swamps 4, 11 and 14% was water [M]. It goes by the same question from a block, a chunk, a coarse cell and
-a far quad up to 16 wide.
+below, and no water has to run. In the heart of three swamps 4, 10 and 13% was water [M]. It goes by the same question from a block, a chunk, a coarse cell and
+a far quad up to 16 wide. **A stream does run**, and falls up to a block on its way past a pool that stands level. So a pool keeps three to eight blocks off a
+river or a lake (`POOL_SHORE`): without that a row of single blocks stood on both sides of every brook, as a dam.
 
 **How flat a swamp is** [M, 50,000 places in nine worlds]: half of it rises less than 1 block in 27, nine tenths less than 1 in 16. In each of three worlds asked
 there is a place from which it goes on for 112, 128 and 160 blocks to every side, 99% of that ground within 1 block, and one more for every 20 blocks walked.
@@ -912,7 +913,7 @@ Each step is one PR. Every new test is seen red once, with a table "injected, ca
 | 5 | `a_far_wood_of_a_dark_kind_is_drawn_darker` | a far spruce wood lighter than the near one |
 | 6 | `the_strip_stops_where_the_land_rises`, `a_dry_bed_wets_nothing` | the green climbs out of its valley, or follows a river without water |
 | 6 | `a_desert_has_water_within_ten_km_nine_times_in_ten` (4 worlds; it sets `SPRING`) | no oasis, or one round every corner: over 99% of the places, or more of the ponds with water than about one in five |
-| 6 | `a_swamp_lies_flat_and_wide` (three worlds: over 100 blocks to every side, single level sheets of water) | pools lie in steps, or no swamp is wide enough to stand in |
+| 6 | `a_swamp_lies_flat_and_wide` (three worlds: over 100 blocks to every side, single level sheets of water, streams between banks) | pools lie in steps or behind a dam of single blocks, or no swamp is wide enough to stand in |
 | 6 | `a_swamp_keeps_off_the_slopes` (by the land's own height, no word of the rule's) | how flat the land lies is left out of the rule |
 | 6 | `the_waters_left_out_give_no_column_more`, `a_column_by_a_river_asks_few_waters` | a list leaves out the water that wins, or leaves out nothing |
 | 6 | `an_oasis_is_a_pond_with_green_round_it`, `wet_ground_is_the_same_from_every_question`, `far_quads_show_wet_ground_where_it_is` | a pond wets nothing; a column, a tile and a chunk differ; the strip is gone from afar, or dry land is shown as wet |
@@ -959,6 +960,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Those trees stay single trees as far as trees are seen | from half a kilometre blocks of leaves, as a wood is: a dark hedge along the river | `open` in `wood.rs` |
 | A swamp lies only beside the water of the wettest forests, where the land is flat, and is rare | a land as large as the others; one on slopes as well | `swamp.ron`, `RISES` in `flats.rs` |
 | A swamp's water stands on one step of the land in three, a block deep, with mud round it | water on every step, or hardly any | `POOL_EVERY` in `wears.rs`, `pools:` in `swamp.ron` |
+| A stream through a swamp's pool runs between banks of mud, three to eight blocks wide | a dam of single blocks on both sides of it | `POOL_SHORE` in `wears.rs` |
 | Green by a river and a swamp are seen out to some 8 km; from farther the land there is sand or forest | further, at half a second more for a far patch | `SOAKED_QUAD` in `wears.rs` |
 | A delta is wet meadow with few trees, without a block of its own | reeds, a ground of its own | `delta_at` |
 | A beach is a narrow strip just above the sea; in the cold it is gravel | wide beaches of dunes | `surfaces.ron` |

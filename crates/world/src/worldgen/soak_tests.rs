@@ -444,20 +444,21 @@ fn a_column_by_a_river_asks_few_waters() {
 #[test]
 fn wet_ground_is_the_same_from_every_question() {
     let gen = world(crate::DEFAULT_SEED);
-    let mut middles: Vec<[i32; 2]> = rivers_in_the_desert(&gen, wet_state::WET, 3)
-        .iter()
-        .map(|r| r.at)
-        .collect();
     const SIZE: i32 = Chunk::SIZE as i32;
-    // And a swamp's edge: straight on from its heart, the first that lies well inside a chunk.
-    let swamp = named(&gen, "cubara:swamp");
-    let ([x, z], _) = places::heart_of_a_swamp(&gen, 100).expect("a swamp");
-    let row = gen.tiled([x, z], [x + 2047, z]);
-    let is_swamp = |x| row.biome_at(x, z) == Some(swamp);
-    let inside = |x: &i32| (SIZE / 4..SIZE * 3 / 4).contains(&x.rem_euclid(SIZE));
-    let mut edges = (x + 1..x + 2048).filter(inside);
-    let edge = edges.find(|&x| is_swamp(x - 1) != is_swamp(x));
-    middles.push([edge.expect("the edge of a swamp"), z]);
+    // Straight on from a place, the first edge of its land that lies well inside a chunk.
+    let edge_from = |[x, z]: [i32; 2]| {
+        let row = gen.tiled([x, z], [x + 2047, z]);
+        let inside = |x: &i32| (SIZE / 4..SIZE * 3 / 4).contains(&x.rem_euclid(SIZE));
+        let mut edges = (x + 1..x + 2048).filter(inside);
+        let edge = edges.find(|&x| row.biome_at(x - 1, z) != row.biome_at(x, z));
+        [edge.expect("another land close by"), z]
+    };
+    let rivers = rivers_in_the_desert(&gen, wet_state::WET, 3);
+    let (heart, _) = places::heart_of_a_swamp(&gen, 100).expect("a swamp");
+    // Rivers through a desert, the edges of their strips, and the edge of a swamp.
+    let mut middles: Vec<[i32; 2]> = rivers.iter().map(|r| r.at).collect();
+    middles.extend(rivers.iter().map(|r| edge_from(r.at)));
+    middles.push(edge_from(heart));
     let mut kinds = std::collections::BTreeSet::new();
     for [x, z] in middles {
         let alone = |x, z| (gen.ground_at(x, z), gen.surface_at(x, z));
@@ -488,6 +489,7 @@ fn wet_ground_is_the_same_from_every_question() {
             }
         }
     }
+    println!("{} grounds in the chunks: {kinds:?}", kinds.len());
     assert!(
         kinds.len() >= 4,
         "only {} grounds: no edge in any chunk",
@@ -555,7 +557,7 @@ fn far_quads_show_wet_ground_where_it_is() {
             );
             // (A strip too narrow for a chain of quads is left out whole.)
             assert!(
-                shown * 100 >= wet * 60,
+                shown * 100 >= wet * 90,
                 "{w} wide, {what}: {shown} of {wet} wet ones"
             );
             assert!(

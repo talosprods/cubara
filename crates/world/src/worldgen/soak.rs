@@ -640,7 +640,7 @@ mod tests {
     /// and nodes, between winding rivers that are level or steep, wide or narrow, near or far
     /// and one over the other, with a lake among them, a column gets from the few waters of its
     /// square to the bit what it gets from them all, however high its ground and whatever its
-    /// patch.
+    /// patch. And no water close beside a column is left out where it asks for one.
     #[test]
     fn the_waters_left_out_give_no_column_more() {
         let mut state = 1u64;
@@ -650,7 +650,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             lo + (hi - lo) * (state >> 33) as f64 / f64::from(1u32 << 31)
         };
-        let (mut asked, mut there, mut wet, mut by_the_lake) = (0, 0, 0, 0);
+        let (mut asked, mut there, mut wet, mut by_the_lake, mut beside) = (0, 0, 0, 0, 0);
         for round in 0..90 {
             let side = [18, 64, 130][round % 3];
             let far = f64::from(side) + 200.0;
@@ -713,12 +713,20 @@ mod tests {
                 (asked, there) = (asked + asks, there + all);
                 wet += u32::from(of_all.is_some());
                 by_the_lake += u32::from(best.is_some_and(|b| b.1.reach == reach));
+                let by = f64::from(k % 12 + 1);
+                let is_near = |w: &Water| {
+                    let seen = w.seen(at.map(f64::from));
+                    seen.is_some_and(|seen| seen.off < by)
+                };
+                let one_is = soaks.waters.iter().any(is_near);
+                assert_eq!(soaks.is_within(at, by), one_is, "{by} blocks off {at:?}");
+                beside += u32::from(one_is);
             }
         }
         println!("{asked} waters asked of {there}, {wet} columns wet, {by_the_lake} by the lake");
         assert!(
-            wet > 9_000 && by_the_lake > 900,
-            "{wet} wet, {by_the_lake} by a lake"
+            wet > 9_000 && by_the_lake > 900 && beside > 900,
+            "{wet} wet, {by_the_lake} by a lake, {beside} close beside one"
         );
         assert!(
             asked * 4 < there,
