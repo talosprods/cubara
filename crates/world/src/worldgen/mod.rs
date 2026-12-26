@@ -17,6 +17,8 @@ use cubara_voxel::{
 pub mod biome;
 #[cfg(test)]
 mod biome_tests;
+#[cfg(test)]
+mod cliff_tests;
 pub mod canyon;
 mod caves;
 pub mod climate;
@@ -4534,7 +4536,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn test_blocks() -> TerrainBlocks {
+    pub(crate) fn test_blocks() -> TerrainBlocks {
         TerrainBlocks {
             oak: None,
             ores: OreSet::EMPTY,
