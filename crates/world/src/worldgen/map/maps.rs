@@ -1646,6 +1646,11 @@ impl std::ops::Deref for MapsRef<'_> {
     }
 }
 
+/// Sixteen fits of map level 3, those of the columns asked last, each in the slot its place
+/// on the lattice gives it: four by four beside each other have one each. An accelerator.
+#[derive(Default)]
+pub(crate) struct LastFits(std::sync::Mutex<[Option<((i32, i32), i32)>; 16]>);
+
 /// A rectangle of regions of one map level, held so that columns can be answered
 /// without a lock.
 pub struct View<'a> {
@@ -1689,10 +1694,10 @@ impl View<'_> {
 
     /// The land at a column as [`Maps::ground`] has it, where this view is of map level 3
     /// and was taken for that column: with no lock and no view of the column's own.
-    pub(crate) fn land_here(&self, x: i32, z: i32) -> Option<i32> {
+    pub(crate) fn land_here(&self, x: i32, z: i32, last: &LastFits) -> Option<i32> {
         let ([x0, z0], [x1, z1]) = self.area;
         let here = (x0..=x1).contains(&x) && (z0..=z1).contains(&z);
-        (self.level == 3 && here).then(|| self.ground(x, z))
+        (self.level == 3 && here).then(|| self.ground_beside(x, z, last))
     }
 
     fn node(&self, i: i64, j: i64) -> GroundNode {
@@ -1930,9 +1935,39 @@ impl View<'_> {
         if self.level != 3 {
             return self.ground_fit(x, z);
         }
+        self.mixed(x, z, |i, j| self.ground_fit(i * LATTICE, j * LATTICE))
+    }
+
+    /// [`ground`](Self::ground) of map level 3 for columns that are asked beside each other:
+    /// from the fits of the `last` ones where they are there.
+    fn ground_beside(&self, x: i32, z: i32, last: &LastFits) -> i32 {
+        let mut last = last.0.lock().expect("the last fits' lock");
+        self.mixed(x, z, |i, j| {
+            let kept = &mut last[((j & 3) << 2 | i & 3) as usize];
+            match *kept {
+                Some((at, fit)) if at == (i, j) => fit,
+                _ => {
+                    let fit = self.ground_fit(i * LATTICE, j * LATTICE);
+                    *kept = Some(((i, j), fit));
+                    fit
+                }
+            }
+        })
+    }
+
+    /// [`ground_lod`](Self::ground_lod) for columns that are asked beside each other.
+    pub(crate) fn ground_lod_beside(&self, x: i32, z: i32, last: &LastFits) -> i32 {
+        match self.level {
+            3 => self.ground_beside(x, z, last),
+            _ => self.ground_lod(x, z),
+        }
+    }
+
+    /// The mix of the lattice's fits round a column on map level 3.
+    fn mixed(&self, x: i32, z: i32, mut fit: impl FnMut(i32, i32) -> i32) -> i32 {
         let (i, j) = (x.div_euclid(LATTICE), z.div_euclid(LATTICE));
         let (u, v) = (x.rem_euclid(LATTICE), z.rem_euclid(LATTICE));
-        let at = |di: i32, dj: i32| self.ground_fit((i + di) * LATTICE, (j + dj) * LATTICE);
+        let mut at = |di: i32, dj: i32| fit(i + di, j + dj);
         if u == 0 && v == 0 {
             return at(0, 0);
         }

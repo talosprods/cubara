@@ -24,6 +24,8 @@ use std::sync::OnceLock;
 pub(super) struct Columns {
     min: [i32; 2],
     side: [usize; 2],
+    /// Of every how many blocks along both axes a column is kept, as a power of two.
+    apart: u32,
     /// [`Column::packed`], row by row (`z` outer); 0 for one not asked yet.
     words: Vec<AtomicU64>,
     /// The first chunk column the area touches, how many stand along `x`, and per chunk
@@ -47,12 +49,31 @@ impl Columns {
         Self {
             min,
             side,
+            apart: 0,
             words: (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect(),
             first_chunk,
             chunks: chunks[0],
             trees: (0..chunks[0] * chunks[1])
                 .map(|_| OnceLock::new())
                 .collect(),
+        }
+    }
+
+    /// Nothing yet, for the columns the wide quads of a far patch are judged on: of `[min,
+    /// max]` one in every `step` blocks both ways, the first `lead` past a multiple of it
+    /// (`WorldGen::sampling`). It keeps no trees.
+    pub(super) fn of_quads(min: [i32; 2], max: [i32; 2], [step, lead]: [i32; 2]) -> Self {
+        debug_assert!(step.count_ones() == 1, "{step} blocks apart");
+        let first = min.map(|v| v.div_euclid(step) * step + lead);
+        let side = [0, 1].map(|k| ((max[k] - first[k]).max(0) / step + 1) as usize);
+        Self {
+            min: first,
+            side,
+            apart: step.trailing_zeros(),
+            words: (0..side[0] * side[1]).map(|_| AtomicU64::new(0)).collect(),
+            first_chunk: [0; 2],
+            chunks: 0,
+            trees: Vec::new(),
         }
     }
 
@@ -76,6 +97,8 @@ impl Columns {
     #[inline]
     pub(super) fn get(&self, x: i32, z: i32, work_out: impl FnOnce() -> Column) -> Column {
         let (i, j) = (x.wrapping_sub(self.min[0]), z.wrapping_sub(self.min[1]));
+        // One that lies between those kept has a bit in the part that goes, and is at the end.
+        let (i, j) = (i.rotate_right(self.apart), j.rotate_right(self.apart));
         // A negative one is past the end as well, unsigned.
         let (i, j) = (i as u32 as usize, j as u32 as usize);
         if i >= self.side[0] || j >= self.side[1] {

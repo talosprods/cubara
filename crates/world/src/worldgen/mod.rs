@@ -1229,6 +1229,10 @@ const TILED_LOD_QUAD: i32 = map::maps::TILED_QUAD;
 struct LodGround {
     q: i32,
     view: map::maps::View<'static>,
+    /// The fits its columns were last mixed of: many are asked beside each other.
+    last: map::maps::LastFits,
+    /// The columns it was made for.
+    area: ([i32; 2], [i32; 2]),
 }
 
 impl std::fmt::Debug for LodGround {
@@ -1472,7 +1476,12 @@ impl WorldGen {
         WorldGen {
             seed: self.seed,
             maps: self.maps.clone(),
-            lod: Some(std::sync::Arc::new(LodGround { q, view })),
+            lod: Some(std::sync::Arc::new(LodGround {
+                q,
+                view,
+                last: Default::default(),
+                area: (min, max),
+            })),
             tile: None,
             rivers: lakes.filter(|l| !l.is_empty()).map(std::sync::Arc::new),
             scratch: self.scratch.clone(),
@@ -1527,7 +1536,10 @@ impl WorldGen {
     /// and no canyon lifted, the same from every generator of the world.
     fn plane_before_rivers(&self, x: i32, z: i32) -> i32 {
         match &self.lod {
-            Some(lod) => (lod.view.land_here(x, z)).unwrap_or_else(|| self.maps.ground(x, z)),
+            Some(lod) => {
+                let here = lod.view.land_here(x, z, &lod.last);
+                here.unwrap_or_else(|| self.maps.ground(x, z))
+            }
             None => self.plane_at(x, z).0,
         }
     }
@@ -1600,8 +1612,14 @@ impl WorldGen {
     /// columns again and again. Without a tile it has no area to remember and
     /// is returned as it is; with one it remembers already, what is there is
     /// kept, and every clone of it shares it ([`tiled`](Self::tiled) over an
-    /// area inside is one).
+    /// area inside is one). The generator of a wide far quad remembers the columns its
+    /// quads are judged on: their tops ask them, and then what those wear.
     pub fn remembering(mut self) -> WorldGen {
+        if let Some(lod) = self.lod.as_ref().filter(|_| self.columns.is_none()) {
+            let (_, step, lead) = Self::sampling(lod.q, crate::far::TOP_SAMPLES);
+            let columns = columns::Columns::of_quads(lod.area.0, lod.area.1, [step, lead]);
+            self.columns = Some(std::sync::Arc::new(columns));
+        }
         if self.columns.is_none() {
             self.columns = self.tile.as_ref().map(|tile| {
                 let (min, max) = tile.area();
@@ -1809,7 +1827,7 @@ impl WorldGen {
     /// cuts it ([`ground_at`](Self::ground_at)'s first step).
     fn plane_at(&self, x: i32, z: i32) -> (i32, bool) {
         match (&self.lod, &self.tile) {
-            (Some(l), _) => (l.view.ground_lod(x, z), false),
+            (Some(l), _) => (l.view.ground_lod_beside(x, z, &l.last), false),
             (None, Some(t)) => match t.get(x, z) {
                 Some(g) => (g, true),
                 None => (self.maps.ground(x, z), false),
