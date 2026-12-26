@@ -270,6 +270,8 @@ mod tests {
                 trunk: TrunkDef {
                     block: "cubara:oak_log".to_string(),
                     height,
+                    width: 1,
+                    bough: None,
                 },
                 canopy: CanopyDef {
                     block: "cubara:oak_leaves".to_string(),

@@ -3,7 +3,7 @@
 // longer than it grows. PROVISIONAL.
 Structure(
     name:     "cubara:acacia",
-    trunk:    (block: "cubara:acacia_log", height: (6, 11), bough: "cubara:acacia_bough"),
+    trunk:    (block: "cubara:acacia_log", height: (6, 11), bough: Some("cubara:acacia_bough")),
     canopy:   (
         block: "cubara:acacia_leaves",
         radius: 10,

@@ -4,7 +4,7 @@
 // longer than it grows. PROVISIONAL.
 Structure(
     name:     "cubara:giant",
-    trunk:    (block: "cubara:giant_log", height: (24, 40), width: 2, bough: "cubara:giant_bough"),
+    trunk:    (block: "cubara:giant_log", height: (24, 40), width: 2, bough: Some("cubara:giant_bough")),
     canopy:   (
         block: "cubara:giant_leaves",
         radius: 11,
