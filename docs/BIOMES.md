@@ -616,8 +616,8 @@ for #569's plain.
 
 **Step 6, wet ground, measured** (two builds of `feat/365-wet-ground`, one run each, on GitHub's Linux machines; what all the lands of steps 3, 4 and 6 add to the
 same chunk without them, and in brackets what steps 3 and 4 alone add there): level land +11 and +12 µs on 53 and 69 (+8 and +9); a beach 23 and 24% (13 and 14%);
-a bare flank 19 and 18% (15 and 14%); beside a river in each of ten lands 3 to 19% (0 to 4%), most in a desert. A far patch: 3% at most at quads of 512, 6% at most
-at quads of 16. A coarse node beside water is still to be measured the way a job builds it.
+a bare flank 19 and 18% (15 and 14%); beside a river in each of ten lands 3 to 19% (0 to 4%), most in a desert. A far patch: 9% at most, at
+quads of 2 beside a desert's river (2.4 of 25 ms), 6% at quads of 16, 4% at quads of 512. A coarse node beside water is still to be measured the way a job builds it.
 
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
