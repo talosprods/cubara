@@ -145,7 +145,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 // `far_trees.rs`'s `corner_indices`): a vertex index is a box (eight a box) and
 // one of its corners, bit 0, 1 and 2 set at the end away from the eye along x,
 // y and z. A face is drawn in the colour of its first vertex, the one corner
-// that no other face that is drawn has; the others need a place alone.
+// that no other face that is drawn has; the others need a place alone. That
+// colour is the one of the face's middle: at the corner itself the haze of a
+// low sun was up to 13 of 255 off on a face that fills a tenth of the view.
 //
 // A box mirrored so its near corner is by the eye winds either way round, so
 // nothing is culled by its winding: a face the eye is behind the plane of (a
@@ -184,7 +186,7 @@ fn vs_corner(in: VsIn) -> CornerOut {
             // No such face: both its triangles without area.
             p = near;
         } else {
-            out.color = face_at(face, d, p);
+            out.color = face_at(face, d, select(0.5 * (lo + hi), near, own));
         }
     }
     out.clip_pos = frame.view_proj * vec4<f32>(p, 1.0);

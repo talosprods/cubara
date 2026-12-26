@@ -3810,8 +3810,8 @@ but lie in the buffer square by square (`TILE_BLOCKS`), the squares in the
 order they lie round the eye; each frame asks the view about those squares --
 some 700 at most, however many trees stand on them -- and draws the ones in it,
 neighbours in one run (`TreesInReach::in_view`, `RUN_GAP`). And a tree's faces
-share their boxes' corners, the light and haze of a face those of its first
-corner (`vs_corner`): the same 16 triangles from 20 vertex runs for 32. The
+share their boxes' corners, the light and haze of a face those of its middle
+(`vs_corner`): the same 16 triangles from 20 vertex runs for 32. The
 counts are in `docs/BIOMES.md` 11. `Drawn` still draws the old way, for the
 bench to weigh the two (`CUBARA_TRY`), until the lead has measured them.
 

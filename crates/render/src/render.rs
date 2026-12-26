@@ -1315,6 +1315,18 @@ impl Renderer {
         camera: CameraPose,
         arena_capacity: ArenaCapacity,
     ) -> Option<(Self, MeshAssets)> {
+        let palette = materials::Palette::default();
+        Self::offscreen_in(width, height, camera, arena_capacity, &palette)
+    }
+
+    /// [`offscreen`](Self::offscreen) in a world made of `palette`.
+    fn offscreen_in(
+        width: u32,
+        height: u32,
+        camera: CameraPose,
+        arena_capacity: ArenaCapacity,
+        palette: &materials::Palette,
+    ) -> Option<(Self, MeshAssets)> {
         let instance = crate::new_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1347,7 +1359,7 @@ impl Renderer {
             camera,
             // A measurement's renderer is left exactly as it was.
             false,
-            (arena_capacity, &materials::Palette::default()),
+            (arena_capacity, palette),
         ))
     }
 
@@ -4436,9 +4448,249 @@ mod tests {
                 r.set_standin_trees(3, model, straight.collect());
                 bare_frame(&mut r, pose);
                 let straight = r.read_frame().expect("an offscreen frame").pixels;
-                let (changed, most) = off(&old, &straight);
-                println!("turned: off by {most:?} in {changed} numbers");
-                assert!(most <= Some(1), "a turned oak is lit as if it were not");
+                // Its faces are cut into other quads, so a pixel with an edge right through its
+                // middle may show the face beside it: at most one in a thousand (chosen, not
+                // derived; 1 of 77,626 measured).
+                let pairs = old.chunks(4).zip(straight.chunks(4));
+                let another =
+                    |(a, b): &(&[u8], &[u8])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 1);
+                let others = pairs.filter(another).count();
+                println!("turned: {others} pixels of {shown} show another colour");
+                assert!(
+                    1_000 * others <= shown,
+                    "{others} of {shown} pixels: a turned oak is lit as if it were not"
+                );
+            }
+        }
+    }
+
+    /// Where the near trees stand in [`corner_haze_off`]: how far from the eye, and how far out
+    /// land is drawn (the edge fog ends there).
+    struct TreesAt {
+        named: &'static str,
+        away: &'static [i32],
+        reach: f32,
+    }
+
+    /// 20 and 100 blocks are nearer than any model stands in the game (level 1 begins at 160):
+    /// there a face is widest, and what its corners cannot know is most.
+    const TREES_AT: [TreesAt; 5] = [
+        TreesAt {
+            named: "20 blocks",
+            away: &[20],
+            reach: 262_144.0,
+        },
+        TreesAt {
+            named: "100 blocks",
+            away: &[100],
+            reach: 262_144.0,
+        },
+        TreesAt {
+            named: "250 blocks",
+            away: &[250],
+            reach: 262_144.0,
+        },
+        TreesAt {
+            named: "500 to 1,000 blocks",
+            away: &[500, 700, 1_000],
+            reach: 262_144.0,
+        },
+        TreesAt {
+            named: "in the edge fog, 576 to 960 blocks",
+            away: &[590, 660, 730, 800, 870, 940],
+            reach: 1_024.0,
+        },
+    ];
+
+    /// What [`corner_haze_off`] finds: the pixels that show a tree, the numbers of theirs that
+    /// are off at all and by more than 1 of 255, and the most one is off.
+    #[derive(Default)]
+    struct HazeOff {
+        shown: usize,
+        off: usize,
+        over_one: usize,
+        most: u8,
+    }
+
+    /// A tree of every model a world has beyond its first ring: of the lone oak's trunks the oak
+    /// and its silhouette, of a wood's forms the near boxes and the wide.
+    fn every_near_tree(
+        structures: &cubara_voxel::StructureRegistry,
+    ) -> Vec<(crate::trees::TreeModel, Vec<crate::trees::TreePlacement>)> {
+        use crate::trees::{TreeModel, TreePlacement, TreeShapes};
+        let tree = |height, look, boxes| TreePlacement {
+            base: [0; 3],
+            height,
+            morph: 0,
+            rise: 0,
+            drop: 0,
+            boxes,
+            look,
+        };
+        let Some(crowns) = structures.woods() else {
+            let heights = TreeShapes::of(structures).heights;
+            let oaks: Vec<_> = heights
+                .map(|h| tree(h, Default::default(), false))
+                .collect();
+            return vec![
+                (TreeModel::Oak, oaks.clone()),
+                (TreeModel::Silhouette, oaks),
+            ];
+        };
+        let mut forms = std::collections::BTreeMap::new();
+        for crown in 0..=u8::MAX {
+            let look = cubara_voxel::TreeLook {
+                crown,
+                turn: crown % 4,
+                ..Default::default()
+            };
+            forms.entry(crowns.form_of(look)).or_insert(look);
+        }
+        let of = |boxes| {
+            let look = move |&look| tree(crowns.get(look).trunk().1, look, boxes);
+            forms.values().map(look)
+        };
+        vec![(TreeModel::Oak, of(false).chain(of(true)).collect())]
+    }
+
+    /// **How far the haze at the corners of a near tree is from the haze at every pixel of it**
+    /// (`trees_tried.wgsl`), at the share `hour` of a day: every model `assets` has, all round the
+    /// eye, so before the sun, beside it and away from it.
+    fn corner_haze_off(
+        r: &mut Renderer,
+        assets: &MeshAssets,
+        at: &TreesAt,
+        hour: f32,
+        keep: Option<&str>,
+    ) -> HazeOff {
+        use crate::trees::TreesDrawn;
+        let eye = glam::DVec3::new(8.5, 100.0, 8.5);
+        let looks = [
+            glam::Vec3::X,
+            glam::Vec3::Z,
+            glam::Vec3::NEG_X,
+            glam::Vec3::NEG_Z,
+        ];
+        // Side by side, the widest crowns too.
+        let spots: Vec<[i32; 3]> = at
+            .away
+            .iter()
+            .flat_map(|&away| {
+                let round = (std::f32::consts::TAU * away as f32 / 24.0) as i32;
+                (0..round).map(move |k| {
+                    let turned = k as f32 / round as f32 * std::f32::consts::TAU;
+                    let out = |c: f32| 8 + (away as f32 * c).round() as i32;
+                    [out(turned.cos()), 88 + k * 7 % 9, out(turned.sin())]
+                })
+            })
+            .collect();
+        let (device, queue) = (r.device.clone(), r.queue.clone());
+        r.set_hour(hour);
+        let frame = |r: &mut Renderer, look: glam::Vec3, haze_at_corners: bool| {
+            let way = TreesDrawn {
+                haze_at_corners,
+                ..TreesDrawn::GAME
+            };
+            r.scene.draw_trees_as(&device, way, || {
+                load_whole_tree_models(&device, &queue, assets)
+            });
+            bare_frame_to(
+                r,
+                CameraPose {
+                    eye,
+                    look_dir: look,
+                },
+                at.reach,
+            );
+            r.read_frame().expect("an offscreen frame").pixels
+        };
+        let mut found = HazeOff::default();
+        for (model, trees) in every_near_tree(&assets.structures) {
+            r.set_standin_trees(3, model, Vec::new());
+            // (The first after a change of the fog may still be without it.)
+            frame(r, looks[0], true);
+            let bare = looks.map(|look| frame(r, look, true));
+            for set in 0..trees.len().div_ceil(spots.len()) {
+                let one = |(k, &base): (usize, &[i32; 3])| crate::trees::TreePlacement {
+                    base,
+                    ..trees[(set * spots.len() + k) % trees.len()]
+                };
+                r.set_standin_trees(3, model, spots.iter().enumerate().map(one).collect());
+                for (look, bare) in looks.into_iter().zip(&bare) {
+                    let (by_pixel, corners) = (frame(r, look, false), frame(r, look, true));
+                    let trees = by_pixel
+                        .chunks(4)
+                        .zip(corners.chunks(4))
+                        .zip(bare.chunks(4));
+                    for ((a, b), _) in trees.filter(|((a, _), bare)| a != bare) {
+                        found.shown += 1;
+                        for off in a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)) {
+                            found.off += usize::from(off > 0);
+                            found.over_one += usize::from(off > 1);
+                            found.most = found.most.max(off);
+                        }
+                    }
+                    // Toward the evening's sun, which goes down in the west.
+                    let west = look == glam::Vec3::NEG_X && set == 0;
+                    if let Some(name) = keep.filter(|_| west) {
+                        for (which, pixels) in [("old", &by_pixel), ("new", &corners)] {
+                            let mut ppm =
+                                format!("P6 {HAZE_VIEW_W} {HAZE_VIEW_H} 255\n").into_bytes();
+                            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+                            std::fs::write(format!("{name}-{which}.ppm"), ppm).expect("a picture");
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    const HAZE_VIEW_W: u32 = 640;
+    const HAZE_VIEW_H: u32 = 360;
+
+    /// The lone oaks (`false`) or the woods of all lands: a renderer for [`corner_haze_off`].
+    fn haze_view(wood: bool) -> Option<(Renderer, MeshAssets)> {
+        let pose = CameraPose {
+            eye: glam::DVec3::new(8.5, 100.0, 8.5),
+            look_dir: glam::Vec3::X,
+        };
+        let palette = materials::Palette {
+            wood,
+            ..Default::default()
+        };
+        let (w, h) = (HAZE_VIEW_W, HAZE_VIEW_H);
+        Renderer::offscreen_in(w, h, pose, ArenaCapacity::FLOOR, &palette)
+    }
+
+    /// The whole table of [`corner_haze_off`], and with `HAZE_KEEP=<folder>` pictures of it.
+    #[test]
+    #[ignore = "a report: how far the haze at a near tree's corners is from the haze at its pixels"]
+    fn near_tree_haze_report() {
+        let _gpu = crate::gpu_lifecycle::lock();
+        let keep = std::env::var("HAZE_KEEP").ok();
+        if let Some(to) = &keep {
+            std::fs::create_dir_all(to).expect("a folder for the pictures");
+        }
+        let hours: [f32; 5] = [12.0, 18.75, 19.5, 20.25, 0.0];
+        let heads = hours.map(|hour| hour.to_string()).join(" | ");
+        println!("| the most off, of 255 (numbers over 1, numbers off, pixels) | {heads} |");
+        for wood in [false, true] {
+            let world = if wood { "woods" } else { "oaks" };
+            let Some((mut r, assets)) = haze_view(wood) else {
+                crate::headless::skip_or_require_gpu("near_tree_haze_report");
+                return;
+            };
+            for at in &TREES_AT {
+                let row = hours.map(|hour| {
+                    let kept = keep
+                        .as_ref()
+                        .filter(|_| wood && [12.0, 19.5, 0.0].contains(&hour));
+                    let name = kept.map(|to| format!("{to}/{}-{hour}", at.away[0]));
+                    let f = corner_haze_off(&mut r, &assets, at, hour / 24.0, name.as_deref());
+                    format!("{} ({}, {}, {})", f.most, f.over_one, f.off, f.shown)
+                });
+                println!("| {world}, {} | {} |", at.named, row.join(" | "));
             }
         }
     }
@@ -6962,6 +7214,11 @@ mod tests {
 
     /// One frame of `r` from `pose`, nothing else on it.
     fn bare_frame(r: &mut Renderer, pose: CameraPose) {
+        bare_frame_to(r, pose, 300_000.0);
+    }
+
+    /// [`bare_frame`] with land drawn out to `reach` blocks: the edge fog ends there.
+    fn bare_frame_to(r: &mut Renderer, pose: CameraPose, reach: f32) {
         r.render(
             pose,
             None,
