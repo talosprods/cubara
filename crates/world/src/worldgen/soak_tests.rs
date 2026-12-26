@@ -927,9 +927,32 @@ fn a_far_patch_keeps_the_trees_by_the_water() {
     let world = grown(crate::DEFAULT_SEED);
     let gen = &world.gen;
     let most = gen.wood().expect("woods").room();
+    // Rivers through a desert, and rivers whose air is that of a land that names no trees by
+    // its water: there water makes another land of the ground.
+    let surfaces = gen.surfaces().expect("a world of biomes");
+    let open = ["cubara:grassland", "cubara:tundra", "cubara:alpine_meadow"];
+    let open = open.map(|name| surfaces.named(name).expect(name));
+    let hydro = Hydro::new(gen.maps().clone());
+    let mut near = Near::default();
+    let mut elsewhere = Vec::new();
+    for (i, j) in places::rings(2048, 20) {
+        let corner = [i, j].map(f64::from);
+        hydro.near_area(corner, corner.map(|v| v + 512.0), 0, &mut near);
+        let mut points = near.pieces().flat_map(|(_, pts)| pts.iter().copied());
+        let wet = |p: &PiecePoint| p.state == wet_state::WET && p.half_width >= 3.0;
+        if let Some(p) = points.find(wet) {
+            let at = [p.x, p.z].map(|v| v as i32);
+            if open.contains(&surfaces.biomes().pick(&gen.dry_air_over(at, 1))) {
+                elsewhere.push(at);
+            }
+        }
+        if elsewhere.len() >= 6 {
+            break;
+        }
+    }
+    let desert = rivers_in_the_desert(gen, wet_state::WET, 3);
     let mut trees = 0;
-    for reach in rivers_in_the_desert(gen, wet_state::WET, 3) {
-        let [x, z] = reach.at;
+    for [x, z] in desert.iter().map(|r| r.at).chain(elsewhere) {
         let key = PatchKey::containing(4, x.into(), z.into());
         let (q, min) = (key.quad() as i32, key.origin().map(|v| v as i32));
         let max = min.map(|v| v + PATCH_QUADS as i32 * q);
@@ -958,7 +981,7 @@ fn a_far_patch_keeps_the_trees_by_the_water() {
                 },
             );
         }
-        println!("round {:?}: {} trees", reach.at, slow.len());
+        println!("round {:?}: {} trees", [x, z], slow.len());
         assert_eq!(quick, slow, "quads of {q} at {min:?}");
         trees += slow.len();
     }
