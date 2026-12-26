@@ -346,8 +346,8 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 |---|---|---|---|
 | **Oak** | 9 to 23 | round and wide (below) | as today; (54, 102, 44) |
 | **Birch** | 14 to 26 | slim, with a tip, and twigs of leaves that hang two to six blocks down | white (224, 220, 210) with short dark dashes; light yellow green (126, 160, 70) |
-| **Spruce** | 13 to 35 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | dark brown scales (78, 56, 42); blue green (40, 80, 66) |
-| **Acacia** | 11 to 18 | two or three flat plates, up to 19 wide, each on its own bough of a trunk that forks | grey brown with furrows (118, 104, 89), cut face orange; olive (108, 134, 54) |
+| **Spruce** | 14 to 34 | skirts of needles from low on, each wider than the one over it; a tip of single blocks | dark brown scales (78, 56, 42); blue green (40, 80, 66) |
+| **Acacia** | 11 to 18 | two or three flat plates, each on its own bough of a trunk that forks, together up to 20 wide | grey brown with furrows (118, 104, 89), cut face orange; olive (108, 134, 54) |
 | **Jungle tree** | 18 to 36 | a wide roof on boughs over a long bare trunk on roots; strands of leaves hang from it | green brown with moss (112, 98, 66); deep full green (44, 114, 42) |
 | **Giant** | 32 to 51, on **2 x 2** logs | clouds of leaves one over the other, the lower ones on boughs; wide roots | red brown with deep upright grooves (128, 73, 50); dark warm green (66, 100, 44) |
 
@@ -356,6 +356,8 @@ the sticks and the wooden pick need no recipe of their own for each tree.
 - **Boughs and roots** are short lines of logs that belong to a crown. Without them an acacia's plates and a jungle tree's clouds float: leaves that
   hang beside a trunk need something to hang on. A bough's logs lie face to face, never corner to corner. They are a block of their own with bark all round
   (`*_bough`), since a log lies with its cut face up; it gives the log.
+  What they add to a tree near by, its faces merged one kind of tree at a time outside the engine [C]: 13 to 28 logs and 98 to 182 triangles to an acacia of 380 to 702, 24 to 57 logs
+  and 16 to 86 triangles to a jungle tree of 718 to 1,706, 48 to 87 logs and 40 to 68 triangles to a giant of 2,026 to 2,922. A birch is 206 to 586 triangles, a spruce 502 to 1,472.
 - **A tip, and a strand that hangs free**, is a bunch one block wide. The rule that drops loose leaves takes two blocks off its end, so it is written two longer.
 - A crown reaches 11 blocks at most, so a chunk asks the squares within that; a wide trunk turns about its own middle.
 - `density` goes out of the structure: how many there are is the biome's.
@@ -677,7 +679,7 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | Between two lands runs one clean edge, with bays | both grounds mixed over a strip | the bend in `biome.rs` |
 | The kinds of trees change over a walk of twenty minutes | over a few hundred blocks | `BELT` |
 | A wood is dense: seen from above about half of the ground is under leaves, with clearings | a third: more open, and lighter for the computer | `trees:` in the biome files |
-| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); a jungle tree up to 36, a spruce up to 35, a giant up to 51 on a trunk of four logs | the small trees of today | `assets/structures/` |
+| Trees are big: an oak in a wood stands 9 to 17 blocks tall, one in thirty is a giant of 21 to 23 (as built, step 1); a jungle tree up to 36, a spruce up to 34, a giant up to 51 on a trunk of four logs | the small trees of today | `assets/structures/` |
 | Every kind of wood gives planks of its own colour, and a recipe takes any of them | the same planks from every tree | the item files, `group:` in the recipes |
 | From half a kilometre a wood is blocks of leaves, not single trees | single trees further out, and fewer of them | `WOOD_FROM` in `wood.rs` |
 | In a desert nine places in ten have an oasis or a river within 10 km | rarer: a real find | `SPRING` |
