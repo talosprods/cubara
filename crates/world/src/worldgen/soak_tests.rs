@@ -15,8 +15,8 @@ use super::places::is_desert_air;
 use super::wears::SOAKED_QUAD;
 use super::wood::{Wood, SQUARE};
 use super::{places, ChunkCells, TerrainBlocks, WorldGen, GROUND_DIRECTIONS, SEA_LEVEL};
-use crate::far::{PatchKey, PATCH_QUADS};
-use crate::far_trees::{patch_trees, FarTree, TOPS_SIDE};
+use crate::far::{PatchKey, PATCH_QUADS, TOPS_SIDE};
+use crate::far_trees::{patch_trees, FarTree};
 use crate::node::NodeKey;
 
 fn assets() -> PathBuf {
@@ -801,8 +801,12 @@ fn a_tree_by_the_water_is_the_same_from_every_question() {
         for k in (with_one.step_by(9)).chain((0..squares.len()).step_by(151)) {
             let square = squares[k];
             assert_eq!(of(gen, square), trees[k], "the square {square:?} alone");
-            let chunk = gen.for_a_chunk_of_trees(square.map(|v| v.div_euclid(2)));
-            assert_eq!(of(&chunk, square), trees[k], "{square:?} by its chunk");
+            let across = Chunk::SIZE as i32 / SQUARE;
+            let [i, j] = square.map(|v| v.rem_euclid(across));
+            let kept = gen.trees_in_chunk(square.map(|v| v.div_euclid(across)));
+            let by_its_chunk =
+                kept[(j * across + i) as usize].map(|t| (t.x, t.z, t.height, t.look));
+            assert_eq!(by_its_chunk, trees[k], "{square:?} by its chunk");
         }
 
         let ground = near.column(at[0], at[1]).surface;
