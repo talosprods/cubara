@@ -4839,7 +4839,9 @@ pub(crate) mod tests {
                     for z in cz * 16..(cz + 1) * 16 {
                         let surface = gen.surface_height(x, z);
                         for y in surface..surface + 10 {
-                            if gen.tree_block_at(&trees, x, y, z, oak) == Some(oak.log) {
+                            if gen.tree_block_at(&trees, [x, y, z], || surface, oak)
+                                == Some(oak.log)
+                            {
                                 return (x, y, z);
                             }
                         }

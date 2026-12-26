@@ -666,12 +666,13 @@ fn the_trees_of_every_land_stand() {
                 let one = gen.trees_over(x, z, blocks);
                 let top = [ground + 4, tree.base + tree.height][usize::from(whole)];
                 for y in ground + 1..top {
-                    let there = gen.tree_block_at(&one, x, y, z, oak);
+                    let ground = || gen.surface_height(x, z);
+                    let there = gen.tree_block_at(&one, [x, y, z], ground, oak);
                     assert_eq!(there, Some(of.log), "{:?} at {x} {y} {z}", tree.look);
                     if [x, z].map(|v| v.div_euclid(16))
                         == [tree.x, tree.z].map(|v| v.div_euclid(16))
                     {
-                        assert_eq!(gen.tree_block_at(&trees, x, y, z, oak), there);
+                        assert_eq!(gen.tree_block_at(&trees, [x, y, z], ground, oak), there);
                     }
                 }
             }
