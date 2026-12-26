@@ -51,6 +51,15 @@ pub use self::trees::{Oak, TreeSite, LUSH_TREES};
 #[allow(unused_imports)]
 use self::{caves::*, ores::*, trees::*};
 
+/// The saplings in the order of [`TerrainBlocks::other_plants`].
+const OTHER_PLANTS: [&str; 5] = [
+    "birch_sapling",
+    "spruce_sapling",
+    "acacia_sapling",
+    "jungle_sapling",
+    "giant_sapling",
+];
+
 /// The three block ids unedited terrain is layered with by depth below the
 /// surface -- resolved by the caller from its own loaded registry by name
 /// (e.g. `registry.id_of("cubara:grass")`) rather than assumed as fixed
@@ -168,8 +177,8 @@ impl TerrainBlocks {
             }),
             loose: LOOSE.map(|it| registry.id_of(it.block).unwrap_or(id("cubara:soil"))),
             plant: registry.id_of("cubara:oak_sapling").unwrap_or(BlockId::AIR),
-            other_plants: ["birch", "spruce", "acacia", "jungle", "giant"].map(|kind| {
-                let sapling = registry.id_of(&format!("cubara:{kind}_sapling"));
+            other_plants: OTHER_PLANTS.map(|name| {
+                let sapling = registry.id_of(&format!("cubara:{name}"));
                 sapling.unwrap_or(BlockId::AIR)
             }),
             torches: TORCH_FACES.map(|(face, _)| {
@@ -217,7 +226,20 @@ impl TerrainBlocks {
 
     /// Whether `block` is a plant: there to be seen and dug, not stood on.
     pub fn is_plant(self, block: BlockId) -> bool {
-        block != BlockId::AIR && (block == self.plant || self.other_plants.contains(&block))
+        self.plant_name(block).is_some()
+    }
+
+    /// The name of the plant `block`, which is also the name of the picture it is
+    /// drawn with; `None` for a block that is no plant.
+    pub fn plant_name(self, block: BlockId) -> Option<&'static str> {
+        if block == BlockId::AIR {
+            return None;
+        }
+        if block == self.plant {
+            return Some("oak_sapling");
+        }
+        let at = self.other_plants.iter().position(|&p| p == block)?;
+        Some(OTHER_PLANTS[at])
     }
 
     /// The face of the block that holds it which the torch `block` is on;

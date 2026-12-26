@@ -883,14 +883,16 @@ impl WorldSnapshot {
         centre: [i32; 3],
         radius: i32,
         blocks: TerrainBlocks,
-    ) -> Vec<[i32; 3]> {
+    ) -> Vec<([i32; 3], &'static str)> {
         if blocks.plant == BlockId::AIR {
             return Vec::new();
         }
         let lo = centre.map(|c| c - radius);
         let hi = centre.map(|c| c + radius + 1);
         let plants = self.edits.in_box(lo, hi, move |b| blocks.is_plant(b));
-        let mut plants: Vec<[i32; 3]> = plants.map(|(p, _)| p).collect();
+        let mut plants: Vec<([i32; 3], &str)> = plants
+            .filter_map(|(p, block)| Some((p, blocks.plant_name(block)?)))
+            .collect();
         plants.sort_unstable();
         plants
     }
@@ -2960,8 +2962,12 @@ mod tests {
     #[test]
     fn the_plants_near_are_those_in_the_cube() {
         let plant = BlockId(77);
+        let birch = BlockId(78);
+        let mut other_plants = [BlockId::AIR; 5];
+        other_plants[0] = birch;
         let blocks = TerrainBlocks {
             plant,
+            other_plants,
             ..stone_blocks()
         };
         let mut world = World::new();
@@ -2986,10 +2992,15 @@ mod tests {
         for n in 0..900 {
             world.set_block(495 + n % 30, 5, n / 30 - 20, blocks.water);
         }
-        assert_eq!(world.plants_near([512, 3, -4], 16, blocks), near);
+        let mut named = near.map(|at| (at, "oak_sapling"));
+        assert_eq!(world.plants_near([512, 3, -4], 16, blocks), named);
+        // Each is named for its own kind, which is the picture it is drawn with.
+        world.set_block(497, 3, -20, birch);
+        named[1].1 = "birch_sapling";
+        assert_eq!(world.plants_near([512, 3, -4], 16, blocks), named);
         assert_eq!(
             world.plants_near([512, 3, -4], 16, stone_blocks()),
-            [] as [[i32; 3]; 0]
+            [] as [([i32; 3], &str); 0]
         );
     }
 

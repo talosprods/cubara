@@ -551,17 +551,18 @@ pub struct SceneRenderer {
     /// one buffer beats managing per-player ones.
     figure_vertex_buffer: wgpu::Buffer,
     figure_capacity: usize,
-    /// The plants in sight (`SEASONS.md` §8.2): block positions, and the tile
-    /// they are drawn from. Set by the caller before a frame, drawn with the
-    /// figures ([`crate::props`]).
-    props: Vec<[i32; 3]>,
+    /// The plants in sight (`SEASONS.md` §8.2): block positions, each with the
+    /// name of the tile it is drawn from. Set by the caller before a frame, drawn
+    /// with the figures ([`crate::props`]).
+    props: Vec<([i32; 3], &'static str)>,
     /// What lies on the floor ([`crate::floor`]).
     floor: crate::floor::FloorRenderer,
     /// The eye of this frame's camera, relative to its anchor.
     eye: glam::Vec3,
     /// Where it looks.
     look: glam::Vec3,
-    prop_tile: Option<Vec<u8>>,
+    /// The pictures of the plants seen so far, one for each name.
+    prop_tiles: Vec<(&'static str, Vec<u8>)>,
     outline_pipeline: wgpu::RenderPipeline,
     outline_vertex_buffer: wgpu::Buffer,
     outline_uniform_buffer: wgpu::Buffer,
@@ -770,7 +771,7 @@ impl SceneRenderer {
             floor: crate::floor::FloorRenderer::new(device, format, &camera_bgl),
             eye: glam::Vec3::ZERO,
             look: glam::Vec3::NEG_Z,
-            prop_tile: None,
+            prop_tiles: Vec::new(),
             outline_pipeline,
             outline_vertex_buffer,
             outline_uniform_buffer,
@@ -890,7 +891,7 @@ impl SceneRenderer {
     /// Replace the item icons [`HotbarSlot::icon`] indexes into: one 16x16
     /// RGBA tile per entry, `None` where an item has no art.
     /// The plants to draw from now on: the blocks of every sapling in sight.
-    pub fn set_props(&mut self, props: Vec<[i32; 3]>) {
+    pub fn set_props(&mut self, props: Vec<([i32; 3], &'static str)>) {
         self.props = props;
     }
 
@@ -1381,18 +1382,22 @@ impl SceneRenderer {
             );
         }
         // Plants stand in the same buffer.
-        if !self.props.is_empty() {
-            let tile = self.prop_tile.get_or_insert_with(|| {
-                crate::materials::load_icon("oak_sapling").unwrap_or_default()
+        for &(block, picture) in &self.props {
+            // Each kind's picture is read once, when the first of it is seen.
+            let tiles = &mut self.prop_tiles;
+            let kind = tiles.iter().position(|&(name, _)| name == picture);
+            let kind = kind.unwrap_or_else(|| {
+                let tile = crate::materials::load_icon(picture).unwrap_or_default();
+                tiles.push((picture, tile));
+                tiles.len() - 1
             });
+            let tile = &tiles[kind].1;
             if tile.len() == 16 * 16 * 4 {
-                for &block in &self.props {
-                    crate::props::prop_vertices(
-                        tile,
-                        anchor::block_offset(block, anchor),
-                        &mut figure_vertices,
-                    );
-                }
+                crate::props::prop_vertices(
+                    tile,
+                    anchor::block_offset(block, anchor),
+                    &mut figure_vertices,
+                );
             }
         }
         if figure_vertices.len() > self.figure_capacity {
