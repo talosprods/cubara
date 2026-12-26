@@ -479,19 +479,36 @@ pub fn gallery(gen: &WorldGen) -> Option<[[f64; 3]; 2]> {
     }))
 }
 
-/// Where a cave opens in a wall, found by rule: the nearest column to `(x, z)`, within
-/// `reach` blocks, with two rows of a cave open to the air beside it. The lowest of its
-/// open blocks, and the way out.
-pub fn mouth(gen: &WorldGen, [x, z]: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
+/// Where a cave opens in a wall, found by rule: the nearest column to `at`, within `reach`
+/// blocks, with two rows of a cave open to the air beside it. The lowest of its open blocks,
+/// and the way out.
+pub fn mouth(gen: &WorldGen, at: [i32; 2], reach: i32) -> Option<([i32; 3], [i32; 2])> {
+    mouths(gen, at, reach, 0).next()
+}
+
+/// The [`mouth`]s in walls of `high` blocks or more, the nearest first, each 48 blocks or more
+/// from those before it.
+pub fn mouths(
+    gen: &WorldGen,
+    [x, z]: [i32; 2],
+    reach: i32,
+    high: i32,
+) -> impl Iterator<Item = ([i32; 3], [i32; 2])> {
     let far = reach + 1;
     let gen = gen.tiled([x - far, z - far], [x + far, z + far]);
-    rings(1, reach).find_map(|(dx, dz)| {
+    let mut found: Vec<[i32; 2]> = vec![];
+    rings(1, reach).filter_map(move |(dx, dz)| {
         let (x, z) = (x + dx, z + dz);
         let top = gen.surface_height(x, z);
         let beside = |[dx, dz]: [i32; 2]| (gen.surface_height(x + dx, z + dz), [dx, dz]);
         let (low, out) = GROUND_DIRECTIONS.map(beside).into_iter().min()?;
+        let is_near = |f: &[i32; 2]| (f[0] - x).abs().max((f[1] - z).abs()) < 48;
+        if top - low < high || found.iter().any(is_near) {
+            return None;
+        }
         let is_open = |y: i32| !gen.solid_on(x, y, z, top);
         let floor = (low + 1..top - 2).find(|&y| is_open(y) && is_open(y + 1))?;
+        found.push([x, z]);
         Some(([x, floor, z], out))
     })
 }

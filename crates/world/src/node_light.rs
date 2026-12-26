@@ -210,7 +210,8 @@ impl Fine<'_> {
     /// same tops as there. No test would notice if it asked this level's own
     /// alone: that shows only on a chunk of rock whose every column stands 31
     /// blocks over its floor, with a cliff one column on. There is none within
-    /// 192 blocks of the default world's highest summit.
+    /// 192 blocks of the default world's highest summit, nor by the canyon's
+    /// wall the test of the cliffs stands on.
     fn is_deep_under_the_land(&self) -> bool {
         (-1..=SIZE).all(|z| (-1..=SIZE).all(|x| is_deep_under(self.floor, self.lowest_top(x, z))))
     }

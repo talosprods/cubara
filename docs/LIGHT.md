@@ -351,7 +351,7 @@ a change of level and where the land is still loading. It has no `f` to read, an
 neighbour would show it**: 15 at the top of the bare land and one level less for each block under it (`NodeLight::covered`), with `a`, `b` and `c` counted as for any face.
 The top is the lowest that any of them draws there: its own level's, the level above's and, where they touch the node, the level below's. With its own level's alone it was
 right on gentle land, where they lie a block or two apart. On a cliff they lie tens of blocks apart, and a wall in the open air was a black strip a block wide (#357). Pictures of it are in
-`docs/images/357/`: a mountain's cliff before and after, and a canyon's wall before, which had it too.
+`docs/images/357/`: a canyon's wall before and after.
 The side of a block of the surface is in daylight; a face 15 blocks under the land is dark, cave or not. Two things it gets wrong, both only while a neighbour is at another
 level: in a cave less than 15 blocks under the land such a face is lit by its depth and not by the cave; and a node with daylight in every open cell answers 15 at any depth,
 because asking cell by cell for these faces alone would take the short way from most nodes (§5.3).
