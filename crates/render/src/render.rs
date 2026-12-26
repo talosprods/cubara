@@ -7232,7 +7232,7 @@ mod tests {
                 crosshair: false,
                 menu: None,
             },
-            300_000.0,
+            reach,
         );
     }
 
