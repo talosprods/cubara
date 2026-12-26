@@ -1956,7 +1956,7 @@ mod tests {
         let mut set = FarTreeSet::new(&TreeShapes::of(&structures), &stand_ins);
         let crowns = structures.woods().map_or(1, |crowns| crowns.all().len());
         let mut trees = Vec::new();
-        for i in -60..60 {
+        for i in -60i32..60 {
             for j in -60..60 {
                 let look = cubara_voxel::TreeLook {
                     crown: ((i * 31 + j).rem_euclid(crowns as i32)) as _,
