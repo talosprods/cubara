@@ -76,7 +76,7 @@ pub(crate) struct PlacedTree {
 }
 
 impl PlacedTree {
-    fn site(&self) -> TreeSite {
+    pub(super) fn site(&self) -> TreeSite {
         TreeSite {
             x: self.x,
             z: self.z,
