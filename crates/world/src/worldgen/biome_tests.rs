@@ -396,8 +396,15 @@ fn the_air_is_mixed_from_its_four_points() {
         let bend = bend_node(maps.seed(), x, z);
         let [t, wet_by, patch] = [bend.t, bend.wet, bend.patch].map(f64::from);
         let colder = f64::from(LAPSE * FINE) * land.max(0.0) / 100.0;
-        let sea = t_sl + f64::from(BEND_SEA) * t;
-        [t_sl - colder + t, sea, swing, wet + wet_by, patch]
+        // At the sea's level the bend counts more, up to half of the cold of the height.
+        let more = (f64::from(BEND_SEA - 1) * t).clamp(-colder / 2.0, colder / 2.0);
+        [
+            t_sl - colder + t,
+            t_sl + t + more,
+            swing,
+            wet + wet_by,
+            patch,
+        ]
     };
     let (mut under_way, mut high, mut lifted) = (0, 0, 0);
     for k in 0..4_000i32 {
@@ -412,9 +419,10 @@ fn the_air_is_mixed_from_its_four_points() {
                 + near[1][f] * u * (1.0 - v)
                 + near[2][f] * (1.0 - u) * v
                 + near[3][f] * u * v;
-            // The cold of the height is rounded to a sixteenth at the points, the patches'
-            // value to a whole after the mix, and nothing else.
-            let most = [f64::from(FINE / 16), 0.0, 0.0, 0.0, 0.5][f];
+            // The cold of the height and its half are rounded to a sixteenth at the points,
+            // the patches' value to a whole after the mix, and nothing else.
+            let sixteenth = f64::from(FINE / 16);
+            let most = [sixteenth, sixteenth, 0.0, 0.0, 0.5][f];
             assert!(
                 (f64::from(made) - want).abs() <= most + 1e-3,
                 "field {f} at {x}, {z}: {made} for {want}"
@@ -562,9 +570,13 @@ fn what_is_certain_holds_under_every_bend() {
     let bends = [(-t, -wet), (-t, wet), (t, -wet), (t, wet)];
     let bends = bends.map(|(t, wet)| Bend { t, wet, patch: 0 });
     let mut certain = 0;
-    for t_sl in (-2_000..3_000).step_by(20) {
+    let heights = [0, 40, 200].map(|up| SEA_LEVEL + up);
+    for (t_sl, y) in (-2_000..3_000)
+        .step_by(20)
+        .flat_map(|t| heights.map(|y| (t, y)))
+    {
         for wetness in (0..1_000).step_by(5) {
-            let at = Air::at_height(&climate(t_sl, 800, wetness), SEA_LEVEL);
+            let at = Air::at_height(&climate(t_sl, 800, wetness), y);
             let Some(one) = biomes.certain(&Air::whatever_the_bend([at; 2])) else {
                 continue;
             };
@@ -573,10 +585,36 @@ fn what_is_certain_holds_under_every_bend() {
                 assert_eq!(
                     biomes.pick(&at.bent(bend)),
                     one,
-                    "{t_sl} and {wetness} bent by {bend:?}"
+                    "{t_sl} and {wetness} at {y}, bent by {bend:?}"
                 );
             }
         }
     }
     assert!(certain > 10_000, "{certain} boxes were certain");
+}
+
+/// **The belt of meadow between the last trees and the tundra** (§6.2, §6.3): no bend shuts
+/// it on high land, and no bend lays one by the sea. How wide it is, in centi-degrees of the
+/// warmth at the sea's level, is what the height makes colder and what the bend adds to it.
+#[test]
+fn no_meadow_lies_by_the_sea_and_no_belt_of_it_is_shut() {
+    let (registry, biomes) = games();
+    for up in [0, 40, 200] {
+        let colder = LAPSE * up / 100;
+        for t in [-BEND_T, -20, -5, 0, 5, 20, BEND_T] {
+            let bend = Bend {
+                t: t * FINE,
+                ..Bend::default()
+            };
+            let wide = (-2_000..2_000)
+                .map(|t_sl| Air::at_height(&climate(t_sl, 500, 500), SEA_LEVEL + up))
+                .filter(|air| {
+                    let land = biomes.pick(&air.bent(bend));
+                    name(&registry, land) == "cubara:alpine_meadow"
+                })
+                .count() as i32;
+            let more = ((BEND_SEA - 1) * t).clamp(-colder / 2, colder / 2);
+            assert_eq!(wide, colder + more, "{up} blocks up, bent by {t}");
+        }
+    }
 }

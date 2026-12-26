@@ -32,10 +32,11 @@ use super::{Cover, GroundLayer, TerrainBlocks, SEA_LEVEL, SOIL_DEPTH};
 pub const BEND_T: i32 = 48;
 /// The most the bend moves the wetness, per-mille. PROVISIONAL.
 pub const BEND_WET: i32 = 12;
-/// How many times as much the bend counts in the warmth at the sea's level. That alone
-/// parts the two lands without trees ([`Biomes::pick`]): neither the height of the land nor
-/// the wetness moves their border, and counted once it was the straightest of all over 700
-/// blocks, with bays 41 deep against 99 for the others; now 84 (§6.3). PROVISIONAL.
+/// How many times as much the bend counts in the warmth at the sea's level, as far as the
+/// land is high enough for it ([`Air::bent`]). That warmth alone parts the two lands without
+/// trees ([`Biomes::pick`]): neither the height of the land nor the wetness moves their
+/// border, and counted once it was the straightest of all over 700 blocks, with bays 41 deep
+/// against 99 for the others; now 93 (§6.3). PROVISIONAL.
 pub const BEND_SEA: i32 = 3;
 /// Blocks between two points the air is made at.
 pub const NODE: i32 = 8;
@@ -118,11 +119,17 @@ impl Air {
         Self::over(fine, climate.lapse, (y - SEA_LEVEL) * 256)
     }
 
-    /// The same air with the bend in it.
+    /// The same air with the bend in it. In the warmth at the sea's level it counts
+    /// [`BEND_SEA`] times, but what that adds goes no further than half of what the height
+    /// of the land makes colder. So the belt of meadow between the last trees and the tundra
+    /// is nowhere shut, and there is none by the sea, where the two warmths are one. In
+    /// whole [`SIXTEENTH`]s, as everything at a point of the lattice.
     pub fn bent(self, bend: Bend) -> Self {
+        let most = (self.t_sl - self.t).max(0) / (2 * SIXTEENTH) * SIXTEENTH;
+        let more = ((BEND_SEA - 1) * bend.t).clamp(-most, most);
         Self {
             t: self.t + bend.t,
-            t_sl: self.t_sl + BEND_SEA * bend.t,
+            t_sl: self.t_sl + bend.t + more,
             swing: self.swing,
             wet: self.wet + bend.wet,
             patch: self.patch + bend.patch,
@@ -143,17 +150,14 @@ impl Air {
 
     /// Bounds of air without its bend, widened by the most a bend can do to the biome.
     pub fn whatever_the_bend([lo, hi]: [Self; 2]) -> [Self; 2] {
-        let most = Bend {
-            t: BEND_T * FINE,
-            wet: BEND_WET * FINE,
-            patch: 0,
+        let [t, t_sl, wet] = [BEND_T, BEND_SEA * BEND_T, BEND_WET].map(|v| v * FINE);
+        let by = |of: Self, way: i32| Self {
+            t: of.t + way * t,
+            t_sl: of.t_sl + way * t_sl,
+            wet: of.wet + way * wet,
+            ..of
         };
-        let least = Bend {
-            t: -most.t,
-            wet: -most.wet,
-            patch: 0,
-        };
-        [lo.bent(least), hi.bent(most)]
+        [by(lo, -1), by(hi, 1)]
     }
 
     fn values(self) -> [i32; 5] {

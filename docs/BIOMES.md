@@ -210,7 +210,9 @@ border, the second gives it bays and tongues, the last two an edge that is no ru
   then a loose patch: one of under 16 columns in some 20 km of border [C].
 - **Tundra and alpine meadow** are parted by the warmth at the sea's level alone (§6.2): neither the height of the land nor the wetness moves that border, as they
   move all others. With the same bend for all it was the straightest of the sixteen pairs that meet often enough to measure: over 700 blocks its bays were 41 blocks deep in the middle of 67 places,
-  against 99 for the others [M]. So the bend counts three times in that warmth (`BEND_SEA`), and they are 84 [M]; twice gives 77, four times 111.
+  against 99 for the others [M]. So the bend counts three times in that warmth (`BEND_SEA`), but what that adds goes no further than half of what the height of the
+  land makes colder; now they are 93 [M]. Without that bound the belt of meadow between the last trees and the tundra was pinched to loose columns on land five to seven blocks
+  above the sea. With it no bend shuts the belt, and none lies by the sea.
 - **The air is mixed, not only the bend.** What a column's biome goes by is made at the points of an 8-block lattice: the climate, the fall with the height of the land, the
   bend, each rounded to a sixteenth of a centi-°C and of a per-mille. With the climate in whole centi-degrees and the land in whole blocks, as the rest of the
   world reads them, a border was a stair: one centi-degree is 20 blocks of level land, and one block up is one and a half, so it ran along ruler's lines.
