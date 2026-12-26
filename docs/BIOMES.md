@@ -335,17 +335,17 @@ grassland keeps today's grass; the swamp shares it, and is known by its mud. Not
 |---|---|---|---|
 | `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
-| `dry_grass` | the steppe. (186, 163, 88). Straw: short upright strokes, light and dark yellow | as grass | soil, as grass does |
-| `savanna_grass` | (202, 145, 68). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
+| `dry_grass` | the steppe. (194, 179, 118). Straw: short upright strokes, pale, between the savanna's gold and sand | as grass | soil, as grass does |
+| `savanna_grass` | (201, 149, 73). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
 | `jungle_grass` | the rainforest. (74, 142, 35). The fullest and warmest green, longer blades | as grass | soil |
-| `forest_moss` | the giant forest. (94, 111, 49). Deep moss, short strokes every way, with fallen leaves in brown and ochre | as grass | soil |
-| `tundra_lichen` | (135, 135, 105). A grey olive with small rusty flecks | as grass | soil |
+| `forest_moss` | the giant forest. (81, 104, 49). Deep moss, short strokes every way, with a few fallen leaves in dull brown | as grass | soil |
+| `tundra_lichen` | (134, 134, 104). A grey olive with soft rusty flecks, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
 | `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |
 | `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
 | `podzol` | (120, 80, 40). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Lighter and warmer than was meant at first (104, 78, 38), which from a hill was soil. Sides: soil with a thin fringe of it | soil | soil |
 
 **The turf hangs deep over its side**: 8 to 12 pixels of the top's colour, 8 to 13 of the rainforest's, over the soil. From below one sees more side than top, and with 4
-pixels a hill of straw was brown, (131, 103, 59); now its side is (158, 134, 74) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
+pixels a hill of straw was brown, (131, 103, 59); now its side is (164, 146, 96) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
 thin fringe, for needles are no turf, and today's grass its own side until step 8 moves the pictures it is in.
 
 **Mud is not the cracked mud of a canyon's floor** (#630): that is the bed of a pool that has dried, red brown (150, 98, 72) and full of cracks; a swamp is wet and dark. The
