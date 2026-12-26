@@ -595,6 +595,37 @@ fn daylight_is_too_far(
     all().all(|z| all().all(|x| daylight(x, z) > REACH))
 }
 
+/// The columns round a chunk in which somebody's block stops the daylight that falls through
+/// a wood's leaves before it is in the box: a roof over the leaf it falls from, felled or
+/// not, or a floor over the box itself. A bit along x for each z. The land's own boughs up
+/// there are not asked for, and a block in the place of one counts as that.
+fn built_over(
+    world: &WorldSnapshot,
+    land: &FactsCache,
+    coord: ChunkCoord,
+    edited: &Edited,
+    leaves: impl Fn(i32, i32) -> Option<[i32; 2]>,
+) -> [u64; 3 * Chunk::SIZE] {
+    let corner = coord.world_block();
+    let mut shut = [0; 3 * Chunk::SIZE];
+    for (chunk, edits) in edited.iter().filter(|(c, _)| c.y >= coord.y - 1) {
+        let (at, mut own) = (chunk.world_block(), None);
+        for &(cell, block) in edits.iter() {
+            let cell = place(cell);
+            let [x, y, z]: [i32; 3] = std::array::from_fn(|i| at[i] - corner[i] + cell[i]);
+            let stops = |[_, leaf]: [i32; 2]| y > leaf.min(2 * SIZE - 1);
+            if land.class(block).0 != LightPass::Opaque || !leaves(x, z).is_some_and(stops) {
+                continue;
+            }
+            let own = own.get_or_insert_with(|| land.facts(world, *chunk));
+            if own.class(cell.map(|c| c as usize)).0 != LightPass::Opaque {
+                shut[(z + SIZE) as usize] |= 1 << (x + SIZE);
+            }
+        }
+    }
+    shut
+}
+
 fn light_of(
     world: &WorldSnapshot,
     land: &FactsCache,
@@ -632,22 +663,10 @@ fn light_of(
         let rows = land.under_leaves(x % Chunk::SIZE, z % Chunk::SIZE)?;
         Some(rows.map(|row| row - corner[1]))
     };
-    // The columns in which somebody's block stops the daylight of the leaves before it is in
-    // the box: a roof over the leaf it falls from, felled or not, or a floor over the box
-    // itself. A bit along x for each z.
-    let mut shut = [0u64; 3 * Chunk::SIZE];
-    let over = edited.iter().filter(|(c, _)| woods.is_some() && c.y >= coord.y - 1);
-    for (chunk, edits) in over {
-        let at = chunk.world_block();
-        for &(cell, block) in edits.iter() {
-            let cell = place(cell);
-            let [x, y, z]: [i32; 3] = std::array::from_fn(|i| at[i] - corner[i] + cell[i]);
-            let stops = |[_, leaf]: [i32; 2]| y > leaf.min(2 * SIZE - 1);
-            if land.class(block).0 == LightPass::Opaque && leaves(x, z).is_some_and(stops) {
-                shut[(z + SIZE) as usize] |= 1 << (x + SIZE);
-            }
-        }
-    }
+    let shut = match &woods {
+        Some(_) => built_over(world, land, coord, &edited, leaves),
+        None => [0; 3 * Chunk::SIZE],
+    };
     let falls = |x: i32, z: i32| {
         let open = shut[(z + SIZE) as usize] >> (x + SIZE) & 1 == 0;
         leaves(x, z).filter(|_| open)

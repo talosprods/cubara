@@ -1360,7 +1360,8 @@ fn a_house_where_trees_were_felled_is_dark() {
                 }
             }
         }
-        println!("{at:?}: a roof where leaves were over {} columns", leaves.len());
-        assert!(leaves.len() > 60, "{at:?}: {}", leaves.len());
+        let under = leaves.len();
+        println!("{at:?}: a roof where leaves were over {under} columns");
+        assert!(under > 60, "{at:?}: {under}");
     }
 }
