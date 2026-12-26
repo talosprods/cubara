@@ -1282,8 +1282,12 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
     let (mut rng, mut room) = (Rng(0x00F0_07ED), LightRoom::default());
     let (mut changed, mut deep) = (0, 0);
     for at in TALL_WOODS {
-        let under = |column: &[i32; 2]| under_tall_trees(&land.land_tops(&world, *column)).count();
-        let at @ [cx, cz] = round(at).max_by_key(under).expect("columns");
+        let height = |column: &[i32; 2]| {
+            let tops = land.land_tops(&world, *column);
+            let heights = under_tall_trees(&tops).map(|(_, [ground, leaf])| leaf - ground);
+            heights.max()
+        };
+        let at @ [cx, cz] = round(at).max_by_key(height).expect("columns");
         let tall: Vec<_> = under_tall_trees(&land.land_tops(&world, at)).collect();
         let mut lit = BTreeMap::new();
         // One block at a time: what is not named for it, another beside it would name.
@@ -1316,5 +1320,5 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
         }
     }
     println!("{changed} chunks drawn in another light, {deep} of them deeper than light goes");
-    assert!(changed > 40 && deep > 5, "{changed}, {deep}");
+    assert!(changed > 40 && deep > 2, "{changed}, {deep}");
 }

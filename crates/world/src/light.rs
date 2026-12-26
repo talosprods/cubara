@@ -636,7 +636,7 @@ fn light_of(
     let shown = || -1..CELLS as i32 - 1;
     let sky = if shown().all(|z| shown().all(|x| top(x, z) < -1)) {
         Some(Channel::Uniform(MAX_LIGHT))
-    } else if daylight_is_too_far(&top, &falls) {
+    } else if daylight_is_too_far(top, falls) {
         Some(Channel::Uniform(0))
     } else {
         None
