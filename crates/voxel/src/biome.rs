@@ -417,6 +417,13 @@ mod tests {
         let clean = biomes.all().iter().filter(|b| b.name != "cubara:swamp");
         let tops: std::collections::BTreeSet<_> = clean.map(|b| b.top.0).collect();
         assert_eq!(tops.len(), 9, "two lands share a ground");
+        let swamp = biomes.all().iter().find(|b| b.name == "cubara:swamp");
+        let swamp = swamp.expect("the swamp");
+        assert_eq!(
+            blocks.name_of(swamp.sub),
+            Some("cubara:mud"),
+            "under its turf"
+        );
     }
 
     /// **A sapling goes on every land's turf**: a land whose top is another block than what
