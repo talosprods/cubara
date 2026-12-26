@@ -147,7 +147,7 @@ pub struct Crowns(Vec<Crown>);
 pub const NEAR_BY: u32 = 12;
 pub const WIDE_BY: u32 = 25;
 /// ...and how many boxes a crown is at most.
-const MOST_BOXES: usize = 8;
+const MOST_BOXES: usize = 24;
 
 /// **How much daylight there is under the leaves of a wood**, of 15: under a roof of
 /// [`ROOF`] of them. By day half of the light in the open, on the screen. PROVISIONAL.
@@ -1105,6 +1105,37 @@ mod tests {
             mean[0] <= 34.0 && mean[1] <= 20.0,
             "too many faces: {mean:?}"
         );
+    }
+
+    /// **The crown of every kind has its outline from afar**, not the oak's alone: no
+    /// form's boxes are further off than the ring that draws them allows, the tall
+    /// spruce's cone of skirts as little as a round crown.
+    #[test]
+    fn every_kind_of_tree_has_its_outline_from_afar() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let structures = StructureRegistry::load(&dir).expect("assets/structures");
+        let structures = structures.in_a_wood();
+        assert_eq!(structures.kinds().count(), 6, "the kinds of a wood");
+        let mut far_off = Vec::new();
+        for kind in structures.kinds() {
+            let crowns = Crowns::of(&[kind.species()]).expect("its crowns");
+            for (k, crown) in crowns.forms().enumerate() {
+                for off_by in [NEAR_BY, WIDE_BY] {
+                    let boxes = crown.boxes_within(off_by);
+                    let (off, all) = crown.outline_off(&boxes);
+                    let n = boxes.len();
+                    println!(
+                        "{} {k} {off_by}: {n} boxes, {}% off",
+                        kind.name,
+                        100 * off / all
+                    );
+                    if off * 100 > off_by * all {
+                        far_off.push((kind.name.clone(), k, off_by, 100 * off / all));
+                    }
+                }
+            }
+        }
+        assert!(far_off.is_empty(), "off its outline: {far_off:?}");
     }
 
     /// Every crown is drawn about as often as its file says where the wood is thick,

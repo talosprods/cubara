@@ -4,7 +4,7 @@
 //! the ground that stands up.
 
 use cubara_render::crowns::models;
-use cubara_voxel::{NEAR_BY, WIDE_BY};
+use cubara_voxel::{TreeLook, NEAR_BY, WIDE_BY};
 use cubara_world::light::FactsCache;
 use cubara_world::mesh::{mesh_node_lit, node_trees};
 use cubara_world::node::NodeKey;
@@ -203,4 +203,50 @@ fn a_tree_ends_as_its_next_form() {
     assert!(worst[1] <= COLOUR[0], "the colour at 288: {:.2}", worst[1]);
     let far = far.into_iter().fold(0.0, f64::max);
     assert!(far <= COLOUR[1], "the colour at 512: {far:.2}");
+}
+
+/// **A tree of every kind ends as its next form** at 288 blocks, where its crown's boxes
+/// become fewer: not the oak alone. Each crown by itself, on a ground of its own.
+#[test]
+fn a_tree_of_every_kind_has_the_next_forms_outline() {
+    let setup = Setup::in_a_wood();
+    let crowns = setup.structures.woods().expect("a wood").clone();
+    let (mut worst, mut kinds) = ([0f64; 2], std::collections::BTreeSet::new());
+    let mut forms = std::collections::BTreeSet::new();
+    for (n, crown) in crowns.all().iter().enumerate() {
+        // The first crown of each form.
+        if !forms.insert((crown.kind(), crown.trunk())) {
+            continue;
+        }
+        let look = TreeLook {
+            crown: n as u8,
+            turn: 1,
+            shade: 1,
+        };
+        let site = TreeSite {
+            x: 0,
+            z: 0,
+            base: 64,
+            height: crown.trunk().0,
+            canopy_radius: crown.reach(),
+            look,
+        };
+        let near = boxes(&setup, site, NEAR_BY, site.base, true);
+        let wide = boxes(&setup, site, WIDE_BY, site.base, true);
+        let c = compare_trees(site, &near, &wide);
+        assert_eq!(c.foot, 0.0, "{site:?} stands on another ground");
+        assert!(c.top.abs() <= 1.0, "{site:?} is not its own height");
+        let outline = c.views.iter().map(|v| v.xor / v.area).fold(0.0, f64::max);
+        println!(
+            "kind {} trunk {:?}: outline {outline:.3}, colour {:.2}/255",
+            crown.kind(),
+            crown.trunk(),
+            c.worst_t3()
+        );
+        worst = [worst[0].max(outline), worst[1].max(c.worst_t3())];
+        kinds.insert(crown.kind());
+    }
+    assert_eq!(kinds.len(), 6, "every kind of a wood");
+    assert!(worst[0] <= OUTLINE, "the outline at 288: {:.3}", worst[0]);
+    assert!(worst[1] <= COLOUR[0], "the colour at 288: {:.2}", worst[1]);
 }
