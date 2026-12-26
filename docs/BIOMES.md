@@ -762,6 +762,13 @@ a bare flank 19 and 18% (15 and 14%); beside a river in each of ten lands 3 to 1
 quads of 2 beside a desert's river (2.4 of 25 ms), 6% at quads of 16, 4% at quads of 512. A coarse node
 beside a river: 2 to 13% (0 to 6% without wet ground); on level land 19, 11 and 4% at levels 1, 2 and 3 (55, 22 and 4%).
 
+**Wet ground beside the branch without it** (one thread of GitHub's Linux, by turns on one machine; a chunk that holds the surface). With the lands' trees a dry one takes
+1.03 to 1.07 times as long (a taiga's 1.23, grassland's 1.12). Beside a river: desert 1.41, savanna 1.29, steppe 1.31, the other six lands 1.37 to 1.69, grassland's the most;
+round a pond 1.36; **in a swamp 1.93**. Without trees the same chunks take 1.04 to 1.26 times, a swamp's 1.47. **Above the 1.3 that was aimed at.** The time goes to
+the squares of trees that ask the water which land their ground is. A draw is first weighed under the dry air (`Wood::room_under`), which took the desert from 1.65 to
+1.41, the savanna from 1.51 to 1.29 and the steppe from 1.60 to 1.31; in a land whose file names no `by_water`, water can make a dense wood of it, so every draw that
+the most wooded land has room for still asks. The lever is one cheaper answer of the water.
+
 **Rules written before the numbers.** Step 1 benches one build with the wood off and on, three runs each in turns, at an eye of its own: 40 blocks above a
 giant forest that fills the view. It is measured on the laptops that build it (the GTX 1060 and the RTX 4060), and nothing waits for the M3: that machine is
 the owner's own, and is measured when it is free. **Step 8, on in the game, does wait for the M3's number.** The gate's eyes keep their bar of 1,000. The
