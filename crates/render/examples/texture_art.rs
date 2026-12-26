@@ -877,16 +877,31 @@ const STRAW: Floor = Floor {
     seed: 0xD3,
 };
 
-/// The savanna's grass: a warm gold, redder than straw and not so red that a low sun
-/// makes orange of it.
-const SAVANNA: Floor = Floor {
-    ground: [[192, 155, 74], [183, 146, 69]],
+/// The plain grass of the fields, the grassland and a swamp's meadow: a soft, muted green,
+/// quiet under the trees.
+const GRASS: Floor = Floor {
+    ground: [[117, 150, 58], [111, 142, 54]],
     tones: &[
-        [209, 174, 92],
-        [203, 166, 84],
-        [169, 133, 62],
-        [177, 140, 66],
+        [128, 164, 63],
+        [122, 156, 60],
+        [100, 128, 49],
+        [106, 135, 52],
     ],
+    seed: 0xD3,
+    ..STRAW
+};
+
+/// The savanna's grass: a pale golden straw, bright and warm.
+const SAVANNA: Floor = Floor {
+    ground: [[208, 171, 107], [196, 161, 101]],
+    tones: &[
+        [228, 188, 118],
+        [216, 178, 111],
+        [176, 144, 90],
+        [186, 153, 96],
+    ],
+    strokes: 44,
+    lengths: &[2, 3, 3],
     seed: 0xD7,
     ..STRAW
 };
@@ -919,53 +934,129 @@ const LITTER: &[Fleck] = &[
     Fleck(5, [1, 1], [112, 112, 56], 0x9C),
 ];
 
-/// The tundra's lichen: cool and light, with small cushions of rust red ([`RUST`]).
+/// The tundra's lichen: a pale, greyish sage in a quiet mottle of two ([`PALE_LICHEN`]).
 const LICHEN: Floor = Floor {
-    ground: [[152, 160, 140], [143, 151, 132]],
+    ground: [[146, 148, 106], [138, 142, 102]],
     tones: &[
-        [168, 176, 157],
-        [161, 169, 150],
-        [124, 133, 114],
-        [131, 140, 120],
+        [158, 161, 118],
+        [153, 154, 110],
+        [131, 136, 96],
+        [136, 139, 100],
     ],
-    strokes: 30,
+    strokes: 36,
     lengths: &[1, 2, 2],
     ways: CROSSED,
-    grain: 0.06,
-    seed: 0x64,
+    grain: 0.05,
+    seed: 0x66,
     ..STRAW
 };
-/// Two cushions with a softer rim and a few crumbs, none in a block's corner, and each a
-/// quarter of the way to the lichen: bright ones stood in rows along every terrace.
-const RUST: &[Fleck] = &[
-    Fleck(2, [3, 2], [140, 114, 96], 0x35),
-    Fleck(2, [2, 1], [136, 94, 74], 0x35),
-    Fleck(5, [1, 1], [144, 107, 86], 0xD8),
-    Fleck(3, [2, 1], [153, 120, 98], 0xF3),
-];
-
-/// The meadow above the trees: a pale, cool green, with tiny white and yellow flowers
-/// ([`FLOWERS`]).
-const ALPINE: Floor = Floor {
-    ground: [[142, 176, 138], [132, 166, 129]],
+/// The paler of the two, the same strokes.
+const PALE_LICHEN: Floor = Floor {
+    ground: [[158, 160, 122], [150, 153, 116]],
     tones: &[
-        [152, 185, 147],
-        [147, 180, 143],
-        [123, 157, 121],
-        [128, 162, 125],
+        [170, 172, 134],
+        [163, 166, 128],
+        [140, 144, 108],
+        [146, 148, 112],
     ],
+    ..LICHEN
+};
+
+/// The tundra's heath, late in summer: a close carpet of berry red ([`STEMS`] over it).
+const HEATH: Floor = Floor {
+    ground: [[126, 46, 50], [114, 42, 46]],
+    tones: &[[168, 62, 62], [154, 52, 58], [140, 44, 56], [178, 78, 66]],
+    strokes: 52,
     lengths: &[1, 2, 2],
-    grain: 0.045,
+    ways: &[[0, -1], [1, -1], [-1, -1], [1, 0]],
+    grain: 0.05,
+    seed: 0x72,
+    ..STRAW
+};
+/// The heath's dark stems: without them it is a red clay from near by.
+const STEMS: (usize, u32, [u8; 3]) = (11, 0x91, [66, 40, 36]);
+
+/// `floor` with `STEMS`'s count of three texel stems standing in it, their tops bent aside.
+fn stemmed(mut floor: Vec<Rgba>, (count, seed, tone): (usize, u32, [u8; 3])) -> Vec<Rgba> {
+    let n = N as i32;
+    for (k, [x, y]) in (0u32..).zip(spread(count, [1.0; 2], seed)) {
+        let bent = (k % 3) as i32 - 1;
+        for step in 0..3 {
+            let x = (x as i32 + if step > 1 { bent } else { 0 }).rem_euclid(n);
+            let y = (y as i32 - step).rem_euclid(n);
+            let by = 0.96 + 0.08 * cell(k, step as u32, 5);
+            floor[(y * n + x) as usize] = shade(tone, by);
+        }
+    }
+    floor
+}
+
+/// A number in `0..1` of a cell of a coarse lattice, for [`mottled`].
+fn cell(x: u32, y: u32, seed: u32) -> f32 {
+    let sum = x * 73 + y * 151 + seed * 977 + 13;
+    let mut v = sum.wrapping_mul(2654435761);
+    v ^= v >> 15;
+    v = v.wrapping_mul(2246822519);
+    v ^= v >> 13;
+    v as f32 / 4294967296.0
+}
+
+/// `under` with soft, ragged patches of `over`, half a tile wide and wrapping with it.
+fn mottled(under: &[Rgba], over: &[Rgba]) -> Vec<Rgba> {
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    (0..N * N)
+        .map(|i| {
+            let (x, y) = ((i % N) as u32, (i / N) as u32);
+            let half = (N / 2) as u32;
+            let (xi, yi) = (x / half, y / half);
+            let u = ease((x % half) as f32 / half as f32);
+            let w = ease((y % half) as f32 / half as f32);
+            let at = |a: u32, b: u32| cell(a % 2, b % 2, 3);
+            let soft = (at(xi, yi) * (1.0 - u) + at(xi + 1, yi) * u) * (1.0 - w)
+                + (at(xi, yi + 1) * (1.0 - u) + at(xi + 1, yi + 1) * u) * w;
+            let t = ((soft - 0.55) * 1.4 + 0.5 + (cell(x, y, 9) - 0.5) * 0.5).clamp(0.0, 1.0);
+            let mix = |c: usize| f32::from(under[i][c]) * (1.0 - t) + f32::from(over[i][c]) * t;
+            [0, 1, 2, 3].map(|c| mix(c).round() as u8)
+        })
+        .collect()
+}
+
+/// The meadow above the trees: short, fresh mountain grass.
+const ALPINE: Floor = Floor {
+    ground: [[130, 159, 60], [122, 149, 56]],
+    tones: &[
+        [142, 174, 66],
+        [135, 165, 62],
+        [110, 134, 50],
+        [116, 142, 53],
+    ],
+    strokes: 48,
+    lengths: &[1, 2, 2],
     seed: 0xC3,
     ..STRAW
 };
-/// Hardly lighter than the grass, and pale tufts between them: few bright ones stood in
-/// rows from twenty blocks on, one a block.
-const FLOWERS: &[Fleck] = &[
-    Fleck(5, [1, 1], [198, 214, 188], 0x8D),
-    Fleck(3, [1, 1], [200, 196, 124], 0x8E),
-    Fleck(5, [1, 1], [170, 195, 162], 0x89),
+/// The meadow's flowers, a texel each: a daisy and a smaller one, a bud and a yellow one,
+/// in two loose clusters and no row or column of their own. Few: a drift repeats the tile,
+/// and many stood in a grid of dots.
+const FLOWERS: &[(usize, usize, [u8; 3])] = &[
+    (4, 3, [232, 234, 222]),
+    (3, 4, [232, 234, 222]),
+    (4, 4, [232, 204, 66]),
+    (5, 4, [208, 214, 196]),
+    (6, 7, [208, 214, 196]),
+    (12, 10, [232, 234, 222]),
+    (11, 11, [208, 214, 196]),
+    (12, 11, [232, 204, 66]),
+    (10, 3, [206, 172, 52]),
 ];
+
+/// `floor` with [`FLOWERS`] in it.
+fn flowering(mut floor: Vec<Rgba>) -> Vec<Rgba> {
+    for &(x, y, tone) in FLOWERS {
+        floor[y * N + x] = shade(tone, 1.0);
+    }
+    floor
+}
 
 /// The floor of a needle wood: short needles across each other in dark brown and a darker
 /// one, and a green one here and there.
@@ -1528,13 +1619,22 @@ fn main() {
         save(&dir, &format!("{name}_top"), &top);
     };
     turf("dry_grass", &STRAW, &[], [8, 4]);
+    turf("grass", &GRASS, &[], [8, 4]);
     turf("savanna_grass", &SAVANNA, &[], [8, 4]);
     turf("jungle_grass", &JUNGLE, &[], [8, 5]);
     turf("forest_moss", &MOSS, LITTER, [8, 4]);
-    turf("tundra_lichen", &LICHEN, RUST, [8, 3]);
-    turf("alpine_grass", &ALPINE, FLOWERS, [8, 3]);
+    turf("alpine_grass", &ALPINE, &[], [8, 3]);
     turf("podzol", &NEEDLES, GREEN_NEEDLES, [2, 1]);
     save(&dir, "mud", &floor(&MUD));
+    // The tundra's two: their sides hang as their tops do.
+    let lichen = mottled(&floor(&LICHEN), &floor(&PALE_LICHEN));
+    let heath = stemmed(floor(&HEATH), STEMS);
+    for (name, top) in [("tundra_lichen", lichen), ("tundra_heath", heath)] {
+        save(&dir, &format!("{name}_side"), &fringed(&top, 8, 3, 0x64));
+        save(&dir, &format!("{name}_top"), &top);
+    }
+    // Flowers are never on a side: their block's sides are the meadow's own.
+    save(&dir, "alpine_flowers_top", &flowering(floor(&ALPINE)));
 
     // Item icons: sprites on a transparent tile, named `item_<item>` so no
     // block can ever pick one up as a face texture by accident.

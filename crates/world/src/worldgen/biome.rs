@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 
 use cubara_voxel::biome::{BiomeError, BiomePoint, BiomeRegistry, SurfaceRules};
 use cubara_voxel::rock::LOOSE;
-use cubara_voxel::{BlockId, BlockRegistry, StructureRegistry};
+use cubara_voxel::{BlockId, BlockRegistry, Face, StructureRegistry};
 
 use super::climate::Climate;
 use super::map::gradient::gradient_noise;
@@ -501,8 +501,15 @@ impl Surfaces {
                 let turf = registry.all().iter().position(|of| {
                     of.top == block && of.sub != block && (of.trees.share > 0) == grows
                 });
+                // A turf that is no land's own (the heath, the flowers: its top is another
+                // picture than its underside) lies over this land's soil.
+                let face = |face| blocks.texture_for_face(block, face);
                 let id = match turf {
                     Some(of) => SurfaceId(SurfaceId::COMMON.0 + of as u8),
+                    None if face(Face::PosY) != face(Face::NegY) => {
+                        list.push(ground(block, b.sub, b.sub_depth, grows));
+                        SurfaceId(list.len() as u8 - 1)
+                    }
                     None => loose(&mut list, block, DEEP, grows),
                 };
                 Some((id, patch_over(share)))
