@@ -987,4 +987,66 @@ mod tests {
         assert_eq!(edge.last(), Some(&0), "a giant at the edge");
         assert!(edge[0] > defs[0].share * 10, "{edge:?}");
     }
+
+    /// **Every kind of tree that is shipped stands**, whichever way it is turned: its logs are
+    /// one piece, face to face; each leaf hangs on them within the reach its file gives;
+    /// a player walks under the lowest leaf; and a wide trunk turns about its own middle.
+    #[test]
+    fn every_shipped_tree_stands() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/structures");
+        let structures = StructureRegistry::load(&dir).expect("assets/structures");
+        let beside = |[x, y, z]: [i32; 3]| BESIDE.map(|[a, b, c]| [x + a, y + b, z + c]);
+        for kind in ["forest_oak", "birch", "spruce", "acacia", "jungle", "giant"] {
+            let def = structures.get(&format!("cubara:{kind}")).expect("a tree");
+            let crowns = Crowns::of(&[def.species()]).expect("its crowns");
+            for (k, crown) in crowns.all().iter().enumerate() {
+                let (least, most) = crown.trunk();
+                let (lowest, highest) = def.trunk.height;
+                assert!(lowest <= least && most <= highest, "{kind} {k}: its trunk");
+                assert!(crown.reach() <= CROWN_REACH, "{kind} {k} is too wide");
+                for turn in 0..4 {
+                    let parts = crown.parts(turn, least);
+                    let of = |part| {
+                        let own = parts.iter().filter(move |p| p.1 == part);
+                        own.map(|p| p.0).collect::<BTreeSet<_>>()
+                    };
+                    let (trunk, boughs) = (of(TreePart::Trunk), of(TreePart::Bough));
+                    let leaves = of(TreePart::Canopy);
+                    let about = |&[x, y, z]: &[i32; 3]| {
+                        let [x, z] = turned([x, z], turn, crown.width());
+                        [x, y, z]
+                    };
+                    assert_eq!(trunk, trunk.iter().map(about).collect(), "{kind} {k}");
+                    // Log by log from the trunk, and then leaf by leaf from the logs.
+                    let grow = |met: &mut BTreeSet<[i32; 3]>, among: &BTreeSet<[i32; 3]>| {
+                        let near = met.iter().flat_map(|&c| beside(c));
+                        let next: Vec<_> = near.filter(|c| among.contains(c)).collect();
+                        let before = met.len();
+                        met.extend(next);
+                        met.len() > before
+                    };
+                    let mut met = trunk;
+                    while grow(&mut met, &boughs) {}
+                    assert!(
+                        boughs.is_subset(&met),
+                        "{kind} {k}, turn {turn}: a loose bough"
+                    );
+                    let mut steps = 0;
+                    while grow(&mut met, &leaves) {
+                        steps += 1;
+                    }
+                    assert!(
+                        leaves.is_subset(&met),
+                        "{kind} {k}, turn {turn}: a loose leaf"
+                    );
+                    assert!(
+                        steps <= def.leaf_reach,
+                        "{kind} {k}: {steps} leaves from a log"
+                    );
+                    let low = leaves.iter().map(|c| c[1]).min().expect("a leaf");
+                    assert!(low >= 2, "{kind} {k}: leaves {low} over the ground");
+                }
+            }
+        }
+    }
 }
