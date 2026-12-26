@@ -445,6 +445,36 @@ mod tests {
         }
     }
 
+    /// **A tree that grows on a land's ground grows on its patches of turf too** (the
+    /// heath, the flowers, the moss): else a wood had holes in the shape of its patches.
+    #[test]
+    fn a_tree_of_a_lands_ground_grows_on_its_turf_patches() {
+        let (blocks, trees) = registries();
+        let biomes = BiomeRegistry::load(&assets().join("biomes"), &blocks, &trees).unwrap();
+        let turf = |b| {
+            blocks.texture_for_face(b, crate::Face::PosY)
+                != blocks.texture_for_face(b, crate::Face::NegY)
+        };
+        let mut asked = 0;
+        for file in std::fs::read_dir(assets().join("structures")).unwrap() {
+            let file = file.unwrap().path();
+            let stem = file.file_stem().unwrap().to_str().unwrap();
+            let tree = trees.get(&format!("cubara:{stem}")).expect("its structure");
+            let grows = |b| {
+                let name = blocks.name_of(b).expect("a block");
+                tree.grows_on.iter().any(|g| g == name)
+            };
+            for land in biomes.all() {
+                let patch = land.patch.map(|(block, _)| block).filter(|&b| turf(b));
+                if let Some(patch) = patch.filter(|_| grows(land.top)) {
+                    asked += 1;
+                    assert!(grows(patch), "{stem} in {}", land.name);
+                }
+            }
+        }
+        assert!(asked > 6, "{asked}");
+    }
+
     #[test]
     fn a_file_that_says_nonsense_is_refused_by_name() {
         assert!(load("cubara:x", "cubara:x").is_ok());
