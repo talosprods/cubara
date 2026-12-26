@@ -942,7 +942,10 @@ fn a_far_patch_asks_no_square_for_nothing() {
     }
     println!("{trees} trees, {dry} dry quads, {wet} wet, {widened} of those widened");
     assert!(trees > 5_000, "{trees} trees");
-    assert!(dry > 0, "{dry} quads that no water reaches");
-    assert!(wet > 0, "{wet} quads that water reaches");
-    assert!(widened > 0, "{widened} quads that ask more for their water");
+    assert!(dry > 2_500, "{dry} quads that no water reaches");
+    assert!(wet > 2_500, "{wet} quads that water reaches");
+    assert!(
+        widened > 2_500,
+        "{widened} quads that ask more for their water"
+    );
 }
