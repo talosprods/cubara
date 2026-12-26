@@ -213,9 +213,15 @@ pub const MAX_BOXES: usize = 3;
 /// The most face slots a stand-in draws -- a box and an axis along which it
 /// has a face: `far_trees.wgsl`'s `MAX_SLOTS`.
 pub const MAX_SLOTS: usize = 3 * MAX_BOXES;
-/// The most trunk heights a far tree can have: `far_trees.wgsl`'s
-/// `MAX_HEIGHTS`. The oak has three (`oak.ron`).
-pub const MAX_HEIGHTS: usize = 8;
+/// The most shapes a far tree can have, a trunk height or in a world of woods a
+/// form of crown: the room in `far_trees.wgsl`'s `tall` and `boxes`. The oak has
+/// three heights (`oak.ron`), the kinds of a wood some twenty forms; a form beyond
+/// this room is not drawn.
+pub const MAX_HEIGHTS: usize = 32;
+
+/// The most shapes the tint of the far tops counts apart, `far.wgsl`'s `tree_*`
+/// arrays: it is worked out for every pixel of a top ([`FarTreeTint::new`]).
+pub const MAX_TINTS: usize = 8;
 
 impl StandIn {
     /// The radius of a sphere about the tree's middle -- `tall / 2` above
@@ -546,9 +552,9 @@ impl FarTreeTint {
     pub fn new(densities: &[f32], stand_ins: &[StandIn]) -> Self {
         let mut all: Vec<_> = densities.iter().copied().zip(stand_ins).collect();
         let whole: f32 = all.iter().map(|(density, _)| density).sum();
-        if all.len() > MAX_HEIGHTS {
+        if all.len() > MAX_TINTS {
             all.sort_by(|a, b| b.0.total_cmp(&a.0));
-            all.truncate(MAX_HEIGHTS);
+            all.truncate(MAX_TINTS);
         }
         let kept: f32 = all.iter().map(|(density, _)| density).sum();
         let more = if kept > 0.0 { whole / kept } else { 1.0 };
@@ -575,9 +581,9 @@ pub struct TintGpu {
     /// `.x` 1 to measure from straight above ([`TintView::FromAbove`]);
     /// `.y` the distance within which every trunk height is drawn whole.
     pub view: [f32; 4],
-    pub height: [[f32; 4]; MAX_HEIGHTS],
-    pub colour: [[[f32; 4]; 5]; MAX_HEIGHTS],
-    pub open: [[[f32; 4]; 5]; MAX_HEIGHTS],
+    pub height: [[f32; 4]; MAX_TINTS],
+    pub colour: [[[f32; 4]; 5]; MAX_TINTS],
+    pub open: [[[f32; 4]; 5]; MAX_TINTS],
 }
 
 /// The five directions of [`TintGpu`]: `Face` order without -Y.
@@ -588,9 +594,9 @@ impl TintGpu {
     pub const NONE: TintGpu = TintGpu {
         fade: [0.0; 4],
         view: [0.0; 4],
-        height: [[0.0; 4]; MAX_HEIGHTS],
-        colour: [[[0.0; 4]; 5]; MAX_HEIGHTS],
-        open: [[[0.0; 4]; 5]; MAX_HEIGHTS],
+        height: [[0.0; 4]; MAX_TINTS],
+        colour: [[[0.0; 4]; 5]; MAX_TINTS],
+        open: [[[0.0; 4]; 5]; MAX_TINTS],
     };
 
     pub fn of(tint: Option<&FarTreeTint>, px_per_block: f32) -> Self {

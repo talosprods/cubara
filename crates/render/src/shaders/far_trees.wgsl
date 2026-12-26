@@ -30,12 +30,12 @@ struct Params {
     fade: vec4<f32>,
     // Per face slot, `.x` the box, `.y` the axis.
     slots: array<vec4<u32>, 9>,
-    // Per trunk height, `.x` the stand-in's height in blocks, `.y` the radius
+    // Per shape (`far_trees.rs`'s `MAX_HEIGHTS`), `.x` the stand-in's height in blocks, `.y` the radius
     // of a sphere about its middle holding every box of it, `.z` the height it
     // fades by.
-    tall: array<vec4<f32>, 8>,
+    tall: array<vec4<f32>, 32>,
     // Per trunk height, `MAX_BOXES` boxes.
-    boxes: array<Box, 24>,
+    boxes: array<Box, 96>,
 };
 
 @group(1) @binding(0) var<uniform> params: Params;

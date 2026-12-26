@@ -9989,6 +9989,87 @@ fn six_trees() {
     assert_frame_golden("six_trees", frame);
 }
 
+/// **Every form of every kind of tree stands on the far terrain** (`docs/BIOMES.md`
+/// §7.5): a far tree of each, in a row, and each has its own pixels. The shader has room
+/// for so many forms, and one beyond that room is drawn nowhere.
+#[test]
+fn every_form_of_tree_is_drawn_on_the_far_terrain() {
+    const APART: i32 = 30;
+    const AWAY: f64 = 600.0;
+    let structures = cubara_render::load_structures().in_a_wood();
+    let crowns = structures.woods().expect("the woods");
+    let palette = cubara_render::materials::Palette {
+        wood: true,
+        ..Default::default()
+    };
+    let forms = crowns.forms().count();
+    let trees: Vec<_> = (0..forms)
+        .map(|form| {
+            let look = (0..crowns.all().len())
+                .map(|crown| cubara_voxel::TreeLook {
+                    crown: crown as u8,
+                    ..Default::default()
+                })
+                .find(|&look| crowns.form_of(look) == form)
+                .expect("a crown of the form");
+            cubara_render::FarTreePlacement {
+                base: [0, 61, (form as i32 - forms as i32 / 2) * APART],
+                height: crowns.get(look).trunk().1,
+                look,
+            }
+        })
+        .collect();
+    let shot = Shot {
+        width: 1280,
+        height: 720,
+        camera: Some((glam::DVec3::new(AWAY, 85.0, 0.0), glam::Vec3::NEG_X)),
+        ..Shot::default()
+    };
+    let _gpu = gpu_lifecycle::lock();
+    let draw = |trees: &[cubara_render::FarTreePlacement]| {
+        let mut shown = headless::FarTreesShot::game(trees, &[]);
+        shown.fade = cubara_render::far_trees::Fade::WHOLE;
+        let params = cubara_render::far::FarParams {
+            hole: None,
+            materials: far_materials(),
+        };
+        headless::render_with_far_trees_in(
+            std::iter::empty(),
+            &[],
+            Some(params),
+            shown,
+            shot.clone(),
+            &palette,
+            cubara_voxel::WaterLook::GAME,
+        )
+    };
+    let (Some(bare), Some(with)) = (draw(&[]), draw(&trees)) else {
+        headless::skip_or_require_gpu("every_form_of_tree_is_drawn_on_the_far_terrain");
+        return;
+    };
+    // Where on the screen each stands: the middle of the picture, and so many
+    // pixels to the side for so many blocks.
+    let focal = 360.0 / 30f64.to_radians().tan();
+    let missing: Vec<_> = trees
+        .iter()
+        .enumerate()
+        .filter(|(_, tree)| {
+            let middle = 640.0 - f64::from(tree.base[2]) * focal / AWAY;
+            let columns = (middle - 12.0) as usize..(middle + 12.0) as usize;
+            let own = columns
+                .flat_map(|x| (0..720).map(move |y| (y * 1280 + x) * 4))
+                .filter(|&at| with.pixels[at..at + 3] != bare.pixels[at..at + 3])
+                .count();
+            own < 30
+        })
+        .map(|(form, _)| form)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "forms of {forms} drawn nowhere: {missing:?}"
+    );
+}
+
 // ── The ground of a world with biomes (`docs/BIOMES.md` §15, step 3) ──────
 
 /// The game's world with its biomes, and its generator.
