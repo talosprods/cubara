@@ -53,6 +53,11 @@ pub struct CrownDef {
     /// ([`is_eye`]).
     #[serde(default)]
     pub closed: bool,
+    /// It is skirts a block thick over each other: its boxes are sought row by row. A
+    /// large crown is otherwise looked through two rows at a time, which does not see a
+    /// skirt that lies on one.
+    #[serde(default)]
+    pub skirts: bool,
     pub bunches: Vec<Bunch>,
     #[serde(default)]
     pub boughs: Vec<Bough>,
@@ -132,6 +137,8 @@ pub struct Crown {
     roots: [Vec<Root>; 4],
     /// The mean of its columns' highest leaves, from the trunk's topmost block.
     mean_top: i32,
+    /// [`CrownDef::skirts`].
+    skirts: bool,
 }
 
 /// A row of a crown's table: per `z` a bit for each `x`.
@@ -147,7 +154,7 @@ pub struct Crowns(Vec<Crown>);
 pub const NEAR_BY: u32 = 12;
 pub const WIDE_BY: u32 = 25;
 /// ...and how many boxes a crown is at most.
-const MOST_BOXES: usize = 24;
+const MOST_BOXES: usize = 8;
 
 /// **How much daylight there is under the leaves of a wood**, of 15: under a roof of
 /// [`ROOF`] of them. By day half of the light in the open, on the screen. PROVISIONAL.
@@ -421,6 +428,7 @@ impl Crown {
             boughs,
             roots,
             mean_top: (2 * sum + columns).div_euclid(2 * columns),
+            skirts: def.skirts,
         })
     }
 
@@ -717,7 +725,13 @@ impl Crown {
         let spans = |n: usize| {
             ends(n).flat_map(move |a| ends(n).filter(move |&b| b > a).map(move |b| (a, b)))
         };
-        for ((x0, x1), (y0, y1)) in spans(nx).flat_map(|x| spans(ny).map(move |y| (x, y))) {
+        let single = |n: usize| (0..n).flat_map(move |a| (a + 1..=n).map(move |b| (a, b)));
+        let rows: Vec<_> = match self.skirts {
+            true => single(ny).collect(),
+            false => spans(ny).collect(),
+        };
+        let rows = &rows;
+        for ((x0, x1), (y0, y1)) in spans(nx).flat_map(|x| rows.iter().map(move |&y| (x, y))) {
             let up_to = |z: usize| {
                 sums[at(x1, y1, z)] - sums[at(x0, y1, z)] - sums[at(x1, y0, z)]
                     + sums[at(x0, y0, z)]
