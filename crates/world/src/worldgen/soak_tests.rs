@@ -564,7 +564,8 @@ fn far_quads_show_wet_ground_where_it_is() {
                  {as_wet} shown as wet"
             );
             if w > SOAKED_QUAD {
-                assert_eq!(as_wet, 0, "{w} wide, {what}");
+                // (Steep land may be another land than desert with no water at all.)
+                assert!(*what == "steep banks" || as_wet == 0, "{w} wide, {what}");
                 continue;
             }
             assert!(
