@@ -11,7 +11,8 @@
 //! blocks, where a far quad is a level-3 cell, a far tree stands where level
 //! 3 stands it (`WorldGen::node_trees`: the cell's top plus one).
 
-use crate::far::{PatchKey, TOPS_SIDE};
+use crate::far::{PatchKey, PATCH_QUADS, TOPS_SIDE};
+use crate::worldgen::wood::Stocked;
 use crate::{TerrainBlocks, WorldGen};
 
 /// One tree the far terrain draws: its trunk's column, the first trunk
@@ -74,11 +75,13 @@ pub fn patch_trees(
     if gen.wood().is_some() && q >= square {
         // Quad by quad: one that stands up as a wood is its trees, and nobody asks for
         // them.
-        let (n, quads) = (q / square, key.size() / q);
-        for (i, j) in (0..quads * quads).map(|k| (k % quads, k / quads)) {
-            if !stands((j as usize + 1) * TOPS_SIDE + i as usize + 1) {
-                let first = [ox / square + i * n, oz / square + j * n].map(|v| v as i32);
-                gen.trees_of_squares(first, n as i32, |_, _| true, &mut put);
+        let stands = |[i, j]: [usize; 2]| stands((j + 1) * TOPS_SIDE + i + 1);
+        let rooms = rooms(gen, key, stands);
+        let quads = (0..PATCH_QUADS * PATCH_QUADS).map(|k| [k % PATCH_QUADS, k / PATCH_QUADS]);
+        for ([i, j], room) in quads.zip(rooms) {
+            if !stands([i, j]) {
+                let first = [ox + i as i64 * q, oz + j as i64 * q].map(|v| (v / square) as i32);
+                gen.trees_of_squares(first, (q / square) as i32, room, |_, _| true, &mut put);
             }
         }
         return out;
@@ -91,6 +94,37 @@ pub fn patch_trees(
         }
     }
     out
+}
+
+/// The narrowest ground that is asked what may stand in it, in blocks: over less it costs
+/// more than to ask its few squares. Chosen.
+const ROOM_ASKED: i64 = 64;
+
+/// The most trees each quad of the patch has room for in a square of its own
+/// ([`WorldGen::room_over`]), row by row; nobody asks it of those that stand up as a wood.
+/// It is asked of the whole patch, and where more than one land may stand there of its
+/// quarters, down to a quad.
+fn rooms(gen: &WorldGen, key: PatchKey, stands: impl Fn([usize; 2]) -> bool) -> Vec<Stocked> {
+    let ([ox, oz], q) = (key.origin(), key.quad());
+    let mut rooms = vec![Stocked::default(); PATCH_QUADS * PATCH_QUADS];
+    let mut left = vec![([0, 0], PATCH_QUADS)];
+    while let Some(([i, j], n)) = left.pop() {
+        let within = (0..n * n).map(|k| [i + k % n, j + k / n]);
+        if within.clone().all(&stands) {
+            continue;
+        }
+        let first = [ox + i as i64 * q, oz + j as i64 * q].map(|v| v as i32);
+        let wide = n as i64 * q;
+        let (room, lands) = gen.room_over(first, wide as i32);
+        if lands > 1 && n > 1 && wide > ROOM_ASKED {
+            let half = n / 2;
+            let quarters = [[0, 0], [half, 0], [0, half], [half, half]];
+            left.extend(quarters.map(|[a, b]| ([i + a, j + b], half)));
+            continue;
+        }
+        within.for_each(|[i, j]| rooms[j * PATCH_QUADS + i] = room);
+    }
+    rooms
 }
 
 /// **How densely trees stand where every column may grow one**, per trunk

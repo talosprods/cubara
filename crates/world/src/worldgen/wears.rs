@@ -179,6 +179,30 @@ impl WorldGen {
         still.bent(bend_at(self.maps.seed(), x, z))
     }
 
+    /// **Bounds of the air over every column** of the ground `w` blocks a side from the column
+    /// `min` on, both a multiple of the power of two `w`, whatever the bend in it is. `None`
+    /// where the land's own bounds are not known yet ([`Maps::surface_bound_known`]).
+    ///
+    /// The air of a column is mixed out of points no further than `w` from `min`. Between two
+    /// points of its own the climate is a line both ways, so over a cell of those it is least
+    /// and most at a corner; and it gets colder with the land's height alone.
+    ///
+    /// [`Maps::surface_bound_known`]: super::map::maps::Maps::surface_bound_known
+    pub(super) fn air_within(&self, min: [i32; 2], w: i32) -> Option<[Air; 2]> {
+        let (low, high) = self.maps.surface_bound_known(min, min.map(|v| v + w))?;
+        let step = w.min(super::climate::LATTICE);
+        let corners = |k: usize| (0..=w / step).map(move |n| min[k] + n * step);
+        let columns = corners(1).flat_map(|z| corners(0).map(move |x| [x, z]));
+        let airs = columns.flat_map(|[x, z]| {
+            let row = self.climate_row(x, z);
+            [low, high].map(|land| Air::over(row.fine(x), row.lapse, land))
+        });
+        let bounds = airs.fold(None, |all: Option<[Air; 2]>, air| {
+            Some(Air::bounds(all.unwrap_or([air; 2]), air))
+        });
+        bounds.map(Air::whatever_the_bend)
+    }
+
     /// The biome of a column. The bend costs more than all the rest together, and is asked
     /// only where it can matter.
     fn biome_here(&self, biomes: &Biomes, x: i32, z: i32) -> BiomeId {

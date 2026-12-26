@@ -699,3 +699,155 @@ fn no_tree_stands_on_a_step() {
     // (A cave under it or a pit beside it takes a few.)
     assert!(level[1] * 20 >= level[0] * 19, "on level ground: {level:?}");
 }
+
+/// **Bounds name every land that has a tree within them**, and as many of its trees at
+/// least: for boxes of air at any warmth, any wetness and any height, with their corners
+/// and places inside them asked one by one.
+#[test]
+fn what_may_stand_is_all_that_does() {
+    let (gen, _) = lands();
+    let biomes = gen.surfaces().expect("grounds").biomes();
+    let (mut across, mut alone) = (0, 0);
+    for round in 0..4_000 {
+        let draw = |k: i32, n: i32| (crate::noise::hash(0xB0C5, round, k, 0) % n as u64) as i32;
+        let of = |k: i32, n: i32| draw(k, n) * biome::FINE;
+        // Every other box over the line where trees end or just under it.
+        let warm = if round % 2 == 0 { 3_500 } else { 800 };
+        let swing = of(1, 1_500);
+        let t = biome::TREES_NEED * biome::FINE - swing + of(2, warm) - of(3, 400);
+        let lo = biome::Air {
+            t,
+            t_sl: t + of(4, 2) * draw(5, 2_000),
+            swing,
+            wet: of(6, 1_600),
+            patch: 0,
+        };
+        let wide = [of(7, 500), of(8, 30), of(9, 80), of(10, 300)];
+        let at = |part: [i32; 4]| {
+            let of = |k: usize| (i64::from(wide[k]) * i64::from(part[k]) / 100) as i32;
+            biome::Air {
+                t: lo.t + of(0),
+                t_sl: lo.t_sl + of(0) + of(3),
+                swing: lo.swing + of(1),
+                wet: lo.wet + of(2),
+                patch: 0,
+            }
+        };
+        let mut may = std::collections::BTreeMap::new();
+        biomes.may_stand(&[at([0; 4]), at([100; 4])], |land, left| {
+            assert_eq!(may.insert(land, left), None, "{land:?} twice");
+        });
+        alone += usize::from(may.len() == 1);
+        for k in 0..40 {
+            let part = match k {
+                0..16 => [0, 1, 2, 3].map(|bit| k >> bit & 1).map(|bit| bit * 100),
+                _ => [0, 1, 2, 3].map(|bit| draw(100 + 4 * k + bit, 101)),
+            };
+            let there = biomes.among(&at(part));
+            let left = may.get(&there.own).copied();
+            assert!(
+                left.is_some_and(|left| left >= there.thin),
+                "{there:?} in {may:?}"
+            );
+            if there.strays > 0 {
+                across += 1;
+                let left = may.get(&there.across).copied();
+                assert!(
+                    left.is_some_and(|left| left >= there.thin),
+                    "{there:?} in {may:?}"
+                );
+            }
+        }
+    }
+    assert!(across > 20_000, "{across} places near a border");
+    assert!(alone > 1_000, "{alone} boxes with one land in them");
+}
+
+/// Ground of the lands that differs: a wood's edge, open land, a mountain over the line where
+/// trees end, the sea's shore.
+const DIFFERENT: [[i32; 2]; 6] = [
+    [-42_681, 1_210],
+    [16_710, 4_282],
+    [41_286, 24_390],
+    [5_888, 28_858],
+    [-26_426, -8_785],
+    [-19_025, 37_588],
+];
+
+/// **The air over a column lies within the bounds of its square**, of 64 blocks to 2,048.
+#[test]
+fn the_bounds_of_the_air_hold() {
+    let (gen, _) = lands();
+    let mut close = 0;
+    for ([x, z], w) in DIFFERENT
+        .into_iter()
+        .flat_map(|at| [64, 256, 2_048].map(|w| (at, w)))
+    {
+        let min = [x, z].map(|v| v.div_euclid(w) * w);
+        gen.prepare(min, min.map(|v| v + w), 64);
+        let [lo, hi] = gen.air_within(min, w).expect("land that is made");
+        close += usize::from(hi.t - lo.t < 400 * biome::FINE);
+        for k in 0..400 {
+            let draw = crate::noise::hash(0xA1F, x, k, w);
+            let column = [0, 1].map(|a| min[a] + (draw >> (20 * a)) as i32 % w);
+            let at = gen.air_at(column[0], column[1]);
+            let within = |of: fn(&biome::Air) -> i32| (of(&lo)..=of(&hi)).contains(&of(&at));
+            let within = within(|a| a.t) && within(|a| a.t_sl) && within(|a| a.swing);
+            let wet = (lo.wet..=hi.wet).contains(&at.wet);
+            assert!(
+                within && wet,
+                "{at:?} at {column:?}, not in {lo:?} to {hi:?}"
+            );
+        }
+    }
+    assert!(close >= 4, "{close} squares told to four degrees");
+}
+
+/// **A far patch leaves no tree out for not asking**: where it knows of a whole quad how
+/// many trees there is room for, its list is the one of a patch that asks of every square
+/// in which land it stands.
+#[test]
+fn a_far_patch_asks_no_square_for_nothing() {
+    let (gen, blocks) = lands();
+    let most = gen.wood().expect("woods").room();
+    let (mut trees, mut one_land) = (0, 0);
+    for ([x, z], level) in DIFFERENT.into_iter().zip([6, 6, 5, 4, 6, 5]) {
+        let key = PatchKey::containing(level, x.into(), z.into());
+        let (q, min) = (key.quad() as i32, key.origin().map(|v| v as i32));
+        let max = min.map(|v| v + PATCH_QUADS as i32 * q);
+        gen.prepare(min, max, q);
+        let gen = gen.lod(q, min.map(|v| v - 200), max.map(|v| v + 200));
+        let tops = vec![0; TOPS_SIDE * TOPS_SIDE];
+        let quick = crate::far_trees::patch_trees(&gen, key, &tops, blocks, |_| false);
+        let mut slow = Vec::new();
+        for k in 0..(PATCH_QUADS * PATCH_QUADS) as i32 {
+            let quad = [k % PATCH_QUADS as i32, k / PATCH_QUADS as i32];
+            let first = [0, 1].map(|a| min[a] + quad[a] * q);
+            one_land += usize::from(gen.room_over(first, q).1 == 1);
+            let squares = first.map(|v| v / SQUARE);
+            gen.trees_of_squares(
+                squares,
+                q / SQUARE,
+                most,
+                |_, _| true,
+                |tree| {
+                    slow.push(crate::far_trees::FarTree {
+                        x: tree.x,
+                        z: tree.z,
+                        base: 0,
+                        height: tree.height,
+                        look: tree.look,
+                    });
+                },
+            );
+        }
+        assert_eq!(quick, slow, "quads of {q} at {min:?}");
+        trees += slow.len();
+    }
+    println!(
+        "{trees} trees, one land in {one_land} quads of {}",
+        6 * PATCH_QUADS.pow(2)
+    );
+    assert!(trees > 5_000, "{trees} trees");
+    assert!(one_land > 1_500, "{one_land} quads know their one land");
+}

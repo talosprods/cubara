@@ -310,19 +310,23 @@ impl WorldGen {
             return;
         }
         let n = Chunk::SIZE as i32 / wood::SQUARE;
-        self.trees_of_squares([chunk_x * n, chunk_z * n], n, wanted, each);
+        let room = self.wood().map(wood::Wood::room).unwrap_or_default();
+        self.trees_of_squares([chunk_x * n, chunk_z * n], n, room, wanted, each);
     }
 
-    /// The same of `n` by `n` squares of a wood from `first` on.
+    /// The same of `n` by `n` squares of a wood from `first` on, which have no `room` for
+    /// more trees than that ([`room_over`](Self::room_over)).
     pub(crate) fn trees_of_squares(
         &self,
         first: [i32; 2],
         n: i32,
+        room: wood::Stocked,
         wanted: impl Fn(i32, i32) -> bool,
         mut each: impl FnMut(TreeSite),
     ) {
         for (i, j) in (0..n * n).map(|k| (first[0] + k % n, first[1] + k / n)) {
-            let drawn = self.drawn_in([i, j]).filter(|tree| wanted(tree.x, tree.z));
+            let drawn = self.drawn_among([i, j], room);
+            let drawn = drawn.filter(|tree| wanted(tree.x, tree.z));
             if let Some(tree) = drawn.and_then(|tree| self.stood(tree)) {
                 each(tree.site());
             }

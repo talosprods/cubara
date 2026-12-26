@@ -78,6 +78,14 @@ impl Stocked {
         }
     }
 
+    /// As much of each as the one of the two that has more of it.
+    fn or_more(self, other: Self) -> Self {
+        Self {
+            share: self.share.max(other.share),
+            groves: self.groves.max(other.groves),
+        }
+    }
+
     /// Squares in 1,000 with a tree where the [`grove`] is this.
     fn in_a(self, grove: i32) -> i32 {
         let [edge, thick] = GROVES;
@@ -118,6 +126,8 @@ pub struct Wood {
     pub lands: Arc<[Stock]>,
     /// The tallest trunk and the widest reach among the kinds that grow in it.
     largest: (i32, i32),
+    /// The most any of its lands is stocked with.
+    most: Stocked,
 }
 
 /// How thickly a place is wooded, and by whom.
@@ -153,7 +163,9 @@ impl Wood {
         let reach = bounds.iter().map(|b| b.1).max()?;
         // (What asks how high a tree may stand adds the reach to the trunk.)
         let tall = bounds.iter().map(|b| b.0 .1 + (b.2 - reach).max(0)).max()?;
+        let most = lands.iter().map(Stock::stocked);
         Some(Self {
+            most: most.fold(Stocked::default(), Stocked::or_more),
             crowns,
             blocks: kinds?,
             lands: lands.into(),
@@ -204,6 +216,11 @@ impl Wood {
     /// The tallest trunk, and how far the widest crown reaches: what bounds a tree.
     pub fn largest(&self) -> (i32, i32) {
         self.largest
+    }
+
+    /// The most trees there is room for in any land of the world.
+    pub(crate) fn room(&self) -> Stocked {
+        self.most
     }
 
     /// How often each kind stands where trees stand alone, which is where the far terrain's
@@ -607,16 +624,17 @@ impl WorldGen {
 
     /// The tree of the square, before anybody has looked at the ground: `None` where
     /// the draw leaves the square empty.
-    pub(super) fn drawn_in(&self, [i, j]: [i32; 2]) -> Option<Drawn> {
+    pub(super) fn drawn_in(&self, square: [i32; 2]) -> Option<Drawn> {
+        self.drawn_among(square, self.wood.as_ref()?.most)
+    }
+
+    /// The same of a square in a place that has no more trees than that
+    /// ([`room_over`](Self::room_over)).
+    pub(super) fn drawn_among(&self, [i, j]: [i32; 2], most: Stocked) -> Option<Drawn> {
         let wood = self.wood.as_ref()?;
         let middle = [i, j].map(|v| v * SQUARE + SQUARE / 2);
         let h = crate::noise::hash(self.seed ^ 0x300D, i, 0, j);
-        // What no land has room for is not asked which land it stands in.
-        let most = |of: fn(&Stock) -> u32| wood.lands.iter().map(of).max();
-        let most = Stocked {
-            share: most(|land| land.share)? as i32,
-            groves: most(|land| land.groves)? as i32,
-        };
+        // What no land there has room for is not asked which land it stands in.
         let draw = (h % 1000) as i32;
         let grove = grove(self.seed, middle[0], middle[1]);
         if draw >= most.in_a(grove) {
@@ -650,6 +668,26 @@ impl WorldGen {
             height: lo + ((h >> 40) % (hi - lo + 1).max(1) as u64) as i32,
             look,
         })
+    }
+
+    /// **The most trees any square has room for** on the ground `w` blocks a side from the
+    /// column `min` on, both a multiple of the power of two `w`, before the grove is counted
+    /// in: of every land that may stand there, by the bounds of its climate and its height
+    /// ([`Biomes::may_stand`](biome::Biomes::may_stand)). With it, how many lands those are.
+    pub(crate) fn room_over(&self, min: [i32; 2], w: i32) -> (Stocked, usize) {
+        let Some(wood) = &self.wood else {
+            return Default::default();
+        };
+        let all = (wood.most, wood.lands.len());
+        let Some((surfaces, air)) = self.surfaces().zip(self.air_within(min, w)) else {
+            return all;
+        };
+        let mut room = (Stocked::default(), 0);
+        surfaces.biomes().may_stand(&air, |land, left| {
+            let own = wood.lands[usize::from(land.0)].stocked().thinned(left);
+            room = (room.0.or_more(own), room.1 + 1);
+        });
+        room
     }
 
     /// What the square's tree looks like, by a draw of its own.
