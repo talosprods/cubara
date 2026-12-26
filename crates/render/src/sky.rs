@@ -842,6 +842,12 @@ mod tests {
             .fold(f32::MAX, f32::min);
         let ratio = top / shaded;
         assert!((2.0..=2.5).contains(&ratio), "top to side: {ratio}");
+        // A lake is not a step: it has the light it had before the walls rose.
+        assert_eq!(noon.shade.water, Vec3::splat(0.42));
+        assert!(Sky::at(0.0)
+            .shade
+            .water
+            .abs_diff_eq(Vec3::new(0.0084, 0.0126, 0.0336), 1e-6));
     }
 
     #[test]
