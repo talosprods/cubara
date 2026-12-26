@@ -286,6 +286,7 @@ fn a_tree_of_every_kind_ends_as_its_far_form() {
     let stand_ins =
         cubara_render::far_trees::stand_ins(&setup.registry, &setup.structures, &layer_of);
     let mut worst = [(0f64, 0f64); 6];
+    let mut near_worst = [0f64; 6];
     for (form, crown) in crowns.forms().enumerate() {
         let n = crowns.all().iter().position(|c| std::ptr::eq(c, crown));
         let site = TreeSite {
@@ -301,11 +302,20 @@ fn a_tree_of_every_kind_ends_as_its_far_form() {
             },
         };
         let wide = boxes(&setup, site, WIDE_BY, site.base, true);
+        let near = boxes(&setup, site, NEAR_BY, site.base, true);
         let at = Vec3::new(0.0, 64.0, 0.0);
         let far = model_tree(&setup, &stand_ins[form].mesh(), at);
         let c = compare_trees(site, &wide, &far);
         assert_eq!(c.foot, 0.0, "{site:?} stands on another ground");
         let outline = c.views.iter().map(|v| v.xor / v.area).fold(0.0, f64::max);
+        let from_near = compare_trees(site, &near, &far);
+        let from_near = from_near
+            .views
+            .iter()
+            .map(|v| v.xor / v.area)
+            .fold(0.0, f64::max);
+        let n = &mut near_worst[crown.kind()];
+        *n = n.max(from_near);
         println!(
             "far form {form} kind {}: top {:.0}, outline {outline:.3}, colour {:.2}/255",
             crown.kind(),
@@ -316,6 +326,7 @@ fn a_tree_of_every_kind_ends_as_its_far_form() {
         *w = (w.0.max(outline), w.1.max(c.worst_t3()));
     }
     println!("far forms at worst, per kind: {worst:.3?}");
+    println!("far forms off the near ring's: {near_worst:.3?}");
     for (kind, (outline, _)) in worst.into_iter().enumerate() {
         assert!(outline <= FAR_FORM[kind], "kind {kind}: {outline:.3}");
     }
