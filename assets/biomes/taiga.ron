@@ -1,10 +1,11 @@
 // Points: centi-degrees Celsius at the column's height, humidity per-mille.
-// The oak stands in for nine spruces and one birch (step 5).
+// The oak stands in for nine spruces and one birch (step 5). Moss lies in patches over
+// four tenths of the needles (docs/BIOMES.md §7.4).
 Biome(
     name:   "cubara:taiga",
     at:     Climate(t: 0, wet: 550),
     ground: (top: "cubara:podzol", sub: "cubara:soil", sub_depth: 3),
-    patch:  None,
+    patch:  Some((block: "cubara:forest_moss", share: 400)),
     bed:    "cubara:gravel",
     trees:  (share: 600, mix: [("cubara:oak", 1)]),
 )

@@ -825,14 +825,16 @@ const BLADES: &[[i32; 2]] = &[[0, -1], [0, -1], [1, -1], [-1, -1]];
 /// Strokes that lie every way.
 const CROSSED: &[[i32; 2]] = &[[1, 0], [0, 1], [1, 1], [1, -1]];
 
-/// The steppe's straw: pale, between the savanna's gold and sand.
+/// The steppe's grass: hay, well away from the desert's sand, with a few blades that are
+/// still green.
 const STRAW: Floor = Floor {
-    ground: [[198, 182, 120], [189, 174, 114]],
+    ground: [[179, 171, 96], [170, 162, 91]],
     tones: &[
-        [212, 197, 136],
-        [206, 191, 129],
-        [177, 161, 102],
-        [184, 168, 108],
+        [194, 186, 111],
+        [188, 180, 105],
+        [158, 151, 80],
+        [164, 157, 84],
+        [137, 157, 68],
     ],
     strokes: 42,
     lengths: &[2, 2, 3],
@@ -855,12 +857,13 @@ const SAVANNA: Floor = Floor {
     ..STRAW
 };
 
-/// The rainforest's: the fullest and warmest green there is.
+/// The rainforest's: a deep emerald, and quiet, so that it does not flicker near by.
 const JUNGLE: Floor = Floor {
-    ground: [[68, 132, 38], [61, 121, 35]],
-    tones: &[[87, 151, 47], [80, 144, 43], [50, 106, 30], [56, 113, 33]],
+    ground: [[57, 119, 45], [55, 115, 43]],
+    tones: &[[65, 129, 50], [62, 125, 48], [49, 108, 40], [52, 111, 41]],
     strokes: 46,
     lengths: &[2, 3],
+    grain: 0.025,
     seed: 0xB3,
     ..STRAW
 };
@@ -882,14 +885,14 @@ const LITTER: &[Fleck] = &[
     Fleck(5, [1, 1], [112, 112, 56], 0x9C),
 ];
 
-/// The tundra's lichen: a grey olive, with rusty flecks ([`RUST`]).
+/// The tundra's lichen: cool and light, with small cushions of rust red ([`RUST`]).
 const LICHEN: Floor = Floor {
-    ground: [[136, 139, 108], [127, 131, 101]],
+    ground: [[152, 160, 140], [143, 151, 132]],
     tones: &[
-        [152, 155, 126],
-        [145, 148, 118],
-        [114, 118, 90],
-        [120, 124, 95],
+        [168, 176, 157],
+        [161, 169, 150],
+        [124, 133, 114],
+        [131, 140, 120],
     ],
     strokes: 30,
     lengths: &[1, 2, 2],
@@ -898,11 +901,13 @@ const LICHEN: Floor = Floor {
     seed: 0x64,
     ..STRAW
 };
-/// Soft, and none in a block's corner: bright ones stood in rows along every terrace.
+/// Two cushions with a softer rim and a few crumbs, none in a block's corner: many bright
+/// ones stood in rows along every terrace.
 const RUST: &[Fleck] = &[
-    Fleck(3, [2, 2], [148, 126, 92], 0x35),
-    Fleck(4, [2, 1], [156, 114, 78], 0xD8),
-    Fleck(3, [1, 1], [158, 104, 68], 0xF3),
+    Fleck(2, [3, 2], [136, 100, 82], 0x35),
+    Fleck(2, [2, 1], [132, 72, 52], 0x35),
+    Fleck(5, [1, 1], [142, 90, 68], 0xD8),
+    Fleck(3, [2, 1], [154, 108, 84], 0xF3),
 ];
 
 /// The meadow above the trees: a pale, cool green, with tiny white and yellow flowers
@@ -928,11 +933,11 @@ const FLOWERS: &[Fleck] = &[
     Fleck(5, [1, 1], [170, 195, 162], 0x89),
 ];
 
-/// The floor of a needle wood: short needles across each other in orange brown and dark
-/// brown, and a green one here and there.
+/// The floor of a needle wood: short needles across each other in dark brown and a darker
+/// one, and a green one here and there.
 const NEEDLES: Floor = Floor {
-    ground: [[126, 84, 42], [110, 74, 37]],
-    tones: &[[146, 96, 45], [138, 91, 43], [98, 66, 35], [104, 70, 37]],
+    ground: [[102, 75, 52], [91, 67, 46]],
+    tones: &[[118, 88, 61], [112, 83, 57], [80, 59, 41], [85, 63, 44]],
     strokes: 44,
     lengths: &[2, 3],
     ways: CROSSED,
@@ -940,7 +945,7 @@ const NEEDLES: Floor = Floor {
     grain: 0.07,
     seed: 0xE3,
 };
-const GREEN_NEEDLES: &[Fleck] = &[Fleck(4, [1, 1], [108, 100, 52], NEEDLES.seed ^ 0x55)];
+const GREEN_NEEDLES: &[Fleck] = &[Fleck(4, [1, 1], [94, 90, 52], NEEDLES.seed ^ 0x55)];
 
 /// What lies strewn over a floor: how many, how wide and high, their tone, and the seed of
 /// their places.

@@ -268,7 +268,7 @@ Biome(
 | Biome | Point: °C, wetness | Top | Under it | Bed | Squares with a tree | Trees, by weight |
 |---|---|---|---|---|--:|---|
 | Tundra | too cold for trees | **lichen**, a quarter gravel | soil 2 | gravel | 0 | |
-| Taiga | 0, 550 | **podzol** | soil 3 | gravel | 600 | spruce 9, birch 1 |
+| Taiga | 0, 550 | **podzol**, four tenths moss | soil 3 | gravel | 600 | spruce 9, birch 1 |
 | Giant forest | 13, 700 | **moss** with fallen leaves | soil 4 | gravel | 650 | oak 5, giant 3, birch 2 |
 | Grassland | 12, 380 | grass | soil 4 | gravel | 12 | oak 3, birch 1 |
 | Steppe | 7, 130 | **dry grass** | soil 2 | gravel | 0 | |
@@ -281,7 +281,8 @@ Biome(
 All numbers PROVISIONAL. Under `sub` comes the rock, which is not the biome's: `stone_at`, that comes with the canyons (#348), and the ores (#570).
 `patch` has no noise of its own: it stands where the smaller octaves of the temperature's bend (§6.3: 256, 64 and 24 blocks, weighing 3, 3 and 1) are over the value
 that gives its share, a table measured once (`PATCH_OVER`). One octave alone looked like a leopard's skin: spots of one size, evenly spread. So a patch is 20 to 150
-blocks, with an edge like a border's, and lies three deep. Two biomes use it, no more: clean fields are what the owner likes.
+blocks, with an edge like a border's, and lies three deep. Three biomes use it, no more: clean fields are what the owner likes. The taiga's moss is
+the giant forest's `forest_moss`: without it the cold wood's floor was one flat brown to the horizon.
 
 ### 7.2 Rules that go before the biome
 
@@ -335,17 +336,17 @@ grassland keeps today's grass; the swamp shares it, and is known by its mud. Not
 |---|---|---|---|
 | `sand` | (219, 202, 148). Quiet: three or four faint wavy lines a shade darker, a few light grains. The same on all sides | soil: 45 ticks, by hand | itself |
 | `gravel` | (134, 126, 116). Pebbles of 3 to 5 pixels in warm grey, light grey and two or three brown ones, dark gaps. Finer and warmer than cobble | 54 ticks, by hand | itself |
-| `dry_grass` | the steppe. (194, 179, 118). Straw: short upright strokes, pale, between the savanna's gold and sand | as grass | soil, as grass does |
+| `dry_grass` | the steppe. (172, 166, 92). Hay: short upright strokes, well away from the desert's sand, with a few blades still green | as grass | soil, as grass does |
 | `savanna_grass` | (201, 149, 73). The same strokes in a warm gold, clearly redder than straw | as grass | soil |
-| `jungle_grass` | the rainforest. (67, 128, 38). The fullest and warmest green, longer blades | as grass | soil |
+| `jungle_grass` | the rainforest. (57, 118, 44). A deep emerald, longer blades, little contrast from pixel to pixel: more of it flickered near by | as grass | soil |
 | `forest_moss` | the giant forest. (81, 104, 49). Deep moss, short strokes every way, with a few fallen leaves in dull brown | as grass | soil |
-| `tundra_lichen` | (134, 134, 104). A grey olive with soft rusty flecks, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
+| `tundra_lichen` | (147, 152, 132). Cool light lichen with two small cushions of rust red and a few crumbs, none at a block's upper edge: there they stood in rows along every terrace | as grass | soil |
 | `alpine_grass` | (141, 174, 136). Pale and cool, with tiny flowers in white and yellow, hardly lighter than the grass | as grass | soil |
 | `mud` | (74, 62, 53). Smooth and dark, greyer than soil, with flat short streaks where water stands, lighter and cooler. Not two or three large spots: in a field those were dots in rows | soil | itself |
-| `podzol` | (120, 80, 40). A floor of needles: short crossing strokes in orange brown and dark brown, a rare green one. Lighter and warmer than was meant at first (104, 78, 38), which from a hill was soil. Sides: soil with a thin fringe of it | soil | soil |
+| `podzol` | (98, 72, 50). A floor of needles: short crossing strokes in two dark browns, a rare green one. Darker and cooler than the orange brown of the first try. Sides: soil with a thin fringe of it | soil | soil |
 
 **The turf hangs deep over its side**: 8 to 12 pixels of the top's colour, 8 to 13 of the rainforest's, over the soil. From below one sees more side than top, and with 4
-pixels a hill of straw was brown, (131, 103, 59); now its side is (164, 146, 96) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
+pixels a hill of straw was brown, (131, 103, 59); now its side is (148, 136, 76) in the mean [M]. The far terrain's side colour is that mean, so it follows. Podzol keeps a
 thin fringe, for needles are no turf, and today's grass its own side until step 8 moves the pictures it is in.
 
 **Mud is not the cracked mud of a canyon's floor** (#630): that is the bed of a pool that has dried, red brown (150, 98, 72) and full of cracks; a swamp is wet and dark. The
@@ -736,13 +737,13 @@ What the owner did not say and the player will notice. All PROVISIONAL: one valu
 | In a mild land the tops are white all year from 2,000 blocks, near the sea from 1,150 | only the very highest tops are white | follows from `LAPSE` |
 | Above the trees comes meadow with rock, then snow | bare rock at once | `alpine_meadow.ron` |
 | The driest grassland is yellow all year and has no trees | green everywhere, yellow in winter only | `steppe.ron` |
-| The cold plain is grey olive lichen with rusty flecks and patches of gravel | yellow grass, or snow all year | `tundra.ron` |
+| The cold plain is cool grey lichen with small cushions of rust red and patches of gravel | yellow grass, or snow all year | `tundra.ron` |
 | Between two lands runs one clean edge, with bays and tongues | both grounds mixed over a strip | the bend in `biome.rs` (`OCTAVES`, `BEND_T`, `BEND_WET`, `BEND_SEA`) |
 | Five lands have a turf of their own: a golden savanna, a full green rainforest, moss with fallen leaves under the giant trees, lichen on the tundra, a pale meadow with tiny flowers above the trees | the same green or the same straw, told apart by the trees alone | `ground:` in the biome files, `texture_art.rs` |
 | A turf hangs half a block deep over its side, so that a hill has its land's colour from below too | a thin edge, and brown hills | the same, `turf` |
 | A sapling can be planted on the turf of every land | on green grass only | `grows_on` in `oak.ron` |
-| A quarter of the cold plain is gravel and half of a swamp mud, in patches of 20 to 150 blocks with an edge like a border's | small spots, evenly spread | `patch:` in the biome files, `PATCH` |
-| The floor of a cold wood is a warm brown of needles, lighter than soil | darker, and from a hill hardly to be told from soil | the picture `podzol` |
+| A quarter of the cold plain is gravel, four tenths of a cold wood moss and half of a swamp mud, in patches of 20 to 150 blocks with an edge like a border's | small spots, evenly spread | `patch:` in the biome files, `PATCH` |
+| The floor of a cold wood is a dark needle brown, with moss over four tenths of it | one brown floor without moss; an orange brown | `taiga.ron`, the picture `podzol` |
 | A swamp's mud is dark and wet; the cracked red mud stays in the dry pools of the canyons | one mud for both | `mud.ron` |
 | Straw and needles give soil when he digs them, mud gives mud | each gives itself | `drops:` in the block files |
 | A valley or a canyon belongs to the land it is cut into | its own land down there, a little warmer | `still_air` in `wears.rs` |

@@ -215,6 +215,13 @@ fn a_land_wears_its_patches() {
             250,
         ),
         (
+            "cubara:taiga",
+            "cubara:podzol",
+            "cubara:soil",
+            "cubara:forest_moss",
+            400,
+        ),
+        (
             "cubara:swamp",
             "cubara:grass",
             "cubara:mud",
