@@ -242,20 +242,22 @@ mod tests {
     #[test]
     fn a_far_patch_keeps_the_columns_of_its_quads_only() {
         let (min, max) = ([-70, 30], [61, 95]);
+        // Another height for each of the 106 rows asked, all within a column's 16 bits.
+        let of = |x: i32, z: i32| Column::whole(106 * x + z);
         for [step, lead] in [[8, 3], [16, 7], [2, 0]] {
             let columns = Columns::of_quads(min, max, [step, lead]);
             let calls = std::cell::Cell::new(0);
             let ask = |x: i32, z: i32| {
                 columns.get(x, z, || {
                     calls.set(calls.get() + 1);
-                    Column::whole(1000 * x + z)
+                    of(x, z)
                 })
             };
             for round in 0..2 {
                 for z in min[1] - 20..=max[1] + 20 {
                     for x in min[0] - 20..=max[0] + 20 {
                         let before = calls.get();
-                        assert_eq!(ask(x, z), Column::whole(1000 * x + z), "({x}, {z})");
+                        assert_eq!(ask(x, z), of(x, z), "({x}, {z})");
                         let of_a_quad = [x, z].iter().all(|v| v.rem_euclid(step) == lead);
                         let within =
                             (min[0]..=max[0]).contains(&x) && (min[1]..=max[1]).contains(&z);
