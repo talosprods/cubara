@@ -1614,11 +1614,13 @@ mod tests {
         let recorded = Landscape {
             // World version 18 (#357, the land with mountains): summits stand
             // alone and higher than the range did (1,100 at the most before),
-            // and the flight eye 1,500 over the highest sample.
+            // and the flight eye 1,500 over the highest sample. The pass, the
+            // highest sample on the way between two such summits, is the first
+            // one down from the highest.
             peak: spot(5760, 6861, 1586),
             second_peak: spot(-7040, 5120, 1447),
             valley: spot(7788, 2816, 201),
-            pass: spot(-6976, 5056, 1359),
+            pass: spot(5824, 6784, 1513),
             flight_y: 3077,
         };
         let (eyes, found) = landscape_eyes();
