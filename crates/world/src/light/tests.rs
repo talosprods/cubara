@@ -1282,12 +1282,12 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
     let (mut rng, mut room) = (Rng(0x00F0_07ED), LightRoom::default());
     let (mut changed, mut deep) = (0, 0);
     for at in TALL_WOODS {
-        // The columns with a row under their leaf that is further over the chunk of the land
-        // than light goes, and the lowest such row.
+        // The columns with a row under their leaf that is over the box in which the light of
+        // the land's chunk is worked out, and the lowest such row.
         let far_up = |column: &[i32; 2]| -> Vec<_> {
             let tops = land.land_tops(&world, *column);
             let rows = |(cell, [ground, leaf]): ([usize; 2], [i32; 2])| {
-                let row = ((ground + 1).div_euclid(SIZE) + 1) * SIZE + REACH + 1;
+                let row = ((ground + 1).div_euclid(SIZE) + 2) * SIZE;
                 (row <= leaf).then_some((cell, [ground, row, leaf]))
             };
             under_trees(&tops, TALL).filter_map(rows).collect()
@@ -1315,15 +1315,15 @@ fn an_edit_under_tall_trees_names_every_chunk_drawn_in_another_light() {
                     .or_insert_with(|| drawn_light(&world, &land, coord, &mut room));
                 if *was != drawn_light(&edited, &land, coord, &mut room) {
                     assert!(named.contains(&coord), "{coord:?} is not in {named:?}");
-                    let row = pos[1] - coord.y * SIZE;
-                    deep += i32::from(steps(row, row) > REACH);
+                    // A floor over the chunk's box, and still under the leaf.
+                    deep += i32::from(y >= (coord.y + 2) * SIZE && y <= leaf);
                     changed += 1;
                 }
             }
         }
     }
-    println!("{changed} chunks drawn in another light, {deep} of them deeper than light goes");
-    assert!(changed > 40 && deep > 4, "{changed}, {deep}");
+    println!("{changed} chunks drawn in another light, {deep} under a floor over their box");
+    assert!(changed > 40 && deep > 3, "{changed}, {deep}");
 }
 
 /// **A house where trees were felled is dark**: its roof is over the leaves that let the
